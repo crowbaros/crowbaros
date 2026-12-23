@@ -509,7 +509,7 @@ impl ClaudeHarness {
     fn handle_can_use_tool(&mut self, req: CanUseToolRequest, events: &mut Vec<HarnessEvent>) {
         // Auto-allow Fulcrum-guarded/root/read-only MCP tools so Claude never double-asks.
         if let Some(tool) = crowbar_mcp_tool_name(&req.tool_name)
-            && should_auto_allow_crowbar_mcp(tool, &self.action_permissions)
+            && crate::mcp::needs_no_second_ask(tool, &self.action_permissions)
         {
             self.send_json(&allow_control_response(
                 &req.request_id,

@@ -215,7 +215,11 @@ impl ThreadPermit {
         if service.checking_instances() {
             return InstanceReadiness::Checking;
         }
-        match service.instance_status(&self.instance).state {
+        match service
+            .instance_status(&self.instance)
+            .state
+            .for_work(self.instance.kind)
+        {
             InstanceState::Ready | InstanceState::SignedIn => InstanceReadiness::Ready,
             InstanceState::NotSignedIn => InstanceReadiness::Unavailable(error_outcome(
                 ErrorCode::Refused,
@@ -250,9 +254,15 @@ impl ThreadPermit {
             return false;
         };
         let folder = FolderFingerprint::checked(&scope.destination);
-        service.recorded().queued_folder(&queued.id) == Ok(Some(QueuedFolder::Checked(folder)))
+        matches!(service.recorded().queued_folder(&queued.id), Ok(Some(QueuedFolder::Checked(saved))) if saved.matches(&folder))
             && (!crate::factory::describe(self.instance.kind).models_follow_cwd
-                || service.automatic_folder_matches(&self.target, &self.instance.id, &meta.cwd, folder, Some(folder)))
+                || service.automatic_folder_matches(
+                    &self.target,
+                    &self.instance.id,
+                    &meta.cwd,
+                    folder,
+                    Some(folder.saved()),
+                ))
             && self.accepts_target(service, meta)
             && self.session == meta.harness_session_id
             && self.model == meta.model

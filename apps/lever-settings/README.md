@@ -63,10 +63,16 @@ directly to Lever over the person socket (`$XDG_RUNTIME_DIR/crowbar-lever/person
 
 - **Harnesses** lists each instance, its state and an on/off switch. Select
   one to see its version and sign-in status. **Install needed** means the
-  instance is on but Lever could not find its program. **Check Models**
-  means Settings has no list for this instance yet. **No Models listed**
-  in the instance list means Lever returned an empty list. Choose
-  **Check harnesses** to check availability. **Sign in** opens the
+  instance is on but Lever could not find its program. **Signed in** and
+  **Not signed in** give the harness's own sign-in. **Installed** means Lever
+  found the program and the harness could not say whether it is signed in.
+  **No Models listed** means Lever returned an
+  empty list, and **Models didn’t load** means asking for the list failed.
+  Either comes before the sign-in status in the detail and the accessible
+  name. Choose **Refresh** under Models to ask again. Settings loads an
+  instance's list when you select it, and says nothing about a list it has
+  not asked for. Choose **Check harnesses** after signing in or out to
+  update the status. **Sign in** opens the
   instance's login through Base's launcher service
   (`com.crowbaros.AgentSignIn.desktop` runs
   `crowbar-agent login`). Resetting a built-in instance or removing an
@@ -122,9 +128,15 @@ directly to Lever over the person socket (`$XDG_RUNTIME_DIR/crowbar-lever/person
   leaves that folder out, set
   **Program path** to `~/.local/bin/agy`. A successful install selects
   `~/.local/bin/agy` for that instance and switches it on. Choose **Sign in**
-  to open the CLI's login in a terminal. **Installed** reports that Lever found
-  the CLI. Choose **Refresh** under Models to check access. If the CLI
-  asks for authentication, sign in to this instance and refresh again.
+  to open the CLI's login in a terminal. The status is the CLI's own answer,
+  without the account's name, since instances can share one sign-in.
+  Antigravity can still be given work while it shows **Not signed in** or
+  **Installed**, and the CLI's own answer appears in the thread.
+  **Installed** means the CLI could not say, for example while the keyring
+  is locked, for a signed-out instance with its own **Config folder**, or
+  when launch arguments can pick another sign-in.
+  Choose **Refresh** under Models to check access. If the CLI asks for
+  authentication, sign in to this instance and refresh again.
   You can [retry a failed message in the same thread](../../docs/development/antigravity-sign-in-2026-12-12.md).
   The **Config folder** hint warns that separate folders can share a sign-in. Check the
   account in Antigravity before sending work to another instance. See the

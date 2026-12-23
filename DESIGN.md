@@ -371,6 +371,14 @@ Group related controls with space, aligned labels and a quiet fill for the curre
 
 Give the main action the strongest fill. Use short text actions for secondary choices and familiar icons for repeated actions. Keep hover and focus visible across the full target. Put a warning or a lock beside the reason a choice is limited. The switch shows the person's own choice.
 
+### The thread and the message box
+
+Let a thread fill its area. Its content grows to 1300px, wider than the measure prose has elsewhere, then stays centered. Keep 40px on each side from 720px of area, and let that margin ease to 16px at 560px and below, with no jump in width. A thread beside a review, a Side or a subagent follows its own column. Start and end the header, the thread, its notices and requests, and the message box on the same two edges. Text and fields meet the edge itself. An icon button in the header or a notice reaches 8px past it, so its icon sits near the edge.
+
+Keep cards, menus and start rows at 648px beside the default text, wider with larger text, or at their own smaller width. Open a menu over the side of the message box that holds its control.
+
+Rest the empty message box at 140px tall with its controls and 24px below it. Let it grow with the draft, then scroll. A press anywhere in it that is not on a control puts the caret in the text. Give the room back to the thread, down to one line of text and 12px below, as the area narrows from 640px to 480px or the drawer shortens from 720px to 560px. Beside an open request, keep one line of text. These heights grow with larger text.
+
 ### Pictures in a thread
 
 Show the pictures the Agent looked at as 96 × 68px tiles, 8px apart, in a wrapping row in line with the icon of the run above it. Fill a tile from the middle of the picture. Show a small icon or a long strip whole, never enlarged. Give a tile its size before the picture is decoded and keep it when the picture can't be read. Keep the focus ring clear of the picture.

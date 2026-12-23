@@ -1092,8 +1092,8 @@ Update the command, generated catalog and readers together.
 | `theme undo` | Latest or named edit, optional Agent check, review or overlap decision and expected revision | Proposed or applied changes, overlapping values, saved choice and any app updates |
 | `appearance restore` | Retained revision and optional expected revision | Restored fields, saved choice and any app updates |
 | `appearance reset` | Recovery request | Safe appearance and paused automatic changes |
-| `theme drafts`, `theme create` | Offset, detail request, or name and optional source and choices | Page of summaries, individual details, or a new draft at revision 1 with any [import report](#local-color-imports) |
-| `theme edit`, `theme save` | Draft ID, reviewed revision and edit or catalog name | Edited draft summary, or an independent personal theme ID and name |
+| `theme drafts`, `theme create` | Offset, detail request, or name and optional source, choices and role colors | Page of summaries, individual details, or a new draft at revision 1 with its contrast pairs below target and any [import report](#local-color-imports) |
+| `theme edit`, `theme save` | Draft ID, reviewed revision and edit or catalog name | Edited draft summary with its contrast pairs below target, or an independent personal theme ID and name |
 | [`theme export`](../../libs/crowbar-actions/README.md#export-a-theme) | Saved draft or local release, new destination and optional review code | Credits, included and excluded files, fallbacks, review code and whether the folder was written |
 | [`theme download`](#installed-releases) | Public GitHub repository, exact commit and archive SHA-256 | Private download ID and byte count |
 | [`theme install`](#installed-releases) | Local package or download ID, optional review, digest and alias | Family ID, version, variant IDs, warnings, digest and whether the release was installed |

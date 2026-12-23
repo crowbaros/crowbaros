@@ -71,7 +71,7 @@ pub const CLAUDE_CONFIG_DIR_ENV: &str = "CLAUDE_CONFIG_DIR";
 /// another: where the `claude-code` recipe links it, under the person's home.
 pub const DEFAULT_CLAUDE_CODE_PROGRAM: &str = "~/.local/bin/claude";
 
-pub const ANTIGRAVITY_MODES: &[&str] = &["ask-first", "accept-edits", "auto", "plan"];
+pub const ANTIGRAVITY_MODES: &[&str] = &["ask-first", "accept-edits", "auto", "plan", "full-access"];
 pub const ANTIGRAVITY_INSTANCE_ID: &str = "builtin-antigravity";
 pub const DEFAULT_ANTIGRAVITY_PROGRAM: &str = "agy";
 pub const ANTIGRAVITY_INHERITED_ENV: &[&str] = &[
@@ -242,7 +242,9 @@ impl HarnessKind {
         self.tracks_signin() || matches!(self, Self::Antigravity)
     }
 
-    /// Whether instances of this kind track sign-in state rather than starting `Ready`.
+    /// Whether an instance of this kind counts as not signed in until a check
+    /// finds a sign-in. Without it an instance is `Ready` until a check says
+    /// otherwise.
     pub const fn tracks_signin(self) -> bool {
         match self {
             Self::OpenCode | Self::ClaudeCode | Self::Codex => true,
@@ -264,6 +266,13 @@ impl HarnessKind {
             Self::Antigravity => ANTIGRAVITY_MODES.contains(&mode),
             _ => true,
         }
+    }
+
+    /// Whether Full access is a mode of the harness itself. Lever provides it
+    /// for Antigravity by answering the CLI's requests, so the CLI's own rules
+    /// and sandbox can still limit the session.
+    pub const fn owns_full_access(self) -> bool {
+        !matches!(self, Self::Antigravity)
     }
 
     pub const fn configured_access(self) -> bool {
@@ -290,13 +299,24 @@ pub enum InstanceState {
     NotInstalled,
     NotSignedIn,
     SignedIn,
-    /// An enabled, installed harness whose sign-in Lever does not track.
+    /// An enabled, installed harness whose sign-in Lever does not know.
     Ready,
     Locked,
     UnsupportedVersion,
 }
 
 impl InstanceState {
+    /// The state that decides whether an instance of `kind` may be given work.
+    /// Where only the harness itself can say who is signed in, its last answer
+    /// may be out of date, so `NotSignedIn` is for the person to see and counts
+    /// as `Ready` here.
+    pub const fn for_work(self, kind: HarnessKind) -> Self {
+        match self {
+            Self::NotSignedIn if !kind.tracks_signin() => Self::Ready,
+            _ => self,
+        }
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Off => "off",

@@ -1,8 +1,7 @@
 use super::{Folder, LaunchCallerFolder, ReviewFolders, resolve};
-use crate::project::FolderFingerprint;
 use crate::project::actions::{ProjectRow, SetupGrant};
 use crate::project::copies;
-use crowbar_protocol::lever::{CopyFolder, ProjectCopy, ProjectInfo};
+use crowbar_protocol::lever::{CopyFolder, ProjectCopy, ProjectInfo, same_folder};
 use std::path::{Path, PathBuf};
 
 #[derive(Default)]
@@ -20,7 +19,7 @@ pub(in crate::service) struct ActionFolders {
 pub(in crate::service) struct CheckedActions {
     pub(in crate::service) source: Vec<Folder>,
     pub(in crate::service) primary: Vec<Folder>,
-    pub(in crate::service) destination: Option<FolderFingerprint>,
+    pub(in crate::service) destination: Option<Vec<Folder>>,
     pub(in crate::service) instances: Option<Vec<String>>,
     pub(in crate::service) projects: Vec<ProjectInfo>,
 }
@@ -49,13 +48,13 @@ impl ActionFolders {
         for target in self.targets {
             let copy = self.copy.as_deref().filter(|copy| copy.working == target);
             let folders = check(target.path.clone().into(), None, copy)?;
-            destination = Some(FolderFingerprint::checked(&folders));
-            if folders.first()?.identity != target.identity || copies::verify(&target).is_err() {
+            if !same_folder(&target.identity, &folders.first()?.identity) || copies::verify(&target).is_err() {
                 return None;
             }
             if primary.is_empty() {
-                primary = folders;
+                primary.clone_from(&folders);
             }
+            destination = Some(folders);
         }
         if !self.grants.iter().all(SetupGrant::verified) {
             return None;

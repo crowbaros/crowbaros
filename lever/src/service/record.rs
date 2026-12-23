@@ -1513,7 +1513,13 @@ impl<'a> Recorder<'a> {
         ProjectCatalog::new(self.store, self.store.save_project_start(change)?)
     }
 
-    pub(super) fn open_project(&self, folder: &Folder, project: Option<&str>) -> Result<String, ProjectError> {
+    pub(super) fn open_project(
+        &self,
+        folder: &Folder,
+        refreshed: &[Folder],
+        project: Option<&str>,
+    ) -> Result<String, ProjectError> {
+        self.store.refresh_folders(refreshed)?;
         self.store.open_project(folder, project)
     }
 
@@ -1523,6 +1529,7 @@ impl<'a> Recorder<'a> {
         recovered: &crate::project::RecoveredFolder,
         threads: &[crate::store::RecoveredThread],
     ) -> Result<Vec<WaitRecord>, ProjectError> {
+        self.store.refresh_folders(&recovered.refreshed)?;
         self.store
             .recover_project_folder(request, recovered, threads, unix_now())
     }
@@ -2578,6 +2585,12 @@ impl<'a> Recorder<'a> {
         }
     }
 
+    pub(super) fn mode_before_move(&mut self, thread_id: &str, mode: &str, log: &mut Log) {
+        if let Err(err) = self.store.set_mode_before_move(thread_id, mode, unix_now()) {
+            self.could_not_save(thread_id, &err, log);
+        }
+    }
+
     /// Writes a thread's title as `by` gave it, and says whether it was
     /// written: a title the person or a Model wrote stands over a
     /// harness's, and a thread that is gone takes none.
@@ -2892,6 +2905,7 @@ impl<'a> Recorder<'a> {
         meta: &ThreadMeta,
         old_session: Option<&str>,
     ) -> Result<(ProjectCatalog, bool), ProjectError> {
+        self.store.refresh_folders(&destination.refreshed)?;
         let (projects, reset) = self.store.move_thread_to_project(
             thread_id,
             destination,

@@ -1,5 +1,9 @@
 use super::*;
-use crate::project::{CheckedFolders, Folder, FolderJob, ProjectMaker, ProjectTarget};
+use crate::project::{
+    CheckedFolders, CheckedMove, Folder, FolderFingerprint, FolderJob, ProjectMaker, ProjectTarget, RecoveredFolder,
+};
+use crowbar_protocol::lever::{CreateProjectCopy, MoveToProject, ProjectCopy, RecoverProjectFolder};
+use std::collections::BTreeMap;
 use std::fs;
 
 fn index(store: &Store, home: &Path) -> usize {
@@ -1086,4 +1090,249 @@ fn an_ancestor_symlink_cannot_restore_a_missing_project() {
     assert_eq!(store.projects().unwrap().len(), 1);
     store.close().unwrap();
     fs::remove_dir_all(home).unwrap();
+}
+
+fn location(path: &str, identity: &str, device: Option<u64>) -> Folder {
+    Folder {
+        path: path.into(),
+        identity: identity.into(),
+        device,
+    }
+}
+
+fn earlier_digest(folder: &Folder) -> Vec<u8> {
+    let saved = Vec::from(FolderFingerprint::checked(std::slice::from_ref(folder)).saved());
+    saved[1..].to_vec()
+}
+
+#[test]
+fn a_move_made_before_an_update_returns_only_to_the_original_previous_folder() {
+    let disk = "2050:5:9";
+    let drive = "41:5:9";
+    let named = "fs-00000000000000a1:5:9";
+    for (number, (saved, identity, device, returns)) in [
+        (disk, disk, 2050, true),
+        (disk, "2050:5:10", 2050, false),
+        (disk, "2050:6:9", 2050, false),
+        (drive, named, 41, true),
+        (drive, "fs-00000000000000a1:5:10", 41, false),
+        (drive, named, 42, false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let store = store_in_temp(&format!("earlier-move-{number}"));
+        let path = store.path().to_owned();
+        begin_thread(&store, "moved", "Moved");
+        let book = location("/work/Book", "2050:7:9", Some(2050));
+        let project = store.open_project(&book, None).unwrap();
+        store
+            .conn
+            .execute(
+                "UPDATE threads SET cwd=?1,project_id=?2,project_state='chosen',
+                 moved_from_cwd='/work/Old',moved_from_folder=?3 WHERE id='moved'",
+                params![book.path, project, earlier_digest(&location("/work/Old", saved, None))],
+            )
+            .unwrap();
+        store
+            .conn
+            .execute("UPDATE meta SET value='55' WHERE key='schema_version'", [])
+            .unwrap();
+        store.close().unwrap();
+        let store = Store::open(&path, 2).unwrap();
+        let request: MoveToProject = serde_json::from_value(serde_json::json!({
+            "thread":"moved","turns":1,
+            "from":{"project":project,"cwd":book.path,"folder_identity":book.identity},
+            "to":{"project":null,"cwd":"/work/Old"},
+        }))
+        .unwrap();
+        let checked = CheckedMove {
+            folders: vec![location("/work/Old", identity, Some(device))],
+            origin: None,
+        };
+        let moved = store.move_to_project(&request, &checked, None, None, 3);
+        match moved {
+            Ok(_) => assert!(returns, "{saved} {identity}"),
+            Err(error) => {
+                assert!(!returns, "{saved} {identity}: {error:?}");
+                assert!(error.message().contains("previous folder changed"), "{error:?}");
+            }
+        }
+        store.close().unwrap();
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+}
+
+#[test]
+fn a_snapshot_of_a_removed_projects_folder_opens_only_while_that_folder_is_still_in_place() {
+    let mounted = Path::new("/dev/shm").join(format!("crowbar-removed-{}", std::process::id()));
+    let book = mounted.join("Book");
+    fs::create_dir_all(&book).unwrap();
+    let current = folder(&book);
+    let part = crowbar_protocol::lever::folder_part(&current.identity);
+    let earlier = format!("240:{part}");
+    let snapshot = location(
+        mounted.join("Snapshot").to_str().unwrap(),
+        &format!("fs-0000000000000001:{part}"),
+        None,
+    );
+    let store = store_in_temp("removed-identity");
+    let home = store.path().parent().unwrap().to_owned();
+    let id = store
+        .open_project(&location(&current.path, &earlier, None), None)
+        .unwrap();
+    store.remove_project(&id).unwrap();
+    let open = || {
+        let saved = store.reserved_project_folders().unwrap();
+        store.refresh_folders(&snapshot.refreshed_lookalikes(&saved)).unwrap();
+        let opened = store.open_project(&snapshot, None);
+        let hidden = store.hidden_projects().unwrap().remove(0);
+        (opened, hidden.folder_identities[&current.path].0.clone())
+    };
+    let away = mounted.join("Away");
+    fs::rename(&book, &away).unwrap();
+    let (refused, identity) = open();
+    assert!(refused.is_err());
+    assert_eq!(identity, earlier);
+    std::os::unix::fs::symlink(&away, &book).unwrap();
+    assert!(open().0.is_err());
+    fs::remove_file(&book).unwrap();
+    fs::create_dir(&book).unwrap();
+    assert!(open().0.is_err());
+    fs::remove_dir(&book).unwrap();
+    fs::rename(&away, &book).unwrap();
+    let (opened, identity) = open();
+    assert_eq!(identity, current.identity);
+    let opened = opened.unwrap();
+    assert_ne!(opened, id);
+    let listed = store.projects().unwrap();
+    assert_eq!(listed.iter().map(|p| &p.id).collect::<Vec<_>>(), [&opened]);
+    store.close().unwrap();
+    fs::remove_dir_all(home).unwrap();
+    fs::remove_dir_all(mounted).unwrap();
+}
+
+#[test]
+fn the_folder_scan_never_waits_on_a_removed_project() {
+    let store = store_in_temp("removed-scan");
+    let home = store.path().parent().unwrap().to_owned();
+    let open = |number: u32| {
+        let folder = location(&format!("/share/{number}"), &format!("41:{number}:9"), None);
+        store.open_project(&folder, None).unwrap()
+    };
+    for number in 1..4 {
+        store.remove_project(&open(number)).unwrap();
+    }
+    let listed = open(4);
+    assert_eq!(store.project_paths().unwrap().into_keys().collect::<Vec<_>>(), [listed]);
+    store.close().unwrap();
+    fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn an_update_keeps_the_folder_checks_saved_with_queued_messages() {
+    let store = store_in_temp("earlier-queue");
+    let path = store.path().to_owned();
+    let folder = location("/work/Book", "2050:5:9", Some(2050));
+    let checked = serde_json::to_string(&earlier_digest(&folder)).unwrap();
+    store
+        .conn
+        .execute_batch(&format!(
+            "INSERT INTO meta(key,value) VALUES ('queued_folder:checked','{checked}'),('queued_folder:unchecked','null');
+             UPDATE meta SET value='55' WHERE key='schema_version';"
+        ))
+        .unwrap();
+    store.close().unwrap();
+    let store = Store::open(&path, 2).unwrap();
+    let Some(crate::store::QueuedFolder::Checked(saved)) = store.queued_folder("checked").unwrap() else {
+        panic!("the queued message lost its folder check");
+    };
+    let matches = |identity| {
+        let now = location("/work/Book", identity, Some(2050));
+        saved.matches(&FolderFingerprint::checked(&[now]))
+    };
+    assert!(matches("2050:5:9"));
+    assert!(!matches("2050:5:10"));
+    assert!(store.queued_folder("unchecked").unwrap() == Some(crate::store::QueuedFolder::Unchecked));
+    store.close().unwrap();
+    fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn a_restored_folder_is_not_missing_when_the_project_already_lists_its_current_identity() {
+    let store = store_in_temp("restored-twice");
+    let path = store.path().to_owned();
+    let named = "fs-00000000000000a1:5:9";
+    let book = location("/work/Book", "41:5:9", None);
+    let project = store.open_project(&book, None).unwrap();
+    store
+        .conn
+        .execute(
+            "INSERT INTO project_folders(project,path,identity,main) VALUES (?1,'/work/Other',?2,0)",
+            [&project, named],
+        )
+        .unwrap();
+    store
+        .conn
+        .execute("UPDATE project_folders SET missing=1 WHERE path=?1", [&book.path])
+        .unwrap();
+    let request: RecoverProjectFolder = serde_json::from_value(serde_json::json!({
+        "project":project,"path":book.path,"identity":book.identity,"action":{"kind":"try-again"},
+    }))
+    .unwrap();
+    let recovered = RecoveredFolder {
+        folder: location(&book.path, named, Some(42)),
+        refreshed: Vec::new(),
+        enclosing: Vec::new(),
+        working: BTreeMap::new(),
+    };
+    store.recover_project_folder(&request, &recovered, &[], 2).unwrap();
+    let missing: bool = store
+        .conn
+        .query_row(
+            "SELECT missing FROM project_folders WHERE path=?1",
+            [&book.path],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(!missing);
+    store.close().unwrap();
+    fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn a_branch_is_reserved_once_while_its_source_folder_takes_its_current_identity() {
+    let store = store_in_temp("branch-reserved");
+    let path = store.path().to_owned();
+    let project = store
+        .open_project(&location("/work/Book", "41:5:9", None), None)
+        .unwrap();
+    let copy = |key: &str, identity: &str| {
+        let copy: ProjectCopy = serde_json::from_value(serde_json::json!({
+            "id":format!("copy-{key}"),"project":project,"key":key,"start":"current",
+            "source":{"path":"/work/Book","identity":identity},
+            "working":{"path":format!("/copies/{key}"),"identity":format!("1:2:{key}")},
+            "git":{"branch":"edition","revision":"a1"},
+            "created_at":4,"files":0,"bytes":0,"exclusions":[],
+        }))
+        .unwrap();
+        let request = CreateProjectCopy {
+            project: project.clone(),
+            key: key.into(),
+            folder: None,
+            start: copy.start.clone(),
+            branch: Some("edition".into()),
+            exclude: Vec::new(),
+        };
+        store.save_copy(&request, &copy)
+    };
+    copy("3", "41:5:9").unwrap();
+    store
+        .conn
+        .execute("UPDATE project_folders SET identity='fs-00000000000000a1:5:9'", [])
+        .unwrap();
+    let refused = copy("4", "fs-00000000000000a1:5:9").unwrap_err();
+    assert!(refused.message().contains("already uses this branch"), "{refused:?}");
+    store.close().unwrap();
+    fs::remove_dir_all(path.parent().unwrap()).unwrap();
 }

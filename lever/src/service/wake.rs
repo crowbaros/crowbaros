@@ -43,7 +43,7 @@ impl Service {
         let desktop_unlocked = self.take_fulcrum_input();
         self.pump_tree_bridge();
         let effects = self.process_waits();
-        if desktop_unlocked && self.any_keyring_locked() {
+        if desktop_unlocked && self.keyring_may_be_locked() {
             self.request_keyring_probe();
         }
         self.settle(effects)
@@ -63,7 +63,7 @@ impl Service {
     /// Takes Fulcrum's input as `take_fulcrum_input` does, and probes the
     /// keyrings when that input unlocked the desktop.
     fn take_fulcrum_input_on_wake(&mut self) {
-        if self.take_fulcrum_input() && self.any_keyring_locked() {
+        if self.take_fulcrum_input() && self.keyring_may_be_locked() {
             self.request_keyring_probe();
         }
     }

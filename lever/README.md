@@ -220,8 +220,25 @@ Harness instances are never passed on Lever's command line.
   instance's ID if it differs. Both run `agy acp --login` with the same
   folder as a turn. Lever can use an existing CLI sign-in. Starting a new
   sign-in through Lever has been checked up to the browser link.
-  **Installed** means Lever found the program. Antigravity checks sign-in
-  when it opens a session. If it asks for authentication, run the login
+  Lever asks `agy login --status` and reports `signed-in` or
+  `not-signed-in`, without the account's name. This status is for you to
+  see and never holds work back. Lever still starts threads, delegated tasks
+  and images, and a thread shows the CLI's own refusal. The CLI also says it
+  is not signed in when it cannot read the keyring. So Lever asks only while the
+  keyring is unlocked, and takes the answer only when the CLI reports no
+  other trouble. An older CLI without `--status`, a check longer than three
+  seconds or a failed one leaves the instance `ready`, shown as
+  **Installed**. The command reads
+  the CLI's usual folder, which can hold a different sign-in file or
+  settings from the instance's own. So an instance with its own folder is
+  never `not-signed-in`, and is `signed-in` only when neither folder holds a
+  sign-in file or picks a credential in `antigravity-cli/settings.json`.
+  Lever also leaves an instance `ready` when its `args` hold anything but
+  `acp`, `--stdio`, `--sandbox` and `--disable-telemetry`, since others can
+  pick another folder or sign-in. When an instance marked `not-signed-in`
+  opens a session or lists its Models, Lever asks the CLI again to correct
+  the status.
+  If a session asks for authentication, run the login
   command Lever shows for that instance or choose **Sign in** in Lever
   Settings. Refresh Models and retry the message in the same thread.
   See the [sign-in recovery checks](../docs/development/antigravity-sign-in-2026-12-12.md).
@@ -241,17 +258,61 @@ Harness instances are never passed on Lever's command line.
 - **Antigravity modes.** Lever shows only recognized modes from the
   session. Ask first maps to `default`, Accept edits to `accept-edits`,
   Auto to `auto` and Plan to `plan`. The CLI enforces its permission settings.
-  Auto can run shell commands without asking. In a live check, Accept
-  edits changed a file without asking and requested permission for a
-  shell command. For a command request Lever shows the full command line
-  when the CLI supplies it. A warning from the CLI appears with the choice
-  it applies to in the drawer and the terminal.
+  Auto runs shell commands without asking, in the CLI's terminal sandbox.
+  Accept edits changes files in the workspace without asking and requests
+  permission for a shell command. For a command request Lever shows the full
+  command line when the CLI supplies it. A warning from the CLI appears with
+  the choice it applies to in the drawer and the terminal.
   Lever waits for the selected mode before sending a prompt. A separate
   session for writing a title must report Ask first or Lever keeps the
-  existing title. New threads inherit Ask first when the global default
-  is Full access. Plan alone gives no OS guarantee of read-only access. See the
+  existing title. Plan alone gives no OS guarantee of read-only access. See the
   [ACP compatibility checks](../docs/development/antigravity-acp-2026-12-11.md)
   and [signed-in checks](../docs/development/antigravity-authenticated-2026-12-12.md).
+- **Antigravity Full access.** The CLI reports no such mode, so Lever
+  provides it. The session runs in `accept-edits`, and Lever answers each of
+  the thread's requests with the CLI's one-time choice. It never picks an
+  "always" choice. A request with no one-time choice, a question from the
+  Agent and the CLI's own image generator still wait for the person. Lever's
+  `generate_image` runs directly, as Full access does elsewhere, and keeps its
+  own checks. Acts as root still ask, and Shares are still required.
+  Each thread keeps its own mode, and a new one follows the default. Lever
+  answers only while the saved mode and the mode the CLI confirmed are both
+  Full access and no change of mode or move is pending. A request that arrives
+  while a turn still sets its session, Model, effort or mode waits for the
+  person. A change of mode decides the next request. It never answers one that is
+  already waiting for the person. If the CLI leaves `accept-edits` by itself,
+  the thread takes the mode the CLI reports, or Ask first when Lever does not
+  recognize it, until the person chooses Full access again. If that happens
+  while a move is pending, the destination keeps its chosen mode, and
+  cancelling the move returns to the mode the CLI reported.
+  Full access also answers a request that an `ask` rule for a command or a file
+  in the CLI's own settings raises. A `deny` rule there still applies and makes
+  no request, except one for `mcp(crowbar/...)`, which does not match Lever's
+  server. See Crowbar tools in Antigravity below. Commands run outside
+  the terminal sandbox unless `--sandbox` is in the launch arguments or the
+  CLI's settings turn it on. With the sandbox on, Lever still allows a command
+  that asks to run outside it. See the
+  [Full access checks](../docs/development/antigravity-full-access-2026-12-23.md).
+- **Crowbar tools in Antigravity.** In Ask first, Accept edits and Auto,
+  Lever answers the CLI's request for a Crowbar tool that only reads or that
+  Fulcrum guards, as it does for Claude Code. Any other Crowbar tool asks, and
+  the request shows its arguments. In Plan they all ask.
+  The CLI lets another server in its settings take the name `crowbar`.
+  Lever therefore names its own `crowbar_` with a suffix for the thread and
+  recognizes only that name. The CLI's rules for `mcp(crowbar/...)` do not
+  match it, and no wildcard for part of the name does. Lever therefore reads
+  the `deny` and `ask` rules in the config folder's
+  `antigravity-cli/settings.json`. When one for `crowbar` or for every server
+  (`mcp(*)`) names a tool, Lever leaves every request for that tool to the
+  person, in Full access too. With no such file there are no rules to follow.
+  If the file is there and Lever cannot read it, every Crowbar tool waits for
+  the person.
+  Lever reads no other rules. The CLI's `/permissions` can also save one in
+  its shared `config/config.json` or in a project. A rule for `crowbar` saved
+  there has no effect: the CLI no longer matches it to Lever's server, and
+  Lever does not see it. Rules for `mcp(*)` do match Lever's server. `deny`
+  stops every MCP tool, `ask` in `settings.json` makes every Crowbar tool wait
+  for the person, and `allow` lets the CLI run them all with no request.
 - **Antigravity questions.** The drawer and terminal can answer the CLI's
   ordinary `ask_question` forms. Pick one or more choices as offered, type
   a different answer or skip the whole request. Stop withdraws the question.
@@ -339,14 +400,17 @@ Harness instances are never passed on Lever's command line.
   and reports why in `settings_error` on `status` and `instances`.
 - **Instance states.** Lever probes instances at startup, after file changes,
   and on `check-instances`, reporting `off`, `not-installed`, `not-signed-in`,
-  `signed-in`, `ready` (for Antigravity and generic ACP commands), `locked`, or
-  `unsupported-version` (with the observed version). Each instance also says
-  whether its program was found (`installed`), an instance that is `off`
-  included, so Lever Settings can offer to install it. A program installed
-  at a terminal shows at the next look and switches nothing on. A Claude
-  Code instance whose `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, or
-  `CLAUDE_CODE_OAUTH_TOKEN` is set in the keyring is `signed-in`, though
-  Lever's probe runs without the value.
+  `signed-in`, `ready` (for generic ACP commands, and Antigravity while its
+  sign-in is not known), `locked`, or `unsupported-version` (with the
+  observed version). It probes the instances side by side and sends each
+  result to subscribers as it arrives, so a slow one does not put off the
+  others. The reply to `instances` or `check-instances` waits for them all.
+  Each instance also says whether its program was found (`installed`), an
+  instance that is `off` included, so Lever Settings can offer to install
+  it. A program installed at a terminal shows at the next look and switches
+  nothing on. A Claude Code instance whose `ANTHROPIC_API_KEY`,
+  `ANTHROPIC_AUTH_TOKEN`, or `CLAUDE_CODE_OAUTH_TOKEN` is set in the keyring
+  is `signed-in`, though Lever's probe runs without the value.
 - **Sensitive environment variables in the keyring.** An instance's
   `sensitive_env` array in `lever.json` lists variable names alone; their
   values live in the person's keyring through the Freedesktop Secret Service
@@ -360,6 +424,8 @@ Harness instances are never passed on Lever's command line.
   with `locked`. Lever watches the session bus for `org.freedesktop.secrets`
   ownership and collection lock changes (and Fulcrum desktop unlocks) so a
   locked instance recovers automatically at unlock without restarting Lever.
+  At that unlock Lever also asks Antigravity for its sign-in, which it had
+  left alone while the keyring was locked.
   Removing a sensitive variable, removing an instance, or resetting a built-in
   instance removes its values from the keyring.
 - **Per-thread instance, moves, and refusals.** Each thread records its target
@@ -1055,7 +1121,8 @@ ACP today:
 - **Lever tools over MCP (stdio, no network port).** On every thread session
   Lever starts or loads (and never on probe sessions), Lever gives the ACP
   harness one Model Context Protocol (MCP) server named `crowbar` as a stdio
-  command: `crowbar-lever mcp-bridge`. The bridge opens no network port; it
+  command: `crowbar-lever mcp-bridge`. For Antigravity the name ends in a
+  suffix for the thread. The bridge opens no network port; it
   speaks JSON-RPC 2.0 on standard input and output and forwards tool calls over
   Lever's private Unix domain socket (`<state>/tools.sock`, falling back to a
   unique unoccupied private socket in `<state>` or beside `--person-socket`
@@ -2888,8 +2955,9 @@ against the current ordinary thread and the latest folder and Model
 checks. A stale selection, ambiguous project, pending move or missing
 confirmation of access prevents the start. Codex must confirm access for
 this session in this folder. The parent’s mode must allow a read-only
-session without sandbox requests. For the other supported harnesses,
-Lever can verify this only when the parent has Full access. A refusal
+session without sandbox requests. For OpenCode and Claude Code,
+Lever can verify this only when the parent has Full access. Antigravity's
+own rules and sandbox can limit its Full access, so it does not qualify. A refusal
 explains which check failed. You can ask in the parent instead and keep
 its current access.
 
@@ -3121,7 +3189,8 @@ on the person socket.
 {"reply":"desktop-accepted","thread":"t-01a2b3c4d5e6","turn":1,"key":"sum","group":"group-c","task":"task-c","child":"t-abcdef012347"}
 ```
 
-The parent needs confirmed Full access in the same folder. A plain
+The parent needs confirmed Full access in the same folder. Antigravity's
+Full access does not qualify, so do the work in that thread. A plain
 folder works. The usual [delegation limits](#review), account, Model,
 effort and project checks apply. The child must use Codex with verified
 read-only commands, disabled helpers and only Lever’s restricted Crowbar
@@ -3391,13 +3460,13 @@ An unsuccessful check sends no assignment text to the new session.
 
 Lever checks the receiving harness’s main session, the actual project
 folder and access that covers the children. Lever compares the folder’s
-device and inode, plus its creation time when the file system supplies
-one. A mismatch withholds assignments and results. Without a distinct
-creation time, Lever cannot detect a deleted directory whose replacement
-gets the same inode on the same device. An independent child keeps its
-assignment’s folder check after its former parent is deleted. The parent
-keeps its folder until the last report is settled, even when only an
-independent child still owes a result.
+[identity](#folder-identity). A mismatch withholds assignments and
+results. Without a distinct creation time, Lever cannot detect a deleted
+directory whose replacement gets the same inode on the same filesystem.
+An independent child keeps its assignment’s folder check after its
+former parent is deleted. The parent keeps its folder until the last
+report is settled, even when only an independent child still owes a
+result.
 
 Each session confirms its own access. After upgrading an older store,
 send the parent a message so its session can confirm access before you
@@ -3726,6 +3795,7 @@ uses a saved confirmation only for the session, harness instance and
 folder that confirmed it. Choosing a mode or cancelling a failed move
 cannot transfer another session's confirmation. For a harness
 with named modes alone, only Full access passes this comparison.
+Antigravity's does not, since the CLI can still limit the session.
 An `available` entry offers only Models and efforts the adapter can check
 for a review. See the checks for
 [Codex](../docs/development/lever-codex-review-2026-12-13.md),
@@ -4678,6 +4748,58 @@ destination needs its own [grant](#list-projects-and-update-project).
 A setup failure keeps the copy and reports how to retry. Copy creation
 alone never invokes this operation. The action controls in the drawer
 and Settings remain separate work.
+
+#### Folder identity
+
+Each saved folder has an identity, a text that clients keep and send back
+as it is. It joins the filesystem, the inode and, where the filesystem
+keeps one, the creation time in nanoseconds with colons. Compare two with
+`same_folder` in [`crowbar-protocol`](../libs/crowbar-protocol/README.md),
+never as text.
+
+A disk filesystem such as ext4 is named by its device number. A filesystem
+without a device of its own, such as Btrfs, gets a new number at each
+mount, so `fs-` and its filesystem ID name it. A Btrfs project keeps its
+place in the list when a restart changes that number. A snapshot has
+another filesystem ID and is a different folder. Where such a filesystem
+reports no ID, as many network filesystems do, the device number stays in
+use and a new mount can still need **Change folder**.
+
+Lever saved the device number for every folder before schema version 56.
+Such an identity still names its folder when the inode and creation time
+match and neither filesystem has a device of its own. The first check of a
+listed project's folder saves the current form. A removed project keeps the
+earlier form, which also matches a snapshot of its folder. When the person
+opens such a snapshot, Lever first checks the removed project's own folder. If
+that is still in place, Lever saves its current form and the snapshot becomes a
+project of its own. If it is gone, Lever refuses the snapshot, since it can't
+tell a snapshot from the folder moved there. An identity with no creation time,
+or in a form Lever doesn't know, matches only the same text.
+
+Queued messages, launches, forks, cached model catalogs and moves out of
+**No project** also keep a fingerprint of the working folder and every folder
+that encloses it. The working folder counts by its full identity. An enclosing
+folder with a filesystem ID and a creation time counts by its path, inode and
+creation time alone.
+
+Restoring a system snapshot gives the system's folders another filesystem ID
+with the same inodes and creation times. Threads, copies and queued messages in
+a folder the snapshot didn't cover, such as one in a separate home subvolume,
+carry on. A project stored inside the restored subvolume is a different folder
+now, since its contents may have changed. It leaves the list until the person
+chooses **Change folder** and picks it again.
+
+A fingerprint saved before version 56 still matches while each device number is
+unchanged. If one of those folders now has a filesystem ID and the fingerprint
+differs, Lever checks the working folder's identity saved with the same launch,
+fork or copy instead. Lever never checks the project's current folder in its
+place, since the project may have changed folder after the fingerprint was
+saved. A queued message has no identity of its own, so it stays queued until
+the person takes it back and sends it again. A cached model catalog has none
+either. Until the catalog loads again, a wait keeps its event and a task result
+is held for the person to [return](#recover-tasks). Other work with no such
+identity is refused, as is any mismatch on disk filesystems alone.
+
 #### `move-to-project`
 
 The person or drawer can move an idle thread. Review the old and new

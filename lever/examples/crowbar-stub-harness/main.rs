@@ -67,7 +67,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::Duration;
-use steps::{McpCallSpec, ask, emit_step, run_mcp_call};
+use steps::{AgyCallSpec, McpCallSpec, ask, emit_step, run_agy_call, run_mcp_call};
 use subagent::run_subagent_step;
 
 struct Options {
@@ -1145,6 +1145,22 @@ fn run(options: Options) -> Result<(), String> {
                     })
                     .collect();
                 let mut subagent_titles: HashMap<String, String> = HashMap::new();
+                let change_mode = |mode: &String| {
+                    let sid = session_id.0.as_ref().to_string();
+                    session_modes.lock().unwrap().insert(sid, mode.clone());
+                    let opts = build_config_options(
+                        script_models.as_deref(),
+                        model.as_deref(),
+                        &modes,
+                        Some(mode),
+                        effort.as_deref(),
+                    )
+                    .unwrap_or_default();
+                    writer.send_update(
+                        &session_id,
+                        SessionUpdate::ConfigOptionUpdate(ConfigOptionUpdate::new(opts)),
+                    );
+                };
                 for step in &steps {
                     if heard.is_cancelled() {
                         was_cancelled = true;
@@ -1240,22 +1256,46 @@ fn run(options: Options) -> Result<(), String> {
                                 break;
                             }
                         },
-                        Step::ModeChange { mode } => {
-                            let sid = session_id.0.as_ref().to_string();
-                            session_modes.lock().unwrap().insert(sid, mode.clone());
-                            let opts = build_config_options(
-                                script_models.as_deref(),
-                                model.as_deref(),
-                                &modes,
-                                Some(mode),
-                                effort.as_deref(),
-                            )
-                            .unwrap_or_default();
-                            writer.send_update(
+                        Step::AgyCall(step) => {
+                            let mode_after = step.mode_after.as_ref().map(|mode| {
+                                session_modes.lock().unwrap().insert(sid_key.clone(), mode.clone());
+                                let options = build_config_options(
+                                    script_models.as_deref(),
+                                    model.as_deref(),
+                                    &modes,
+                                    Some(mode),
+                                    effort.as_deref(),
+                                )
+                                .unwrap_or_default();
+                                json!({
+                                    "jsonrpc": "2.0", "method": CLIENT_METHOD_NAMES.session_update,
+                                    "params": {
+                                        "sessionId": sid_key,
+                                        "update": SessionUpdate::ConfigOptionUpdate(ConfigOptionUpdate::new(options))
+                                    }
+                                })
+                            });
+                            let servers = session_mcps_ref
+                                .lock()
+                                .unwrap()
+                                .get(&sid_key)
+                                .cloned()
+                                .unwrap_or_default();
+                            let asked = run_agy_call(
+                                &writer,
                                 &session_id,
-                                SessionUpdate::ConfigOptionUpdate(ConfigOptionUpdate::new(opts)),
+                                &session_cwd,
+                                &asking,
+                                heard,
+                                &servers,
+                                AgyCallSpec { step, mode_after },
                             );
+                            if asked == Asked::Ended {
+                                was_cancelled = true;
+                                break;
+                            }
                         }
+                        Step::ModeChange { mode } => change_mode(mode),
                         _ => {
                             if emit_step(&writer, &session_id, step, Some(heard), model.as_deref()) {
                                 was_cancelled = true;
@@ -1368,6 +1408,7 @@ fn run(options: Options) -> Result<(), String> {
                                 step,
                             );
                         }
+                        Step::ModeChange { mode } => change_mode(mode),
                         _ => {
                             let _ = emit_step(&writer, &session_id, step, None, model.as_deref());
                         }

@@ -94,7 +94,9 @@ report the supplied v4 roles. The reader leaves scripts and app settings alone.
 with Theme Studio. Use `crowbar theme drafts --json` to read the ID and
 revision for the next edit or catalog save. `crowbar theme drafts
 --colors ID --json` shows the [role values, links and correction preview](../README.md#inspect-and-edit-the-palette).
-Pass one color operation to `theme edit` with the reviewed revision.
+Pass one color operation to `theme edit` with the reviewed revision, or
+repeat `--color ROLE=#rrggbb` to set several roles at once. `theme create`
+takes the same flag. Both report the contrast pairs below target.
 Creating a companion or correcting colors affects only the draft.
 [Generate a wallpaper](../README.md#generate-a-wallpaper) with
 `theme edit ID --expected-revision N --generate landscape --seed 37`.

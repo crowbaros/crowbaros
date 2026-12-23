@@ -252,6 +252,7 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   ```
 - **[Give a desktop task](../README.md#desktop).** Choose a parent with
   confirmed Full access and an eligible Codex instance, Model and effort.
+  Antigravity's Full access does not qualify.
   `reviewers` shows read-only choices. Lever checks desktop eligibility
   separately when you give the task.
 

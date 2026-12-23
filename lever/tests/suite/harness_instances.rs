@@ -2,6 +2,7 @@
 //! live watching, probing, multi-instance concurrency, refusals, and restart
 //! persistence (issue #628).
 
+mod full_access;
 mod unanswered;
 mod workers;
 
@@ -2757,7 +2758,7 @@ fn antigravity_uses_its_profile_and_translates_modes_in_both_directions() {
             .iter()
             .map(|m| m["id"].as_str().unwrap())
             .collect::<Vec<_>>(),
-        ["ask-first", "accept-edits", "auto", "plan"]
+        ["ask-first", "accept-edits", "auto", "plan", "full-access"]
     );
     let sent = ask_lever(
         &mut peer,
@@ -2769,7 +2770,16 @@ fn antigravity_uses_its_profile_and_translates_modes_in_both_directions() {
     assert_eq!(text_of(&events), "Hello.", "{events:?}");
     let changed = ask_lever(&mut peer, json!({"op":"set-mode","thread":thread,"mode":"ask-first"}));
     assert_eq!(changed["reply"], "mode-set", "{changed}");
-    assert_eq!(stub_modes_set(&log), ["plan", "default"]);
+    for (mode, reported) in [("full-access", "accept-edits"), ("accept-edits", "accept-edits")] {
+        let changed = ask_lever(&mut peer, json!({"op":"set-mode","thread":thread,"mode":mode}));
+        assert_eq!(changed["reply"], "mode-set", "{changed}");
+        assert_eq!(resume(&mut peer, thread)["mode"], mode);
+        assert_eq!(stub_modes_set(&log).last().unwrap(), reported);
+    }
+    assert_eq!(
+        stub_modes_set(&log),
+        ["plan", "default", "accept-edits", "accept-edits"]
+    );
     assert_eq!(stub_config_set(&log, "effort"), ["high"]);
     let status = ask_lever(&mut peer, json!({"op":"check-instances", "id":"work"}));
     let work = find_instance(&status, "work");
@@ -2899,39 +2909,31 @@ fn antigravity_ask_first_goes_directly_to_one_private_request() {
 }
 
 #[test]
-fn antigravity_uses_ask_first_when_the_global_default_is_full_access() {
+fn a_full_access_default_applies_to_new_antigravity_threads() {
     let dir = TempDir::new();
     let script = write_script(
         &dir.0,
         &json!({
-            "modes": true, "mode_values": ["default", "plan"],
+            "modes": true, "mode_values": ["default", "accept-edits", "auto", "plan"],
             "models": [{"id": "one", "name": "One"}],
-            "turns": [{"steps": [{"kind": "text", "text": "Hello."}]}]
+            "turns": [{"steps": [{"kind": "text", "text": "Hello."}]}, {"steps": [{"kind": "text", "text": "Again."}]}]
         }),
     );
     let mut lever = start_antigravity_stub(&dir, &script);
     let mut peer = handshake(&lever.person);
-    let unsupported = ask_lever(
-        &mut peer,
-        json!({"op":"send","instance":"work","mode":"full-access","text":"refuse before launch"}),
-    );
-    assert_eq!(unsupported["code"], "invalid-mode", "{unsupported}");
-    let saved = ask_lever(
-        &mut peer,
-        json!({"op":"set-new-thread","new_thread":{"mode":"full-access"}}),
-    );
-    assert_eq!(saved["reply"], "new-thread", "{saved}");
-    let sent = ask_lever(&mut peer, json!({"op":"send","instance":"work","text":"hello"}));
-    assert_eq!(sent["reply"], "sent", "{sent}");
-    let thread = sent["thread"].as_str().unwrap();
-    let events = turn_events(&mut peer, thread, 1);
-    assert_eq!(text_of(&events), "Hello.", "{events:?}");
-    assert_eq!(resume(&mut peer, thread)["mode"], "ask-first");
-    let refused = ask_lever(
-        &mut peer,
-        json!({"op":"set-new-thread","new_thread":{"instance":"work","mode":"full-access"}}),
-    );
-    assert_eq!(refused["code"], "invalid-mode", "{refused}");
+    for new_thread in [
+        json!({"mode":"full-access"}),
+        json!({"instance":"work","mode":"full-access"}),
+    ] {
+        let saved = ask_lever(&mut peer, json!({"op":"set-new-thread","new_thread":new_thread}));
+        assert_eq!(saved["reply"], "new-thread", "{saved}");
+        let sent = ask_lever(&mut peer, json!({"op":"send","instance":"work","text":"hello"}));
+        assert_eq!(sent["reply"], "sent", "{sent}");
+        let thread = sent["thread"].as_str().unwrap();
+        let events = turn_events(&mut peer, thread, 1);
+        assert_eq!(events.last().unwrap()["event"], "done", "{events:?}");
+        assert_eq!(resume(&mut peer, thread)["mode"], "full-access");
+    }
     lever.signal(libc::SIGTERM);
     assert_eq!(lever.wait().code(), Some(0));
 }

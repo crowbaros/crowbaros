@@ -446,10 +446,7 @@ mod tests {
             let defaults = NewThreadStart::default();
             assert!(!defaults.permits_project_mode(Some(&inst), None, "full-access"));
             assert!(defaults.permits_project_mode(Some(&inst), None, "ask-first"));
-            assert_eq!(
-                full_access_settings.permits_project_mode(Some(&inst), None, "full-access"),
-                kind != HarnessKind::Antigravity
-            );
+            assert!(full_access_settings.permits_project_mode(Some(&inst), None, "full-access"));
             assert!(full_access_settings.permits_project_mode(Some(&inst), None, "ask-first"));
         }
     }

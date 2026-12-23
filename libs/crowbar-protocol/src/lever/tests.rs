@@ -962,6 +962,28 @@ fn each_harness_kind_names_the_program_it_starts_by_default() {
 }
 
 #[test]
+fn only_a_harness_whose_sign_in_is_tracked_can_be_refused_work_for_not_being_signed_in() {
+    for kind in HarnessKind::ALL {
+        for state in [
+            InstanceState::Off,
+            InstanceState::NotInstalled,
+            InstanceState::NotSignedIn,
+            InstanceState::SignedIn,
+            InstanceState::Ready,
+            InstanceState::Locked,
+            InstanceState::UnsupportedVersion,
+        ] {
+            let expected = if state == InstanceState::NotSignedIn && !kind.tracks_signin() {
+                InstanceState::Ready
+            } else {
+                state
+            };
+            assert_eq!(state.for_work(kind), expected, "{kind:?} {state:?}");
+        }
+    }
+}
+
+#[test]
 fn harness_kind_static_facts_and_word_parsing() {
     assert_eq!(
         HarnessKind::ALL,

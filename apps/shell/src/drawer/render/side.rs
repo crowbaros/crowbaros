@@ -91,6 +91,7 @@ impl AgentSurface {
     pub(super) fn side_details(
         &self,
         controller: &AgentRenderSnapshot,
+        column: f32,
         beside: bool,
         p: Palette,
         cx: &mut Context<Self>,
@@ -108,8 +109,7 @@ impl AgentSurface {
         }
         let enabled = state.connected() && !state.is_busy() && !controller.project.saving;
         let mut panel = div()
-            .w_full()
-            .max_w(px(style::COLUMN_MAX))
+            .w(px(column))
             .mx_auto()
             .flex_none()
             .px(px(style::GUTTER))

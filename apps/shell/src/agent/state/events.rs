@@ -1299,7 +1299,10 @@ impl AgentState {
                 let other_instance_ready = self.instances.iter().any(|i| {
                     i.config.enabled
                         && Some(i.config.id.as_str()) != self.offer_instance.as_deref()
-                        && matches!(i.state, InstanceState::Ready | InstanceState::SignedIn)
+                        && matches!(
+                            i.state.for_work(i.config.kind),
+                            InstanceState::Ready | InstanceState::SignedIn
+                        )
                 }) || self.instance_offers.iter().any(|(id, cached)| {
                     Some(id.as_str()) != self.offer_instance.as_deref() && !cached.models.is_empty()
                 });

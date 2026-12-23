@@ -639,7 +639,7 @@ impl Service {
         match self.recorded().queued_folder(queued) {
             Ok(None) => true,
             Ok(Some(QueuedFolder::Checked(saved))) => {
-                folders.is_some_and(|checked| FolderFingerprint::checked(checked) == saved)
+                folders.is_some_and(|checked| saved.matches(&FolderFingerprint::checked(checked)))
             }
             Ok(Some(QueuedFolder::Unchecked)) => match folders {
                 Some(checked) => self.outside_projects(checked).unwrap_or(false),
@@ -2856,7 +2856,7 @@ impl Service {
             request
                 .catalog_folder
                 .or_else(|| self.session_catalog_folder(tid))
-                .map_or(QueuedFolder::Unchecked, QueuedFolder::Checked)
+                .map_or(QueuedFolder::Unchecked, |folder| QueuedFolder::Checked(folder.saved()))
         });
         let wanted = Wanted {
             mode: parsed.requested_mode,
@@ -3283,7 +3283,9 @@ impl Service {
         }
         let input = PendingTurnInput {
             request,
-            catalog_folder: request.catalog_folder.map(QueuedFolder::Checked),
+            catalog_folder: request
+                .catalog_folder
+                .map(|folder| QueuedFolder::Checked(folder.saved())),
             thread_id,
             meta,
             text: &request.text,
@@ -4296,7 +4298,7 @@ impl Service {
         if harness_start.is_ok() {
             let folder = launch
                 .as_ref()
-                .map(|start| start.fingerprint)
+                .and_then(|start| start.fingerprint)
                 .or(request.catalog_folder);
             self.note_starting_session_folder(&target.thread_id, folder);
         }
