@@ -2841,6 +2841,28 @@ fn a_project_link_never_falls_through_to_a_namesake_or_a_late_folder_reply() {
 }
 
 #[test]
+fn a_saved_switch_is_said_to_stay_off_only_once_the_model_is_known_to_lack_it() {
+    use crowbar_protocol::lever::{ModelInfo, Offer};
+    let said = |offer: Option<&Offer>| {
+        let shown = models::switches_to_show(offer, Some("writer"), &[("deep".to_owned(), true)].into());
+        assert_eq!(shown.len(), 1);
+        shown[0].description.clone()
+    };
+    let mut offer = Offer {
+        supported: true,
+        ..Default::default()
+    };
+    for unread in [None, Some(&offer)] {
+        assert!(said(unread).contains("has not read"), "{}", said(unread));
+    }
+    offer.models.push(ModelInfo {
+        id: "writer".into(),
+        ..Default::default()
+    });
+    assert!(said(Some(&offer)).contains("stays off"));
+}
+
+#[test]
 fn a_projects_switches_go_before_lever_settings_and_leave_with_their_model() {
     use crowbar_protocol::lever::{StartSource, SwitchInfo};
     use projects::{Field, Projects};

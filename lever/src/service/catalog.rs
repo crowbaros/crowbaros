@@ -1209,32 +1209,51 @@ impl Service {
         instance: Option<&str>,
         cwd: &str,
         model: Option<&str>,
+        held: &Switches,
         switches: &Switches,
     ) -> Result<(), RequestOutcome> {
         let offers = instance.and_then(|id| self.switch_offers(id, cwd, model));
-        for (id, _) in switches.iter().filter(|(_, on)| **on) {
-            let message = match offers {
-                Some(offers) if offers.iter().any(|offer| offer.id == *id) => continue,
-                Some(_) => format!("This thread's Model does not offer the switch {id}."),
-                None => format!("Lever has not read whether this Model offers the switch {id}. List its Models first."),
+        let known = instance.is_some_and(|id| offers.is_some() || self.turns_on_switch(id).is_none());
+        let offers = offers.unwrap_or_default();
+        for (id, on) in switches {
+            if offers.iter().any(|offer| offer.id == *id) || (!on && held.contains_key(id)) {
+                continue;
+            }
+            let message = if known {
+                let ids: Vec<_> = offers.iter().map(|offer| offer.id.as_str()).collect();
+                let others = if ids.is_empty() {
+                    "It has none.".to_owned()
+                } else {
+                    format!("It has {}.", ids.join(" and "))
+                };
+                format!("This thread's Model does not offer the switch {id}. {others}")
+            } else {
+                format!(
+                    "Lever has not read whether this Model offers the switch {id}. It reads that when it lists the harness's Models or runs a turn on this one."
+                )
             };
             return Err(error_outcome(ErrorCode::InvalidSwitch, &message));
         }
         Ok(())
     }
 
-    pub(super) fn turns_on_a_switch(&self, instance: &str, cwd: &str, model: Option<&str>, text: &str) -> bool {
-        let words: Vec<_> = text.split_whitespace().collect();
-        text.trim_start().starts_with('/')
-            && words.last() != Some(&"off")
-            && self.switch_offers(instance, cwd, model).is_some_and(|offers| {
-                offers.iter().any(|offer| {
-                    words
-                        .iter()
-                        .take(2)
-                        .any(|word| word.trim_start_matches('/') == offer.id)
-                })
-            })
+    fn turns_on_switch(&self, instance: &str) -> Option<fn(&str) -> bool> {
+        factory::describe(self.instance_config(instance)?.kind).turns_on_switch
+    }
+
+    pub(super) fn turns_on_a_switch(&self, instance: &str, text: &str) -> bool {
+        self.turns_on_switch(instance).is_some_and(|turns_on| turns_on(text))
+    }
+
+    pub(super) fn switches_on(&self, meta: &ThreadMeta) -> Vec<String> {
+        let instance = self.resolve_thread_instance(meta);
+        let offers = instance.and_then(|id| self.switch_offers(&id, &meta.cwd, meta.model.as_deref()));
+        let named = |id: &String| {
+            let offer = offers.into_iter().flatten().find(|offer| offer.id == *id);
+            offer.map_or(id.as_str(), SwitchInfo::label).to_owned()
+        };
+        let on = meta.switches.iter().filter(|(_, on)| **on);
+        on.map(|(id, _)| named(id)).collect()
     }
 
     pub(super) fn handle_set_switch(
@@ -1255,7 +1274,13 @@ impl Service {
         };
         let instance = self.resolve_thread_instance(&meta);
         let change = Switches::from([(switch.to_string(), on)]);
-        if let Err(outcome) = self.check_switches(instance.as_deref(), &meta.cwd, meta.model.as_deref(), &change) {
+        if let Err(outcome) = self.check_switches(
+            instance.as_deref(),
+            &meta.cwd,
+            meta.model.as_deref(),
+            &meta.switches,
+            &change,
+        ) {
             return outcome;
         }
         let mut switches = meta.switches;
@@ -1450,9 +1475,8 @@ impl Service {
         let Ok(Some(meta)) = self.recorded().meta(thread_id) else {
             return Vec::new();
         };
-        let asked = self.recorded().switches_asked(thread_id);
-        for (id, on) in &mut switches {
-            *on = asked.get(id).copied().unwrap_or(*on);
+        if let Some(asked) = self.recorded().switches_asked(thread_id) {
+            switches = harness::with_switches(switches, asked);
         }
         switches.retain(|id, on| *on || meta.switches.contains_key(id));
         self.save_switches(thread_id, &switches, log)

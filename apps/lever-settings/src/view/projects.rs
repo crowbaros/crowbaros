@@ -251,11 +251,7 @@ fn switch_preference(
     } else {
         source.label()
     };
-    let description = if offered.description.is_empty() {
-        format!("{source}. This Model does not list it, so it stays off.")
-    } else {
-        format!("{source}. {}", offered.description)
-    };
+    let description = format!("{source}. {}", offered.description);
     let choices = open.then(|| {
         let mut list = dropdown_box();
         for (option, name, value) in [

@@ -1239,14 +1239,7 @@ fn lever_speaks_every_message_documented_in_readme() {
     while !seen_replies.contains_key("effort-set") {
         record(read_frame(&mut peer).unwrap(), &mut seen_replies, &mut seen_events);
     }
-    write_frame(
-        &mut peer,
-        &json!({ "op": "set-switch", "thread": thread_id, "switch": "fast", "on": false }),
-    )
-    .unwrap();
-    while !seen_replies.contains_key("switches-set") {
-        record(read_frame(&mut peer).unwrap(), &mut seen_replies, &mut seen_events);
-    }
+    record(crate::switches::turned_on(), &mut seen_replies, &mut seen_events);
     write_frame(
         &mut peer,
         &json!({ "op": "set-model", "thread": thread_id, "model": "stub/stub-2" }),

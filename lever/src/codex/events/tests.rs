@@ -1041,7 +1041,7 @@ fn pre_fork_reply_access_violation_awaits_fork_reply_then_checks_and_archives() 
     codex.receive(Frame {
         id: None,
         method: Some("thread/settings/updated".into()),
-        params: json!({"threadId": "fork-early", "threadSettings": {"model": "other", "reasoningEffort": "high"}}),
+        params: json!({"threadId": "fork-early", "threadSettings": {"model": "other", "effort": "high"}}),
         result: Value::Null,
         error: None,
     });

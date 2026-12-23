@@ -48,6 +48,38 @@ impl ProjectStart {
     }
 }
 
+macro_rules! sent_with_switches_beside {
+    ($module:ident, $start:tt, $switches:tt) => {
+        pub(super) mod $module {
+            use super::{ProjectStart, Switches};
+            use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+            #[derive(Serialize, Deserialize)]
+            struct Sent {
+                #[serde(rename = $start, default, skip_serializing_if = "ProjectStart::is_empty")]
+                start: ProjectStart,
+                #[serde(rename = $switches, default, skip_serializing_if = "Switches::is_empty")]
+                switches: Switches,
+            }
+
+            pub(in super::super) fn serialize<S: Serializer>(start: &ProjectStart, to: S) -> Result<S::Ok, S::Error> {
+                let mut start = start.clone();
+                let switches = std::mem::take(&mut start.switches);
+                Sent { start, switches }.serialize(to)
+            }
+
+            pub(in super::super) fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<ProjectStart, D::Error> {
+                let Sent { mut start, switches } = Sent::deserialize(from)?;
+                start.switches.extend(switches);
+                Ok(start)
+            }
+        }
+    };
+}
+
+sent_with_switches_beside!(summary_start, "start", "start_switches");
+sent_with_switches_beside!(offer_start, "project_start", "project_start_switches");
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SetProjectStart {
@@ -266,6 +298,7 @@ pub fn project_settings_id(page: &str) -> Option<&str> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::{ProjectSummary, Reply};
     use super::*;
     use proptest::prelude::*;
 
@@ -385,6 +418,52 @@ mod tests {
             let older = serde_json::from_value::<NewThreadStart>(saved).unwrap();
             prop_assert_eq!(older, NewThreadStart { switches: Switches::new(), ..start });
         }
+    }
+
+    #[test]
+    fn a_client_from_before_switches_still_reads_projects_and_models_that_have_them() {
+        #[derive(Default, Deserialize)]
+        #[serde(default, deny_unknown_fields)]
+        struct OlderStart {
+            instance: Option<String>,
+            model: Option<String>,
+            effort: Option<String>,
+            mode: Option<String>,
+        }
+        #[derive(Deserialize)]
+        struct OlderProject {
+            start: OlderStart,
+        }
+        #[derive(Deserialize)]
+        struct OlderModels {
+            project_start: OlderStart,
+        }
+        let start = ProjectStart {
+            model: Some("writer".into()),
+            switches: [("fast".to_owned(), true)].into(),
+            ..Default::default()
+        };
+        let summary: ProjectSummary =
+            serde_json::from_value(serde_json::json!({"id":"p","name":"Book","primary":"/b"})).unwrap();
+        assert!(summary.start.is_empty());
+        let summary = ProjectSummary {
+            start: start.clone(),
+            ..summary
+        };
+        let sent = serde_json::to_value(&summary).unwrap();
+        assert_eq!(serde_json::from_value::<ProjectSummary>(sent.clone()).unwrap(), summary);
+        let older = serde_json::from_value::<OlderProject>(sent).unwrap().start;
+        assert_eq!(older.model.as_deref(), Some("writer"));
+        assert!(older.instance.is_none() && older.effort.is_none() && older.mode.is_none());
+
+        let models = Reply::Models {
+            offer: Offer::default(),
+            project_start: start,
+        };
+        let sent = serde_json::to_value(&models).unwrap();
+        assert_eq!(serde_json::from_value::<Reply>(sent.clone()).unwrap(), models);
+        let older = serde_json::from_value::<OlderModels>(sent).unwrap().project_start;
+        assert_eq!(older.model.as_deref(), Some("writer"));
     }
 
     #[test]

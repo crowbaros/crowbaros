@@ -504,6 +504,12 @@ impl Extras {
     }
 }
 
+pub(super) fn turns_on_switch(text: &str) -> bool {
+    let text = text.to_lowercase();
+    let mut words = text.split_whitespace();
+    words.next() == Some("/fast") && !words.eq(["off"])
+}
+
 fn toggle(arg: &str, current: bool, command: &str) -> Result<bool, String> {
     match arg {
         "" => Ok(!current),
@@ -678,6 +684,16 @@ mod tests {
         assert!(extras.prepare("/fast", &mut params).is_err());
         extras.reset_models();
         assert!(!extras.offers_planning);
+    }
+
+    #[test]
+    fn a_typed_fast_turns_the_switch_on_unless_it_says_off() {
+        for text in ["/fast", "/fast on", "/fast ON", " /fast\ton"] {
+            assert!(turns_on_switch(text), "{text}");
+        }
+        for text in ["/fast off", "/fast Off ", "/faster", "/plan on", "fast on", ""] {
+            assert!(!turns_on_switch(text), "{text}");
+        }
     }
 
     #[test]

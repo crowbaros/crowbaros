@@ -812,7 +812,7 @@ pub enum Reply {
     Models {
         #[serde(flatten)]
         offer: Offer,
-        #[serde(default, skip_serializing_if = "ProjectStart::is_empty")]
+        #[serde(flatten, with = "super::starts::offer_start")]
         project_start: ProjectStart,
     },
     FreeModels {

@@ -836,11 +836,7 @@ pub(crate) fn render_threads(
         let key = format!("threads-switch-{}", offered.id);
         let focus = view.focus_for(&key, cx);
         let label = offered.label().to_string();
-        let description = if offered.description.is_empty() {
-            "This Model does not list it, so it stays off.".to_string()
-        } else {
-            offered.description.clone()
-        };
+        let description = offered.description.clone();
         group = group.child(thread_row(
             label.clone(),
             Some(&description),

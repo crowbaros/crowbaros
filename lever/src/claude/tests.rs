@@ -1579,14 +1579,14 @@ fn claude_catalog_offers_efforts_without_answering_unrequested_probes() {
         {"value":"sonnet","supportsEffort":true,"supportedEffortLevels":["high"]}
     ]}));
     let mut events = Vec::new();
-    harness.session_ready(
-        "parent".into(),
-        new_uuid_v4(),
-        false,
+    let start = super::PendingSessionStart {
+        thread_id: "parent".into(),
+        session_id: new_uuid_v4(),
+        afresh: false,
         catalog,
-        "full-access".into(),
-        &mut events,
-    );
+        mode: "full-access".into(),
+    };
+    harness.session_ready(start, Some("default".into()), &mut events);
     assert!(
         matches!(events.as_slice(), [HarnessEvent::SessionReady { catalog: Some(catalog), .. }] if catalog.efforts["sonnet"][0].id == "high")
     );

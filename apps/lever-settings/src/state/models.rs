@@ -39,19 +39,21 @@ pub(crate) struct EmptyModelsHint {
     pub(crate) open_setup: bool,
 }
 
-pub(super) fn offered_switches<'a>(offer: Option<&'a Offer>, model: Option<&str>) -> &'a [SwitchInfo] {
-    offer
-        .filter(|offer| offer.supported)
-        .and_then(|offer| offer.models.iter().find(|m| Some(m.id.as_str()) == model))
-        .map_or(&[], |model| model.switches.as_slice())
-}
-
-pub(super) fn with_saved_switches(offered: &[SwitchInfo], saved: &Switches) -> Vec<SwitchInfo> {
+pub(super) fn switches_to_show(offer: Option<&Offer>, model: Option<&str>, saved: &Switches) -> Vec<SwitchInfo> {
+    let listed = offer.and_then(|offer| offer.models.iter().find(|m| Some(m.id.as_str()) == model));
+    let offered = listed.filter(|_| offer.is_some_and(|offer| offer.supported));
+    let offered = offered.map_or(&[][..], |model| model.switches.as_slice());
+    let missing = if listed.is_some() || offer.is_some_and(|offer| !offer.supported) {
+        "This Model does not list it, so it stays off."
+    } else {
+        "Lever has not read what this Model offers, so what this costs is not known yet."
+    };
     let unlisted = saved
         .keys()
         .filter(|id| !offered.iter().any(|offer| offer.id == **id))
         .map(|id| SwitchInfo {
             id: id.clone(),
+            description: missing.to_owned(),
             ..SwitchInfo::default()
         });
     offered.iter().cloned().chain(unlisted).collect()
@@ -103,7 +105,7 @@ impl LeverSettingsState {
     pub(crate) fn new_thread_switches(&self) -> Vec<(SwitchInfo, bool)> {
         let start = &self.snapshot().new_thread;
         let offer = start.instance.as_deref().and_then(|id| self.model_offer(id));
-        with_saved_switches(offered_switches(offer, start.model.as_deref()), &start.switches)
+        switches_to_show(offer, start.model.as_deref(), &start.switches)
             .into_iter()
             .map(|offered| {
                 let on = start.switches.get(&offered.id) == Some(&true);

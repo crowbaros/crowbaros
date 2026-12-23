@@ -9,6 +9,8 @@ use std::time::Duration;
 
 const PATIENCE: Duration = Duration::from_secs(60);
 
+const PLAIN: &str = "claude-haiku-4-5";
+
 struct Model(Child);
 
 impl Drop for Model {
@@ -47,7 +49,8 @@ fn real_claude(dir: &Path) -> (Model, Value) {
         env[name.to_lowercase()] = env[name].clone();
     }
     let instance = json!({"id":"real","kind":"claude-code","name":"Real","enabled":true,
-        "program":program,"config_dir":account,"env":env});
+        "program":program,"config_dir":account,"env":env,
+        "models":{"added":[{"id":PLAIN,"name":"Plain"}]}});
     (server, instance)
 }
 
@@ -102,17 +105,25 @@ fn real_claude_keeps_its_switches_through_effort_restart_and_model_changes() {
     assert_eq!(asked(&mut peer, &thread), state("high", true, true));
     ask_lever(&mut peer, json!({"op":"set-effort","thread":thread,"effort":"low"}));
     assert_eq!(asked(&mut peer, &thread), state("low", true, true));
+    let (plain, _) = say(
+        &mut peer,
+        &json!({"op":"send","instance":"real","model":PLAIN,"mode":"full-access","cwd":dir.0,"text":"What is set?"}),
+    );
+    assert_eq!(switch(&mut peer, &plain, "ultracode", true)["code"], "invalid-switch");
+    let models = offered(&mut peer, "real");
     drop(peer);
     drop(lever);
 
     let (_lever, mut peer) = start(&dir.0, &instance);
+    asked(&mut peer, &plain);
+    assert_eq!(offered(&mut peer, "real"), models);
     assert_eq!(asked(&mut peer, &thread), state("low", true, true));
     assert_eq!(offered(&mut peer, "real"), models);
     for (command, fast, ultracode) in [
         ("/fast off", false, true),
         ("/fast", true, true),
         ("/effort ultracode off", true, false),
-        ("/effort ultracode on", true, true),
+        ("/effort Ultracode on", true, true),
     ] {
         next(&mut peer, &thread, command);
         wait_within(PATIENCE, command, || {

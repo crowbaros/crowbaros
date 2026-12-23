@@ -399,6 +399,13 @@ impl SharedState {
         }
     }
 
+    fn full_id<'a>(&'a self, model: &'a str) -> &'a str {
+        let listed = self.script.models.iter().find(|listed| listed.value == model);
+        listed
+            .and_then(|listed| listed.resolved_model.as_deref())
+            .unwrap_or(model)
+    }
+
     fn with_fast_state(&self, mut frame: Value) -> Value {
         let has_it = self
             .script
@@ -438,11 +445,11 @@ impl SharedState {
     }
 
     fn typed(&mut self, prompt: &str) {
-        match prompt.trim() {
-            "/effort ultracode on" => self.ultracode = self.has_ultracode(),
-            "/effort ultracode off" => self.ultracode = false,
-            "/fast off" => self.fast = false,
-            "/fast" => self.fast = false,
+        let (command, argument) = prompt.split_once(char::is_whitespace).unwrap_or((prompt, ""));
+        match (command, argument.trim().to_lowercase().as_str()) {
+            ("/effort", "ultracode" | "ultracode on") => self.ultracode = self.has_ultracode(),
+            ("/effort", "ultracode off") => self.ultracode = false,
+            ("/fast", "" | "off") => self.fast = false,
             _ => {}
         }
     }
@@ -1274,10 +1281,11 @@ fn main() -> ExitCode {
     for (key, value) in &script.review_init {
         init[key] = value.clone();
     }
-    let init_model = script
-        .models
-        .first()
-        .map_or_else(|| "default".to_string(), |m| m.value.clone());
+    let init_model = transcript
+        .as_ref()
+        .and_then(|transcript| transcript.model.clone())
+        .or_else(|| script.models.first().map(|m| m.value.clone()))
+        .unwrap_or_else(|| "default".to_string());
 
     let shared = Arc::new((
         Mutex::new(SharedState {
@@ -1455,7 +1463,7 @@ fn main() -> ExitCode {
                         );
                     }
                     "get_settings" => {
-                        let applied = json!({"model":guard.model,"effort":guard.effort,
+                        let applied = json!({"model":guard.full_id(&guard.model),"effort":guard.effort,
                             "ultracode":guard.ultracode,"ultracodeAvailable":guard.has_ultracode()});
                         emit(
                             &out,
@@ -1484,8 +1492,7 @@ fn main() -> ExitCode {
                             guard.log_path.as_deref(),
                             &json!({ "event": "set_model", "model": model }),
                         );
-                        let named = guard.script.models.iter().find(|m| m.value == model);
-                        let named = named.and_then(|m| m.resolved_model.as_ref()).unwrap_or(&model);
+                        let named = guard.full_id(&model);
                         let reply = json!({
                             "type": "control_response",
                             "response": { "subtype": "success", "request_id": req_id, "response": { "model": named } }

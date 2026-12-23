@@ -138,7 +138,15 @@ impl ClaudeHarness {
                     self.session_initialized = true;
                     self.resuming_existing = false;
                     self.session_current_effort.insert(session_id.clone(), effort);
-                    self.session_ready(spawn.thread_id, session_id, false, *catalog, REVIEW_ACCESS.id(), events);
+                    let start = PendingSessionStart {
+                        thread_id: spawn.thread_id,
+                        session_id,
+                        afresh: false,
+                        catalog: *catalog,
+                        mode: REVIEW_ACCESS.id(),
+                    };
+                    let model = self.options.review.as_ref().map(|review| review.model.clone());
+                    self.session_ready(start, model, events);
                 }
             }
             Err(message) => {
@@ -174,20 +182,20 @@ impl ClaudeHarness {
         }
     }
 
-    fn session_checked(&mut self, start: PendingSessionStart, body: &Value, events: &mut Vec<HarnessEvent>) {
-        let PendingSessionStart {
-            thread_id,
-            session_id,
-            afresh,
-            mut catalog,
-            mode,
-        } = start;
+    fn session_checked(&mut self, mut start: PendingSessionStart, body: &Value, events: &mut Vec<HarnessEvent>) {
         self.switches.start(body);
-        if let Some(model) = catalog.default_model.clone() {
-            let offers = self.learn_switches(&model, body);
-            catalog.switches.insert(model, offers);
+        let models = self.switches.listed_as(body);
+        for model in &models {
+            let offers = self.switches.offers(model, body);
+            start.catalog.switches.insert(model.clone(), offers);
         }
-        self.session_ready(thread_id, session_id, afresh, catalog, mode, events);
+        let default = start.catalog.default_model.clone();
+        let current = if default.as_ref().is_some_and(|default| models.contains(default)) {
+            default
+        } else {
+            models.into_iter().next().or(default)
+        };
+        self.session_ready(start, current, events);
     }
 
     fn read_fast_state(&mut self, thread_id: &str, turn: &Value, events: &mut Vec<HarnessEvent>) {
@@ -260,7 +268,7 @@ impl ClaudeHarness {
                 self.signed_in_as = who;
                 self.cached_catalog = Some(parse_initialize_catalog(body));
                 self.cached_commands = Some(parse_initialize_commands(body));
-                self.switches.read_fast_models(body);
+                self.switches.read_models(body);
                 self.probe_switches();
                 self.finish_probe(events);
             }
@@ -382,7 +390,7 @@ impl ClaudeHarness {
                         commands,
                     });
                 }
-                self.switches.read_fast_models(body);
+                self.switches.read_models(body);
                 self.check_session_switches(
                     PendingSessionStart {
                         thread_id,
@@ -526,19 +534,17 @@ impl ClaudeHarness {
 
     pub(super) fn session_ready(
         &mut self,
-        thread_id: String,
-        session_id: String,
-        afresh: bool,
-        catalog: super::ModelCatalog,
-        mode: String,
+        start: PendingSessionStart,
+        current_model: Option<String>,
         events: &mut Vec<HarnessEvent>,
     ) {
-        let current_model = self
-            .options
-            .review
-            .as_ref()
-            .map(|review| review.model.clone())
-            .or_else(|| catalog.default_model.clone());
+        let PendingSessionStart {
+            thread_id,
+            session_id,
+            afresh,
+            catalog,
+            mode,
+        } = start;
         self.cached_catalog = Some(catalog.clone());
         self.thread_to_session.insert(thread_id.clone(), session_id.clone());
         self.session_to_thread.insert(session_id.clone(), thread_id.clone());

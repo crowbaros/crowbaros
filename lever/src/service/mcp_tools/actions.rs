@@ -340,6 +340,13 @@ impl Action {
             .filter(|effort| !effort.is_empty())
             .unwrap_or("Harness default");
         let mode = &permit.target_mode;
+        let switches = self.request.as_ref().map_or_default(|request| {
+            let meta = &target.meta;
+            let stays = request.instance.is_none() || request.instance == meta.harness_instance;
+            let keeps_model = request.model.is_none() || request.model == meta.model;
+            let on = (stays && keeps_model).then(|| service.switches_on(meta).join(", "));
+            on.unwrap_or_default()
+        });
         let title = if permit.send {
             SEND_APPROVAL_TITLE
         } else {
@@ -355,6 +362,7 @@ impl Action {
             model,
             effort,
             mode,
+            &switches,
         ]
         .into_iter()
         .any(|s| s.contains(unsafe_launch_character))
@@ -365,6 +373,9 @@ impl Action {
             "Thread  {} ({id})\nProject  {} ({})\nFolder  {}\nHarness  {} ({})\nModel  {model}\nEffort  {effort}\nMode  {mode}",
             target.title, project.name, project.id, project.destination, harness.name, harness.id
         );
+        if !switches.is_empty() {
+            let _ = write!(detail, "\nSwitched on  {switches}");
+        }
         if let Some(request) = &self.request {
             let description = match (target.meta.working_turn, self.delivery) {
                 (None, _) => "Start a new turn",

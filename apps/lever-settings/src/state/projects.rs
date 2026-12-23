@@ -1,4 +1,4 @@
-use super::models::{offered_switches, with_saved_switches};
+use super::models::switches_to_show;
 use crate::backend::{BackendError, LeverBackend};
 use crowbar_protocol::lever::{
     EffortInfo, HarnessInstanceStatus, InstanceState, InstancesSnapshot, LastPick, NewThreadStart, Offer, ProjectStart,
@@ -304,7 +304,7 @@ impl Projects {
         let offer = self.choices.as_ref().map(|c| &c.offer);
         let model = start.model_in(instance, offer).map(|(id, _)| id);
         let saved = start.switches(instance, model);
-        with_saved_switches(offered_switches(offer, model), &project.start.switches)
+        switches_to_show(offer, model, &project.start.switches)
             .into_iter()
             .map(|offered| {
                 let (on, source) = saved

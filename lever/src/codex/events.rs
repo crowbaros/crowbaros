@@ -473,7 +473,7 @@ impl Codex {
         if method == "thread/settings/updated" {
             if let Some(review) = &p.review {
                 let settings = &params["threadSettings"];
-                if !review.matches(settings["model"].as_str(), settings["reasoningEffort"].as_str()) {
+                if !review.matches(settings["model"].as_str(), settings["effort"].as_str()) {
                     self.stop_for_access("Codex changed the read-only session’s Model or effort.");
                     return;
                 }
@@ -1330,14 +1330,14 @@ impl Codex {
             return Ok(());
         }
         access.apply_turn(&mut params);
+        if p.review.is_some() || self.unsaved {
+            params["serviceTier"] = Value::Null;
+        }
         if let Some(review) = &p.review {
             if access.id() != crate::harness::REVIEW_ACCESS.id()
                 || !review.matches(p.model.as_deref(), params["effort"].as_str())
             {
                 return Err("The read-only session changed before sending.".into());
-            }
-            if p.forked {
-                params["serviceTier"] = Value::Null;
             }
         } else if !self.unsaved {
             p.events.push(Event::AccessChanged {

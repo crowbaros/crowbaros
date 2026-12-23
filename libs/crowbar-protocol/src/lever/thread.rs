@@ -416,7 +416,7 @@ pub struct TaskHistory {
 pub struct ProjectSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub archive: Option<String>,
-    #[serde(default, skip_serializing_if = "ProjectStart::is_empty")]
+    #[serde(flatten, with = "super::starts::summary_start")]
     pub start: ProjectStart,
     pub id: String,
     pub name: String,

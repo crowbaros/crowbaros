@@ -55,7 +55,7 @@ def reply(request):
     elif "What is set?" in words and names:
         return text(json.dumps({
             "speed": request.get("speed", "standard"),
-            "effort": request["output_config"]["effort"],
+            "effort": request.get("output_config", {}).get("effort"),
             "ultracode": ultracode(request),
         }))
     return text("Done")
@@ -85,10 +85,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.answer(b'{"input_tokens": 1}')
         block, delta, reason = reply(request)
         usage = {"input_tokens": 1, "output_tokens": 1}
+        message = {"id": "msg_stub", "type": "message", "role": "assistant", "model": request["model"],
+                   "content": [], "stop_reason": None, "stop_sequence": None, "usage": usage}
+        if not request.get("stream"):
+            whole = {**message, "content": [{"type": "text", "text": "Done"}], "stop_reason": "end_turn"}
+            return self.answer(json.dumps(whole).encode())
         events = (
-            {"type": "message_start", "message": {
-                "id": "msg_stub", "type": "message", "role": "assistant", "model": request["model"],
-                "content": [], "stop_reason": None, "stop_sequence": None, "usage": usage}},
+            {"type": "message_start", "message": message},
             {"type": "content_block_start", "index": 0, "content_block": block},
             {"type": "content_block_delta", "index": 0, "delta": delta},
             {"type": "content_block_stop", "index": 0},

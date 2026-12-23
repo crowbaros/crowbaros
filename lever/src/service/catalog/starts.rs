@@ -96,7 +96,7 @@ impl Service {
         if let StartRequest::Send(SendRequest { switches: asked, .. })
         | StartRequest::Launch(LaunchThread { switches: asked, .. }) = request
         {
-            self.check_switches(Some(instance), cwd, selected, asked)?;
+            self.check_switches(Some(instance), cwd, selected, &Switches::new(), asked)?;
             switches.extend(asked.clone());
         }
         let project_mode = project

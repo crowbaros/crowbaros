@@ -843,11 +843,11 @@ impl<'a> Recorded<'a> {
             .and_then(|active| active.desired_effort.clone())
     }
 
-    pub(super) fn switches_asked(&self, thread_id: &str) -> crate::harness::Switches {
+    pub(super) fn switches_asked(&self, thread_id: &str) -> Option<&'a crate::harness::Switches> {
         self.turns
             .working_turn(thread_id)
             .filter(|active| !matches!(active.dispatch, TurnDispatch::PromptInFlight { .. }))
-            .map_or_default(|active| active.desired_switches.clone())
+            .map(|active| &active.desired_switches)
     }
 
     /// Whether a thread that moved to another folder still holds the

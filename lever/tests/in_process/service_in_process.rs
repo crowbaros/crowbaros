@@ -25,7 +25,7 @@ use common::fake_harness::{FakeHarnessHandle, FakeSessionDiscoverer, RecordedCal
 use crowbar_lever::discovery::SessionDiscoverer;
 use crowbar_lever::harness::{
     EffortOption, EffortSelector, EffortTarget, ExternalSession, HarnessCapabilities, HarnessCommand, HarnessConfig,
-    HarnessEvent, ImportedTurn, ModelCatalog, ModelOption, SessionHistory, TurnOutcome,
+    HarnessEvent, ImportedTurn, ModelCatalog, ModelOption, SessionHistory, SwitchInfo, TurnOutcome,
 };
 use crowbar_lever::log::Log;
 use crowbar_lever::service::{
@@ -13556,6 +13556,88 @@ fn a_thread_cannot_turn_on_a_switch_for_itself_another_thread_or_new_ones() {
         }
     }
     assert_eq!(handle.spawns(), 0);
+}
+
+#[test]
+fn a_thread_cannot_type_the_command_that_turns_a_switch_on() {
+    let on = [
+        "/effort ultracode on",
+        "/effort Ultracode on",
+        "/effort ULTRACODE",
+        " /effort\tultracode\nON",
+        "/fast on",
+        "/fast ON",
+        "/fast",
+        "/FAST on",
+    ];
+    for (kind, refused, sent) in [
+        (
+            HarnessKind::ClaudeCode,
+            &on[..],
+            &["/fast off", "/effort Ultracode OFF", "/effort high"][..],
+        ),
+        (HarnessKind::Acp, &[][..], &["/fast on"][..]),
+    ] {
+        let dir = TempDir::new();
+        let config = HarnessConfig { kind, ..fake_config() };
+        let (mut svc, handle, mut log, _) = build_with_config(&dir, full_capabilities(), None, config);
+        let send = |text: &str| json!({"op":"send","text":text,"cwd":common::home_dir(),"mode":"full-access"});
+        let own = svc.handle_request(1, true, false, &send("one"), &mut log).reply;
+        let own = own.unwrap_or_else(|| project_reply(&mut svc, &mut log, 1));
+        let own = own["thread"].as_str().unwrap_or_else(|| panic!("{own}")).to_owned();
+        drive_init_and_session(&mut svc, &handle, &mut log, &own, "main", "full-access");
+        let sender = thread_process(&mut svc, &mut log, &dir, &own);
+        for (texts, code) in [(refused, "unauthorized"), (sent, "")] {
+            for text in texts {
+                let request = json!({"op":"send","thread":own,"text":text});
+                let outcome = svc.handle_request_from(1, true, false, Some(sender), &request, &mut log);
+                let reply = outcome.reply.unwrap_or_default();
+                assert_eq!(
+                    reply["code"].as_str().unwrap_or_default(),
+                    code,
+                    "{kind:?} {text:?} {reply}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn only_a_switch_the_model_has_can_be_set_and_a_harness_without_them_says_so() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+    let send = |text: &str| json!({"op":"send","text":text,"cwd":common::home_dir()});
+    let sent = svc
+        .handle_request(1, true, false, &send("one"), &mut log)
+        .reply
+        .unwrap();
+    drive_init_and_session(
+        &mut svc,
+        &handle,
+        &mut log,
+        sent["thread"].as_str().unwrap(),
+        "main",
+        "ask-first",
+    );
+    handle.push_event(HarnessEvent::ModelsProbed {
+        cwd: common::home_dir(),
+        result: Ok(one_model_catalog("alpha")),
+    });
+    svc.on_harness_readable(&mut log);
+    for on in [true, false] {
+        let mut request = send("two");
+        request["model"] = json!("alpha");
+        request["switches"] = json!({"fast":on});
+        let refused = svc.handle_request(1, true, false, &request, &mut log).reply.unwrap();
+        assert_eq!(refused["code"], "invalid-switch", "{refused}");
+        assert!(
+            refused["message"]
+                .as_str()
+                .unwrap()
+                .contains("does not offer the switch fast"),
+            "{refused}"
+        );
+    }
 }
 
 #[test]

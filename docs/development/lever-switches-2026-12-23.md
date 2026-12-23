@@ -50,7 +50,7 @@ standard speed.
 
 ## Faults the real programs showed
 
-The scripted client agreed with Lever about three things that Claude Code
+The scripted client agreed with Lever about these things that Claude Code
 does differently. It now behaves as Claude Code does.
 
 - A `get_settings` sent straight after `set_model` was answered first, for
@@ -62,6 +62,23 @@ does differently. It now behaves as Claude Code does.
   names.
 - A typed `/effort ultracode on` changed the session without a word. Lever
   reads the settings again after a slash command.
+- A resumed session is on its own Model from the start, not on the default.
+  Lever filed what it said about Ultracode under the default. After a
+  restart, one message to a thread on Haiku 4.5 took Ultracode away from
+  every thread on the default Model. Lever now files the answer under the
+  Model that `get_settings` names.
+- `/effort` and `/fast` ignore the case of the word that follows them, so
+  `/effort Ultracode on` works. A thread could turn Ultracode on that way.
+  Lever now refuses it in any case, as it refuses the plain form.
+
+Codex showed two more.
+
+- With `service_tier = "fast"` in its own `config.toml`, a new thread ran
+  fast while the switch showed Off. Lever now asks for standard speed when
+  that is configured and the switch is off, and in every read-only session.
+- When a turn asks for a speed, Codex answers with `thread/settings/updated`,
+  which names the effort `effort`. Lever looked for `reasoningEffort`, as in
+  the answer that opens a session, and ended a read-only session as changed.
 
 ## Checks on the real programs
 
@@ -71,10 +88,10 @@ each request asked of the Model.
 
 | Step | Claude Code asked for | Codex asked for |
 | --- | --- | --- |
-| New thread | `effort: high`, no `speed` | No service tier |
+| New thread | `effort: high`, no `speed` | No service tier, though `config.toml` asks for `fast` |
 | Each switch on | `speed: fast` with the `fast-mode-2026-02-01` beta, and a message that Ultracode is on | `service_tier: priority` |
 | Effort to Low | `effort: low`, both switches still on | Not tried |
-| Lever restarted, session resumed | The same | `service_tier: priority` |
+| Lever restarted, session resumed | The same, after a thread on Haiku 4.5 resumed first | `service_tier: priority` |
 | `/fast off`, then `/fast` | Standard speed, then `speed: fast` | No service tier, then `priority` |
 | `/effort ultracode off`, then `on` | A message that it is off, then on | Not offered |
 | Another Model, then back | Standard speed and no Ultracode on both | No service tier on both |

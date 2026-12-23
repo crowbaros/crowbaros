@@ -373,6 +373,14 @@ impl EffortSelector {
 pub use crowbar_protocol::lever::CommandInfo as HarnessCommand;
 pub use crowbar_protocol::lever::{SwitchInfo, Switches};
 
+/// The switches a session has, each on only when `chosen` has it on.
+pub(crate) fn with_switches(mut session: Switches, chosen: &Switches) -> Switches {
+    for (id, on) in &mut session {
+        *on = chosen.get(id) == Some(&true);
+    }
+    session
+}
+
 /// The Models and modes a harness offers.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModelCatalog {
@@ -381,7 +389,8 @@ pub struct ModelCatalog {
     pub supported: bool,
     pub models: Vec<ModelOption>,
     pub efforts: HashMap<String, Vec<EffortOption>>,
-    /// The switches each Model has. A Model with none can be left out.
+    /// The switches each Model has. A Model left out has none, or its harness
+    /// has yet to report them.
     #[serde(default)]
     pub switches: HashMap<String, Vec<SwitchInfo>>,
     pub default_model: Option<String>,
@@ -1391,6 +1400,9 @@ pub struct HarnessKindSpec {
     /// Whether the Models this kind offers, and its default, depend on the
     /// working directory a session opens in.
     pub models_follow_cwd: bool,
+    /// Whether a typed message asks this harness to turn a switch on, or
+    /// `None` when its Models have no switches.
+    pub turns_on_switch: Option<fn(&str) -> bool>,
     /// Native image-generation capability declared by this harness kind, when
     /// supported for ephemeral headless runs and in-thread deferral.
     pub native_image_generator: Option<NativeImageGeneratorSpec>,

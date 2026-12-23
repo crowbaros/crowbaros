@@ -892,6 +892,11 @@ ACP today:
   off, and returning to the first Model does not bring it back. A Fork takes
   its source's switches with its Model and effort. Side, delegated work,
   titles, image generation and a thread an Agent launches start with none.
+  A switch nobody chose is off, so what the harness's own settings say, such
+  as `service_tier` in Codex's, does not turn one on. Text a thread sends
+  another or itself is refused when the harness would read it as a command
+  that turns a switch on. The card for an Agent's `send_thread` names the
+  switches its turn would run with.
 - **Slash commands.** Lever keeps the slash commands each thread's session
   last named in an `available_commands_update`, and those of the session it
   opens to read the harness's Models. They are the harness's own, and the
@@ -4089,9 +4094,11 @@ is known not to offer), `harness-error`, `project-error` and `invalid-request`.
 #### `set-switch`
 
 Turns one switch of a thread's Model on or off from its next turn. `switch`
-is an `id` from the Model's `switches` in [`models`](#models). Turning one
-off always works. Only the person can change a switch, since each can cost
-more. A connection from a thread gets `unauthorized`.
+is an `id` from the Model's `switches` in [`models`](#models). One the thread
+already has can be turned off even when its Model no longer offers it.
+Either change is refused with `working` while a turn works. Only the
+person can change a switch, since each can cost more. A connection from a
+thread gets `unauthorized`.
 
 Request:
 
@@ -4106,8 +4113,9 @@ Reply, with every switch of the thread:
 ```
 
 A `thread-updated` event with `switches` follows. Errors: `unauthorized`,
-`no-thread`, `working`, `invalid-switch` (the Model does not offer it, or
-Lever has yet to read its Models), `invalid-request`, `storage-error`.
+`no-thread`, `working`, `invalid-switch` (the Model does not offer it, with
+the IDs it does offer, or Lever has yet to read its Models),
+`invalid-request`, `storage-error`.
 
 #### `set-effort`
 
@@ -4524,9 +4532,11 @@ the complete set of overrides for a saved project ID.
 
 Each of `instance`, `model`, `effort`, `switches` and `mode` is optional.
 `switches` maps a [switch](#set-switch) to `true` or `false`, and one left out
-is inherited by itself. Send the
-current `start` as `expected`, using `{}` when absent. Omit a field from
-`start` to inherit it. Send an empty object to reset the project.
+is inherited by itself. In a reply or event Lever puts a project's switches
+beside the rest, as `start_switches`, or `project_start_switches` in
+[`models`](#models), so that a client from before switches still reads it.
+Send the current `start`, with its `switches`, as `expected`, using `{}`
+when absent. Omit a field from `start` to inherit it. Send an empty object to reset the project.
 A stale edit gives `project-error`. On success Lever publishes the updated
 project list and replies with the project's ID.
 
@@ -5361,8 +5371,9 @@ Request:
 - `model`: optional Model ID to select for the thread before sending the turn.
 - `switches`: optional [switches](#set-switch) to turn on or off with this
   message, such as `{"fast":true}`. Those left out keep the thread's choice,
-  or a new thread's default. Only the person can send them. A Model that
-  does not offer one that is on gives `invalid-switch`.
+  or a new thread's default. Only the person can send them. One the Model
+  does not offer gives `invalid-switch`, except to turn off one the thread
+  already has.
 - `effort`: optional effort for the thread from this turn on, one of the
   levels `efforts` gives for its Model. Lever refuses a first turn when
   it knows an explicit or project Model or effort is unavailable in

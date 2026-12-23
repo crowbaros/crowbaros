@@ -252,6 +252,9 @@ fn real_codex_shares_a_message_with_the_parent_in_a_research_group() {
 fn real_codex_keeps_fast_as_one_setting_through_a_restart_and_a_model_change() {
     let dir = TempDir::new();
     let (_model, instance) = real_codex(&dir.0, PLAIN_CALLS, &json!([]));
+    let config = dir.0.join("real/config.toml");
+    let configured = fs::read_to_string(&config).unwrap();
+    fs::write(config, format!("service_tier = \"fast\"\n{configured}")).unwrap();
     let speed = |peer: &mut UnixStream, thread: &str| {
         let sent = call(peer, json!({"op":"send","thread":thread,"text":"Which speed?"}));
         assert_eq!(sent["reply"], "sent", "{sent}");

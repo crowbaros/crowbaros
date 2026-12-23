@@ -93,9 +93,11 @@ impl Service {
         let Some(expected) = &request.expected_start else {
             return Ok(ProjectStart::default());
         };
-        let current = self
-            .project_preferences(request.project.as_ref())?
-            .for_send(self.default_instance_id().as_deref());
+        let mut current = self.project_preferences(request.project.as_ref())?;
+        if expected.switches.is_empty() {
+            current.switches.clear();
+        }
+        let current = current.for_send(self.default_instance_id().as_deref());
         if **expected != current {
             return Err(changed());
         }

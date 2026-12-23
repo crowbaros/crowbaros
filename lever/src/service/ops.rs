@@ -235,6 +235,14 @@ impl SendPlan {
         }
     }
 
+    fn held_switches(&self) -> &Switches {
+        static NONE: Switches = Switches::new();
+        match self {
+            Self::New(_) => &NONE,
+            Self::Existing(plan) => &plan.meta.switches,
+        }
+    }
+
     fn new_thread(&self) -> bool {
         matches!(self, Self::New(_))
     }
@@ -2832,10 +2840,7 @@ impl Service {
             effort: parsed.requested_effort,
             switches: Some(parsed.requested_switches),
         };
-        if !origin.is_person_message()
-            && let Some(instance) = self.resolve_thread_instance(&meta)
-            && self.turns_on_a_switch(&instance, &meta.cwd, meta.model.as_deref(), parsed.text)
-        {
+        if !origin.is_person_message() && self.turns_on_a_switch(&instance_id, parsed.text) {
             return Err(error_outcome(ErrorCode::Unauthorized, PERSON_SWITCHES));
         }
         if let SendOrigin::Client(client) = origin
@@ -2892,6 +2897,7 @@ impl Service {
                     Some(&instance_id),
                     &meta.cwd,
                     desired_model.as_deref(),
+                    &meta.switches,
                     parsed.requested_switches,
                 )?;
                 if !request.images.is_empty()
@@ -3394,11 +3400,10 @@ impl Service {
             Some(plan.instance_id()),
             plan.cwd(),
             plan.desired_model(),
+            plan.held_switches(),
             parsed.requested_switches,
         )?;
-        if !origin.is_person_message()
-            && self.turns_on_a_switch(plan.instance_id(), plan.cwd(), plan.desired_model(), parsed.text)
-        {
+        if !origin.is_person_message() && self.turns_on_a_switch(plan.instance_id(), parsed.text) {
             return Err(error_outcome(ErrorCode::Unauthorized, PERSON_SWITCHES));
         }
 

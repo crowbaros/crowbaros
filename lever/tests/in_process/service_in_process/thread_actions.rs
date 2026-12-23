@@ -317,6 +317,50 @@ fn ask_first_shows_the_exact_destination_and_message_then_checks_again() {
 }
 
 #[test]
+fn a_send_request_names_the_switches_it_would_run_with() {
+    let mut pair = Pair::new("ask-first");
+    pair.finish();
+    pair.db
+        .execute(
+            "UPDATE threads SET model='alpha',switches='{\"deep\":true,\"fast\":false}' WHERE id=?1",
+            [&pair.target],
+        )
+        .unwrap();
+    let mut catalog = one_model_catalog("alpha");
+    let named = |id: &str, name: &str| SwitchInfo {
+        id: id.into(),
+        name: name.into(),
+        description: String::new(),
+    };
+    catalog.models.push(ModelOption {
+        id: "beta".into(),
+        name: "Beta".into(),
+        provider: None,
+    });
+    catalog
+        .switches
+        .insert("alpha".into(), vec![named("deep", "Deep work"), named("fast", "Quick")]);
+    let read = json!({"op":"models","instance":"fake","cwd":pair.project});
+    pair.service.handle_request(3, true, false, &read, &mut pair.log);
+    pair.wait_for(|c| matches!(c, RecordedCall::Spawn { .. }));
+    pair.selected(HarnessEvent::Initialized);
+    pair.wait_for(|c| matches!(c, RecordedCall::ProbeModels { .. }));
+    pair.selected(HarnessEvent::ModelsProbed {
+        cwd: pair.project.to_string_lossy().into_owned(),
+        result: Ok(catalog),
+    });
+    let card = pair.request(&pair.send("auto"));
+    let detail = card["detail"].as_str().unwrap();
+    assert!(detail.contains("\nSwitched on  Deep work\n"), "{detail}");
+    assert!(!detail.contains("Quick"), "{detail}");
+    assert_eq!(pair.answer(&card, "no")["reply"], "ok");
+    pair.next();
+    let other = pair.call(json!({"thread_id":pair.target,"message":"Read it.","model":"beta"}));
+    let card = pair.request(&other);
+    assert!(!card["detail"].as_str().unwrap().contains("Switched on"), "{card}");
+}
+
+#[test]
 fn auto_and_queue_start_idle_turns_and_steer_needs_a_running_turn() {
     for delivery in ["auto", "queue", "restart"] {
         let mut pair = Pair::new("full-access");

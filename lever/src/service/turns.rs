@@ -2389,12 +2389,12 @@ impl Service {
                 return Vec::new();
             }
         }
-        let differs =
-            |now: &crate::harness::Switches| switches.iter().any(|(id, on)| now.get(id).is_some_and(|now| now != on));
         if let Some(harness) = self.thread_harness_mut(thread_id)
-            && differs(&harness.session_switches(&session_id))
+            && let now = harness.session_switches(&session_id)
+            && let wanted = crate::harness::with_switches(now.clone(), &switches)
+            && wanted != now
         {
-            harness.set_session_switches(thread_id, turn, &session_id, &switches);
+            harness.set_session_switches(thread_id, turn, &session_id, &wanted);
             if let Some(active) = self.turns.working_turn_mut(thread_id) {
                 active.dispatch = TurnDispatch::WaitingForSwitches;
             }

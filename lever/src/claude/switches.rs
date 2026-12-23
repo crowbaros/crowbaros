@@ -10,9 +10,19 @@ const NEEDS_OPT_IN: &str = "sdk_opt_in_required";
 #[derive(Default)]
 pub(super) struct SwitchState {
     fast_models: HashSet<String>,
+    full_ids: Vec<(String, String)>,
     set: Switches,
     to_probe: VecDeque<String>,
     said_command: bool,
+}
+
+pub(super) fn turns_on(text: &str) -> bool {
+    let text = text.to_lowercase();
+    match text.split_whitespace().collect::<Vec<_>>().as_slice() {
+        ["/fast", to @ ..] => to != ["off"],
+        ["/effort", to @ ..] => to.contains(&ULTRACODE) && to != [ULTRACODE, "off"],
+        _ => false,
+    }
 }
 
 pub(super) fn settings(switches: &Switches) -> Value {
@@ -24,7 +34,16 @@ pub(super) fn settings(switches: &Switches) -> Value {
 }
 
 impl SwitchState {
-    pub(super) fn read_fast_models(&mut self, init: &Value) {
+    pub(super) fn read_models(&mut self, init: &Value) {
+        self.full_ids = init["models"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|model| {
+                let id = model["value"].as_str()?.trim();
+                Some((id.to_owned(), model["resolvedModel"].as_str().unwrap_or(id).to_owned()))
+            })
+            .collect();
         let usable = init["fast_mode_disabled_reason"]
             .as_str()
             .is_none_or(|reason| reason == NEEDS_OPT_IN);
@@ -37,7 +56,19 @@ impl SwitchState {
             .collect();
     }
 
+    pub(super) fn listed_as(&self, session: &Value) -> Vec<String> {
+        let Some(on) = session["applied"]["model"].as_str() else {
+            return Vec::new();
+        };
+        let listed = self.full_ids.iter().filter(|(id, full)| id == on || full == on);
+        let listed: Vec<_> = listed.map(|(id, _)| id.clone()).collect();
+        if listed.is_empty() { vec![on.to_owned()] } else { listed }
+    }
+
     pub(super) fn rename(&mut self, from: &str, to: &str) {
+        for (id, _) in self.full_ids.iter_mut().filter(|(id, _)| id == from) {
+            to.clone_into(id);
+        }
         if self.fast_models.remove(from) {
             self.fast_models.insert(to.to_owned());
         }
@@ -142,8 +173,8 @@ impl SwitchState {
         let now = *now.get(FAST)?;
         let on = match text.split_whitespace().collect::<Vec<_>>().as_slice() {
             ["/fast"] => !now,
-            ["/fast", "on"] => true,
-            ["/fast", "off"] => false,
+            ["/fast", to] if to.eq_ignore_ascii_case("on") => true,
+            ["/fast", to] if to.eq_ignore_ascii_case("off") => false,
             _ => return None,
         };
         Some(Switches::from([(FAST.to_owned(), on)]))
