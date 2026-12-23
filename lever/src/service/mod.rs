@@ -1290,7 +1290,7 @@ impl Service {
     /// and with the replies kept for other peers.
     fn settle(&mut self, mut effects: wire::Effects) -> wire::Effects {
         self.refresh_idle_timers();
-        effects.broadcasts.extend(self.turns.activity_changed());
+        effects.broadcasts.extend(self.activity_changed());
         effects.replies.extend(self.drain_peer_replies());
         effects
     }
@@ -1994,10 +1994,19 @@ impl Service {
         .min()
     }
 
-    /// The change in what works and waits, when there is one since Lever
-    /// last told its peers.
-    fn activity_changed(&mut self) -> Option<wire::Broadcast> {
-        self.turns.activity_changed()
+    /// The change in what works and waits since Lever last told its peers,
+    /// and each thread the Agent can no longer read.
+    fn activity_changed(&mut self) -> Vec<wire::Broadcast> {
+        let mut broadcasts = self.end_lost_reads();
+        broadcasts.extend(self.turns.activity_changed());
+        broadcasts
+    }
+
+    fn end_lost_reads(&mut self) -> Vec<wire::Broadcast> {
+        let lost = self.recorded().lost_reads();
+        lost.iter()
+            .flat_map(|(thread, target)| self.record().end_reads(thread, target))
+            .collect()
     }
 
     /// Whether a Share card waits on the person.

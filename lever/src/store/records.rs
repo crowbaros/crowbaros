@@ -366,6 +366,21 @@ pub(crate) struct TaskProgress {
 pub(crate) enum HistoryAccess {
     OwnThread,
     Project(String),
+    Chosen,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ThreadPlace {
+    pub project: Option<String>,
+    pub cwd: String,
+    pub instance: Option<String>,
+}
+
+impl ThreadPlace {
+    pub(crate) fn still_holds(&self, now: &Self) -> bool {
+        let same = |before: &Option<String>, now: &Option<String>| before.is_none() || before == now;
+        self.cwd == now.cwd && same(&self.project, &now.project) && same(&self.instance, &now.instance)
+    }
 }
 
 pub(crate) struct WaitedTurn {
@@ -922,6 +937,7 @@ pub struct RequestRecord {
     pub answers: Vec<(String, String)>,
     pub questions: Vec<RequestQuestion>,
     pub secret: Option<crowbar_protocol::lever::SecretRequest>,
+    pub choice: Option<crowbar_protocol::lever::ThreadRequest>,
     /// `waiting`, `answered`, or `withdrawn`.
     pub state: RequestState,
     pub answer: Option<String>,

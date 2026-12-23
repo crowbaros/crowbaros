@@ -771,6 +771,7 @@ fn request_wire(r: &RequestRecord) -> RequestWire {
             .collect(),
         questions: r.questions.clone(),
         secret: r.secret.clone(),
+        choice: r.choice.clone().map(Box::new),
         state: r.state.clone(),
         answer: r.answer.clone(),
     }

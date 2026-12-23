@@ -4,7 +4,7 @@ use super::Service;
 use super::wire::{Effects, RequestOutcome, error_outcome, error_reply, ok_reply};
 use crate::log::Log;
 use crate::store::{ActPatch, NewRequest, SubagentActPatch};
-use crowbar_protocol::lever::{ErrorCode, RequestQuestion, RequestState, SubagentState};
+use crowbar_protocol::lever::{ErrorCode, RequestQuestion, RequestState, SubagentState, TAKE_BACK};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
@@ -58,6 +58,9 @@ impl Service {
     ) -> RequestOutcome {
         // Query SQLite only on miss to explain why no request is held.
         let no_request = || error_outcome(ErrorCode::NoRequest, "That request no longer waits.");
+        if answer == TAKE_BACK {
+            return self.take_back_thread(thread_id, request_id);
+        }
         let Some(waiting) = self
             .recorded()
             .waiting_request(request_id)
@@ -80,6 +83,9 @@ impl Service {
                 ErrorCode::InvalidAnswer,
                 "Use the private input fields or decline the request.",
             );
+        }
+        if waiting.record.choice.is_some() {
+            return self.answer_thread_request(thread_id, request_id, answer, responses.as_ref(), log);
         }
         let handle = match waiting.target {
             super::turns::RequestTarget::Harness(handle) => handle,

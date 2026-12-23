@@ -367,6 +367,7 @@ fn request_questions_and_answer_responses_roundtrip() {
                 name: "Refuse".into(),
             }],
             secret: None,
+            choice: None,
             questions: vec![RequestQuestion {
                 id: "q-1".into(),
                 header: Some("Framework".into()),
