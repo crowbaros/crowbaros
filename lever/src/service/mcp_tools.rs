@@ -12,9 +12,11 @@ mod make_project;
 mod project_actions;
 mod reviews;
 mod secrets;
+mod thread_request;
 
 use super::decode::McpCall;
 use super::instances::ProjectCaller;
+use super::secrets::boottime;
 use super::shares::{CaptureSite, PendingInputOp};
 use super::thread_recordings::RecordingCaller;
 use super::wire::{Broadcast, PeerReply, RequestOutcome, error_outcome, mcp_result};
@@ -29,14 +31,25 @@ pub(super) use reviews::{review_reply, stale_review_caller};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 enum Confirmation {
     Secret(Box<secrets::PendingSecret>),
+    Thread(thread_request::PendingThread),
     Action(ConfirmedAction),
     Image(Box<images::PendingImage>),
     Launch(Box<launch::PendingLaunch>),
     Project(Box<project_actions::PendingProjectAction>),
+}
+
+impl Confirmation {
+    fn deadline(&self) -> Option<Duration> {
+        match self {
+            Self::Secret(held) => Some(held.deadline),
+            Self::Thread(held) => Some(held.deadline),
+            Self::Action(_) | Self::Image(_) | Self::Launch(_) | Self::Project(_) => None,
+        }
+    }
 }
 
 struct ConfirmedAction {
@@ -231,6 +244,26 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 }
 
 impl Service {
+    pub(super) fn next_confirmation_expiry(&self) -> Option<Duration> {
+        let deadlines = self.mcp.confirmations.values().filter_map(Confirmation::deadline);
+        deadlines.min().map(|at| at.saturating_sub(boottime()))
+    }
+
+    pub(super) fn expire_confirmations(&mut self, log: &mut Log) -> Vec<Broadcast> {
+        let now = boottime();
+        let due = |held: &Confirmation| held.deadline().is_some_and(|at| at <= now);
+        let held = self.mcp.confirmations.iter();
+        let expired: Vec<_> = held.filter_map(|(&peer, held)| due(held).then_some(peer)).collect();
+        expired
+            .into_iter()
+            .flat_map(|peer| match self.mcp.confirmations.get(&peer) {
+                Some(Confirmation::Secret(_)) => self.expire_secret(peer, log),
+                Some(Confirmation::Thread(_)) => self.expire_thread_request(peer, log),
+                _ => Vec::new(),
+            })
+            .collect()
+    }
+
     fn restricted_bridge(&self, thread: &str) -> bool {
         self.review_slot(thread).is_some() || !matches!(self.recorded().read_only_thread(thread), Ok(None))
     }
@@ -456,12 +489,16 @@ impl Service {
                     crate::thread_read::UNAVAILABLE
                 }
                 mcp::TOOL_GENERATE_IMAGE => images::RESTRICTED,
+                mcp::TOOL_REQUEST_THREAD => thread_request::RESTRICTED,
                 _ => "This tool is unavailable to a read-only assignment.",
             });
         }
 
         if tool == mcp::TOOL_REQUEST_SECRET {
             return self.request_secret(peer_id, owner_tid, &call, log);
+        }
+        if tool == mcp::TOOL_REQUEST_THREAD {
+            return self.request_thread(peer_id, &owner_tid, &call, log);
         }
         if matches!(tool, mcp::TOOL_UPDATE_PROJECT | mcp::TOOL_RUN_PROJECT_SCRIPT) {
             return self.agent_change_project(peer_id, owner_tid, &call);
@@ -666,15 +703,14 @@ impl Service {
                 self.handle_mcp_wait_thread(peer_id, &thread_id, caller_session, is_subagent, &call)
             }
             mcp::TOOL_READ_THREAD | mcp::TOOL_LIST_THREADS => {
-                if caller_session
-                    .and_then(|sid| self.history_caller(&thread_id, auth, session, sid, is_subagent))
-                    .is_none()
-                {
+                let Some((turn, _)) =
+                    caller_session.and_then(|sid| self.history_caller(&thread_id, auth, session, sid, is_subagent))
+                else {
                     return mcp_error(crate::thread_read::UNAVAILABLE);
-                }
+                };
                 let record = self.recorded();
                 let result = if tool == mcp::TOOL_READ_THREAD {
-                    record.read_thread_mcp(&thread_id, arguments)
+                    record.read_thread_mcp(&thread_id, turn, arguments)
                 } else {
                     record.list_threads_mcp(&thread_id, arguments)
                 };

@@ -22,6 +22,8 @@ pub const TOOL_PREFIX: &str = concat!(server_name!(), "_");
 pub const MCP_TOOL_PREFIX: &str = concat!("mcp__", server_name!(), "__");
 
 pub const TOOL_REQUEST_SECRET: &str = "request_secret";
+/// The MCP tool that asks the person to choose one of their threads for the Agent to read.
+pub const TOOL_REQUEST_THREAD: &str = "request_thread";
 pub const TOOL_LIST_PROJECTS: &str = "list_projects";
 pub const TOOL_UPDATE_PROJECT: &str = "update_project";
 pub const TOOL_RUN_PROJECT_SCRIPT: &str = "run_project_script";
@@ -208,6 +210,7 @@ mod tests {
             (TOOL_RUN_AS_ROOT_IN_ORDER, "run_as_root_in_order"),
             (TOOL_READ_THREAD, "read_thread"),
             (TOOL_LIST_THREADS, "list_threads"),
+            (TOOL_REQUEST_THREAD, "request_thread"),
             (TOOL_WAIT_THREAD, "wait_thread"),
             (TOOL_GENERATE_IMAGE, "generate_image"),
             (TOOL_START_RECORDING, "start_recording"),

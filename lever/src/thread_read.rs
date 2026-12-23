@@ -25,6 +25,8 @@ pub const MAX_LIST_THREADS_BYTES: usize = 64 * 1024;
 
 pub(crate) const UNAVAILABLE: &str = "This thread is unavailable.";
 
+const CANNOT_READ: &str = "This thread is unavailable. If the person wants you to read a thread outside this project, the main session can ask them with request_thread.";
+
 const DEFAULT_READ_LIMIT: usize = 10;
 const MAX_READ_LIMIT: usize = 50;
 const DEFAULT_MAX_CHARS: usize = 4_000;
@@ -261,12 +263,14 @@ pub(crate) fn read_thread(
     caller: &str,
     arguments: &Value,
     max_bytes: usize,
-    access: impl FnOnce(&str, &str) -> Option<crate::store::HistoryAccess>,
+    access: impl FnOnce(&str, &str) -> bool,
 ) -> Result<String, String> {
     let req = parse_read_thread_args(caller, arguments)?;
-    access(caller, &req.thread_id).ok_or(UNAVAILABLE)?;
-    let meta = store.thread_meta(&req.thread_id)?.ok_or(UNAVAILABLE)?;
-    let record = store.get_thread(&req.thread_id)?.ok_or(UNAVAILABLE)?;
+    if !access(caller, &req.thread_id) {
+        return Err(CANNOT_READ.into());
+    }
+    let meta = store.thread_meta(&req.thread_id)?.ok_or(CANNOT_READ)?;
+    let record = store.get_thread(&req.thread_id)?.ok_or(CANNOT_READ)?;
 
     let state = derive_thread_state(&record);
     let total_turns = record.turns.len();
@@ -1144,7 +1148,7 @@ mod tests {
         max_bytes: usize,
     ) -> Result<String, String> {
         super::read_thread(store, caller, arguments, max_bytes, |from, to| {
-            store.agent_history_access(from, to).unwrap()
+            store.agent_history_access(from, to).unwrap().is_some()
         })
     }
 
@@ -1215,7 +1219,7 @@ mod tests {
         for id in ["t-two", "t-missing", "crowbar-thread://t-two"] {
             for view in ["messages", "activity"] {
                 let denied = read_thread(&ts.store, "t-one", &json!({"thread_id":id,"view":view,"turn":1}));
-                assert_eq!(denied.unwrap_err(), "This thread is unavailable.");
+                assert_eq!(denied.unwrap_err(), CANNOT_READ);
             }
         }
     }
