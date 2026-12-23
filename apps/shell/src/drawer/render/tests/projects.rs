@@ -6,6 +6,7 @@ mod launch;
 mod mark;
 mod menu;
 mod moves;
+mod new_folder;
 mod organization;
 mod search;
 

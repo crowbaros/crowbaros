@@ -2096,7 +2096,11 @@ today from the deliveries that establish these guarantees.
   Opening a draft, project or saved record starts no harness session.
 - **Cloning and opening are separate operations.** The drawer confirms the
   remote and destination together. A shell worker sends them over the
-  [launcher service's shell socket](../base/launcher/README.md#cloning-a-repository).
+  [launcher service's shell socket](../base/launcher/README.md#cloning-a-repository),
+  first to check the destination and then, once confirmed, to clone.
+  Lever and the Git action check a new folder's parent with the same code,
+  [`crowbar_fs::new_folder`](../libs/crowbar-fs/src/new_folder.rs), which also
+  holds the default parent, `~/Projects`.
   The launcher runs the [Git action](../libs/crowbar-actions/README.md#clone-a-git-repository)
   as the person, who owns both the private staging folder and the checkout.
   Closing the write half cancels work until publication. Only a successful

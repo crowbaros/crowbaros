@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: MIT
+mod browse;
+
 use crate::gallery::{GalleryBackend, state_for_scene};
 use crate::view::LeverSettingsView;
 use crowbar_ui::assert_window_tree;
@@ -2368,7 +2370,8 @@ fn a_wizard_variable_is_neither_dropped_nor_saved_until_added(cx: &mut TestAppCo
     let tree = assert_window_tree(window);
     let scale = f64::from(window.update(|w, _| w.scale_factor()));
     let field = tree.find(Role::TextInput, "Config folder").unwrap().bounds.unwrap();
-    assert!(field.x1 - field.x0 >= 332. * scale, "{field:?}");
+    let browse = tree.find(Role::Button, "Browse for a config folder").unwrap();
+    assert!(browse.bounds.unwrap().x1 - field.x0 >= 332. * scale, "{field:?}");
     let status = tree
         .controls
         .iter()
@@ -3516,6 +3519,8 @@ fn project_capability_keyboard_edits_and_resets_a_limit_without_widening_its_par
     window.simulate_keystrokes("enter");
     assert_eq!(focus_name(window), "Image folder path");
     window.simulate_input("/projects/tide/release/art");
+    window.simulate_keystrokes("tab");
+    assert_eq!(focus_name(window), "Browse for a folder");
     window.simulate_keystrokes("tab enter");
     assert_eq!(focus_name(window), "Folder");
     assert!(project_image_text(window, "Inherited").contains("/projects/tide"));

@@ -14,7 +14,7 @@ fn review(action: &Arc<SavedAction>, copy: Option<&str>) -> ThreadAction {
     }
 }
 
-fn check(name: &str, detail: &str) -> ProjectItem {
+fn check_row(name: &str, detail: &str) -> ProjectItem {
     ProjectItem {
         glyph: "refresh",
         name: name.into(),
@@ -75,7 +75,7 @@ pub(super) fn in_project(
         }))
         .collect();
     if scripts.failed && !scripts.loading {
-        items.push(check("Try again", "Could not read this project’s actions"));
+        items.push(check_row("Try again", "Could not read this project’s actions"));
     } else if items.is_empty() && !scripts.loading {
         items.push(action(
             "gear",
@@ -98,7 +98,7 @@ fn review_items(
         return Vec::new();
     }
     if scripts.failed {
-        return vec![check("Try again", "Read the project’s actions again")];
+        return vec![check_row("Try again", "Read the project’s actions again")];
     }
     if !scripts.current(saved) {
         return latest(scripts, &saved.project, &saved.script_id)
@@ -121,7 +121,7 @@ fn review_items(
             &place,
             ThreadAction::ViewRun(entry.key),
         ),
-        None if !saved.offers(copy) => check("Check again", &place),
+        None if !saved.offers(copy) => check_row("Check again", &place),
         None => ProjectItem {
             glyph: if unread { "chevron-down" } else { "play" },
             name: if unread { "Read the rest first" } else { "Run action" }.into(),
@@ -433,38 +433,40 @@ pub(super) fn progress(proj: &ProjectFormState, scripts: &Scripts, p: Palette) -
     )
 }
 
-impl AgentSurface {
-    pub(super) fn action_unread(&self) -> bool {
-        let scroll = self.project_review_scroll();
-        scroll.max_offset().y + scroll.offset().y > px(8.)
-    }
+pub(super) fn unread(surface: &AgentSurface) -> bool {
+    let scroll = surface.project_review_scroll();
+    scroll.max_offset().y + scroll.offset().y > px(8.)
+}
 
-    pub(super) fn follow_output(&self) {
-        if !self.action_unread() {
-            self.project_review_scroll().scroll_to_bottom();
-        }
+pub(super) fn follow_output(surface: &AgentSurface) {
+    if !unread(surface) {
+        surface.project_review_scroll().scroll_to_bottom();
     }
+}
 
-    pub(super) fn run_reviewed(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let ProjectPanel::Action { action, copy } = self.model.read(cx).agent.project().panel.clone() else {
-            return;
-        };
-        if self.action_unread() {
-            self.scroll_project_review("pagedown", cx);
-        } else if let Ok(key) = run_action(&self.model, &action, copy.as_deref(), cx) {
-            self.action(ThreadAction::ViewRun(key), w, cx);
-        }
-        cx.notify();
+pub(super) fn run_reviewed(surface: &mut AgentSurface, w: &mut Window, cx: &mut Context<AgentSurface>) {
+    let ProjectPanel::Action { action, copy } = surface.model.read(cx).agent.project().panel.clone() else {
+        return;
+    };
+    if unread(surface) {
+        surface.scroll_project_review("pagedown", cx);
+    } else if let Ok(key) = run_action(&surface.model, &action, copy.as_deref(), cx) {
+        surface.action(ThreadAction::ViewRun(key), w, cx);
     }
+    cx.notify();
+}
 
-    pub(super) fn check_actions(&self, cx: &App) {
-        let _ = self.model.read(cx).tx.send(crate::events::Event::CheckProjectActions);
-    }
+pub(super) fn check(surface: &AgentSurface, cx: &App) {
+    let _ = surface
+        .model
+        .read(cx)
+        .tx
+        .send(crate::events::Event::CheckProjectActions);
+}
 
-    pub(super) fn stop_run(&mut self, key: u64, cx: &mut Context<Self>) {
-        stop_action(&self.model, key, cx);
-        cx.notify();
-    }
+pub(super) fn stop(surface: &AgentSurface, key: u64, cx: &mut Context<AgentSurface>) {
+    stop_action(&surface.model, key, cx);
+    cx.notify();
 }
 
 pub(in crate::drawer::render) fn action_notice(
@@ -503,7 +505,7 @@ pub(in crate::drawer::render) fn action_notice(
         )),
         move |this, w, cx| {
             if active {
-                this.stop_run(key, cx);
+                stop(this, key, cx);
                 return;
             }
             this.model.update(cx, |m, _| m.scripts.see(key));
