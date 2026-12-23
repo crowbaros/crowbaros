@@ -418,7 +418,7 @@ fn changing_draft_material_keeps_the_folder_warning_until_a_fresh_check() {
     assert_eq!(ctrl.render_snapshot().draft_recovery.as_ref(), Some(&recovery));
     act(&mut ctrl, ThreadAction::AddProject);
     act(&mut ctrl, ThreadAction::CloneProject);
-    ctrl.handle_intent(AgentIntent::ProjectFolderChanged("/other/Edition".into()));
+    ctrl.handle_intent(AgentIntent::ProjectPlaceChanged("/other".into()));
     act(&mut ctrl, ThreadAction::CancelMakeProject);
     let draft = ctrl.render_snapshot();
     assert_eq!(draft.draft_recovery, Some(recovery));
@@ -1101,7 +1101,7 @@ fn an_unsubmitted_project_draft_survives_clone_edits_and_restart_without_saving_
     ctrl.handle_intent(AgentIntent::ProjectRemoteChanged(
         "https://name:private@example.org/Reading.git".into(),
     ));
-    ctrl.handle_intent(AgentIntent::ProjectFolderChanged("~/Reading".into()));
+    ctrl.handle_intent(AgentIntent::ProjectPlaceChanged("~/Reading".into()));
     no_replay(&ctrl.handle_event(AgentEvent::Disconnected));
     assert!(ctrl.project().clone_request().is_err());
     let saved = archive(&ctrl.handle_intent(attachment(owner.clone(), "Chapter.pdf")));
@@ -1138,7 +1138,7 @@ fn a_late_receipt_neither_cancels_a_clone_nor_takes_the_keyboard_from_its_form()
     act(&mut ctrl, ThreadAction::AddProject);
     act(&mut ctrl, ThreadAction::CloneProject);
     ctrl.handle_intent(AgentIntent::ProjectRemoteChanged("/source/Reading.git".into()));
-    act(&mut ctrl, ThreadAction::ReviewClone);
+    super::clone::review(&mut ctrl);
     let job = act(&mut ctrl, ThreadAction::ConfirmClone)
         .into_iter()
         .find_map(|effect| match effect {

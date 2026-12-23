@@ -9,6 +9,9 @@ use std::collections::HashMap;
 mod archive;
 mod clone;
 mod moves;
+mod new_folder;
+
+use new_folder::FieldNote;
 
 const OPEN_TERMINAL: &str = "Open terminal here";
 
@@ -257,7 +260,7 @@ pub(in crate::drawer::render) fn project_items(
                     "new",
                     "folder-plus",
                     "Create folder",
-                    "Start a new folder in ~/Projects",
+                    "Name a new folder and choose where it goes",
                 ),
                 ProjectItem {
                     glyph: "copy",
@@ -713,7 +716,7 @@ impl AgentSurface {
         column: f32,
         p: Palette,
         surface_focus: &FocusHandle,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let state = &controller.state;
@@ -765,6 +768,7 @@ impl AgentSurface {
             (ProjectStep::Folder, ProjectPanel::Inspect(id)) => proj
                 .get(id)
                 .map_or_else(|| "Add folder".into(), |p| format!("Add folder to {}", p.name)),
+            (ProjectStep::Folder, _) if proj.choosing_parent => "Choose parent folder".into(),
             (ProjectStep::Folder, _) => "Open folder".into(),
         };
         let back = step != ProjectStep::Sources
@@ -1117,55 +1121,40 @@ impl AgentSurface {
                 }
             }
             ProjectStep::Name => {
-                let name = proj.name.trim();
                 let checked = validate_project_form(&proj.name, &proj.folder, proj.place.as_deref());
                 let can_confirm = available && !proj.browse_loading && checked.is_ok();
-                let says = match (&checked, name.is_empty()) {
-                    (_, true) => "Choose a name for the folder in ~/Projects.".to_string(),
-                    (Ok(_), _) => "Create folder at".to_string(),
-                    (Err(why), _) => why.clone(),
-                };
-                card = card.child(
+                let says = checked.as_ref().err().map(String::as_str);
+                let failed = controller.project_panel_error();
+                let destination =
+                    new_folder::destination_note(&self.frame, proj, says, "Create folder at", p).beside(failed);
+                let name = self.field_group(
+                    &self.project_name_input,
+                    ("Name", "project-name"),
+                    FieldNote::elsewhere(failed),
+                    p,
+                    window,
+                    cx,
+                );
+                let parent = self.parent_group(available, destination, proj, p, window, cx);
+                let body = div()
+                    .id("new-folder-body")
+                    .px(px(12.))
+                    .pt(px(12.))
+                    .pb(px(4.))
+                    .flex()
+                    .flex_col()
+                    .items_start()
+                    .gap(px(12.))
+                    .child(name)
+                    .child(parent);
+                card = card.child(self.scrolling_form(body, p)).child(
                     div()
-                        .w_full()
-                        .p(px(12.))
+                        .flex_none()
+                        .px(px(12.))
+                        .pt(px(8.))
+                        .pb(px(12.))
                         .flex()
-                        .flex_col()
-                        .items_start()
-                        .gap(px(8.))
-                        .child(label("Name"))
-                        .child(field(self.project_name_input.clone(), "project-name", None))
-                        .child(
-                            div()
-                                .w_full()
-                                .flex()
-                                .flex_wrap()
-                                .items_center()
-                                .gap(px(6.))
-                                .text_size(p.interface.px(style::UI))
-                                .line_height(p.interface.line(20.))
-                                .text_color(rgb(if checked.is_err() && !name.is_empty() {
-                                    p.danger()
-                                } else {
-                                    p.muted
-                                }))
-                                .child(says)
-                                .when(checked.is_ok() && !name.is_empty(), |d| {
-                                    d.child(
-                                        div()
-                                            .id("project-destination")
-                                            .role(Role::Label)
-                                            .aria_label(format!("Create folder at {}", proj.folder))
-                                            .min_w_0()
-                                            .max_w_full()
-                                            .font(literal_font(p.mono))
-                                            .text_size(p.mono.px(style::SMALL))
-                                            .text_color(rgb(p.text))
-                                            .child(proj.folder.clone()),
-                                    )
-                                }),
-                        )
-                        .child(div().pt(px(2.)).child(self.primary_button(
+                        .child(self.primary_button(
                             "confirm-make-project-btn",
                             if busy {
                                 "Saving…"
@@ -1178,7 +1167,7 @@ impl AgentSurface {
                             can_confirm,
                             p,
                             cx,
-                        ))),
+                        )),
                 );
             }
             ProjectStep::Folder => {
@@ -1230,10 +1219,12 @@ impl AgentSurface {
                     let can_use = available && proj.can_use_folder() && query.is_empty();
                     let button = if proj.browse_loading {
                         "Reading folders…"
-                    } else if dir == "/" || Some(dir.as_str()) == home {
+                    } else if dir == "/" || (Some(dir.as_str()) == home && !proj.choosing_parent) {
                         "Choose a subfolder"
                     } else if busy {
                         "Saving…"
+                    } else if proj.choosing_parent {
+                        "Use this folder"
                     } else if matches!(proj.panel, ProjectPanel::Recover { .. }) {
                         "Review folder"
                     } else if inspecting {
@@ -1333,6 +1324,8 @@ impl AgentSurface {
                                         .text_size(p.mono.px(style::SMALL))
                                         .text_color(rgb(p.muted))
                                         .line_height(p.mono.line(18.))
+                                        .relative()
+                                        .text_ellipsis()
                                         .child(style::middle_ellipsis(
                                             dir.trim_end_matches('/')
                                                 .rsplit('/')
@@ -1340,7 +1333,8 @@ impl AgentSurface {
                                                 .filter(|part| !part.is_empty())
                                                 .unwrap_or("/"),
                                             36,
-                                        )),
+                                        ))
+                                        .child(tracked(&self.frame, "project-use-folder-name".into(), false)),
                                 ),
                         );
                 } else if proj.browse_failed
@@ -1387,7 +1381,7 @@ impl AgentSurface {
                     .aria_label(err.clone())
                     .w_full()
                     .relative()
-                    .max_h(px(108.))
+                    .max_h(p.interface.line(108.))
                     .overflow_y_scroll()
                     .px(px(12.))
                     .pb(px(12.))
@@ -1422,7 +1416,7 @@ impl AgentSurface {
                 ProjectPanel::Clone(CloneStep::Cloned(_)) if proj.clone_available(state) => &["Enter open", "Esc back"],
                 _ => &["Esc back"],
             },
-            ProjectStep::Name => &["Enter confirm", "Esc back"],
+            ProjectStep::Name => &["Tab next", "Enter confirm", "Esc back"],
             ProjectStep::Folder => &["↑↓ move", "Enter open", "Ctrl+Enter use", "Esc back"],
         };
         card = card.child(

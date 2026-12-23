@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT
 use super::types::{AgentEffect, FocusTarget};
 use crate::agent::state::AgentState;
-use crate::agent::types::{AgentCommand, CloneJob, DirEntry, DirListing};
-use crowbar_actions::git::ClonedRepository;
+use crate::agent::types::{AgentCommand, CloneJob, ClonePlan, DirEntry, DirListing};
+use crowbar_actions::git::{CloneField, ClonedRepository};
+use crowbar_fs::new_folder::PROJECTS_PLACE;
 use crowbar_protocol::launcher::GitCloneArgs;
 use crowbar_protocol::lever::{DirectoryIdentity, MoveToProject, ProjectSummary, RecoverProjectFolder};
 use std::sync::Arc;
@@ -15,7 +16,7 @@ pub(super) const DESTINATION_CHANGED: &str = "The project folder changed. Choose
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum CloneStep {
     Edit(String),
-    Review(GitCloneArgs),
+    Review(ClonePlan),
     Running(CloneJob),
     Cloned(ClonedRepository),
 }
@@ -81,10 +82,9 @@ pub(crate) struct ProjectFormState {
     pub(crate) folder_request: u64,
     pub(crate) name: String,
     pub(crate) folder: String,
-    /// Parent place (`~/Projects`, `~/Code`, `~`, etc.) while the folder field
-    /// tracks `<place>/<name>`; `None` once the person edits Folder directly or
-    /// chooses an exact folder.
     pub(crate) place: Option<String>,
+    pub(crate) choosing_parent: bool,
+    pub(crate) checking: Option<u64>,
     pub(crate) browse_open: bool,
     pub(crate) browse_loading: bool,
     pub(crate) browse_failed: bool,
@@ -97,6 +97,7 @@ pub(crate) struct ProjectFormState {
     pub(crate) browse_entries: Vec<DirEntry>,
     pub(crate) clone_notice: Option<String>,
     pub(crate) error: Option<String>,
+    pub(crate) refused: Option<CloneField>,
 }
 
 pub(super) fn same_destination(saved: Option<&ProjectSummary>, current: Option<&ProjectSummary>) -> bool {
@@ -215,18 +216,16 @@ impl ProjectFormState {
 
     pub(super) fn open(&mut self, panel: ProjectPanel, effects: &mut Vec<AgentEffect>) {
         let from_projects = self.from_projects || matches!(self.panel, ProjectPanel::Add | ProjectPanel::Clone(_));
+        let adding = |panel: &ProjectPanel| matches!(panel, ProjectPanel::Add | ProjectPanel::Clone(_));
+        let chosen = self.place.take().filter(|_| adding(&self.panel) && adding(&panel));
         self.close();
         self.from_projects = from_projects;
         self.panel = panel;
-        self.place = self.making().then(|| "~/Projects".into());
         let cloning = matches!(self.panel, ProjectPanel::Clone(_));
-        self.folder = if cloning {
-            String::new()
-        } else {
-            self.place.clone().unwrap_or_else(|| "~".into())
-        };
+        self.place = chosen.or_else(|| (cloning || self.making()).then(|| PROJECTS_PLACE.into()));
+        self.folder = self.place.clone().unwrap_or_else(|| "~".into());
         effects.push(AgentEffect::SetProjectNameText(String::new()));
-        effects.push(AgentEffect::SetProjectFolderText(self.folder.clone()));
+        effects.push(AgentEffect::SetProjectPlaceText(self.place.clone().unwrap_or_default()));
         effects.push(AgentEffect::ProjectFormOpened);
         effects.push(AgentEffect::Focus(if cloning {
             FocusTarget::ProjectRemote
@@ -302,7 +301,7 @@ impl ProjectFormState {
         if self.saving || self.browse_loading || !state.connected() || !state.configured() {
             return;
         }
-        if self.browse_open && !self.can_use_folder() {
+        if self.browse_open && (self.choosing_parent || !self.can_use_folder()) {
             return;
         }
         let (name, place, path) = match validate_project_form(&self.name, &self.folder, self.place.as_deref()) {
@@ -415,43 +414,48 @@ impl ProjectFormState {
     }
 
     pub(super) fn name_changed(&mut self, state: &mut AgentState, name: String, effects: &mut Vec<AgentEffect>) {
-        let changed = name != self.name;
-        self.name.clone_from(&name);
-        if changed {
-            self.error = None;
-            state.clear_error();
+        if self.clone_is_set() {
+            return;
         }
-        if let Some(place) = self.place.clone() {
-            let offered = join_project_place(&place, &name);
-            if self.folder != offered {
-                self.folder.clone_from(&offered);
-                effects.push(AgentEffect::SetProjectFolderText(offered));
-            }
+        if name != self.name {
+            self.name = name;
+            self.new_folder_changed(state);
         }
         effects.push(AgentEffect::NotifyDrawer);
     }
 
-    pub(super) fn folder_changed(&mut self, state: &mut AgentState, folder: String, effects: &mut Vec<AgentEffect>) {
-        if matches!(
-            self.panel,
-            ProjectPanel::Clone(CloneStep::Review(_) | CloneStep::Running(_) | CloneStep::Cloned(_))
-        ) {
+    pub(super) fn place_changed(&mut self, state: &mut AgentState, place: String, effects: &mut Vec<AgentEffect>) {
+        if self.clone_is_set() || self.place.as_ref().is_none_or(|current| *current == place) {
             return;
         }
-        let changed = folder != self.folder;
-        self.folder.clone_from(&folder);
-        if changed {
-            self.clone_notice = None;
-            self.error = None;
-            state.clear_error();
-        }
-        if let Some(place) = self.place.as_deref() {
-            let offered = join_project_place(place, &self.name);
-            if folder != offered {
-                self.place = None;
-            }
-        }
+        self.place = Some(place);
+        self.new_folder_changed(state);
         effects.push(AgentEffect::NotifyDrawer);
+    }
+
+    fn clone_is_set(&self) -> bool {
+        matches!(&self.panel, ProjectPanel::Clone(step) if !matches!(step, CloneStep::Edit(_)))
+    }
+
+    fn new_folder_changed(&mut self, state: &mut AgentState) {
+        self.follow_place();
+        self.checking = None;
+        self.clone_notice = None;
+        self.clear_refusal();
+        state.clear_error();
+    }
+
+    fn follow_place(&mut self) {
+        if let Some(place) = self.place.as_deref() {
+            self.folder = join_project_place(place, &self.name);
+        }
+    }
+
+    pub(super) fn pick_place(&mut self, state: &mut AgentState, place: String, effects: &mut Vec<AgentEffect>) {
+        self.close_browser();
+        effects.push(AgentEffect::SetProjectPlaceText(place.clone()));
+        self.place = Some(place);
+        self.new_folder_changed(state);
     }
 
     pub(crate) fn can_use_folder(&self) -> bool {
@@ -462,18 +466,45 @@ impl ProjectFormState {
             && self
                 .browse_dir
                 .as_deref()
-                .is_some_and(|dir| dir != "/" && Some(dir) != self.browse_home.as_deref())
+                .is_some_and(|dir| dir != "/" && (self.choosing_parent || Some(dir) != self.browse_home.as_deref()))
+    }
+
+    pub(super) fn choose_parent(&mut self, state: &mut AgentState, effects: &mut Vec<AgentEffect>) {
+        if self.place.is_none() || self.browse_open || self.saving || self.clone_is_set() {
+            return;
+        }
+        self.checking = None;
+        self.choosing_parent = true;
+        state.clear_error();
+        self.start_browsing(effects);
+    }
+
+    pub(super) fn use_parent(&mut self, state: &mut AgentState, folder: &str, effects: &mut Vec<AgentEffect>) {
+        self.pick_place(state, display_folder_path(folder, self.browse_home.as_deref()), effects);
+        effects.push(AgentEffect::Focus(FocusTarget::ProjectParent));
+    }
+
+    pub(super) fn close_browser(&mut self) {
+        self.browse_open = false;
+        self.browse_again = false;
+        self.choosing_parent = false;
+        self.browse_dir = None;
+        self.repository = None;
+        self.clear_refusal();
     }
 
     pub(super) fn start_browsing(&mut self, effects: &mut Vec<AgentEffect>) {
-        self.error = None;
+        self.clear_refusal();
         self.browse_open = true;
         if self.browse_loading {
             self.browse_again = true;
             return;
         }
         self.browse_loading = true;
-        let path = if self.making() {
+        let path = if self.choosing_parent {
+            let place = self.place.as_deref().filter(|place| check_folder_path(place).is_ok());
+            Some(place.unwrap_or("~").trim_start().into())
+        } else if self.making() {
             browse_start_path(&self.folder)
         } else {
             Some("~".into())
@@ -528,6 +559,7 @@ impl ProjectFormState {
                 }
                 _ => "Lever disconnected. Try again when it reconnects.",
             };
+            self.clear_refusal();
             self.error = Some(message.into());
         }
         self.archive_request = None;
@@ -541,7 +573,8 @@ impl ProjectFormState {
 
 /// Joins a base place (`~/Projects`, `~/Code`, `/home/crowbar`, etc.) with a project name when given.
 pub(crate) fn join_project_place(place: &str, name: &str) -> String {
-    let base = place.trim_start().trim_end_matches('/');
+    let place = if place.trim() == "~" { "~" } else { place.trim_start() };
+    let base = place.trim_end_matches('/');
     let base = if base.trim().is_empty() { "/" } else { base };
     let trimmed = name.trim();
     if trimmed.is_empty() {
@@ -563,22 +596,28 @@ pub(crate) type ProjectFormResult = Result<(Option<String>, Option<String>, Opti
 
 /// Validates the inline "Make this a project" form and returns `(name, place, path)` for Lever.
 pub(crate) fn validate_project_form(name: &str, folder: &str, place: Option<&str>) -> ProjectFormResult {
-    let name = name.trim();
     if let Some(place) = place {
-        if name.is_empty() {
-            return Err("Enter a project name.".into());
-        }
-        if name == "."
-            || name == ".."
-            || name.contains('/')
-            || name.contains('\\')
-            || name.chars().any(char::is_control)
-        {
-            return Err("Project name must be a single folder name.".into());
-        }
-        let place_arg = (place != "~/Projects").then(|| place.to_string());
+        let name = check_name(name)?;
+        check_folder_path(place)?;
+        let place_arg = (place != PROJECTS_PLACE).then(|| place.to_string());
         return Ok((Some(name.to_string()), place_arg, None));
     }
+    check_folder_path(folder)?;
+    Ok((None, None, Some(folder.trim_start().to_string())))
+}
+
+fn check_name(name: &str) -> Result<&str, String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("Enter a project name.".into());
+    }
+    if name == "." || name == ".." || name.contains('/') || name.contains('\\') || name.chars().any(char::is_control) {
+        return Err("Project name must be a single folder name.".into());
+    }
+    Ok(name)
+}
+
+fn check_folder_path(folder: &str) -> Result<(), String> {
     let folder = folder.trim_start();
     if folder.trim().is_empty() {
         return Err("Enter or choose a folder.".into());
@@ -589,7 +628,7 @@ pub(crate) fn validate_project_form(name: &str, folder: &str, place: Option<&str
     if !folder.starts_with('/') && folder.trim() != "~" && !folder.starts_with("~/") {
         return Err("Enter an absolute folder path or start with ~/.".into());
     }
-    Ok((None, None, Some(folder.to_string())))
+    Ok(())
 }
 
 /// Formats an absolute path using `~` only when Lever has supplied the person's

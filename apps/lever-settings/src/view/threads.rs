@@ -4,6 +4,7 @@
 //! harness and Model that write a thread's title.
 
 use crate::state::{LeverSettingsState, PendingConfirm, STARTING_MODES};
+use crate::view::browse::{PathField, path_field, path_problem};
 use crate::view::widgets::{
     Choice, WidgetCtx, dropdown_box, dropdown_wrap, named_action, page, page_title, section_title, select_option,
     select_trigger, settings_group, settings_row, subtle_button, switch,
@@ -217,7 +218,7 @@ fn project_limits(
                     .items_center()
                     .gap(px(8.0))
                     .child(
-                        crate::view::widgets::input_field(view.project_folder_input.clone())
+                        path_field(view, PathField::LimitFolder, enabled, palette, window, cx)
                             .flex_1()
                             .min_w_0(),
                     )
@@ -235,11 +236,12 @@ fn project_limits(
                         view.action_cb(cx, |this, _, cx| this.spawn_project_limit(cx)),
                     )),
             )
+            .children(path_problem(view, PathField::LimitFolder, palette, cx))
             .child(
                 div()
                     .text_size(palette.interface.px(TEXT_SUPPORTING))
                     .text_color(rgb(palette.muted))
-                    .child("Enter a full path. New limits block delegation until you choose a harness."),
+                    .child("Browse or enter a full path. New limits block delegation until you choose a harness."),
             ),
     );
     if rules.is_empty() && state.connected && snapshot.settings_error.is_none() {

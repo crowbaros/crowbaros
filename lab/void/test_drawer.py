@@ -515,7 +515,7 @@ class FocusedDrawer(unittest.TestCase):
             view('project:book'), view('project:second'), view('project-source:clone'),
             remote, confirm, view('project-clone-review'), confirm, view('project-clone-cancel'),
             view('project-clone-status', four),
-            remote, confirm, confirm, error, remote, confirm, error, remote, confirm, confirm, details(five),
+            remote, error, error, remote, confirm, error, remote, confirm, confirm, details(five),
             close, view('add-project'), view('add-project'),
             view('project:book'), details(five, selected), close, view('open-lever-settings'),
         ]
@@ -535,8 +535,9 @@ class FocusedDrawer(unittest.TestCase):
         self.assertIn(call('ctrl', 'p'), session.key.call_args_list)
         self.assertEqual(session.type.call_args_list, [call(repo + '/src/ui'), call(book), call(art),
                                                       call(root + '/Alias'), call(other), call('drawer-proj'),
-                                                      call(root + '/Wait.git'), call(target), call(repo), call(root + '/Occupied'),
-                                                      call(root + '/Missing'), call(target), call(repo)])
+                                                      call(root + '/Wait.git'), call(stub.home + '/Projects'), call('Reading'),
+                                                      call(repo), call(root), call('Occupied'), call(root + '/Missing'),
+                                                      call(stub.home + '/Projects'), call('Reading'), call(repo)])
         for captured in capture.call_args_list:
             if captured.args[1] in ('01d-folders', '01g-restored'):
                 self.assertTrue(0.20 <= captured.kwargs.get('min_canvas', 0.50) < 0.30, captured)

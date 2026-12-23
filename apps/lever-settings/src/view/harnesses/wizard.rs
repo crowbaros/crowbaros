@@ -3,6 +3,7 @@ use super::detail::flat_input_row;
 use super::{ColorStripSpec, render_inline_color_strip};
 use crate::state::{AddHarnessWizard, AddStep};
 use crate::view::LeverSettingsView;
+use crate::view::browse::PathField;
 use crate::view::icons::Icon;
 use crate::view::widgets::{
     WidgetCtx, attach_activation_custom_border, ghost_action, ghost_icon_action, harness_icon, subtle_button,
@@ -364,13 +365,13 @@ pub(super) fn render_add_wizard(
                     .flex()
                     .flex_col()
                     .child(super::detail::runtime_fields(
+                        view,
                         wizard.kind,
-                        [
-                            &view.wiz_program_input,
-                            &view.wiz_config_dir_input,
-                            &view.wiz_args_input,
-                        ],
+                        [PathField::NewProgram, PathField::NewConfigFolder],
+                        &view.wiz_args_input,
                         palette,
+                        window,
+                        cx,
                     ))
                     .child(
                         div()

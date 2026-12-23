@@ -78,10 +78,16 @@ directly to Lever over the person socket (`$XDG_RUNTIME_DIR/crowbar-lever/person
   `crowbar-agent login`). Resetting a built-in instance or removing an
   added instance asks for confirmation.
 - **Setup** holds the display name, accent, program path, config folder and
-  launch arguments. **Allow delegation** lets other threads give tasks to
-  this instance when it is available. The switch keeps your choice while
-  the harness is off, missing, locked or needs an update. Its hint names
-  the next step. Switch delegation off to keep the instance for
+  launch arguments. **Browse…** beside **Program path** and **Config folder**
+  opens the desktop's chooser, here and in **Add harness**. A chosen path fills the
+  field and waits for **Save** like a typed one. Canceling changes nothing.
+  If the chooser fails or the path cannot be used, a note below the field
+  says why and you can still type. A choice that arrives after you select
+  another harness or leave the form is dropped. One form opens one chooser
+  at a time. Pressing **Browse…** again says that it is still open.
+  **Allow delegation** lets other threads give tasks to this instance when
+  it is available. The switch keeps your choice while the harness is off,
+  missing, locked or needs an update. Its hint names the next step. Switch delegation off to keep the instance for
   ordinary threads. A saved restriction follows the instance ID across
   removal. OpenCode also has a **Free hosted Models** switch.
 - **Models** lists names and IDs. Choose which Models appear in the picker,
@@ -198,7 +204,8 @@ directly to Lever over the person socket (`$XDG_RUNTIME_DIR/crowbar-lever/person
   allow delegation or grant a Share or root allowance.
 - **Image generation** under **Projects** applies to a folder and its
   subfolders. Choose **Manage**. The **Folder** menu includes the project's
-  folders, saved limits and **Another folder…** for entering a full path.
+  folders, saved limits and **Another folder…** for browsing to a folder or
+  entering a full path.
   **Inherited** names the enclosing limits Lever found, including through
   symbolic links. **Effective** shows what all the limits allow together
   and the ready target's Model. Lever applies these limits to Agent threads
@@ -213,7 +220,7 @@ directly to Lever over the person socket (`$XDG_RUNTIME_DIR/crowbar-lever/person
   a menu or selects an option, Space toggles a switch and Escape closes the
   menu or returns to Projects.
 - **Project limits** under **Threads → Delegation** lets you restrict a
-  folder and its subfolders. Choose **Manage**, enter the full path and
+  folder and its subfolders. Choose **Manage**, browse to the folder or enter its full path and
   choose **Add limit**. Delegation there starts off for every harness.
   Each switch changes the rule on that folder. You can save a local
   choice while an enclosing limit blocks it. Settings names the nearest

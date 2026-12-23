@@ -20,6 +20,7 @@ pub(crate) use project_actions::{
 };
 
 use crate::version::{LEVER_VERSION, PROTOCOL_VERSION};
+use crowbar_fs::new_folder::PROJECTS_PLACE;
 use crowbar_protocol::lever::{
     CopyStart, LaunchWorkspace, MAX_IMAGE_PROMPT_BYTES, MAX_REFERENCE_IMAGES, McpImageBlock,
 };
@@ -810,7 +811,7 @@ pub fn tool_definitions() -> Value {
                     },
                     "place": {
                         "type": "string",
-                        "description": "Optional parent folder where the project folder is placed (e.g. '~/Code' puts the project at '~/Code/<name>'). Defaults to '~/Projects'."
+                        "description": format!("Optional parent folder where the project folder is placed (e.g. '~/Code' puts the project at '~/Code/<name>'). Defaults to '{PROJECTS_PLACE}'.")
                     }
                 },
                 "required": ["name"],

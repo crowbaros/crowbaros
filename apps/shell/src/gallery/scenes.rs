@@ -1858,6 +1858,22 @@ pub(super) fn scene(name: &str) -> Scene {
                 Then::Event(Box::new(dirs())),
             ],
         },
+        "project-clone" | "project-clone-parent" => Scene {
+            events: with(settled()),
+            then: [
+                Then::Event(Box::new(AgentEvent::Projects(vec![], vec![], Some(HOME.to_owned())))),
+                action(ThreadAction::AddProject),
+                action(ThreadAction::CloneProject),
+                Then::CloneRemote("https://example.org/team/field-notes.git"),
+            ]
+            .into_iter()
+            .chain(
+                [Then::BrowseParent, Then::Event(Box::new(dirs()))]
+                    .into_iter()
+                    .filter(|_| name == "project-clone-parent"),
+            )
+            .collect(),
+        },
         "delete" => Scene {
             events: with(settled()),
             then: vec![action(ThreadAction::AskDelete)],
