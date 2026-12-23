@@ -6435,8 +6435,9 @@ capture either.
 An input tool's picture is on the `input` act that Lever records. For the other
 tools it is on the act whose `ShareAudit` it belongs to. If no act took it by
 the time the turn or the subagent that captured it ends, it goes to the newest
-done act of that turn, or that subagent, that may have been its capture. Lever
-drops it when there is none, or when the thread is archived first. An act that
+done act of that turn, or that subagent, that may have been its capture. A
+subagent with no such act yet has until the turn ends. Lever drops a picture
+that no act can show by then, or when the thread is archived first. An act that
 runs code and tells of one capture keeps that one alone. Until then a picture is
 in memory, at most 256 captures and 64 MiB of base64 for all threads.
 

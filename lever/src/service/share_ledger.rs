@@ -621,7 +621,7 @@ impl ShareLedger {
                 continue;
             }
             for (idx, item) in queue.iter().enumerate() {
-                if item.audit.mime.starts_with("image/") {
+                if !item.waits.of_input && item.audit.mime.starts_with("image/") {
                     if sole.is_some() {
                         return None;
                     }

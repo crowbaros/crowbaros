@@ -588,6 +588,38 @@ fn silent_acts_of_two_agents_each_show_their_own_capture_in_any_order() {
 }
 
 #[test]
+fn a_subagents_last_act_can_come_after_its_end_and_a_harness_that_exits_leaves_nothing_waiting() {
+    for exits in [false, true] {
+        let (_fulcrum, mut viewing) = at_work();
+        viewing.handle.register_subagent(HELPER, None);
+        let helper = |viewing: &Viewing, state: &str| HarnessEvent::SubagentUpdated {
+            thread_id: viewing.thread.clone(),
+            harness_subagent_id: HELPER.into(),
+            title: Some("Helper".into()),
+            state: Some(state.into()),
+            error: None,
+            from_launcher: false,
+        };
+        let working = [helper(&viewing, "working")];
+        viewing.tell(working);
+        let capture = viewing.capture_by(Some(HELPER), "capture_window", &json!({"id":OWN}));
+        let done = [helper(&viewing, "done")];
+        viewing.tell(done);
+        assert_eq!(viewing.svc.waiting_captures_for_test(), 1);
+        if exits {
+            viewing.tell([HarnessEvent::Exited]);
+            assert_eq!(viewing.count("viewed_images"), 0);
+        } else {
+            viewing.helper_report("look", None);
+            let act = viewing.next_with_pictures();
+            assert_eq!(act["event"], "subagent-act");
+            viewing.shows(&act, &[&capture]);
+        }
+        assert_eq!(viewing.svc.waiting_captures_for_test(), 0);
+    }
+}
+
+#[test]
 fn archiving_a_thread_at_work_drops_the_capture_that_waits_for_its_act() {
     let (_fulcrum, mut viewing) = at_work();
     viewing.capture("capture_window", &json!({"id":OWN}));
