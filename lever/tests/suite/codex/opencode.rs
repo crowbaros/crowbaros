@@ -172,6 +172,31 @@ fn a_newer_opencode_reviews_when_it_answers_every_check_and_gets_no_brief_when_i
 }
 
 #[test]
+fn opencode_review_goes_on_when_only_the_list_of_choices_changes() {
+    let dir = TempDir::new();
+    let (_lever, mut peer, parent) = setup(&dir.0);
+    for when in ["early-refresh", "refresh"] {
+        for (change, ends) in [
+            ("", "done"),
+            ("-model", "failed"),
+            ("-gone", "failed"),
+            ("-effort", "failed"),
+            ("-mode-", "failed"),
+            ("-other", "failed"),
+        ] {
+            let case = format!("{when}{change}");
+            fs::write(dir.0.join("case"), &case).unwrap();
+            let before = calls(&dir.0).matches("Review fixture").count();
+            let receipt = launch(&mut peer, &parent, &case);
+            let task = review_ended(&mut peer, &receipt);
+            assert_eq!(task["state"], ends, "{case} {task}");
+            let briefed = calls(&dir.0).matches("Review fixture").count() > before;
+            assert_eq!(briefed, when == "refresh" || ends == "done", "{case}");
+        }
+    }
+}
+
+#[test]
 fn opencode_review_withholds_the_brief_when_any_check_fails() {
     let dir = TempDir::new();
     let (_lever, mut peer, parent) = setup(&dir.0);
