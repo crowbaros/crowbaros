@@ -122,6 +122,9 @@ def ask_parent():
         {"name":"request_secret", "arguments":{}},
         {"name":"task_result", "arguments":{"task":"another"}},
         {"name":"send_thread", "arguments":{}},
+        {"name":"start_recording", "arguments":{}},
+        {"name":"stop_recording", "arguments":{}},
+        {"name":"apps_start", "arguments":{"id":"sample.desktop"}},
     ])
     assert all("error" in reply for reply in isolated["replies"])
     question = task_call("task_message", key="question", kind="question", to="parent",

@@ -123,6 +123,7 @@ fn an_unexpected_tool_withholds_the_brief_from_a_collaborator() {
     let receipt = tool_results(&mut peer, &parent, turn)["replies"][0].clone();
     let task = review_ended(&mut watcher, &receipt);
     assert_eq!(task["state"], "failed", "{task}");
+    assert!(task["error"].as_str().unwrap().contains("task message tools"), "{task}");
     assert!(!dir.0.join("reviews").exists());
 }
 

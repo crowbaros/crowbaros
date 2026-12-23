@@ -82,7 +82,7 @@ impl Review {
             .as_object()
             .ok_or("Codex did not report its tool servers.")?;
         if self.session.collaborate && servers.contains_key(mcp::MCP_SERVER_NAME) {
-            return Err("The task message server name is already in use.".into());
+            return Err(review_failure::DISCUSSION.into());
         }
         self.servers = servers.keys().cloned().collect();
         Ok(())
