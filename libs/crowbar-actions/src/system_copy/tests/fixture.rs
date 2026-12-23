@@ -33,7 +33,11 @@ pub(super) fn sharing_or_bytes(to: &File, from: &File) -> rustix::io::Result<()>
 pub(super) fn put(root: &Path, path: &str, text: impl AsRef<[u8]>) {
     let path = root.join(path);
     fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(path, text).unwrap();
+    let is_new = !path.exists();
+    fs::write(&path, text).unwrap();
+    if is_new {
+        set_mode(path, 0o644);
+    }
 }
 
 pub(super) fn set_mode(path: impl AsRef<Path>, mode: u32) {
@@ -106,7 +110,7 @@ impl Fixture {
             fs::copy(from, &to).unwrap();
         };
         for program in ["cat", "chmod", "chroot", "mkdir", "rm", "setsid", "sh", "sleep"] {
-            let found = ["/usr/bin", "/bin"]
+            let found = ["/usr/bin", "/bin", "/usr/sbin"]
                 .iter()
                 .map(|folder| Path::new(folder).join(program))
                 .find(|path| path.exists())
