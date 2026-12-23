@@ -268,6 +268,25 @@ fn a_photo_that_cannot_be_shown_keeps_its_icon(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_picture_of_another_kind_named_as_a_photo_is_shown_and_an_animation_is_not(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    photos(
+        dir.path(),
+        &[("animation.heic", b"GIF89a\x04\x00\x03\x00\x00\x00\x00;")],
+    );
+    let picture = dir.path().join("beach.HEIC");
+    image::RgbaImage::new(48, 64)
+        .save_with_format(&picture, image::ImageFormat::Png)
+        .unwrap();
+    let (_, reader, win) = open(cx, dir.path());
+    press(win, "down");
+    assert!(reader.paths().is_empty());
+    press(win, "down");
+    assert_window_tree(win).assert_visible(Role::Image, SHOWN);
+    assert_eq!(reader.paths(), [picture]);
+}
+
+#[gpui::test]
 fn a_grid_of_photos_reads_only_the_selected_one(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let names: Vec<String> = (0..40).map(|n| format!("photo-{n:02}.heic")).collect();
