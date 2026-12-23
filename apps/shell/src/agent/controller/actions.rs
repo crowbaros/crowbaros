@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+use crowbar_actions::{ActionError, git::CloneField};
 use crowbar_protocol::lever::{RequestLink, TaskSummary};
 
 use super::super::types::{AgentCommand, RequestView, ThreadSource, request_view};
@@ -811,18 +812,15 @@ impl AgentController {
                 ));
             }
             ThreadAction::PickProjectPlace(place) => {
-                self.project.pick_place(place, effects);
-                self.state.clear_error();
+                self.project.pick_place(&mut self.state, place, effects);
                 effects.push(AgentEffect::Focus(FocusTarget::ProjectName));
             }
             ThreadAction::BrowseProjectParent => {
                 if self.state.configured() && self.state.connected() {
-                    self.project.choose_parent(effects);
+                    self.project.choose_parent(&mut self.state, effects);
                 } else {
-                    self.project.refuse(
-                        "The Agent is not reachable right now.".into(),
-                        FocusTarget::ProjectParent,
-                    );
+                    let error = ActionError::unavailable("The Agent is not reachable right now.");
+                    self.project.refuse(CloneField::Parent.refuses(error), effects);
                 }
             }
             ThreadAction::ToggleProjectBrowse => {
@@ -859,7 +857,7 @@ impl AgentController {
                 if !self.project.can_use_folder() || self.project.browse_dir.as_ref() != Some(&folder) {
                     return false;
                 }
-                self.project.use_parent(&folder, effects);
+                self.project.use_parent(&mut self.state, &folder, effects);
             }
             ThreadAction::UseProjectFolder(folder) => {
                 if !self.project.can_use_folder() || self.project.browse_dir.as_ref() != Some(&folder) {

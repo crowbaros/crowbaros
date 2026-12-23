@@ -1136,46 +1136,39 @@ impl AgentSurface {
                     cx,
                 );
                 let parent = self.parent_group(available, destination, proj, p, window, cx);
-                card = card
-                    .child(
-                        div()
-                            .id("new-folder-body")
-                            .w_full()
-                            .min_h_0()
-                            .overflow_y_scroll()
-                            .track_scroll(self.project_review_scroll())
-                            .px(px(12.))
-                            .pt(px(12.))
-                            .pb(px(4.))
-                            .flex()
-                            .flex_col()
-                            .items_start()
-                            .gap(px(12.))
-                            .child(name)
-                            .child(parent),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .px(px(12.))
-                            .pt(px(8.))
-                            .pb(px(12.))
-                            .flex()
-                            .child(self.primary_button(
-                                "confirm-make-project-btn",
-                                if busy {
-                                    "Saving…"
-                                } else if proj.making() {
-                                    "Make project"
-                                } else {
-                                    "Create folder"
-                                },
-                                ThreadAction::ConfirmMakeProject,
-                                can_confirm,
-                                p,
-                                cx,
-                            )),
-                    );
+                let body = div()
+                    .id("new-folder-body")
+                    .px(px(12.))
+                    .pt(px(12.))
+                    .pb(px(4.))
+                    .flex()
+                    .flex_col()
+                    .items_start()
+                    .gap(px(12.))
+                    .child(name)
+                    .child(parent);
+                card = card.child(self.scrolling_form(body, p)).child(
+                    div()
+                        .flex_none()
+                        .px(px(12.))
+                        .pt(px(8.))
+                        .pb(px(12.))
+                        .flex()
+                        .child(self.primary_button(
+                            "confirm-make-project-btn",
+                            if busy {
+                                "Saving…"
+                            } else if proj.making() {
+                                "Make project"
+                            } else {
+                                "Create folder"
+                            },
+                            ThreadAction::ConfirmMakeProject,
+                            can_confirm,
+                            p,
+                            cx,
+                        )),
+                );
             }
             ProjectStep::Folder => {
                 card = card.child(div().w_full().px(px(12.)).pt(px(12.)).child(field(
@@ -1331,6 +1324,8 @@ impl AgentSurface {
                                         .text_size(p.mono.px(style::SMALL))
                                         .text_color(rgb(p.muted))
                                         .line_height(p.mono.line(18.))
+                                        .relative()
+                                        .text_ellipsis()
                                         .child(style::middle_ellipsis(
                                             dir.trim_end_matches('/')
                                                 .rsplit('/')
@@ -1338,7 +1333,8 @@ impl AgentSurface {
                                                 .filter(|part| !part.is_empty())
                                                 .unwrap_or("/"),
                                             36,
-                                        )),
+                                        ))
+                                        .child(tracked(&self.frame, "project-use-folder-name".into(), false)),
                                 ),
                         );
                 } else if proj.browse_failed

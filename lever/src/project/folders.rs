@@ -426,20 +426,22 @@ impl ProjectTarget {
             Self::Named { name, place } => super::resolve_project_path(&name, place.as_deref(), home)?,
         };
         let text = checked_text(&path)?;
-        if new_folder && let (Some(parent), Some(name)) = (path.parent(), path.file_name()) {
-            NewFolderParent::check(parent, home)?.vacant(name)?;
-        }
-        let (created, expected) = match path.canonicalize() {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                let expected = check_creation(&path, reserved, &maker, copies)?;
-                (super::ensure_project_dir(&path)?, expected)
+        let (folder, created) = if new_folder {
+            (Folder::create(text, home, reserved, copies)?, true)
+        } else {
+            let (created, expected) = match path.canonicalize() {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    let expected = check_creation(&path, reserved, &maker, copies)?;
+                    (super::ensure_project_dir(&path)?, expected)
+                }
+                _ => (false, None),
+            };
+            let folder = Folder::open(text, home, reserved)?;
+            if expected.is_some_and(|path| path != Path::new(&folder.path)) {
+                return Err(ProjectError::needs_choice());
             }
-            _ => (false, None),
+            (folder, created)
         };
-        let folder = Folder::open(text, home, reserved)?;
-        if expected.is_some_and(|path| path != Path::new(&folder.path)) {
-            return Err(ProjectError::needs_choice());
-        }
         let enclosing = folder.enclosing()?;
         Ok(PreparedProject {
             maker,

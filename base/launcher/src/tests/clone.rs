@@ -68,6 +68,7 @@ fn clone_refusals_keep_the_remote_private_and_allow_retry() {
     invalid["args"]["remote"] = json!(home.path().join("Books.git"));
     let failed = exchange_json(&socket, &invalid);
     assert_eq!(failed["error"]["kind"], "io-error");
+    assert_eq!(failed["error"]["field"], "remote");
     assert!(!failed.to_string().contains("Books.git"));
     assert!(!destination.exists());
     assert_eq!(fs::read_dir(home.path()).unwrap().count(), 1);
@@ -104,10 +105,13 @@ fn a_check_answers_from_the_persons_folders_and_changes_nothing() {
         check("Code"),
         json!({"ok":true,"destination":shelf.join("Reading"),"makes_parent":false})
     );
-    assert_eq!(check("Missing")["error"]["kind"], "unavailable");
+    let missing = check("Missing");
+    assert_eq!(missing["error"]["kind"], "unavailable");
+    assert_eq!(missing["error"]["field"], "parent");
     fs::create_dir(shelf.join("Reading")).unwrap();
     let occupied = check("Code");
     assert_eq!(occupied["error"]["kind"], "conflict");
+    assert_eq!(occupied["error"]["field"], "name");
     assert!(!occupied.to_string().contains("Books.git"));
     assert!(!home.path().join("Projects").exists());
     assert_eq!(fs::read_dir(&shelf).unwrap().count(), 1);

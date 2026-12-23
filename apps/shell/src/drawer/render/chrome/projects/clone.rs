@@ -1,5 +1,5 @@
 use super::*;
-use crate::drawer::FocusTarget;
+use crowbar_actions::git::CloneField;
 use crowbar_protocol::launcher::GitCloneArgs;
 
 impl AgentSurface {
@@ -10,16 +10,12 @@ impl AgentSurface {
         p: Palette,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> (Stateful<Div>, Div) {
+    ) -> (Div, Div) {
         let proj = &controller.project;
         let available = proj.clone_available(&controller.state);
         let label = |text| project_label(text, p);
         let mut body = div()
             .id("clone-body")
-            .w_full()
-            .min_h_0()
-            .overflow_y_scroll()
-            .track_scroll(&self.clone_fields().review_scroll)
             .px(px(14.))
             .pt(px(12.))
             .pb(px(4.))
@@ -70,12 +66,8 @@ impl AgentSurface {
             .flex_wrap()
             .gap(px(8.));
         let refusal = |field| proj.refusal(field).map(|why| self.refusal_note(why, p));
-        let [remote_refusal, parent_refusal, name_refusal] = [
-            FocusTarget::ProjectRemote,
-            FocusTarget::ProjectParent,
-            FocusTarget::ProjectName,
-        ]
-        .map(refusal);
+        let [remote_refusal, parent_refusal, name_refusal] =
+            [CloneField::Remote, CloneField::Parent, CloneField::Name].map(refusal);
         let beside_field = remote_refusal.is_some() || parent_refusal.is_some() || name_refusal.is_some();
         if let Some(err) = proj.error.as_deref().filter(|_| !beside_field) {
             body = body.children(self.refusal_note(err, p).into_line());
@@ -91,30 +83,36 @@ impl AgentSurface {
         }
         match stage {
             CloneStep::Edit(remote) => {
-                let checked = proj.clone_request().map(|_| ());
-                let says = match &checked {
-                    Err(_) if remote.is_empty() => {
-                        validate_project_form(&proj.name, &proj.folder, proj.place.as_deref()).map(|_| ())
-                    }
-                    checked => checked.clone(),
+                let checked = proj.clone_request();
+                let mut hint = checked.as_ref().err().cloned();
+                if remote.is_empty() {
+                    hint = proj.clone_destination().err();
+                }
+                let hint = |field| {
+                    let refusal = hint.as_ref().filter(|refusal| refusal.field == field);
+                    refusal.map(|refusal| refusal.error.message.as_str())
                 };
-                let invalid = remote.is_empty() && !self.clone_fields().remote.read(cx).is_empty();
                 let remote_note = remote_refusal.unwrap_or_else(|| {
-                    let says = if invalid {
+                    let says = if let Some(why) = hint(CloneField::Remote) {
+                        why
+                    } else if remote.is_empty() && !self.clone_fields().remote.read(cx).is_empty() {
                         "Enter the full address without passwords, tokens or query parameters."
                     } else {
                         "Use HTTPS, Git over SSH or a local path. Leave out credentials."
                     };
                     FieldNote::new(help(says.into()), says)
                 });
+                let unusable_parent = hint(CloneField::Parent);
+                let parent_note = parent_refusal.unwrap_or_else(|| match unusable_parent {
+                    Some(why) => self.parent_hint(why, p),
+                    None => FieldNote::elsewhere(None),
+                });
                 let name_note = name_refusal.unwrap_or_else(|| {
-                    new_folder::destination_note(
-                        &self.frame,
-                        proj,
-                        says.as_ref().err().map(String::as_str),
-                        "Clone to",
-                        p,
-                    )
+                    if unusable_parent.is_some() && !proj.name.trim().is_empty() {
+                        return FieldNote::elsewhere(None);
+                    }
+                    let problem = hint(CloneField::Name).or(unusable_parent);
+                    new_folder::destination_note(&self.frame, proj, problem, "Clone to", p)
                 });
                 let remote = self.field_group(
                     &self.clone_fields().remote,
@@ -124,14 +122,7 @@ impl AgentSurface {
                     window,
                     cx,
                 );
-                let parent = self.parent_group(
-                    available && proj.checking.is_none(),
-                    parent_refusal.unwrap_or_else(|| FieldNote::elsewhere(None)),
-                    proj,
-                    p,
-                    window,
-                    cx,
-                );
+                let parent = self.parent_group(available && proj.checking.is_none(), parent_note, proj, p, window, cx);
                 let name = self.field_group(
                     &self.project_name_input,
                     ("Name", "project-name"),
@@ -232,6 +223,6 @@ impl AgentSurface {
                 );
             }
         }
-        (body, actions)
+        (self.scrolling_form(body, p), actions)
     }
 }

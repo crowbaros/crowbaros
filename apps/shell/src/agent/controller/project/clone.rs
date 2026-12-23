@@ -1,10 +1,10 @@
 use super::{
     AgentCommand, AgentEffect, AgentState, CloneJob, ClonePlan, CloneStep, FocusTarget, GitCloneArgs, ProjectFormState,
-    ProjectPanel, join_project_place, validate_project_form,
+    ProjectPanel, check_folder_path, check_name, join_project_place,
 };
 use crowbar_actions::{
-    ActionError, ErrorKind,
-    git::{ClonedRepository, repository_name, validate_clone},
+    ActionError,
+    git::{CloneField, CloneRefusal, ClonedRepository, repository_name, validate_clone, validate_destination},
 };
 use crowbar_fs::new_folder::MAX_NAME_BYTES;
 use crowbar_protocol::lever::DirectoryIdentity;
@@ -14,6 +14,18 @@ fn suggestion(remote: &str) -> &str {
         .ok()
         .filter(|name| name.len() <= MAX_NAME_BYTES)
         .unwrap_or_default()
+}
+
+fn refused(field: CloneField, why: impl Into<String>) -> CloneRefusal {
+    field.refuses(ActionError::invalid_input(why))
+}
+
+fn focus_target(field: CloneField) -> FocusTarget {
+    match field {
+        CloneField::Remote => FocusTarget::ProjectRemote,
+        CloneField::Parent => FocusTarget::ProjectParent,
+        CloneField::Name => FocusTarget::ProjectName,
+    }
 }
 
 impl ProjectFormState {
@@ -41,38 +53,53 @@ impl ProjectFormState {
         effects.push(AgentEffect::NotifyDrawer);
     }
 
-    fn check_clone(&self, args: &GitCloneArgs) -> Result<(), String> {
-        validate_clone(args).map_err(|e| e.message)?;
+    fn check_clone(&self, args: &GitCloneArgs) -> Result<(), CloneRefusal> {
+        validate_clone(args)?;
         if args.shell_request().is_none() {
-            return Err("The remote and destination are too long. Choose shorter paths.".into());
+            let longest = if args.remote.len() > args.destination.len() {
+                CloneField::Remote
+            } else {
+                CloneField::Parent
+            };
+            let why = "The remote and destination are too long. Choose shorter paths.";
+            return Err(refused(longest, why));
         }
         if self
             .saved
             .iter()
             .any(|p| p.primary == args.destination || p.folders.contains(&args.destination))
         {
-            return Err("A project already uses this folder. Choose another destination.".into());
+            let why = "A project already uses this folder. Choose another destination.";
+            return Err(refused(CloneField::Name, why));
         }
         Ok(())
     }
 
-    pub(crate) fn clone_request(&self) -> Result<GitCloneArgs, String> {
-        let ProjectPanel::Clone(CloneStep::Edit(remote)) = &self.panel else {
-            return Err("Enter a Git remote.".into());
-        };
-        validate_project_form(&self.name, &self.folder, self.place.as_deref())?;
-        let destination = if let Some(name) = self.folder.strip_prefix("~/") {
+    pub(crate) fn clone_destination(&self) -> Result<String, CloneRefusal> {
+        let parent = |why: String| refused(CloneField::Parent, why);
+        check_folder_path(self.place.as_deref().unwrap_or_default()).map_err(parent)?;
+        check_name(&self.name).map_err(|why| refused(CloneField::Name, why))?;
+        let destination = if let Some(path) = self.folder.strip_prefix("~/") {
             let home = self
                 .browse_home
                 .as_deref()
-                .ok_or("Use an absolute path until Lever reports your home folder.")?;
-            format!("{}/{name}", home.trim_end_matches('/'))
+                .ok_or_else(|| parent("Use an absolute path until Lever reports your home folder.".into()))?;
+            format!("{}/{path}", home.trim_end_matches('/'))
         } else {
             self.folder.clone()
         };
+        validate_destination(&destination)?;
+        Ok(destination)
+    }
+
+    pub(crate) fn clone_request(&self) -> Result<GitCloneArgs, CloneRefusal> {
+        let ProjectPanel::Clone(CloneStep::Edit(remote)) = &self.panel else {
+            return Err(refused(CloneField::Remote, "Enter a Git remote."));
+        };
+        repository_name(remote).map_err(|error| CloneField::Remote.refuses(error))?;
         let args = GitCloneArgs {
             remote: remote.clone(),
-            destination,
+            destination: self.clone_destination()?,
         };
         self.check_clone(&args)?;
         Ok(args)
@@ -98,16 +125,17 @@ impl ProjectFormState {
                     args,
                 });
             }
-            Err(why) => self.refuse(why, FocusTarget::ProjectName),
+            Err(refusal) => self.refuse(refusal, effects),
         }
     }
 
-    pub(in crate::agent::controller) fn refuse(&mut self, why: String, field: FocusTarget) {
-        self.error = Some(why);
-        self.refused = Some(field);
+    pub(in crate::agent::controller) fn refuse(&mut self, refusal: CloneRefusal, effects: &mut Vec<AgentEffect>) {
+        self.error = Some(refusal.error.message);
+        self.refused = Some(refusal.field);
+        effects.push(AgentEffect::Focus(focus_target(refusal.field)));
     }
 
-    pub(crate) fn refusal(&self, field: FocusTarget) -> Option<&str> {
+    pub(crate) fn refusal(&self, field: CloneField) -> Option<&str> {
         let editing = matches!(self.panel, ProjectPanel::Clone(CloneStep::Edit(_)));
         self.error.as_deref().filter(|_| editing && self.refused == Some(field))
     }
@@ -115,29 +143,20 @@ impl ProjectFormState {
     pub(in crate::agent::controller) fn clone_checked(
         &mut self,
         request: u64,
-        result: Result<ClonePlan, ActionError>,
+        result: Result<ClonePlan, CloneRefusal>,
         effects: &mut Vec<AgentEffect>,
     ) {
         if self.checking != Some(request) {
             return;
         }
         self.checking = None;
-        let (why, field) = match result {
-            Ok(plan) => match self.check_clone(&plan.args) {
-                Ok(()) => {
-                    self.panel = ProjectPanel::Clone(CloneStep::Review(plan));
-                    effects.push(AgentEffect::Focus(FocusTarget::Surface));
-                    return;
-                }
-                Err(why) => (why, FocusTarget::ProjectName),
-            },
-            Err(error) if matches!(error.kind, ErrorKind::Unavailable | ErrorKind::IoError) => {
-                (error.message, FocusTarget::ProjectParent)
+        match result.and_then(|plan| self.check_clone(&plan.args).map(|()| plan)) {
+            Ok(plan) => {
+                self.panel = ProjectPanel::Clone(CloneStep::Review(plan));
+                effects.push(AgentEffect::Focus(FocusTarget::Surface));
             }
-            Err(error) => (error.message, FocusTarget::ProjectName),
-        };
-        self.refuse(why, field);
-        effects.push(AgentEffect::Focus(field));
+            Err(refusal) => self.refuse(refusal, effects),
+        }
     }
 
     pub(in crate::agent::controller) fn edit_clone(&mut self, effects: &mut Vec<AgentEffect>) {
@@ -159,10 +178,9 @@ impl ProjectFormState {
         if !self.clone_available(state) || self.browse_loading {
             return;
         }
-        if let Err(why) = self.check_clone(&plan.args) {
+        if let Err(refusal) = self.check_clone(&plan.args) {
             self.edit_clone(effects);
-            self.refuse(why, FocusTarget::ProjectName);
-            effects.push(AgentEffect::Focus(FocusTarget::ProjectName));
+            self.refuse(refusal, effects);
             return;
         }
         let job = CloneJob::new(plan.args.clone());
@@ -181,7 +199,7 @@ impl ProjectFormState {
     pub(in crate::agent::controller) fn finish_clone(
         &mut self,
         job: CloneJob,
-        result: Result<DirectoryIdentity, ActionError>,
+        result: Result<DirectoryIdentity, CloneRefusal>,
         state: &AgentState,
         effects: &mut Vec<AgentEffect>,
     ) {
@@ -202,20 +220,15 @@ impl ProjectFormState {
                     self.open_clone(state, effects);
                 }
             }
-            Err(error) => {
-                let cancelled = job.cancellation_confirmed(&error);
+            Err(refusal) => {
+                let cancelled = job.cancellation_confirmed(&refusal);
                 self.panel = ProjectPanel::Clone(CloneStep::Edit(job.args.remote));
-                let field = if error.kind == ErrorKind::Conflict {
-                    FocusTarget::ProjectName
-                } else {
-                    FocusTarget::ProjectRemote
-                };
                 if cancelled {
-                    self.clone_notice = Some(error.message);
+                    self.clone_notice = Some(refusal.error.message);
+                    effects.push(AgentEffect::Focus(focus_target(refusal.field)));
                 } else {
-                    self.refuse(error.message, field);
+                    self.refuse(refusal, effects);
                 }
-                effects.push(AgentEffect::Focus(field));
             }
         }
     }

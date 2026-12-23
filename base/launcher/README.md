@@ -308,7 +308,8 @@ The drawer sends it before its review, since the shell's account cannot
 read the person's folders. The reply is a `GitClonePlan`: the
 `destination` with links resolved, and `makes_parent` when a missing
 `~/Projects` will be created too. A refusal is the structured error the
-clone would give.
+clone would give. Its `field` is the part of the request to change:
+`remote`, `parent` or `name`.
 
 Only the shell socket accepts `clone_repository`. Its `args` hold the
 reviewed `remote` and absolute `destination`. The launcher runs the
@@ -322,7 +323,7 @@ half requests cancellation and leaves the reply readable. Losing the
 connection also cancels an unfinished clone. The action stops Git and
 cleans up staging before reporting cancellation. Once it publishes the
 private checkout, the reply is success even if cancellation arrives.
-The launcher replies with `GitCloneReply` or a structured action error.
+The launcher replies with `GitCloneReply` or a structured error with a `field`.
 Neither includes the remote or Git output. The success reply carries
 the identity of the private checkout. The drawer passes it to Lever
 with the reviewed destination each time it asks to open the project.

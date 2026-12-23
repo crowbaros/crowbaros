@@ -4133,6 +4133,7 @@ mod tests {
         assert_eq!(join_project_place("~/Code/", ""), "~/Code");
         assert_eq!(join_project_place("~/notes ", "my-app"), "~/notes /my-app");
         assert_eq!(join_project_place("~/notes ", ""), "~/notes ");
+        assert_eq!(join_project_place(" ~ ", "Book"), "~/Book");
         assert_eq!(browse_start_path("  ~/notes "), Some("~/notes ".into()));
         assert_eq!(browse_start_path("   "), None);
         assert_eq!(

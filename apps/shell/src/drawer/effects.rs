@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+use crowbar_actions::git::CloneField;
 use gpui::{layer_shell::Anchor, layer_shell::*, prelude::*, *};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -336,9 +337,8 @@ pub(super) fn execute_shell_effect(model: &Entity<Model>, effect: ShellEffect, c
                 .name("project-clone-check".into())
                 .spawn(move || report(crate::launcher_client::git::plan_clone(&launcher, args)));
             if worker.is_err() {
-                checked(Err(crowbar_actions::ActionError::unavailable(
-                    "Could not check the folder. Try again.",
-                )));
+                let error = crowbar_actions::ActionError::unavailable("Could not check the folder. Try again.");
+                checked(Err(CloneField::Parent.refuses(error)));
             }
             false
         }
@@ -355,7 +355,7 @@ pub(super) fn execute_shell_effect(model: &Entity<Model>, effect: ShellEffect, c
                 let _ = model
                     .read(cx)
                     .tx
-                    .send(agent::AgentEvent::CloneFinished(job, Err(error)).into());
+                    .send(agent::AgentEvent::CloneFinished(job, Err(CloneField::Remote.refuses(error))).into());
             }
             false
         }

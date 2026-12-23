@@ -357,8 +357,8 @@ pub(crate) enum AgentEvent {
         moved: ThreadMoveWire,
     },
     Projects(Vec<ProjectSummary>, Vec<ProjectSummary>, Option<String>),
-    CloneChecked(u64, Result<ClonePlan, crowbar_actions::ActionError>),
-    CloneFinished(CloneJob, Result<DirectoryIdentity, crowbar_actions::ActionError>),
+    CloneChecked(u64, Result<ClonePlan, crowbar_actions::git::CloneRefusal>),
+    CloneFinished(CloneJob, Result<DirectoryIdentity, crowbar_actions::git::CloneRefusal>),
     ProjectSaved(Option<String>),
     ProjectMade {
         thread: String,

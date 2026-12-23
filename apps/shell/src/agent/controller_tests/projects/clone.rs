@@ -3,7 +3,10 @@ use crate::agent::{
     controller::CloneStep,
     types::{CloneJob, ClonePlan},
 };
-use crowbar_actions::{ActionError, git::ClonedRepository};
+use crowbar_actions::{
+    ActionError,
+    git::{CloneField, ClonedRepository},
+};
 use crowbar_protocol::{
     launcher::{FolderApp, FolderLaunch, GitCloneArgs},
     lever::DirectoryIdentity,
@@ -186,7 +189,7 @@ fn cancelling_or_closing_a_clone_cannot_open_a_folder_for_a_later_attempt() {
     assert!(first.cancelled());
     let stopped = ctrl.handle_event(AgentEvent::CloneFinished(
         first.clone(),
-        Err(ActionError::unavailable("Cancelled")),
+        Err(CloneField::Remote.refuses(ActionError::unavailable("Cancelled"))),
     ));
     assert!(!has_command(&stopped, |_| true));
     assert_eq!(ctrl.project().folder, "~/Projects/Books");
@@ -330,20 +333,34 @@ fn a_refused_folder_keeps_the_form_and_puts_the_keyboard_on_the_field_to_change(
     ctrl.handle_intent(AgentIntent::ProjectNameChanged("Reading".into()));
     ctrl.handle_intent(AgentIntent::ProjectPlaceChanged("~/Code".into()));
     let before = ctrl.project().clone();
-    for (error, field) in [
-        (ActionError::unavailable("No parent"), FocusTarget::ProjectParent),
-        (ActionError::conflict("Taken"), FocusTarget::ProjectName),
-        (ActionError::invalid_input("Too long"), FocusTarget::ProjectName),
+    for (field, focus) in [
+        (CloneField::Parent, FocusTarget::ProjectParent),
+        (CloneField::Name, FocusTarget::ProjectName),
+        (CloneField::Remote, FocusTarget::ProjectRemote),
     ] {
-        let (request, _) = check(&mut ctrl);
-        let refused = ctrl.handle_event(AgentEvent::CloneChecked(request, Err(error.clone())));
-        assert!(refused.contains(&AgentEffect::Focus(field)));
-        let after = ctrl.project();
-        assert_eq!(after.error, Some(error.message));
-        assert_eq!(
-            (&after.panel, &after.place, &after.name),
-            (&before.panel, &before.place, &before.name)
-        );
+        let refusal = field.refuses(ActionError::unavailable("Not here"));
+        let refused_check = |ctrl: &mut AgentController| {
+            let (request, _) = check(ctrl);
+            AgentEvent::CloneChecked(request, Err(refusal.clone()))
+        };
+        let refused_clone = |ctrl: &mut AgentController| {
+            review(ctrl);
+            AgentEvent::CloneFinished(start(ctrl), Err(refusal.clone()))
+        };
+        for attempt in [
+            &refused_check as &dyn Fn(&mut AgentController) -> AgentEvent,
+            &refused_clone,
+        ] {
+            let event = attempt(&mut ctrl);
+            let refused = ctrl.handle_event(event);
+            assert!(refused.contains(&AgentEffect::Focus(focus)));
+            let after = ctrl.project();
+            assert_eq!(after.refusal(field), Some("Not here"));
+            assert_eq!(
+                (&after.panel, &after.place, &after.name),
+                (&before.panel, &before.place, &before.name)
+            );
+        }
     }
     let (request, args) = check(&mut ctrl);
     ctrl.handle_event(AgentEvent::Projects(vec![], vec![saved("one", "/shelf/Reading")], None));
@@ -398,4 +415,21 @@ fn a_chosen_parent_and_name_outlast_the_remote_and_the_other_ways_to_add() {
     act(&mut ctrl, ThreadAction::AddProject);
     act(&mut ctrl, ThreadAction::CloneProject);
     assert_eq!(ctrl.project().place.as_deref(), Some("~/Projects"));
+}
+
+#[test]
+fn choosing_another_parent_puts_away_the_notice_of_a_cancelled_clone() {
+    let mut ctrl = editing();
+    review(&mut ctrl);
+    let job = start(&mut ctrl);
+    act(&mut ctrl, ThreadAction::CancelClone);
+    ctrl.handle_event(AgentEvent::CloneFinished(
+        job,
+        Err(CloneField::Remote.refuses(ActionError::unavailable("Clone cancelled. You can try again."))),
+    ));
+    assert!(ctrl.project().clone_notice.is_some());
+    act(&mut ctrl, ThreadAction::BrowseProjectParent);
+    ctrl.handle_event(listing("/home/person/.shelf", None));
+    act(&mut ctrl, ThreadAction::UseProjectFolder("/home/person/.shelf".into()));
+    assert_eq!(ctrl.project().clone_notice, None);
 }

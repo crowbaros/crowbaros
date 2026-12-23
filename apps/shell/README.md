@@ -1973,8 +1973,8 @@ exercise the choices and verify which prompts reach the harness.
   the full destination shows below. Changing the address keeps a parent
   or a name you chose.
   **Review clone** or Enter checks the folders before anything starts. A
-  missing or unwritable parent, or a destination already in use, is
-  explained below the field to change, and the keyboard goes there.
+  remote, parent or name that cannot be used, or a destination already in
+  use, is explained below the field to change, and the keyboard goes there.
   The review shows the remote and the full destination with links resolved,
   and says when `~/Projects` will be created with it.
   Use Page Up and Page Down to read long paths. **Edit** or Escape

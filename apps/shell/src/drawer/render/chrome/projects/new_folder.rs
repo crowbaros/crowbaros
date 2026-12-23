@@ -1,3 +1,4 @@
+use super::super::super::controls::overflow;
 use super::*;
 use crate::drawer::focus::{reveal_group, track_picker_focus};
 
@@ -97,6 +98,31 @@ impl AgentSurface {
             .child(browse);
         let (group, says) = note.under("Parent folder", row, p);
         reveal_group(group, focused, &says, self.project_review_scroll(), window, cx)
+    }
+
+    pub(super) fn scrolling_form(&self, body: Stateful<Div>, p: Palette) -> Div {
+        let scroll = self.project_review_scroll();
+        div()
+            .relative()
+            .w_full()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(body.w_full().min_h_0().overflow_y_scroll().track_scroll(scroll))
+            .child(overflow(scroll.clone(), p.elevated(), p, false))
+    }
+
+    pub(super) fn parent_hint(&self, why: &str, p: Palette) -> FieldNote {
+        let line = div()
+            .w_full()
+            .flex_none()
+            .relative()
+            .text_size(p.interface.px(style::UI))
+            .line_height(p.interface.line(20.))
+            .text_color(rgb(p.danger()))
+            .child(why.to_owned())
+            .child(tracked(&self.frame, "project-parent-hint".into(), false));
+        FieldNote::new(line, why)
     }
 
     pub(super) fn refusal_note(&self, why: &str, p: Palette) -> FieldNote {

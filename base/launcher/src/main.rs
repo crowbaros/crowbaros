@@ -43,7 +43,7 @@ mod time_format;
 mod trials;
 
 use bus_group::BusGroup;
-use crowbar_actions::git::{GitCloneArgs, GitEnvironment};
+use crowbar_actions::git::{CloneField, GitCloneArgs, GitEnvironment};
 use crowbar_actions::input::INPUT_FILE_NAME;
 use crowbar_actions::power::{POWER_FILE_NAME, PowerAct};
 use crowbar_actions::windows::placement::{self, PlacementCaptureArgs, WINDOWS_FILE_NAME, WindowsPaths};
@@ -729,8 +729,9 @@ struct ShellServer {
 impl ShellServer {
     fn clone_project(&self, connection: &UnixStream, args: &GitCloneArgs) -> Reply<GitCloneReply> {
         let Ok(_guard) = self.writes.checkout.try_lock() else {
-            let busy =
-                crowbar_actions::ActionError::unavailable("Another clone is in progress. Try again when it finishes.");
+            let busy = CloneField::Remote.refuses(crowbar_actions::ActionError::unavailable(
+                "Another clone is in progress. Try again when it finishes.",
+            ));
             return Reply::Refused(serde_json::json!(busy));
         };
         let environment = GitEnvironment::Desktop {

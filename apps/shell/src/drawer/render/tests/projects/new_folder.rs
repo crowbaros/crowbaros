@@ -162,6 +162,20 @@ fn every_new_folder_form_takes_the_browsed_parent_and_shows_the_whole_destinatio
             }),
             "{form}"
         );
+        let refused = "You cannot create folders in /home/person/Code. Choose another parent folder.";
+        deliver(
+            &view,
+            win,
+            json!({"reply":"error","code":"project-error","message":refused}),
+        );
+        assert!(has(win, Role::Alert, refused), "{form}");
+        tab_to_browse(win);
+        win.simulate_keystrokes("enter");
+        assert!(!has(win, Role::Alert, refused), "{form}");
+        listed(&view, win, "/home/person/Writing");
+        win.simulate_keystrokes("ctrl-enter");
+        assert!(has(win, Role::Label, &format!("{verb} ~/Writing/Book")), "{form}");
+        assert!(!has(win, Role::Alert, refused), "{form}");
     }
 }
 
@@ -270,7 +284,7 @@ fn in_view(view: &Entity<AgentSurface>, win: &mut VisualTestContext, id: &str) {
 
 #[gpui::test]
 fn a_refused_clone_is_explained_in_view_beside_the_focused_field(cx: &mut TestAppContext) {
-    use crowbar_actions::ActionError;
+    use crowbar_actions::{ActionError, git::CloneField};
 
     bind(cx);
     let taken = "/home/person/Projects/Book already exists. Choose another name or open the existing folder.";
@@ -278,26 +292,88 @@ fn a_refused_clone_is_explained_in_view_beside_the_focused_field(cx: &mut TestAp
     for (text, height) in [(13, 480.), (20, 540.), (20, 720.)] {
         let (view, win) = new_folder_form("ctrl-p down down enter", text, height, cx);
         win.simulate_input("https://example.org/Book.git");
-        for (error, field, id) in [
-            (ActionError::conflict(taken), "Project name", "project-name"),
-            (ActionError::conflict(taken), "Project name", "project-name"),
-            (ActionError::unavailable(missing), "Parent folder", "project-parent"),
-            (ActionError::conflict(taken), "Project name", "project-name"),
+        for (at, message, field, id) in [
+            (CloneField::Name, taken, "Project name", "project-name"),
+            (CloneField::Name, taken, "Project name", "project-name"),
+            (CloneField::Parent, missing, "Parent folder", "project-parent"),
+            (CloneField::Name, taken, "Project name", "project-name"),
         ] {
             win.simulate_keystrokes("enter");
             let request = view.read_with(win, |v, cx| v.model.read(cx).agent.project().checking.unwrap());
-            let message = error.message.clone();
-            deliver_event(&view, win, AgentEvent::CloneChecked(request, Err(error)));
+            let refusal = at.refuses(ActionError::unavailable(message));
+            deliver_event(&view, win, AgentEvent::CloneChecked(request, Err(refusal)));
             settle(win);
             let tree = crowbar_ui::capture_window_tree(win).unwrap();
             let focus = &tree.nodes.iter().find(|(id, _)| *id == tree.focus).unwrap().1;
             assert_eq!(focus.label(), Some(field), "{text} {height}");
             in_view(&view, win, id);
             in_view(&view, win, "project-clone-error");
-            assert!(has(win, Role::Alert, &message));
+            assert!(has(win, Role::Alert, message));
         }
         win.simulate_input("s");
         assert!(!has(win, Role::Alert, taken));
+        for (edits, leave, field, id, reason) in [
+            (
+                [("shift-tab shift-tab ctrl-a", "Code")].as_slice(),
+                "tab tab",
+                "Parent folder",
+                "project-parent",
+                "start with ~/",
+            ),
+            (
+                [("shift-tab shift-tab ctrl-a", "~/Code"), ("tab tab ctrl-a", "a/b")].as_slice(),
+                "shift-tab shift-tab shift-tab",
+                "Project name",
+                "project-name",
+                "single folder name",
+            ),
+            (
+                [(
+                    "shift-tab shift-tab shift-tab ctrl-a",
+                    "https://name:private@example.org/Book",
+                )]
+                .as_slice(),
+                "tab",
+                "Git remote",
+                "project-clone-remote",
+                "without credentials",
+            ),
+        ] {
+            win.update(|w, cx| w.focus(&view.read(cx).project_name_input.focus_handle(cx), cx));
+            for (keys, input) in edits {
+                win.simulate_keystrokes(keys);
+                win.simulate_input(input);
+            }
+            win.simulate_keystrokes(leave);
+            win.simulate_keystrokes("enter");
+            settle(win);
+            let tree = crowbar_ui::capture_window_tree(win).unwrap();
+            let focus = &tree.nodes.iter().find(|(id, _)| *id == tree.focus).unwrap().1;
+            assert_eq!(focus.label(), Some(field), "{text} {height}");
+            let alert = tree.nodes.iter().find(|(_, n)| n.role() == Role::Alert).unwrap();
+            assert!(alert.1.label().unwrap().contains(reason), "{:?}", alert.1.label());
+            in_view(&view, win, id);
+            in_view(&view, win, "project-clone-error");
+        }
+    }
+}
+
+#[gpui::test]
+fn an_unusable_parent_is_explained_under_the_parent_as_it_is_typed(cx: &mut TestAppContext) {
+    bind(cx);
+    let (view, win) = new_folder_form("ctrl-p down down enter", 13, 720., cx);
+    win.simulate_keystrokes("tab ctrl-a");
+    win.simulate_input("Code");
+    for remote in ["", "https://example.org/Book.git"] {
+        if !remote.is_empty() {
+            win.simulate_keystrokes("shift-tab");
+            win.simulate_input(remote);
+        }
+        settle(win);
+        let hint = control_bounds(&view, win, "project-parent-hint").unwrap();
+        assert!(hint.top() >= control_bounds(&view, win, "project-parent").unwrap().bottom());
+        assert!(hint.bottom() <= control_bounds(&view, win, "project-name").unwrap().top());
+        assert!(!has(win, Role::Label, "Clone to Code/Book"));
     }
 }
 
@@ -356,4 +432,18 @@ fn a_refused_new_folder_leaves_its_reason_and_the_focused_field_in_view(cx: &mut
             in_view(&view, win, field);
         }
     }
+}
+
+#[gpui::test]
+fn a_long_folder_name_stays_on_one_line_beside_its_button(cx: &mut TestAppContext) {
+    bind(cx);
+    let (view, win) = new_folder_form("ctrl-p down enter", 20, 720., cx);
+    win.simulate_keystrokes("tab");
+    tab_to_browse(win);
+    win.simulate_keystrokes("enter");
+    listed(&view, win, "/home/person/a-shelf-of-drawings");
+    let button = control_bounds(&view, win, "project-use-folder").unwrap();
+    let name = control_bounds(&view, win, "project-use-folder-name").unwrap();
+    assert!(name.size.height < button.size.height, "{name:?} {button:?}");
+    assert!(name.left() >= button.right() && name.right() <= px(320.));
 }

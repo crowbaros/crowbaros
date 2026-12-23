@@ -2,7 +2,7 @@
 use super::types::{AgentEffect, FocusTarget};
 use crate::agent::state::AgentState;
 use crate::agent::types::{AgentCommand, CloneJob, ClonePlan, DirEntry, DirListing};
-use crowbar_actions::git::ClonedRepository;
+use crowbar_actions::git::{CloneField, ClonedRepository};
 use crowbar_fs::new_folder::PROJECTS_PLACE;
 use crowbar_protocol::launcher::GitCloneArgs;
 use crowbar_protocol::lever::{DirectoryIdentity, MoveToProject, ProjectSummary, RecoverProjectFolder};
@@ -97,7 +97,7 @@ pub(crate) struct ProjectFormState {
     pub(crate) browse_entries: Vec<DirEntry>,
     pub(crate) clone_notice: Option<String>,
     pub(crate) error: Option<String>,
-    pub(crate) refused: Option<FocusTarget>,
+    pub(crate) refused: Option<CloneField>,
 }
 
 pub(super) fn same_destination(saved: Option<&ProjectSummary>, current: Option<&ProjectSummary>) -> bool {
@@ -455,12 +455,11 @@ impl ProjectFormState {
         }
     }
 
-    pub(super) fn pick_place(&mut self, place: String, effects: &mut Vec<AgentEffect>) {
+    pub(super) fn pick_place(&mut self, state: &mut AgentState, place: String, effects: &mut Vec<AgentEffect>) {
         self.close_browser();
-        self.checking = None;
         effects.push(AgentEffect::SetProjectPlaceText(place.clone()));
         self.place = Some(place);
-        self.follow_place();
+        self.new_folder_changed(state);
     }
 
     pub(crate) fn can_use_folder(&self) -> bool {
@@ -474,17 +473,18 @@ impl ProjectFormState {
                 .is_some_and(|dir| dir != "/" && (self.choosing_parent || Some(dir) != self.browse_home.as_deref()))
     }
 
-    pub(super) fn choose_parent(&mut self, effects: &mut Vec<AgentEffect>) {
+    pub(super) fn choose_parent(&mut self, state: &mut AgentState, effects: &mut Vec<AgentEffect>) {
         if self.place.is_none() || self.browse_open || self.saving || self.clone_is_set() {
             return;
         }
         self.checking = None;
         self.choosing_parent = true;
+        state.clear_error();
         self.start_browsing(effects);
     }
 
-    pub(super) fn use_parent(&mut self, folder: &str, effects: &mut Vec<AgentEffect>) {
-        self.pick_place(display_folder_path(folder, self.browse_home.as_deref()), effects);
+    pub(super) fn use_parent(&mut self, state: &mut AgentState, folder: &str, effects: &mut Vec<AgentEffect>) {
+        self.pick_place(state, display_folder_path(folder, self.browse_home.as_deref()), effects);
         effects.push(AgentEffect::Focus(FocusTarget::ProjectParent));
     }
 
@@ -576,7 +576,8 @@ impl ProjectFormState {
 
 /// Joins a base place (`~/Projects`, `~/Code`, `/home/crowbar`, etc.) with a project name when given.
 pub(crate) fn join_project_place(place: &str, name: &str) -> String {
-    let base = place.trim_start().trim_end_matches('/');
+    let place = if place.trim() == "~" { "~" } else { place.trim_start() };
+    let base = place.trim_end_matches('/');
     let base = if base.trim().is_empty() { "/" } else { base };
     let trimmed = name.trim();
     if trimmed.is_empty() {
@@ -598,25 +599,25 @@ pub(crate) type ProjectFormResult = Result<(Option<String>, Option<String>, Opti
 
 /// Validates the inline "Make this a project" form and returns `(name, place, path)` for Lever.
 pub(crate) fn validate_project_form(name: &str, folder: &str, place: Option<&str>) -> ProjectFormResult {
-    let name = name.trim();
     if let Some(place) = place {
-        if name.is_empty() {
-            return Err("Enter a project name.".into());
-        }
-        if name == "."
-            || name == ".."
-            || name.contains('/')
-            || name.contains('\\')
-            || name.chars().any(char::is_control)
-        {
-            return Err("Project name must be a single folder name.".into());
-        }
+        let name = check_name(name)?;
         check_folder_path(place)?;
         let place_arg = (place != PROJECTS_PLACE).then(|| place.to_string());
         return Ok((Some(name.to_string()), place_arg, None));
     }
     check_folder_path(folder)?;
     Ok((None, None, Some(folder.trim_start().to_string())))
+}
+
+fn check_name(name: &str) -> Result<&str, String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("Enter a project name.".into());
+    }
+    if name == "." || name == ".." || name.contains('/') || name.contains('\\') || name.chars().any(char::is_control) {
+        return Err("Project name must be a single folder name.".into());
+    }
+    Ok(name)
 }
 
 fn check_folder_path(folder: &str) -> Result<(), String> {

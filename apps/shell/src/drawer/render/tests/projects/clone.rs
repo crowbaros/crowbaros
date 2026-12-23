@@ -2,7 +2,10 @@ use super::*;
 use crate::agent::controller::CloneStep;
 use crate::events::{self, Event};
 use crate::launcher_client::LauncherClient;
-use crowbar_actions::ActionError;
+use crowbar_actions::{
+    ActionError,
+    git::{CloneField, CloneRefusal},
+};
 use crowbar_ipc::line::{read_bounded_line, write_json_line};
 use crowbar_protocol::launcher::{GitCloneReply, MAX_SHELL_REQUEST_BYTES, Reply};
 use std::io::Read;
@@ -63,8 +66,8 @@ fn launcher_request(listener: &UnixListener, remote: &Path, destination: &Path) 
     socket
 }
 
-fn refuse(socket: &mut UnixStream, error: ActionError) {
-    write_json_line(socket, &Reply::<GitCloneReply>::Refused(json!(error))).unwrap();
+fn refuse(socket: &mut UnixStream, refusal: CloneRefusal) {
+    write_json_line(socket, &Reply::<GitCloneReply>::Refused(json!(refusal))).unwrap();
 }
 
 fn worker_event(rx: &events::Receiver) -> AgentEvent {
@@ -279,7 +282,7 @@ fn clone_retries_through_the_launcher_and_opens_the_reviewed_folder(cx: &mut Tes
     assert!(has(win, Role::Button, "Cancel clone"));
     refuse(
         &mut launcher_request(&listener, &source, &target),
-        ActionError::io("Git could not clone this repository."),
+        CloneField::Remote.refuses(ActionError::io("Git could not clone this repository.")),
     );
     finish_worker(&view, win, &rx);
     assert!(!target.exists());
@@ -469,7 +472,7 @@ fn clone_before_model_setup_cancels_running_git_and_leaves_an_occupied_folder_al
     assert!(rx.is_empty());
     refuse(
         &mut running,
-        ActionError::unavailable("Clone cancelled. You can try again."),
+        CloneField::Remote.refuses(ActionError::unavailable("Clone cancelled. You can try again.")),
     );
     finish_worker(&view, win, &rx);
     assert!(has(win, Role::Status, "Clone cancelled. You can try again."));

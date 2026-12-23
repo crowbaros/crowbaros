@@ -375,6 +375,18 @@ fn a_person_is_told_about_an_unusable_parent_before_any_folder_is_made() {
         }
     }
     assert!(!home.join("Missing").exists());
+    let undisplayable = home.join("bad\nparent");
+    fs::create_dir(&undisplayable).unwrap();
+    symlink(&undisplayable, home.join("Alias")).unwrap();
+    for request in [
+        json!({"op":"make-project","thread":thread,"name":"Book","place":"~/Alias"}),
+        json!({"op":"open-project","path":"~/Alias/Book","create":true}),
+    ] {
+        let refused = ask_lever(&mut peer, request);
+        let reason = "Choose a folder with a displayable path.";
+        assert_eq!(refused["message"], reason, "{refused}");
+        assert_eq!(fs::read_dir(&undisplayable).unwrap().count(), 0);
+    }
     let made = ask_lever(
         &mut peer,
         json!({"op":"make-project","thread":thread,"name":"Book","place":"~/Shelf"}),

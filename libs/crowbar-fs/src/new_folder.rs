@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT
-use rustix::fs::Access;
+use rustix::fs::{Access, Mode, OFlags};
 use std::{
     ffi::OsStr,
     fmt, fs, io,
+    os::{fd::OwnedFd, unix::fs::MetadataExt},
     path::{Path, PathBuf},
 };
 
@@ -118,13 +119,9 @@ impl NewFolderParent {
         self.missing
     }
 
-    /// Makes the parent folder when it is missing.
-    pub fn create_missing(&self) -> io::Result<()> {
-        if self.missing {
-            fs::create_dir(&self.path)
-        } else {
-            Ok(())
-        }
+    /// Makes the parent folder when it is missing, and returns the one it made.
+    pub fn create_missing(&self) -> io::Result<Option<MadeFolder>> {
+        self.missing.then(|| MadeFolder::create(&self.path)).transpose()
     }
 
     /// The path of a new folder named `name` in here. Anything already there refuses it, even a broken link.
@@ -138,6 +135,34 @@ impl NewFolderParent {
             Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(path),
             Err(_) => Err(NewFolderError::Unavailable(self.path.clone())),
         }
+    }
+}
+
+/// A folder this process made, held open so that no other folder can be taken for it.
+#[derive(Debug)]
+pub struct MadeFolder {
+    path: PathBuf,
+    folder: OwnedFd,
+}
+
+impl MadeFolder {
+    fn create(path: &Path) -> io::Result<Self> {
+        fs::create_dir(path)?;
+        let flags = OFlags::PATH | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        Ok(Self {
+            path: path.to_owned(),
+            folder: rustix::fs::open(path, flags, Mode::empty())?,
+        })
+    }
+
+    /// Removes the folder when it is empty and still at the path it was made at.
+    pub fn remove_unused(self) -> io::Result<()> {
+        let made = rustix::fs::fstat(&self.folder)?;
+        let there = self.path.symlink_metadata()?;
+        if (there.dev(), there.ino()) == (made.st_dev, made.st_ino) {
+            fs::remove_dir(&self.path)?;
+        }
+        Ok(())
     }
 }
 
@@ -160,10 +185,10 @@ mod tests {
         let parent = NewFolderParent::check(&default, &home).unwrap();
         assert!(parent.is_missing() && !default.exists());
         assert_eq!(parent.vacant(OsStr::new("Book")).unwrap(), default.join("Book"));
-        parent.create_missing().unwrap();
+        assert!(parent.create_missing().unwrap().is_some());
         let made = NewFolderParent::check(&default, &home).unwrap();
         assert!(!made.is_missing());
-        made.create_missing().unwrap();
+        assert!(made.create_missing().unwrap().is_none());
         let alias = home.join("Alias");
         symlink(&home, &alias).unwrap();
         fs::remove_dir(&default).unwrap();
@@ -177,6 +202,28 @@ mod tests {
                 Err(NewFolderError::MissingParent(missing))
             );
         }
+    }
+
+    #[test]
+    fn only_the_same_empty_folder_is_removed_again() {
+        let (_dir, home) = home();
+        let default = projects_dir(&home);
+        let make = || {
+            let parent = NewFolderParent::check(&default, &home).unwrap();
+            parent.create_missing().unwrap().unwrap()
+        };
+        make().remove_unused().unwrap();
+        assert!(!default.exists());
+        let made = make();
+        fs::write(default.join("notes"), "Keep").unwrap();
+        assert!(made.remove_unused().is_err());
+        assert!(default.join("notes").exists());
+        fs::rename(&default, home.join("Kept")).unwrap();
+        let made = make();
+        fs::rename(&default, home.join("Moved")).unwrap();
+        fs::create_dir(&default).unwrap();
+        made.remove_unused().unwrap();
+        assert!(default.is_dir() && home.join("Moved").is_dir());
     }
 
     #[test]
