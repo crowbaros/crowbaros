@@ -220,7 +220,7 @@ fn a_name_that_is_not_utf_8_is_refused_and_leaves_the_clipboard_alone(cx: &mut T
     fs::write(odd.join("inside.txt"), "Text").unwrap();
     fs::write(dir.path().join("notes.txt"), "Text").unwrap();
     let (app, win) = browser(cx, dir.path());
-    let reason = "Could not copy the path: “caf\u{fffd}” isn't valid UTF-8. Rename it first.";
+    let reason = "Could not copy the path: a name isn't valid UTF-8. Rename “caf\u{fffd}” first.";
     win.simulate_keystrokes("end ctrl-x");
     let before = copied(win);
     assert!(before.is_some());

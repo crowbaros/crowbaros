@@ -48,7 +48,7 @@ pub(crate) fn full_paths<'a>(paths: impl IntoIterator<Item = &'a Path>) -> Resul
                     .find(|name| name.to_str().is_none())
                     .unwrap_or(path.as_os_str());
                 format!(
-                    "Could not copy the path: “{}” isn't valid UTF-8. Rename it first.",
+                    "Could not copy the path: a name isn't valid UTF-8. Rename “{}” first.",
                     name.display()
                 )
             })
