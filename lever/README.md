@@ -231,6 +231,11 @@ Harness instances are never passed on Lever's command line.
   settings from the instance's own. So an instance with its own folder is
   never `not-signed-in`, and is `signed-in` only when neither folder holds a
   sign-in file or picks a credential in `antigravity-cli/settings.json`.
+  Lever also leaves an instance `ready` when its `args` hold anything but
+  `acp`, `--stdio`, `--sandbox` and `--disable-telemetry`, since others can
+  pick another folder or sign-in. When an instance marked `not-signed-in`
+  opens a session, lists its Models or ends a turn, Lever asks the CLI
+  again, so a sign-in from a terminal shows after its first use.
   If a session asks for authentication, run the login
   command Lever shows for that instance or choose **Sign in** in Lever
   Settings. Refresh Models and retry the message in the same thread.

@@ -482,9 +482,35 @@ impl Service {
         desktop_unlocked
     }
 
-    /// Whether an instance's keyring was locked when Lever last looked.
-    pub(super) fn any_keyring_locked(&self) -> bool {
-        self.instances.probed.values().any(|p| p.keyring_locked)
+    pub(super) fn keyring_may_be_locked(&self) -> bool {
+        self.instances.checking() || self.instances.probed.values().any(|p| p.keyring_locked)
+    }
+
+    fn ask_sign_ins(&mut self, ids: &[String]) -> bool {
+        let asked: Vec<HarnessInstanceConfig> = self
+            .instances
+            .settings()
+            .enabled_instances()
+            .filter(|inst| ids.contains(&inst.id) && factory::describe(inst.kind).signin_in_keyring)
+            .cloned()
+            .collect();
+        if !asked.is_empty()
+            && let Some(runner) = self.instances.probe_runner.as_mut()
+        {
+            self.instances.requested_gen = runner.request_probe(asked);
+            return true;
+        }
+        false
+    }
+
+    pub(super) fn recheck_sign_in(&mut self, id: String) {
+        if self
+            .instances
+            .probe_of(&id)
+            .is_some_and(|probe| probe.state == InstanceState::NotSignedIn)
+        {
+            self.ask_sign_ins(&[id]);
+        }
     }
 
     /// Queues a keyring-only background probe (never starting harness
@@ -699,10 +725,8 @@ impl Service {
                             }
                         }
                         if was_locked && !kr.keyring_locked {
+                            unasked_signins.push(id.clone());
                             unlocked_ids.push(id);
-                            if inst.enabled && factory::describe(inst.kind).signin_in_keyring {
-                                unasked_signins.push(inst);
-                            }
                         }
                     }
                 }
@@ -715,11 +739,7 @@ impl Service {
         if changed || had_unlocked {
             self.rearm_threads_for_runnable_instances();
         }
-        if !unasked_signins.is_empty()
-            && let Some(runner) = self.instances.probe_runner.as_mut()
-        {
-            self.instances.requested_gen = runner.request_probe(unasked_signins);
-        } else if batch.finished {
+        if !self.ask_sign_ins(&unasked_signins) && batch.finished {
             self.instances.completed_gen = self.instances.completed_gen.max(batch.generation);
         }
         let mut replies = Vec::new();

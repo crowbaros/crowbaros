@@ -2,6 +2,7 @@ use super::*;
 use crowbar_lever::keyring::{Keyring, MemoryKeyring};
 use crowbar_lever::probe::SystemInstanceProber;
 use serde_json::Value;
+use std::os::fd::RawFd;
 use std::os::unix::fs::PermissionsExt;
 use std::sync::Arc;
 
@@ -25,11 +26,20 @@ struct Rig {
 
 impl Rig {
     fn new(answer: &str, change: impl FnOnce(&mut HarnessInstanceConfig, &TempDir)) -> Self {
+        Self::on_desktop(answer, MemoryKeyring::unlocked(), None, change)
+    }
+
+    fn on_desktop(
+        answer: &str,
+        keyring: Arc<MemoryKeyring>,
+        fulcrum: Option<PathBuf>,
+        change: impl FnOnce(&mut HarnessInstanceConfig, &TempDir),
+    ) -> Self {
         let dir = TempDir::new();
         let program = dir.0.join("agy");
         std::fs::write(
             &program,
-            "#!/bin/sh\ncase \"$*\" in\n--version) echo 1.5.30 ;;\n'login --status') echo asked >> \"$0.calls\"; . \"$0.answer\" ;;\nesac\n",
+            "#!/bin/sh\ncase \"$*\" in\n--version) [ ! -e \"$0.wait\" ] || { touch \"$0.waiting\"; while [ -e \"$0.wait\" ]; do sleep 0.01; done; }; echo 1.5.30 ;;\n'login --status') echo asked >> \"$0.calls\"; . \"$0.answer\" ;;\nesac\n",
         )
         .unwrap();
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -39,8 +49,7 @@ impl Rig {
         }))
         .unwrap();
         change(&mut instance, &dir);
-        let keyring = MemoryKeyring::unlocked();
-        let (svc, handle, log) = with_prober(
+        let (svc, handle, log) = with_prober_and_fulcrum(
             &dir,
             SettingsManager::in_memory(LeverSettings {
                 instances: vec![instance],
@@ -48,6 +57,7 @@ impl Rig {
             }),
             Box::new(SystemInstanceProber::new(Arc::clone(&keyring) as Arc<dyn Keyring>)),
             Arc::clone(&keyring) as Arc<dyn Keyring>,
+            fulcrum,
         );
         Self {
             dir,
@@ -96,7 +106,7 @@ impl Rig {
 
     fn load_models(&mut self) {
         let cwd = self.dir.0.to_str().unwrap().to_owned();
-        self.check();
+        self.settled();
         let models = json!({"op": "models", "instance": ID, "cwd": cwd});
         assert!(
             self.svc
@@ -141,10 +151,24 @@ impl Rig {
         targets["targets"][0]["status"].clone()
     }
 
-    fn starts_a_thread(&mut self) {
+    fn starts_a_thread(&mut self) -> String {
         let cwd = self.dir.0.to_str().unwrap().to_owned();
         let sent = self.ask(&json!({"op": "send", "instance": ID, "text": "Hello", "cwd": cwd, "mode": "ask-first"}));
         assert_eq!(sent["reply"], "sent", "{sent}");
+        sent["thread"].as_str().unwrap().to_owned()
+    }
+
+    fn opens_a_session(&mut self) -> String {
+        let thread = self.starts_a_thread();
+        drive_init_and_session(
+            &mut self.svc,
+            &self.handle,
+            &mut self.log,
+            &thread,
+            "session",
+            "ask-first",
+        );
+        thread
     }
 }
 
@@ -286,4 +310,127 @@ fn a_harness_that_answers_is_shown_before_a_slower_one_does() {
     );
     std::fs::write(rig.dir.0.join("agy.go"), "").unwrap();
     assert_eq!(rig.settled()["state"], "signed-in");
+}
+
+#[test]
+fn antigravity_that_works_after_a_terminal_sign_in_is_asked_again() {
+    let mut rig = Rig::new(SIGNED_OUT, |_, _| {});
+    let mut open = String::new();
+    let uses: [fn(&mut Rig, &mut String); 3] = [
+        |rig, _| rig.load_models(),
+        |rig, open| *open = rig.opens_a_session(),
+        |rig, open| finish_turn(&mut rig.svc, &rig.handle, &mut rig.log, open, 1),
+    ];
+    for used in uses {
+        rig.answer(SIGNED_OUT);
+        assert_eq!(rig.check()["state"], "not-signed-in");
+        assert_eq!(rig.delegation(), "not-signed-in");
+        rig.answer(SIGNED_IN);
+        used(&mut rig, &mut open);
+        assert_eq!(rig.settled()["state"], "signed-in");
+        assert_eq!(rig.delegation(), "available");
+    }
+}
+
+#[test]
+fn antigravity_that_is_still_signed_out_stays_so_when_a_running_session_answers() {
+    let mut rig = Rig::new(SIGNED_OUT, |_, _| {});
+    assert_eq!(rig.check()["state"], "not-signed-in");
+    let asked = rig.times_asked();
+    rig.load_models();
+    assert_eq!(rig.settled()["state"], "not-signed-in");
+    assert_eq!(rig.times_asked(), asked + 1);
+    assert_eq!(rig.settled()["state"], "not-signed-in");
+    assert_eq!(rig.times_asked(), asked + 1);
+}
+
+#[test]
+fn launch_arguments_that_can_pick_other_credentials_leave_antigravity_usable() {
+    for args in [
+        &["acp", "--gemini-dir", "/elsewhere"][..],
+        &["acp", "--gemini-dir=/elsewhere"],
+        &["acp", "--gemini_dir", "/elsewhere"],
+        &["acp", "-gemini-dir", "/elsewhere"],
+        &["acp", "--gemini-dir", "", "--gemini-dir", "/elsewhere"],
+        &["acp", "--app-data-dir", "elsewhere"],
+        &["acp", "--app_data_dir=elsewhere"],
+        &["acp", "--cli_dir_name", "elsewhere"],
+        &["acp", "--use_stubby_auth"],
+        &["acp", "--unknown"],
+    ] {
+        for own_folder in [None, Some("/own")] {
+            for answer in [SIGNED_IN, SIGNED_OUT] {
+                let mut rig = Rig::new(answer, |instance, _| {
+                    instance.args = args.iter().map(|arg| (*arg).into()).collect();
+                    instance.config_dir = own_folder.map(Into::into);
+                });
+                assert_eq!(rig.check()["state"], "ready", "{args:?} {own_folder:?} {answer}");
+            }
+        }
+    }
+    let mut rig = Rig::new(SIGNED_OUT, |instance, _| {
+        instance.args = ["acp", "--stdio", "--sandbox", "--disable-telemetry"]
+            .map(Into::into)
+            .into();
+    });
+    assert_eq!(rig.check()["state"], "not-signed-in");
+}
+
+fn readable(fd: RawFd) {
+    let mut ready = [libc::pollfd {
+        fd,
+        events: libc::POLLIN,
+        revents: 0,
+    }];
+    assert_eq!(crowbar_lever::sys::poll(&mut ready, 20_000).unwrap(), 1);
+}
+
+#[test]
+fn a_desktop_unlock_during_the_first_check_still_asks_antigravity_who_is_signed_in() {
+    let desktop = TempDir::new();
+    let mut snapshot = enriched_snapshot_a();
+    snapshot["locked"] = true.into();
+    let fulcrum = FakeFulcrum::start(&desktop.0, snapshot);
+    let mut rig = Rig::on_desktop(
+        SIGNED_IN,
+        MemoryKeyring::locked(),
+        Some(fulcrum.sock.clone()),
+        |_, dir| std::fs::write(dir.0.join("agy.wait"), "").unwrap(),
+    );
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !rig.dir.0.join("agy.waiting").exists() {
+        assert!(Instant::now() < deadline, "the first check never started");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    rig.svc.frames_on_fulcrum_wayland_readable();
+    rig.keyring.set_locked(false);
+    fulcrum.set_locked(false);
+    readable(rig.svc.fulcrum_wayland_fd().unwrap());
+    rig.svc.frames_on_fulcrum_wayland_readable();
+    std::fs::remove_file(rig.dir.0.join("agy.wait")).unwrap();
+    assert_eq!(rig.settled()["state"], "signed-in");
+}
+
+#[test]
+fn a_send_right_after_an_unlock_leaves_antigravity_to_be_asked_who_is_signed_in() {
+    for checked in [false, true] {
+        let mut rig = Rig::on_desktop(SIGNED_IN, MemoryKeyring::locked(), None, |instance, _| {
+            instance.sensitive_env = vec!["API_KEY".into()];
+        });
+        readable(rig.svc.probe_fd().unwrap());
+        if checked {
+            assert_eq!(rig.settled()["state"], "locked");
+        }
+        rig.keyring.set_locked(false);
+        rig.keyring.seed(ID, "API_KEY", "value");
+        let send = json!({"op": "send", "instance": ID, "text": "Hello", "cwd": rig.dir.0, "mode": "ask-first"});
+        let sent = rig.ask(&send);
+        if checked {
+            assert_eq!(sent["code"], "locked", "{sent}");
+            rig.svc.on_keyring_changed(&mut rig.log);
+        } else {
+            assert_eq!(sent["reply"], "sent", "{sent}");
+        }
+        assert_eq!(rig.settled()["state"], "signed-in", "checked: {checked}");
+    }
 }

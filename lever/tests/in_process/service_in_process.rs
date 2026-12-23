@@ -1731,6 +1731,8 @@ fn queue_fake_context_snapshot(
 
 struct FakeFulcrum {
     sock: PathBuf,
+    snapshot: std::sync::Arc<std::sync::Mutex<serde_json::Value>>,
+    version: std::sync::Arc<std::sync::atomic::AtomicU64>,
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
@@ -1924,9 +1926,16 @@ impl FakeFulcrum {
         });
         Self {
             sock,
+            snapshot,
+            version,
             stop,
             thread: Some(thread),
         }
+    }
+
+    fn set_locked(&self, locked: bool) {
+        self.snapshot.lock().unwrap()["locked"] = locked.into();
+        self.version.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     }
 }
 

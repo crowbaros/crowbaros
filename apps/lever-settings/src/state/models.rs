@@ -54,6 +54,10 @@ impl LeverSettingsState {
         self.model_offer(id).is_some_and(|offer| !offer.supported)
     }
 
+    pub(crate) fn empty_models_heading(&self, id: &str) -> &'static str {
+        self.offers.get(id).and_then(InstanceOffers::notice).unwrap_or("Models")
+    }
+
     pub(crate) fn empty_models_hint(&self, inst: &HarnessInstanceStatus) -> EmptyModelsHint {
         let hint = |text| EmptyModelsHint {
             text,

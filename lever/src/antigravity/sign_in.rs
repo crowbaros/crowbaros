@@ -14,6 +14,13 @@ const SIGNED_OUT: &str = "Error: not signed in";
 const NO_KEYRING_ENTRY: &str = "secret not found in keyring";
 const SAVED_SIGN_IN: &str = "antigravity-cli/antigravity-oauth-token";
 const SETTINGS: &str = "antigravity-cli/settings.json";
+const ARGS_WITHOUT_CREDENTIALS: [&str; 5] = [
+    "acp",
+    "--stdio",
+    "--sandbox",
+    "--disable-telemetry",
+    "--disable_telemetry",
+];
 const CREDENTIAL_SETTINGS: [&str; 2] = ["\"modelProvider\"", "\"gateway\""];
 
 pub(super) fn probe(
@@ -22,6 +29,13 @@ pub(super) fn probe(
     env: &[(String, String)],
     timeout: Duration,
 ) -> Option<AccountProbe> {
+    if !instance
+        .args
+        .iter()
+        .all(|arg| ARGS_WITHOUT_CREDENTIALS.contains(&arg.as_str()))
+    {
+        return None;
+    }
     let config = HarnessConfig {
         id: instance.id.clone(),
         name: KIND.label().into(),

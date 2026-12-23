@@ -41,8 +41,8 @@ pub(crate) const ACCENT_SWATCHES: &[(&str, &str)] = &[
     ("Teal", "#56B6C2"),
 ];
 
-pub(crate) const NO_MODELS: &str = "No Models listed";
-pub(crate) const MODELS_FAILED: &str = "Models didn’t load";
+const NO_MODELS: &str = "No Models listed";
+const MODELS_FAILED: &str = "Models didn’t load";
 
 pub(crate) const STARTING_MODES: &[(&str, &str); crowbar_protocol::lever::STARTING_MODES.len()] = &[
     (crowbar_protocol::lever::STARTING_MODES[0], "Ask first"),

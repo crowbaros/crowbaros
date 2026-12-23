@@ -44,7 +44,14 @@ exit 0, and `not-signed-in` for exit 1 with the CLI's own message and no
 other complaint. For an instance with its own folder it never reports
 `not-signed-in`, and reports `signed-in` only when neither folder holds a
 sign-in file or a `modelProvider` or `gateway` setting. When the keyring
-unlocks, Lever asks again. Everything else leaves the instance `ready`,
+unlocks, Lever asks again. It also asks again when an instance it holds as
+`not-signed-in` opens a session, lists its Models or ends a turn.
+
+`agy acp --help` lists more ways to pick a folder or sign-in than
+`--gemini-dir`, among them `--app-data-dir`, `--cli_dir_name` and
+`--use_stubby_auth`, in several spellings. So Lever does not ask for an
+instance whose launch arguments hold anything but `acp`, `--stdio`,
+`--sandbox` and `--disable-telemetry`. Everything else leaves the instance `ready`,
 which Settings shows as **Installed**.
 
 ## Limits

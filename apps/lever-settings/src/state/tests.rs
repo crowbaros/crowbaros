@@ -1715,6 +1715,25 @@ fn an_empty_model_list_only_suggests_choices_this_harness_offers() {
 }
 
 #[test]
+fn an_empty_models_heading_waits_for_an_answer_before_it_says_none_are_listed() {
+    let backend = FakeBackend::with_defaults();
+    let mut state = LeverSettingsState::new(PageId::Harnesses);
+    assert_eq!(state.empty_models_heading("opencode"), "Models");
+    state.load_initial(&backend);
+    let snapshot = state.snapshot().clone();
+    state.offers.clear();
+    state.apply_snapshot(snapshot);
+    assert_eq!(state.empty_models_heading("opencode"), "Models");
+    let query = state.model_query("opencode").unwrap();
+    let mut offer = backend.models("opencode", false, true).unwrap();
+    state.apply_models_result(&query, Err(BackendError::Transport("Stopped.".into())), false);
+    assert_eq!(state.empty_models_heading("opencode"), "Models didn’t load");
+    offer.models.clear();
+    state.apply_models_result(&query, Ok(offer), false);
+    assert_eq!(state.empty_models_heading("opencode"), "No Models listed");
+}
+
+#[test]
 fn compaction_saves_independently_of_launch_edits() {
     let backend = FakeBackend::with_defaults();
     let mut state = LeverSettingsState::new(PageId::Harnesses);

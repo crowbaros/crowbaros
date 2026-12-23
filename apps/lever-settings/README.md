@@ -131,7 +131,8 @@ directly to Lever over the person socket (`$XDG_RUNTIME_DIR/crowbar-lever/person
   to open the CLI's login in a terminal. The status is the CLI's own answer,
   without the account's name, since instances can share one sign-in.
   **Installed** means the CLI could not say, for example while the keyring
-  is locked, or for a signed-out instance with its own **Config folder**.
+  is locked, for a signed-out instance with its own **Config folder**, or
+  when launch arguments can pick another sign-in.
   Choose **Refresh** under Models to check access. If the CLI asks for
   authentication, sign in to this instance and refresh again.
   You can [retry a failed message in the same thread](../../docs/development/antigravity-sign-in-2026-12-12.md).
