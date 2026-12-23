@@ -1096,6 +1096,28 @@ fn an_undo_has_room_when_every_record_was_cut_short() {
 }
 
 #[test]
+fn a_record_is_told_as_it_was_saved_while_an_undo_of_it_runs() {
+    let machine = Machine::new();
+    machine.put("/etc/one", "1\n", 0o644);
+    machine.put("/etc/two", "2\n", 0o644);
+    let applied = machine
+        .change(&[
+            to("/etc/one", file("1\n"), file("one\n")),
+            to("/etc/two", file("2\n"), file("two\n")),
+        ])
+        .record;
+    let back = machine.undo(&applied).unwrap();
+    let running = Running::begin(&machine.files.running);
+    let mut kept = machine.files.records.begin(&back, &machine.files.tree).unwrap();
+    for step in STEPS {
+        machine.files.step(step, 0, &back.edits[0], &mut kept).unwrap();
+    }
+    assert_eq!(machine.state_of(&applied).0, AppliedState::Applied);
+    drop(running);
+    assert_eq!(machine.state_of(&applied).0, AppliedState::Partial);
+}
+
+#[test]
 fn an_act_whose_end_could_not_be_recorded_can_be_undone_without_a_restart() {
     let machine = Machine::new();
     machine.put("/etc/one", "1\n", 0o644);
