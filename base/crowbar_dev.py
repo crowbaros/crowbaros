@@ -682,27 +682,35 @@ def has_terminal():
     return True
 
 
+def stop_without_snapshot(label, reason):
+    die(f"stopped without system snapshot `{label}`: {reason}. Pass `--no-snapshot` to go on without one.")
+
+
+def require_snapshot_prompt(label):
+    """Exit unless `crowbar-snapshots` is installed and can ask the person here."""
+    if not SNAPSHOTS_CLI.is_file():
+        stop_without_snapshot(label, f"{SNAPSHOTS_CLI} is not installed")
+    if not has_terminal():
+        stop_without_snapshot(
+            label, "it is confirmed at a terminal, and there is none here (over SSH, connect with `ssh -t`)"
+        )
+
+
 def take_snapshot(label, elevate=()):
     """Take the system snapshot `label`, or exit unless the store then lists it."""
-    def stop(reason):
-        die(f"stopped without system snapshot `{label}`: {reason}. Pass `--no-snapshot` to go on without one.")
-
-    if not SNAPSHOTS_CLI.is_file():
-        stop(f"{SNAPSHOTS_CLI} is not installed")
-    if not has_terminal():
-        stop("it is confirmed at a terminal, and there is none here (over SSH, connect with `ssh -t`)")
+    require_snapshot_prompt(label)
     print(f"crowbar-dev: taking system snapshot `{label}` first...", flush=True)
     command = [*elevate, str(SNAPSHOTS_CLI)]
     created = subprocess.run([*command, "create", label], check=False)
     if created.returncode != 0:
-        stop(f"crowbar-snapshots exited with status {created.returncode}")
+        stop_without_snapshot(label, f"crowbar-snapshots exited with status {created.returncode}")
     listed = subprocess.run([*command, "list"], stdout=subprocess.PIPE, text=True, check=False)
     try:
         labels = {snapshot["label"] for snapshot in json.loads(listed.stdout)["snapshots"]}
     except (ValueError, KeyError, TypeError):
         labels = set()
     if listed.returncode != 0 or label not in labels:
-        stop("crowbar-snapshots does not list it")
+        stop_without_snapshot(label, "crowbar-snapshots does not list it")
 
 
 def verify_elf_libraries(binary_path):
@@ -1536,6 +1544,12 @@ def cmd_apply(args):
     if restarts["staged"]:
         print("  staged:   " + ", ".join(restarts["staged"]) + " (pass --restart-now to restart immediately)")
 
+    snapshot_label = None
+    if not args.no_snapshot and needs_snapshot(programs, layers):
+        snapshot_label = f"dev-apply-{datetime.now(timezone.utc).strftime('%Y%m%d-%H%M%S')}"
+        if not args.dry_run and (os.geteuid() == 0 or not root_helper_socket().exists()):
+            require_snapshot_prompt(snapshot_label)
+
     profile = "dev" if args.dev else "release"
     built = build_programs_native(ROOT, programs, profile=profile, run_tests=args.test, dry_run=args.dry_run)
 
@@ -1548,9 +1562,6 @@ def cmd_apply(args):
             extra_env["OPENCODE_LICENSE"] = str(image.opencode_license())
 
     git_info = git_describe(ROOT)
-    snapshot_label = None
-    if not args.no_snapshot and needs_snapshot(programs, layers):
-        snapshot_label = f"dev-apply-{datetime.now(timezone.utc).strftime('%Y%m%d-%H%M%S')}"
 
     plan = {
         "repo_root": str(ROOT),

@@ -474,6 +474,27 @@ class SnapshotBeforeRootCommand(unittest.TestCase):
                 self.assertIsNone(message)
                 self.assertEqual(ran, [self.COMMAND])
 
+    def test_apply_stops_before_it_builds_when_nothing_can_ask_for_the_snapshot(self):
+        args = crowbar_dev.build_parser().parse_args(["apply", "services"])
+        for uid in (0, 1003):
+            with self.subTest(uid=uid), tempfile.TemporaryDirectory() as tmp:
+                cli = Path(tmp) / "crowbar-snapshots"
+                cli.touch()
+                with (
+                    patch.object(crowbar_dev, "SNAPSHOTS_CLI", cli),
+                    patch.object(crowbar_dev, "has_terminal", return_value=False),
+                    patch.object(crowbar_dev, "root_helper_socket", return_value=Path(tmp) / "absent"),
+                    patch("os.geteuid", return_value=uid),
+                    patch.object(crowbar_dev, "build_programs_native") as build,
+                    patch.object(crowbar_dev, "elevate_command") as elevate,
+                    patch("sys.stdout", io.StringIO()),
+                ):
+                    with self.assertRaises(SystemExit) as stopped:
+                        crowbar_dev.cmd_apply(args)
+                self.assertIn("--no-snapshot", str(stopped.exception))
+                build.assert_not_called()
+                elevate.assert_not_called()
+
     def test_root_helper_gets_the_snapshot_first_and_its_refusal_stops(self):
         refusal = (False, "io-error", "Batch failed at act 1 of 2: btrfs")
         with (
