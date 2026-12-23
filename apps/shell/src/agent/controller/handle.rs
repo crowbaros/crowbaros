@@ -545,6 +545,11 @@ impl AgentController {
                 }
                 return effects;
             }
+            AgentEvent::CloneChecked(request, result) => {
+                self.project.clone_checked(request, result, &mut effects);
+                effects.push(AgentEffect::NotifyDrawer);
+                return effects;
+            }
             AgentEvent::CloneFinished(job, result) => {
                 self.project.finish_clone(job, result, &self.state, &mut effects);
                 effects.push(AgentEffect::NotifyDrawer);
@@ -1365,8 +1370,8 @@ impl AgentController {
             }
             AgentIntent::ProjectNameChanged(name) => self.project.name_changed(&mut self.state, name, &mut effects),
             AgentIntent::ProjectRemoteChanged(remote) => self.project.remote_changed(remote, &mut effects),
-            AgentIntent::ProjectFolderChanged(folder) => {
-                self.project.folder_changed(&mut self.state, folder, &mut effects);
+            AgentIntent::ProjectPlaceChanged(place) => {
+                self.project.place_changed(&mut self.state, place, &mut effects);
             }
             AgentIntent::Enter => {
                 self.enter(&mut effects);

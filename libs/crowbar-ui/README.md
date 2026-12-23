@@ -202,11 +202,14 @@ with the choices it takes from the
 A change redraws every window. The last choice stays through an outage.
 `time_format::observe` runs a callback for text kept outside a render.
 
-## Choosing a file
+## Choosing a file or a folder
 
 Call `choose_file` from an Open or Choose action and await its answer.
 It asks the desktop for one file and returns an absolute path, a
-cancellation or an error. Keep the current document and draft until the
+cancellation or an error. `choose_path` takes a `PathChoice` and asks for
+a folder the same way. Beside a path field, let a chosen path go through
+the checks a typed one gets, and keep typing possible if the chooser
+fails. Keep the current document and draft until the
 chosen file has loaded successfully. Decode and validate it on a worker.
 For a new filename use GPUI’s save prompt and verify the destination
 before writing. See [Files](../../apps/files/README.md).

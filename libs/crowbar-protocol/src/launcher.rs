@@ -328,6 +328,15 @@ pub struct GitCloneReply {
     pub identity: crate::lever::DirectoryIdentity,
 }
 
+/// Where a clone will go. The reply to [`Request::CheckClone`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitClonePlan {
+    /// The full path of the new folder, with every link in its parent resolved.
+    pub destination: String,
+    /// Whether the parent folder is made with the clone.
+    pub makes_parent: bool,
+}
+
 impl fmt::Debug for GitCloneArgs {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("GitCloneArgs")
@@ -479,6 +488,11 @@ pub enum Request {
     },
     /// Clone as the person. Closing the write half cancels pending work. Replies with [`GitCloneReply`] after publication.
     CloneRepository {
+        #[serde(deserialize_with = "object")]
+        args: GitCloneArgs,
+    },
+    /// Check as the person where a clone would go, and change nothing. Replies with [`GitClonePlan`].
+    CheckClone {
         #[serde(deserialize_with = "object")]
         args: GitCloneArgs,
     },
@@ -1330,7 +1344,7 @@ mod tests {
     use serde_json::json;
     use std::collections::BTreeSet;
 
-    const REQUEST_VARIANTS: usize = 58;
+    const REQUEST_VARIANTS: usize = 59;
 
     fn variant(request: &Request) -> usize {
         match request {
@@ -1390,6 +1404,7 @@ mod tests {
             Request::TrashRecording { .. } => 55,
             Request::FindRecording { .. } => 56,
             Request::TrimRecording { .. } => 57,
+            Request::CheckClone { .. } => 58,
             Request::OpenBrowser { .. } => 52,
             Request::WatchTimeFormat {} => 53,
         }
@@ -1512,6 +1527,15 @@ mod tests {
                     },
                 },
                 json!({"op":"clone_repository","args":{"remote":"https://example.org/Book.git","destination":"/home/alex/Book"}}),
+            ),
+            (
+                Request::CheckClone {
+                    args: GitCloneArgs {
+                        remote: "/source/Book.git".into(),
+                        destination: "/home/alex/Book".into(),
+                    },
+                },
+                json!({"op":"check_clone","args":{"remote":"/source/Book.git","destination":"/home/alex/Book"}}),
             ),
             (
                 Request::ChangeSpelling {

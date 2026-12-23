@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT
 
+use super::browse::{PathField, path_field, path_problem};
 use super::tasks::ImageEditor;
 use super::widgets::{
-    WidgetCtx, dropdown_box, dropdown_wrap, ghost_icon_action, input_field, message, page, page_title, select_option,
+    WidgetCtx, dropdown_box, dropdown_wrap, ghost_icon_action, message, page, page_title, select_option,
     select_trigger, settings_group, settings_row, subtle_button, switch,
 };
 use super::{Dropdown, LeverSettingsView, capabilities};
@@ -383,12 +384,16 @@ pub(super) fn render(
         .child(settings_group(palette).child(folder_picker(view, editor, window, cx)));
     if editor.folder.is_empty() {
         let focus = view.focus_for("check-image-folder", cx);
-        return body.child(
+        let row = body.child(
             div()
                 .flex()
                 .items_center()
                 .gap(px(8.))
-                .child(input_field(view.image_folder_input.clone()).flex_1().min_w_0())
+                .child(
+                    path_field(view, PathField::ImageFolder, editable(view), palette, window, cx)
+                        .flex_1()
+                        .min_w_0(),
+                )
                 .child(subtle_button(
                     "check-image-folder",
                     "Check folder",
@@ -402,6 +407,7 @@ pub(super) fn render(
                     }),
                 )),
         );
+        return row.children(path_problem(view, PathField::ImageFolder, palette, cx));
     }
     let rule = folder_rule(view);
     let mut rows = settings_group(palette).child(limit_picker(view, rule, window, cx));

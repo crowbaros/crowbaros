@@ -1059,6 +1059,7 @@ fn lever_speaks_every_message_documented_in_readme() {
     );
 
     let dir = TempDir::new();
+    std::fs::create_dir_all(dir.0.join("lever-home")).unwrap();
     let uid = my_uid();
     let script = dir.0.join("script.json");
     std::fs::write(
