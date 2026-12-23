@@ -373,6 +373,7 @@ struct PickerHarness {
     id: Option<String>,
     provider: Option<String>,
     show_current_settings: bool,
+    at_end: bool,
     mode_focus: Option<(String, FocusHandle)>,
 }
 
@@ -1812,6 +1813,7 @@ impl AgentSurface {
     pub(crate) fn pick_harness(&mut self, harness: String, cx: &mut Context<Self>) {
         self.picker_harness = PickerHarness {
             id: Some(harness),
+            at_end: self.picker_harness.at_end,
             ..PickerHarness::default()
         };
         self.picker_search.update(cx, |input, cx| input.set_text("", cx));
