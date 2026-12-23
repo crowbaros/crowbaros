@@ -171,8 +171,10 @@ fn draw(id: String, part: Part, p: Palette) -> Stateful<Div> {
         .role(Role::Label)
         .aria_label(format!("{}: {}", part.title, spoken.join(". ")))
         .w_full()
+        .pt(px(4.))
         .flex()
         .flex_col()
+        .gap_y(px(4.))
         .child(div().text_color(rgb(p.muted)).child(part.title))
         .children(part.lines.into_iter().map(|line| {
             let row = div().w_full().min_w_0().whitespace_normal().text_color(rgb(p.text));

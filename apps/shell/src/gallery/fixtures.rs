@@ -1743,16 +1743,16 @@ pub(super) fn guidance(thread: &str) -> AgentEvent {
     AgentEvent::Guidance(Box::new(Guidance {
         target: GuidanceTarget::Thread(thread.into()),
         harnesses: vec![HarnessGuidance {
-            instance: "opencode".into(),
-            name: "OpenCode".into(),
+            instance: "claude-work".into(),
+            name: "Claude Work".into(),
             instructions: given('b', &sources),
             repository: vec![
                 RepositoryGuidance {
-                    path: format!("{HOME}/Projects/site/AGENTS.md"),
+                    path: format!("{HOME}/Code/crowbaros/CLAUDE.md"),
                     read_by_harness: true,
                 },
                 RepositoryGuidance {
-                    path: format!("{HOME}/Projects/site/GEMINI.md"),
+                    path: format!("{HOME}/Code/crowbaros/AGENTS.md"),
                     read_by_harness: false,
                 },
             ],
