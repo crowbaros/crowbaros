@@ -7386,6 +7386,47 @@ fn global_quote_to_new_thread_creates_sticky_draft_composes_attribution_and_send
     assert_eq!(ctrl.default_global_quote_target().0, QuoteTarget::Thread("t-2".into()));
 }
 
+proptest::proptest! {
+    #[test]
+    fn a_message_has_room_for_a_picture_until_its_quotes_and_files_hold_six(
+        quotes in proptest::collection::vec(0usize..4, 0..5), attached in 0usize..8,
+    ) {
+        use super::controller::StagedImage;
+        let picture = |at: usize| StagedImage {
+            id: 0,
+            mime_type: "image/png".into(),
+            width: 4,
+            height: 4,
+            label: Some(format!("{at}.png")),
+            data_base64: "iVBORw0KGgo=".into(),
+            source_path: None,
+        };
+        let mut ctrl = controller_with_two_threads();
+        for pictures in &quotes {
+            let _ = ctrl.handle_intent(AgentIntent::AddQuote(Box::new(crate::agent::controller::QuoteInput {
+                preview: "Excerpt".into(),
+                images: (0..*pictures).map(picture).collect(),
+                ..Default::default()
+            })));
+        }
+        let _ = ctrl.handle_intent(AgentIntent::StageAttachments {
+            target_key: "t-1".into(),
+            images: (0..attached).map(picture).collect(),
+            documents: Vec::new(),
+            notice: None,
+        });
+        let snapshot = ctrl.render_snapshot();
+        let held = quotes.iter().sum::<usize>() + snapshot.staged_images.len();
+        let notice = ctrl.image_limit_notice_in_view("shot.png");
+        proptest::prop_assert_eq!(notice.is_none(), held < 6);
+        if let Some(notice) = notice {
+            proptest::prop_assert_eq!(notice, "Image limit reached (6). Skipped “shot.png”.");
+        }
+        let _ = act(&mut ctrl, ThreadAction::Open("t-2".into()));
+        proptest::prop_assert!(ctrl.image_limit_notice_in_view("shot.png").is_none(), "another message is empty");
+    }
+}
+
 #[test]
 fn global_quotes_assign_unique_image_ids_refuse_over_six_images_guard_deleted_thread_and_sanitize_header() {
     use super::controller::{QuoteSource, QuoteTarget, StagedImage};

@@ -108,6 +108,58 @@ class ProjectGallery(unittest.TestCase):
             ('unavailable', '1', 2, 0), ('subagent', None, None, 0),
         ])
 
+    def test_quoted_image_captures_reach_quote_from_the_thumbnail_at_every_width(self):
+        thread = ['reply-menu', 'copy-reply']
+        scenes = {
+            'viewed-images': (thread + ['picture'], ['previous', 'quote', 'close']),
+            'viewed-image-full': (['remove', 'edit', *thread, 'picture'], ['viewer', 'quote', 'close']),
+            'viewed-image-removed': (thread + ['unread', 'picture'], ['viewer', 'next', 'quote', 'close']),
+            'viewed-image-side': (['picture'], ['viewer', 'quote', 'close']),
+            'viewed-images-subagent': (['picture'], ['viewer', 'previous', 'quote', 'close']),
+        }
+        for width, dividers in [(360, 0), (760, 1), (1024, 2)]:
+            shots = []
+
+            def gallery_scene(scene, *_, dividers=dividers, shots=shots):
+                back, view = scenes[scene]
+                if scene == 'viewed-images-subagent':
+                    back = ['divider'] * dividers + back
+                state = {'at': None, 'open': False, 'pressed': None}
+
+                def run(tool, *args):
+                    self.assertEqual(tool, 'wtype')
+                    held = False
+                    for flag, value in zip(args, args[1:]):
+                        if flag in ('-M', '-m') and value == 'shift':
+                            held = flag == '-M'
+                        elif flag == '-k' and value == 'Tab':
+                            self.assertNotEqual(held, state['open'])
+                            state['at'] = 0 if state['at'] is None else state['at'] + 1
+                        elif flag == '-k' and value == 'Return' and not state['open']:
+                            self.assertEqual(back[state['at']], 'picture')
+                            state.update(at=None, open=True)
+                        elif flag == '-k' and value == 'Return':
+                            state['pressed'] = view[state['at']]
+                        elif flag == '-k' and value == 'Escape':
+                            state['open'] = False
+
+                def capture(number, name, **_):
+                    if number is not None:
+                        self.assertEqual(number, len(shots))
+                        shots.append((name, view[state['at']] if state['open'] else None, state['pressed']))
+
+                context = MagicMock()
+                context.__enter__.return_value = run, capture, 0, 0
+                return context
+
+            with self.subTest(width=width), patch.object(project_gallery, 'gallery_scene', gallery_scene):
+                project_gallery.quoted_images('shell', 'dark', 'drawer', width)
+                self.assertEqual(shots, [
+                    ('quote', 'quote', None), ('staged', 'quote', 'quote'), ('limit', 'quote', 'quote'),
+                    ('unchanged', None, 'quote'), ('removed', 'quote', None), ('text-only', 'quote', None),
+                    ('pane', 'quote', None), ('pane-staged', 'quote', 'quote'),
+                ])
+
     def test_paging_requires_three_new_thread_labels_and_their_detail_controls(self):
         for theme, width in [('light', 360), ('dark', 760), ('light', 1024)]:
             edge = 360 if width == 360 else 288

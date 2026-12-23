@@ -75,7 +75,7 @@ pub(crate) use dock::run_dock;
 use dock::{DOCK_SCENES, dock_apps, dock_options, dock_snapshot};
 pub(crate) use record::run_record;
 
-pub(crate) const SCENES: [&str; 95] = [
+pub(crate) const SCENES: [&str; 97] = [
     "thread",
     "thread-more",
     "generated-image",
@@ -83,6 +83,8 @@ pub(crate) const SCENES: [&str; 95] = [
     "viewed-image",
     "viewed-images",
     "viewed-image-removed",
+    "viewed-image-full",
+    "viewed-image-side",
     "viewed-images-subagent",
     "timeline",
     "timeline-expanded",
@@ -797,17 +799,25 @@ mod tests {
             match name {
                 "first-run" => assert!(state.needs_first_run_card() && state.needs_model_choice(), "{name}"),
                 "first-run-no-harness" => assert!(state.needs_first_run_card() && state.no_harness(), "{name}"),
-                "viewed-image" | "viewed-images" | "viewed-image-removed" => {
+                "viewed-image"
+                | "viewed-images"
+                | "viewed-image-removed"
+                | "viewed-image-full"
+                | "viewed-image-side" => {
                     let turn = &state.turns()[0];
                     let shown = pictures_of_run(&turn.acts).len();
                     let looks = turn.acts.iter().flat_map(|act| &act.viewed_images).count();
                     let expected = match name {
-                        "viewed-image" => (1, 1),
+                        "viewed-image" | "viewed-image-full" | "viewed-image-side" => (1, 1),
                         "viewed-images" => (16, 17),
                         _ => (2, 2),
                     };
                     assert_eq!((shown, looks), expected, "{name}");
                     assert!(matches!(turn.timeline()[0], TimelineItem::WorkBurst { .. }), "{name}");
+                    let full = controller.image_limit_notice_in_view("settings-wide.png").is_some();
+                    assert_eq!(full, name == "viewed-image-full", "{name}");
+                    let refused = controller.pictures_refused_in_view().is_some();
+                    assert_eq!(refused, name == "viewed-image-side", "{name}");
                 }
                 "viewed-images-subagent" => {
                     let turn = &state.turns()[0];

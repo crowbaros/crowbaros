@@ -1939,10 +1939,7 @@ impl AgentController {
                 (Some(target), true)
             }
         };
-        let accepts = target
-            .as_ref()
-            .map_or(!self.state.in_side(), |target| self.accepts_image_quote(target));
-        if !images.is_empty() && !accepts {
+        if !images.is_empty() && !self.takes_pictures(target.as_ref()) {
             return false;
         }
         let target = target.unwrap_or_else(|| self.composer.new_draft_in_view());
