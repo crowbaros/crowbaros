@@ -1,7 +1,7 @@
 use super::super::SendClient;
 use super::{
     CatalogSource, CatalogState, DirectoryOffers, Folder, FolderFingerprint, HarnessKey, InstanceCatalog, Log, Offers,
-    Service, default_cwd, store_failed,
+    SavedFingerprint, Service, default_cwd, store_failed,
 };
 use crate::store::Store;
 use crowbar_protocol::lever::{ClientRequest, ErrorCode, HarnessInstanceConfig};
@@ -181,13 +181,16 @@ impl Service {
         thread: &str,
         instance: &str,
         dir: &str,
-        folders: &[Folder],
-        queue_checked: bool,
+        folder: FolderFingerprint,
+        queued_folder: Option<SavedFingerprint>,
     ) -> bool {
-        if self.reuses_session(thread, instance) {
-            return self.session_catalog_folder(thread) == Some(FolderFingerprint::checked(folders));
+        if queued_folder.is_some_and(|expected| !expected.matches(&folder)) {
+            return false;
         }
-        queue_checked
+        if self.reuses_session(thread, instance) {
+            return self.session_catalog_folder(thread) == Some(folder);
+        }
+        queued_folder.is_some()
             || self
                 .catalog
                 .instance(instance)
@@ -196,8 +199,7 @@ impl Service {
                         .get(dir)
                         .or_else(|| slot.unverified.get(dir).map(|(_, entry)| entry))
                 })
-                .and_then(|entry| entry.folder)
-                .is_none_or(|saved| self.recorded().saved_folder_matches(thread, saved, folders))
+                .is_none_or(|entry| entry.folder.is_none_or(|saved| saved.matches(&folder)))
     }
 
     pub(in super::super) fn select_session_folder(

@@ -1,5 +1,7 @@
 use super::*;
 use common::fake_root_helper::{Answer, FakeRootHelper};
+use sha2::{Digest, Sha256};
+use std::os::unix::fs::MetadataExt;
 
 fn saved_queue(dir: &TempDir, book: &TempDir, cwd: &TempDir) -> (String, String) {
     let (mut svc, handle, mut log, path) = build_service(dir, full_capabilities(), None);
@@ -617,14 +619,25 @@ fn a_task_result_checks_the_folder_before_claiming_a_return_and_uses_the_parents
     }
 }
 
-fn save_earlier_checks(dir: &TempDir, queued: &str) {
-    let earlier = serde_json::to_string(&[7_u8; 32]).unwrap();
+fn earlier_fingerprint(cwd: &TempDir, renumbered: bool) -> String {
+    let mut hash = Sha256::new();
+    for path in cwd.0.ancestors() {
+        let folder = path.metadata().unwrap();
+        let device = folder.dev() + u64::from(renumbered && rustix::fs::major(folder.dev()) == 0);
+        hash.update(format!("{}\0{device}:{}", path.display(), folder.ino()));
+        if let Ok(created) = folder.created() {
+            let since = created.duration_since(std::time::UNIX_EPOCH).unwrap();
+            hash.update(format!(":{}", since.as_nanos()));
+        }
+        hash.update([0]);
+    }
+    serde_json::to_string(&<[u8; 32]>::from(hash.finalize())).unwrap()
+}
+
+fn save_earlier_checks(dir: &TempDir, cwd: &TempDir, renumbered: bool) {
+    let earlier = earlier_fingerprint(cwd, renumbered);
     let db = rusqlite::Connection::open(dir.0.join("lever.db")).unwrap();
-    let checks = db
-        .execute(
-            "UPDATE meta SET value=?1 WHERE key='queued_folder:' || ?2",
-            [&earlier, queued],
-        )
+    db.execute("UPDATE meta SET value=?1 WHERE key LIKE 'queued_folder:%'", [&earlier])
         .unwrap();
     let catalogs = db
         .execute(
@@ -633,32 +646,105 @@ fn save_earlier_checks(dir: &TempDir, queued: &str) {
             [&earlier],
         )
         .unwrap();
-    assert_eq!((checks, catalogs), (1, 1));
+    assert_eq!(catalogs, 1);
     db.execute("UPDATE meta SET value='55' WHERE key='schema_version'", [])
         .unwrap();
 }
 
+fn assert_nothing_runs(dir: &TempDir, thread: &str, queued: Option<&str>) {
+    let (mut svc, handle, mut log, idle) = restart(dir);
+    finish_checks(&mut svc, &mut log, idle);
+    assert_eq!(handle.spawns(), 0);
+    let record = send_reply(&mut svc, &mut log, &json!({"op":"resume","thread":thread}));
+    if let Some(queued) = queued {
+        let waiting = &record["turns"][0]["queued"][0];
+        assert_eq!(
+            (waiting["queued"].as_str(), waiting["state"].as_str()),
+            (Some(queued), Some("queued")),
+            "{record}"
+        );
+    }
+    assert_eq!(record["turns"].as_array().unwrap().len(), 1, "{record}");
+}
+
 #[test]
-fn a_queue_saved_before_folder_identities_changed_form_runs_only_in_a_working_folder_known_to_be_the_same() {
-    for (subfolder, replaced) in [(false, false), (false, true), (true, false), (true, true)] {
-        let dir = TempDir::mounted();
-        let book = TempDir::mounted();
-        let chapter = TempDir(book.0.join("Chapter"));
-        std::fs::create_dir(&chapter.0).unwrap();
-        let cwd = if subfolder { &chapter } else { &book };
-        let (thread, queued) = saved_queue(&dir, &book, cwd);
-        save_earlier_checks(&dir, &queued);
-        if replaced {
-            replace_project(&dir, cwd);
-        }
-        let (mut svc, handle, mut log, idle) = restart(&dir);
-        if subfolder || replaced {
-            finish_checks(&mut svc, &mut log, idle);
-            assert_eq!(handle.spawns(), 0, "{subfolder} {replaced}");
-            let record = send_reply(&mut svc, &mut log, &json!({"op":"resume","thread":thread}));
-            assert_eq!(record["turns"][0]["queued"][0]["state"], "queued", "{record}");
-        } else {
-            resumed_session(&mut svc, &handle, &mut log, &thread, "low");
+fn a_queue_saved_before_an_update_runs_only_while_its_folders_keep_their_device_numbers() {
+    for subfolder in [false, true] {
+        for (renumbered, replaced) in [(false, false), (true, false), (false, true)] {
+            let dir = TempDir::mounted();
+            let book = TempDir::mounted();
+            let chapter = TempDir(book.0.join("Chapter"));
+            std::fs::create_dir(&chapter.0).unwrap();
+            let cwd = if subfolder { &chapter } else { &book };
+            let (thread, queued) = saved_queue(&dir, &book, cwd);
+            save_earlier_checks(&dir, cwd, renumbered);
+            if replaced {
+                replace_project(&dir, cwd);
+            }
+            if renumbered || replaced {
+                assert_nothing_runs(&dir, &thread, Some(&queued));
+            } else {
+                let (mut svc, handle, mut log, _) = restart(&dir);
+                resumed_session(&mut svc, &handle, &mut log, &thread, "low");
+            }
         }
     }
+}
+
+#[test]
+fn work_saved_before_an_update_never_follows_its_path_into_a_folder_opened_as_a_project_later() {
+    for waiting in [false, true] {
+        let dir = TempDir::mounted();
+        let other = TempDir::mounted();
+        let book = TempDir::mounted();
+        let (thread, queued) = if waiting {
+            let thread = saved_project_thread(&dir, &other, &book);
+            save_wait(&dir, &thread);
+            (thread, None)
+        } else {
+            let (thread, queued) = saved_queue(&dir, &other, &book);
+            (thread, Some(queued))
+        };
+        save_earlier_checks(&dir, &book, false);
+        replace_project(&dir, &book);
+        let (mut svc, handle, mut log, idle) = restart(&dir);
+        finish_checks(&mut svc, &mut log, idle);
+        let project = register(&mut svc, &mut log, &book);
+        finish_checks(&mut svc, &mut log, idle);
+        let listed = send_reply(&mut svc, &mut log, &json!({"op":"list"}));
+        assert_eq!(listed["threads"][0]["project"], project, "{listed}");
+        assert_eq!(handle.spawns(), 0);
+        drop(svc);
+        assert_nothing_runs(&dir, &thread, queued.as_deref());
+    }
+}
+
+#[test]
+fn a_promoted_childs_queue_saved_before_an_update_stays_behind_when_its_project_changes_folder() {
+    let dir = TempDir::mounted();
+    let book = TempDir::mounted();
+    let (thread, queued) = saved_queue(&dir, &book, &book);
+    save_earlier_checks(&dir, &book, false);
+    rusqlite::Connection::open(dir.0.join("lever.db"))
+        .unwrap()
+        .execute(
+            "INSERT INTO promotions(child_thread,parent_thread,parent_turn,group_id,task_id,kind,instance,model,effort,cwd,access,child_turn)
+             VALUES (?1,'parent',1,'given','assigned','review','fake','m','high',?2,'plan',1)",
+            [&thread, book.0.to_str().unwrap()],
+        )
+        .unwrap();
+    let saved = folder_identity(&book.0);
+    replace_project(&dir, &book);
+    let (mut svc, handle, mut log, idle) = restart(&dir);
+    finish_checks(&mut svc, &mut log, idle);
+    let listed = send_reply(&mut svc, &mut log, &json!({"op":"projects"}));
+    let change = json!({"op":"recover-project-folder","project":listed["projects"][0]["id"],"path":book.0,
+        "identity":saved,"action":{"kind":"change","path":book.0,"identity":folder_identity(&book.0)}});
+    assert!(svc.handle_request(8, true, false, &change, &mut log).reply.is_none());
+    let changed = project_reply(&mut svc, &mut log, 8);
+    assert!(changed["project"].is_string(), "{changed}");
+    finish_checks(&mut svc, &mut log, idle);
+    assert_eq!(handle.spawns(), 0);
+    drop(svc);
+    assert_nothing_runs(&dir, &thread, Some(&queued));
 }

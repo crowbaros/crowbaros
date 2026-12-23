@@ -52,7 +52,7 @@ impl Service {
                 "Lever could not confirm that the project action has stopped. Check for running commands before sending the first message.",
             ));
         }
-        if catalog_folder.is_some_and(|checked| !saved.matches(&checked, || true)) {
+        if catalog_folder.is_some_and(|checked| !saved.matches(&checked) && !saved.changed_form(&checked)) {
             return Err(error_outcome(
                 ErrorCode::ProjectError,
                 "The launch folder changed. Restore the original folder before sending the message.",

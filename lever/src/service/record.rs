@@ -435,17 +435,6 @@ impl<'a> Recorded<'a> {
         ProjectCatalog::new(self.store, self.store.projects()?)
     }
 
-    pub(super) fn saved_folder_matches(
-        &self,
-        thread: &str,
-        saved: crate::project::SavedFingerprint,
-        folders: &[Folder],
-    ) -> bool {
-        saved.matches(&crate::project::FolderFingerprint::checked(folders), || {
-            self.store.working_folder_matches(thread, folders).unwrap_or(false)
-        })
-    }
-
     pub(super) fn catalog_folder_matches(&self, thread: &str, folders: &[Folder]) -> bool {
         self.check_catalog_folder(thread, folders).unwrap_or(false)
     }

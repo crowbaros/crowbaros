@@ -1164,6 +1164,52 @@ fn a_move_made_before_an_update_returns_only_to_the_original_previous_folder() {
 }
 
 #[test]
+fn a_removed_project_takes_its_folders_current_identity_so_a_snapshot_elsewhere_can_be_opened() {
+    let mounted = Path::new("/dev/shm").join(format!("crowbar-removed-{}", std::process::id()));
+    let book = mounted.join("Book");
+    fs::create_dir_all(&book).unwrap();
+    let current = folder(&book);
+    let part = crowbar_protocol::lever::folder_part(&current.identity);
+    let earlier = format!("240:{part}");
+    let snapshot = location(
+        mounted.join("Snapshot").to_str().unwrap(),
+        &format!("fs-0000000000000001:{part}"),
+        None,
+    );
+    let store = store_in_temp("removed-identity");
+    let home = store.path().parent().unwrap().to_owned();
+    let id = store
+        .open_project(&location(&current.path, &earlier, None), None)
+        .unwrap();
+    store.remove_project(&id).unwrap();
+    let scan = || {
+        let job = FolderJob::availability(store.project_paths().unwrap());
+        let CheckedFolders::Availability(changes) = job.run(&home).unwrap() else {
+            panic!()
+        };
+        store.update_missing_projects(changes).unwrap();
+        store.hidden_projects().unwrap().remove(0)
+    };
+    fs::rename(&book, mounted.join("Away")).unwrap();
+    assert_eq!(scan().folder_identities[&current.path].0, earlier);
+    assert!(store.open_project(&snapshot, None).is_err());
+    fs::rename(mounted.join("Away"), &book).unwrap();
+    assert_eq!(scan().folder_identities[&current.path].0, current.identity);
+    assert!(store.projects().unwrap().is_empty());
+    let missing: bool = store
+        .conn
+        .query_row("SELECT max(missing) FROM project_folders", [], |row| row.get(0))
+        .unwrap();
+    assert!(!missing);
+    let opened = store.open_project(&snapshot, None).unwrap();
+    assert_ne!(opened, id);
+    assert_eq!(store.projects().unwrap().len(), 1);
+    store.close().unwrap();
+    fs::remove_dir_all(home).unwrap();
+    fs::remove_dir_all(mounted).unwrap();
+}
+
+#[test]
 fn an_update_keeps_the_folder_checks_saved_with_queued_messages() {
     let store = store_in_temp("earlier-queue");
     let path = store.path().to_owned();
@@ -1183,7 +1229,7 @@ fn an_update_keeps_the_folder_checks_saved_with_queued_messages() {
     };
     let matches = |identity| {
         let now = location("/work/Book", identity, Some(2050));
-        saved.matches(&FolderFingerprint::checked(&[now]), || true)
+        saved.matches(&FolderFingerprint::checked(&[now]))
     };
     assert!(matches("2050:5:9"));
     assert!(!matches("2050:5:10"));

@@ -4675,8 +4675,9 @@ use and a new mount can still need **Change folder**.
 Lever saved the device number for every folder before schema version 56.
 Such an identity still names its folder when the inode and creation time
 match and neither filesystem has a device of its own. The first check of a
-project's folder saves the current form. An identity with no creation time,
-or in a form Lever doesn't know, matches only the same text.
+project's folder saves the current form, for a removed project too while its
+folder is still in place. An identity with no creation time, or in a form Lever
+doesn't know, matches only the same text.
 
 Queued messages, launches, forks, cached model catalogs and moves out of
 **No project** also keep a fingerprint of the working folder and every folder
@@ -4693,11 +4694,14 @@ chooses **Change folder** and picks it again.
 
 A fingerprint saved before version 56 still matches while each device number is
 unchanged. If one of those folders now has a filesystem ID and the fingerprint
-differs, Lever checks the working folder's own saved identity instead. That is
-the project folder's, or the one saved with the launch, fork or copy. Work with
-no such identity is refused. A message queued in a folder below the project
-folder is one case: it stays queued until the person takes it back and sends it
-again. Any mismatch on disk filesystems alone is refused too.
+differs, Lever checks the working folder's identity saved with the same launch,
+fork or copy instead. Lever never checks the project's current folder in its
+place, since the project may have changed folder after the fingerprint was
+saved. A queued message has no identity of its own, so it stays queued until
+the person takes it back and sends it again. A cached model catalog has none
+either. Until the catalog loads again, a wait keeps its event and a task result
+is held for the person to [return](#recover-tasks). Other work with no such
+identity is refused, as is any mismatch on disk filesystems alone.
 
 #### `move-to-project`
 

@@ -95,7 +95,7 @@ pub fn same_folder(saved: &str, current: &str) -> bool {
 }
 
 fn renamed(device: &str, filesystem: &str) -> bool {
-    names_filesystem(filesystem) && number(device).is_some_and(|device| u64::try_from(device).is_ok_and(anonymous))
+    names_filesystem(filesystem) && device_or_inode(device).is_some_and(anonymous)
 }
 
 fn names_filesystem(place: &str) -> bool {
@@ -107,13 +107,17 @@ fn names_filesystem(place: &str) -> bool {
 fn has_creation_time(folder: &str) -> bool {
     folder
         .split_once(':')
-        .is_some_and(|(inode, created)| number(inode).is_some() && number(created).is_some())
+        .is_some_and(|(inode, created)| device_or_inode(inode).is_some() && number(created).is_some())
 }
 
 fn number(text: &str) -> Option<u128> {
     text.parse()
         .ok()
         .filter(|number: &u128| *number != 0 && number.to_string() == text)
+}
+
+fn device_or_inode(text: &str) -> Option<u64> {
+    number(text)?.try_into().ok()
 }
 
 fn anonymous(device: u64) -> bool {
@@ -254,6 +258,16 @@ mod tests {
                 prop_assert!(!same_folder(&device, &named));
                 prop_assert_eq!(enclosing_part(&named), &named);
             }
+        }
+
+        #[test]
+        fn an_inode_no_filesystem_can_have_matches_only_itself(
+            inode in prop_oneof![1..=u128::from(u64::MAX), u128::from(u64::MAX) + 1..=u128::MAX],
+        ) {
+            let known = u64::try_from(inode).is_ok();
+            let named = format!("fs-0000000000000007:{inode}:9");
+            prop_assert_eq!(same_folder(&format!("45:{inode}:9"), &named), known);
+            prop_assert_eq!(enclosing_part(&named) != named, known);
         }
 
         #[test]

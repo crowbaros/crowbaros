@@ -345,17 +345,6 @@ impl Store {
         ))
     }
 
-    pub(crate) fn working_folder_matches(&self, thread: &str, folders: &[Folder]) -> Result<bool, ProjectError> {
-        let current = Membership::read(&self.conn, thread)?;
-        if current.owner.is_none() {
-            return Ok(false);
-        }
-        if let Some(matches) = self.copy_folder_matches(thread, folders)? {
-            return Ok(matches);
-        }
-        current.matches_folders(&self.conn, &folders[..folders.len().min(1)])
-    }
-
     pub(crate) fn catalog_folder_matches(&self, thread: &str, folders: &[Folder]) -> Result<bool, ProjectError> {
         if let Some(matches) = self.copy_folder_matches(thread, folders)? {
             return Ok(matches);
@@ -427,7 +416,7 @@ impl Store {
     pub(crate) fn project_paths(&self) -> Result<BTreeMap<String, ProjectPaths>, ProjectError> {
         let mut query = self.conn.prepare_cached(
             "SELECT project,path,identity,visibility='missing',missing FROM project_folders JOIN projects ON id=project
-             WHERE visibility!='removed' ORDER BY project,path",
+             WHERE visibility!='removed' OR identity NOT LIKE 'fs-%' ORDER BY project,path",
         )?;
         let mut paths = BTreeMap::<String, ProjectPaths>::new();
         let mut rows = query.query([])?;
@@ -460,11 +449,12 @@ impl Store {
             };
             for path in saved.missing_paths.symmetric_difference(&project.missing_paths) {
                 let missing = project.missing_paths.contains(path);
-                tx.execute(
-                    "UPDATE project_folders SET missing=?3 WHERE project=?1 AND path=?2",
+                restored |= tx.execute(
+                    "UPDATE project_folders SET missing=?3 WHERE project=?1 AND path=?2
+                     AND project IN (SELECT id FROM projects WHERE visibility!='removed')",
                     params![id, path, missing],
-                )?;
-                restored |= !missing;
+                )? != 0
+                    && !missing;
             }
             for (path, identity) in &project.identities {
                 changed |= tx.execute(

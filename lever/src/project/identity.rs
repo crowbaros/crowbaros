@@ -91,12 +91,12 @@ pub(crate) struct SavedFingerprint {
 }
 
 impl SavedFingerprint {
-    pub(crate) fn matches(self, now: &FolderFingerprint, same_folder: impl FnOnce() -> bool) -> bool {
-        if self.earlier {
-            self.digest == now.earlier || now.current != now.earlier && same_folder()
-        } else {
-            self.digest == now.current
-        }
+    pub(crate) fn matches(self, now: &FolderFingerprint) -> bool {
+        self.digest == if self.earlier { now.earlier } else { now.current }
+    }
+
+    pub(crate) fn changed_form(self, now: &FolderFingerprint) -> bool {
+        self.earlier && now.current != now.earlier
     }
 
     pub(crate) fn current(self) -> Option<FolderFingerprint> {
@@ -137,11 +137,12 @@ pub(crate) struct SavedFolder {
 
 impl SavedFolder {
     pub(crate) fn holds(&self, folders: &[Folder]) -> bool {
-        self.fingerprint.matches(&FolderFingerprint::checked(folders), || {
-            folders
-                .first()
-                .is_some_and(|folder| same_folder(&self.identity, &folder.identity))
-        })
+        let now = FolderFingerprint::checked(folders);
+        self.fingerprint.matches(&now)
+            || self.fingerprint.changed_form(&now)
+                && folders
+                    .first()
+                    .is_some_and(|folder| same_folder(&self.identity, &folder.identity))
     }
 }
 
@@ -231,7 +232,7 @@ mod tests {
                     assert_eq!(kept.holds(&folders(now, mount)), expected);
                     let alone = kept
                         .fingerprint
-                        .matches(&FolderFingerprint::checked(&folders(now, mount)), || false);
+                        .matches(&FolderFingerprint::checked(&folders(now, mount)));
                     assert_eq!(alone, saved == now && (mount == 41 || !changed_form));
                 }
             }

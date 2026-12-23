@@ -118,7 +118,7 @@ enum Offers {
 impl DirectoryOffers {
     fn is_for(&self, folder: Option<FolderFingerprint>) -> bool {
         match (self.folder, folder) {
-            (Some(saved), Some(folder)) => saved.matches(&folder, || false),
+            (Some(saved), Some(folder)) => saved.matches(&folder),
             (saved, folder) => saved.is_none() && folder.is_none(),
         }
     }

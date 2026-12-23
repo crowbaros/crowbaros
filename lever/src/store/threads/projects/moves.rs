@@ -89,7 +89,7 @@ impl Store {
             |row| row.get::<_, Option<SavedFingerprint>>(0),
         );
         Ok(match origin.optional()?.flatten() {
-            Some(saved) => saved.matches(&FolderFingerprint::checked(folders), || false),
+            Some(saved) => saved.matches(&FolderFingerprint::checked(folders)),
             None => true,
         })
     }
