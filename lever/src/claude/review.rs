@@ -49,7 +49,7 @@ pub(super) enum Progress {
     Verified {
         session_id: String,
         effort: String,
-        catalog: crate::harness::ModelCatalog,
+        catalog: Box<crate::harness::ModelCatalog>,
     },
     Forward,
 }
@@ -60,7 +60,7 @@ pub(super) struct Review {
     id: String,
     request: String,
     resolved: String,
-    catalog: Option<crate::harness::ModelCatalog>,
+    catalog: Option<Box<crate::harness::ModelCatalog>>,
     step: Step,
 }
 
@@ -115,7 +115,7 @@ impl Review {
         {
             return Err(error);
         }
-        self.catalog = Some(parse_initialize_catalog(body));
+        self.catalog = Some(Box::new(parse_initialize_catalog(body)));
         self.resolved = model["resolvedModel"]
             .as_str()
             .filter(|m| !m.is_empty())

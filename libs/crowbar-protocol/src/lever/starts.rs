@@ -1,8 +1,10 @@
 use super::access::{AccessMode, CONFIGURED_ACCESS};
 use super::harness::{
     HarnessInstanceConfig, HarnessInstanceStatus, InstancesSnapshot, LastPick, NewThreadStart, Offer, STARTING_MODES,
+    Switches,
 };
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -15,11 +17,17 @@ pub struct ProjectStart {
     pub effort: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mode: Option<String>,
+    #[serde(skip_serializing_if = "Switches::is_empty")]
+    pub switches: Switches,
 }
 
 impl ProjectStart {
     pub fn is_empty(&self) -> bool {
-        self.instance.is_none() && self.model.is_none() && self.effort.is_none() && self.mode.is_none()
+        self.instance.is_none()
+            && self.model.is_none()
+            && self.effort.is_none()
+            && self.mode.is_none()
+            && self.switches.is_empty()
     }
 
     pub fn for_send(mut self, default_instance: Option<&str>) -> Self {
@@ -39,6 +47,38 @@ impl ProjectStart {
             .filter(|_| self.applies_to(instance, default_instance))
     }
 }
+
+macro_rules! sent_with_switches_beside {
+    ($module:ident, $start:tt, $switches:tt) => {
+        pub(super) mod $module {
+            use super::{ProjectStart, Switches};
+            use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+            #[derive(Serialize, Deserialize)]
+            struct Sent {
+                #[serde(rename = $start, default, skip_serializing_if = "ProjectStart::is_empty")]
+                start: ProjectStart,
+                #[serde(rename = $switches, default, skip_serializing_if = "Switches::is_empty")]
+                switches: Switches,
+            }
+
+            pub(in super::super) fn serialize<S: Serializer>(start: &ProjectStart, to: S) -> Result<S::Ok, S::Error> {
+                let mut start = start.clone();
+                let switches = std::mem::take(&mut start.switches);
+                Sent { start, switches }.serialize(to)
+            }
+
+            pub(in super::super) fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<ProjectStart, D::Error> {
+                let Sent { mut start, switches } = Sent::deserialize(from)?;
+                start.switches.extend(switches);
+                Ok(start)
+            }
+        }
+    };
+}
+
+sent_with_switches_beside!(summary_start, "start", "start_switches");
+sent_with_switches_beside!(offer_start, "project_start", "project_start_switches");
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -133,14 +173,12 @@ impl<'a> StartDefaults<'a> {
     }
 
     pub fn effort(self, instance: &str, model: Option<&str>) -> Option<(&'a str, StartSource)> {
-        if self.project.applies_to(instance, self.default_instance)
-            && (self.project.model.is_none() || self.project.model.as_deref() == model)
+        if self.project_covers(instance, model)
             && let Some(effort) = self.project.effort.as_deref()
         {
             return Some((effort, StartSource::Project));
         }
-        if self.settings.instance.as_deref().or(self.default_instance) == Some(instance)
-            && (self.settings.model.is_none() || self.settings.model.as_deref() == model)
+        if self.settings_cover(instance, model)
             && let Some(effort) = self.settings.effort.as_deref()
         {
             return Some((effort, StartSource::Settings));
@@ -155,6 +193,39 @@ impl<'a> StartDefaults<'a> {
                     && self.last.model.as_deref() == model
             })
             .map(|id| (id, StartSource::LastPick))
+    }
+
+    /// Each switch with a default for this Model, and where the default is
+    /// set. The last pick has none.
+    pub fn switches(self, instance: &str, model: Option<&str>) -> BTreeMap<&'a str, (bool, StartSource)> {
+        let mut chosen = BTreeMap::new();
+        for (covers, switches, source) in [
+            (
+                self.settings_cover(instance, model),
+                &self.settings.switches,
+                StartSource::Settings,
+            ),
+            (
+                self.project_covers(instance, model),
+                &self.project.switches,
+                StartSource::Project,
+            ),
+        ] {
+            if covers {
+                chosen.extend(switches.iter().map(|(id, on)| (id.as_str(), (*on, source))));
+            }
+        }
+        chosen
+    }
+
+    fn project_covers(self, instance: &str, model: Option<&str>) -> bool {
+        self.project.applies_to(instance, self.default_instance)
+            && (self.project.model.is_none() || self.project.model.as_deref() == model)
+    }
+
+    fn settings_cover(self, instance: &str, model: Option<&str>) -> bool {
+        self.settings.instance.as_deref().or(self.default_instance) == Some(instance)
+            && (self.settings.model.is_none() || self.settings.model.as_deref() == model)
     }
 }
 
@@ -227,7 +298,9 @@ pub fn project_settings_id(page: &str) -> Option<&str> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::{ProjectSummary, Reply};
     use super::*;
+    use proptest::prelude::*;
 
     #[test]
     fn project_picks_are_specific_to_their_harness_and_model() {
@@ -236,6 +309,7 @@ mod tests {
             model: Some("writer".into()),
             effort: Some("high".into()),
             mode: Some("ask-first".into()),
+            ..Default::default()
         };
         let settings = NewThreadStart {
             instance: Some("work".into()),
@@ -276,6 +350,120 @@ mod tests {
             .model("work"),
             Some(("reader", StartSource::Settings))
         );
+    }
+
+    fn some_switches() -> impl Strategy<Value = Switches> {
+        proptest::collection::btree_map(
+            prop_oneof![Just("fast".to_owned()), Just("deep".to_owned())],
+            any::<bool>(),
+            0..3,
+        )
+    }
+
+    fn one_of(ids: [&'static str; 2]) -> impl Strategy<Value = Option<String>> {
+        proptest::option::of(proptest::sample::select(ids.map(str::to_owned).to_vec()))
+    }
+
+    proptest! {
+        #[test]
+        fn each_switch_starts_as_the_nearest_default_that_covers_its_model(
+            (project_instance, settings_instance) in (one_of(["a", "b"]), one_of(["a", "b"])),
+            (project_model, settings_model) in (one_of(["m", "n"]), one_of(["m", "n"])),
+            (project_switches, settings_switches) in (some_switches(), some_switches()),
+            effort in one_of(["low", "high"]),
+        ) {
+            let project = ProjectStart {
+                instance: project_instance,
+                model: project_model,
+                effort: effort.clone(),
+                switches: project_switches,
+                ..Default::default()
+            };
+            let settings = NewThreadStart {
+                instance: settings_instance,
+                model: settings_model,
+                effort: effort.clone(),
+                switches: settings_switches,
+                ..Default::default()
+            };
+            let last = LastPick::default();
+            let defaults = StartDefaults { project: &project, settings: &settings, last: &last, default_instance: Some("a") };
+            for (instance, model) in [("a", "m"), ("a", "n"), ("b", "m"), ("b", "n")] {
+                let covers = |chosen: &Option<String>, chosen_model: &Option<String>| {
+                    chosen.as_deref().unwrap_or("a") == instance
+                        && chosen_model.as_deref().is_none_or(|id| id == model)
+                };
+                let started = defaults.switches(instance, Some(model));
+                for id in ["fast", "deep"] {
+                    let of = |covered: bool, switches: &Switches| switches.get(id).copied().filter(|_| covered);
+                    let expected = of(covers(&project.instance, &project.model), &project.switches)
+                        .map(|on| (on, StartSource::Project))
+                        .or_else(|| {
+                            of(covers(&settings.instance, &settings.model), &settings.switches)
+                                .map(|on| (on, StartSource::Settings))
+                        });
+                    prop_assert_eq!(started.get(id).copied(), expected);
+                }
+            }
+        }
+
+        #[test]
+        fn saved_choices_keep_their_switches_and_older_ones_have_none(switches in some_switches()) {
+            let start = NewThreadStart { model: Some("m".into()), switches: switches.clone(), ..Default::default() };
+            let mut saved = serde_json::to_value(&start).unwrap();
+            prop_assert_eq!(saved.get("switches").is_none(), switches.is_empty());
+            prop_assert_eq!(serde_json::from_value::<NewThreadStart>(saved.clone()).unwrap(), start.clone());
+            prop_assert_eq!(serde_json::from_value::<ProjectStart>(saved.clone()).unwrap().switches, switches);
+            saved.as_object_mut().unwrap().remove("switches");
+            let older = serde_json::from_value::<NewThreadStart>(saved).unwrap();
+            prop_assert_eq!(older, NewThreadStart { switches: Switches::new(), ..start });
+        }
+    }
+
+    #[test]
+    fn a_client_from_before_switches_still_reads_projects_and_models_that_have_them() {
+        #[derive(Default, Deserialize)]
+        #[serde(default, deny_unknown_fields)]
+        struct OlderStart {
+            instance: Option<String>,
+            model: Option<String>,
+            effort: Option<String>,
+            mode: Option<String>,
+        }
+        #[derive(Deserialize)]
+        struct OlderProject {
+            start: OlderStart,
+        }
+        #[derive(Deserialize)]
+        struct OlderModels {
+            project_start: OlderStart,
+        }
+        let start = ProjectStart {
+            model: Some("writer".into()),
+            switches: [("fast".to_owned(), true)].into(),
+            ..Default::default()
+        };
+        let summary: ProjectSummary =
+            serde_json::from_value(serde_json::json!({"id":"p","name":"Book","primary":"/b"})).unwrap();
+        assert!(summary.start.is_empty());
+        let summary = ProjectSummary {
+            start: start.clone(),
+            ..summary
+        };
+        let sent = serde_json::to_value(&summary).unwrap();
+        assert_eq!(serde_json::from_value::<ProjectSummary>(sent.clone()).unwrap(), summary);
+        let older = serde_json::from_value::<OlderProject>(sent).unwrap().start;
+        assert_eq!(older.model.as_deref(), Some("writer"));
+        assert!(older.instance.is_none() && older.effort.is_none() && older.mode.is_none());
+
+        let models = Reply::Models {
+            offer: Offer::default(),
+            project_start: start,
+        };
+        let sent = serde_json::to_value(&models).unwrap();
+        assert_eq!(serde_json::from_value::<Reply>(sent.clone()).unwrap(), models);
+        let older = serde_json::from_value::<OlderModels>(sent).unwrap().project_start;
+        assert_eq!(older.model.as_deref(), Some("writer"));
     }
 
     #[test]

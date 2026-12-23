@@ -62,6 +62,38 @@ fn prompts(dir: &Path) -> Vec<Vec<String>> {
 }
 
 #[test]
+fn a_side_starts_at_the_standard_speed_until_the_person_makes_it_fast_and_a_fork_keeps_the_parents() {
+    let dir = TempDir::new();
+    let (_lever, mut drawer, parent) = setup(&dir.0);
+    call(&mut drawer, json!({"op":"models","instance":"fixture","cwd":"/tmp"}));
+    let set = call(
+        &mut drawer,
+        json!({"op":"set-switch","thread":parent,"switch":"fast","on":true}),
+    );
+    assert_eq!(set["switches"]["fast"], true, "{set}");
+    let speed = |drawer: &mut UnixStream, thread: &str| {
+        let (_, turn) = send(drawer, Some(thread), "Which speed?");
+        text_of(&turn_events(drawer, thread, turn))
+    };
+    assert_eq!(speed(&mut drawer, &parent), "priority");
+    let side = ask(&mut drawer, &parent, 1, "Which speed?");
+    assert_eq!(text_of(&turn_events(&mut drawer, &side, 1)), "None");
+    assert!(resume(&mut drawer, &side).get("switches").is_none());
+    let set = call(
+        &mut drawer,
+        json!({"op":"set-switch","thread":side,"switch":"fast","on":true}),
+    );
+    assert_eq!(set["switches"]["fast"], true, "{set}");
+    assert_eq!(speed(&mut drawer, &side), "priority");
+    let again = json!({"op":"set-switch","thread":parent,"switch":"fast","on":true});
+    assert_eq!(call(&mut drawer, again)["reply"], "switches-set");
+    let fork = call(&mut drawer, json!({"op":"fork-thread","thread":parent,"key":"copy"}));
+    let fork = fork["thread"].as_str().unwrap_or_else(|| panic!("{fork}")).to_owned();
+    assert_eq!(resume(&mut drawer, &fork)["switches"]["fast"], true);
+    assert_eq!(speed(&mut drawer, &fork), "priority");
+}
+
+#[test]
 fn a_native_side_has_its_parents_access_its_own_session_and_no_delivery() {
     let dir = TempDir::new();
     let (mut lever, mut drawer, parent) = setup(&dir.0);

@@ -58,6 +58,7 @@ impl Service {
                         | TurnDispatch::WaitingForSession
                         | TurnDispatch::WaitingForModel
                         | TurnDispatch::WaitingForEffort
+                        | TurnDispatch::WaitingForSwitches
                         | TurnDispatch::WaitingForMode
                 )
         })

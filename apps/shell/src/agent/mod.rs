@@ -26,7 +26,7 @@ pub(crate) use controller::{
     StagedImage, StagedQuote, ThreadAction, UnsentThreadDraft, VisualShareMode, VisualShareTarget, WINDOW_APP_ID,
     YoloDuration, display_folder_path, validate_project_form,
 };
-pub(crate) use state::{AgentState, InstanceUnusable};
+pub(crate) use state::{AgentState, InstanceUnusable, ShownSwitch};
 pub(crate) use transport::{CommandSender, start_from_env};
 pub(crate) use types::{
     Act, ActTone, ActionField, ActionRequest, AgentEvent, AnswerPart, ControlBounds, DetailLine,

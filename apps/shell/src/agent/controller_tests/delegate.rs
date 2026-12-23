@@ -42,6 +42,7 @@ fn resumed_parent() -> super::super::types::ResumedThread {
         harness_name: Some("OpenCode".into()),
         model: Some("anthropic/claude-opus-4-6".into()),
         effort: Some("medium".into()),
+        switches: Default::default(),
         mode: Some("full-access".into()),
         working: false,
         pending_move: None,

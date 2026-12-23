@@ -113,14 +113,12 @@ pub(crate) fn set_model_request(request_id: &str, model: &str) -> Value {
     )
 }
 
-pub(crate) fn apply_flag_settings_request(request_id: &str, effort: &str) -> Value {
+pub(super) fn flag_settings_request(request_id: &str, settings: Value) -> Value {
     control_request_line(
         request_id,
         json!({
             "subtype": "apply_flag_settings",
-            "settings": {
-                "effortLevel": effort,
-            },
+            "settings": settings,
         }),
     )
 }

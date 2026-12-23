@@ -47,6 +47,7 @@ pub(super) struct Transcript {
     last: HashMap<String, String>,
     rows: usize,
     pub(super) prompts: usize,
+    pub(super) model: Option<String>,
 }
 
 impl Transcript {
@@ -62,6 +63,7 @@ impl Transcript {
             last: HashMap::new(),
             rows: 0,
             prompts: 0,
+            model: None,
         };
         if resume {
             let (file, meta) = crowbar_fs::open_regular_beneath_nofollow(
@@ -77,6 +79,9 @@ impl Transcript {
                     return None;
                 }
                 transcript.rows += 1;
+                if let Some(model) = row["message"]["model"].as_str() {
+                    transcript.model = Some(model.to_owned());
+                }
                 if let Some(id) = row["uuid"].as_str() {
                     transcript.last.insert(String::new(), id.into());
                 }

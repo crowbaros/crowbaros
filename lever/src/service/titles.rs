@@ -1119,6 +1119,7 @@ mod tests {
             harness_name: Some("Claude Code".into()),
             model: None,
             effort: None,
+            switches: Default::default(),
             mode: "ask-first".into(),
             started: 1,
             updated: 2,

@@ -110,7 +110,7 @@ fn compact(window: &Window) -> bool {
 }
 
 fn thread_row(
-    title: &'static str,
+    title: impl IntoElement,
     description: Option<&str>,
     control: impl IntoElement,
     palette: UiPalette,
@@ -833,6 +833,32 @@ pub(crate) fn render_threads(
         palette,
         window,
     ));
+
+    for (offered, on) in state.new_thread_switches() {
+        let key = format!("threads-switch-{}", offered.id);
+        let focus = view.focus_for(&key, cx);
+        let label = offered.label().to_string();
+        let description = offered.description.clone();
+        group = group.child(thread_row(
+            label.clone(),
+            Some(&description),
+            switch(
+                key,
+                format!("{label} for new threads"),
+                on,
+                enabled,
+                WidgetCtx::new(&focus, focus.is_focused(window), palette),
+                view.action_cb(cx, move |this, _, cx| {
+                    this.state
+                        .set_new_thread_switch(offered.id.clone(), !on, this.backend.as_ref());
+                    cx.notify();
+                }),
+            )
+            .aria_description(description.clone()),
+            palette,
+            window,
+        ));
+    }
 
     let mut options = Vec::new();
     let description = if configured_access {

@@ -318,7 +318,7 @@ for line in sys.stdin:
             assert mode["mode"] in ("plan", "default")
             planning.write_text(mode["mode"])
         else:
-            assert params["serviceTier"] == "priority"
+            assert params["serviceTier"] in (None, "priority")
     elif method == "thread/compact/start":
         assert params["threadId"] == sid
         turn += 1
@@ -351,6 +351,8 @@ for line in sys.stdin:
                              "approval_policy": "never" if full else "on-request"}}
         if (home / "never-asks").exists():
             result["config"].update({"sandbox_mode": "workspace-write", "approval_policy": "never"})
+        if (home / "configured-tier").exists():
+            result["config"]["service_tier"] = (home / "configured-tier").read_text()
         if review:
             result["config"].update({"agents": {"enabled": False},
                 "web_search": "disabled", "mcp_servers": {"example": {"enabled": True}}, "plugins": {}})
@@ -411,7 +413,7 @@ for line in sys.stdin:
         if bridge and (home / "bridge-failed").exists():
             result["data"][-1].update(runtimeStatus="failed", tools={})
         if (home / "changed-during-check").exists():
-            emit("thread/settings/updated", threadSettings={"model":"other", "reasoningEffort":"high"})
+            emit("thread/settings/updated", threadSettings={"model":"other", "effort":"high"})
         if (home / "helper-during-check").exists():
             emit("thread/started", thread={"id":"unexpected","parentThreadId":sid})
         if (home / "active-tool").exists():
@@ -653,6 +655,8 @@ for line in sys.stdin:
         assert policy in ("readOnly", "workspaceWrite", "dangerFullAccess")
         if owner:
             (home / "access").write_text(policy + "/" + params["approvalPolicy"])
+            if review:
+                (home / "review-tier").write_text(str(params.get("serviceTier", "as configured")))
             if not review and (home / "record-parent").exists():
                 with (home / "parent-prompts").open("a") as output:
                     print(json.dumps([block["text"] for block in params["input"] if block["type"] == "text"]), file=output)
@@ -675,6 +679,10 @@ for line in sys.stdin:
             while not (home / "release").exists():
                 time.sleep(.01)
         send(id=i, result={"turn": {"id": str(turn)}})
+        if review and "serviceTier" in params:
+            emit("thread/settings/updated", threadSettings={
+                **params, "environments": [{"environmentId": "local", "cwd": cwd, "runtimeWorkspaceRoots": [cwd]}],
+                "serviceTier": params["serviceTier"] or "default"})
         emit("turn/started", turn={"id": str(turn)})
         emit("unknown/future", secret="never-persist")
         if desktop:
@@ -720,6 +728,8 @@ for line in sys.stdin:
                     "last": {"totalTokens": used}, "modelContextWindow": 1000
                 })
             emit("account/rateLimits/updated", rateLimits={"primary":{"usedPercent": 35, "resetsAt": 3600}})
+        elif text == "Which speed?":
+            done(str(params.get("serviceTier", "as configured")))
         elif text == "Use $check":
             assert params["input"][-1] == {"type": "skill", "name": "check", "path": "/fixture/SKILL.md"}
             assert params["serviceTier"] == "priority" and params["collaborationMode"]["mode"] == "plan"

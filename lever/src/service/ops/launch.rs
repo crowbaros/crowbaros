@@ -156,6 +156,7 @@ impl Service {
                 mode: Some(receipt.mode.clone()),
                 model: Some(receipt.model.clone()),
                 effort: Some(receipt.effort.clone()),
+                switches: Some(record.switches.clone()),
                 ..Default::default()
             },
         )];

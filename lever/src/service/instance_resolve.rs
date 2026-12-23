@@ -9,8 +9,9 @@ use crate::probe::ProbeResult;
 use crate::settings;
 use crate::store::{PendingMoveSnapshot, PendingMoveTarget, ThreadMeta};
 use crowbar_protocol::lever::{
-    DelegationSettings, ErrorCode, HarnessInfo, HarnessInstanceConfig, HarnessInstanceStatus, InstanceModelsConfig,
-    InstanceState, InstancesSnapshot, LastPick, ModelInfo, NewThreadStart, PendingMoveWire, ProjectDelegation,
+    DelegationSettings, ErrorCode, HarnessInfo, HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind,
+    InstanceModelsConfig, InstanceState, InstancesSnapshot, LastPick, ModelInfo, NewThreadStart, PendingMoveWire,
+    ProjectDelegation,
 };
 
 impl Service {
@@ -529,8 +530,8 @@ impl Service {
         catalog: &ModelCatalog,
         include_hidden: bool,
     ) -> Vec<ModelInfo> {
-        let cfg = self.instance_config(instance_id).map(|i| &i.models);
-        customized_models(cfg, catalog, include_hidden)
+        let instance = self.instance_config(instance_id).map(|i| (i.kind, &i.models));
+        customized_models(instance, catalog, include_hidden)
     }
 }
 
@@ -539,10 +540,12 @@ pub(super) fn offers_free_hosted_models(instance: &HarnessInstanceConfig) -> boo
 }
 
 pub(super) fn customized_models(
-    cfg: Option<&InstanceModelsConfig>,
+    instance: Option<(HarnessKind, &InstanceModelsConfig)>,
     catalog: &ModelCatalog,
     include_hidden: bool,
 ) -> Vec<ModelInfo> {
+    let has_none = instance.is_none_or(|(kind, _)| factory::describe(kind).typed_switch.is_none());
+    let switches = |id: &str| catalog.switches.get(id).cloned().or(has_none.then(Vec::new));
     let mut models: Vec<ModelInfo> = catalog
         .models
         .iter()
@@ -553,9 +556,10 @@ pub(super) fn customized_models(
             provider_name: m.provider.as_ref().map(|(_, name)| name.clone()),
             starred: false,
             added: false,
+            switches: switches(&m.id),
         })
         .collect();
-    let Some(cfg) = cfg else {
+    let Some(cfg) = instance.map(|(_, models)| models) else {
         return models;
     };
     for added in &cfg.added {
@@ -567,6 +571,7 @@ pub(super) fn customized_models(
                 provider_name: added.provider_name.clone(),
                 starred: false,
                 added: true,
+                switches: switches(&added.id),
             });
         }
     }
