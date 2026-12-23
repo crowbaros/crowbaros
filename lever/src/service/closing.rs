@@ -1,12 +1,7 @@
-use super::Service;
 use super::shares::short_app_label;
-use super::wire::{
-    PeerReply, ReplyFrame, RequestOutcome, ThreadChange, error_outcome, error_outcome_for_request, include_name,
-    thread_updated,
-};
+use super::wire::include_name;
 use crate::fulcrum::DesktopWindow;
-use crate::log::{Event, Log};
-use crowbar_protocol::lever::{ErrorCode, Reply, ThreadEnding, WindowsClosing};
+use crowbar_protocol::lever::{Reply, ThreadEnding, WindowsClosing};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -16,8 +11,6 @@ const TELL_AFTER: Duration = Duration::from_secs(2);
 const GONE_FOR: Duration = Duration::from_millis(500);
 const PAUSE_AFTER: Duration = Duration::from_secs(60);
 const LOOK_AGAIN: Duration = Duration::from_secs(5);
-pub(super) const NOT_ANSWERING: &str =
-    "The desktop is not answering, so Lever couldn’t check for open windows. Try again in a moment.";
 
 #[derive(Clone, Copy)]
 struct Times {
@@ -49,7 +42,7 @@ impl End {
 
 pub(super) struct Closing {
     pub(super) end: End,
-    ends: Option<BTreeSet<String>>,
+    pub(super) ends: Option<BTreeSet<String>>,
     pub(super) peer: u64,
     threads: Vec<String>,
     known: BTreeSet<String>,
@@ -409,69 +402,6 @@ impl Closings {
         begun.waits = Some(closing.waits());
         self.waiting.push(closing);
         begun
-    }
-}
-
-impl Service {
-    pub(super) fn looks_for_windows(&mut self) -> bool {
-        self.fetch_fulcrum_snapshot().is_some() || self.fulcrum.is_gone()
-    }
-
-    pub(super) fn wait_for_windows(
-        &mut self,
-        peer: u64,
-        end: End,
-        threads: Vec<String>,
-        log: &mut Log,
-    ) -> Option<RequestOutcome> {
-        let first = threads.first().cloned();
-        let waits = first.as_ref().and_then(|thread| self.fulcrum.closings().of(thread));
-        let looked = waits.is_some_and(|closing| closing.ends.is_some());
-        let sure = looked || self.looks_for_windows();
-        let found = self.fulcrum.windows_of(&threads);
-        let Some(open) = found.filter(|open| sure || !open.waited.is_empty()) else {
-            return Some(match end {
-                End::Project { request: Some(key), .. } => {
-                    error_outcome_for_request(ErrorCode::Refused, NOT_ANSWERING, &key)
-                }
-                _ => error_outcome(ErrorCode::Refused, NOT_ANSWERING),
-            });
-        };
-        let begun = self.fulcrum.begin_closing(peer, end, threads, open, sure);
-        for (peer, reply) in begun.kept {
-            self.tell(peer, reply);
-        }
-        self.show_again(begun.changed);
-        let waits = begun.waits?;
-        if let Reply::Closing { closing, .. } = &waits {
-            let (first, count, asked) = (first.unwrap_or_default(), closing.count, closing.asked);
-            let said = format!("the end of {first} waits for {count} window(s), asked={asked}");
-            let _ = log.write(Event::Harness, &said);
-        }
-        Some(RequestOutcome {
-            reply: Some(waits.into()),
-            ..RequestOutcome::default()
-        })
-    }
-
-    pub(super) fn keep_thread(&mut self, thread: &str) {
-        for closing in self.fulcrum.closings_mut().take(&[thread.to_owned()]) {
-            self.tell(closing.peer, closing.kept());
-            self.show_again(closing.told.into_keys());
-        }
-    }
-
-    pub(super) fn show_again(&mut self, threads: impl IntoIterator<Item = String>) {
-        let rows = threads.into_iter();
-        self.defer_broadcasts(rows.map(|thread| thread_updated(&thread, ThreadChange::default())));
-    }
-
-    pub(super) fn tell(&mut self, peer_id: u64, message: impl Into<ReplyFrame>) {
-        self.reply_later(PeerReply {
-            peer_id,
-            message: message.into(),
-            subscribe: None,
-        });
     }
 }
 

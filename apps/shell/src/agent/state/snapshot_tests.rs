@@ -325,7 +325,6 @@ fn full_state() -> AgentState {
     AgentState {
         list_view: true,
         loading: true,
-        answered: None,
         threads: wire(json!([{
             "archived": true,
             "thread": "t-1",
@@ -399,6 +398,7 @@ fn full_state() -> AgentState {
         no_harness: true,
         sending: Outgoing {
             message: Some("not exposed".into()),
+            answered: None,
         },
         model: text("m-1"),
         missing_model: text("m-gone"),

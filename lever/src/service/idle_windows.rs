@@ -200,7 +200,7 @@ impl Service {
             || self.recorded().needs_task_handoff(thread).unwrap_or(true)
             || self.recorded().queued(thread).map_or(true, |queued| !queued.is_empty())
             || self.waits_on_its_windows(thread)
-            || self.fulcrum.closings().of(thread).is_some()
+            || self.closings().of(thread).is_some()
     }
 }
 

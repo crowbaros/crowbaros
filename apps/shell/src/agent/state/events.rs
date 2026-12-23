@@ -1743,7 +1743,7 @@ impl AgentState {
                 true
             }
             AgentEvent::StillWaits => {
-                let answered = self.answered.take();
+                let answered = self.sending.answered.take();
                 self.loading &= answered.is_none() || answered != self.thread;
                 true
             }

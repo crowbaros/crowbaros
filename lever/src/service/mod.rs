@@ -1072,6 +1072,10 @@ impl Service {
         self.fulcrum.next_idle_windows_wait()
     }
 
+    fn closings(&self) -> &closing::Closings {
+        self.fulcrum.closings()
+    }
+
     /// Sets how long windows that were asked to close have before the thread
     /// list says what is waited for, and how long they must be gone.
     #[cfg(any(test, feature = "test-support"))]
