@@ -547,6 +547,7 @@ impl Service {
         self.pending_actions.shutdown_capabilities();
         self.take_deferred_broadcasts();
         self.pending_actions.shutdown_scripts();
+        self.pending_actions.videos().shutdown();
         self.retry_stops(log);
         self.stop_capture_worker();
         self.close_fulcrum();

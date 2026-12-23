@@ -354,15 +354,15 @@ impl Showing {
     }
 
     fn gone(&mut self, processes: &[String]) {
-        self.wait_until("Viewer still runs", |_| {
-            processes.iter().all(|pid| {
-                fs::read_to_string(format!("/proc/{pid}/stat"))
-                    .ok()
-                    .and_then(|stat| stat.rsplit_once(") ").map(|(_, rest)| rest.starts_with(['Z', 'X'])))
-                    .unwrap_or(true)
-            })
-        });
+        self.wait_until("Viewer still runs", |_| processes.iter().all(|pid| ended(pid)));
     }
+}
+
+fn ended(pid: &str) -> bool {
+    fs::read_to_string(format!("/proc/{pid}/stat"))
+        .ok()
+        .and_then(|stat| stat.rsplit_once(") ").map(|(_, rest)| rest.starts_with(['Z', 'X'])))
+        .unwrap_or(true)
 }
 
 fn color_of(video: &Value) -> ([u8; 3], u32, u32) {
@@ -590,6 +590,48 @@ fn stopping_a_turn_ends_its_still_and_starts_no_other_but_names_what_it_embedded
 }
 
 #[test]
+fn stop_all_ends_the_still_of_a_turn_that_is_over() {
+    let mut showing = Showing::new();
+    let path = showing.video("demo.mp4");
+    showing.viewer_does(HANG);
+    showing.reply(&format!("![Demo]({})", path.display()));
+    let started = showing.hanging();
+    let stopped = showing.ask(&json!({"op":"stop-all"}));
+    assert_eq!(stopped["reply"], "ok", "{stopped}");
+    showing.gone(&started);
+    assert!(showing.files().is_empty());
+}
+
+#[test]
+fn archiving_a_thread_at_work_starts_no_still() {
+    let mut showing = Showing::new();
+    let path = showing.video("demo.mp4");
+    let words = [showing.text(&format!("![Demo]({})", path.display()))];
+    showing.tell(words);
+    let thread = showing.thread.clone();
+    showing.ask(&json!({"op":"archive","thread":thread,"archived":true}));
+    assert_eq!(showing.told_next()["video"]["name"], "demo.mp4");
+    for _ in 0..50 {
+        showing.wake();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(showing.asked_viewer().is_empty());
+}
+
+#[test]
+fn viewer_is_gone_with_all_it_started_when_lever_ends() {
+    let mut showing = Showing::new();
+    let path = showing.video("demo.mp4");
+    showing.viewer_does(HANG);
+    showing.reply(&format!("![Demo]({})", path.display()));
+    let started = showing.hanging();
+    let Showing { svc, mut log, dir, .. } = showing;
+    svc.shutdown(&mut log).unwrap();
+    assert!(started.iter().all(|pid| ended(pid)), "{started:?}");
+    drop(dir);
+}
+
+#[test]
 fn a_still_that_comes_as_its_turn_is_stopped_is_not_kept() {
     let mut showing = Showing::new();
     let path = showing.video("demo.mp4");
@@ -632,12 +674,12 @@ fn deleting_a_thread_ends_its_still_and_leaves_no_file_or_row() {
     let delete = json!({"op":"delete","thread":thread});
     let asked = showing.svc.handle_request(9, false, false, &delete, &mut showing.log);
     assert!(asked.reply.is_none(), "{:?}", asked.reply);
+    showing.gone(&started);
     let deleted = HarnessEvent::SessionDeleted {
         thread_id: thread.clone(),
         result: Ok(()),
     };
     showing.tell([deleted]);
-    showing.gone(&started);
     for _ in 0..50 {
         showing.wake();
         std::thread::sleep(Duration::from_millis(2));

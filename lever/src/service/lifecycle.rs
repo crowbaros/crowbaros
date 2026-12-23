@@ -283,6 +283,7 @@ impl Service {
             in_flight: None,
             warning: None,
         });
+        self.pending_actions.videos().cancel(thread, None);
         let effects = self.advance_pending_delete(thread, log);
         RequestOutcome {
             reply: effects.replies.into_iter().next().map(|r| r.message),

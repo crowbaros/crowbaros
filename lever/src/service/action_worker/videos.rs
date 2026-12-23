@@ -19,12 +19,14 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const MAX_WAITING_VIDEOS: usize = 64;
 /// How many stills Viewer is asked for. The middle one is kept, since a video
 /// often begins and ends with an empty picture.
 const STILLS: u8 = 3;
+/// How long Lever waits at its end for Viewer to be gone.
+const SHUTDOWN_WAIT: Duration = Duration::from_secs(3);
 const VIEWER_WAIT: Duration = STILLS_LIMIT.saturating_add(Duration::from_secs(2));
 
 /// Which video of a thread's something is for.
@@ -153,6 +155,28 @@ impl Videos {
                 entry.wanted = None;
             }
         }
+    }
+
+    /// Ends every still being made or waiting, as Stop all does.
+    pub(in crate::service) fn cancel_all(&mut self) {
+        for entry in &mut self.waiting {
+            entry.wanted = None;
+        }
+    }
+
+    /// Ends the worker and waits a moment for it to have ended Viewer with all
+    /// that it started.
+    pub(in crate::service) fn shutdown(&mut self) {
+        self.waiting.clear();
+        let Some(Worker { jobs, told }) = self.worker.take() else {
+            return;
+        };
+        drop(jobs);
+        let deadline = Instant::now() + SHUTDOWN_WAIT;
+        while told
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .is_ok()
+        {}
     }
 
     pub(in crate::service) fn take_news(&mut self) -> Vec<(VideoPlace, VideoNews)> {

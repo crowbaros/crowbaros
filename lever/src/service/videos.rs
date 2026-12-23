@@ -70,7 +70,10 @@ impl Service {
                 else {
                     continue;
                 };
-                let still = !said.stopped && !self.recorded().asked_to_stop(&speaker);
+                let recorded = self.recorded();
+                let still = !said.stopped
+                    && !recorded.asked_to_stop(&speaker)
+                    && recorded.archived(&speaker.thread) == Ok(false);
                 for (video, path, broadcast) in added {
                     broadcasts.push(broadcast);
                     let sight = self.sight(&speaker.thread, speaker.turn);
