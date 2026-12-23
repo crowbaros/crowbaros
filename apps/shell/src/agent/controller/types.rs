@@ -303,6 +303,7 @@ pub(crate) enum ThreadAction {
     CancelMakeProject,
     ConfirmMakeProject,
     PickProjectPlace(String),
+    BrowseProjectParent,
     ToggleProjectBrowse,
     BrowseProjectDir(String),
     UseProjectFolder(String),
@@ -1007,6 +1008,7 @@ pub(crate) enum FocusTarget {
     Request,
     ProjectName,
     ProjectRemote,
+    ProjectParent,
     ProjectFolder,
 }
 
@@ -1055,7 +1057,7 @@ pub(crate) enum AgentIntent {
     AcceptSuggestion(String),
     ProjectNameChanged(String),
     ProjectRemoteChanged(String),
-    ProjectFolderChanged(String),
+    ProjectPlaceChanged(String),
     Enter,
     TakeMenuRow,
     ClickMenuRow(usize),
@@ -1245,6 +1247,10 @@ pub(crate) enum RootOp {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum AgentEffect {
     History(super::super::types::HistoryDelivery),
+    CheckClone {
+        request: u64,
+        args: crowbar_protocol::launcher::GitCloneArgs,
+    },
     CloneRepository(super::super::types::CloneJob),
     SaveDrafts(std::sync::Arc<DraftArchive>),
     SendLeverCommand(AgentCommand),
@@ -1307,7 +1313,7 @@ pub(crate) enum AgentEffect {
     SetComposerText(String),
     SetComposerPlaceholder(String),
     SetProjectNameText(String),
-    SetProjectFolderText(String),
+    SetProjectPlaceText(String),
     SyncComposerMenu {
         list_open: bool,
         rail_open: bool,

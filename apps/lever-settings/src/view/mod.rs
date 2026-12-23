@@ -2,6 +2,7 @@
 //! Root GPUI view for Lever Settings: quiet breadcrumb titlebar, flat sidebar,
 //! single-surface pages, inline error band, and conditional confirm/status bar.
 
+mod browse;
 pub(crate) mod capabilities;
 pub(crate) mod general;
 pub(crate) mod harnesses;
@@ -81,6 +82,7 @@ pub(crate) struct LeverSettingsView {
     pub(crate) projects: Projects,
     project_images: Option<tasks::ImageEditor>,
     image_folder_input: Entity<TextInput>,
+    browse: browse::Browse,
     pub(crate) providers: crate::state::ProviderSettingsState,
     pub(crate) backend: Arc<dyn LeverBackend>,
     pub(crate) palette: UiPalette,
@@ -409,6 +411,7 @@ impl LeverSettingsView {
             projects: Projects::new(project),
             project_images: None,
             image_folder_input,
+            browse: browse::Browse::default(),
             backend,
             palette,
             open_dropdown: None,
@@ -1196,6 +1199,7 @@ impl Render for LeverSettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.palette;
         self.reconcile_editor(window, cx);
+        browse::leave(self);
         self.focus_confirmation(window, cx);
         if self.state.page == PageId::Projects
             && self.state.connected

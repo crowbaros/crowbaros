@@ -244,8 +244,8 @@ Open `drawer-*.png` in order in the printed run directory.
 | Enter, type the repository subfolder, Enter | 01b | The picker offers the CrowbarOS repository above the parent folder. Enter visits the repository and Ctrl+Enter opens it. |
 | Open Manuscript, then Add folder and choose Drawings | 01c → 01d | The current folder is clear before confirmation. Check the primary and additional paths. |
 | Reopen through an alias, open the other Manuscript, then choose Create folder | 01e → 01f | The destination is visible before Enter. Check the two Manuscript paths and the single entry for the original folder. |
-| Clone a Git repository, review, Escape, review again, Ctrl+Enter, Cancel clone | 01f1 | A status confirms cancellation above the editable remote and destination. |
-| Try an occupied destination, then a missing source | 01f2 → 01f3 | The errors distinguish an existing folder from a failed clone. Both attempts leave the fields ready to edit. |
+| Clone a Git repository, review, Escape, review again, Ctrl+Enter, Cancel clone | 01f1 | A status confirms cancellation above the editable remote, parent folder and name. |
+| Try an occupied destination, then a missing source | 01f2 → 01f3 | The existing folder is explained before Git starts. The failed clone has its own error. Both attempts leave the fields ready to edit. |
 | Correct the remote, Enter, Clone and open | 01f4 → 01f5 | The review shows the local CrowbarOS remote and full destination. The Reading project shows that destination as its primary folder. |
 | Restart Lever, Ctrl+P, click the original Manuscript | 01g | Both folders are still present. No thread or Model has started. |
 | Close the picker, then the lab refreshes the Model list | 02 | The message box has the keyboard. Check the Model, mode and Send control. |

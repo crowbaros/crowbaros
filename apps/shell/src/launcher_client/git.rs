@@ -1,7 +1,10 @@
 use super::LauncherClient;
-use crowbar_actions::ActionError;
+use crowbar_actions::{
+    ActionError,
+    git::{CloneField, CloneRefusal},
+};
 use crowbar_ipc::line::{read_bounded_line, write_json_line};
-use crowbar_protocol::launcher::{GitCloneArgs, GitCloneReply, MAX_REPLY_BYTES, Reply};
+use crowbar_protocol::launcher::{GitCloneArgs, GitClonePlan, GitCloneReply, MAX_REPLY_BYTES, Reply, Request};
 use crowbar_protocol::lever::DirectoryIdentity;
 use std::{
     net::Shutdown,
@@ -9,6 +12,34 @@ use std::{
     sync::{Arc, Mutex, MutexGuard, PoisonError, Weak},
     time::Duration,
 };
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ClonePlan {
+    pub(crate) args: GitCloneArgs,
+    pub(crate) makes_parent: bool,
+}
+
+pub(crate) fn plan_clone(launcher: &LauncherClient, args: GitCloneArgs) -> Result<ClonePlan, CloneRefusal> {
+    let unchecked = || {
+        CloneField::Parent.refuses(ActionError::io(
+            "Could not check the folder with the launcher service. Try again.",
+        ))
+    };
+    let request = Request::CheckClone { args: args.clone() };
+    match launcher
+        .exchange::<GitClonePlan>(&request, MAX_REPLY_BYTES)
+        .map_err(|_| unchecked())?
+    {
+        Reply::Accepted(plan) => Ok(ClonePlan {
+            makes_parent: plan.makes_parent,
+            args: GitCloneArgs {
+                destination: plan.destination,
+                ..args
+            },
+        }),
+        Reply::Refused(error) => Err(serde_json::from_value(error).unwrap_or_else(|_| unchecked())),
+    }
+}
 
 #[derive(Debug, Default)]
 struct Progress {
@@ -46,8 +77,8 @@ impl CloneJob {
         self.progress().cancelled
     }
 
-    pub(crate) fn cancellation_confirmed(&self, error: &ActionError) -> bool {
-        self.cancelled() && *error == cancelled()
+    pub(crate) fn cancellation_confirmed(&self, refusal: &CloneRefusal) -> bool {
+        self.cancelled() && *refusal == cancelled()
     }
 }
 
@@ -59,15 +90,17 @@ impl PartialEq for CloneJob {
 
 impl Eq for CloneJob {}
 
-fn unavailable() -> ActionError {
-    ActionError::unavailable("Could not reach the launcher service. Check the destination before trying again.")
+fn unavailable() -> CloneRefusal {
+    CloneField::Remote.refuses(ActionError::unavailable(
+        "Could not reach the launcher service. Check the destination before trying again.",
+    ))
 }
 
-fn cancelled() -> ActionError {
-    ActionError::unavailable("Clone cancelled. You can try again.")
+fn cancelled() -> CloneRefusal {
+    CloneField::Remote.refuses(ActionError::unavailable("Clone cancelled. You can try again."))
 }
 
-pub(crate) fn clone_project(launcher: &LauncherClient, job: &CloneJob) -> Result<DirectoryIdentity, ActionError> {
+pub(crate) fn clone_project(launcher: &LauncherClient, job: &CloneJob) -> Result<DirectoryIdentity, CloneRefusal> {
     if job.cancelled() {
         return Err(cancelled());
     }
@@ -76,7 +109,7 @@ pub(crate) fn clone_project(launcher: &LauncherClient, job: &CloneJob) -> Result
     exchange(socket, job)
 }
 
-fn exchange(socket: UnixStream, job: &CloneJob) -> Result<DirectoryIdentity, ActionError> {
+fn exchange(socket: UnixStream, job: &CloneJob) -> Result<DirectoryIdentity, CloneRefusal> {
     let request = job.args.shell_request().ok_or_else(unavailable)?;
     socket
         .set_write_timeout(Some(Duration::from_secs(2)))
@@ -117,7 +150,7 @@ mod tests {
         job.cancel();
         assert!(job.cancellation_confirmed(&cancelled()));
         assert!(!job.cancellation_confirmed(&unavailable()));
-        assert!(!job.cancellation_confirmed(&ActionError::io(cancelled().message)));
+        assert!(!job.cancellation_confirmed(&CloneField::Remote.refuses(ActionError::io(cancelled().error.message))));
     }
 
     #[test]

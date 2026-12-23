@@ -1217,6 +1217,7 @@ impl AgentState {
             | AgentEvent::ProjectArchivePreview(_)
             | AgentEvent::ProjectArchived { .. }
             | AgentEvent::ProjectUpdated { .. }
+            | AgentEvent::CloneChecked(..)
             | AgentEvent::CloneFinished(..) => false,
             AgentEvent::ModeSet { thread, mode } => {
                 if self.thread.as_deref() != Some(thread.as_str()) || self.mode.as_deref() == Some(mode.as_str()) {

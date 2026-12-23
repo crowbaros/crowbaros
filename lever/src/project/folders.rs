@@ -1,8 +1,9 @@
 use super::copies::{self, CopyPage};
 use super::{
-    DEFAULT_PROJECTS_DIR, Folder, FolderFingerprint, ProjectError, ProjectMaker, SavedFolder, expand_tilde_candidate,
-    list_subdirectories, open_unfollowed,
+    Folder, FolderFingerprint, ProjectError, ProjectMaker, SavedFolder, expand_tilde_candidate, list_subdirectories,
+    open_unfollowed,
 };
+use crowbar_fs::new_folder::NewFolderParent;
 use crowbar_protocol::lever::{
     ChooseForkCopy, DirEntry, DirListing, DirectoryIdentity, FolderRecovery, MoveToProject, ProjectCopy,
     ProjectCopyStatus, RecoverProjectFolder, same_folder,
@@ -277,13 +278,11 @@ impl Folder {
 
     fn create(raw: &str, home: &Path, reserved: &[Folder], copies: &Path) -> Result<Self, ProjectError> {
         let path = expand_tilde_candidate(raw, home, "Project folder")?;
-        check_creation(&path, reserved, &ProjectMaker::Person, copies)?;
         let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
             return Err(ProjectError::Invalid("Choose a name for the new folder.".into()));
         };
-        if name.len() > libc::NAME_MAX as usize {
-            return Err(ProjectError::Invalid("Choose a shorter folder name.".into()));
-        }
+        let parent = NewFolderParent::check(parent, home)?;
+        check_creation(&path, reserved, &ProjectMaker::Person, copies)?;
         let check = |target: &Path| {
             let path = checked_text(target)?;
             if reserved.iter().any(|saved| saved.path == path) {
@@ -293,32 +292,16 @@ impl Folder {
             }
             Ok(())
         };
-        let create = |target: &Path| {
-            fs::create_dir(target)
-                .map_err(|err| ProjectError::Filesystem(format!("Could not create {}. {err}", target.display())))
+        let failed = |target: &Path, err: &std::io::Error| {
+            ProjectError::Filesystem(format!("Could not create {}. {err}", target.display()))
         };
-        let parent = match parent.canonicalize() {
-            Ok(real) => real,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound && parent == home.join(DEFAULT_PROJECTS_DIR) => {
-                let real = home
-                    .canonicalize()
-                    .map_err(|err| ProjectError::Filesystem(format!("Could not open the home folder. {err}")))?
-                    .join(DEFAULT_PROJECTS_DIR);
-                check(&real)?;
-                check(&real.join(name))?;
-                create(&real)?;
-                real
-            }
-            Err(err) => {
-                return Err(ProjectError::Filesystem(format!(
-                    "Could not open {}. Check the parent folder. {err}",
-                    parent.display()
-                )));
-            }
-        };
-        let target = parent.join(name);
-        check(&target)?;
-        create(&target)?;
+        if parent.is_missing() {
+            check(parent.path())?;
+        }
+        check(&parent.path().join(name))?;
+        let target = parent.vacant(name)?;
+        parent.create_missing().map_err(|err| failed(parent.path(), &err))?;
+        fs::create_dir(&target).map_err(|err| failed(&target, &err))?;
         Self::inspect(&target)
     }
 
@@ -448,22 +431,28 @@ impl ProjectTarget {
             }
             check_location(&requested, reserved)?;
         }
+        let new_folder = name.is_some() && matches!(maker, ProjectMaker::Person);
         let path = match self {
             Self::Exact(path) => super::resolve_exact_path(&path, home)?,
             Self::Named { name, place } => super::resolve_project_path(&name, place.as_deref(), home)?,
         };
         let text = checked_text(&path)?;
-        let (created, expected) = match path.canonicalize() {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                let expected = check_creation(&path, reserved, &maker, copies)?;
-                (super::ensure_project_dir(&path)?, expected)
+        let (folder, refreshed, created) = if new_folder {
+            (Folder::create(text, home, reserved, copies)?, Vec::new(), true)
+        } else {
+            let (created, expected) = match path.canonicalize() {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    let expected = check_creation(&path, reserved, &maker, copies)?;
+                    (super::ensure_project_dir(&path)?, expected)
+                }
+                _ => (false, None),
+            };
+            let (folder, refreshed) = Folder::open(text, home, reserved)?;
+            if expected.is_some_and(|path| path != Path::new(&folder.path)) {
+                return Err(ProjectError::needs_choice());
             }
-            _ => (false, None),
+            (folder, refreshed, created)
         };
-        let (folder, refreshed) = Folder::open(text, home, reserved)?;
-        if expected.is_some_and(|path| path != Path::new(&folder.path)) {
-            return Err(ProjectError::needs_choice());
-        }
         let enclosing = folder.enclosing()?;
         Ok(PreparedProject {
             maker,

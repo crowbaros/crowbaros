@@ -42,7 +42,7 @@ cargo run --release --locked --features gallery -- --drawer-gallery thread \
 ```
 
 Its scenes are `thread`, `thread-more`, `generated-image`, `generated-image-missing`, `viewed-image`, `viewed-images`, `viewed-image-removed`, `viewed-image-full`, `viewed-image-side`, `viewed-images-subagent`, `video`, `video-no-still`, `video-long-name`, `video-failed`, `quotes-one`, `quotes-mixed`, `quotes-many`, `quotes-all`, `quotes-clear`, `quotes-undo`, `quote-edit`, `quote-edit-words`, `quote-edit-pictures`, `quote-comment`, `quote-structure`, `quotes-sent`, `quotes-sent-details`, `request`, `request-act`, `request-warning`, `request-question`, `request-question-multi`, `request-plan`, `share`, `share-menu`, `share-clipboard-menu`, `share-both`, `share-use`, `share-use-menu`, `mark-using`, `list`, `project-list`, `project-activity`, `list-menu`, `list-menu-copy`, `list-rename`, `list-delete`, `empty`, `first-run`, `first-run-no-harness`, `commands`,
-`models`, `picker`, `picker-instances`, `picker-claude`, `picker-move`, `thread-moved`, `thread-instance-off`, `thread-instance-removed`, `thread-no-harness`, `trouble`, `subagents`, `subagents-open`, `failed`, `offline`, `project`, `project-name`, `project-folder`, `delete`, `long`,
+`models`, `picker`, `picker-instances`, `picker-claude`, `picker-move`, `thread-moved`, `thread-instance-off`, `thread-instance-removed`, `thread-no-harness`, `trouble`, `subagents`, `subagents-open`, `failed`, `offline`, `project`, `project-name`, `project-folder`, `project-clone`, `project-clone-parent`, `delete`, `long`,
 `reviews`, `reviews-done`, `reviews-failed`, the [assignment recovery scenes](#assignment-recovery-scenes),
 `review-child`, `review-question`,
 `review-finding`, `review-stale`, `review-proof`, `review-recheck`,
@@ -1585,15 +1585,15 @@ exercise the choices and verify which prompts reach the harness.
   The destination picker offers `destination:<id>` and `destination:none`.
   The project picker adds `project-source:new`, `project-source:folder`,
   `project-source:add-folder`, `project-back`, `project-close`, `project-search`,
-  `project-name`, `confirm-make-project`, `project-dir:<path>`,
+  `project-name`, `project-parent`, `project-parent-browse`, `confirm-make-project`, `project-dir:<path>`,
   `project-use-folder`, `choose-project:<id>` and `choose-project:none`.
   `move-thread` offers `destination:<id>` and `destination:none`. Review
   uses `move-conversation`, `start-fresh` and `project-source:paste-excerpt`.
   A saved move offers `undo-move`. Each `recover-folder:<path>` offers
   `locate-folder`, `change-folder` and `confirm-recovery`. A failed folder
   check shows `project-error`.
-  `project-source:clone` opens `project-clone-remote` and
-  `project-clone-destination`. The steps offer `project-clone-review`,
+  `project-source:clone` opens `project-clone-remote`, `project-parent`,
+  `project-parent-browse` and `project-name`. The steps offer `project-clone-review`,
   `project-clone-edit`, `project-clone-confirm`, `project-clone-cancel`,
   `project-clone-status`, `project-clone-error` and `project-clone-open`. Control IDs carry no
   remote or other input from the form.
@@ -1972,15 +1972,29 @@ exercise the choices and verify which prompts reach the harness.
   Home and the filesystem root are starting points for browsing.
   If a path is unavailable, enter another path or choose a different
   folder in the last successful listing.
-  **Create folder** asks for a name and shows the destination under
-  `~/Projects` before Enter confirms creation. Escape goes back one step.
+  **Create folder** asks for a name and a **Parent folder**, which starts at
+  `~/Projects`. It shows the full destination before Enter confirms
+  creation. Type or paste another parent, or choose **Browse…** to pick one
+  with the same browser. There, **Use this folder** or `Ctrl+Enter` takes
+  the folder on display. Escape or Back returns to the form with every field as you
+  left it. The parent stays chosen while the project list is open, in
+  **Clone a Git repository** too. `~/Projects` is created when it is needed.
+  Any other parent must exist. If it is missing, is not a folder or cannot
+  be written to, or the name is already used there, the form says so and
+  nothing is created. Page Up and Page Down scroll a form that does not
+  fit, here and in **Clone a Git repository**. Escape goes back one step.
   The close button or a click outside the picker closes it.
 - **Clone a Git repository** accepts an HTTPS or Git SSH address without
   credentials, or an absolute local path. The field hides an incomplete
-  or invalid address. Tab moves to the suggested folder under home.
-  Enter a different path starting with `/` or `~/` to put the clone
-  elsewhere. The parent folder must exist and the destination must be new.
-  **Review clone** or Enter shows the remote and full destination.
+  or invalid address, also while you browse. **Parent folder** works as in
+  **Create folder**. **Name** follows the address until you change it, and
+  the full destination shows below. Changing the address keeps a parent
+  or a name you chose.
+  **Review clone** or Enter checks the folders before anything starts. A
+  remote, parent or name that cannot be used, or a destination already in
+  use, is explained below the field to change, and the keyboard goes there.
+  The review shows the remote and the full destination with links resolved,
+  and says when `~/Projects` will be created with it.
   Use Page Up and Page Down to read long paths. **Edit** or Escape
   returns to the form. **Clone and open** or `Ctrl+Enter` asks the
   [launcher service](../../base/launcher/README.md#cloning-a-repository)
@@ -2082,9 +2096,11 @@ exercise the choices and verify which prompts reach the harness.
   are missing before continuing. Retry creates nothing. If a move loses
   its reply, check the saved destination after Lever reconnects.
 - **Make a project** in a thread’s bar or menu, or `/project`, changes that
-  thread’s working folder. Choose **New project** to name a folder under
-  `~/Projects`, or **Local folder** to browse from there and confirm with
-  **Use this folder**.
+  thread’s working folder. Choose **New project** to name a folder and
+  choose its parent as in **Create folder**, or **Local folder** to browse
+  from `~/Projects` and confirm with **Use this folder**. **New project**
+  refuses a name already used there. Use **Local folder** for a folder
+  that exists.
 - The person’s home shows as `~` at the start of a path. Lever says where home is
   with any list of folders, so the shell asks for one as it connects.
 - `/archive` hides a thread but keeps its record. `/delete` asks for
