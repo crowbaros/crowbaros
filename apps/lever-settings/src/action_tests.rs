@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MIT
 use crate::backend::LiveEvent;
 use crate::gallery::{GalleryBackend, sample_project, state_for_scene};
+use crate::state::{PageId, PendingConfirm, ProviderDestination};
 use crate::tree_tests::{click, focus_name, tab_to};
 use crate::view::LeverSettingsView;
-use crowbar_protocol::lever::{ProjectInfo, ProjectScript};
+use crowbar_protocol::lever::{ProjectInfo, ProjectScript, ProjectSummary};
 use crowbar_ui::assert_window_tree;
 use crowbar_ui::crowbar_theme::typography::TextSize;
 use gpui::{ClipboardItem, Entity, Role, TestAppContext, VisualTestContext, px, size};
@@ -96,8 +97,12 @@ impl Page<'_> {
     }
 
     fn announce(&mut self) {
+        self.announce_projects(vec![sample_project()]);
+    }
+
+    fn announce_projects(&mut self, projects: Vec<ProjectSummary>) {
         self.live
-            .try_send(LiveEvent::Projects(Ok(vec![sample_project()])))
+            .try_send(LiveEvent::Projects(Ok(projects)))
             .unwrap_or_else(|error| panic!("the page stopped listening: {error}"));
         self.settle();
     }
@@ -307,4 +312,87 @@ fn sixteen_actions_leave_nothing_to_add_and_every_control_fits_with_large_text(c
         assert!(tree.crossings().is_empty());
     }
     assert!(page.says("A project can have 16 actions."));
+}
+
+fn another_project() -> ProjectSummary {
+    ProjectSummary {
+        id: "another".into(),
+        name: "Another".into(),
+        primary: "/projects/another".into(),
+        ..sample_project()
+    }
+}
+
+#[gpui::test]
+fn text_for_an_action_whose_project_is_gone_stays_readable_and_can_be_left(cx: &mut TestAppContext) {
+    for remaining in [vec![another_project()], Vec::new()] {
+        let mut page = page("project-actions", cx);
+        page.click("Edit Build PDF");
+        page.window.simulate_input(" for print");
+        page.announce_projects(remaining.clone());
+        assert!(page.says("This project is no longer available, so this action can’t be saved."));
+        assert!(page.says("Action name"));
+        page.reveal("Cancel");
+        assert!(
+            assert_window_tree(page.window)
+                .find(Role::Button, "Save action")
+                .unwrap()
+                .disabled
+        );
+        page.view.read_with(page.window, |view, _| {
+            assert_eq!(
+                view.projects.actions.form.as_ref().unwrap().script.name,
+                "Build PDF for print"
+            );
+        });
+        page.click("Cancel");
+        if !remaining.is_empty() {
+            tab_to(page.window, "Project");
+            page.keys("enter tab enter");
+            page.view.read_with(page.window, |view, _| {
+                assert_eq!(view.projects.selected.as_deref(), Some("another"))
+            });
+        }
+        assert!(page.view.update(page.window, |view, _| view.request_close()));
+        page.window.update(|w, _| w.remove_window());
+    }
+}
+
+#[gpui::test]
+fn escape_reaches_the_close_question_when_the_unsaved_action_is_not_on_screen(cx: &mut TestAppContext) {
+    let mut page = page("project-actions", cx);
+    page.click("Edit Build PDF");
+    page.window.simulate_input(" for print");
+    page.live
+        .try_send(LiveEvent::Disconnected("Lever is offline.".into()))
+        .unwrap_or_else(|error| panic!("the page stopped listening: {error}"));
+    page.settle();
+    page.keys("escape");
+    assert!(page.says("You have unsaved project action edits."));
+}
+
+#[gpui::test]
+fn discarding_provider_edits_keeps_an_unsaved_action(cx: &mut TestAppContext) {
+    let mut page = page("project-actions", cx);
+    page.announce_projects(vec![sample_project(), another_project()]);
+    page.click("Edit Build PDF");
+    page.window.simulate_input(" for print");
+    page.view.update(page.window, |view, cx| {
+        view.state.page = PageId::Providers;
+        view.state.confirm = Some(PendingConfirm::DiscardUnsavedProvider {
+            target: ProviderDestination::Project("another".into()),
+        });
+        cx.notify();
+    });
+    page.settle();
+    page.click("Discard edits");
+    assert!(page.says("Save or cancel the open action first."));
+    page.view.read_with(page.window, |view, _| {
+        assert_eq!(view.state.page, PageId::Projects);
+        assert_eq!(view.projects.current().unwrap().id, sample_project().id);
+        assert_eq!(
+            view.projects.actions.form.as_ref().unwrap().script.name,
+            "Build PDF for print"
+        );
+    });
 }

@@ -1574,7 +1574,8 @@ exercise the choices and verify which prompts reach the harness.
   The project menu has `thread-menu:project-actions`,
   `thread-menu:project-settings` and `thread-menu:archive-project`. An
   action has `project-action:<project>:<action>:<copy>`, with the last part
-  empty for the project folder. Its review has `run-action`. A run has
+  empty for the project folder. Its review has `run-action`, or
+  `check-actions` when the action must be checked first. A run has
   `action-run:<number>` and `stop-action:<number>`. The line above the
   message box has `stop-action` and `dismiss-action`. The review offers `confirm-project-archive:<id>`.
   The picker’s `archived` row leads to `archived-project:<id>`,
@@ -1958,6 +1959,8 @@ exercise the choices and verify which prompts reach the harness.
   to the end before **Run action** appears. Page Up and Page Down move
   through it. In a thread that works in a separate copy the action starts
   there. Choose a different copy or the project folder below **Run action**.
+  If the copy is missing or changed, the review stays on it and offers
+  **Check again**. The project folder is a separate choice.
   If the action or its project changes, review it again.
   While it runs, the drawer shows the elapsed time, the output so far
   and **Stop action**. Afterwards it shows the exit code or signal, what

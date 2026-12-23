@@ -12,7 +12,9 @@ use crowbar_ui::{FONT_MONO, SIDEBAR_WIDTH, TEXT_BODY, TEXT_SUPPORTING};
 use gpui::{Context, Div, Focusable, FontWeight, Role, Window, div, prelude::*, px, rgb};
 use std::sync::Arc;
 
-const COPY_TRUST: &str = "The switch trusts nothing. You approve the exact command in each new copy before it runs.";
+const COPY_TRUST: &str = "Proposed when the Agent starts a thread in a new copy. The switch trusts nothing. You approve the exact command before it runs.";
+const GONE: &str =
+    "This project is no longer available, so this action can’t be saved. Copy any text you need, then choose Cancel.";
 
 type Pressed = fn(&mut LeverSettingsView, &str, &str, &mut Window, &mut Context<LeverSettingsView>);
 
@@ -279,7 +281,8 @@ fn form(
 ) -> gpui::Stateful<Div> {
     let palette = view.palette;
     let actions = &view.projects.actions;
-    let ready = view.state.connected && !actions.saving;
+    let gone = view.projects.current().is_none_or(|project| project.id != form.project);
+    let ready = view.state.connected && !actions.saving && !gone;
     let title = if form.adding() { "New action" } else { "Edit action" };
     let command = form.script.command.trim();
     let copy = view.focus_for("action-form-copy", cx);
@@ -350,7 +353,7 @@ fn form(
                     ),
                 }),
         )
-        .when(!info.folders.is_empty(), |fields| {
+        .when(!info.folders.is_empty() && !gone, |fields| {
             fields.child(folder_choice(view, info, form, window, cx))
         })
         .child(
@@ -358,7 +361,8 @@ fn form(
                 .child(settings_row("Run after creating a copy", None, after_copy, palette).px_0())
                 .child(message("action-form-trust", COPY_TRUST.into(), palette.muted, palette)),
         )
-        .children(actions.conflict().map(|(says, now)| {
+        .children(gone.then(|| message("action-gone", GONE.into(), palette.warning, palette)))
+        .children(actions.conflict().filter(|_| !gone).map(|(says, now)| {
             div()
                 .flex()
                 .flex_col()
@@ -466,6 +470,17 @@ fn trusted(
             );
     }
     rows
+}
+
+pub(super) fn stranded(
+    view: &LeverSettingsView,
+    window: &mut Window,
+    cx: &mut Context<LeverSettingsView>,
+) -> Option<Div> {
+    let actions = &view.projects.actions;
+    let open = actions.form.as_ref()?;
+    let info = actions.info(&open.project)?;
+    Some(settings_group(view.palette).child(form(view, info, open, window, cx)))
 }
 
 pub(super) fn render(

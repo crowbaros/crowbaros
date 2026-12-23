@@ -32,8 +32,8 @@ pub(crate) use mark::{activity_mark, activity_summary, bar_mark_asset, render_ma
 pub(crate) use render::TRAY_ROWS;
 pub(crate) use selection::decode_png_thumbnail_base64;
 pub(crate) use window::{
-    action_run_changed, handle_agent_event, open_activity_from_launcher, open_from_launcher, open_to_target,
-    preload_drawer, put_agent_surface_away, put_drawer_away, reconcile_drawer_window, room_beside,
+    handle_agent_event, open_activity_from_launcher, open_from_launcher, open_to_target, preload_drawer,
+    project_actions_changed, put_agent_surface_away, put_drawer_away, reconcile_drawer_window, room_beside,
     spawn_sync_external_drawer_place, summoned, toggle_from_bar, trigger_in_drawer_quote,
 };
 
@@ -1602,7 +1602,7 @@ impl AgentSurface {
         self.dispatch_intent(AgentIntent::Action(action), window, cx);
         match opened {
             ThreadAction::InspectProject(_) => {
-                let _ = self.model.read(cx).tx.send(crate::events::Event::ProjectActionsOpened);
+                let _ = self.model.read(cx).tx.send(crate::events::Event::CheckProjectActions);
             }
             ThreadAction::ReviewAction { .. } => cx.on_next_frame(window, |_, _, cx| cx.notify()),
             ThreadAction::ViewRun(key) => {

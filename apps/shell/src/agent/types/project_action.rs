@@ -24,8 +24,16 @@ impl SavedAction {
         copy.unwrap_or(&self.folder)
     }
 
+    pub(crate) fn offers(&self, copy: Option<&str>) -> bool {
+        copy.is_none_or(|path| self.copies.iter().any(|copy| copy.path == path))
+    }
+
     pub(crate) fn review(&self, copy: Option<&str>) -> [String; 3] {
-        let place = if copy.is_some() { "Copy" } else { "Folder" };
+        let place = if copy.is_some() && self.offers(copy) {
+            "Copy"
+        } else {
+            "Folder"
+        };
         [
             format!("Project · {}", self.project_name),
             format!("{place} · {}", self.destination(copy)),

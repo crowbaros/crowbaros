@@ -4,8 +4,8 @@ use crate::agent::transport::serve_actions;
 use crate::agent::types::{ErrorCode, SavedAction};
 use crate::events::{self, Event};
 use crowbar_protocol::lever::{
-    CancelProjectScript, ClientRequest, ProjectCopyLocation, ProjectScriptRun, ProjectScriptStatus as Status, Reply,
-    RunProjectScript,
+    CancelProjectScript, ClientRequest, ProjectCopyLocation, ProjectPage, ProjectScriptRun,
+    ProjectScriptStatus as Status, Reply, RunProjectScript,
 };
 use crowbar_ui::crowbar_theme::typography::TextSize;
 use std::sync::Arc;
@@ -77,7 +77,11 @@ fn drawer(
     });
     let (view, win) = cx.add_window_view(|_, cx| AgentSurface::new(model, "Virtual-1".into(), 0., 360., false, cx));
     win.simulate_resize(size(px(360.), px(600.)));
-    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    win.update(|w, cx| {
+        let handle = w.window_handle();
+        view.update(cx, |v, cx| v.model.update(cx, |m, _| m.agent_window = Some(handle)));
+        w.focus(&view.read(cx).input.focus_handle(cx), cx);
+    });
     deliver(&view, win, projects());
     let mut drawer = Drawer {
         view,
@@ -359,4 +363,146 @@ fn long_commands_and_output_keep_run_and_stop_in_view_on_small_drawers(cx: &mut 
         d.resize(width, height, text);
         d.in_view("stop-action:1");
     }
+}
+
+#[gpui::test]
+fn a_run_whose_copy_disappeared_never_moves_to_the_project_folder(cx: &mut TestAppContext) {
+    let (mut d, service) = drawer(
+        cx,
+        saved(),
+        vec![Reply::Error {
+            code: ErrorCode::Refused,
+            message: "The project, folder or access changed. Check the destination and try again.".into(),
+            request: None,
+            thread: None,
+        }],
+    );
+    d.keys("ctrl-l shift-f10 down enter enter down enter enter");
+    d.finish();
+    assert_eq!(service.join().unwrap(), [request(Some(COPY))]);
+    let gone = SavedAction {
+        copies: Vec::new(),
+        ..saved()
+    };
+    d.save(gone.clone());
+    for _ in 0..5 {
+        d.keys("enter");
+        assert_eq!(d.runs(), 1);
+        assert!(control_bounds(&d.view, d.win, "run-action").is_none());
+        assert!(d.says(&format!("Folder · {COPY}")));
+        assert!(d.says("This action can’t run in this folder now."));
+        d.save(gone.clone());
+    }
+    d.keys("down enter");
+    assert!(d.says("Folder · /work/Books"));
+    assert!(control_bounds(&d.view, d.win, "run-action").is_some());
+    assert_eq!(d.runs(), 1);
+}
+
+#[gpui::test]
+fn an_action_opened_from_a_thread_starts_in_that_threads_copy_even_when_it_cannot_run_there(cx: &mut TestAppContext) {
+    let (mut d, _service) = drawer(cx, saved(), vec![Reply::Ok]);
+    deliver(&d.view, d.win, json!({"reply":"sent","thread":"t","turn":1}));
+    for (source, listed, place) in [
+        ("/work/Books", true, format!("Copy · {COPY}")),
+        ("/work/Books", false, format!("Folder · {COPY}")),
+        ("/work/Before", false, format!("Folder · {COPY}")),
+        ("/docs", false, "Folder · /work/Books".into()),
+    ] {
+        deliver(
+            &d.view,
+            d.win,
+            json!({"event":"threads","threads":[
+                {"thread":"t","project":"one","title":"Read the ending","cwd":COPY,"turns":1,"state":"done",
+                 "copy_id":"c-one","copy_path":COPY,"copy_source":source}
+            ]}),
+        );
+        deliver(
+            &d.view,
+            d.win,
+            json!({"reply":"resumed","thread":"t","cwd":COPY,"turns":[{"turn":1,"state":"done","message":"Read"}]}),
+        );
+        d.save(SavedAction {
+            copies: if listed { saved().copies } else { Vec::new() },
+            ..saved()
+        });
+        d.view.update_in(d.win, |v, w, cx| {
+            v.action(crate::agent::ThreadAction::InspectProject("one".into()), w, cx);
+        });
+        d.settle();
+        let row = if source == "/docs" { "" } else { COPY };
+        click_drawer_control(&d.view, d.win, &format!("project-action:one:pdf:{row}"));
+        d.settle();
+        assert!(d.says(&place), "{source} {listed}");
+        assert_eq!(
+            control_bounds(&d.view, d.win, "run-action").is_some(),
+            listed || source == "/docs",
+            "{source} {listed}"
+        );
+        d.keys("escape escape");
+    }
+}
+
+#[gpui::test]
+fn a_result_stays_open_while_the_agent_runs_the_same_action_again(cx: &mut TestAppContext) {
+    let (mut d, _service) = drawer(cx, saved(), vec![Reply::Ok]);
+    d.report(failed());
+    d.view.update_in(d.win, |v, w, cx| {
+        v.action(crate::agent::ThreadAction::ViewRun(1), w, cx);
+    });
+    d.settle();
+    assert!(d.says("Missing map.png"));
+    let again = ProjectScriptRun {
+        run_id: "a-two".into(),
+        ..run(Status::Running)
+    };
+    d.report(again);
+    assert!(d.says("Missing map.png"));
+    assert!(has(d.win, Role::Status, "Failed"));
+    d.keys("enter");
+    assert!(has(d.win, Role::Status, "Running"));
+    d.in_view("stop-action:2");
+}
+
+#[gpui::test]
+fn a_finished_check_repaints_the_open_review(cx: &mut TestAppContext) {
+    let project = |command: &str| {
+        serde_json::from_value(json!({
+            "id":"one","revision":"later","name":"Book","path":"/work/Books","folders":[],"pinned":false,
+            "defaults":{},"default_workspace":"","thread_count":0,"exists_on_disk":true,"is_git_repo":false,
+            "copies":[],"scripts":[{"id":"pdf","name":"Build PDF","command":command,"run_on_copy_create":false}]
+        }))
+        .unwrap()
+    };
+    let page = Reply::ProjectList(ProjectPage {
+        cursor: None,
+        projects: vec![project("make everything")],
+    });
+    let (mut d, service) = drawer(cx, saved(), vec![page]);
+    d.keys("ctrl-l shift-f10 down enter enter");
+    assert!(control_bounds(&d.view, d.win, "run-action").is_some());
+    let model = d.view.read_with(d.win, |v, _| v.model.clone());
+    d.win
+        .update(|_, cx| cx.defer(move |cx| crate::launcher::refresh_scripts(&model, true, cx)));
+    d.win.run_until_parked();
+    service.join().unwrap();
+    d.win.run_until_parked();
+    assert!(control_bounds(&d.view, d.win, "run-action").is_none());
+    assert!(d.says("Review it again before running it."));
+}
+
+#[gpui::test]
+fn a_failed_check_is_never_shown_as_a_project_without_actions(cx: &mut TestAppContext) {
+    let (mut d, _service) = drawer(cx, saved(), vec![Reply::Ok]);
+    d.keys("ctrl-l shift-f10 down enter");
+    d.view.update(d.win, |v, cx| {
+        v.model.update(cx, |m, _| assert!(m.scripts.receive(None)));
+        cx.notify();
+    });
+    d.settle();
+    assert!(!d.says("Set up actions"));
+    assert!(d.says("Could not read this project’s actions"));
+    while d.events.try_recv().is_ok() {}
+    click_drawer_control(&d.view, d.win, "check-actions");
+    assert!(matches!(d.events.recv_blocking(), Ok(Event::CheckProjectActions)));
 }

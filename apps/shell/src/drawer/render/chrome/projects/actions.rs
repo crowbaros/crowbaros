@@ -14,13 +14,26 @@ fn review(action: &Arc<SavedAction>, copy: Option<&str>) -> ThreadAction {
     }
 }
 
-fn saved_copy<'a>(action: &'a SavedAction, folder: Option<&str>) -> Option<&'a str> {
-    let folder = folder?;
-    action
-        .copies
-        .iter()
-        .find(|copy| copy.path == folder)
-        .map(|copy| copy.path.as_str())
+fn check(name: &str, detail: &str) -> ProjectItem {
+    ProjectItem {
+        glyph: "refresh",
+        name: name.into(),
+        detail: detail.into(),
+        folder_key: None,
+        pick: Pick::Check,
+    }
+}
+
+fn thread_copy<'a>(project: &ProjectSummary, action: &SavedAction, state: &'a AgentState) -> Option<&'a str> {
+    let thread = state
+        .open_thread_summary()
+        .filter(|thread| thread.project.as_ref() == Some(&project.id))?;
+    let copy = thread.copy.as_deref()?;
+    let elsewhere = copy.copy_source != action.folder
+        && std::iter::once(&project.primary)
+            .chain(&project.folders)
+            .any(|folder| *folder == copy.copy_source);
+    (!elsewhere).then_some(copy.copy_path.as_str())
 }
 
 fn latest<'a>(scripts: &'a Scripts, project: &str, script: &str) -> Option<&'a Arc<SavedAction>> {
@@ -30,7 +43,13 @@ fn latest<'a>(scripts: &'a Scripts, project: &str, script: &str) -> Option<&'a A
         .find(|saved| saved.project == project && saved.script_id == script)
 }
 
-pub(super) fn in_project(id: &str, state: &AgentState, scripts: &Scripts, home: Option<&str>) -> Vec<ProjectItem> {
+pub(super) fn in_project(
+    project: &ProjectSummary,
+    state: &AgentState,
+    scripts: &Scripts,
+    home: Option<&str>,
+) -> Vec<ProjectItem> {
+    let id = project.id.as_str();
     let runs = scripts
         .runs
         .iter()
@@ -45,18 +64,19 @@ pub(super) fn in_project(id: &str, state: &AgentState, scripts: &Scripts, home: 
                 ThreadAction::ViewRun(entry.key),
             )
         });
-    let here = state.thread().and_then(|_| state.cwd()).filter(|_| !state.list_view());
     let mut items: Vec<_> = runs
         .chain(scripts.saved.iter().filter(|saved| saved.project == id).map(|saved| {
             action(
                 "play",
                 &saved.name,
                 &saved.command,
-                review(saved, saved_copy(saved, here)),
+                review(saved, thread_copy(project, saved, state)),
             )
         }))
         .collect();
-    if items.is_empty() && !scripts.loading {
+    if scripts.failed && !scripts.loading {
+        items.push(check("Try again", "Could not read this project’s actions"));
+    } else if items.is_empty() && !scripts.loading {
         items.push(action(
             "gear",
             "Set up actions",
@@ -74,15 +94,20 @@ fn review_items(
     unread: bool,
     home: Option<&str>,
 ) -> Vec<ProjectItem> {
+    if scripts.loading {
+        return Vec::new();
+    }
+    if scripts.failed {
+        return vec![check("Try again", "Read the project’s actions again")];
+    }
     if !scripts.current(saved) {
         return latest(scripts, &saved.project, &saved.script_id)
-            .filter(|_| !scripts.loading)
             .map(|current| {
                 action(
                     "refresh",
                     "Review again",
                     "Check the saved command and folder",
-                    review(current, saved_copy(current, copy)),
+                    review(current, copy),
                 )
             })
             .into_iter()
@@ -96,6 +121,7 @@ fn review_items(
             &place,
             ThreadAction::ViewRun(entry.key),
         ),
+        None if !saved.offers(copy) => check("Check again", &place),
         None => ProjectItem {
             glyph: if unread { "chevron-down" } else { "play" },
             name: if unread { "Read the rest first" } else { "Run action" }.into(),
@@ -145,7 +171,17 @@ fn run_items(entry: &ActionRun, scripts: &Scripts) -> Vec<ProjectItem> {
             pick: Pick::Stop(entry.key),
         });
     }
+    let newer = scripts.newer(entry.key);
+    if let Some(newer) = newer {
+        let (name, detail) = if newer.active() {
+            ("Show the running action", "It started again in the same folder")
+        } else {
+            ("Show the newer result", newer.state())
+        };
+        items.push(action("terminal", name, detail, ThreadAction::ViewRun(newer.key)));
+    }
     if !entry.active()
+        && !newer.is_some_and(ActionRun::active)
         && !run.setup
         && let Some(saved) = latest(scripts, &run.project, &run.script_id)
     {
@@ -153,7 +189,7 @@ fn run_items(entry: &ActionRun, scripts: &Scripts) -> Vec<ProjectItem> {
             "refresh",
             "Run again",
             "Review the command and folder first",
-            review(saved, saved_copy(saved, Some(&run.cwd))),
+            review(saved, (run.cwd != saved.folder).then_some(run.cwd.as_str())),
         ));
     }
     items.push(action(
@@ -250,10 +286,14 @@ pub(super) fn summary(
     match &proj.panel {
         ProjectPanel::Action { action, copy } => {
             let lines = action.review(copy.as_deref());
-            let says = if scripts.current(action) {
-                "It runs once with your access and can change files outside this folder."
-            } else if scripts.loading {
+            let says = if scripts.loading {
                 "Checking action…"
+            } else if scripts.failed {
+                "Could not check this action. Try again before running it."
+            } else if scripts.current(action) && !action.offers(copy.as_deref()) {
+                "This action can’t run in this folder now. The folder may have moved or changed branch, or the action may use a different one. Check again or choose another folder."
+            } else if scripts.current(action) {
+                "It runs once with your access and can change files outside this folder."
             } else if latest(scripts, &action.project, &action.script_id).is_some() {
                 "This action or its project changed. Review it again before running it."
             } else {
@@ -412,6 +452,10 @@ impl AgentSurface {
             self.action(ThreadAction::ViewRun(key), w, cx);
         }
         cx.notify();
+    }
+
+    pub(super) fn check_actions(&self, cx: &App) {
+        let _ = self.model.read(cx).tx.send(crate::events::Event::CheckProjectActions);
     }
 
     pub(super) fn stop_run(&mut self, key: u64, cx: &mut Context<Self>) {

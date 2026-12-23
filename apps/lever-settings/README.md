@@ -203,10 +203,14 @@ directly to Lever over the person socket (`$XDG_RUNTIME_DIR/crowbar-lever/person
   If the project changes while you edit, your text stays in the form. The
   form shows the version saved now and waits for **Save again**. A move,
   switch or removal that meets a change saves nothing and shows the new list.
-  **Run after creating a copy** proposes the action when a thread starts
-  in a new copy. It trusts nothing. You approve the exact command in that
-  copy before it runs. **Trusted copies** lists what you have approved so far
-  and lets you revoke it. Editing an action revokes its trust.
+  **Run after creating a copy** proposes the action when the Agent starts
+  a thread in a new copy. It trusts nothing. You approve the exact command
+  before it runs. That approval covers one launch and saves no trust. A
+  fork's separate copy never runs setup. **Trusted copies** lists only the
+  [saved grants](../../lever/README.md#list-projects-and-update-project)
+  and lets you revoke them. Editing an action revokes its trust.
+  If the project is archived or removed while you edit, the form keeps
+  your text until you choose **Cancel**.
   A project holds up to 16 actions and 12 KB of definitions. A command
   can take 4 KB. Put longer work in a script file. Keep passwords and
   keys out of commands. See [how Lever runs an action](../../lever/README.md#run-project-script-and-cancel-project-script).

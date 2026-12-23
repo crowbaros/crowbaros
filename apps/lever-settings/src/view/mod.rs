@@ -698,9 +698,8 @@ impl LeverSettingsView {
             self.state.set_page_local(next, self.backend.as_ref());
             if next == PageId::Projects
                 && let Some(project_id) = destination.project_id
-                && (self.projects.selected.as_ref() == Some(&project_id) || !self.keeps_action_draft())
             {
-                self.projects.select(project_id);
+                self.open_project(project_id);
             }
             self.finish_page_change(cx);
             self.restore_focus(window, cx);
@@ -712,17 +711,15 @@ impl LeverSettingsView {
         if next == PageId::Projects
             && let Some(project_id) = destination.project_id
         {
-            let another = self.projects.selected.as_deref() != Some(project_id.as_str());
-            if another && self.keeps_action_draft() {
+            if self.projects.saving || self.project_images.is_some() {
+                return self.navigation_blocked("Finish editing this project first.", cx);
+            }
+            if !self.open_project(project_id) {
                 cx.notify();
                 return ControlReply::Ok {
                     outcome: NavigateOutcome::BlockedByDraft,
                 };
             }
-            if self.projects.saving || self.project_images.is_some() {
-                return self.navigation_blocked("Finish editing this project first.", cx);
-            }
-            self.projects.select(project_id);
             self.open_dropdown = None;
         }
         cx.notify();
@@ -755,7 +752,15 @@ impl LeverSettingsView {
         true
     }
 
-    pub(crate) fn keeps_action_draft(&mut self) -> bool {
+    fn open_project(&mut self, id: String) -> bool {
+        let opens = self.projects.selected.as_ref() == Some(&id) || !self.keeps_action_draft();
+        if opens {
+            self.projects.select(id);
+        }
+        opens
+    }
+
+    fn keeps_action_draft(&mut self) -> bool {
         if self.projects.actions.saving {
             self.state.notice = Some("Wait for the action to finish saving.".into());
             return true;
@@ -776,7 +781,7 @@ impl LeverSettingsView {
                     ProviderDestination::Page(page) => self.state.set_page_local(*page, self.backend.as_ref()),
                     ProviderDestination::Project(id) => {
                         self.state.set_page_local(PageId::Projects, self.backend.as_ref());
-                        self.projects.select(id.clone());
+                        self.open_project(id.clone());
                     }
                     _ => {}
                 }
@@ -868,7 +873,8 @@ impl LeverSettingsView {
             self.close_project_images(window, cx);
             return;
         }
-        if self.state.page == PageId::Projects && self.projects.actions.form.is_some() {
+        let projects_shown = self.state.page == PageId::Projects && self.state.connected && self.projects.loaded;
+        if projects_shown && self.projects.actions.form.is_some() {
             if self.keeps_action_draft() {
                 cx.notify();
             } else {

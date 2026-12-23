@@ -14,7 +14,9 @@ pub(crate) struct Scripts {
     pub(crate) saved: Vec<Arc<SavedAction>>,
     pub(crate) runs: Vec<ActionRun>,
     pub(crate) loading: bool,
+    pub(crate) failed: bool,
     changed: bool,
+    viewed: Option<u64>,
     keys: u64,
 }
 
@@ -85,6 +87,7 @@ impl Scripts {
         if std::mem::take(&mut self.changed) {
             return false;
         }
+        self.failed = actions.is_none();
         self.saved = actions.unwrap_or_default();
         true
     }
@@ -95,6 +98,14 @@ impl Scripts {
 
     pub(crate) fn run(&self, key: u64) -> Option<&ActionRun> {
         self.runs.iter().find(|entry| entry.key == key)
+    }
+
+    pub(crate) fn newer(&self, key: u64) -> Option<&ActionRun> {
+        let entry = self.run(key)?;
+        self.runs
+            .iter()
+            .rev()
+            .find(|other| other.key > key && other.same_place(&entry.run))
     }
 
     pub(crate) fn active(&self, action: &SavedAction, copy: Option<&str>) -> Option<&ActionRun> {
@@ -162,10 +173,12 @@ impl Scripts {
     }
 
     fn push(&mut self, run: ProjectScriptRun, ours: bool) -> u64 {
-        self.runs.retain(|entry| entry.active() || !entry.same_place(&run));
+        let viewed = self.viewed;
+        let held = |entry: &ActionRun| entry.active() || viewed == Some(entry.key);
+        self.runs.retain(|entry| held(entry) || !entry.same_place(&run));
         let mut spare = self.runs.iter().filter(|entry| !entry.active()).count();
         self.runs.retain(|entry| {
-            let keep = entry.active() || spare < FINISHED_KEPT;
+            let keep = held(entry) || spare < FINISHED_KEPT;
             spare -= usize::from(!keep);
             keep
         });
@@ -236,6 +249,7 @@ impl Scripts {
     }
 
     pub(crate) fn see(&mut self, key: u64) {
+        self.viewed = Some(key);
         if let Some(entry) = self.runs.iter_mut().find(|entry| entry.key == key && !entry.active()) {
             entry.seen = true;
         }
@@ -249,8 +263,7 @@ pub(crate) fn run_action(
     cx: &mut App,
 ) -> Result<u64, &'static str> {
     let m = model.read(cx);
-    let known = copy.is_none_or(|path| action.copies.iter().any(|copy| copy.path == path));
-    if !m.agent.state().connected() || !m.scripts.current(action) || !known {
+    if !m.agent.state().connected() || !m.scripts.current(action) || !action.offers(copy) {
         return Err("Project action unavailable. Choose it again.");
     }
     if m.scripts.active(action, copy).is_some() {
@@ -337,8 +350,9 @@ mod tests {
         }
         assert!(!catalog.receive(Some(vec![])));
         assert!(catalog.refresh(false));
+        assert!(!catalog.failed);
         assert!(catalog.receive(None));
-        assert!(catalog.saved.is_empty());
+        assert!(catalog.saved.is_empty() && catalog.failed);
     }
 
     #[test]
@@ -371,11 +385,12 @@ mod tests {
     proptest! {
         #[test]
         fn active_runs_are_never_dropped_and_finished_ones_stay_bounded(
-            steps in prop::collection::vec((0..24_usize, any::<bool>()), 0..80)
+            steps in prop::collection::vec((0..24_usize, any::<bool>(), any::<bool>()), 0..80)
         ) {
             let mut scripts = Scripts::default();
             let mut active = std::collections::BTreeSet::new();
-            for (id, finished) in steps {
+            let mut viewed = None;
+            for (id, finished, view) in steps {
                 let status = if finished { ProjectScriptStatus::Succeeded } else { ProjectScriptStatus::Running };
                 let known = scripts.runs.iter().any(|entry| entry.run.run_id == id.to_string());
                 let kept = |scripts: &Scripts| scripts.runs.iter().filter(|entry| !entry.active()).count();
@@ -392,6 +407,11 @@ mod tests {
                 prop_assert!(kept(&scripts) <= bound);
                 for id in &active {
                     prop_assert!(scripts.runs.iter().any(|entry| entry.active() && entry.run.run_id == id.to_string()));
+                }
+                prop_assert!(viewed.is_none_or(|key| scripts.run(key).is_some()));
+                if view {
+                    viewed = scripts.runs.last().map(|entry| entry.key);
+                    viewed.into_iter().for_each(|key| scripts.see(key));
                 }
             }
             let mut keys: Vec<_> = scripts.runs.iter().map(|entry| entry.key).collect();

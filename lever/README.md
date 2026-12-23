@@ -4855,6 +4855,8 @@ An attached Side doesn’t block recovery of its parent. It stays in its
 old folder and can't send again; archive it or make it independent.
 A single transaction updates all reviewed owners and their working
 directories, preserving relative subfolders and separate registrations.
+A project's actions that name the old path move to the new one. Setup
+trust for the old folder no longer applies.
 It applies the same wait, grant and handoff rules as a move. Tasks
 still running block the change. Finished results not yet returned are
 held, as after a move, and a pending harness choice stays in place,

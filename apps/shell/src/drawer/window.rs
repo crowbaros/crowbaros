@@ -70,7 +70,7 @@ fn on_surface(
     }
 }
 
-pub(crate) fn action_run_changed(model: &Entity<Model>, cx: &mut App) {
+pub(crate) fn project_actions_changed(model: &Entity<Model>, cx: &mut App) {
     model.update(cx, |m, _| {
         if let agent::controller::ProjectPanel::Run(key) = m.agent.project().panel {
             m.scripts.see(key);
@@ -92,7 +92,7 @@ pub(crate) fn handle_agent_event(model: &Entity<Model>, agent_event: agent::Agen
         }
         agent::AgentEvent::ProjectScript(run) => {
             let changed = model.update(cx, |m, _| m.scripts.observe(*run));
-            action_run_changed(model, cx);
+            project_actions_changed(model, cx);
             return changed;
         }
         agent::AgentEvent::ViewedImage(reply) => {

@@ -440,14 +440,14 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
             }
             Event::ProjectActionFinished(key, result) => {
                 model.update(cx, |m, _| m.scripts.finish(key, result));
-                drawer::action_run_changed(model, cx);
+                drawer::project_actions_changed(model, cx);
                 launcher::refresh_entries(model, cx);
             }
             Event::ProjectActionStopFailed(key, message) => {
                 model.update(cx, |m, _| m.scripts.stop_failed(key, message));
-                drawer::action_run_changed(model, cx);
+                drawer::project_actions_changed(model, cx);
             }
-            Event::ProjectActionsOpened => launcher::refresh_scripts(model, false, cx),
+            Event::CheckProjectActions => launcher::refresh_scripts(model, false, cx),
             Event::LauncherUsage(usage) => {
                 model.update(cx, |m, _| m.launcher_history.restore(usage));
                 if let Some(w) = model.read(cx).popover::<launcher::Launcher>() {

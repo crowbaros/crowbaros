@@ -29,11 +29,7 @@ fn project_picker(view: &LeverSettingsView, window: &mut Window, cx: &mut Contex
                 WidgetCtx::new(&focus, focus.is_focused(window), view.palette),
                 view.action_cb(cx, move |this, window, cx| {
                     this.close_dropdown(window, cx);
-                    if this.keeps_action_draft() {
-                        cx.notify();
-                        return;
-                    }
-                    this.projects.select(id.clone());
+                    this.open_project(id.clone());
                     cx.notify();
                 }),
             ));
@@ -261,21 +257,25 @@ fn project_settings(view: &LeverSettingsView, window: &mut Window, cx: &mut Cont
         ));
     }
     if projects.items.is_empty() {
-        return body.child(message(
-            "projects-empty",
-            "Open a folder from the Agent drawer to set its starting choices.".into(),
-            palette.muted,
-            palette,
-        ));
+        return body
+            .child(message(
+                "projects-empty",
+                "Open a folder from the Agent drawer to set its starting choices.".into(),
+                palette.muted,
+                palette,
+            ))
+            .children(super::project_actions::stranded(view, window, cx));
     }
     body = body.child(project_picker(view, window, cx));
     let Some(project) = projects.current() else {
-        return body.child(message(
-            "project-gone",
-            "This project is no longer available. Choose a project above.".into(),
-            palette.warning,
-            palette,
-        ));
+        return body
+            .child(message(
+                "project-gone",
+                "This project is no longer available. Choose a project above.".into(),
+                palette.warning,
+                palette,
+            ))
+            .children(super::project_actions::stranded(view, window, cx));
     };
     let focus = view.focus_for("project-check", cx);
     let check = subtle_button(

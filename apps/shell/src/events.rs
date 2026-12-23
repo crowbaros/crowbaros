@@ -59,7 +59,7 @@ pub(crate) enum Event {
         Result<crowbar_protocol::lever::ProjectScriptRun, crate::agent::types::RunFailure>,
     ),
     ProjectActionStopFailed(u64, String),
-    ProjectActionsOpened,
+    CheckProjectActions,
     /// The launcher's entries and icons, read again.
     Apps(crate::catalog::Catalog),
     /// Launching the Agent's sign-in desktop entry through Base's launcher service.

@@ -6,6 +6,7 @@ use crowbar_protocol::lever::{
 };
 
 const CHANGED: &str = "The project changed, so nothing was saved. Check its actions and try again.";
+const UNCONFIRMED: &str = "Lever did not confirm this change. Check the actions before trying again.";
 
 #[derive(Default)]
 pub(crate) struct ProjectActions {
@@ -388,7 +389,8 @@ impl ProjectActions {
         }
         self.saving = false;
         let Saved { revision, current } = result;
-        let done = revision.is_ok();
+        let refused = matches!(revision, Err(BackendError::Refused { .. }));
+        let done = revision.is_ok() || !refused && current.as_ref().is_ok_and(|info| change.holds(info));
         let mut unchanged = true;
         if done {
             self.removed = change.removed;
@@ -403,9 +405,13 @@ impl ProjectActions {
             }
             Err(_) => self.refresh(),
         }
-        if let Err(error) = revision {
+        if let Err(error) = revision
+            && !done
+        {
             self.error = if unchanged {
                 Some(error.to_string())
+            } else if !refused {
+                Some(UNCONFIRMED.into())
             } else if change.from_form {
                 None
             } else {
@@ -423,6 +429,14 @@ impl Load {
 }
 
 impl Change {
+    fn holds(&self, info: &ProjectInfo) -> bool {
+        let UpdateProject {
+            scripts, trusted_setup, ..
+        } = &self.request;
+        scripts.as_ref().is_none_or(|scripts| *scripts == info.scripts)
+            && (trusted_setup.is_none() || *trusted_setup == info.trusted_setup)
+    }
+
     pub(crate) fn run(&self, backend: &dyn LeverBackend) -> Saved {
         Saved {
             revision: backend.update_project(self.request.clone()),
@@ -462,6 +476,66 @@ mod tests {
                 "{ids:?} gave {id}"
             );
         }
+    }
+
+    #[test]
+    fn a_lost_reply_is_checked_against_the_actions_lever_saved() {
+        let info = |revision: &str, scripts: &[ProjectScript]| ProjectInfo {
+            id: "book".into(),
+            revision: revision.into(),
+            name: "Book".into(),
+            path: "/work/book".into(),
+            folders: Vec::new(),
+            pinned: false,
+            defaults: Default::default(),
+            default_workspace: String::new(),
+            scripts: scripts.to_vec(),
+            trusted_setup: Some(Vec::new()),
+            thread_count: 0,
+            exists_on_disk: true,
+            is_git_repo: false,
+            copies: Vec::new(),
+            copies_before: None,
+        };
+        let lost = || BackendError::Transport("The reply did not arrive.".into());
+        let refused = || BackendError::Refused {
+            code: "project-error".into(),
+            message: "Read the latest project.".into(),
+        };
+        let (pdf, tests) = (
+            script("pdf", "Build PDF", "make"),
+            script("tests", "Run tests", "check"),
+        );
+        let both = [pdf.clone(), tests.clone()];
+        for (error, now, done, says) in [
+            (lost(), info("two", &both[1..]), true, None),
+            (lost(), info("one", &both), false, Some("The reply did not arrive.")),
+            (lost(), info("two", &both[..1]), false, Some(UNCONFIRMED)),
+            (refused(), info("two", &both[1..]), false, Some(CHANGED)),
+        ] {
+            let mut actions = ProjectActions::default();
+            actions.receive(info("one", &both));
+            let change = actions.remove("book", "pdf").unwrap();
+            let reply = Saved {
+                revision: Err(error),
+                current: Ok(now),
+            };
+            assert_eq!(actions.saved(change, reply), done);
+            assert_eq!(actions.error.as_deref(), says);
+            assert_eq!(actions.removed("book").is_some(), done);
+        }
+        let mut actions = ProjectActions::default();
+        actions.receive(info("one", &[]));
+        assert!(actions.add("book"));
+        let form = actions.form.as_mut().unwrap();
+        (form.script.name, form.script.command) = ("Build PDF".into(), "make".into());
+        let change = actions.save_form().unwrap();
+        let reply = Saved {
+            revision: Err(lost()),
+            current: Ok(info("two", &[script("action-1", "Build PDF", "make")])),
+        };
+        assert!(actions.saved(change, reply));
+        assert!(actions.form.is_none());
     }
 
     #[test]

@@ -1,6 +1,6 @@
 use super::{ProjectError, Store, projects, read_start};
 use crate::project::actions::ActionProject;
-use crowbar_protocol::lever::{CopyFolder, ListProjects, ProjectCopy, ProjectIcon, ProjectSummary};
+use crowbar_protocol::lever::{CopyFolder, ListProjects, ProjectCopy, ProjectIcon, ProjectScript, ProjectSummary};
 use rusqlite::{Connection, OptionalExtension, params};
 
 fn storage() -> ProjectError {
@@ -40,6 +40,21 @@ fn project(conn: &Connection, id: &str) -> Result<ActionProject, ProjectError> {
         },
         folders: additional.collect::<rusqlite::Result<_>>()?,
     })
+}
+
+pub(super) fn relocate(conn: &Connection, id: &str, from: &str, to: &str) -> Result<(), ProjectError> {
+    let saved: String = conn.query_row("SELECT scripts FROM projects WHERE id=?1", [id], |row| row.get(0))?;
+    let mut scripts: Vec<ProjectScript> = serde_json::from_str(&saved).map_err(|_| storage())?;
+    for folder in scripts.iter_mut().filter_map(|script| script.folder.as_mut()) {
+        if folder == from {
+            to.clone_into(folder);
+        }
+    }
+    conn.execute(
+        "UPDATE projects SET scripts=?2 WHERE id=?1",
+        params![id, serde_json::to_string(&scripts).map_err(|_| storage())?],
+    )?;
+    Ok(())
 }
 
 impl Store {

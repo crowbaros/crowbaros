@@ -19,6 +19,7 @@ enum Pick {
     Source(&'static str),
     Action(ThreadAction),
     Run,
+    Check,
     Stop(u64),
 }
 
@@ -83,7 +84,7 @@ impl ProjectItem {
     fn action(&self) -> Option<&ThreadAction> {
         match &self.pick {
             Pick::Action(action) => Some(action),
-            Pick::Source(_) | Pick::Run | Pick::Stop(_) => None,
+            Pick::Source(_) | Pick::Run | Pick::Check | Pick::Stop(_) => None,
         }
     }
 
@@ -111,6 +112,7 @@ impl ProjectItem {
         match &self.pick {
             Pick::Source(key) => format!("project-source:{key}"),
             Pick::Run => "run-action".into(),
+            Pick::Check => "check-actions".into(),
             Pick::Stop(key) => format!("stop-action:{key}"),
             Pick::Action(ThreadAction::NewInProject(id)) => format!("project-new-thread:{id}"),
             Pick::Action(action) => control_id(action),
@@ -139,6 +141,7 @@ impl ProjectItem {
             Pick::Source(key) => surface.project_pick(key, w, cx),
             Pick::Action(action) => surface.action(action.clone(), w, cx),
             Pick::Run => surface.run_reviewed(w, cx),
+            Pick::Check => surface.check_actions(cx),
             Pick::Stop(_) => {}
         }
     }
@@ -346,7 +349,12 @@ fn project_items(
                 ]
             };
             if !hidden {
-                items.extend(actions::in_project(id, state, scripts, proj.browse_home.as_deref()));
+                items.extend(actions::in_project(
+                    project,
+                    state,
+                    scripts,
+                    proj.browse_home.as_deref(),
+                ));
             }
             for (index, path) in std::iter::once(&project.primary).chain(&project.folders).enumerate() {
                 let key = folder_key(project, path);
@@ -1060,6 +1068,7 @@ impl AgentSurface {
                                 | ThreadAction::NewInProject(_)
                                 | ThreadAction::OpenProjectFolder { .. }
                         ) | Pick::Run
+                            | Pick::Check
                             | Pick::Stop(_)
                     );
                     let open_saved = matches!(item.pick, Pick::Action(ThreadAction::InspectProject(_)));
