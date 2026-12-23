@@ -2508,6 +2508,11 @@ impl Service {
         };
         let deleting = self.recorded().being_deleted(thread_id);
         for turn in &mut record.turns {
+            for request in &mut turn.requests {
+                if let Some(choice) = &mut request.choice {
+                    choice.readable = self.recorded().request_readable(thread_id, turn.turn, &request.id);
+                }
+            }
             if deleting || self.turns.comparing_turn(thread_id, turn.turn) {
                 turn.changes = None;
             }
@@ -2539,6 +2544,11 @@ impl Service {
                 .any(|turn| turn.subagents.iter().any(|sub| sub.state == SubagentState::Working));
         if !self.request_from_thread() {
             for request in record.turns.iter_mut().flat_map(|turn| &mut turn.requests) {
+                if request.kind == crate::mcp::TOOL_REQUEST_THREAD
+                    && let Some(waiting) = self.recorded().waiting_request(&request.id)
+                {
+                    request.choice.clone_from(&waiting.record.choice);
+                }
                 if crate::mcp::private_tool_detail(&request.kind, &request.title)
                     && let Some(waiting) = self.recorded().waiting_request(&request.id)
                 {
@@ -4293,6 +4303,7 @@ impl Service {
                 unsaved: false,
                 stop_asked: None,
                 heard_before_prompt: false,
+                reads: Vec::new(),
             },
         );
 

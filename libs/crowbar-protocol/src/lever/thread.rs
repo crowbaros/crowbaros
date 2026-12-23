@@ -865,6 +865,38 @@ pub fn valid_secret_field(value: &str) -> bool {
     value.len() <= MAX_SECRET_FIELD_BYTES && !value.contains(['\r', '\n', '\0'])
 }
 
+/// The response field that carries the chosen thread's ID when the person
+/// allows a [`ThreadRequest`].
+pub const THREAD_CHOICE: &str = "thread";
+/// The answer that ends the read access a [`ThreadRequest`] gave.
+pub const TAKE_BACK: &str = "take-back";
+
+/// One of the person's threads, as a request names it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThreadChoice {
+    #[serde(rename = "thread_id")]
+    pub thread: String,
+    pub title: String,
+    /// The project's name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+}
+
+/// What a `request_thread` request shows the person besides the reason in its
+/// title.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThreadRequest {
+    /// The Agent's words for the thread it wants.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub search: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chosen: Option<ThreadChoice>,
+    /// The Agent can read the chosen thread and the person can take it back.
+    /// It says nothing once the turn that asked has ended.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub readable: bool,
+}
+
 /// A permission request on the wire (inside a turn or `request` event).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RequestWire {
@@ -892,6 +924,8 @@ pub struct RequestWire {
     pub questions: Vec<RequestQuestion>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub secret: Option<SecretRequest>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub choice: Option<Box<ThreadRequest>>,
     #[serde(default = "default_request_waiting")]
     pub state: RequestState,
     #[serde(default, skip_serializing_if = "Option::is_none")]

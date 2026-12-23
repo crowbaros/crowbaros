@@ -118,7 +118,7 @@ impl Service {
             self.next_harness_timeout(),
             self.next_orphan_archive_wait(),
             self.next_secret_expiry(),
-            self.next_secret_request(),
+            self.next_confirmation_expiry(),
             self.next_idle_windows_wait(),
         ]
         .into_iter()
@@ -174,7 +174,7 @@ impl Service {
         self.sweep_expired_captures();
         self.forget_stopped_secrets();
         self.secret_files().expire(super::secrets::boottime());
-        effects.broadcasts.extend(self.expire_secret_requests(log));
+        effects.broadcasts.extend(self.expire_confirmations(log));
         let expired_shares = self.expire_waiting_shares();
         let expired_terminal = self.expire_terminal_reads();
         for (child, turn) in self.expired_desktop_tasks() {

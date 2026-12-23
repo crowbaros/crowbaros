@@ -2631,9 +2631,11 @@ impl AgentSurface {
             }
         };
         let short = available < p.grow(560.);
-        let tight = available < p.grow(448.) && ask.is_some_and(|a| !a.collapsed);
+        let tight = ask.is_some_and(|ask| !ask.collapsed && asks::is_tight(ask, available, p));
         let compact = tight || short_display(window, p);
+        let lists_threads = ask.is_some_and(|ask| ask.thread_request().is_some());
         let limit_input = (short && ask.is_some_and(|a| !a.collapsed))
+            || (lists_threads && available < p.grow(860.))
             || (controller.share_menu.is_some() && !self.picker_open && available < p.grow(640.))
             || (compact && !state.turns().is_empty() && attachments::has_material(controller));
         let stacked = check_folder || column < 580. + stop_room + quote_room || controller.pending_question.is_some();

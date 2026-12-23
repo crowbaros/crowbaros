@@ -1,4 +1,4 @@
-use super::{BRIDGE_LONG_CALL_TIMEOUT, TOOL_REQUEST_SECRET, unsafe_launch_character};
+use super::{MAX_PERSON_WAIT_MS, TOOL_REQUEST_SECRET, unsafe_launch_character};
 use crowbar_protocol::launcher::web_url_host;
 use crowbar_protocol::lever::{MAX_SECRET_FIELD_BYTES, MAX_SECRET_FIELDS, SecretField, is_valid_secret_name};
 use serde::Deserialize;
@@ -7,8 +7,6 @@ use std::collections::HashSet;
 use std::time::Duration;
 
 const DEFAULT_TIMEOUT_MS: u64 = 180_000;
-const MAX_TIMEOUT_MS: u64 = 200_000;
-const _: () = assert!((MAX_TIMEOUT_MS as u128) < BRIDGE_LONG_CALL_TIMEOUT.as_millis());
 
 pub(super) fn definition() -> Value {
     let label = json!({"type": "string", "minLength": 1, "maxLength": 256});
@@ -124,7 +122,11 @@ impl Prompt {
             reason: args.reason,
             url: args.url,
             fields,
-            timeout: Duration::from_millis(args.timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS).clamp(1, MAX_TIMEOUT_MS)),
+            timeout: Duration::from_millis(
+                args.timeout_ms
+                    .unwrap_or(DEFAULT_TIMEOUT_MS)
+                    .clamp(1, MAX_PERSON_WAIT_MS),
+            ),
             key: args.client_request_id,
         })
     }
@@ -133,6 +135,7 @@ impl Prompt {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mcp::BRIDGE_LONG_CALL_TIMEOUT;
 
     #[test]
     fn the_private_prompt_is_a_long_builtin_call_with_no_value_argument() {
