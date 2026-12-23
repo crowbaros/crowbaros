@@ -2,6 +2,7 @@ pub(crate) mod image_gen;
 mod questions;
 pub(crate) mod review;
 mod rules;
+mod sign_in;
 mod tools;
 mod workers;
 
@@ -99,6 +100,9 @@ pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
     isolates_added_config_dir: KIND.isolates_added_config_dir(),
     version_args: |instance| instance.enabled.then_some(&[]),
     version_probe_scrub_inherited_env: ANTIGRAVITY_INHERITED_ENV,
+    account_probe_needs_keyring: true,
+    signin_in_keyring: true,
+    probe_account: Some(sign_in::probe),
     spawn: spawn_antigravity,
     continuation_key,
     known_modes: crowbar_protocol::lever::ANTIGRAVITY_MODES,

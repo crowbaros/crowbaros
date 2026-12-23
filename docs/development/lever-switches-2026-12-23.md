@@ -10,7 +10,9 @@ says what that leaves open.**
 The programs were **Claude Code 2.1.354** and **Codex 0.177.3**, the release
 that the [install recipe](../../libs/crowbar-actions/recipes/codex.toml)
 names. The [switch reference](../../lever/README.md#set-switch) describes
-the result.
+the result. A thread from a client that does not know switches starts with
+every switch off, whatever the defaults say. The suite checks that with
+scripted clients.
 
 ## What Claude Code needs for fast mode
 
@@ -101,8 +103,8 @@ each request asked of the Model.
 | Each switch on | `speed: fast` with the `fast-mode-2026-02-01` beta, and a message that Ultracode is on | `service_tier: priority` |
 | Effort to Low | `effort: low`, both switches still on | Not tried |
 | Lever restarted, session resumed | The same, after a thread on Haiku 4.5 resumed first | `service_tier: priority` |
-| `/fast off`, then `/FAST` | Standard speed, then `speed: fast` | No service tier, then `priority` |
-| `/EFFORT ultracode off`, then `/effort Ultracode on` | A message that it is off, then on | Not offered |
+| `/fast` typed off, then on, in mixed case | Standard speed, then `speed: fast` | No service tier, then `priority` |
+| `/effort ultracode` typed off, then on, in mixed case | A message that it is off, then on | Not offered |
 | Another Model, then back | Standard speed and no Ultracode on both | No service tier on both |
 
 With Ultracode on, the scripted Model started a workflow with one subagent.

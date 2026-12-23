@@ -1694,6 +1694,9 @@ fn an_empty_model_list_only_suggests_choices_this_harness_offers() {
         state.empty_models_hint(&inst).text,
         "Add a Model or enable free hosted Models in Setup."
     );
+    let query = state.model_query("opencode").unwrap();
+    state.apply_models_result(&query, Err(BackendError::Transport("Stopped.".into())), false);
+    assert_eq!(state.empty_models_hint(&inst).text, "Choose Refresh to try again.");
     inst.state = InstanceState::NotSignedIn;
     assert!(state.empty_models_hint(&inst).text.contains("free hosted Models"));
     inst.config.free_hosted_models = true;
@@ -1711,6 +1714,25 @@ fn an_empty_model_list_only_suggests_choices_this_harness_offers() {
             .text,
         "Choose Install or enter the program path in Setup, then check again."
     );
+}
+
+#[test]
+fn an_empty_models_heading_waits_for_an_answer_before_it_says_none_are_listed() {
+    let backend = FakeBackend::with_defaults();
+    let mut state = LeverSettingsState::new(PageId::Harnesses);
+    assert_eq!(state.empty_models_heading("opencode"), "Models");
+    state.load_initial(&backend);
+    let snapshot = state.snapshot().clone();
+    state.offers.clear();
+    state.apply_snapshot(snapshot);
+    assert_eq!(state.empty_models_heading("opencode"), "Models");
+    let query = state.model_query("opencode").unwrap();
+    let mut offer = backend.models("opencode", false, true).unwrap();
+    state.apply_models_result(&query, Err(BackendError::Transport("Stopped.".into())), false);
+    assert_eq!(state.empty_models_heading("opencode"), "Models didn’t load");
+    offer.models.clear();
+    state.apply_models_result(&query, Ok(offer), false);
+    assert_eq!(state.empty_models_heading("opencode"), "No Models listed");
 }
 
 #[test]

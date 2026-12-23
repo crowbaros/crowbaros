@@ -41,6 +41,9 @@ pub(crate) const ACCENT_SWATCHES: &[(&str, &str)] = &[
     ("Teal", "#56B6C2"),
 ];
 
+const NO_MODELS: &str = "No Models listed";
+const MODELS_FAILED: &str = "Models didn’t load";
+
 pub(crate) const STARTING_MODES: &[(&str, &str); crowbar_protocol::lever::STARTING_MODES.len()] = &[
     (crowbar_protocol::lever::STARTING_MODES[0], "Ask first"),
     (crowbar_protocol::lever::STARTING_MODES[1], "Full access"),
@@ -526,9 +529,14 @@ impl LeverSettingsState {
         let changed = self.instance(&next.id).is_none_or(|previous| {
             !same_launch(&previous.config, next) || previous.sensitive_env_set != updated.sensitive_env_set
         });
+        let signin_changed = self
+            .instance(&next.id)
+            .is_some_and(|previous| previous.state != updated.state);
         if changed || !self.offers.contains_key(&next.id) {
             self.offers
                 .insert(next.id.clone(), InstanceOffers::new(self.snapshot_seq));
+        } else if signin_changed && let Some(offers) = self.offers.get_mut(&next.id) {
+            offers.failed = false;
         }
     }
 
@@ -570,11 +578,7 @@ impl LeverSettingsState {
         {
             return None;
         }
-        match self.offers.get(&cfg.id).and_then(|offers| offers.models.as_ref()) {
-            None => Some("Check Models"),
-            Some(offer) if offer.supported && offer.models.iter().all(|m| m.added) => Some("No Models listed"),
-            Some(_) => None,
-        }
+        self.offers.get(&cfg.id)?.notice()
     }
 
     pub(crate) fn harness_notice(&self) -> Option<&str> {

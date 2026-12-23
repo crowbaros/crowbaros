@@ -63,6 +63,7 @@ pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
     signin_env_vars: &[],
     detect_local_signin: |_, _| None,
     account_probe_needs_keyring: true,
+    signin_in_keyring: false,
     probe_account: Some(probe_account),
     small_title_model: None,
     first_title_timing: FirstTitleTiming::OnFirstTurnDoneIfUntitled,

@@ -40,7 +40,7 @@ impl InstanceUnusable {
         if !inst.config.enabled {
             return Some(Self::Off { name: name() });
         }
-        match inst.state {
+        match inst.state.for_work(inst.config.kind) {
             InstanceState::Off => Some(Self::Off { name: name() }),
             InstanceState::NotInstalled => Some(Self::NotInstalled { name: name() }),
             InstanceState::NotSignedIn => {

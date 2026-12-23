@@ -20,6 +20,7 @@ and the [desktop check](../../lab/void/README.md#the-desktop-check).
 | [Antigravity Full access](antigravity-full-access-2026-12-23.md) | What a tool request says, the reported modes, the terminal sandbox and Full access through Lever |
 | [Installing Antigravity](antigravity-install-2026-12-12.md) | Lever Settings, the official CLI download, restart, existing programs and install conflicts |
 | [Antigravity sign-in recovery](antigravity-sign-in-2026-12-12.md) | Per-instance login guidance and retrying a failed turn after the CLI regains access to a sign-in |
+| [Antigravity sign-in status](antigravity-sign-in-status-2026-12-23.md) | What `agy login --status` answers when signed in, without a keyring and for separate folders |
 | [Antigravity questions](antigravity-questions-2026-12-12.md) | Single and multiple choices, custom answers, Skip and Stop through the official CLI |
 | [Steering Antigravity](antigravity-steering-2026-12-12.md) | Follow-ups during a running command, Stop and uncertain delivery |
 | [Antigravity terminal sessions](antigravity-discovery-2026-12-12.md) | Discovering, loading and continuing terminal conversations across projects and settings folders |
