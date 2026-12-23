@@ -689,9 +689,12 @@ impl AgentState {
             .and_then(by_id)
             .or_else(|| self.active_instance().and_then(by_id))
             .or_else(|| {
-                rail.iter()
-                    .copied()
-                    .find(|inst| matches!(inst.state, InstanceState::SignedIn | InstanceState::Ready))
+                rail.iter().copied().find(|inst| {
+                    matches!(
+                        inst.state.for_work(inst.config.kind),
+                        InstanceState::SignedIn | InstanceState::Ready
+                    )
+                })
             })
             .or_else(|| rail.first().copied())
     }
@@ -834,7 +837,10 @@ impl AgentState {
             {
                 return true;
             }
-            if matches!(inst.state, InstanceState::Ready | InstanceState::SignedIn) {
+            if matches!(
+                inst.state.for_work(inst.config.kind),
+                InstanceState::Ready | InstanceState::SignedIn
+            ) {
                 return true;
             }
         }

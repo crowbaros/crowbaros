@@ -2336,6 +2336,44 @@ fn startup_check_refuses_send_thread_with_sign_in_reason_when_not_signed_in() {
 }
 
 #[test]
+fn a_send_reaches_a_thread_whose_harness_only_shows_that_it_is_not_signed_in() {
+    use crowbar_protocol::lever::InstanceState;
+    let extra = vec![json!({"id":"agy","kind":"antigravity","name":"Antigravity","program":"fake-harness"})];
+    let (mut pair, gate) = Pair::during_startup_check("full-access", InstanceState::NotSignedIn, extra);
+    gate.release();
+    catalog::settle_instances(&mut pair.service, &mut pair.log);
+    let start = json!({"op":"send","text":"Appendix","cwd":pair.project,"mode":"ask-first","instance":"agy"});
+    let started = pair
+        .service
+        .handle_request(2, true, false, &start, &mut pair.log)
+        .reply
+        .unwrap_or_else(|| project_reply(&mut pair.service, &mut pair.log, 2));
+    assert_eq!(started["reply"], "sent", "{started}");
+    pair.target = started["thread"].as_str().unwrap().to_owned();
+    drive_init_and_session(
+        &mut pair.service,
+        &pair.harness,
+        &mut pair.log,
+        &pair.target,
+        "appendix",
+        "ask-first",
+    );
+    wait_for_project_prompt(&mut pair.service, &pair.harness, &mut pair.log, &pair.target, 1);
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let matched = "SELECT count(*) FROM threads WHERE project_id IS NOT NULL AND project_state='matched'";
+    while pair.db.query_row(matched, [], |r| r.get::<_, i64>(0)).unwrap() < 3 {
+        pair.service.on_wake(&mut pair.log);
+        assert!(Instant::now() < deadline, "target did not match project");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    catalog::settle_instances(&mut pair.service, &mut pair.log);
+
+    let reply = pair.response(&pair.send("queue"));
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(result(&reply)["delivered"], "queued", "{reply}");
+}
+
+#[test]
 fn non_ready_instances_report_specific_refusals_after_folder_check() {
     use crowbar_protocol::lever::InstanceState;
     let extra = vec![
@@ -2682,7 +2720,7 @@ fn explicit_switch_during_startup_check_and_catalog_folder_replacement() {
     let call = pair.call(json!({"thread_id":pair.target,"message":"Continue here.","instance":"other","model":"beta"}));
     pair.start_probe(&call);
 
-    pair.start_gated_probe(&gate, InstanceState::NotSignedIn);
+    pair.start_gated_probe(&gate, InstanceState::NotInstalled);
     assert!(pair.service.thread_action_waiting_for_instances_for_test(TOOL));
     assert!(pair.service.on_wake(&mut pair.log).replies.is_empty());
     std::fs::rename(&pair.project, pair.project.with_extension("moved")).unwrap();

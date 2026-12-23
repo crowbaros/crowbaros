@@ -242,7 +242,9 @@ impl HarnessKind {
         self.tracks_signin() || matches!(self, Self::Antigravity)
     }
 
-    /// Whether instances of this kind track sign-in state rather than starting `Ready`.
+    /// Whether an instance of this kind counts as not signed in until a check
+    /// finds a sign-in. Without it an instance is `Ready` until a check says
+    /// otherwise.
     pub const fn tracks_signin(self) -> bool {
         match self {
             Self::OpenCode | Self::ClaudeCode | Self::Codex => true,
@@ -297,13 +299,24 @@ pub enum InstanceState {
     NotInstalled,
     NotSignedIn,
     SignedIn,
-    /// An enabled, installed harness whose sign-in Lever does not track.
+    /// An enabled, installed harness whose sign-in Lever does not know.
     Ready,
     Locked,
     UnsupportedVersion,
 }
 
 impl InstanceState {
+    /// The state that decides whether an instance of `kind` may be given work.
+    /// Where only the harness itself can say who is signed in, its last answer
+    /// may be out of date, so `NotSignedIn` is for the person to see and counts
+    /// as `Ready` here.
+    pub const fn for_work(self, kind: HarnessKind) -> Self {
+        match self {
+            Self::NotSignedIn if !kind.tracks_signin() => Self::Ready,
+            _ => self,
+        }
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Off => "off",
