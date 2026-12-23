@@ -7,6 +7,7 @@ use gpui::{Div, Stateful};
 use std::path::PathBuf;
 
 const NOT_OPENED: &str = "Could not use the chooser. Enter the path here or try Browse again.";
+const STILL_OPEN: &str = "A chooser is already open. Finish or close it, then try again.";
 const NOT_TEXT: &str = "This path has characters Lever cannot use. Rename it or choose another.";
 const TOO_LONG: &str = "This path is too long for this field. Choose a shorter one.";
 
@@ -29,9 +30,9 @@ enum Form {
 }
 
 struct Asked {
+    request: u64,
     field: PathField,
     form: Form,
-    left: bool,
 }
 
 struct Problem {
@@ -43,6 +44,7 @@ struct Problem {
 
 #[derive(Default)]
 pub(super) struct Browse {
+    requests: u64,
     asked: Option<Asked>,
     problem: Option<Problem>,
 }
@@ -88,9 +90,7 @@ impl PathField {
     fn form(self, view: &LeverSettingsView) -> Option<Form> {
         let state = &view.state;
         match self {
-            Self::LimitFolder => {
-                (state.page == PageId::Threads && view.project_limits_open && state.connected).then_some(Form::Limits)
-            }
+            Self::LimitFolder => (state.page == PageId::Threads && view.project_limits_open).then_some(Form::Limits),
             Self::ImageFolder => view
                 .project_images
                 .as_ref()
@@ -169,39 +169,40 @@ fn fill(input: &Entity<TextInput>, path: PathBuf, cx: &mut Context<LeverSettings
 }
 
 fn ask(view: &mut LeverSettingsView, field: PathField, window: &mut Window, cx: &mut Context<LeverSettingsView>) {
+    leave(view);
+    let Some(form) = field.form(view) else { return };
+    cx.notify();
     if view.browse.asked.is_some() {
+        view.browse.problem = Some(Problem {
+            field,
+            form,
+            text: field.input(view).read(cx).text().to_owned(),
+            message: STILL_OPEN,
+        });
         return;
     }
-    let Some(form) = field.form(view) else { return };
+    view.browse.requests += 1;
+    let request = view.browse.requests;
     view.browse.problem = None;
-    view.browse.asked = Some(Asked {
-        field,
-        form,
-        left: false,
-    });
+    view.browse.asked = Some(Asked { request, field, form });
     let (choice, label) = field.choice();
     let answer = crowbar_ui::choose_path(choice, label, cx);
     cx.spawn_in(window, async move |this, cx| {
         let answer = answer.await;
-        let _ = this.update_in(cx, |view, window, cx| answered(view, answer, window, cx));
+        let _ = this.update_in(cx, |view, window, cx| answered(view, request, answer, window, cx));
     })
     .detach();
-    cx.notify();
 }
 
 fn answered(
     view: &mut LeverSettingsView,
+    request: u64,
     answer: Result<Option<PathBuf>, &'static str>,
     window: &mut Window,
     cx: &mut Context<LeverSettingsView>,
 ) {
     leave(view);
-    let Some(Asked {
-        field,
-        form,
-        left: false,
-    }) = view.browse.asked.take()
-    else {
+    let Some(Asked { field, form, .. }) = view.browse.asked.take_if(|asked| asked.request == request) else {
         return;
     };
     let input = field.input(view).clone();
@@ -223,13 +224,13 @@ fn answered(
 }
 
 pub(super) fn leave(view: &mut LeverSettingsView) {
-    let left = view
+    if view
         .browse
         .asked
         .as_ref()
-        .is_some_and(|asked| asked.field.form(view).as_ref() != Some(&asked.form));
-    if left && let Some(asked) = &mut view.browse.asked {
-        asked.left = true;
+        .is_some_and(|asked| asked.field.form(view).as_ref() != Some(&asked.form))
+    {
+        view.browse.asked = None;
     }
     if view
         .browse

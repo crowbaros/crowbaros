@@ -55,6 +55,7 @@ fn every_path_field_can_be_filled_by_browsing_from_the_keyboard(cx: &mut TestApp
         tab_to(window, button);
         window.simulate_keystrokes("enter enter space");
         assert!(window.did_prompt_for_paths(), "{scene} {button}");
+        assert!(says(window, "A chooser is already open."), "{scene} {button}");
         answer(window, |options| {
             assert_eq!(
                 (options.directories, options.files),
@@ -65,6 +66,7 @@ fn every_path_field_can_be_filled_by_browsing_from_the_keyboard(cx: &mut TestApp
             Some(vec!["/opt/.tools/chosen here".into()])
         });
         assert!(!window.did_prompt_for_paths(), "{scene} {button} asked twice");
+        assert!(!says(window, "chooser"), "{scene} {button}");
         assert_eq!(text(window, field), "/opt/.tools/chosen here", "{scene}");
         assert_eq!(focus_name(window), field, "{scene}");
         window.update(|w, _| w.remove_window());
@@ -128,12 +130,16 @@ fn a_late_choice_cannot_reach_another_harness_or_a_form_opened_since(cx: &mut Te
         .name
         .clone();
     click(window, Role::ListItem, &next);
+    click(window, Role::Button, "Browse for a config folder");
+    assert!(!says(window, "chooser"));
     late(window);
     assert_ne!(text(window, "Config folder"), "/late/choice");
     view.read_with(window, |v, _| {
         assert_eq!(v.state.selected_id.as_deref(), Some("opencode-work"));
         assert!(!v.state.draft_is_dirty());
     });
+    answer(window, |_| Some(vec!["/work/config".into()]));
+    assert_eq!(text(window, "Config folder"), "/work/config");
     window.update(|w, _| w.remove_window());
 
     let (_, window) = form("project-limits", cx);
@@ -167,4 +173,43 @@ fn a_chosen_program_waits_for_save_like_a_typed_one(cx: &mut TestAppContext) {
     assert_ne!(program(window), "/opt/tools/opencode");
     click(window, Role::Button, "Save");
     assert_eq!(program(window), "/opt/tools/opencode");
+}
+
+#[gpui::test]
+fn a_second_field_says_a_chooser_is_open_until_it_is_answered(cx: &mut TestAppContext) {
+    let (_, window) = form("harnesses", cx);
+    let program = text(window, "Program path");
+    click(window, Role::Button, "Browse for a config folder");
+    click(window, Role::Button, "Browse for the program");
+    assert!(says(window, "A chooser is already open."));
+    answer(window, |_| Some(vec!["/work/config".into()]));
+    assert!(!window.did_prompt_for_paths());
+    assert!(!says(window, "chooser"));
+    assert_eq!(text(window, "Config folder"), "/work/config");
+    assert_eq!(text(window, "Program path"), program);
+}
+
+#[gpui::test]
+fn a_choice_survives_lever_restarting_behind_the_chooser(cx: &mut TestAppContext) {
+    for (scene, button, field, _) in FORMS
+        .into_iter()
+        .filter(|(scene, ..)| matches!(*scene, "project-limits" | "harnesses"))
+    {
+        let (view, window) = form(scene, cx);
+        click(window, Role::Button, button);
+        view.update(window, |v, cx| {
+            v.state.apply_disconnected("Lever stopped.".into());
+            cx.notify();
+        });
+        window.run_until_parked();
+        view.update(window, |v, cx| {
+            v.state.connected = true;
+            cx.notify();
+        });
+        window.run_until_parked();
+        answer(window, |_| Some(vec!["/work/chosen".into()]));
+        assert_eq!(text(window, field), "/work/chosen", "{scene} {button}");
+        assert_eq!(focus_name(window), field, "{scene} {button}");
+        window.update(|w, _| w.remove_window());
+    }
 }
