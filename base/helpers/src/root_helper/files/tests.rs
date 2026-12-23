@@ -378,6 +378,36 @@ fn the_longest_ask_is_the_one_fulcrums_contract_holds() {
     assert_eq!(serde_json::to_value(ask).unwrap(), contract_ask());
 }
 
+#[test]
+fn the_most_text_an_ask_can_hold_fits_fulcrum() {
+    let mut allowed = 0;
+    for letter in ["\u{1f600}", "\u{4e00}", "\"", "\u{1e900}"] {
+        let width = |text: &str| crate::root_helper::quote::quote_in_order(text).chars().count();
+        let mut line = letter.repeat(SHOWN_WIDTH);
+        while width(&line) > SHOWN_WIDTH {
+            line.truncate(line.len() - letter.len());
+        }
+        let line = format!("{line}\n");
+        for whole in 1..=MAX_SHOWN / (MAX_ROWS - 1) {
+            let changes: Vec<_> = (0..MAX_APPLIED_FILES)
+                .map(|number| {
+                    let lines = if number < whole { MAX_SHOWN / whole } else { 0 };
+                    to(&long_path(number), file(&line.repeat(lines)), with_mode("0755", ""))
+                })
+                .collect();
+            let Ok(edits) = checked(changes) else { continue };
+            let words = act(edits, None, Vec::new()).words();
+            allowed += 1;
+            assert!(
+                words.words_bytes() <= MAX_FULCRUM_ACT_BYTES,
+                "{letter} {whole}: {}",
+                words.words_bytes()
+            );
+        }
+    }
+    assert!(allowed >= 28, "{allowed}");
+}
+
 fn long_changes() -> impl Strategy<Value = (Vec<SystemCopyEdit>, usize)> {
     let line = prop_oneof![
         8 => Just("a = 1\n".to_owned()),
@@ -538,7 +568,7 @@ proptest! {
         let expected = (
             RootErrorCode::Conflict,
             format!(
-                "Nothing changed. These are not what the change expects, or cannot be changed: {}.",
+                "Nothing changed. These are not what the change expects, or cannot be changed: {}. If the system changed since the copy was made, make a new copy.",
                 quote_word(&stale.path)
             ),
         );
@@ -613,6 +643,10 @@ fn an_undo_takes_back_only_what_is_still_as_it_was_applied_and_can_itself_be_und
     assert!(message.contains("/etc/two"), "{message}");
     machine.files.run(&machine.undo(&undone.record).unwrap()).unwrap();
     assert_eq!(machine.text("/etc/one").as_deref(), Some("one\n"));
+    machine.put("/etc/two", "2\n", 0o644);
+    let (code, message) = machine.undo(&changed.record).unwrap_err();
+    assert_eq!(code, RootErrorCode::Conflict);
+    assert!(message.contains("these have it again: /etc/one."), "{message}");
     for record in ["", "a-0000000", "a-00000000", "../../etc/shadow"] {
         let (code, message) = machine.undo(record).unwrap_err();
         assert_eq!(code, RootErrorCode::InvalidInput, "{record}");
@@ -627,13 +661,14 @@ fn no_reason_a_file_cannot_be_changed_is_told_apart_from_another() {
     fs::create_dir(&outside).unwrap();
     fs::set_permissions(&outside, Permissions::from_mode(0o755)).unwrap();
     fs::write(outside.join("file"), "text\n").unwrap();
-    for folder in ["closed", "open", "private"] {
+    for folder in ["closed", "open", "private", "barred"] {
         fs::create_dir(machine.at(&format!("/etc/{folder}"))).unwrap();
         machine.put(&format!("/etc/{folder}/file"), "text\n", 0o644);
     }
     machine.set_mode("/etc/closed", 0o700);
     machine.set_mode("/etc/open", 0o777);
     machine.set_mode("/etc/private", 0o750);
+    machine.set_mode("/etc/barred", 0o705);
     machine.put("/etc/secret", "text\n", 0o600);
     machine.put("/etc/runs", "text\n", 0o4755);
     machine.put("/etc/named", "text\n", 0o644);
@@ -646,6 +681,7 @@ fn no_reason_a_file_cannot_be_changed_is_told_apart_from_another() {
         "/etc/closed/file",
         "/etc/open/file",
         "/etc/private/file",
+        "/etc/barred/file",
         "/etc/secret",
         "/etc/runs",
         "/etc/named",
@@ -657,7 +693,9 @@ fn no_reason_a_file_cannot_be_changed_is_told_apart_from_another() {
     ] {
         let expected = (
             RootErrorCode::Conflict,
-            format!("Nothing changed. These are not what the change expects, or cannot be changed: {path}."),
+            format!(
+                "Nothing changed. These are not what the change expects, or cannot be changed: {path}. If the system changed since the copy was made, make a new copy."
+            ),
         );
         for mode in ["0644", "0755"] {
             for after in [None, file("other\n")] {
@@ -676,6 +714,7 @@ fn no_reason_a_file_cannot_be_changed_is_told_apart_from_another() {
     for path in [
         "/etc/closed/new",
         "/etc/private/new",
+        "/etc/barred/new",
         "/etc/open/new",
         "/etc/linked/new",
     ] {
@@ -918,6 +957,47 @@ fn a_file_with_attributes_is_not_changed() {
     if marked.is_ok_and(|status| status.success()) {
         assert!(!machine.files.tree.holds("/etc/one", Some(&held)));
     }
+}
+
+#[test]
+fn a_folder_with_an_access_list_is_not_passed_through() {
+    let machine = Machine::new();
+    machine.put("/etc/conf.d/one", "1\n", 0o644);
+    let held = Held {
+        mode: 0o644,
+        text: "1\n".into(),
+    };
+    assert!(machine.files.tree.holds("/etc/conf.d/one", Some(&held)));
+    for (folder, kind) in [("/etc", "u:65534:---"), ("/etc/conf.d", "d:u:65534:rwx")] {
+        let set = |args: [&str; 2]| {
+            std::process::Command::new("setfacl")
+                .args(args)
+                .arg(machine.at(folder))
+                .status()
+        };
+        if set(["-m", kind]).is_ok_and(|status| status.success()) {
+            machine.set_mode(folder, 0o755);
+            assert!(!machine.files.tree.holds("/etc/conf.d/one", Some(&held)), "{kind}");
+            assert!(!machine.files.tree.holds("/etc/conf.d/new", None), "{kind}");
+            assert!(set(["-b", "--"]).unwrap().success());
+        }
+    }
+    assert!(machine.files.tree.holds("/etc/conf.d/one", Some(&held)));
+}
+
+#[test]
+fn a_record_that_could_not_be_marked_undone_is_still_told_as_undone() {
+    let machine = Machine::new();
+    machine.put("/etc/one", "1\n", 0o644);
+    let applied = machine.change(&[to("/etc/one", file("1\n"), file("one\n"))]).record;
+    let named = machine.dir.path().join(format!("state/records/{applied}.json"));
+    let unmarked = fs::read(&named).unwrap();
+    machine.files.run(&machine.undo(&applied).unwrap()).unwrap();
+    fs::write(&named, unmarked).unwrap();
+    assert_eq!(
+        machine.state_of(&applied),
+        (AppliedState::Undone, vec![AppliedFileState::Undone])
+    );
 }
 
 #[test]

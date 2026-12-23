@@ -171,16 +171,20 @@ impl Files {
     pub(super) fn undo(&self, args: &Value, asked_by: &CallerIdentity) -> Result<FilesAct, Refusal> {
         let record = one_argument(args, ARG_RECORD)?;
         let record = record.as_str().unwrap_or_default();
-        let kept = self.as_it_stands(self.records.load(record)?);
+        let kept = self.as_it_stands(self.records.load(record)?, false);
         if kept.state() == AppliedState::Applying {
             return Err((
                 RootErrorCode::Conflict,
                 format!("{record} is still being applied. Undo it once it has ended."),
             ));
         }
-        let (mut back, mut left) = (Vec::new(), Vec::new());
+        let (mut back, mut left, mut again) = (Vec::new(), Vec::new(), Vec::new());
         for (file, edit) in kept.files.iter().zip(kept.edits()?) {
             let took_effect = matches!(file.state, AppliedFileState::Applied | AppliedFileState::ChangedSince);
+            if file.state == AppliedFileState::Undone && self.tree.holds(&edit.path, edit.after.as_ref()) {
+                again.push(edit.path);
+                continue;
+            }
             if !took_effect || self.tree.holds(&edit.path, edit.before.as_ref()) {
                 continue;
             }
@@ -196,6 +200,10 @@ impl Files {
         }
         if back.is_empty() {
             let left = match left.as_slice() {
+                [] if !again.is_empty() => format!(
+                    "What it changed was taken back, and these have it again: {}. If a newer record applied it, undo that one. List them with: crowbar system-copy applied",
+                    listed(again.iter().map(String::as_str))
+                ),
                 [] => "What it changed was already taken back, or never took effect.".to_owned(),
                 left => format!(
                     "Something else changed these since: {}.",
@@ -213,6 +221,10 @@ impl Files {
     }
 
     fn check(&self, act: &FilesAct) -> Result<(), Refusal> {
+        let advice = match act.undoes {
+            None => "If the system changed since the copy was made, make a new copy.",
+            Some(_) => "Ask for the undo again.",
+        };
         let stale: Vec<&str> = act
             .edits
             .iter()
@@ -225,7 +237,7 @@ impl Files {
         Err((
             RootErrorCode::Conflict,
             format!(
-                "Nothing changed. These are not what the change expects, or cannot be changed: {}.",
+                "Nothing changed. These are not what the change expects, or cannot be changed: {}. {advice}",
                 listed(stale)
             ),
         ))
@@ -294,9 +306,10 @@ impl Files {
         })
     }
 
-    /// `kept`, with what each file is now if its act ended and could not say so.
-    fn as_it_stands(&self, mut kept: Kept) -> Kept {
-        if kept.state() == AppliedState::Applying && !self.running.load(Ordering::SeqCst) {
+    /// `kept`, with what each file is now if its act, or the one that has
+    /// `undone` it, ended and could not say so.
+    fn as_it_stands(&self, mut kept: Kept, undone: bool) -> Kept {
+        if undone || (kept.state() == AppliedState::Applying && !self.running.load(Ordering::SeqCst)) {
             let _ = kept.compare(&self.tree);
         }
         kept
@@ -341,14 +354,16 @@ impl Files {
 
     /// The records, newest first, without the text of any file.
     pub(super) fn applied(&self) -> Result<AppliedRecords, Refusal> {
-        Ok(AppliedRecords {
-            records: self
-                .records
-                .every()?
-                .into_iter()
-                .map(|kept| self.as_it_stands(kept).told())
-                .collect(),
-        })
+        let every = self.records.every()?;
+        let undone: BTreeSet<String> = every.iter().filter_map(|kept| kept.undoes.clone()).collect();
+        let records = every
+            .into_iter()
+            .map(|kept| {
+                let undone = undone.contains(&kept.record);
+                self.as_it_stands(kept, undone).told()
+            })
+            .collect();
+        Ok(AppliedRecords { records })
     }
 }
 

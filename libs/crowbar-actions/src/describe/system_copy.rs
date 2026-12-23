@@ -250,7 +250,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
         ),
         Action::Apply => (
             "Bring chosen changes from a system copy to the real system, after the person sees every changed line.",
-            "Give the paths and the digest from system-copy changes. The person is shown each file, its permissions when they change and every line that goes or comes, and one yes covers them all. The files then change at once. If any real file is not what the copy began with, nothing changes. A program that already runs may need a restart to read a file again. An ask shows 120 changed lines at most, so choose fewer files for more.",
+            "Give the paths and the digest from system-copy changes. The person is shown each file, its permissions when they change and every line that goes or comes, and one yes covers them all. The files change right after the yes, one after another. If any real file is not what the copy began with, nothing changes. A program that already runs may need a restart to read a file again. An ask shows 120 changed lines at most, so choose fewer files for more.",
             true,
             apply_input(),
             changed(),

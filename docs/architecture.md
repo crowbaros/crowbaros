@@ -834,8 +834,11 @@ that takes no other program's word for who is asking.
   ([what they check and record](../base/helpers/README.md#changed-files)):
   - The request carries both sides of every file. The root helper never opens
     the copy and takes nobody's word that a file may be changed. It takes plain
-    text files below `/etc` that everyone may read, and none that accounts,
-    sign-in, SSH, startup or CrowbarOS depend on or that root runs or loads.
+    text files below `/etc` that everyone may read, and none on its list of files
+    that accounts, sign-in, SSH, startup or CrowbarOS depend on or that root runs
+    or loads. The list knows what Base ships and some common software, and no
+    list can know every program added later. What guards those is the ask, which
+    shows every line.
     `system-copy changes` reads the same rules from `crowbar-ipc`.
   - Every real file has to be exactly what the change expects, before the ask
     and again after the yes. One that is not leaves the whole system as it is.

@@ -9,8 +9,8 @@ use super::{SystemCopies, compare};
 use crate::error::ActionError;
 use crate::root_helper;
 use crowbar_ipc::root_helper::{
-    AppliedChanges, AppliedFile, AppliedRecords, AppliedState, MAX_APPLIED_BYTES, MAX_APPLIED_FILES, OutputStream,
-    RootAct, SystemCopyEdit,
+    APPLIED_ANSWER_LOST, AppliedChanges, AppliedFile, AppliedRecords, AppliedState, MAX_APPLIED_BYTES,
+    MAX_APPLIED_FILES, OutputStream, RootAct, SystemCopyEdit,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -143,9 +143,7 @@ fn change_files(
 ) -> Result<AppliedChanges, ActionError> {
     let answer = root_helper::run_acts_streaming(socket, &[act], on_output).map_err(|mut error| {
         if root_helper::lost_the_answer(&error) {
-            error
-                .message
-                .push_str(" Some files may have changed. See what took effect with: crowbar system-copy applied");
+            error.message = format!("{} {APPLIED_ANSWER_LOST}", error.message);
         }
         error
     })?;

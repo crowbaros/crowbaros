@@ -21,7 +21,7 @@ pub const MAX_APPLIED_TEXT: usize = 32 << 10;
 pub const MAX_APPLIED_BYTES: usize = 112 << 10;
 
 /// Longest path, in bytes.
-pub const MAX_APPLIED_PATH: usize = 512;
+pub const MAX_APPLIED_PATH: usize = 256;
 
 /// One side of a file's change: its permissions as four octal digits, and
 /// all its text. It belongs to root.
@@ -70,7 +70,7 @@ impl AppliedFileRule {
                 "Files for accounts, sign-in, SSH and startup, files root runs or loads, and CrowbarOS's own files cannot be changed from a copy."
             }
             Self::Name => {
-                "Its path is longer than 512 bytes, has a . or .. in it, or has characters that cannot be shown."
+                "Its path is longer than 256 bytes, has a . or .. in it, or has characters that cannot be shown."
             }
             Self::Owner => "The system's file belongs to another account or group than root.",
             Self::Names => "The system's file has more than one name.",
@@ -90,6 +90,7 @@ const PROTECTED: &[&str] = &[
     "acpi",
     "anacrontab",
     "bash",
+    "bash_completion",
     "ca-certificates",
     "cron",
     "crontab",
@@ -98,6 +99,7 @@ const PROTECTED: &[&str] = &[
     "dbus-1",
     "default",
     "depmod",
+    "dhcpcd",
     "dkms",
     "doas",
     "dracut",
@@ -106,17 +108,26 @@ const PROTECTED: &[&str] = &[
     "environment",
     "fish",
     "fstab",
+    "fuse",
+    "gdb",
+    "gitconfig",
     "group",
     "grub",
     "gshadow",
+    "inputrc",
     "kernel",
     "ld",
+    "locale",
     "login",
     "logrotate",
+    "lvm",
+    "mdadm",
     "modprobe",
     "modules",
     "modules-load",
+    "nologin",
     "nsswitch",
+    "openvpn",
     "pam",
     "passwd",
     "pkcs11",
@@ -131,6 +142,9 @@ const PROTECTED: &[&str] = &[
     "security",
     "shadow",
     "shells",
+    "skel",
+    "slsh",
+    "smartd",
     "ssh",
     "ssl",
     "subgid",
@@ -140,6 +154,8 @@ const PROTECTED: &[&str] = &[
     "sv",
     "sysctl",
     "udev",
+    "wgetrc",
+    "wireguard",
     "xbps",
     "zprofile",
     "zsh",
@@ -456,6 +472,17 @@ mod tests {
             "resolvconf.conf",
             "rsyncd.conf",
             "dhcpcd.enter-hook",
+            "dhcpcd.conf",
+            "bash_completion.d/mine",
+            "fuse.conf",
+            "gdb/gdbinit",
+            "gitconfig",
+            "inputrc",
+            "locale.conf",
+            "nologin",
+            "skel/.bashrc",
+            "slsh.rc",
+            "wgetrc",
             "zzz.d/resume/mine",
             "sysctl.d/30-crowbaros.conf",
             "zzz.d/suspend/50-crowbar-lock",
@@ -468,10 +495,8 @@ mod tests {
             "motd",
             "hosts",
             "hostname",
-            "locale.conf",
             "resolv.conf",
             "chrony.conf",
-            "dhcpcd.conf",
             "iwd/main.conf",
             "fonts/local.conf",
             "xdg/user-dirs.conf",

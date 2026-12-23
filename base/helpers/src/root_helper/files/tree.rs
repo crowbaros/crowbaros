@@ -1,7 +1,8 @@
 //! The real files, reached one folder at a time and never through a link.
 //!
 //! Each folder on the way is opened from the one above it and must be root's,
-//! open to everyone to read and to root alone to change. What is done to a
+//! open to everyone to read and to root alone to change, with no access list
+//! that says otherwise. What is done to a
 //! file is done through its opened folder, so a folder swapped meanwhile
 //! leads nowhere else. A path that cannot be reached so, one that cannot be
 //! read and one that holds something else all look the same from here: they
@@ -16,7 +17,7 @@ use std::os::fd::AsRawFd;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt, fchown};
 use std::path::{Path, PathBuf};
 
-const INHERITED: &[u8] = b"system.posix_acl_default";
+const ACCESS_LIST: &[u8] = b"system.posix_acl_";
 
 /// The file system the changes are made in, and the account and group that
 /// own all of it.
@@ -46,7 +47,10 @@ impl Tree {
             .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
             .open(path)?;
         let meta = folder.metadata()?;
-        if meta.uid() == self.owner.0 && meta.mode() & 0o027 == 0o005 {
+        let listed = sys::attributes(&folder)?
+            .split(|byte| *byte == 0)
+            .any(|name| name.starts_with(ACCESS_LIST));
+        if meta.uid() == self.owner.0 && meta.mode() & 0o077 == 0o055 && !listed {
             Ok(folder)
         } else {
             Err(unsafe_folder())
@@ -58,12 +62,6 @@ impl Tree {
         let mut folder = self.folder_at(&self.root)?;
         for part in folders.split('/').filter(|part| !part.is_empty()) {
             folder = self.folder_at(&entry(&folder, part))?;
-        }
-        if sys::attributes(&folder)?
-            .split(|b| *b == 0)
-            .any(|name| name == INHERITED)
-        {
-            return Err(unsafe_folder());
         }
         Ok((folder, name))
     }

@@ -10,7 +10,7 @@
 //! type back. Each answer declares its fields in the order they go on the
 //! wire.
 
-use super::{RootAct, SystemCopyEdit};
+use super::{RootAct, RootRequest, SystemCopyEdit};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -260,6 +260,28 @@ impl RootAct {
     /// `system-copy applied`, which takes no arguments.
     pub fn system_copy_applied() -> Self {
         RootAction::SystemCopyApplied.with(Map::new())
+    }
+}
+
+/// What a caller adds when the root helper went away before it answered an act
+/// that changes files. Only the records can say what became of them.
+pub const APPLIED_ANSWER_LOST: &str =
+    "Some files may have changed. See what took effect with: crowbar system-copy applied";
+
+impl RootRequest {
+    /// Whether the request is one act that changes files and records it.
+    pub fn changes_files(&self) -> bool {
+        let Self::Act {
+            act: RootAct::Action { thing, act, .. },
+            ..
+        } = self
+        else {
+            return false;
+        };
+        matches!(
+            RootAction::named(thing, act),
+            Some(RootAction::SystemCopyApply | RootAction::SystemCopyUndo)
+        )
     }
 }
 

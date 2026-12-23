@@ -477,6 +477,29 @@ fn changes_from_a_system_copy_are_worked_out_once_and_asked_for_as_the_threads_a
 }
 
 #[test]
+fn a_thread_whose_root_helper_went_away_is_told_where_to_read_what_changed() {
+    for (tool, arguments, told) in [
+        ("system_copy_apply", serde_json::from_str(APPLY).unwrap(), true),
+        ("run_as_root", json!({ "argv": ["true"] }), false),
+    ] {
+        let dir = TempDir::new();
+        let root = FakeRootHelper::spawn(&dir.0.join("root.sock"), |_| {
+            Answer::Begin(Box::new(Answer::Hold(mpsc::channel().1)))
+        });
+        let quoted = prepared_act().to_string().replace('\'', "'\\''");
+        let bin = preparing_crowbar(&dir.0, &format!("echo '{quoted}'"));
+        let (mut svc, handle, mut log) = service(&dir.0, &root.path);
+        svc.set_crowbar_bin_for_test(bin);
+        let turn = working_turn(&mut svc, &handle, &mut log);
+        assert!(call(&mut svc, &mut log, &turn, tool, arguments).is_none());
+        let answer = answer_of_call(&mut svc, &mut log);
+        let text = answer["text"].as_str().unwrap();
+        assert!(text.contains("Lost the root helper before it answered"), "{answer}");
+        assert_eq!(text.contains("crowbar system-copy applied"), told, "{answer}");
+    }
+}
+
+#[test]
 fn nothing_is_asked_for_when_the_act_cannot_be_worked_out() {
     let refused = r#"echo '{"error":{"kind":"conflict","message":"Read its changes again."}}' >&2; exit 3"#;
     let another = r#"echo '{"kind":"command","argv":["rm","-rf","/etc"],"cwd":"/"}'"#;

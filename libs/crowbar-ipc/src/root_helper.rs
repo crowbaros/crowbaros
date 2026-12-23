@@ -39,9 +39,9 @@ mod unseen;
 
 pub use act_words::{ActRow, ActWords, AskAct, BatchWords, batch_title};
 pub use actions::{
-    ARG_CHANGES, ARG_LABEL, ARG_NAME, ARG_PACKAGES, ARG_RECORD, ARG_SYNC, ARG_ZONE, CoreCopy, PowerAct, PowerActResult,
-    RootAction, ServiceAct, ServiceActResult, Snapshot, SnapshotChange, SnapshotInventory, SoftwareResult,
-    SoftwareUpdateResult, TimeZoneChange,
+    APPLIED_ANSWER_LOST, ARG_CHANGES, ARG_LABEL, ARG_NAME, ARG_PACKAGES, ARG_RECORD, ARG_SYNC, ARG_ZONE, CoreCopy,
+    PowerAct, PowerActResult, RootAction, ServiceAct, ServiceActResult, Snapshot, SnapshotChange, SnapshotInventory,
+    SoftwareResult, SoftwareUpdateResult, TimeZoneChange,
 };
 pub use ask::{AskRefusal, ask_refusal};
 pub use exchange::{BeginError, Exchange};

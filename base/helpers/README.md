@@ -389,11 +389,13 @@ reads them too.
 
 - 1 to 16 files, each named once, with at most 32 KiB in each side and 112 KiB
   in all.
-- An absolute path below `/etc`, of at most 512 bytes, with no `.`, `..` or
+- An absolute path below `/etc`, of at most 256 bytes, with no `.`, `..` or
   empty part.
-- None of the files for accounts, sign-in, SSH or startup, those root runs or
-  loads, or CrowbarOS's own. Those are `permission-denied`. Every other refusal
-  here is `invalid-input`.
+- None on the list of files for accounts, sign-in, SSH or startup, those root
+  runs or loads, and CrowbarOS's own. Those are `permission-denied`. Every other
+  refusal here is `invalid-input`. The list knows what Base ships and some common
+  software. A program added later may run something its own settings name, and
+  then the ask, which shows every line, is what the person has to go by.
 - Permissions that let everyone read and root alone write, with no set-user-ID,
   set-group-ID or sticky bit.
 - Text whose only control characters are line breaks and tabs.
@@ -403,13 +405,13 @@ reads them too.
 
 **What the real files must be.** The helper opens `/` and then each folder from
 the one above it, never through a link. Each folder must be root's, writable by
-nobody else, and open for everyone to read. The file itself must be a regular
-file of `root:root` with one name, no extended attributes but Btrfs's own, and
-exactly the permissions and bytes in `before`. With no `before` there must be no file. All
-of this holds for every file before the ask, and again after the yes while the
+nobody else, open for everyone to read and without an access list. The file
+itself must be a regular file of `root:root` with one name, no extended
+attributes but Btrfs's own, and exactly the permissions and bytes in `before`.
+With no `before` there must be no file. All of this holds for every file before the ask, and again after the yes while the
 act lock is held. Otherwise the answer is a `conflict` that names the files,
-with the same words for one that is missing, unreadable or different. Nothing
-changes. So an act that was already applied and is sent again is a conflict.
+with the same words for one that is missing, unreadable or different, and says
+to make a new copy if the system changed. Nothing changes. So an act that was already applied and is sent again is a conflict.
 
 **What the ask shows.** One card, titled with the number of files. The first
 section lists every file, in the order of their paths, and says whether it is
@@ -444,7 +446,7 @@ files themselves, with no restart.
 **Records.** They are in `/var/lib/crowbar-root-helper/applied`, which only root
 opens, one file for each act with both sides of every file and who asked. The
 helper keeps 32 and drops the oldest for a new one, but never one that was cut
-short. If all 32 were, the next act is refused until one is undone. An undo
+short with some files changed. If all 32 were, the next act is refused until one is undone. An undo
 always has room, and never drops the record it takes back.
 `system-copy applied` lists them without any text of the files and takes no ask.
 

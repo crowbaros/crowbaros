@@ -98,7 +98,7 @@ fn shortest(old: &[&str], new: &[&str], most: usize) -> Option<Places> {
     let mut reached = vec![0_usize; 2 * middle + 1];
     let mut passed: Vec<Vec<usize>> = Vec::new();
     for steps in 0..=most {
-        passed.push(reached.clone());
+        passed.push(reached[middle - steps - 1..=middle + steps + 1].to_vec());
         for diagonal in (middle - steps..=middle + steps).step_by(2) {
             let down = goes_down(&reached, diagonal, middle, steps);
             let mut x = if down {
@@ -113,7 +113,7 @@ fn shortest(old: &[&str], new: &[&str], most: usize) -> Option<Places> {
             }
             reached[diagonal] = x;
             if x >= a.len() && y >= b.len() {
-                let (removed, added) = walk_back(&passed, middle, (a.len(), b.len()));
+                let (removed, added) = walk_back(&passed, (a.len(), b.len()));
                 let from_start = |places: Vec<usize>| places.into_iter().rev().map(|at| at + start).collect();
                 return Some((from_start(removed), from_start(added)));
             }
@@ -126,9 +126,13 @@ fn goes_down(reached: &[usize], diagonal: usize, middle: usize, steps: usize) ->
     diagonal == middle - steps || (diagonal != middle + steps && reached[diagonal - 1] < reached[diagonal + 1])
 }
 
-fn walk_back(passed: &[Vec<usize>], middle: usize, (mut x, mut y): (usize, usize)) -> Places {
+/// Goes back over `passed`, which holds for each step only the diagonals it
+/// could look at, so that keeping them costs by the lines that change and not
+/// by the length of the files.
+fn walk_back(passed: &[Vec<usize>], (mut x, mut y): (usize, usize)) -> Places {
     let (mut removed, mut added) = (Vec::new(), Vec::new());
     for (steps, reached) in passed.iter().enumerate().skip(1).rev() {
+        let middle = steps + 1;
         let diagonal = middle + x - y;
         if goes_down(reached, diagonal, middle, steps) {
             x = reached[diagonal + 1];

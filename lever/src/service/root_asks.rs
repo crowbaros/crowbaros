@@ -24,7 +24,8 @@ use crate::store::{QueuedFolder, RootAskRecord};
 use crate::sys;
 use crowbar_ipc::frames::{FrameError, FramedStream};
 use crowbar_ipc::root_helper::{
-    AskRefusal, BeginError, Exchange, MAX_REPLY_FRAME, RootAct, RootReply, RootRequest, ask_refusal,
+    APPLIED_ANSWER_LOST, AskRefusal, BeginError, Exchange, MAX_REPLY_FRAME, RootAct, RootReply, RootRequest,
+    ask_refusal,
 };
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -259,9 +260,12 @@ impl RootAskCoordinator {
 fn run_root_request(stream: UnixStream, request: &RootRequest, on_running: &mut dyn FnMut()) -> RootOutcome {
     let framed = FramedStream::from_stream(stream, MAX_REPLY_FRAME);
     let deadline = Instant::now() + HANDSHAKE_TIMEOUT;
-    let lost = |e: FrameError, output: String| RootOutcome::Failed {
-        message: format!("Lost the root helper before it answered: {e}"),
-        output,
+    let lost = |e: FrameError, output: String| {
+        let mut message = format!("Lost the root helper before it answered: {e}");
+        if request.changes_files() {
+            message = format!("{message}. {APPLIED_ANSWER_LOST}");
+        }
+        RootOutcome::Failed { message, output }
     };
     let mut exchange = match Exchange::begin(framed, request, deadline) {
         Ok(exchange) => exchange,
