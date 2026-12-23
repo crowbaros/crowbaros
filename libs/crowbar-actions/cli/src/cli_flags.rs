@@ -2,6 +2,7 @@ mod bluetooth;
 mod displays;
 mod network;
 mod record;
+mod system_copy;
 
 use super::MAX_INPUT_BYTES;
 use crowbar_actions::appearance::{TextSize, Theme, Wallpaper};
@@ -92,6 +93,8 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
         | ActionId::RecordResume
         | ActionId::RecordDiscard
         | ActionId::TimeZoneGet
+        | ActionId::SystemCopyCreate
+        | ActionId::SystemCopyList
         | ActionId::ClockStatus
         | ActionId::ZoneSuggestionsGet
         | ActionId::VendorAppsList => {
@@ -698,6 +701,9 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
             Ok(Value::Object(map))
         }
         ActionId::RecordStart => record::start_flags(flags),
+        ActionId::SystemCopyRun => system_copy::run_flags(flags),
+        ActionId::SystemCopyChanges => system_copy::changes_flags(flags),
+        ActionId::SystemCopyDiscard => system_copy::discard_flags(flags),
         ActionId::SoundSet => parse_sound_set_flags(flags),
         ActionId::BluetoothSet => bluetooth::set_flags(flags),
         ActionId::BluetoothScan => bluetooth::scan_flags(flags),

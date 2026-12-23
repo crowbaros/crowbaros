@@ -20,6 +20,24 @@ unless an allowance or YOLO mode applies.
 Base includes `git`, `gh`, `rg`, `fd`, `jq`, `curl`, `python3`, `unzip`, `zip`,
 `zstd`, `patch`, `rsync`, `tree`, `strace`, `gdb`, `lsof`, `lspci`, `lsusb` and `perf`.
 
+## Try a system change in a copy
+
+When a change as root could go wrong or you are unsure of it, you can try it
+in a disposable copy of the system first. Commands there run as root with no
+ask from Fulcrum and leave the real system unchanged. The thread's permission
+mode still applies. Use the `system_copy_*` tools or `crowbar system-copy`.
+
+A copy has no network, services, desktop or hardware, and it leaves out what
+this account cannot read. It suits configuration files, scripts and removing
+packages. It cannot download a package or show that a service runs. Success
+there does not prove that the change works on the real system.
+
+`system_copy_changes` lists what changed and why some of it could not be
+applied. It applies nothing. To make the change on the real system, use the
+named action or `run_as_root`, which asks as usual. Discard the copy when you
+no longer need it. If the answer says isolation is unavailable, nothing ran.
+Do not run the command on the real system instead without the person's word.
+
 ## External credentials
 
 Use `request_secret` for a remote SSH, sudo or disk passphrase, a pairing

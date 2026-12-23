@@ -16,7 +16,7 @@ pub(crate) use crate::mcp::ActionPermission;
 use crate::sys::{ENV_WAYLAND_DISPLAY, SpawnHarnessError, WorkerChild};
 use crate::watcher::StoreWatcher;
 use crowbar_fs::dir_watcher::Target;
-use crowbar_protocol::describe::{CatalogDescription, DESCRIPTION_SCHEMA_VERSION};
+use crowbar_protocol::describe::{ACTION_WAIT, CatalogDescription, DESCRIPTION_SCHEMA_VERSION};
 use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::io::{Read, Write};
@@ -36,7 +36,7 @@ pub(crate) const DEFAULT_CROWBAR_BIN: &str = crowbar_protocol::describe::CROWBAR
 
 const DESCRIBE_TIMEOUT: Duration = Duration::from_secs(4);
 /// Wait cap for one non-root OS action, aligned with [`IN_TURN_ROOT_WAIT`].
-const INVOKE_TIMEOUT: Duration = Duration::from_secs(170);
+const INVOKE_TIMEOUT: Duration = ACTION_WAIT;
 /// How long a thread's root action waits within its turn before parking.
 pub(crate) const IN_TURN_ROOT_WAIT: Duration = Duration::from_secs(170);
 const _: () = assert!(INVOKE_TIMEOUT.as_secs() == IN_TURN_ROOT_WAIT.as_secs());

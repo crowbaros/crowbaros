@@ -76,6 +76,21 @@ pub fn xdg_config_dir() -> io::Result<PathBuf> {
         })
 }
 
+/// Resolve `$XDG_STATE_HOME/crowbaros`, or `$HOME/.local/state/crowbaros`
+/// when `$XDG_STATE_HOME` is unset or relative.
+pub fn crowbar_state_dir() -> io::Result<PathBuf> {
+    let absolute = |name| env::var_os(name).map(PathBuf::from).filter(|p| p.is_absolute());
+    absolute("XDG_STATE_HOME")
+        .or_else(|| absolute("HOME").map(|home| home.join(".local/state")))
+        .map(|state| state.join("crowbaros"))
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                "Cannot determine state directory (HOME/XDG_STATE_HOME unset).",
+            )
+        })
+}
+
 /// Resolve `<xdg_config_dir>/crowbaros`.
 pub fn crowbar_config_dir() -> io::Result<PathBuf> {
     Ok(xdg_config_dir()?.join("crowbaros"))

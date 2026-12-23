@@ -828,6 +828,57 @@ that takes no other program's word for who is asking.
 - **Nothing a vendor ships is installed as root.** The vendor-app installer
   runs as the person, and a recipe's root acts go to the root helper behind
   one ask. Only the programs that install link the installer.
+- **Acting as root in a copy of the system is no act as root.** It needs no
+  ask because it has no more authority than the person's account. The copy is
+  a tree of files that account owns, and a command in it is user 0 only of a
+  user namespace that maps to the account. No part of it runs as the
+  machine's root, and the root helper takes no part. The `system-copy` actions
+  in `crowbar-actions` make, use, compare and discard a copy
+  ([what they do](../libs/crowbar-actions/README.md#copies-of-the-system)).
+  They hold to this:
+  - The copy shares the system's disk blocks. A disk that cannot do that is
+    refused, and nothing falls back to a full copy.
+  - `bwrap` gives the command its own user, mount, process, network, IPC, host
+    name and control group namespaces, and no way to make another user
+    namespace. Its options are fixed. `--unshare-all` is never one of them,
+    since it can carry on with no user namespace.
+  - The action checks from outside that the process is in those namespaces,
+    with the copy as its root, before the command may start. If any part is
+    missing, nothing runs and the answer says that isolation is unavailable.
+  - The command sees no home, no socket of the desktop and no network. A
+    network would let it reach services on this machine, and abstract sockets
+    on it, as the person's account.
+  - A crash in the copy leaves no core. The kernel would give it to
+    `crowbar-keep-core`, which runs as the machine's root outside the copy. It
+    does not when the core limit is exactly 1, so the action holds the command
+    and all it starts to that before the command may start.
+  - A system call filter refuses what no namespace holds back: the keys of the
+    person's session, sockets that are not Unix, IP or netlink ones,
+    `io_uring`, Btrfs's own requests, `bpf`, `perf_event_open`,
+    `userfaultfd` and another core limit. It also refuses the calls with which
+    a program that has no capability makes the kernel load a module: a type or
+    protocol of socket other than Unix's own, TCP, UDP, ICMP and route
+    netlink, a request for a bridge or a VLAN, another line discipline for a
+    terminal, and the TCP options for TLS and for authentication keys. The
+    filter is for x86_64, the only architecture Base has. On another, nothing
+    runs.
+  - It changes no file or setting of the real system. Bringing changes there is
+    an act as root like any other. One mark on the running kernel is known to
+    be left. As any program of the person's can, it can ask over route netlink
+    for a kind of traffic classifier, and the kernel then loads its own module
+    for it (`net-cls-*`), which stays until the machine restarts. Base's
+    Linux loads none for a program in a format it does not know. Linux before
+    6.14 did.
+
+  A copy does not hold what the account cannot read, such as password hashes
+  and saved Wi-Fi networks, nor home folders, logs, `/boot` and what `/run`
+  and `/tmp` hold. It has no services, desktop or hardware. No file in it can
+  belong to an account other than root, and it keeps no access lists or file
+  capabilities. A change that works there can still fail on the real system.
+
+  The command runs on the real kernel. It sees that kernel's version and
+  settings, and the whole machine's memory and load, in `/proc`. Isolation
+  cannot give back the time, processor use and disk space a command takes.
 
 ### Which thread is asking
 
@@ -1100,12 +1151,19 @@ The group of the person's buses has a cost for the person. An app of theirs
 that the session bus starts, as it does for a launcher entry with
 `DBusActivatable=true`, or that the portal opens for a link or a file, is not
 taken for the person either, nor is what it starts. In such a terminal `crowbar
-record`, previewing or applying a theme with `crowbar theme`, `crowbar viewer
-jump` to their own windows and a look into a Viewer offer are refused, `crowbar
-time-zone set` asks first, and no act as root takes the password in place of the
+record`, `crowbar system-copy`, previewing or applying a theme with `crowbar
+theme`, `crowbar viewer jump` to their own windows and a look into a Viewer
+offer are refused, `crowbar time-zone set` asks first, and no act as root takes the password in place of the
 ask. Super+Print, the shell and Foot, the terminal Base ships, are not
 affected. Nor is any app that the launcher service starts by its command, unless
 it hands its windows to a process that a bus started, as GNOME Terminal does.
+
+A [copy of the system](#an-act-as-root) is separated from the real one, and
+only while a command runs in it. Its files, its record of the system it was
+made from and the name of the thread that made it belong to the person's
+account, so any program of theirs can change them from outside. What
+`system-copy changes` reports is therefore no proof for an act as root, which
+has to compare with the real files itself.
 
 PipeWire is another place where nothing is separated. It serves every program
 of the person's account, so a harness whose own sandbox leaves it open can

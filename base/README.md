@@ -420,7 +420,15 @@ program of the person's and a service as root,
 each sent `SIGABRT`, leave a core dump only root reads and the `socklog` group, the person among it, lists,
 with a line in the system's log, that over SSH the person takes a core with
 their password at the terminal, the act naming the core, its program, where
-the copy goes, and what a core holds, and gets a whole copy their account alone may read, and that the kernel
+the copy goes, and what a core holds, and gets a whole copy their account alone may read, that the
+person, with no ask and no password, makes a copy of the system without what
+they cannot read, acts as root in it, sees a failed command's own exit status
+and both sides of what changed, removes a package from the copy alone, has a
+program crash in it with no core kept, has every process in it end when
+`crowbar` is stopped or killed, has nothing run where there are no user
+namespaces, and discards it with the real files as they were and nothing left
+behind
+(`checks/system_copy_check.sh`), and that the kernel
 logged nothing critical. Then it forces a kernel panic (`echo c >
 /proc/sysrq-trigger`), waits for the guest to restart and come back to a login
 prompt, and checks that the boot after it kept the panic's records and freed

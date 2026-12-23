@@ -217,6 +217,7 @@ jobs:
       cache-key: ${{ steps.cache.outputs.cache-primary-key }}
     env:
       CROWBAR_HOST_BUS_TESTS: "1"
+      CROWBAR_ISOLATION_TESTS: "1"
       RUST_PACKAGES_ALL: "crowbar-actions crowbar-agent crowbar-calc crowbar-cli crowbar-fs crowbar-helpers crowbar-ipc crowbar-launcher crowbar-lever crowbar-markup crowbar-notify crowbar-person crowbar-portal crowbar-protocol crowbar-recorder crowbar-spelling crowbar-theme crowbar-transfer crowbar-transfer-service crowbar-vendor-apps crowbar-vendor-updates crowbar-zone-suggestions xtask"
     steps:
       - name: Checkout
@@ -293,6 +294,13 @@ jobs:
           else
             echo "packages=$AFFECTED" >> "$GITHUB_OUTPUT"
           fi
+
+      - name: Let tests isolate a system copy
+        if: matrix.suite == 'Crates'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
 
       - name: Lint
         if: matrix.suite == 'Crates'

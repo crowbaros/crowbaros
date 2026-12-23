@@ -1291,7 +1291,10 @@ ACP today:
   [how harnesses find OS actions](#how-harnesses-find-os-actions). An
   action that changes the system as root (`mutates` and `needs_root`, such as
   `software_install`) is not run through `crowbar`: it is a thread's act as
-  root, below. Because Lever's own service process runs
+  root, below. A command in a copy of the system (`system_copy_run`) is not
+  one: it `mutates` and needs no root, so it runs through `crowbar` in the
+  thread's control group, follows the thread's mode, raises no root ask and is
+  never sent again after Lever restarts. Because Lever's own service process runs
   in `<cgroup-dir>/lever` rather than inside a thread's control group, Lever
   passes the calling thread's ID to every `crowbar` tool invocation in two ways
   so the root helper

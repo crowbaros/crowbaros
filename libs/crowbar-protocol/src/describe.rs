@@ -8,6 +8,11 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::time::Duration;
+
+/// How long Lever waits for an action that needs no root before it ends the
+/// `crowbar` command.
+pub const ACTION_WAIT: Duration = Duration::from_secs(170);
 
 /// Where Base installs the `crowbar` command, whose `describe` prints this
 /// catalog and whose actions the catalog names.

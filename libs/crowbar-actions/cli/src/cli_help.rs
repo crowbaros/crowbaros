@@ -287,6 +287,25 @@ pub(crate) fn action_help(id: ActionId) -> String {
         | ActionId::RecordDiscard => {
             format!("Usage: crowbar record {} [--json]\n\n{}\n", id.act(), desc.description)
         }
+        ActionId::SystemCopyCreate | ActionId::SystemCopyList => {
+            format!(
+                "Usage: crowbar system-copy {} [--json]\n\n{}\n",
+                id.act(),
+                desc.description
+            )
+        }
+        ActionId::SystemCopyRun => format!(
+            "Usage: crowbar system-copy run <id> [--cwd <folder>] [--timeout-seconds <1..150>] [--json] -- <program> [<argument>...]\n       crowbar system-copy run --input <json|-> [--json]\n\n{}\n",
+            desc.description
+        ),
+        ActionId::SystemCopyChanges => format!(
+            "Usage: crowbar system-copy changes <id> [--from <number>] [--json] [--input <json|->]\n\n{}\n",
+            desc.description
+        ),
+        ActionId::SystemCopyDiscard => format!(
+            "Usage: crowbar system-copy discard <id> [--json] [--input <json|->]\n\n{}\n",
+            desc.description
+        ),
         ActionId::TimeZoneGet => format!("Usage: crowbar time-zone get [--json]\n\n{}\n", desc.description),
         ActionId::TimeZoneList => format!(
             "Usage: crowbar time-zone list [<search>] [--json] [--input <json|->]\n\n{}\n",

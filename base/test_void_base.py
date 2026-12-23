@@ -5130,6 +5130,44 @@ class VendorAppsChecks(unittest.TestCase):
         self.assertFalse(ok(''))
 
 
+class SystemCopyChecks(unittest.TestCase):
+    NAME = 'the person acts as root in a copy of the system and the real one stays as it was'
+    DIGEST = 'ab' * 32
+
+    def sample(self, **overrides):
+        lines = dict(boot_checks.SYSTEM_COPY_LINES, holds='68051', unreadable='14',
+                     digest=f'{self.DIGEST} {self.DIGEST}')
+        lines.update({name.replace('_', '-'): value for name, value in overrides.items()})
+        return ''.join(f'{name} {value}\n' for name, value in lines.items())
+
+    def test_the_check_runs_as_the_person_and_is_the_script(self):
+        [(command, ok, as_person)] = [(command, ok, as_person) for name, command, ok, *as_person
+                                      in boot_checks.CHECKS if name == self.NAME]
+        self.assertEqual(command, (rootfs.HERE / 'checks/system_copy_check.sh').read_text())
+        self.assertEqual(as_person, ['person'])
+        self.assertTrue(ok(self.sample()))
+        self.assertNotIn('sudo', command)
+
+    def test_every_line_the_script_prints_is_held(self):
+        script = (rootfs.HERE / 'checks/system_copy_check.sh').read_text()
+        printed = set(re.findall(r'^ *echo "([a-z-]+)[ $]', script, re.M))
+        printed |= set(re.findall(r'^print\("([a-z]+)"', script, re.M))
+        printed = printed - {'stopped-'} | {'stopped-TERM', 'stopped-KILL'}
+        held = {line.split(' ', 1)[0] for line in self.sample().splitlines()}
+        self.assertEqual(printed, held)
+
+    def test_it_fails_when_any_line_is_wrong_missing_or_said_twice(self):
+        good = self.sample()
+        self.assertFalse(boot_checks.a_system_copy_leaves_the_system_alone(''))
+        for line in good.splitlines(keepends=True):
+            name = line.split(' ', 1)[0]
+            for bad in (good.replace(line, ''), good.replace(line, f'{name} wrong\n'), good + line):
+                self.assertFalse(boot_checks.a_system_copy_leaves_the_system_alone(bad), bad)
+        for bad in ({'digest': f'{self.DIGEST} {"cd" * 32}'}, {'digest': 'None None'},
+                    {'holds': '0'}, {'unreadable': '0'}, {'same': 'no'}, {'left': '1'}):
+            self.assertFalse(boot_checks.a_system_copy_leaves_the_system_alone(self.sample(**bad)), bad)
+
+
 class RootHelperPasswordChecks(unittest.TestCase):
     """Over SSH the person's own act as root takes their password at the
     terminal: the boot check drives `crowbar` as the person over
@@ -5505,6 +5543,46 @@ class CrowbarActionsChecks(unittest.TestCase):
     GOOD_CATALOG = {
         'schema_version': 1,
         'actions': [
+            {
+                'thing': 'system-copy',
+                'act': 'create',
+                'mutates': True,
+                'needs_root': False,
+                'input_schema': {'type': 'object'},
+                'output_schema': {'type': 'object'},
+            },
+            {
+                'thing': 'system-copy',
+                'act': 'list',
+                'mutates': False,
+                'needs_root': False,
+                'input_schema': {'type': 'object'},
+                'output_schema': {'type': 'object'},
+            },
+            {
+                'thing': 'system-copy',
+                'act': 'run',
+                'mutates': True,
+                'needs_root': False,
+                'input_schema': {'type': 'object'},
+                'output_schema': {'type': 'object'},
+            },
+            {
+                'thing': 'system-copy',
+                'act': 'changes',
+                'mutates': False,
+                'needs_root': False,
+                'input_schema': {'type': 'object'},
+                'output_schema': {'type': 'object'},
+            },
+            {
+                'thing': 'system-copy',
+                'act': 'discard',
+                'mutates': True,
+                'needs_root': False,
+                'input_schema': {'type': 'object'},
+                'output_schema': {'type': 'object'},
+            },
             {
                 'thing': 'appearance',
                 'act': 'get',

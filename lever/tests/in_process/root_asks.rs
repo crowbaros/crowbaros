@@ -362,6 +362,50 @@ fn an_act_that_waits_past_the_turn_is_parked_and_its_answer_starts_the_next_turn
 }
 
 #[test]
+fn a_command_in_a_system_copy_reaches_no_ask_and_is_never_run_again_after_a_restart() {
+    let dir = TempDir::new();
+    let runs = dir.0.join("runs");
+    let bin = dir.0.join("crowbar");
+    let catalog = json!({ "schema_version": 1, "actions": [{
+        "thing": "system-copy", "act": "run", "summary": "Run a command as root inside a system copy.",
+        "mutates": true, "needs_root": false, "input_schema": { "type": "object" }
+    }] });
+    let script = format!(
+        "#!/bin/sh\nif [ \"$1\" = describe ]; then echo '{catalog}'; exit; fi\n\
+         echo \"$1 $2 $CROWBAR_THREAD_ID\" >> '{}'\nexec sleep 30\n",
+        runs.display()
+    );
+    std::fs::write(&bin, script).unwrap();
+    std::fs::set_permissions(&bin, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let ran = || std::fs::read_to_string(&runs).unwrap_or_default();
+    let root = FakeRootHelper::always_yes(&dir.0.join("root.sock"));
+    let thread = {
+        let (mut svc, handle, mut log) = service(&dir.0, &root.path);
+        svc.set_crowbar_bin_for_test(bin.clone());
+        let turn = working_turn(&mut svc, &handle, &mut log);
+        let arguments = json!({ "id": "c-00000000", "argv": ["true"] });
+        assert!(call(&mut svc, &mut log, &turn, "system_copy_run", arguments).is_none());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while ran().is_empty() {
+            assert!(Instant::now() < deadline, "the command never ran");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        turn.thread
+    };
+    let once = format!("system-copy run {thread}\n");
+    assert_eq!(ran(), once);
+    assert_eq!(kept_root_asks(&dir.0), 0);
+    let (mut svc, _handle, mut log) = service(&dir.0, &root.path);
+    svc.set_crowbar_bin_for_test(bin);
+    for _ in 0..20 {
+        svc.on_wake(&mut log);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(ran(), once);
+    assert!(root.requests().is_empty());
+}
+
+#[test]
 fn a_parked_act_is_sent_again_when_lever_restarts() {
     let dir = TempDir::new();
     let first_root = dir.0.join("root-1.sock");
