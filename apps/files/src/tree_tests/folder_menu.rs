@@ -5,7 +5,7 @@ use crate::{
     fs_model::SortField,
     state::ViewMode,
 };
-use crowbar_ui::{UiPalette, assert_window_tree, crowbar_theme::typography::TextSize};
+use crowbar_ui::{UiPalette, assert_window_tree, crowbar_theme::typography::TextSize, quote::QuoteRequest};
 use gpui::{ClipboardItem, Modifiers, MouseButton, Pixels, Point, TestAppContext, VisualTestContext, point, px, size};
 use std::path::PathBuf;
 
@@ -204,7 +204,13 @@ fn actions_apply_to_the_clicked_panes_folder_and_not_to_the_selected_item(cx: &m
     let (dir, left, right) = two_folders();
     let (app, win) = browser(cx, dir.path());
     let launcher = MockLauncher::ok();
-    app.update(win, |app, _| app.controller.set_launcher(launcher.clone()));
+    app.update(win, |app, _| {
+        app.controller.set_launcher(launcher.clone());
+        app.open_quote = |app, quote, _| {
+            let QuoteRequest::Submit { text, .. } = quote.unwrap();
+            app.controller.status = text;
+        };
+    });
     open(&app, win, Location::Directory(left.clone()));
     win.simulate_keystrokes("ctrl-alt-n");
     win.run_until_parked();
@@ -221,6 +227,9 @@ fn actions_apply_to_the_clicked_panes_folder_and_not_to_the_selected_item(cx: &m
         act(win, at[pane], "Open terminal here");
         assert_eq!(launcher.calls().last(), Some(&LaunchCall::Terminal(folder.clone())));
         assert_eq!(selected_name(&app, win), (pane, "Inside".to_owned()));
+        act(win, at[pane], "Ask Agent");
+        let asked = app.read_with(win, |app, _| app.controller.status.clone());
+        assert_eq!(asked.as_deref(), folder.to_str());
         act(win, at[pane], "New folder");
         let prompt = assert_window_tree(win);
         assert!(prompt.assert_visible(Role::TextInput, "New folder name").focused);
@@ -237,7 +246,7 @@ fn actions_apply_to_the_clicked_panes_folder_and_not_to_the_selected_item(cx: &m
 #[gpui::test]
 fn paste_is_offered_only_while_the_clipboard_holds_files(cx: &mut TestAppContext) {
     let dir = numbered(2);
-    let (_, win) = browser(cx, dir.path());
+    let (app, win) = browser(cx, dir.path());
     let at = point(px(400.), px(500.));
     let offered = |win: &mut VisualTestContext| {
         press(win, MouseButton::Right, at);
@@ -251,6 +260,11 @@ fn paste_is_offered_only_while_the_clipboard_holds_files(cx: &mut TestAppContext
     for take in ["ctrl-c", "ctrl-x"] {
         win.simulate_keystrokes(take);
         assert!(offered(win), "{take}");
+        press(win, MouseButton::Right, at);
+        choose(win, "Paste");
+        assert!(!menu_is_open(win), "{take}");
+        let said = app.update(win, |app, _| app.controller.error.take());
+        assert_eq!(said.as_deref(), Some("The clipboard contains no files."), "{take}");
         win.simulate_keystrokes("ctrl-alt-c");
         assert!(!offered(win), "a path as text");
     }

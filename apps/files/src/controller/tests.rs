@@ -1449,8 +1449,10 @@ fn a_files_quote_names_the_selected_paths_without_opening_or_copying_content() {
 }
 
 #[test]
-fn pasting_a_dismissed_cut_says_why_nothing_moved() {
+fn pasting_a_finished_or_dismissed_cut_says_why_nothing_moved() {
     let dir = temp_dir();
+    let dest = dir.path().join("dest");
+    fs::create_dir(&dest).unwrap();
     fs::write(dir.path().join("notes.txt"), "Text").unwrap();
     let (mut ctrl, init, _) = FilesController::new(
         dir.path().to_owned(),
@@ -1459,11 +1461,23 @@ fn pasting_a_dismissed_cut_says_why_nothing_moved() {
         MockLauncher::ok(),
     );
     assert!(ctrl.apply_initial_open(init.run()).0);
+    ctrl.pane_mut().selected = ctrl.pane().entries.iter().position(|e| e.name == "notes.txt");
+    let refused = |ctrl: &mut FilesController| {
+        assert!(ctrl.start_paste(0).is_none());
+        assert_eq!(
+            ctrl.error.as_deref(),
+            Some("These files are no longer cut. Cut them again to move them.")
+        );
+    };
     assert!(ctrl.cut_selected());
     ctrl.dismiss_notice();
-    assert!(ctrl.start_paste(0).is_none());
-    assert_eq!(
-        ctrl.error.as_deref(),
-        Some("The cut was dismissed. Cut the files again to paste them.")
-    );
+    refused(&mut ctrl);
+    assert!(ctrl.cut_selected());
+    let nav = ctrl.navigate_active(Location::Directory(dest.clone()), None);
+    ctrl.apply_pane_load(nav.run());
+    let paste = ctrl.start_paste(0).unwrap();
+    let reload = ctrl.apply_mutation_result(paste.run()).unwrap();
+    drain_reload(&mut ctrl, reload);
+    assert!(dest.join("notes.txt").exists());
+    refused(&mut ctrl);
 }

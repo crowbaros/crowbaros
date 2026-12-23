@@ -681,7 +681,7 @@ impl FilesController {
 
     pub(crate) fn start_paste(&mut self, revision: u64) -> Option<MutationJob> {
         let Some(op) = self.clipboard.first().map(|clip| clip.op) else {
-            self.error = Some("The cut was dismissed. Cut the files again to paste them.".into());
+            self.error = Some("These files are no longer cut. Cut them again to move them.".into());
             return None;
         };
         if self.active_operation.is_some() {

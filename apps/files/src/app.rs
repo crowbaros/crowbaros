@@ -65,6 +65,7 @@ pub(crate) struct FilesApp {
     pending_sidebar: Option<SidebarLoadJob>,
     pane_loads: PaneLoadQueue<PaneLoadJob>,
     quick_preview_loads: PaneLoadQueue<QuickPreviewJob>,
+    pub(crate) open_quote: fn(&mut Self, Result<QuoteRequest, String>, &mut Context<Self>),
 }
 
 impl FilesApp {
@@ -138,6 +139,7 @@ impl FilesApp {
             pending_sidebar: None,
             pane_loads: PaneLoadQueue::default(),
             quick_preview_loads: PaneLoadQueue::default(),
+            open_quote: Self::open_quote_in_drawer,
         };
         app.sync_title(window);
         // Enqueue initial_job before sidebar_job so a hung mount in drive discovery cannot delay opening.
@@ -741,6 +743,10 @@ impl FilesApp {
 
     fn submit_quote(&mut self, quote: Result<QuoteRequest, String>, cx: &mut Context<Self>) {
         self.dismiss_overlay(cx);
+        (self.open_quote)(self, quote, cx);
+    }
+
+    fn open_quote_in_drawer(&mut self, quote: Result<QuoteRequest, String>, cx: &mut Context<Self>) {
         crowbar_ui::quote::open(quote, cx, |app, error| {
             app.controller.status = None;
             app.controller.error = Some(error);
