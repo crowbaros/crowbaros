@@ -90,6 +90,7 @@ fn is_change(message: &Message) -> bool {
 
 /// Answers a burst once it has been quiet for `settle`, or after `max_wait`
 /// when it does not stop. A ping that comes during `changed` starts the next.
+/// Once the watch has ended, a burst still settling is left unanswered.
 fn coalesce(pings: &Receiver<()>, settle: Duration, max_wait: Duration, mut changed: impl FnMut() -> bool) {
     while pings.recv().is_ok() {
         let start = Instant::now();
@@ -100,7 +101,8 @@ fn coalesce(pings: &Receiver<()>, settle: Duration, max_wait: Duration, mut chan
             }
             match pings.recv_timeout(settle.min(left)) {
                 Ok(()) => {}
-                Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => break,
+                Err(RecvTimeoutError::Timeout) => break,
+                Err(RecvTimeoutError::Disconnected) => return,
             }
         }
         if !changed() {
@@ -151,16 +153,23 @@ mod tests {
         let (ping, pings) = mpsc::channel();
         ping.send(()).unwrap();
         ping.send(()).unwrap();
-        let mut ping = Some(ping);
         let mut answers = 0;
         coalesce(&pings, Duration::ZERO, Duration::MAX, || {
             answers += 1;
-            if let Some(ping) = ping.take() {
-                ping.send(()).unwrap();
-            }
-            true
+            ping.send(()).unwrap();
+            answers < 2
         });
         assert_eq!(answers, 2);
+    }
+
+    #[test]
+    fn a_burst_cut_short_by_the_end_of_the_watch_is_not_answered() {
+        let (ping, pings) = mpsc::channel();
+        ping.send(()).unwrap();
+        drop(ping);
+        coalesce(&pings, Duration::MAX, Duration::MAX, || {
+            panic!("answered after the watch ended")
+        });
     }
 
     #[test]
