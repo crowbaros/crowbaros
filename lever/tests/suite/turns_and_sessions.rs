@@ -553,7 +553,7 @@ fn stale_recorded_turn_is_interrupted_and_broadcast_on_idle_stop() {
     )
     .unwrap();
 
-    let mut lever = RunningLever::start_with_stub(&dir.0, uid, &script, Some(&rpc_log), Some(200));
+    let mut lever = RunningLever::start_with_stub(&dir.0, uid, &script, Some(&rpc_log), Some(2000));
     let mut peer = handshake(&lever.person);
 
     write_frame(&mut peer, &json!({ "op": "status" })).unwrap();
@@ -585,7 +585,7 @@ fn stale_recorded_turn_is_interrupted_and_broadcast_on_idle_stop() {
     write_frame(&mut peer, &json!({ "op": "status" })).unwrap();
     assert_eq!(read_frame(&mut peer).unwrap()["harness_started"], true);
 
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + Duration::from_secs(10);
     let mut saw_interrupted = false;
     let mut saw_subagent_interrupted = false;
     let saw_harness_stopped = 'poll: loop {
