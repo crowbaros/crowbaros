@@ -551,16 +551,17 @@ impl AgentSurface {
         self.scroll.closing.as_ref()
     }
 
-    fn follow_closing_notice(&mut self, shown: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
+    fn follow_closing_notice(&mut self, shown: Option<(&str, &str)>, window: &mut Window, cx: &mut Context<Self>) {
         let last = self.scroll.closing.as_ref();
-        if last.map(|notice| notice.thread.as_str()) == shown {
+        if last.map(|notice| (notice.thread.as_str(), notice.revision.as_str())) == shown {
             return;
         }
         let focused = last
             .filter(|notice| notice.panel.contains_focused(window, cx))
             .and_then(|_| window.focused(cx));
-        self.scroll.closing = shown.map(|thread| focus::ClosingNotice {
+        self.scroll.closing = shown.map(|(thread, revision)| focus::ClosingNotice {
             thread: thread.to_owned(),
+            revision: revision.to_owned(),
             since: cx.background_executor().now(),
             panel: cx.focus_handle(),
         });
@@ -575,9 +576,10 @@ impl AgentSurface {
     }
 
     fn ends_windows_too_soon(&self, action: &ThreadAction, cx: &App) -> bool {
-        matches!(action, ThreadAction::AnswerClosing { thread, end: true }
+        matches!(action, ThreadAction::AnswerClosing { thread, revision, end: true }
         if self.closing_notice_shown().is_none_or(|notice| {
             notice.thread != *thread
+                || notice.revision != *revision
                 || cx.background_executor().now().saturating_duration_since(notice.since) < END_WINDOWS_DWELL
         }))
     }

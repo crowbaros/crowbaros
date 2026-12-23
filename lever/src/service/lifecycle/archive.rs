@@ -1,6 +1,4 @@
-use super::{
-    Broadcast, End, ErrorCode, Log, OpenWindows, RequestOutcome, Service, WireEvent, WireReply, error_outcome,
-};
+use super::{Broadcast, End, ErrorCode, Log, RequestOutcome, Service, WireEvent, WireReply, error_outcome};
 use crate::project::ProjectError;
 use crate::service::closing::window_names;
 use crate::service::projects::saved;
@@ -135,7 +133,6 @@ impl Service {
         project: &str,
         revision: &str,
         request: Option<String>,
-        windows: OpenWindows,
         log: &mut Log,
     ) -> RequestOutcome {
         let review = match self.archive_review(project) {
@@ -153,7 +150,7 @@ impl Service {
             revision: revision.into(),
             request: request.clone(),
         };
-        if let Some(waits) = self.wait_for_windows(peer, end, members(&review.scope), windows, log) {
+        if let Some(waits) = self.wait_for_windows(peer, end, members(&review.scope), log) {
             return waits;
         }
         let stop = match self.record().archive_project(&review.scope) {

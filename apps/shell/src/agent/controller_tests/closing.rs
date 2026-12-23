@@ -5,6 +5,7 @@ use serde_json::json;
 
 fn closing(project: Option<&str>) -> Option<Box<WindowsClosing>> {
     Some(Box::new(WindowsClosing {
+        revision: "r1".into(),
         end: ThreadEnding::Archive,
         project: project.map(str::to_owned),
         windows: vec!["Editor — notes.txt".into()],
@@ -31,6 +32,14 @@ fn archived() -> AgentEvent {
         deleted: false,
         warning: None,
         announced: false,
+    }
+}
+
+fn answer(revision: &str, end: bool) -> ThreadAction {
+    ThreadAction::AnswerClosing {
+        thread: "t-1".into(),
+        revision: revision.into(),
+        end,
     }
 }
 
@@ -77,14 +86,12 @@ fn an_answer_goes_to_lever_and_a_kept_thread_is_as_it_was() {
         let mut ctrl = controller_with_two_threads();
         act(&mut ctrl, ThreadAction::Archive);
         ctrl.handle_event(changes(closing(None)));
-        let answer = ThreadAction::AnswerClosing {
-            thread: "t-1".into(),
-            end,
-        };
+        let answer = answer("r1", end);
         let effects = act(&mut ctrl, answer.clone());
         assert!(has_command(
             &effects,
-            |cmd| matches!(cmd, AgentCommand::AnswerClosing { thread, end: sent } if thread == "t-1" && *sent == end)
+            |cmd| matches!(cmd, AgentCommand::AnswerClosing { thread, revision, end: sent }
+                if thread == "t-1" && revision == "r1" && *sent == end)
         ));
         assert!(effects.iter().any(|effect| matches!(effect, AgentEffect::Focus(_))));
         assert_eq!(ctrl.state().is_busy(), end);
@@ -101,14 +108,29 @@ fn an_answer_goes_to_lever_and_a_kept_thread_is_as_it_was() {
 }
 
 #[test]
+fn an_answer_to_what_is_no_longer_shown_is_not_sent_and_holds_nothing_up() {
+    let mut ctrl = controller_with_two_threads();
+    ctrl.handle_event(changes(closing(None)));
+    act(&mut ctrl, answer("r1", true));
+    assert!(ctrl.state().is_busy());
+    let mut newer = closing(None).unwrap();
+    newer.revision = "r2".into();
+    ctrl.handle_event(changes(Some(newer)));
+    assert!(!ctrl.state().is_busy(), "Lever shows the thread as it waits now");
+    assert!(!has_command(&act(&mut ctrl, answer("r1", true)), |_| true));
+    assert!(!ctrl.state().is_busy());
+    assert!(
+        has_command(&act(&mut ctrl, answer("r1", false)), |_| true),
+        "keeping loses nothing"
+    );
+    assert!(has_command(&act(&mut ctrl, answer("r2", true)), |_| true));
+}
+
+#[test]
 fn ending_the_windows_of_a_project_does_not_hold_up_the_thread_in_front() {
     let mut ctrl = controller_with_two_threads();
     ctrl.handle_event(changes(closing(Some("one"))));
-    let answer = ThreadAction::AnswerClosing {
-        thread: "t-1".into(),
-        end: true,
-    };
-    let effects = act(&mut ctrl, answer);
+    let effects = act(&mut ctrl, answer("r1", true));
     assert!(has_command(&effects, |cmd| matches!(
         cmd,
         AgentCommand::AnswerClosing { end: true, .. }
@@ -164,8 +186,8 @@ enum Ends {
 
 const ENDS: [Ends; 3] = [Ends::Archived, Ends::Kept, Ends::Refused];
 
-fn ends(ctrl: &mut AgentController, how: Ends, project: &str, request: &str) {
-    let request = Some(request.to_owned());
+fn ends(ctrl: &mut AgentController, how: Ends, project: &str, request: Option<&str>) {
+    let request = request.map(str::to_owned);
     ctrl.handle_event(match how {
         Ends::Archived => AgentEvent::ProjectArchived {
             project: project.into(),
@@ -175,6 +197,11 @@ fn ends(ctrl: &mut AgentController, how: Ends, project: &str, request: &str) {
         Ends::Kept => AgentEvent::Kept {
             thread: "t-1".into(),
             request,
+        },
+        Ends::Refused if request.is_none() => AgentEvent::EndRefused {
+            thread: "t-1".into(),
+            code: "project-error".into(),
+            message: "Work in this project changed.".into(),
         },
         Ends::Refused => AgentEvent::Error {
             code: "project-error".into(),
@@ -208,7 +235,7 @@ fn a_project_that_waits_leaves_its_review_and_its_reply_still_counts() {
         ctrl.handle_event(changes(closing(Some("one"))));
         assert!(!ctrl.project().saving && !ctrl.project_form_open());
         assert!(ctrl.project().archive_request.is_none());
-        ends(&mut ctrl, how, "one", &request);
+        ends(&mut ctrl, how, "one", Some(&request));
         says(&ctrl, how);
     }
 }
@@ -227,12 +254,53 @@ fn a_project_that_waits_leaves_the_review_of_another_alone() {
             }
             ctrl.handle_event(changes(closing(Some("one"))));
             assert_eq!(ctrl.project().saving, confirmed, "another request is still running");
-            ends(&mut ctrl, how, "one", &request);
+            ends(&mut ctrl, how, "one", Some(&request));
             assert_eq!(ctrl.project().saving, confirmed);
             assert!(ctrl.project().error.is_none());
             assert!(matches!(&ctrl.project().panel,
                 ProjectPanel::ReviewArchive { project, preview: Some(_), .. } if project == "two"));
             says(&ctrl, how);
+        }
+    }
+}
+
+#[test]
+fn a_project_kept_while_it_is_still_reviewed_can_be_archived_from_the_same_review() {
+    let mut ctrl = with_projects();
+    let request = confirm(&mut ctrl, "one");
+    ends(&mut ctrl, Ends::Kept, "one", Some(&request));
+    assert!(!ctrl.project().saving && ctrl.project().archive_request.is_none());
+    assert!(ctrl.project().error.is_none());
+    assert!(matches!(&ctrl.project().panel,
+        ProjectPanel::ReviewArchive { project, preview: Some(_), .. } if project == "one"));
+    let again = ThreadAction::ConfirmProjectArchive {
+        project: "one".into(),
+        revision: "r1".into(),
+    };
+    assert!(has_command(&act(&mut ctrl, again), |cmd| matches!(
+        cmd,
+        AgentCommand::ArchiveProject { .. }
+    )));
+}
+
+#[test]
+fn an_answer_for_a_request_the_drawer_does_not_know_still_says_how_it_ended() {
+    for how in ENDS {
+        for reviewing in [true, false] {
+            let mut ctrl = with_projects();
+            if reviewing {
+                review(&mut ctrl, "two");
+            }
+            ctrl.handle_event(changes(closing(Some("one"))));
+            act(&mut ctrl, answer("r1", true));
+            ends(&mut ctrl, how, "one", None);
+            says(&ctrl, how);
+            assert_eq!(
+                ctrl.project_form_open(),
+                reviewing,
+                "the review of another project stays"
+            );
+            assert!(ctrl.project().error.is_none());
         }
     }
 }

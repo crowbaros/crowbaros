@@ -902,26 +902,22 @@ impl AgentController {
                 self.end_thread(thread, true, effects);
             }
             ThreadAction::ArchiveThread(thread) => self.end_thread(thread, false, effects),
-            ThreadAction::AnswerClosing { thread, end } => {
-                if !self.state.connected() {
+            ThreadAction::AnswerClosing { thread, revision, end } => {
+                let row = self.state.threads().iter().find(|row| row.thread == thread);
+                let Some(closing) = row
+                    .and_then(|row| row.closing.as_ref())
+                    .filter(|closing| self.state.connected() && (!end || closing.revision == revision))
+                else {
                     return false;
-                }
-                let ends_front = end
-                    && self.state.thread() == Some(thread.as_str())
-                    && self
-                        .state
-                        .threads()
-                        .iter()
-                        .filter(|row| row.thread == thread)
-                        .filter_map(|row| row.closing.as_ref())
-                        .all(|closing| closing.project.is_none());
-                if ends_front {
+                };
+                if end && closing.project.is_none() && self.state.thread() == Some(thread.as_str()) {
                     self.state.begin_loading();
                 } else {
                     self.state.clear_error();
                 }
                 effects.push(AgentEffect::SendLeverCommand(AgentCommand::AnswerClosing {
                     thread,
+                    revision,
                     end,
                 }));
                 effects.push(AgentEffect::Focus(self.resting_focus()));
@@ -2009,11 +2005,7 @@ impl AgentController {
         } else {
             self.state.clear_error();
         }
-        if delete {
-            self.in_hand.organization.dismiss();
-        } else {
-            self.in_hand.organization.pending(Undo::ArchiveThread(thread.clone()));
-        }
+        self.in_hand.organization.dismiss();
         effects.push(AgentEffect::SendLeverCommand(AgentCommand::Lifecycle {
             thread,
             delete,

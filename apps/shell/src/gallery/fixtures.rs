@@ -1380,6 +1380,7 @@ pub(super) fn closing(many: bool, paused: bool) -> crowbar_protocol::lever::Wind
         &["Editor — notes.txt"]
     };
     WindowsClosing {
+        revision: "r1".into(),
         end: if many {
             ThreadEnding::Delete
         } else {

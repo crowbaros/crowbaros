@@ -1,7 +1,7 @@
 //! Lever's persistent Wayland connection to Fulcrum and the reconnect
 //! generation tracked beside it.
 
-use super::closing::{Closing, Closings, Open};
+use super::closing::{Closings, Open};
 use super::idle_windows::{IdleWindows, Windows};
 use crate::fulcrum::{self, DesktopContext, DesktopWindow};
 use crate::wayland::{FulcrumWaylandManager, Output, TreeBridgeEvent};
@@ -291,10 +291,12 @@ impl FulcrumLink {
         let windows = manager
             .windows_of(threads)
             .or_else(|| manager.windows_last_told(threads))?;
-        let (waited, left) = windows
-            .into_iter()
-            .partition(|window| !window.in_agent_workspace() || self.closings.waits_for(window));
+        let (waited, left) = windows.into_iter().partition(|window| self.closings.counts(window));
         Some(Open { waited, left })
+    }
+
+    pub(super) fn is_gone(&self) -> bool {
+        self.manager.as_ref().is_none_or(FulcrumWaylandManager::has_no_fulcrum)
     }
 
     pub(super) fn ask_to_close(&mut self, windows: &[DesktopWindow]) -> bool {
@@ -311,7 +313,7 @@ impl FulcrumLink {
             .all(|(thread, windows)| mgr.close_windows(thread, windows))
     }
 
-    pub(super) fn note_closings(&mut self) -> (Vec<String>, Vec<Closing>) {
+    pub(super) fn note_closings(&mut self) -> (Vec<String>, Vec<String>) {
         let manager = self.manager.as_ref();
         self.closings
             .note(|threads| manager?.windows_of(threads), Instant::now())

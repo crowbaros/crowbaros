@@ -1084,11 +1084,15 @@ impl Service {
         self.fulcrum.windows_of(threads)
     }
 
+    fn fulcrum_is_gone(&self) -> bool {
+        self.fulcrum.is_gone()
+    }
+
     fn ask_windows_to_close(&mut self, windows: &[fulcrum::DesktopWindow]) -> bool {
         self.fulcrum.ask_to_close(windows)
     }
 
-    fn note_closings(&mut self) -> (Vec<String>, Vec<closing::Closing>) {
+    fn note_closings(&mut self) -> (Vec<String>, Vec<String>) {
         self.fulcrum.note_closings()
     }
 

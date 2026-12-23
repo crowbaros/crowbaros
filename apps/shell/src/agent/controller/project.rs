@@ -174,11 +174,16 @@ impl ProjectFormState {
         waiting.map(|at| self.waiting_archives.remove(at)).is_some()
     }
 
+    pub(super) fn take_archive_request(&mut self, key: &str) -> bool {
+        let taken = self.archive_request.take_if(|(_, request)| request == key).is_some();
+        self.saving &= !taken;
+        taken
+    }
+
     pub(super) fn archive_error(&mut self, key: &str) -> bool {
-        if self.archive_request.as_ref().is_some_and(|(_, request)| key == request) {
-            self.archive_request = None;
-            self.saving = false;
-        } else if !matches!(&self.panel, ProjectPanel::ReviewArchive { request, .. } if request == key) {
+        if !self.take_archive_request(key)
+            && !matches!(&self.panel, ProjectPanel::ReviewArchive { request, .. } if request == key)
+        {
             return false;
         }
         if let ProjectPanel::ReviewArchive { request, preview, .. } = &mut self.panel {

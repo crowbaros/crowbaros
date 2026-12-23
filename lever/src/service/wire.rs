@@ -386,6 +386,18 @@ pub(super) fn refusal_about(mut reply: ReplyFrame, thread: &str) -> ReplyFrame {
     reply
 }
 
+pub(super) fn without_request(mut reply: ReplyFrame) -> ReplyFrame {
+    if let ReplyFrame::Reply(inner) = &mut reply
+        && let wire::Reply::Error { request, .. }
+        | wire::Reply::ProjectArchived { request, .. }
+        | wire::Reply::Closing { request, .. }
+        | wire::Reply::Kept { request, .. } = inner.as_mut()
+    {
+        *request = None;
+    }
+    reply
+}
+
 pub(super) fn error_outcome(code: ErrorCode, message: &str) -> RequestOutcome {
     RequestOutcome {
         reply: Some(error_reply(code, message)),

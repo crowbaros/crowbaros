@@ -609,6 +609,7 @@ pub(crate) enum AgentCommand {
     },
     AnswerClosing {
         thread: String,
+        revision: String,
         end: bool,
     },
     /// The person names a thread.

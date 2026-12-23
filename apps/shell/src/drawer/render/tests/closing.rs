@@ -42,7 +42,7 @@ fn waits(closing: &Value) -> Value {
 }
 
 fn one_window() -> Value {
-    json!({"end":"archive","windows":["Editor — notes.txt"],"count":1,"asked":true})
+    json!({"revision":"r1","end":"archive","windows":["Editor — notes.txt"],"count":1,"asked":true})
 }
 
 fn focused(win: &mut VisualTestContext) -> Option<String> {
@@ -67,7 +67,7 @@ fn settles(win: &mut VisualTestContext) {
 
 fn answers(rx: &Receiver<AgentCommand>) -> Vec<(String, bool)> {
     let answers = rx.try_iter().filter_map(|command| match command {
-        AgentCommand::AnswerClosing { thread, end } => Some((thread, end)),
+        AgentCommand::AnswerClosing { thread, end, .. } => Some((thread, end)),
         _ => None,
     });
     answers.collect()
@@ -88,7 +88,7 @@ fn the_keyboard_answers_a_thread_that_waits_for_a_window_and_returns_to_the_mess
         settles(win);
         win.simulate_keystrokes("enter");
         assert!(rx.try_iter().any(
-            |cmd| matches!(cmd, AgentCommand::AnswerClosing { thread, end: sent } if thread == "t" && sent == end)
+            |cmd| matches!(cmd, AgentCommand::AnswerClosing { thread, end: sent, .. } if thread == "t" && sent == end)
         ));
         deliver(&view, win, waits(&Value::Null));
         deliver(&view, win, json!({"reply":"kept","thread":"t"}));
@@ -148,10 +148,69 @@ fn the_notice_moves_nothing_under_the_pointer_and_ends_no_window_as_it_appears(c
     assert_eq!(answers(&rx), [("t".to_owned(), true)]);
 }
 
+fn later() -> Value {
+    json!({"revision":"r2","end":"archive","windows":["Editor — notes.txt", "Editor — todo.txt"],"count":2,"asked":true})
+}
+
+#[gpui::test]
+fn a_key_meant_for_one_answer_never_gives_another(cx: &mut TestAppContext) {
+    let gone = json!({"revision":"r0","end":"archive","windows":[],"count":0,"asked":true,"paused":true});
+    let deletes = json!({"revision":"r3","end":"delete","windows":["Editor — notes.txt"],"count":1,"asked":true});
+    for (before, name, after) in [
+        (&gone, "Archive thread", &later()),
+        (&one_window(), "End anyway", &later()),
+        (&one_window(), "End anyway", &deletes),
+    ] {
+        let (view, win, rx) = drawer(cx, 13, 360.);
+        deliver(&view, win, waits(before));
+        tab_to(win, name);
+        settles(win);
+        deliver(&view, win, waits(after));
+        win.simulate_keystrokes("enter");
+        assert!(answers(&rx).is_empty(), "{name}");
+        assert!(win.update(|w, cx| view.read(cx).input.focus_handle(cx).is_focused(w)));
+        settles(win);
+        win.simulate_keystrokes("enter");
+        assert!(answers(&rx).is_empty(), "{name}");
+        tab_to(win, "End anyway");
+        win.simulate_keystrokes("enter");
+        assert_eq!(answers(&rx), [("t".to_owned(), true)]);
+    }
+}
+
+#[gpui::test]
+fn a_press_that_began_on_one_answer_never_gives_another(cx: &mut TestAppContext) {
+    let (view, win, rx) = drawer(cx, 13, 360.);
+    deliver(&view, win, waits(&one_window()));
+    settles(win);
+    let end = |win: &mut VisualTestContext| control_bounds(&view, win, "end-windows:t").unwrap().center();
+    let at = end(win);
+    win.simulate_mouse_down(at, gpui::MouseButton::Left, gpui::Modifiers::default());
+    deliver(&view, win, waits(&later()));
+    let at = end(win);
+    win.simulate_mouse_move(at, gpui::MouseButton::Left, gpui::Modifiers::default());
+    settles(win);
+    win.simulate_mouse_up(at, gpui::MouseButton::Left, gpui::Modifiers::default());
+    assert!(answers(&rx).is_empty());
+    win.simulate_click(at, gpui::Modifiers::default());
+    assert_eq!(answers(&rx), [("t".to_owned(), true)]);
+}
+
+#[gpui::test]
+fn the_notice_lines_up_with_the_message_box_at_every_width(cx: &mut TestAppContext) {
+    for width in [320., 640., 1000., 1800.] {
+        let (view, win, _rx) = drawer(cx, 13, width);
+        deliver(&view, win, waits(&one_window()));
+        let keep = control_bounds(&view, win, "keep-thread:t").unwrap();
+        let border = keep.left() - win.debug_bounds("composer-surround").unwrap().left();
+        assert!((px(0.)..=px(2.)).contains(&border), "{width} {border:?}");
+    }
+}
+
 #[gpui::test]
 fn both_answers_fit_a_narrow_drawer_at_every_text_size(cx: &mut TestAppContext) {
     let long = "Editor — a report with a very long name that goes on.txt";
-    let many = json!({"end":"delete","windows":[long, "Terminal — make", "Browser — Map"],"count":5,"asked":false});
+    let many = json!({"revision":"r1","end":"delete","windows":[long, "Terminal — make", "Browser — Map"],"count":5,"asked":false});
     for text in [11, 13, 20] {
         for width in [320., 360., 720.] {
             for closing in [&many, &one_window()] {
@@ -193,43 +252,43 @@ fn the_list_names_the_thread_the_project_and_the_windows_that_are_waited_for(cx:
             "End anyway. Unsaved work in Editor — notes.txt is lost.",
         ),
         (
-            json!({"end":"delete","windows":["Editor — notes.txt"],"count":2,"asked":true}),
+            json!({"revision":"r1","end":"delete","windows":["Editor — notes.txt"],"count":2,"asked":true}),
             format!("Editor — notes.txt and 1 more window must close before “Read the ending” is deleted. {end}"),
             "Keep thread",
             "End anyway. Unsaved work in Editor — notes.txt and 1 more window is lost.",
         ),
         (
-            json!({"end":"archive","project":"one","windows":["A","B","C"],"count":5,"asked":true}),
+            json!({"revision":"r1","end":"archive","project":"one","windows":["A","B","C"],"count":5,"asked":true}),
             format!("A, B, C and 2 more windows must close before Books is archived. {end}"),
             "Keep project",
             "End anyway. Unsaved work in A, B, C and 2 more windows is lost.",
         ),
         (
-            json!({"end":"archive","windows":["Editor — notes.txt"],"count":1,"asked":true,"paused":true}),
+            json!({"revision":"r1","end":"archive","windows":["Editor — notes.txt"],"count":1,"asked":true,"paused":true}),
             "Editor — notes.txt is still open, so “Read the ending” was not archived. End anyway loses what isn’t saved.".to_owned(),
             "Keep thread",
             "End anyway. Unsaved work in Editor — notes.txt is lost.",
         ),
         (
-            json!({"end":"archive","windows":["A","B"],"count":2,"asked":true,"paused":true}),
+            json!({"revision":"r1","end":"archive","windows":["A","B"],"count":2,"asked":true,"paused":true}),
             "A and B are still open, so “Read the ending” was not archived. End anyway loses what isn’t saved.".to_owned(),
             "Keep thread",
             "End anyway. Unsaved work in A and B is lost.",
         ),
         (
-            json!({"end":"delete","windows":[],"count":0,"asked":true,"paused":true}),
+            json!({"revision":"r1","end":"delete","windows":[],"count":0,"asked":true,"paused":true}),
             "The windows have closed, but “Read the ending” was not deleted. Keep it, or delete it now.".to_owned(),
             "Keep thread",
             "Delete thread",
         ),
         (
-            json!({"end":"archive","project":"one","windows":[],"count":0,"asked":true,"paused":true}),
+            json!({"revision":"r1","end":"archive","project":"one","windows":[],"count":0,"asked":true,"paused":true}),
             "The windows have closed, but Books was not archived. Keep it, or archive it now.".to_owned(),
             "Keep project",
             "Archive project",
         ),
         (
-            json!({"end":"archive","windows":["Editor — notes.txt"],"count":1,"asked":false}),
+            json!({"revision":"r1","end":"archive","windows":["Editor — notes.txt"],"count":1,"asked":false}),
             "Editor — notes.txt must close before “Read the ending” is archived. Lever couldn’t ask it to close. Close it yourself. End anyway loses what isn’t saved.".to_owned(),
             "Keep thread",
             "End anyway. Unsaved work in Editor — notes.txt is lost.",

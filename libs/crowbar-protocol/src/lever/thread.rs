@@ -443,6 +443,9 @@ pub enum ThreadEnding {
 /// thread changes until they are gone.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WindowsClosing {
+    /// Names what the person judges: how it ends, the thread or the project,
+    /// and the windows still open. Another one when any of these changes.
+    pub revision: String,
     pub end: ThreadEnding,
     /// The project that is being archived, when it is not the thread alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]

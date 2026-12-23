@@ -85,6 +85,7 @@ impl AgentSurface {
         &self,
         controller: &AgentRenderSnapshot,
         row: &ThreadSummary,
+        width: f32,
         p: Palette,
         cx: &mut Context<Self>,
     ) -> Option<Stateful<Div>> {
@@ -103,6 +104,7 @@ impl AgentSurface {
         let words = words(closing, &subject);
         let answer = |end| ThreadAction::AnswerClosing {
             thread: row.thread.clone(),
+            revision: closing.revision.clone(),
             end,
         };
         let line = |text: SharedString, color| {
@@ -113,7 +115,12 @@ impl AgentSurface {
                 .text_color(rgb(color))
                 .child(text)
         };
-        let id = |part: &str| ElementId::from(SharedString::from(format!("{part}:{}", row.thread)));
+        let id = |part: &str| {
+            ElementId::from(SharedString::from(format!(
+                "{part}:{}:{}",
+                row.thread, closing.revision
+            )))
+        };
         let harmless = closing.count == 0 && closing.end == ThreadEnding::Archive;
         let end = if harmless {
             self.button(id("closing-end"), words.end, answer(true), state.connected(), p, cx)
@@ -122,14 +129,14 @@ impl AgentSurface {
         };
         Some(
             div()
-                .id(id("closing-notice"))
+                .id("closing-notice")
                 .when_some(self.closing_notice_shown(), |notice, shown| {
                     notice.track_focus(&shown.panel)
                 })
                 .role(Role::Status)
                 .aria_label(format!("{} {}", words.waits, words.detail))
                 .flex_none()
-                .px(px(style::GUTTER))
+                .px(px(style::column_inset(width)))
                 .py(px(8.))
                 .flex()
                 .flex_col()

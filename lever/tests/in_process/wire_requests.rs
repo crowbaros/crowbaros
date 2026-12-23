@@ -351,6 +351,7 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
         ClientRequest::Delete { thread: thread() },
         ClientRequest::AnswerClosing {
             thread: thread(),
+            revision: "r1".into(),
             end: false,
         },
         ClientRequest::Rename {

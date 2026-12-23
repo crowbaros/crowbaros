@@ -1817,6 +1817,7 @@ mod tests {
     #[test]
     fn a_thread_that_waits_for_windows_is_said_to_be_kept_until_they_close() {
         let mut closing = WindowsClosing {
+            revision: "r1".into(),
             end: crowbar_protocol::lever::ThreadEnding::Archive,
             project: None,
             windows: vec!["Editor — \u{1b}[2Jnotes.txt".into(), "Terminal — make".into()],

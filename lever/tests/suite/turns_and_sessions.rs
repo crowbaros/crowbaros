@@ -1429,11 +1429,12 @@ fn lever_speaks_every_message_documented_in_readme() {
     fulcrum.open_window("0x1", "org.example.Editor", "notes.txt", 1);
     fulcrum.wait_manager_told();
     write_frame(&mut peer, &json!({"op":"archive","thread":thread_id})).unwrap();
-    while !seen_replies.contains_key("closing") {
-        record(read_frame(&mut peer).unwrap(), &mut seen_replies, &mut seen_events);
-    }
     let mut end = blocks.iter().find(|b| b["op"] == "answer-closing").unwrap().clone();
     end["thread"] = json!(thread_id);
+    while !seen_replies.contains_key("closing") {
+        let reply = record(read_frame(&mut peer).unwrap(), &mut seen_replies, &mut seen_events);
+        end["revision"] = reply["revision"].clone();
+    }
     let delete = json!({"op":"delete","thread":thread_id});
     for (request, reply) in [(end, "archived"), (delete, "deleted")] {
         write_frame(&mut peer, &request).unwrap();

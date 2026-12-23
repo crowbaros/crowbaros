@@ -595,6 +595,8 @@ windows, and while any of these hold:
 - It waits for a window, a process, a notification or a file, which a program
   in those windows may bring about. A wait on the clock or a service does not
   hold it.
+- Its archive or delete waits for [windows that are still
+  open](#windows-that-are-still-open).
 
 What Lever cannot read counts as one of these. A window that stays is asked
 once until the time starts again. The thread's next turn finds what closed in
@@ -4226,7 +4228,7 @@ the person's workspaces there is no extra step.
 While windows are open, the reply is `closing`:
 
 ```json
-{"reply":"closing","thread":"t-example","end":"archive","windows":["Editor — notes.txt"],"count":1,"asked":true}
+{"reply":"closing","thread":"t-example","revision":"…","end":"archive","windows":["Editor — notes.txt"],"count":1,"asked":true}
 ```
 
 It has up to three short names and the number of windows still open. The usual
@@ -4254,12 +4256,25 @@ with a `count` of 0, until the person answers or sends the same request again.
 Only the person can answer:
 
 ```json
-{"op":"answer-closing","thread":"t-example","end":true}
+{"op":"answer-closing","thread":"t-example","revision":"…","end":true}
 ```
 
 With `end` true, Lever archives or deletes the thread now and what is unsaved in
-windows that are still open is lost. With `end` false, or when the person sends the thread a
-message, the reply is `kept` and the thread is as it was.
+the windows it named is lost. That counts only for exactly what the person was
+shown. `revision` is the one `closing` had, and it changes with the end (an
+archive, a delete or a project's archive), the thread or project, and the set of
+windows. For an earlier one Lever ends nothing and replies `closing` with what
+waits now. For the current one it looks at the windows once more. If another has
+opened, it asks that one to close, ends nothing and replies `closing` as well.
+
+With `end` false, or when the person sends the thread a message, the reply is
+`kept` and the thread is as it was. That holds with any `revision`, since
+keeping a thread loses nothing.
+
+Another client than the one that sent the `archive`, `delete` or
+`archive-project` may answer. Both then get the reply, and only the client that
+sent `archive-project` gets its `request` back. An error in the other's reply
+names the `thread` it answered for.
 
 - A window waited for stays so when the person moves it to another workspace or
   back to the Agent's. One that opens later is waited for too, on any
@@ -4268,18 +4283,21 @@ message, the reply is `kept` and the thread is as it was.
   workspace:”. It is not asked to close, since it may be what an app asks the
   person. The same request again asks every window that is open then.
 - The windows must be gone for half a second, so that an app can finish saving
-  or open what it asks in another window.
+  or open what it asks in another window. Lever looks once more before it ends
+  the thread.
 - A turn goes on while windows are waited for, and is interrupted with the
   archive. A thread that works when its windows are gone is not deleted: the
   reply is `working`.
 - Archiving a thread waits for its own windows. Its attached threads are only
   stopped, so theirs stay open.
 - A newer `archive`, `delete` or `archive-project` for a thread takes the place
-  of the one that waits, whose reply is `kept`.
+  of the one that waits, whose reply is `kept`. If the list already showed the
+  earlier one, it shows the newer one at once.
 - While Fulcrum is away Lever keeps waiting. A request that comes while Fulcrum
-  does not answer goes by the windows it last told of. If it never told of any,
-  the request is `refused`. When nothing listens on Fulcrum's socket, no window
-  is left. The wait is in memory alone: when Lever starts again, the thread is
+  does not answer waits for the windows it last told of. If Lever knows of none
+  to wait for, the request is `refused`: silence and errors never mean that no
+  window is open. Only when nothing listens on Fulcrum's socket is no window
+  left. The wait is in memory alone: when Lever starts again, the thread is
   as it was.
 
 Stop, a harness that exits and the end of Lever ask no windows.

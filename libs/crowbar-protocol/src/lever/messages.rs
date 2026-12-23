@@ -341,9 +341,13 @@ pub enum ClientRequest {
     },
     /// The person's answer while an archive or a delete waits for the
     /// thread's windows ([`Reply::Closing`]): to end them now with what is
-    /// unsaved in them, or to keep the thread.
+    /// unsaved in them, or to keep the thread. To end them counts only with
+    /// the [`WindowsClosing::revision`](super::WindowsClosing::revision) the
+    /// person was shown. For another one the reply is [`Reply::Closing`] with
+    /// what waits now, and nothing ends. The thread is kept with any.
     AnswerClosing {
         thread: String,
+        revision: String,
         end: bool,
     },
     /// The person names the thread. The title stays theirs until they ask

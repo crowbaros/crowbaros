@@ -603,7 +603,9 @@ pub(super) fn start_with_stream_clone(
                         ClientRequest::Archive { thread, archived: None }
                     }
                 }
-                AgentCommand::AnswerClosing { thread, end } => ClientRequest::AnswerClosing { thread, end },
+                AgentCommand::AnswerClosing { thread, revision, end } => {
+                    ClientRequest::AnswerClosing { thread, revision, end }
+                }
                 AgentCommand::Rename { thread, title } => ClientRequest::Rename { thread, title },
                 AgentCommand::RegenerateTitle { thread } => ClientRequest::RegenerateTitle { thread },
                 AgentCommand::MarkUnread { thread, unread: true } => ClientRequest::MarkUnread { thread },

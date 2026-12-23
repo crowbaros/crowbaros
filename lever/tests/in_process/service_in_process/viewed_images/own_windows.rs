@@ -662,7 +662,7 @@ fn archiving_a_thread_at_work_drops_the_capture_that_waits_for_its_act() {
     let reply = viewing.ask(&json!({"op":"archive","thread":thread,"archived":true}));
     assert_eq!(reply["reply"], "closing", "{reply}");
     assert_eq!(viewing.svc.waiting_captures_for_test(), 1);
-    let reply = viewing.ask(&json!({"op":"answer-closing","thread":thread,"end":true}));
+    let reply = viewing.ask(&json!({"op":"answer-closing","thread":thread,"revision":reply["revision"],"end":true}));
     assert_eq!(reply["reply"], "archived", "{reply}");
     assert_eq!(viewing.svc.waiting_captures_for_test(), 0);
     assert_eq!(viewing.count("viewed_images"), 0);
@@ -816,7 +816,7 @@ fn deleting_the_thread_forgets_its_captures_shown_waiting_or_on_their_way() {
     viewing.finish(1, TurnOutcome::Done);
     let asked = viewing.ask(&json!({"op":"delete","thread":thread}));
     assert_eq!(asked["reply"], "closing", "{asked}");
-    let end = json!({"op":"answer-closing","thread":thread,"end":true});
+    let end = json!({"op":"answer-closing","thread":thread,"revision":asked["revision"],"end":true});
     let pending = viewing.svc.handle_request(9, false, false, &end, &mut viewing.log);
     assert!(pending.reply.is_none(), "{:?}", pending.reply);
     let gone = [HarnessEvent::SessionDeleted {

@@ -3,7 +3,6 @@
 //! one of those parts.
 
 mod search;
-use super::closing::OpenWindows;
 use super::decode::{self, McpCall, SendRequest, ThreadEnd};
 use super::shares::ShareAnswer;
 use super::titles::refused_for_thread;
@@ -464,13 +463,12 @@ impl Service {
                 ThreadEnd::Archive {
                     archived: value.get("archived"),
                 },
-                OpenWindows::AskFirst,
                 log,
             ),
-            ClientRequest::Delete { thread } => {
-                self.handle_lifecycle(peer_id, &thread, ThreadEnd::Delete, OpenWindows::AskFirst, log)
+            ClientRequest::Delete { thread } => self.handle_lifecycle(peer_id, &thread, ThreadEnd::Delete, log),
+            ClientRequest::AnswerClosing { thread, revision, end } => {
+                self.answer_closing(peer_id, &thread, &revision, end, log)
             }
-            ClientRequest::AnswerClosing { thread, end } => self.answer_closing(peer_id, &thread, end, log),
             ClientRequest::Rename { thread, title } => self.handle_rename(&thread, &title, log),
             ClientRequest::RegenerateTitle { thread } => self.handle_regenerate_title(&thread, log),
             ClientRequest::MarkUnread { thread } => self.handle_set_unread(&thread, true),
@@ -546,7 +544,7 @@ impl Service {
                 project,
                 revision,
                 request,
-            } => self.archive_project(peer_id, &project, &revision, request, OpenWindows::AskFirst, log),
+            } => self.archive_project(peer_id, &project, &revision, request, log),
             ClientRequest::RestoreProject {
                 project,
                 archive,

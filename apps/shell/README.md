@@ -1810,10 +1810,12 @@ exercise the choices and verify which prompts reach the harness.
   the message box and below the list. The app may be asking about unsaved
   work, in its window or in one that opens in the Agent's workspace.
   Press Tab to **Keep thread** or **End anyway**, which loses what is not
-  saved and does nothing in the first half second. If you cancel what the app
+  saved. It does nothing in the first half second, also after the windows it
+  names or what it ends has changed. If you cancel what the app
   asks, or the window stays open for a minute, the drawer says that the thread
   was not archived or deleted, and only you go on with it: closing the window
-  later offers **Archive thread** or **Delete thread**. Sending the thread a
+  later offers **Archive thread** or **Delete thread**. A window that has opened
+  since is asked to close first. Sending the thread a
   message keeps it too. When Lever refuses, the
   surface says why and
   the thread in front stays in front. An item that cannot be taken now stays

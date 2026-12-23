@@ -161,15 +161,13 @@ impl AgentController {
             AgentEvent::ProjectArchived {
                 project,
                 archive,
-                request: Some(request),
+                request,
             } => {
-                let waited = self.project.take_waiting_archive(&request);
-                if !waited {
-                    if !matches!(&self.project.archive_request, Some((id, key)) if *id == project && *key == request) {
-                        return Vec::new();
-                    }
-                    self.project.archive_request = None;
-                    self.project.saving = false;
+                let waited = request
+                    .as_ref()
+                    .is_none_or(|key| self.project.take_waiting_archive(key));
+                if !waited && !request.is_some_and(|key| self.project.take_archive_request(&key)) {
+                    return Vec::new();
                 }
                 let leaves = !waited
                     || matches!(&self.project.panel, ProjectPanel::ReviewArchive { project: id, .. } if *id == project);
@@ -211,7 +209,7 @@ impl AgentController {
             }
             AgentEvent::Kept {
                 request: Some(ref key), ..
-            } if self.project.take_waiting_archive(key) || self.project.archive_error(key) => {
+            } if self.project.take_waiting_archive(key) || self.project.take_archive_request(key) => {
                 vec![AgentEffect::SyncAgentView, AgentEffect::NotifyDrawer]
             }
             AgentEvent::Transcript { thread, markdown }
@@ -227,6 +225,14 @@ impl AgentController {
             {
                 self.project.error = Some(message);
                 vec![AgentEffect::NotifyDrawer]
+            }
+            AgentEvent::EndRefused {
+                code: ErrorCode::ProjectError,
+                message,
+                ..
+            } => {
+                self.state.show_error(message);
+                vec![AgentEffect::SyncAgentView, AgentEffect::NotifyDrawer]
             }
             AgentEvent::LaunchFinished { key, outcome } => {
                 let mut effects = vec![AgentEffect::NotifyDrawer];

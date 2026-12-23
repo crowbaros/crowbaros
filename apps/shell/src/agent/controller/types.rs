@@ -309,6 +309,7 @@ pub(crate) enum ThreadAction {
     AskDelete,
     AnswerClosing {
         thread: String,
+        revision: String,
         end: bool,
     },
     Delete,

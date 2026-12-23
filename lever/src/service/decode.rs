@@ -907,7 +907,14 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
             let Some(end) = value["end"].as_bool() else {
                 return refused("Say whether to end the windows that are still open.");
             };
-            ClientRequest::AnswerClosing { thread, end }
+            let Some(revision) = value["revision"].as_str() else {
+                return refused("Give the revision of the wait that is answered.");
+            };
+            ClientRequest::AnswerClosing {
+                thread,
+                revision: revision.into(),
+                end,
+            }
         }
         "rename" => {
             let thread = listed_thread(value)?;
@@ -1951,6 +1958,7 @@ mod tests {
             },
             ClientRequest::AnswerClosing {
                 thread: thread(),
+                revision: "r1".into(),
                 end: true,
             },
             ClientRequest::PreviewProjectArchive {
