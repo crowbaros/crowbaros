@@ -17,6 +17,7 @@ mod changes;
 mod discussion;
 mod forks;
 mod generated_image;
+mod live_rows;
 mod placement;
 mod secrets;
 mod side;

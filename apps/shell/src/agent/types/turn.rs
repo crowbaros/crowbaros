@@ -240,11 +240,12 @@ impl Act {
             && self.generated_image.is_none()
     }
 
+    pub(crate) fn unfinished(&self) -> bool {
+        matches!(self.state, ActState::Pending | ActState::Working)
+    }
+
     pub(crate) fn is_waiting_command(&self) -> bool {
-        if !matches!(self.state, ActState::Pending | ActState::Working)
-            || self.is_share_read()
-            || self.is_legacy_compaction()
-        {
+        if !self.unfinished() || self.is_share_read() || self.is_legacy_compaction() {
             return false;
         }
         if self.kind == "wait" {
@@ -1362,7 +1363,11 @@ pub(crate) enum WorkPart<'a> {
 /// A turn as it shows: its work, then its answer.
 impl LiveFooter<'_> {
     pub(crate) fn has_rows(&self) -> bool {
-        self.compaction.is_some() || self.thought.is_some() || self.act.is_some()
+        self.rows() > 0
+    }
+
+    pub(crate) fn rows(&self) -> usize {
+        usize::from(self.compaction.is_some()) + usize::from(self.thought.is_some()) + usize::from(self.act.is_some())
     }
 }
 
@@ -1686,6 +1691,12 @@ impl Turn {
     /// Live active-turn footer elements for a working turn (below settled prose,
     /// collapsed earlier bursts, and inline agent rows).
     pub(crate) fn live_footer(&self) -> Option<LiveFooter<'_>> {
+        self.live_footer_without(|_| false)
+    }
+
+    /// The live footer with the acts `hold` picks left out, so that an
+    /// earlier act that still runs keeps its row.
+    pub(crate) fn live_footer_without(&self, hold: impl Fn(&Act) -> bool) -> Option<LiveFooter<'_>> {
         if !matches!(self.state, TurnState::Working) || self.is_background_compaction() {
             return None;
         }
@@ -1710,13 +1721,19 @@ impl Turn {
                     .flatten()
             });
 
+        let mut held = Vec::new();
         let live_act = self.acts.iter().rev().find(|a| {
-            matches!(a.state, ActState::Pending | ActState::Working)
+            let live = a.unfinished()
                 && (!self.preparing_command(a)
                     || (self.acts.last().is_some_and(|last| last.id == a.id)
                         && a.at.unwrap_or(0) >= self.answer_bytes()))
                 && !a.is_legacy_compaction()
-                && !self.command_in_waiting_bar(a)
+                && !self.command_in_waiting_bar(a);
+            if live && hold(a) {
+                held.push(*a);
+                return false;
+            }
+            live
         });
 
         let waiting_commands = self.waiting_commands();
@@ -1761,6 +1778,7 @@ impl Turn {
             compaction: live_compaction,
             thought: live_thought,
             act: live_act,
+            held,
             waiting_commands,
         })
     }
@@ -1783,6 +1801,7 @@ impl Turn {
             self.preparing_command(act)
                 || live.is_some_and(|f| {
                     f.act.is_some_and(|a| a.id == act.id)
+                        || f.held.iter().any(|a| a.id == act.id)
                         || requested.is_some_and(|a| a.id == act.id && a.is_command())
                         || exclude_legacy_compaction_id == Some(act.id.as_str())
                         || f.waiting_commands.iter().any(|w| w.id == act.id)
@@ -2346,6 +2365,8 @@ pub(crate) struct LiveFooter<'a> {
     pub(crate) compaction: Option<LiveCompaction<'a>>,
     pub(crate) thought: Option<&'a Thought>,
     pub(crate) act: Option<&'a Act>,
+    /// Acts that run but do not show yet, here or in the timeline.
+    pub(crate) held: Vec<&'a Act>,
     pub(crate) waiting_commands: Vec<&'a Act>,
 }
 

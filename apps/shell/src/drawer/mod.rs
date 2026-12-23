@@ -1012,6 +1012,13 @@ impl AgentSurface {
         self.question_advance_task = None;
     }
 
+    fn stay_at_end(&mut self) {
+        if self.near_bottom() {
+            self.scroll_to_bottom = true;
+            self.scroll.active.to_bottom();
+        }
+    }
+
     fn jump_to_latest(&mut self, composing: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.scroll_to_bottom = true;
         if composing {
@@ -1512,12 +1519,7 @@ impl AgentSurface {
                 self.scroll_to_bottom = true;
                 cx.notify();
             }
-            ViewEffect::ScrollToBottomIfNearBottom => {
-                if self.near_bottom() {
-                    self.scroll_to_bottom = true;
-                    self.scroll.active.to_bottom();
-                }
-            }
+            ViewEffect::ScrollToBottomIfNearBottom => self.stay_at_end(),
             ViewEffect::ResetScroll => {
                 self.navigation_mut().leave_requests();
                 self.scroll_to_bottom = false;

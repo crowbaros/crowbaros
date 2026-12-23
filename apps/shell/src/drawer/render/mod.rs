@@ -55,6 +55,7 @@ mod evidence;
 mod forks;
 mod generated_image;
 mod lightbox;
+mod live_rows;
 mod markdown_view;
 mod picker;
 mod quotes;
@@ -1970,10 +1971,10 @@ impl Render for AgentSurface {
             && let Some(turn) = state.turns().last()
             && let Some(footer) = turn.live_footer()
         {
-            if let Some(act) = footer.act
-                && controller.expanded_acts.contains(&act.id)
-            {
-                keep_tails.insert(format!("live-act:{}", act.id));
+            for act in turn.acts.iter().filter(|act| act.unfinished()) {
+                if controller.expanded_acts.contains(&act.id) {
+                    keep_tails.insert(format!("live-act:{}", act.id));
+                }
             }
             for act in footer.waiting_commands {
                 if act.shows_live_tail() {
