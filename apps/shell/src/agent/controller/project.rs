@@ -202,11 +202,13 @@ impl ProjectFormState {
         )
     }
 
-    /// The thread that an open Move or Choose panel is for.
+    /// The thread that the open panel would move or make a project of.
     pub(super) fn choosing_for(&self) -> Option<&str> {
         match &self.panel {
-            ProjectPanel::Move { thread, .. } | ProjectPanel::Choose { thread, .. } => Some(thread),
-            ProjectPanel::ReviewMove { request, .. } => Some(&request.thread),
+            ProjectPanel::Move { thread, .. } | ProjectPanel::Choose { thread, .. } | ProjectPanel::Make(thread) => {
+                Some(thread)
+            }
+            ProjectPanel::ReviewMove { request, .. } | ProjectPanel::Moved(request) => Some(&request.thread),
             _ => None,
         }
     }

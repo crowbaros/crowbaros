@@ -1,5 +1,6 @@
 use super::*;
 use crate::agent::{CommandSender, types::AgentCommand};
+use crate::drawer::selection::{SelectionPoint, ThreadSelection};
 use crowbar_protocol::lever::ProjectArchivePreview;
 use std::sync::mpsc::Receiver;
 
@@ -186,6 +187,26 @@ fn archived_records_have_a_read_only_keyboard_path_separate_from_recover_project
             .collect::<Vec<_>>()
     });
     assert_eq!(shown, ["You", "Saved ending"]);
+    assert!(labels(win, Role::Group).join(" ").contains("Saved ending"));
+    win.update(|w, cx| {
+        view.update(cx, |v, cx| {
+            let segment = v.quotes.last_frame.borrow().segments[1].clone();
+            let at = |offset| SelectionPoint {
+                segment: segment.segment_ix,
+                offset,
+            };
+            v.quotes.selection = Some(ThreadSelection {
+                scope: segment.scope,
+                anchor: at(0),
+                head: at(segment.display_text.len()),
+                granularity: Default::default(),
+                anchor_word: 0..0,
+                anchor_snippet: None,
+                tail_snippet: None,
+            });
+            assert!(!v.open_quote_popover_from_selection(w, cx));
+        });
+    });
     assert!(control_bounds(&view, win, "archived-transcript").is_some());
     assert!(control_bounds(&view, win, "restore-thread:t").is_none());
     win.simulate_keystrokes("escape escape down enter");

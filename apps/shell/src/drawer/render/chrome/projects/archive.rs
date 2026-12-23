@@ -210,5 +210,12 @@ pub(super) fn summary(proj: &ProjectFormState, room: Pixels, p: Palette) -> Opti
         }
         _ => return None,
     };
-    Some(summary_card("project-archive-summary", lines, room, p))
+    if lines.is_empty() && transcript(proj).is_none() {
+        return None;
+    }
+    let read = transcript(proj).map(|(_, text)| {
+        let shown = lines.iter().map(String::as_str).chain([text]);
+        shown.collect::<Vec<_>>().join("\n")
+    });
+    Some(summary_card("project-archive-summary", lines, room, p).when_some(read, |card, read| card.aria_label(read)))
 }

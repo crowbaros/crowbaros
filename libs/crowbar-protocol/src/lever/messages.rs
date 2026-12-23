@@ -1209,7 +1209,7 @@ pub enum Event {
     /// A wait was set, came, was held or lifted, or ended. `state` is
     /// `waiting`, `held`, or `ended`; an ended wait says `why`: `came`,
     /// `ended` (the person or the Agent ended it), or `thread` (its thread
-    /// was archived or deleted).
+    /// was deleted).
     Wait {
         state: String,
         wait: WaitWire,

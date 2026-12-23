@@ -855,7 +855,7 @@ impl AgentSurface {
                     );
                     let transcript = archive::transcript(proj).map(|(thread, text)| {
                         markdown_view::answer_blocks_at(
-                            &format!("archived-{thread}"),
+                            &format!("{}{thread}", crate::drawer::selection::ARCHIVED_SCOPE),
                             markdown::answer_part(text, &mut None),
                             p,
                             style::UI,

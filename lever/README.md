@@ -1475,10 +1475,12 @@ ACP today:
   (`crowbar_set_wait`). Lever keeps each wait in its database with its
   thread, through a restart of Lever or the machine. A wait ends when its
   turn starts and it was for once, when the person or the Agent ends it, or
-  when its thread is archived or deleted.
+  when its thread is deleted. Archiving its thread holds it until the
+  person's next message there.
 
   The bounds:
-  - A thread has at most **8** waits, and the machine at most **64**.
+  - A thread has at most **8** waits, and the machine at most **64**
+    outside archived threads.
   - A wait starts at most **one turn a minute**, and **12 turns an hour**. A
     wait that comes more often is held (`"held":"too-often"`) and starts no
     turn, and the record says so, until the person's next message to the
@@ -6135,7 +6137,7 @@ Pushed to every connection that sent `waits` with `watch`:
   is `waiting`, `held`, or `ended`, and `wait` is the wait as `waits` lists
   it. An ended wait says `why`: `came` (it was for once and its turn
   started), `ended` (the person or the Agent ended it), or `thread` (its
-  thread was archived or deleted).
+  thread was deleted).
 
   ```json
   {"event":"wait","state":"held","wait":{"wait":"w-01a2b3c4d5e6","thread":"t-01a2b3c4d5e6","on":"window_opened","what":"A window opens (app foot)","repeat":true,"held":"stop","set":1796450000,"turns":1}}
