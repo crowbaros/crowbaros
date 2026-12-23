@@ -415,6 +415,73 @@ conventions:
    verifies changed choices in the background before updating a draft.
    Idle windows do no polling.
 
+## Settings a sandbox hides
+
+A harness can run its terminal commands in a sandbox that covers
+`~/.config`. Antigravity does. The person's settings then look like those of
+a new account, which has none. `crowbar` tells the two apart and refuses any
+action that would read or write the hidden settings. Nothing is read or
+changed. The error is `unavailable` (exit `4`) and names the tool to use:
+
+```json
+{"error":{"kind":"unavailable","message":"This command cannot see the person's settings here, so use the Crowbar tool theme_drafts instead."}}
+```
+
+Lever runs the tool outside the harness's sandbox, so it reaches the real
+settings.
+
+`crowbar_fs::is_covered` looks at the mount that holds the settings folder,
+`~/.config/crowbaros`, or would hold it. A whole temporary filesystem without
+that folder hides the settings if it is read-only, or is mounted on the
+folder's own place or on `~/.config`. A read-only mount, or a temporary
+filesystem mounted on either place, also hides them if nothing of its own can
+be seen in it.
+
+Links, the places of other mounts and the folders leading to those are not a
+mount's own, since a sandbox can leave Git's settings readable that way in a
+folder it covers. A link in the settings folder counts if it leads to
+something that can be reached.
+
+An `XDG_CONFIG_HOME` takes the place of `~/.config`. Links to the settings
+folder are followed, even when the cover leaves them leading nowhere. No
+service is asked and no environment variable of Lever's is read. An account
+with no settings yet still gets empty lists and defaults, also when its home
+is read-only and holds files of its own.
+
+If you keep `~/.config` on a temporary filesystem of its own, create
+`~/.config/crowbaros` there, since `crowbar` refuses until it exists.
+`default-apps` looks for `~/.config/mimeapps.list` and `idle-art` for
+`~/.config/murmuration`, each checked by itself.
+
+Limits:
+
+- These look like a new account, and are treated as one: a new writable home
+  folder, a folder from elsewhere over `~/.config` that holds other files or
+  can be written to, and a temporary filesystem where a program has made its
+  own `~/.config/crowbaros`.
+- So does a writable temporary filesystem over a folder higher up than the one
+  the settings folder belongs in, such as one over `~/.config` when
+  `XDG_CONFIG_HOME` is `~/.config/work`, or a sandbox's own writable root when
+  `~/.config` links to a folder it leaves out. A change made there is lost with
+  the sandbox.
+- A cover over only part of the settings still reads as empty. That can be
+  `~/.config/crowbaros/theme-drafts`, or the file a link in the settings
+  folder leads to.
+- A sandbox that also hides `/proc` leaves nothing to tell a cover by, so
+  hidden settings look like a new account's.
+- Where a sandbox hides `~/.config` but mounts `~/.config/crowbaros` back,
+  `appearance set` also reports the GTK and foot files it writes beside it.
+  Those reach only the sandbox.
+
+These actions keep settings: all of `appearance`, `wallpaper`, `profile`,
+`spelling`, `time-format`, `zone-suggestions`, `input`, `idle-art`,
+`default-apps`, `vendor-apps` and `windows placement`, all of `theme` except
+`theme validate`, and `power get` and `power set`. `apps open-folder` is
+refused too when a thread opens a folder for its Agent, since a terminal
+needs the person's default. A new action takes
+its settings folder or file from `settings_store`, or passes it to
+`visible_settings` from another crate, before it uses anything in it.
+
 ## Acts as root off the desktop
 
 An act as root raises Fulcrum's ask on the desktop. At a text console or
@@ -2298,6 +2365,10 @@ crowbar theme create "Sea Mist copy" --from sea-mist
   `--study natural|muted|vivid|monochrome` and `--accent '#rrggbb'`.
   A supplied accent wins over extraction. The same sample, study,
   variant and color choices give the same palette offline.
+- Both also take [exact role colors](#inspect-and-edit-the-palette). Repeat
+  `--color ROLE=#rrggbb` to set several in one revision. The answer
+  includes a [`contrast` report](#inspect-and-edit-the-palette) for the
+  saved tone.
 - `theme save ID` puts an independent copy in the personal catalog.
   The selected wallpaper comes first. The draft stays editable at its
   existing revision. Omit `--name` to use the draft's name. Choose
@@ -2556,7 +2627,7 @@ committing it. The query reads the draft manifest without opening artwork.
 Use a page offset only for the ordinary list.
 
 ```sh
-crowbar theme create "Lagoon"
+crowbar theme create "Lagoon" --color 'canvas=#0c161c' --color 'text=#e8f1f2'
 crowbar theme edit lagoon --expected-revision 1 --color 'accent=#ffbb44'
 crowbar theme edit lagoon --expected-revision 2 --lock-color keyword
 crowbar theme edit lagoon --expected-revision 3 --companion
@@ -2571,12 +2642,27 @@ and sample changes and before wallpaper generation. `--accent` chooses
 the study sample. `--color ROLE=#rrggbb` sets an exact color in the
 current tone. Use the role keys returned by
 the report, including `on-accent`, `elevated` and `ansi0` through `ansi15`.
+Repeat it for up to all 36 roles, in any order. They are saved as one
+revision or not at all. An unknown or repeated role, a bad color or a
+locked role refuses the whole edit and names that role. `theme create`
+takes the same flag and sets the colors after its source and other choices.
 `--lock-color ROLE` holds the current value in every tone. Unlock it
 before setting or relinking it. `--relink ROLE` removes that tone's
 custom value. `--companion` generates or switches to the linked tone.
 Starting from the third tone replaces the pair and retains per-tone
 choices. `--correct` applies the proposed correction for the current
 tone, keeping locks and every passing pair intact.
+
+The JSON `colors` argument of `theme create` and `theme edit` is a list,
+such as `[{"role":"canvas","value":"#0c161c"},{"role":"text","value":"#e8f1f2"}]`.
+An edit takes `colors` or `color`. The other operations stay separate, so
+the order of a list never matters.
+
+Both actions return the draft summary with a `contrast` report for its
+current tone. `pairs` lists each pair below target by its `foreground` and
+`background` roles, with the `ratio`, rounded down, and the `minimum`.
+`selected` marks a pair measured over a selected row. `failing` counts the
+pairs and `remaining` counts those that `correct` would leave.
 
 The JSON `color` argument accepts `{"action":"set","role":"accent","value":"#ffbb44"}`,
 `{"action":"lock","role":"accent"}`, the analogous `unlock` and `relink`

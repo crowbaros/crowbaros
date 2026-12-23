@@ -11,6 +11,15 @@ Prefer the named action so the OS can apply its permissions and record
 the act. Acts as root go through the root helper and Fulcrum's ask
 unless an allowance or YOLO mode applies.
 
+Use the Crowbar tool, not the command, for anything kept in the person's
+settings, such as themes, drafts, wallpaper, spelling, default apps, input,
+power and vendor apps. `crowbar theme drafts` is the tool `theme_drafts`, and
+the tools for the other settings are named the same way. Some harnesses, such
+as Antigravity, run terminal commands in a sandbox that hides those settings.
+The tools run outside it. There the command fails with `unavailable` and names
+the tool to call. The settings are still there, so do not report them as empty,
+edit their files or ask to leave the sandbox.
+
 - The person's settings and recipes live in `~/.config/crowbaros/`,
   including `lever.json`. Personal skills live in `~/.agents/skills/`.
 - `/usr/share/crowbaros/` holds read-only recipes, skills, spelling data and themes.
@@ -204,6 +213,69 @@ to inspect it in Theme Studio's **Drafts**. If they cancel after the return,
 discard just that draft with `crowbar theme artwork --cancel "$id"`.
 Use `--keep "$id"` only when they choose to keep it after review.
 Applying the saved draft takes a separate choice.
+
+## Designing a theme
+
+Use this for an original theme, one from the person's picture or their own
+version of a catalog theme. For warmer versions of a theme, use
+`theme_suggest`. For a scheme or theme from elsewhere, see **Importing
+colors** or **Installing themes**.
+
+Start a private draft with `theme_create`, either blank, with `image` or
+`from` an ID in `theme_list`. `accent` is the sample that the palette grows
+from. `colors` then sets any of the 36 roles exactly. The role `accent` can
+differ from the sample, which is the `accent` in each answer.
+
+```json
+{"name":"Foggy Harbor","variant":"dark","accent":"#5cc8b0","colors":[{"role":"canvas","value":"#0e151b"},{"role":"text","value":"#e6edf3"},{"role":"ansi0","value":"#6b8f94"}]}
+```
+
+These roles follow no other: `canvas`, `surface`, `elevated`, `text`, `muted`,
+`accent`, `line`, `danger`, `warning`, `success`, `ansi0`, `ansi4`, `ansi5`,
+`ansi12` and `ansi13`. Choose the ones the design calls for. The rest follow
+these until you set them. Terminal cyan, `ansi6` and `ansi14`, follows
+`accent`, so set both when the accent is another hue.
+
+A copy made with `from` keeps the theme's palette and wallpapers. Passing
+`accent`, `variant` or `study` replaces that palette with a new one. To
+adapt it, leave them out and set roles in `colors`, including `accent`.
+A role that `theme_drafts` shows as `custom` does not follow the others.
+
+Each answer gives the new `revision` and, in `contrast`, the `pairs` below
+target. Send fixes as one `colors` list to `theme_edit` until `failing` is 0.
+If `remaining` is lower than `failing`, `"color":{"action":"correct"}` fixes
+the difference. `theme_drafts` with the ID in `colors` shows every role and
+what `correct` would change.
+
+To draw a wallpaper from the palette, settle the colors first, then use
+`theme_edit`:
+
+```json
+{"id":"foggy-harbor","expected_revision":1,"generate":{"generator":"landscape","seed":7}}
+```
+
+It keeps its colors if you edit the palette later. To update it, add its
+index as `replace` and `"recolor":true` in `generate`.
+
+For generated artwork, follow **Wallpaper requests**. That picture arrives
+as a draft of its own. Until the person chooses to keep it you cannot edit
+it or use it in the theme. Then `add` the picture file to your draft.
+
+Look at the result. Start Theme Studio with `apps_start` and the `id`
+`com.crowbaros.ThemeStudio.desktop`, open the draft under **Drafts** and
+capture the window. Make changes with `theme_edit`, since an edit in that
+window shows on the person's desktop. Then open the draft there again.
+The window keeps the revision it opened.
+
+Then describe the design and offer a preview, which changes the person's
+desktop for up to 30 seconds. If they accept, call `theme_preview`:
+
+```json
+{"id":"foggy-harbor","draft":{"expected_revision":2}}
+```
+
+Apply only after the person confirms the reviewed design, even if they
+asked you to set it. The end of **Importing colors** has those steps.
 
 ## Importing colors
 

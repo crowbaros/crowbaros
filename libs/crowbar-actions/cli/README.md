@@ -18,6 +18,9 @@ vendor app. It links [`crowbar-vendor-apps`](../../crowbar-vendor-apps/README.md
 and supplies that engine for the vendor-app and theme package ports.
 This keeps the HTTP client and archive readers out of the actions library.
 
+Where [a sandbox hides the person's settings](../README.md#settings-a-sandbox-hides),
+a command that needs them exits `4` and names the Crowbar tool to use instead.
+
 [`crowbar git clone`](../README.md#clone-a-git-repository) checks out a
 repository at an unused path. For example,
 `crowbar git clone https://example.org/team/book.git "$HOME/Book" --json`
@@ -91,7 +94,9 @@ report the supplied v4 roles. The reader leaves scripts and app settings alone.
 with Theme Studio. Use `crowbar theme drafts --json` to read the ID and
 revision for the next edit or catalog save. `crowbar theme drafts
 --colors ID --json` shows the [role values, links and correction preview](../README.md#inspect-and-edit-the-palette).
-Pass one color operation to `theme edit` with the reviewed revision.
+Pass one color operation to `theme edit` with the reviewed revision, or
+repeat `--color ROLE=#rrggbb` to set several roles at once. `theme create`
+takes the same flag. Both report the contrast pairs below target.
 Creating a companion or correcting colors affects only the draft.
 [Generate a wallpaper](../README.md#generate-a-wallpaper) with
 `theme edit ID --expected-revision N --generate landscape --seed 37`.
@@ -133,6 +138,11 @@ exercise [appearance commands](../README.md#history-and-undo) with
 terminal arguments and JSON input, including removal of a reviewed entry.
 They also compare [personal accents](../README.md#personal-accents) in
 the terminal and action replies, including a local edit under a lock.
+
+The [hidden settings tests](tests/suite/cli/hidden_settings.rs) run the command
+under `bwrap` with `~/.config` covered. Where the account has no user
+namespaces they say that they were skipped, and fail only if
+`CROWBAR_ISOLATION_TESTS` is set.
 
 The vendor-app installer's tests are here too, since this is the program
 that installs at a terminal: `tests/suite/vendor_apps_install.rs`,

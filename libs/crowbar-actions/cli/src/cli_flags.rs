@@ -983,6 +983,7 @@ fn parse_draft_flags(id: ActionId, flags: &[String]) -> Result<Value, ActionErro
     let usage = || ActionError::invalid_input(super::action_help(id).trim_end());
     let mut args = Map::new();
     let mut generation = Map::new();
+    let mut colors = Vec::new();
     let mut words = flags.iter().map(String::as_str);
     while let Some(word) = words.next() {
         let (flag, inline) = split_flag(word);
@@ -992,6 +993,11 @@ fn parse_draft_flags(id: ActionId, flags: &[String]) -> Result<Value, ActionErro
                 .filter(|s| !s.is_empty())
                 .ok_or_else(usage)
         };
+        if flag == "--color" && matches!(id, ActionId::ThemeCreate | ActionId::ThemeEdit) {
+            let (role, color) = value()?.split_once('=').ok_or_else(usage)?;
+            colors.push(json!({"role":role,"value":color}));
+            continue;
+        }
         let (key, argument) = match (id, flag) {
             (ActionId::ThemePreview | ActionId::ThemeApply, "--draft") => ("id", Value::from(value()?)),
             (ActionId::ThemeApply, "--expected-appearance") => (
@@ -1030,10 +1036,6 @@ fn parse_draft_flags(id: ActionId, flags: &[String]) -> Result<Value, ActionErro
             }
             (ActionId::ThemeEdit, "--seed" | "--replace") => (&flag[2..], Value::from(parse_u32(flag, value()?)?)),
             (ActionId::ThemeEdit, "--recolor") if inline.is_none() => ("recolor", Value::Bool(true)),
-            (ActionId::ThemeEdit, "--color") => {
-                let (role, color) = value()?.split_once('=').ok_or_else(usage)?;
-                ("color", json!({"action":"set","role":role,"value":color}))
-            }
             (ActionId::ThemeEdit, "--lock-color" | "--unlock-color" | "--relink") => {
                 let action = flag.trim_start_matches("--").trim_end_matches("-color");
                 ("color", json!({"action":action,"role":value()?}))
@@ -1085,6 +1087,9 @@ fn parse_draft_flags(id: ActionId, flags: &[String]) -> Result<Value, ActionErro
             }
             _ => Err(usage()),
         };
+    }
+    if !colors.is_empty() {
+        args.insert("colors".into(), Value::Array(colors));
     }
     if !generation.is_empty() {
         if !generation.contains_key("generator") || !generation.contains_key("seed") {

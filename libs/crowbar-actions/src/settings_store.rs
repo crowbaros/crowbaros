@@ -33,17 +33,36 @@ where
 }
 
 pub(crate) fn user_crowbar_config_dir() -> Result<PathBuf, ActionError> {
-    crowbar_fs::crowbar_config_dir().map_err(|_| ActionError::unavailable("Cannot find your configuration directory."))
+    crowbar_fs::crowbar_config_dir()
+        .map_err(|_| ActionError::unavailable("Cannot find your configuration directory."))
+        .and_then(visible)
 }
 
 /// `~/.config/crowbaros`, whatever `XDG_CONFIG_HOME` a terminal sets: for a
 /// setting that a service of Base's reads too, which a terminal's environment
 /// never reaches.
 pub(crate) fn home_crowbar_config_dir() -> Result<PathBuf, ActionError> {
+    home_settings(crowbar_fs::PERSON_CONFIG_DIR)
+}
+
+pub(crate) fn home_settings(place: &str) -> Result<PathBuf, ActionError> {
     std::env::var_os("HOME")
         .filter(|home| Path::new(home).is_absolute())
-        .map(|home| crowbar_fs::person_config_dir(Path::new(&home)))
+        .map(|home| Path::new(&home).join(place))
         .ok_or_else(|| ActionError::unavailable("Cannot find your home directory."))
+        .and_then(visible)
+}
+
+/// `settings`, the folder or file a program keeps in the person's settings, or
+/// [`ActionError::settings_hidden`] where a sandbox hides it from this process.
+/// Take every such path through here before it is read or written, so that
+/// hidden settings never pass for a new account's.
+pub fn visible(settings: PathBuf) -> Result<PathBuf, ActionError> {
+    if crowbar_fs::is_covered(&settings) {
+        Err(ActionError::settings_hidden())
+    } else {
+        Ok(settings)
+    }
 }
 
 pub(crate) fn write_error(spec: &StoreSpec, config_dir: &Path, error: std::io::Error) -> ActionError {

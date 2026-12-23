@@ -9,6 +9,7 @@ mod columns;
 mod effects;
 mod focus;
 mod lightbox;
+mod live_rows;
 mod mark;
 mod previews;
 mod project_folder;
@@ -20,6 +21,7 @@ pub(crate) mod selection;
 mod style;
 mod thread_list;
 mod waits;
+mod web_link;
 mod window;
 
 #[cfg(feature = "gallery")]
@@ -855,6 +857,27 @@ impl AgentSurface {
         self.scroll.live_motion.live_tails.borrow_mut().clear();
     }
 
+    fn live_rows(&self) -> &RefCell<live_rows::LiveRows> {
+        &self.scroll.live_motion.live_rows
+    }
+
+    pub(super) fn follow_live_rows(&self, turns: &[agent::Turn], cx: &mut Context<Self>) {
+        let now = cx.background_executor().now();
+        if !self.live_rows().borrow_mut().follow(turns, now) {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(live_rows::NAME_AFTER).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.live_rows().borrow_mut().reveal(cx.background_executor().now()) {
+                    this.stay_at_end();
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     pub(super) fn retain_live_tails(&self, keep: &std::collections::HashSet<String>) {
         self.scroll
             .live_motion
@@ -1010,6 +1033,13 @@ impl AgentSurface {
 
     fn cancel_question_auto_advance(&mut self) {
         self.question_advance_task = None;
+    }
+
+    fn stay_at_end(&mut self) {
+        if self.near_bottom() {
+            self.scroll_to_bottom = true;
+            self.scroll.active.to_bottom();
+        }
     }
 
     fn jump_to_latest(&mut self, composing: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -1512,12 +1542,7 @@ impl AgentSurface {
                 self.scroll_to_bottom = true;
                 cx.notify();
             }
-            ViewEffect::ScrollToBottomIfNearBottom => {
-                if self.near_bottom() {
-                    self.scroll_to_bottom = true;
-                    self.scroll.active.to_bottom();
-                }
-            }
+            ViewEffect::ScrollToBottomIfNearBottom => self.stay_at_end(),
             ViewEffect::ResetScroll => {
                 self.navigation_mut().leave_requests();
                 self.scroll_to_bottom = false;
@@ -1862,6 +1887,13 @@ impl AgentSurface {
         }
     }
 
+    fn read_archived(&mut self, thread: Option<&str>) {
+        if self.quotes.archived.as_deref() != thread {
+            self.quotes.leave_words();
+            self.quotes.archived = thread.map(str::to_owned);
+        }
+    }
+
     fn quote_selection(&self) -> &selection::QuoteSelection {
         &self.quotes
     }
@@ -2040,6 +2072,7 @@ impl AgentSurface {
         if !self.leave_quote_edit(window, cx) {
             return;
         }
+        let writing = self.input.focus_handle(cx).is_focused(window);
         self.quotes.copied = None;
         self.quotes.drag_origin = Some(start.position);
         self.quotes.selecting = true;
@@ -2100,7 +2133,11 @@ impl AgentSurface {
         self.quotes.pending_link = (start.click_count == 1)
             .then_some(start.clicked_link)
             .flatten()
-            .map(|link| (link, start.position));
+            .map(|(_, link)| selection::PressedLink {
+                link,
+                at: start.position,
+                writing,
+            });
         let mut sel = selection::ThreadSelection {
             scope: start.scope,
             anchor,
@@ -2132,7 +2169,11 @@ impl AgentSurface {
             return;
         }
         if pressed != Some(MouseButton::Left) {
-            self.end_text_selection(position, window, cx);
+            self.end_text_selection(None, window, cx);
+            return;
+        }
+        self.quotes.pending_link.take_if(|pressed| !pressed.holds(position));
+        if self.quotes.pending_link.is_some() {
             return;
         }
         let Some(sel) = self.quotes.selection.as_mut() else {
@@ -2228,9 +2269,44 @@ impl AgentSurface {
         }
     }
 
+    fn cancel_link_press(&mut self) {
+        self.quotes.pending_link = None;
+    }
+
+    fn follow_link(&mut self, id: String, link: selection::Link, window: &mut Window, cx: &mut Context<Self>) {
+        match link {
+            selection::Link::Thread { id, point, .. } => self.open_thread_link(id, point, window, cx),
+            selection::Link::Web { url, .. } => self.open_web_link(url, cx),
+            selection::Link::Copy { url, .. } => self.copy_code(id, url, cx),
+        }
+    }
+
+    fn open_web_link(&mut self, url: String, cx: &mut Context<Self>) {
+        self.quotes.unopened_link = None;
+        self.copied_code = None;
+        let launcher = self.model.read(cx).launcher_client.clone();
+        let address = url.clone();
+        self.quotes.opening_link = Some(web_link::open(
+            launcher,
+            url,
+            |this| this.quotes.unopened_link = Some(address),
+            cx,
+        ));
+        cx.notify();
+    }
+
+    fn unopened_link(&self) -> Option<&str> {
+        self.quotes.unopened_link.as_deref()
+    }
+
+    fn dismiss_unopened_link(&mut self, cx: &mut Context<Self>) {
+        self.quotes.unopened_link = None;
+        cx.notify();
+    }
+
     pub(crate) fn end_text_selection(
         &mut self,
-        release_pos: Point<Pixels>,
+        left_release: Option<Point<Pixels>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -2238,23 +2314,27 @@ impl AgentSurface {
             return;
         }
         self.quotes.selecting = false;
+        let pressed = self.quotes.pending_link.take();
         let is_empty = self
             .quotes
             .selection
             .as_ref()
             .is_none_or(selection::ThreadSelection::is_empty);
         if is_empty {
-            if let Some((link, down_pos)) = self.quotes.pending_link.take()
-                && (release_pos - down_pos).magnitude() <= 4.
+            let pressed = pressed.filter(|pressed| left_release.is_some_and(|at| pressed.holds(at)));
+            let shown = pressed.and_then(|pressed| {
+                let shown = self.quotes.last_frame.borrow().link_at(pressed.at, window);
+                Some((pressed, shown?))
+            });
+            if let Some((pressed, (id, link))) = shown
+                && link.same_destination(&pressed.link)
             {
-                match link {
-                    selection::Link::Copy(url) => cx.write_to_clipboard(ClipboardItem::new_string(url)),
-                    selection::Link::Thread { id, point, .. } => self.open_thread_link(id, point, window, cx),
+                if pressed.writing && !matches!(link, selection::Link::Thread { .. }) {
+                    window.focus(&self.input.focus_handle(cx), cx);
                 }
+                self.follow_link(id, link, window, cx);
             }
             self.quotes.selection = None;
-        } else {
-            self.quotes.pending_link = None;
         }
         self.quotes.drag_origin = None;
         cx.notify();

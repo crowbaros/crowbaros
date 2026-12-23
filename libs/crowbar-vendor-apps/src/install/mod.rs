@@ -33,7 +33,7 @@ pub(crate) struct Context {
 }
 
 impl Context {
-    pub(crate) fn from_env() -> Result<Context, String> {
+    pub(crate) fn from_env() -> Result<Context, ActionError> {
         let home = Home::from_env()?;
         let places = Places::new(home.recipes());
         Ok(Context {
