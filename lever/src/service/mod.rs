@@ -1258,13 +1258,7 @@ impl Service {
             self.journal.keep_recorded_recovery(thread_id);
             return Vec::new();
         }
-        let (mut broadcasts, turns) = self.record().interrupt_recorded_thread(thread_id, log);
-        broadcasts.extend(
-            turns
-                .into_iter()
-                .map(|turn| self.turn_unanswered(thread_id, turn, None)),
-        );
-        broadcasts
+        self.record().interrupt_recorded_thread(thread_id, log)
     }
 
     fn finish_tasks(&mut self, log: &mut Log) -> Vec<wire::Broadcast> {

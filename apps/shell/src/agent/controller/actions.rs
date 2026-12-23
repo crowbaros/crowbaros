@@ -1183,7 +1183,7 @@ impl AgentController {
             }
             ThreadAction::AskRetry(turn) => {
                 let asks = self.state.retry_offer(turn).is_some_and(|offer| offer.ask.is_some());
-                if !asks || !self.render_snapshot().can_retry(turn) {
+                if !asks {
                     return false;
                 }
                 self.unfolded.asking_retry = Some(turn);
@@ -1938,9 +1938,6 @@ impl AgentController {
         let asks = self.state.retry_offer(turn).is_some_and(|offer| offer.ask.is_some());
         if asks && !repeat {
             return self.apply_action(ThreadAction::AskRetry(turn), effects);
-        }
-        if self.composer.pending_key().is_some() || !self.render_snapshot().can_retry(turn) {
-            return false;
         }
         let (Some(thread), Some(newest)) = (self.state.thread().map(str::to_owned), self.state.turns().last()) else {
             return false;

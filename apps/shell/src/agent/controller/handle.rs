@@ -1579,6 +1579,8 @@ impl AgentController {
                     }
                 }
             }
+            AgentIntent::Action(ThreadAction::AskRetry(turn) | ThreadAction::RetryTurn { turn, .. })
+                if !self.render_snapshot().can_retry(turn) => {}
             AgentIntent::Action(ThreadAction::StopWaitingTurn) => {
                 self.unfolded.header_menu = false;
                 if self.state.configured()

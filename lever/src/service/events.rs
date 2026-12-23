@@ -1918,7 +1918,7 @@ impl Service {
                     self.note_failure(thread_id, turn, cause, log);
                 }
                 broadcasts.extend(self.end_turn(thread_id, turn, TurnState::Failed, Some(&msg), log));
-                broadcasts.push(self.turn_unanswered(thread_id, turn, Some(&msg)));
+                broadcasts.push(self.recorded().turn_unanswered(thread_id, turn, Some(&msg)));
             }
         }
         Effects {

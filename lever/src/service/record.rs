@@ -1371,6 +1371,10 @@ impl<'a> Recorded<'a> {
         self.thread_turns(thread_id, 0, u64::MAX)
     }
 
+    pub(super) fn comparing_turn(&self, thread_id: &str, turn: u64) -> bool {
+        self.turns.comparing_turn(thread_id, turn)
+    }
+
     /// A thread's record with only its turns numbered `first` to `last`.
     pub(super) fn thread_turns(&self, thread_id: &str, first: u64, last: u64) -> Result<Option<ThreadRecord>, String> {
         let mut record = self.store.get_thread_turns(thread_id, first, last)?;
@@ -1386,18 +1390,18 @@ impl<'a> Recorder<'a> {
         self.journal.take_recorded_recoveries()
     }
 
-    pub(super) fn interrupt_recorded_thread(&mut self, thread_id: &str, log: &mut Log) -> (Vec<Broadcast>, Vec<u64>) {
+    pub(super) fn interrupt_recorded_thread(&mut self, thread_id: &str, log: &mut Log) -> Vec<Broadcast> {
         self.journal.flush(self.store);
         if self.journal.has_unsaved_for_thread(thread_id) {
             self.journal.keep_recorded_recovery(thread_id);
-            return Default::default();
+            return Vec::new();
         }
         let ended = match self.store.interrupt_thread_working(thread_id, unix_now()) {
             Ok(ended) => ended,
             Err(err) => {
                 store_failed(log, &err);
                 self.journal.keep_recorded_recovery(thread_id);
-                return Default::default();
+                return Vec::new();
             }
         };
         let mut task_turns = ended.turns.clone();
@@ -1428,7 +1432,10 @@ impl<'a> Recorder<'a> {
             thread_id: thread_id.to_string(),
             message: compaction_event(thread_id, turn, &record),
         }));
-        (broadcasts, ended.turns)
+        let record = Recorded::new(self.store, self.journal, self.turns);
+        let unanswered = ended.turns.into_iter();
+        broadcasts.extend(unanswered.map(|turn| record.turn_unanswered(thread_id, turn, None)));
+        broadcasts
     }
 
     pub(super) fn fork_thread(&self, request: &ForkThread) -> Result<(String, ForkOrigin), ProjectError> {

@@ -1663,7 +1663,7 @@ impl Service {
             .is_some_and(|active| active.unsaved);
         if unsaved {
             broadcasts.extend(self.end_turn(thread_id, turn, TurnState::Failed, Some(UNSAVED_MESSAGE), log));
-            broadcasts.push(self.turn_unanswered(thread_id, turn, Some(UNSAVED_MESSAGE)));
+            broadcasts.push(self.recorded().turn_unanswered(thread_id, turn, Some(UNSAVED_MESSAGE)));
             return broadcasts;
         }
         broadcasts.extend(self.end_turn(thread_id, turn, TurnState::Done, None, log));
@@ -1677,7 +1677,7 @@ impl Service {
     pub(super) fn interrupt_recovery_prompt(&mut self, child: &str, turn: u64, log: &mut Log) -> Vec<Broadcast> {
         self.turns.take_working_turn(child);
         let mut broadcasts = self.end_turn(child, turn, TurnState::Interrupted, None, log);
-        broadcasts.push(self.turn_unanswered(child, turn, None));
+        broadcasts.push(self.recorded().turn_unanswered(child, turn, None));
         self.refresh_idle_timers();
         broadcasts
     }
@@ -1791,7 +1791,7 @@ impl Service {
                     message: turn_ended(TurnEnd::Stopped, tid, active.turn),
                 }
             } else {
-                self.turn_unanswered(tid, active.turn, None)
+                self.recorded().turn_unanswered(tid, active.turn, None)
             });
         }
         broadcasts.extend(
@@ -2817,7 +2817,7 @@ impl Service {
         }
         broadcasts.extend(self.end_turn(thread_id, turn, TurnState::Failed, Some(message), log));
         self.refresh_idle_timers();
-        broadcasts.push(self.turn_unanswered(thread_id, turn, Some(message)));
+        broadcasts.push(self.recorded().turn_unanswered(thread_id, turn, Some(message)));
         broadcasts
     }
 
@@ -2864,7 +2864,7 @@ impl Service {
         self.end_turn_in_fulcrum(thread_id);
         let goes_on = matches!(state, TurnState::Done | TurnState::Failed);
         broadcasts.extend(self.record().turn_ended(thread_id, turn, state, error, log));
-        if goes_on && self.recorded().has_queued(thread_id) && !self.queue_waits_for_retry(thread_id) {
+        if goes_on && self.recorded().has_queued(thread_id) && !self.recorded().queue_waits_for_retry(thread_id) {
             self.turns.want_drain(thread_id.to_string());
         }
         broadcasts.extend(self.show_settled_videos(thread_id));
@@ -2963,7 +2963,7 @@ impl Service {
                 _ => {}
             }
             broadcasts.extend(self.end_turn(thread_id, turn, TurnState::Failed, Some(NOT_SENT_MESSAGE), log));
-            broadcasts.push(self.turn_unanswered(thread_id, turn, Some(NOT_SENT_MESSAGE)));
+            broadcasts.push(self.recorded().turn_unanswered(thread_id, turn, Some(NOT_SENT_MESSAGE)));
         }
         if let Some(active) = self.turns.working_turn_mut(thread_id) {
             // Mark pre-prompt harness output so a later subagent wait cannot drop this taken-over turn as unsent.

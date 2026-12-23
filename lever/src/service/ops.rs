@@ -1549,7 +1549,7 @@ impl Service {
         } = &mut request
             && client.caller == SendCaller::Person
         {
-            match self.retried_turn(thread.as_deref(), *retry) {
+            match self.recorded().retried_turn(thread.as_deref(), *retry) {
                 Ok(turn) => *delegate = turn.delegate.as_ref().map(exact_delegate),
                 Err(outcome) => return outcome,
             }
@@ -1968,7 +1968,7 @@ impl Service {
                 if client.caller != SendCaller::Person {
                     return error_outcome(ErrorCode::Unauthorized, "Only the person can send a message again.");
                 }
-                let turn = match self.retried_turn(request.thread.as_deref(), retry) {
+                let turn = match self.recorded().retried_turn(request.thread.as_deref(), retry) {
                     Ok(turn) => turn,
                     Err(outcome) => return outcome,
                 };
@@ -2398,7 +2398,7 @@ impl Service {
         };
         let mut snapshot = resumed_thread(&record, name, pending_move, part);
         if let Some(newest) = snapshot.turns.last_mut() {
-            newest.retry = self.offered_retry(&record);
+            newest.retry = self.recorded().offered_retry(&record);
         }
         snapshot.suggestion = self.current_suggestion(thread_id);
         Ok(Some(snapshot))

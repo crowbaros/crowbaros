@@ -2,6 +2,7 @@
 //! or was interrupted, and what to ask the person first.
 
 use super::Service;
+use super::record::Recorded;
 use super::wire::{Broadcast, RequestOutcome, error_outcome};
 use crate::log::Log;
 use crate::store::{ThreadRecord, TurnRecord};
@@ -34,9 +35,11 @@ impl Service {
         };
         self.record().turn_failure(thread, turn, &failure, log);
     }
+}
 
+impl Recorded<'_> {
     pub(super) fn turn_unanswered(&self, thread: &str, turn: u64, failed: Option<&str>) -> Broadcast {
-        let recorded = self.recorded().thread_turns(thread, turn, turn).ok().flatten();
+        let recorded = self.thread_turns(thread, turn, turn).ok().flatten();
         let retry = recorded
             .as_ref()
             .filter(|_| self.newest_turn(thread, turn))
@@ -66,10 +69,9 @@ impl Service {
     }
 
     pub(super) fn queue_waits_for_retry(&self, thread: &str) -> bool {
-        let record = self.recorded();
-        let newest = record.latest_turn(thread).ok().flatten().map(|(turn, ..)| turn);
+        let newest = self.latest_turn(thread).ok().flatten().map(|(turn, ..)| turn);
         newest
-            .and_then(|turn| record.thread_turns(thread, turn, turn).ok().flatten())
+            .and_then(|turn| self.thread_turns(thread, turn, turn).ok().flatten())
             .is_some_and(|record| {
                 let stopped = |turn: &TurnRecord| {
                     turn.state == TurnState::Failed && turn.failure.as_ref().is_some_and(TurnFailure::stops_queue)
@@ -80,11 +82,11 @@ impl Service {
 
     pub(super) fn offered_retry(&self, thread: &ThreadRecord) -> Option<RetryOffer> {
         let turn = thread.turns.last()?;
-        retry_offer(thread, self.turns.comparing_turn(&thread.id, turn.turn))
+        retry_offer(thread, self.comparing_turn(&thread.id, turn.turn))
     }
 
     fn newest_turn(&self, thread: &str, turn: u64) -> bool {
-        matches!(self.recorded().latest_turn(thread), Ok(Some((latest, ..))) if latest == turn)
+        matches!(self.latest_turn(thread), Ok(Some((latest, ..))) if latest == turn)
     }
 
     pub(super) fn retried_turn(&self, thread: Option<&str>, retry: SendRetry) -> Result<TurnRecord, RequestOutcome> {
@@ -92,7 +94,7 @@ impl Service {
         let Some(thread) = thread else {
             return refused("Choose the thread whose message to send again.");
         };
-        let mut record = match self.recorded().thread_turns(thread, retry.turn, retry.turn) {
+        let mut record = match self.thread_turns(thread, retry.turn, retry.turn) {
             Ok(Some(record)) => record,
             Ok(None) => {
                 return Err(error_outcome(
@@ -108,10 +110,7 @@ impl Service {
         let Some((offer, turn)) = self.offered_retry(&record).zip(record.turns.pop()) else {
             return refused("The thread's newest message cannot be sent again.");
         };
-        let checking = self
-            .turns
-            .comparing_turn(thread, retry.turn)
-            .then(|| STILL_CHECKING.into());
+        let checking = self.comparing_turn(thread, retry.turn).then(|| STILL_CHECKING.into());
         match offer.ask.or(checking) {
             Some(ask) if !retry.repeat => Err(error_outcome(ErrorCode::MayRepeat, &ask)),
             _ => Ok(turn),
