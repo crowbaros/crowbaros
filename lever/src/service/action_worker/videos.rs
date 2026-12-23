@@ -69,7 +69,8 @@ struct Told {
 
 struct StillJob {
     place: VideoPlace,
-    path: String,
+    file: VideoFile,
+    sight: Sight,
     cancelled: UnixStream,
 }
 
@@ -219,11 +220,13 @@ impl Worker {
             .spawn(move || {
                 for (job, cancelled) in looking {
                     let VideoJob { place, path, sight, .. } = job;
-                    let located = locate(&path, &sight.resolved());
+                    let sight = sight.resolved();
+                    let located = locate(&path, &sight);
                     let next = match (&located, cancelled) {
                         (Located::Found(file), Some(cancelled)) => Some(StillJob {
                             place: place.clone(),
-                            path: file.path.clone(),
+                            file: file.clone(),
+                            sight,
                             cancelled,
                         }),
                         _ => None,
@@ -245,8 +248,17 @@ impl Worker {
         std::thread::Builder::new()
             .name("video-stills".into())
             .spawn(move || {
-                for StillJob { place, path, cancelled } in making {
-                    let news = viewer.still(path, &cancelled).map(VideoNews::Still);
+                for job in making {
+                    let StillJob {
+                        place,
+                        file,
+                        sight,
+                        cancelled,
+                    } = job;
+                    let news = may_open(&file, &sight)
+                        .then(|| viewer.still(file.path, &cancelled))
+                        .flatten()
+                        .map(VideoNews::Still);
                     if !report(
                         &tell_still,
                         &wake_still,
@@ -291,6 +303,12 @@ pub(super) fn locate(path: &Path, sight: &Sight) -> Located {
         }),
         Err(_) => Located::Refused,
     }
+}
+
+/// Whether a video found before is still the same file and in no folder of
+/// Lever's, by any name.
+pub(super) fn may_open(video: &VideoFile, sight: &Sight) -> bool {
+    matches!(locate(Path::new(&video.path), sight), Located::Found(now) if now.identity == video.identity)
 }
 
 /// The file to open for a video whose reply named one Lever could not open

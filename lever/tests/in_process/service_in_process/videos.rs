@@ -824,6 +824,34 @@ fn a_video_in_levers_own_folders_is_neither_shown_nor_opened() {
 }
 
 #[test]
+fn a_video_linked_into_levers_folders_after_it_was_found_gets_no_still_and_does_not_open() {
+    let mut showing = Showing::new();
+    let (first, second) = (showing.video("first.mp4"), showing.video("second.mp4"));
+    let go = showing.dir.0.join("viewer/go");
+    let picture = stills(&[still([9, 9, 9], 8, 8)]);
+    showing.viewer_does(&format!(
+        "while [ ! -e {} ]; do sleep 0.01; done\n{picture}",
+        go.display()
+    ));
+    showing.reply(&format!("![One]({})\n\n![Two]({})", first.display(), second.display()));
+    let named = [showing.told_next(), showing.told_next()];
+    showing.wait_until("Viewer was not asked", |showing| showing.asked_viewer().len() == 1);
+    let folder = showing.dir.0.join("attachments").join(&showing.thread);
+    fs::create_dir_all(&folder).unwrap();
+    for (index, path) in [&first, &second].into_iter().enumerate() {
+        fs::hard_link(path, folder.join(format!("{index}.mp4"))).unwrap();
+    }
+    fs::write(&go, "").unwrap();
+    assert_eq!(showing.told_next()["video"]["id"], named[0]["video"]["id"]);
+    showing.all_is_quiet();
+    let asked = showing.asked_viewer();
+    assert_eq!(asked.len(), 2, "the first and the canary: {asked:?}");
+    for named in named {
+        assert_eq!(showing.open(&named["video"]["id"]), "unavailable");
+    }
+}
+
+#[test]
 fn a_missing_video_that_turns_into_one_of_levers_files_is_not_opened() {
     let mut showing = Showing::new();
     showing.reply("![Later](later.mp4)");

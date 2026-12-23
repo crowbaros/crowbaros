@@ -1,4 +1,4 @@
-use super::videos::locate_again;
+use super::videos::{locate_again, may_open};
 use super::{PeerReply, Sight};
 use crate::attachments::previews::{self, Kept};
 use crate::attachments::{PictureFile, VideoFile};
@@ -143,9 +143,16 @@ impl Launches {
         let reply = move |status| Reply::VideoLaunch(VideoLaunch { thread, id, status });
         let socket = self.socket.clone();
         self.start(peer, reply.clone()(Status::Unavailable), wake, move |cancelled| {
+            let sight = sight.resolved();
             let file = match source {
-                VideoSource::Found(file) => same_video(&file).map(|()| file),
-                VideoSource::Named(path) => locate_again(&path, &sight.resolved()),
+                VideoSource::Found(file) => same_video(&file).and_then(|()| {
+                    if may_open(&file, &sight) {
+                        Ok(file)
+                    } else {
+                        Err(Status::Unavailable)
+                    }
+                }),
+                VideoSource::Named(path) => locate_again(&path, &sight),
             };
             let opened =
                 file.and_then(|file| ask_launcher(&socket, GeneratedImageTarget::Viewer, file.path, cancelled));
