@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 const BWRAP: &str = "bwrap";
+const SPELLING_OFF: &str = r#"{"schema_version":1,"enabled":false,"words":[]}"#;
 
 fn namespaces() -> bool {
     let started = Command::new(BWRAP)
@@ -174,6 +175,8 @@ fn drafts_a_sandbox_hides_are_refused_and_never_listed_as_none() {
     let config = account.at(".config");
     let git = account.at(".config/git");
     let git_file = account.at(".config/git/config");
+    let recipes = account.at(".config/crowbaros/recipes");
+    let empty = account.empty.to_str().unwrap();
     let read_only = |granted: &[&str]| {
         let mut mounts = words(&["--tmpfs", &config]);
         mounts.extend(words(granted));
@@ -205,6 +208,24 @@ fn drafts_a_sandbox_hides_are_refused_and_never_listed_as_none() {
             words(&["--perms", "0000", "--tmpfs", &config, "--remount-ro", &config]),
         ),
         ("the whole home", account.cover("")),
+        (
+            "one that cannot be listed, with recipes mounted back",
+            words(&[
+                "--perms",
+                "0111",
+                "--tmpfs",
+                &config,
+                "--ro-bind",
+                empty,
+                &recipes,
+                "--remount-ro",
+                &config,
+            ]),
+        ),
+        (
+            "a writable one with recipes mounted back",
+            words(&["--tmpfs", &config, "--ro-bind", empty, &recipes]),
+        ),
     ] {
         let hidden = account.sandboxed(&mounts, &["theme", "drafts", "--json"]);
         assert_refused(&hidden, "theme_drafts", cover);
@@ -278,6 +299,60 @@ fn a_cover_is_found_through_a_link_and_through_xdg_config_home() {
 }
 
 #[test]
+fn a_cover_over_the_place_a_link_leads_to_is_found_though_the_link_leads_nowhere() {
+    if !namespaces() {
+        return;
+    }
+    let account = Account::new("broken-link");
+    let settings = account.at("dotfiles/config/crowbaros");
+    fs::create_dir_all(&settings).unwrap();
+    fs::write(format!("{settings}/spelling.json"), SPELLING_OFF).unwrap();
+    let dotfiles = account.at("dotfiles");
+    let get = ["spelling", "get", "--json"];
+    let set = ["spelling", "set", "--enabled", "false", "--json"];
+    let covers = [
+        account.cover("dotfiles"),
+        words(&["--tmpfs", &dotfiles, "--remount-ro", &dotfiles]),
+    ];
+    symlink("dotfiles/config", account.at("chain")).unwrap();
+    for target in ["dotfiles/config", &account.at("dotfiles/config"), "chain"] {
+        symlink(target, account.at(".config")).unwrap();
+        assert_eq!(answer(&account.sandboxed(&[], &get))["enabled"], false, "{target}");
+        for cover in &covers {
+            assert_refused(&account.sandboxed(cover, &get), "spelling_get", target);
+            assert_refused(&account.sandboxed(cover, &set), "spelling_set", target);
+        }
+        fs::remove_file(account.at(".config")).unwrap();
+    }
+    symlink("dotfiles/none", account.at(".config")).unwrap();
+    assert_eq!(answer(&account.sandboxed(&[], &get))["enabled"], true);
+}
+
+#[test]
+fn settings_that_are_links_are_read_from_a_read_only_mount_of_their_own() {
+    if !namespaces() {
+        return;
+    }
+    let account = Account::new("linked-settings");
+    let settings = account.at(".config/crowbaros");
+    fs::create_dir_all(&settings).unwrap();
+    fs::create_dir(account.at("dotfiles")).unwrap();
+    fs::write(account.at("dotfiles/spelling.json"), SPELLING_OFF).unwrap();
+    symlink("../../dotfiles/spelling.json", format!("{settings}/spelling.json")).unwrap();
+    let config = account.at(".config");
+    let get = ["spelling", "get", "--json"];
+    let own_mount = read_only(&settings);
+    let mut mounted_back = words(&["--tmpfs", &config]);
+    mounted_back.extend(own_mount.clone());
+    mounted_back.extend(words(&["--remount-ro", &config]));
+    for mut mounts in [own_mount, mounted_back] {
+        assert_eq!(answer(&account.sandboxed(&mounts, &get))["enabled"], false);
+        mounts.extend(account.cover("dotfiles"));
+        assert_refused(&account.sandboxed(&mounts, &get), "spelling_get", "broken links");
+    }
+}
+
+#[test]
 fn a_cover_with_other_folders_mounted_back_into_it_is_found_through_any_link() {
     if !namespaces() {
         return;
@@ -289,7 +364,8 @@ fn a_cover_with_other_folders_mounted_back_into_it_is_found_through_any_link() {
     let linked_home = account.home.root.join("linked");
     symlink(account.person(), &linked_home).unwrap();
 
-    let cover = account.home.root.join("cover");
+    let private = TempHome::within(Path::new("/dev/shm"), "mounted-back");
+    let cover = private.root.join("setup/deny2");
     let mut mounts = words(&["--ro-bind", cover.to_str().unwrap(), &config]);
     for folder in ["containers", "fontconfig", "go/telemetry", "matplotlib"] {
         let other = cover.join(folder);
@@ -386,35 +462,46 @@ fn everything_read_only_but_a_project_hides_nothing() {
     if !namespaces() {
         return;
     }
-    let account = Account::new("read-only");
-    let project = account.at("project");
-    fs::create_dir(&project).unwrap();
-    fs::create_dir(account.at(".config")).unwrap();
-    let mut mounts = read_only(account.home.root.join("home").to_str().unwrap());
-    mounts.extend(words(&["--bind", &project, &project]));
-    let get = ["spelling", "get", "--json"];
-    let assert_defaults = || {
-        let drafts = account.sandboxed(&mounts, &["theme", "drafts", "--json"]);
-        assert_eq!(answer(&drafts)["drafts"], json!([]));
-        assert_eq!(answer(&account.sandboxed(&mounts, &get))["enabled"], true);
-    };
-    assert_defaults();
-    symlink("/nowhere", account.at(".config/npm")).unwrap();
-    assert_defaults();
+    for mode in [0o755, 0o311] {
+        let account = Account::new("read-only");
+        let homes = account.home.root.join("home");
+        let project = account.at("project");
+        fs::create_dir(&project).unwrap();
+        fs::write(account.at(".profile"), "").unwrap();
+        fs::set_permissions(&homes, fs::Permissions::from_mode(mode)).unwrap();
+        let all = read_only(homes.to_str().unwrap());
+        let mut but_a_project = all.clone();
+        but_a_project.extend(words(&["--bind", &project, &project]));
+        let run = |args: &[&str]| [&all, &but_a_project].map(|mounts| answer(&account.sandboxed(mounts, args)));
+        let get = ["spelling", "get", "--json"];
+        let assert_defaults = || {
+            for drafts in run(&["theme", "drafts", "--json"]) {
+                assert_eq!(drafts["drafts"], json!([]), "{mode:o}");
+            }
+            for spelling in run(&get) {
+                assert_eq!(spelling["enabled"], true, "{mode:o}");
+            }
+        };
+        assert_defaults();
+        fs::create_dir(account.at(".config")).unwrap();
+        assert_defaults();
+        symlink("/nowhere", account.at(".config/npm")).unwrap();
+        assert_defaults();
+        fs::create_dir(account.at(".config/crowbaros")).unwrap();
+        assert_defaults();
 
-    fs::create_dir(account.at("dotfiles")).unwrap();
-    fs::write(
-        account.at("dotfiles/spelling.json"),
-        r#"{"schema_version":1,"enabled":false,"words":[]}"#,
-    )
-    .unwrap();
-    fs::create_dir(account.at(".config/crowbaros")).unwrap();
-    symlink(
-        "../../dotfiles/spelling.json",
-        account.at(".config/crowbaros/spelling.json"),
-    )
-    .unwrap();
-    assert_eq!(answer(&account.sandboxed(&mounts, &get))["enabled"], false);
+        fs::create_dir(account.at("dotfiles")).unwrap();
+        fs::write(account.at("dotfiles/spelling.json"), SPELLING_OFF).unwrap();
+        symlink(
+            "../../dotfiles/spelling.json",
+            account.at(".config/crowbaros/spelling.json"),
+        )
+        .unwrap();
+        for spelling in run(&get) {
+            assert_eq!(spelling["enabled"], false, "{mode:o}");
+        }
+        fs::set_permissions(&homes, fs::Permissions::from_mode(0o755)).unwrap();
+    }
 }
 
 #[test]

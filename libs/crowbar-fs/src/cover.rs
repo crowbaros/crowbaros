@@ -5,13 +5,14 @@ use rustix::fs::{AtFlags, CWD, StatxFlags, statx};
 use rustix::io::Errno;
 use std::{
     ffi::OsString,
-    fs,
+    fs::{self, DirEntry},
     io::ErrorKind,
     os::unix::ffi::OsStringExt,
     path::{Path, PathBuf},
 };
 
 const MOUNTS: &str = "/proc/self/mountinfo";
+const MOST_LINKS: usize = 40;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Mount {
@@ -25,26 +26,43 @@ struct Mount {
 /// this process behind a mount, so that finding nothing there says nothing
 /// about what the person has.
 ///
-/// A whole temporary filesystem without `path` is a cover when it is read-only,
-/// or mounted on the folder `path` belongs in. So is a read-only mount, or a
-/// temporary filesystem mounted on `path` or that folder, that cannot be listed
-/// or holds nothing but links, the places of other mounts and the folders
-/// leading to those places. Nothing else is, nor is a mount this process cannot
-/// read about.
+/// Links are followed first, even one that leads nowhere. A whole temporary
+/// filesystem without `path` is a cover when it is read-only, or mounted on
+/// `path` or the folder it belongs in. So is a read-only mount, or a temporary
+/// filesystem mounted on either, when nothing of its own can be seen in it.
+/// Links, the places of other mounts and the folders leading to those are not
+/// its own, but a link in `path` to something that can be reached is. Nothing
+/// else is a cover, nor is a mount this process cannot read about.
 pub fn is_covered(path: &Path) -> bool {
-    let Some((nearest, id)) = nearest_place(path) else {
-        return false;
-    };
-    let (Ok(folder), Ok(table)) = (nearest.canonicalize(), fs::read(MOUNTS)) else {
+    let settings = follow(path, MOST_LINKS);
+    let (Some((nearest, id)), Ok(table)) = (nearest_place(&settings), fs::read(MOUNTS)) else {
         return false;
     };
     let mounts = read_mounts(&table);
     mounts.iter().rfind(|mount| mount.id == id).is_some_and(|mount| {
-        let made_for_settings = folder == mount.point && path.ancestors().take(2).any(|place| place == nearest);
+        let made_for_settings = settings.ancestors().take(2).any(|place| place == mount.point);
         let temporary = mount.temporary && (mount.read_only || made_for_settings);
-        let shows_nothing = || shows_only_mounts(&mount.point, &mounts) && shows_only_mounts(&folder, &mounts);
-        (temporary && nearest != path) || ((temporary || mount.read_only) && shows_nothing())
+        let shows_nothing = || {
+            nearest
+                .ancestors()
+                .take_while(|place| place.starts_with(&mount.point))
+                .all(|place| shows_only_mounts(place, &settings, &mounts))
+        };
+        (temporary && nearest != settings) || ((temporary || mount.read_only) && shows_nothing())
     })
+}
+
+fn follow(path: &Path, links: usize) -> PathBuf {
+    if let Ok(real) = path.canonicalize() {
+        return real;
+    }
+    let (Some(folder), Some(name)) = (path.parent(), path.components().next_back()) else {
+        return path.to_owned();
+    };
+    match fs::read_link(path) {
+        Ok(target) if links > 0 => follow(&folder.join(target), links - 1),
+        _ => follow(folder, links).join(name),
+    }
 }
 
 fn nearest_place(path: &Path) -> Option<(&Path, u64)> {
@@ -62,19 +80,20 @@ fn nearest_place(path: &Path) -> Option<(&Path, u64)> {
     None
 }
 
-fn shows_only_mounts(folder: &Path, mounts: &[Mount]) -> bool {
-    match fs::read_dir(folder) {
-        Ok(mut entries) => entries.all(|entry| {
-            entry.is_ok_and(|entry| {
-                let place = entry.path();
-                let leads_to_a_mount = || mounts.iter().any(|mount| mount.point.starts_with(&place));
-                entry.file_type().is_ok_and(|kind| kind.is_symlink())
-                    || mounts.iter().any(|mount| mount.point == place)
-                    || (leads_to_a_mount() && shows_only_mounts(&place, mounts))
-            })
-        }),
-        Err(error) => error.kind() == ErrorKind::PermissionDenied,
-    }
+fn shows_only_mounts(folder: &Path, settings: &Path, mounts: &[Mount]) -> bool {
+    let shows_only_mounts_or_links = |entry: DirEntry| {
+        let place = entry.path();
+        if entry.file_type().is_ok_and(|kind| kind.is_symlink()) {
+            !(place.starts_with(settings) && place.exists())
+        } else {
+            mounts.iter().any(|mount| mount.point == place) || shows_only_mounts(&place, settings, mounts)
+        }
+    };
+    mounts.iter().any(|mount| mount.point.starts_with(folder))
+        && match fs::read_dir(folder) {
+            Ok(mut entries) => entries.all(|entry| entry.is_ok_and(shows_only_mounts_or_links)),
+            Err(error) => error.kind() == ErrorKind::PermissionDenied,
+        }
 }
 
 fn read_mounts(table: &[u8]) -> Vec<Mount> {
@@ -188,19 +207,65 @@ mod tests {
             temporary: true,
         };
         let mounts = [mount(""), mount("git"), mount("tools/pip/pip.conf")];
-        assert!(shows_only_mounts(folder, &mounts));
+        let settings = folder.join("crowbaros");
+        assert!(shows_only_mounts(folder, &settings, &mounts));
         fs::create_dir(folder.join("git")).unwrap();
         fs::create_dir_all(folder.join("tools/pip")).unwrap();
         symlink("/nowhere", folder.join("npmrc")).unwrap();
-        assert!(shows_only_mounts(folder, &mounts));
+        assert!(shows_only_mounts(folder, &settings, &mounts));
         fs::write(folder.join("git/config"), "").unwrap();
-        assert!(shows_only_mounts(folder, &mounts));
+        assert!(shows_only_mounts(folder, &settings, &mounts));
         for other in ["git-lfs", "tools/npm", "tools/pip/cache"] {
             fs::create_dir(folder.join(other)).unwrap();
-            assert!(!shows_only_mounts(folder, &mounts), "{other}");
+            assert!(!shows_only_mounts(folder, &settings, &mounts), "{other}");
             fs::remove_dir(folder.join(other)).unwrap();
         }
-        assert!(!shows_only_mounts(&folder.join("missing"), &mounts));
+        assert!(!shows_only_mounts(&folder.join("missing"), &settings, &mounts));
+    }
+
+    #[test]
+    fn a_link_in_the_settings_is_something_seen_only_while_it_leads_somewhere() {
+        let root = tempfile::tempdir().unwrap();
+        let settings = root.path().join("crowbaros");
+        fs::create_dir(&settings).unwrap();
+        let mounts = [Mount {
+            id: 1,
+            point: settings.clone(),
+            read_only: true,
+            temporary: false,
+        }];
+        symlink("../spelling.json", settings.join("spelling.json")).unwrap();
+        assert!(shows_only_mounts(&settings, &settings, &mounts));
+        fs::write(root.path().join("spelling.json"), "").unwrap();
+        assert!(!shows_only_mounts(&settings, &settings, &mounts));
+        assert!(shows_only_mounts(&settings, &root.path().join("other"), &mounts));
+    }
+
+    #[test]
+    fn a_link_is_followed_to_the_place_it_names_even_when_nothing_is_there() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().canonicalize().unwrap();
+        let config = home.join(".config");
+        fs::create_dir(home.join("dot")).unwrap();
+        symlink("dot", home.join("linked")).unwrap();
+        symlink("linked/last", home.join("chain")).unwrap();
+        for (target, expected) in [
+            ("dot/config", "dot/config"),
+            ("linked/config", "dot/config"),
+            ("linked/../other", "other"),
+            ("gone/config", "gone/config"),
+            ("chain", "dot/last"),
+        ] {
+            symlink(target, &config).unwrap();
+            assert_eq!(
+                follow(&config.join("crowbaros"), MOST_LINKS),
+                home.join(expected).join("crowbaros"),
+                "{target}"
+            );
+            fs::remove_file(&config).unwrap();
+        }
+        symlink(".config", &config).unwrap();
+        assert!(!is_covered(&config.join("crowbaros")));
     }
 
     #[test]

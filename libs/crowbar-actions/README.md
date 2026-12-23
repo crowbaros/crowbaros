@@ -434,11 +434,16 @@ settings.
 `~/.config/crowbaros`, or would hold it. A whole temporary filesystem without
 that folder hides the settings if it is read-only, or is mounted on the
 folder's own place or on `~/.config`. A read-only mount, or a temporary
-filesystem mounted on either place, also hides them if it cannot be listed or
-holds only links, the places of other mounts and the folders leading to those.
+filesystem mounted on either place, also hides them if nothing of its own can
+be seen in it.
 
-A sandbox can leave Git's settings readable this way in a folder it covers. An
-`XDG_CONFIG_HOME` takes the place of `~/.config`, and links are followed. No
+Links, the places of other mounts and the folders leading to those are not a
+mount's own, since a sandbox can leave Git's settings readable that way in a
+folder it covers. A link in the settings folder counts if it leads to
+something that can be reached.
+
+An `XDG_CONFIG_HOME` takes the place of `~/.config`. Links to the settings
+folder are followed, even when the cover leaves them leading nowhere. No
 service is asked and no environment variable of Lever's is read. An account
 with no settings yet, or one whose home is read-only, still gets empty lists
 and defaults.
@@ -454,8 +459,14 @@ Limits:
   folder, a folder from elsewhere over `~/.config` that holds other files or
   can be written to, and a temporary filesystem where a program has made its
   own `~/.config/crowbaros`.
-- A cover over only part of the settings, such as
-  `~/.config/crowbaros/theme-drafts`, still reads as empty.
+- So does a writable temporary filesystem over a folder higher up than the one
+  the settings folder belongs in, such as one over `~/.config` when
+  `XDG_CONFIG_HOME` is `~/.config/work`, or a sandbox's own writable root when
+  `~/.config` links to a folder it leaves out. A change made there is lost with
+  the sandbox.
+- A cover over only part of the settings still reads as empty. That can be
+  `~/.config/crowbaros/theme-drafts`, or the file a link in the settings
+  folder leads to.
 - Where a sandbox hides `~/.config` but mounts `~/.config/crowbaros` back,
   `appearance set` also reports the GTK and foot files it writes beside it.
   Those reach only the sandbox.
