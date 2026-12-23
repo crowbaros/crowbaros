@@ -72,6 +72,22 @@ def option(key, category, current, choices):
             "options": [{"value": c, "name": c} for c in choices]}
 
 
+def refresh():
+    """Sends the choices again on its own, as OpenCode 2.6 does when its Model list changes."""
+    opts = options(True)
+    opts[0]["options"].pop()
+    if "model" in case:
+        opts[0]["currentValue"] = "opencode/paid"
+    if "gone" in case:
+        opts[0]["options"].pop(0)
+    if "effort" in case:
+        opts[1]["currentValue"] = "low"
+    if "mode-" in case:
+        opts[2]["currentValue"] = "build"
+    send(method="session/update", params={"sessionId": "ses_other" if "other" in case else sid, "update": {
+        "sessionUpdate": "config_option_update", "configOptions": opts}})
+
+
 def options(review):
     return [option("model", "model", model, [model, "opencode/paid", "other/example-free"]),
             option("effort", "thought_level", "high", ["high", "default"]),
@@ -179,6 +195,8 @@ for line in sys.stdin:
         note("resume " + sid)
         send(method="session/update", params={"sessionId": sid, "update": {
             "sessionUpdate": "available_commands_update", "availableCommands": []}})
+        if case.startswith("early-refresh"):
+            refresh()
         opts = options(True)
         if case == "plan":
             opts[2]["currentValue"] = "plan"
@@ -205,6 +223,8 @@ for line in sys.stdin:
                 "sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Two recovery examples checked."}}})
             send(id=prompt, result={"stopReason":"end_turn"})
             continue
+        if case.startswith("refresh"):
+            refresh()
         read = {"sessionUpdate": "tool_call", "kind": "read", "name": "read", "title": "read",
                 "toolCallId": "file", "status": "pending"}
         if case == "nested":
