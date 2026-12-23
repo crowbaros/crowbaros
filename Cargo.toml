@@ -94,10 +94,37 @@ debug = "line-tables-only"
 [profile.test.package.crowbar-recorder]
 opt-level = 2
 
+[profile.test.package.crc32fast]
+opt-level = 1
+
+[profile.test.package.fdeflate]
+opt-level = 1
+
+[profile.test.package.flate2]
+opt-level = 1
+
 [profile.test.package.gpui-pre]
 opt-level = 1
 
 [profile.test.package.image]
+opt-level = 1
+
+[profile.test.package.png]
+opt-level = 1
+
+[profile.test.package.resvg]
+opt-level = 1
+
+[profile.test.package.simd-adler32]
+opt-level = 1
+
+[profile.test.package.tiny-skia]
+opt-level = 1
+
+[profile.test.package.tiny-skia-path]
+opt-level = 1
+
+[profile.test.package.usvg]
 opt-level = 1
 
 [profile.test.package.image-webp]
