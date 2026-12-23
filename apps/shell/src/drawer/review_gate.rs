@@ -5,6 +5,8 @@ use gpui::{Pixels, Size, px};
 use std::time::{Duration, Instant};
 
 const SAME_GESTURE: Duration = Duration::from_millis(500);
+pub(super) const SNAP_ROOM: Pixels = px(2.);
+const ROUNDING: Pixels = px(0.1);
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Sheet {
@@ -24,7 +26,7 @@ pub(super) struct View {
 
 impl View {
     fn too_small(&self) -> bool {
-        self.bottom - self.top < self.line * 2.
+        self.bottom - self.top + ROUNDING < self.line * 2.
     }
 }
 
@@ -71,7 +73,7 @@ impl ReviewGate {
     }
 
     pub(super) fn ahead(&self) -> Pixels {
-        self.next_line() - self.view.top
+        self.next_line() - SNAP_ROOM - self.view.top
     }
 
     fn reading_now(&self) -> Reading {
@@ -114,6 +116,8 @@ mod tests {
 
     const LINE: u16 = 10;
     const END: u16 = 100;
+    const PADDING: f32 = 6.;
+    const SLIP: f32 = 0.01;
 
     #[derive(Clone, Copy, Debug)]
     enum Step {
@@ -234,25 +238,35 @@ mod tests {
 
         #[test]
         fn going_on_from_the_last_line_read_shows_every_line_in_few_steps(
-            line in 1..40_u16, lines in 1..200_u16, room in 0..400_u16, from in 0..8000_u16
+            scale in (20..=60_u8).prop_map(|step| f32::from(step) / 20.),
+            line in 8..40_u8,
+            lines in 1..200_u16,
+            room in 0..400_u16,
+            from in 0..8000_u16,
         ) {
-            let end = line * lines;
-            let most = end.saturating_sub(room);
+            let snap = |at: f32| (at * scale).round() / scale;
+            let (line, room) = (snap(f32::from(line)), snap(f32::from(room)));
+            let end = line * f32::from(lines);
+            let most = (end + 2. * PADDING - room).max(0.);
             let (mut gate, now, sheet) = (ReviewGate::default(), Instant::now(), sheet(0, 1));
-            let mut top = from.min(most);
+            let mut offset = f32::from(from).min(most);
             let mut seen = vec![false; usize::from(lines)];
-            for _ in 0..=lines + 1 {
-                gate.laid_out(sheet.clone(), view(top, top + room, end, line), now);
-                for (n, seen) in (0..).zip(&mut seen) {
-                    *seen |= top <= n * line && (n + 1) * line <= top + room;
+            let mut last = None;
+            for _ in 0..=2 * lines + 2 {
+                let top = snap(offset) - PADDING;
+                let shown = View { top: px(top), bottom: px(top + room), end: px(end), width: px(300.), line: px(line) };
+                gate.laid_out(sheet.clone(), shown, now);
+                for (n, seen) in (0..lines).map(f32::from).zip(&mut seen) {
+                    *seen |= top <= n * line + SLIP && (n + 1.) * line <= top + room + SLIP;
                 }
                 if gate.reading(&sheet) != Reading::Partial {
                     break;
                 }
-                let next = f32::from(top) + f32::from(gate.ahead());
-                top = (next as u16).min(most);
+                prop_assert!(last.is_none_or(|last| top > last), "stayed at {top}");
+                last = (gate.read_to > px(0.)).then_some(top);
+                offset = (offset + f32::from(gate.ahead())).clamp(0., most);
             }
-            let expected = if room < 2 * line { Reading::TooSmall } else { Reading::Whole };
+            let expected = if room + SLIP < 2. * line { Reading::TooSmall } else { Reading::Whole };
             prop_assert_eq!(gate.reading(&sheet), expected);
             prop_assert!(expected == Reading::TooSmall || seen.iter().all(|seen| *seen));
         }

@@ -1416,7 +1416,7 @@ impl AgentSurface {
         }
         if !self
             .project_folder_input
-            .scroll_review(key, self.palette(cx).mono.line(18.))
+            .scroll_review(key, self.palette(cx).mono.line(18.) + review_gate::SNAP_ROOM)
         {
             return false;
         }

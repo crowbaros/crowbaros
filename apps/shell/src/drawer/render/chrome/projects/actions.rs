@@ -483,7 +483,7 @@ pub(super) fn press(surface: &mut AgentSurface, w: &Window, cx: &Context<AgentSu
 
 fn measured(surface: &AgentSurface, w: &Window, cx: &Context<AgentSurface>) -> Canvas<()> {
     let sheet = sheet(surface, w, cx);
-    let line = sheet.faces[0].line(LITERAL_LINE);
+    let line = w.pixel_snap(sheet.faces[0].line(LITERAL_LINE));
     let view = cx.weak_entity();
     canvas(
         move |bounds, w, cx| {

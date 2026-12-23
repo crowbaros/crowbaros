@@ -223,18 +223,18 @@ impl Drawer<'_> {
     }
 
     fn command_lines_in_view(&mut self) -> (usize, Vec<bool>) {
-        let (card, rows, line) = self.view.read_with(self.win, |v, cx| {
+        let (card, rows, line) = self.view.update_in(self.win, |v, w, cx| {
             (
                 v.project_review_scroll().bounds(),
                 v.project_row.scroll.bounds(),
-                v.palette(cx).mono.line(18.),
+                w.pixel_snap(v.palette(cx).mono.line(18.)),
             )
         });
         let command = self.win.debug_bounds("action-command").unwrap();
         let bottom = card.bottom().min(rows.top());
         let lines = (0..(command.size.height / line).round() as usize)
             .map(|n| command.top() + line * n as f32)
-            .map(|top| top >= card.top() - px(0.5) && top + line <= bottom + px(0.5))
+            .map(|top| top >= card.top() - px(0.01) && top + line <= bottom + px(0.01))
             .collect();
         (((bottom - card.top()) / line) as usize, lines)
     }
@@ -860,23 +860,34 @@ fn with_copies(count: usize, words: usize) -> SavedAction {
 
 #[gpui::test]
 fn an_action_runs_only_after_every_line_of_its_command_was_in_view_at_any_size(cx: &mut TestAppContext) {
-    for (width, height, text) in [
-        (240., 240., 13),
-        (360., 280., 13),
-        (240., 300., 13),
-        (360., 300., 20),
-        (240., 360., 20),
-        (420., 480., 20),
-        (240., 560., 20),
-        (360., 560., 20),
-        (720., 600., 20),
-        (360., 720., 13),
-        (720., 720., 20),
+    for (width, height, text, scale) in [
+        (240., 240., 13, 2.),
+        (360., 280., 13, 2.),
+        (240., 300., 13, 2.),
+        (360., 300., 20, 2.),
+        (240., 360., 20, 2.),
+        (420., 480., 20, 2.),
+        (240., 560., 20, 2.),
+        (360., 560., 20, 2.),
+        (720., 600., 20, 2.),
+        (360., 720., 13, 2.),
+        (720., 720., 20, 2.),
+        (420., 480., 13, 1.),
+        (420., 480., 13, 1.25),
+        (420., 760., 18, 1.25),
+        (520., 760., 20, 1.25),
+        (420., 640., 18, 1.5),
+        (420., 640., 20, 1.5),
+        (360., 300., 13, 1.75),
+        (420., 640., 18, 1.75),
+        (520., 760., 20, 1.75),
     ] {
         for (copies, words) in [(0, 1), (0, 60), (1, 25), (2, 1), (2, 60)] {
             for keys in [&["enter"][..], &["end", "enter"], &["pagedown", "enter"]] {
-                let case = format!("{width}x{height}, text {text}, {copies} copies, {words} words, {keys:?}");
+                let case =
+                    format!("{width}x{height}, text {text}, scale {scale}, {copies} copies, {words} words, {keys:?}");
                 let (mut d, _service) = drawer(cx, with_copies(copies, words), vec![Reply::Ok]);
+                d.win.simulate_scale_factor_change(scale);
                 d.resize(width, height, text);
                 d.keys("ctrl-l shift-f10 down enter enter");
                 let (room, mut read) = d.command_lines_in_view();
@@ -884,7 +895,10 @@ fn an_action_runs_only_after_every_line_of_its_command_was_in_view_at_any_size(c
                 for (press, key) in keys.iter().cycle().enumerate() {
                     d.in_view("run-action");
                     let whole = read.iter().all(|line| *line);
+                    let goes_on = *key == "enter" && d.says("Read the rest first");
+                    let before = d.win.debug_bounds("action-command");
                     d.keys(key);
+                    assert!(!goes_on || d.win.debug_bounds("action-command") != before, "{case}");
                     if d.runs() > 0 {
                         assert!(whole && *key == "enter", "{case}");
                         break;
