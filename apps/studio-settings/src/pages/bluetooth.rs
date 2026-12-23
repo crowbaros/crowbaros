@@ -153,7 +153,7 @@ impl BluetoothPageState {
                     if !adapter.powered {
                         "Bluetooth is off".into()
                     } else if adapter.scanning {
-                        "Scanning for nearby devices. Choose Refresh to see results.".into()
+                        "Scanning for nearby devices…".into()
                     } else if connected > 0 {
                         format!("Bluetooth on · {connected} connected")
                     } else {

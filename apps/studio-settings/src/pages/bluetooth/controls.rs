@@ -118,8 +118,6 @@ impl BluetoothPage {
         if self.rows.is_empty() {
             let message = if !adapter.powered {
                 "Turn on Bluetooth to see devices."
-            } else if adapter.scanning && compact {
-                "Choose Refresh to see nearby devices."
             } else if adapter.scanning {
                 "No devices found yet."
             } else {

@@ -1038,7 +1038,7 @@ fn a_failed_change_keeps_its_error_through_a_change_made_elsewhere(cx: &mut Test
 }
 
 #[gpui::test]
-fn an_empty_scan_shows_the_refresh_hint_once_in_each_layout(cx: &mut TestAppContext) {
+fn an_empty_scan_says_so_once_in_each_layout(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (view, radio, cx) = open(cx, &dir, |radio| {
         radio.change(|adapter, devices| {
@@ -1049,10 +1049,10 @@ fn an_empty_scan_shows_the_refresh_hint_once_in_each_layout(cx: &mut TestAppCont
     visible(cx, Role::Status, "No devices found yet.");
     assert_eq!(
         cx.read(|cx| view.read(cx).pages.bluetooth.state.footer_status()),
-        "Scanning for nearby devices. Choose Refresh to see results."
+        "Scanning for nearby devices…"
     );
     resize(cx, 213., 133.);
-    visible(cx, Role::Status, "Choose Refresh to see nearby devices.");
+    visible(cx, Role::Status, "No devices found yet.");
     visible(cx, Role::Status, "Scanning…");
     assert!(radio.asked().is_empty());
 }

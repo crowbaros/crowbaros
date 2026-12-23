@@ -69,7 +69,7 @@ pub(super) fn describe(action: ActionId) -> ActionDescriptor {
         ),
         ActionId::BluetoothScan => (
             "Look for Bluetooth devices nearby and list them.",
-            format!("Scan for {DEFAULT_SCAN_SECONDS} seconds, or as long as asked, and list the devices found beside the paired ones. The adapter must be on. A device must be in pairing mode to be found. BlueZ forgets a device that is not paired soon after the scan. This stops only its own scan: scanning in the answer means another program is still scanning."),
+            format!("Scan for {DEFAULT_SCAN_SECONDS} seconds, or as long as asked, and list the devices found beside the paired ones. The adapter must be on. A device must be in pairing mode to be found. Pair right after the scan: BlueZ forgets a device that is not paired after about 30 seconds. This stops only its own scan: scanning in the answer means another program is still scanning."),
             json!({
                 "type":"object", "additionalProperties":false,
                 "properties":{"seconds":{"type":"integer", "minimum":1, "maximum":MAX_SCAN_SECONDS}}
