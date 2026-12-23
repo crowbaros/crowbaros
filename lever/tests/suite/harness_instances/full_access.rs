@@ -206,7 +206,7 @@ fn a_new_mode_decides_the_next_request() {
 fn a_request_waiting_as_full_access_ends_goes_to_the_person() {
     let mut last = command("last");
     last["mode_after"] = json!("default");
-    let lab = Lab::start(&json!([{"steps":[command("first"), last]}]));
+    let lab = Lab::start(&json!([{"steps":[{"kind":"title","title":"Checks"}, command("first"), last]}]));
     let mut peer = lab.peer();
     let thread = start(&mut peer, "full-access", "go");
     let requests = finish(&mut peer, &thread, "no");
@@ -381,22 +381,33 @@ fn only_levers_guarded_tools_run_without_a_request_and_the_rest_show_their_argum
 #[test]
 fn a_crowbar_tool_the_clis_rules_name_waits_for_the_person_in_every_mode() {
     let settings = "work profile/antigravity-cli/settings.json";
-    for mode in ["ask-first", "accept-edits", "auto", "full-access"] {
-        let lab = Lab::start(&json!([{"steps":[
-            lever_tool("waits", "list_waits", &json!({})),
-            lever_tool("read", "appearance_get", &json!({})),
-            lever_tool("set", "appearance_set", &json!({"theme":"dark"}))
-        ]}]));
-        let path = lab.dir.0.join(settings);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        let rules = json!({"permissions":{"deny":["mcp(crowbar/appearance_set)"],"ask":["mcp(crowbar/list_waits)"]}});
-        std::fs::write(&path, rules.to_string()).unwrap();
-        let mut peer = lab.peer();
-        let thread = start(&mut peer, mode, "go");
-        let requests = finish(&mut peer, &thread, "no");
-        let titles: Vec<_> = requests.iter().map(|r| r["title"].as_str().unwrap()).collect();
-        assert_eq!(titles, ["crowbar_list_waits", "crowbar_appearance_set"], "{mode}");
-        assert_eq!(lab.heard(), ["deny", "allow", "deny"], "{mode}");
+    let named = ["crowbar_list_waits", "crowbar_appearance_set"];
+    let every = ["crowbar_list_waits", "crowbar_appearance_get", "crowbar_appearance_set"];
+    for (permissions, waiting, heard) in [
+        (
+            json!({"deny":["mcp(crowbar/appearance_set)"],"ask":["mcp(crowbar/list_waits)"]}),
+            &named[..],
+            ["deny", "allow", "deny"],
+        ),
+        (json!({"ask":["mcp(*)"]}), &every[..], ["deny"; 3]),
+    ] {
+        for mode in ["ask-first", "accept-edits", "auto", "full-access"] {
+            let lab = Lab::start(&json!([{"steps":[
+                {"kind":"title","title":"Checks"},
+                lever_tool("waits", "list_waits", &json!({})),
+                lever_tool("read", "appearance_get", &json!({})),
+                lever_tool("set", "appearance_set", &json!({"theme":"dark"}))
+            ]}]));
+            let path = lab.dir.0.join(settings);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, json!({"permissions":permissions}).to_string()).unwrap();
+            let mut peer = lab.peer();
+            let thread = start(&mut peer, mode, "go");
+            let requests = finish(&mut peer, &thread, "no");
+            let titles: Vec<_> = requests.iter().map(|r| r["title"].as_str().unwrap()).collect();
+            assert_eq!(titles, waiting, "{mode} {permissions}");
+            assert_eq!(lab.heard(), heard, "{mode} {permissions}");
+        }
     }
 }
 
@@ -423,7 +434,9 @@ fn a_call_that_only_looks_like_levers_asks_the_person() {
         call(json!({"title":"crowbar_list_waits","input":{"ServerName":"crowbar"}})),
     ];
     let count = steps.len();
-    let lab = Lab::start(&json!([{"steps":steps}]));
+    let mut titled = vec![json!({"kind":"title","title":"Checks"})];
+    titled.extend(steps);
+    let lab = Lab::start(&json!([{"steps":titled}]));
     let mut peer = lab.peer();
     let thread = start(&mut peer, "ask-first", "go");
     assert_eq!(finish(&mut peer, &thread, "no").len(), count);

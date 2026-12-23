@@ -49,9 +49,9 @@ server with a name like the one Lever now uses, only one form worked.
 | `mcp(*/theme_edit)` | The same |
 | `mcp(*)` | The CLI refused both with no request |
 
-Lever therefore looks for `deny` and `ask` rules for `crowbar` in the CLI's
-`settings.json` and leaves a request for a tool they name to the person. That
-check has scripted tests and was not part of the live run.
+Lever therefore looks for `deny` and `ask` rules for `crowbar` and for `*` in
+the CLI's `settings.json` and leaves a request for a tool they name to the
+person. That check has scripted tests and was not part of the live run.
 
 ## Choices
 

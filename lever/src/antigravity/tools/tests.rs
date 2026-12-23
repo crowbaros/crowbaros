@@ -32,12 +32,13 @@ fn dialect(thread: Option<&str>) -> AntigravityDialect {
 }
 
 fn bound() -> (AcpHarness, String) {
+    let home = std::env::temp_dir().join(format!("crowbar-antigravity-{}", crate::sys::random_hex(8)));
     let config = HarnessConfig {
         id: "work".into(),
         name: "Work".into(),
         program: "/bin/cat".into(),
         args: Vec::new(),
-        env: Vec::new(),
+        env: vec![("HOME".into(), home.to_str().unwrap().into())],
         watch_paths: Vec::new(),
         kind: HarnessKind::Antigravity,
     };

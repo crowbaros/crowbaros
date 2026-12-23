@@ -260,8 +260,9 @@ Harness instances are never passed on Lever's command line.
   own checks. Acts as root still ask, and Shares are still required.
   Each thread keeps its own mode, and a new one follows the default. Lever
   answers only while the saved mode and the mode the CLI confirmed are both
-  Full access and no change of mode or move is pending. A
-  change of mode decides the next request. It never answers one that is
+  Full access and no change of mode or move is pending. A request that arrives
+  while a turn still sets its session, Model, effort or mode waits for the
+  person. A change of mode decides the next request. It never answers one that is
   already waiting for the person. If the CLI leaves `accept-edits` by itself,
   the thread takes the mode the CLI reports, or Ask first when Lever does not
   recognize it, until the person chooses Full access again. If that happens
@@ -282,13 +283,19 @@ Harness instances are never passed on Lever's command line.
   The CLI lets another server in its settings take the name `crowbar`.
   Lever therefore names its own `crowbar_` with a suffix for the thread and
   recognizes only that name. The CLI's rules for `mcp(crowbar/...)` do not
-  match it, and no wildcard for part of the name does. When a `deny` or `ask`
-  rule for `crowbar` in the config folder's `antigravity-cli/settings.json`
-  names a tool, Lever leaves every request for that tool to the person, in
-  Full access too. It does the same for all Crowbar tools when it cannot read
-  that file. Lever does not read rules kept anywhere else, and an `allow` rule
-  for `mcp(*)` lets the CLI run the tool with no request. `deny` for `mcp(*)`
-  still stops every MCP tool.
+  match it, and no wildcard for part of the name does. Lever therefore reads
+  the `deny` and `ask` rules in the config folder's
+  `antigravity-cli/settings.json`. When one for `crowbar` or for every server
+  (`mcp(*)`) names a tool, Lever leaves every request for that tool to the
+  person, in Full access too. With no such file there are no rules to follow.
+  If the file is there and Lever cannot read it, every Crowbar tool waits for
+  the person.
+  Lever reads no other rules. The CLI's `/permissions` can also save one in
+  its shared `config/config.json` or in a project. A rule for `crowbar` saved
+  there has no effect: the CLI no longer matches it to Lever's server, and
+  Lever does not see it. Rules for `mcp(*)` do match Lever's server. `deny`
+  stops every MCP tool, `ask` in `settings.json` makes every Crowbar tool wait
+  for the person, and `allow` lets the CLI run them all with no request.
 - **Antigravity questions.** The drawer and terminal can answer the CLI's
   ordinary `ask_question` forms. Pick one or more choices as offered, type
   a different answer or skip the whole request. Stop withdraws the question.

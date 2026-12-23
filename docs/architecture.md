@@ -1923,8 +1923,9 @@ state kept inside its part.
   Antigravity enforces its own permissions. It has no Full access mode, so
   Lever provides one. `Service::mode_allows_request` alone decides whether
   Lever answers a request with the one-time choice. The saved mode and the
-  session's confirmed mode must agree, no change or move may be pending, and
-  the adapter must say that the mode covers the request. Full access covers
+  session's confirmed mode must agree, no change or move may be pending, the
+  turn must have finished setting up its session, and the adapter must say
+  that the mode covers the request. Full access covers
   all but the CLI's own image generator. The other modes that can change things
   cover Lever's own guarded tools. Any other request goes to the person.
   The adapter identifies its tools by the CLI's structured call and a server

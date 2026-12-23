@@ -30,7 +30,7 @@ fn names(rule: &str, tool: &str) -> bool {
     };
     let (server, named) = target.split_once('/').unwrap_or((target, "*"));
     let exact = !named.is_empty() && named.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
-    server.trim() == MCP_SERVER_NAME && (!exact || named == tool)
+    matches!(server.trim(), MCP_SERVER_NAME | "*") && (!exact || named == tool)
 }
 
 #[cfg(test)]
@@ -51,6 +51,10 @@ mod tests {
             ("mcp(crowbar/theme_*)", true, true),
             ("mcp(crowbar/)", true, true),
             ("mcp(crowbar)", true, true),
+            ("mcp(*)", true, true),
+            ("mcp(*/theme_edit)", true, false),
+            ("mcp(*/*)", true, true),
+            ("mcp( * )", true, true),
             ("mcp(crowbar_notes/theme_edit)", false, false),
             ("mcp(pictures/theme_edit)", false, false),
             ("command(crowbar/theme_edit)", false, false),

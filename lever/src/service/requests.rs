@@ -176,6 +176,7 @@ impl Service {
             .and_then(|session| harness.session_current_mode(session));
         !meta.has_pending_move()
             && !self.session_change_pending(thread_id)
+            && !self.turn_starting(thread_id)
             && confirmed == Some(meta.mode.as_str())
             && harness.mode_covers_request(handle, &meta.mode)
     }
