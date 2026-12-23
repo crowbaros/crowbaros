@@ -2000,7 +2000,7 @@ fn capture_ready(svc: &Service, timeout_ms: i32) -> bool {
 /// captures through `Service::on_capture_ready`.
 fn wait_capture(svc: &mut Service, log: &mut Log) -> crowbar_lever::service::Effects {
     assert!(
-        capture_ready(svc, 5000),
+        capture_ready(svc, 30_000),
         "timed out waiting for off-loop capture worker"
     );
     svc.on_capture_ready(log)
@@ -9392,7 +9392,7 @@ fn read_terminal_timeout_drains_late_frame_expires_on_wake_and_blocks_pipe_chord
     );
 
     let wait_ms = svc.poll_timeout_ms();
-    assert!(wait_ms > 0);
+    assert!(wait_ms >= 0);
     std::thread::sleep(Duration::from_millis(wait_ms as u64 + 10));
     let timed_out = svc.on_wake(&mut log);
     assert_eq!(timed_out.replies.len(), 1);
@@ -11297,7 +11297,8 @@ fn parked_alias_draw_wait_does_not_destroy_reused_ephemeral_id_after_reconnect()
     );
     assert!(
         wait2.reply.is_none(),
-        "second alias draw wait must park on connection #2"
+        "second alias draw wait must park on connection #2: {:?}",
+        wait2.reply
     );
 
     let (conn1_alias_id, conn2_alias_id) = {

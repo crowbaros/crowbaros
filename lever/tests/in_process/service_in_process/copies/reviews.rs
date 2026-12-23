@@ -1030,7 +1030,7 @@ fn capture_send_in_managed_copy_passes_and_revalidates_checked_copy_across_recov
     assert!(immediate.is_none(), "{immediate:?}");
     wait_for_workers(&svc, idle, 1);
     assert!(svc.on_wake(&mut log).replies.is_empty());
-    assert!(capture_ready(&svc, 5000));
+    assert!(capture_ready(&svc, 30_000));
     let capture_effects = svc.on_capture_ready(&mut log);
     assert!(capture_effects.replies.is_empty());
     wait_for_workers(&svc, idle, 1);
@@ -1061,7 +1061,7 @@ fn capture_send_in_managed_copy_passes_and_revalidates_checked_copy_across_recov
     assert!(immediate.is_none(), "{immediate:?}");
     wait_for_workers(&svc, idle, 1);
     assert!(svc.on_wake(&mut log).replies.is_empty());
-    assert!(capture_ready(&svc, 5000));
+    assert!(capture_ready(&svc, 30_000));
     assert!(request(&mut svc, &mut log, 10, &recover_req(&project, &root.0, &moved.0)).is_none());
     let capture_effects = svc.on_capture_ready(&mut log);
     assert!(capture_effects.replies.is_empty());

@@ -31,11 +31,11 @@ def suites(lines):
             name = None
 
 
-def main():
-    rows = sorted(suites(sys.stdin.buffer), key=lambda row: float(row[1]), reverse=True)
+def write(suites, title):
+    rows = sorted(suites, key=lambda row: float(row[1]), reverse=True)
     if rows and (destination := os.environ.get('GITHUB_STEP_SUMMARY')):
         with Path(destination).open('a') as summary:
-            print(f'### {sys.argv[1]}\n', file=summary)
+            print(f'### {title}\n', file=summary)
             print('| Suite | Seconds | Passed | Failed | Ignored |', file=summary)
             print('| --- | ---: | ---: | ---: | ---: |', file=summary)
             for row in rows:
@@ -44,4 +44,4 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    write(suites(sys.stdin.buffer), sys.argv[1])

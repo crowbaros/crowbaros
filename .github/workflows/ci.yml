@@ -332,8 +332,7 @@ jobs:
         env:
           RUST_TEST_THREADS: "8"
         run: |
-          set -o pipefail
-          cargo test --locked --all-features -p crowbar-lever 2>&1 | python3 -u .github/workflows/suite_times.py "Lever"
+          python3 -u .github/workflows/lever_tests.py
 
       - name: Test Lever on real Codex
         if: matrix.suite == 'Lever'

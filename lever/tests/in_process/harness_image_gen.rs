@@ -1104,7 +1104,7 @@ fn cancel_capability_stop_all_and_timeout_cleanup_staging_and_discard_late_outpu
 
     for late_completion in [false, true] {
         let mut rig = Rig::new(default_antigravity_settings(), VersionProber::default());
-        rig.svc.set_image_gen_timeout_for_test(Duration::from_millis(120));
+        rig.svc.set_image_gen_timeout_for_test(Duration::from_secs(1));
         let out_path = rig.dir.0.join("timed-out.png");
         assert!(
             rig.person(
@@ -1121,7 +1121,7 @@ fn cancel_capability_stop_all_and_timeout_cleanup_staging_and_discard_late_outpu
         let (run_name, staging_dir, output, _) = rig.latest_image_run();
         rig.drive_image_run_to_prompt(&run_name, "sess-timeout");
 
-        std::thread::sleep(Duration::from_millis(140));
+        std::thread::sleep(Duration::from_millis(1020));
         if late_completion {
             fs::write(output.join("generated.png"), sample_png(8, 8)).unwrap();
             rig.generated(&run_name);
