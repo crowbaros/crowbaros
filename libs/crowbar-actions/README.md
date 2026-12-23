@@ -445,8 +445,8 @@ something that can be reached.
 An `XDG_CONFIG_HOME` takes the place of `~/.config`. Links to the settings
 folder are followed, even when the cover leaves them leading nowhere. No
 service is asked and no environment variable of Lever's is read. An account
-with no settings yet, or one whose home is read-only, still gets empty lists
-and defaults.
+with no settings yet still gets empty lists and defaults, also when its home
+is read-only and holds files of its own.
 
 If you keep `~/.config` on a temporary filesystem of its own, create
 `~/.config/crowbaros` there, since `crowbar` refuses until it exists.
@@ -467,6 +467,8 @@ Limits:
 - A cover over only part of the settings still reads as empty. That can be
   `~/.config/crowbaros/theme-drafts`, or the file a link in the settings
   folder leads to.
+- A sandbox that also hides `/proc` leaves nothing to tell a cover by, so
+  hidden settings look like a new account's.
 - Where a sandbox hides `~/.config` but mounts `~/.config/crowbaros` back,
   `appearance set` also reports the GTK and foot files it writes beside it.
   Those reach only the sandbox.
@@ -474,8 +476,9 @@ Limits:
 These actions keep settings: all of `appearance`, `wallpaper`, `profile`,
 `spelling`, `time-format`, `zone-suggestions`, `input`, `idle-art`,
 `default-apps`, `vendor-apps` and `windows placement`, all of `theme` except
-`theme validate`, and `power get` and `power set`. `apps open-folder` reads
-the default terminal when a thread opens one for its Agent. A new action takes
+`theme validate`, and `power get` and `power set`. `apps open-folder` is
+refused too when a thread opens a folder for its Agent, since a terminal
+needs the person's default. A new action takes
 its settings folder or file from `settings_store`, or passes it to
 `visible_settings` from another crate, before it uses anything in it.
 
