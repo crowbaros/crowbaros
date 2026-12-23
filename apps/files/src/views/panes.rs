@@ -746,6 +746,7 @@ pub(crate) fn render_footer_notice(app: &FilesApp, p: UiPalette, cx: &mut Contex
                 bar.child(
                     div()
                         .id("file-operation")
+                        .flex_shrink_0()
                         .role(Role::Status)
                         .aria_label(operation)
                         .child(operation),
@@ -756,6 +757,7 @@ pub(crate) fn render_footer_notice(app: &FilesApp, p: UiPalette, cx: &mut Contex
                 bar.child(
                     div()
                         .id("archive-progress")
+                        .flex_shrink_0()
                         .role(Role::Status)
                         .aria_label(size.clone())
                         .child(size),
@@ -763,6 +765,7 @@ pub(crate) fn render_footer_notice(app: &FilesApp, p: UiPalette, cx: &mut Contex
                 .child(
                     div()
                         .id("cancel-archive")
+                        .flex_shrink_0()
                         .role(Role::Button)
                         .aria_label("Cancel archive")
                         .aria_keyshortcuts("Control+Escape")
@@ -783,6 +786,8 @@ pub(crate) fn render_footer_notice(app: &FilesApp, p: UiPalette, cx: &mut Contex
                         })
                         .aria_label(msg.clone())
                         .flex_1()
+                        .min_w_0()
+                        .truncate()
                         .text_color(rgb(color))
                         .child(msg),
                 )

@@ -197,6 +197,15 @@ fn the_confirmation_is_shown_beside_a_running_operation(cx: &mut TestAppContext)
     let confirmed = assert_window_tree(win);
     confirmed.assert_visible(Role::Status, "Moving…");
     confirmed.assert_visible(Role::Status, "Copied the full path of “notes.txt”");
+    for take in ["ctrl-c", "ctrl-x"] {
+        win.simulate_keystrokes("ctrl-alt-c");
+        win.simulate_keystrokes(take);
+        let replaced = assert_window_tree(win);
+        replaced.assert_visible(Role::Status, "Moving…");
+        assert!(replaced.find(Role::Button, "Dismiss notice").is_none(), "{take}");
+    }
+    win.simulate_keystrokes("ctrl-alt-c");
+    assert_window_tree(win).assert_visible(Role::Status, "Copied the full path of “notes.txt”");
     win.simulate_keystrokes("escape");
     let dismissed = assert_window_tree(win);
     dismissed.assert_visible(Role::Status, "Moving…");
@@ -236,6 +245,10 @@ fn a_name_that_is_not_utf_8_is_refused_and_leaves_the_clipboard_alone(cx: &mut T
     win.run_until_parked();
     win.simulate_keystrokes("home ctrl-alt-c");
     refused(win);
+    win.simulate_keystrokes("ctrl-c");
+    let taken = assert_window_tree(win);
+    assert!(taken.find(Role::Alert, reason).is_none());
+    taken.assert_visible(Role::Status, "Copied “inside.txt” · Ctrl+V to paste");
 }
 
 #[gpui::test]

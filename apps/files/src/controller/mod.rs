@@ -506,6 +506,7 @@ impl FilesController {
         if op == ClipboardOp::Cut && self.pane().location.is_trash() {
             return false;
         }
+        self.clear_notices();
         self.clipboard = self
             .pane()
             .selection_or(&entry)
