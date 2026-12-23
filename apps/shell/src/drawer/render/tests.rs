@@ -22,6 +22,7 @@ mod placement;
 mod secrets;
 mod side;
 mod text_size;
+mod thread_choice;
 mod thread_links;
 mod thread_quotes;
 mod thread_width;
@@ -103,6 +104,7 @@ fn an_answered_request_is_told_in_its_acts_row_and_a_waiting_one_is_not() {
             name: "Allow once".into(),
         }],
         secret: None,
+        choice: None,
         questions: Vec::new(),
         state,
         answer: (state == RequestState::Answered).then(|| "once".into()),

@@ -64,6 +64,7 @@ fn ask_first_asks_before_all_and_keeps_the_persons_own_rules_after_it() {
         rules["crowbar_request_secret"] = rules["crowbar_desktop_context"].clone();
         rules["crowbar_generate_image"] = rules["crowbar_delegate"].clone();
         for tool in [
+            "crowbar_request_thread",
             "crowbar_start_recording",
             "crowbar_stop_recording",
             "crowbar_task_message",

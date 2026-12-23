@@ -4,7 +4,7 @@ use super::super::wire::{ReplyFrame, error_outcome_for_request, ok_reply, unix_n
 use super::super::{requests, thread_access};
 use super::{Broadcast, Confirmation, Log, McpCall, PeerReply, RequestOutcome, Service, mcp, mcp_result};
 use crate::mcp::secret::Prompt;
-use crate::store::NewRequest;
+use crate::store::{NewRequest, RequestRecord};
 use crowbar_protocol::lever::{ErrorCode, RequestState, SECRET_FILE_TTL_SECONDS, SecretRequest, SecretValue};
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -18,7 +18,7 @@ pub(super) struct PendingSecret {
     origin: Origin,
     session: String,
     prompt: Prompt,
-    deadline: Duration,
+    pub(super) deadline: Duration,
 }
 
 fn bridge_reply(result: Result<String, &str>) -> ReplyFrame {
@@ -43,6 +43,22 @@ impl Service {
         })
     }
 
+    pub(super) fn request_caller<'a>(
+        &'a self,
+        thread: &str,
+        call: &McpCall<'a>,
+    ) -> Option<(&'a str, u64, Option<String>)> {
+        let harness = self.thread_harness(thread)?;
+        if call.meta_session.is_none() && (call.session.is_empty() || harness.bridge_requires_confirmation().is_some())
+        {
+            return None;
+        }
+        let session = harness.request_call_session(thread, call.meta_session, call.arguments)?;
+        let is_subagent = harness.is_subagent_session(session);
+        let (turn, subagent) = self.history_caller(thread, call.auth, call.session, session, is_subagent)?;
+        Some((session, turn, subagent))
+    }
+
     pub(super) fn request_secret(
         &mut self,
         peer: u64,
@@ -50,18 +66,7 @@ impl Service {
         call: &McpCall<'_>,
         log: &mut Log,
     ) -> RequestOutcome {
-        let Some(harness) = self.thread_harness(&thread) else {
-            return immediate(Err(RESTRICTED));
-        };
-        if call.meta_session.is_none() && (call.session.is_empty() || harness.bridge_requires_confirmation().is_some())
-        {
-            return immediate(Err(RESTRICTED));
-        }
-        let Some(session) = harness.secret_call_session(&thread, call.meta_session, call.arguments) else {
-            return immediate(Err(RESTRICTED));
-        };
-        let is_subagent = harness.is_subagent_session(session);
-        let Some((turn, subagent)) = self.history_caller(&thread, call.auth, call.session, session, is_subagent) else {
+        let Some((session, turn, subagent)) = self.request_caller(&thread, call) else {
             return immediate(Err(RESTRICTED));
         };
         if thread_access::writable_turn(self, &thread, turn).is_none() {
@@ -109,9 +114,10 @@ impl Service {
             expires_at: unix_now() + prompt.timeout.as_millis().div_ceil(1000) as i64,
             ttl_seconds: SECRET_FILE_TTL_SECONDS,
         };
-        let Some((id, event)) =
-            self.record()
-                .hold_request(&request, RequestTarget::Bridge(peer), Some(descriptor), log)
+        let show = |record: &mut RequestRecord| record.secret = Some(descriptor);
+        let Some((id, event)) = self
+            .record()
+            .hold_request(&request, RequestTarget::Bridge(peer), show, log)
         else {
             return immediate(Err("Could not record the request."));
         };
@@ -131,23 +137,8 @@ impl Service {
         }
     }
 
-    pub(in crate::service) fn next_secret_request(&self) -> Option<Duration> {
-        self.pending_secrets()
-            .map(|(_, held)| held.deadline)
-            .min()
-            .map(|at| at.saturating_sub(boottime()))
-    }
-
-    pub(in crate::service) fn expire_secret_requests(&mut self, log: &mut Log) -> Vec<Broadcast> {
-        let now = boottime();
-        let expired: Vec<_> = self
-            .pending_secrets()
-            .filter_map(|(peer, pending)| (pending.deadline <= now).then_some(peer))
-            .collect();
-        expired
-            .into_iter()
-            .flat_map(|peer| self.finish_secret(peer, Err(TIMED_OUT), log))
-            .collect()
+    pub(super) fn expire_secret(&mut self, peer: u64, log: &mut Log) -> Vec<Broadcast> {
+        self.finish_secret(peer, Err(TIMED_OUT), log)
     }
 
     fn finish_secret(&mut self, peer: u64, result: Result<String, &'static str>, log: &mut Log) -> Vec<Broadcast> {

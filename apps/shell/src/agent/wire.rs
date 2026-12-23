@@ -703,6 +703,7 @@ fn request_from_wire(r: RequestWire) -> Request {
         answers: r.answers,
         questions: r.questions,
         secret: r.secret,
+        choice: r.choice,
         state,
         answer: r.answer,
         sending: None,

@@ -8,10 +8,11 @@ use crate::render::{
     Answer, ThreadActivity, answers_of, message_line, no_answer, refused, show_act, show_delegate, show_move,
     show_note, show_pending_move, show_request, show_subagent, show_subagent_act, task_origin, write_answer,
 };
+use crate::thread_choice::{Picked, ThreadPicker};
 use crowbar_protocol::lever::{
     CONTINUE_MESSAGE, ClientRequest, ErrorCode, Event, PendingMoveWire, QueuedState, Reply, RequestQuestion,
-    RequestState, RequestWire, SendDelegate, SendRetry, ServerMessage, SubagentState, ThreadMoveWire, TurnFailure,
-    TurnOrigin, TurnState, TurnWire,
+    RequestState, RequestWire, SendDelegate, SendRetry, ServerMessage, SubagentState, THREAD_CHOICE,
+    TOOL_REQUEST_THREAD, ThreadMoveWire, TurnFailure, TurnOrigin, TurnState, TurnWire,
 };
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::io::{Error, ErrorKind, IsTerminal, Result, Write, stderr};
@@ -25,6 +26,10 @@ enum Asking {
         request: String,
         answers: Vec<String>,
     },
+    Thread {
+        request: String,
+        picker: ThreadPicker,
+    },
     Questions {
         request: String,
         questions: Vec<RequestQuestion>,
@@ -37,9 +42,10 @@ enum Asking {
 impl Asking {
     fn request_id(&self) -> &str {
         match self {
-            Asking::Choice { request, .. } | Asking::Questions { request, .. } | Asking::Private { request, .. } => {
-                request
-            }
+            Asking::Choice { request, .. }
+            | Asking::Thread { request, .. }
+            | Asking::Questions { request, .. }
+            | Asking::Private { request, .. } => request,
         }
     }
 }
@@ -500,6 +506,11 @@ fn watch(
                         values: None,
                     })?;
                 }
+            } else if request.kind == TOOL_REQUEST_THREAD {
+                asking = Some(Asking::Thread {
+                    request: req_id,
+                    picker: ThreadPicker::open(lever, thread, request.choice.as_deref())?,
+                });
             } else if request.kind == "question" && !request.questions.is_empty() {
                 asking = Some(Asking::Questions {
                     request: req_id,
@@ -622,6 +633,21 @@ fn watch(
                             asking = Some(Asking::Choice { request, answers });
                         }
                     }
+                    Some(Asking::Thread { request, mut picker }) => match picker.accept(&line) {
+                        Some(picked) => {
+                            let (answer, chosen) = match picked {
+                                Picked::Thread(id) => ("once", Some(BTreeMap::from([(THREAD_CHOICE.into(), id)]))),
+                                Picked::None => ("no", None),
+                            };
+                            lever.send(&ClientRequest::Answer {
+                                thread: thread.to_string(),
+                                request,
+                                answer: answer.into(),
+                                responses: chosen,
+                            })?;
+                        }
+                        None => asking = Some(Asking::Thread { request, picker }),
+                    },
                     Some(Asking::Questions {
                         request,
                         questions,

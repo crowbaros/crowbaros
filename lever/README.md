@@ -1501,11 +1501,19 @@ ACP today:
 - **Reading and waiting for a thread.**
   `list_threads` lists this thread and other available threads in the
   [same project](#who-can-read-a-thread). `read_thread` reads this thread
-  by default. Give a `thread_id` to read another available thread. Use
+  by default. Give a `thread_id` to read another available thread or one
+  the person chose through `request_thread`. Use
   `messages` or `activity` with `before_turn`, `after_turn` and `limit` for
   pages, or `text_offset` and `max_chars` for part of a turn. Both tools
   read Lever's saved record, cap replies at 64 KiB and are allowed by
   default in Ask first (`crowbar_read_thread`, `crowbar_list_threads`).
+
+  `request_thread(reason, search?)` asks the person to
+  [choose one of their threads](#a-thread-the-person-chooses) when the one
+  they mean is outside this project. It waits in the turn for up to 200
+  seconds and returns the chosen `thread_id`, `title` and `project`. The
+  card is the permission, so the tool itself needs no other approval in any
+  mode.
 
   `wait_thread(thread_id, timeout_ms?)` waits in the caller's turn for an
   independent thread. A main session or its native subagent may use it.
@@ -2252,11 +2260,13 @@ That includes questions at home and saved assignments. The person's
 [`list`](#list) can include archived threads. [Drawer search](#search-history-and-open-history)
 finds saved messages across projects without starting a harness.
 The Agent's history tools work during a live turn and follow the
-calling thread's current project.
+calling thread's current project. The one exception is
+[a thread you choose](#a-thread-the-person-chooses) for that turn.
 
-- An ordinary thread can read itself. Two threads need the same saved
-  project ID to read each other. Matching titles, folder names, paths
-  or links grant no access. Two questions without a project stay separate.
+- An ordinary thread can read itself. Unless you choose a thread for the
+  turn, two threads need the same saved project ID to read each other.
+  Matching titles, folder names, paths or links grant no access. Two
+  questions without a project stay separate.
 - Lever withholds shared history while checking an inferred match, when
   the folder is unavailable or while you choose between overlapping
   projects. You may still see the saved project name. An alias keeps the
@@ -2286,7 +2296,47 @@ calling thread's current project.
   assignment tool payloads. A result turn shows its heading and the
   parent's answer.
 
-To use a passage from another project, open the source, copy the passage
+#### A thread the person chooses
+
+When you ask the Agent to use a thread it cannot read, it calls
+`request_thread` with a reason. The drawer and the terminal then show your
+own threads, the most recent first. The Agent's search words narrow the
+list when they match a title or project. Choose one and allow it, or allow
+none. Full access does not skip this request, since only you know which
+thread you mean.
+
+- Lever tells the Agent nothing about your threads before you choose. The
+  request event carries only the reason and the Agent's own words, and each
+  client makes the list from threads it already shows you. Afterwards the
+  Agent gets the ID, title and project name of the one you chose.
+- When that thread used another harness or Model, the card names the ones
+  that will receive its text.
+- `read_thread` then returns its messages and activity, including failed
+  commands. `list_threads` still leaves it out. `wait_thread`,
+  `send_thread` and `stop_thread` still refuse it.
+- Only the main session of a turn you started can ask. The refusal says so
+  to a native helper, Side, an assignment or an automatic turn. You can
+  choose any thread of yours, with or without a project, that is not Side,
+  an assignment, archived or being deleted.
+- Access belongs to that turn. Lever keeps it in memory and checks it again
+  for every page. It ends when the turn ends or stops, when Lever restarts,
+  when you take it back, or when either thread is archived, deleted or
+  moved to another project, folder or harness. Giving a thread without a
+  project one is a move. Lever matching a folder to its project, or checking
+  that match again after you open another project, is not. Access also ends
+  when more than one project comes to fit either thread's folder, since
+  Lever then can't tell which one it belongs to.
+- The request waits up to 200 seconds, inside the bridge's 210. After that
+  its row says **Timed out**. The Agent hears that you haven't chosen yet
+  and can ask again.
+- The turn keeps a row with the thread's title and a link to it. While the
+  Agent can read it, the row has **Take back**.
+
+`read_thread` gives one refusal for every ID it cannot read, whether or not
+the thread exists. It adds that the main session can ask with
+`request_thread`.
+
+You can also bring over one passage. Open the source, copy the passage
 and paste it into the destination's message box. Check the wording before
 you send. For example, copy a single code block from Manuscript into a
 CrowbarOS question. The Agent receives that text as part of your message.
@@ -6081,6 +6131,20 @@ Reply:
 {"reply":"ok"}
 ```
 
+A `request_thread` request takes `no`, or `once` with the chosen thread in
+`responses`. Any other thread gets `invalid-answer` and the request keeps
+waiting:
+
+```json
+{"op":"answer","thread":"t-01a2b3c4d5e6","request":"r-01a2b3c4d5e6","answer":"once","responses":{"thread":"t-51c79fa368ab"}}
+```
+
+After it is answered, `take-back` ends the access it gave:
+
+```json
+{"op":"answer","thread":"t-01a2b3c4d5e6","request":"r-01a2b3c4d5e6","answer":"take-back"}
+```
+
 A `request` event with `"state":"answered"` follows (plus `thread-updated`
 if answering a `plan` request transitions the thread out of `plan`). Errors:
 `no-thread`, `no-request` (no such request, or it no longer waits),
@@ -6400,8 +6464,13 @@ which the examples below leave out:
   and `never`, each with the harness's `name` for it. For `question` requests,
   optional `questions` carries structured items (`id`, `header`, `prompt`,
   `multi_select`, `options` with `id`, `label`, `description`, and optional
-  `preview`). `state` is `waiting`,
-  `answered` (with `answer`), or `withdrawn`:
+  `preview`). A `request_thread` request has a `choice` with the Agent's
+  `search` words while it waits, then the `chosen` thread (`thread_id`,
+  `title`, `project`) and `readable` while the Agent can read it. Another
+  event follows when that ends. `state` is `waiting`,
+  `answered` (with `answer`), or `withdrawn`. A `request_secret` or
+  `request_thread` request that waited too long is `withdrawn` with the
+  `answer` `timed_out`:
 
   ```json
   {"event":"request","thread":"t-01a2b3c4d5e6","turn":1,"request":"r-01a2b3c4d5e6","act":"act-01a2b3c4d5e6","kind":"command","title":"echo hi","detail":"echo hi","answers":[{"answer":"once","name":"Allow once"},{"answer":"always","name":"Always allow"},{"answer":"no","name":"Reject"}],"state":"waiting"}

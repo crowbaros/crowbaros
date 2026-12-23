@@ -259,6 +259,28 @@ impl AgentState {
         Some(thread)
     }
 
+    pub(crate) fn begin_thread_answer(&mut self, request: &str, answer: &str) -> Option<String> {
+        if !self.connected {
+            return None;
+        }
+        let thread = self.thread.clone()?;
+        let turn = self
+            .turns
+            .iter_mut()
+            .find(|turn| turn.requests.iter().any(|r| r.id == request))?;
+        let req = turn.requests.iter_mut().find(|r| r.id == request)?;
+        let open = if answer == crowbar_protocol::lever::TAKE_BACK {
+            turn.state == crate::agent::TurnState::Working && req.choice.as_ref().is_some_and(|choice| choice.readable)
+        } else {
+            request_view(&turn.state, req) == RequestView::Waiting
+        };
+        if !req.chooses_thread() || !open || req.sending.is_some() {
+            return None;
+        }
+        req.sending = Some(answer.to_owned());
+        Some(thread)
+    }
+
     /// The person answered a structured question request.
     pub(crate) fn begin_answer_question(
         &mut self,

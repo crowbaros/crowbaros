@@ -275,11 +275,6 @@ fn blind_reviewers_cannot_use_a_live_bridge_to_reach_a_peer_in_either_group_of_t
             .to_string()
             .contains("Private brief")
     );
-    let missing = ask(
-        &mut svc,
-        &mut log,
-        request("read_thread", json!({"thread_id":"missing"})),
-    );
     handle.take_calls();
     for (id, group, position) in [
         (reviewer.as_str(), "first", 0),
@@ -293,6 +288,11 @@ fn blind_reviewers_cannot_use_a_live_bridge_to_reach_a_peer_in_either_group_of_t
         )
         .unwrap();
     }
+    let missing = ask(
+        &mut svc,
+        &mut log,
+        request("read_thread", json!({"thread_id":"missing"})),
+    );
     let list = ask(&mut svc, &mut log, json!({"op":"mcp-list-tools","auth":auth}));
     assert_eq!(list["complete"], true);
     assert_eq!(list["tools"], json!([]));

@@ -16,7 +16,7 @@ use crate::harness::Failure;
 use crate::log::Log;
 use crate::store::{
     CommitThreadMove, HandoffKind, NewThreadMove, QueuedRecord, RequestRecord, RetiredSession, Speaker, SubagentRecord,
-    ThreadMeta,
+    ThreadMeta, ThreadPlace,
 };
 use crowbar_protocol::lever::{
     ActState, ChangeSummary, CompactionState, ErrorCode, Event as WireEvent, FailureCause, HarnessKind, RequestState,
@@ -168,6 +168,15 @@ pub(super) struct WorkingTurn {
     /// The harness said something in this turn before its prompt went out:
     /// the person's message took over what it was doing.
     pub(super) heard_before_prompt: bool,
+    pub(super) reads: Vec<ThreadRead>,
+}
+
+pub(super) struct ThreadRead {
+    pub(super) request: String,
+    pub(super) asking: String,
+    pub(super) target: String,
+    pub(super) from: ThreadPlace,
+    pub(super) to: ThreadPlace,
 }
 
 impl WorkingTurn {
@@ -202,6 +211,7 @@ impl WorkingTurn {
             unsaved: false,
             stop_asked: None,
             heard_before_prompt: false,
+            reads: Vec::new(),
         }
     }
 }
@@ -823,6 +833,10 @@ impl TurnTracker {
 
     pub(super) fn waiting_request(&self, request_id: &str) -> Option<&Waiting> {
         self.waiting.get(request_id)
+    }
+
+    pub(super) fn waiting_request_mut(&mut self, request_id: &str) -> Option<&mut Waiting> {
+        self.waiting.get_mut(request_id)
     }
 
     /// Every request that waits.

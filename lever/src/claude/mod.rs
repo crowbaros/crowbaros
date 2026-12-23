@@ -664,7 +664,7 @@ impl Harness for ClaudeHarness {
         self.session_to_thread.get(session_id).map(String::as_str)
     }
 
-    fn secret_call_session<'a>(
+    fn request_call_session<'a>(
         &'a self,
         thread: &str,
         evidence: Option<&'a str>,
@@ -673,7 +673,7 @@ impl Harness for ClaudeHarness {
         if self.stop_requested || self.active_turn.as_ref()?.1 != thread {
             return None;
         }
-        self.caller.secret_session(evidence?, arguments)
+        self.caller.request_session(evidence?, arguments)
     }
 
     fn review_calls_ready(&self) -> std::task::Poll<bool> {

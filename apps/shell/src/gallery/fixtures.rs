@@ -414,6 +414,7 @@ pub(super) fn request_act_thread() -> ResumedThread {
     first.acts = vec![act("a1", "other", "crowbar_apps_start", ActState::Pending, None)];
     first.requests = vec![Request {
         secret: None,
+        choice: None,
         id: "r1".into(),
         act: Some("a1".into()),
         subagent: None,
@@ -428,6 +429,49 @@ pub(super) fn request_act_thread() -> ResumedThread {
         sending: None,
     }];
     resumed("t-open", "Open the CrowbarOS site", HOME, vec![first])
+}
+
+pub(super) fn thread_choice_thread(chosen: bool) -> ResumedThread {
+    let mut first = turn(
+        1,
+        "Review what my other thread changed in the build.",
+        if chosen {
+            "I can read that thread now. I'll start with the failed command."
+        } else {
+            ""
+        },
+        TurnState::Working,
+        (12, 0),
+    );
+    first.requests = vec![Request {
+        secret: None,
+        choice: Some(Box::new(crowbar_protocol::lever::ThreadRequest {
+            search: None,
+            chosen: chosen.then(|| crowbar_protocol::lever::ThreadChoice {
+                thread: "t-long".into(),
+                title: "Why the nested compositor build fails on my desktop but passes in CI".into(),
+                project: Some("crowbaros".into()),
+            }),
+            readable: chosen,
+        })),
+        id: "r1".into(),
+        act: None,
+        subagent: None,
+        kind: crowbar_protocol::lever::TOOL_REQUEST_THREAD.into(),
+        title: "Review the build changes and the command that failed.".into(),
+        detail: String::new(),
+        path: None,
+        answers: Vec::new(),
+        questions: Vec::new(),
+        state: if chosen {
+            RequestState::Answered
+        } else {
+            RequestState::Waiting
+        },
+        answer: chosen.then(|| "once".into()),
+        sending: None,
+    }];
+    resumed("t-chrome", "Set Chrome as the default browser", HOME, vec![first])
 }
 
 pub(super) fn request_thread() -> ResumedThread {
@@ -462,6 +506,7 @@ pub(super) fn request_thread() -> ResumedThread {
     first.requests = vec![
         Request {
             secret: None,
+            choice: None,
             id: "r1".into(),
             act: Some("a2".into()),
             subagent: None,
@@ -477,6 +522,7 @@ pub(super) fn request_thread() -> ResumedThread {
         },
         Request {
             secret: None,
+            choice: None,
             id: "r2".into(),
             act: Some("a3".into()),
             subagent: None,
