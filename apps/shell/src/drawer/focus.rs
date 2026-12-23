@@ -69,6 +69,13 @@ pub(super) struct ReviewFocus {
     pub(super) pending: bool,
 }
 
+pub(super) struct ClosingNotice {
+    pub(super) thread: String,
+    pub(super) revision: String,
+    pub(super) since: std::time::Instant,
+    pub(super) panel: FocusHandle,
+}
+
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct StopControl {
     thread: Option<String>,

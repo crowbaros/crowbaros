@@ -17,7 +17,7 @@ fn messages_follow_their_group_and_only_the_waiting_child_needs_a_person() {
             {"id":1,"sender":other,"origin":other,"to":"child","kind":"message","text":"I checked both examples."}]}});
     let waiting = json!({"id":"test","group":"check","turn":1,"position":1,"kind":"research","purpose":"Draft",
         "state":"working","instance":"work","model":"example","waiting":true,
-        "started":crate::agent::unix_now(),"child":child});
+        "started":crate::agent::unix_now() - 2 * 3600,"child":child});
     model.update(&mut cx, |m, _| {
         m.agent.handle_event(
             parse_agent_event(&json!({"reply":"resumed","thread":"parent",

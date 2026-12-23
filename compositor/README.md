@@ -1058,7 +1058,11 @@ Fulcrum listens for Lever's persistent Wayland manager connection (accepting
   `thread_asks` when the set of threads waiting on a queued or visible
   Ask changes. Only the thread IDs cross the connection. With version 4,
   `close_unseen_windows` asks the windows it names of an idle thread's Agent's
-  workspace to close, unless the person is there or has them. Disconnecting
+  workspace to close, unless the person is there or has them. With version 5,
+  `close_windows` asks the windows it names of a thread to close wherever they
+  are, once the person has asked Lever to archive or delete the thread. It
+  moves and focuses nothing, and a minimized window that stays open comes back
+  as it does from its own close button. Disconnecting
   Lever's manager socket clears all Shares, Allowances, thread sockets,
   and Agent input state in memory.
 - **`crowbar_agent_context_v1`** (version 2): delivers desktop context (the workspace that

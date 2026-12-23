@@ -56,14 +56,18 @@ impl AgentController {
         );
     }
 
-    pub(super) fn answer_note(&mut self, request: String, note: Option<NoteDraft>, effects: &mut Vec<AgentEffect>) {
-        let ask = self.pending_ask();
-        let Some(ask) = ask.filter(|ask| self.state.configured() && !ask.collapsed && ask.link.request == request)
-        else {
-            return;
-        };
-        self.project.note_drafts.answered(&ask.link, note.as_ref());
-        self.answer_fields(request, note.as_ref().map(NoteDraft::fields), effects);
+    pub(super) fn answer_note(
+        &mut self,
+        request: String,
+        note: Option<&NoteDraft>,
+        effects: &mut Vec<AgentEffect>,
+    ) -> Option<RequestLink> {
+        let ask = self.pending_ask()?;
+        if !self.state.configured() || ask.collapsed || ask.link.request != request {
+            return None;
+        }
+        self.answer_fields(request, note.map(NoteDraft::fields), effects);
+        Some(ask.link)
     }
 
     fn answer_fields(

@@ -67,6 +67,7 @@ pub(super) const PROJECT_NAME_FIELD: style::Field = style::Field {
     height: 24.,
     padding: 4.,
 };
+const END_WINDOWS_DWELL: std::time::Duration = std::time::Duration::from_millis(500);
 const VIEWED_IMAGE_FAILED: &str = "Couldn’t load the larger picture.";
 const PROJECT_SEARCH_FIELD: style::Field = style::Field {
     text: 14.,
@@ -554,6 +555,43 @@ impl AgentSurface {
         }
     }
 
+    fn closing_notice_shown(&self) -> Option<&focus::ClosingNotice> {
+        self.scroll.closing.as_ref()
+    }
+
+    fn follow_closing_notice(&mut self, shown: Option<(&str, &str)>, window: &mut Window, cx: &mut Context<Self>) {
+        let last = self.scroll.closing.as_ref();
+        if last.map(|notice| (notice.thread.as_str(), notice.revision.as_str())) == shown {
+            return;
+        }
+        let focused = last
+            .filter(|notice| notice.panel.contains_focused(window, cx))
+            .and_then(|_| window.focused(cx));
+        self.scroll.closing = shown.map(|(thread, revision)| focus::ClosingNotice {
+            thread: thread.to_owned(),
+            revision: revision.to_owned(),
+            since: cx.background_executor().now(),
+            panel: cx.focus_handle(),
+        });
+        if let Some(previous) = focused {
+            cx.defer_in(window, move |this, w, cx| {
+                if previous.is_focused(w) {
+                    let rest = this.model.read(cx).agent.resting_focus();
+                    this.apply_view_effect(ViewEffect::Focus(rest), Some(w), cx);
+                }
+            });
+        }
+    }
+
+    fn ends_windows_too_soon(&self, action: &ThreadAction, cx: &App) -> bool {
+        matches!(action, ThreadAction::AnswerClosing { thread, revision, end: true }
+        if self.closing_notice_shown().is_none_or(|notice| {
+            notice.thread != *thread
+                || notice.revision != *revision
+                || cx.background_executor().now().saturating_duration_since(notice.since) < END_WINDOWS_DWELL
+        }))
+    }
+
     fn decision_focus(&self) -> Option<&focus::DecisionFocus> {
         self.scroll.decision.as_ref()
     }
@@ -1012,9 +1050,14 @@ impl AgentSurface {
         ));
     }
 
+    fn composing_search(&self, cx: &App) -> bool {
+        self.project_search.read(cx).is_composing()
+    }
+
     fn project_folders(&self, project: Option<&str>, cx: &App) -> Vec<String> {
-        let projects = self.model.read(cx).agent.project();
-        let project = project.and_then(|id| projects.get(id));
+        let agent = &self.model.read(cx).agent;
+        let project = project.or_else(|| agent.state().open_thread_project());
+        let project = project.and_then(|id| agent.project().get(id));
         project.map_or_default(|project| {
             let primary = std::iter::once(&project.primary);
             primary.chain(&project.folders).cloned().collect()
@@ -1701,6 +1744,9 @@ impl AgentSurface {
     }
 
     pub(crate) fn action(&mut self, action: ThreadAction, window: &mut Window, cx: &mut Context<Self>) {
+        if self.ends_windows_too_soon(&action, cx) {
+            return;
+        }
         self.question_advance_task = None;
         let action = if let ThreadAction::AskMove(None) = action {
             let excerpt = self.selection_pill_snapshot().map(|s| s.extracted.plain.into());

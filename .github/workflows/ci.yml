@@ -359,6 +359,7 @@ jobs:
             curl -fsSL --retry 3 "https://github.com/openai/codex/releases/download/rust-v$version/$asset" -o "$codex.tar.gz"
             echo "$sha  $codex.tar.gz" | sha256sum -c -
             tar -xzf "$codex.tar.gz" -C "$codex"
+            sync
             export CROWBAR_CODEX="$codex/bin/codex"
             cargo test --locked --all-features -p crowbar-lever --test suite -- --ignored --test-threads=1 real_codex < /dev/null 2>&1 | python3 -u .github/workflows/suite_times.py "Codex $version"
           done <<< "${CODEX_RELEASES%$'\n'}"

@@ -125,6 +125,12 @@ fn review_lines(review: &ProjectArchivePreview, home: Option<&str>) -> Vec<Strin
         display_folder_path(&review.primary, home)
     )];
     lines.push(format!("Archive {}.", count(review.threads, "thread", &[])));
+    if review.windows != 0 {
+        lines.push(format!(
+            "Ask {} to close first. If one stays open, nothing is archived.",
+            count(review.windows, "open window", &review.window_names)
+        ));
+    }
     if review.attached != 0 {
         lines.push(format!(
             "Stop also applies to {} outside this project.",

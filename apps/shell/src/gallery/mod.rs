@@ -77,7 +77,7 @@ pub(crate) use dock::run_dock;
 use dock::{DOCK_SCENES, dock_apps, dock_options, dock_snapshot};
 pub(crate) use record::run_record;
 
-pub(crate) const SCENES: [&str; 113] = [
+pub(crate) const SCENES: [&str; 117] = [
     "thread",
     "thread-more",
     "generated-image",
@@ -186,6 +186,10 @@ pub(crate) const SCENES: [&str; 113] = [
     "note-edit",
     "note-changed",
     "delete",
+    "closing",
+    "closing-many",
+    "closing-list",
+    "closing-paused",
     "long",
     "waits",
     "waits-list",
@@ -1173,6 +1177,9 @@ mod tests {
                     assert!(controller.project_form_open(), "{name}");
                 }
                 "delete" => assert!(controller.confirm_delete(), "{name}"),
+                "closing" | "closing-many" | "closing-list" | "closing-paused" => {
+                    assert!(state.threads().iter().any(|row| row.closing.is_some()), "{name}");
+                }
                 "quotes-one" => assert_eq!(controller.render_snapshot().staged_quotes.len(), 1, "{name}"),
                 "quotes-mixed" | "quote-edit" | "quote-edit-words" => {
                     assert_eq!(controller.render_snapshot().staged_quotes.len(), 3, "{name}");

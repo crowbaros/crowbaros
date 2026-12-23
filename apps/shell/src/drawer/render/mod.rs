@@ -50,6 +50,7 @@ mod attachments;
 mod beside;
 mod changes;
 mod chrome;
+mod closing;
 mod controls;
 mod evidence;
 mod forks;
@@ -1177,6 +1178,12 @@ impl Render for AgentSurface {
                 |main| main.child(self.project_bar(&controller, column, p, window, cx)),
             )
         });
+        let waiting = closing::waiting_for_windows(state)
+            .filter(|_| view != View::Form && (!reviewing || available >= p.grow(224.)));
+        let shown = waiting.and_then(|row| Some((row.thread.as_str(), row.closing.as_ref()?.revision.as_str())));
+        self.follow_closing_notice(shown, window, cx);
+        let mut closing_notice = waiting.and_then(|row| self.closing_notice(&controller, row, thread_width, p, cx));
+        let closing_in_thread = closing_notice.take_if(|_| show_thread);
         let main = main.when_some(
             controller.undo.filter(|_| {
                 !showing_project_form && !reviewing && show_thread && matches!(view, View::List | View::Thread)
@@ -1319,12 +1326,14 @@ impl Render for AgentSurface {
                     })
             })
             .children(notice)
+            .children(closing_in_thread)
             .when(in_thread, |main| main.children(self.link_notice(column, p, cx)))
             .when(!split && view == View::List, |main| {
                 main.children(below)
                     .child(in_column(self.thread_list_footer("list-settings", p, cx)))
             })
         });
+        let main = main.children(closing_notice);
         let main_mounted = controller.fork_folders.is_none() && !showing_project_form && !subagent_narrow;
         let main = main.when(composing && main_mounted, |main| {
             main.child(

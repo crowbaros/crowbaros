@@ -5,7 +5,7 @@ use crate::drawer::notes::Seen;
 use crate::drawer::render::notes::{Fields, fields, line};
 use std::{cell::Cell, rc::Rc};
 
-const READ_ON: &str = "Read to the end to keep it. Ctrl+Enter moves on.";
+const READ_ON: &str = "Read to the end to keep it.";
 const FADE: f32 = 12.;
 const PURPOSE: &str = "Later threads in this project can look it up. The Agent waits about 3 minutes for your answer.";
 
@@ -65,12 +65,11 @@ pub(super) fn panel(
         );
     };
     let fill = style::block_fill(p);
-    let project = surface.model.read(cx).agent.state().open_thread_project();
     let parts = Fields {
         form,
         scope: "note-ask",
         fill,
-        folders: surface.project_folders(project, cx),
+        folders: surface.project_folders(None, cx),
         shortened: false,
         pick: AgentSurface::pick_suggested_kind,
     };
@@ -117,7 +116,7 @@ pub(super) fn panel(
         .py(px(if short { 4. } else { 8. }))
         .when(!read, |actions| {
             let more = line(READ_ON, p.muted, p).id("note-ask-more").role(Role::Status);
-            actions.child(div().flex_1().min_w(px(140.)).child(more.aria_label(READ_ON)))
+            actions.child(div().flex_1().min_w(p.grow(160.)).child(more.aria_label(READ_ON)))
         });
     for (label, keep, enabled) in [("Don’t keep", false, surface.reachable), ("Keep note", true, ready)] {
         let id = format!("note-{}:{}", if keep { "keep" } else { "refuse" }, request.id);

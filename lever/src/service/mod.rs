@@ -6,6 +6,7 @@ mod action_worker;
 mod capabilities;
 mod captures;
 mod catalog;
+mod closing;
 mod compaction;
 mod coords;
 mod decode;
@@ -1073,6 +1074,24 @@ impl Service {
 
     pub(super) fn next_idle_windows_wait(&self) -> Option<Duration> {
         self.fulcrum.next_idle_windows_wait()
+    }
+
+    fn closings(&self) -> &closing::Closings {
+        self.fulcrum.closings()
+    }
+
+    /// Sets how long windows that were asked to close have before the thread
+    /// list says what is waited for, and how long they must be gone.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_closing_times_for_test(&mut self, tell_after: Duration, gone_for: Duration) {
+        self.fulcrum.closings_mut().set_times(tell_after, gone_for);
+    }
+
+    /// Sets how long windows may stay open before only the person's answer
+    /// ends what waits for them.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_closing_pause_for_test(&mut self, pause_after: Duration) {
+        self.fulcrum.closings_mut().set_pause(pause_after);
     }
 
     #[cfg(any(test, feature = "test-support"))]

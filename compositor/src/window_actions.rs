@@ -509,16 +509,40 @@ impl State {
         }
     }
 
+    pub(crate) fn close_windows_of_thread(&mut self, thread: &str, named: &str) {
+        let windows: Vec<SurfaceId> = self
+            .window_stack()
+            .iter()
+            .filter(|window| window.thread.as_deref() == Some(thread))
+            .map(|window| window.surface)
+            .filter(|surface| named.lines().any(|id| id == window_id(*surface)))
+            .collect();
+        for &window in &windows {
+            if self.lineage(window).skip(1).any(|parent| windows.contains(&parent)) {
+                continue;
+            }
+            log::info!(
+                "windows: thread {thread} is to end, {} asked to close",
+                window_id(window)
+            );
+            self.press_close(window);
+        }
+    }
+
+    pub(crate) fn press_close(&mut self, window: SurfaceId) {
+        let minimized = self.is_minimized(window);
+        self.close_toplevel(window);
+        if minimized {
+            self.wait_on_close(None, window);
+        }
+    }
+
     fn wait_on_close(&mut self, reply: Option<(ClientId, u32)>, window: SurfaceId) {
         let number = self.window_actions.next_close();
         let deadline = Instant::now() + self.window_actions.close_wait();
         let timer = self.set_timer(deadline, TimerKey::CloseWait(number));
         self.window_actions
             .wait_on_close(number, PendingClose { reply, window, timer });
-    }
-
-    pub(crate) fn watch_minimized_close(&mut self, window: SurfaceId) {
-        self.wait_on_close(None, window);
     }
 
     fn answer_close(&mut self, close: PendingClose, event: crowbar_windows_op_v1::Event) {

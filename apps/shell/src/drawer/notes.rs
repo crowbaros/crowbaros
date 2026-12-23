@@ -212,7 +212,7 @@ impl AgentSurface {
             }
             return true;
         }
-        if self.project_search.read(cx).is_composing() {
+        if self.composing_search(cx) {
             return false;
         }
         match key {
