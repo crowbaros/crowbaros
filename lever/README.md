@@ -220,8 +220,25 @@ Harness instances are never passed on Lever's command line.
   instance's ID if it differs. Both run `agy acp --login` with the same
   folder as a turn. Lever can use an existing CLI sign-in. Starting a new
   sign-in through Lever has been checked up to the browser link.
-  **Installed** means Lever found the program. Antigravity checks sign-in
-  when it opens a session. If it asks for authentication, run the login
+  Lever asks `agy login --status` and reports `signed-in` or
+  `not-signed-in`, without the account's name. This status is for you to
+  see and never holds work back. Lever still starts threads, delegated tasks
+  and images, and a thread shows the CLI's own refusal. The CLI also says it
+  is not signed in when it cannot read the keyring. So Lever asks only while the
+  keyring is unlocked, and takes the answer only when the CLI reports no
+  other trouble. An older CLI without `--status`, a check longer than three
+  seconds or a failed one leaves the instance `ready`, shown as
+  **Installed**. The command reads
+  the CLI's usual folder, which can hold a different sign-in file or
+  settings from the instance's own. So an instance with its own folder is
+  never `not-signed-in`, and is `signed-in` only when neither folder holds a
+  sign-in file or picks a credential in `antigravity-cli/settings.json`.
+  Lever also leaves an instance `ready` when its `args` hold anything but
+  `acp`, `--stdio`, `--sandbox` and `--disable-telemetry`, since others can
+  pick another folder or sign-in. When an instance marked `not-signed-in`
+  opens a session or lists its Models, Lever asks the CLI again to correct
+  the status.
+  If a session asks for authentication, run the login
   command Lever shows for that instance or choose **Sign in** in Lever
   Settings. Refresh Models and retry the message in the same thread.
   See the [sign-in recovery checks](../docs/development/antigravity-sign-in-2026-12-12.md).
@@ -383,14 +400,17 @@ Harness instances are never passed on Lever's command line.
   and reports why in `settings_error` on `status` and `instances`.
 - **Instance states.** Lever probes instances at startup, after file changes,
   and on `check-instances`, reporting `off`, `not-installed`, `not-signed-in`,
-  `signed-in`, `ready` (for Antigravity and generic ACP commands), `locked`, or
-  `unsupported-version` (with the observed version). Each instance also says
-  whether its program was found (`installed`), an instance that is `off`
-  included, so Lever Settings can offer to install it. A program installed
-  at a terminal shows at the next look and switches nothing on. A Claude
-  Code instance whose `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, or
-  `CLAUDE_CODE_OAUTH_TOKEN` is set in the keyring is `signed-in`, though
-  Lever's probe runs without the value.
+  `signed-in`, `ready` (for generic ACP commands, and Antigravity while its
+  sign-in is not known), `locked`, or `unsupported-version` (with the
+  observed version). It probes the instances side by side and sends each
+  result to subscribers as it arrives, so a slow one does not put off the
+  others. The reply to `instances` or `check-instances` waits for them all.
+  Each instance also says whether its program was found (`installed`), an
+  instance that is `off` included, so Lever Settings can offer to install
+  it. A program installed at a terminal shows at the next look and switches
+  nothing on. A Claude Code instance whose `ANTHROPIC_API_KEY`,
+  `ANTHROPIC_AUTH_TOKEN`, or `CLAUDE_CODE_OAUTH_TOKEN` is set in the keyring
+  is `signed-in`, though Lever's probe runs without the value.
 - **Sensitive environment variables in the keyring.** An instance's
   `sensitive_env` array in `lever.json` lists variable names alone; their
   values live in the person's keyring through the Freedesktop Secret Service
@@ -404,6 +424,8 @@ Harness instances are never passed on Lever's command line.
   with `locked`. Lever watches the session bus for `org.freedesktop.secrets`
   ownership and collection lock changes (and Fulcrum desktop unlocks) so a
   locked instance recovers automatically at unlock without restarting Lever.
+  At that unlock Lever also asks Antigravity for its sign-in, which it had
+  left alone while the keyring was locked.
   Removing a sensitive variable, removing an instance, or resetting a built-in
   instance removes its values from the keyring.
 - **Per-thread instance, moves, and refusals.** Each thread records its target
