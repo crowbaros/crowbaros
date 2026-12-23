@@ -3,14 +3,14 @@ use crate::state::{InstallFailure, PendingConfirm};
 use crate::view::LeverSettingsView;
 use crate::view::widgets::{WidgetCtx, message, subtle_button};
 use crowbar_ui::{FONT_MONO, RADIUS_CONTROL, TEXT_BODY, TEXT_TECHNICAL, UiPalette};
-use gpui::{Context, Div, FontWeight, Window, div, prelude::*, px, rgb};
+use gpui::{Context, Div, FontWeight, Role, Stateful, Window, div, prelude::*, px, rgb};
 
 pub(super) fn confirmation(
     view: &LeverSettingsView,
     palette: UiPalette,
     window: &Window,
     cx: &mut Context<LeverSettingsView>,
-) -> Option<Div> {
+) -> Option<Stateful<Div>> {
     let PendingConfirm::Install {
         expected,
         origin,
@@ -33,6 +33,9 @@ pub(super) fn confirmation(
     }
     Some(
         div()
+            .id("confirm-install")
+            .role(Role::AlertDialog)
+            .aria_label(question.clone())
             .flex_none()
             .mx(px(16.))
             .mt(px(8.))

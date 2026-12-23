@@ -16,11 +16,11 @@ use crate::project::actions::{ActionProject, CopySetup};
 use crate::project::copies::{CopyPage, CopyPlan};
 use crate::project::{Folder, ForkChoice, PreparedProject, ProjectError, ProjectPaths};
 use crate::store::{
-    ActPatch, CommitThreadMove, CopyLaunch, DiscussionPage, DiscussionScope, GroupStop, LeftAct, NewQueuedTurn,
-    NewRequest, NewTaskMessage, NewThread, NewThreadMove, PendingMoveUpdate, PostResult, QueuedRecord, ReviewFolder,
-    ReviewGroup, ReviewPlan, ReviewResult, ReviewReturn, SameSessionTarget, Store, SubagentActPatch, SubagentPatch,
-    SubagentRecord, TaskEvidence, TaskResultPage, ThreadMeta, ThreadMoveRecord, ThreadRecord, ThreadSummary, TitleBy,
-    WaitRecord,
+    ActPatch, ArchiveScope, CommitThreadMove, CopyLaunch, DiscussionPage, DiscussionScope, GroupStop, LeftAct,
+    NewQueuedTurn, NewRequest, NewTaskMessage, NewThread, NewThreadMove, PendingMoveUpdate, PostResult, ProjectStop,
+    QueuedRecord, ReviewFolder, ReviewGroup, ReviewPlan, ReviewResult, ReviewReturn, SameSessionTarget, Store,
+    SubagentActPatch, SubagentPatch, SubagentRecord, TaskEvidence, TaskResultPage, ThreadMeta, ThreadMoveRecord,
+    ThreadRecord, ThreadSummary, TitleBy, WaitRecord,
 };
 use crowbar_protocol::lever::{ActState, ErrorCode, RECORDING_ACT, TOOL_GENERATE_IMAGE};
 use crowbar_protocol::lever::{
@@ -69,6 +69,7 @@ pub(super) struct ReadOnlyLink {
     pub(super) thread: String,
     pub(super) independent: bool,
     pub(super) task: Option<String>,
+    pub(super) desktop: bool,
 }
 
 pub(super) struct RecordedReviews {
@@ -876,6 +877,10 @@ impl<'a> Recorded<'a> {
         self.store.task_for_child(thread)
     }
 
+    pub(super) fn desktop_assignment(&self, child: &str) -> Result<Option<(String, u64)>, String> {
+        self.store.desktop_assignment(child)
+    }
+
     pub(super) fn read_only_thread(&self, thread: &str) -> Result<Option<(ReadOnlyLink, String)>, String> {
         if let Some((parent, instance)) = self.store.review_thread(thread)? {
             return Ok(Some((
@@ -883,6 +888,7 @@ impl<'a> Recorded<'a> {
                     thread: parent.thread,
                     independent: parent.independent,
                     task: Some(parent.task),
+                    desktop: parent.kind == crowbar_protocol::lever::TaskKind::Desktop,
                 },
                 instance,
             )));
@@ -893,6 +899,7 @@ impl<'a> Recorded<'a> {
                     thread,
                     independent,
                     task: None,
+                    desktop: false,
                 },
                 instance,
             )
@@ -984,6 +991,14 @@ impl<'a> Recorded<'a> {
     /// Whether a thread is archived.
     pub(super) fn archived(&self, thread_id: &str) -> Result<bool, String> {
         self.store.is_thread_archived(thread_id)
+    }
+
+    pub(super) fn in_archived_project(&self, thread: &str) -> Result<bool, String> {
+        self.store.in_archived_project(thread)
+    }
+
+    pub(super) fn archive_scope(&self, project: &str) -> Result<ArchiveScope, ProjectError> {
+        self.store.archive_scope(project)
     }
 
     pub(super) fn latest_turn(&self, thread_id: &str) -> Result<Option<(u64, TurnState, Option<TurnOrigin>)>, String> {
@@ -1914,6 +1929,25 @@ impl<'a> Recorder<'a> {
     /// Marks a thread read or unread, and says whether that changed it.
     pub(super) fn unread(&mut self, thread_id: &str, unread: bool) -> Result<bool, String> {
         self.store.set_thread_unread(thread_id, unread)
+    }
+
+    pub(super) fn finish_thread(&mut self, thread: &str, turns: u64, finished: bool) -> Result<bool, String> {
+        self.store.finish_thread(thread, turns, finished)
+    }
+
+    pub(super) fn archive_project(&mut self, scope: &ArchiveScope) -> Result<ProjectStop, ProjectError> {
+        let mut stop = self.store.archive_project(scope, unix_now())?;
+        self.journal
+            .suppressed_promoted_returns(std::mem::take(&mut stop.promoted));
+        for thread in &scope.threads {
+            self.journal.forget_returns(Some(&thread.id), None);
+            self.turns.retire_secret_files(&thread.id);
+        }
+        Ok(stop)
+    }
+
+    pub(super) fn restore_project(&self, project: &str, archive: &str) -> Result<Vec<String>, ProjectError> {
+        self.store.restore_project(project, archive)
     }
 
     /// Archives a thread, or brings it back.

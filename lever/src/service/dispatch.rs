@@ -125,6 +125,7 @@ impl Service {
         }
         self.peers.request_sender = None;
         self.peers.request_process = None;
+        self.cancel_expired_desktop_work();
         outcome.broadcasts.extend(self.take_deferred_broadcasts());
         if outcome.broadcasts.iter().any(|broadcast| {
             matches!(&broadcast.message, wire::EventFrame::Event(event) if matches!(event.as_ref(), WireEvent::Instances(_)))
@@ -212,7 +213,9 @@ impl Service {
                 }
                 outcome
             }
-            "rename" | "regenerate-title" | "mark-unread" | "seen" | "transcript" => refused_for_thread(outcome, value),
+            "rename" | "regenerate-title" | "mark-unread" | "seen" | "transcript" | "finish-thread" => {
+                refused_for_thread(outcome, value)
+            }
             _ => outcome,
         }
     }
@@ -312,6 +315,10 @@ impl Service {
             ClientRequest::ListProjects(_)
                 | ClientRequest::UpdateProject(_)
                 | ClientRequest::RemoveProject { .. }
+                | ClientRequest::FinishThread { .. }
+                | ClientRequest::PreviewProjectArchive { .. }
+                | ClientRequest::ArchiveProject { .. }
+                | ClientRequest::RestoreProject { .. }
                 | ClientRequest::RunProjectScript(_)
                 | ClientRequest::CancelProjectScript(_)
                 | ClientRequest::ChooseForkCopy(_)
@@ -433,6 +440,11 @@ impl Service {
             ClientRequest::Watch => self.handle_watch(),
             ClientRequest::Status => self.handle_status(is_person),
             ClientRequest::List { watch, archived } => self.handle_list(watch, archived, !is_person && !from_thread),
+            ClientRequest::FinishThread {
+                thread,
+                turns,
+                finished,
+            } => self.handle_finish_thread(&thread, turns, finished),
             ClientRequest::Archive { thread, .. } => self.handle_lifecycle(
                 peer_id,
                 &thread,
@@ -510,6 +522,19 @@ impl Service {
             } => self.handle_make_project(peer_id, thread, name, place, path, log),
             ClientRequest::ListProjects(query) => self.person_list_projects(peer_id, query),
             ClientRequest::RemoveProject { project } => self.remove_project(&project),
+            ClientRequest::PreviewProjectArchive { project, request } => {
+                self.preview_project_archive(&project, request)
+            }
+            ClientRequest::ArchiveProject {
+                project,
+                revision,
+                request,
+            } => self.archive_project(&project, &revision, request, log),
+            ClientRequest::RestoreProject {
+                project,
+                archive,
+                request,
+            } => self.restore_project(&project, &archive, request),
             ClientRequest::UpdateProject(change) => self.person_update_project(peer_id, change),
             ClientRequest::RunProjectScript(request) => self.person_run_project_script(peer_id, request),
             ClientRequest::CancelProjectScript(request) => self.cancel_project_script(&request.run_id),
@@ -646,12 +671,15 @@ impl Service {
                 )
             }
             ClientRequest::LaunchThread(request) => self.handle_launch(peer_id, request, None),
-            ClientRequest::Review(_) | ClientRequest::Research(_) if from_thread => error_outcome(
-                ErrorCode::Unauthorized,
-                "Only the person can give a task from the terminal.",
-            ),
+            ClientRequest::Review(_) | ClientRequest::Research(_) | ClientRequest::Desktop(_) if from_thread => {
+                error_outcome(
+                    ErrorCode::Unauthorized,
+                    "Only the person can give a task from the terminal.",
+                )
+            }
             ClientRequest::Review(review) => self.handle_review(peer_id, review.into(), None),
             ClientRequest::Research(task) => self.handle_review(peer_id, task.into(), None),
+            ClientRequest::Desktop(task) => self.handle_review(peer_id, crate::store::ReviewGroup::desktop(task), None),
             ClientRequest::ReviewTargets {
                 thread,
                 cwd,
@@ -661,6 +689,7 @@ impl Service {
             } => self.handle_review_targets(
                 peer_id,
                 super::delegation::ReviewTargetsQuery {
+                    desktop: false,
                     thread: thread.as_deref(),
                     cwd: cwd.as_deref(),
                     parent_instance: parent_instance.as_deref(),
@@ -785,6 +814,7 @@ fn taken_from_a_client(op: &str, is_person: bool) -> bool {
         "agent-home"
         | "review"
         | "research"
+        | "desktop"
         | "set-project-delegation"
         | "set-project-start"
         | "set-delegation"

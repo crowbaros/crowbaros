@@ -6,7 +6,7 @@ use crowbar_protocol::lever::TurnOrigin;
 use rusqlite::{OptionalExtension, Row, params};
 
 /// One wait that outlasts its turn, as the record keeps it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct WaitRecord {
     /// Lever's ID for it, `w-...`.
     pub id: String,

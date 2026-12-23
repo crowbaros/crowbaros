@@ -813,6 +813,7 @@ pub(crate) fn message_line(origin: Option<&TurnOrigin>, text: &str) -> String {
         Some(TurnOrigin::TaskResult) => format!("[{}]", crowbar_protocol::lever::task_result_heading(text)),
         Some(TurnOrigin::Review) => format!("[Review brief] > {}", plain(text)),
         Some(TurnOrigin::Research) => format!("[Research brief] > {}", plain(text)),
+        Some(TurnOrigin::Desktop) => format!("[Desktop brief] > {}", plain(text)),
         Some(TurnOrigin::Launch) => format!("[Agent launch] > {}", plain(text)),
         _ => format!("> {}", plain(text)),
     }

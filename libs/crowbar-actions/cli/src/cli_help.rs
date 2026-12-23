@@ -306,6 +306,12 @@ pub(crate) fn action_help(id: ActionId) -> String {
             "Usage: crowbar zone-suggestions set <on|off> [--json] [--input <json|->]\n\n{}\n",
             desc.description
         ),
+        ActionId::SoundGet => format!("Usage: crowbar sound get [--json]\n\n{}\n", desc.description),
+        ActionId::SoundSet => format!(
+            "Usage: crowbar sound set <output|input> <id> <name> (--default | --volume <0..{}> | --mute <true|false>) [--json]\n       crowbar sound set --input <json|-> [--json]\n\n{}\n",
+            crowbar_actions::sound::MAX_VOLUME_PERCENT,
+            desc.description
+        ),
         ActionId::DisplaysList => format!("Usage: crowbar displays list [--json]\n\n{}\n", desc.description),
         ActionId::DisplaysConfigure => format!(
             "Usage: crowbar displays configure <name> [--mode <width>x<height>[@<hz>]] \\\n\

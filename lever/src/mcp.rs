@@ -10,6 +10,7 @@
 //! passed exclusively via environment variables (never command-line arguments).
 
 mod bridge;
+pub(crate) mod desktop;
 mod project_actions;
 pub(crate) mod secret;
 
@@ -591,16 +592,21 @@ pub(crate) fn review_tool_definitions() -> Vec<Value> {
     vec![
         json!({
             "name": TOOL_REVIEW_TARGETS,
-            "description":"List read-only review and research choices for this folder, even outside a project. If targets is empty, give the person only the message. Keep paths, internal IDs, access details and capacity out of failure reports. Otherwise capacity.available counts free places across this parent’s groups. It reserves nothing and cannot guarantee launch. Check capabilities.tools before assigning work. For task messages, choose instances from collaborators. Commands have no network access. Use the exact instance, Model and effort. Ask before replacing a requested reviewer.",
-            "inputSchema":{"type":"object","properties":{"instance":name},"additionalProperties":false},
+            "description":"List choices for read-only review and research in this folder, or pass desktop true for a desktop task. No project is required. If targets is empty, give the person only the message. Keep paths, internal IDs, access details and capacity out of failure reports. Otherwise capacity.available counts free places across this parent’s groups. It reserves nothing and cannot guarantee launch. Check capabilities.tools before assigning work. For task messages, choose instances from collaborators. Commands have no network access. Use the exact instance, Model and effort. Ask before replacing a requested reviewer.",
+            "inputSchema":{"type":"object","properties":{
+                "instance":name,
+                "desktop":{"type":"boolean","description":"Set true to list only choices for a fresh desktop task in its own workspace."}
+            },"additionalProperties":false},
             "annotations":read
         }),
         json!({
             "name": TOOL_DELEGATE,
-            "description":"Give one to three independent read-only reviews in this thread’s folder, in result order. For read-only research, prefer a native helper when it fits. When a distinct thread or harness is needed, include research. No project is required. A group receipt lists tasks and refusals in that order. Include the revision and necessary context in the brief. Reuse the same key only for an identical retry in this turn. A receipt records acceptance. Finish your turn when ready. Lever returns the result automatically, so do not poll.",
+            "description":"Give one to three independent read-only reviews in this thread’s folder, in result order. For read-only research, prefer a native helper when it fits. When a distinct thread or harness is needed, include research. For a desktop task, include desktop and one assignment. No project is required. A group receipt lists tasks and refusals in that order. Include the revision and necessary context in the brief. Reuse the same key only for an identical retry in this turn. A receipt records acceptance. Finish your turn when ready. Lever returns the result automatically, so do not poll.",
             "inputSchema":{"type":"object","properties":{
                 "key":{"type":"string","minLength":1,"maxLength":128},
                 "purpose":purpose,
+                "desktop":{"type":"object","additionalProperties":false,"properties":{},
+                    "description":"Include this empty object for one fresh desktop task. Omit research. Check review_targets with desktop true first. The child can open and use its own windows. Parent shares and root approvals do not transfer."},
                 "research":{"type":"object","additionalProperties":false,
                     "description":"One read-only research assignment by default. Omit reuse_child to start fresh. An empty object sends only the assignment. Keep working or finish the turn to wait. The result returns to the original request.",
                     "properties":{

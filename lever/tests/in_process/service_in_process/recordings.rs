@@ -627,6 +627,31 @@ fn a_no_a_share_that_never_came_and_a_closed_surface_record_nothing() {
 }
 
 #[test]
+fn archiving_a_project_counts_an_ask_that_waits_in_fulcrum() {
+    let mut desk = Desk::new();
+    let db = rusqlite::Connection::open(desk.dir.0.join("lever.db")).unwrap();
+    db.execute_batch(
+        "INSERT INTO projects(id,name) VALUES ('p-one','One');
+         INSERT INTO project_folders(project,path,identity,main) VALUES ('p-one','/one','one',1);
+         UPDATE threads SET project_id='p-one',project_state='chosen';",
+    )
+    .unwrap();
+    let preview = |desk: &mut Desk| {
+        let request = json!({ "op": "preview-project-archive", "project": "p-one" });
+        desk.request(SHELL, false, &request).unwrap()
+    };
+    let before = preview(&mut desk);
+    assert_eq!(before["requests"], 0, "{before}");
+    desk.fulcrum.state.lock().unwrap().thread_asks = Some(desk.thread.clone());
+    let during = desk.until("the ask is counted", |desk| {
+        Some(preview(desk)).filter(|preview| preview["requests"] == 1)
+    });
+    assert_ne!(during["revision"], before["revision"]);
+    let request = json!({ "op": "archive-project", "project": "p-one", "revision": before["revision"] });
+    assert_eq!(desk.request(SHELL, false, &request).unwrap()["code"], "project-error");
+}
+
+#[test]
 fn the_microphone_is_the_one_the_recorder_named_and_lever_cannot_answer_for_it() {
     let mut desk = Desk::new();
     desk.says(&[Say::Ask]);

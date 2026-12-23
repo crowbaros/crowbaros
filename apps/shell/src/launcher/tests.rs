@@ -702,6 +702,7 @@ fn project_search_uses_all_folders_and_opens_the_chosen_project_without_retarget
 
     let (model, handle, mut win) = opened(cx);
     let books = |id: &str, primary: &str, folders| ProjectSummary {
+        archive: None,
         pinned: false,
         icon: if id == "one" { "pencil" } else { "unknown" }.into(),
         id: id.into(),

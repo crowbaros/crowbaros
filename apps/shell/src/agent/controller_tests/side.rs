@@ -588,6 +588,7 @@ fn side_drafts_in_search_show_the_parents_harness_model_effort_folder_and_projec
         ctrl.handle_event(AgentEvent::Projects(
             vec![],
             vec![crowbar_protocol::lever::ProjectSummary {
+                archive: None,
                 id: "book".into(),
                 name: "Books".into(),
                 primary: "/work".into(),

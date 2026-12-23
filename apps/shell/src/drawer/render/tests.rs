@@ -5391,6 +5391,65 @@ fn research_in_a_plain_thread_shows_the_parent_and_opens_the_brief_and_answer(cx
     });
 }
 
+#[gpui::test]
+fn a_desktop_assignment_offers_one_launch_and_warns_before_detaching(cx: &mut gpui::TestAppContext) {
+    use crate::agent::{AgentIntent, ThreadAction, wire::parse_agent_event};
+    use crowbar_protocol::lever::TaskKind;
+    use gpui::{px, size};
+    use serde_json::json;
+
+    let model = review_drawer(cx);
+    model.update(cx, |m, _| {
+        let ctrl = &mut m.agent;
+        ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("child".into())));
+        ctrl.handle_event(parse_agent_event(&json!({
+            "reply":"resumed","thread":"child","title":"Check the sum","working":true,
+            "parent":{"thread":"parent","turn":1,"group":"check","task":"test","kind":"desktop"},
+            "mode":"read-only+never",
+            "turns":[{"turn":1,"message":"Check the sum","state":"working","origin":"desktop",
+                "requests":[{"request":"app","title":"apps_start","kind":"other","detail":"Calculator",
+                "state":"waiting","answers":[{"answer":"once","name":"Allow once"},{"answer":"no","name":"Decline"}]}]}]
+        })).unwrap());
+        ctrl.handle_event(
+            parse_agent_event(&json!({
+                "reply":"review-parent","thread":"child","parent":{"thread":"parent",
+                "turns":[{"turn":1,"message":"Check the sum","answer":"Checking","state":"done",
+                    "tasks":[{"id":"test","group":"check","kind":"desktop","turn":1,"position":0,"state":"working",
+                        "instance":"work","model":"example","started":1,"child":{"thread":"child","turn":1}}]}]}
+            }))
+            .unwrap(),
+        );
+        assert_eq!(ctrl.state().turns()[0].assignment, Some(TaskKind::Desktop));
+    });
+    let (view, win) =
+        cx.add_window_view(|_, cx| super::AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 1280., false, cx));
+    win.simulate_resize(size(px(440.), px(900.)));
+    win.run_until_parked();
+    view.read_with(win, |view, _| {
+        let frame = view.frame.borrow();
+        for id in ["answer:app:once", "answer:app:no"] {
+            assert!(frame.controls.iter().any(|(name, _, _)| name == id), "{id}");
+        }
+    });
+    model.update(win, |m, cx| {
+        m.agent
+            .handle_intent(AgentIntent::Action(ThreadAction::AskPromotion("child".into())));
+        cx.notify();
+    });
+    win.run_until_parked();
+    let tree = win.activate_a11y().unwrap();
+    assert!(tree.nodes.iter().any(|(_, n)| {
+        n.label()
+            .is_some_and(|text| text.contains("stops its active desktop task"))
+    }));
+    assert!(
+        !tree
+            .nodes
+            .iter()
+            .any(|(_, n)| n.label() == Some(crowbar_protocol::lever::PROMOTION_EXPLANATION))
+    );
+}
+
 #[test]
 fn independent_review_timers_keep_their_position_as_the_digits_change() {
     use crate::agent::wire::parse_agent_event;

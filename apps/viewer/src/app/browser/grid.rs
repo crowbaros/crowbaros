@@ -365,12 +365,16 @@ impl Viewer {
         let paths = self.collection.paths.clone();
         let count = paths.len();
         if count == 0 {
+            let message = "No images, PDFs or media in this folder.";
             return div()
+                .id("empty-grid")
+                .role(Role::Status)
+                .aria_label(message)
                 .size_full()
                 .flex()
                 .items_center()
                 .justify_center()
-                .child("No images, PDFs or media in this folder.")
+                .child(message)
                 .into_any_element();
         }
         let columns = self.grid.columns(self.viewport.width);
@@ -601,7 +605,15 @@ impl Viewer {
                     .h(p.grow(40.))
                     .flex_shrink_0()
                     .bg(rgb(p.surface))
-                    .child(div().flex_1().min_w_0().truncate().child(status))
+                    .child(
+                        div()
+                            .id("grid-status")
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .when(!status.is_empty(), |d| d.role(Role::Status).aria_label(status.clone()))
+                            .child(status),
+                    )
                     .when(self.trash.can_undo(), |d| {
                         d.child(self.button("undo", "Undo", Undo, !self.busy, w))
                     })
@@ -660,9 +672,13 @@ mod tests {
         cx.update(init);
         let (view, win) = cx.add_window_view(|w, cx| Viewer::new(Some(dir.path().to_owned()), w, cx));
         win.run_until_parked();
+        let empty = "No images, PDFs or media in this folder.";
+        crowbar_ui::assert_window_tree(win).assert_visible(Role::Status, empty);
         for (key, visible) in [("escape", false), ("ctrl-m", true), ("ctrl-m", false)] {
             win.simulate_keystrokes(key);
             win.run_until_parked();
+            let tree = crowbar_ui::assert_window_tree(win);
+            assert_eq!(tree.find(Role::Status, empty).is_some(), visible);
             win.update(|w, cx| {
                 let s = view.read(cx);
                 assert_eq!(s.grid.visible, visible, "{key}");
@@ -725,6 +741,7 @@ mod tests {
         cx.run_until_parked();
         let update = crowbar_ui::capture_window_tree(cx).unwrap();
         let tree = crowbar_ui::audit_tree(Some(&update)).unwrap();
+        tree.assert_visible(Role::Status, "64 / 64 · Enter to open");
         let last = tree.find(Role::ListBoxOption, "63.png").unwrap();
         assert_eq!(last.selected, Some(true));
         assert_eq!(last.id, update.focus);

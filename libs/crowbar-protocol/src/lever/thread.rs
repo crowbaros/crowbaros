@@ -63,6 +63,17 @@ pub struct TaskParent {
     pub task: String,
 }
 
+impl TaskParent {
+    pub fn promotion_explanation(&self) -> &'static str {
+        if self.kind == TaskKind::Desktop {
+            "Making this thread independent stops its active desktop task. Later messages have read-only access. \
+             Stopping the parent will no longer stop this thread. The parent keeps the task and can still receive its result once."
+        } else {
+            PROMOTION_EXPLANATION
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReviewEvidence {
     pub task: String,
@@ -286,6 +297,7 @@ pub fn task_result_heading(message: &str) -> &str {
         .filter(|line| {
             line.strip_prefix("Review results for turn ")
                 .or_else(|| line.strip_prefix("Research results for turn "))
+                .or_else(|| line.strip_prefix("Desktop results for turn "))
                 .is_some_and(|n| n.len() <= 20 && n.bytes().all(|b| b.is_ascii_digit()) && !n.is_empty())
         })
         .unwrap_or("Review results")
@@ -402,6 +414,8 @@ pub struct TaskHistory {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProjectSummary {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archive: Option<String>,
     #[serde(default, skip_serializing_if = "ProjectStart::is_empty")]
     pub start: ProjectStart,
     pub id: String,
@@ -415,6 +429,35 @@ pub struct ProjectSummary {
     pub folders: Vec<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub folder_identities: BTreeMap<String, DirectoryIdentity>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectArchivePreview {
+    pub project: String,
+    pub name: String,
+    pub primary: String,
+    pub revision: String,
+    pub threads: usize,
+    pub attached: usize,
+    pub working: usize,
+    pub requests: usize,
+    pub queued: usize,
+    pub waits: usize,
+    pub schedules: usize,
+    pub actions: usize,
+    pub reports: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attached_titles: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub working_titles: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub request_titles: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub wait_names: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub schedule_names: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -594,6 +637,8 @@ pub struct ThreadSummary {
     pub side: Option<Box<SideOrigin>>,
     #[serde(default)]
     pub archived: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub finished: bool,
     pub thread: String,
     #[serde(default)]
     pub title: String,

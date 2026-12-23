@@ -106,6 +106,19 @@ fn parse_wait_args_validates_event_variants_and_caps() {
 }
 
 #[test]
+fn desktop_waits_see_only_the_childs_own_opened_and_closed_windows() {
+    for owner in [None, Some("parent"), Some("sibling"), Some("child")] {
+        let window: DesktopWindow = serde_json::from_value(json!({
+            "id":"0x3", "thread":owner, "app_id":"sample", "title":"Sample", "workspace":0
+        }))
+        .unwrap();
+        for event in [WindowEvent::Opened(window.lean()), WindowEvent::Closed(window.lean())] {
+            assert_eq!(super::event_belongs_to(&event, "child"), owner == Some("child"));
+        }
+    }
+}
+
+#[test]
 fn window_event_payload_carries_only_desktop_context_metadata() {
     let win = DesktopWindow {
         id: "0x3".to_string(),

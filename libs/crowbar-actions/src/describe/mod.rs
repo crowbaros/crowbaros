@@ -14,6 +14,7 @@ mod icons;
 mod profiles;
 mod record;
 mod settings;
+mod sound;
 mod spelling;
 mod system;
 #[cfg(test)]
@@ -159,11 +160,13 @@ pub enum ActionId {
     ProfileApply,
     DefaultAppsGet,
     DefaultAppsSet,
+    SoundGet,
+    SoundSet,
 }
 
 impl ActionId {
     /// Number of actions in [`ActionId`]; kept equal to the highest [`Self::index`] + 1.
-    pub const COUNT: usize = 114;
+    pub const COUNT: usize = 116;
 
     /// Every action offered by this crate, in canonical display order.
     pub const ALL: &'static [Self] = &[
@@ -281,6 +284,8 @@ impl ActionId {
         Self::ProfileApply,
         Self::DefaultAppsGet,
         Self::DefaultAppsSet,
+        Self::SoundGet,
+        Self::SoundSet,
     ];
 
     /// Exhaustive 0-based index for compile-time coverage checks against [`Self::ALL`].
@@ -400,6 +405,8 @@ impl ActionId {
             Self::ProfileApply => 111,
             Self::DefaultAppsGet => 112,
             Self::DefaultAppsSet => 113,
+            Self::SoundGet => 114,
+            Self::SoundSet => 115,
         }
     }
 
@@ -437,6 +444,7 @@ impl ActionId {
             | Self::ViewerJump => "viewer",
             Self::GitClone => "git",
             Self::InputGet | Self::InputSet => "input",
+            Self::SoundGet | Self::SoundSet => "sound",
             Self::DisplaysList | Self::DisplaysConfigure | Self::DisplaysKeep | Self::DisplaysRevert => "displays",
             Self::RecordStart
             | Self::RecordStop
@@ -571,12 +579,12 @@ impl ActionId {
             Self::RecordResume => "resume",
             Self::RecordDiscard => "discard",
             Self::TransferSet | Self::TimeZoneSet | Self::ZoneSuggestionsSet => "set",
-            Self::TimeZoneGet | Self::ZoneSuggestionsGet => "get",
+            Self::TimeZoneGet | Self::ZoneSuggestionsGet | Self::SoundGet => "get",
             Self::TimeZoneList => "list",
             Self::TransferDevices => "devices",
             Self::TransferSend => "send",
             Self::IdleArtGet | Self::TimeFormatGet | Self::DefaultAppsGet => "get",
-            Self::IdleArtSet | Self::TimeFormatSet | Self::DefaultAppsSet => "set",
+            Self::IdleArtSet | Self::TimeFormatSet | Self::DefaultAppsSet | Self::SoundSet => "set",
             Self::IdleArtDisable => "disable",
             Self::DisplaysConfigure => "configure",
             Self::DisplaysKeep => "keep",
@@ -661,6 +669,7 @@ pub fn descriptor_for(id: ActionId) -> ActionDescriptor {
         ActionId::TimeFormatSet => time_format::set(id),
         ActionId::InputGet => settings::describe(id, settings::Action::InputGet),
         ActionId::InputSet => settings::describe(id, settings::Action::InputSet),
+        ActionId::SoundGet | ActionId::SoundSet => sound::describe(id),
         ActionId::DisplaysList => displays::describe(id, displays::Action::List),
         ActionId::DisplaysConfigure => displays::describe(id, displays::Action::Configure),
         ActionId::DisplaysKeep => displays::describe(id, displays::Action::Keep),

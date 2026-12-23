@@ -192,6 +192,7 @@ impl Service {
         self.refresh_idle_timers();
         effects.broadcasts.extend(self.reap_stale_and_idle_harnesses(log));
         effects.broadcasts.extend(self.drain_queues(&[], log));
+        self.cancel_expired_desktop_work();
         effects.broadcasts.extend(self.activity_changed());
         effects.replies.extend(self.drain_peer_replies());
         effects

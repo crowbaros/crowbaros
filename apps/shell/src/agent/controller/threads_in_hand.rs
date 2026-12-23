@@ -85,6 +85,7 @@ impl Visit {
 
 #[derive(Debug)]
 pub(super) struct ThreadsInHand {
+    pub(super) organization: super::organization::Organization,
     pub(super) review: super::review::Review,
     pub(super) forks: super::forks::Forks,
     pub(super) launch: super::launch::Launch,
@@ -93,9 +94,6 @@ pub(super) struct ThreadsInHand {
     pub(super) before_visit: Option<Visit>,
     pub(super) before_list: Option<ThreadAction>,
     pub(super) covered: bool,
-    confirm_delete: bool,
-    /// The thread the delete question is about, when it was asked from a
-    /// row of the list and not of the thread in front.
     delete_target: Option<String>,
     /// The threads the person asked to copy, whose Markdown has yet to come.
     copying: HashSet<String>,
@@ -120,6 +118,7 @@ pub(super) struct ThreadsInHand {
 impl ThreadsInHand {
     pub(super) fn new() -> Self {
         Self {
+            organization: Default::default(),
             review: Default::default(),
             forks: Default::default(),
             launch: Default::default(),
@@ -128,7 +127,6 @@ impl ThreadsInHand {
             before_visit: None,
             before_list: None,
             covered: false,
-            confirm_delete: false,
             delete_target: None,
             copying: HashSet::new(),
             kept_unread: None,
@@ -185,7 +183,7 @@ impl ThreadsInHand {
     }
 
     pub(super) fn confirm_delete(&self) -> bool {
-        self.confirm_delete
+        self.delete_target.is_some()
     }
 
     pub(super) fn delete_target(&self) -> Option<&String> {
@@ -195,6 +193,22 @@ impl ThreadsInHand {
     pub(super) fn on_event(&mut self, event: &AgentEvent, effects: &mut Vec<AgentEffect>) {
         self.forks.on_event(event, effects);
         self.launch.on_event(event);
+        let left = |target: &String| match event {
+            AgentEvent::Disconnected | AgentEvent::Connected { .. } => true,
+            AgentEvent::Lifecycle { thread, .. } => thread == target,
+            AgentEvent::Threads { threads, .. } => !threads.iter().any(|t| t.thread == *target && !t.archived),
+            AgentEvent::ThreadChanges { threads, removed, .. } => {
+                removed.contains(target) || threads.iter().any(|t| t.thread == *target && t.archived)
+            }
+            _ => false,
+        };
+        if self.delete_target.as_ref().is_some_and(left) {
+            self.cancel_delete();
+        }
+        self.copying.retain(|thread| !left(thread));
+        if let AgentEvent::RowRefused { thread, .. } = event {
+            self.copying.remove(thread);
+        }
         match event {
             AgentEvent::Error {
                 code, request: None, ..
@@ -431,7 +445,7 @@ impl ThreadsInHand {
         (!state.list_view()
             && !self.covered
             && self.opening_request.is_none()
-            && !self.confirm_delete
+            && !self.confirm_delete()
             && self.has_opened(thread)
             && self.kept_unread.as_deref() != Some(thread))
         .then_some(thread)
@@ -442,7 +456,6 @@ impl ThreadsInHand {
     }
 
     pub(super) fn cancel_delete(&mut self) {
-        self.confirm_delete = false;
         self.delete_target = None;
     }
 
@@ -453,21 +466,15 @@ impl ThreadsInHand {
         self.opening_request = None;
         self.review.clear();
         self.kept_unread = None;
-        self.confirm_delete = false;
-        self.delete_target = None;
+        self.cancel_delete();
     }
 
     pub(super) fn wait_until_opened(&mut self) {
         self.opened = None;
     }
 
-    pub(super) fn ask_delete(&mut self, target: Option<String>) {
-        self.confirm_delete = true;
-        self.delete_target = target;
-    }
-
-    pub(super) fn stop_asking_delete(&mut self) {
-        self.confirm_delete = false;
+    pub(super) fn ask_delete(&mut self, target: String) {
+        self.delete_target = Some(target);
     }
 
     pub(super) fn take_delete_target(&mut self) -> Option<String> {

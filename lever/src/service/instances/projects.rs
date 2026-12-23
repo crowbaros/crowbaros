@@ -315,6 +315,7 @@ pub(in super::super) enum ProjectCheck {
         folders: ReviewFolders,
     },
     Review {
+        desktop: bool,
         caller: Option<Box<MainCaller>>,
         thread: Option<String>,
         parent_instance: Option<String>,
@@ -975,8 +976,46 @@ impl Service {
         }
     }
 
-    pub(in super::super) fn project_revision(&self) -> u64 {
-        self.instances.settings.project_revision()
+    pub(in super::super) fn changing_project(&self, scope: &crate::store::ArchiveScope) -> bool {
+        let project = scope.project.id.as_str();
+        let affected = |id: &str| scope.threads.iter().any(|thread| thread.id == id);
+        let sending =
+            |request: &ClientRequest| matches!(request, ClientRequest::Send { project: Some(id), .. } if id == project);
+        self.instances
+            .projects
+            .iter()
+            .filter_map(|job| job.request.as_ref())
+            .any(|(_, check)| {
+                if check.destination_thread().is_some_and(affected) {
+                    return true;
+                }
+                match check {
+                    ProjectCheck::Destination { request, .. } => match request.as_ref() {
+                        DirectoryRequest::Client(request) => sending(request),
+                        DirectoryRequest::Send(send) => match &send.project {
+                            Some(crate::store::ThreadProject::Chosen(id)) => id == project,
+                            Some(crate::store::ThreadProject::Matched(ids)) => ids.iter().any(|id| id == project),
+                            _ => false,
+                        },
+                    },
+                    ProjectCheck::SendDelegate { request, .. } => sending(request),
+                    ProjectCheck::Side { request, .. } => affected(&request.source.thread),
+                    ProjectCheck::Make(request) => affected(&request.thread),
+                    ProjectCheck::Folders(FolderJob::Move(request, ..)) => {
+                        affected(&request.thread) || request.to.project.as_deref() == Some(project)
+                    }
+                    ProjectCheck::Folders(FolderJob::ForkCopy(plan, ..)) => {
+                        affected(&plan.choice.thread) || plan.choice.project == project
+                    }
+                    ProjectCheck::Folders(
+                        FolderJob::Open { project: Some(id), .. } | FolderJob::Choose { project: Some(id), .. },
+                    ) => id == project,
+                    ProjectCheck::Folders(FolderJob::Recover(request, ..)) => {
+                        request.project == project || request.shared.iter().any(|id| id == project)
+                    }
+                    _ => false,
+                }
+            })
     }
 
     pub(in super::super) fn checking_thread_send(&self, thread: &str) -> bool {
@@ -1001,11 +1040,6 @@ impl Service {
             revision: self.project_revision(),
             rules: self.project_delegation().to_vec(),
         }
-    }
-
-    pub(in super::super) fn review_settings_current(&self, revision: u64) -> bool {
-        let settings = &self.instances.settings;
-        settings.project_revision() == revision && settings.error().is_none() && settings.backing_file_unchanged()
     }
 
     pub(in super::super) fn cancel_recoveries(&mut self, thread: Option<&str>, group: Option<&str>) {

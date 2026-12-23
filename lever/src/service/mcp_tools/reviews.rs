@@ -4,7 +4,7 @@ use super::super::instances::ProjectCheck;
 use super::super::wire::ReplyFrame;
 use super::{McpCall, RequestOutcome, Service, WireReply, error_outcome, mcp, mcp_result};
 use crate::log::Log;
-use crate::store::{GroupStop, ReviewFolder, ReviewGroup, ReviewResult, TaskEvidence, TaskResultPage};
+use crate::store::{AssignmentKind, GroupStop, ReviewFolder, ReviewGroup, ReviewResult, TaskEvidence, TaskResultPage};
 use crowbar_protocol::lever::{DelegationWhen, ErrorCode, ReviewAssignment, ReviewStatus, TaskChild, TaskState};
 use serde::Serialize;
 use serde_json::Value;
@@ -13,6 +13,8 @@ use serde_json::Value;
 #[serde(deny_unknown_fields)]
 struct Discovery {
     instance: Option<String>,
+    #[serde(default)]
+    desktop: bool,
 }
 
 #[derive(Serialize)]
@@ -29,7 +31,12 @@ struct Submission {
     purpose: Option<String>,
     assignments: Vec<ReviewAssignment>,
     research: Option<crate::store::Research>,
+    desktop: Option<Desktop>,
 }
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Desktop {}
 
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -39,7 +46,7 @@ enum Cancel {
 }
 
 pub(super) enum ReviewTool {
-    Targets(Option<String>),
+    Targets { instance: Option<String>, desktop: bool },
     Give(ReviewGroup),
     Result { page: TaskResultPage, cwd: String },
     Stop(TaskChild),
@@ -145,14 +152,21 @@ impl Service {
         let args = call.arguments.clone();
         let tool = match call.tool {
             mcp::TOOL_REVIEW_TARGETS => {
-                let Discovery { instance } = serde_json::from_value(args)
-                    .map_err(|_| bad_request("Give only the optional harness instance."))?;
+                let Discovery { instance, desktop } = serde_json::from_value(args)
+                    .map_err(|_| bad_request("Give an optional harness instance and desktop flag."))?;
                 if instance.as_ref().is_some_and(|id| id.trim().is_empty()) {
                     return Err(bad_request("Choose a harness instance or omit it."));
                 }
-                ReviewTool::Targets(instance)
+                ReviewTool::Targets { instance, desktop }
             }
             mcp::TOOL_DELEGATE => {
+                if let Some(desktop) = args.get("desktop")
+                    && (!desktop.is_object() || args.get("research").is_some())
+                {
+                    return Err(bad_request(
+                        "Give desktop as an empty object for one fresh desktop task. Omit research.",
+                    ));
+                }
                 if !args.is_object()
                     || !args.get("research").is_none_or(|value| {
                         super::super::decode::research_fields(value)
@@ -176,6 +190,7 @@ impl Service {
                     purpose,
                     assignments,
                     research,
+                    desktop,
                 } = serde_json::from_value(args).map_err(|_| {
                     bad_request(
                         "Give a key and one to three assignments, each with an instance, Model, effort and brief.",
@@ -187,14 +202,21 @@ impl Service {
                     key,
                     purpose,
                     assignments,
-                    research,
+                    assignment: match (desktop, research) {
+                        (Some(_), None) => AssignmentKind::Desktop,
+                        (None, Some(options)) => AssignmentKind::Research(options),
+                        (None, None) => AssignmentKind::Review,
+                        (Some(_), Some(_)) => return Err(bad_request("Choose one kind of assignment.")),
+                    },
                 };
                 super::super::decode::validate_review(&request)?;
                 self.admit_review(&request)?;
                 if !super::super::requests::task_scope(self.secret_files(), thread, call.arguments) {
                     return Err(bad_request("Keep private input and shares out of assignments."));
                 }
-                if let Some(research) = request.research.as_mut().filter(|r| r.inherit) {
+                if let crate::store::AssignmentKind::Research(research) = &mut request.assignment
+                    && research.inherit
+                {
                     let history = self
                         .recorded()
                         .research_history(thread, turn)
@@ -300,6 +322,12 @@ impl Service {
         };
         match self.recorded().turn_delegate(thread, request.turn) {
             Ok(Some(requested)) => {
+                if matches!(request.assignment, AssignmentKind::Desktop) {
+                    return ReviewAsk::Substitution {
+                        requested,
+                        proposed: "A desktop task with its own windows and input".into(),
+                    };
+                }
                 let exact_match = request.assignments.len() == 1
                     && request
                         .assignments
@@ -354,10 +382,11 @@ impl Service {
         log: &mut Log,
     ) -> RequestOutcome {
         review_reply(match tool {
-            ReviewTool::Targets(instance) => {
+            ReviewTool::Targets { instance, desktop } => {
                 let outcome = self.handle_review_targets(
                     peer,
                     ReviewTargetsQuery {
+                        desktop,
                         thread: Some(thread),
                         cwd: None,
                         parent_instance: None,

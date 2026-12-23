@@ -33,6 +33,10 @@ use crate::{
     ui::SendMessage,
 };
 
+/// The scope of an archived thread's messages. They can be copied but not
+/// quoted, since the thread takes no message until it is restored.
+pub(crate) const ARCHIVED_SCOPE: &str = "archived-";
+
 #[derive(Clone, Debug)]
 pub(crate) enum Link {
     Copy(String),
@@ -538,9 +542,11 @@ impl SelectionFrame {
 
     /// Whether a quote of `selection` would take any words.
     pub(crate) fn quotable(&self, selection: &ThreadSelection) -> bool {
-        self.message_parts(vec![selection.scope.as_str()])
-            .first()
-            .is_some_and(|(_, segments)| quotable(segments, selection))
+        !selection.scope.starts_with(ARCHIVED_SCOPE)
+            && self
+                .message_parts(vec![selection.scope.as_str()])
+                .first()
+                .is_some_and(|(_, segments)| quotable(segments, selection))
     }
 
     /// What a quote of `selection` takes, as [`quoted_words`] decides it,
@@ -548,6 +554,9 @@ impl SelectionFrame {
     /// the message's text around them. A reply's text is all of its parts
     /// in order.
     pub(crate) fn quote(&self, selection: &ThreadSelection, state: &AgentState) -> Option<SelectedQuote> {
+        if selection.scope.starts_with(ARCHIVED_SCOPE) {
+            return None;
+        }
         let (thread, point, scopes) = match self.messages.get(&selection.scope) {
             Some((thread, point, _)) => {
                 let mut scopes: Vec<(&str, usize)> = self

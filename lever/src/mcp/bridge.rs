@@ -50,14 +50,8 @@ impl Operation {
     fn response(self, id: &Value, result: Result<Reply, String>) -> Value {
         if let Self::List = self {
             let tools = match result {
-                Ok(Reply::McpTools {
-                    tools,
-                    restricted: false,
-                }) => return list_response(id, &tools),
-                Ok(Reply::McpTools {
-                    tools,
-                    restricted: true,
-                }) => tools,
+                Ok(Reply::McpTools { tools, complete: false }) => return list_response(id, &tools),
+                Ok(Reply::McpTools { tools, complete: true }) => tools,
                 Ok(_) => {
                     eprintln!("crowbar-mcp: unexpected reply while listing OS actions");
                     Vec::new()

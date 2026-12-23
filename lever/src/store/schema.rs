@@ -542,6 +542,13 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
     )?;
     ensure_column(&migration, "promotions", "child_turn", "INTEGER")?;
     ensure_column(&migration, "promotions", "folder_id", "TEXT")?;
+    let upgrade_kind =
+        prev_schema_version.is_none_or(|v| v < 52) && table_has_column(&migration, "task_groups", "kind")?;
+    if upgrade_kind {
+        migration
+            .execute_batch("ALTER TABLE task_groups RENAME COLUMN kind TO previous_kind;")
+            .map_err(|e| format!("could not prepare the assignment kinds: {e}"))?;
+    }
     ensure_column(
         &migration,
         "promotions",
@@ -552,8 +559,16 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
         &migration,
         "task_groups",
         "kind",
-        "TEXT NOT NULL DEFAULT 'review' CHECK(kind IN ('review','research'))",
+        "TEXT NOT NULL DEFAULT 'review' CHECK(kind IN ('review','research','desktop'))",
     )?;
+    if upgrade_kind {
+        migration
+            .execute_batch(
+                "UPDATE task_groups SET kind=previous_kind;
+                 ALTER TABLE task_groups DROP COLUMN previous_kind;",
+            )
+            .map_err(|e| format!("could not upgrade the assignment kinds: {e}"))?;
+    }
     ensure_column(&migration, "turns", "review_source", "TEXT")?;
     ensure_column(&migration, "turns", "done_when", "TEXT")?;
     ensure_column(&migration, "turns", "stop_when", "TEXT")?;
@@ -678,6 +693,15 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
         "projects",
         "visibility",
         "TEXT NOT NULL DEFAULT 'visible' CHECK(visibility IN ('visible','missing','removed'))",
+    )?;
+    ensure_column(&migration, "projects", "archive_id", "TEXT")?;
+    ensure_column(&migration, "projects", "archive_epoch", "INTEGER NOT NULL DEFAULT 0")?;
+    ensure_column(&migration, "threads", "project_archive", "TEXT")?;
+    ensure_column(
+        &migration,
+        "threads",
+        "finished",
+        "INTEGER NOT NULL DEFAULT 0 CHECK(finished IN (0,1))",
     )?;
     ensure_column(
         &migration,
@@ -888,7 +912,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
          CREATE TEMP TABLE changed_recoveries (id TEXT PRIMARY KEY) WITHOUT ROWID;
          CREATE TEMP VIEW undispatched_attempts AS
          SELECT c.thread_id,c.turn_number,c.mode,c.origin,c.review_admission,c.state FROM main.turns c
-         WHERE c.state IN ('interrupted','failed','stopped') AND c.origin IN ('review','research')
+         WHERE c.state IN ('interrupted','failed','stopped') AND c.origin IN ('review','research','desktop')
            AND c.review_admission IS NOT NULL AND c.review_source IS NULL
            AND c.answer='' AND c.continuation_ref IS NULL
            AND NOT EXISTS (SELECT 1 FROM acts a WHERE a.thread_id=c.thread_id AND a.turn_number=c.turn_number)
@@ -966,10 +990,10 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
          BEGIN
              INSERT INTO changed_recoveries VALUES (NEW.id) ON CONFLICT(id) DO NOTHING;
          END;
-         CREATE TEMP TRIGGER thread_list_change AFTER UPDATE OF updated_at, unread, project_id, project_choices, cwd ON main.threads
+         CREATE TEMP TRIGGER thread_list_change AFTER UPDATE OF updated_at, unread, project_id, project_choices, cwd, archived, finished ON main.threads
          WHEN NEW.updated_at IS NOT OLD.updated_at OR NEW.unread IS NOT OLD.unread
            OR NEW.project_id IS NOT OLD.project_id OR NEW.project_choices IS NOT OLD.project_choices
-           OR NEW.cwd IS NOT OLD.cwd
+           OR NEW.cwd IS NOT OLD.cwd OR NEW.archived IS NOT OLD.archived OR NEW.finished IS NOT OLD.finished
          BEGIN
              INSERT OR IGNORE INTO changed_threads VALUES (NEW.id);
          END;

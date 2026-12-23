@@ -24,6 +24,23 @@ impl Render for UnnamedButtonView {
     }
 }
 
+struct MissingRoleView;
+impl Render for MissingRoleView {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .child(div().id("back").role(Role::Button).aria_label("Back").child("Back"))
+            .child(div().id("next").aria_label("Next").on_click(|_, _, _| {}).child("Next"))
+    }
+}
+
+#[gpui::test]
+fn an_expected_control_cannot_disappear_beside_a_named_one(cx: &mut TestAppContext) {
+    let (_, win) = cx.add_window_view(|_, _| MissingRoleView);
+    let tree = assert_window_tree(win);
+    tree.assert_visible(Role::Button, "Back");
+    assert!(std::panic::catch_unwind(|| tree.assert_visible(Role::Button, "Next")).is_err());
+}
+
 struct BlankLabelButtonView;
 impl Render for BlankLabelButtonView {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
@@ -221,6 +238,8 @@ fn passes_for_named_controls_reports_states_protects_passwords_and_clicks_land(c
         "secret must not appear on any AccessKit node (including TextRun) after unmask"
     );
 
+    assert_window_omits(cx, "hunter2-secret");
+    assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { assert_window_omits(cx, "upgrade") })).is_err());
     let scale = cx.update(|window, _| window.scale_factor());
     let center = save.center_logical(scale).expect("Save button has non-empty bounds");
     cx.simulate_click(center, Modifiers::none());
@@ -346,6 +365,7 @@ fn a_control_scrolled_wholly_out_of_view_is_hidden_with_no_place(cx: &mut TestAp
         assert!(control.hidden, "row {row} is wholly out of view");
         assert_eq!(control.bounds, None, "row {row} has no place");
         assert_eq!(control.center_logical(scale), None, "row {row} has no place to click");
+        assert!(std::panic::catch_unwind(|| report.assert_visible(Role::Button, row)).is_err());
     }
     for row in ["B", "C", "D", "E"] {
         let control = report.find(Role::Button, row).expect("row in view");
@@ -404,6 +424,7 @@ fn a_control_with_no_area_is_not_hidden_with_what_it_holds(cx: &mut TestAppConte
     let report = assert_window_tree(cx);
     let group = report.find(Role::Group, "Group").expect("group in tree");
     assert!(!group.hidden, "a group with no area is not out of view");
+    assert!(std::panic::catch_unwind(|| report.assert_visible(Role::Group, "Group")).is_err());
     let inside = report.find(Role::Button, "Inside").expect("button in tree");
     assert!(!inside.hidden, "the button the group holds is drawn");
 }

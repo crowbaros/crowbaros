@@ -158,6 +158,7 @@ wire_word! {
         TaskResult => "task-result",
         Review => "review",
         Research => "research",
+        Desktop => "desktop",
     }
 }
 
@@ -296,6 +297,7 @@ wire_word! {
         #[default]
         Review => "review",
         Research => "research",
+        Desktop => "desktop",
     }
 }
 
@@ -333,6 +335,7 @@ impl TurnOrigin {
         match self {
             Self::Review => Some(TaskKind::Review),
             Self::Research => Some(TaskKind::Research),
+            Self::Desktop => Some(TaskKind::Desktop),
             _ => None,
         }
     }
@@ -347,6 +350,7 @@ impl TaskKind {
         match self {
             Self::Review => "Review",
             Self::Research => "Research",
+            Self::Desktop => "Desktop",
             Self::Other(_) => "Task",
         }
     }

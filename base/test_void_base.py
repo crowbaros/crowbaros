@@ -5514,6 +5514,22 @@ class CrowbarActionsChecks(unittest.TestCase):
                 'output_schema': {'type': 'object'},
             },
             {
+                'thing': 'sound',
+                'act': 'get',
+                'mutates': False,
+                'needs_root': False,
+                'input_schema': {'type': 'object'},
+                'output_schema': {'type': 'object'},
+            },
+            {
+                'thing': 'sound',
+                'act': 'set',
+                'mutates': True,
+                'needs_root': False,
+                'input_schema': {'type': 'object'},
+                'output_schema': {'type': 'object'},
+            },
+            {
                 'thing': 'displays',
                 'act': 'list',
                 'mutates': False,
@@ -5830,6 +5846,40 @@ class CrowbarActionsChecks(unittest.TestCase):
         }
         self.assertFalse(ok('path /usr/local/bin/crowbar\n' + json.dumps(mutating_get) + '\n'))
         self.assertFalse(ok(''))
+
+    def test_sound_refusal_needs_the_conflict_code_and_its_reason(self):
+        refused = "Audio device 4294967295 is gone or has changed.\nset-rc 3\n"
+        self.assertTrue(boot_checks.crowbar_sound_refuses_a_missing_device(refused))
+        for out in ("set-rc 3\n", refused.replace("rc 3", "rc 0"), refused.replace("rc 3", "rc 4"), ""):
+            self.assertFalse(boot_checks.crowbar_sound_refuses_a_missing_device(out), out)
+
+    def test_boot_check_requires_sound_get_and_set_with_their_flags(self):
+        _, ok, _ = self.checks[self.NAME]
+        actions = self.GOOD_CATALOG['actions']
+        for act in ('get', 'set'):
+            entry = next(a for a in actions if (a['thing'], a['act']) == ('sound', act))
+            others = [a for a in actions if a != entry]
+            for bad in ([], [dict(entry, needs_root=True)], [dict(entry, mutates=act == 'get')]):
+                catalog = dict(self.GOOD_CATALOG, actions=others + bad)
+                self.assertFalse(ok('path /usr/local/bin/crowbar\n' + json.dumps(catalog)), (act, bad))
+
+    def test_boot_check_reads_sound_as_the_person_even_with_no_devices(self):
+        command, ok, as_person = self.checks['crowbar sound get reads the audio graph as the person']
+        self.assertEqual(as_person, ['person'])
+        self.assertEqual(command, f'XDG_RUNTIME_DIR=/run/user/{image.PERSON_UID} crowbar sound get --json')
+        self.assertTrue(ok('{"outputs":[],"inputs":[]}'))
+        device = dict(id=32, name='Studio Speakers', volume_percent=150, muted=False, is_default=True)
+        for group in ('outputs', 'inputs'):
+            state = {'outputs': [], 'inputs': []}
+            state[group] = [device]
+            self.assertTrue(ok(json.dumps(state)))
+            for bad in (None, {}, dict(device, id=True), dict(device, name=42), dict(device, muted=1),
+                        dict(device, is_default='yes'), dict(device, volume_percent=-1),
+                        dict(device, volume_percent=151), dict(device, volume_percent=0.5)):
+                state[group] = [bad]
+                self.assertFalse(ok(json.dumps(state)), (group, bad))
+        for invalid in ('', '[]', '{}', '{"outputs":[]}', '{"outputs":[],"inputs":null}'):
+            self.assertFalse(ok(invalid))
 
     def test_boot_check_needs_the_actions_on_windows_and_workspaces(self):
         _, ok, _ = self.checks[self.NAME]

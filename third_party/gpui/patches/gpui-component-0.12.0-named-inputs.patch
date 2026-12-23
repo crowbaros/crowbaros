@@ -1,0 +1,121 @@
+diff --git a/gpui_base/src/input/base/state.rs b/gpui_base/src/input/base/state.rs
+--- a/gpui_base/src/input/base/state.rs
++++ b/gpui_base/src/input/base/state.rs
+@@ -5627,3 +5627,4 @@
+             .when_some(self.accessibility.as_ref(), |this, accessibility| {
+-                this.when_some(accessibility.role, |this, role| this.role(role))
++                this.aria_disabled(self.disabled)
++                    .when_some(accessibility.role, |this, role| this.role(role))
+                     .when_some(accessibility.label.clone(), |this, label| {
+diff --git a/gpui_base/src/text/text_view.rs b/gpui_base/src/text/text_view.rs
+--- a/gpui_base/src/text/text_view.rs
++++ b/gpui_base/src/text/text_view.rs
+@@ -258,2 +258,3 @@
+     id: ElementId,
++    aria_label: Option<SharedString>,
+     format: Option<TextViewFormat>,
+@@ -307,2 +308,7 @@
+ impl TextView {
++    /// Sets the accessible name of the rendered document.
++    pub fn aria_label(mut self, label: impl Into<SharedString>) -> Self {
++        self.aria_label = Some(label.into());
++        self
++    }
+     /// Create new TextView with managed state.
+@@ -314,2 +320,3 @@
+             text: None,
++            aria_label: None,
+             text_view_style: None,
+@@ -343,2 +350,3 @@
+             text: Some(markdown.into()),
++            aria_label: None,
+             text_view_style: None,
+@@ -373,2 +381,3 @@
+             text: Some(html.into()),
++            aria_label: None,
+             text_view_style: None,
+@@ -830,2 +839,8 @@
+         Some(gpui::Role::Document)
++    }
++
++    fn write_a11y_info(&self, node: &mut gpui::accesskit::Node) {
++        if let Some(label) = &self.aria_label {
++            node.set_label(label.as_ref());
++        }
+     }
+diff --git a/gpui_component/src/input/search.rs b/gpui_component/src/input/search.rs
+--- a/gpui_component/src/input/search.rs
++++ b/gpui_component/src/input/search.rs
+@@ -7,3 +7,3 @@
+     InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, Styled, Subscription,
+-    WeakEntity, Window, actions, div, prelude::FluentBuilder as _,
++    StatefulInteractiveElement as _, WeakEntity, Window, actions, div, prelude::FluentBuilder as _,
+ };
+@@ -18,3 +18,2 @@
+     },
+-    label::Label,
+     v_flex,
+@@ -364,2 +363,5 @@
+                 h_flex()
++                    .id("find-controls")
++                    .role(gpui::Role::Search)
++                    .aria_label("Find in document")
+                     .w_full()
+@@ -373,2 +375,3 @@
+                                 Input::new(&self.search_input)
++                                    .aria_label("Find")
+                                     .focus_bordered(false)
+@@ -376,2 +379,3 @@
+                                         Button::new("case-insensitive")
++                                            .accessibility_label("Match case")
+                                             .selected(!self.session.case_insensitive)
+@@ -403,2 +407,3 @@
+                             Button::new("replace-mode")
++                                .accessibility_label("Show replacement")
+                                 .xsmall()
+@@ -415,2 +420,3 @@
+                         Button::new("prev")
++                            .accessibility_label("Previous match")
+                             .xsmall()
+@@ -425,2 +431,3 @@
+                         Button::new("next")
++                            .accessibility_label("Next match")
+                             .xsmall()
+@@ -434,3 +441,9 @@
+                     .child(
+-                        Label::new(self.session.matcher.label())
++                        div()
++                            .id("match-count")
++                            .role(gpui::Role::Status)
++                            .aria_label(format!("Match {}", self.session.matcher.label()))
++                            .child(self.session.matcher.label())
++                            .line_height(gpui::rems(1.25))
++                            .text_color(cx.theme().foreground)
+                             .when(!has_matches, |this| {
+@@ -444,2 +457,3 @@
+                         Button::new("close")
++                            .accessibility_label("Close find")
+                             .xsmall()
+@@ -459,2 +473,3 @@
+                             Input::new(&self.replace_input)
++                                .aria_label("Replace with")
+                                 .focus_bordered(false)
+@@ -468,2 +483,3 @@
+                                 .label(t!("Input.Replace"))
++                                .accessibility_label(t!("Input.Replace"))
+                                 .disabled(!has_matches)
+@@ -477,2 +493,3 @@
+                                 .label(t!("Input.Replace All"))
++                                .accessibility_label(t!("Input.Replace All"))
+                                 .disabled(!has_matches)
+diff --git a/gpui_component/src/text/compat.rs b/gpui_component/src/text/compat.rs
+--- a/gpui_component/src/text/compat.rs
++++ b/gpui_component/src/text/compat.rs
+@@ -56,2 +56,7 @@
+ impl TextView {
++    /// Sets the accessible name of the rendered document.
++    pub fn aria_label(mut self, label: impl Into<SharedString>) -> Self {
++        self.inner = self.inner.aria_label(label);
++        self
++    }
+     /// Creates a text view rendering an existing [`TextViewState`].

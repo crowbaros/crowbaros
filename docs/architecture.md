@@ -1786,6 +1786,18 @@ today from the deliveries that establish these guarantees.
   A project the person removed stays hidden until they reopen or recover it.
   Recovery of a shared folder requires review of all owners, including hidden
   projects.
+- **Lever owns the archive.** A finished thread remains listed. Only the
+  person can mark it finished and a new message reopens it. The shell
+  presents Lever’s review of project work and returns its revision on
+  confirmation. Lever checks the membership, work and pending decisions
+  again. It records the project archive and its member threads, holds
+  waits and suppresses queued work and returns in one transaction, then
+  uses Stop to end live work. Attached work stops even outside the
+  project. Restore needs the same archive ID and shows only its members.
+  A removed project has no archive ID and its threads keep working.
+  The shell keeps one immediate Undo for organization or draft discard.
+  Neither Undo nor restore can supply consent, restart work or replay
+  messages.
 - **Opening a project folder is a desktop action.** Lever supplies the
   saved paths and their directory identities with each project. The
   shell checks the selected project and folder against that list.
@@ -2203,6 +2215,20 @@ from what [Lever supports today](../lever/README.md#review).
   Sharing context never transfers a protected decision, a credential, a share
   or private reasoning. A parent can replace an automatic choice within the
   same limits. Preserve a person's explicit instance, Model and effort.
+- **Desktop access belongs to one assigned turn.** A [desktop task](../lever/README.md#desktop)
+  needs a fresh attached child, confirmed Full access in the parent
+  and a verified restricted session in the child. Keep commands read-only.
+  Only that session gets the limited Crowbar bridge. Codex approves its
+  calls without asking, so Lever's own checks are the only gate. Reviews
+  and research get no desktop access. Check the assignment, caller, session, workspace
+  and current permissions again on calls and after confirmation. Launch
+  an approved app with the child's own control group and Wayland socket.
+  Refuse a missing placement. Use Fulcrum's thread ownership and input
+  rules for the child's windows, including while locked. Keep the parent's
+  shares, clipboard tools and root allowances out of the assignment.
+  End that access on Stop, detachment, loss of the workspace or authority,
+  or the end of the turn. Apps still run as the same user and their
+  effects can outlast the turn.
 - **A handoff preserves the owner.** When a parent changes harness, keep
   the task origins and the authority to stop attached work with the
   thread. Verify the destination session, folder and access before
@@ -2713,7 +2739,11 @@ record.
   markers and inventory row split included).
   `crowbar_actions::wpctl` holds every command line of `wpctl` and the
   readers of a volume and of its status, with the volume's ceiling a
-  parameter each caller passes. `crowbar_actions::pw_mon` holds the name and
+  parameter each caller passes. [Sound](../libs/crowbar-actions/README.md#sound)
+  in `crowbar_actions::sound` reads the device lists and checks a device's
+  kind, ID and name before changing it for Studio Settings or `crowbar`.
+  The launcher keeps the shell's controls for the default devices.
+  `crowbar_actions::pw_mon` holds the name and
   the arguments of PipeWire's monitor and tells which of its lines name a
   change. `crowbar_protocol::service_report` reads the service report, and
   `crowbar_actions::meminfo` reads `/proc/meminfo`.
@@ -2747,7 +2777,8 @@ record.
   shrink. The cost: the
   list is long, and a change that names one more field must say so there.
 - **The interface is built on a pinned, patched GPUI.** The apps and the
-  shell use `gpui-pre` at one exact version, with patches of ours under
+  shell use exact versions of `gpui-pre`, `gpui-base` and `gpui-component`,
+  with patches of ours under
   [`third_party/gpui/`](../third_party/gpui/). The cost: the patches are ours
   to carry to each new version, and the source is prepared before a build.
 - **Some values are stated in several places and held together by a test.**
@@ -2976,11 +3007,12 @@ check decides it that way.
   `test-support` in every crate of both workspaces, and a feature named for
   tests in any other way fails the test
   ([`xtask/src/manifests.rs`](../xtask/src/manifests.rs)).
-- **The feature is off by default.** `crowbar-compositor`, `crowbar-lever`
-  and `crowbaros-theme-studio` each enable it for tests by taking themselves
-  as a dev-dependency. The layer rules let a crate depend on itself only
-  that way. Theme Studio enables GPUI's test support only when the UI is
-  selected. Interface checks the headless apps' test dependencies for GPUI
+- **The feature is off by default.** `crowbar-compositor`, `crowbar-lever`,
+  Calculator, Monitor, Packages and Theme Studio each enable it for tests
+  by taking themselves as a dev-dependency. The layer rules let a crate
+  depend on itself only that way. The four apps enable GPUI's test support
+  and the [window tree checks](../libs/crowbar-ui/README.md#window-tree-checks)
+  only when the UI is selected. Interface checks the headless apps' test dependencies for GPUI
   before compiling them. `crowbar-compositor` enables it on `fulcrum-sys`, which
   holds two test constructors and `skip`, what a test says when the machine
   cannot run it. `crowbar-ipc` has it for one accessor on
@@ -3051,7 +3083,7 @@ the programs a crate starts is
   by a string or constant is listed with its starters in `started_by`:
   `xbps-query` (`base/helpers`, `crowbar-actions`, `crowbar-vendor-apps`),
   `curl` (`crowbar-actions`),
-  `wpctl` (`apps/studio-settings`, `base/launcher`), `pw-mon`
+  `wpctl` (`crowbar-actions`, `base/launcher`), `pw-mon`
   (`apps/studio-settings`), `pdfinfo`, `pdftoppm`, `pdftocairo`, `pdftotext`, `qpdf`,
   `ffmpeg`, `ffprobe`, `vips`, `vipsheader`, `heif-dec`, `heif-convert`, and `djxl`
   (`apps/viewer`, and `ffmpeg` in `base/recorder` too), `btrfs` (`base/helpers`), `fjord` and `dbus-daemon`
@@ -3276,6 +3308,14 @@ cargo test --locked --all-features -p <package>
 Fulcrum is its own Cargo project, so run the same three from inside
 `compositor/`.
 
+Viewer renders one page at a time in each process, so its whole suite finishes
+much sooner under [nextest](https://nexte.st), as CI runs it, which gives each
+test a process of its own:
+
+```sh
+cargo nextest run --locked --all-features -p crowbaros-viewer
+```
+
 The lint above takes the test targets, which turn `test-support` on. To lint
 a crate as it ships, as CI also does ([test hooks](#test-hooks)):
 
@@ -3309,4 +3349,5 @@ the code still gives.
 CI is [`.github/workflows/ci.yml`](../.github/workflows/ci.yml). Its jobs are
 `Lab scripts`, `Guardrails`, `Rust`, `Interface`, `Compositor`, `Verify`, and,
 on `main` alone, `Base boots`. `CI passed` passes when the jobs a change needs
-do.
+do. `Rust` tests Lever on a runner of its own, and `Interface` does the same for
+Viewer. The other leg of each job lints every crate and saves the build cache.

@@ -95,6 +95,7 @@ impl AgentSurface {
                 up: item == MenuItem::MoveUp,
             },
             MenuItem::RecentUse => ThreadAction::RecentProjects,
+            MenuItem::ArchiveProject => ThreadAction::PreviewProjectArchive(id),
             MenuItem::ConfirmRemoval => ThreadAction::RemoveProject(id),
             _ => return,
         };
@@ -372,6 +373,7 @@ impl AgentSurface {
             }
             MenuItem::ConfirmRemoval if !menu.removing_project => return,
             MenuItem::ConfirmRemoval
+            | MenuItem::ArchiveProject
             | MenuItem::FocusProject
             | MenuItem::ProjectSettings
             | MenuItem::PinProject
@@ -430,6 +432,23 @@ impl AgentSurface {
             MenuItem::New => self.model.read(cx).agent.new_thread_action(),
             MenuItem::RegenerateTitle => ThreadAction::RegenerateTitle(thread.clone()),
             MenuItem::MarkUnread => ThreadAction::MarkUnread(thread.clone()),
+            MenuItem::Finish => {
+                let Some(row) = self
+                    .model
+                    .read(cx)
+                    .agent
+                    .state()
+                    .threads()
+                    .iter()
+                    .find(|row| row.thread == thread)
+                else {
+                    return;
+                };
+                ThreadAction::FinishThread {
+                    thread: thread.clone(),
+                    finished: !row.finished,
+                }
+            }
             MenuItem::CopyPath => copy(CopyWhat::Path),
             MenuItem::CopyThread => copy(CopyWhat::Thread),
             MenuItem::CopyId => copy(CopyWhat::Id),

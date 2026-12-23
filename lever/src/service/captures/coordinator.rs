@@ -54,7 +54,7 @@ pub(super) struct PendingCapture {
 }
 
 impl PendingCapture {
-    fn thread_id(&self) -> &str {
+    pub(super) fn thread_id(&self) -> &str {
         match &self.kind {
             PendingCaptureKind::McpShare { thread_id, .. }
             | PendingCaptureKind::McpZoom { thread_id, .. }
@@ -63,7 +63,7 @@ impl PendingCapture {
         }
     }
 
-    fn turn(&self) -> Option<u64> {
+    pub(super) fn turn(&self) -> Option<u64> {
         match &self.kind {
             PendingCaptureKind::McpShare { turn, .. }
             | PendingCaptureKind::McpZoom { turn, .. }

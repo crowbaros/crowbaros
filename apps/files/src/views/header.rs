@@ -62,7 +62,7 @@ pub(super) fn picker_location(app: &FilesApp, p: UiPalette, cx: &mut Context<Fil
     )
 }
 
-pub(crate) fn render_header(app: &FilesApp, window: &Window, p: UiPalette, cx: &mut Context<FilesApp>) -> Titlebar {
+pub(crate) fn render_header(app: &mut FilesApp, window: &Window, p: UiPalette, cx: &mut Context<FilesApp>) -> Titlebar {
     let ctrl = &app.controller;
     let loc = ctrl.pane().location.clone();
     let can_back = !ctrl.pane().back.is_empty();
@@ -88,11 +88,13 @@ pub(crate) fn render_header(app: &FilesApp, window: &Window, p: UiPalette, cx: &
         .child(
             header_btn("btn-view-mode", "View mode", ctrl.saved.view_mode.icon(), view_open)
                 .aria_value(ctrl.saved.view_mode.label())
+                .map(|d| app.navigation.track("btn-view-mode", d, p, cx))
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_simple_overlay(Overlay::ViewMenu, cx))),
         )
         .child(
             header_btn("btn-sort", "Sort", Icon::Sort, sort_open)
                 .aria_value(format!("{}, {order}", ctrl.sort_field.label()))
+                .map(|d| app.navigation.track("btn-sort", d, p, cx))
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_simple_overlay(Overlay::SortMenu, cx))),
         )
         .child(
@@ -103,7 +105,13 @@ pub(crate) fn render_header(app: &FilesApp, window: &Window, p: UiPalette, cx: &
                 ctrl.saved.show_inspector,
             )
             .aria_keyshortcuts("Control+I")
-            .on_click(cx.listener(|this, _, _, cx| this.toggle_inspector(cx))),
+            .map(|d| app.navigation.track("btn-inspector", d, p, cx))
+            .on_click(cx.listener(|this, event, window, cx| {
+                this.toggle_inspector(cx);
+                if !matches!(event, gpui::ClickEvent::Keyboard(_)) {
+                    this.focus_browser(window, cx);
+                }
+            })),
         );
 
     let entity = cx.weak_entity();
@@ -153,6 +161,9 @@ pub(crate) fn render_header(app: &FilesApp, window: &Window, p: UiPalette, cx: &
 
     let mut crumbs = div()
         .id("breadcrumb-bar")
+        .role(gpui::Role::Group)
+        .aria_label(format!("Location · {}", loc.title(&ctrl.home)))
+        .aria_keyshortcuts("Control+L")
         .min_w(px(0.))
         .h_full()
         .flex()
@@ -221,6 +232,9 @@ pub(crate) fn render_header(app: &FilesApp, window: &Window, p: UiPalette, cx: &
                 crumbs = crumbs.child(
                     div()
                         .id(("crumb", idx))
+                        .role(gpui::Role::Button)
+                        .aria_label(format!("Location · {label}"))
+                        .aria_selected(is_last)
                         .px(px(6.))
                         .py(px(3.))
                         .rounded(px(4.))
@@ -278,6 +292,9 @@ pub(crate) fn render_header(app: &FilesApp, window: &Window, p: UiPalette, cx: &
                 .child(
                     div()
                         .id("clear-search")
+                        .role(gpui::Role::Button)
+                        .aria_label("Clear search")
+                        .aria_keyshortcuts("Escape")
                         .px(px(6.))
                         .py(px(2.))
                         .rounded(px(4.))

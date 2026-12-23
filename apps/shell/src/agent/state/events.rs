@@ -240,6 +240,30 @@ impl AgentState {
                         .find(|t| t.turn == part.turn)
                         .is_some_and(|turn| turn.append_act_slice(part))
             }
+            AgentEvent::ThreadRestored(thread) => {
+                let Some(row) = Arc::make_mut(&mut self.threads)
+                    .iter_mut()
+                    .find(|row| row.thread == thread)
+                else {
+                    return false;
+                };
+                row.archived = false;
+                true
+            }
+            AgentEvent::ThreadFinished {
+                thread,
+                turns,
+                finished,
+            } => {
+                let Some(row) = Arc::make_mut(&mut self.threads)
+                    .iter_mut()
+                    .find(|row| row.thread == thread && row.turns == turns && !row.archived)
+                else {
+                    return false;
+                };
+                row.finished = finished;
+                true
+            }
             AgentEvent::Lifecycle {
                 thread,
                 deleted,
@@ -1133,6 +1157,9 @@ impl AgentState {
             | AgentEvent::Dirs(_)
             | AgentEvent::Projects(..)
             | AgentEvent::ProjectSaved(_)
+            | AgentEvent::ProjectArchivePreview(_)
+            | AgentEvent::ProjectArchived { .. }
+            | AgentEvent::ProjectUpdated { .. }
             | AgentEvent::CloneFinished(..) => false,
             AgentEvent::ModeSet { thread, mode } => {
                 if self.thread.as_deref() != Some(thread.as_str()) || self.mode.as_deref() == Some(mode.as_str()) {

@@ -130,8 +130,8 @@ fn wait_thread_bridge_keeps_reading_cancellation_and_closes_pending_sockets_on_e
     frames::write_frame(
         &mut listing,
         &Reply::McpTools {
-            restricted: false,
             tools: vec![json!({"name":"example"})],
+            complete: false,
         },
     )
     .unwrap();

@@ -28,6 +28,7 @@ turns = json.loads(history.read_text()) if forks and history.exists() else []
 turn = len(turns)
 ready = False
 review = "agents.enabled=false" in sys.argv
+desktop = review and (home / "desktop-calls").exists()
 bridge = None
 if review:
     assert owner and not any(k.startswith("CROWBAR_MCP_") for k in os.environ)
@@ -70,6 +71,7 @@ def call_tools(bridge, calls):
         listed = [tool["name"] for tool in rpc("tools/list", {})["tools"]]
         replies = []
         task = None
+        window = None
         for call in calls:
             caller = call.pop("caller", "main")
             call["_meta"] = {"sessionId": sid}
@@ -77,14 +79,27 @@ def call_tools(bridge, calls):
                 call["_meta"]["threadId"] = sid if caller == "main" else caller
             if call.get("arguments", {}).get("task") == "receipt":
                 call["arguments"]["task"] = task
+            if desktop and call.get("arguments", {}).get("id") == "opened-window":
+                assert window
+                call["arguments"]["id"] = window
             reply = rpc("tools/call", call)
             text = reply["content"][0]["text"]
             if reply.get("isError", False):
                 replies.append({"error": text})
             else:
-                result = json.loads(text)
+                try:
+                    result = json.loads(text)
+                except json.JSONDecodeError:
+                    if not desktop:
+                        raise
+                    result = {"text": text}
                 if "task" in result and isinstance(result["task"], str):
                     task = result["task"]
+                if desktop and isinstance(result, dict) and result.get("event") == "window_opened":
+                    window = result["window"]["id"]
+                    deadline = time.monotonic() + 90
+                    while (home / "hold-desktop").exists() and time.monotonic() < deadline:
+                        time.sleep(.05)
                 replies.append(result)
         return {"tools": listed, "replies": replies}
 
@@ -316,7 +331,16 @@ for line in sys.stdin:
             send(id=i, error={"code": -32603, "message": "tools check failed"})
             continue
         result = {"data": [{"name":"example", "runtimeStatus":"disabled", "tools":{}, "resources":[], "resourceTemplates":[]}], "nextCursor":None}
-        if bridge:
+        if desktop:
+            if (home / "hold-list").exists():
+                (home / "listing-tools").touch()
+                while (home / "hold-list").exists():
+                    time.sleep(.01)
+            names = call_tools(bridge, [])["tools"]
+            result["data"].append({"name": "crowbar", "runtimeStatus": "connected",
+                                   "tools": {name: {"name": name} for name in names},
+                                   "resources": [], "resourceTemplates": []})
+        elif bridge:
             listed = call_tools(bridge, [])["tools"]
             assert sorted(listed) == ["task_message", "task_messages"]
             if (home / "extra-discussion-tool").exists():
@@ -449,14 +473,17 @@ for line in sys.stdin:
         if review:
             assert params["model"] == "fixture" and params["config"]["model_reasoning_effort"] == "high"
             assert params["config"]["mcp_servers"]["example"]["enabled"] is False
-            assert "mcp_servers.crowbar" not in params["config"]
             assert not any(key.startswith("mcp_servers.") for key in params["config"])
             bridge = params["config"]["mcp_servers"].get("crowbar")
+            assert bridge or not desktop
             if bridge:
-                assert bridge["enabled_tools"] == ["task_message", "task_messages"]
                 assert bridge["args"] == ["mcp-bridge"] and bridge["env"]["CROWBAR_MCP_SESSION"]
                 assert bridge["enabled"] is True
                 assert bridge["default_tools_approval_mode"] == "approve"
+                if desktop:
+                    assert "WAYLAND_DISPLAY" not in os.environ and "enabled_tools" not in bridge
+                else:
+                    assert bridge["enabled_tools"] == ["task_message", "task_messages"]
             assert params["sandbox"] == "read-only" and params["approvalPolicy"] == "never"
             with (home / "review-sessions").open("a") as output:
                 print(method, file=output)
@@ -587,7 +614,9 @@ for line in sys.stdin:
         send(id=i, result={"turn": {"id": str(turn)}})
         emit("turn/started", turn={"id": str(turn)})
         emit("unknown/future", secret="never-persist")
-        if text == "Discuss the draft":
+        if desktop:
+            done(json.dumps(call_tools(bridge, json.loads((home / "desktop-calls").read_text()))))
+        elif text == "Discuss the draft":
             discuss_draft()
         elif review and bridge and text.startswith("Check the draft."):
             ask_parent()

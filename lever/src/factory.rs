@@ -135,6 +135,10 @@ pub(crate) enum ReviewVerification {
     Store,
 }
 
+pub(crate) fn supports_desktop_assignment(kind: HarnessKind) -> bool {
+    kind == HarnessKind::Codex
+}
+
 pub(crate) fn review_verification(kind: HarnessKind) -> Option<ReviewVerification> {
     match kind {
         HarnessKind::Codex => Some(ReviewVerification::Account),
@@ -314,6 +318,18 @@ impl HarnessFactory for ProductionHarnessFactory {
         options: HarnessLaunchOptions,
     ) -> Result<Box<dyn Harness>, HarnessSpawnError> {
         let spec = describe(config.kind);
+        if options.desktop_assignment
+            && (!supports_desktop_assignment(config.kind)
+                || options.review.is_none()
+                || options.thread_id.is_none()
+                || options.cgroup_dir.is_none()
+                || options.wayland_display.is_some()
+                || options.unsaved)
+        {
+            return Err(HarnessSpawnError::Harness(
+                "The desktop task needs a restricted session in its own control group.".into(),
+            ));
+        }
         if options.image_generation.is_some() {
             if spec.native_image_generator.is_none() {
                 return Err(HarnessSpawnError::Harness(

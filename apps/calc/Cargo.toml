@@ -9,6 +9,7 @@ publish = false
 [features]
 default = ["ui"]
 ui = ["dep:gpui", "dep:gpui_platform", "dep:gpui-component", "dep:gpui-kit-assets", "dep:crowbar-ui"]
+test-support = ["gpui?/test-support", "crowbar-ui?/test-support"]
 
 [dependencies]
 crowbar-calc = { path = "../../libs/crowbar-calc" }
@@ -17,6 +18,10 @@ gpui_platform = { workspace = true, optional = true }
 gpui-component = { workspace = true, optional = true }
 gpui-kit-assets = { workspace = true, optional = true }
 crowbar-ui = { path = "../../libs/crowbar-ui", features = ["gpui-component"], optional = true }
+
+[dev-dependencies]
+crowbaros-calc = { path = ".", default-features = false, features = ["test-support"] }
+
 [[bin]]
 name = "crowbaros-calc"
 path = "src/main.rs"

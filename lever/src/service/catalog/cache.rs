@@ -387,6 +387,18 @@ impl Service {
         self.catalog.checking.push((client, request));
     }
 
+    /// Whether a message or recovery in `scope` waits for the saved catalog.
+    pub(in super::super) fn waiting_for_saved_catalog(&self, scope: &crate::store::ArchiveScope) -> bool {
+        let affected = |id: &str| scope.threads.iter().any(|thread| thread.id == id);
+        self.catalog.checking.iter().any(|(_, request)| match request {
+            ClientRequest::RecoverTasks(recovery) => affected(&recovery.thread),
+            ClientRequest::Send { thread, project, .. } => {
+                thread.as_deref().is_some_and(affected) || project.as_deref() == Some(scope.project.id.as_str())
+            }
+            _ => false,
+        })
+    }
+
     pub(in super::super) fn cancel_saved_starts(&mut self, thread: Option<&str>, group: Option<&str>) {
         let mut stopped = Vec::new();
         self.catalog.checking.retain_mut(|(client, request)| {

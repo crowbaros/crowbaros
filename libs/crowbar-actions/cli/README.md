@@ -23,6 +23,9 @@ returns the new folder. Leave credentials out of the address. Ctrl+C
 cancels a running clone. Use **Add project** in the drawer to open a
 checkout as a project.
 
+[Sound commands](../README.md#sound) list the outputs and inputs, set a
+volume, mute a device or make it the default.
+
 [Display commands](../README.md#displays) list the connected displays and set
 a mode, place or scale. A new mode lasts 15 seconds unless you run the
 `crowbar displays keep` command it prints.

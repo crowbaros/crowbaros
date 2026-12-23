@@ -59,6 +59,12 @@ pub(crate) struct FakeFulcrumState {
     /// the socket's path, so Lever's first connection to it finds no room.
     pub fill_new_thread_queues: bool,
     pub thread_socket_paths: HashMap<String, PathBuf>,
+    pub window_owners: HashMap<String, String>,
+    pub locked: bool,
+    pub disconnect_thread: Option<String>,
+    pub simulated_cgroups: Option<PathBuf>,
+    pub input: Vec<(String, String)>,
+    pub step_in_after: Option<usize>,
     pub stop: bool,
 }
 
@@ -251,6 +257,7 @@ pub(crate) fn emit_context_batch(
     ctx_id: u32,
     sent: &mut HashMap<String, FakeWindow>,
     curr: &[FakeWindow],
+    state: &Mutex<FakeFulcrumState>,
 ) {
     let curr_map: HashMap<String, FakeWindow> = curr.iter().cloned().map(|w| (w.id.clone(), w)).collect();
     let removed: Vec<String> = sent.keys().filter(|id| !curr_map.contains_key(*id)).cloned().collect();
@@ -279,7 +286,7 @@ pub(crate) fn emit_context_batch(
                     width: 800,
                     height: 600,
                     attention: 0,
-                    thread: None,
+                    thread: state.lock().unwrap().window_owners.get(&w.id).cloned(),
                 },
             );
             wl_send(
@@ -370,7 +377,7 @@ pub(crate) fn serve_manager_conn(stream: UnixStream, thread_dir: PathBuf, state:
                             crowbar_agent_context_v1::Event::State {
                                 workspace: wins.first().map_or(1, |w| w.workspace),
                                 active_window: wins.first().map(|w| w.id.clone()),
-                                locked: 0,
+                                locked: u32::from(state.lock().unwrap().locked),
                                 pointer_display: Some("DP-1".into()),
                             },
                         );
@@ -386,7 +393,7 @@ pub(crate) fn serve_manager_conn(stream: UnixStream, thread_dir: PathBuf, state:
                                 scale: 120,
                             },
                         );
-                        emit_context_batch(&mut conn, id, &mut sent_windows, &wins);
+                        emit_context_batch(&mut conn, id, &mut sent_windows, &wins, &state);
                         last_ver = ver;
                         state.lock().unwrap().manager_told_version = ver;
                     }
@@ -407,6 +414,13 @@ pub(crate) fn serve_manager_conn(stream: UnixStream, thread_dir: PathBuf, state:
                                 continue;
                             }
                             let sock_path = thread_dir.join(format!("t-{next_sock_num}"));
+                            if let Some(root) = &state.lock().unwrap().simulated_cgroups {
+                                let dir = root.join("threads").join(&thread_id);
+                                std::fs::create_dir_all(&dir).unwrap();
+                                std::fs::write(dir.join("cgroup.procs"), "").unwrap();
+                                std::fs::write(dir.join("cgroup.kill"), "").unwrap();
+                                std::fs::write(dir.join("cgroup.events"), "populated 0\n").unwrap();
+                            }
                             next_sock_num += 1;
                             let _ = std::fs::remove_file(&sock_path);
                             if state.lock().unwrap().fill_new_thread_queues {
@@ -457,7 +471,7 @@ pub(crate) fn serve_manager_conn(stream: UnixStream, thread_dir: PathBuf, state:
                     st.manager_refreshes += 1;
                     (st.version, st.windows_for(None))
                 };
-                emit_context_batch(&mut conn, obj, &mut sent_windows, &wins);
+                emit_context_batch(&mut conn, obj, &mut sent_windows, &wins, &state);
                 last_ver = ver;
                 state.lock().unwrap().manager_told_version = ver;
             }
@@ -468,7 +482,7 @@ pub(crate) fn serve_manager_conn(stream: UnixStream, thread_dir: PathBuf, state:
                 (st.version, st.windows_for(None))
             };
             if ver != last_ver {
-                emit_context_batch(&mut conn, ctx_id, &mut sent_windows, &wins);
+                emit_context_batch(&mut conn, ctx_id, &mut sent_windows, &wins, &state);
                 last_ver = ver;
                 state.lock().unwrap().manager_told_version = ver;
             }
@@ -513,6 +527,9 @@ pub(crate) fn serve_thread_conn(stream: UnixStream, thread_id: String, state: Ar
     let mut sent_windows: HashMap<String, FakeWindow> = HashMap::new();
 
     while !state.lock().unwrap().stop {
+        if state.lock().unwrap().disconnect_thread.as_deref() == Some(&thread_id) {
+            break;
+        }
         match conn.fill() {
             Ok(_) => {}
             Err(ConnectionError::Io(e)) if e.kind() == std::io::ErrorKind::WouldBlock => {}
@@ -582,11 +599,11 @@ pub(crate) fn serve_thread_conn(stream: UnixStream, thread_id: String, state: Ar
                             crowbar_agent_context_v1::Event::State {
                                 workspace: 1,
                                 active_window: wins.first().map(|w| w.id.clone()),
-                                locked: 0,
+                                locked: u32::from(state.lock().unwrap().locked),
                                 pointer_display: Some("DP-1".into()),
                             },
                         );
-                        emit_context_batch(&mut conn, id, &mut sent_windows, &wins);
+                        emit_context_batch(&mut conn, id, &mut sent_windows, &wins, &state);
                         last_ver = ver;
                     } else if interface == crowbar_agent_ops_v1::NAME {
                         ops_id = Some(id);
@@ -600,17 +617,39 @@ pub(crate) fn serve_thread_conn(stream: UnixStream, thread_id: String, state: Ar
                     let st = state.lock().unwrap();
                     (st.version, st.windows_for(Some(&thread_id)))
                 };
-                emit_context_batch(&mut conn, obj, &mut sent_windows, &wins);
+                emit_context_batch(&mut conn, obj, &mut sent_windows, &wins, &state);
                 last_ver = ver;
             } else if ops_id == Some(obj)
-                && let Ok(crowbar_agent_ops_v1::Request::Wait {
-                    id: NewId(op_id),
-                    wait_ms,
-                    ..
-                }) = crowbar_agent_ops_v1::Request::decode(msg.header.opcode, &mut reader)
+                && let Ok(request) = crowbar_agent_ops_v1::Request::decode(msg.header.opcode, &mut reader)
             {
-                state.lock().unwrap().draw_waits_started += 1;
-                pending_draw_op = Some((op_id, Instant::now() + Duration::from_millis(u64::from(wait_ms))));
+                use crowbar_agent_ops_v1::Request;
+                match request {
+                    Request::Wait {
+                        id: NewId(op_id),
+                        wait_ms,
+                        ..
+                    } => {
+                        state.lock().unwrap().draw_waits_started += 1;
+                        pending_draw_op = Some((op_id, Instant::now() + Duration::from_millis(u64::from(wait_ms))));
+                    }
+                    Request::Key { id, window_id, .. }
+                    | Request::Text { id, window_id, .. }
+                    | Request::Click { id, window_id, .. } => {
+                        let mut st = state.lock().unwrap();
+                        let stepped_in = st.step_in_after == Some(st.input.len());
+                        st.input.push((thread_id.clone(), window_id));
+                        let reply = if stepped_in {
+                            crowbar_agent_op_v1::Event::Refused {
+                                reason: crowbar_agent_op_v1::reason::STEPPED_IN,
+                                message: "The person took input.".into(),
+                            }
+                        } else {
+                            crowbar_agent_op_v1::Event::Done { drawn: 1 }
+                        };
+                        wl_send(&mut conn, id.0, reply);
+                    }
+                    _ => {}
+                }
             } else if pending_draw_op.is_some_and(|(op_id, _)| op_id == obj)
                 && let Ok(crowbar_agent_op_v1::Request::Destroy) =
                     crowbar_agent_op_v1::Request::decode(msg.header.opcode, &mut reader)
@@ -631,7 +670,7 @@ pub(crate) fn serve_thread_conn(stream: UnixStream, thread_id: String, state: Ar
                 (st.version, st.windows_for(Some(&thread_id)))
             };
             if ver != last_ver {
-                emit_context_batch(&mut conn, ctx_id, &mut sent_windows, &wins);
+                emit_context_batch(&mut conn, ctx_id, &mut sent_windows, &wins, &state);
                 last_ver = ver;
             }
         }

@@ -294,7 +294,7 @@ fn blind_reviewers_cannot_use_a_live_bridge_to_reach_a_peer_in_either_group_of_t
         .unwrap();
     }
     let list = ask(&mut svc, &mut log, json!({"op":"mcp-list-tools","auth":auth}));
-    assert_eq!(list["restricted"], true);
+    assert_eq!(list["complete"], true);
     assert_eq!(list["tools"], json!([]));
     for (group, target) in [("first", "sibling"), ("second", "other")] {
         for name in ["read_thread", "wait_thread"] {
@@ -329,6 +329,45 @@ fn blind_reviewers_cannot_use_a_live_bridge_to_reach_a_peer_in_either_group_of_t
         }
     }
     assert!(handle.take_calls().is_empty());
+    svc.shutdown(&mut log).unwrap();
+}
+
+#[test]
+fn archiving_the_parent_ends_its_wait_and_closes_the_discussion_after_a_restore() {
+    let dir = TempDir::new();
+    let (mut svc, _, mut log, _, parent, auth, _) = setup_caller(&dir, HarnessKind::OpenCode, true);
+    let accepted = payload(ask(
+        &mut svc,
+        &mut log,
+        delegate(&auth, "pair", json!({"collaborate":true})),
+    ));
+    let group = &accepted["group"];
+    let read = tool(&auth, "task_messages", json!({"group":group,"wait_ms":30000}));
+    assert!(svc.handle_request(23, false, true, &read, &mut log).reply.is_none());
+    for _ in 0..20 {
+        assert!(!svc.on_wake(&mut log).replies.iter().any(|r| r.peer_id == 23));
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let archive = |archived: bool| json!({"op":"archive","thread":parent,"archived":archived});
+    let reply = svc
+        .handle_request(1, true, false, &archive(true), &mut log)
+        .reply
+        .unwrap();
+    assert_eq!(reply["reply"], "archived", "{reply}");
+    let ended = project_reply(&mut svc, &mut log, 23);
+    assert_eq!(ended["ok"], false, "{ended}");
+    let late = tool(
+        &auth,
+        "task_message",
+        json!({"group":group,"key":"late","text":"Hello","to":"group"}),
+    );
+    for restored in [false, true] {
+        if restored {
+            svc.handle_request(1, true, false, &archive(false), &mut log);
+        }
+        let refused = svc.handle_request(24, false, true, &late, &mut log).reply.unwrap();
+        assert_ne!(refused["ok"], true, "{refused}");
+    }
     svc.shutdown(&mut log).unwrap();
 }
 

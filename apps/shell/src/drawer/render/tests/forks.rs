@@ -1159,17 +1159,17 @@ fn a_dimmed_fork_says_what_to_do_first(cx: &mut TestAppContext) {
     check_action(win, "Fork · Not for a child thread", false);
     win.simulate_keystrokes("escape");
     win.run_until_parked();
-    let mut archived = rows(Some(2));
-    archived["threads"][0]["archived"] = json!(true);
-    receive(&view, win, archived);
-    win.simulate_keystrokes("ctrl-k f o r k");
-    win.run_until_parked();
-    check_action(win, "Fork · Restore first", false);
-    win.simulate_keystrokes("escape");
-    win.run_until_parked();
     receive(&view, win, undecided);
     click_drawer_control(&view, win, "thread-more");
     check_action(win, "Fork · Choose project first", false);
+    win.simulate_keystrokes("escape");
+    win.run_until_parked();
+    let mut archived = rows(Some(2));
+    archived["threads"][0]["archived"] = json!(true);
+    receive(&view, win, archived);
+    view.read_with(win, |v, cx| {
+        assert_eq!(v.model.read(cx).agent.state().thread(), None);
+    });
 }
 
 fn right_click_drawer_control(view: &Entity<AgentSurface>, win: &mut VisualTestContext, control: &str) {

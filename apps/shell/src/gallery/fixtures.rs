@@ -1075,6 +1075,7 @@ pub(super) fn summary(
     subagents: u64,
 ) -> ThreadSummary {
     ThreadSummary {
+        finished: false,
         copy: None,
         side: None,
         order: None,
@@ -1631,6 +1632,7 @@ pub(super) fn project_list(concurrent: bool) -> Vec<AgentEvent> {
     use crowbar_protocol::lever::{PendingRequest, ProjectIcon, ProjectSummary, RequestLink};
 
     let project = |id: &str, name: &str, path: &str| ProjectSummary {
+        archive: None,
         pinned: false,
         icon: Default::default(),
         id: id.into(),

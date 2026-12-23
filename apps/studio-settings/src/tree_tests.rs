@@ -81,9 +81,11 @@ pub(crate) mod tests {
         WifiState, WifiStation,
     };
     use crate::pages::{Backends, PageId, SettingsPage};
-    use crate::sound::{AudioBackend, AudioEndpoint, SoundError, SoundSnapshot};
+    use crate::sound::AudioBackend;
     use crate::storage::{StorageReport, Volume};
     use crate::system_info::SystemSummary;
+    use crowbar_actions::ActionError;
+    use crowbar_actions::sound::{AudioEndpoint, SoundSetArgs, SoundSnapshot};
 
     #[derive(Default)]
     pub(super) struct FakeSettingsBridge {
@@ -271,44 +273,36 @@ pub(crate) mod tests {
 
     struct FakeAudio;
     impl AudioBackend for FakeAudio {
-        fn fetch(&self) -> Result<SoundSnapshot, SoundError> {
+        fn fetch(&self) -> Result<SoundSnapshot, ActionError> {
             Ok(SoundSnapshot {
-                sinks: vec![
+                outputs: vec![
                     AudioEndpoint {
                         id: 1,
                         name: "Speakers".into(),
-                        volume: 0.75,
+                        volume_percent: 75,
                         muted: false,
                         is_default: true,
                     },
                     AudioEndpoint {
                         id: 2,
                         name: "HDMI Output".into(),
-                        volume: 1.25,
+                        volume_percent: 125,
                         muted: true,
                         is_default: false,
                     },
                 ],
-                sources: vec![AudioEndpoint {
+                inputs: vec![AudioEndpoint {
                     id: 3,
                     name: "USB Mic".into(),
-                    volume: 0.60,
+                    volume_percent: 60,
                     muted: false,
                     is_default: true,
                 }],
             })
         }
 
-        fn set_default(&self, _: u32) -> Result<(), SoundError> {
-            Ok(())
-        }
-
-        fn set_volume(&self, _: u32, _: f32) -> Result<(), SoundError> {
-            Ok(())
-        }
-
-        fn set_mute(&self, _: u32, _: bool) -> Result<(), SoundError> {
-            Ok(())
+        fn set(&self, _: &SoundSetArgs) -> Result<SoundSnapshot, ActionError> {
+            self.fetch()
         }
 
         fn spawn_watcher(&self, _tx: Sender<SoundSnapshot>) {}
@@ -2959,6 +2953,24 @@ pub(crate) mod tests {
 
         let report = assert_window_tree(cx);
         assert_eq!(report.window_title.as_deref(), Some("Studio Settings"));
+        for page in [
+            "Appearance",
+            "Displays",
+            "Windows",
+            "Network",
+            "Sound",
+            "Bluetooth",
+            "Input",
+            "Power",
+            "Date & Time",
+            "Default Apps",
+            "About",
+            "Storage",
+        ] {
+            let tab = report.assert_visible(Role::Tab, page);
+            assert!(!tab.disabled);
+            assert_eq!(tab.selected, Some(page == "Appearance"));
+        }
         assert!(report.find(Role::TabList, "Settings pages").is_some());
         assert_eq!(
             report.find(Role::Tab, "Appearance").and_then(|n| n.selected),
@@ -3010,9 +3022,17 @@ pub(crate) mod tests {
 
         click_control(cx, Role::Button, "Close");
         let confirm = assert_window_tree(cx);
+        confirm.assert_visible(Role::AlertDialog, "Discard unsaved changes?");
+        assert!(confirm.assert_visible(Role::Button, "Keep editing").focused);
+        assert!(!confirm.assert_visible(Role::Button, "Discard & close").disabled);
         assert!(confirm.find(Role::Button, "Keep editing").is_some());
         assert!(confirm.find(Role::Button, "Discard & close").is_some());
         click_control(cx, Role::Button, "Keep editing");
+        assert!(
+            assert_window_tree(cx)
+                .find(Role::AlertDialog, "Discard unsaved changes?")
+                .is_none()
+        );
         click_control(cx, Role::Button, "Undo");
         let reverted = assert_window_tree(cx);
         assert_eq!(

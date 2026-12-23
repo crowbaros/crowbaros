@@ -46,6 +46,18 @@ pub(crate) enum ProjectPanel {
     },
     Add,
     Hidden,
+    Archived,
+    ArchivedProject(String),
+    ArchivedThread {
+        thread: String,
+        project: Option<String>,
+        transcript: Option<Arc<str>>,
+    },
+    ReviewArchive {
+        project: String,
+        request: String,
+        preview: Option<Box<crowbar_protocol::lever::ProjectArchivePreview>>,
+    },
     Clone(CloneStep),
     Inspect(String),
     Choose {
@@ -63,6 +75,8 @@ pub(crate) struct ProjectFormState {
     pub(crate) panel: ProjectPanel,
     pub(crate) from_projects: bool,
     pub(crate) saving: bool,
+    pub(crate) archive_request: Option<(String, String)>,
+    pub(crate) archive_sequence: u64,
     pub(crate) opening_folder: bool,
     pub(crate) folder_request: u64,
     pub(crate) name: String,
@@ -103,7 +117,54 @@ impl ProjectFormState {
     }
 
     pub(crate) fn recoverable(&self, id: &str) -> Option<&ProjectSummary> {
-        self.saved.iter().chain(self.hidden.iter()).find(|p| p.id == id)
+        self.saved
+            .iter()
+            .chain(self.hidden.iter())
+            .find(|p| p.id == id && p.archive.is_none())
+    }
+
+    pub(crate) fn archived(&self, id: &str) -> Option<&ProjectSummary> {
+        self.hidden.iter().find(|p| p.id == id && p.archive.is_some())
+    }
+
+    pub(crate) fn thread_in_archive(&self, thread: &crowbar_protocol::lever::ThreadSummary) -> bool {
+        thread.project.as_deref().and_then(|id| self.archived(id)).is_some()
+    }
+
+    pub(crate) fn draft_in_archive(&self, draft: &super::UnsentThreadDraft) -> bool {
+        draft
+            .side
+            .as_deref()
+            .and_then(|s| s.project.as_deref())
+            .or_else(|| draft.project.as_ref().map(|p| p.id.as_str()))
+            .is_some_and(|id| self.archived(id).is_some())
+    }
+
+    pub(super) fn next_archive_request(&mut self) -> String {
+        self.archive_sequence = self.archive_sequence.wrapping_add(1);
+        format!("archive-{}", self.archive_sequence)
+    }
+
+    pub(super) fn saving_archive(&mut self, project: &str) -> String {
+        let key = self.next_archive_request();
+        self.archive_request = Some((project.into(), key.clone()));
+        self.saving = true;
+        self.error = None;
+        key
+    }
+
+    pub(super) fn archive_error(&mut self, key: &str) -> bool {
+        if self.archive_request.as_ref().is_some_and(|(_, request)| key == request) {
+            self.archive_request = None;
+            self.saving = false;
+        } else if !matches!(&self.panel, ProjectPanel::ReviewArchive { request, .. } if request == key) {
+            return false;
+        }
+        if let ProjectPanel::ReviewArchive { request, preview, .. } = &mut self.panel {
+            request.clear();
+            *preview = None;
+        }
+        true
     }
 
     pub(super) fn destination(&self, saved: &ProjectSummary) -> Option<&ProjectSummary> {
@@ -123,6 +184,9 @@ impl ProjectFormState {
 
     pub(super) fn draft_blocker(&self, state: &AgentState) -> Option<&'static str> {
         let project = state.draft_project()?;
+        if self.archived(&project.id).is_some() {
+            return Some("This project is archived. Press Ctrl+P and choose Archived to restore it.");
+        }
         self.pending_folder_check()
             .or_else(|| self.destination(project).is_none().then_some(DESTINATION_CHANGED))
     }
@@ -136,6 +200,17 @@ impl ProjectFormState {
             self.panel,
             ProjectPanel::Destination { .. } | ProjectPanel::Move { .. } | ProjectPanel::Launch { .. }
         )
+    }
+
+    /// The thread that the open panel would move or make a project of.
+    pub(super) fn choosing_for(&self) -> Option<&str> {
+        match &self.panel {
+            ProjectPanel::Move { thread, .. } | ProjectPanel::Choose { thread, .. } | ProjectPanel::Make(thread) => {
+                Some(thread)
+            }
+            ProjectPanel::ReviewMove { request, .. } | ProjectPanel::Moved(request) => Some(&request.thread),
+            _ => None,
+        }
     }
 
     pub(crate) fn making(&self) -> bool {
@@ -173,6 +248,8 @@ impl ProjectFormState {
             received_projects: self.received_projects,
             browse_home: self.browse_home.take(),
             saving: self.saving,
+            archive_request: self.archive_request.take(),
+            archive_sequence: self.archive_sequence,
             folder_request: self.folder_request,
             browse_loading: self.browse_loading,
             ..Self::default()
@@ -436,9 +513,18 @@ impl ProjectFormState {
     }
 
     pub(super) fn disconnected(&mut self) -> bool {
-        let pending = self.saving || self.browse_loading;
+        let reviewing = if let ProjectPanel::ReviewArchive { request, preview, .. } = &mut self.panel {
+            request.clear();
+            *preview = None;
+            true
+        } else {
+            false
+        };
+        let reading = matches!(self.panel, ProjectPanel::ArchivedThread { transcript: None, .. });
+        let pending = self.saving || self.browse_loading || reviewing || reading;
         if pending {
             let message = match self.panel {
+                _ if self.archive_request.is_some() => "Lever disconnected. Check Archived after reconnecting.",
                 ProjectPanel::ReviewMove { .. } | ProjectPanel::Moved(_) | ProjectPanel::Recover { .. }
                     if self.saving =>
                 {
@@ -448,6 +534,7 @@ impl ProjectFormState {
             };
             self.error = Some(message.into());
         }
+        self.archive_request = None;
         self.saving = false;
         self.browse_failed |= self.browse_loading;
         self.browse_loading = false;

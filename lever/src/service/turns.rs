@@ -1804,6 +1804,13 @@ impl Service {
         current: bool,
         log: &mut Log,
     ) -> Vec<Broadcast> {
+        if self
+            .desktop_slot(thread_id)
+            .is_some_and(|scope| requested_turn.is_none_or(|turn| turn == scope.turn))
+        {
+            self.mcp.remove_harness(&HarnessKey::Thread(thread_id.into()));
+            self.end_turn_in_fulcrum(thread_id);
+        }
         // Withdraw matching requests unconditionally since harnesses can emit requests after turn end.
         let mut broadcasts = self.withdraw_requests(
             |w| w.thread_id == thread_id && requested_turn.is_none_or(|t| w.turn == t),
@@ -2788,6 +2795,11 @@ impl Service {
         }
         // Clear unconsumed share audits at turn end (keeping share_act_calls for late updates) so future turns do not leak withholding.
         self.turns.shares_mut().clear_pending_share_audits_for_thread(thread_id);
+        if self.desktop_slot(thread_id).is_some_and(|scope| scope.turn == turn) {
+            self.mcp.remove_harness(&HarnessKey::Thread(thread_id.into()));
+            self.drop_thread_capture_sessions(thread_id);
+            self.waits.drop_thread(thread_id);
+        }
         self.end_turn_in_fulcrum(thread_id);
         broadcasts.extend(self.record().turn_ended(thread_id, turn, state, error, log));
         self.flush_retired_allowances();

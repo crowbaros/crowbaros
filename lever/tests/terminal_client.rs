@@ -1319,6 +1319,8 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
     let promotion = blocks.iter().find(|v| v["op"] == "promote").unwrap().clone();
     let receipt = find_reply("review-accepted");
     let research_receipt = find_reply("research-accepted");
+    let desktop_request = blocks.iter().find(|b| b["op"] == "desktop").unwrap().clone();
+    let desktop_receipt = find_reply("desktop-accepted");
     let reply_targets = find_reply("review-targets");
     let reply_free_models = find_reply("free-models");
     let reply_model_set = find_reply("model-set");
@@ -1364,7 +1366,7 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
 
     let server_ops = doc_ops.clone();
     let server = std::thread::spawn(move || {
-        for turn_case in 0..37 {
+        for turn_case in 0..38 {
             let (mut stream, _) = listener.accept().expect("accept client");
             let ver = read_framed(&mut stream);
             assert_eq!(ver, json!({ "version": 1 }));
@@ -1548,6 +1550,10 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
                 (28, "review-targets") => {
                     assert_eq!(req, json!({"op":"review-targets","thread":"t-01a2b3c4d5e6"}));
                     write_framed(&mut stream, &reply_targets);
+                }
+                (37, "desktop") => {
+                    assert_eq!(req, desktop_request);
+                    write_framed(&mut stream, &desktop_receipt);
                 }
                 (36, "tasks") => {
                     assert_eq!(req, json!({"op":"tasks","thread":recovery["thread"]}));
@@ -1848,6 +1854,34 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
     let returned = lab.run(&["recover", "t-01a2b3c4d5e6", "--return", "group-a"], "");
     assert_eq!(returned.status, 0, "{returned:?}");
     assert!(returned.out.contains("Report requested."), "{returned:?}");
+    let desktop = lab.run(
+        &[
+            "desktop",
+            "t-01a2b3c4d5e6",
+            "1",
+            "--harness",
+            "work",
+            "--model",
+            "work/one",
+            "--effort",
+            "high",
+            "--key",
+            "sum",
+            "--done-when",
+            "Report the result shown in Calculator.",
+            "Open Calculator and check 12 + 30.",
+        ],
+        "",
+    );
+    assert_eq!(desktop.status, 0, "{desktop:?}");
+    assert!(desktop.err.contains("--key sum"), "{desktop:?}");
+    assert!(
+        desktop
+            .out
+            .contains("Open the desktop task with crowbar-agent --resume t-abcdef012347"),
+        "{desktop:?}"
+    );
+    assert!(!desktop.out.contains("Calculator"), "{desktop:?}");
     server.join().unwrap();
     assert_eq!(*sent_ops.lock().unwrap(), doc_ops);
 }

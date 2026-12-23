@@ -1,4 +1,5 @@
 mod catalogs;
+mod desktop;
 mod discussion;
 mod forks;
 mod generated_images;
@@ -3491,7 +3492,7 @@ fn check_interrupted_group_recovery(version: u32) {
     begin_thread(&store, "parent", "Check a change");
     store.finish_turn("parent", 1, &TurnState::Done, None, 11).unwrap();
     let mut request = ReviewGroup {
-        research: None,
+        assignment: AssignmentKind::Review,
         thread: "parent".into(),
         turn: 1,
         key: "check".into(),

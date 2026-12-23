@@ -90,6 +90,12 @@ impl Service {
                 if responses.is_some() || !matches!(answer, "once" | "no") {
                     return error_outcome(ErrorCode::InvalidAnswer, "Choose Allow once or Decline.");
                 }
+                if answer == "once" && self.desktop_parent_starting(thread_id) {
+                    return error_outcome(
+                        ErrorCode::Refused,
+                        "The parent thread isn’t ready yet. Allow this again in a moment.",
+                    );
+                }
                 let Some(mut broadcasts) = self.finish_confirmation(peer, request_id, answer == "once", log) else {
                     return no_request();
                 };

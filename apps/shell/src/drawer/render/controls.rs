@@ -163,6 +163,16 @@ pub(super) fn control_id(action: &ThreadAction) -> String {
         ThreadAction::MoveProject { project, up } => format!("move-project:{project}:{up}"),
         ThreadAction::RecentProjects => "recent-projects".into(),
         ThreadAction::RemoveProject(id) => format!("remove-project:{id}"),
+        ThreadAction::PreviewProjectArchive(id) => format!("archive-project:{id}"),
+        ThreadAction::ConfirmProjectArchive { project, .. } => format!("confirm-project-archive:{project}"),
+        ThreadAction::RestoreProject { project, .. } => format!("restore-project:{project}"),
+        ThreadAction::Archived => "archived".into(),
+        ThreadAction::ArchivedProject(id) => format!("archived-project:{id}"),
+        ThreadAction::ArchivedThread(id) => format!("archived-thread:{id}"),
+        ThreadAction::FinishThread { thread, .. } => format!("finish-thread:{thread}"),
+        ThreadAction::RestoreThread(id) => format!("restore-thread:{id}"),
+        ThreadAction::UndoOrganization => "undo-organization".into(),
+        ThreadAction::DismissUndo => "dismiss-undo".into(),
         ThreadAction::UpdateProject(change) => format!("update-project:{}", change.project),
         ThreadAction::FindDestination { new_thread: true } => "new-thread-in".into(),
         ThreadAction::FindDestination { new_thread: false } => "draft-destination".into(),
@@ -820,6 +830,8 @@ impl AgentSurface {
                     | ThreadAction::DismissLaunch(_)
                     | ThreadAction::AddProject
                     | ThreadAction::HiddenProjects
+                    | ThreadAction::UndoOrganization
+                    | ThreadAction::DismissUndo
                     | ThreadAction::ChangeView
                     | ThreadAction::CloneProject
                     | ThreadAction::ReviewClone

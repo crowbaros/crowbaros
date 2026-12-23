@@ -34,6 +34,14 @@ fn caption(p: UiPalette, text: impl Into<SharedString>) -> Div {
         .child(text.into())
 }
 
+pub(super) fn numbered(name: &str, index: usize, count: usize) -> String {
+    if count > 1 {
+        format!("{name} · {} of {count}", index + 1)
+    } else {
+        name.to_owned()
+    }
+}
+
 fn field(name: &'static str, input: &Entity<TextInput>, w: &Window, cx: &Context<TransferApp>) -> Div {
     let focused = input.read(cx).focus_handle(cx).is_focused(w);
     scroll::target(stack().gap_1().child(name).child(input.clone()), focused)
@@ -264,6 +272,16 @@ impl TransferApp {
         let selected = self.model.selected_peer.as_ref() == Some(&peer.fingerprint);
         let details = description(&peer.model, &peer.device_type);
         let pin = short_fingerprint(&peer.fingerprint);
+        let alias = if peer.alias.trim().is_empty() {
+            "Unnamed device".to_owned()
+        } else {
+            peer.alias
+        };
+        let name = if self.model.peers.len() > 1 {
+            format!("{alias} · {pin}")
+        } else {
+            alias.clone()
+        };
         let control = Control::Select(peer.fingerprint);
         let focus = self.controls.handle(control.clone(), cx);
         let focused = focus.is_focused(w);
@@ -272,7 +290,7 @@ impl TransferApp {
             .id(control_id(&control))
             .track_focus(&focus)
             .role(Role::RadioButton)
-            .aria_label(peer.alias.clone())
+            .aria_label(name)
             .aria_toggled(selected.into())
             .aria_value(format!("{details} {pin}{}", if peer.trusted { " trusted" } else { "" }))
             .cursor_pointer()
@@ -303,7 +321,7 @@ impl TransferApp {
                     .gap_1()
                     .flex_1()
                     .min_w_0()
-                    .child(div().font_weight(p.interface.emphasis()).child(peer.alias))
+                    .child(div().font_weight(p.interface.emphasis()).child(alias))
                     .child(
                         row()
                             .flex_wrap()
@@ -370,7 +388,15 @@ impl TransferApp {
                         p.icon(if on { Icon::Wifi } else { Icon::WifiOff }, p.muted, 24.)
                             .flex_none(),
                     )
-                    .child(section_header(title, Some(hint), p).min_w_0().flex_1()),
+                    .child(
+                        section_header(title, Some(hint), p)
+                            .id("nearby-status")
+                            .role(Role::Status)
+                            .aria_label(title)
+                            .aria_value(hint)
+                            .min_w_0()
+                            .flex_1(),
+                    ),
             );
         }
         for peer in self.model.peers.clone() {
@@ -431,7 +457,14 @@ impl TransferApp {
         content.child(field("Text or URL", &self.snippet, w, cx)).child(
             row()
                 .justify_between()
-                .child(caption(p, hint).flex_1().min_w_0())
+                .child(
+                    caption(p, hint)
+                        .id("send-hint")
+                        .role(Role::Status)
+                        .aria_label(hint)
+                        .flex_1()
+                        .min_w_0(),
+                )
                 .child(self.button(
                     Control::Send,
                     ButtonLabel::leading(Icon::ArrowUp, "Send"),
@@ -443,13 +476,15 @@ impl TransferApp {
         )
     }
 
-    fn progress(&mut self, job: Progress, w: &Window, cx: &mut Context<Self>) -> Div {
+    fn progress(&mut self, index: usize, job: Progress, w: &Window, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
         let text = job.total.map_or_else(
             || size(job.received),
             |total| format!("{} of {}", size(job.received), size(total)),
         );
         let label = if job.sending { "Sending" } else { "Receiving" };
+        let multiple = self.model.active.len() > 1;
+        let name = numbered(label, index, self.model.active.len());
         let ratio = job
             .total
             .filter(|total| *total > 0)
@@ -457,7 +492,7 @@ impl TransferApp {
         let progress = div()
             .id(SharedString::from(format!("progress-{}", job.id)))
             .role(Role::ProgressIndicator)
-            .aria_label(label)
+            .aria_label(name.clone())
             .aria_value(text.clone())
             .aria_numeric_value(job.received as f64)
             .aria_min_numeric_value(0.)
@@ -470,39 +505,46 @@ impl TransferApp {
         panel(p, w)
             .flex_none()
             .child(
-                row()
-                    .child(section_header(label, Some(&text), p).flex_1())
-                    .child(self.button(
+                row().child(section_header(label, Some(&text), p).flex_1()).child(
+                    self.button(
                         Control::Cancel(job.id),
                         "Cancel",
                         Secondary,
                         !self.session.submitting,
                         w,
                         cx,
-                    )),
+                    )
+                    .when(multiple, |d| d.aria_label(format!("Cancel · {name}"))),
+                ),
             )
             .child(progress)
     }
 
-    fn receipt(&mut self, record: TransferRecord, w: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn receipt(&mut self, index: usize, record: TransferRecord, w: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let p = self.palette;
         let id = record.id.clone();
+        let heading = format!("Received from {}", record.sender);
+        let count = self.model.recent.len();
+        let name = numbered(&heading, index, count);
+        let mut action = |control, label: &'static str| {
+            self.button(control, label, Secondary, true, w, cx)
+                .when(count > 1, |d| d.aria_label(format!("{label} · {name}")))
+        };
         let mut actions = row().flex_wrap();
         if let Some(text) = &record.text {
-            actions = actions.child(self.button(Control::Copy(id.clone()), "Copy", Secondary, true, w, cx));
+            actions = actions.child(action(Control::Copy(id.clone()), "Copy"));
             if model::is_http_url(text.trim()) {
-                actions = actions.child(self.button(Control::Open(id.clone()), "Open", Secondary, true, w, cx));
+                actions = actions.child(action(Control::Open(id.clone()), "Open"));
             }
         } else if !record.paths.is_empty() {
-            actions = actions.child(self.button(Control::Open(id.clone()), "Open in Files", Secondary, true, w, cx));
+            actions = actions.child(action(Control::Open(id.clone()), "Open in Files"));
         }
-        actions = actions.child(self.button(Control::AskAgent(id), "Ask Agent", Secondary, true, w, cx));
-        let heading = format!("Received from {}", record.sender);
+        actions = actions.child(action(Control::AskAgent(id), "Ask Agent"));
         let when = timestamp(record.timestamp, crowbar_ui::time_format::current(cx));
         panel(p, w)
             .id(SharedString::from(format!("receipt-{}", record.id)))
             .role(Role::Group)
-            .aria_label(heading.clone())
+            .aria_label(name)
             .aria_value(format!("{when} · {}", contents(&record)))
             .flex_none()
             .child(section_header(heading, Some(&when), p))
@@ -513,20 +555,24 @@ impl TransferApp {
     fn recent(&mut self, w: &Window, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
         if self.model.recent.is_empty() && self.model.outgoing.is_empty() {
+            let title = "No recent transfers";
+            let hint = "Files and text you receive will appear here.";
             return panel(p, w).flex_none().child(
                 row()
                     .gap_3()
                     .child(p.icon(Icon::Clock, p.muted, 24.).flex_none())
-                    .child(section_header(
-                        "No recent transfers",
-                        Some("Files and text you receive will appear here."),
-                        p,
-                    )),
+                    .child(
+                        section_header(title, Some(hint), p)
+                            .id("empty-recent")
+                            .role(Role::Status)
+                            .aria_label(title)
+                            .aria_value(hint),
+                    ),
             );
         }
         let mut view = stack().gap_3();
-        for record in self.model.recent.clone() {
-            view = view.child(self.receipt(record, w, cx));
+        for (index, record) in self.model.recent.clone().into_iter().enumerate() {
+            view = view.child(self.receipt(index, record, w, cx));
         }
         if !self.model.outgoing.is_empty() {
             view = view.child(section_header("Outgoing", None, p));
@@ -536,11 +582,16 @@ impl TransferApp {
                     SendOutcome::Cancelled => format!("Cancelled send to {}", record.alias),
                     SendOutcome::Failed { message } => format!("Could not send to {} · {message}", record.alias),
                 };
-                view = view.child(panel(p, w).flex_none().child(section_header(
-                    result,
-                    Some(&timestamp(record.timestamp, crowbar_ui::time_format::current(cx))),
-                    p,
-                )));
+                let when = timestamp(record.timestamp, crowbar_ui::time_format::current(cx));
+                view = view.child(
+                    panel(p, w)
+                        .flex_none()
+                        .id(SharedString::from(format!("outgoing-{}", record.id)))
+                        .role(Role::Status)
+                        .aria_label(result.clone())
+                        .aria_value(when.clone())
+                        .child(section_header(result, Some(&when), p)),
+                );
             }
         }
         view
@@ -584,7 +635,13 @@ impl TransferApp {
             p,
         ));
         if self.model.config.trusted_peers.is_empty() {
-            trusted = trusted.child(caption(p, "No trusted devices"));
+            let empty = "No trusted devices";
+            trusted = trusted.child(
+                caption(p, empty)
+                    .id("empty-trusted")
+                    .role(Role::Status)
+                    .aria_label(empty),
+            );
         }
         for peer in self.model.config.trusted_peers.clone() {
             let name = if peer.alias.is_empty() {
@@ -716,8 +773,8 @@ impl Render for TransferApp {
         if let Some(review) = self.review(w, cx) {
             body = body.child(review);
         }
-        for job in self.model.active.clone() {
-            body = body.child(self.progress(job, w, cx));
+        for (index, job) in self.model.active.clone().into_iter().enumerate() {
+            body = body.child(self.progress(index, job, w, cx));
         }
         body = match self.model.page {
             Page::Send => body.child(self.nearby(w, cx)).child(self.compose(w, cx)),

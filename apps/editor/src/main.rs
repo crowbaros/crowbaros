@@ -3,15 +3,18 @@ mod appearance;
 mod document;
 mod files;
 mod spelling;
+#[cfg(test)]
+mod tree_tests;
 use crowbar_fs::FileTarget;
 use crowbar_ui::crowbar_theme::applications::Application;
 use crowbar_ui::{
-    UiPalette, WindowControlFocus, bootstrap_component_app, prompt_bar, titlebar, watch_user_palette, window_controls,
+    ButtonVariant, UiPalette, WindowControlFocus, action_button, bootstrap_component_app, prompt_bar, titlebar,
+    watch_user_palette, window_controls,
 };
 use files::FileWork;
 use gpui::{
-    Action, App, Bounds, Context, Entity, EntityInputHandler, FocusHandle, Focusable, KeyBinding, Subscription, Window,
-    WindowBounds, WindowOptions, actions, div, prelude::*, px, rgb, size,
+    Action, App, Bounds, Context, Entity, EntityInputHandler, FocusHandle, Focusable, KeyBinding, Role, ScrollHandle,
+    Subscription, Window, WindowBounds, WindowOptions, actions, div, prelude::*, px, rgb, size,
 };
 use gpui_component::{
     Root, Rope, RopeExt,
@@ -37,6 +40,7 @@ actions!(
         Preview,
         LineNumbers,
         SoftWrap,
+        CycleDiscard,
         Dismiss,
         Confirm
     ]
@@ -59,9 +63,17 @@ impl Tab {
     }
 
     fn name(&self) -> String {
-        self.path()
-            .and_then(Path::file_name)
-            .map_or_else(|| "Untitled".into(), |name| name.to_string_lossy().into_owned())
+        self.path().and_then(Path::file_name).map_or_else(
+            || "Untitled".into(),
+            |name| {
+                let name = name.to_string_lossy();
+                if name.trim().is_empty() {
+                    "File with a blank name".into()
+                } else {
+                    name.into_owned()
+                }
+            },
+        )
     }
 
     fn dirty(&self, cx: &App) -> bool {
@@ -94,13 +106,16 @@ impl Prompt {
 struct Editor {
     tabs: Vec<Tab>,
     active: usize,
+    tab_scroll: ScrollHandle,
     prompt: Option<Prompt>,
     working: Option<FileWork>,
     field: Entity<InputState>,
     focus: FocusHandle,
+    cancel_discard: FocusHandle,
+    confirm_discard: FocusHandle,
     window_controls_focus: WindowControlFocus,
     message: String,
-    saved_notice: Option<String>,
+    notice: Option<String>,
     palette: UiPalette,
     numbers: bool,
     wrap: bool,
@@ -120,13 +135,16 @@ impl Editor {
         let mut this = Self {
             tabs: Vec::new(),
             active: 0,
+            tab_scroll: ScrollHandle::new(),
             prompt: None,
             working: None,
             field,
             focus: cx.focus_handle(),
+            cancel_discard: cx.focus_handle().tab_stop(true),
+            confirm_discard: cx.focus_handle().tab_stop(true),
             window_controls_focus: WindowControlFocus::new(cx),
             message: String::new(),
-            saved_notice: None,
+            notice: None,
             palette,
             numbers: true,
             wrap: true,
@@ -205,7 +223,7 @@ impl Editor {
                     tab.idle = None;
                 }
                 if s.working.is_none() && s.tab().buffer == changed {
-                    s.saved_notice = None;
+                    s.notice = None;
                 }
                 cx.notify();
             }
@@ -224,7 +242,8 @@ impl Editor {
     }
     fn select(&mut self, index: usize, w: &mut Window, cx: &mut Context<Self>) {
         self.active = index;
-        self.saved_notice = None;
+        self.tab_scroll.scroll_to_item(index);
+        self.notice = None;
         if self.working.is_none() {
             self.message.clear();
         }
@@ -236,7 +255,7 @@ impl Editor {
     fn ask(&mut self, prompt: Prompt, w: &mut Window, cx: &mut Context<Self>) {
         self.leave_word(cx);
         if prompt.confirmation() {
-            self.focus.focus(w, cx);
+            self.cancel_discard.focus(w, cx);
         } else {
             self.field.update(cx, |input, cx| {
                 input.set_value("", w, cx);
@@ -244,7 +263,7 @@ impl Editor {
             });
         }
         self.prompt = Some(prompt);
-        self.saved_notice = None;
+        self.notice = None;
         self.message.clear();
         cx.notify();
     }
@@ -301,6 +320,8 @@ impl Editor {
                         input.set_cursor_position(Position::new(line - 1, 0), w, cx);
                     });
                     self.prompt = None;
+                    self.message.clear();
+                    self.focus_buffer(w, cx);
                 } else {
                     self.message = format!("Enter a line from 1 to {count}");
                 }
@@ -316,10 +337,14 @@ impl Editor {
                     let Some(range) = document::next_match(&text, &query, input.cursor()) else {
                         return false;
                     };
+                    input.set_disabled(false, cx);
                     input.replace_text_in_range(Some(range), &value, w, cx);
                     true
                 });
-                self.message = if found { "Replaced one match" } else { "No match" }.into();
+                cx.defer_in(w, move |s, _, cx| {
+                    s.notice = Some(if found { "Replaced one match" } else { "No match" }.into());
+                    cx.notify();
+                });
                 self.prompt = None;
                 self.focus_buffer(w, cx);
             }
@@ -328,20 +353,24 @@ impl Editor {
     }
 }
 
-fn control(label: &'static str, action: impl Action, p: UiPalette) -> gpui::Stateful<gpui::Div> {
+fn control(label: &'static str, action: impl Action, enabled: bool, p: UiPalette) -> gpui::Stateful<gpui::Div> {
     div()
         .id(label)
-        .role(gpui::Role::Button)
+        .role(Role::Button)
         .aria_label(label)
+        .aria_disabled(!enabled)
         .h(p.grow(29.))
         .px(px(12.))
         .flex()
         .items_center()
         .rounded_md()
-        .cursor_pointer()
         .text_size(p.interface.px(13.))
-        .hover(move |style| style.bg(rgb(p.surface_elevated)))
-        .on_click(move |_, w, cx| w.dispatch_action(action.boxed_clone(), cx))
+        .when(enabled, |button| {
+            button
+                .cursor_pointer()
+                .hover(move |style| style.bg(rgb(p.surface_elevated)))
+                .on_click(move |_, w, cx| w.dispatch_action(action.boxed_clone(), cx))
+        })
         .child(label)
 }
 
@@ -385,6 +414,7 @@ impl Render for Editor {
             .on_action(cx.listener(|s, _: &GoTo, w, cx| s.ask(Prompt::Line, w, cx)))
             .on_action(cx.listener(|s, _: &Preview, w, cx| {
                 s.tabs[s.active].preview = !s.tab().preview;
+                s.notice = None;
                 s.start_spelling(cx);
                 s.focus_buffer(w, cx);
                 cx.notify();
@@ -421,8 +451,13 @@ impl Render for Editor {
                 .focus(&self.window_controls_focus),
                 p,
             ));
+        let enabled = self.working.is_none();
+        let can_select = enabled && self.prompt.is_none();
         let mut tabs = div()
             .id("tabs")
+            .role(Role::TabList)
+            .aria_label("Documents")
+            .track_scroll(&self.tab_scroll)
             .flex()
             .overflow_x_scroll()
             .flex_shrink_0()
@@ -430,22 +465,30 @@ impl Render for Editor {
             .border_b_1()
             .border_color(rgb(p.line));
         for (i, t) in self.tabs.iter().enumerate() {
-            let label = format!("{}{}", t.name(), if t.dirty(cx) { " •" } else { "" });
+            let dirty = t.dirty(cx);
+            let name = t.name();
+            let label = format!("{name}{}", if dirty { " •" } else { "" });
             tabs = tabs.child(
                 div()
                     .id(("tab", i))
+                    .role(Role::Tab)
+                    .aria_label(format!(
+                        "{name} · Tab {}{}",
+                        i + 1,
+                        if dirty { " · Unsaved changes" } else { "" }
+                    ))
+                    .aria_selected(i == self.active)
+                    .aria_disabled(!can_select)
                     .flex_shrink_0()
                     .px(px(16.))
                     .py(px(8.))
-                    .cursor_pointer()
                     .when(i == self.active, |d| {
                         d.border_b_2().border_color(rgb(p.focus)).bg(rgb(p.canvas))
                     })
-                    .on_click(cx.listener(move |s, _, w, cx| {
-                        if s.prompt.is_none() && s.working.is_none() {
-                            s.select(i, w, cx);
-                        }
-                    }))
+                    .when(can_select, |tab| {
+                        tab.cursor_pointer()
+                            .on_click(cx.listener(move |s, _, w, cx| s.select(i, w, cx)))
+                    })
                     .child(label),
             );
         }
@@ -460,12 +503,17 @@ impl Render for Editor {
                     .py(px(4.))
                     .bg(rgb(p.surface))
                     .relative()
-                    .child(control("New", New, p))
-                    .child(control("Open", Open, p))
-                    .child(control("Save", Save, p))
-                    .child(control("Save as", SaveAs, p))
-                    .child(control(if self.tab().preview { "Edit" } else { "Preview" }, Preview, p))
-                    .child(control("Ask Agent", AskAgent, p).aria_keyshortcuts("Control+Shift+A"))
+                    .child(control("New", New, enabled, p))
+                    .child(control("Open", Open, enabled, p))
+                    .child(control("Save", Save, enabled, p))
+                    .child(control("Save as", SaveAs, enabled, p))
+                    .child(control(
+                        if self.tab().preview { "Edit" } else { "Preview" },
+                        Preview,
+                        enabled,
+                        p,
+                    ))
+                    .child(control("Ask Agent", AskAgent, enabled, p).aria_keyshortcuts("Control+Shift+A"))
                     .when(self.working.is_some(), |d| {
                         d.opacity(0.5).child(div().absolute().inset_0().occlude())
                     }),
@@ -473,15 +521,51 @@ impl Render for Editor {
         }
         view = view.child(tabs);
         if let Some(prompt) = &self.prompt {
-            let mut bar = prompt_bar(prompt.label(), p);
+            let mut bar = prompt_bar(prompt.label(), p).id("editor-prompt");
             if prompt.confirmation() {
                 bar = bar
+                    .role(Role::AlertDialog)
+                    .key_context("EditorDiscard")
+                    .on_action(cx.listener(|s, _: &CycleDiscard, w, cx| {
+                        if s.cancel_discard.is_focused(w) {
+                            s.confirm_discard.focus(w, cx);
+                        } else {
+                            s.cancel_discard.focus(w, cx);
+                        }
+                    }))
+                    .aria_label(format!(
+                        "{} · {} · Tab {}",
+                        prompt.label(),
+                        self.tab().name(),
+                        self.active + 1
+                    ))
+                    .flex_wrap()
                     .child(self.tab().name())
-                    .child(control("Cancel", Dismiss, p))
-                    .child(control("Discard", Confirm, p));
+                    .child(action_button(
+                        "cancel-discard",
+                        &self.cancel_discard,
+                        "Cancel",
+                        p,
+                        w,
+                        ButtonVariant::Secondary,
+                        true,
+                        |w, cx| w.dispatch_action(Box::new(Dismiss), cx),
+                    ))
+                    .child(action_button(
+                        "confirm-discard",
+                        &self.confirm_discard,
+                        "Discard",
+                        p,
+                        w,
+                        ButtonVariant::Danger,
+                        true,
+                        |w, cx| w.dispatch_action(Box::new(Confirm), cx),
+                    ));
             } else {
                 bar = bar
-                    .child(crowbar_ui::component_input(&self.field, w, cx))
+                    .role(Role::Dialog)
+                    .aria_label(prompt.label())
+                    .child(crowbar_ui::component_input(&self.field, w, cx).aria_label(prompt.label()))
                     .child("Enter · Esc");
             }
             view = view.child(bar);
@@ -490,11 +574,13 @@ impl Render for Editor {
         w.set_window_title(&format!("{} — Editor", t.name()));
         let body = if t.preview {
             TextView::markdown("preview", t.buffer.read(cx).value())
+                .aria_label(format!("Markdown preview · {}", t.name()))
                 .scrollable(true)
                 .into_any_element()
         } else {
             // Combines with the outer 12px padding for a 24px left band inset.
             gpui_component::input::Editor::new(&t.buffer)
+                .disabled(self.prompt.is_some())
                 .aria_label(t.name())
                 .h_full()
                 .font(p.mono.font())
@@ -507,7 +593,7 @@ impl Render for Editor {
         };
         let status = if !self.message.is_empty() {
             self.message.clone()
-        } else if let Some(saved) = &self.saved_notice {
+        } else if let Some(saved) = &self.notice {
             saved.clone()
         } else if t.preview {
             "Markdown preview · Ctrl+Shift+P to edit".into()
@@ -529,6 +615,13 @@ impl Render for Editor {
             .children(self.spelling_overlay(w, cx))
             .child(
                 div()
+                    .id("editor-status")
+                    .role(if !self.message.is_empty() && enabled {
+                        Role::Alert
+                    } else {
+                        Role::Status
+                    })
+                    .aria_label(status.clone())
                     .flex_shrink_0()
                     .px(px(16.))
                     .py(px(4.))
@@ -566,6 +659,8 @@ fn init(cx: &mut App) {
         KeyBinding::new("escape", Dismiss, Some("EditorPrompt > Input")),
         KeyBinding::new("escape", Dismiss, Some("EditorPrompt")),
         KeyBinding::new("ctrl-enter", Confirm, Some("EditorPrompt")),
+        KeyBinding::new("tab", CycleDiscard, Some("EditorDiscard")),
+        KeyBinding::new("shift-tab", CycleDiscard, Some("EditorDiscard")),
     ]);
 }
 
@@ -759,7 +854,7 @@ mod tests {
             let e = editor.read(cx);
             assert!(e.tab().dirty(cx));
             assert_eq!(e.tab().buffer.read(cx).value().as_str(), "ab");
-            assert!(e.saved_notice.as_deref().unwrap().contains("unsaved"));
+            assert!(e.notice.as_deref().unwrap().contains("unsaved"));
         });
         cx.simulate_keystrokes("ctrl-s");
         cx.run_until_parked();
@@ -768,12 +863,12 @@ mod tests {
         cx.update(|_, cx| {
             let e = editor.read(cx);
             assert!(e.tab().dirty(cx));
-            assert!(e.saved_notice.is_none());
+            assert!(e.notice.is_none());
         });
         cx.simulate_keystrokes("ctrl-s");
         cx.run_until_parked();
         cx.simulate_keystrokes("ctrl-n");
-        cx.update(|_, cx| assert!(editor.read(cx).saved_notice.is_none()));
+        cx.update(|_, cx| assert!(editor.read(cx).notice.is_none()));
     }
 
     #[gpui::test]

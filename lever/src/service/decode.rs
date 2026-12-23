@@ -265,6 +265,7 @@ pub(super) fn writes_settings(request: &ClientRequest) -> bool {
         | ClientRequest::AnswerShare { .. }
         | ClientRequest::Unqueue { .. }
         | ClientRequest::Archive { .. }
+        | ClientRequest::FinishThread { .. }
         | ClientRequest::Delete { .. }
         | ClientRequest::Rename { .. }
         | ClientRequest::RegenerateTitle { .. }
@@ -274,6 +275,9 @@ pub(super) fn writes_settings(request: &ClientRequest) -> bool {
         | ClientRequest::ListProjects(_)
         | ClientRequest::UpdateProject(_)
         | ClientRequest::RemoveProject { .. }
+        | ClientRequest::PreviewProjectArchive { .. }
+        | ClientRequest::ArchiveProject { .. }
+        | ClientRequest::RestoreProject { .. }
         | ClientRequest::RunProjectScript(_)
         | ClientRequest::CancelProjectScript(_)
         | ClientRequest::Projects { .. }
@@ -291,6 +295,7 @@ pub(super) fn writes_settings(request: &ClientRequest) -> bool {
         | ClientRequest::LaunchThread(_)
         | ClientRequest::Review(_)
         | ClientRequest::Research(_)
+        | ClientRequest::Desktop(_)
         | ClientRequest::ReviewTargets { .. }
         | ClientRequest::Models { .. }
         | ClientRequest::SetModel { .. }
@@ -452,7 +457,21 @@ pub(super) fn research_fields(value: &Value) -> bool {
 pub(super) fn validate_review(review: &crate::store::ReviewGroup) -> Result<(), RequestOutcome> {
     let valid = |s: &str, max: usize| !s.trim().is_empty() && s.len() <= max && !s.contains(char::is_control);
     let text = |s: &str, max: usize| !s.trim().is_empty() && s.len() <= max && !s.contains('\0');
-    if let Some(research) = &review.research {
+    if matches!(review.assignment, crate::store::AssignmentKind::Desktop) && review.assignments.len() != 1 {
+        return Err(error_outcome(
+            ErrorCode::InvalidRequest,
+            "Give one desktop task in a fresh child thread.",
+        ));
+    }
+    if matches!(review.assignment, crate::store::AssignmentKind::Desktop)
+        && review.assignments.iter().any(|a| a.tools.is_some())
+    {
+        return Err(error_outcome(
+            ErrorCode::InvalidRequest,
+            "Omit tools for a desktop task. Its commands stay read-only.",
+        ));
+    }
+    if let Some(research) = review.research() {
         if (review.assignments.len() != 1 && (!research.collaborate || research.reuse_child.is_some()))
             || (research.inherit && (!research.collaborate || research.context.is_some()))
             || research
@@ -865,6 +884,17 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
             thread: listed_thread(value)?,
             archived: value.get("archived").and_then(Value::as_bool),
         },
+        "finish-thread" => {
+            let thread = listed_thread(value)?;
+            let (Some(turns), Some(finished)) = (value["turns"].as_u64(), value["finished"].as_bool()) else {
+                return refused("Check the thread’s turn count and finished state.");
+            };
+            ClientRequest::FinishThread {
+                thread,
+                turns,
+                finished,
+            }
+        }
         "delete" => ClientRequest::Delete {
             thread: listed_thread(value)?,
         },
@@ -935,6 +965,9 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
         "projects"
         | "open-project"
         | "remove-project"
+        | "preview-project-archive"
+        | "archive-project"
+        | "restore-project"
         | "add-project-folder"
         | "choose-project"
         | "move-to-project"
@@ -1004,6 +1037,13 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
                 return refused("Use only supported launch fields and a single destination.");
             };
             ClientRequest::LaunchThread(launch)
+        }
+        "desktop" => {
+            let Ok(ClientRequest::Desktop(task)) = serde_json::from_value(value.clone()) else {
+                return refused("Specify a parent thread and turn, key, harness, Model, effort and desktop brief.");
+            };
+            validate_review(&crate::store::ReviewGroup::desktop(task.clone())).map_err(Box::new)?;
+            ClientRequest::Desktop(task)
         }
         "review" => {
             let Ok(ClientRequest::Review(review)) = serde_json::from_value(value.clone()) else {
@@ -1858,6 +1898,25 @@ mod tests {
             ClientRequest::RemoveProject {
                 project: "p-book".into(),
             },
+            ClientRequest::FinishThread {
+                thread: thread(),
+                turns: 1,
+                finished: true,
+            },
+            ClientRequest::PreviewProjectArchive {
+                project: "p-book".into(),
+                request: some("preview-1"),
+            },
+            ClientRequest::ArchiveProject {
+                project: "p-book".into(),
+                revision: "one".into(),
+                request: some("archive-1"),
+            },
+            ClientRequest::RestoreProject {
+                project: "p-book".into(),
+                archive: "one".into(),
+                request: some("restore-1"),
+            },
             ClientRequest::ListProjects(Default::default()),
             ClientRequest::RunProjectScript(crowbar_protocol::lever::RunProjectScript {
                 project: "p-book".into(),
@@ -2007,6 +2066,18 @@ mod tests {
                 brief: "Read the change.".into(),
                 done_when: some("Identify the cause."),
                 stop_when: None,
+            }),
+            ClientRequest::Desktop(crowbar_protocol::lever::ReviewRequest {
+                tools: None,
+                thread: thread(),
+                turn: 3,
+                key: "workspace".into(),
+                instance: "work".into(),
+                model: "chosen".into(),
+                effort: "high".into(),
+                brief: "Open Calculator.".into(),
+                done_when: None,
+                stop_when: some("Stop when someone takes over."),
             }),
             ClientRequest::Research(crowbar_protocol::lever::ResearchRequest {
                 tools: None,
@@ -2340,12 +2411,12 @@ mod tests {
 
     #[test]
     fn assignment_conditions_must_fit_alongside_the_formatted_brief_and_context() {
-        for op in ["review", "research"] {
+        for op in ["review", "research", "desktop"] {
             let mut frame = json!({
                 "op":op,"thread":"parent","turn":1,"key":"one","instance":"work","model":"example",
                 "effort":"high","brief":"x".repeat(64 * 1024)
             });
-            assert!(request(op, &frame).is_ok());
+            assert_eq!(request(op, &frame).is_ok(), op != "desktop");
             frame["done_when"] = json!("Check both files.");
             assert!(request(op, &frame).is_err());
             frame["brief"] = json!("Verify the count.");
@@ -2356,6 +2427,7 @@ mod tests {
             let group: crate::store::ReviewGroup = match request(op, &frame).ok().unwrap() {
                 ClientRequest::Review(review) => review.into(),
                 ClientRequest::Research(research) => research.into(),
+                ClientRequest::Desktop(task) => crate::store::ReviewGroup::desktop(task),
                 _ => unreachable!(),
             };
             let [assignment] = group.assignments.as_slice() else {

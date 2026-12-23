@@ -139,6 +139,7 @@ fn a_project_match_names_each_folder_and_never_opens_a_replacement(cx: &mut Test
     use crowbar_protocol::lever::{DirectoryIdentity, ProjectSummary};
     let (model, handle, mut win) = opened(cx);
     let mut project = ProjectSummary {
+        archive: None,
         id: "maps".into(),
         name: "Atlas".into(),
         primary: "/work/Atlas".into(),
@@ -1595,6 +1596,7 @@ fn named_actions_review_the_project_folder_and_command_before_a_revision_bound_r
             vec![],
             ["one", "two"]
                 .map(|id| ProjectSummary {
+                    archive: None,
                     id: id.into(),
                     name: "Book".into(),
                     primary: "/work/book".into(),

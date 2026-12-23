@@ -209,6 +209,10 @@ jobs:
     if: needs.changes.outputs.rust_packages != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: ${{ fromJSON(contains(format(' {0} ', needs.changes.outputs.rust_packages), ' crowbar-lever ') && '["Crates", "Lever"]' || '["Crates"]') }}
     outputs:
       cache-key: ${{ steps.cache.outputs.cache-primary-key }}
     env:
@@ -291,6 +295,7 @@ jobs:
           fi
 
       - name: Lint
+        if: matrix.suite == 'Crates'
         env:
           AFFECTED: ${{ steps.selection.outputs.packages }}
         run: |
@@ -302,28 +307,36 @@ jobs:
           cargo clippy --locked "${args[@]}" -- -D warnings
 
       - name: Install FFmpeg
-        if: contains(steps.selection.outputs.packages, 'crowbar-recorder')
+        if: matrix.suite == 'Crates' && contains(steps.selection.outputs.packages, 'crowbar-recorder')
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends ffmpeg
 
       - name: Test
+        if: matrix.suite == 'Crates'
         env:
           AFFECTED: ${{ steps.selection.outputs.packages }}
         run: |
           read -ra packages <<< "$AFFECTED"
           args=()
           for p in "${packages[@]}"; do
-            if [[ "$p" == crowbar-lever ]]; then export RUST_TEST_THREADS=8; fi
-            if [[ "$p" != xtask ]]; then args+=(-p "$p"); fi
+            if [[ "$p" != xtask && "$p" != crowbar-lever ]]; then args+=(-p "$p"); fi
           done
           if (( ${#args[@]} )); then
             set -o pipefail
             cargo test --locked --all-features "${args[@]}" 2>&1 | python3 -u .github/workflows/suite_times.py "Rust"
           fi
 
+      - name: Test Lever
+        if: matrix.suite == 'Lever'
+        env:
+          RUST_TEST_THREADS: "8"
+        run: |
+          set -o pipefail
+          cargo test --locked --all-features -p crowbar-lever 2>&1 | python3 -u .github/workflows/suite_times.py "Lever"
+
       - name: Prepare the Rust cache
-        if: github.event_name != 'pull_request' && steps.selection.outputs.save == 'true'
+        if: matrix.suite == 'Crates' && github.event_name != 'pull_request' && steps.selection.outputs.save == 'true'
         run: |
           cargo clippy --locked --all-targets --all-features -p crowbar-lever -- -D warnings
           cargo clippy --locked -p crowbar-lever -- -D warnings
@@ -332,7 +345,7 @@ jobs:
           echo "$GITHUB_WORKSPACE/.github/workflows/cache" >> "$GITHUB_PATH"
 
       - name: Save Cargo cache
-        if: github.event_name != 'pull_request' && steps.selection.outputs.save == 'true'
+        if: matrix.suite == 'Crates' && github.event_name != 'pull_request' && steps.selection.outputs.save == 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -349,6 +362,10 @@ jobs:
     if: needs.changes.outputs.interface_packages != '' || needs.changes.outputs.saved_appearance == 'true' || needs.changes.outputs.spelling_desktop == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: ${{ fromJSON((github.event_name != 'pull_request' || contains(format(' {0} ', needs.changes.outputs.interface_packages), ' crowbaros-viewer ')) && '["Apps", "Viewer"]' || '["Apps"]') }}
     outputs:
       cache-key: ${{ steps.cache.outputs.cache-primary-key }}
     env:
@@ -436,11 +453,11 @@ jobs:
           echo "Files changed since $built: $(tr -cd '\0' < "$changed" | wc -c)"
 
       - name: Clear incompatible Interface builds
-        if: github.event_name != 'pull_request' && steps.cache.outputs.cache-hit != 'true' && steps.cache.outputs.cache-matched-key != '' && steps.align.outputs.reuse != 'true'
+        if: matrix.suite == 'Apps' && github.event_name != 'pull_request' && steps.cache.outputs.cache-hit != 'true' && steps.cache.outputs.cache-matched-key != '' && steps.align.outputs.reuse != 'true'
         run: cargo clean --workspace --locked
 
       - name: Lint
-        if: needs.changes.outputs.interface_packages != '' || github.event_name != 'pull_request'
+        if: matrix.suite == 'Apps' && (needs.changes.outputs.interface_packages != '' || github.event_name != 'pull_request')
         run: |
           read -ra packages <<< "$INTERFACE_PACKAGES_ALL"
           args=()
@@ -450,7 +467,7 @@ jobs:
           cargo clippy --locked "${args[@]}" -- -D warnings
 
       - name: Test Interface
-        if: needs.changes.outputs.interface_packages != '' || github.event_name != 'pull_request'
+        if: matrix.suite == 'Apps' && (needs.changes.outputs.interface_packages != '' || github.event_name != 'pull_request')
         env:
           EVENT: ${{ github.event_name }}
           AFFECTED: ${{ needs.changes.outputs.interface_packages }}
@@ -458,26 +475,42 @@ jobs:
           read -ra packages <<< "$INTERFACE_PACKAGES_ALL"
           args=()
           for p in "${packages[@]}"; do args+=(-p "$p"); done
-          targets=()
-          if [[ "$EVENT" == pull_request ]]; then
-            binaries=$(cargo metadata --locked --no-deps --format-version 1 | jq -r '
-              .packages[] | select(.targets | length == 1)
-              | select(.targets[0].kind == ["bin"] and .targets[0].test and .targets[0].name == .name)
-              | .name')
-            read -ra selected <<< "$AFFECTED"
-            for p in "${selected[@]}"; do
-              if ! grep -Fxq -- "$p" <<< "$binaries"; then
-                targets=()
-                break
-              fi
-              targets+=(--bin "$p")
-            done
+          if [[ "$EVENT" == pull_request ]]; then tested=$AFFECTED; else tested=$INTERFACE_PACKAGES_ALL; fi
+          found=$(cargo metadata --locked --no-deps --format-version 1 | jq -r --arg tested "$tested" '
+            ($tested | split(" ")) as $tested
+            | [.packages[] | select(.name != "crowbaros-viewer" and IN(.name; $tested[])) | .targets[] | select(.test)
+               | if IN(.kind[0]; "bin", "test", "example") then ["--" + .kind[0], .name] else ["--lib"] end]
+            | unique[][]')
+          if [ -z "$found" ]; then
+            echo "Only Viewer changed, and its suite runs apart."
+            exit 0
           fi
+          mapfile -t targets <<< "$found"
           set -o pipefail
           cargo test --locked --all-features "${args[@]}" "${targets[@]}" 2>&1 | python3 -u .github/workflows/suite_times.py "Interface"
 
+      - name: Install nextest
+        if: matrix.suite == 'Viewer'
+        run: |
+          archive="$RUNNER_TEMP/nextest.tar.gz"
+          curl -fsSL --retry 3 https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-0.9.154/cargo-nextest-0.9.154-x86_64-unknown-linux-gnu.tar.gz -o "$archive"
+          echo "4168dffaa1d41dd9490c7027e4f59fe654d0a139cebcc96bf418d42c7c4b0e31  $archive" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/bin"
+          tar -xzf "$archive" -C "$RUNNER_TEMP/bin" cargo-nextest
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      - name: Test Viewer
+        if: matrix.suite == 'Viewer'
+        run: |
+          read -ra packages <<< "$INTERFACE_PACKAGES_ALL"
+          args=()
+          for p in "${packages[@]}"; do args+=(-p "$p"); done
+          cargo nextest run --locked --all-features "${args[@]}" --bin crowbaros-viewer \
+            --no-fail-fast --status-level fail --final-status-level slow
+
       # Four apps document a build with no GPUI for testing their logic alone; run it so it cannot rot.
       - name: Test the apps that build without GPUI
+        if: matrix.suite == 'Apps'
         env:
           AFFECTED: ${{ needs.changes.outputs.interface_packages }}
           HEADLESS_PACKAGES: "crowbaros-calc crowbaros-monitor crowbaros-software crowbaros-theme-studio"
@@ -500,25 +533,29 @@ jobs:
           fi
 
       - name: Check saved appearance
-        if: needs.changes.outputs.saved_appearance == 'true'
+        if: matrix.suite == 'Apps' && needs.changes.outputs.saved_appearance == 'true'
         run: |
           read -ra packages <<< "$INTERFACE_PACKAGES_ALL"
           python3 libs/crowbar-theme/tests/fixtures/saved-appearance/journey.py --interface-packages "${packages[@]}"
 
       - name: Check desktop spelling
-        if: needs.changes.outputs.spelling_desktop == 'true'
+        if: matrix.suite == 'Apps' && needs.changes.outputs.spelling_desktop == 'true'
         run: |
           read -ra packages <<< "$INTERFACE_PACKAGES_ALL"
           python3 libs/crowbar-spelling/tests/fixtures/desktop.py --interface-packages "${packages[@]}"
 
       - name: Prepare the Interface cache
-        if: github.event_name != 'pull_request' && steps.cache.outputs.cache-hit != 'true'
+        if: matrix.suite == 'Apps' && github.event_name != 'pull_request' && steps.cache.outputs.cache-hit != 'true'
         run: |
+          read -ra packages <<< "$INTERFACE_PACKAGES_ALL"
+          args=()
+          for p in "${packages[@]}"; do args+=(-p "$p"); done
+          cargo test --locked --all-features "${args[@]}" --bin crowbaros-viewer --no-run
           git rev-parse HEAD > target/.ci-built-sha
           echo "$GITHUB_WORKSPACE/.github/workflows/cache" >> "$GITHUB_PATH"
 
       - name: Save Cargo cache
-        if: github.event_name != 'pull_request' && steps.cache.outputs.cache-hit != 'true'
+        if: matrix.suite == 'Apps' && github.event_name != 'pull_request' && steps.cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -800,20 +837,23 @@ jobs:
           RUST_KEY: ${{ needs.rust.result == 'success' && needs.rust.outputs.cache-key || '' }}
           INTERFACE_KEY: ${{ needs.shell.result == 'success' && needs.shell.outputs.cache-key || '' }}
         run: |
+          tip=$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq .object.sha) || tip=
+          replaced='.createdAt < $kept'
+          if [ "$tip" = "$GITHUB_SHA" ]; then
+            replaced=true
+          else
+            echo "Main has moved on, so builds newer than this run's stay."
+          fi
           old=
           for kept in "base-root- $ROOT_KEY" "base-packages- $PACKAGES_KEY" "base-build- $BUILD_KEY" \
                       "ci-rust- $RUST_KEY" "ci-interface- $INTERFACE_KEY"; do
             kind=${kept%% *}
             key=${kept#* }
             case $key in "$kind"?*) ;; *) echo "No $kind key to keep, so none is deleted."; continue ;; esac
-            old="$old $(gh cache list --ref refs/heads/main --key "$kind" --limit 100 --json id,key \
-              --jq "if any(.[]; .key == \"$key\") then .[] | select(.key != \"$key\") | .id else empty end")"
+            old="$old $(gh cache list --ref refs/heads/main --key "$kind" --limit 100 --json id,key,createdAt \
+              --jq "(.[] | select(.key == \"$key\") | .createdAt) as \$kept
+                    | .[] | select(.key != \"$key\") | select($replaced) | .id")"
           done
-          tip=$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq .object.sha) || tip=
-          if [ "$tip" != "$GITHUB_SHA" ]; then
-            echo "A later boot of main will prune the caches."
-            exit 0
-          fi
           for id in $old; do
             gh cache delete "$id" || echo "Cache $id was not deleted."
           done
