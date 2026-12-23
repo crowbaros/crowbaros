@@ -1997,8 +1997,6 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
- "zbus 5.19.0",
- "zvariant",
 ]
 
 [[package]]
