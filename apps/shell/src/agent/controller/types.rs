@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: MIT
 mod drafts;
 mod navigation;
+mod notes;
 
 pub(crate) use drafts::{DraftArchive, RecheckDraft, Submission};
 pub(super) use navigation::ProjectOrder;
 pub(crate) use navigation::{DrawerHistory, Selection};
+pub(crate) use notes::NoteAction;
 
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
@@ -235,7 +237,7 @@ pub(crate) enum ThreadAction {
     RecentProjects,
     RemoveProject(String),
     UpdateProject(Box<crowbar_protocol::lever::UpdateProject>),
-    Note(super::NoteAction),
+    Note(NoteAction),
     FindDestination {
         new_thread: bool,
     },

@@ -1,4 +1,4 @@
-use super::super::super::notes::{Fields, chip, fields, line, source_name};
+use super::super::super::notes::{Fields, chip, fields, line};
 use super::*;
 use crate::agent::controller::{NoteAction, NoteConflict, NotesPanel};
 use crate::drawer::focus::reveal_chosen_row;
@@ -64,7 +64,7 @@ fn source(
     let id = format!("note-source:{}", kept.id);
     let opens =
         state.connected() && !state.is_busy() || !matches!(NoteSource::parse(&from), Some(NoteSource::Passage(..)));
-    let link = relation(&id, source_name(&from, state.threads()), opens, p).child(surface.visible_control(id));
+    let link = relation(&id, surface.note_source_name(&from, cx), opens, p).child(surface.visible_control(id));
     let project = project.to_owned();
     Some(
         div()
@@ -92,7 +92,7 @@ fn row(
     let state = &controller.state;
     let about = about(kept, agent::unix_now());
     let id = kept.id.clone();
-    let enabled = state.connected() && !controller.project.saving;
+    let enabled = state.connected();
     let button = |what: &str, label: &'static str, action, cx: &mut Context<AgentSurface>| {
         let control = format!("note-{what}:{}", kept.id);
         surface
@@ -223,7 +223,7 @@ fn list(
     window: &mut Window,
     cx: &mut Context<AgentSurface>,
 ) -> Vec<AnyElement> {
-    let ready = controller.state.connected() && !controller.project.saving;
+    let ready = controller.state.connected();
     let kept = notes.found.as_ref().map(|found| found.total);
     let search = project_field(
         &surface.frame,
@@ -249,7 +249,7 @@ fn list(
     let shown = notes.notes();
     match kept {
         None if controller.state.connected() => {
-            parts.push(says("notes-loading", "Reading notes…".into(), p).into_any_element())
+            parts.push(says("notes-loading", "Reading notes…".into(), p).into_any_element());
         }
         None => parts.push(says("notes-loading", "Reconnecting to Lever…".into(), p).into_any_element()),
         Some(0) => parts.push(says("notes-empty", EMPTY.into(), p).into_any_element()),
@@ -379,14 +379,13 @@ pub(super) fn panel(
     let Some(edit) = &notes.editing else {
         return list(surface, controller, notes, p, window, cx);
     };
-    let saving = controller.project.saving;
+    let saving = notes.saving;
     let ready = controller.state.connected() && !saving && edit.draft.clone().checked().is_ok();
     let parts = Fields {
         form: surface.note_form(),
         scope: "note",
         fill: p.elevated(),
         scroll: surface.project_review_scroll(),
-        threads: controller.state.threads(),
         shortened: edit.shortened && edit.draft.text.len() > 3 * 1024,
     };
     let body = div()

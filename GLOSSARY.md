@@ -166,7 +166,7 @@ A named set of roles and the choices of harness and Model for them, kept for reu
 A named place for work with the Agent. It has a primary folder and can include other folders. A thread belongs to one project or none. A project can have many threads and lasts even when it has none.
 
 **Project notes**:
-Facts, decisions, questions and sources the person keeps for work across a project's threads. They are available to consult. Project instructions are the directions the person wants followed.
+Facts, decisions, questions and sources the person keeps for work across a project's threads. They are available to consult, and the Agent can suggest one for the person to keep. Project instructions are the directions the person wants followed.
 
 **Project action**:
 A named operation such as **Build PDF** or **Run tests**. The person can define it or ask the Agent to prepare it. Lever keeps the command and the project folder it runs in. The person can trust an exact setup command for a particular copy.

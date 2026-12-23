@@ -945,6 +945,23 @@ impl AgentSurface {
         self.scroll.decision.as_mut()?.note.as_mut()
     }
 
+    fn note_source_name(&self, source: &str, cx: &App) -> String {
+        notes::source_name(source, self.model.read(cx).agent.state().threads())
+    }
+
+    fn can_keep_selection(&self, cx: &App) -> bool {
+        let agent = &self.model.read(cx).agent;
+        agent.can_open_project_panel() && agent::controller::notes_project(agent.state(), agent.project()).is_some()
+    }
+
+    fn selected_passage(&self, cx: &App) -> Option<(String, Option<String>)> {
+        let selected = self.selection_quote(self.model.read(cx).agent.state())?;
+        let source = selected
+            .place
+            .and_then(|place| crowbar_protocol::lever::message_link(&place.thread, place.point?));
+        Some((selected.extracted.markdown, source))
+    }
+
     fn note_form(&self) -> &notes::NoteForm {
         &self.project_folder_input.note
     }
@@ -1634,7 +1651,7 @@ impl AgentSurface {
                 self.project_folder_input.review_scroll.set_offset(Point::default());
                 let project = self.model.read(cx).agent.project();
                 let hint = project_search_hint(project);
-                let typed = project.notes().map(|notes| notes.search.clone()).unwrap_or_default();
+                let typed = project.notes().map_or_default(|notes| notes.search.clone());
                 self.project_step = if project.notes().is_some() {
                     ProjectStep::Notes
                 } else if project.browse_open {

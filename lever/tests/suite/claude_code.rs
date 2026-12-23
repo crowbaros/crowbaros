@@ -2607,6 +2607,89 @@ fn claude_lets_only_the_parent_ask_for_a_thread_and_reads_the_one_the_person_cho
 }
 
 #[test]
+fn claude_suggests_a_note_from_its_parent_alone_and_a_fresh_thread_finds_it_with_full_access() {
+    let dir = TempDir::new();
+    let step = |id: &str, tool: &str, arguments: Value| json!({"step":"call_mcp","id":id,"server":"crowbar","tool":tool,"arguments":arguments});
+    let keep = |id: &str| step(id, "keep_note", json!({"kind":"decision","text":"Use SQLite."}));
+    let find = |id: &str| step(id, "find_notes", json!({"search":"sqlite"}));
+    let work = dir.0.join("work");
+    std::fs::create_dir(&work).unwrap();
+    let (lever, mut peer) = configured_parent(
+        &dir.0,
+        json!({"version":"2.1.345","rules":[
+            {"contains":"Remember the format","steps":[
+                {"step":"subagent","task_id":"worker","tool_use_id":"worker-step","description":"Check","prompt":"Help","steps":[
+                    keep("worker-keep"),find("worker-find"),{"step":"text","text":"Native reply"}
+                ]},
+                keep("main-keep"),{"step":"text","text":"Kept"}
+            ]},
+            {"contains":"Which format","steps":[find("fresh-find"),{"step":"text","text":"SQLite"}]}
+        ]}),
+    );
+    let mut person = handshake(&lever.person);
+    let opened = call(&mut person, json!({"op":"open-project","path":work}));
+    let project = opened["project"].clone();
+    let mut send = |text: &str| {
+        let sent = call(
+            &mut peer,
+            json!({"op":"send","project":project,"cwd":work,"instance":"claude-code","mode":"full-access","text":text}),
+        );
+        assert_eq!(sent["reply"], "sent", "{sent}");
+        sent["thread"].as_str().unwrap().to_owned()
+    };
+    let first = send("Remember the format");
+    let mut watcher = handshake(&lever.surface);
+    resume(&mut watcher, &first);
+    let waiting = |v: &Value| v["event"] == "request" && v["state"] == "waiting";
+    let request = {
+        let record = call(&mut person, json!({"op":"resume","thread":first}));
+        let known = record["turns"][0]["requests"][0].clone();
+        if known.is_null() {
+            read_until(&mut watcher, waiting)
+        } else {
+            known
+        }
+    };
+    assert_eq!(request["kind"], "keep_note", "{request}");
+    assert!(request["subagent"].is_null(), "{request}");
+    let source = format!("crowbar-thread://{first}#turn-1");
+    assert_eq!(
+        request["note"],
+        json!({"kind":"decision","text":"Use SQLite.","source":source})
+    );
+    let kept = call(
+        &mut person,
+        json!({"op":"answer","thread":first,"request":request["request"],"answer":"once"}),
+    );
+    assert_eq!(kept["reply"], "ok", "{kept}");
+    let done = |thread: &str, person: &mut UnixStream| {
+        common::wait_until("the turn to end", || {
+            call(person, json!({"op":"resume","thread":thread}))["turns"][0]["state"] == "done"
+        });
+    };
+    done(&first, &mut person);
+    let fresh = send("Which format");
+    done(&fresh, &mut person);
+    let entries = live_log_entries(&dir.0.join("log"));
+    let calls: Vec<_> = entries
+        .iter()
+        .filter(|v| v["event"] == "mcp")
+        .map(|v| json!([v["id"], v["ok"]]))
+        .collect();
+    assert_eq!(
+        json!(calls),
+        json!([
+            ["worker-keep", false],
+            ["worker-find", true],
+            ["main-keep", true],
+            ["fresh-find", true]
+        ])
+    );
+    assert!(entries.iter().any(|v| v["event"] == "spawn"));
+    assert!(!json!(entries).to_string().contains("SQLite"));
+}
+
+#[test]
 fn claude_launches_from_an_observed_main_call_and_rejects_the_native_helpers_call() {
     let dir = TempDir::new();
     let launch = |id: &str| {

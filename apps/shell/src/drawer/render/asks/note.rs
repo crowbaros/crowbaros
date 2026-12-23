@@ -42,13 +42,11 @@ pub(super) fn panel(
         );
     };
     let fill = style::block_fill(p);
-    let threads = surface.model.read(cx).agent.state().threads().to_vec();
     let parts = Fields {
         form,
         scope: "note-ask",
         fill,
         scroll: &scroll,
-        threads: &threads,
         shortened: false,
     };
     let body = div()

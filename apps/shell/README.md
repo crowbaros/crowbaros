@@ -41,8 +41,8 @@ cargo run --release --locked --features gallery -- --drawer-gallery thread \
   [--theme light] [--text large] [--display-width 1280] [--width 900] [--place window] [--scroll top]
 ```
 
-Its scenes are `thread`, `thread-more`, `generated-image`, `generated-image-missing`, `viewed-image`, `viewed-images`, `viewed-image-removed`, `viewed-image-full`, `viewed-image-side`, `viewed-images-subagent`, `video`, `video-no-still`, `video-long-name`, `video-failed`, `quotes-one`, `quotes-mixed`, `quotes-many`, `quotes-all`, `quotes-clear`, `quotes-undo`, `quote-edit`, `quote-edit-words`, `quote-edit-pictures`, `quote-comment`, `quote-structure`, `quotes-sent`, `quotes-sent-details`, `request`, `request-act`, `request-warning`, `request-question`, `request-question-multi`, `request-plan`, `request-thread`, `request-thread-chosen`, `request-thread-read`, `share`, `share-menu`, `share-clipboard-menu`, `share-both`, `share-use`, `share-use-menu`, `mark-using`, `list`, `project-list`, `project-activity`, `list-menu`, `list-menu-copy`, `list-rename`, `list-delete`, `empty`, `first-run`, `first-run-no-harness`, `commands`,
-`models`, `picker`, `picker-instances`, `picker-claude`, `picker-move`, `thread-moved`, `thread-instance-off`, `thread-instance-removed`, `thread-no-harness`, `trouble`, `subagents`, `subagents-open`, `failed`, `offline`, `project`, `project-name`, `project-folder`, `project-clone`, `project-clone-parent`, `delete`, `long`,
+Its scenes are `thread`, `thread-more`, `generated-image`, `generated-image-missing`, `viewed-image`, `viewed-images`, `viewed-image-removed`, `viewed-image-full`, `viewed-image-side`, `viewed-images-subagent`, `video`, `video-no-still`, `video-long-name`, `video-failed`, `quotes-one`, `quotes-mixed`, `quotes-many`, `quotes-all`, `quotes-clear`, `quotes-undo`, `quote-edit`, `quote-edit-words`, `quote-edit-pictures`, `quote-comment`, `quote-structure`, `quotes-sent`, `quotes-sent-details`, `request`, `request-act`, `request-warning`, `request-question`, `request-question-multi`, `request-plan`, `request-thread`, `request-thread-chosen`, `request-thread-read`, `request-note`, `share`, `share-menu`, `share-clipboard-menu`, `share-both`, `share-use`, `share-use-menu`, `mark-using`, `list`, `project-list`, `project-activity`, `list-menu`, `list-menu-copy`, `list-rename`, `list-delete`, `empty`, `first-run`, `first-run-no-harness`, `commands`,
+`models`, `picker`, `picker-instances`, `picker-claude`, `picker-move`, `thread-moved`, `thread-instance-off`, `thread-instance-removed`, `thread-no-harness`, `trouble`, `subagents`, `subagents-open`, `failed`, `offline`, `project`, `project-name`, `project-folder`, `project-clone`, `project-clone-parent`, `notes`, `notes-empty`, `notes-search`, `notes-forgotten`, `note-edit`, `note-changed`, `note-keep`, `delete`, `long`,
 `reviews`, `reviews-done`, `reviews-failed`, the [assignment recovery scenes](#assignment-recovery-scenes),
 `review-child`, `review-question`,
 `review-finding`, `review-stale`, `review-proof`, `review-recheck`,
@@ -1268,6 +1268,12 @@ exercise the choices and verify which prompts reach the harness.
   would go to another harness or Model, the card names it once you choose.
   The turn then keeps a link to the thread, with **Take back** while the
   Agent can read it.
+  When the Agent suggests a [project note](../../lever/README.md#project-notes),
+  the card **Keep this note?** shows its kind, text and source in fields
+  you can change. **Keep note** or Ctrl+Enter keeps it as shown. **Don’t
+  keep** or Escape keeps nothing. Enter in the text starts a new line. The
+  controls are `note-ask-kind:<kind>`, `note-ask-text`, `note-ask-source`,
+  `note-keep:<id>` and `note-refuse:<id>`.
   When there are live details, press the status (`working-footer:<turn>`)
   to fold or reopen them. A folded row names the current action. Compaction,
   reasoning and tool rows shimmer only while visible and connected, and stay
@@ -1640,6 +1646,28 @@ exercise the choices and verify which prompts reach the harness.
   group. A project you use while the list stays on screen moves up the next
   time the list appears or the drawer opens. Background activity updates the
   rows without reordering projects.
+- **Notes…** in the same menu, or **Notes** in the project's details
+  (`Ctrl+Shift+P`), opens the project's [notes](../../lever/README.md#project-notes),
+  newest first. Type to search and pick a kind to narrow the list. Up and
+  Down move between notes and Enter edits one. Tab reaches its source,
+  **Edit** and **Forget**. **Forget** acts at once and **Undo** or `Ctrl+Z`
+  brings the note back. The source opens the message, the address or the
+  file. The list shows up to 50 notes and says how many more match.
+- In a thread of a project, select text and choose **Keep as note**, or
+  choose **Keep as note…** in the menu of a message or reply. The form
+  has the text and a link to the message. Change them and the kind, then
+  press **Keep note** or `Ctrl+Enter`. The first 4 KB of a longer passage
+  are filled in. A Side thread has no such choice. Bring the passage to
+  the conversation first.
+- Escape goes back from a note to the list, where **Undo** returns to what
+  you had typed. A press outside the form keeps it open. If the panel or
+  the drawer closes, the text is there when you open the notes again until
+  the shell restarts. When a note changed elsewhere, the form shows what it
+  now says and keeps yours. **Replace it** saves yours. The controls are `project-notes`,
+  `notes-search`, `note-filter:<kind>`, `note:<id>`, `note-source:<id>`,
+  `note-edit:<id>`, `note-forget:<id>`, `note-undo`, `note-new`,
+  `note-kind:<kind>`, `note-text`, `note-source`, `note-save`,
+  `note-cancel` and `keep-as-note`.
 - To put a project away, choose **Archive project…**. Check the name
   and folder. The review shows which work will stop, which requests
   will be withdrawn, how many queued messages and reports will be

@@ -1985,6 +1985,48 @@ mod tests {
                 trusted_setup: None,
                 icon: None,
             }),
+            ClientRequest::ProjectNotes(crowbar_protocol::lever::FindNotes {
+                project: "p-book".into(),
+                search: some("sqlite"),
+                kind: Some(crowbar_protocol::lever::NoteKind::Fact),
+            }),
+            ClientRequest::ProjectNotes(crowbar_protocol::lever::FindNotes {
+                project: "p-book".into(),
+                ..Default::default()
+            }),
+            ClientRequest::KeepNote(crowbar_protocol::lever::KeepNote {
+                project: "p-book".into(),
+                note: some("n-1"),
+                expected_revision: Some(2),
+                draft: crowbar_protocol::lever::NoteDraft {
+                    text: "Short".into(),
+                    source: some("plan.md"),
+                    ..Default::default()
+                },
+            }),
+            ClientRequest::KeepNote(crowbar_protocol::lever::KeepNote {
+                project: "p-book".into(),
+                ..Default::default()
+            }),
+            ClientRequest::ForgetNote(crowbar_protocol::lever::ForgetNote {
+                project: "p-book".into(),
+                note: "n-1".into(),
+                expected_revision: 2,
+            }),
+            ClientRequest::RestoreNote(crowbar_protocol::lever::RestoreNote {
+                project: "p-book".into(),
+                note: crowbar_protocol::lever::ProjectNote {
+                    id: "n-1".into(),
+                    kind: Default::default(),
+                    text: "Short".into(),
+                    source: some("plan.md"),
+                    source_unavailable: true,
+                    from_agent: true,
+                    created: 1,
+                    updated: 2,
+                    revision: 3,
+                },
+            }),
             ClientRequest::Projects { watch: true },
             ClientRequest::SetProjectStart(crowbar_protocol::lever::SetProjectStart {
                 project: "p-book".into(),

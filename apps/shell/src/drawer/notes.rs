@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: MIT
-use super::AgentSurface;
+use super::{AgentSurface, rows};
 use crate::agent::controller::{NoteAction, ThreadAction};
 use crate::agent::{AgentIntent, PendingAskSnapshot};
 use crate::composer::Composer;
 use crate::theme::Palette;
-use crowbar_protocol::lever::{MAX_NOTE_BYTES, MAX_NOTE_SOURCE_BYTES, NoteDraft, NoteKind, NoteSource, message_link};
+use crowbar_protocol::lever::{
+    ForkMessage, ForkPoint, MAX_NOTE_BYTES, MAX_NOTE_SOURCE_BYTES, NoteDraft, NoteKind, NoteSource, ThreadSummary,
+};
 use crowbar_ui::{TextInput, TextInputEvent};
 use gpui::{prelude::*, *};
 use std::{cell::Cell, rc::Rc};
@@ -83,6 +85,24 @@ impl NoteForm {
     }
 }
 
+fn message_name(point: ForkPoint) -> String {
+    match point.message {
+        ForkMessage::Reply => format!("Reply {}", point.turn),
+        ForkMessage::Message | ForkMessage::Steer(_) => format!("Message {}", point.turn),
+    }
+}
+
+pub(super) fn source_name(source: &str, threads: &[ThreadSummary]) -> String {
+    match NoteSource::parse(source) {
+        Some(NoteSource::Passage(thread, point)) => {
+            let row = threads.iter().find(|row| row.thread == thread);
+            let title = row.map_or_else(|| "a thread".into(), |row| rows::row_title_or_untitled(&row.title));
+            format!("{} in {title}", message_name(point))
+        }
+        _ => source.to_owned(),
+    }
+}
+
 fn plain_enter(event: &KeyDownEvent) -> bool {
     event.keystroke.key == "enter" && !event.keystroke.modifiers.modified()
 }
@@ -155,13 +175,9 @@ impl AgentSurface {
     }
 
     pub(super) fn keep_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(selected) = self.selection_quote(self.model.read(cx).agent.state()) else {
+        let Some((text, source)) = self.selected_passage(cx) else {
             return;
         };
-        let source = selected
-            .place
-            .and_then(|place| message_link(&place.thread, place.point?));
-        let text = selected.extracted.markdown;
         self.clear_text_selection(cx);
         self.note(NoteAction::KeepText { text, source }, window, cx);
     }

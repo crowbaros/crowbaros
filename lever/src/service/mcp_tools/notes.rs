@@ -5,10 +5,7 @@ use super::super::wire::{error_outcome, error_outcome_for_request, notes_changed
 use super::{Broadcast, Confirmation, Log, McpCall, PeerReply, RequestOutcome, Service, mcp, mcp_result};
 use crate::mcp::notes::{KEEP_NOTE_WAIT, parse_search, parse_suggestion};
 use crate::store::{NewRequest, NoteError, RequestRecord};
-use crowbar_protocol::lever::{
-    ErrorCode, ForkMessage, ForkPoint, NoteDraft, RequestState,
-    message_link,
-};
+use crowbar_protocol::lever::{ErrorCode, ForkMessage, ForkPoint, NoteDraft, RequestState, message_link};
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -155,9 +152,9 @@ impl Service {
         if self.request_from_thread() {
             return error_outcome(ErrorCode::Unauthorized, "Only the person can keep a note.");
         }
-        let peer = match self.recorded().waiting_request(request).map(|waiting| waiting.target) {
-            Some(RequestTarget::Bridge(peer)) => peer,
-            _ => return refuse(ErrorCode::NoRequest, GONE),
+        let target = self.recorded().waiting_request(request).map(|waiting| waiting.target);
+        let Some(RequestTarget::Bridge(peer)) = target else {
+            return refuse(ErrorCode::NoRequest, GONE);
         };
         let held = match self.mcp.confirmations.get(&peer) {
             Some(Confirmation::Note(held)) if held.id == request => held,

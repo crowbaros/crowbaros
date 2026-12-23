@@ -300,12 +300,7 @@ impl AgentSurface {
                     None
                 }
             });
-        let agent = &self.model.read(cx).agent;
-        let note_action = (quotable
-            && !in_parent
-            && agent.can_open_project_panel()
-            && crate::agent::controller::notes_project(state, agent.project()).is_some())
-        .then_some("Keep as note");
+        let note_action = (quotable && !in_parent && self.can_keep_selection(cx)).then_some("Keep as note");
         use super::super::selection::Copied;
         let measure = |text: &'static str, font: Font, size: Pixels| {
             let run = TextRun {
@@ -467,7 +462,7 @@ impl AgentSurface {
         if let Some((label, width)) = note_action.zip(note_width) {
             pill = pill.child(activate_once(
                 button("keep-as-note", label, width).child(label),
-                |this, w, cx| this.keep_selection(w, cx),
+                Self::keep_selection,
                 cx,
             ));
         }

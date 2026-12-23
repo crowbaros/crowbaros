@@ -3,7 +3,7 @@
 //! keeps for work across a project's threads.
 
 use super::serde_helpers::is_false;
-use super::{ForkPoint, LinkTarget, RequestState, RequestWire, UpdateProject};
+use super::{ForkPoint, LinkTarget, NoteDraft, NoteKind, RequestState, RequestWire, UpdateProject, web_host};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -22,44 +22,6 @@ pub const NOTE_KIND: &str = "kind";
 pub const NOTE_TEXT: &str = "text";
 /// See [`NOTE_KIND`]. Left out when the note has no source.
 pub const NOTE_SOURCE: &str = "source";
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum NoteKind {
-    #[default]
-    Decision,
-    Fact,
-    Question,
-    Reference,
-}
-
-impl NoteKind {
-    pub const ALL: [Self; 4] = [Self::Decision, Self::Fact, Self::Question, Self::Reference];
-
-    /// The kind as it is written in a request.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Decision => "decision",
-            Self::Fact => "fact",
-            Self::Question => "question",
-            Self::Reference => "reference",
-        }
-    }
-
-    /// The kind as the person reads it.
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Decision => "Decision",
-            Self::Fact => "Fact",
-            Self::Question => "Question",
-            Self::Reference => "Reference",
-        }
-    }
-
-    pub fn parse(word: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|kind| kind.as_str() == word)
-    }
-}
 
 /// Where a note's source leads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -85,7 +47,7 @@ impl<'a> NoteSource<'a> {
             LinkTarget::Other => {}
         }
         if source.contains("://") {
-            return crate::launcher::web_url_host(source).map(|_| Self::Web(source));
+            return web_host(source).map(|_| Self::Web(source));
         }
         let mut parts = source.split('/');
         let named = source
@@ -94,16 +56,6 @@ impl<'a> NoteSource<'a> {
             .is_some_and(|name| !matches!(name, "" | "." | ".."));
         (named && !parts.any(|part| part == "..")).then_some(Self::File(source))
     }
-}
-
-/// A note as the person or the Agent writes it.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct NoteDraft {
-    pub kind: NoteKind,
-    pub text: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub source: Option<String>,
 }
 
 impl NoteDraft {

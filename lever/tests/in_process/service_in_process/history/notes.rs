@@ -455,7 +455,7 @@ fn an_archived_project_keeps_its_notes_for_the_person() {
     h.same_project();
     let kept = h.keeps("p-one", draft("reference", "The style guide."));
     h.change("UPDATE projects SET visibility='removed',archive_id='a-1' WHERE id='p-one'");
-    assert_eq!(h.notes("p-one"), [kept.clone()]);
+    assert_eq!(h.notes("p-one"), std::slice::from_ref(&kept));
     let refused = h.person(json!({"op":"keep-note","project":"p-one","draft":draft("fact", "One more")}));
     assert_eq!(refused["code"], "refused", "{refused}");
     let forgotten = h.person(json!({"op":"forget-note","project":"p-one","note":kept["note"],"expected_revision":1}));

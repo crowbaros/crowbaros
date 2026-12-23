@@ -2,7 +2,7 @@
 use super::*;
 use crate::drawer::focus::{reveal_group, track_picker_focus};
 use crate::drawer::notes::NoteForm;
-use crowbar_protocol::lever::{ForkMessage, NoteKind, NoteSource, ThreadSummary};
+use crowbar_protocol::lever::{NoteKind, NoteSource};
 
 const SOURCE_HELP: &str = "A message link, a web address or a file in the project. Leave it empty for none.";
 
@@ -46,24 +46,6 @@ pub(super) fn chip(id: String, label: &'static str, on: bool, fill: u32, p: Pale
         .child(label)
 }
 
-fn message_name(point: crowbar_protocol::lever::ForkPoint) -> String {
-    match point.message {
-        ForkMessage::Reply => format!("Reply {}", point.turn),
-        ForkMessage::Message | ForkMessage::Steer(_) => format!("Message {}", point.turn),
-    }
-}
-
-pub(super) fn source_name(source: &str, threads: &[ThreadSummary]) -> String {
-    match NoteSource::parse(source) {
-        Some(NoteSource::Passage(thread, point)) => {
-            let row = threads.iter().find(|row| row.thread == thread);
-            let title = row.map_or_else(|| "a thread".into(), |row| rows::row_title_or_untitled(&row.title));
-            format!("{} in {title}", message_name(point))
-        }
-        _ => source.to_owned(),
-    }
-}
-
 fn field_box(focused: bool, p: Palette) -> Div {
     div()
         .relative()
@@ -81,7 +63,6 @@ pub(super) struct Fields<'a> {
     pub(super) scope: &'static str,
     pub(super) fill: u32,
     pub(super) scroll: &'a ScrollHandle,
-    pub(super) threads: &'a [ThreadSummary],
     pub(super) shortened: bool,
 }
 
@@ -97,7 +78,6 @@ pub(super) fn fields(
         scope,
         fill,
         scroll,
-        threads,
         shortened,
     } = *fields;
     let group = |id: &str| {
@@ -152,7 +132,7 @@ pub(super) fn fields(
     let (says, ink) = match NoteSource::parse(&typed) {
         None if typed.is_empty() => (SOURCE_HELP.to_owned(), p.muted),
         None => (SOURCE_HELP.to_owned(), p.danger()),
-        Some(NoteSource::Passage(..)) => (source_name(&typed, threads), p.muted),
+        Some(NoteSource::Passage(..)) => (surface.note_source_name(&typed, cx), p.muted),
         Some(NoteSource::Web(_)) => ("Web address".into(), p.muted),
         Some(NoteSource::File(_)) => ("File in the project".into(), p.muted),
     };

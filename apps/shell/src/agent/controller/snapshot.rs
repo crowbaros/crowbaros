@@ -110,7 +110,8 @@ impl AgentRenderSnapshot {
     }
 
     pub(crate) fn project_panel_error(&self) -> Option<&str> {
-        self.project.error.as_deref().or_else(|| {
+        let notes = self.project.notes().and_then(|notes| notes.error.as_deref());
+        self.project.error.as_deref().or(notes).or_else(|| {
             self.state
                 .error()
                 .filter(|message| !self.state.showing_project_error() && self.destination_warning() != Some(*message))

@@ -164,7 +164,7 @@ fn a_search_finds_every_word_in_the_text_or_a_place_outside_threads() {
             .collect()
     };
     for search in ["FILE use", "storage api", "100%25", " file "] {
-        assert_eq!(ids(search), [web.clone()], "{search}");
+        assert_eq!(ids(search), std::slice::from_ref(&web), "{search}");
     }
     assert_eq!(ids("ödön ASK"), [passage]);
     for search in ["crowbar-thread", "t-1", "turn", "use ask", "%", "_"] {

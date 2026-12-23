@@ -574,7 +574,9 @@ impl AgentController {
                     self.project.open(super::ProjectPanel::Add, &mut effects);
                 }
                 self.project.received_projects = true;
-                self.project.refresh_notes(&mut effects);
+                if let Some(notes) = self.project.notes() {
+                    notes.ask(&mut effects);
+                }
                 let visiting = match &mut self.in_hand.before_visit {
                     Some(Visit::Search { unsaved_input, .. }) => unsaved_input.as_deref_mut(),
                     _ => None,
@@ -604,13 +606,17 @@ impl AgentController {
                 return effects;
             }
             AgentEvent::Notes(event) => {
-                self.project.notes_event(event, &mut effects);
+                if let Some(notes) = self.project.notes_mut() {
+                    notes.hear(event, &mut effects);
+                }
                 return effects;
             }
             AgentEvent::Error {
                 request: None, message, ..
-            } if self.project.changing_note() => {
-                self.project.note_refused(message, &mut effects);
+            } if self.project.notes().is_some_and(super::NotesPanel::waits) => {
+                if let Some(notes) = self.project.notes_mut() {
+                    notes.refused(message, &mut effects);
+                }
                 return effects;
             }
             AgentEvent::ProjectSaved(project) => {

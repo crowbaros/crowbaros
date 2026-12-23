@@ -556,7 +556,7 @@ pub(crate) fn show_request(
         return Ok(());
     }
     if request.kind == TOOL_KEEP_NOTE {
-        crate::notes::show_request(&tag, request, thread, asking);
+        show_note_request(&tag, request, thread, asking);
         return Ok(());
     }
     let detail = request.detail.as_deref().map_or_default(plain);
@@ -662,6 +662,31 @@ pub(crate) fn show_request(
         RequestState::Withdrawn | RequestState::Other(_) => eprintln!("{tag} withdrawn"),
     }
     Ok(())
+}
+
+fn show_note_request(tag: &str, request: &RequestWire, thread: &str, asking: bool) {
+    if request.state != RequestState::Waiting {
+        eprintln!("{tag} Project note · {}", request.note_receipt());
+        return;
+    }
+    eprintln!("{tag} Keep this note for later threads in the project?");
+    if let Some(draft) = &request.note {
+        show_draft(draft);
+    }
+    if !asking {
+        eprintln!(
+            "  Answer in the drawer or run crowbar-agent --resume {} in a terminal.",
+            plain(thread)
+        );
+    }
+}
+
+pub(crate) fn show_draft(draft: &crowbar_protocol::lever::NoteDraft) {
+    eprintln!("  Kind: {}", draft.kind.as_str());
+    for line in plain(&draft.text).lines() {
+        eprintln!("  | {line}");
+    }
+    eprintln!("  Source: {}", draft.source.as_deref().map_or("none".into(), plain));
 }
 
 fn show_thread_request(tag: &str, request: &RequestWire, thread: &str, asking: bool) {

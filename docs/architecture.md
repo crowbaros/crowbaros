@@ -1999,6 +1999,18 @@ today from the deliveries that establish these guarantees.
   The shell keeps one immediate Undo for organization or draft discard.
   Neither Undo nor restore can supply consent, restart work or replay
   messages.
+- **Project notes live beside the threads they come from.** Lever keeps
+  them in its own database, so the check that decides which threads the
+  Agent can read also decides which notes it finds, and forgetting one
+  deletes it at once. They are not in the Agent's home, whose Git history
+  would keep what the person forgot, nor in the project's folder, where
+  they would join the person's repository. A lookup scans the saved notes.
+  There is no index and nothing derived from a note to go stale. Lever puts
+  nothing about notes into a prompt. The Agent learns of them from the
+  tools `find_notes` and `keep_note`. The person confirms each suggested
+  note in every mode, since text from a web page or a file would otherwise
+  reach later threads through it. A correction names the revision it
+  read. Lever refuses a stale one and returns the note as it stands.
 - **Opening a project folder is a desktop action.** Lever supplies the
   saved paths and their directory identities with each project. The
   shell checks the selected project and folder against that list.

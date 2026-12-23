@@ -1,10 +1,9 @@
 use crate::connection::{Connection, plain};
 use crate::ended::Ended;
-use crate::render::refused;
+use crate::render::{refused, show_draft};
 use crate::sys::local_date;
 use crowbar_protocol::lever::{
-    ClientRequest, FindNotes, ForgetNote, FoundNotes, KeepNote, NoteDraft, NoteKind,
-    ProjectNote, Reply, RequestState, RequestWire,
+    ClientRequest, FindNotes, ForgetNote, FoundNotes, KeepNote, NoteDraft, NoteKind, ProjectNote, Reply,
 };
 use std::io::{Result, Write, stderr};
 
@@ -277,31 +276,6 @@ pub(crate) fn execute(lever: &mut Connection, command: &NoteCommand) -> Result<E
         NoteCommand::Edit(change) => edit(lever, change),
         NoteCommand::Forget(request) => forget(lever, request),
     }
-}
-
-pub(crate) fn show_request(tag: &str, request: &RequestWire, thread: &str, asking: bool) {
-    if request.state != RequestState::Waiting {
-        eprintln!("{tag} Project note · {}", request.note_receipt());
-        return;
-    }
-    eprintln!("{tag} Keep this note for later threads in the project?");
-    if let Some(draft) = &request.note {
-        show_draft(draft);
-    }
-    if !asking {
-        eprintln!(
-            "  Answer in the drawer or run crowbar-agent --resume {} in a terminal.",
-            plain(thread)
-        );
-    }
-}
-
-fn show_draft(draft: &NoteDraft) {
-    eprintln!("  Kind: {}", draft.kind.as_str());
-    for line in plain(&draft.text).lines() {
-        eprintln!("  | {line}");
-    }
-    eprintln!("  Source: {}", draft.source.as_deref().map_or("none".into(), plain));
 }
 
 pub(crate) struct NoteAsk {

@@ -15,6 +15,11 @@ crowbar-agent "<request>"              # one turn, and out
 crowbar-agent --harness ID ["<req>"]   # start a thread on harness instance ID
 crowbar-agent --list                   # list unarchived threads
 crowbar-agent projects                 # list project IDs, names and primary folders
+crowbar-agent notes PROJECT [--search WORDS] [--kind KIND]
+                                       # print a project's notes as Markdown
+crowbar-agent notes PROJECT add KIND [--source S] TEXT
+crowbar-agent notes PROJECT edit NOTE --expect REV [--kind KIND] [--source S|--no-source] [TEXT]
+crowbar-agent notes PROJECT forget NOTE --expect REV
 crowbar-agent launch PROJECT|--no-project [--harness ID] [--model M]
               [--effort E] [--mode MODE] [--title TITLE] [--key KEY] [MESSAGE]
 crowbar-agent --archive ID             # hide a thread, retaining its record
@@ -83,6 +88,14 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   the current path, choose an available folder and try again.
   `--resume ID` continues in the thread's saved folder. The `--project`
   and `--path` options with `--resume` move an existing thread.
+- **Project notes.** `crowbar-agent notes "My book"` prints all the
+  [notes](../README.md#project-notes) of a project as Markdown, newest
+  first, with each note's ID and revision. `--search` finds notes that have
+  every word and `--kind` takes `decision`, `fact`, `question` or
+  `reference`. `edit` changes only what you give. It and `forget` need the
+  revision you read with `--expect`, so a change made elsewhere is shown
+  to you and never overwritten. The commands work with no harness signed
+  in and no network. Forgetting leaves the thread a note came from as it is.
 - **Starting independent work.** From any folder, run
   `crowbar-agent launch "My book" "Check the ending"`. Use a unique
   project name or ID. If two names match, use `crowbar-agent projects`
@@ -548,6 +561,7 @@ it first with `cargo build -p crowbar-lever --example terminal-client`.
 | `src/connection.rs` | The connection, and waiting on Lever, the terminal, and Ctrl-C at once |
 | `src/talk.rs` | Interactive session driver: turns, resuming, watching live events, and the REPL |
 | `src/render.rs` | Terminal output formatting and shared thread/subagent event rendering |
+| `src/notes.rs` | Prints, keeps, corrects and forgets project notes, and asks about one the Agent suggests |
 | `src/commands.rs` | One-shot administrative subcommands (status, list, models, efforts, modes, projects, stop, lifecycle) |
 | `src/onboarding.rs` | Harness sign-in, access display and first-run Model choice |
 | `src/ended.rs` | How a turn ended, as the exit status says it |

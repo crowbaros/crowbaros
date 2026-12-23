@@ -361,6 +361,49 @@ fn what_the_person_typed_survives_escape_a_press_outside_and_a_change_elsewhere(
     );
 }
 
+#[gpui::test]
+fn a_refused_or_lost_change_keeps_the_words_and_the_note(cx: &mut TestAppContext) {
+    let mut drawer = Drawer::open(cx, three(), WIDE, Value::Null);
+    drawer.notes();
+    drawer.keys("enter ctrl-a");
+    drawer.types("Print on A5.");
+    let refusal = json!({"reply":"error","code":"storage-error","message":"Could not save the note."});
+    drawer.win.simulate_keystrokes("ctrl-enter");
+    drawer.commands.try_iter().for_each(drop);
+    assert!(drawer.sees(Role::Button, "Saving…"));
+    deliver(&drawer.view, drawer.win, refusal.clone());
+    drawer.frame();
+    assert!(drawer.sees(Role::Alert, "Could not save the note."));
+    assert!(drawer.sees(Role::Button, "Save changes"));
+    drawer.win.simulate_keystrokes("ctrl-enter");
+    drawer.commands.try_iter().for_each(drop);
+    let view = drawer.view.clone();
+    drawer.win.update(|w, cx| {
+        view.update(cx, |v, cx| {
+            let effects = v
+                .model
+                .update(cx, |m, _| m.agent.handle_event(crate::agent::AgentEvent::Disconnected));
+            v.apply_effects(effects, Some(w), cx);
+        });
+    });
+    drawer.frame();
+    let lost = "Lever disconnected before it confirmed the note. Check the notes, then try again.";
+    assert!(drawer.sees(Role::Alert, lost));
+    let typed = view.read_with(&*drawer.win, |v, cx| v.note_form().draft(cx).text);
+    assert_eq!(typed, "Print on A5.");
+
+    let mut drawer = Drawer::open(cx, three(), WIDE, Value::Null);
+    drawer.notes();
+    click_drawer_control(&drawer.view, drawer.win, "note-forget:n-3");
+    drawer.commands.try_iter().for_each(drop);
+    assert_eq!(drawer.rows().len(), 2);
+    deliver(&drawer.view, drawer.win, refusal);
+    drawer.settle();
+    assert_eq!(drawer.rows().len(), 3);
+    assert!(drawer.sees(Role::Alert, "Could not save the note."));
+    assert!(!drawer.sees(Role::Status, "Note forgotten."));
+}
+
 fn open_reply_menu(drawer: &mut Drawer<'_>) {
     let view = drawer.view.clone();
     drawer.win.update(|w, cx| {
