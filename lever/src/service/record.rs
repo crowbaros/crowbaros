@@ -32,7 +32,7 @@ use crowbar_protocol::lever::{
 use crowbar_protocol::lever::{
     CompactionState, Event as WireEvent, HistoryLink, HistoryPage, HistoryPassage, NoteWire, ParentActivity,
     PendingRequest, QueuedState, RequestLink, RequestState, ReviewReceipt, SubagentState, TaskChild, TaskHistory,
-    TaskSummary, TurnOrigin, TurnState,
+    TaskSummary, TurnFailure, TurnOrigin, TurnState,
 };
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -1880,6 +1880,12 @@ impl<'a> Recorder<'a> {
 
     /// Writes what the shares a turn's prompt carried were, without what
     /// they held.
+    pub(super) fn turn_failure(&mut self, thread_id: &str, turn: u64, failure: &TurnFailure, log: &mut Log) {
+        if let Err(err) = self.store.set_turn_failure(thread_id, turn, failure) {
+            store_failed(log, &err);
+        }
+    }
+
     pub(super) fn turn_shares(&mut self, thread_id: &str, turn: u64, shares: &str, log: &mut Log) {
         if let Err(err) = self.store.set_turn_shares(thread_id, turn, shares) {
             self.could_not_save(thread_id, &err, log);

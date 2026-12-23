@@ -836,7 +836,7 @@ pub(crate) fn promote(lever: &mut Connection, thread: &str) -> Result<Ended> {
     Ok(Ended::Done)
 }
 
-fn confirm(lever: &mut Connection, question: &str, repeat: Option<&RecoverTasks>) -> Result<Option<Ended>> {
+pub(crate) fn confirm(lever: &mut Connection, question: &str, repeat: Option<&RecoverTasks>) -> Result<Option<Ended>> {
     eprint!("{question} Type yes to confirm: ");
     loop {
         match lever.next(Typing::Wanted)? {

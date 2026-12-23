@@ -123,6 +123,10 @@ enum Step {
     },
     #[serde(rename = "sleep_ms")]
     SleepMs { ms: u64 },
+    #[serde(rename = "emit")]
+    Emit { message: Value },
+    #[serde(rename = "end_with")]
+    EndWith { result: Value },
     #[serde(rename = "exit_mid_turn")]
     ExitMidTurn {
         #[serde(default = "default_exit_code")]
@@ -361,6 +365,7 @@ struct SteerMsg {
 struct SharedState {
     turn_running: bool,
     interrupted: bool,
+    result: Option<Value>,
     stopped_tasks: HashSet<String>,
     permission_mode: String,
     model: String,
@@ -982,6 +987,8 @@ fn execute_steps(ctx: &StubCtx<'_>, steps: &[Step], parent_tool_use_id: Option<&
                     guard = g;
                 }
             }
+            Step::Emit { message: raw } => message(raw),
+            Step::EndWith { result } => lock.lock().unwrap().result = Some(result.clone()),
             Step::ExitMidTurn { code } => {
                 #[expect(clippy::disallowed_methods, reason = "test stub simulates immediate harness exit")]
                 std::process::exit(*code);
@@ -1208,6 +1215,7 @@ fn main() -> ExitCode {
         Mutex::new(SharedState {
             turn_running: false,
             interrupted: false,
+            result: None,
             stopped_tasks: HashSet::new(),
             permission_mode: cli.permission_mode,
             model: init_model,
@@ -1650,18 +1658,24 @@ fn main() -> ExitCode {
                     let (lock, cv) = &*shared_w;
                     let mut guard = lock.lock().unwrap();
                     guard.turn_running = false;
-                    guard.interrupted = false;
+                    let interrupted = std::mem::take(&mut guard.interrupted);
+                    let mut result = guard.result.take().unwrap_or_else(|| {
+                        if interrupted {
+                            json!({
+                                "subtype": "error_during_execution",
+                                "is_error": true,
+                                "errors": ["[ede_diagnostic] result_type=user last_content_type=n/a stop_reason=null"],
+                                "terminal_reason": "aborted_streaming",
+                            })
+                        } else {
+                            json!({ "subtype": "success", "is_error": false })
+                        }
+                    });
                     cv.notify_all();
                     drop(guard);
-                    emit(
-                        &out_w,
-                        &json!({
-                            "type": "result",
-                            "subtype": "success",
-                            "is_error": false,
-                            "session_id": sid_now,
-                        }),
-                    );
+                    result["type"] = json!("result");
+                    result["session_id"] = json!(sid_now);
+                    emit(&out_w, &result);
                 });
             }
             _ => {}

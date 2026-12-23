@@ -752,6 +752,19 @@ fn writes_and_cleans_private_0600_mcp_config_and_scrubs_env() {
 }
 
 #[test]
+fn claude_code_keeps_the_chosen_model_unless_the_instance_says_otherwise() {
+    let kept = |env: &[(String, String)]| {
+        let (set, _) = super::transport::prepare_spawn_env(env, Some("t-1"), None, false);
+        set.into_iter()
+            .find(|(name, _)| name == "CLAUDE_CODE_DISABLE_MODEL_ACCESS_FALLBACK")
+            .map(|(_, value)| value)
+    };
+    assert_eq!(kept(&[]).as_deref(), Some("1"));
+    let own = [("CLAUDE_CODE_DISABLE_MODEL_ACCESS_FALLBACK".to_owned(), "0".to_owned())];
+    assert_eq!(kept(&own).as_deref(), Some("0"));
+}
+
+#[test]
 fn initialize_error_and_version_floor_clear_pending_state_without_retry() {
     use super::*;
     use crate::harness::{Harness, HarnessConfig, HarnessEvent, HarnessLaunchOptions};
@@ -870,7 +883,7 @@ fn initialize_error_and_version_floor_clear_pending_state_without_retry() {
     );
     assert!(matches!(
         thr_events.as_slice(),
-        [HarnessEvent::SessionFailed { message, .. }] if message.contains("2.1.200")
+        [HarnessEvent::SessionFailed { failure: crate::harness::Failure { message, .. }, .. }] if message.contains("2.1.200")
     ));
     assert!(thr_h.pending_session.is_none());
     assert!(!thr_h.resuming_existing);
@@ -1620,7 +1633,7 @@ fn claude_review_refuses_extra_arguments_before_starting_the_cli() {
     harness.ensure_session("review", 1, "/tmp", None, &[]);
     assert!(harness.transport.is_none());
     assert!(
-        matches!(harness.pending_events.back(), Some(HarnessEvent::SessionFailed {message, ..}) if message.contains("extra arguments"))
+        matches!(harness.pending_events.back(), Some(HarnessEvent::SessionFailed {failure: crate::harness::Failure { message, .. }, .. }) if message.contains("extra arguments"))
     );
 }
 

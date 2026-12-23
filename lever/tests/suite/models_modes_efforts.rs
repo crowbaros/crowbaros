@@ -2888,6 +2888,7 @@ fn unreachable_model_transport_retry_loop_fails_the_turn_with_reason() {
             .contains("ECONNREFUSED: Unable to connect."),
         "{failed}"
     );
+    assert_eq!(failed["failure"]["cause"], "unreachable", "{failed}");
 
     lever.signal(libc::SIGTERM);
     assert_eq!(lever.wait().code(), Some(0));

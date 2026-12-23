@@ -4,6 +4,7 @@
 mod caller;
 mod discovery;
 mod events;
+mod failure;
 pub(crate) mod format;
 mod history;
 pub(crate) mod probe;
@@ -328,6 +329,7 @@ pub(crate) struct ClaudeHarness {
     suggestion_source: Option<(u64, String)>,
     deferred_turn_finish: Option<(u64, String, TurnOutcome)>,
     stop_requested: bool,
+    api_failure: failure::ApiFailure,
     main_stream_saw_text: bool,
     main_stream_saw_thinking: bool,
     main_thought_seq: u64,
@@ -422,6 +424,7 @@ impl ClaudeHarness {
             suggestion_source: None,
             deferred_turn_finish: None,
             stop_requested: false,
+            api_failure: failure::ApiFailure::default(),
             main_stream_saw_text: false,
             main_stream_saw_thinking: false,
             main_thought_seq: 0,
@@ -552,7 +555,7 @@ impl Harness for ClaudeHarness {
                     events.push(HarnessEvent::SessionFailed {
                         thread_id: spawn.thread_id,
                         turn: spawn.turn,
-                        message: if self.review.as_ref().is_some_and(review::Review::commands) {
+                        failure: if self.review.as_ref().is_some_and(review::Review::commands) {
                             crate::harness::review_failure::START.into()
                         } else {
                             "Claude Code exited before starting the session.".into()
@@ -768,7 +771,7 @@ impl Harness for ClaudeHarness {
                     self.pending_events.push_back(HarnessEvent::SessionFailed {
                         thread_id: thread_id.into(),
                         turn,
-                        message: continuation_error(&self.options).into(),
+                        failure: continuation_error(&self.options).into(),
                         no_models: false,
                     });
                     return;
@@ -795,7 +798,7 @@ impl Harness for ClaudeHarness {
             self.pending_events.push_back(HarnessEvent::SessionFailed {
                 thread_id: thread_id.to_string(),
                 turn,
-                message: err.to_string(),
+                failure: err.to_string().into(),
                 no_models: false,
             });
         }
@@ -868,6 +871,7 @@ impl Harness for ClaudeHarness {
         text: &str,
     ) {
         self.stop_requested = false;
+        self.api_failure = failure::ApiFailure::default();
         self.main_stream_saw_text = false;
         self.main_stream_saw_thinking = false;
         self.main_active_thought_id = None;
@@ -929,21 +933,17 @@ impl Harness for ClaudeHarness {
     }
 
     fn cancel_session(&mut self, session_id: &str) {
-        let Some(transport) = self.transport.as_mut() else {
+        if !self.task_to_thread.contains_key(session_id) {
+            self.stop_requested = true;
+            self.interrupt();
             return;
-        };
-        if self.task_to_thread.contains_key(session_id) {
+        }
+        if let Some(transport) = self.transport.as_mut() {
             self.stopped_subagent_tasks.insert(session_id.to_string());
             self.caller.retire_subagent(session_id);
             let req_id = transport.next_request_id();
             transport.send_json(&stop_task_request(&req_id, session_id));
             self.pending_controls.insert(req_id, PendingControl::StopTask);
-        } else {
-            self.stop_requested = true;
-            self.caller.end();
-            let req_id = transport.next_request_id();
-            transport.send_json(&interrupt_request(&req_id));
-            self.pending_controls.insert(req_id, PendingControl::Interrupt);
         }
     }
 

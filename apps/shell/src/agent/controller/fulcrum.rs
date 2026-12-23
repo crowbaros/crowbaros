@@ -89,6 +89,15 @@ impl AgentController {
         }
     }
 
+    pub(super) fn resumes_hands(&mut self) -> bool {
+        let stopped = self.state.hands_stopped();
+        if stopped {
+            // Keep `hands_stopped` until Fulcrum confirms `stopped: false` so a failed resume retries on next send.
+            self.stop_unconfirmed = false;
+        }
+        stopped
+    }
+
     pub(super) fn stop_all_hands(&mut self, effects: &mut Vec<AgentEffect>) {
         self.state.mark_hands_stopped();
         self.stop_unconfirmed = true;

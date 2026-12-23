@@ -31,6 +31,7 @@ mod queue;
 mod record;
 mod record_parts;
 mod requests;
+mod retry;
 mod root_asks;
 mod secrets;
 mod share_audit_state;

@@ -75,7 +75,7 @@ pub(super) fn failed(thread: &str, turn: u64) -> HarnessEvent {
     HarnessEvent::SessionFailed {
         thread_id: thread.to_owned(),
         turn,
-        message: crate::harness::review_failure::TOOLS.into(),
+        failure: crate::harness::review_failure::TOOLS.into(),
         no_models: false,
     }
 }

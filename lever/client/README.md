@@ -68,6 +68,7 @@ crowbar-agent default-mode [MODE]      # show or set the mode new threads start 
 crowbar-agent default-start [--harness ID] [--model M] [--effort E] [--mode MODE] [--clear]
                                        # show or set how new threads start
 crowbar-agent login [--harness ID]       # sign in to a harness instance in the terminal
+crowbar-agent retry THREAD             # send an unanswered message again
 crowbar-agent status                   # Lever's status, what works, and what waits
 crowbar-agent capability-status [--json]
 crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
@@ -396,6 +397,15 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   `--resume ID` shows `[delivery uncertain, no retry]`. Check the answer
   before sending that message again. The line-at-a-time mode takes no
   message while a turn works.
+- **A message without an answer.** When a turn fails or is interrupted, the
+  client says why where Lever [knows the cause](../README.md#the-harness), with
+  the harness's own words, and exits with status 1. If the harness needs a
+  sign-in, it gives the `login` command for that instance. `crowbar-agent
+  retry THREAD` then [sends the same message
+  again](../README.md#sending-a-message-again). `--resume ID` shows the
+  command too. In the line-at-a-time mode, type `/retry`. If the turn did
+  something, the client names it and goes on only after you type `yes`. It also
+  suggests a message that continues instead.
 - **A thread starts with its first message**, in the terminal's current working
   directory. `crowbar-agent` with no argument asks for a line, sends it, writes
   the answer, and asks again. Ctrl-D leaves, and stops nothing: a turn another
@@ -415,7 +425,7 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   event). The client then says
   that the thread goes on working, with the `--resume ID` that picks it up,
   and exits with status 75.
-- **`status`, `home`, `harnesses`, `default-start`, `modes`, `models`, `tasks`, `promote`, `reviewers`, `review`, `research`, `efforts`, `commands`,
+- **`status`, `home`, `harnesses`, `default-start`, `modes`, `models`, `tasks`, `retry`, `promote`, `reviewers`, `review`, `research`, `efforts`, `commands`,
   `free-models`, `default-mode`, and `login` are commands only as the first
   word.** A request that starts with one goes in quotes with the rest of
   it, or after `--`: `crowbar-agent -- status of my disk`.

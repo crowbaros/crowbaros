@@ -231,7 +231,7 @@ impl AgentController {
                 if typed {
                     self.set_composer_text("", effects);
                 }
-                if self.apply_action(ThreadAction::SignIn, effects) {
+                if self.apply_action(ThreadAction::SignIn(None), effects) {
                     return;
                 }
             }
@@ -653,9 +653,7 @@ impl AgentController {
                 delegate: send_delegate,
             }
         };
-        let effect = if self.state.hands_stopped() {
-            // Keep `hands_stopped` until Fulcrum confirms `stopped: false` so a failed resume retries on next send.
-            self.stop_unconfirmed = false;
+        let effect = if self.resumes_hands() {
             AgentEffect::ResumeAndSend {
                 grants: grants_before_send,
                 command: cmd,

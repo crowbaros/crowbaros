@@ -200,7 +200,7 @@ fn onboarding_focuses_surface_handles_sign_in_and_moves_focus_to_composer_when_r
     let effects = ctrl.handle_intent(AgentIntent::DrawerOpened);
     assert!(effects.contains(&AgentEffect::Focus(FocusTarget::Surface)));
 
-    let effects = ctrl.handle_intent(AgentIntent::Action(ThreadAction::SignIn));
+    let effects = ctrl.handle_intent(AgentIntent::Action(ThreadAction::SignIn(None)));
     assert!(ctrl.state().sign_in_launched());
     assert!(effects.contains(&AgentEffect::LaunchSignIn(Some("opencode".into()))));
 
@@ -707,6 +707,8 @@ fn thread_switching_preserves_drafts_and_alt_digit_answers_waiting_request() {
             changes: None,
             cut_message: None,
             cut_answer: None,
+            failure: None,
+            retry: None,
             videos: Vec::new(),
         }],
     }));
@@ -991,7 +993,7 @@ fn sign_in_completion_returns_keyboard_focus_to_open_drawer() {
     opencode_needs_sign_in(&mut ctrl);
     let _ = ctrl.handle_intent(AgentIntent::DrawerOpened);
 
-    let launch = ctrl.handle_intent(AgentIntent::Action(ThreadAction::SignIn));
+    let launch = ctrl.handle_intent(AgentIntent::Action(ThreadAction::SignIn(None)));
     assert!(launch.contains(&AgentEffect::AgentKeyboard(false)));
     assert!(launch.contains(&AgentEffect::LaunchSignIn(Some("opencode".into()))));
 
@@ -1178,7 +1180,7 @@ fn controller_scopes_catalog_fetches_to_active_thread_instance() {
         reply: Box::new(AgentEvent::Offer(sample_offer())),
     });
     assert!(!ctrl.state().offer_known());
-    let sign_in = ctrl.handle_intent(AgentIntent::Action(ThreadAction::SignIn));
+    let sign_in = ctrl.handle_intent(AgentIntent::Action(ThreadAction::SignIn(None)));
     assert!(sign_in.contains(&AgentEffect::LaunchSignIn(Some("inst-b".into()))));
 }
 
@@ -1494,6 +1496,8 @@ fn inline_share_card_grants_before_answering_handles_alt_digits_and_surfaces_fai
             changes: None,
             cut_message: None,
             cut_answer: None,
+            failure: None,
+            retry: None,
             videos: Vec::new(),
             steered: Vec::new(),
             queued: Vec::new(),
@@ -2138,6 +2142,8 @@ fn inline_visual_share_card_grants_exact_window_or_display_target() {
             changes: None,
             cut_message: None,
             cut_answer: None,
+            failure: None,
+            retry: None,
             videos: Vec::new(),
             steered: Vec::new(),
             queued: Vec::new(),
@@ -2286,6 +2292,8 @@ fn a_window_cards_grant_holds_once_answered_and_is_revoked_when_its_answer_cross
             changes: None,
             cut_message: None,
             cut_answer: None,
+            failure: None,
+            retry: None,
             videos: Vec::new(),
             steered: Vec::new(),
             queued: Vec::new(),
@@ -2599,6 +2607,8 @@ fn round2_revoke_while_busy_token_scoped_card_cleanup_and_off_workspace_refusal(
             changes: None,
             cut_message: None,
             cut_answer: None,
+            failure: None,
+            retry: None,
             videos: Vec::new(),
             steered: Vec::new(),
             queued: Vec::new(),
@@ -3555,6 +3565,8 @@ fn global_stop_from_mark_or_key_stops_hands_interrupts_lever_preserves_shares_an
             changes: None,
             cut_message: None,
             cut_answer: None,
+            failure: None,
+            retry: None,
             videos: Vec::new(),
             steered: Vec::new(),
             queued: Vec::new(),
@@ -4551,7 +4563,7 @@ fn an_empty_offer_cannot_switch_on_free_models_for_another_harness() {
             matches!(slash::resolve("/sign-in", ctrl.state()), Resolve::Run(Run::SignIn)),
             offers_sign_in
         );
-        let sign_in = ctrl.handle_intent(AgentIntent::Action(ThreadAction::SignIn));
+        let sign_in = ctrl.handle_intent(AgentIntent::Action(ThreadAction::SignIn(None)));
         assert_eq!(
             sign_in.contains(&AgentEffect::LaunchSignIn(Some("work".into()))),
             offers_sign_in
@@ -5209,6 +5221,8 @@ fn answering_structured_question_emits_answer_question_command() {
             changes: None,
             cut_message: None,
             cut_answer: None,
+            failure: None,
+            retry: None,
             videos: Vec::new(),
         }],
     }));
@@ -5325,6 +5339,8 @@ fn pending_question_docks_over_composer_stashes_draft_steps_and_submits() {
             changes: None,
             cut_message: None,
             cut_answer: None,
+            failure: None,
+            retry: None,
             videos: Vec::new(),
         }],
     }));
@@ -5618,6 +5634,8 @@ fn waiting_permission_and_share_requests_dock_in_pending_ask_queue_without_hijac
             changes: None,
             cut_message: None,
             cut_answer: None,
+            failure: None,
+            retry: None,
             videos: Vec::new(),
         }],
     }));
@@ -5872,6 +5890,8 @@ fn custom_question_answer_clears_composer_and_does_not_leak_when_no_prior_draft(
                 changes: None,
                 cut_message: None,
                 cut_answer: None,
+                failure: None,
+                retry: None,
                 videos: Vec::new(),
             }],
         }));
@@ -6073,6 +6093,8 @@ fn multi_question_progress_persists_across_drawer_close_and_thread_list() {
             changes: None,
             cut_message: None,
             cut_answer: None,
+            failure: None,
+            retry: None,
             videos: Vec::new(),
         }],
     };

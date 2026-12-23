@@ -800,6 +800,28 @@ ACP today:
   reason, and any other error, is `failed`, whether or not a stop was asked
   for. When Lever cancels a stuck prompt itself, the cancellation is a
   failure with a reason. A person’s Stop takes precedence.
+- **Why a turn was not answered.** A failed or interrupted turn carries a
+  `failure` when Lever knows the cause. Its `cause` is `unreachable`,
+  `not-signed-in`, `usage-limit`, `model-unavailable`, `harness-missing` (the
+  program could not start) or `harness-stopped` (it exited with the message).
+  `instance` and `harness` name what the turn ran on, even after the thread
+  moves. Each adapter reads the cause from the harness's own error codes, or
+  from an exact message the harness is known to write. Anything else has no
+  `failure`. The harness's words stay in `error` either way.
+- **A Model out of reach.** Harnesses try again by themselves, some without
+  end and most without a word to the person. Lever ends the turn as
+  `unreachable` at OpenCode's third try, Claude Code's fifth, or Codex's second
+  notice that it waits for the network. That takes 5 to 12 seconds when the
+  connection is refused, and longer when each try waits for a name lookup.
+  Lever ends a turn in the same way at the fifth try with a sign-in Claude Code's
+  provider refuses. Other trouble, such as a busy server, stays the harness's
+  to wait out. Antigravity says nothing for about two minutes and then reports
+  the network trouble as a reply, which Lever records as the failure it is.
+  See [what each harness reported](../docs/development/lever-unanswered-turns-2026-12-23.md).
+- **The Model stays the person's choice.** Lever starts Claude Code with
+  `CLAUDE_CODE_DISABLE_MODEL_ACCESS_FALLBACK=1`. Without it, Claude Code moves
+  to another Model by itself when the account cannot use the chosen one. Set
+  the variable to `0` in the instance's environment to allow that.
 - **Empty shell calls.** If OpenCode starts more than 64 distinct pending
   shell calls in a row with no command or output, Lever cancels that
   prompt. A tool update, a populated call, a permission request or text
@@ -5280,6 +5302,9 @@ Request:
   for a chosen project or a single matching project. Pass explicit
   choices separately.
 - `text`: message text (may be empty when `images` is non-empty).
+- `retry`: `{"turn":3}` in place of `text`, `images`, `documents` and
+  `delegate` sends [the message of an unanswered turn](#sending-a-message-again)
+  again.
 - `images`: optional array of up to 6 attached PNG images (`{"mime_type":"image/png","data_base64":"...","label":"..."}`, each ≤ 2 MiB raw PNG). Lever validates, downscales to ≤ 1920 px, persists full PNGs under `<store_dir>/attachments/<thread>/<id>.png` (`0700`/`0600`, removed on unqueue or thread deletion), stores compact ≤ 240 px PNG thumbnails in SQLite and broadcasts them on `message`/`steered`/`queued` and `resume`, and forwards images to vision harnesses (or file paths to non-vision harnesses).
 - `{"op":"read-attachment","thread":"...","id":"..."}` reads a persisted attachment back as `{"reply":"attachment","id":"...","mime_type":"image/png","width":...,"height":...,"data_base64":"..."}`.
 - `{"op":"read-viewed-image","thread":"...","id":"viewed-..."}`, on the surface socket alone, reads the larger copy of a picture the Agent looked at. The reply is `{"reply":"viewed-image","thread":"...","id":"...","copy":{...},"original":true}`. `copy` has `"state":"kept"` with `width`, `height` and `data_base64` (a PNG of at most 1920 px and 2 MiB), `"state":"removed"` when only the thumbnail is left, or `"state":"unavailable"` when Lever has no such picture or cannot answer. `original` says that a file the picture came from is still there and unchanged.
@@ -5391,6 +5416,36 @@ queued before Lever could check the folder stays queued if the folder
 becomes part of a project. Take it back with `unqueue`, check the
 destination and send it again.
 
+##### Sending a message again
+
+A thread's newest turn carries `"retry":{}` when it failed or was interrupted
+and the person may send its message again. Only the person can, and Lever
+never does it by itself.
+
+```json
+{"op":"send","thread":"t-01a2b3c4d5e6","text":"","retry":{"turn":1}}
+```
+
+The reply is `sent` with a new turn. It holds the same message, attachments
+and requested delegate, and runs on the thread's harness, Model, effort and
+mode as they are now. The earlier turn keeps its place in the record with what
+it ran. Shares, desktop context and allowances for one use are not repeated.
+
+`"retry":{"ask":"..."}` says that work may happen twice: the turn ran
+something, had begun its reply, took later messages or was cut off. `ask` is a
+question for the person that names the first act. Without `"repeat":true`,
+Lever refuses the request with `may-repeat` and the same question.
+
+Lever checks the turn again as it begins the new one, so a second request, from
+the same surface or another, is `refused`. So is a turn the person stopped, an
+assignment's own turn, a turn a wait or the harness began, and one a fork
+copied. [Recovery](#recover-tasks) is for assignments.
+
+Messages that wait behind the turn keep their order. After a `failed` turn the
+next one goes at once, and that turn is then the newest. When they still wait,
+as after an interruption, the message sent again goes before them, and they
+follow once its turn ends.
+
 A message that would change the thread's mode, Model, or effort while it
 works is refused with `working`: a turn runs in what it began with, and one
 that waits goes in what the thread is at. So is one sent after the person
@@ -5413,7 +5468,7 @@ says to send it again, and what the harness says is a turn of its own. If the
 harness had already begun answering in that turn, the message took that
 answer over: the turn keeps it, and its prompt goes once the request ends.
 
-Errors include `no-harness`, `no-model`, `no-thread`, `working`, `refused`, `subagent-asks`,
+Errors include `no-harness`, `no-model`, `no-thread`, `working`, `refused`, `may-repeat`, `subagent-asks`,
 `project-error`, `invalid-model`, `invalid-mode`, `invalid-effort`,
 `invalid-request`, and `storage-error` when Lever's database does not take the turn, or has yet to
 take how the thread's last turn ended.
@@ -5600,7 +5655,9 @@ Reply:
 ```
 
 When a turn ended with `"state":"failed"`, the turn object also carries
-`"error":"..."`. When a thread has a saved Model,
+`"error":"..."`. A turn with a [known cause](#the-harness) carries
+`"failure":{...}`, and the newest turn carries `"retry":{...}` when its message
+[can be sent again](#sending-a-message-again). When a thread has a saved Model,
 the reply also carries `"model":"..."`, and when it has an effort,
 `"effort":"..."`. When a thread has run at least one turn, `"session_instance"`
 names the instance owning its current harness session; while a move to another
@@ -6326,17 +6383,20 @@ which the examples below leave out:
 - **`failed`** — the turn failed with a reason. A turn the harness finished
   also fails, with "Lever could not save all of this turn.", when Lever's
   database did not take all of it: the answer still reached who was watching,
-  and the record does not have all of it.
+  and the record does not have all of it. `failure` is there when the
+  [cause is known](#the-harness), and `retry` when the message
+  [can be sent again](#sending-a-message-again).
 
   ```json
-  {"event":"failed","thread":"t-01a2b3c4d5e6","turn":1,"message":"The harness reported an error."}
+  {"event":"failed","thread":"t-01a2b3c4d5e6","turn":1,"message":"ECONNREFUSED: Unable to connect.","failure":{"cause":"unreachable","instance":"opencode","harness":"OpenCode"},"retry":{}}
   ```
 
 - **`interrupted`** — the harness exited unexpectedly mid-turn, or Lever
-  stopped or restarted with the turn still working:
+  stopped or restarted with the turn still working. It carries `failure` and
+  `retry` as `failed` does:
 
   ```json
-  {"event":"interrupted","thread":"t-01a2b3c4d5e6","turn":1}
+  {"event":"interrupted","thread":"t-01a2b3c4d5e6","turn":1,"failure":{"cause":"harness-stopped","instance":"opencode","harness":"OpenCode"},"retry":{"ask":"This turn ran “make install”. Retry may repeat that work."}}
   ```
 
 The last frame on a connection Lever closes though its peer did nothing

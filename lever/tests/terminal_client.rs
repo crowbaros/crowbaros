@@ -1008,6 +1008,70 @@ fn lever_killed_mid_turn_leaves_turn_interrupted_in_client() {
     assert_eq!((next.status, next.out.as_str()), (0, "Fresh answer.\n"), "{next:?}");
 }
 
+fn unanswered_then(first: &Value, then: &str) -> Lab {
+    Lab::with_script(json!({"turns":[first, {"steps":[{"kind":"text","text":then}]}]}))
+}
+
+#[test]
+fn a_message_without_an_answer_says_why_and_retry_sends_it_again() {
+    let lab = unanswered_then(
+        &json!({"steps":[],"error":{"code":-32000,"message":"Authentication required"}}),
+        "Found it.",
+    );
+    let failed = lab.run(&["Find the backup"], "");
+    assert_eq!(failed.status, 1, "{failed:?}");
+    let thread = only_thread(&lab);
+    for line in [
+        "needs you to sign in. (Authentication required)".to_owned(),
+        "Sign in with `crowbar-agent login --harness ".to_owned(),
+        format!("Send it again with `crowbar-agent retry {thread}`."),
+    ] {
+        assert!(failed.err.contains(&line), "{line}: {failed:?}");
+    }
+    let resumed = lab.run(&["--resume", &thread], "");
+    assert!(resumed.err.contains("Send it again with /retry."), "{resumed:?}");
+    let again = lab.run(&["retry", &thread], "");
+    assert_eq!((again.status, again.out.as_str()), (0, "Found it.\n"), "{again:?}");
+    let twice = lab.run(&["retry", &thread], "");
+    assert_eq!(twice.status, 1, "{twice:?}");
+    assert!(twice.err.contains("There is no unanswered message"), "{twice:?}");
+}
+
+#[test]
+fn retry_names_what_ran_and_repeats_it_only_after_a_yes() {
+    let act = json!({"kind":"act","id":"a","title":"make install","tool_kind":"execute","status":"completed"});
+    let lab = unanswered_then(
+        &json!({"steps":[act],"error":{"code":-32603,"message":"It broke"}}),
+        "Installed.",
+    );
+    let failed = lab.run(&["Install it"], "");
+    assert!(failed.err.contains("The Agent gave no answer: It broke"), "{failed:?}");
+    let thread = only_thread(&lab);
+    for typed in ["", "\n", "no\n"] {
+        let kept = lab.run(&["retry", &thread], typed);
+        assert_eq!(kept.status, 1, "{kept:?}");
+        assert!(kept.err.contains("This turn ran “make install”"), "{kept:?}");
+        assert!(kept.err.contains("Continue from where you stopped."), "{kept:?}");
+        assert_eq!(kept.out, "");
+    }
+    let again = lab.run(&["retry", &thread], "yes\n");
+    assert_eq!((again.status, again.out.as_str()), (0, "Installed.\n"), "{again:?}");
+}
+
+#[test]
+fn a_line_at_a_time_takes_retry_only_while_a_message_is_unanswered() {
+    let lab = unanswered_then(
+        &json!({"steps":[],"error":{"code":-32603,"message":"It broke"}}),
+        "Found it.",
+    );
+    let talk = lab.run(&[], "Find the backup\n/retry\n/retry\n");
+    assert!(talk.err.contains("Send it again with /retry."), "{talk:?}");
+    let record = lab.run(&["--resume", &only_thread(&lab)], "");
+    let sent = |text: &str| record.out.matches(text).count() + record.err.matches(text).count();
+    assert_eq!(sent("Find the backup"), 2, "{record:?}");
+    assert_eq!(sent("> /retry"), 1, "the second is an ordinary message: {record:?}");
+}
+
 #[test]
 fn refused_account_missing_lever_no_harness_and_errors_are_reported_clearly() {
     let empty = Lab::empty();
@@ -1626,11 +1690,21 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
 
     let failed = lab.run(&["Fail me"], "");
     assert_eq!(failed.status, 1, "{failed:?}");
-    assert!(failed.err.contains("The harness reported an error."), "{failed:?}");
+    assert!(
+        failed
+            .err
+            .contains("could not reach its Model. Check your connection. (ECONNREFUSED: Unable to connect.)"),
+        "{failed:?}"
+    );
 
     let interrupted = lab.run(&["Interrupt me"], "");
     assert_eq!(interrupted.status, 1, "{interrupted:?}");
-    assert!(interrupted.err.contains("Interrupted."), "{interrupted:?}");
+    assert!(
+        interrupted
+            .err
+            .contains("Interrupted. OpenCode stopped before it finished."),
+        "{interrupted:?}"
+    );
 
     let errored = lab.run(&["--resume", "missing"], "");
     assert_eq!(errored.status, 1, "{errored:?}");

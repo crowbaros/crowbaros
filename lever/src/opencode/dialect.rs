@@ -5,13 +5,14 @@
 use super::environment::configured_var;
 use super::permissions::OPENCODE_MCP_META_SESSION_KEY;
 use super::{ASK_FIRST_AGENT, build_discovery_env, build_harness_env_with_mcp, person_settings, provider_name};
-use crate::acp::{AcpDialect, ChildUpdateBody, ChildUpdateEnvelope};
+use crate::acp::{AcpDialect, ChildUpdateBody, ChildUpdateEnvelope, GenericAcpDialect};
 use crate::harness::{HarnessConfig, HarnessLaunchOptions};
 use crate::mcp::{self, McpServerSpec};
 use agent_client_protocol_schema::v1::{
     ContentBlock, Implementation, ToolCall, ToolCallContent, ToolCallLocation, ToolCallStatus, ToolCallUpdateFields,
     ToolKind,
 };
+use crowbar_protocol::lever::FailureCause;
 use serde_json::{Map, Value, json};
 
 /// OpenCode's own request that steers a message into a session's running prompt.
@@ -350,6 +351,14 @@ impl AcpDialect for OpenCodeAcpDialect {
             .filter(|s| !s.is_empty())
             .unwrap_or("Could not reach the Model.");
         Some(msg.to_string())
+    }
+
+    fn failure_cause(&self, error: &Value) -> Option<FailureCause> {
+        match error["data"]["errorName"].as_str() {
+            Some("provider.transport") => Some(FailureCause::Unreachable),
+            Some("provider.quota") => Some(FailureCause::UsageLimit),
+            _ => GenericAcpDialect.failure_cause(error),
+        }
     }
 
     fn is_no_models_error(&self, err_val: &Value, message: &str) -> bool {

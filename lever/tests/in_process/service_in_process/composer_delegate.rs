@@ -1287,3 +1287,45 @@ fn retryable_delegate_drain_defers_with_backoff_instead_of_spinning() {
     }
     svc.shutdown(&mut log).unwrap();
 }
+
+#[test]
+fn sending_a_message_again_asks_for_the_same_delegate_after_checking_it_afresh() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, _, thread, _) = setup_review_environment(&dir);
+    let delegate = json!({"kind":"exact","instance":"review-codex","model":"gpt-5.4","effort":"high"});
+    let ask = |svc: &mut Service, log: &mut Log, request: &Value| {
+        let outcome = svc.handle_request(1, true, false, request, log);
+        outcome.reply.unwrap_or_else(|| project_reply(svc, log, 1))
+    };
+    let send = json!({"op":"send","thread":thread,"text":"Check the parser","delegate":delegate});
+    assert_eq!(ask(&mut svc, &mut log, &send)["turn"], 2);
+    handle.push_event(HarnessEvent::PromptFinished {
+        thread_id: thread.clone(),
+        turn: 2,
+        outcome: TurnOutcome::Failed("Session ended".into()),
+    });
+    svc.on_harness_readable(&mut log);
+    let retry = |turn: u64| json!({"op":"send","thread":thread,"text":"","retry":{"turn":turn}});
+    let again = ask(&mut svc, &mut log, &retry(2));
+    assert_eq!(
+        (&again["reply"], &again["turn"]),
+        (&json!("sent"), &json!(3)),
+        "{again}"
+    );
+    let record = ask(&mut svc, &mut log, &json!({"op":"resume","thread":thread}));
+    let turns = record["turns"].as_array().unwrap();
+    assert_eq!(turns[2]["message"], "Check the parser");
+    assert_eq!(turns[2]["delegate"], turns[1]["delegate"]);
+    assert_eq!(turns[2]["delegate"]["instance"], "review-codex", "{record}");
+    handle.push_event(HarnessEvent::PromptFinished {
+        thread_id: thread.clone(),
+        turn: 3,
+        outcome: TurnOutcome::Failed("Session ended".into()),
+    });
+    svc.on_harness_readable(&mut log);
+    let off = json!({"op":"remove-instance","id":"review-codex"});
+    let removed = ask(&mut svc, &mut log, &off);
+    assert_ne!(removed["reply"], "error", "{removed}");
+    let refused = ask(&mut svc, &mut log, &retry(3));
+    assert_eq!(refused["reply"], "error", "{refused}");
+}

@@ -1437,6 +1437,8 @@ impl AgentController {
                     self.apply_action(ThreadAction::CancelDelete, &mut effects);
                 } else if self.confirming_repeat() {
                     self.apply_action(ThreadAction::CancelRepeat, &mut effects);
+                } else if self.unfolded.asking_retry(&self.state).is_some() {
+                    self.apply_action(ThreadAction::CancelRetry, &mut effects);
                 } else if self.confirm_promotion() {
                     self.apply_action(ThreadAction::CancelPromotion, &mut effects);
                 } else if self.project_form_open() {

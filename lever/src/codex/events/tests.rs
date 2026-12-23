@@ -622,7 +622,7 @@ fn on_writable_epipe_during_fork_discard_preserves_verification_error() {
             events.as_slice(),
             [
                 Event::UnknownUpdate { plain_text, .. },
-                Event::SessionFailed { turn: 1, message, .. },
+                Event::SessionFailed { turn: 1, failure: crate::harness::Failure { message, .. }, .. },
                 Event::Exited
             ] if plain_text.contains("ended before confirming") && message == "original fork failure"
         ),
@@ -887,7 +887,7 @@ fn forget_session_prunes_stale_checks_and_discard_validates_request_id_and_respo
         codex.protocol.events.as_slice(),
         [
             Event::UnknownUpdate { plain_text, .. },
-            Event::SessionFailed { turn: 2, message, .. }
+            Event::SessionFailed { turn: 2, failure: crate::harness::Failure { message, .. }, .. }
         ] if plain_text.contains("did not archive") && message == "second failure"
     ));
 
@@ -920,7 +920,7 @@ fn forget_session_prunes_stale_checks_and_discard_validates_request_id_and_respo
                 codex.protocol.events.as_slice(),
                 [
                     Event::UnknownUpdate { plain_text, .. },
-                    Event::SessionFailed { turn: 3, message, .. }
+                    Event::SessionFailed { turn: 3, failure: crate::harness::Failure { message, .. }, .. }
                 ] if plain_text.contains("did not archive") && message == "malformed archive"
             ),
             "{bad_result} {:?}",
@@ -949,7 +949,7 @@ fn forget_session_prunes_stale_checks_and_discard_validates_request_id_and_respo
         codex.protocol.events.as_slice(),
         [
             Event::AccessChanged { .. },
-            Event::SessionFailed { turn: 4, message, .. },
+            Event::SessionFailed { turn: 4, failure: crate::harness::Failure { message, .. }, .. },
             Event::Exited
         ] if message == "owned by sibling"
     ));
@@ -983,7 +983,7 @@ fn forget_session_prunes_stale_checks_and_discard_validates_request_id_and_respo
             .protocol
             .events
             .iter()
-            .any(|e| matches!(e, Event::SessionFailed { turn: 5, message, .. } if message == "access changed"))
+            .any(|e| matches!(e, Event::SessionFailed { turn: 5, failure: crate::harness::Failure { message, .. }, .. } if message == "access changed"))
     );
 
     codex.protocol.events.clear();
@@ -1091,7 +1091,7 @@ fn pre_fork_reply_access_violation_awaits_fork_reply_then_checks_and_archives() 
     assert!(matches!(
         codex.protocol.events.as_slice(),
         [
-            Event::SessionFailed { turn: 1, message, .. },
+            Event::SessionFailed { turn: 1, failure: crate::harness::Failure { message, .. }, .. },
             Event::Exited
         ] if message.contains("changed settings before identifying")
     ));
@@ -1124,7 +1124,7 @@ fn pre_fork_reply_access_violation_awaits_fork_reply_then_checks_and_archives() 
         codex.protocol.events.as_slice(),
         [
             Event::UnknownUpdate { plain_text, .. },
-            Event::SessionFailed { turn: 2, message, .. },
+            Event::SessionFailed { turn: 2, failure: crate::harness::Failure { message, .. }, .. },
             Event::Exited
         ] if plain_text.contains("in time") && message.contains("started a helper")
     ));
@@ -1152,7 +1152,7 @@ fn deferred_approval_timeout_fails_promptly_and_archives_in_background_when_appr
     assert!(!codex.protocol.discard_timed_out());
     assert!(matches!(
         codex.protocol.events.as_slice(),
-        [Event::SessionFailed { turn: 1, message, .. }] if message == "original fork failure"
+        [Event::SessionFailed { turn: 1, failure: crate::harness::Failure { message, .. }, .. }] if message == "original fork failure"
     ));
     codex.protocol.events.clear();
     assert!(!codex.has_pending_events());
@@ -1231,7 +1231,7 @@ fn deferred_approval_timeout_fails_promptly_and_archives_in_background_when_appr
         codex.protocol.events.as_slice(),
         [
             Event::AccessChanged { .. },
-            Event::SessionFailed { turn: 1, message, .. },
+            Event::SessionFailed { turn: 1, failure: crate::harness::Failure { message, .. }, .. },
             Event::Exited
         ] if message == "access violated"
     ));
@@ -1516,7 +1516,7 @@ fn resolve_fork_discard_on_expired_deadline_uses_background_or_deferred_archive(
     ));
     assert!(matches!(
         codex.protocol.events.as_slice(),
-        [Event::SessionFailed { turn: 1, message, .. }] if message == "original fork failure"
+        [Event::SessionFailed { turn: 1, failure: crate::harness::Failure { message, .. }, .. }] if message == "original fork failure"
     ));
     finish_departing(Box::new(codex).stop());
     let lines: Vec<Value> = std::fs::read_to_string(&bg_out)
@@ -1546,7 +1546,7 @@ fn resolve_fork_discard_on_expired_deadline_uses_background_or_deferred_archive(
         codex.protocol.events.as_slice(),
         [
             Event::AccessChanged { .. },
-            Event::SessionFailed { turn: 2, message, .. },
+            Event::SessionFailed { turn: 2, failure: crate::harness::Failure { message, .. }, .. },
             Event::Exited
         ] if message == "access violated"
     ));
@@ -1589,7 +1589,7 @@ fn timed_out_unflushed_archiving_preserves_archive_without_dropping_or_killing()
     assert!(codex.own_session_ids().contains(&"fork-unflushed-bg".to_string()));
     assert!(matches!(
         codex.protocol.events.as_slice(),
-        [Event::SessionFailed { turn: 1, message, .. }] if message == "original fork failure"
+        [Event::SessionFailed { turn: 1, failure: crate::harness::Failure { message, .. }, .. }] if message == "original fork failure"
     ));
     finish_departing(Box::new(codex).stop());
     let lines: Vec<Value> = std::fs::read_to_string(&bg_out)
@@ -1620,7 +1620,7 @@ fn timed_out_unflushed_archiving_preserves_archive_without_dropping_or_killing()
         codex.protocol.events.as_slice(),
         [
             Event::AccessChanged { .. },
-            Event::SessionFailed { turn: 2, message, .. },
+            Event::SessionFailed { turn: 2, failure: crate::harness::Failure { message, .. }, .. },
             Event::Exited
         ] if message == "access violated"
     ));
@@ -1965,7 +1965,7 @@ fn a_held_session_lists_its_tools_again_only_for_its_own_bridge_and_fails_when_n
     assert!(codex.has_pending_events());
     assert!(matches!(
         codex.on_readable().as_slice(),
-        [Event::SessionFailed { turn: 1, message, .. }] if message == crate::harness::review_failure::DESKTOP
+        [Event::SessionFailed { turn: 1, failure: crate::harness::Failure { message, .. }, .. }] if message == crate::harness::review_failure::DESKTOP
     ));
     assert_eq!(codex.next_timeout(), None);
     finish_departing(Box::new(codex).stop());

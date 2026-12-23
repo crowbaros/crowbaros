@@ -238,7 +238,12 @@ pub(super) fn control_id(action: &ThreadAction) -> String {
             agent::CopyWhat::Thread => "thread-menu:copy-thread".into(),
             agent::CopyWhat::Id => "thread-menu:copy-id".into(),
         },
-        ThreadAction::SignIn => "sign-in".into(),
+        ThreadAction::SignIn(None) => "sign-in".into(),
+        ThreadAction::SignIn(Some(id)) => format!("sign-in:{id}"),
+        ThreadAction::AskRetry(turn) | ThreadAction::RetryTurn { turn, repeat: false } => format!("retry:{turn}"),
+        ThreadAction::RetryTurn { turn, repeat: true } => format!("confirm-retry:{turn}"),
+        ThreadAction::CancelRetry => "cancel-retry".into(),
+        ThreadAction::ContinueTurn(turn) => format!("continue-turn:{turn}"),
         ThreadAction::OpenSettings { .. } => "open-lever-settings".into(),
         ThreadAction::OpenGeneratedImage(request) => match request.target {
             crowbar_protocol::lever::GeneratedImageTarget::Viewer => format!("image-viewer:{}", request.id),

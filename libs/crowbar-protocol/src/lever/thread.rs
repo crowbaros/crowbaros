@@ -1152,6 +1152,11 @@ pub struct TurnWire {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure: Option<super::TurnFailure>,
+    /// On a thread's newest turn alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry: Option<super::RetryOffer>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended: Option<i64>,

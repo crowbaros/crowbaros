@@ -22,6 +22,7 @@ pub(crate) struct AgentRenderSnapshot {
     pub(crate) review_evidence: Option<std::sync::Arc<crowbar_protocol::lever::ReviewEvidence>>,
     pub(crate) review_details: bool,
     pub(crate) repeat_assignment: Option<crowbar_protocol::lever::RecoverTasks>,
+    pub(crate) asking_retry: Option<u64>,
     pub(crate) recovering_group: Option<String>,
     pub(crate) confirm_promotion: bool,
     pub(crate) checking_review: bool,
@@ -175,6 +176,10 @@ impl AgentController {
         self.project_form_open() || self.confirm_promotion() || self.fork_folders_open()
     }
 
+    pub(crate) fn confirming_retry(&self) -> bool {
+        self.unfolded.asking_retry(&self.state).is_some()
+    }
+
     pub(crate) fn header_menu_open(&self) -> bool {
         self.unfolded.header_menu
     }
@@ -218,6 +223,7 @@ impl AgentController {
             review_evidence: self.in_hand.review.evidence.clone(),
             review_details: self.in_hand.review.details,
             repeat_assignment: self.in_hand.review.repeat.clone(),
+            asking_retry: self.unfolded.asking_retry(&self.state),
             recovering_group: self
                 .in_hand
                 .review

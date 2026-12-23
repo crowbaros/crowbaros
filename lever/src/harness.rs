@@ -7,7 +7,7 @@
 
 use crate::mcp::McpServerSpec;
 use crowbar_protocol::lever::{
-    AccessMode, HarnessInstanceConfig, HarnessKind, InstanceState, Review, TurnOrigin, WriteScope,
+    AccessMode, FailureCause, HarnessInstanceConfig, HarnessKind, InstanceState, Review, TurnOrigin, WriteScope,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
@@ -390,7 +390,42 @@ pub struct ModelCatalog {
 pub enum TurnOutcome {
     Done,
     Stopped,
-    Failed(String),
+    Failed(Failure),
+}
+
+/// Why a harness did not finish a turn: what it said, and its cause when the
+/// adapter can tell.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Failure {
+    pub message: String,
+    pub cause: Option<FailureCause>,
+}
+
+impl Failure {
+    pub fn new(message: impl Into<String>, cause: Option<FailureCause>) -> Self {
+        Self {
+            message: message.into(),
+            cause,
+        }
+    }
+}
+
+impl From<String> for Failure {
+    fn from(message: String) -> Self {
+        Self::new(message, None)
+    }
+}
+
+impl From<&String> for Failure {
+    fn from(message: &String) -> Self {
+        Self::new(message, None)
+    }
+}
+
+impl From<&str> for Failure {
+    fn from(message: &str) -> Self {
+        Self::new(message, None)
+    }
 }
 
 /// One session reported by a harness's own store or listing command, before
@@ -591,7 +626,7 @@ pub enum HarnessEvent {
     SessionFailed {
         thread_id: String,
         turn: u64,
-        message: String,
+        failure: Failure,
         no_models: bool,
     },
     ModelSet {

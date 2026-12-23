@@ -9,17 +9,18 @@ use super::shares::{AttachedShareImage, WaitingShare};
 use super::wire::{
     ACTIVITY, Broadcast, HARNESS_EXITED_SOURCE, NOT_SENT_MESSAGE, PeerReply, ThreadChange, TurnEnd, UNSAVED_MESSAGE,
     UNSAVED_SESSION_MESSAGE, error_reply, refusal_about, share_request_event, store_failed, subagent_event,
-    thread_moved, thread_updated, turn_ended, turn_failed, turn_shares_event, unix_now,
+    thread_moved, thread_updated, turn_ended, turn_shares_event, unix_now,
 };
 use super::{HarnessKey, Service};
+use crate::harness::Failure;
 use crate::log::Log;
 use crate::store::{
     CommitThreadMove, HandoffKind, NewThreadMove, QueuedRecord, RequestRecord, RetiredSession, Speaker, SubagentRecord,
     ThreadMeta,
 };
 use crowbar_protocol::lever::{
-    ActState, ChangeSummary, CompactionState, ErrorCode, Event as WireEvent, HarnessKind, RequestState, ShareAudit,
-    ShareRequestState, SubagentState, TaskSummary, TurnDelegate, TurnOrigin, TurnState,
+    ActState, ChangeSummary, CompactionState, ErrorCode, Event as WireEvent, FailureCause, HarnessKind, RequestState,
+    ShareAudit, ShareRequestState, SubagentState, TaskSummary, TurnDelegate, TurnOrigin, TurnState,
 };
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque, hash_map};
 use std::time::{Duration, Instant};
@@ -1662,10 +1663,7 @@ impl Service {
             .is_some_and(|active| active.unsaved);
         if unsaved {
             broadcasts.extend(self.end_turn(thread_id, turn, TurnState::Failed, Some(UNSAVED_MESSAGE), log));
-            broadcasts.push(Broadcast {
-                thread_id: thread_id.to_string(),
-                message: turn_failed(thread_id, turn, UNSAVED_MESSAGE),
-            });
+            broadcasts.push(self.turn_unanswered(thread_id, turn, Some(UNSAVED_MESSAGE)));
             return broadcasts;
         }
         broadcasts.extend(self.end_turn(thread_id, turn, TurnState::Done, None, log));
@@ -1679,10 +1677,7 @@ impl Service {
     pub(super) fn interrupt_recovery_prompt(&mut self, child: &str, turn: u64, log: &mut Log) -> Vec<Broadcast> {
         self.turns.take_working_turn(child);
         let mut broadcasts = self.end_turn(child, turn, TurnState::Interrupted, None, log);
-        broadcasts.push(Broadcast {
-            thread_id: child.to_string(),
-            message: turn_ended(TurnEnd::Interrupted, child, turn),
-        });
+        broadcasts.push(self.turn_unanswered(child, turn, None));
         self.refresh_idle_timers();
         broadcasts
     }
@@ -1749,10 +1744,11 @@ impl Service {
         }
 
         if let Some(active) = self.turns.take_working_turn(tid) {
-            let (state, end) = if active.stop_asked.is_some() {
-                (TurnState::Stopped, TurnEnd::Stopped)
+            let state = if active.stop_asked.is_some() {
+                TurnState::Stopped
             } else {
-                (TurnState::Interrupted, TurnEnd::Interrupted)
+                self.note_failure(tid, active.turn, FailureCause::HarnessStopped, log);
+                TurnState::Interrupted
             };
             if active.stop_asked.is_none()
                 && let Some(mc) = active.move_commit
@@ -1788,10 +1784,14 @@ impl Service {
                     }
                 }
             }
-            broadcasts.extend(self.end_turn(tid, active.turn, state, None, log));
-            broadcasts.push(Broadcast {
-                thread_id: tid.to_string(),
-                message: turn_ended(end, tid, active.turn),
+            broadcasts.extend(self.end_turn(tid, active.turn, state.clone(), None, log));
+            broadcasts.push(if state == TurnState::Stopped {
+                Broadcast {
+                    thread_id: tid.to_string(),
+                    message: turn_ended(TurnEnd::Stopped, tid, active.turn),
+                }
+            } else {
+                self.turn_unanswered(tid, active.turn, None)
             });
         }
         broadcasts.extend(
@@ -2360,7 +2360,7 @@ impl Service {
                 return self.fail_turn(
                     thread_id,
                     turn,
-                    &format!(
+                    format!(
                         "This Model no longer offers {effort} effort in this folder. The first message was withheld."
                     ),
                     log,
@@ -2742,7 +2742,15 @@ impl Service {
     /// Fails the working turn of a thread. A failure that comes for a turn
     /// that has ended already, or for one before the turn now working,
     /// changes nothing: that turn's end is in the record.
-    pub(super) fn fail_turn(&mut self, thread_id: &str, turn: u64, message: &str, log: &mut Log) -> Vec<Broadcast> {
+    pub(super) fn fail_turn(
+        &mut self,
+        thread_id: &str,
+        turn: u64,
+        failure: impl Into<Failure>,
+        log: &mut Log,
+    ) -> Vec<Broadcast> {
+        let Failure { message, cause } = failure.into();
+        let message = message.as_str();
         if self
             .turns
             .working_turn(thread_id)
@@ -2804,12 +2812,12 @@ impl Service {
                 }
             }
         }
+        if let Some(cause) = cause {
+            self.note_failure(thread_id, turn, cause, log);
+        }
         broadcasts.extend(self.end_turn(thread_id, turn, TurnState::Failed, Some(message), log));
         self.refresh_idle_timers();
-        broadcasts.push(Broadcast {
-            thread_id: thread_id.to_string(),
-            message: turn_failed(thread_id, turn, message),
-        });
+        broadcasts.push(self.turn_unanswered(thread_id, turn, Some(message)));
         broadcasts
     }
 
@@ -2951,10 +2959,7 @@ impl Service {
                 _ => {}
             }
             broadcasts.extend(self.end_turn(thread_id, turn, TurnState::Failed, Some(NOT_SENT_MESSAGE), log));
-            broadcasts.push(Broadcast {
-                thread_id: thread_id.to_string(),
-                message: turn_failed(thread_id, turn, NOT_SENT_MESSAGE),
-            });
+            broadcasts.push(self.turn_unanswered(thread_id, turn, Some(NOT_SENT_MESSAGE)));
         }
         if let Some(active) = self.turns.working_turn_mut(thread_id) {
             // Mark pre-prompt harness output so a later subagent wait cannot drop this taken-over turn as unsent.

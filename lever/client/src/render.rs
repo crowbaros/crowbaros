@@ -8,7 +8,8 @@ use crate::links::AnswerLinks;
 use crowbar_protocol::lever::{
     ActWire, ErrorCode, Event, NoteWire, PendingMoveWire, QueuedState, QueuedWire, RecoveryState, Reply, RequestState,
     RequestWire, SubagentEventWire, SubagentState, SubagentWire, TaskDiscussion, TaskParent, TaskState, TaskSummary,
-    ThreadMoveWire, TurnDelegate, TurnOrigin, TurnWire, canonical_mode_name, steer_offset,
+    ThreadMoveWire, TurnDelegate, TurnFailure, TurnOrigin, TurnWire, canonical_mode_name, is_instance_sign_in_hint,
+    steer_offset,
 };
 use std::collections::HashMap;
 use std::io::{IsTerminal, Result, Write, stderr};
@@ -276,6 +277,8 @@ pub(crate) struct ThreadActivity {
     pub(crate) working: HashMap<String, String>,
     /// Answers written so far, shown when the subagent ends, by Lever ID.
     answers: HashMap<String, SubagentAnswer>,
+    line_at_a_time: bool,
+    offers_retry: bool,
 }
 
 #[derive(Default)]
@@ -284,7 +287,54 @@ struct SubagentAnswer {
     body: String,
 }
 
+pub(crate) fn no_answer(failure: Option<&TurnFailure>, message: Option<&str>) -> String {
+    let message = message.map(str::trim).filter(|text| !text.is_empty());
+    let reason = failure
+        .and_then(TurnFailure::reason)
+        .filter(|_| !message.is_some_and(is_instance_sign_in_hint));
+    match (reason, message) {
+        (Some(reason), Some(message)) => format!("{} ({})", plain(&reason), plain(message)),
+        (Some(reason), None) => plain(&reason).into_owned(),
+        (None, message) => plain(message.unwrap_or_default()).into_owned(),
+    }
+}
+
 impl ThreadActivity {
+    pub(crate) fn for_lines() -> Self {
+        Self {
+            line_at_a_time: true,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn forget_retry(&mut self) {
+        self.offers_retry = false;
+    }
+
+    pub(crate) fn offers_retry(&self) -> bool {
+        self.offers_retry
+    }
+
+    pub(crate) fn offer_retry(
+        &mut self,
+        thread: &str,
+        failure: Option<&TurnFailure>,
+        message: Option<&str>,
+        offered: bool,
+    ) {
+        self.offers_retry = offered;
+        if let Some(instance) = failure.and_then(TurnFailure::sign_in)
+            && !message.is_some_and(is_instance_sign_in_hint)
+        {
+            eprintln!("Sign in with `crowbar-agent login --harness {}`.", plain(instance));
+        }
+        if offered && self.line_at_a_time {
+            eprintln!("Send it again with /retry.");
+        } else if offered {
+            eprintln!("Send it again with `crowbar-agent retry {}`.", plain(thread));
+        }
+    }
+
     fn should_print_task(&self, task: &TaskSummary) -> bool {
         match self.tasks.get(&task.id) {
             None => true,
@@ -821,8 +871,31 @@ pub(crate) fn message_line(origin: Option<&TurnOrigin>, text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{after_way, format_move_line, format_pending_move_line, refusal_message};
-    use crowbar_protocol::lever::{ErrorCode, HarnessKind, PendingMoveWire, ThreadMoveWire};
+    use super::{after_way, format_move_line, format_pending_move_line, no_answer, refusal_message};
+    use crowbar_protocol::lever::{ErrorCode, FailureCause, HarnessKind, PendingMoveWire, ThreadMoveWire, TurnFailure};
+
+    #[test]
+    fn an_unanswered_turn_gives_the_cause_and_the_harness_words_and_a_sign_in_once() {
+        let failure = |cause| TurnFailure {
+            cause,
+            instance: Some("work".into()),
+            harness: "Codex".into(),
+        };
+        let signed_out = failure(FailureCause::NotSignedIn);
+        assert_eq!(
+            no_answer(Some(&signed_out), Some("401 Unauthorized")),
+            "Codex needs you to sign in. (401 Unauthorized)"
+        );
+        let hint = crowbar_protocol::lever::instance_sign_in_hint("work").unwrap();
+        assert_eq!(no_answer(Some(&signed_out), Some(&hint)), hint);
+        assert_eq!(no_answer(None, Some(" It broke\n")), "It broke");
+        let later = failure(FailureCause::from("a-later-cause"));
+        assert_eq!(no_answer(Some(&later), Some("It broke")), "It broke");
+        assert_eq!(
+            no_answer(Some(&failure(FailureCause::HarnessStopped)), None),
+            "Codex stopped before it finished."
+        );
+    }
 
     #[test]
     fn an_agent_launch_is_distinct_from_a_persons_message() {

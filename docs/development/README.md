@@ -17,6 +17,7 @@ and the [desktop check](../../lab/void/README.md#the-desktop-check).
 | [Checking review harnesses](lever-review-harnesses-2026-12-12.md) | Main sessions, helper calls, access, Model and effort checks, refusals and Stop across the five adapters |
 | [Antigravity through Lever](antigravity-authenticated-2026-12-12.md) | CLI sign-in, session folders, permission requests, MCP and Stop following the [ACP checks](antigravity-acp-2026-12-11.md) |
 | [Installing Antigravity](antigravity-install-2026-12-12.md) | Lever Settings, the official CLI download, restart, existing programs and install conflicts |
+| [Messages without an answer](lever-unanswered-turns-2026-12-23.md) | What Codex, Claude Code, OpenCode and Antigravity report with no network, a lost connection, no sign-in and a limit, and what Lever makes of it |
 | [Antigravity sign-in recovery](antigravity-sign-in-2026-12-12.md) | Per-instance login guidance and retrying a failed turn after the CLI regains access to a sign-in |
 | [Antigravity questions](antigravity-questions-2026-12-12.md) | Single and multiple choices, custom answers, Skip and Stop through the official CLI |
 | [Steering Antigravity](antigravity-steering-2026-12-12.md) | Follow-ups during a running command, Stop and uncertain delivery |

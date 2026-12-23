@@ -2,6 +2,7 @@ mod access;
 mod discovery;
 mod events;
 mod extras;
+mod failure;
 mod fork;
 mod requests;
 mod review;
@@ -151,6 +152,7 @@ struct Protocol {
     turn_id: Option<String>,
     completed_turn: Option<(u64, String)>,
     stopping: bool,
+    offline: failure::Offline,
     requests: HashMap<u64, Request>,
     children: HashMap<String, String>,
     streamed: HashSet<(String, String)>,
@@ -461,13 +463,13 @@ impl Protocol {
                 Event::SessionFailed {
                     thread_id,
                     turn,
-                    message,
+                    failure: message.into(),
                     no_models: false,
                 }
             }
             Some(Work::History) => Event::HistoryLoadFailed { thread_id, message },
             Some(Work::Send { .. }) | None => {
-                self.finish(TurnOutcome::Failed(message));
+                self.finish(TurnOutcome::Failed(message.into()));
                 return;
             }
         };
@@ -488,6 +490,7 @@ impl Protocol {
         self.work = None;
         self.launch = None;
         self.stopping = false;
+        self.offline = failure::Offline::default();
         self.withdraw_parent();
         self.events.push(Event::PromptFinished {
             thread_id: self.thread.clone(),

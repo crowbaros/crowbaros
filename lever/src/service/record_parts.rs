@@ -221,6 +221,7 @@ mod tests {
             videos: Vec::new(),
             state,
             error: None,
+            failure: None,
             mode: None,
             origin: None,
             started: 0,

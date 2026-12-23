@@ -76,7 +76,7 @@ pub(crate) use dock::run_dock;
 use dock::{DOCK_SCENES, dock_apps, dock_options, dock_snapshot};
 pub(crate) use record::run_record;
 
-pub(crate) const SCENES: [&str; 101] = [
+pub(crate) const SCENES: [&str; 105] = [
     "thread",
     "thread-more",
     "generated-image",
@@ -132,6 +132,7 @@ pub(crate) const SCENES: [&str; 101] = [
     "list-delete",
     "empty",
     "first-run",
+    "first-run-signed-out",
     "first-run-no-harness",
     "commands",
     "models",
@@ -168,6 +169,9 @@ pub(crate) const SCENES: [&str; 101] = [
     "subagents",
     "subagents-open",
     "failed",
+    "failed-ask",
+    "failed-sign-in",
+    "signed-out",
     "offline",
     "project",
     "project-name",
@@ -806,6 +810,17 @@ mod tests {
             }
             match name {
                 "first-run" => assert!(state.needs_first_run_card() && state.needs_model_choice(), "{name}"),
+                "first-run-signed-out" => {
+                    assert!(
+                        state.needs_first_run_card() && state.no_harness_signed_in().is_some(),
+                        "{name}"
+                    );
+                }
+                "signed-out" => {
+                    assert!(state.no_harness_signed_in().is_some() && !state.can_send(), "{name}");
+                    assert_eq!(controller.current_draft(), "Find the largest folders", "{name}");
+                }
+                "failed-ask" => assert!(controller.confirming_retry(), "{name}"),
                 "first-run-no-harness" => assert!(state.needs_first_run_card() && state.no_harness(), "{name}"),
                 "viewed-image"
                 | "viewed-images"

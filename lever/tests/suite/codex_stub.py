@@ -775,6 +775,19 @@ for line in sys.stdin:
                 emit("item/started", turnId=str(turn), item={**item, "result": None})
                 emit("item/completed", turnId=str(turn), item=item)
             done("reported")
+        elif text in ("no network", "network lost", "network returns"):
+            if text != "no network":
+                emit("item/agentMessage/delta", turnId=str(turn), itemId="a", delta="Half an answer")
+            waiting = {"message": "Reconnecting... waiting for network", "additionalDetails": "Connection failed: error sending request",
+                       "codexErrorInfo": {"responseStreamDisconnected": {"httpStatusCode": None}}, "misalignment": None}
+            emit("error", turnId=str(turn), error=waiting, willRetry=True)
+            if text == "network returns":
+                emit("item/agentMessage/delta", turnId=str(turn), itemId="a", delta=" and the rest")
+            emit("error", turnId=str(turn), error=waiting, willRetry=True)
+            if text == "network returns":
+                done("")
+        elif text == "refused by the Model":
+            emit("turn/completed", turn={"id": str(turn), "status": "failed", "error": json.loads((home / "turn-error").read_text())})
         elif text == "broken":
             print("invalid JSON",flush=True)
         elif text == "malformed":

@@ -13,7 +13,8 @@ use super::records::*;
 use crate::project::FolderFingerprint;
 use crate::sys;
 use crowbar_protocol::lever::{
-    ActState, CompactionState, QueuedState, RequestState, SubagentState, TurnDelegate, TurnOrigin, TurnState,
+    ActState, CompactionState, QueuedState, RequestState, SubagentState, TurnDelegate, TurnFailure, TurnOrigin,
+    TurnState,
 };
 use rusqlite::{OptionalExtension, params};
 
@@ -389,6 +390,22 @@ impl Store {
                 params![shares, thread_id, turn_number as i64],
             )
             .map_err(|e| format!("could not save turn shares: {e}"))?;
+        Ok(())
+    }
+
+    pub(crate) fn set_turn_failure(
+        &self,
+        thread_id: &str,
+        turn_number: u64,
+        failure: &TurnFailure,
+    ) -> Result<(), String> {
+        let failure = serde_json::to_string(failure).map_err(|e| format!("could not write the turn's failure: {e}"))?;
+        self.conn
+            .execute(
+                "UPDATE turns SET failure = ?1 WHERE thread_id = ?2 AND turn_number = ?3",
+                params![failure, thread_id, turn_number as i64],
+            )
+            .map_err(|e| format!("could not save the turn's failure: {e}"))?;
         Ok(())
     }
 

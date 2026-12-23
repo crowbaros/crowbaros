@@ -647,3 +647,24 @@ fn a_side_whose_session_cannot_be_confirmed_names_a_read_only_session() {
     );
     assert!(!message.contains("review"), "{message}");
 }
+
+#[test]
+fn a_question_side_could_not_answer_is_sent_again_in_side_alone() {
+    let dir = TempDir::new();
+    let (_lever, mut drawer, parent) = setup(&dir.0);
+    let before = resume(&mut drawer, &parent)["turns"].clone();
+    let child = ask(&mut drawer, &parent, 1, "no network");
+    let events = turn_events(&mut drawer, &child, 1);
+    let failed = events.last().unwrap();
+    assert_eq!(failed["failure"]["cause"], "unreachable", "{events:?}");
+    assert_eq!(failed["retry"], json!({}));
+    let again = json!({"op":"send","thread":child,"text":"","retry":{"turn":1}});
+    let sent = call(&mut drawer, again.clone());
+    assert_eq!((&sent["reply"], &sent["turn"]), (&json!("sent"), &json!(2)), "{sent}");
+    assert_eq!(call(&mut drawer, again)["code"], "refused");
+    turn_events(&mut drawer, &child, 2);
+    let saved = resume(&mut drawer, &child);
+    assert_eq!(saved["turns"][1]["message"], "no network");
+    assert_eq!(saved["mode"], "read-only+never");
+    assert_eq!(resume(&mut drawer, &parent)["turns"], before);
+}

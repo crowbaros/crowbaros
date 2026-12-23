@@ -537,7 +537,11 @@ impl Codex {
         if !child && (p.turn.is_none() || p.turn_id.is_none() || p.turn_id.as_deref() != turn_id) {
             return;
         }
+        if method.starts_with("item/") {
+            p.offline.heard_from_model();
+        }
         match method {
+            "error" if p.offline.gives_up_on(params) => self.interrupt(),
             "turn/completed" => {
                 let turn = &params["turn"];
                 let status = turn["status"].as_str();
@@ -553,10 +557,8 @@ impl Codex {
                 } else {
                     let outcome = match status {
                         Some("completed") => TurnOutcome::Done,
-                        Some("interrupted") => TurnOutcome::Stopped,
-                        _ => TurnOutcome::Failed(
-                            "Codex could not complete the turn. Check sign-in, usage limits and connectivity.".into(),
-                        ),
+                        Some("interrupted") => p.offline.interrupted(p.stopping),
+                        _ => super::failure::failed(&turn["error"]),
                     };
                     p.finish(outcome);
                 }

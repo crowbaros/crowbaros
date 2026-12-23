@@ -3044,10 +3044,23 @@ impl AgentSurface {
         }
     }
 
-    fn fixed_harness_actions(&self, problem: agent::InstanceUnusable, p: Palette, cx: &mut Context<Self>) -> Div {
+    fn fixed_harness_actions(
+        &self,
+        state: &agent::AgentState,
+        problem: agent::InstanceUnusable,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let status = problem.chip_label();
         let hint = problem.fixed_harness_hint();
-        let (id, label, glyph, action) = if problem.fixable_in_settings() {
+        let (id, label, glyph, action) = if let Some(harness) = state.active_needs_sign_in() {
+            (
+                "sign-in",
+                "Sign in",
+                "terminal",
+                ThreadAction::SignIn(Some(harness.config.id.clone())),
+            )
+        } else if problem.fixable_in_settings() {
             (
                 "composer-lever-settings",
                 "Lever Settings",
@@ -3097,7 +3110,7 @@ impl AgentSurface {
         if controller.pending_question.is_none()
             && let Some(problem) = state.fixed_harness_problem()
         {
-            return Some(self.fixed_harness_actions(problem, p, cx));
+            return Some(self.fixed_harness_actions(state, problem, p, cx));
         }
         if state.in_side() {
             return None;

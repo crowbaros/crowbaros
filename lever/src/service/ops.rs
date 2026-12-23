@@ -12,6 +12,7 @@ use super::instances::{
 };
 use super::journal::UNSAVED_RETRY;
 use super::record_parts::{PART_BYTES, Part, TURNS_READ_AT_ONCE, can_change, slice_from};
+use super::retry::retry_offer;
 use super::shares::AttachedSharePayload;
 use super::thread_access::ThreadPermit;
 use super::turns::{
@@ -26,7 +27,7 @@ use super::{HarnessKey, SendCaller, SendClient, Service};
 use crate::attachments::{self, PreparedDocument, PreparedImage};
 use crate::handoff;
 use crate::harness::REVIEW_ACCESS;
-use crate::harness::{HarnessConfig, ModelCatalog, SessionHistory};
+use crate::harness::{Failure, HarnessConfig, ModelCatalog, SessionHistory};
 use crate::log::Log;
 use crate::mcp::Delivery;
 use crate::project::{Folder, FolderFingerprint, ProjectError};
@@ -38,9 +39,9 @@ use crate::sys;
 use crate::version::LEVER_VERSION;
 use crowbar_protocol::lever::{
     AccessMode, CHOOSE_ACCESS, CONFIGURED_ACCESS, ClientRequest, DocumentAttachmentWire, ErrorCode, Event as WireEvent,
-    HarnessInstanceConfig, ImageAttachmentWire, MAX_ACTIVE_REVIEWS, QueuedState, Reply as WireReply, RequestLink,
-    ResumedWire, SendShare, SubagentState, TextName, TextSliceWire, ThreadSummary, TurnOrigin, TurnState, TurnsWire,
-    WaitMessage,
+    FailureCause, HarnessInstanceConfig, ImageAttachmentWire, MAX_ACTIVE_REVIEWS, QueuedState, Reply as WireReply,
+    RequestLink, ResumedWire, SendDelegate, SendShare, SubagentState, TextName, TextSliceWire, ThreadSummary,
+    TurnDelegate, TurnOrigin, TurnState, TurnsWire, WaitMessage,
 };
 use std::collections::HashSet;
 
@@ -67,6 +68,15 @@ pub(super) enum Drain<'a> {
         folders: &'a ReviewFolders,
         result: &'a ProjectResult,
     },
+}
+
+fn exact_delegate(delegate: &TurnDelegate) -> SendDelegate {
+    SendDelegate::Exact {
+        tools: delegate.tools,
+        instance: delegate.instance.clone(),
+        model: delegate.model.clone(),
+        effort: delegate.effort.clone(),
+    }
 }
 
 fn selection(request: &ClientRequest) -> Option<(&str, Option<&str>, Option<&str>)> {
@@ -876,12 +886,7 @@ impl Service {
             }
         }
         let (folder, resolved_delegate) = if let Some(delegate) = &queued.delegate {
-            let exact = crowbar_protocol::lever::SendDelegate::Exact {
-                tools: delegate.tools,
-                instance: delegate.instance.clone(),
-                model: delegate.model.clone(),
-                effort: delegate.effort.clone(),
-            };
+            let exact = exact_delegate(delegate);
             let (folder, check_cwd, folders, result) = match drain {
                 Drain::Delegate {
                     queued_id,
@@ -1534,9 +1539,22 @@ impl Service {
     pub(super) fn route_in_directory(
         &mut self,
         client: SendClient,
-        request: ClientRequest,
+        mut request: ClientRequest,
         log: &mut Log,
     ) -> RequestOutcome {
+        if let ClientRequest::Send {
+            retry: Some(retry),
+            thread,
+            delegate,
+            ..
+        } = &mut request
+            && client.caller == SendCaller::Person
+        {
+            match self.retried_turn(thread.as_deref(), *retry) {
+                Ok(turn) => *delegate = turn.delegate.as_ref().map(exact_delegate),
+                Err(outcome) => return outcome,
+            }
+        }
         if let ClientRequest::RecoverTasks(recovery) = request {
             if client.caller != SendCaller::Person {
                 return error_outcome(
@@ -1833,6 +1851,7 @@ impl Service {
             ClientRequest::Send {
                 draft_key,
                 thread,
+                retry,
                 project: _,
                 expected_start,
                 text,
@@ -1891,6 +1910,7 @@ impl Service {
                     }),
                     recheck: None,
                     thread,
+                    retry,
                     project,
                     text,
                     cwd,
@@ -1942,6 +1962,26 @@ impl Service {
             }
         }
         let mut client = client;
+        let again;
+        let request = match request.retry {
+            Some(retry) => {
+                if client.caller != SendCaller::Person {
+                    return error_outcome(ErrorCode::Unauthorized, "Only the person can send a message again.");
+                }
+                let turn = match self.retried_turn(request.thread.as_deref(), retry) {
+                    Ok(turn) => turn,
+                    Err(outcome) => return outcome,
+                };
+                again = SendRequest {
+                    text: turn.message,
+                    pre_saved_images: turn.images,
+                    pre_saved_documents: turn.documents,
+                    ..request.clone()
+                };
+                &again
+            }
+            None => request,
+        };
         if let Some(thread) = request.thread.as_deref() {
             let assignment = match self.recorded().read_only_thread(thread) {
                 Ok(assignment) => assignment,
@@ -2356,6 +2396,9 @@ impl Service {
             more,
         };
         let mut snapshot = resumed_thread(&record, name, pending_move, part);
+        if let Some(newest) = snapshot.turns.last_mut() {
+            newest.retry = retry_offer(&record);
+        }
         snapshot.suggestion = self.current_suggestion(thread_id);
         Ok(Some(snapshot))
     }
@@ -2818,7 +2861,14 @@ impl Service {
             model: parsed.requested_model,
             effort: parsed.requested_effort,
         };
+        if request.retry.is_some() && (busy || steer_pending || self.recorded().task_pending(tid)) {
+            return Err(error_outcome(
+                ErrorCode::Working,
+                "Wait for this thread's work to finish, then try again.",
+            ));
+        }
         if let SendOrigin::Client(client) = origin
+            && request.retry.is_none()
             && (first_queued.is_some() || steer_pending || self.recorded().task_pending(tid))
         {
             if !busy
@@ -4295,7 +4345,8 @@ impl Service {
         );
 
         if let Err(err) = harness_start {
-            broadcasts.extend(self.fail_turn(&target.thread_id, turn, &err, log));
+            let failure = Failure::new(err, Some(FailureCause::HarnessMissing));
+            broadcasts.extend(self.fail_turn(&target.thread_id, turn, failure, log));
         } else if self
             .thread_harness(&target.thread_id)
             .is_some_and(|h| h.is_initialized() && !h.has_background_archive())
