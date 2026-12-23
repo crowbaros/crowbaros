@@ -10,7 +10,7 @@
 //! type back. Each answer declares its fields in the order they go on the
 //! wire.
 
-use super::RootAct;
+use super::{RootAct, SystemCopyEdit};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -32,6 +32,12 @@ pub const ARG_NAME: &str = "name";
 
 /// The zone's name for `time-zone set`: a string.
 pub const ARG_ZONE: &str = "zone";
+
+/// The files of `system-copy apply`: an array of [`SystemCopyEdit`].
+pub const ARG_CHANGES: &str = "changes";
+
+/// The record `system-copy undo` takes back: a string.
+pub const ARG_RECORD: &str = "record";
 
 /// One of the machine's power acts, each carried out as root behind the ask.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -101,11 +107,14 @@ pub enum RootAction {
     Service(ServiceAct),
     DiagnosticsCore,
     TimeZoneSet,
+    SystemCopyApply,
+    SystemCopyUndo,
+    SystemCopyApplied,
 }
 
 impl RootAction {
     /// Every action the root helper knows.
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 17] = [
         Self::SoftwareInstall,
         Self::SoftwareRemove,
         Self::SoftwareUpdate,
@@ -120,6 +129,9 @@ impl RootAction {
         Self::Service(ServiceAct::Restart),
         Self::DiagnosticsCore,
         Self::TimeZoneSet,
+        Self::SystemCopyApply,
+        Self::SystemCopyUndo,
+        Self::SystemCopyApplied,
     ];
 
     /// The first word of the action's name: what it acts on.
@@ -131,6 +143,7 @@ impl RootAction {
             Self::Service(_) => "services",
             Self::DiagnosticsCore => "diagnostics",
             Self::TimeZoneSet => "time-zone",
+            Self::SystemCopyApply | Self::SystemCopyUndo | Self::SystemCopyApplied => "system-copy",
         }
     }
 
@@ -147,6 +160,9 @@ impl RootAction {
             Self::Service(act) => act.name(),
             Self::DiagnosticsCore => "core",
             Self::TimeZoneSet => "set",
+            Self::SystemCopyApply => "apply",
+            Self::SystemCopyUndo => "undo",
+            Self::SystemCopyApplied => "applied",
         }
     }
 
@@ -230,6 +246,21 @@ impl RootAct {
     pub fn time_zone_set(zone: &str) -> Self {
         RootAction::TimeZoneSet.with(one_argument(ARG_ZONE, Value::from(zone)))
     }
+
+    /// `system-copy apply` of `changes`, each with both sides of its file.
+    pub fn system_copy_apply(changes: &[SystemCopyEdit]) -> Self {
+        RootAction::SystemCopyApply.with(one_argument(ARG_CHANGES, serde_json::json!(changes)))
+    }
+
+    /// `system-copy undo` of what `record` says was applied.
+    pub fn system_copy_undo(record: &str) -> Self {
+        RootAction::SystemCopyUndo.with(one_argument(ARG_RECORD, Value::from(record)))
+    }
+
+    /// `system-copy applied`, which takes no arguments.
+    pub fn system_copy_applied() -> Self {
+        RootAction::SystemCopyApplied.with(Map::new())
+    }
 }
 
 /// One read-only Btrfs system snapshot reported by Base's root helper.
@@ -312,7 +343,7 @@ pub struct SoftwareUpdateResult {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::root_helper::RootRequest;
+    use crate::root_helper::{RootRequest, SystemCopyFile};
 
     fn request(act: RootAct) -> String {
         serde_json::to_string(&RootRequest::Act { act, thread_id: None }).unwrap()
@@ -382,9 +413,37 @@ mod tests {
                 RootAct::time_zone_set("Europe/Paris"),
                 r#"{"op":"act","act":{"kind":"action","thing":"time-zone","act":"set","args":{"zone":"Europe/Paris"}}}"#,
             ),
+            (
+                RootAct::system_copy_undo("a-0123abcz"),
+                r#"{"op":"act","act":{"kind":"action","thing":"system-copy","act":"undo","args":{"record":"a-0123abcz"}}}"#,
+            ),
+            (
+                RootAct::system_copy_applied(),
+                r#"{"op":"act","act":{"kind":"action","thing":"system-copy","act":"applied","args":{}}}"#,
+            ),
         ] {
             assert_eq!(request(act), written);
         }
+    }
+
+    #[test]
+    fn a_request_to_apply_carries_both_sides_of_each_file() {
+        let file = |text: &str| SystemCopyFile {
+            mode: "0644".into(),
+            text: text.into(),
+        };
+        let act = RootAct::system_copy_apply(&[SystemCopyEdit {
+            path: "/etc/motd".into(),
+            before: None,
+            after: Some(file("hello\n")),
+        }]);
+        assert_eq!(
+            serde_json::to_value(act).unwrap(),
+            serde_json::json!({
+                "kind": "action", "thing": "system-copy", "act": "apply",
+                "args": {"changes": [{"path": "/etc/motd", "after": {"mode": "0644", "text": "hello\n"}}]}
+            })
+        );
     }
 
     #[test]
@@ -410,6 +469,9 @@ mod tests {
                 "services restart",
                 "diagnostics core",
                 "time-zone set",
+                "system-copy apply",
+                "system-copy undo",
+                "system-copy applied",
             ]
         );
         for action in RootAction::ALL {

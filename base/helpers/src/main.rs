@@ -13,7 +13,7 @@ mod root_helper;
 mod root_password;
 mod shell_connect;
 mod snapshots;
-#[expect(unsafe_code, reason = "POSIX credential, signal, and fd syscalls")]
+#[expect(unsafe_code, reason = "POSIX credential, signal, fd, and attribute syscalls")]
 mod sys;
 mod unlock;
 

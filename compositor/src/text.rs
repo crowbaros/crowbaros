@@ -259,7 +259,8 @@ pub(crate) fn machine_text(text: &str, line_chars: usize) -> String {
 /// the plain one, which would look like it, and every
 /// character Unicode says draws nothing (its default-ignorable code points:
 /// soft hyphen, zero-width, joiner, filler, variation selector, and tag
-/// characters among them), so a word
+/// characters among them), and those the card's fonts hold no picture for,
+/// the blank braille pattern and the annotation characters, so a word
 /// cannot hide text, reorder it, or forge a line, a row, or a title in an
 /// ask card: each word is drawn in its own slot, on lines of its own.
 pub(crate) fn sanitize_for_ask(raw: &str) -> String {
@@ -282,12 +283,13 @@ pub(crate) fn sanitize_for_ask(raw: &str) -> String {
                         | '\u{2000}'..='\u{200F}'
                         | '\u{2028}'..='\u{202F}'
                         | '\u{205F}'..='\u{206F}'
+                        | '\u{2800}'
                         | '\u{3000}'
                         | '\u{3164}'
                         | '\u{FE00}'..='\u{FE0F}'
                         | '\u{FEFF}'
                         | '\u{FFA0}'
-                        | '\u{FFF0}'..='\u{FFF8}'
+                        | '\u{FFF0}'..='\u{FFFC}'
                         | '\u{1BCA0}'..='\u{1BCA3}'
                         | '\u{1D173}'..='\u{1D17A}'
                         | '\u{E0000}'..='\u{E0FFF}'
@@ -729,6 +731,9 @@ mod tests {
             '\u{FE0F}',
             '\u{FFA0}',
             '\u{FFF0}',
+            '\u{FFF9}',
+            '\u{FFFC}',
+            '\u{2800}',
             '\u{1BCA0}',
             '\u{1D173}',
             '\u{E0100}',

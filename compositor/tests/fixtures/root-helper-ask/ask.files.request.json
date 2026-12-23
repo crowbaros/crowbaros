@@ -1,0 +1,320 @@
+{
+  "op": "ask",
+  "id": "rh-4242-4",
+  "caller": "person",
+  "act": {
+    "title": "Change 16 files under /etc",
+    "acts": [
+      {
+        "title": "What changes",
+        "sentence": "The files change now. Programs may use them at once or when they next start. An undo gives back the files, not what a running program did with them.",
+        "rows": [
+          {"label": "Changes", "value": "/etc/example.d/01.conf", "machine": true},
+          {"label": "Changes", "value": "/etc/example.d/02.conf", "machine": true},
+          {"label": "Changes", "value": "/etc/example.d/03.conf", "machine": true},
+          {"label": "Changes", "value": "/etc/example.d/04.conf", "machine": true},
+          {"label": "Changes", "value": "/etc/example.d/05.conf", "machine": true},
+          {"label": "Changes", "value": "/etc/example.d/06.conf", "machine": true},
+          {"label": "Changes", "value": "/etc/example.d/07.conf", "machine": true},
+          {"label": "Changes", "value": "/etc/example.d/08.conf", "machine": true},
+          {"label": "Changes", "value": "/etc/example.d/09.conf", "machine": true},
+          {"label": "Changes", "value": "/etc/example.d/10.conf", "machine": true},
+          {"label": "Changes", "value": "/etc/example.d/11.conf", "machine": true},
+          {"label": "Changes", "value": "/etc/example.d/12.conf", "machine": true},
+          {"label": "Changes", "value": "/etc/example.d/13.conf", "machine": true},
+          {"label": "Changes", "value": "/etc/example.d/14.conf", "machine": true},
+          {"label": "Changes", "value": "/etc/example.d/15.conf", "machine": true},
+          {"label": "Changes", "value": "/etc/example.d/16.conf", "machine": true}
+        ]
+      },
+      {
+        "title": "Change a file",
+        "rows": [
+          {"label": "File", "value": "/etc/example.d/01.conf", "machine": true},
+          {"label": "Permissions", "value": "0644 becomes 0755", "machine": true},
+          {"label": "Adds line 2", "value": "option_1 = yes", "machine": true},
+          {"label": "Adds line 3", "value": "option_2 = yes", "machine": true},
+          {"label": "Adds line 4", "value": "option_3 = yes", "machine": true},
+          {"label": "Adds line 5", "value": "option_4 = yes", "machine": true},
+          {"label": "Adds line 6", "value": "option_5 = yes", "machine": true},
+          {"label": "Adds line 7", "value": "option_6 = yes", "machine": true},
+          {"label": "Adds line 8", "value": "option_7 = yes", "machine": true},
+          {"label": "Adds line 9", "value": "option_8 = yes", "machine": true},
+          {"label": "Adds line 10", "value": "option_9 = yes", "machine": true},
+          {"label": "Adds line 11", "value": "option_10 = yes", "machine": true},
+          {"label": "Adds line 12", "value": "option_11 = yes", "machine": true},
+          {"label": "Adds line 13", "value": "option_12 = yes", "machine": true},
+          {"label": "Adds line 14", "value": "option_13 = yes", "machine": true},
+          {"label": "Adds line 15", "value": "option_14 = yes", "machine": true}
+        ]
+      },
+      {
+        "title": "Change a file, continued",
+        "rows": [
+          {"label": "File", "value": "/etc/example.d/01.conf", "machine": true},
+          {"label": "Adds line 16", "value": "option_15 = yes", "machine": true}
+        ]
+      },
+      {
+        "title": "Change a file",
+        "rows": [
+          {"label": "File", "value": "/etc/example.d/02.conf", "machine": true},
+          {"label": "Permissions", "value": "0644 becomes 0755", "machine": true},
+          {"label": "Adds line 2", "value": "option_1 = yes", "machine": true},
+          {"label": "Adds line 3", "value": "option_2 = yes", "machine": true},
+          {"label": "Adds line 4", "value": "option_3 = yes", "machine": true},
+          {"label": "Adds line 5", "value": "option_4 = yes", "machine": true},
+          {"label": "Adds line 6", "value": "option_5 = yes", "machine": true},
+          {"label": "Adds line 7", "value": "option_6 = yes", "machine": true},
+          {"label": "Adds line 8", "value": "option_7 = yes", "machine": true},
+          {"label": "Adds line 9", "value": "option_8 = yes", "machine": true},
+          {"label": "Adds line 10", "value": "option_9 = yes", "machine": true},
+          {"label": "Adds line 11", "value": "option_10 = yes", "machine": true},
+          {"label": "Adds line 12", "value": "option_11 = yes", "machine": true},
+          {"label": "Adds line 13", "value": "option_12 = yes", "machine": true},
+          {"label": "Adds line 14", "value": "option_13 = yes", "machine": true},
+          {"label": "Adds line 15", "value": "option_14 = yes", "machine": true}
+        ]
+      },
+      {
+        "title": "Change a file, continued",
+        "rows": [
+          {"label": "File", "value": "/etc/example.d/02.conf", "machine": true},
+          {"label": "Adds line 16", "value": "option_15 = yes", "machine": true}
+        ]
+      },
+      {
+        "title": "Change a file",
+        "rows": [
+          {"label": "File", "value": "/etc/example.d/03.conf", "machine": true},
+          {"label": "Permissions", "value": "0644 becomes 0755", "machine": true},
+          {"label": "Adds line 2", "value": "option_1 = yes", "machine": true},
+          {"label": "Adds line 3", "value": "option_2 = yes", "machine": true},
+          {"label": "Adds line 4", "value": "option_3 = yes", "machine": true},
+          {"label": "Adds line 5", "value": "option_4 = yes", "machine": true},
+          {"label": "Adds line 6", "value": "option_5 = yes", "machine": true},
+          {"label": "Adds line 7", "value": "option_6 = yes", "machine": true},
+          {"label": "Adds line 8", "value": "option_7 = yes", "machine": true},
+          {"label": "Adds line 9", "value": "option_8 = yes", "machine": true},
+          {"label": "Adds line 10", "value": "option_9 = yes", "machine": true},
+          {"label": "Adds line 11", "value": "option_10 = yes", "machine": true},
+          {"label": "Adds line 12", "value": "option_11 = yes", "machine": true},
+          {"label": "Adds line 13", "value": "option_12 = yes", "machine": true},
+          {"label": "Adds line 14", "value": "option_13 = yes", "machine": true},
+          {"label": "Adds line 15", "value": "option_14 = yes", "machine": true}
+        ]
+      },
+      {
+        "title": "Change a file, continued",
+        "rows": [
+          {"label": "File", "value": "/etc/example.d/03.conf", "machine": true},
+          {"label": "Adds line 16", "value": "option_15 = yes", "machine": true}
+        ]
+      },
+      {
+        "title": "Change a file",
+        "rows": [
+          {"label": "File", "value": "/etc/example.d/04.conf", "machine": true},
+          {"label": "Permissions", "value": "0644 becomes 0755", "machine": true},
+          {"label": "Adds line 2", "value": "option_1 = yes", "machine": true},
+          {"label": "Adds line 3", "value": "option_2 = yes", "machine": true},
+          {"label": "Adds line 4", "value": "option_3 = yes", "machine": true},
+          {"label": "Adds line 5", "value": "option_4 = yes", "machine": true},
+          {"label": "Adds line 6", "value": "option_5 = yes", "machine": true},
+          {"label": "Adds line 7", "value": "option_6 = yes", "machine": true},
+          {"label": "Adds line 8", "value": "option_7 = yes", "machine": true},
+          {"label": "Adds line 9", "value": "option_8 = yes", "machine": true},
+          {"label": "Adds line 10", "value": "option_9 = yes", "machine": true},
+          {"label": "Adds line 11", "value": "option_10 = yes", "machine": true},
+          {"label": "Adds line 12", "value": "option_11 = yes", "machine": true},
+          {"label": "Adds line 13", "value": "option_12 = yes", "machine": true},
+          {"label": "Adds line 14", "value": "option_13 = yes", "machine": true},
+          {"label": "Adds line 15", "value": "option_14 = yes", "machine": true}
+        ]
+      },
+      {
+        "title": "Change a file, continued",
+        "rows": [
+          {"label": "File", "value": "/etc/example.d/04.conf", "machine": true},
+          {"label": "Adds line 16", "value": "option_15 = yes", "machine": true}
+        ]
+      },
+      {
+        "title": "Change a file",
+        "rows": [
+          {"label": "File", "value": "/etc/example.d/05.conf", "machine": true},
+          {"label": "Permissions", "value": "0644 becomes 0755", "machine": true},
+          {"label": "Adds line 2", "value": "option_1 = yes", "machine": true},
+          {"label": "Adds line 3", "value": "option_2 = yes", "machine": true},
+          {"label": "Adds line 4", "value": "option_3 = yes", "machine": true},
+          {"label": "Adds line 5", "value": "option_4 = yes", "machine": true},
+          {"label": "Adds line 6", "value": "option_5 = yes", "machine": true},
+          {"label": "Adds line 7", "value": "option_6 = yes", "machine": true},
+          {"label": "Adds line 8", "value": "option_7 = yes", "machine": true},
+          {"label": "Adds line 9", "value": "option_8 = yes", "machine": true},
+          {"label": "Adds line 10", "value": "option_9 = yes", "machine": true},
+          {"label": "Adds line 11", "value": "option_10 = yes", "machine": true},
+          {"label": "Adds line 12", "value": "option_11 = yes", "machine": true},
+          {"label": "Adds line 13", "value": "option_12 = yes", "machine": true},
+          {"label": "Adds line 14", "value": "option_13 = yes", "machine": true},
+          {"label": "Adds line 15", "value": "option_14 = yes", "machine": true}
+        ]
+      },
+      {
+        "title": "Change a file, continued",
+        "rows": [
+          {"label": "File", "value": "/etc/example.d/05.conf", "machine": true},
+          {"label": "Adds line 16", "value": "option_15 = yes", "machine": true}
+        ]
+      },
+      {
+        "title": "Change a file",
+        "rows": [
+          {"label": "File", "value": "/etc/example.d/06.conf", "machine": true},
+          {"label": "Permissions", "value": "0644 becomes 0755", "machine": true},
+          {"label": "Adds line 2", "value": "option_1 = yes", "machine": true},
+          {"label": "Adds line 3", "value": "option_2 = yes", "machine": true},
+          {"label": "Adds line 4", "value": "option_3 = yes", "machine": true},
+          {"label": "Adds line 5", "value": "option_4 = yes", "machine": true},
+          {"label": "Adds line 6", "value": "option_5 = yes", "machine": true},
+          {"label": "Adds line 7", "value": "option_6 = yes", "machine": true},
+          {"label": "Adds line 8", "value": "option_7 = yes", "machine": true},
+          {"label": "Adds line 9", "value": "option_8 = yes", "machine": true},
+          {"label": "Adds line 10", "value": "option_9 = yes", "machine": true},
+          {"label": "Adds line 11", "value": "option_10 = yes", "machine": true},
+          {"label": "Adds line 12", "value": "option_11 = yes", "machine": true},
+          {"label": "Adds line 13", "value": "option_12 = yes", "machine": true},
+          {"label": "Adds line 14", "value": "option_13 = yes", "machine": true},
+          {"label": "Adds line 15", "value": "option_14 = yes", "machine": true}
+        ]
+      },
+      {
+        "title": "Change a file, continued",
+        "rows": [
+          {"label": "File", "value": "/etc/example.d/06.conf", "machine": true},
+          {"label": "Adds line 16", "value": "option_15 = yes", "machine": true}
+        ]
+      },
+      {
+        "title": "Change a file",
+        "rows": [
+          {"label": "File", "value": "/etc/example.d/07.conf", "machine": true},
+          {"label": "Permissions", "value": "0644 becomes 0755", "machine": true},
+          {"label": "Adds line 2", "value": "option_1 = yes", "machine": true},
+          {"label": "Adds line 3", "value": "option_2 = yes", "machine": true},
+          {"label": "Adds line 4", "value": "option_3 = yes", "machine": true},
+          {"label": "Adds line 5", "value": "option_4 = yes", "machine": true},
+          {"label": "Adds line 6", "value": "option_5 = yes", "machine": true},
+          {"label": "Adds line 7", "value": "option_6 = yes", "machine": true},
+          {"label": "Adds line 8", "value": "option_7 = yes", "machine": true},
+          {"label": "Adds line 9", "value": "option_8 = yes", "machine": true},
+          {"label": "Adds line 10", "value": "option_9 = yes", "machine": true},
+          {"label": "Adds line 11", "value": "option_10 = yes", "machine": true},
+          {"label": "Adds line 12", "value": "option_11 = yes", "machine": true},
+          {"label": "Adds line 13", "value": "option_12 = yes", "machine": true},
+          {"label": "Adds line 14", "value": "option_13 = yes", "machine": true},
+          {"label": "Adds line 15", "value": "option_14 = yes", "machine": true}
+        ]
+      },
+      {
+        "title": "Change a file, continued",
+        "rows": [
+          {"label": "File", "value": "/etc/example.d/07.conf", "machine": true},
+          {"label": "Adds line 16", "value": "option_15 = yes", "machine": true}
+        ]
+      },
+      {
+        "title": "Change a file",
+        "rows": [
+          {"label": "File", "value": "/etc/example.d/08.conf", "machine": true},
+          {"label": "Permissions", "value": "0644 becomes 0755", "machine": true},
+          {"label": "Adds line 2", "value": "option_1 = yes", "machine": true},
+          {"label": "Adds line 3", "value": "option_2 = yes", "machine": true},
+          {"label": "Adds line 4", "value": "option_3 = yes", "machine": true},
+          {"label": "Adds line 5", "value": "option_4 = yes", "machine": true},
+          {"label": "Adds line 6", "value": "option_5 = yes", "machine": true},
+          {"label": "Adds line 7", "value": "option_6 = yes", "machine": true},
+          {"label": "Adds line 8", "value": "option_7 = yes", "machine": true},
+          {"label": "Adds line 9", "value": "option_8 = yes", "machine": true},
+          {"label": "Adds line 10", "value": "option_9 = yes", "machine": true},
+          {"label": "Adds line 11", "value": "option_10 = yes", "machine": true},
+          {"label": "Adds line 12", "value": "option_11 = yes", "machine": true},
+          {"label": "Adds line 13", "value": "option_12 = yes", "machine": true},
+          {"label": "Adds line 14", "value": "option_13 = yes", "machine": true},
+          {"label": "Adds line 15", "value": "option_14 = yes", "machine": true}
+        ]
+      },
+      {
+        "title": "Change a file, continued",
+        "rows": [
+          {"label": "File", "value": "/etc/example.d/08.conf", "machine": true},
+          {"label": "Adds line 16", "value": "option_15 = yes", "machine": true}
+        ]
+      },
+      {
+        "title": "Change a file",
+        "rows": [
+          {"label": "File", "value": "/etc/example.d/09.conf", "machine": true},
+          {"label": "Permissions", "value": "0644 becomes 0755", "machine": true},
+          {"label": "Text", "value": "Stays the same", "machine": false}
+        ]
+      },
+      {
+        "title": "Change a file",
+        "rows": [
+          {"label": "File", "value": "/etc/example.d/10.conf", "machine": true},
+          {"label": "Permissions", "value": "0644 becomes 0755", "machine": true},
+          {"label": "Text", "value": "Stays the same", "machine": false}
+        ]
+      },
+      {
+        "title": "Change a file",
+        "rows": [
+          {"label": "File", "value": "/etc/example.d/11.conf", "machine": true},
+          {"label": "Permissions", "value": "0644 becomes 0755", "machine": true},
+          {"label": "Text", "value": "Stays the same", "machine": false}
+        ]
+      },
+      {
+        "title": "Change a file",
+        "rows": [
+          {"label": "File", "value": "/etc/example.d/12.conf", "machine": true},
+          {"label": "Permissions", "value": "0644 becomes 0755", "machine": true},
+          {"label": "Text", "value": "Stays the same", "machine": false}
+        ]
+      },
+      {
+        "title": "Change a file",
+        "rows": [
+          {"label": "File", "value": "/etc/example.d/13.conf", "machine": true},
+          {"label": "Permissions", "value": "0644 becomes 0755", "machine": true},
+          {"label": "Text", "value": "Stays the same", "machine": false}
+        ]
+      },
+      {
+        "title": "Change a file",
+        "rows": [
+          {"label": "File", "value": "/etc/example.d/14.conf", "machine": true},
+          {"label": "Permissions", "value": "0644 becomes 0755", "machine": true},
+          {"label": "Text", "value": "Stays the same", "machine": false}
+        ]
+      },
+      {
+        "title": "Change a file",
+        "rows": [
+          {"label": "File", "value": "/etc/example.d/15.conf", "machine": true},
+          {"label": "Permissions", "value": "0644 becomes 0755", "machine": true},
+          {"label": "Text", "value": "Stays the same", "machine": false}
+        ]
+      },
+      {
+        "title": "Change a file",
+        "rows": [
+          {"label": "File", "value": "/etc/example.d/16.conf", "machine": true},
+          {"label": "Permissions", "value": "0644 becomes 0755", "machine": true},
+          {"label": "Text", "value": "Stays the same", "machine": false}
+        ]
+      }
+    ]
+  }
+}

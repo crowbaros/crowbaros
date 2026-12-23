@@ -16,6 +16,7 @@ between the two where an op has more than one.
 | `ask`, the person's | [`ask.person.request.json`](ask.person.request.json) | The ask for an act the person's own program asked for. It names no thread |
 | `ask`, a thread's | [`ask.thread.request.json`](ask.thread.request.json) | The ask for an act a thread asked for, with the thread's ID |
 | `ask`, a batch | [`ask.batch.request.json`](ask.batch.request.json) | The ask for an ordered list of acts the person's own program asked for, behind one yes |
+| `ask`, files from a system copy | [`ask.files.request.json`](ask.files.request.json) | The longest ask `system-copy apply` or `system-copy undo` raises: 16 files and 120 changed lines in 25 sections, each of at most 16 rows |
 | `update` | [`update.request.json`](update.request.json), [`update.reply.json`](update.reply.json) | Changes the act of the person's ask above while it is open. The root helper does not send it yet |
 | `cancel` | [`cancel.request.json`](cancel.request.json), [`cancel.reply.json`](cancel.reply.json) | Ends the person's ask above while it is open |
 | `yolo`, timed | [`yolo.timed.request.json`](yolo.timed.request.json), [`yolo.reply.json`](yolo.reply.json) | YOLO mode's record says it is on until `until`, a Unix time in whole seconds |
@@ -30,6 +31,11 @@ One act is an object with a `title`, a `sentence` when it has one, and its
 the value is machine text, set in monospace, or words. A batch is an object
 with a `title` and its `acts`, in order, each one act as above. Nothing else
 is in an act: Fulcrum refuses a field it does not know.
+
+Changed files are one act of the root helper's, shown in the same shape as a
+batch. The first of its `acts` has a row for every file, and says in its
+`sentence` what the whole act does. Each of the others is a file, or the rest of
+one with more lines than an act has rows.
 
 An `ask` gets no reply until it is answered. Its answer names the ask's `id`
 and carries back the `act` the person was shown, every word of it byte for
@@ -77,8 +83,8 @@ sends a `yolo` request with what the record now says:
 | `yolo`, until off | [`yolo.until-off.event.json`](yolo.until-off.event.json) | The person turned YOLO mode on until they turn it off |
 | `yolo`, off | [`yolo.off.event.json`](yolo.off.event.json) | The person turned YOLO mode off, or its deadline came |
 
-The person's ask is `rh-4242-1`, the thread's is `rh-4242-2`, and the
-person's batch is `rh-4242-3`, as the root helper numbers them: `rh-`, its
+The person's ask is `rh-4242-1`, the thread's is `rh-4242-2`, the person's
+batch is `rh-4242-3`, and the one for files is `rh-4242-4`, as the root helper numbers them: `rh-`, its
 process ID, and a count. The thread is
 `t-0123456789ab`.
 
@@ -91,7 +97,7 @@ test compares parsed JSON, so the spacing here means nothing.
 | --- | --- | --- |
 | Fulcrum | `fulcrum_takes_and_answers_every_message_of_the_root_helpers_ask_channel`, in [`tests/suite/contract_ask.rs`](../../suite/contract_ask.rs) | Each request is taken and does what it names, each reply is what Fulcrum sends when the case in the tables above comes about, and each `yolo` event is what Fulcrum sends the keeper when the person turns YOLO mode on for a time, on until off, or off, and nothing else is sent it |
 | The root helper's messages | `fulcrum_ask_requests_and_replies_are_those_of_fulcrums_ask_contract`, in [`libs/crowbar-ipc/src/root_helper.rs`](../../../../libs/crowbar-ipc/src/root_helper.rs) | `FulcrumAskRequest` writes the `ask` and `cancel` requests, and `FulcrumAskReply` reads each reply as the answer it is. The `update` files are the only ones it leaves unread |
-| The root helper | `the_root_helper_words_each_act_as_fulcrums_ask_contract_writes_it`, `each_answer_of_fulcrums_ask_contract_is_the_outcome_it_stands_for`, and `an_ask_whose_caller_went_is_cancelled_as_fulcrums_ask_contract_writes`, in [`base/helpers/src/root_helper/tests/fulcrum_contract.rs`](../../../../base/helpers/src/root_helper/tests/fulcrum_contract.rs) | The root helper words installing `tree`, and a batch of that and restarting the machine, as the person's ask and the batch hold them. `ask_fulcrum_on_socket` sends each `ask` and the `cancel`, under the ID it numbers them by, and takes each answer, with that ID, as the outcome it stands for. The root helper's end also reads the `yolo` requests, as what it sends for each record, and the `yolo` events, as what it records |
+| The root helper | `the_root_helper_words_each_act_as_fulcrums_ask_contract_writes_it`, `each_answer_of_fulcrums_ask_contract_is_the_outcome_it_stands_for`, and `an_ask_whose_caller_went_is_cancelled_as_fulcrums_ask_contract_writes`, in [`base/helpers/src/root_helper/tests/fulcrum_contract.rs`](../../../../base/helpers/src/root_helper/tests/fulcrum_contract.rs), with `the_longest_ask_is_the_one_fulcrums_contract_holds` and `every_ask_that_is_allowed_fits_fulcrum_whole`, in [`base/helpers/src/root_helper/files/tests.rs`](../../../../base/helpers/src/root_helper/files/tests.rs) | The root helper words installing `tree`, and a batch of that and restarting the machine, as the person's ask and the batch hold them, and its longest ask for files as that file holds it. No ask for files it allows has more sections, or more rows in one. `ask_fulcrum_on_socket` sends each `ask` and the `cancel`, under the ID it numbers them by, and takes each answer, with that ID, as the outcome it stands for. The root helper's end also reads the `yolo` requests, as what it sends for each record, and the `yolo` events, as what it records |
 
 A field renamed at one end fails that end's test. Renamed here to match, it
 fails the tests at the other end. Fulcrum's test fails when a file is here

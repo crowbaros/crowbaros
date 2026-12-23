@@ -10,12 +10,14 @@
 //! using `crowbar_ipc::cgroup` (preferring `SO_PEERPIDFD` verification) to
 //! attribute the request to a Lever thread or the person's own program.
 //!
-//! Read-only root queries (`snapshots list` and `status`) run with no ask.
+//! Read-only root queries (`snapshots list`, `system-copy applied` and `status`)
+//! run with no ask.
 //! For system-changing acts (`software install`, `software remove`,
 //! `software update`, `power restart`, `power off`, `power sleep`,
 //! `snapshots create`, `snapshots restore`, `services start`, `services stop`,
 //! `services restart`, `diagnostics core`, `time-zone set`, an explicit root command of
-//! `argv` and a working directory, and ordered lists of them), the helper
+//! `argv` and a working directory, and ordered lists of them, and `system-copy
+//! apply` and `system-copy undo`, each by itself), the helper
 //! builds the exact act in the words its ask shows, sends it to
 //! Fulcrum's root-only ask socket marked as the person's or as a thread's,
 //! carries it out only on Fulcrum's matching `yes` (exact ID, and every word
@@ -47,7 +49,9 @@
 
 mod acts;
 mod exec;
+mod files;
 mod fulcrum;
+mod quote;
 mod session;
 #[cfg(test)]
 mod tests;
@@ -69,6 +73,7 @@ use crowbar_ipc::root_helper::{
     RootErrorCode, SERVICE_DIR, SnapshotInventory, core_program, is_valid_service_name,
 };
 use crowbar_ipc::time_zone;
+use files::Files;
 use fulcrum::{AskOutcome, ask_fulcrum_on_socket};
 use serde_json::Value;
 use std::io;
@@ -234,6 +239,9 @@ trait Backend: Send + Sync {
         caller_gone: &dyn Fn() -> bool,
         on_output: &mut dyn FnMut(OutputStream, &str),
     ) -> Result<Value, (RootErrorCode, String)>;
+    /// The files `system-copy apply` and `system-copy undo` change, and the
+    /// records of both.
+    fn files(&self) -> &Files;
     /// Records an audit event.
     fn record(&self, event: AuditEvent);
     /// How many threads' acts as root are under way, waiting on their asks
@@ -249,6 +257,7 @@ struct SystemBackend {
     lever_subtree: String,
     fulcrum_socket: PathBuf,
     yolo: Arc<YoloRecord>,
+    files: Files,
 }
 
 impl Backend for SystemBackend {
@@ -357,6 +366,10 @@ impl Backend for SystemBackend {
         &self.thread_acts
     }
 
+    fn files(&self) -> &Files {
+        &self.files
+    }
+
     fn record(&self, event: AuditEvent) {
         let caller = event
             .caller
@@ -423,6 +436,8 @@ pub(crate) fn main(args: &[String]) -> Result<(), String> {
         sys::account_by_uid(cfg.person_uid),
         &format!("for person UID {}", cfg.person_uid),
     )?;
+    let files = Files::of_the_system();
+    files.recover();
     let listener = sys::listen_as(&cfg.socket, sys::uid(), person.gid).map_err(|e| e.to_string())?;
     let yolo = Arc::new(YoloRecord::new(
         cfg.yolo_rule.clone(),
@@ -440,6 +455,7 @@ pub(crate) fn main(args: &[String]) -> Result<(), String> {
         lever_subtree: cfg.lever_subtree,
         fulcrum_socket: cfg.fulcrum_socket.clone(),
         yolo,
+        files,
     });
     let active = Arc::new(AtomicUsize::new(0));
     println!(

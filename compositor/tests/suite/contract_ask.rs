@@ -96,6 +96,15 @@ fn fulcrum_takes_and_answers_every_message_of_the_root_helpers_ask_channel() {
     contract.assert_reply("cancel", &helper.recv());
     wait_for_no_ask(&compositor);
 
+    let longest = contract.request("ask.files");
+    helper.send(&longest);
+    let shown_files = wait_for_ask(&compositor);
+    assert_eq!(shown_files.act.as_deref().map(Json::read), Some(act(&longest)));
+    assert_eq!(shown_files.title, "Change 16 files under /etc");
+    helper.send(&format!(r#"{{"op":"cancel","id":"{}"}}"#, field(&longest, "id")));
+    contract.assert_reply("cancel", &helper.recv());
+    wait_for_no_ask(&compositor);
+
     helper.send(&persons);
     wait_for_ask(&compositor);
     compositor.with(|state| {

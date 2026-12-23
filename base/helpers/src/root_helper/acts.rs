@@ -1,4 +1,6 @@
 use super::Backend;
+use super::files::FilesAct;
+use super::quote::quote_word;
 use crate::snapshots::Change;
 use crowbar_ipc::root_helper::{
     ARG_LABEL, ARG_NAME, ARG_PACKAGES, ARG_SYNC, ARG_ZONE, ActRow, ActWords, AskAct, CORES_DIR, CORES_IN_HOME,
@@ -9,7 +11,6 @@ use crowbar_ipc::root_helper::{
 pub(super) use crowbar_ipc::root_helper::{PowerAct, ServiceAct};
 use crowbar_ipc::time_zone::{ZONEINFO_DIR, is_valid_zone_name};
 use serde_json::Value;
-use std::fmt::Write as _;
 use std::path::Path;
 use std::time::Duration;
 
@@ -358,7 +359,11 @@ impl ResolvedAct {
                 }))
             }
             Some(RootAction::TimeZoneSet) => Ok(Self::TimeZone(parse_zone_name(args)?)),
-            Some(RootAction::SnapshotsList) | None => Err((
+            Some(RootAction::SystemCopyApply | RootAction::SystemCopyUndo) => Err((
+                RootErrorCode::InvalidInput,
+                format!("Ask for '{thing} {act}' by itself. It cannot be one act of a list."),
+            )),
+            Some(RootAction::SnapshotsList | RootAction::SystemCopyApplied) | None => Err((
                 RootErrorCode::PermissionDenied,
                 format!(
                     "The root helper does not carry out system-changing or unsupported action '{thing} {act}' yet; only read-only root queries and the software, power, snapshot, service, diagnostics, and time zone actions are allowed."
@@ -378,74 +383,6 @@ fn size_words(bytes: u64) -> String {
     UNITS.iter().find(|(_, size)| bytes >= *size).map_or_else(
         || format!("{bytes} bytes"),
         |(unit, size)| format!("{:.1} {unit} ({bytes} bytes)", bytes as f64 / *size as f64),
-    )
-}
-
-/// Quotes one word of a command for the ask so the person sees exactly where
-/// each argument begins and ends: a word of only plain characters stands as
-/// it is, and any other is put in single quotes. A word holding a control
-/// character, a character that [`hides_or_reorders`] text, or a backslash is
-/// written `$'...'`, with each of them escaped, so no argument can break a
-/// line of the ask, hide in white space, reorder what the person reads, or
-/// pose as another field of it, on the card or at a terminal.
-fn quote_word(word: &str) -> String {
-    let plain = !word.is_empty()
-        && word
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"_@%+=:,./-".contains(&b));
-    if plain {
-        return word.to_string();
-    }
-    if !word
-        .chars()
-        .any(|c| c.is_control() || hides_or_reorders(c) || c == '\\')
-    {
-        return format!("'{}'", word.replace('\'', "'\\''"));
-    }
-    let mut out = String::from("$'");
-    for c in word.chars() {
-        match c {
-            '\\' => out.push_str("\\\\"),
-            '\'' => out.push_str("\\'"),
-            '\n' => out.push_str("\\n"),
-            '\t' => out.push_str("\\t"),
-            '\r' => out.push_str("\\r"),
-            c if c.is_control() || hides_or_reorders(c) => {
-                let _ = write!(out, "\\u{{{:04X}}}", c as u32);
-            }
-            c => out.push(c),
-        }
-    }
-    out.push('\'');
-    out
-}
-
-/// Whether a character draws nothing, draws as a space other than U+0020, or
-/// reorders the text around it: the format characters, the default-ignorable
-/// code points, and the other spaces. Fulcrum's card escapes the same set.
-fn hides_or_reorders(c: char) -> bool {
-    matches!(
-        c,
-        '\u{00A0}'
-            | '\u{00AD}'
-            | '\u{034F}'
-            | '\u{061C}'
-            | '\u{115F}'..='\u{1160}'
-            | '\u{17B4}'..='\u{17B5}'
-            | '\u{1680}'
-            | '\u{180B}'..='\u{180F}'
-            | '\u{2000}'..='\u{200F}'
-            | '\u{2028}'..='\u{202F}'
-            | '\u{205F}'..='\u{206F}'
-            | '\u{3000}'
-            | '\u{3164}'
-            | '\u{FE00}'..='\u{FE0F}'
-            | '\u{FEFF}'
-            | '\u{FFA0}'
-            | '\u{FFF0}'..='\u{FFF8}'
-            | '\u{1BCA0}'..='\u{1BCA3}'
-            | '\u{1D173}'..='\u{1D17A}'
-            | '\u{E0000}'..='\u{E0FFF}'
     )
 }
 
@@ -709,6 +646,9 @@ pub(super) fn sanitize_token(raw: &str) -> String {
 pub(super) enum ResolvedPlan {
     Single(ResolvedAct),
     Batch(Vec<ResolvedAct>),
+    /// Files changed from a system copy, or an undo of that. It is one act,
+    /// asked for by itself.
+    Files(FilesAct),
 }
 
 impl ResolvedPlan {
@@ -718,6 +658,7 @@ impl ResolvedPlan {
         match self {
             Self::Single(act) => AskAct::One(act.words()),
             Self::Batch(acts) => AskAct::batch(acts.iter().map(ResolvedAct::words).collect()),
+            Self::Files(act) => act.words(),
         }
     }
 
@@ -725,6 +666,7 @@ impl ResolvedPlan {
         match self {
             Self::Single(act) => act.audit_label().to_string(),
             Self::Batch(acts) => format!("batch:{}", acts.len()),
+            Self::Files(act) => act.audit_label().to_string(),
         }
     }
 
