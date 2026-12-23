@@ -3,7 +3,7 @@
 use crate::{
     ErrorKind,
     appearance::{
-        AppearancePaths,
+        AppearancePaths, ThemePreviewArgs,
         drafts::{ColorChange, Draft, ThemeCreateArgs, open_draft},
     },
     dispatch::{format_human, run_json},
@@ -264,12 +264,16 @@ fn the_shipped_guide_designs_a_readable_theme_with_its_own_examples() {
         .skip(1)
         .map(|block| serde_json::from_str(block.split("```").next().unwrap()).unwrap())
         .collect();
-    let [create, edit] = examples.as_slice() else {
-        panic!("expected two examples, found {}", examples.len());
+    let [create, edit, preview] = examples.as_slice() else {
+        panic!("expected three examples, found {}", examples.len());
     };
     let desk = Desk::new();
     assert_eq!(desk.run("create", create.clone())["contrast"]["failing"], 0);
-    assert_eq!(desk.run("edit", edit.clone())["pictures"], 1);
+    let finished = desk.run("edit", edit.clone());
+    assert_eq!(finished["pictures"], 1);
+    let preview: ThemePreviewArgs = serde_json::from_value(preview.clone()).unwrap();
+    assert_eq!(preview.id, finished["id"]);
+    assert_eq!(json!(preview.draft.unwrap().expected_revision), finished["revision"]);
 
     let independent = section
         .split_once("These roles follow no other: ")

@@ -216,12 +216,15 @@ Applying the saved draft takes a separate choice.
 
 ## Designing a theme
 
-Use this for an original theme, when the person names no scheme or theme
-to import. The work stays in a private draft until they choose to apply it.
+Use this for an original theme, one from the person's picture or their own
+version of a catalog theme. For warmer versions of a theme, use
+`theme_suggest`. For a scheme or theme from elsewhere, see **Importing
+colors** or **Installing themes**.
 
-Start with `theme_create`, either blank, `from` a catalog ID or with the
-person's picture as `image`. `accent` is the sample that the whole palette
-grows from. `colors` then sets any of the 36 roles exactly.
+Start a private draft with `theme_create`, either blank, with `image` or
+`from` an ID in `theme_list`, which keeps that theme's wallpapers. `accent`
+is the sample that the palette grows from. `colors` then sets any of the 36
+roles exactly.
 
 ```json
 {"name":"Foggy Harbor","variant":"dark","accent":"#5cc8b0","colors":[{"role":"canvas","value":"#0e151b"},{"role":"text","value":"#e6edf3"},{"role":"ansi0","value":"#6b8f94"}]}
@@ -230,16 +233,16 @@ grows from. `colors` then sets any of the 36 roles exactly.
 These roles follow no other: `canvas`, `surface`, `elevated`, `text`, `muted`,
 `accent`, `line`, `danger`, `warning`, `success`, `ansi0`, `ansi4`, `ansi5`,
 `ansi12` and `ansi13`. Choose the ones the design calls for. The rest follow
-these until you set them.
+these until you set them. Terminal cyan, `ansi6` and `ansi14`, follows
+`accent`, so set both when the accent is another hue.
 
 Each answer gives the new `revision` and, in `contrast`, the `pairs` below
-target. Bring `failing` to 0 before you add a wallpaper. Send your changes
-as one `colors` list to `theme_edit`. If `remaining` is lower than
-`failing`, `"color":{"action":"correct"}` fixes the difference.
-`theme_drafts` with the ID in `colors` shows every role and what `correct`
-would change.
+target. Send fixes as one `colors` list to `theme_edit` until `failing` is 0.
+If `remaining` is lower than `failing`, `"color":{"action":"correct"}` fixes
+the difference. `theme_drafts` with the ID in `colors` shows every role and
+what `correct` would change.
 
-Then draw a wallpaper from the finished palette:
+Once the palette is settled, draw a wallpaper from it with `theme_edit`:
 
 ```json
 {"id":"foggy-harbor","expected_revision":1,"generate":{"generator":"landscape","seed":7}}
@@ -251,15 +254,20 @@ index as `replace` and `"recolor":true`. For generated artwork, follow
 the person keeps it in Theme Studio you cannot edit it or use it in the
 theme. Then `add` the picture file to your draft.
 
-Look at the result. Start `com.crowbaros.ThemeStudio.desktop` with
-`apps_start`, open the draft under **Drafts** and capture the window. Make
-changes with `theme_edit`, since an edit in that window shows on the
-person's desktop.
+Look at the result. Start Theme Studio with `apps_start` and the `id`
+`com.crowbaros.ThemeStudio.desktop`, open the draft under **Drafts** and
+capture the window. Make changes with `theme_edit`, since an edit in that
+window shows on the person's desktop.
 
-Then describe the design and offer to preview it. A preview changes the
-person's desktop for up to 30 seconds. Preview and apply as the last
-steps of **Importing colors** say, and apply only after the person
-confirms the reviewed design.
+Then describe the design and offer a preview, which changes the person's
+desktop for up to 30 seconds. If they accept, call `theme_preview`:
+
+```json
+{"id":"foggy-harbor","draft":{"expected_revision":2}}
+```
+
+Apply only after the person confirms the reviewed design, even if they
+asked you to set it. The end of **Importing colors** has those steps.
 
 ## Importing colors
 
