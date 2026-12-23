@@ -166,6 +166,7 @@ pub(crate) fn glyph_image(glyph: Glyph, width: i32, height: i32, colour: u32) ->
     match glyph {
         Glyph::Close => close_glyph_image(width, height, colour),
         Glyph::Agent => agent_sign_image(width, height, colour),
+        Glyph::AgentPointer => crate::model::scene::agent_pointer::image(width.min(height), colour),
     }
 }
 

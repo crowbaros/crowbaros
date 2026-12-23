@@ -1165,12 +1165,16 @@ is offered the first three, without the shares), Fulcrum offers:
     (`in_use` for a second thread), non-empty window area (`not_visible` if
     zero-sized), unlocked desktop (`locked`), and never targets the bar,
     Agent's surface, asks, or lock screen. While the Agent's pointer owns a
-    visible window, Fulcrum draws a distinct 24×24 accent-tinted Agent pointer
-    sprite (with a ringed tail badge, drawn above sibling app windows and below
-    shell overlays, skipped when the window is fully covered, and excluded from
-    captures) at the Agent pointer's current position and keeps a standing
-    double-rail outline (2px outer accent + 1px canvas seam + 2px inner accent)
-    inside the window bounds while keeping the normal outer focus frame intact.
+    visible window, Fulcrum draws the Agent's pointer at its current position:
+    a black arrowhead with a near-white outline and a glow in the theme's focus
+    color, lightened where that is dark
+    (`src/model/scene/agent_pointer.rs`), drawn at each display's own
+    pixels with the outline's tip on the pixel the Agent clicks. It is above
+    sibling app windows and below shell overlays, skipped when the window is
+    fully covered, excluded from thread captures, and takes no input. Fulcrum
+    also keeps a standing double-rail outline (2px outer accent + 1px canvas
+    seam + 2px inner accent) inside the window bounds while keeping the normal
+    outer focus frame intact.
     Ownership survives switching away from the window's workspace (so the mark
     keeps showing `Using` and switching back immediately restores the standing
     outline, drawn pointer, and visible pacing) and clears on `end_turn`, share

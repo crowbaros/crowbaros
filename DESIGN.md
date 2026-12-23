@@ -341,6 +341,14 @@ Drag the bar to move the window or double-click to toggle maximize. The resize c
 
 App toolbars keep their commands and navigation beneath the bar. On a desktop that requests client decorations, `crowbar_ui::titlebar` supplies a fallback with keyboard-accessible controls.
 
+### The Agent's pointer
+
+Fulcrum draws the [Agent's pointer](GLOSSARY.md) as a solid black arrowhead that points up and to the left, with rounded corners, a notch in its back edge and no tail. It has an even 1.5px outline in #F5FAFC and a glow that is strongest at the outline and fades to nothing 10px out. The arrow is about the size of the person's pointer, and it is drawn at the display's own pixels at every scale.
+
+The arrow and outline stay black and white on every theme. Only the glow takes the theme's focus color. Where that color is darker than 45% lightness, the glow keeps its hue and saturation at 45%, so that it still glows over light and dark windows. The outline and the black arrow keep the pointer clear where the glow is close to the window's own color. The tip of the outline marks the point the Agent clicks. The glow takes no input.
+
+![The Agent's pointer beside the person's on the dark theme, enlarged, over busy, dark and light windows at 100%, 150% and 200%](docs/development/assets/agent-pointer-2026-12-22/dark-theme-enlarged.webp)
+
 ### Minimized window cues in the bar and dock
 
 The bar, 24px tall beside the default text and taller beside larger text, stays quiet and carries no window taskbar; the dock is the primary surface for restoring minimized windows:
