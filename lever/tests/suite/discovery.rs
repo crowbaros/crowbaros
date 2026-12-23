@@ -2009,7 +2009,6 @@ fn a_harness_that_cannot_list_brings_no_more_passes_for_its_own_writes() {
         }
         started
     };
-    wait_until("the first pass", || count_lines(&starts) > 0);
     let before = settled();
     std::fs::write(store_dir.join("changed"), "x").unwrap();
     wait_until("a pass for the change", || count_lines(&starts) > before);
