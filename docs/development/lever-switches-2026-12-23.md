@@ -2,9 +2,10 @@
 
 On December 23, 2026 UTC, Lever set Codex Fast, Claude Code fast mode and
 Claude Code Ultracode on the installed command-line programs. Scripted
-Models on loopback stood in for the hosted ones, so no account, credits or
-network was used. The [last section](#not-shown-here) names what only a
-signed-in turn can show.
+Models on loopback stood in for the hosted ones, except in
+[two signed-in turns](#two-signed-in-turns) with Claude Code. **Ultracode
+worked there. Fast mode was refused, and the [last section](#not-shown-here)
+says what that leaves open.**
 
 The programs were **Claude Code 2.1.354** and **Codex 0.177.3**, the release
 that the [install recipe](../../libs/crowbar-actions/recipes/codex.toml)
@@ -104,14 +105,22 @@ this shows what Lever does with one, not how often a hosted Model starts it.
 Lever Settings, the drawer and the terminal ran against the scripted
 clients. No desktop session was used.
 
+## Two signed-in turns
+
+A test Lever with its own state and sockets ran Claude Code 2.1.354 with an
+existing sign-in, at low effort, in an empty folder. Each turn used one
+switch, set when the thread started.
+
+| Switch | Prompt | Observed result |
+| --- | --- | --- |
+| Ultracode | Use a workflow with one agent that waits a minute, then replies ok. | The hosted Model started the workflow. The thread showed its subagent at work. Stop ended it, and the record kept it as stopped |
+| Fast | Reply with ok. | Claude Code turned fast mode off. The thread's switch went off with a note that gave the reason. The message went at standard speed, `usage.speed` said `standard`, and the answer came |
+
 ## Not shown here
 
-No signed-in turn was run. An isolated home has no sign-in, and giving it
-one means either a new sign-in or a copy of the person's. So these remain:
-
-- Whether the hosted service serves a fast request on a given account. It
-  can refuse without usage credits, or when an organization turns fast mode
-  off. The answer's `usage.speed` says which speed was served.
-- Whether a hosted Model with Ultracode on starts subagents by itself, and
-  what they cost.
+- Fast mode served by the hosted service. The service can refuse it without
+  usage credits, or when an organization turns it off. The scripted runs show
+  that Claude Code sends the request for it, and the signed-in one shows what
+  Lever does with a refusal.
+- What a longer turn with Ultracode costs.
 - Codex Fast on a signed-in account.
