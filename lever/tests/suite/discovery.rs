@@ -1996,10 +1996,27 @@ fn a_harness_that_cannot_list_brings_no_more_passes_for_its_own_writes() {
     let starts = store_dir.join("starts.log");
     let script = write_script(&dir.0, &json!({ "touch_on_start": starts.to_str().unwrap() }));
     let mut lever = start_lever_with_discovery(&dir.0, &script, None, &store_dir);
+    let settled = || {
+        let mut started = count_lines(&starts);
+        let mut since = Instant::now();
+        let deadline = since + Duration::from_secs(60);
+        while since.elapsed() < Duration::from_secs(3) {
+            assert!(Instant::now() < deadline, "the harness kept starting: {started} times");
+            std::thread::sleep(Duration::from_millis(20));
+            if count_lines(&starts) != started {
+                (started, since) = (count_lines(&starts), Instant::now());
+            }
+        }
+        started
+    };
+    let before = settled();
     std::fs::write(store_dir.join("changed"), "x").unwrap();
-    std::thread::sleep(Duration::from_millis(7000));
-    let started = count_lines(&starts);
-    assert!((1..=2).contains(&started), "started {started} times for one change");
+    wait_until("a pass for the change", || count_lines(&starts) > before);
+    let for_change = settled() - before;
+    assert!(
+        (1..=2).contains(&for_change),
+        "started {for_change} times for one change"
+    );
 
     lever.signal(libc::SIGTERM);
     assert_eq!(lever.wait().code(), Some(0));

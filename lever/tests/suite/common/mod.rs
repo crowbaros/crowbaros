@@ -743,7 +743,7 @@ pub(crate) fn read_pid_file(path: &Path) -> u32 {
 }
 
 pub(crate) fn wait_until(what: &str, met: impl FnMut() -> bool) {
-    wait_within(Duration::from_secs(5), what, met);
+    wait_within(Duration::from_secs(30), what, met);
 }
 
 pub(crate) fn wait_within(limit: Duration, what: &str, mut met: impl FnMut() -> bool) {

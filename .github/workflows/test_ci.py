@@ -703,7 +703,6 @@ class Changes(unittest.TestCase):
                                     capture_output=True)
             return result.stdout.splitlines()
 
-        self.assertEqual(ran('Test Lever', ''), ['test --locked --all-features -p crowbar-lever'])
         recipe = tomllib.loads((REPO_ROOT / 'libs/crowbar-actions/recipes/codex.toml').read_text())
         release = f"{recipe['origin']['tag']}/{recipe['assets']['x86_64']}"
         with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, RUNNER_TEMP=temp, CODEX_SHA='pin'):
@@ -1509,6 +1508,68 @@ class SuiteTimes(unittest.TestCase):
             self.assertIn('| crowbar-lever / src/main.rs | 0.01 | 1 | 0 | 0 |', report)
             self.assertLess(report.index('check'), report.index('crowbaros_shell'))
             self.assertNotIn('untrusted', report)
+
+    def lever(self, *runs):
+        """What the Lever step does when Cargo prints and returns each of `runs` in turn."""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            for number, (output, code) in enumerate(runs):
+                (tmp / f'{number}.out').write_text(output)
+                (tmp / f'{number}.code').write_text(str(code))
+            cargo = tmp / 'cargo'
+            cargo.write_text('#!/bin/sh\ncd "$(dirname "$0")"\nn=$(ls | grep -c "args$")\n'
+                             'echo "$*" > "$n.args"\ncat "$n.out"\nexit "$(cat "$n.code")"\n')
+            cargo.chmod(0o755)
+            env = dict(os.environ, PATH=f"{tmp}:{os.environ['PATH']}", GITHUB_STEP_SUMMARY=str(tmp / 'summary'))
+            result = subprocess.run(['bash', '-e', '-c', step_script('Test Lever')], cwd=REPO_ROOT, env=env,
+                                    text=True, capture_output=True)
+            asked = [(tmp / f'{number}.args').read_text().strip() for number in range(len(runs))
+                     if (tmp / f'{number}.args').exists()]
+            return result, asked, (tmp / 'summary').read_text() if (tmp / 'summary').exists() else ''
+
+    def test_a_lever_test_that_failed_runs_again_on_its_own(self):
+        command = 'test --locked --all-features -p crowbar-lever'
+        whole = f'{command} --no-fail-fast'
+
+        def suite(path, failed, passed=9):
+            lines = [f'     Running {path} (target/debug/deps/suite-0a1b)']
+            lines += [f'test {name} ... FAILED' for name in failed]
+            word = 'FAILED' if failed else 'ok'
+            return '\n'.join([*lines, f'test result: {word}. {passed} passed; {len(failed)} failed; 0 ignored; '
+                                      '0 measured; 0 filtered out; finished in 2.00s\n'])
+
+        alone = suite('tests/suite/main.rs', [], passed=1)
+        two = suite('tests/in_process/main.rs', ['one::a']) + suite('tests/suite/main.rs', ['two::b'])
+        result, asked, summary = self.lever((two, 101), (alone, 0), (alone, 0))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(asked, [whole, f'{command} --test in_process -- --exact one::a',
+                                 f'{command} --test suite -- --exact two::b'])
+        self.assertIn('| in_process | 2.00 | 9 | 1 | 0 |'.replace('in_process', 'suite'), summary)
+        for name in ('one::a', 'two::b'):
+            self.assertIn(f'- `{name}`', summary)
+            self.assertIn(f'::warning title=Flaky test::{name} ', result.stdout)
+
+        result, asked, summary = self.lever((suite('tests/suite/main.rs', []), 0))
+        self.assertEqual((result.returncode, asked), (0, [whole]))
+        self.assertNotIn('Flaky', summary)
+
+        library = suite('unittests src/lib.rs', ['three::c'])
+        self.assertEqual(self.lever((library, 101), (alone, 0))[1][1], f'{command} --lib -- --exact three::c')
+
+        for reason, runs in {
+            'fails twice': [(two, 101), (alone, 0), (suite('tests/suite/main.rs', ['two::b'], passed=0), 101)],
+            'matches no test': [(library, 101), (suite('unittests src/lib.rs', [], passed=0), 0)],
+            'too many': [(suite('tests/suite/main.rs', [f'm::t{n}' for n in range(6)]), 101)],
+            'does not build': [('error: could not compile `crowbar-lever`\n', 101)],
+            'a program died': [(library + '     Running tests/suite/main.rs (target/debug/deps/suite-0a1b)\n', 101)],
+            'a count that differs': [(library.replace('1 failed', '2 failed'), 101)],
+            'a program it cannot name': [(suite('unittests src/main.rs', ['four::d']), 101)],
+        }.items():
+            with self.subTest(reason=reason):
+                result, asked, summary = self.lever(*runs)
+                self.assertEqual(result.returncode, 101, result.stdout)
+                self.assertEqual(len(asked), len(runs))
+                self.assertNotIn('Flaky', summary + result.stdout)
 
     def test_all_test_pipelines_propagate_failure(self):
         for workflow in [WORKFLOW, COMPOSITOR_WORKFLOW]:
