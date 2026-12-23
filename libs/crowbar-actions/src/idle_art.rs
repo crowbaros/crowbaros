@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 
 pub const PLAYER_PATH: &str = "/usr/local/lib/murmuration/fjord";
 pub const IDLE_ART_FILE_NAME: &str = "idle.json";
+const CONFIG_DIR: &str = ".config/murmuration";
 pub const IDLE_ART_SCHEMA_VERSION: u32 = 1;
 
 const IDLE_ART_SPEC: StoreSpec = StoreSpec {
@@ -149,14 +150,11 @@ pub struct IdleArtPaths {
 
 impl IdleArtPaths {
     pub fn for_user() -> Result<Self, ActionError> {
-        let home = std::env::var_os("HOME")
-            .filter(|value| Path::new(value).is_absolute())
-            .ok_or_else(|| ActionError::unavailable("Cannot find your home directory."))?;
-        Ok(Self::in_home(Path::new(&home)))
+        Ok(Self::in_dir(settings_store::home_settings(CONFIG_DIR)?))
     }
 
     pub fn in_home(home: &Path) -> Self {
-        Self::in_dir(home.join(".config/murmuration"))
+        Self::in_dir(home.join(CONFIG_DIR))
     }
 
     pub fn in_dir(config_dir: PathBuf) -> Self {

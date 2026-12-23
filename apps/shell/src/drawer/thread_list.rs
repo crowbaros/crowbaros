@@ -136,6 +136,7 @@ enum RowKind {
     Thread,
     Draft,
     Project { source: String },
+    Link { url: String, back: Option<FocusHandle> },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -172,7 +173,7 @@ impl ThreadMenu {
     fn source(&self) -> String {
         match &self.kind {
             RowKind::Thread => format!("thread:{}", self.id),
-            RowKind::Draft => self.id.clone(),
+            RowKind::Draft | RowKind::Link { .. } => self.id.clone(),
             RowKind::Project { source } => source.clone(),
         }
     }
