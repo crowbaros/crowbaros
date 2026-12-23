@@ -229,8 +229,6 @@ pub fn caller_from_cgroup_path(cgroup_path: &str, lever_subtree: &str) -> Cgroup
     CgroupCaller::UnderLever
 }
 
-/// Whether `path` is the group `subtree` or one below it, and not one whose
-/// name only starts the same.
 fn is_in_group(path: &[u8], subtree: &str) -> bool {
     path.strip_prefix(subtree.as_bytes())
         .is_some_and(|rest| rest.is_empty() || rest.starts_with(b"/"))

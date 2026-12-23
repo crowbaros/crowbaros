@@ -2533,8 +2533,8 @@ work from what CrowbarOS ships today.
   minted over HTTP so long-lived tokens never appear in socket URLs.
 - **Agent isolation and desktop trust boundary.** `crowbar-remote`'s local
   Unix control socket checks `SO_PEERCRED` and refuses any caller inside
-  Lever's control group (matching `crowbar-recorder`), and `crowbar remote`
-  actions are marked `person_only` in `crowbar-actions` so Lever never exposes
+  Lever's control group or the buses' (matching `crowbar-recorder`), and
+  `crowbar remote` actions are marked `person_only` in `crowbar-actions` so Lever never exposes
   them as Agent tools. Fulcrum and `crowbar-root-helper` remain unchanged in
   v1: root asks display read-only as *"Waiting on desktop"*, desktop window
   shares stay desktop-only, and remote access continues working while the
