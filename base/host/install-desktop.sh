@@ -23,6 +23,9 @@ REPO_ROOT="${REPO_ROOT:-$(cd "$(dirname "$0")/../.." && pwd)}"
 DESKTOP="${DESKTOP:-$REPO_ROOT/base/desktop}"
 PERSON_UID="${PERSON_UID:-1003}"
 SV="$R/etc/runit/runsvdir/default"
+OFFERED="$R/var/lib/crowbaros/offered-services"
+OFFERED_BEFORE_THE_RECORD="agetty-ttyS0 dhcpcd sshd socklog-unix nanoklogd dbus iwd bluetoothd seatd"
+SYSTEM_SERVICES="agetty-ttyS0 dhcpcd sshd socklog-unix nanoklogd dbus iwd bluetoothd seatd chronyd"
 
 run_in_root() {
   if [ -n "$R" ]; then
@@ -79,6 +82,10 @@ GROW
   ln -sfn reboot "$R/usr/local/bin/poweroff"
   run_in_root visudo -cq
 
+  if [ ! -e "$R/etc/localtime" ] && [ ! -L "$R/etc/localtime" ]; then
+    ln -s /usr/share/zoneinfo/UTC "$R/etc/localtime"
+  fi
+
   install -D -m 644 "$DESKTOP/crowbar-session.sh" "$R/etc/profile.d/crowbar-session.sh"
   sed -i "s/@PERSON_UID@/$PERSON_UID/g" "$R/etc/profile.d/crowbar-session.sh"
 }
@@ -93,6 +100,34 @@ install_services() {
   install -m 755 "$DESKTOP/compositor-finish" "$R/etc/sv/crowbar-compositor/finish"
   install -m 755 "$DESKTOP/pipewire-finish" "$R/etc/sv/crowbar-pipewire/finish"
   install -m 755 "$DESKTOP/apps-finish" "$R/etc/sv/crowbar-apps/finish"
+  enable_system_services
+}
+
+enable_system_services() {
+  if [ ! -e "$OFFERED" ]; then
+    install -d "$(dirname "$OFFERED")"
+    for service in $OFFERED_BEFORE_THE_RECORD; do echo "$service"; done > "$OFFERED.new"
+    mv -f "$OFFERED.new" "$OFFERED"
+  fi
+  for service in $SYSTEM_SERVICES; do
+    if [ ! -e "$SV/$service" ] && [ ! -L "$SV/$service" ]; then
+      if grep -qxF "$service" "$OFFERED"; then
+        echo "$service: off on this machine; left off"
+        continue
+      fi
+      if [ ! -d "$R/etc/sv/$service" ]; then
+        echo "$service: not turned on, since its package is not installed" >&2
+        [ -z "${REQUIRE_SERVICES:-}" ] || exit 1
+        continue
+      fi
+      ln -s "/etc/sv/$service" "$SV/$service"
+      echo "$service: turned on"
+    fi
+    if ! grep -qxF "$service" "$OFFERED"; then
+      { cat "$OFFERED"; echo "$service"; } > "$OFFERED.new"
+      mv -f "$OFFERED.new" "$OFFERED"
+    fi
+  done
 }
 
 install_helpers() {
