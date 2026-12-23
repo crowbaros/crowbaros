@@ -231,17 +231,43 @@ impl Rig {
         sent["thread"].as_str().unwrap().to_owned()
     }
 
-    fn opens_a_session(&mut self) -> String {
+    fn opens_a_session(&mut self) {
         let thread = self.starts_a_thread();
+        self.session_opens(&thread);
+    }
+
+    fn session_opens(&mut self, thread: &str) {
         drive_init_and_session(
             &mut self.svc,
             &self.handle,
             &mut self.log,
-            &thread,
+            thread,
             "session",
             "ask-first",
         );
-        thread
+    }
+
+    fn hold_checks(&self) {
+        std::fs::write(self.dir.0.join("agy.wait"), "").unwrap();
+    }
+
+    fn check_is_held(&self) {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !self.dir.0.join("agy.waiting").exists() {
+            assert!(Instant::now() < deadline, "the check never started");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    fn release_checks(&self) {
+        std::fs::remove_file(self.dir.0.join("agy.wait")).unwrap();
+    }
+
+    fn desktop_locks(&mut self, fulcrum: &FakeFulcrum, locked: bool) {
+        self.keyring.set_locked(locked);
+        fulcrum.set_locked(locked);
+        readable(self.svc.fulcrum_wayland_fd().unwrap());
+        self.svc.frames_on_fulcrum_wayland_readable();
     }
 }
 
@@ -385,9 +411,7 @@ fn a_harness_that_answers_is_shown_before_a_slower_one_does() {
 #[test]
 fn a_terminal_sign_in_to_antigravity_shows_after_its_next_use() {
     let mut rig = Rig::new(SIGNED_OUT, |_, _| {});
-    let uses: [fn(&mut Rig); 2] = [Rig::load_models, |rig| {
-        rig.opens_a_session();
-    }];
+    let uses: [fn(&mut Rig); 2] = [Rig::load_models, Rig::opens_a_session];
     for used in uses {
         rig.signs_out();
         rig.answer(SIGNED_IN);
@@ -527,27 +551,42 @@ fn readable(fd: RawFd) {
 #[test]
 fn a_desktop_unlock_during_the_first_check_still_asks_antigravity_who_is_signed_in() {
     let desktop = TempDir::new();
-    let mut snapshot = enriched_snapshot_a();
-    snapshot["locked"] = true.into();
-    let fulcrum = FakeFulcrum::start(&desktop.0, snapshot);
+    let fulcrum = FakeFulcrum::start(&desktop.0, enriched_snapshot_a());
     let mut rig = Rig::on_desktop(
         SIGNED_IN,
         MemoryKeyring::locked(),
         Some(fulcrum.sock.clone()),
         |_, dir| std::fs::write(dir.0.join("agy.wait"), "").unwrap(),
     );
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while !rig.dir.0.join("agy.waiting").exists() {
-        assert!(Instant::now() < deadline, "the first check never started");
-        std::thread::sleep(Duration::from_millis(2));
-    }
-    rig.svc.frames_on_fulcrum_wayland_readable();
-    rig.keyring.set_locked(false);
-    fulcrum.set_locked(false);
-    readable(rig.svc.fulcrum_wayland_fd().unwrap());
-    rig.svc.frames_on_fulcrum_wayland_readable();
-    std::fs::remove_file(rig.dir.0.join("agy.wait")).unwrap();
+    rig.check_is_held();
+    rig.desktop_locks(&fulcrum, true);
+    rig.desktop_locks(&fulcrum, false);
+    rig.release_checks();
     assert_eq!(rig.settled()["state"], "signed-in");
+}
+
+#[test]
+fn a_desktop_unlock_while_an_opened_session_rechecks_antigravity_still_shows_the_sign_in() {
+    let desktop = TempDir::new();
+    let fulcrum = FakeFulcrum::start(&desktop.0, enriched_snapshot_a());
+    let mut rig = Rig::on_desktop(
+        SIGNED_OUT,
+        MemoryKeyring::unlocked(),
+        Some(fulcrum.sock.clone()),
+        |_, _| {},
+    );
+    rig.signs_out();
+    let thread = rig.starts_a_thread();
+    rig.answer(SIGNED_IN);
+    rig.desktop_locks(&fulcrum, true);
+    rig.hold_checks();
+    rig.session_opens(&thread);
+    rig.check_is_held();
+    rig.desktop_locks(&fulcrum, false);
+    rig.release_checks();
+    rig.wait_until("the sign-in was never shown", |rig| {
+        rig.settled()["state"] == "signed-in"
+    });
 }
 
 #[test]

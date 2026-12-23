@@ -1733,6 +1733,7 @@ struct FakeFulcrum {
     sock: PathBuf,
     snapshot: std::sync::Arc<std::sync::Mutex<serde_json::Value>>,
     version: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    pushed: std::sync::Arc<std::sync::atomic::AtomicU64>,
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
@@ -1928,6 +1929,7 @@ impl FakeFulcrum {
             sock,
             snapshot,
             version,
+            pushed,
             stop,
             thread: Some(thread),
         }
@@ -1935,7 +1937,12 @@ impl FakeFulcrum {
 
     fn set_locked(&self, locked: bool) {
         self.snapshot.lock().unwrap()["locked"] = locked.into();
-        self.version.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let sent = self.version.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        while self.pushed.load(std::sync::atomic::Ordering::SeqCst) < sent {
+            assert!(std::time::Instant::now() < deadline, "the lock state was never sent");
+            std::thread::sleep(Duration::from_millis(2));
+        }
     }
 }
 

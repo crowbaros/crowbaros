@@ -275,8 +275,12 @@ impl InstanceCoordinator {
         self.probed.get(instance_id)
     }
 
+    fn probing(&self) -> bool {
+        self.probe_runner.as_ref().is_some_and(ProbeRunner::in_flight)
+    }
+
     pub(super) fn checking(&self) -> bool {
-        self.probe_runner.as_ref().is_some_and(ProbeRunner::in_flight) && self.completed_gen < self.requested_gen
+        self.probing() && self.completed_gen < self.requested_gen
     }
 
     pub(super) fn probe_generation(&self) -> (u64, u64) {
@@ -483,7 +487,7 @@ impl Service {
     }
 
     pub(super) fn keyring_may_be_locked(&self) -> bool {
-        self.instances.checking() || self.instances.probed.values().any(|p| p.keyring_locked)
+        self.instances.probing() || self.instances.probed.values().any(|p| p.keyring_locked)
     }
 
     fn ask_sign_ins(&mut self, ids: &[String]) -> Option<u64> {
