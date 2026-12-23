@@ -17,6 +17,9 @@ use crate::displays::{DisplayTrialArgs, DisplaysConfigureArgs, DisplaysListArgs}
 use crate::git::GitCloneArgs;
 use crate::idle_art::{IdleArtDisableArgs, IdleArtGetArgs, IdleArtSetArgs};
 use crate::input::{InputGetArgs, InputSetArgs};
+use crate::network::{
+    NetworkConnectArgs, NetworkDisconnectArgs, NetworkForgetArgs, NetworkGetArgs, NetworkScanArgs, NetworkSetArgs,
+};
 use crate::power::{PowerActArgs, PowerGetArgs, PowerSetArgs};
 use crate::services::{ServiceNameArgs, ServicesListArgs};
 use crate::snapshots::{SnapshotLabelArgs, SnapshotsListArgs};
@@ -89,6 +92,12 @@ fn args_type_of(id: ActionId) -> ArgsType {
         ActionId::InputSet => args_type::<InputSetArgs>(),
         ActionId::SoundGet => args_type::<SoundGetArgs>(),
         ActionId::SoundSet => args_type::<SoundSetArgs>(),
+        ActionId::NetworkGet => args_type::<NetworkGetArgs>(),
+        ActionId::NetworkSet => args_type::<NetworkSetArgs>(),
+        ActionId::NetworkScan => args_type::<NetworkScanArgs>(),
+        ActionId::NetworkConnect => args_type::<NetworkConnectArgs>(),
+        ActionId::NetworkDisconnect => args_type::<NetworkDisconnectArgs>(),
+        ActionId::NetworkForget => args_type::<NetworkForgetArgs>(),
         ActionId::DisplaysList => args_type::<DisplaysListArgs>(),
         ActionId::DisplaysConfigure => args_type::<DisplaysConfigureArgs>(),
         ActionId::DisplaysKeep | ActionId::DisplaysRevert => args_type::<DisplayTrialArgs>(),

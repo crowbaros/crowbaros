@@ -12,6 +12,7 @@ mod export;
 mod history;
 mod icons;
 mod narrow;
+mod network;
 mod profiles;
 mod record;
 mod settings;
@@ -164,11 +165,17 @@ pub enum ActionId {
     DefaultAppsSet,
     SoundGet,
     SoundSet,
+    NetworkGet,
+    NetworkSet,
+    NetworkScan,
+    NetworkConnect,
+    NetworkDisconnect,
+    NetworkForget,
 }
 
 impl ActionId {
     /// Number of actions in [`ActionId`]; kept equal to the highest [`Self::index`] + 1.
-    pub const COUNT: usize = 116;
+    pub const COUNT: usize = 122;
 
     /// Every action offered by this crate, in canonical display order.
     pub const ALL: &'static [Self] = &[
@@ -288,6 +295,12 @@ impl ActionId {
         Self::DefaultAppsSet,
         Self::SoundGet,
         Self::SoundSet,
+        Self::NetworkGet,
+        Self::NetworkSet,
+        Self::NetworkScan,
+        Self::NetworkConnect,
+        Self::NetworkDisconnect,
+        Self::NetworkForget,
     ];
 
     /// Exhaustive 0-based index for compile-time coverage checks against [`Self::ALL`].
@@ -409,6 +422,12 @@ impl ActionId {
             Self::DefaultAppsSet => 113,
             Self::SoundGet => 114,
             Self::SoundSet => 115,
+            Self::NetworkGet => 116,
+            Self::NetworkSet => 117,
+            Self::NetworkScan => 118,
+            Self::NetworkConnect => 119,
+            Self::NetworkDisconnect => 120,
+            Self::NetworkForget => 121,
         }
     }
 
@@ -447,6 +466,12 @@ impl ActionId {
             Self::GitClone => "git",
             Self::InputGet | Self::InputSet => "input",
             Self::SoundGet | Self::SoundSet => "sound",
+            Self::NetworkGet
+            | Self::NetworkSet
+            | Self::NetworkScan
+            | Self::NetworkConnect
+            | Self::NetworkDisconnect
+            | Self::NetworkForget => "network",
             Self::DisplaysList | Self::DisplaysConfigure | Self::DisplaysKeep | Self::DisplaysRevert => "displays",
             Self::RecordStart
             | Self::RecordStop
@@ -581,12 +606,16 @@ impl ActionId {
             Self::RecordResume => "resume",
             Self::RecordDiscard => "discard",
             Self::TransferSet | Self::TimeZoneSet | Self::ZoneSuggestionsSet => "set",
-            Self::TimeZoneGet | Self::ZoneSuggestionsGet | Self::SoundGet => "get",
+            Self::TimeZoneGet | Self::ZoneSuggestionsGet | Self::SoundGet | Self::NetworkGet => "get",
             Self::TimeZoneList => "list",
             Self::TransferDevices => "devices",
             Self::TransferSend => "send",
             Self::IdleArtGet | Self::TimeFormatGet | Self::DefaultAppsGet => "get",
-            Self::IdleArtSet | Self::TimeFormatSet | Self::DefaultAppsSet | Self::SoundSet => "set",
+            Self::IdleArtSet | Self::TimeFormatSet | Self::DefaultAppsSet | Self::SoundSet | Self::NetworkSet => "set",
+            Self::NetworkScan => "scan",
+            Self::NetworkConnect => "connect",
+            Self::NetworkDisconnect => "disconnect",
+            Self::NetworkForget => "forget",
             Self::IdleArtDisable => "disable",
             Self::DisplaysConfigure => "configure",
             Self::DisplaysKeep => "keep",
@@ -672,6 +701,12 @@ pub fn descriptor_for(id: ActionId) -> ActionDescriptor {
         ActionId::InputGet => settings::describe(id, settings::Action::InputGet),
         ActionId::InputSet => settings::describe(id, settings::Action::InputSet),
         ActionId::SoundGet | ActionId::SoundSet => sound::describe(id),
+        ActionId::NetworkGet
+        | ActionId::NetworkSet
+        | ActionId::NetworkScan
+        | ActionId::NetworkConnect
+        | ActionId::NetworkDisconnect
+        | ActionId::NetworkForget => network::describe(id),
         ActionId::DisplaysList => displays::describe(id, displays::Action::List),
         ActionId::DisplaysConfigure => displays::describe(id, displays::Action::Configure),
         ActionId::DisplaysKeep => displays::describe(id, displays::Action::Keep),

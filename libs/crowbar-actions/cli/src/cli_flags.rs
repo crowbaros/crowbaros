@@ -1,4 +1,5 @@
 mod displays;
+mod network;
 mod record;
 
 use super::MAX_INPUT_BYTES;
@@ -69,6 +70,7 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
         | ActionId::DefaultAppsGet
         | ActionId::InputGet
         | ActionId::SoundGet
+        | ActionId::NetworkGet
         | ActionId::DisplaysList
         | ActionId::PowerGet
         | ActionId::IdleArtGet
@@ -695,6 +697,10 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
         }
         ActionId::RecordStart => record::start_flags(flags),
         ActionId::SoundSet => parse_sound_set_flags(flags),
+        ActionId::NetworkSet => network::set_flags(flags),
+        ActionId::NetworkScan | ActionId::NetworkConnect | ActionId::NetworkDisconnect | ActionId::NetworkForget => {
+            network::flags(id, flags)
+        }
         ActionId::DisplaysConfigure => displays::configure_flags(flags),
         ActionId::DisplaysKeep | ActionId::DisplaysRevert => displays::trial_flags(id, flags),
         ActionId::PowerSet => {

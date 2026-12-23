@@ -54,6 +54,10 @@ pub const NETWORK_CONNECT: &str = "Connect";
 
 /// A network iwd remembers.
 pub const KNOWN_NETWORK_INTERFACE: &str = "net.connman.iwd.KnownNetwork";
+/// The network's SSID.
+pub const KNOWN_NETWORK_NAME: &str = "Name";
+/// The network's security, as [`NETWORK_TYPE`] gives it.
+pub const KNOWN_NETWORK_TYPE: &str = "Type";
 /// Forgets the network and its passphrase.
 pub const KNOWN_NETWORK_FORGET: &str = "Forget";
 

@@ -11,7 +11,7 @@ name = "crowbar_actions"
 path = "src/lib.rs"
 
 [features]
-test-support = []
+test-support = ["zbus/bus-impl"]
 
 [dependencies]
 chrono = { workspace = true }
@@ -36,6 +36,7 @@ zbus = { workspace = true, features = ["async-io"] }
 crowbar-protocol = { path = "../crowbar-protocol", features = ["test-support"] }
 crowbar-theme = { path = "../crowbar-theme", features = ["test-support"] }
 proptest = { workspace = true }
+zbus = { workspace = true, features = ["bus-impl"] }
 
 [lints]
 workspace = true
