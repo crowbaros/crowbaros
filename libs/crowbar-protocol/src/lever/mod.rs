@@ -24,6 +24,7 @@ mod starts;
 mod thread;
 mod thread_link;
 mod tools;
+mod viewed_image;
 mod window_id;
 mod words;
 
@@ -49,5 +50,6 @@ pub use starts::*;
 pub use thread::*;
 pub use thread_link::*;
 pub use tools::*;
+pub use viewed_image::*;
 pub use window_id::*;
 pub use words::*;

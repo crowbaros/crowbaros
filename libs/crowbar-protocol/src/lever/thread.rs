@@ -695,6 +695,9 @@ pub struct ActWire {
     pub detail: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub generated_image: Option<Box<super::GeneratedImageWire>>,
+    /// The pictures the Agent looked at with this act, in the order it saw them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub viewed_images: Vec<super::ViewedImageWire>,
     /// How many bytes of the turn's answer had come when the act began: where
     /// in the answer it falls. A subagent's act counts what the subagent had
     /// answered, over all its messages that are no prompt.
