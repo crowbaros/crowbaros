@@ -856,7 +856,12 @@ fn viewed_images(item: &Value, cwd: &str) -> Vec<ViewedImage> {
             .collect();
     }
     let returned: fn(&Value) -> Option<&str> = match item["type"].as_str() {
-        Some("mcpToolCall") if item["server"].as_str().is_some_and(|name| name != mcp::MCP_SERVER_NAME) => {
+        Some("mcpToolCall")
+            if item["server"]
+                .as_str()
+                .map(str::trim)
+                .is_some_and(|name| !name.is_empty() && name != mcp::MCP_SERVER_NAME) =>
+        {
             |block| block["data"].as_str().filter(|_| block["type"] == "image")
         }
         Some("dynamicToolCall") => |block| {

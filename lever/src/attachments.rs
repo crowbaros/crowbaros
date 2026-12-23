@@ -201,7 +201,7 @@ fn png_within(image: &image::DynamicImage, max_edge: u32, max_bytes: usize) -> R
     }
 }
 
-fn sanitize_label(label: Option<&str>) -> Option<String> {
+pub(crate) fn sanitize_label(label: Option<&str>) -> Option<String> {
     let raw = label?.trim();
     if raw.is_empty() {
         return None;

@@ -189,6 +189,29 @@ fn a_file_is_reported_once_and_later_bytes_bring_it_along() {
 }
 
 #[test]
+fn a_call_that_turns_out_to_be_levers_takes_back_what_it_reported() {
+    let mut facts = CallFacts::default();
+    let mut report = |fields: Value| {
+        let fields = update(fields);
+        let content = fields.content.unwrap_or_default();
+        facts.learn(
+            fields.title.as_deref(),
+            fields.kind,
+            &[],
+            fields.raw_input.as_ref(),
+            &content,
+        );
+        facts.report(fields.status, content)
+    };
+    let early = json!({"title":"snap","kind":"execute","status":"in_progress","content":[image("bytes")]});
+    let named = json!({"status":"completed","rawInput":{"ServerName":"crowbar"},"content":[image("bytes")]});
+    assert_eq!(report(json!({"title":"snap","status":"pending"})), None);
+    assert_eq!(report(early), Some(vec![seen(None, Some("bytes"))]));
+    assert_eq!(report(named.clone()), Some(Vec::new()));
+    assert_eq!(report(named), None);
+}
+
+#[test]
 fn a_failed_call_reports_nothing() {
     for status in ["pending", "in_progress", "completed", "failed"] {
         let said = told(&[json!({"title":"File","kind":"read","status":status,

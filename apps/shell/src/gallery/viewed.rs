@@ -176,7 +176,7 @@ pub(super) fn one() -> ResumedThread {
     thread
 }
 
-/// Sixteen pictures over eighteen looks: one twice, and one again after its
+/// Sixteen pictures over seventeen looks: one twice, and one again after its
 /// file had changed.
 pub(super) fn many() -> ResumedThread {
     let mut ids: Vec<&str> = PICTURES[..15].iter().map(|picture| picture.id).collect();

@@ -6407,8 +6407,8 @@ pictures under `docs/` in December 2026, encoded by Lever:
 
 | | median | 90th percentile | largest |
 |---|---|---|---|
-| Thumbnail | 16 KB | 43 KB | 65 KB |
-| Larger copy | 144 KB | 1.22 MB | 2.09 MB |
+| Thumbnail | 16 KiB | 42 KiB | 63 KiB |
+| Larger copy | 141 KiB | 1.16 MiB | 1.99 MiB |
 
 So a thread keeps about 460 larger copies of the median size, 55 at the 90th
 percentile and 32 of the largest.

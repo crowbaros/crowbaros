@@ -18,6 +18,7 @@ pub(super) struct CallFacts {
     read: bool,
     file: Option<PathBuf>,
     file_told: bool,
+    told: bool,
 }
 
 impl CallFacts {
@@ -58,11 +59,20 @@ impl CallFacts {
         }
     }
 
-    pub(super) fn pictures(
+    /// What to report after an update, if anything. A call that turns out to
+    /// be one of Lever's own takes back what it reported.
+    pub(super) fn report(
         &mut self,
         status: Option<ToolCallStatus>,
         content: Vec<ToolCallContent>,
-    ) -> Vec<ViewedImage> {
+    ) -> Option<Vec<ViewedImage>> {
+        let pictures = self.pictures(status, content);
+        let taken_back = self.ours && self.told;
+        self.told = !self.ours && (self.told || !pictures.is_empty());
+        (taken_back || !pictures.is_empty()).then_some(pictures)
+    }
+
+    fn pictures(&mut self, status: Option<ToolCallStatus>, content: Vec<ToolCallContent>) -> Vec<ViewedImage> {
         if self.ours || !self.named || status == Some(ToolCallStatus::Failed) {
             return Vec::new();
         }
@@ -94,13 +104,13 @@ pub(super) fn act_images(
     thread: &str,
     child: Option<&str>,
     call: &str,
-    images: Vec<ViewedImage>,
+    images: Option<Vec<ViewedImage>>,
 ) -> Option<HarnessEvent> {
-    (!images.is_empty()).then(|| HarnessEvent::ActImages {
+    Some(HarnessEvent::ActImages {
         thread_id: thread.to_owned(),
         harness_subagent_id: child.map(str::to_owned),
         harness_call_id: call.to_owned(),
-        images,
+        images: images?,
     })
 }
 

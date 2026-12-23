@@ -2,7 +2,7 @@
 //! Lever keeps. Files are read and pictures decoded on one thread, which the
 //! event loop never waits on.
 
-use crate::attachments::{PictureFile, ViewedPicture, viewed_pngs};
+use crate::attachments::{PictureFile, ViewedPicture, sanitize_label, viewed_pngs};
 use crate::fulcrum::{decode_base64, is_input_tool_title, share_tool_kind};
 use crate::harness::{MAX_IMAGES_IN_ACT, ViewedImage};
 use crate::image_gen::validate::{decode_picture, sniff_image_format};
@@ -284,7 +284,7 @@ fn look_at(image: ViewedImage, sight: &Sight) -> Option<(ViewedPicture, Vec<[u8;
     let name = path
         .as_deref()
         .and_then(Path::file_name)
-        .map(|name| name.to_string_lossy().into_owned());
+        .and_then(|name| sanitize_label(Some(&name.to_string_lossy())));
     let file = match path.map(|path| sight.read(&path)) {
         Some(FileSeen::Refused) => return None,
         Some(FileSeen::Unread) if sight.shown_a_share => return None,
@@ -349,13 +349,29 @@ fn hex(digest: &[u8; 32]) -> String {
     })
 }
 
+/// Where a path leads, through links whose file is gone too.
 fn led_to(path: &Path) -> PathBuf {
-    path.canonicalize().unwrap_or_else(|_| {
-        match (path.parent().and_then(|dir| dir.canonicalize().ok()), path.file_name()) {
-            (Some(dir), Some(name)) => dir.join(name),
-            _ => path.to_owned(),
+    const MAX_LINKS: usize = 40;
+    let mut path = path.to_owned();
+    for _ in 0..MAX_LINKS {
+        if let Ok(real) = path.canonicalize() {
+            return real;
         }
-    })
+        if let (Some(dir), Some(name)) = (path.parent(), path.file_name()) {
+            let folder = dir.canonicalize().unwrap_or_else(|_| led_to_folder(dir));
+            path = folder.join(name);
+        }
+        let Ok(target) = path.read_link() else { break };
+        path = path.parent().map_or_else(|| target.clone(), |dir| dir.join(&target));
+    }
+    path
+}
+
+fn led_to_folder(folder: &Path) -> PathBuf {
+    folder
+        .ancestors()
+        .find_map(|there| Some((there.canonicalize().ok()?, folder.strip_prefix(there).ok()?)))
+        .map_or_else(|| folder.to_owned(), |(real, gone)| real.join(gone))
 }
 
 impl Sight {

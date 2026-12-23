@@ -429,7 +429,9 @@ fn overwriting_or_deleting_the_original_changes_neither_copy_and_a_restart_resto
         (&before["copy"], &json!(false))
     );
     let text = json!({"op":"read-text","thread":thread,"turn":1,"text":"act","act":act["act"]});
-    assert_eq!(viewing.ask(&text)["chunk"].as_str(), None);
+    let slice = viewing.ask(&text);
+    assert_eq!(slice["slice"], "detail of view", "{slice}");
+    assert!(slice.get("viewed_images").is_none());
     for reply in [&act, &resumed, &page, &before, &deleted] {
         assert!(!reply.to_string().contains("shot.png\"") || reply["reply"] != "viewed-image");
         assert!(!reply.to_string().contains(path.to_str().unwrap()));
@@ -1204,6 +1206,10 @@ fn nothing_in_levers_own_capture_folder_is_kept_whatever_it_holds() {
     let around = file.parent().unwrap().join("../captures/unknown.png");
     let missing = file.with_file_name("gone.png");
     let missing_by_link = folder.join("gone.png");
+    let expired = viewing.dir.0.join("expired.png");
+    symlink(&missing, &expired).unwrap();
+    let expired_nearby = viewing.dir.0.join("nearby.png");
+    symlink("expired.png", &expired_nearby).unwrap();
     let paths = [
         &file,
         &link,
@@ -1211,6 +1217,8 @@ fn nothing_in_levers_own_capture_folder_is_kept_whatever_it_holds() {
         &around,
         &missing,
         &missing_by_link,
+        &expired,
+        &expired_nearby,
     ];
     for (index, path) in paths.into_iter().enumerate() {
         viewing.view(&format!("path-{index}"), vec![at(path)]);
@@ -1246,6 +1254,15 @@ fn a_relative_path_into_levers_capture_folder_is_refused_wherever_it_starts() {
         viewing.view(&format!("relative-{index}"), vec![image]);
     }
     viewing.nothing_kept();
+}
+
+#[test]
+fn a_files_name_is_shown_without_control_characters() {
+    let mut viewing = Viewing::new();
+    let file = viewing.dir.0.join("two\n\u{1b}[31mlines.png");
+    fs::write(&file, png(1, 60, 40)).unwrap();
+    let act = viewing.see("a", vec![at(&file)]);
+    assert_eq!(act["viewed_images"][0]["name"], "two[31mlines.png");
 }
 
 #[test]

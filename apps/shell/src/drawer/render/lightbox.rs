@@ -191,7 +191,11 @@ impl AgentSurface {
             (None, LargerPicture::Failed(message)) => Some(message.clone()),
             (None, LargerPicture::Shown) => None,
         };
-        let quiet = notice.is_none() || view.larger == LargerPicture::Loading;
+        let quiet = match view.launch {
+            ImageLaunch::Ready => matches!(view.larger, LargerPicture::Loading | LargerPicture::Shown),
+            ImageLaunch::Opening(_) => true,
+            ImageLaunch::Missing | ImageLaunch::Changed | ImageLaunch::Unavailable => false,
+        };
         div()
             .w_full()
             .flex_none()

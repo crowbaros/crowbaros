@@ -915,7 +915,7 @@ impl AcpHarness {
                     thread_id,
                     Some(child_sid),
                     &call_id,
-                    facts.pictures(Some(tc.status), tc.content),
+                    facts.report(Some(tc.status), tc.content),
                 );
                 // Retain share classification for late updates (cleared in forget_session).
                 self.share_tool_calls.insert(share_key, facts);
@@ -962,7 +962,7 @@ impl AcpHarness {
                     thread_id,
                     Some(child_sid),
                     &call_id,
-                    facts.pictures(tcu.fields.status, content),
+                    facts.report(tcu.fields.status, content),
                 );
                 self.note_worker_call(thread_id, &call_id, tcu.fields.status);
                 events.push(HarnessEvent::SubagentAct {
@@ -1164,7 +1164,7 @@ impl AcpHarness {
                 let detail = (!facts.share)
                     .then(|| tool_detail(&tc.content, tc.raw_output.as_ref(), tc.raw_input.as_ref()))
                     .flatten();
-                let images = act_images(&thread_id, None, &call_id, facts.pictures(Some(tc.status), tc.content));
+                let images = act_images(&thread_id, None, &call_id, facts.report(Some(tc.status), tc.content));
                 // Reset stale share classification if a fresh ToolCall reuses a call ID (Service::sanitize_share_act_detail guards same-turn duplicates).
                 self.share_tool_calls.insert(share_key, facts);
                 self.note_worker_call(&thread_id, &call_id, Some(tc.status));
@@ -1216,7 +1216,7 @@ impl AcpHarness {
                 let detail = (!facts.share)
                     .then(|| tool_detail(&content, tcu.fields.raw_output.as_ref(), tcu.fields.raw_input.as_ref()))
                     .flatten();
-                let images = act_images(&thread_id, None, &call_id, facts.pictures(tcu.fields.status, content));
+                let images = act_images(&thread_id, None, &call_id, facts.report(tcu.fields.status, content));
                 self.note_worker_call(&thread_id, &call_id, tcu.fields.status);
                 events.push(HarnessEvent::Act {
                     thread_id,
