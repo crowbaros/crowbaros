@@ -6,6 +6,7 @@ use super::format::{
     content_block_text, extract_model_catalog, harness_commands, map_tool_kind, map_tool_status, request_detail,
     session_update, tool_detail,
 };
+use super::pictures::{CallFacts, act_images};
 use super::{AcpHarness, PendingRequest, PendingRpc, PendingSubagentCall, Permission, PromptFrom, QuestionCall};
 use crate::format::redact_ids;
 use crate::harness::HarnessEvent;
@@ -906,16 +907,18 @@ impl AcpHarness {
                     return;
                 }
                 let share_key = (thread_id.to_string(), child_sid.to_string(), call_id.clone());
-                let is_share = crate::fulcrum::share_tool_kind(&clean_title).is_some();
-                if is_share {
-                    // Retain share classification for late updates (cleared in forget_session).
-                    self.share_tool_calls.insert(share_key);
-                } else {
-                    self.share_tool_calls.remove(&share_key);
-                }
-                let detail = (!is_share)
+                let mut facts = CallFacts::of(&clean_title, &tc);
+                let detail = (!facts.share)
                     .then(|| tool_detail(&tc.content, tc.raw_output.as_ref(), tc.raw_input.as_ref()))
                     .flatten();
+                let images = act_images(
+                    thread_id,
+                    Some(child_sid),
+                    &call_id,
+                    facts.pictures(Some(tc.status), tc.content),
+                );
+                // Retain share classification for late updates (cleared in forget_session).
+                self.share_tool_calls.insert(share_key, facts);
                 self.note_worker_call(thread_id, &call_id, Some(tc.status));
                 events.push(HarnessEvent::SubagentAct {
                     thread_id: thread_id.to_string(),
@@ -927,6 +930,7 @@ impl AcpHarness {
                     state: Some(map_tool_status(tc.status).to_string()),
                     detail,
                 });
+                events.extend(images);
             }
             Ok(SessionUpdate::ToolCallUpdate(tcu)) => {
                 let call_id = tcu.tool_call_id.0.as_ref().to_string();
@@ -942,22 +946,24 @@ impl AcpHarness {
                     .title
                     .map(|t| self.dialect.strip_child_title_prefix(&t, child_title.as_deref()));
                 let share_key = (thread_id.to_string(), child_sid.to_string(), call_id.clone());
-                let title_is_share = clean_title
-                    .as_deref()
-                    .is_some_and(|t| crate::fulcrum::share_tool_kind(t).is_some());
-                if title_is_share {
-                    self.share_tool_calls.insert(share_key.clone());
-                }
-                let is_share = self.share_tool_calls.contains(&share_key);
-                let detail = (!is_share)
-                    .then(|| {
-                        tool_detail(
-                            tcu.fields.content.as_deref().unwrap_or(&[]),
-                            tcu.fields.raw_output.as_ref(),
-                            tcu.fields.raw_input.as_ref(),
-                        )
-                    })
+                let content = tcu.fields.content.unwrap_or_default();
+                let facts = self.share_tool_calls.entry(share_key).or_default();
+                facts.learn(
+                    clean_title.as_deref(),
+                    tcu.fields.kind,
+                    tcu.fields.locations.as_deref().unwrap_or_default(),
+                    tcu.fields.raw_input.as_ref(),
+                    &content,
+                );
+                let detail = (!facts.share)
+                    .then(|| tool_detail(&content, tcu.fields.raw_output.as_ref(), tcu.fields.raw_input.as_ref()))
                     .flatten();
+                let images = act_images(
+                    thread_id,
+                    Some(child_sid),
+                    &call_id,
+                    facts.pictures(tcu.fields.status, content),
+                );
                 self.note_worker_call(thread_id, &call_id, tcu.fields.status);
                 events.push(HarnessEvent::SubagentAct {
                     thread_id: thread_id.to_string(),
@@ -969,6 +975,7 @@ impl AcpHarness {
                     state: tcu.fields.status.map(|s| map_tool_status(s).to_string()),
                     detail,
                 });
+                events.extend(images);
             }
             Ok(SessionUpdate::SessionInfoUpdate(info)) => {
                 if let MaybeUndefined::Value(title) = info.title {
@@ -1153,17 +1160,13 @@ impl AcpHarness {
                     return;
                 }
                 let share_key = (thread_id.clone(), session_id.to_string(), call_id.clone());
-                let is_share = crate::fulcrum::share_tool_kind(&tc.title).is_some();
-                if is_share {
-                    // Retain share classification for late updates (cleared in forget_session).
-                    self.share_tool_calls.insert(share_key);
-                } else {
-                    // Reset stale share classification if a fresh ToolCall reuses a call ID (Service::sanitize_share_act_detail guards same-turn duplicates).
-                    self.share_tool_calls.remove(&share_key);
-                }
-                let detail = (!is_share)
+                let mut facts = CallFacts::of(&tc.title, &tc);
+                let detail = (!facts.share)
                     .then(|| tool_detail(&tc.content, tc.raw_output.as_ref(), tc.raw_input.as_ref()))
                     .flatten();
+                let images = act_images(&thread_id, None, &call_id, facts.pictures(Some(tc.status), tc.content));
+                // Reset stale share classification if a fresh ToolCall reuses a call ID (Service::sanitize_share_act_detail guards same-turn duplicates).
+                self.share_tool_calls.insert(share_key, facts);
                 self.note_worker_call(&thread_id, &call_id, Some(tc.status));
                 events.push(HarnessEvent::Act {
                     thread_id,
@@ -1174,6 +1177,7 @@ impl AcpHarness {
                     state: Some(map_tool_status(tc.status).to_string()),
                     detail,
                 });
+                events.extend(images);
             }
             Ok(SessionUpdate::ToolCallUpdate(tcu)) => {
                 let call_id = tcu.tool_call_id.0.as_ref().to_string();
@@ -1200,24 +1204,19 @@ impl AcpHarness {
                     return;
                 }
                 let share_key = (thread_id.clone(), session_id.to_string(), call_id.clone());
-                if tcu
-                    .fields
-                    .title
-                    .as_deref()
-                    .is_some_and(|t| crate::fulcrum::share_tool_kind(t).is_some())
-                {
-                    self.share_tool_calls.insert(share_key.clone());
-                }
-                let is_share = self.share_tool_calls.contains(&share_key);
-                let detail = (!is_share)
-                    .then(|| {
-                        tool_detail(
-                            tcu.fields.content.as_deref().unwrap_or(&[]),
-                            tcu.fields.raw_output.as_ref(),
-                            tcu.fields.raw_input.as_ref(),
-                        )
-                    })
+                let content = tcu.fields.content.unwrap_or_default();
+                let facts = self.share_tool_calls.entry(share_key).or_default();
+                facts.learn(
+                    tcu.fields.title.as_deref(),
+                    tcu.fields.kind,
+                    tcu.fields.locations.as_deref().unwrap_or_default(),
+                    tcu.fields.raw_input.as_ref(),
+                    &content,
+                );
+                let detail = (!facts.share)
+                    .then(|| tool_detail(&content, tcu.fields.raw_output.as_ref(), tcu.fields.raw_input.as_ref()))
                     .flatten();
+                let images = act_images(&thread_id, None, &call_id, facts.pictures(tcu.fields.status, content));
                 self.note_worker_call(&thread_id, &call_id, tcu.fields.status);
                 events.push(HarnessEvent::Act {
                     thread_id,
@@ -1228,6 +1227,7 @@ impl AcpHarness {
                     state: tcu.fields.status.map(|s| map_tool_status(s).to_string()),
                     detail,
                 });
+                events.extend(images);
             }
             Ok(SessionUpdate::SubagentUpdate(sub)) => {
                 let child_sid = sub.session_id.0.as_ref().to_string();

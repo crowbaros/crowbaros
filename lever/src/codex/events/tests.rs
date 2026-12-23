@@ -1975,3 +1975,161 @@ fn a_held_session_lists_its_tools_again_only_for_its_own_bridge_and_fails_when_n
     assert_eq!(codex.next_timeout(), None);
     finish_departing(Box::new(codex).stop());
 }
+
+fn seen(path: Option<&str>, data: Option<&str>) -> ViewedImage {
+    ViewedImage {
+        path: path.map(Into::into),
+        data_base64: data.map(str::to_owned),
+    }
+}
+
+fn pictures(p: &mut Protocol, child: bool, item: Value) -> Vec<ViewedImage> {
+    p.events.clear();
+    let sid = if child { "child" } else { "main" };
+    p.item(sid, child, &item, true);
+    match p.events.as_slice() {
+        [
+            Event::Act { harness_call_id, .. },
+            Event::ActImages {
+                thread_id,
+                harness_subagent_id: None,
+                harness_call_id: call,
+                images,
+            },
+        ] if !child && call == harness_call_id && *thread_id == p.thread => images.clone(),
+        [
+            Event::SubagentAct { harness_call_id, .. },
+            Event::ActImages {
+                thread_id,
+                harness_subagent_id: Some(agent),
+                harness_call_id: call,
+                images,
+            },
+        ] if child && agent == "child" && call == harness_call_id && *thread_id == p.thread => images.clone(),
+        [Event::Act { .. } | Event::SubagentAct { .. }] => Vec::new(),
+        events => panic!("{events:?}"),
+    }
+}
+
+fn mcp_call(id: &str, server: &str, tool: &str, status: &str) -> Value {
+    json!({"type":"mcpToolCall","id":id,"server":server,"environmentId":null,"tool":tool,"status":status,
+        "arguments":{},"appContext":null,"mcpAppUi":null,"pluginId":null,"readOnlyHint":null,
+        "result":{"content":[{"type":"text","text":"here"},{"type":"image","data":"bytes","mimeType":"image/png"}],
+            "structuredContent":null,"_meta":null},"error":null,"durationMs":3})
+}
+
+#[test]
+fn an_image_codex_opened_is_reported_with_its_path_when_the_view_is_done() {
+    for child in [false, true] {
+        let mut p = Protocol {
+            thread: "t-1".into(),
+            cwd: "/work".into(),
+            ..Default::default()
+        };
+        let view = |path: &str| json!({"type":"imageView","id":path,"path":path});
+        let sid = if child { "child" } else { "main" };
+        p.item(sid, child, &view("/shots/a.png"), false);
+        assert_eq!(p.events.len(), 1);
+        assert_eq!(
+            pictures(&mut p, child, view("/shots/a.png")),
+            [seen(Some("/shots/a.png"), None)]
+        );
+        p.events.clear();
+        p.item(sid, child, &view("/shots/a.png"), true);
+        assert!(p.events.is_empty());
+        assert_eq!(
+            pictures(&mut p, child, view("b.png")),
+            [seen(Some("/work/b.png"), None)]
+        );
+        p.cwd.clear();
+        assert_eq!(pictures(&mut p, child, view("c.png")), []);
+    }
+}
+
+#[test]
+fn a_tool_on_another_server_reports_its_pictures_and_levers_own_never_do() {
+    let mut p = Protocol::default();
+    for child in [false, true] {
+        for tool in ["snap", "capture", "zoom", "click", "capture_window", "read_clipboard"] {
+            assert_eq!(
+                pictures(
+                    &mut p,
+                    child,
+                    mcp_call(&format!("pics-{tool}"), "pics", tool, "completed")
+                ),
+                [seen(None, Some("bytes"))]
+            );
+            assert_eq!(
+                pictures(
+                    &mut p,
+                    child,
+                    mcp_call(&format!("own-{tool}"), "crowbar", tool, "completed")
+                ),
+                []
+            );
+        }
+    }
+    assert_eq!(
+        pictures(&mut p, false, mcp_call("failed", "pics", "snap", "failed")),
+        []
+    );
+    let mut unnamed = mcp_call("unnamed", "", "snap", "completed");
+    unnamed.as_object_mut().unwrap().remove("server");
+    assert_eq!(pictures(&mut p, false, unnamed), []);
+    let mut long = mcp_call("long", "pics", "snap", "completed");
+    long["result"]["content"] = json!([{"type":"text","text":"{\"content\":[{\"type\":\"image\",\"data\":\"iVBO"}]);
+    assert_eq!(pictures(&mut p, false, long), []);
+}
+
+#[test]
+fn a_dynamic_tool_reports_only_the_pictures_it_returned_inline() {
+    let mut p = Protocol::default();
+    let call = |id: &str, success: bool| {
+        json!({"type":"dynamicToolCall","id":id,"namespace":null,"tool":"look","arguments":{},"status":"completed",
+        "success":success,"durationMs":1,"contentItems":[
+            {"type":"inputText","text":"data:image/png;base64,text"},
+            {"type":"inputImage","imageUrl":"https://example.org/a.png"},
+            {"type":"inputImage","imageUrl":"file:///a.png"},
+            {"type":"inputImage","imageUrl":"data:image/png,plain"},
+            {"type":"inputImage","imageUrl":"data:image/png;base64,"},
+            {"type":"inputImage","imageUrl":"data:image/png;base64,first"},
+            {"type":"inputAudio","audioUrl":"data:audio/wav;base64,sound"},
+            {"type":"inputImage","imageUrl":"data:application/octet-stream;base64,second"}
+        ]})
+    };
+    assert_eq!(
+        pictures(&mut p, false, call("one", true)),
+        [seen(None, Some("first")), seen(None, Some("second"))]
+    );
+    assert_eq!(pictures(&mut p, false, call("two", false)), []);
+}
+
+#[test]
+fn a_codex_call_reports_at_most_the_pictures_an_act_can_hold() {
+    let mut p = Protocol::default();
+    for count in [0, 1, MAX_IMAGES_IN_ACT, MAX_IMAGES_IN_ACT + 1] {
+        let mut call = mcp_call(&count.to_string(), "pics", "snap", "completed");
+        call["result"]["content"] = (0..count)
+            .map(|n| json!({"type":"image","data":format!("p{n}"),"mimeType":"image/png"}))
+            .collect();
+        let said = pictures(&mut p, false, call);
+        assert_eq!(said.len(), count.min(MAX_IMAGES_IN_ACT));
+        assert!(
+            said.iter()
+                .enumerate()
+                .all(|(n, picture)| *picture == seen(None, Some(&format!("p{n}"))))
+        );
+    }
+}
+
+#[test]
+fn an_image_codex_generated_is_not_one_it_viewed() {
+    let mut p = Protocol::default();
+    p.item(
+        "main",
+        false,
+        &json!({"type":"imageGeneration","id":"g","status":"completed","result":"bytes","savedPath":"/work/a.png"}),
+        true,
+    );
+    assert!(p.events.is_empty());
+}

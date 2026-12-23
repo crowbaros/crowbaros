@@ -770,6 +770,11 @@ for line in sys.stdin:
             emit("item/started", turnId=str(turn), item={"type": "contextCompaction", "id": "cmp1"})
             emit("item/completed", turnId=str(turn), item={"type": "contextCompaction", "id": "cmp1", "status": "completed"})
             done("status streamed")
+        elif text == "Report the items":
+            for item in json.loads((home / "items").read_text()):
+                emit("item/started", turnId=str(turn), item={**item, "result": None})
+                emit("item/completed", turnId=str(turn), item=item)
+            done("reported")
         elif text == "broken":
             print("invalid JSON",flush=True)
         elif text == "malformed":

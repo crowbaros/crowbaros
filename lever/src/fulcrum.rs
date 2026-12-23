@@ -622,7 +622,8 @@ pub(crate) fn format_shared_clipboard_image_path(path: &Path) -> String {
 /// acts to SQLite).
 pub(crate) fn share_tool_kind(title: &str) -> Option<&'static str> {
     let lower = title.trim().to_ascii_lowercase();
-    let matches_tool = |tool: &str| lower == tool || names_tool(&lower, tool);
+    let spelled = tool_spelling(&lower);
+    let matches_tool = |tool: &str| spelled == tool || names_tool(spelled, tool);
     if matches_tool(TOOL_READ_CLIPBOARD) || lower == "read clipboard" || lower == "reading clipboard" {
         Some(SHARE_KIND_CLIPBOARD)
     } else if matches_tool(TOOL_READ_SELECTION)
@@ -657,6 +658,7 @@ pub(crate) fn share_tool_kind(title: &str) -> Option<&'static str> {
 /// or `wait` are never suppressed.
 pub(crate) fn is_input_tool_title(title: &str) -> bool {
     let lower = title.trim().to_ascii_lowercase();
+    let spelled = tool_spelling(&lower);
     [
         TOOL_CLICK,
         TOOL_DOUBLE_CLICK,
@@ -667,7 +669,11 @@ pub(crate) fn is_input_tool_title(title: &str) -> bool {
         TOOL_WAIT,
     ]
     .into_iter()
-    .any(|tool| names_tool(&lower, tool))
+    .any(|tool| names_tool(spelled, tool))
+}
+
+pub(crate) fn tool_spelling(lower: &str) -> &str {
+    lower.strip_prefix("run ").map_or(lower, str::trim_start)
 }
 
 /// Decodes standard RFC 4648 base64 bytes (used for volatile PNG capture fallback).
@@ -1103,5 +1109,54 @@ mod tests {
         assert!(!is_input_tool_title("type"));
         assert!(!is_input_tool_title("wait"));
         assert!(!is_input_tool_title("click"));
+        assert!(!is_input_tool_title("Run click"));
+    }
+
+    #[test]
+    fn a_title_that_starts_with_run_names_the_same_tool() {
+        let titles = [
+            TOOL_READ_CLIPBOARD,
+            TOOL_READ_SELECTION,
+            TOOL_CAPTURE_WINDOW,
+            TOOL_CAPTURE,
+            TOOL_ZOOM,
+            TOOL_READ_TREE,
+            TOOL_CAPTURE_DISPLAY,
+            TOOL_READ_TERMINAL,
+            TOOL_CLICK,
+            TOOL_DOUBLE_CLICK,
+            TOOL_DRAG,
+            TOOL_SCROLL,
+            TOOL_TYPE,
+            TOOL_KEY,
+            TOOL_WAIT,
+            "desktop_context",
+            "task_message",
+        ]
+        .into_iter()
+        .flat_map(|tool| {
+            [
+                tool.to_owned(),
+                format!("crowbar_{tool}"),
+                format!("crowbar:{tool}"),
+                format!("mcp__crowbar__{tool}"),
+                format!("other_{tool}"),
+            ]
+        });
+        let mut shares = 0;
+        let mut inputs = 0;
+        for title in titles {
+            let (share, input) = (share_tool_kind(&title), is_input_tool_title(&title));
+            shares += usize::from(share.is_some());
+            inputs += usize::from(input);
+            for run in ["Run ", "run ", " Run  ", "RUN "] {
+                let run = format!("{run}{title}");
+                assert_eq!(share_tool_kind(&run), share, "{run}");
+                assert_eq!(is_input_tool_title(&run), input, "{run}");
+            }
+        }
+        assert_eq!((shares, inputs), (8 * 4, 7 * 3));
+        assert_eq!(share_tool_kind("Run"), None);
+        assert_eq!(share_tool_kind("Runcrowbar_capture"), None);
     }
 }

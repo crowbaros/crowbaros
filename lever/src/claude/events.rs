@@ -893,6 +893,14 @@ impl ClaudeHarness {
 
                     let fmt = format_tool_call(name, &input, &self.home, None);
                     self.tool_titles.insert(call_id.clone(), fmt.title.clone());
+                    self.picture_calls.remove(&call_id);
+                    if name == "Read" {
+                        if let Some(file) = fmt.path.as_deref().and_then(|path| opened_file(path, &self.home)) {
+                            self.picture_calls.insert(call_id.clone(), Some(file));
+                        }
+                    } else if crowbar_mcp_tool_name(name).is_none() {
+                        self.picture_calls.insert(call_id.clone(), None);
+                    }
                     if name == "Write"
                         && let Some(ref p) = fmt.path
                         && let Some(content) = input.get("content").and_then(Value::as_str)
@@ -1021,9 +1029,18 @@ impl ClaudeHarness {
             let detail = format_tool_result_detail(title, block.get("content"), is_error)
                 .map(|d| self.redact_for_thread(Some(&thread_id), &d));
 
+            let images = self
+                .picture_calls
+                .remove(call_id)
+                .filter(|_| !is_error)
+                .map_or_else(Vec::new, |file| {
+                    tool_result_images(block.get("content"), file.as_deref())
+                });
+
             let subagent_id = parent_id
                 .and_then(|pid| self.launcher_to_task.get(pid).cloned())
                 .or_else(|| self.tool_owner_subagent.get(call_id).cloned());
+            let harness_subagent_id = subagent_id.clone();
             if let Some(task_id) = subagent_id {
                 let sub_title = self.task_titles.get(&task_id).cloned();
                 events.push(HarnessEvent::SubagentAct {
@@ -1045,6 +1062,14 @@ impl ClaudeHarness {
                     title: None,
                     state: Some(state.to_string()),
                     detail,
+                });
+            }
+            if !images.is_empty() {
+                events.push(HarnessEvent::ActImages {
+                    thread_id: thread_id.clone(),
+                    harness_subagent_id,
+                    harness_call_id: call_id.to_string(),
+                    images,
                 });
             }
         }
@@ -1433,6 +1458,7 @@ impl ClaudeHarness {
         self.permissions.clear();
         self.emitted_tool_ids.clear();
         self.tool_titles.clear();
+        self.picture_calls.clear();
         self.pending_plan_writes.clear();
         self.pending_subagent_launches.clear();
         self.launcher_to_task.clear();

@@ -2383,3 +2383,30 @@ fn a_scripted_bridge_send_requires_the_live_main_process_and_an_affirmative_fulc
         }
     }
 }
+
+#[test]
+fn a_codex_picture_lever_cannot_read_leaves_the_row_and_the_turn_alone() {
+    let dir = TempDir::new();
+    let returned = json!({"content":[{"type":"text","text":"here"},
+        {"type":"image","data":"UNREADABLE-PICTURE","mimeType":"image/png"}],"structuredContent":null,"_meta":null});
+    let items = json!([
+        {"type":"imageView","id":"view","path":dir.0.join("gone.png")},
+        {"type":"mcpToolCall","id":"snap","server":"pics","tool":"snap","status":"completed","arguments":{},
+            "result":returned,"error":null}
+    ]);
+    std::fs::write(dir.0.join("items"), items.to_string()).unwrap();
+    let lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    let (thread, turn) = send(&mut peer, None, "Report the items");
+    let events = turn_events(&mut peer, &thread, turn);
+    assert_eq!(text_of(&events), "reported");
+    let record = resume(&mut peer, &thread);
+    let acts = record["turns"][0]["acts"].as_array().unwrap();
+    let rows: Vec<_> = acts.iter().map(|act| (&act["title"], &act["state"])).collect();
+    assert_eq!(
+        rows,
+        [(&json!("View image"), &json!("done")), (&json!("snap"), &json!("done"))],
+        "{record}"
+    );
+    assert!(!json!([events, record]).to_string().contains("UNREADABLE-PICTURE"));
+}
