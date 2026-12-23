@@ -3,7 +3,7 @@
 //! and FIPS 180-4 SHA-256.
 
 use super::coords::CaptureCoords;
-use super::share_audit_state::{PendingShareAudit, ShareActState, ShareAuditMatch};
+use super::share_audit_state::{ActCapture, CaptureId, PendingShareAudit, ShareActState, ShareAuditMatch, TakenAudit};
 use super::shared_pictures::SharedPictures;
 use super::shares::{AttachedSharePayload, ShareActFields, ShareActTarget, WaitingShare, normalize_window_id};
 use crate::fulcrum::{self, CapturePayload};
@@ -307,14 +307,40 @@ impl ShareLedger {
         payload_text: Option<&str>,
         extra_payload: Option<&str>,
     ) {
+        if let Some(image) = extra_payload {
+            self.pictures.shown(thread_id, image);
+        }
+        self.await_act(thread_id, kind, audit, payload_text, extra_payload, None);
+    }
+
+    /// As [`Self::shown`], for a picture of a window the thread opened,
+    /// which is no share. `capture` is the picture when it waits for the
+    /// act the harness reports.
+    pub(super) fn own_window_shown(
+        &mut self,
+        thread_id: &str,
+        audit: ShareAudit,
+        text: &str,
+        image: &str,
+        capture: Option<CaptureId>,
+    ) {
+        self.await_act(thread_id, SHARE_KIND_WINDOW, audit, Some(text), Some(image), capture);
+    }
+
+    fn await_act(
+        &mut self,
+        thread_id: &str,
+        kind: &str,
+        audit: ShareAudit,
+        payload_text: Option<&str>,
+        extra_payload: Option<&str>,
+        capture: Option<CaptureId>,
+    ) {
         let fingerprint = payload_text
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(bounded_share_fingerprint);
         let normalized_image = extra_payload.map(normalize_base64_str).filter(|s| !s.is_empty());
-        if let Some(image) = extra_payload {
-            self.pictures.shown(thread_id, image);
-        }
         let image_digest = normalized_image.as_deref().map(|s| sha256_bytes(s.as_bytes()));
         let image_prefix = normalized_image.as_deref().map(bounded_share_fingerprint);
         if let Some(fp) = fingerprint.as_ref() {
@@ -345,7 +371,41 @@ impl ShareLedger {
             fingerprint,
             image_digest,
             image_prefix,
+            capture,
         });
+    }
+
+    /// Takes the picture that is an act's by the audit the act took, and
+    /// whether the act's own output told so. The act counts as one with no
+    /// picture until [`Self::act_shows_capture`].
+    pub(super) fn take_capture_of_act(&mut self, call: &(String, String, String)) -> Option<(CaptureId, bool)> {
+        let state = self.share_act_calls.get_mut(call)?;
+        let ActCapture::Held { id, named } = state.capture else {
+            return None;
+        };
+        state.capture = ActCapture::NoPicture;
+        Some((id, named))
+    }
+
+    pub(super) fn act_shows_capture(&mut self, call: &(String, String, String)) {
+        if let Some(state) = self.share_act_calls.get_mut(call) {
+            state.capture = ActCapture::Shown;
+        }
+    }
+
+    /// Whether an act shows a picture Lever captured itself.
+    pub(super) fn shows_capture(&self, call: &(String, String, String)) -> bool {
+        self.share_act_calls
+            .get(call)
+            .is_some_and(|state| state.capture == ActCapture::Shown)
+    }
+
+    /// Whether an act of `turn` that captured a window, or may have, shows no
+    /// picture, and then whether another capture is known to be its own.
+    pub(super) fn act_without_capture(&self, call: &(String, String, String), turn: u64) -> Option<bool> {
+        let state = self.share_act_calls.get(call)?;
+        (state.turn == turn && state.kind == SHARE_KIND_WINDOW && state.capture != ActCapture::Shown)
+            .then_some(state.capture != ActCapture::Unknown)
     }
 
     pub(super) fn has_pending_share_audit(&self, thread_id: &str) -> bool {
@@ -463,7 +523,7 @@ impl ShareLedger {
             self.share_audits.remove(&key);
         }
         let static_kind = static_share_kind(&kind_key);
-        ShareAuditMatch::Matched(static_kind, pending.audit)
+        ShareAuditMatch::Matched(static_kind, Box::new(pending.taken(true)))
     }
 
     /// Fallback check against all Share fingerprints returned in the current
@@ -521,7 +581,7 @@ impl ShareLedger {
     /// Pops the sole pending image Share audit on `thread_id`. Returns `None`
     /// if zero or multiple image audits are pending so an unattributed image
     /// echo never consumes another capture's audit.
-    pub(super) fn take_pending_image_share_audit(&mut self, thread_id: &str) -> Option<(&'static str, ShareAudit)> {
+    pub(super) fn take_pending_image_share_audit(&mut self, thread_id: &str) -> Option<(&'static str, TakenAudit)> {
         let mut sole: Option<(String, usize)> = None;
         for ((tid, kind), queue) in &self.share_audits {
             if tid != thread_id {
@@ -542,16 +602,16 @@ impl ShareLedger {
         if self.share_audits.get(&key).is_some_and(VecDeque::is_empty) {
             self.share_audits.remove(&key);
         }
-        Some((static_share_kind(&kind_key), pending.audit))
+        Some((static_share_kind(&kind_key), pending.taken(false)))
     }
 
-    pub(super) fn take_share_audit(&mut self, thread_id: &str, kind: &str) -> Option<ShareAudit> {
+    pub(super) fn take_share_audit(&mut self, thread_id: &str, kind: &str) -> Option<TakenAudit> {
         let key = (thread_id.to_string(), kind.to_string());
         let pending = self.share_audits.get_mut(&key)?.pop_front()?;
         if self.share_audits.get(&key).is_some_and(VecDeque::is_empty) {
             self.share_audits.remove(&key);
         }
-        Some(pending.audit)
+        Some(pending.taken(false))
     }
 
     /// Forgets what a turn that ended was shown, but for the pictures.
@@ -643,6 +703,7 @@ impl ShareLedger {
                 pending_audit: None,
                 ambiguous_audit: false,
                 audit_consumed: true,
+                capture: ActCapture::default(),
             },
         );
         entry.kind = kind;
@@ -708,7 +769,7 @@ impl ShareLedger {
                 .is_none_or(|s| !s.audit_consumed && s.pending_audit.is_none());
             if needs_audit && let Some(d) = raw_detail {
                 match self.take_matching_share_audit(thread_id, Some(kind), act_kind, true, d) {
-                    ShareAuditMatch::Matched(_, audit) => matched_audit = Some(audit),
+                    ShareAuditMatch::Matched(_, audit) => matched_audit = Some(*audit),
                     ShareAuditMatch::Ambiguous => ambiguous_audit = true,
                     ShareAuditMatch::None => {}
                 }
@@ -717,7 +778,7 @@ impl ShareLedger {
         } else if let Some(d) = raw_detail {
             match self.take_matching_share_audit(thread_id, None, act_kind, true, d) {
                 ShareAuditMatch::Matched(kind, audit) => {
-                    matched_audit = Some(audit);
+                    matched_audit = Some(*audit);
                     Some(kind)
                 }
                 ShareAuditMatch::Ambiguous => {
@@ -771,13 +832,14 @@ impl ShareLedger {
         };
         self.forget_non_share_act(&call_key);
         let entry = self.share_act_call_or(
-            call_key,
+            call_key.clone(),
             ShareActState {
                 kind,
                 turn,
                 pending_audit: None,
                 ambiguous_audit,
                 audit_consumed: fingerprint_only_redaction,
+                capture: ActCapture::default(),
             },
         );
         entry.kind = kind;
@@ -799,7 +861,14 @@ impl ShareLedger {
                     .then(|| self.take_share_audit(thread_id, kind))
                     .flatten()
             });
-            let detail = audit.and_then(|a| serde_json::to_string(&a).ok());
+            if let Some(taken) = &audit
+                && let Some(state) = self.share_act_calls.get_mut(&call_key)
+            {
+                state.capture = taken
+                    .capture
+                    .map_or(ActCapture::NoPicture, |id| ActCapture::Held { id, named: taken.named });
+            }
+            let detail = audit.and_then(|taken| serde_json::to_string(&taken.audit).ok());
             (detail, true)
         } else {
             (None, true)
@@ -955,7 +1024,81 @@ fn sha256_bytes(data: &[u8]) -> [u8; 32] {
 
 #[cfg(test)]
 mod tests {
-    use super::sha256_bytes;
+    use super::*;
+
+    fn audit(target: &str) -> ShareAudit {
+        ShareAudit {
+            kind: SHARE_KIND_WINDOW.into(),
+            target: Some(target.into()),
+            title: None,
+            app_id: None,
+            width: Some(1),
+            height: Some(1),
+            scale: None,
+            mime: "image/png".into(),
+            bytes: 3,
+            truncated: false,
+            timestamp: 1,
+        }
+    }
+
+    fn reported(ledger: &mut ShareLedger, call: &str, turn: u64, state: &ActState, said: Option<&str>) {
+        let target = ShareActTarget {
+            thread_id: "thread",
+            scope_id: "",
+            turn,
+            harness_call_id: call,
+            is_new: false,
+        };
+        let fields = ShareActFields {
+            kind: Some("other"),
+            title: Some("crowbar_capture_window"),
+            state: Some(state),
+            detail: said,
+        };
+        ledger.sanitize_act_detail(target, fields);
+    }
+
+    #[test]
+    fn an_act_takes_the_picture_of_the_audit_it_took_once_and_only_when_it_is_done() {
+        let key = |call: &str| ("thread".to_owned(), String::new(), call.to_owned());
+        let mut ledger = ShareLedger::default();
+        let texts = ["Captured the first window.", "Captured the second window."];
+        for (id, text) in (1..).zip(texts) {
+            ledger.own_window_shown("thread", audit(text), text, "cG5n", Some(CaptureId(id)));
+        }
+        ledger.shown(
+            "thread",
+            SHARE_KIND_WINDOW,
+            audit("0x1"),
+            Some("Captured a share."),
+            None,
+        );
+        assert!(!ledger.pictures().shown_by("thread", 1));
+
+        reported(&mut ledger, "second", 1, &ActState::Working, Some(texts[1]));
+        assert_eq!(ledger.take_capture_of_act(&key("second")), None);
+        reported(&mut ledger, "second", 1, &ActState::Done, None);
+        reported(&mut ledger, "first", 1, &ActState::Done, None);
+        reported(&mut ledger, "share", 1, &ActState::Done, None);
+        reported(&mut ledger, "none", 1, &ActState::Done, None);
+        assert_eq!(ledger.act_without_capture(&key("first"), 1), Some(true));
+        assert_eq!(ledger.act_without_capture(&key("share"), 1), Some(true));
+        assert_eq!(ledger.act_without_capture(&key("none"), 1), Some(false));
+        assert_eq!(ledger.act_without_capture(&key("none"), 2), None);
+        assert_eq!(ledger.act_without_capture(&key("unknown"), 1), None);
+        for (call, taken) in [
+            ("second", Some((CaptureId(2), true))),
+            ("first", Some((CaptureId(1), false))),
+            ("share", None),
+            ("none", None),
+        ] {
+            assert_eq!(ledger.take_capture_of_act(&key(call)), taken, "{call}");
+            assert_eq!(ledger.take_capture_of_act(&key(call)), None, "{call}");
+            ledger.act_shows_capture(&key(call));
+            assert_eq!(ledger.act_without_capture(&key(call), 1), None, "{call}");
+        }
+    }
 
     #[test]
     fn sha256_matches_fips_180_4_vectors() {

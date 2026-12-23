@@ -1,5 +1,33 @@
 use crowbar_protocol::lever::ShareAudit;
 
+/// A held picture of a window the thread opened.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct CaptureId(pub(super) u64);
+
+/// A share's audit, taken for the act that shows it.
+#[derive(Debug, Clone)]
+pub(super) struct TakenAudit {
+    pub(super) audit: ShareAudit,
+    pub(super) capture: Option<CaptureId>,
+    /// Whether the act's own output told which share it was.
+    pub(super) named: bool,
+}
+
+/// What is known of the picture a share tool's act captured.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum ActCapture {
+    /// No share is known to be the act's.
+    #[default]
+    Unknown,
+    /// The act's share has no picture to show.
+    NoPicture,
+    Held {
+        id: CaptureId,
+        named: bool,
+    },
+    Shown,
+}
+
 /// Classification state for a harness tool call identified as a Share read.
 #[derive(Debug, Clone)]
 pub(super) struct ShareActState {
@@ -11,16 +39,17 @@ pub(super) struct ShareActState {
     /// Exact `ShareAudit` bound to this call when matched by payload
     /// fingerprint before completion, so concurrent out-of-order Share reads
     /// each record their own metadata.
-    pub(super) pending_audit: Option<ShareAudit>,
+    pub(super) pending_audit: Option<TakenAudit>,
     /// True when this act's payload matched multiple distinct pending captures
     /// ambiguously so completion must not guess via FIFO fallback.
     pub(super) ambiguous_audit: bool,
     pub(super) audit_consumed: bool,
+    pub(super) capture: ActCapture,
 }
 
 /// Result of matching a harness act's `raw_detail` against queued Share audits.
 pub(super) enum ShareAuditMatch {
-    Matched(&'static str, ShareAudit),
+    Matched(&'static str, Box<TakenAudit>),
     Ambiguous,
     None,
 }
@@ -38,4 +67,16 @@ pub(super) struct PendingShareAudit {
     /// Normalized base64 prefix (up to 4096 bytes) used only when an echo is
     /// truncated (`>= 64` base64 chars) and uniquely identifies one audit.
     pub(super) image_prefix: Option<String>,
+    /// The picture held for the act this audit goes to.
+    pub(super) capture: Option<CaptureId>,
+}
+
+impl PendingShareAudit {
+    pub(super) fn taken(self, named: bool) -> TakenAudit {
+        TakenAudit {
+            audit: self.audit,
+            capture: self.capture,
+            named,
+        }
+    }
 }

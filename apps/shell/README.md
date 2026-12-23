@@ -790,8 +790,8 @@ exercise the choices and verify which prompts reach the harness.
   Shares fold into the turn's work header (`Shared: Clipboard`, `Shared: Window
   (Editor)`, `Shared: Use window (Editor)`, `Shared: Display (Virtual-1)`) with
   metadata only (never raw clipboard text or image payloads), capture pulls
-  render as readable acts (e.g. `Captured Editor`, `Captured Virtual-1`), input
-  acts render under the `Use` badge with expandable typed-text detail, and the
+  render as readable acts (e.g. `Captured Editor`, `Captured Virtual-1`) with
+  no picture unless the thread opened the window, input acts render under the `Use` badge with expandable typed-text detail, and the
   bar mark (and fullscreen `MarkOverlay`) shows `Using` (with the pointer icon
   in an accent pill, taking precedence over `Working` while yielding to
   `Waiting`) whenever Fulcrum reports the Agent's pointer is actively using a
@@ -1237,6 +1237,9 @@ exercise the choices and verify which prompts reach the harness.
   to read earlier lines or Tab to **Command details** and use the arrows,
   Page Up, Page Down, Home or End. Choose **Jump to live** (`tail-live:<key>`)
   or press End to follow again. Share reads show only `ShareAudit` metadata.
+  A capture of a window the thread opened also shows its picture with the
+  others the Agent looks at, described below. A capture of the person's
+  windows, another thread's windows or a display never does.
   A completed `generate_image` act stays visible between work bursts. The
   preview names the Model and Provider or Harness and gives the original
   dimensions and format. Choose **Open in Viewer** on the preview or

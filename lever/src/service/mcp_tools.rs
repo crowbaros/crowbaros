@@ -15,7 +15,7 @@ mod secrets;
 
 use super::decode::McpCall;
 use super::instances::ProjectCaller;
-use super::shares::PendingInputOp;
+use super::shares::{CaptureSite, PendingInputOp};
 use super::thread_recordings::RecordingCaller;
 use super::wire::{Broadcast, PeerReply, RequestOutcome, error_outcome, mcp_result};
 use super::{HarnessKey, Service};
@@ -725,12 +725,12 @@ impl Service {
             | mcp::TOOL_CAPTURE_DISPLAY
             | mcp::TOOL_CAPTURE
             | mcp::TOOL_READ_TREE => {
-                let turn =
+                let (turn, subagent_id) =
                     match self
                         .recorded()
                         .tool_caller(&thread_id, is_subagent, caller_session, "This turn was stopped.")
                     {
-                        Ok((turn, _)) => turn,
+                        Ok(caller) => caller,
                         Err(msg) => return mcp_error(&msg),
                     };
                 let (target, fresh) = match tool {
@@ -816,7 +816,13 @@ impl Service {
                     }
                     other => return mcp_error(&format!("Unknown share tool: {other}")),
                 };
-                self.handle_mcp_share_tool(peer_id, &thread_id, turn, tool, target, fresh)
+                let site = CaptureSite {
+                    peer_id,
+                    thread_id: &thread_id,
+                    turn,
+                    subagent_id: subagent_id.as_deref(),
+                };
+                self.handle_mcp_share_tool(site, tool, target, fresh)
             }
             mcp::TOOL_CLICK
             | mcp::TOOL_DOUBLE_CLICK

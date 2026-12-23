@@ -1869,3 +1869,45 @@ fn manager_binds_agent_context_v1_and_v2_and_decodes_window_minimized() {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+#[test]
+fn a_capture_is_of_the_threads_own_window_only_when_fulcrum_listed_it_so() {
+    let mut cache = ContextCache::default();
+    cache.apply(context_window("0x7", 0, Some("t-1")));
+    cache.apply(context_window("0x8", 0, Some("t-2")));
+    cache.apply(context_window("0x1", 1, None));
+    cache.apply(context_window("0x2", 1, Some("")));
+    cache.apply(crowbar_agent_context_v1::Event::Done);
+    let desktop = cache.to_desktop_context();
+    let window = |id: &str| CaptureTarget::Window { id: id.into() };
+    let own = |target: CaptureTarget, listed: bool, thread: Option<&str>| {
+        worker::shows_own_window(&CaptureSpec {
+            socket_path: "/nowhere".into(),
+            alias_socket_path: None,
+            target,
+            crop: None,
+            timeout: Duration::ZERO,
+            snapshot: listed.then(|| desktop.clone()),
+            damage_mode: DamageMode::OneShot,
+            thread: thread.map(str::to_owned),
+        })
+    };
+    for id in ["0x7", " 0X0007 ", "0x07"] {
+        assert!(own(window(id), true, Some("t-1")), "{id}");
+        assert!(!own(window(id), false, Some("t-1")), "{id}");
+        assert!(!own(window(id), true, Some("t-2")), "{id}");
+        assert!(!own(window(id), true, None), "{id}");
+    }
+    for id in ["0x8", "0x1", "0x2", "0x9", "0x70", "7", "", "t", "foot"] {
+        assert!(!own(window(id), true, Some("t-1")), "{id}");
+    }
+    for id in ["0x1", "0x2", "0x9"] {
+        assert!(!own(window(id), true, Some("")), "{id}");
+    }
+    for name in ["0x7", "DP-1"] {
+        assert!(
+            !own(CaptureTarget::Display { name: name.into() }, true, Some("t-1")),
+            "{name}"
+        );
+    }
+}

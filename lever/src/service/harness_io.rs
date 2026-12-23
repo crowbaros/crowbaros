@@ -162,6 +162,7 @@ impl Service {
         self.in_harness_batch = false;
         if let Some(thread) = key.thread_id() {
             self.look_at_reported_pictures(thread);
+            self.settle_captures(thread, None);
         }
         effects
     }

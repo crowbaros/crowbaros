@@ -141,6 +141,19 @@ pub(crate) struct CapturePayload {
     pub mime: String,
     pub bytes: usize,
     pub data_base64: String,
+    /// Whether Fulcrum listed the captured window as one the thread opened.
+    /// False whenever that is unknown.
+    pub owned: bool,
+}
+
+/// The window with this ID, when Fulcrum lists it as one `thread` opened.
+pub(crate) fn window_of_thread<'a>(desktop: &'a DesktopContext, id: &str, thread: &str) -> Option<&'a DesktopWindow> {
+    let id = normalize_window_id(id);
+    desktop
+        .windows
+        .iter()
+        .find(|window| normalize_window_id(&window.id) == id)
+        .filter(|window| window.thread.as_deref() == Some(thread))
 }
 
 /// Result returned by Fulcrum's Agent input ops (`input_click`, `input_text`, etc.).

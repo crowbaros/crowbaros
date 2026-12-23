@@ -17,11 +17,11 @@ use crate::project::actions::{ActionProject, CopySetup};
 use crate::project::copies::{CopyPage, CopyPlan};
 use crate::project::{Folder, ForkChoice, PreparedProject, ProjectError, ProjectPaths};
 use crate::store::{
-    ActPatch, ActPlace, ArchiveScope, CommitThreadMove, CopyLaunch, DiscussionPage, DiscussionScope, GroupStop,
-    LeftAct, NewQueuedTurn, NewRequest, NewTaskMessage, NewThread, NewThreadMove, PendingMoveUpdate, PostResult,
-    ProjectStop, QueuedRecord, ReviewFolder, ReviewGroup, ReviewPlan, ReviewResult, ReviewReturn, SameSessionTarget,
-    Store, SubagentActPatch, SubagentPatch, SubagentRecord, TaskEvidence, TaskResultPage, ThreadMeta, ThreadMoveRecord,
-    ThreadRecord, ThreadSummary, TitleBy, TurnRecord, ViewedFiles, WaitRecord,
+    ActPatch, ActPlace, ActRecord, ArchiveScope, CommitThreadMove, CopyLaunch, DiscussionPage, DiscussionScope,
+    GroupStop, LeftAct, NewQueuedTurn, NewRequest, NewTaskMessage, NewThread, NewThreadMove, PendingMoveUpdate,
+    PostResult, ProjectStop, QueuedRecord, ReviewFolder, ReviewGroup, ReviewPlan, ReviewResult, ReviewReturn,
+    SameSessionTarget, Store, SubagentActPatch, SubagentPatch, SubagentRecord, TaskEvidence, TaskResultPage,
+    ThreadMeta, ThreadMoveRecord, ThreadRecord, ThreadSummary, TitleBy, TurnRecord, ViewedFiles, WaitRecord,
 };
 use crowbar_protocol::lever::{ActState, ErrorCode, RECORDING_ACT, TOOL_GENERATE_IMAGE};
 use crowbar_protocol::lever::{
@@ -86,6 +86,17 @@ fn task_event(thread: String, task: TaskSummary) -> Broadcast {
     }
 }
 
+fn placed(act: ActRecord, turn: u64, subagent: Option<&str>) -> ActPlace {
+    ActPlace {
+        id: act.id,
+        turn,
+        subagent: subagent.map(str::to_owned),
+        kind: act.kind,
+        title: act.title,
+        state: act.state,
+    }
+}
+
 impl<'a> Recorded<'a> {
     pub(super) fn generated_image_file(
         &self,
@@ -104,6 +115,16 @@ impl<'a> Recorded<'a> {
         (!self.being_deleted(thread))
             .then(|| self.store.act_of_call(thread, subagent, call).ok().flatten())
             .flatten()
+    }
+
+    /// Whether an act is still in the record of a thread that is not being
+    /// deleted.
+    pub(super) fn act_stands(&self, thread: &str, act: &ActPlace) -> bool {
+        !self.being_deleted(thread) && self.store.act_stands(thread, act).is_ok_and(|stands| stands)
+    }
+
+    pub(super) fn done_acts(&self, thread: &str, turn: u64, subagent: Option<&str>) -> Vec<(String, ActPlace)> {
+        self.store.done_acts(thread, turn, subagent).unwrap_or_default()
     }
 
     pub(super) fn viewed_files(&self, thread: &str, id: &str) -> Result<Option<ViewedFiles>, String> {
@@ -2829,10 +2850,10 @@ impl<'a> Recorder<'a> {
         broadcasts
     }
 
-    /// Writes an act the harness reports of a turn, and gives its ID with
+    /// Writes an act the harness reports of a turn, and gives its place with
     /// the event for who watches the thread. A turn the harness began is
     /// not quiet while the act works. None when the store does not take it.
-    pub(super) fn harness_act(&mut self, patch: &ActPatch<'_>, log: &mut Log) -> Option<(String, Broadcast)> {
+    pub(super) fn harness_act(&mut self, patch: &ActPatch<'_>, log: &mut Log) -> Option<(ActPlace, Broadcast)> {
         if matches!(patch.kind, Some(crowbar_protocol::viewer::INSPECT | RECORDING_ACT)) {
             return None;
         }
@@ -2857,7 +2878,7 @@ impl<'a> Recorder<'a> {
                     thread_id: patch.thread_id.to_string(),
                     message: act_event(patch.thread_id, turn, &act),
                 };
-                Some((act.id, event))
+                Some((placed(act, turn, None), event))
             }
             Err(err) => {
                 self.could_not_save(patch.thread_id, &err, log);
@@ -2867,14 +2888,14 @@ impl<'a> Recorder<'a> {
     }
 
     /// Writes an act the harness reports of a subagent in `turn`, and gives
-    /// its ID with the event for who watches the thread. None when the
+    /// its place with the event for who watches the thread. None when the
     /// store does not take it.
     pub(super) fn subagent_harness_act(
         &mut self,
         patch: &SubagentActPatch<'_>,
         turn: u64,
         log: &mut Log,
-    ) -> Option<(String, Broadcast)> {
+    ) -> Option<(ActPlace, Broadcast)> {
         let title = patch
             .title
             .map(|value| self.turns.secrets().redact(patch.thread_id, value));
@@ -2892,7 +2913,7 @@ impl<'a> Recorder<'a> {
                     thread_id: patch.thread_id.to_string(),
                     message: subagent_act_event(patch.thread_id, turn, patch.subagent_id, &act),
                 };
-                Some((act.id, event))
+                Some((placed(act, turn, Some(patch.subagent_id)), event))
             }
             Err(err) => {
                 self.could_not_save(patch.thread_id, &err, log);
@@ -3094,6 +3115,20 @@ impl<'a> Recorder<'a> {
         subagent_id: Option<&str>,
         act: OwnAct<'_>,
     ) -> Vec<Broadcast> {
+        self.placed_own_act(thread_id, turn, subagent_id, act)
+            .map(|(_, event)| event)
+            .into_iter()
+            .collect()
+    }
+
+    /// As [`Self::own_act`], with the act's place in the record.
+    pub(super) fn placed_own_act(
+        &mut self,
+        thread_id: &str,
+        turn: u64,
+        subagent_id: Option<&str>,
+        act: OwnAct<'_>,
+    ) -> Option<(ActPlace, Broadcast)> {
         let OwnAct {
             call_id,
             kind,
@@ -3112,13 +3147,12 @@ impl<'a> Recorder<'a> {
                 detail,
                 replace_detail: true,
             };
-            return match self.store.upsert_subagent_act(&patch, unix_now()) {
-                Ok(record) => vec![Broadcast {
-                    thread_id: thread_id.to_string(),
-                    message: subagent_act_event(thread_id, turn, sub_id, &record),
-                }],
-                Err(_) => Vec::new(),
+            let record = self.store.upsert_subagent_act(&patch, unix_now()).ok()?;
+            let event = Broadcast {
+                thread_id: thread_id.to_string(),
+                message: subagent_act_event(thread_id, turn, sub_id, &record),
             };
+            return Some((placed(record, turn, subagent_id), event));
         }
         let patch = ActPatch {
             thread_id,
@@ -3131,12 +3165,11 @@ impl<'a> Recorder<'a> {
             detail,
             replace_detail: true,
         };
-        match self.store.upsert_act(&patch, unix_now()) {
-            Ok((actual_turn, record)) => vec![Broadcast {
-                thread_id: thread_id.to_string(),
-                message: act_event(thread_id, actual_turn, &record),
-            }],
-            Err(_) => Vec::new(),
-        }
+        let (actual_turn, record) = self.store.upsert_act(&patch, unix_now()).ok()?;
+        let event = Broadcast {
+            thread_id: thread_id.to_string(),
+            message: act_event(thread_id, actual_turn, &record),
+        };
+        Some((placed(record, actual_turn, None), event))
     }
 }

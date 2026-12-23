@@ -13,6 +13,7 @@ use super::super::wire::{
 };
 use super::coordinator::PendingCaptureKind;
 use crate::fulcrum::{self, DesktopContext, FulcrumError};
+use crate::harness::ViewedImage;
 use crate::wayland::{CaptureOutcome, CaptureSpec, CaptureTarget, DamageMode, LogicalCrop};
 use crowbar_protocol::lever::{ErrorCode, SHARE_KIND_DISPLAY, SHARE_KIND_USE_DISPLAY, SHARE_KIND_WINDOW, SendShare};
 use std::path::PathBuf;
@@ -148,6 +149,7 @@ impl Service {
             peer_id,
             thread_id,
             turn,
+            subagent_id,
         } = site;
         let VisualCaptureRequest {
             tool,
@@ -188,6 +190,7 @@ impl Service {
                 peer_id,
                 thread_id: thread_id.to_string(),
                 turn,
+                subagent_id: subagent_id.map(str::to_owned),
                 tool: tool.to_string(),
                 kind: kind.to_string(),
                 target: target.clone(),
@@ -260,6 +263,7 @@ impl Service {
             peer_id,
             thread_id,
             turn,
+            subagent_id,
         } = site;
         let ZoomRegion { x, y, width, height } = region;
         let coords = self.pointer_coords(thread_id, &id);
@@ -379,6 +383,7 @@ impl Service {
                 peer_id,
                 thread_id: thread_id.to_string(),
                 turn,
+                subagent_id: subagent_id.map(str::to_owned),
                 id,
                 x,
                 y,
@@ -437,6 +442,7 @@ impl Service {
             peer_id,
             thread_id,
             turn,
+            subagent_id,
         } = site;
         let alias = self.share_cards().alias(thread_id);
         let (socket_path, alias_socket_path, ephemeral) =
@@ -465,7 +471,7 @@ impl Service {
                 peer_id,
                 thread_id: thread_id.to_string(),
                 turn,
-                subagent_id: post.subagent_id.clone(),
+                subagent_id: subagent_id.map(str::to_owned),
                 op: post.op.clone(),
                 drawn: post.drawn,
                 answer_share: answer_share.clone(),
@@ -492,22 +498,34 @@ impl Service {
             peer_id: _peer_id,
             thread_id,
             turn,
+            subagent_id,
         } = site;
-        let PostInputOutcome { subagent_id, op, drawn } = post;
+        let PostInputOutcome { op, drawn } = post;
         let summary = describe_input_done(&op, drawn);
+        let mut own_picture = None;
         let (ok, text, image) = match cap_res {
             Ok(CaptureOutcome::Captured(cap)) => {
                 self.share_cards().captured(thread_id, &cap.target, &cap);
+                let owned = cap.owned;
                 let (cap_text, image, audit) = format_mcp_capture(cap, unix_now());
                 let full_text = format!("{summary} {cap_text}");
-                let extra_payload = image.as_ref().map(|img| img.data.as_str());
-                self.share_cards().shown(
-                    thread_id,
-                    SHARE_KIND_WINDOW,
-                    audit,
-                    Some(full_text.as_str()),
-                    extra_payload,
-                );
+                if owned && let Some(image) = &image {
+                    self.share_cards()
+                        .own_window_shown(thread_id, audit, &full_text, &image.data, None);
+                    own_picture = Some(ViewedImage {
+                        path: None,
+                        data_base64: Some(image.data.clone()),
+                    });
+                } else {
+                    let extra_payload = image.as_ref().map(|img| img.data.as_str());
+                    self.share_cards().shown(
+                        thread_id,
+                        SHARE_KIND_WINDOW,
+                        audit,
+                        Some(full_text.as_str()),
+                        extra_payload,
+                    );
+                }
                 (true, full_text, image)
             }
             Ok(CaptureOutcome::Unchanged(unchanged)) => {
@@ -527,14 +545,15 @@ impl Service {
                 (true, format!("{summary} (Capture skipped: {note})"), None)
             }
         };
-        let mut broadcasts = self.record_input_act(
-            thread_id,
-            turn,
-            subagent_id.as_deref(),
-            &op,
-            ok,
-            (!ok).then_some(text.as_str()),
-        );
+        let mut broadcasts = Vec::new();
+        if let Some((act, event)) =
+            self.placed_input_act(thread_id, turn, subagent_id, &op, ok, (!ok).then_some(text.as_str()))
+        {
+            broadcasts.push(event);
+            if let Some(picture) = own_picture {
+                self.show_captures(thread_id, act, vec![picture]);
+            }
+        }
         if let Some(ctx) = answer_share {
             if let Some(waiting) = self.share_cards().take(&ctx.request_id) {
                 self.reply_later(PeerReply {

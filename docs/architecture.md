@@ -2441,7 +2441,10 @@ proposed work from what Lever supports today.
   ([`viewed.rs`](../lever/src/service/action_worker/viewed.rs)) then reads and
   encodes them, and the event loop writes the files and rows and sends the act
   again. The larger copy travels only when the drawer asks for it, by thread
-  and picture ID over the surface socket. Lever keeps neither a picture
+  and picture ID over the surface socket. Lever's captures of windows the
+  thread opened go through the same worker, once the capture worker has found
+  the window listed as the thread's in the desktop Fulcrum described just
+  before. Lever keeps neither a picture
   the person shared nor a copy it can recognize
   ([the rules](../lever/README.md#pictures-the-agent-looks-at)).
 

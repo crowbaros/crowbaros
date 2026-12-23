@@ -936,7 +936,7 @@ pub struct NewRequest<'a> {
     pub questions: &'a [RequestQuestion],
 }
 
-/// Where an act the harness reported stands in a thread's record.
+/// Where an act stands in a thread's record.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ActPlace {
     pub(crate) id: String,
