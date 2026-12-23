@@ -50,6 +50,7 @@ mod attachments;
 mod beside;
 mod changes;
 mod chrome;
+mod closing;
 mod controls;
 mod evidence;
 mod forks;
@@ -1068,6 +1069,10 @@ impl Render for AgentSurface {
                 |main| main.child(self.project_bar(&controller, column, p, window, cx)),
             )
         });
+        let main = main.children(
+            self.closing_notice(&controller, p, cx)
+                .filter(|_| view != View::Form && (!reviewing || available >= p.grow(224.))),
+        );
         let main = main.when_some(
             controller.undo.filter(|_| {
                 !showing_project_form && !reviewing && show_thread && matches!(view, View::List | View::Thread)

@@ -454,6 +454,10 @@ pub(crate) enum AgentEvent {
         thread: String,
         message: String,
     },
+    Kept {
+        thread: String,
+        request: Option<String>,
+    },
     /// Lever refused to archive or delete a thread, and why. The thread
     /// may be a row's and not the one in front.
     EndRefused {
@@ -602,6 +606,10 @@ pub(crate) enum AgentCommand {
     Lifecycle {
         thread: String,
         delete: bool,
+    },
+    AnswerClosing {
+        thread: String,
+        end: bool,
     },
     /// The person names a thread.
     Rename {

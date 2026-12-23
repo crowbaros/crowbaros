@@ -194,6 +194,11 @@ impl AgentController {
                 }
                 vec![AgentEffect::SyncAgentView, AgentEffect::NotifyDrawer]
             }
+            AgentEvent::Kept {
+                request: Some(ref key), ..
+            } if self.project.archive_error(key) => {
+                vec![AgentEffect::SyncAgentView, AgentEffect::NotifyDrawer]
+            }
             AgentEvent::Transcript { thread, markdown }
                 if matches!(&self.project.panel,
                 ProjectPanel::ArchivedThread { thread: id, .. } if thread == *id) =>
@@ -274,6 +279,9 @@ impl AgentController {
             }
             event => self.update_event(event),
         };
+        if self.project.archive_waits(self.state.threads()) {
+            self.leave_archive(&mut effects);
+        }
         if let Some(thread) = archived_open {
             effects.extend(self.update_event(AgentEvent::Lifecycle {
                 thread,

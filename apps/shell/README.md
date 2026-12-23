@@ -1545,6 +1545,7 @@ exercise the choices and verify which prompts reach the harness.
   `project-options:<id>`, with `project-details:<id>` when expanded.
   The project menu has `thread-menu:project-settings` and
   `thread-menu:archive-project`. The review offers `confirm-project-archive:<id>`.
+  A thread that waits for its windows has `keep-thread:<id>` and `end-windows:<id>`.
   The picker’s `archived` row leads to `archived-project:<id>`,
   `archived-thread:<id>`, `archived-transcript`, `restore-project:<id>` and
   `restore-thread:<id>`. The thread menu adds `thread-menu:finish`.
@@ -1606,7 +1607,10 @@ exercise the choices and verify which prompts reach the harness.
   and folder. The review shows which work will stop, which requests
   will be withdrawn, how many queued messages and reports will be
   dropped, and which waits and schedules will be held. It shows up to
-  three names per group and counts every item. Attached work outside
+  three names per group and counts every item. Windows these threads
+  have on your workspaces are asked to close first, and nothing is
+  archived while one stays open. The drawer then offers **Keep
+  project** and **End anyway**. Attached work outside
   the project can also stop. Use Page Up
   and Page Down to read the review. Enter starts on **Cancel**. Press
   Down and Enter to archive. If work changes, review it again.
@@ -1772,7 +1776,13 @@ exercise the choices and verify which prompts reach the harness.
   `/delete` ask first. Deleting removes the draft, messages, answers,
   notes, attachments and record of acts. Lever asks the harness to
   delete its session. You can’t undo deletion. Both archive and deletion
-  end Shares. When Lever refuses, the surface says why and
+  end Shares. When the thread opened a window that is on one of your
+  workspaces, Lever asks it to close first and leaves the thread alone until
+  it has. If it is still open after two seconds, the drawer names it, in the
+  thread and above the list. The app may be asking about unsaved work there.
+  Press Tab to **Keep thread** or **End anyway**, which loses what is not
+  saved. Sending the thread a message keeps it too. When Lever refuses, the
+  surface says why and
   the thread in front stays in front. An item that cannot be taken now stays
   in its place, dimmed. Up, Down, Enter, Right, Left, and Escape work the menu, a press off
   it puts it away, and it opens inside the surface at any width.

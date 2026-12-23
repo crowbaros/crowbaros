@@ -1119,6 +1119,7 @@ pub(super) fn summary(
         mode: Some("ask-first".into()),
         unread: false,
         titling: false,
+        closing: None,
     }
 }
 
@@ -1369,6 +1370,26 @@ pub(super) fn home() -> AgentEvent {
         parent: Some("/home".into()),
         entries: Vec::new(),
     })
+}
+
+pub(super) fn closing(many: bool) -> crowbar_protocol::lever::WindowsClosing {
+    use crowbar_protocol::lever::{ThreadEnding, WindowsClosing};
+    let windows: &[&str] = if many {
+        &["Editor — notes.txt", "Terminal — make check", "Calc — Budget 2027"]
+    } else {
+        &["Editor — notes.txt"]
+    };
+    WindowsClosing {
+        end: if many {
+            ThreadEnding::Delete
+        } else {
+            ThreadEnding::Archive
+        },
+        project: None,
+        windows: windows.iter().map(|&window| window.into()).collect(),
+        count: if many { 5 } else { 1 },
+        asked: !many,
+    }
 }
 
 pub(super) fn dirs() -> AgentEvent {

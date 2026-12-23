@@ -79,6 +79,7 @@ impl AgentController {
                 | ThreadAction::RemoveProject(_)
                 | ThreadAction::UpdateProject(_)
                 | ThreadAction::DismissUndo
+                | ThreadAction::AnswerClosing { .. }
                 | ThreadAction::RegenerateTitle(_)
                 | ThreadAction::MarkUnread(_)
                 | ThreadAction::Copy { .. }
@@ -886,13 +887,7 @@ impl AgentController {
             }
             ThreadAction::CancelDelete => {
                 self.in_hand.cancel_delete();
-                effects.push(AgentEffect::Focus(
-                    if self.state.list_view() || self.state.thread().is_none() {
-                        FocusTarget::Surface
-                    } else {
-                        self.in_hand.focus(&self.state)
-                    },
-                ));
+                effects.push(AgentEffect::Focus(self.resting_focus()));
             }
             ThreadAction::Archive => {
                 self.in_hand.cancel_delete();
@@ -907,6 +902,30 @@ impl AgentController {
                 self.end_thread(thread, true, effects);
             }
             ThreadAction::ArchiveThread(thread) => self.end_thread(thread, false, effects),
+            ThreadAction::AnswerClosing { thread, end } => {
+                if !self.state.connected() {
+                    return false;
+                }
+                let ends_front = end
+                    && self.state.thread() == Some(thread.as_str())
+                    && self
+                        .state
+                        .threads()
+                        .iter()
+                        .filter(|row| row.thread == thread)
+                        .filter_map(|row| row.closing.as_ref())
+                        .all(|closing| closing.project.is_none());
+                if ends_front {
+                    self.state.begin_loading();
+                } else {
+                    self.state.clear_error();
+                }
+                effects.push(AgentEffect::SendLeverCommand(AgentCommand::AnswerClosing {
+                    thread,
+                    end,
+                }));
+                effects.push(AgentEffect::Focus(self.resting_focus()));
+            }
             ThreadAction::Rename { thread, title } => {
                 let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
                 let named = self
@@ -1968,6 +1987,14 @@ impl AgentController {
             && let Some(thread) = self.state.thread().map(str::to_string)
         {
             self.stop_work(thread, self.state.turn_to_stop(), effects);
+        }
+    }
+
+    fn resting_focus(&self) -> FocusTarget {
+        if self.state.list_view() || self.state.thread().is_none() {
+            FocusTarget::Surface
+        } else {
+            self.in_hand.focus(&self.state)
         }
     }
 

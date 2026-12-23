@@ -447,6 +447,7 @@ pub(super) fn start_with_stream_clone(
                 | AgentCommand::ReadThought { .. }
                 | AgentCommand::ReadAct { .. } => "read-text",
                 AgentCommand::Lifecycle { .. } => "lifecycle",
+                AgentCommand::AnswerClosing { .. } => "answer-closing",
                 AgentCommand::Rename { .. } => "rename",
                 AgentCommand::RegenerateTitle { .. } => "regenerate-title",
                 AgentCommand::MarkUnread { .. } => "mark-unread",
@@ -602,6 +603,7 @@ pub(super) fn start_with_stream_clone(
                         ClientRequest::Archive { thread, archived: None }
                     }
                 }
+                AgentCommand::AnswerClosing { thread, end } => ClientRequest::AnswerClosing { thread, end },
                 AgentCommand::Rename { thread, title } => ClientRequest::Rename { thread, title },
                 AgentCommand::RegenerateTitle { thread } => ClientRequest::RegenerateTitle { thread },
                 AgentCommand::MarkUnread { thread, unread: true } => ClientRequest::MarkUnread { thread },
@@ -859,9 +861,9 @@ pub(super) fn start_with_stream_clone(
                     _ => None,
                 };
                 match op {
-                    "send" | "resume" | "lifecycle" | "make-project" | "list-dirs" | "rename" | "regenerate-title"
-                    | "transcript" | "read-attachment" | "open-project" | "add-project-folder" | "choose-project"
-                    | "update-project" | "remove-project" | "finish-thread" => {
+                    "send" | "resume" | "lifecycle" | "answer-closing" | "make-project" | "list-dirs" | "rename"
+                    | "regenerate-title" | "transcript" | "read-attachment" | "open-project" | "add-project-folder"
+                    | "choose-project" | "update-project" | "remove-project" | "finish-thread" => {
                         let _ = events_for_cmds.send(AgentEvent::Error {
                             code: DISCONNECTED.into(),
                             message: "The Agent is not reachable right now.".into(),

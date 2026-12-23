@@ -925,6 +925,7 @@ mod tests {
             mode: Some("ask-first".into()),
             unread: false,
             titling: false,
+            closing: None,
         }
     }
 

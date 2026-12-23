@@ -153,6 +153,16 @@ impl ProjectFormState {
         key
     }
 
+    pub(super) fn archive_waits(&mut self, threads: &[crowbar_protocol::lever::ThreadSummary]) -> bool {
+        let waits = self.archive_request.as_ref().is_some_and(|(project, _)| {
+            threads
+                .iter()
+                .filter_map(|thread| thread.closing.as_ref())
+                .any(|closing| closing.project.as_ref() == Some(project))
+        });
+        waits && std::mem::take(&mut self.saving)
+    }
+
     pub(super) fn archive_error(&mut self, key: &str) -> bool {
         if self.archive_request.as_ref().is_some_and(|(_, request)| key == request) {
             self.archive_request = None;
