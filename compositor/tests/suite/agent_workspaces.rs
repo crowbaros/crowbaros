@@ -4,7 +4,7 @@
 //! that thread alone with no share, locked or not. The person goes there,
 //! works there, and brings a window beside their own and sends it back.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::common::{
     self, Compositor,
@@ -1347,4 +1347,75 @@ fn an_idle_threads_unseen_windows_are_asked_to_close_and_no_others() {
     );
     assert!(person.take_event(mine.toplevel, "close").is_none());
     assert!(other.take_event(others.toplevel, "close").is_none());
+}
+
+#[test]
+fn a_thread_that_is_to_end_has_its_named_windows_asked_to_close_wherever_they_are() {
+    use fulcrum_wire::{ObjectId, protocol::xdg_shell::xdg_toplevel};
+    let compositor = Compositor::start();
+    compositor.with(|state| state.set_close_wait(Duration::from_millis(50)));
+    let mut control = Control::connect(&compositor);
+    let mut harness = LeverOpsHarness::connect(&compositor.agent_wayland_socket()).unwrap();
+    let mut person = compositor.app();
+    let mine = person.open_toplevel("Mine", "foot", (300, 200), PERSON).unwrap();
+    let (mut other, others) = open_threads_window_and_toplevel(&mut harness, "t-other", "Theirs");
+    let (mut agents, notes) = open_threads_window_and_toplevel(&mut harness, "t-agent", "Notes");
+    let dialog = agents
+        .open_toplevel_then("Dialog", "org.example.Page", (200, 100), AGENTS, |client, window| {
+            client.request(
+                window.toplevel,
+                xdg_toplevel::Request::SetParent {
+                    parent: Some(ObjectId(notes.toplevel)),
+                },
+            )
+        })
+        .unwrap();
+    let hidden = agents
+        .open_toplevel("Hidden", "org.example.Page", (300, 200), AGENTS)
+        .unwrap();
+    let left = agents
+        .open_toplevel("Left", "org.example.Page", (300, 200), AGENTS)
+        .unwrap();
+    let unnamed = agents
+        .open_toplevel("Unnamed", "org.example.Page", (300, 200), AGENTS)
+        .unwrap();
+    for title in ["Notes", "Hidden", "Unnamed"] {
+        let id = id_of(&snapshot(&mut control), title);
+        reply(
+            &mut control,
+            &format!(r#"{{"op":"move_window","id":"{id}","workspace":1}}"#),
+        );
+    }
+    let hidden_id = id_of(&snapshot(&mut control), "Hidden");
+    reply(
+        &mut control,
+        &format!(r#"{{"op":"minimize_window","id":"{hidden_id}"}}"#),
+    );
+    person.roundtrip().unwrap();
+    let mine_id = id_of(&snapshot(&mut control), "Mine");
+    reply(&mut control, &format!(r#"{{"op":"focus_window","id":"{mine_id}"}}"#));
+    let before = snapshot(&mut control);
+    let named = ["Mine", "Theirs", "Notes", "Dialog", "Hidden", "Left"]
+        .map(|title| id_of(&before, title))
+        .join("\n");
+
+    harness.lever.close_windows("t-agent", &named).unwrap();
+    agents.roundtrip().unwrap();
+    let asked =
+        [notes, dialog, hidden, left, unnamed].map(|window| agents.take_event(window.toplevel, "close").is_some());
+    assert_eq!(asked, [true, false, true, true, false]);
+    person.roundtrip().unwrap();
+    other.roundtrip().unwrap();
+    assert!(person.take_event(mine.toplevel, "close").is_none());
+    assert!(other.take_event(others.toplevel, "close").is_none());
+    assert_eq!(snapshot(&mut control), before, "asking moves and focuses nothing");
+
+    let until = Instant::now() + Duration::from_secs(5);
+    while entry(&snapshot(&mut control), "Hidden").contains(r#""minimized":true"#) {
+        assert!(
+            Instant::now() < until,
+            "a minimized window that stays open comes back with what its app asks"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }

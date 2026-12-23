@@ -197,13 +197,16 @@ impl AgentController {
             AgentEvent::ProjectArchived {
                 project,
                 archive,
-                request: Some(request),
+                request,
             } => {
-                if !matches!(&self.project.archive_request, Some((id, key)) if *id == project && *key == request) {
+                let waited = request
+                    .as_ref()
+                    .is_none_or(|key| self.project.take_waiting_archive(key));
+                if !waited && !request.is_some_and(|key| self.project.take_archive_request(&key)) {
                     return Vec::new();
                 }
-                self.project.archive_request = None;
-                self.project.saving = false;
+                let leaves = !waited
+                    || matches!(&self.project.panel, ProjectPanel::ReviewArchive { project: id, .. } if *id == project);
                 if let Some(archive) = archive {
                     self.in_hand
                         .organization
@@ -212,8 +215,18 @@ impl AgentController {
                     self.in_hand.organization.dismiss();
                 }
                 let mut effects = vec![AgentEffect::SyncAgentView, AgentEffect::NotifyDrawer];
-                self.leave_archive(&mut effects);
+                if leaves {
+                    self.leave_archive(&mut effects);
+                }
                 effects
+            }
+            AgentEvent::Error {
+                request: Some(key),
+                message,
+                ..
+            } if self.project.take_waiting_archive(&key) => {
+                self.state.show_error(message);
+                vec![AgentEffect::SyncAgentView, AgentEffect::NotifyDrawer]
             }
             AgentEvent::Error {
                 request: Some(key),
@@ -230,6 +243,11 @@ impl AgentController {
                 }
                 vec![AgentEffect::SyncAgentView, AgentEffect::NotifyDrawer]
             }
+            AgentEvent::Kept {
+                request: Some(ref key), ..
+            } if self.project.take_waiting_archive(key) || self.project.take_archive_request(key) => {
+                vec![AgentEffect::SyncAgentView, AgentEffect::NotifyDrawer]
+            }
             AgentEvent::Transcript { thread, markdown }
                 if matches!(&self.project.panel,
                 ProjectPanel::ArchivedThread { thread: id, .. } if thread == *id) =>
@@ -243,6 +261,14 @@ impl AgentController {
             {
                 self.project.error = Some(message);
                 vec![AgentEffect::NotifyDrawer]
+            }
+            AgentEvent::EndRefused {
+                code: ErrorCode::ProjectError,
+                message,
+                ..
+            } => {
+                self.state.show_error(message);
+                vec![AgentEffect::SyncAgentView, AgentEffect::NotifyDrawer]
             }
             AgentEvent::LaunchFinished { key, outcome } => {
                 let mut effects = vec![AgentEffect::NotifyDrawer];
@@ -310,6 +336,9 @@ impl AgentController {
             }
             event => self.update_event(event),
         };
+        if self.project.archive_waits(self.state.threads()) {
+            self.leave_archive(&mut effects);
+        }
         if let Some(thread) = archived_open {
             effects.extend(self.update_event(AgentEvent::Lifecycle {
                 thread,

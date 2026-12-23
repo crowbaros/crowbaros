@@ -435,6 +435,45 @@ pub struct ProjectSummary {
     pub folder_identities: BTreeMap<String, DirectoryIdentity>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ThreadEnding {
+    Archive,
+    Delete,
+}
+
+/// What an archive or a delete waits for: windows the thread opened that are
+/// on the person's workspaces, and those it opened since. Nothing of the
+/// thread changes until they are gone.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WindowsClosing {
+    /// Names what the person judges: how it ends, the thread or the project,
+    /// and the windows still open. Another one when any of these changes.
+    pub revision: String,
+    pub end: ThreadEnding,
+    /// The project that is being archived, when it is not the thread alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    /// Up to three of the windows still open, each by its workspace,
+    /// app and title.
+    #[serde(default)]
+    pub windows: Vec<String>,
+    /// How many windows are still open. With none and not `paused`, it goes
+    /// on once Fulcrum has answered that they are gone.
+    #[serde(default)]
+    pub count: usize,
+    /// Whether the windows were asked to close. When they could not be, only
+    /// the person closes them.
+    #[serde(default)]
+    pub asked: bool,
+    /// Whether it no longer ends by itself once the windows are gone: the
+    /// person closed what an app asked and kept its window, or the windows
+    /// have been open for long. Only the person's answer ends it then, also
+    /// once no window is left.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub paused: bool,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProjectArchivePreview {
     pub project: String,
@@ -450,6 +489,10 @@ pub struct ProjectArchivePreview {
     pub schedules: usize,
     pub actions: usize,
     pub reports: usize,
+    /// Windows of the member threads on the person's workspaces, which are
+    /// asked to close before anything stops.
+    #[serde(default)]
+    pub windows: usize,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attached_titles: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -460,6 +503,8 @@ pub struct ProjectArchivePreview {
     pub wait_names: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub schedule_names: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub window_names: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request: Option<String>,
 }
@@ -711,6 +756,9 @@ pub struct ThreadSummary {
     /// A Model is writing the thread's title.
     #[serde(default, skip_serializing_if = "is_false")]
     pub titling: bool,
+    /// Archiving or deleting the thread waits for these windows to close.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub closing: Option<Box<WindowsClosing>>,
 }
 
 /// One act on the wire (inside a turn, subagent, `act` event, or `subagent-act` event).

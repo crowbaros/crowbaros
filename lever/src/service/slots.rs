@@ -3043,7 +3043,7 @@ mod tests {
             retired: false,
         });
         service.turns.push_pending_delete(super::super::turns::PendingDelete {
-            peer_id: 99,
+            peers: vec![99],
             thread: "t-del".into(),
             harness_key: key.clone(),
             remaining,

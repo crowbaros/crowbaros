@@ -745,6 +745,7 @@ mod tests {
             working: false,
             unread: false,
             titling: false,
+            closing: None,
         }
     }
 

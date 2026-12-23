@@ -39,7 +39,7 @@
     to the person's apps.
   </description>
 
-  <interface name="crowbar_agent_manager_v1" version="4">
+  <interface name="crowbar_agent_manager_v1" version="5">
     <description summary="create and manage per-thread Wayland sockets and thread lifecycle">
       Offered only on Lever's own Wayland connection to Fulcrum. Never offered
       to the shell, the person's apps, or clients of a thread's socket.
@@ -114,6 +114,20 @@
         longer in the thread's Agent's workspace, or that the person is
         looking at there, is not asked, nor is one that is not named, such as
         one the person sent back while the request was on its way.
+        Window IDs are separated by newlines.
+      </description>
+      <arg name="thread_id" type="string"/>
+      <arg name="windows" type="string"/>
+    </request>
+
+    <request name="close_windows" since="5">
+      <description summary="ask a thread's windows to close before it ends">
+        Ask each of these windows of the thread to close, as its own close
+        button would, on whichever workspace it is and whether or not the
+        person sees it. Its app may ask first or refuse. Lever sends this
+        only once the person has asked to archive or delete the thread. A
+        window that another thread or the person opened is not asked. A
+        dialog named with the window it belongs to is left to that window.
         Window IDs are separated by newlines.
       </description>
       <arg name="thread_id" type="string"/>

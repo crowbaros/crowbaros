@@ -120,6 +120,7 @@ impl Service {
             self.next_secret_expiry(),
             self.next_confirmation_expiry(),
             self.next_idle_windows_wait(),
+            self.closings().next_wait(std::time::Instant::now()),
         ]
         .into_iter()
         .flatten()
@@ -542,6 +543,7 @@ impl Service {
         effects.broadcasts.extend(self.show_videos_of_the_ended());
         effects.broadcasts.extend(self.take_video_broadcasts());
         self.take_fulcrum_input_on_wake();
+        effects.extend(self.advance_closings(log));
         self.cancel_expired_desktop_work();
         effects.extend(self.process_waits());
         self.finish_thread_waits(&mut effects.replies);

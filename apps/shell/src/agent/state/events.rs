@@ -149,6 +149,13 @@ impl AgentState {
             .find(|t| Some(t.thread.as_str()) == self.thread.as_deref())
         {
             self.cwd.choice = FolderChoice::Unset;
+            if selected
+                .closing
+                .as_ref()
+                .is_some_and(|closing| closing.project.is_none())
+            {
+                self.loading = false;
+            }
             if selected.archived
                 || selected.project.is_none()
                 || !selected.project_choices.is_empty()
@@ -1753,6 +1760,17 @@ impl AgentState {
             // Row/title refusals surface the error without interrupting in-flight state in the open thread.
             AgentEvent::RowRefused { message, .. } => {
                 self.error = Some(message);
+                true
+            }
+            AgentEvent::StillWaits => {
+                let answered = self.sending.answered.take();
+                self.loading &= answered.is_none() || answered != self.thread;
+                true
+            }
+            AgentEvent::Kept { thread, .. } => {
+                if self.thread.as_deref() == Some(thread.as_str()) {
+                    self.loading = false;
+                }
                 true
             }
             AgentEvent::EndRefused { .. } => {

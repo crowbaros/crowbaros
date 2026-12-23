@@ -2170,6 +2170,7 @@ impl Service {
                 let name = self.resolve_thread_harness_name(t.harness_instance.as_deref(), t.harness_name.as_deref());
                 let mut summary = thread_summary_wire(t, name);
                 summary.titling = self.titles.is_writing(&t.id);
+                summary.closing = self.closings().told(&t.id).cloned().map(Box::new);
                 summary
             })
             .collect())

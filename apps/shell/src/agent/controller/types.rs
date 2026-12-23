@@ -317,6 +317,11 @@ pub(crate) enum ThreadAction {
     BrowseProjectDir(String),
     UseProjectFolder(String),
     AskDelete,
+    AnswerClosing {
+        thread: String,
+        revision: String,
+        end: bool,
+    },
     Delete,
     CancelDelete,
     /// Name a thread from its row in the list.
