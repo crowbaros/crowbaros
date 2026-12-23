@@ -61,6 +61,18 @@ service is one of `tests/in_process/`. `tests/shared/` holds what both use:
 the stand-in root helper, the `crowbar` command with one action of each
 kind, and the temporary folder.
 
+Three tests in the suite run Lever and its bridge against the
+[real Codex CLI](tests/suite/codex/real_client.rs). The other Codex tests use
+a scripted app server, which can share a mistake with Lever. CI runs all of
+them. The three need the release that the
+[install recipe](../libs/crowbar-actions/recipes/codex.toml) names, and
+no account. A script on loopback stands in for the Model. When you change
+how Lever starts Codex, checks its tools or offers it the bridge, run
+
+```sh
+CROWBAR_CODEX=~/.local/bin/codex cargo test --locked --test suite -- --ignored real_codex
+```
+
 The [review return checks](tests/in_process/service_in_process/review_returns/README.md)
 show how queued messages, Stop, independent children and restarts affect
 the parent's reply. The Rust checks run in the test suite. The TLA+ model

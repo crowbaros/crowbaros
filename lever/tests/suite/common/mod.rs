@@ -742,8 +742,12 @@ pub(crate) fn read_pid_file(path: &Path) -> u32 {
     std::fs::read_to_string(path).unwrap().trim().parse().unwrap()
 }
 
-pub(crate) fn wait_until(what: &str, mut met: impl FnMut() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(5);
+pub(crate) fn wait_until(what: &str, met: impl FnMut() -> bool) {
+    wait_within(Duration::from_secs(5), what, met);
+}
+
+pub(crate) fn wait_within(limit: Duration, what: &str, mut met: impl FnMut() -> bool) {
+    let deadline = Instant::now() + limit;
     while !met() {
         assert!(Instant::now() < deadline, "timed out waiting for {what}");
         std::thread::sleep(Duration::from_millis(20));

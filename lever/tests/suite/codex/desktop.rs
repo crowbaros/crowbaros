@@ -1,6 +1,6 @@
 use super::*;
 use crate::common::fake_fulcrum::FakeFulcrum;
-use crate::common::wait_until;
+use crate::common::{wait_until, wait_within};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 
@@ -13,6 +13,16 @@ fn start_desktop_with(
     calls: Value,
     locked: bool,
     options: &[&str],
+) -> (FakeFulcrum, RunningLever, UnixStream, String) {
+    start_desktop_among(dir, calls, locked, options, Vec::new())
+}
+
+pub(super) fn start_desktop_among(
+    dir: &Path,
+    calls: Value,
+    locked: bool,
+    options: &[&str],
+    others: Vec<Value>,
 ) -> (FakeFulcrum, RunningLever, UnixStream, String) {
     let fulcrum = FakeFulcrum::start(dir, vec![]);
     let root = dir.join("groups");
@@ -54,10 +64,11 @@ else:
     fs::write(dir.join("workspace"), "example").unwrap();
     fs::write(dir.join("desktop-calls"), calls.to_string()).unwrap();
     let file = dir.join("settings.json");
-    let instances = [
+    let mut instances = vec![
         codex_instance("fixture", "Fixture", dir),
         codex_instance("other", "Other", dir),
     ];
+    instances.extend(others);
     fs::write(
         &file,
         json!({"version":1,"instances":instances,"new_thread":{}}).to_string(),
@@ -80,6 +91,7 @@ else:
         &[("CROWBAR_BIN", bin.to_str().unwrap())],
     );
     let mut peer = handshake(&lever.person);
+    peer.set_read_timeout(Some(std::time::Duration::from_secs(20))).unwrap();
     crate::claude_code::wait_for_instance_state(&mut peer, "fixture", "signed-in");
     crate::claude_code::wait_for_instance_state(&mut peer, "other", "signed-in");
     let sent = call(
@@ -94,7 +106,7 @@ else:
     (fulcrum, lever, peer, parent)
 }
 
-fn assignment(parent: &str) -> Value {
+pub(super) fn assignment(parent: &str) -> Value {
     let mut request = review(parent, "desktop", "Open the sample app.");
     request["op"] = json!("desktop");
     request
@@ -236,8 +248,12 @@ fn a_desktop_child_has_only_its_own_bridge_and_cannot_borrow_the_parent_or_a_sha
 }
 
 fn ask_to_start(peer: &mut UnixStream, child: &str) -> Value {
+    ask_to_start_within(std::time::Duration::from_secs(5), peer, child)
+}
+
+pub(super) fn ask_to_start_within(limit: std::time::Duration, peer: &mut UnixStream, child: &str) -> Value {
     let mut request = Value::Null;
-    wait_until("the child to ask before launching its app", || {
+    wait_within(limit, "the child to ask before launching its app", || {
         let record = resume(peer, child);
         let turn = &record["turns"][0];
         assert!(turn["ended"].is_null(), "{turn}");
