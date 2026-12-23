@@ -2,7 +2,7 @@ use super::super::turns::TurnDispatch;
 use super::{McpCall, RequestOutcome, Service, WireReply, fulcrum, mcp};
 use crate::harness::REVIEW_ACCESS;
 
-pub(super) const STARTING: &str = "The parent thread is starting. Wait a moment, then make the same call again.";
+pub(super) const STARTING: &str = "The parent thread isn’t ready yet. Wait a moment, then make the same call again.";
 pub(super) const UNAVAILABLE: &str = "The desktop task lost its workspace or access. Stop and report what remains.";
 const OWN_WINDOW: &str = "Choose a window this task opened. Other windows are outside the assignment.";
 

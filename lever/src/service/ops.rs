@@ -3611,8 +3611,10 @@ impl Service {
     }
 
     pub(super) fn ready_for_folder_check(&self) -> impl Iterator<Item = (&String, &WorkingTurn)> {
-        self.turns.working_turns().filter(|(_, active)| {
-            matches!(active.dispatch, TurnDispatch::ReadyForFolderCheck) && !self.recovery_parent_starting(active)
+        self.turns.working_turns().filter(|(thread, active)| {
+            matches!(active.dispatch, TurnDispatch::ReadyForFolderCheck)
+                && !self.recovery_parent_starting(active)
+                && !self.desktop_parent_starting(thread)
         })
     }
 

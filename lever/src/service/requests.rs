@@ -82,8 +82,8 @@ impl Service {
                 }
                 if answer == "once" && self.desktop_parent_starting(thread_id) {
                     return error_outcome(
-                        ErrorCode::Working,
-                        "The parent thread is starting. Allow this again in a moment.",
+                        ErrorCode::Refused,
+                        "The parent thread isn’t ready yet. Allow this again in a moment.",
                     );
                 }
                 let Some(mut broadcasts) = self.finish_confirmation(peer, request_id, answer == "once", log) else {
