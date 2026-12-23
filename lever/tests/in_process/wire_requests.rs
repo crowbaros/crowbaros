@@ -57,6 +57,7 @@ fn sockets_that_take(request: &ClientRequest) -> &'static [Socket] {
         | ClientRequest::Unqueue { .. }
         | ClientRequest::Archive { .. }
         | ClientRequest::FinishThread { .. }
+        | ClientRequest::AnswerClosing { .. }
         | ClientRequest::Delete { .. }
         | ClientRequest::Rename { .. }
         | ClientRequest::RegenerateTitle { .. }
@@ -351,6 +352,11 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
             finished: true,
         },
         ClientRequest::Delete { thread: thread() },
+        ClientRequest::AnswerClosing {
+            thread: thread(),
+            revision: "r1".into(),
+            end: false,
+        },
         ClientRequest::Rename {
             thread: thread(),
             title: "A title".into(),

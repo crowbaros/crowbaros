@@ -198,7 +198,7 @@ pub(super) fn spawn(
         thread,
         target,
         "Antigravity ACP Server",
-        |version| version >= MIN_VERSION,
+        MIN_VERSION,
         "default",
         Box::new(move |session, _| {
             let session = session?;

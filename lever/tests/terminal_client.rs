@@ -1501,6 +1501,7 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
                     | "set-project-capabilities"
                     | "project-capability-status"
                     | "resolve-draft"
+                    | "answer-closing"
                     | "fork-thread"
                     | "choose-fork-copy"
                     | "create-project-copy"

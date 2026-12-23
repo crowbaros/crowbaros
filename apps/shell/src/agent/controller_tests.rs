@@ -5,6 +5,7 @@
 //! stream — zero GPUI windows, sockets, or global state required.
 
 mod changes;
+mod closing;
 mod delegate;
 mod forks;
 mod projects;
@@ -575,6 +576,7 @@ fn thread_switching_preserves_drafts_and_alt_digit_answers_waiting_request() {
                 archived: false,
                 unread: false,
                 titling: false,
+                closing: None,
             },
             ThreadSummary {
                 finished: false,
@@ -606,6 +608,7 @@ fn thread_switching_preserves_drafts_and_alt_digit_answers_waiting_request() {
                 archived: false,
                 unread: false,
                 titling: false,
+                closing: None,
             },
         ],
         finished: false,
@@ -6429,6 +6432,7 @@ fn listed_thread(id: &str, title: &str, cwd: &str) -> ThreadSummary {
         archived: false,
         unread: false,
         titling: false,
+        closing: None,
     }
 }
 

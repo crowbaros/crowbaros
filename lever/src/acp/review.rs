@@ -12,9 +12,6 @@ use std::thread::JoinHandle;
 
 type Prepare = Box<dyn FnOnce(Option<String>, &UnixStream) -> Option<String> + Send>;
 
-/// Whether a review may use the version the server gives in a session.
-type Accepts = fn((u64, u64, u64)) -> bool;
-
 type Recorded = Arc<dyn Fn(&str, &UnixStream) -> bool + Send + Sync>;
 
 pub(crate) struct ReviewProbe {
@@ -65,7 +62,7 @@ pub(crate) struct AcpReview {
     thread: String,
     pub(super) target: ReviewSession,
     agent: &'static str,
-    accepts: Accepts,
+    min_version: (u64, u64, u64),
     mode: &'static str,
     prepare: Option<Prepare>,
     check: Option<Check>,
@@ -104,7 +101,7 @@ impl AcpReview {
         thread: String,
         target: ReviewSession,
         agent: &'static str,
-        accepts: Accepts,
+        min_version: (u64, u64, u64),
         mode: &'static str,
         prepare: Prepare,
     ) -> Box<Self> {
@@ -112,7 +109,7 @@ impl AcpReview {
             thread,
             target,
             agent,
-            accepts,
+            min_version,
             mode,
             prepare: Some(prepare),
             check: None,
@@ -182,7 +179,7 @@ impl AcpReview {
             && init["agentInfo"]["version"]
                 .as_str()
                 .and_then(crate::version::parse_semver)
-                .is_some_and(self.accepts)
+                .is_some_and(|version| version >= self.min_version)
             && init["agentCapabilities"]["sessionCapabilities"]["resume"].is_object()
     }
 

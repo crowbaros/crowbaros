@@ -458,6 +458,7 @@ pub(crate) fn serve_manager_conn(stream: UnixStream, thread_dir: PathBuf, state:
                         }
                         crowbar_agent_manager_v1::Request::EndTurn { .. }
                         | crowbar_agent_manager_v1::Request::CloseUnseenWindows { .. }
+                        | crowbar_agent_manager_v1::Request::CloseWindows { .. }
                         | crowbar_agent_manager_v1::Request::RevokeThreadShares { .. }
                         | crowbar_agent_manager_v1::Request::Destroy => {}
                     }

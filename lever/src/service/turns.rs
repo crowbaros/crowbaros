@@ -7,9 +7,9 @@ use super::secrets::{OutputRedactor, Secrets};
 use super::share_ledger::ShareLedger;
 use super::shares::{AttachedShareImage, WaitingShare};
 use super::wire::{
-    ACTIVITY, Broadcast, HARNESS_EXITED_SOURCE, NOT_SENT_MESSAGE, PeerReply, ThreadChange, TurnEnd, UNSAVED_MESSAGE,
-    UNSAVED_SESSION_MESSAGE, error_reply, refusal_about, share_request_event, store_failed, subagent_event,
-    thread_moved, thread_updated, turn_ended, turn_shares_event, unix_now,
+    ACTIVITY, Broadcast, HARNESS_EXITED_SOURCE, NOT_SENT_MESSAGE, PeerReply, ReplyFrame, ThreadChange, TurnEnd,
+    UNSAVED_MESSAGE, UNSAVED_SESSION_MESSAGE, error_reply, refusal_about, share_request_event, store_failed,
+    subagent_event, thread_moved, thread_updated, turn_ended, turn_shares_event, unix_now,
 };
 use super::{HarnessKey, Service};
 use crate::harness::Failure;
@@ -332,12 +332,26 @@ pub(super) struct DeleteTarget {
 }
 
 pub(super) struct PendingDelete {
-    pub(super) peer_id: u64,
+    pub(super) peers: Vec<u64>,
     pub(super) thread: String,
     pub(super) harness_key: HarnessKey,
     pub(super) remaining: VecDeque<DeleteTarget>,
     pub(super) in_flight: Option<DeleteTarget>,
     pub(super) warning: Option<String>,
+}
+
+impl PendingDelete {
+    pub(super) fn replies(&self, reply: ReplyFrame) -> Vec<PeerReply> {
+        let message = refusal_about(reply, &self.thread);
+        self.peers
+            .iter()
+            .map(|&peer_id| PeerReply {
+                peer_id,
+                message: message.clone(),
+                subscribe: None,
+            })
+            .collect()
+    }
 }
 
 enum StopUntil {
@@ -917,6 +931,12 @@ impl TurnTracker {
         &mut self.pending_deletes[at]
     }
 
+    pub(super) fn tell_of_delete(&mut self, thread: &str, peer: u64) {
+        if let Some(at) = self.pending_delete_position(thread) {
+            self.pending_deletes[at].peers.push(peer);
+        }
+    }
+
     pub(super) fn pending_deletes_mut(&mut self) -> std::slice::IterMut<'_, PendingDelete> {
         self.pending_deletes.iter_mut()
     }
@@ -1388,11 +1408,7 @@ impl TurnTracker {
         let mut remaining = Vec::new();
         for pending in self.pending_deletes.drain(..) {
             if pending.harness_key == *key {
-                replies.push(PeerReply {
-                    peer_id: pending.peer_id,
-                    message: refusal_about(error_reply(ErrorCode::HarnessError, message), &pending.thread),
-                    subscribe: None,
-                });
+                replies.extend(pending.replies(error_reply(ErrorCode::HarnessError, message)));
             } else {
                 remaining.push(pending);
             }

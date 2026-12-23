@@ -404,6 +404,7 @@ fn full_state() -> AgentState {
         no_harness: true,
         sending: Outgoing {
             message: Some("not exposed".into()),
+            answered: None,
         },
         model: text("m-1"),
         missing_model: text("m-gone"),

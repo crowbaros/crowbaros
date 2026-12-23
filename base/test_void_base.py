@@ -1095,9 +1095,11 @@ class Desktop(BuildFixture):
         self.assertEqual(len(rootfs.CFG['opencode_license_sha256']), 64)
         self.assertIn('install -D -m 755 "$STUB_MODEL" "$R/usr/local/lib/crowbar-lab/stub-model.py"', image_sh)
 
-    def test_bundled_opencode_matches_the_version_lever_verifies_for_reviews(self):
+    def test_bundled_opencode_is_a_version_lever_accepts_for_reviews(self):
         review = (rootfs.ROOT / 'lever/src/opencode/review.rs').read_text()
-        self.assertEqual(re.findall(r'const VERSION: &str = "([^"]+)";', review), [rootfs.CFG['opencode_version']])
+        [oldest] = re.findall(r'const MIN_VERSION: \(u64, u64, u64\) = \((\d+), (\d+), (\d+)\);', review)
+        bundled = rootfs.CFG['opencode_version'].split('.')
+        self.assertGreaterEqual([int(part) for part in bundled], [int(part) for part in oldest])
 
     def test_base_ships_gitconfig_for_gh(self):
         gitconfig = (rootfs.HERE / 'system/gitconfig').read_text()

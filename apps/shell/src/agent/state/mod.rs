@@ -139,6 +139,7 @@ fn serialize_efforts<S: serde::Serializer>(
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Outgoing {
     message: Option<std::sync::Arc<str>>,
+    answered: Option<String>,
 }
 
 impl Serialize for Outgoing {
@@ -1978,7 +1979,13 @@ impl AgentState {
 
     pub(crate) fn begin_loading(&mut self) {
         self.loading = true;
+        self.sending.answered = None;
         self.error = None;
+    }
+
+    pub(crate) fn begin_ending_windows(&mut self) {
+        self.begin_loading();
+        self.sending.answered.clone_from(&self.thread);
     }
 
     pub(crate) fn begin_sending(&mut self, message: &str) {

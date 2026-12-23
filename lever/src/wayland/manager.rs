@@ -350,6 +350,7 @@ pub struct FulcrumWaylandManager {
     socket_deadlines: HashMap<String, Instant>,
     last_connect_attempt: Option<Instant>,
     reconnect_generation: u64,
+    last_told: Option<Vec<DesktopWindow>>,
 }
 
 #[derive(Clone, Debug)]
@@ -372,6 +373,16 @@ impl SocketCreateError {
     }
 }
 
+fn opened_by<'a>(threads: &[String], windows: impl IntoIterator<Item = &'a DesktopWindow>) -> Vec<DesktopWindow> {
+    let mut windows: Vec<DesktopWindow> = windows
+        .into_iter()
+        .filter(|window| window.thread.as_ref().is_some_and(|thread| threads.contains(thread)))
+        .cloned()
+        .collect();
+    windows.sort_by(|a, b| (a.id.len(), &a.id).cmp(&(b.id.len(), &b.id)));
+    windows
+}
+
 impl FulcrumWaylandManager {
     pub fn new(socket_path: PathBuf) -> Self {
         Self {
@@ -380,6 +391,7 @@ impl FulcrumWaylandManager {
             socket_deadlines: HashMap::new(),
             last_connect_attempt: None,
             reconnect_generation: 0,
+            last_told: None,
         }
     }
 
@@ -426,7 +438,10 @@ impl FulcrumWaylandManager {
     }
 
     fn drop_connection(&mut self) {
-        if self.conn.take().is_some() {
+        if let Some(conn) = self.conn.take() {
+            if conn.context.received_done {
+                self.last_told = Some(conn.context.windows.into_values().collect());
+            }
             self.reconnect_generation = self.reconnect_generation.wrapping_add(1);
         }
     }
@@ -463,8 +478,13 @@ impl FulcrumWaylandManager {
         if let Some(ref mut conn) = self.conn {
             return Ok(conn);
         }
-        let mut raw = RawWayland::connect_nonblocking(&self.socket_path, deadline)
-            .map_err(|e| format!("Could not connect to Fulcrum Wayland socket: {e}"))?;
+        let connected = RawWayland::connect_nonblocking(&self.socket_path, deadline);
+        if connected.as_ref().is_err_and(WireError::says_no_one_listens) {
+            self.last_told = Some(Vec::new());
+        } else {
+            self.last_told.take_if(|windows| windows.is_empty());
+        }
+        let mut raw = connected.map_err(|e| format!("Could not connect to Fulcrum Wayland socket: {e}"))?;
         let sync_id = raw.alloc_id();
         raw.send(
             DISPLAY_ID,
@@ -770,17 +790,48 @@ impl FulcrumWaylandManager {
         Some(conn.context.windows.values().map(|window| window.id.clone()).collect())
     }
 
+    pub(crate) fn windows_of(&self, threads: &[String]) -> Option<Vec<DesktopWindow>> {
+        let conn = self.conn.as_ref().filter(|conn| conn.context.received_done)?;
+        Some(opened_by(threads, conn.context.windows.values()))
+    }
+
+    pub(crate) fn has_no_fulcrum(&self) -> bool {
+        self.conn.is_none() && self.last_told.as_ref().is_some_and(Vec::is_empty)
+    }
+
+    pub(crate) fn windows_last_told(&self, threads: &[String]) -> Option<Vec<DesktopWindow>> {
+        Some(opened_by(threads, self.last_told.as_ref()?))
+    }
+
     /// Asks Fulcrum to ask these of a thread's unseen windows to close.
     pub(crate) fn close_unseen_windows(&mut self, thread_id: &str, windows: &[DesktopWindow]) -> bool {
+        self.name_windows(4, windows, |windows| {
+            crowbar_agent_manager_v1::Request::CloseUnseenWindows {
+                thread_id: thread_id.to_string(),
+                windows,
+            }
+        })
+    }
+
+    pub(crate) fn close_windows(&mut self, thread_id: &str, windows: &[DesktopWindow]) -> bool {
+        self.name_windows(5, windows, |windows| crowbar_agent_manager_v1::Request::CloseWindows {
+            thread_id: thread_id.to_string(),
+            windows,
+        })
+    }
+
+    fn name_windows(
+        &mut self,
+        since: u32,
+        windows: &[DesktopWindow],
+        request: impl Fn(String) -> crowbar_agent_manager_v1::Request,
+    ) -> bool {
         self.drop_if_peer_closed();
-        let Some(conn) = self.conn.as_mut().filter(|conn| conn.manager_version >= 4) else {
+        let Some(conn) = self.conn.as_mut().filter(|conn| conn.manager_version >= since) else {
             return false;
         };
         for named in windows.chunks(WINDOWS_NAMED_AT_ONCE) {
-            let request = crowbar_agent_manager_v1::Request::CloseUnseenWindows {
-                thread_id: thread_id.to_string(),
-                windows: named.iter().map(|w| w.id.as_str()).collect::<Vec<_>>().join("\n"),
-            };
+            let request = request(named.iter().map(|w| w.id.as_str()).collect::<Vec<_>>().join("\n"));
             if conn.raw.send_now(conn.manager_id, request).is_err() {
                 self.drop_connection();
                 return false;
