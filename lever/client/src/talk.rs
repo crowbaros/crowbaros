@@ -3,7 +3,6 @@
 
 use crate::connection::{Connection, Happening, Typing, plain};
 use crate::ended::Ended;
-use crate::notes::{Decided, NoteAsk};
 use crate::onboarding::{self, Selection};
 use crate::render::{
     Answer, ThreadActivity, answers_of, message_line, refused, show_act, show_delegate, show_move, show_note,
@@ -34,7 +33,6 @@ enum Asking {
     },
     Note {
         request: String,
-        ask: NoteAsk,
     },
     Questions {
         request: String,
@@ -48,7 +46,7 @@ enum Asking {
 impl Asking {
     fn request_id(&self) -> &str {
         match self {
-            Asking::Note { request, .. }
+            Asking::Note { request }
             | Asking::Choice { request, .. }
             | Asking::Thread { request, .. }
             | Asking::Questions { request, .. }
@@ -348,6 +346,11 @@ struct WatchStart {
     waiting: Vec<(u64, RequestWire)>,
 }
 
+fn ask_note() {
+    eprint!("Keep it [yes/no]: ");
+    let _ = stderr().flush();
+}
+
 fn event_thread(event: &Event) -> Option<&str> {
     match event {
         Event::Archived { thread, .. }
@@ -492,10 +495,8 @@ fn watch(
                     picker: ThreadPicker::open(lever, thread, request.choice.as_deref())?,
                 });
             } else if request.kind == TOOL_KEEP_NOTE {
-                asking = Some(Asking::Note {
-                    request: req_id,
-                    ask: NoteAsk::open(request.note.as_deref()),
-                });
+                ask_note();
+                asking = Some(Asking::Note { request: req_id });
             } else if request.kind == "question" && !request.questions.is_empty() {
                 asking = Some(Asking::Questions {
                     request: req_id,
@@ -633,27 +634,23 @@ fn watch(
                         }
                         None => asking = Some(Asking::Thread { request, picker }),
                     },
-                    Some(Asking::Note { request, mut ask }) => match ask.accept(&line) {
-                        Some(decided) => {
-                            let (answer, responses) = match decided {
-                                Decided::Keep(draft) => {
-                                    let fields = draft.fields();
-                                    if let Some((_, taken)) = &mut taken {
-                                        taken.note = Some(Box::new(draft));
-                                    }
-                                    ("once", Some(fields))
-                                }
-                                Decided::No => ("no", None),
-                            };
-                            lever.send(&ClientRequest::Answer {
-                                thread: thread.to_string(),
-                                request,
-                                answer: answer.into(),
-                                responses,
-                            })?;
-                        }
-                        None => asking = Some(Asking::Note { request, ask }),
-                    },
+                    Some(Asking::Note { request }) => {
+                        let answer = match line.trim().to_ascii_lowercase().as_str() {
+                            "yes" => "once",
+                            "no" => "no",
+                            _ => {
+                                ask_note();
+                                asking = Some(Asking::Note { request });
+                                continue;
+                            }
+                        };
+                        lever.send(&ClientRequest::Answer {
+                            thread: thread.to_string(),
+                            request,
+                            answer: answer.into(),
+                            responses: None,
+                        })?;
+                    }
                     Some(Asking::Questions {
                         request,
                         questions,

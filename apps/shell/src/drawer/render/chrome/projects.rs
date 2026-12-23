@@ -764,7 +764,7 @@ impl AgentSurface {
                 .map_or_else(|| "Project".into(), |p| p.name.clone()),
             (_, ProjectPanel::Notes(kept)) => {
                 let name = proj.get(&kept.project).map_or("this project", |p| p.name.as_str());
-                notes::title(kept, name)
+                notes::title(&proj.note_drafts, name)
             }
             (ProjectStep::Notes, _) => "Notes".into(),
             (ProjectStep::Sources, panel) => moves::title(panel).unwrap_or("Projects").into(),
@@ -784,7 +784,7 @@ impl AgentSurface {
             (ProjectStep::Folder, _) => "Open folder".into(),
         };
         let back = !matches!(step, ProjectStep::Sources | ProjectStep::Notes)
-            || proj.notes().is_some_and(|notes| notes.editing.is_some())
+            || proj.note_drafts.form().is_some()
             || (inspecting && proj.from_projects)
             || matches!(
                 proj.panel,
@@ -1435,7 +1435,9 @@ impl AgentSurface {
                 ProjectPanel::Clone(CloneStep::Cloned(_)) if proj.clone_available(state) => &["Enter open", "Esc back"],
                 _ => &["Esc back"],
             },
-            ProjectStep::Notes => proj.notes().map_or(&["Esc close"], notes::shortcuts),
+            ProjectStep::Notes => proj
+                .notes()
+                .map_or(&["Esc close"], |kept| notes::shortcuts(kept, &proj.note_drafts)),
             ProjectStep::Name => &["Tab next", "Enter confirm", "Esc back"],
             ProjectStep::Folder => &["↑↓ move", "Enter open", "Ctrl+Enter use", "Esc back"],
         };

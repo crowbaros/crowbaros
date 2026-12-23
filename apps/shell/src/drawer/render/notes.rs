@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: MIT
 use super::*;
-use crate::drawer::focus::{reveal_group, track_picker_focus};
+use crate::composer::Composer;
+use crate::drawer::focus::reveal_on_focus;
 use crate::drawer::notes::NoteForm;
 use crowbar_protocol::lever::{NoteKind, NoteSource};
+use std::path::Path;
 
 const SOURCE_HELP: &str = "A message link, a web address or a file in the project. Leave it empty for none.";
 
@@ -14,10 +16,6 @@ pub(super) fn line(text: impl Into<SharedString>, ink: u32, p: Palette) -> Div {
         .line_height(p.interface.line(18.))
         .text_color(rgb(ink))
         .child(text.into())
-}
-
-fn heading(text: impl Into<SharedString>, p: Palette) -> Div {
-    line(text, p.muted, p).font_weight(FontWeight::SEMIBOLD)
 }
 
 pub(super) fn chip(id: String, label: &'static str, on: bool, fill: u32, p: Palette) -> Stateful<Div> {
@@ -62,34 +60,29 @@ pub(super) struct Fields<'a> {
     pub(super) form: &'a NoteForm,
     pub(super) scope: &'static str,
     pub(super) fill: u32,
-    pub(super) scroll: &'a ScrollHandle,
+    pub(super) folders: Vec<String>,
     pub(super) shortened: bool,
     pub(super) pick: fn(&mut AgentSurface, NoteKind, &mut Context<AgentSurface>),
 }
 
 pub(super) fn fields(
     surface: &AgentSurface,
-    fields: &Fields<'_>,
+    fields: Fields<'_>,
     p: Palette,
     window: &mut Window,
     cx: &mut Context<AgentSurface>,
-) -> Vec<AnyElement> {
+) -> [Div; 3] {
     let Fields {
         form,
         scope,
         fill,
-        scroll,
+        folders,
         shortened,
         pick,
-    } = *fields;
-    let group = |id: &str| {
-        div()
-            .id(SharedString::from(format!("{scope}-{id}")))
-            .w_full()
-            .flex_none()
-            .flex()
-            .flex_col()
-            .gap(px(6.))
+    } = fields;
+    let group = |title: &'static str| {
+        let title = line(title, p.muted, p).font_weight(FontWeight::SEMIBOLD);
+        div().w_full().flex_none().flex().flex_col().gap(px(6.)).child(title)
     };
     let mut kinds = div()
         .id(SharedString::from(format!("{scope}-kinds")))
@@ -102,23 +95,20 @@ pub(super) fn fields(
     for kind in NoteKind::ALL {
         let id = format!("{scope}-kind:{}", kind.as_str());
         let chip = chip(id.clone(), kind.label(), form.kind == kind, fill, p).child(surface.control(id, false));
-        let (chip, focus) = track_picker_focus(chip, window, cx);
         kinds = kinds.child(activate_button(
-            chip.when(focus.reveal, |chip| {
-                chip.child(crate::drawer::focus::reveal_picker_row(&[scroll]))
-            }),
+            reveal_on_focus(chip, &[&form.scroll], window, cx),
             move |this, _, cx| pick(this, kind, cx),
             cx,
         ));
     }
-    let writing = form.text.focus_handle(cx).is_focused(window);
-    let written = form.text.read(cx).text();
-    let text = field_box(writing, p)
-        .min_h(p.grow(72.))
-        .py(px(6.))
-        .flex()
-        .child(form.text.clone())
-        .child(surface.control(format!("{scope}-text"), false));
+    let field = |name: &str, field: &Entity<Composer>, height: f32| {
+        field_box(field.focus_handle(cx).is_focused(window), p)
+            .min_h(p.grow(height))
+            .py(px(6.))
+            .flex()
+            .child(field.clone())
+            .child(surface.control(format!("{scope}-{name}"), false))
+    };
     let hint = shortened.then(|| {
         line(
             "Only the first 4 KB fit in a note. Keep the part that matters.",
@@ -128,48 +118,27 @@ pub(super) fn fields(
         .id("note-shortened")
         .role(Role::Status)
     });
-    let title = match form.text.read(cx).lines_to_scroll() {
-        Some(lines) => format!("Note · {lines} lines, scroll to read all"),
-        None => "Note".into(),
-    };
-    let title = heading(title.clone(), p)
-        .id(SharedString::from(format!("{scope}-lines")))
-        .role(Role::Label)
-        .aria_label(title);
-    let text = group("text-group").child(title).child(text).children(hint);
-    let naming = form.source.focus_handle(cx).is_focused(window);
     let typed = form.source.read(cx).text().trim().to_owned();
     let (says, ink) = match NoteSource::parse(&typed) {
-        None if typed.is_empty() => (SOURCE_HELP.to_owned(), p.muted),
-        None => (SOURCE_HELP.to_owned(), p.danger()),
+        None if typed.is_empty() => (SOURCE_HELP.into(), p.muted),
+        None => (SOURCE_HELP.into(), p.danger()),
         Some(NoteSource::Passage(..)) => (surface.note_source_name(&typed, cx), p.muted),
         Some(NoteSource::Web(_)) => ("Web address".into(), p.muted),
-        Some(NoteSource::File(_)) => ("File in the project".into(), p.muted),
+        Some(NoteSource::File(path))
+            if path.starts_with('/') && !folders.iter().any(|folder| Path::new(path).starts_with(folder)) =>
+        {
+            ("This file is not in the project".into(), p.danger())
+        }
+        Some(NoteSource::File(_)) => ("File in the project".to_owned(), p.muted),
     };
     let ink = crowbar_theme::ensure_contrast(ink, fill, 4.5);
-    let source = group("source-group")
-        .child(heading("Source", p))
-        .child(
-            field_box(naming, p)
-                .h(p.grow(34.))
-                .flex()
-                .items_center()
-                .child(div().flex_1().min_w_0().child(form.source.clone()))
-                .child(surface.control(format!("{scope}-source"), false)),
-        )
-        .child(
-            line(says.clone(), ink, p)
-                .id("note-source-says")
-                .role(Role::Status)
-                .aria_label(says.clone()),
-        );
-    let lines = written.lines().count().to_string();
-    vec![
-        group("kind-group")
-            .child(heading("Kind", p))
-            .child(kinds)
-            .into_any_element(),
-        reveal_group(text, writing, &lines, scroll, window, cx).into_any_element(),
-        reveal_group(source, naming, &says, scroll, window, cx).into_any_element(),
+    let help = line(says.clone(), ink, p)
+        .id("note-source-says")
+        .role(Role::Status)
+        .aria_label(says);
+    [
+        group("Kind").child(kinds),
+        group("Note").child(field("text", &form.text, 72.)).children(hint),
+        group("Source").child(field("source", &form.source, 34.)).child(help),
     ]
 }

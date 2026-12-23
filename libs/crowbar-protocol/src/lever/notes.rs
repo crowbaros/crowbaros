@@ -3,7 +3,7 @@
 //! keeps for work across a project's threads.
 
 use super::serde_helpers::is_false;
-use super::{ForkPoint, LinkTarget, NoteDraft, NoteKind, RequestState, RequestWire, web_host};
+use super::{ForkPoint, LinkTarget, RequestState, RequestWire, web_host};
 use crowbar_ipc::root_helper::{misleads, unseen};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -23,6 +23,54 @@ pub const NOTE_KIND: &str = "kind";
 pub const NOTE_TEXT: &str = "text";
 /// See [`NOTE_KIND`]. Left out when the note has no source.
 pub const NOTE_SOURCE: &str = "source";
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NoteKind {
+    #[default]
+    Decision,
+    Fact,
+    Question,
+    Reference,
+}
+
+impl NoteKind {
+    pub const ALL: [Self; 4] = [Self::Decision, Self::Fact, Self::Question, Self::Reference];
+
+    /// The kind as it is written in a request.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Decision => "decision",
+            Self::Fact => "fact",
+            Self::Question => "question",
+            Self::Reference => "reference",
+        }
+    }
+
+    /// The kind as the person reads it.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Decision => "Decision",
+            Self::Fact => "Fact",
+            Self::Question => "Question",
+            Self::Reference => "Reference",
+        }
+    }
+
+    pub fn parse(word: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.as_str() == word)
+    }
+}
+
+/// A note as the person or the Agent writes it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NoteDraft {
+    pub kind: NoteKind,
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+}
 
 fn draws(c: char) -> bool {
     c != ' ' && !misleads(c)
@@ -211,6 +259,13 @@ pub struct KeepNote {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_revision: Option<u64>,
     pub draft: NoteDraft,
+    /// The person takes back that they forgot this note. A source Lever
+    /// can't use any more is left out instead of refused.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub undo: bool,
+    /// The Agent suggested the note that `undo` brings back.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub from_agent: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -219,14 +274,6 @@ pub struct ForgetNote {
     pub project: String,
     pub note: String,
     pub expected_revision: u64,
-}
-
-/// Puts back a note this client forgot, as it was.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct RestoreNote {
-    pub project: String,
-    pub note: ProjectNote,
 }
 
 /// The notes that match the `search` and `kind` asked for, and how many the

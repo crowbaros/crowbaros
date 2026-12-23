@@ -928,7 +928,6 @@ fn lever_speaks_every_message_documented_in_readme() {
                 "project-notes",
                 "keep-note",
                 "forget-note",
-                "restore-note",
                 "make-project",
                 "models",
                 "move-to-project",
@@ -1674,8 +1673,8 @@ fn lever_speaks_every_message_documented_in_readme() {
     let id = ("note", kept["note"]["note"].clone());
     assert_eq!(note("forget-note", std::slice::from_ref(&id))["reply"], "ok");
     let gone = note("keep-note", &[id, ("expected_revision", json!(1))]);
-    assert_eq!(gone["note"], Value::Null, "{gone}");
-    assert_eq!(note("restore-note", &[])["reply"], "note-kept");
+    assert_eq!(gone["now"], Value::Null, "{gone}");
+    assert_eq!(note("keep-note", &[("undo", json!(true))])["reply"], "note-kept");
     let changed = read_until(&mut watcher, |v| v["event"] == "notes-changed");
     record(changed, &mut seen_replies, &mut seen_events);
     let (starting, completed) = crate::claude_code::project_actions::exercise_script_examples(

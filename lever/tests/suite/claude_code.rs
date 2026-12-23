@@ -2661,7 +2661,7 @@ fn claude_suggests_a_note_from_its_parent_alone_and_a_fresh_thread_finds_it_with
         &mut person,
         json!({"op":"answer","thread":first,"request":request["request"],"answer":"once"}),
     );
-    assert_eq!(kept["reply"], "ok", "{kept}");
+    assert_eq!(kept["reply"], "note-kept", "{kept}");
     let done = |thread: &str, person: &mut UnixStream| {
         common::wait_until("the turn to end", || {
             call(person, json!({"op":"resume","thread":thread}))["turns"][0]["state"] == "done"

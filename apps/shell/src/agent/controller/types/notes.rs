@@ -18,7 +18,7 @@ pub(crate) enum NoteAction {
     Select(String),
     Step { up: bool },
     Forget(String),
-    MissingFile(String),
+    Unopened(String),
     Undo,
 }
 

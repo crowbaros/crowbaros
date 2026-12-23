@@ -288,7 +288,6 @@ pub(super) fn writes_settings(request: &ClientRequest) -> bool {
         | ClientRequest::ProjectNotes(_)
         | ClientRequest::KeepNote(_)
         | ClientRequest::ForgetNote(_)
-        | ClientRequest::RestoreNote(_)
         | ClientRequest::RemoveProject { .. }
         | ClientRequest::PreviewProjectArchive { .. }
         | ClientRequest::ArchiveProject { .. }
@@ -1001,7 +1000,7 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
                 Err(_) => return refused("Check the project choices and action definitions."),
             }
         }
-        "project-notes" | "keep-note" | "forget-note" | "restore-note" => match serde_json::from_value(value.clone()) {
+        "project-notes" | "keep-note" | "forget-note" => match serde_json::from_value(value.clone()) {
             Ok(request) => request,
             Err(_) => return refused("Check the project, the note and its revision."),
         },
@@ -2037,29 +2036,18 @@ mod tests {
                     source: some("plan.md"),
                     ..Default::default()
                 },
+                ..Default::default()
             }),
             ClientRequest::KeepNote(crowbar_protocol::lever::KeepNote {
                 project: "p-book".into(),
+                undo: true,
+                from_agent: true,
                 ..Default::default()
             }),
             ClientRequest::ForgetNote(crowbar_protocol::lever::ForgetNote {
                 project: "p-book".into(),
                 note: "n-1".into(),
                 expected_revision: 2,
-            }),
-            ClientRequest::RestoreNote(crowbar_protocol::lever::RestoreNote {
-                project: "p-book".into(),
-                note: crowbar_protocol::lever::ProjectNote {
-                    id: "n-1".into(),
-                    kind: Default::default(),
-                    text: "Short".into(),
-                    source: some("plan.md"),
-                    source_unavailable: true,
-                    from_agent: true,
-                    created: 1,
-                    updated: 2,
-                    revision: 3,
-                },
             }),
             ClientRequest::Projects { watch: true },
             ClientRequest::SetProjectStart(crowbar_protocol::lever::SetProjectStart {

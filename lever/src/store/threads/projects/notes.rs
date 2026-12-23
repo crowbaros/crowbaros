@@ -2,20 +2,21 @@ use super::{AGENT_HISTORY, Store};
 use crate::store::{NoteError, NotesProject};
 use crate::sys;
 use crowbar_protocol::lever::{
-    ForkMessage, ForkPoint, MAX_PROJECT_NOTES, NoteDraft, NoteKind, NoteSource, ProjectNote, RestoreNote,
+    ForkMessage, ForkPoint, MAX_PROJECT_NOTES, NoteDraft, NoteKind, NoteSource, ProjectNote,
 };
 use rusqlite::{Connection, OptionalExtension, params};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use unicase::UniCase;
 
 const FULL: &str = "This project has 500 notes, which is as many as it keeps. Forget one it no longer needs first.";
 const NO_PROJECT: &str = "Choose an existing project.";
 const NO_PASSAGE: &str = "That source is not a message in this project. Choose another or remove it.";
 const NO_FILE: &str = "Give the source's path from the project folder.";
+const SAME: &str = "Another note in this project already says this. Forget one of them or change this one.";
 
 impl From<rusqlite::Error> for NoteError {
     fn from(error: rusqlite::Error) -> Self {
-        Self::Storage(format!("Could not save or read the project's notes. {error}"))
+        Self::Storage(error.to_string())
     }
 }
 
@@ -96,13 +97,17 @@ fn has_message(conn: &Connection, project: &str, thread: &str, point: ForkPoint)
         ForkMessage::Steer(index) => Some(index),
         ForkMessage::Message | ForkMessage::Reply => None,
     };
+    let reply = point.message == ForkMessage::Reply;
     conn.prepare_cached(
         "SELECT EXISTS(SELECT 1 FROM threads t JOIN turns r ON r.thread_id=t.id
           WHERE t.id=?1 AND t.project_id=?2 AND t.project_choices IS NULL AND NOT t.archived
-            AND r.turn_number=?3 AND NOT r.import_pending
+            AND NOT EXISTS(SELECT 1 FROM thread_sides WHERE child=t.id AND independent=0)
+            AND r.turn_number=?3 AND NOT r.import_pending AND (NOT ?5 OR trim(r.answer)<>'')
             AND (?4 IS NULL OR ?4<(SELECT COUNT(*) FROM steers s WHERE s.thread_id=t.id AND s.turn_number=?3)))",
     )?
-    .query_row(params![thread, project, point.turn as i64, steer], |row| row.get(0))
+    .query_row(params![thread, project, point.turn as i64, steer, reply], |row| {
+        row.get(0)
+    })
 }
 
 fn project_path(conn: &Connection, project: &str, path: &str) -> Result<String, NoteError> {
@@ -139,7 +144,7 @@ fn placed(conn: &Connection, project: &str, mut draft: NoteDraft) -> Result<Note
 impl Store {
     pub(crate) fn notes_project(&self, selected: &str) -> Result<NotesProject, NoteError> {
         let mut query = self.conn.prepare_cached(
-            "SELECT id,name,archive_id IS NOT NULL FROM projects
+            "SELECT id,name,visibility='removed' FROM projects
               WHERE id=?1 OR (name=?1 AND visibility='visible' AND NOT EXISTS(SELECT 1 FROM projects WHERE id=?1))
               LIMIT 2",
         )?;
@@ -147,7 +152,7 @@ impl Store {
             Ok(NotesProject {
                 id: row.get(0)?,
                 name: row.get(1)?,
-                archived: row.get(2)?,
+                removed: row.get(2)?,
             })
         })?;
         let mut found = found.collect::<rusqlite::Result<Vec<_>>>()?;
@@ -200,6 +205,26 @@ impl Store {
             .optional()?)
     }
 
+    pub(crate) fn note_file(&self, project: &str, path: &str) -> rusqlite::Result<PathBuf> {
+        self.conn
+            .prepare_cached("SELECT path FROM project_folders WHERE project=?1 AND main")?
+            .query_row([project], |row| Ok(Path::new(row.get_ref(0)?.as_str()?).join(path)))
+    }
+
+    pub(crate) fn bring_back_note(
+        &self,
+        project: &str,
+        draft: NoteDraft,
+        from_agent: bool,
+        now: i64,
+    ) -> Result<ProjectNote, NoteError> {
+        let draft = match placed(&self.conn, project, draft.clone()) {
+            Err(NoteError::Refused(_)) => NoteDraft { source: None, ..draft },
+            placed => placed?,
+        };
+        self.add_note(project, draft, from_agent, now)
+    }
+
     pub(crate) fn add_note(
         &self,
         project: &str,
@@ -242,9 +267,6 @@ impl Store {
     ) -> Result<ProjectNote, NoteError> {
         let tx = self.conn.unchecked_transaction()?;
         let current = one(&tx, project, id)?.ok_or(NoteError::Changed(None))?;
-        if current.draft() == draft {
-            return Ok(current);
-        }
         if expected != Some(current.revision) {
             return Err(NoteError::Changed(Some(Box::new(current))));
         }
@@ -253,6 +275,13 @@ impl Store {
         } else {
             placed(&tx, project, draft)?
         };
+        if let Some(same) = self.same_note(project, &draft)? {
+            return if same.id == id {
+                Ok(same)
+            } else {
+                Err(NoteError::Refused(SAME))
+            };
+        }
         tx.execute(
             "UPDATE project_notes SET kind=?3,text=?4,source=?5,updated_at=?6,revision=revision+1
               WHERE project=?1 AND id=?2",
@@ -263,47 +292,14 @@ impl Store {
         saved.ok_or(NoteError::Changed(None))
     }
 
-    pub(crate) fn forget_note(&self, project: &str, id: &str, expected: u64) -> Result<bool, NoteError> {
+    pub(crate) fn forget_note(&self, project: &str, id: &str, expected: u64) -> Result<(), NoteError> {
         let tx = self.conn.unchecked_transaction()?;
-        let Some(current) = one(&tx, project, id)? else {
-            return Ok(false);
-        };
+        let current = one(&tx, project, id)?.ok_or(NoteError::Changed(None))?;
         if current.revision != expected {
             return Err(NoteError::Changed(Some(Box::new(current))));
         }
         tx.execute("DELETE FROM project_notes WHERE project=?1 AND id=?2", [project, id])?;
         tx.commit()?;
-        Ok(true)
-    }
-
-    pub(crate) fn restore_note(&self, project: &str, request: RestoreNote) -> Result<ProjectNote, NoteError> {
-        let RestoreNote { note, .. } = request;
-        let tx = self.conn.unchecked_transaction()?;
-        if let Some(current) = one(&tx, project, &note.id)? {
-            return if current.draft() == note.draft() {
-                Ok(current)
-            } else {
-                Err(NoteError::Changed(Some(Box::new(current))))
-            };
-        }
-        check_room(&tx, project)?;
-        tx.execute(
-            "INSERT INTO project_notes(id,project,kind,text,source,from_agent,created_at,updated_at,revision)
-             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
-            params![
-                note.id,
-                project,
-                note.kind.as_str(),
-                note.text,
-                note.source,
-                note.from_agent,
-                note.created,
-                note.updated,
-                note.revision as i64
-            ],
-        )?;
-        let saved = one(&tx, project, &note.id)?;
-        tx.commit()?;
-        saved.ok_or(NoteError::Changed(None))
+        Ok(())
     }
 }

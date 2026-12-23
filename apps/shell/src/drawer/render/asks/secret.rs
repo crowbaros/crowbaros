@@ -3,15 +3,18 @@ use super::*;
 use crate::drawer::focus::reveal_labeled_input;
 use crowbar_protocol::launcher::web_url_host;
 
-pub(super) fn receipt(req: &agent::Request, view: &agent::RequestView, p: Palette) -> Stateful<Div> {
-    let status = match view {
+pub(super) fn status(req: &agent::Request, view: &agent::RequestView) -> String {
+    match view {
         agent::RequestView::Answered(status) => status.clone(),
         agent::RequestView::Withdrawn if req.answer.as_deref() == Some("timed_out") => "Timed out".into(),
         agent::RequestView::Withdrawn => "Withdrawn".into(),
         agent::RequestView::Waiting => "Waiting for you".into(),
         agent::RequestView::Sending(_) => "Sending…".into(),
-    };
-    receipt_saying(req, status, p)
+    }
+}
+
+pub(super) fn receipt(req: &agent::Request, view: &agent::RequestView, p: Palette) -> Stateful<Div> {
+    receipt_saying(req, status(req, view), p)
 }
 
 pub(super) fn receipt_saying(req: &agent::Request, status: String, p: Palette) -> Stateful<Div> {

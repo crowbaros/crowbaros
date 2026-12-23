@@ -42,7 +42,7 @@ cargo run --release --locked --features gallery -- --drawer-gallery thread \
 ```
 
 Its scenes are `thread`, `thread-more`, `generated-image`, `generated-image-missing`, `viewed-image`, `viewed-images`, `viewed-image-removed`, `viewed-image-full`, `viewed-image-side`, `viewed-images-subagent`, `video`, `video-no-still`, `video-long-name`, `video-failed`, `quotes-one`, `quotes-mixed`, `quotes-many`, `quotes-all`, `quotes-clear`, `quotes-undo`, `quote-edit`, `quote-edit-words`, `quote-edit-pictures`, `quote-comment`, `quote-structure`, `quotes-sent`, `quotes-sent-details`, `request`, `request-act`, `request-warning`, `request-question`, `request-question-multi`, `request-plan`, `request-thread`, `request-thread-chosen`, `request-thread-read`, `request-note`, `request-note-long`, `share`, `share-menu`, `share-clipboard-menu`, `share-both`, `share-use`, `share-use-menu`, `mark-using`, `list`, `project-list`, `project-activity`, `list-menu`, `list-menu-copy`, `list-rename`, `list-delete`, `empty`, `first-run`, `first-run-no-harness`, `commands`,
-`models`, `picker`, `picker-instances`, `picker-claude`, `picker-move`, `thread-moved`, `thread-instance-off`, `thread-instance-removed`, `thread-no-harness`, `trouble`, `subagents`, `subagents-open`, `failed`, `offline`, `project`, `project-name`, `project-folder`, `project-clone`, `project-clone-parent`, `notes`, `notes-empty`, `notes-search`, `notes-forgotten`, `note-edit`, `note-changed`, `notes-unsaved`, `note-keep`, `delete`, `long`,
+`models`, `picker`, `picker-instances`, `picker-claude`, `picker-move`, `thread-moved`, `thread-instance-off`, `thread-instance-removed`, `thread-no-harness`, `trouble`, `subagents`, `subagents-open`, `failed`, `offline`, `project`, `project-name`, `project-folder`, `project-clone`, `project-clone-parent`, `notes`, `notes-empty`, `notes-forgotten`, `note-edit`, `note-changed`, `delete`, `long`,
 `reviews`, `reviews-done`, `reviews-failed`, the [assignment recovery scenes](#assignment-recovery-scenes),
 `review-child`, `review-question`,
 `review-finding`, `review-stale`, `review-proof`, `review-recheck`,
@@ -1295,12 +1295,14 @@ exercise the choices and verify which prompts reach the harness.
   The turn then keeps a link to the thread, with **Take back** while the
   Agent can read it.
   When the Agent suggests a [project note](../../lever/README.md#project-notes),
-  the card **Keep this note?** shows its kind, text and source in fields
-  you can change. **Keep note** or Ctrl+Enter keeps it as shown. **Don’t
-  keep** or Escape keeps nothing. Enter in the text starts a new line.
-  What you change stays while you look at another thread or panel. The
-  Agent waits about 3 minutes. If it stops waiting first, your version is
-  in the project's notes as an unsaved note. The controls are
+  the card **Keep this note?** shows its kind and all of its text and source
+  in fields you can change. **Keep note** or Ctrl+Enter keeps it as shown,
+  once every line has been in view. Until then Ctrl+Enter scrolls on.
+  **Don’t keep** or Escape keeps nothing. Enter in the text starts a new
+  line. What you change stays while you look at another thread or panel. The
+  Agent waits about 3 minutes. If it stops waiting first, or the note is
+  answered somewhere else, your version is in the project's notes as an
+  unsaved note. After **Don’t keep** it is there under **Undo**. The controls are
   `note-ask-kind:<kind>`, `note-ask-text`, `note-ask-source`,
   `note-keep:<id>` and `note-refuse:<id>`.
   When there are live details, press the status (`working-footer:<turn>`)
@@ -1679,8 +1681,9 @@ exercise the choices and verify which prompts reach the harness.
   (`Ctrl+Shift+P`), opens the project's [notes](../../lever/README.md#project-notes),
   newest first. Type to search and pick a kind to narrow the list. Up and
   Down move between notes and Enter edits one. Tab reaches its source,
-  **Edit** and **Forget**. **Forget** acts at once and **Undo** or `Ctrl+Z`
-  brings the note back. The source opens the message, the address or the
+  **Edit** and **Forget**. **Forget** acts at once. **Undo** or `Ctrl+Z`
+  brings the note back, also after you close the panel, until the shell
+  restarts. The source opens the message, the address or the
   file. The list shows up to 50 notes and says how many more match.
 - In a thread of a project, select text and choose **Keep as note**, or
   choose **Keep as note…** in the menu of a message or reply. The form
@@ -1689,12 +1692,12 @@ exercise the choices and verify which prompts reach the harness.
   are filled in. A Side thread has no such choice. Bring the passage to
   the conversation first.
 - Escape goes back from a note to the list, where **Undo** returns to what
-  you had typed. A press outside the form keeps it open. If the panel or
+  you had typed until the shell restarts. A press outside the form keeps it
+  open. If the panel or
   the drawer closes, the text is there when you open that project's notes
   again until the shell restarts. If you left several, **Unsaved notes**
-  opens the next one. A long note opens at its first line, and the heading
-  says how many lines it has when they do not all fit. When a note changed elsewhere, the
-  form names what changed, shows the note as it is now and keeps yours.
+  opens the next one. A long note opens at its first line. When a note
+  changed elsewhere, the form shows the note as it is now and keeps yours.
   **Replace it** saves yours. The controls are `project-notes`,
   `notes-search`, `note-filter:<kind>`, `note:<id>`, `note-source:<id>`,
   `note-edit:<id>`, `note-forget:<id>`, `note-undo`, `note-new`, `note-resume`,

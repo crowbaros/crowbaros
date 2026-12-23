@@ -77,7 +77,7 @@ pub(crate) use dock::run_dock;
 use dock::{DOCK_SCENES, dock_apps, dock_options, dock_snapshot};
 pub(crate) use record::run_record;
 
-pub(crate) const SCENES: [&str; 116] = [
+pub(crate) const SCENES: [&str; 113] = [
     "thread",
     "thread-more",
     "generated-image",
@@ -182,12 +182,9 @@ pub(crate) const SCENES: [&str; 116] = [
     "project-clone-parent",
     "notes",
     "notes-empty",
-    "notes-search",
     "notes-forgotten",
     "note-edit",
     "note-changed",
-    "notes-unsaved",
-    "note-keep",
     "delete",
     "long",
     "waits",
@@ -1165,12 +1162,9 @@ mod tests {
                 }
                 "notes"
                 | "notes-empty"
-                | "notes-search"
                 | "notes-forgotten"
                 | "note-edit"
                 | "note-changed"
-                | "notes-unsaved"
-                | "note-keep"
                 | "project"
                 | "project-name"
                 | "project-folder"

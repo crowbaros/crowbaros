@@ -981,8 +981,7 @@ impl AgentSurface {
     }
 
     fn editing_note(&self, cx: &App) -> bool {
-        let notes = self.model.read(cx).agent.project().notes();
-        notes.is_some_and(|notes| notes.editing.is_some())
+        self.model.read(cx).agent.project().note_drafts.form().is_some()
     }
 
     fn selected_note(&self, cx: &App) -> Option<String> {
@@ -998,32 +997,32 @@ impl AgentSurface {
         scrolled
     }
 
-    fn open_note_file(&mut self, project: &str, path: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let agent = &self.model.read(cx).agent;
-        let Some(folder) = agent.project().get(project).map(|project| project.primary.clone()) else {
+    fn open_note_file(&mut self, project: &str, path: &str, cx: &mut Context<Self>) {
+        let model = self.model.read(cx);
+        let Some(project) = model.agent.project().get(project) else {
             return;
         };
-        let file = std::path::Path::new(&folder).join(path);
-        if file.is_file() {
-            self.dispatch_intent(
-                AgentIntent::OpenDocument(file.to_string_lossy().into_owned()),
-                window,
-                cx,
-            );
-        } else {
-            let action = NoteAction::MissingFile(path.to_owned());
-            self.dispatch_intent(AgentIntent::Action(ThreadAction::Note(action)), window, cx);
-        }
+        let file = std::path::Path::new(&project.primary).join(path);
+        let launcher = model.launcher_client.clone();
+        let unopened = NoteAction::Unopened(path.to_owned());
+        self.quotes.opening_link = Some(web_link::open(
+            move || launcher.open_file(&file),
+            |this, cx| this.update_project_field(AgentIntent::Action(ThreadAction::Note(unopened)), cx),
+            cx,
+        ));
+    }
+
+    fn project_folders(&self, project: Option<&str>, cx: &App) -> Vec<String> {
+        let projects = self.model.read(cx).agent.project();
+        let project = project.and_then(|id| projects.get(id));
+        project.map_or_default(|project| {
+            let primary = std::iter::once(&project.primary);
+            primary.chain(&project.folders).cloned().collect()
+        })
     }
 
     fn fill_note_form(&mut self, cx: &mut Context<Self>) {
-        let editing = self
-            .model
-            .read(cx)
-            .agent
-            .project()
-            .notes()
-            .and_then(|notes| notes.editing.as_ref());
+        let editing = self.model.read(cx).agent.project().note_drafts.form();
         if let Some(draft) = editing.map(|edit| edit.draft.clone()) {
             self.note_form_mut().fill(&draft, cx);
         }
@@ -2462,9 +2461,8 @@ impl AgentSurface {
         let launcher = self.model.read(cx).launcher_client.clone();
         let address = url.clone();
         self.quotes.opening_link = Some(web_link::open(
-            launcher,
-            url,
-            |this| this.quotes.unopened_link = Some(address),
+            move || launcher.open_url(url),
+            |this, _| this.quotes.unopened_link = Some(address),
             cx,
         ));
         cx.notify();

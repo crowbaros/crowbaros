@@ -838,7 +838,6 @@ pub(crate) enum NotesCommand {
     Find(crowbar_protocol::lever::FindNotes),
     Keep(crowbar_protocol::lever::KeepNote),
     Forget(crowbar_protocol::lever::ForgetNote),
-    Restore(crowbar_protocol::lever::RestoreNote),
 }
 
 impl From<NotesCommand> for crowbar_protocol::lever::ClientRequest {
@@ -847,7 +846,6 @@ impl From<NotesCommand> for crowbar_protocol::lever::ClientRequest {
             NotesCommand::Find(query) => Self::ProjectNotes(query),
             NotesCommand::Keep(request) => Self::KeepNote(request),
             NotesCommand::Forget(request) => Self::ForgetNote(request),
-            NotesCommand::Restore(request) => Self::RestoreNote(request),
         }
     }
 }
@@ -861,7 +859,8 @@ pub(crate) enum NotesEvent {
     },
     Changed {
         project: String,
-        note: Option<crowbar_protocol::lever::ProjectNote>,
+        note: String,
+        now: Option<crowbar_protocol::lever::ProjectNote>,
     },
     Stale(String),
 }

@@ -574,7 +574,7 @@ impl AgentController {
                     self.project.open(super::ProjectPanel::Add, &mut effects);
                 }
                 self.project.received_projects = true;
-                if let Some(notes) = self.project.notes() {
+                if let Some(notes) = self.project.notes_mut() {
                     notes.ask(&mut effects);
                 }
                 let visiting = match &mut self.in_hand.before_visit {
@@ -606,9 +606,7 @@ impl AgentController {
                 return effects;
             }
             AgentEvent::Notes(event) => {
-                if let Some(notes) = self.project.notes_mut() {
-                    notes.hear(event, &mut effects);
-                }
+                self.project.hear_notes(event, &mut effects);
                 return effects;
             }
             AgentEvent::Error {

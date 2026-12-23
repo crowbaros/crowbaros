@@ -100,7 +100,9 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   every word and `--kind` takes `decision`, `fact`, `question` or
   `reference`. `edit` changes only what you give. It and `forget` need the
   revision you read with `--expect`, so a change made elsewhere is shown
-  to you and never overwritten. The commands work with no harness signed
+  to you and never overwritten. When the Agent suggests a note, its whole
+  text and source are printed before you answer `yes` or `no`. Change one
+  in the drawer, or with `edit` after you keep it. The commands work with no harness signed
   in and no network. Forgetting leaves the thread a note came from as it is.
 - **Starting independent work.** From any folder, run
   `crowbar-agent launch "My book" "Check the ending"`. Use a unique

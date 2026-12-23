@@ -289,9 +289,11 @@ pub(super) fn agent_event_of_reply(reply: WireReply) -> Option<AgentEvent> {
         WireReply::NoteKept { project, note } => {
             Some(AgentEvent::Notes(super::types::NotesEvent::Kept { project, note }))
         }
-        WireReply::NoteChanged { project, note } => {
-            Some(AgentEvent::Notes(super::types::NotesEvent::Changed { project, note }))
-        }
+        WireReply::NoteChanged { project, note, now } => Some(AgentEvent::Notes(super::types::NotesEvent::Changed {
+            project,
+            note,
+            now,
+        })),
         WireReply::ProjectMade { thread, cwd, created } => Some(AgentEvent::ProjectMade { thread, cwd, created }),
         WireReply::Dirs(listing) => Some(AgentEvent::Dirs(listing)),
         WireReply::Ok => None,

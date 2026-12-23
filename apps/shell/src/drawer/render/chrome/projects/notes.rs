@@ -1,33 +1,34 @@
 use super::super::super::controls::{overflow, scroll_panel};
 use super::super::super::notes::{Fields, chip, fields, line};
 use super::*;
-use crate::agent::controller::{NoteAction, NoteConflict, NoteEdit, NotesPanel};
+use crate::agent::controller::{NoteAction, NoteDrafts, NoteEdit, NotesPanel};
 use crate::drawer::focus::reveal_chosen_row;
 use crate::drawer::render::forks::relation;
 use crowbar_protocol::lever::{NoteKind, NoteSource, ProjectNote};
 
 const SHOWN: usize = 50;
 const LINES: usize = 8;
+const GONE: &str = "Source is no longer available in this project";
 const EMPTY: &str = "Keep what later threads in this project should know: a decision, a fact, an open question or a reference. The Agent looks notes up when they help. None is added to a message by itself.";
 
 fn note(action: NoteAction) -> ThreadAction {
     ThreadAction::Note(action)
 }
 
-pub(super) fn title(notes: &NotesPanel, name: &str) -> String {
-    match &notes.editing {
+pub(super) fn title(drafts: &NoteDrafts, name: &str) -> String {
+    match drafts.form() {
         None => format!("Notes for {name}"),
         Some(edit) if edit.was.is_some() => "Edit note".into(),
         Some(_) => format!("New note for {name}"),
     }
 }
 
-pub(super) fn shortcuts(notes: &NotesPanel) -> &'static [&'static str] {
-    if notes.editing.is_some() {
+pub(super) fn shortcuts(notes: &NotesPanel, drafts: &NoteDrafts) -> &'static [&'static str] {
+    if drafts.form().is_some() {
         &["Tab next", "Ctrl+Enter save", "Esc back"]
     } else if notes.notes().is_empty() {
         &["Tab next", "Esc close"]
-    } else if notes.undo.is_some() {
+    } else if drafts.undo_says(&notes.project, notes.notes()).is_some() {
         &["↑↓ move", "Enter edit", "Ctrl+Z undo", "Esc close"]
     } else {
         &["↑↓ move", "Enter edit", "Tab next", "Esc close"]
@@ -58,7 +59,7 @@ fn source(
     cx: &mut Context<AgentSurface>,
 ) -> Option<AnyElement> {
     if kept.source_unavailable {
-        let row = line("Source is no longer available in this project", p.muted, p);
+        let row = line(GONE, p.muted, p);
         return Some(row.px(px(6.)).into_any_element());
     }
     let from = kept.source.clone()?;
@@ -251,9 +252,8 @@ fn list(
     let place = surface.project_search.focus_handle(cx);
     let waits = |id, text: &str| says(id, text.into(), p).track_focus(&place).into_any_element();
     match kept {
-        None if controller.state.connected() => {
-            parts.push(waits("notes-loading", "Reading notes…"));
-        }
+        None if notes.reading => parts.push(waits("notes-loading", "Reading notes…")),
+        None if ready => parts.push(waits("notes-loading", "The notes could not be read.")),
         None => parts.push(waits("notes-loading", "Reconnecting to Lever…")),
         Some(0) => parts.push(waits("notes-empty", EMPTY)),
         Some(total) if shown.is_empty() => {
@@ -310,24 +310,26 @@ fn list(
             );
         }
     }
-    let unsaved = (notes.unsaved() > 0).then(|| {
-        let label = match notes.unsaved() {
+    let drafts = &controller.project.note_drafts;
+    let unsaved = drafts.unsaved(&notes.project);
+    let unsaved = (unsaved > 0).then(|| {
+        let label = match unsaved {
             1 => "Unsaved note".to_owned(),
             more => format!("Unsaved notes ({more})"),
         };
         surface.button("note-resume", label, note(NoteAction::Resume), true, p, cx)
     });
-    let undo = notes.undo.as_ref().map(|undo| {
+    let undo = drafts.undo_says(&notes.project, shown).map(|says| {
         div()
             .id("note-undo-bar")
             .role(Role::Status)
-            .aria_label(undo.says())
+            .aria_label(says)
             .flex()
             .items_center()
             .gap(px(4.))
             .text_size(p.interface.px(style::UI))
             .text_color(rgb(p.muted))
-            .child(undo.says())
+            .child(says)
             .child(
                 surface
                     .button("note-undo", "Undo", note(NoteAction::Undo), ready, p, cx)
@@ -346,16 +348,20 @@ fn list(
     parts
 }
 
-fn conflict(surface: &AgentSurface, edit: &NoteEdit, p: Palette, window: &Window, cx: &App) -> Option<Stateful<Div>> {
+fn conflict(surface: &AgentSurface, edit: &NoteEdit, p: Palette, window: &Window, cx: &App) -> Stateful<Div> {
     let now = edit.was.as_ref();
-    let text = match edit.conflict {
-        NoteConflict::None => return None,
-        NoteConflict::Changed => format!("{} Yours is not saved yet. It now says:", edit.changed_elsewhere()),
-        NoteConflict::Gone => "This note was forgotten somewhere else. Save to keep yours as a new note.".into(),
+    let text = if now.is_some() {
+        "This note changed somewhere else. Yours is not saved yet. It now says:"
+    } else {
+        "This note was forgotten somewhere else. Save to keep yours as a new note."
     };
     let about = now.map(|now| {
-        let source = now.source.as_deref().map(|source| surface.note_source_name(source, cx));
-        format!("{} · {}", now.kind.label(), source.as_deref().unwrap_or("No source"))
+        let source = match &now.source {
+            _ if now.source_unavailable => GONE.into(),
+            Some(source) => surface.note_source_name(source, cx),
+            None => "No source".into(),
+        };
+        format!("{} · {source}", now.kind.label())
     });
     let said: Vec<_> = about.into_iter().chain(now.map(|now| now.text.clone())).collect();
     let aria = format!("{text}\n{}", said.join("\n"));
@@ -372,24 +378,22 @@ fn conflict(surface: &AgentSurface, edit: &NoteEdit, p: Palette, window: &Window
         let scroll = surface.note_form().now.clone();
         scroll_panel(body, scroll, p.interface.line(18.), p, None)
     });
-    Some(
-        div()
-            .id("note-conflict")
-            .role(Role::Alert)
-            .aria_label(aria)
-            .flex_none()
-            .mx(px(12.))
-            .mb(px(8.))
-            .px(px(10.))
-            .py(px(8.))
-            .rounded(px(style::RADIUS_M))
-            .bg(rgb(style::block_fill(p)))
-            .flex()
-            .flex_col()
-            .gap(px(4.))
-            .child(line(text, p.text, p).font_weight(FontWeight::SEMIBOLD))
-            .children(now),
-    )
+    div()
+        .id("note-conflict")
+        .role(Role::Alert)
+        .aria_label(aria)
+        .flex_none()
+        .mx(px(12.))
+        .mb(px(8.))
+        .px(px(10.))
+        .py(px(8.))
+        .rounded(px(style::RADIUS_M))
+        .bg(rgb(style::block_fill(p)))
+        .flex()
+        .flex_col()
+        .gap(px(4.))
+        .child(line(text, p.text, p).font_weight(FontWeight::SEMIBOLD))
+        .children(now)
 }
 
 pub(super) fn panel(
@@ -400,7 +404,7 @@ pub(super) fn panel(
     window: &mut Window,
     cx: &mut Context<AgentSurface>,
 ) -> Vec<AnyElement> {
-    let Some(edit) = &notes.editing else {
+    let Some(edit) = controller.project.note_drafts.form() else {
         return list(surface, controller, notes, p, window, cx);
     };
     let saving = notes.saving();
@@ -409,7 +413,7 @@ pub(super) fn panel(
         form: surface.note_form(),
         scope: "note",
         fill: p.elevated(),
-        scroll: surface.project_review_scroll(),
+        folders: surface.project_folders(Some(&notes.project), cx),
         shortened: edit.shortened && edit.draft.text.len() > 3 * 1024,
         pick: AgentSurface::pick_note_kind,
     };
@@ -421,14 +425,14 @@ pub(super) fn panel(
         .flex()
         .flex_col()
         .gap(px(12.))
-        .children(fields(surface, &parts, p, window, cx));
-    let label = match (saving, &edit.conflict, &edit.was) {
-        (true, ..) => "Saving…",
-        (_, NoteConflict::Changed, _) => "Replace it",
-        (_, _, Some(_)) => "Save changes",
-        (_, _, None) => "Keep note",
+        .children(fields(surface, parts, p, window, cx));
+    let label = match &edit.was {
+        _ if saving => "Saving…",
+        Some(_) if edit.conflict => "Replace it",
+        Some(_) => "Save changes",
+        None => "Keep note",
     };
-    let changed = conflict(surface, edit, p, window, cx);
+    let changed = edit.conflict.then(|| conflict(surface, edit, p, window, cx));
     let mut parts: Vec<_> = changed.map(IntoElement::into_any_element).into_iter().collect();
     parts.extend([
         surface.scrolling_form(body, p).into_any_element(),

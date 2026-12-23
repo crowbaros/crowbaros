@@ -1287,7 +1287,6 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
                     | "project-notes"
                     | "keep-note"
                     | "forget-note"
-                    | "restore-note"
                     | "run-project-script"
                     | "cancel-project-script"
                     | "move-to-project"
@@ -3093,11 +3092,24 @@ fn notes_are_printed_as_markdown_and_never_overwritten_from_a_terminal() {
     let find = json!({"op":"project-notes","project":"Book"});
     let found = json!({"reply":"project-notes","project":"p-book","name":"Book","total":1,
         "notes":[served_note(2, "Print on A4.\u{1b}[2J\n\n- both sides")]});
-    let edited = json!({"op":"keep-note","project":"p-book","note":"n-1","expected_revision":1,
+    let edited = json!({"op":"keep-note","project":"p-book","note":"n-1","expected_revision":2,
         "draft":{"kind":"decision","text":"Print on A4.\u{1b}[2J\n\n- both sides"}});
-    let changed = json!({"reply":"note-changed","project":"p-book","note":served_note(2, "Print on A4.")});
+    let changed = json!({"reply":"note-changed","project":"p-book","note":"n-1","now":served_note(3, "Print on A4.")});
     type Case<'a> = (&'a [&'a str], Vec<(Value, Value)>, bool, &'a str);
-    let cases: [Case<'_>; 5] = [
+    let edit = [
+        "notes",
+        "Book",
+        "edit",
+        "n-1",
+        "--kind",
+        "decision",
+        "--no-source",
+        "--expect",
+    ];
+    let edit = |revision| edit.into_iter().chain([revision]).collect::<Vec<_>>();
+    let (stale, current) = (edit("1"), edit("2"));
+    let rewritten = "The note changed since you read it. Nothing was saved. It now says:\n\n## Fact";
+    let cases: [Case<'_>; 7] = [
         (
             &["notes", "Book"],
             vec![(find.clone(), found.clone())],
@@ -3114,21 +3126,16 @@ fn notes_are_printed_as_markdown_and_never_overwritten_from_a_terminal() {
             "None of the 3 notes matches.",
         ),
         (
-            &[
-                "notes",
-                "Book",
-                "edit",
-                "n-1",
-                "--expect",
-                "1",
-                "--kind",
-                "decision",
-                "--no-source",
-            ],
-            vec![(find, found), (edited, changed)],
-            false,
-            "The note changed since you read it. Nothing was saved. It now says:\n\n## Fact",
+            &["notes", "Book", "--search", "A4"],
+            vec![(
+                json!({"op":"project-notes","project":"Book","search":"A4"}),
+                json!({"reply":"project-notes","project":"p-book","name":"Book","notes":[],"total":1}),
+            )],
+            true,
+            "The only note does not match.",
         ),
+        (&stale, vec![(find.clone(), found.clone())], false, rewritten),
+        (&current, vec![(find, found), (edited, changed)], false, rewritten),
         (
             &["notes", "Book", "add", "fact", "Fold twice."],
             vec![(
@@ -3179,7 +3186,12 @@ fn notes_are_printed_as_markdown_and_never_overwritten_from_a_terminal() {
 }
 
 #[test]
-fn a_terminal_shows_the_agents_note_and_sends_it_as_the_person_leaves_it() {
+fn a_terminal_shows_all_of_the_agents_note_before_the_person_keeps_it() {
+    let long: String = (1..=90)
+        .map(|n| format!("{n:02} {}\n", "wide ".repeat(8).trim_end()))
+        .collect();
+    let long = long.trim_end();
+    let source = format!("https://example.org/{}", "a".repeat(280));
     let lab = Lab::empty();
     let socket = lab.directory.join("runtime/crowbar-lever");
     fs::create_dir_all(&socket).unwrap();
@@ -3202,42 +3214,41 @@ fn a_terminal_shows_the_agents_note_and_sends_it_as_the_person_leaves_it() {
         &json!({"reply":"resumed","thread":"t-1","working":true,"turns":[
             {"turn":1,"state":"working","message":"Remember it","answer":"","requests":[
                 {"request":"r-1","kind":"keep_note","title":"Keep this note?","state":"waiting",
-                 "note":{"kind":"fact","text":"Print on A4.","source":"plans/paper.md"}}]}
+                 "note":{"kind":"fact","text":long,"source":source}}]}
         ]}),
     );
     let mut shown = Vec::new();
-    let prompt = "Keep it [yes / no / kind KIND / text TEXT / source SOURCE / no source]: ";
+    let prompt = "Keep it [yes/no]: ";
     screen_until(&mut keys, &mut shown, prompt);
     let text = String::from_utf8_lossy(&shown).into_owned();
+    let lines: Vec<_> = text.lines().map(str::trim_end).collect();
+    let printed: Vec<_> = lines.iter().filter_map(|line| line.strip_prefix("  | ")).collect();
+    assert_eq!(printed.join("\n"), long);
     for part in [
         "Keep this note for later threads",
         "Kind: fact",
-        "| Print on A4.",
-        "Source: plans/paper.md",
+        &format!("Source: {source}"),
     ] {
         assert!(text.contains(part), "{text}");
     }
-    let kept = |text: &str| {
-        json!({"op":"answer","thread":"t-1","request":"r-1","answer":"once",
-            "responses":{"kind":"decision","text":text,"source":"plans/paper.md"}})
-    };
-    for typed in ["kind decision", "text Print on A5."] {
-        shown.clear();
-        keys.write_all(format!("{typed}\n").as_bytes()).unwrap();
-        screen_until(&mut keys, &mut shown, prompt);
-    }
-    keys.write_all(b"yes\n").unwrap();
-    assert_eq!(read_framed(&mut stream), kept("Print on A5."));
+    shown.clear();
+    keys.write_all(b"text Print on A5.\n").unwrap();
+    screen_until(&mut keys, &mut shown, prompt);
+    keys.write_all(b"YES\n").unwrap();
+    let kept = json!({"op":"answer","thread":"t-1","request":"r-1","answer":"once"});
+    assert_eq!(read_framed(&mut stream), kept);
     shown.clear();
     write_framed(
         &mut stream,
         &json!({"reply":"error","code":"invalid-answer","message":"This project is full.","request":"r-1"}),
     );
     screen_until(&mut keys, &mut shown, prompt);
-    assert!(String::from_utf8_lossy(&shown).contains("| Print on A5."));
     keys.write_all(b"yes\n").unwrap();
-    assert_eq!(read_framed(&mut stream), kept("Print on A5."));
-    write_framed(&mut stream, &json!({"reply":"ok"}));
+    assert_eq!(read_framed(&mut stream), kept);
+    write_framed(
+        &mut stream,
+        &json!({"reply":"note-kept","project":"p-book","note":served_note(1, "Print on A4.")}),
+    );
     write_framed(
         &mut stream,
         &json!({"event":"request","thread":"t-1","turn":1,"request":"r-1","kind":"keep_note",

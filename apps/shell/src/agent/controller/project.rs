@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 use super::types::{AgentEffect, FocusTarget, NoteAction};
 use crate::agent::state::AgentState;
-use crate::agent::types::{AgentCommand, CloneJob, ClonePlan, DirEntry, DirListing};
+use crate::agent::types::{AgentCommand, CloneJob, ClonePlan, DirEntry, DirListing, NotesEvent};
 use crowbar_actions::git::{CloneField, ClonedRepository};
 use crowbar_fs::new_folder::PROJECTS_PLACE;
 use crowbar_protocol::launcher::GitCloneArgs;
@@ -13,7 +13,8 @@ mod moves;
 mod note_drafts;
 mod notes;
 
-pub(crate) use notes::{NoteConflict, NoteEdit, NotesPanel};
+pub(crate) use note_drafts::{NoteDrafts, NoteEdit};
+pub(crate) use notes::NotesPanel;
 
 pub(super) const DESTINATION_CHANGED: &str = "The project folder changed. Choose a destination with Ctrl+Shift+P.";
 
@@ -83,7 +84,7 @@ pub(crate) struct ProjectFormState {
     pub(crate) saving: bool,
     pub(crate) archive_request: Option<(String, String)>,
     pub(crate) archive_sequence: u64,
-    pub(crate) note_drafts: note_drafts::NoteDrafts,
+    pub(crate) note_drafts: NoteDrafts,
     pub(crate) opening_folder: bool,
     pub(crate) folder_request: u64,
     pub(crate) name: String,
@@ -115,9 +116,10 @@ pub(super) fn same_destination(saved: Option<&ProjectSummary>, current: Option<&
 }
 
 pub(crate) fn notes_project<'a>(state: &'a AgentState, project: &ProjectFormState) -> Option<&'a str> {
+    let ordinary = !state.in_side() && state.open_thread_summary().is_some_and(|row| !row.archived);
     state
         .open_thread_project()
-        .filter(|id| project.get(id).is_some() && state.open_thread_summary().is_some_and(|row| !row.archived))
+        .filter(|id| ordinary && project.get(id).is_some())
 }
 
 impl ProjectFormState {
@@ -135,10 +137,24 @@ impl ProjectFormState {
         }
     }
 
-    fn open_notes(&mut self, project: String, edit: Option<Box<notes::NoteEdit>>, effects: &mut Vec<AgentEffect>) {
-        let drafts = self.note_drafts.take(&project);
-        let notes = NotesPanel::open(project, edit, drafts, effects);
+    fn open_notes(&mut self, project: &str, edit: Option<NoteEdit>, effects: &mut Vec<AgentEffect>) {
+        let notes = NotesPanel::open(project, effects);
         self.open(ProjectPanel::Notes(Box::new(notes)), effects);
+        match edit {
+            Some(edit) => self.note_drafts.begin(project, edit),
+            None => {
+                self.note_drafts.resume(project);
+            }
+        }
+    }
+
+    pub(super) fn hear_notes(&mut self, event: NotesEvent, effects: &mut Vec<AgentEffect>) {
+        if let ProjectPanel::Notes(notes) = &mut self.panel {
+            notes.hear(event, &mut self.note_drafts, effects);
+        } else if let NotesEvent::Kept { project, note } = &event {
+            self.note_drafts.saved(project, note, false);
+            effects.push(AgentEffect::NotifyDrawer);
+        }
     }
 
     pub(super) fn note_action(
@@ -151,7 +167,7 @@ impl ProjectFormState {
             NoteAction::Open(project) => {
                 let listed = self.get(&project).is_some();
                 if listed {
-                    self.open_notes(project, None, effects);
+                    self.open_notes(&project, None, effects);
                 }
                 return listed;
             }
@@ -162,22 +178,22 @@ impl ProjectFormState {
                 (text.unwrap_or_default().to_owned(), message_link(&thread, point))
             }
             action => {
-                let turned = self
-                    .notes_mut()
-                    .map(|notes| notes.act(action, state.connected(), effects));
-                if matches!(turned, Some(notes::Turned::Left)) {
+                let ProjectPanel::Notes(notes) = &mut self.panel else {
+                    return false;
+                };
+                let turned = notes.act(action, &mut self.note_drafts, state.connected(), effects);
+                if matches!(turned, notes::Turned::Left) {
                     self.close();
                     effects.push(AgentEffect::Focus(FocusTarget::Composer));
                 }
-                return !matches!(turned, None | Some(notes::Turned::Refused));
+                return !matches!(turned, notes::Turned::Refused);
             }
         };
         let project = notes_project(state, self).filter(|_| !text.trim().is_empty());
         let Some(project) = project.map(str::to_owned) else {
             return false;
         };
-        let edit = notes::NoteEdit::passage(&text, source);
-        self.open_notes(project, Some(Box::new(edit)), effects);
+        self.open_notes(&project, Some(notes::passage(&text, source)), effects);
         true
     }
 
@@ -309,10 +325,7 @@ impl ProjectFormState {
     pub(crate) fn close(&mut self) -> bool {
         self.cancel_clone();
         let was_open = self.is_open();
-        if let ProjectPanel::Notes(notes) = &mut self.panel {
-            let unsaved = notes.take_unsaved();
-            self.note_drafts.keep(&notes.project, unsaved);
-        }
+        self.note_drafts.put_away();
         *self = Self {
             note_drafts: std::mem::take(&mut self.note_drafts),
             saved: std::mem::take(&mut self.saved),

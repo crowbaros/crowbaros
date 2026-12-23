@@ -45,11 +45,12 @@ impl ProjectFolderInput {
                 this.update_project_field(AgentIntent::ProjectPlaceChanged(place), cx);
             }
         });
+        let review_scroll = ScrollHandle::new();
         Self {
             remote,
             parent,
-            review_scroll: ScrollHandle::new(),
-            note: NoteForm::new(palette, AgentSurface::note_typed, cx),
+            note: NoteForm::new(palette, review_scroll.clone(), AgentSurface::note_typed, cx),
+            review_scroll,
             _remote_sub: remote_sub,
             _parent_sub: parent_sub,
         }

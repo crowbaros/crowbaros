@@ -57,13 +57,12 @@ impl AgentController {
     }
 
     pub(super) fn answer_note(&mut self, request: String, note: Option<NoteDraft>, effects: &mut Vec<AgentEffect>) {
-        if !self.state.configured()
-            || !self
-                .pending_ask()
-                .is_some_and(|ask| !ask.collapsed && ask.link.request == request)
-        {
+        let ask = self.pending_ask();
+        let Some(ask) = ask.filter(|ask| self.state.configured() && !ask.collapsed && ask.link.request == request)
+        else {
             return;
-        }
+        };
+        self.project.note_drafts.answered(&ask.link, note.as_ref());
         self.answer_fields(request, note.as_ref().map(NoteDraft::fields), effects);
     }
 

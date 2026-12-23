@@ -680,7 +680,11 @@ fn show_note_request(tag: &str, request: &RequestWire, thread: &str, asking: boo
     }
     eprintln!("{tag} Keep this note for later threads in the project?");
     if let Some(draft) = &request.note {
-        show_draft(draft);
+        eprintln!("  Kind: {}", draft.kind.as_str());
+        for line in plain(&draft.text).lines() {
+            eprintln!("  | {line}");
+        }
+        eprintln!("  Source: {}", draft.source.as_deref().map_or("none".into(), plain));
     }
     if !asking {
         eprintln!(
@@ -688,14 +692,6 @@ fn show_note_request(tag: &str, request: &RequestWire, thread: &str, asking: boo
             plain(thread)
         );
     }
-}
-
-pub(crate) fn show_draft(draft: &crowbar_protocol::lever::NoteDraft) {
-    eprintln!("  Kind: {}", draft.kind.as_str());
-    for line in plain(&draft.text).lines() {
-        eprintln!("  | {line}");
-    }
-    eprintln!("  Source: {}", draft.source.as_deref().map_or("none".into(), plain));
 }
 
 fn show_thread_request(tag: &str, request: &RequestWire, thread: &str, asking: bool) {

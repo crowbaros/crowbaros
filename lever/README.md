@@ -2393,18 +2393,25 @@ no turn or Model call for one.
 - **A source** is a link to a message in the same project, an `http` or
   `https` address, or a file's path from the primary folder. A path inside
   an additional folder stays absolute. Lever refuses a message that is
-  missing, archived or in another project, and a path outside the project.
+  missing, archived, in another project or in an attached Side, a reply
+  that was never written, and a path outside the project.
 - **Who can look.** `find_notes` answers for the calling thread's own
   project, to the callers that can use [`list_threads`](#who-can-read-a-thread).
-  An attached Side, an assignment and a thread without a project get
-  nothing. Notes of another project are never found, named or counted.
+  An attached Side can look notes up, unless it keeps the read-only access
+  it had before Side could work. It can't suggest one. An assignment and a
+  thread without a project get nothing. Notes of another project are never
+  found, named or counted.
 - **What it returns.** Each match has its `kind`, `text`, `date` and
   `source`, newest first, with `corrected` when it changed on a later day.
   Dates are in UTC. A search matches notes that have every word, in any
   case, in their text, web address or file path. A page holds up to 64 KiB.
   Pass `next_cursor` for more.
-- **A suggestion is yours to keep.** `keep_note` shows you the exact text
-  and source. Change them, keep the note or don't. Lever holds the
+- **A suggestion is yours to keep.** `keep_note` shows you all of the text
+  and source. In the drawer you can change them, and you can keep the note
+  once every line has been in view. The terminal prints both and takes yes
+  or no. A suggested source has up to 300 characters and is real: a message
+  the Agent can read, a web address, or a file that is in the project now.
+  Lever holds the
   suggestion in memory and saves only that it asked and how you answered.
   The thread's record says that `find_notes` and `keep_note` ran, without
   what they were given or returned. Lever refuses a suggestion with
@@ -2418,12 +2425,16 @@ no turn or Model call for one.
   longer available. For the Agent the same goes for a thread it cannot
   read, such as a Side. Moving a thread moves no notes.
 - **Archiving or removing a project** keeps its notes. In the terminal the
-  project's ID still reads and forgets them. Restore the project to see
+  project's ID still reads and forgets them. Bring the project back to see
   them in the drawer, and to add or correct one.
 - **Forgetting** deletes the note from Lever's database as deleting a
   thread deletes its text. Lever keeps no search index or other copy, so
   no later lookup or list can return it. It does not reach the thread the
   note came from or a conversation that already read or suggested it.
+- **Undo** in the drawer keeps the note again with its kind, text, source and
+  who suggested it. It gets a new ID and date. A source that can't be used
+  any more is left out, and the drawer says so. The drawer holds a forgotten
+  note for Undo until the shell restarts.
 
 You can also bring over one passage. Open the source, copy the passage
 and paste it into the destination's message box. Check the wording before
@@ -4936,7 +4947,7 @@ recorded branch before listing the destination, accepting trust or
 running an action. Saving trust runs nothing. See
 [setup during launch](#setup-during-launch) for the review and retry steps.
 
-#### `project-notes`, `keep-note`, `forget-note` and `restore-note`
+#### `project-notes`, `keep-note` and `forget-note`
 
 Only the person can use these, on either client socket. `project` is an
 ID or an exact, unique name. See [Project notes](#project-notes) for what a
@@ -4962,7 +4973,10 @@ project. `from_agent` is `true` when the Agent suggested the note.
 ```
 
 To correct a note, add its ID as `note` and its `revision` as
-`expected_revision`. The draft replaces the kind, text and source.
+`expected_revision`. The draft replaces the kind, text and source. Lever
+refuses one that says exactly what another note says. To take back a
+`forget-note`, send the draft with `"undo":true` and, if the note had it,
+`"from_agent":true`. A source Lever can't use is then left out, not refused.
 
 ```json
 {"reply":"note-kept","project":"p-book","note":{"note":"n-01a2b3c4d5e6","kind":"decision","text":"Use SQLite for the drafts.","created":1790000000,"updated":1790000000,"revision":1}}
@@ -4972,19 +4986,12 @@ To correct a note, add its ID as `note` and its `revision` as
 {"op":"forget-note","project":"p-book","note":"n-01a2b3c4d5e6","expected_revision":1}
 ```
 
-The reply is `ok`, also when the note is already forgotten. A correction,
-or forgetting, that names an older revision changes nothing. The reply
-then has the note as it stands, or `null` once it is forgotten:
+The reply is `ok`. A correction, or forgetting, that names an older revision
+changes nothing, even when the draft says what the note says now. The reply
+then has the note as it stands in `now`, or `null` once it is forgotten:
 
 ```json
-{"reply":"note-changed","project":"p-book","note":null}
-```
-
-`restore-note` puts back a note this client forgot, as it was, and answers
-`note-kept`:
-
-```json
-{"op":"restore-note","project":"p-book","note":{"note":"n-01a2b3c4d5e6","kind":"decision","text":"Use SQLite for the drafts.","created":1790000000,"updated":1790000000,"revision":1}}
+{"reply":"note-changed","project":"p-book","note":"n-01a2b3c4d5e6","now":null}
 ```
 
 After each change the connections that sent `projects` with `watch` get:
@@ -6376,8 +6383,8 @@ waiting:
 
 A `keep_note` request takes `no`, `once` to keep the note as suggested, or
 `once` with the `kind`, the `text` and, if it has one, the `source` as you
-want them kept. A note Lever cannot keep gets `invalid-answer` and the
-request keeps waiting:
+want them kept. The reply to a kept one is `note-kept`. A note Lever cannot
+keep gets `invalid-answer` and the request keeps waiting:
 
 ```json
 {"op":"answer","thread":"t-01a2b3c4d5e6","request":"r-01a2b3c4d5e6","answer":"once","responses":{"kind":"decision","text":"Use SQLite for the drafts."}}

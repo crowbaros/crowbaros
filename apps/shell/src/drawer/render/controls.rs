@@ -371,7 +371,7 @@ fn note_control(action: &NoteAction) -> String {
         | NoteAction::Revise(..)
         | NoteAction::Search(_)
         | NoteAction::Step { .. }
-        | NoteAction::MissingFile(_) => "notes".into(),
+        | NoteAction::Unopened(_) => "notes".into(),
     }
 }
 

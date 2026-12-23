@@ -3,13 +3,15 @@ use super::{Recorded, Recorder};
 use crate::mcp::notes::NoteSearch;
 use crate::store::{NoteError, NoteFilter, NotesProject};
 use crowbar_protocol::lever::{
-    FindNotes, ForgetNote, FoundNotes, KeepNote, NoteDraft, NoteKind, NoteSource, ProjectNote, RestoreNote,
+    FindNotes, ForgetNote, FoundNotes, KeepNote, NoteDraft, NoteKind, NoteSource, ProjectNote,
 };
 use serde::Serialize;
 
 const MAX_FOUND_BYTES: usize = 64 * 1024;
 const NO_PROJECT: &str = "This thread has no project, so it has no notes.";
-const ARCHIVED: &str = "Restore this project from Archived before changing its notes.";
+const UNREAD: &str = "Could not read the project's notes.";
+const REMOVED: &str = "Bring this project back before adding or correcting its notes.";
+const NO_SUCH_FILE: &str = "There is no such file in this project. Give another source or leave it out.";
 
 #[derive(Serialize)]
 struct AgentNote {
@@ -83,15 +85,14 @@ impl Recorded<'_> {
             .ok_or("This thread cannot look up project notes.")?;
         self.store
             .agent_notes_project(caller)
-            .map_err(|err| err.to_string())?
+            .map_err(|_| UNREAD)?
             .ok_or_else(|| NO_PROJECT.into())
     }
 
     pub(in crate::service) fn find_notes_mcp(&self, caller: &str, search: &NoteSearch) -> Result<String, String> {
         let project = self.notes_project_of(caller)?;
-        let unread = || "Could not read the project's notes.".to_owned();
         let filter = NoteFilter::new(search.search.as_deref(), search.kind);
-        let found = self.store.project_notes(&project, &filter).map_err(|_| unread())?;
+        let found = self.store.project_notes(&project, &filter).map_err(|_| UNREAD)?;
         let first = match &search.cursor {
             None => 0,
             Some(after) => {
@@ -109,7 +110,7 @@ impl Recorded<'_> {
         for note in found.into_iter().skip(first) {
             let id = note.id.clone();
             let note = self.seen_by_agent(caller, note);
-            bytes += serde_json::to_string(&note).map_err(|_| unread())?.len() + 1;
+            bytes += serde_json::to_string(&note).map_err(|_| UNREAD)?.len() + 1;
             if bytes > MAX_FOUND_BYTES {
                 page.next_cursor = last;
                 break;
@@ -117,7 +118,7 @@ impl Recorded<'_> {
             page.notes.push(note);
             last = Some(id);
         }
-        serde_json::to_string(&page).map_err(|_| unread())
+        serde_json::to_string(&page).map_err(|_| UNREAD.into())
     }
 
     pub(in crate::service) fn suggested_note(
@@ -131,13 +132,19 @@ impl Recorded<'_> {
                 "That source is not a message in this project you can read. Give another or leave it out.",
             ));
         }
-        self.store.check_new_note(project, draft)
+        let (draft, kept) = self.store.check_new_note(project, draft)?;
+        if let Some(NoteSource::File(path)) = draft.source.as_deref().and_then(NoteSource::parse)
+            && !self.store.note_file(project, path)?.is_file()
+        {
+            return Err(NoteError::Refused(NO_SUCH_FILE));
+        }
+        Ok((draft, kept))
     }
 }
 
 fn open(project: NotesProject) -> Result<String, NoteError> {
-    if project.archived {
-        return Err(NoteError::Refused(ARCHIVED));
+    if project.removed {
+        return Err(NoteError::Refused(REMOVED));
     }
     Ok(project.id)
 }
@@ -153,6 +160,9 @@ impl Recorder<'_> {
         let note = if let Some(id) = &request.note {
             self.store
                 .correct_note(&project, id, request.expected_revision, draft, unix_now())?
+        } else if request.undo {
+            self.store
+                .bring_back_note(&project, draft, request.from_agent, unix_now())?
         } else {
             self.store.add_note(&project, draft, false, unix_now())?
         };
@@ -167,21 +177,10 @@ impl Recorder<'_> {
         self.store.add_note(project, check(draft)?, true, unix_now())
     }
 
-    pub(in crate::service) fn forget_note(&self, request: &ForgetNote) -> Result<(String, bool), NoteError> {
+    pub(in crate::service) fn forget_note(&self, request: &ForgetNote) -> Result<String, NoteError> {
         let project = self.store.notes_project(&request.project)?.id;
-        let forgotten = self
-            .store
+        self.store
             .forget_note(&project, &request.note, request.expected_revision)?;
-        Ok((project, forgotten))
-    }
-
-    pub(in crate::service) fn restore_note(&self, request: RestoreNote) -> Result<(String, ProjectNote), NoteError> {
-        let project = self.store.notes_project(&request.project)?.id;
-        let note = &request.note;
-        if note.draft().checked().as_ref() != Ok(&note.draft()) || !crate::project::copies::valid_id(&note.id) {
-            return Err(NoteError::Refused("This is not a note that was forgotten here."));
-        }
-        let note = self.store.restore_note(&project, request)?;
-        Ok((project, note))
+        Ok(project)
     }
 }

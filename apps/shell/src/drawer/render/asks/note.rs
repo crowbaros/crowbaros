@@ -1,15 +1,38 @@
 // SPDX-License-Identifier: MIT
 use super::secret::button;
 use super::*;
+use crate::drawer::notes::Seen;
 use crate::drawer::render::notes::{Fields, fields, line};
+use std::{cell::Cell, rc::Rc};
 
+const READ_ON: &str = "Read to the end to keep it. Ctrl+Enter moves on.";
+const FADE: f32 = 12.;
 const PURPOSE: &str = "Later threads in this project can look it up. The Agent waits about 3 minutes for your answer.";
+
+fn look(seen: Rc<Cell<Seen>>) -> impl IntoElement {
+    canvas(
+        move |bounds, window, _| {
+            let shown = window.content_mask().bounds.intersect(&bounds);
+            if shown.size.height <= px(0.) {
+                return;
+            }
+            let faded = shown.bottom() + px(1.) < bounds.bottom() && shown.size.height >= px(4. * FADE);
+            let bottom = shown.bottom() - bounds.top() - px(if faded { FADE } else { 0. });
+            let now = seen.get().look(bounds.size, shown.top() - bounds.top(), bottom);
+            if seen.replace(now).all() != now.all() {
+                window.request_animation_frame();
+            }
+        },
+        |_, (), _, _| {},
+    )
+    .absolute()
+    .inset_0()
+}
 
 pub(super) fn panel(
     surface: &AgentSurface,
     panel: Stateful<Div>,
     available: Pixels,
-    scroll: ScrollHandle,
     p: Palette,
     window: &mut Window,
     cx: &mut Context<AgentSurface>,
@@ -42,27 +65,35 @@ pub(super) fn panel(
         );
     };
     let fill = style::block_fill(p);
+    let project = surface.model.read(cx).agent.state().open_thread_project();
     let parts = Fields {
         form,
         scope: "note-ask",
         fill,
-        scroll: &scroll,
+        folders: surface.project_folders(project, cx),
         shortened: false,
         pick: AgentSurface::pick_suggested_kind,
     };
+    let gap = px(if short { 6. } else { 12. });
     let body = div()
         .id("note-ask-scroll")
         .aria_description(PURPOSE)
         .w_full()
         .min_h_0()
         .overflow_y_scroll()
-        .px(pad)
-        .pb(px(4.))
-        .flex()
-        .flex_col()
-        .gap(px(if short { 6. } else { 12. }))
-        .child(line(PURPOSE, p.muted, p))
-        .children(fields(surface, &parts, p, window, cx));
+        .child(
+            div()
+                .relative()
+                .w_full()
+                .px(pad)
+                .pb(px(4.))
+                .flex()
+                .flex_col()
+                .gap(gap)
+                .child(line(PURPOSE, p.muted, p))
+                .children(fields(surface, parts, p, window, cx))
+                .child(look(Rc::clone(&form.seen))),
+        );
     let content = div()
         .w_full()
         .flex()
@@ -70,18 +101,24 @@ pub(super) fn panel(
         .min_h_0()
         .overflow_hidden()
         .when(needs_room(ask, available, p), |content| content.flex_grow(1.))
-        .child(request_details(body, scroll, false, p, None));
-    let ready = surface.reachable && form.draft(cx).checked().is_ok();
+        .child(request_details(body, form.scroll.clone(), false, p, None));
+    let read = form.seen.get().all();
+    let ready = surface.reachable && read && form.draft(cx).checked().is_ok();
     let mut actions = div()
         .occlude()
         .w_full()
         .flex_none()
         .flex()
         .flex_wrap()
+        .items_center()
         .justify_end()
         .gap(px(6.))
         .px(pad)
-        .py(px(if short { 4. } else { 8. }));
+        .py(px(if short { 4. } else { 8. }))
+        .when(!read, |actions| {
+            let more = line(READ_ON, p.muted, p).id("note-ask-more").role(Role::Status);
+            actions.child(div().flex_1().min_w(px(140.)).child(more.aria_label(READ_ON)))
+        });
     for (label, keep, enabled) in [("Don’t keep", false, surface.reachable), ("Keep note", true, ready)] {
         let id = format!("note-{}:{}", if keep { "keep" } else { "refuse" }, request.id);
         let shown = Arc::clone(ask);

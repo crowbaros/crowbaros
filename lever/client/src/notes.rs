@@ -1,11 +1,11 @@
 use crate::connection::{Connection, plain};
 use crate::ended::Ended;
-use crate::render::{refused, show_draft};
+use crate::render::refused;
 use crate::sys::local_date;
 use crowbar_protocol::lever::{
     ClientRequest, FindNotes, ForgetNote, FoundNotes, KeepNote, NoteDraft, NoteKind, ProjectNote, Reply,
 };
-use std::io::{Result, Write, stderr};
+use std::io::Result;
 
 pub(crate) const USAGE: &str = "Use notes PROJECT [--search WORDS] [--kind KIND], notes PROJECT add KIND [--source S] TEXT, notes PROJECT edit NOTE --expect REV [--kind KIND] [--source S|--no-source] [TEXT] or notes PROJECT forget NOTE --expect REV. KIND is decision, fact, question or reference.";
 
@@ -182,7 +182,10 @@ fn show(lever: &mut Connection, query: &FindNotes) -> Result<Ended> {
         return Ok(Ended::Done);
     }
     if found.notes.is_empty() {
-        eprintln!("None of the {} notes matches.", found.total);
+        match found.total {
+            1 => eprintln!("The only note does not match."),
+            total => eprintln!("None of the {total} notes matches."),
+        }
         return Ok(Ended::Done);
     }
     println!("# Notes for {}", plain(&found.name));
@@ -208,8 +211,8 @@ fn keep(lever: &mut Connection, request: KeepNote) -> Result<Ended> {
             println!("{}", markdown(&note));
             Ok(Ended::Done)
         }
-        Reply::NoteChanged { note, .. } => {
-            changed(note.as_ref());
+        Reply::NoteChanged { now, .. } => {
+            changed(now.as_ref());
             Ok(Ended::Failed)
         }
         reply => {
@@ -227,8 +230,9 @@ fn edit(lever: &mut Connection, change: &NoteEdit) -> Result<Ended> {
     let Some(found) = find(lever, &query)? else {
         return Ok(Ended::Failed);
     };
-    let Some(note) = found.notes.iter().find(|note| note.id == change.note) else {
-        changed(None);
+    let now = found.notes.iter().find(|note| note.id == change.note);
+    let Some(note) = now.filter(|note| note.revision == change.expected) else {
+        changed(now);
         return Ok(Ended::Failed);
     };
     let mut draft = note.draft();
@@ -248,6 +252,7 @@ fn edit(lever: &mut Connection, change: &NoteEdit) -> Result<Ended> {
             note: Some(change.note.clone()),
             expected_revision: Some(change.expected),
             draft,
+            ..KeepNote::default()
         },
     )
 }
@@ -258,8 +263,8 @@ fn forget(lever: &mut Connection, request: &ForgetNote) -> Result<Ended> {
             eprintln!("Forgotten. The thread it came from and a conversation that already read it keep what they say.");
             Ok(Ended::Done)
         }
-        Reply::NoteChanged { note, .. } => {
-            changed(note.as_ref());
+        Reply::NoteChanged { now, .. } => {
+            changed(now.as_ref());
             Ok(Ended::Failed)
         }
         reply => {
@@ -278,65 +283,9 @@ pub(crate) fn execute(lever: &mut Connection, command: &NoteCommand) -> Result<E
     }
 }
 
-pub(crate) struct NoteAsk {
-    draft: NoteDraft,
-}
-
-pub(crate) enum Decided {
-    Keep(NoteDraft),
-    No,
-}
-
-impl NoteAsk {
-    pub(crate) fn open(draft: Option<&NoteDraft>) -> Self {
-        let ask = Self {
-            draft: draft.cloned().unwrap_or_default(),
-        };
-        ask.prompt();
-        ask
-    }
-
-    fn prompt(&self) {
-        eprint!("Keep it [yes / no / kind KIND / text TEXT / source SOURCE / no source]: ");
-        let _ = stderr().flush();
-    }
-
-    pub(crate) fn accept(&mut self, line: &str) -> Option<Decided> {
-        let typed = line.trim();
-        let (word, value) = typed.split_once(char::is_whitespace).unwrap_or((typed, ""));
-        let value = value.trim();
-        let mut next = self.draft.clone();
-        match (word.to_ascii_lowercase().as_str(), value) {
-            ("yes", "") => return Some(Decided::Keep(next)),
-            ("no", "") => return Some(Decided::No),
-            ("no", "source") => next.source = None,
-            ("kind", kind) => match NoteKind::parse(kind) {
-                Some(kind) => next.kind = kind,
-                None => eprintln!("  Choose decision, fact, question or reference."),
-            },
-            ("text", text) => text.clone_into(&mut next.text),
-            ("source", source) => next.source = Some(source.to_owned()),
-            _ => {
-                self.prompt();
-                return None;
-            }
-        }
-        match next.checked() {
-            Ok(draft) => {
-                self.draft = draft;
-                show_draft(&self.draft);
-            }
-            Err(why) => eprintln!("  {why}"),
-        }
-        self.prompt();
-        None
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::BTreeMap;
 
     fn read(args: &[&str]) -> Option<NoteCommand> {
         parse(&args.iter().map(ToString::to_string).collect::<Vec<_>>())
@@ -385,39 +334,5 @@ mod tests {
         ] {
             assert_eq!(read(wrong), None, "{wrong:?}");
         }
-    }
-
-    #[test]
-    fn the_person_changes_a_suggestion_line_by_line_before_keeping_it() {
-        let mut ask = NoteAsk::open(Some(&NoteDraft {
-            kind: NoteKind::Fact,
-            text: "Use files".into(),
-            source: Some("plan.md".into()),
-        }));
-        for line in [
-            "kind decision",
-            "kind rule",
-            "text Use SQLite",
-            "text",
-            "source ../elsewhere",
-            "maybe",
-            "",
-        ] {
-            assert!(ask.accept(line).is_none(), "{line}");
-        }
-        let Some(Decided::Keep(kept)) = ask.accept(" YES ") else {
-            panic!("the note was not kept");
-        };
-        assert_eq!(
-            kept.fields(),
-            BTreeMap::from([
-                ("kind".into(), "decision".into()),
-                ("text".into(), "Use SQLite".into()),
-                ("source".into(), "plan.md".into()),
-            ])
-        );
-        assert!(ask.accept("no source").is_none());
-        assert!(matches!(ask.accept("yes"), Some(Decided::Keep(note)) if note.source.is_none()));
-        assert!(matches!(ask.accept("no"), Some(Decided::No)));
     }
 }

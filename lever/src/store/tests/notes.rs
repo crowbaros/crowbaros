@@ -1,5 +1,5 @@
 use super::*;
-use crowbar_protocol::lever::{MAX_NOTE_BYTES, MAX_PROJECT_NOTES, NoteDraft, NoteKind, ProjectNote, RestoreNote};
+use crowbar_protocol::lever::{MAX_NOTE_BYTES, MAX_PROJECT_NOTES, NoteDraft, NoteKind, ProjectNote};
 use proptest::prelude::*;
 
 const PROJECTS: [&str; 2] = ["p-book", "p-trip"];
@@ -34,7 +34,7 @@ enum Step {
     Add,
     Correct,
     Forget,
-    Restore,
+    Undo,
 }
 
 fn step() -> impl Strategy<Value = (Step, usize, usize, usize, Vec<usize>, bool)> {
@@ -42,7 +42,7 @@ fn step() -> impl Strategy<Value = (Step, usize, usize, usize, Vec<usize>, bool)
         3 => Just(Step::Add),
         2 => Just(Step::Correct),
         1 => Just(Step::Forget),
-        1 => Just(Step::Restore)
+        1 => Just(Step::Undo)
     ];
     (
         act,
@@ -79,10 +79,12 @@ proptest! {
                 Step::Correct if !kept.is_empty() => {
                     let at = pick % kept.len();
                     let (owner, note) = kept[at].clone();
+                    for draft in [next.clone(), note.draft()] {
+                        let stale = store.correct_note(PROJECTS[owner], &note.id, Some(note.revision + 1), draft, now);
+                        prop_assert_eq!(stale, Err(NoteError::Changed(Some(Box::new(note.clone())))));
+                    }
                     let elsewhere = store.correct_note(PROJECTS[1 - owner], &note.id, Some(note.revision), next.clone(), now);
                     prop_assert_eq!(elsewhere, Err(NoteError::Changed(None)));
-                    let stale = store.correct_note(PROJECTS[owner], &note.id, Some(note.revision + 1), next.clone(), now);
-                    prop_assert_eq!(stale, Err(NoteError::Changed(Some(Box::new(note.clone())))));
                     let saved = store.correct_note(PROJECTS[owner], &note.id, Some(note.revision), next.clone(), now).unwrap();
                     prop_assert_eq!(saved.draft(), next);
                     prop_assert_eq!((saved.created, saved.from_agent), (note.created, note.from_agent));
@@ -90,19 +92,20 @@ proptest! {
                 }
                 Step::Forget if !kept.is_empty() => {
                     let (owner, note) = kept.remove(pick % kept.len());
-                    prop_assert_eq!(store.forget_note(PROJECTS[1 - owner], &note.id, note.revision), Ok(false));
+                    let gone_already = Err(NoteError::Changed(None));
+                    prop_assert_eq!(&store.forget_note(PROJECTS[1 - owner], &note.id, note.revision), &gone_already);
                     prop_assert!(store.forget_note(PROJECTS[owner], &note.id, note.revision + 1).is_err());
-                    prop_assert_eq!(store.forget_note(PROJECTS[owner], &note.id, note.revision), Ok(true));
-                    prop_assert_eq!(store.forget_note(PROJECTS[owner], &note.id, note.revision), Ok(false));
+                    prop_assert_eq!(store.forget_note(PROJECTS[owner], &note.id, note.revision), Ok(()));
+                    prop_assert_eq!(store.forget_note(PROJECTS[owner], &note.id, note.revision), gone_already);
                     gone.push((owner, note));
                 }
-                Step::Restore if !gone.is_empty() => {
+                Step::Undo if !gone.is_empty() => {
                     let (owner, note) = gone.remove(pick % gone.len());
-                    let request = RestoreNote { project: PROJECTS[owner].into(), note: note.clone() };
-                    for _ in 0..2 {
-                        prop_assert_eq!(store.restore_note(PROJECTS[owner], request.clone()).unwrap(), note.clone());
-                    }
-                    kept.push((owner, note));
+                    let undo = || store.bring_back_note(PROJECTS[owner], note.draft(), note.from_agent, now).unwrap();
+                    let back = undo();
+                    prop_assert_eq!((back.draft(), back.from_agent), (note.draft(), note.from_agent));
+                    prop_assert_eq!(undo(), back.clone());
+                    kept.push((owner, back));
                 }
                 _ => {}
             }
@@ -202,6 +205,7 @@ fn a_source_belongs_to_the_project_and_says_when_it_is_gone() {
         "crowbar-thread://t-9#turn-1",
         "crowbar-thread://t-1#turn-2",
         "crowbar-thread://t-1#turn-1-steer-1",
+        "crowbar-thread://t-1#turn-1-reply",
         "/work/Trip/plan.md",
         "/work/Bookkeeping/plan.md",
         "/etc/hosts",
@@ -210,7 +214,12 @@ fn a_source_belongs_to_the_project_and_says_when_it_is_gone() {
             matches!(add("Elsewhere", source), Err(NoteError::Refused(_))),
             "{source}"
         );
+        let draft = draft(NoteKind::Fact, source, Some(source));
+        let back = store.bring_back_note("p-book", draft, true, 1).unwrap();
+        assert_eq!((back.text.as_str(), back.source), (source, None));
+        store.forget_note("p-book", &back.id, back.revision).unwrap();
     }
+    store.append_answer("t-1", 1, "SQLite.", 1).unwrap();
     for (source, saved) in [
         ("/work/Book/docs/plan.md", "docs/plan.md"),
         ("/work/Art/cover.png", "/work/Art/cover.png"),
@@ -249,6 +258,18 @@ fn a_source_belongs_to_the_project_and_says_when_it_is_gone() {
         .execute("UPDATE threads SET project_choices=NULL WHERE id='t-1'", [])
         .unwrap();
     assert!(!source_gone("sqlite"));
+    for (independent, taken) in [(0, false), (1, true)] {
+        store
+            .conn
+            .execute_batch(&format!(
+                "DELETE FROM thread_sides;
+                 INSERT INTO thread_sides(child,parent,parent_turn,instance,model,effort,cwd,folder_id,access,independent)
+                 VALUES('t-1','p',1,'i','m','e','/w','f','x',{independent});"
+            ))
+            .unwrap();
+        let kept = add(&format!("Side {independent}"), "crowbar-thread://t-1#turn-1");
+        assert_eq!(kept.is_ok(), taken, "{kept:?}");
+    }
     store.delete_thread("t-1", 3).unwrap();
     assert!(source_gone("sqlite"));
 }
@@ -275,16 +296,18 @@ fn the_same_note_is_kept_once_and_a_full_project_says_so() {
     store
         .add_note("p-trip", draft(NoteKind::Fact, "One more", None), false, 2)
         .unwrap();
-    assert_eq!(store.forget_note("p-book", &first.id, first.revision), Ok(true));
+    let second = found(&store, "p-book", "001", None).remove(0);
+    for (draft, same) in [(numbered(0), false), (numbered(1), true)] {
+        let corrected = store.correct_note("p-book", &second.id, Some(second.revision), draft, 2);
+        assert_eq!(corrected.as_ref() == Ok(&second), same, "{corrected:?}");
+        assert_eq!(matches!(corrected, Err(NoteError::Refused(_))), !same);
+    }
+    assert_eq!(store.forget_note("p-book", &first.id, first.revision), Ok(()));
     store
         .add_note("p-book", draft(NoteKind::Fact, "One more", None), false, 2)
         .unwrap();
-    let restore = RestoreNote {
-        project: "p-book".into(),
-        note: first,
-    };
     assert!(matches!(
-        store.restore_note("p-book", restore),
+        store.bring_back_note("p-book", first.draft(), false, 3),
         Err(NoteError::Refused(_))
     ));
 }

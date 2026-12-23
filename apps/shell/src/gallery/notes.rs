@@ -6,15 +6,12 @@ use crate::agent::types::{NotesEvent, Request, RequestState, ResumedThread, Turn
 use crate::agent::{AgentEvent, AgentIntent, ThreadAction};
 use crowbar_protocol::lever::{FoundNotes, NoteDraft, NoteKind, ProjectNote};
 
-const SCENES: [&str; 10] = [
+const SCENES: [&str; 7] = [
     "notes",
     "notes-empty",
-    "notes-search",
     "notes-forgotten",
     "note-edit",
     "note-changed",
-    "notes-unsaved",
-    "note-keep",
     "request-note",
     "request-note-long",
 ];
@@ -82,6 +79,7 @@ fn kept() -> Vec<ProjectNote> {
     ]
 }
 
+const LONG_SOURCE: &str = "https://example.org/style/printing/before-a-chapter-goes-to-the-printer/checks-for-captions-dates-street-names-and-margins?edition=third&section=checklist&for=illustrated-books-with-narrow-pages#read-the-captions-aloud";
 const CHECKLIST: &str = "Before a chapter goes to the printer:
 
 - Read the captions aloud
@@ -96,7 +94,7 @@ const CHECKLIST: &str = "Before a chapter goes to the printer:
 - Print one copy on the slow printer
 - Leave it overnight and read it again";
 
-fn thread(waiting: Option<&str>) -> ResumedThread {
+fn thread(waiting: Option<(&str, &str)>) -> ResumedThread {
     let mut first = turn(
         1,
         "How long can a caption be?",
@@ -112,14 +110,14 @@ fn thread(waiting: Option<&str>) -> ResumedThread {
         },
         (90, 30),
     );
-    if let Some(text) = waiting {
+    if let Some((text, source)) = waiting {
         first.requests = vec![Request {
             secret: None,
             choice: None,
             note: Some(Box::new(NoteDraft {
                 kind: NoteKind::Decision,
                 text: text.into(),
-                source: Some("crowbar-thread://t-notes#turn-1".into()),
+                source: Some(source.into()),
             })),
             id: "r1".into(),
             act: None,
@@ -144,22 +142,22 @@ pub(super) fn scene(name: &str) -> Option<Scene> {
     }
     let act = |action| Then::Intent(AgentIntent::Action(ThreadAction::Note(action)));
     let event = |event| Then::Event(Box::new(AgentEvent::Notes(event)));
-    let found = |search: Option<&str>, notes: Vec<ProjectNote>| {
+    let found = |notes: Vec<ProjectNote>| {
         event(NotesEvent::Found(FoundNotes {
             project: PROJECT.into(),
             name: "Manuscript".into(),
-            search: search.map(str::to_owned),
-            kind: None,
-            total: if name == "notes-empty" { 0 } else { kept().len() },
+            total: notes.len(),
             notes,
+            ..FoundNotes::default()
         }))
     };
     let mut events = project_list(false);
     let asked = match name {
-        "request-note" => {
-            Some("Keep captions to one sentence. The printer cuts anything past two lines on the narrow pages.")
-        }
-        "request-note-long" => Some(CHECKLIST),
+        "request-note" => Some((
+            "Keep captions to one sentence. The printer cuts anything past two lines on the narrow pages.",
+            "crowbar-thread://t-notes#turn-1",
+        )),
+        "request-note-long" => Some((CHECKLIST, LONG_SOURCE)),
         _ => None,
     };
     events[0] = connected(Some(thread(asked)));
@@ -174,17 +172,9 @@ pub(super) fn scene(name: &str) -> Option<Scene> {
     let open = || act(NoteAction::Open(PROJECT.into()));
     let edit = || act(NoteAction::Edit("n-captions".into()));
     let then = match name {
-        "notes-empty" => vec![open(), found(None, Vec::new())],
-        "notes-search" => vec![
-            open(),
-            found(None, kept()),
-            act(NoteAction::Search("printer page".into())),
-            found(Some("printer page"), kept().into_iter().take(1).collect()),
-            edit(),
-            act(NoteAction::Cancel),
-        ],
-        "notes-forgotten" => vec![open(), found(None, kept()), act(NoteAction::Forget("n-map".into()))],
-        "note-edit" => vec![open(), found(None, kept()), edit()],
+        "notes-empty" => vec![open(), found(Vec::new())],
+        "notes-forgotten" => vec![open(), found(kept()), act(NoteAction::Forget("n-map".into()))],
+        "note-edit" => vec![open(), found(kept()), edit()],
         "note-changed" => {
             let mut now = kept().remove(0);
             now.kind = NoteKind::Fact;
@@ -192,43 +182,18 @@ pub(super) fn scene(name: &str) -> Option<Scene> {
             now.revision = 2;
             vec![
                 open(),
-                found(None, kept()),
+                found(kept()),
                 edit(),
                 act(NoteAction::Save),
                 event(NotesEvent::Changed {
                     project: PROJECT.into(),
-                    note: Some(now),
+                    note: now.id.clone(),
+                    now: Some(now),
                 }),
             ]
         }
-        "notes-unsaved" => {
-            let mut then = Vec::new();
-            for text in ["Bind it in blue.", "Ask for thicker paper."] {
-                then.extend([
-                    act(NoteAction::KeepText {
-                        text: text.into(),
-                        source: None,
-                    }),
-                    act(NoteAction::Typed(NoteDraft {
-                        kind: NoteKind::Fact,
-                        text: text.into(),
-                        source: None,
-                    })),
-                    Then::Intent(AgentIntent::Action(ThreadAction::CancelMakeProject)),
-                ]);
-            }
-            then.extend([open(), found(None, kept()), act(NoteAction::Cancel)]);
-            then
-        }
-        "note-keep" => vec![act(NoteAction::KeepMessage {
-            thread: "t-notes".into(),
-            point: crowbar_protocol::lever::ForkPoint {
-                turn: 1,
-                message: crowbar_protocol::lever::ForkMessage::Reply,
-            },
-        })],
         "request-note" | "request-note-long" => Vec::new(),
-        _ => vec![open(), found(None, kept())],
+        _ => vec![open(), found(kept())],
     };
     Some(Scene { events, then })
 }

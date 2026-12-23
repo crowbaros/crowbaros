@@ -423,7 +423,7 @@ pub(crate) enum NoteError {
 pub(crate) struct NotesProject {
     pub id: String,
     pub name: String,
-    pub archived: bool,
+    pub removed: bool,
 }
 
 pub(crate) struct WaitedTurn {

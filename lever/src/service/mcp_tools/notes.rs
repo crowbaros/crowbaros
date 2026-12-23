@@ -5,7 +5,7 @@ use super::super::wire::{error_outcome, error_outcome_for_request, notes_changed
 use super::{Broadcast, Confirmation, Log, McpCall, PeerReply, RequestOutcome, Service, mcp, mcp_result};
 use crate::mcp::notes::{KEEP_NOTE_WAIT, parse_search, parse_suggestion};
 use crate::store::{NewRequest, NoteError, RequestRecord};
-use crowbar_protocol::lever::{ErrorCode, ForkMessage, ForkPoint, NoteDraft, RequestState, message_link};
+use crowbar_protocol::lever::{ErrorCode, ForkMessage, ForkPoint, NoteDraft, Reply, RequestState, message_link};
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -197,10 +197,14 @@ impl Service {
             Err(NoteError::Refused(message)) => return refuse(ErrorCode::InvalidAnswer, message),
             Err(NoteError::Storage(_) | NoteError::Changed(_)) => return refuse(ErrorCode::StorageError, UNSAVED),
         };
+        let reply = Reply::NoteKept {
+            project: project.clone(),
+            note: note.clone(),
+        };
         let mut broadcasts = self.finish_note(peer, request, Ending::Kept(kept(&note.draft())), log);
         broadcasts.push(notes_changed(project));
         RequestOutcome {
-            reply: Some(ok_reply()),
+            reply: Some(reply.into()),
             broadcasts,
             subscribe: None,
         }

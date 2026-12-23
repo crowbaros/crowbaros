@@ -342,10 +342,11 @@ impl AgentSurface {
         request: &agent::Request,
         p: Palette,
     ) -> Stateful<Div> {
+        let mut status = secret::status(request, &agent::request_view(&turn.state, request));
         if controller.project.note_drafts.kept_from(&request.id) {
-            return secret::receipt_saying(request, "Not kept. Your version is in Notes.".into(), p);
+            status.push_str(". Your version is in Notes.");
         }
-        secret::receipt(request, &agent::request_view(&turn.state, request), p)
+        secret::receipt_saying(request, status, p)
     }
 
     pub(super) fn request_card(
@@ -1264,7 +1265,7 @@ impl AgentSurface {
                         .when(chrome::tiny_display(window, p), gpui::Styled::py_0);
                     let panel = decision(interactive).child(header);
                     if request.suggests_note() {
-                        return note::panel(self, panel, available, scroll, p, window, cx);
+                        return note::panel(self, panel, available, p, window, cx);
                     }
                     return self.thread_choice_panel(panel, available, scroll, p, window, cx);
                 }

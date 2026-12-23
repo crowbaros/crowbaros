@@ -7,54 +7,84 @@ use crate::theme::Palette;
 use crowbar_protocol::lever::{
     ForkMessage, ForkPoint, MAX_NOTE_BYTES, MAX_NOTE_SOURCE_BYTES, NoteDraft, NoteKind, NoteSource, ThreadSummary,
 };
-use crowbar_ui::{TextInput, TextInputEvent};
 use gpui::{prelude::*, *};
 use std::{cell::Cell, rc::Rc};
+
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Seen {
+    size: Size<Pixels>,
+    bottom: Pixels,
+    to: Pixels,
+    all: bool,
+}
+
+impl Seen {
+    pub(super) fn all(self) -> bool {
+        self.all
+    }
+
+    pub(super) fn look(mut self, size: Size<Pixels>, top: Pixels, bottom: Pixels) -> Self {
+        if self.size.width != size.width {
+            self = Self::default();
+        } else if self.size.height != size.height {
+            self.to = self.to.min(self.bottom);
+        }
+        self.size = size;
+        self.bottom = bottom;
+        if top <= self.to {
+            self.to = self.to.max(bottom);
+        }
+        self.all |= self.to + px(0.5) >= size.height;
+        self
+    }
+}
+
+pub(super) enum Pressed {
+    Keep,
+    NewLine,
+}
 
 pub(super) struct NoteForm {
     pub(super) kind: NoteKind,
     pub(super) text: Entity<Composer>,
-    pub(super) source: Entity<TextInput>,
+    pub(super) source: Entity<Composer>,
     pub(super) placed: Rc<Cell<Option<(usize, Pixels)>>>,
     pub(super) now: ScrollHandle,
-    _text_changed: Subscription,
-    _source_changed: Subscription,
+    pub(super) scroll: ScrollHandle,
+    pub(super) seen: Rc<Cell<Seen>>,
+    _changed: [Subscription; 2],
 }
 
 impl NoteForm {
     pub(super) fn new(
         palette: Palette,
+        scroll: ScrollHandle,
         changed: impl Fn(&mut AgentSurface, &mut Context<AgentSurface>) + Copy + 'static,
         cx: &mut Context<AgentSurface>,
     ) -> Self {
-        let text = cx.new(|cx| {
-            let mut field = Composer::for_note("What should later threads know?", MAX_NOTE_BYTES, cx);
-            field.palette = palette;
-            field
-        });
-        let source = cx.new(|cx| {
-            let field = TextInput::new("Link or file path", MAX_NOTE_SOURCE_BYTES, cx)
-                .with_aria_label("Source")
-                .with_submit_cancel_keys(false);
-            super::PROJECT_NAME_FIELD.fit(field, palette.to_ui_palette())
-        });
+        let mut field = |label, placeholder, max| {
+            cx.new(|cx| {
+                let mut field = Composer::for_note(label, placeholder, max, scroll.clone(), cx);
+                field.palette = palette;
+                field
+            })
+        };
+        let text = field("Note", "What should later threads know?", MAX_NOTE_BYTES);
+        let source = field("Source", "Link or file path", MAX_NOTE_SOURCE_BYTES);
         Self {
             kind: NoteKind::default(),
-            _text_changed: cx.observe(&text, move |this, _, cx| changed(this, cx)),
-            _source_changed: cx.subscribe(&source, move |this, _, event, cx| {
-                if *event == TextInputEvent::Changed {
-                    changed(this, cx);
-                }
-            }),
+            _changed: [&text, &source].map(|field| cx.observe(field, move |this, _, cx| changed(this, cx))),
             text,
             source,
             placed: Rc::default(),
             now: ScrollHandle::new(),
+            scroll,
+            seen: Rc::default(),
         }
     }
 
     pub(super) fn suggested(palette: Palette, draft: &NoteDraft, cx: &mut Context<AgentSurface>) -> Self {
-        let mut form = Self::new(palette, AgentSurface::suggestion_typed, cx);
+        let mut form = Self::new(palette, ScrollHandle::new(), AgentSurface::suggestion_typed, cx);
         form.fill(draft, cx);
         form
     }
@@ -73,18 +103,49 @@ impl NoteForm {
         NoteDraft {
             kind: self.kind,
             text: self.text.read(cx).text(),
-            source: (!source.is_empty()).then(|| source.to_owned()),
+            source: (!source.is_empty()).then_some(source),
         }
     }
 
     pub(super) fn set_palette(&self, palette: Palette, cx: &mut App) {
-        self.text.update(cx, |field, _| field.palette = palette);
-        self.source
-            .update(cx, |field, _| field.set_palette(palette.to_ui_palette()));
+        for field in [&self.text, &self.source] {
+            field.update(cx, |field, _| field.palette = palette);
+        }
     }
 
-    fn takes_enter(&self, window: &Window, cx: &App) -> bool {
+    fn writing(&self, window: &Window, cx: &App) -> bool {
         self.text.focus_handle(cx).is_focused(window)
+    }
+
+    fn holds_keyboard(&self, window: &Window, cx: &App) -> bool {
+        self.writing(window, cx) || self.source.focus_handle(cx).is_focused(window)
+    }
+
+    fn pressed(&self, event: &KeyDownEvent, window: &Window, cx: &App) -> Option<Pressed> {
+        let composing = [&self.text, &self.source]
+            .iter()
+            .any(|field| field.read(cx).is_composing());
+        let Keystroke { key, modifiers, .. } = &event.keystroke;
+        if key != "enter" || composing {
+            return None;
+        }
+        if *modifiers == Modifiers::control() {
+            return (!event.is_held).then_some(Pressed::Keep);
+        }
+        if modifiers.modified() || !self.holds_keyboard(window, cx) {
+            return None;
+        }
+        if self.writing(window, cx) {
+            return Some(Pressed::NewLine);
+        }
+        (!event.is_held).then_some(Pressed::Keep)
+    }
+
+    fn read_on(&self) {
+        let height = self.scroll.bounds().size.height;
+        let page = (height - px(36.)).max(height / 2.);
+        let y = (self.scroll.offset().y - page).max(-self.scroll.max_offset().y);
+        self.scroll.set_offset(point(px(0.), y));
     }
 }
 
@@ -104,18 +165,6 @@ pub(super) fn source_name(source: &str, threads: &[ThreadSummary]) -> String {
         }
         _ => source.to_owned(),
     }
-}
-
-fn plain_enter(event: &KeyDownEvent) -> bool {
-    event.keystroke.key == "enter" && !event.keystroke.modifiers.modified()
-}
-
-fn confirms(event: &KeyDownEvent) -> bool {
-    let modifiers = &event.keystroke.modifiers;
-    event.keystroke.key == "enter"
-        && modifiers.control
-        && !(modifiers.shift || modifiers.alt || modifiers.platform)
-        && !event.is_held
 }
 
 impl AgentSurface {
@@ -147,26 +196,33 @@ impl AgentSurface {
     }
 
     pub(super) fn notes_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let editing = self.editing_note(cx);
+        let key = event.keystroke.key.as_str();
         let plain = !event.keystroke.modifiers.modified();
-        match event.keystroke.key.as_str() {
-            "enter" if editing && confirms(event) => self.note(NoteAction::Save, window, cx),
-            "enter" if editing && plain_enter(event) && self.note_form().takes_enter(window, cx) => {
-                let field = self.note_form().text.clone();
-                field.update(cx, Composer::insert_newline);
+        if plain && matches!(key, "pageup" | "pagedown") {
+            return self.scroll_notes(key, cx);
+        }
+        if self.editing_note(cx) {
+            match self.note_form().pressed(event, window, cx) {
+                Some(Pressed::Keep) => self.note(NoteAction::Save, window, cx),
+                Some(Pressed::NewLine) => {
+                    let field = self.note_form().text.clone();
+                    field.update(cx, Composer::insert_newline);
+                }
+                None => return false,
             }
-            "enter" if editing && plain && !event.is_held => self.note(NoteAction::Save, window, cx),
-            "pageup" | "pagedown" if plain => return self.scroll_notes(&event.keystroke.key, cx),
-            "up" | "down" if !editing && plain => {
-                let up = event.keystroke.key == "up";
-                self.note(NoteAction::Step { up }, window, cx);
-            }
-            "enter" if !editing && plain && !event.is_held => {
+            return true;
+        }
+        if self.project_search.read(cx).is_composing() {
+            return false;
+        }
+        match key {
+            "up" | "down" if plain => self.note(NoteAction::Step { up: key == "up" }, window, cx),
+            "enter" if plain && !event.is_held => {
                 if let Some(id) = self.selected_note(cx) {
                     self.note(NoteAction::Edit(id), window, cx);
                 }
             }
-            "z" if !editing && event.keystroke.modifiers == Modifiers::control() && !event.is_held => {
+            "z" if event.keystroke.modifiers == Modifiers::control() && !event.is_held => {
                 self.note(NoteAction::Undo, window, cx);
             }
             _ => return false,
@@ -175,13 +231,13 @@ impl AgentSurface {
     }
 
     pub(super) fn dismiss_note(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.editing_note(cx) && self.note_form().takes_enter(window, cx) {
+        if self.editing_note(cx) && self.note_form().holds_keyboard(window, cx) {
             self.project_back(window, cx);
             return true;
         }
         let suggested = self.decision_focus().and_then(|focus| {
             let form = focus.note.as_ref()?;
-            form.takes_enter(window, cx).then(|| focus.shown.clone())
+            form.holds_keyboard(window, cx).then(|| focus.shown.clone())
         });
         let Some(shown) = suggested else {
             return false;
@@ -211,7 +267,7 @@ impl AgentSurface {
                 self.open_thread_link(thread.to_owned(), Some(point), window, cx);
             }
             Some(NoteSource::Web(url)) => self.open_web_link(url.to_owned(), cx),
-            Some(NoteSource::File(path)) => self.open_note_file(project, path, window, cx),
+            Some(NoteSource::File(path)) => self.open_note_file(project, path, cx),
             None => {}
         }
     }
@@ -234,6 +290,11 @@ impl AgentSurface {
         }
         let Some(form) = &focus.note else { return };
         let note = if keep {
+            if !form.seen.get().all() {
+                form.read_on();
+                cx.notify();
+                return;
+            }
             let Ok(draft) = form.draft(cx).checked() else { return };
             Some(draft)
         } else {
@@ -259,19 +320,84 @@ impl AgentSurface {
         if !focus.panel.contains_focused(window, cx) {
             return false;
         }
-        let writing = form.takes_enter(window, cx);
-        let naming = form.source.focus_handle(cx).is_focused(window) && !form.source.read(cx).is_composing();
         let shown = focus.shown.clone();
-        if confirms(event) || naming && plain_enter(event) && !event.is_held {
-            self.answer_suggested_note(&shown, true, window, cx);
-        } else if writing && plain_enter(event) {
-            let field = form.text.clone();
-            field.update(cx, Composer::insert_newline);
-        } else if event.keystroke.key == "escape" && !event.keystroke.modifiers.modified() && !event.is_held {
-            self.answer_suggested_note(&shown, false, window, cx);
-        } else {
-            return false;
+        match form.pressed(event, window, cx) {
+            Some(Pressed::Keep) => self.answer_suggested_note(&shown, true, window, cx),
+            Some(Pressed::NewLine) => {
+                let field = form.text.clone();
+                field.update(cx, Composer::insert_newline);
+            }
+            None if event.keystroke.key == "escape" && !event.keystroke.modifiers.modified() && !event.is_held => {
+                self.answer_suggested_note(&shown, false, window, cx);
+            }
+            None => return false,
         }
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Seen;
+    use gpui::{px, size};
+    use proptest::prelude::*;
+
+    #[derive(Clone, Copy, Debug)]
+    enum Step {
+        Scroll(usize),
+        Edit { from: usize, less: usize, more: usize },
+        Resize { view: usize, reflow: Option<usize> },
+    }
+
+    fn step() -> impl Strategy<Value = Step> {
+        prop_oneof![
+            4 => (0..200_usize).prop_map(Step::Scroll),
+            2 => (0..60_usize, 0..40_usize, 0..40_usize)
+                .prop_map(|(from, less, more)| Step::Edit { from, less, more }),
+            1 => (5..60_usize, prop::option::of(1..200_usize))
+                .prop_map(|(view, reflow)| Step::Resize { view, reflow }),
+        ]
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(2000))]
+        #[test]
+        fn a_note_counts_as_seen_only_when_every_line_of_it_was_in_view(
+            lines in 1..200_usize,
+            steps in prop::collection::vec(step(), 0..40),
+        ) {
+            let mut seen = Seen::default();
+            let (mut unseen, mut view, mut top, mut width) = (vec![true; lines], 30, 0, 100.);
+            for step in std::iter::once(Step::Scroll(0)).chain(steps) {
+                match step {
+                    Step::Scroll(to) => top = to,
+                    Step::Edit { from, less, more } => {
+                        let from = (top + from % view).min(unseen.len());
+                        let to = (from + less).min(top + view).min(unseen.len()).max(from);
+                        unseen.splice(from..to, vec![false; more]);
+                        if unseen.is_empty() {
+                            unseen.push(false);
+                        }
+                    }
+                    Step::Resize { view: tall, reflow } => {
+                        view = tall;
+                        if let Some(lines) = reflow {
+                            width += 1.;
+                            unseen = vec![true; lines];
+                        }
+                    }
+                }
+                top = top.min(unseen.len().saturating_sub(view));
+                let bottom = (top + view).min(unseen.len());
+                unseen[top..bottom].fill(false);
+                seen = seen.look(size(px(width), px(unseen.len() as f32)), px(top as f32), px(bottom as f32));
+                prop_assert!(!seen.all() || !unseen.contains(&true), "{:?}", seen);
+            }
+            for top in (0..unseen.len()).step_by(view) {
+                let bottom = (top + view).min(unseen.len());
+                seen = seen.look(size(px(width), px(unseen.len() as f32)), px(top as f32), px(bottom as f32));
+            }
+            prop_assert!(seen.all());
+        }
     }
 }
