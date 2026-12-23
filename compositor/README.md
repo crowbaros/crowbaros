@@ -1358,13 +1358,24 @@ the inhibitor. There is no command-line action for this request.
   a console, or over SSH while the desktop runs. Where `--thread-cgroups`
   names the control group of Lever's threads (`/crowbar-lever/threads` in
   Base, as `/proc/<pid>/cgroup` names it), Fulcrum reads the control group of
-  each peer, by the process ID the kernel reports, when it connects, and holds
-  a peer in `<that group>/<thread ID>` to that thread's rules. A peer whose
-  control group cannot be read is held to a thread's rules too. As with the
-  root helper, this tells the Agent's mistakes from the person's acts and is
-  no wall: a thread's process runs as the person and could move itself out of
-  its group, and where Lever could not place a thread in a group of its own,
-  its processes count as the person's here.
+  each peer, by the process ID the kernel reports, when it connects. A peer in
+  `<that group>/<thread ID>` is held to that thread's rules. A peer anywhere
+  else in Lever's control group, the one that holds the threads'
+  (`/crowbar-lever` in Base), is held to a thread's rules as
+  `(unattributed)`, Lever's own group included, and so is one whose group
+  cannot be read or understood. Every other peer is the person. With no
+  `--thread-cgroups`, every peer is.
+
+  As with the root helper, this tells the Agent's mistakes from the person's
+  acts and is no wall. Lever's groups belong to the person's account, so a
+  thread's process can move between them and pass for another thread or for
+  none, but not for the person: the kernel lets that account move no process
+  out of `/crowbar-lever`. It can still have a program outside act for it, as
+  Base's launcher service starts any app it is asked to. And where Base could
+  not give Lever its control group, Lever and its threads run outside it and
+  count as the person here. Where the kernel has version 1 control groups
+  alone, no caller's group can be understood, and every caller is held to a
+  thread's rules.
 
 No app and not the shell is offered the global, and Lever's manager
 connection is not. The shell arranges windows over [its control
@@ -1414,8 +1425,8 @@ answer a close with a window of its own that takes the keyboard. It is never
 launcher, the Agent's surface, or an ask holds the keyboard, the window the
 keys go back to when it lets go counts as having it. A request that leaves
 the keyboard where it is goes ahead. The person's own call, on the person's
-actions socket from outside every thread's control group, is their own hand
-and is never refused for typing.
+actions socket from outside Lever's control group, is their own hand and is
+never refused for typing.
 
 **An app a thread starts.** `crowbar apps start` called by a thread runs the
 app on the thread's own socket, so its windows open in the thread's Agent's
@@ -1542,7 +1553,7 @@ ID (`--apps-uid`).
 come together) adds [the root helper's ask socket](#the-root-helpers-ask-socket).
 `--person-actions-socket PATH` adds the person's actions socket, from the
 person's user ID, and `--thread-cgroups PATH` says where Lever's threads'
-control groups are ([the actions on windows and
+control groups are, inside Lever's own ([the actions on windows and
 workspaces](#the-actions-on-windows-and-workspaces)).
 
 For development, a build with the nested feature runs in a window on the
