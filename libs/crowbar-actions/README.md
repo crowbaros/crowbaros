@@ -2365,6 +2365,10 @@ crowbar theme create "Sea Mist copy" --from sea-mist
   `--study natural|muted|vivid|monochrome` and `--accent '#rrggbb'`.
   A supplied accent wins over extraction. The same sample, study,
   variant and color choices give the same palette offline.
+- Both also take [exact role colors](#inspect-and-edit-the-palette). Repeat
+  `--color ROLE=#rrggbb` to set several in one revision. The answer
+  includes a [`contrast` report](#inspect-and-edit-the-palette) for the
+  saved tone.
 - `theme save ID` puts an independent copy in the personal catalog.
   The selected wallpaper comes first. The draft stays editable at its
   existing revision. Omit `--name` to use the draft's name. Choose
@@ -2623,7 +2627,7 @@ committing it. The query reads the draft manifest without opening artwork.
 Use a page offset only for the ordinary list.
 
 ```sh
-crowbar theme create "Lagoon"
+crowbar theme create "Lagoon" --color 'canvas=#0c161c' --color 'text=#e8f1f2'
 crowbar theme edit lagoon --expected-revision 1 --color 'accent=#ffbb44'
 crowbar theme edit lagoon --expected-revision 2 --lock-color keyword
 crowbar theme edit lagoon --expected-revision 3 --companion
@@ -2638,12 +2642,27 @@ and sample changes and before wallpaper generation. `--accent` chooses
 the study sample. `--color ROLE=#rrggbb` sets an exact color in the
 current tone. Use the role keys returned by
 the report, including `on-accent`, `elevated` and `ansi0` through `ansi15`.
+Repeat it for up to all 36 roles, in any order. They are saved as one
+revision or not at all. An unknown or repeated role, a bad color or a
+locked role refuses the whole edit and names that role. `theme create`
+takes the same flag and sets the colors after its source and other choices.
 `--lock-color ROLE` holds the current value in every tone. Unlock it
 before setting or relinking it. `--relink ROLE` removes that tone's
 custom value. `--companion` generates or switches to the linked tone.
 Starting from the third tone replaces the pair and retains per-tone
 choices. `--correct` applies the proposed correction for the current
 tone, keeping locks and every passing pair intact.
+
+The JSON `colors` argument of `theme create` and `theme edit` is a list,
+such as `[{"role":"canvas","value":"#0c161c"},{"role":"text","value":"#e8f1f2"}]`.
+An edit takes `colors` or `color`. The other operations stay separate, so
+the order of a list never matters.
+
+Both actions return the draft summary with a `contrast` report for its
+current tone. `pairs` lists each pair below target by its `foreground` and
+`background` roles, with the `ratio`, rounded down, and the `minimum`.
+`selected` marks a pair measured over a selected row. `failing` counts the
+pairs and `remaining` counts those that `correct` would leave.
 
 The JSON `color` argument accepts `{"action":"set","role":"accent","value":"#ffbb44"}`,
 `{"action":"lock","role":"accent"}`, the analogous `unlock` and `relink`

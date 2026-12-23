@@ -95,9 +95,9 @@ pub(crate) fn action_help(id: ActionId) -> String {
         ),
         ActionId::ThemeCreate | ActionId::ThemeEdit => {
             let arguments = if id == ActionId::ThemeCreate {
-                "<name> [--from <theme-id> | --image <path> | --import omarchy <folder-or-colors.toml>\n        | --import omarchy https://github.com/OWNER/REPO[/tree/REF]\n        | --import base16 <scheme.yaml> | --import base24 <scheme.yaml>\n        | --import ghostty <theme-file>]"
+                "<name> [--from <theme-id> | --image <path> | --import omarchy <folder-or-colors.toml>\n        | --import omarchy https://github.com/OWNER/REPO[/tree/REF]\n        | --import base16 <scheme.yaml> | --import base24 <scheme.yaml>\n        | --import ghostty <theme-file>]\n       [--color <role>=#rrggbb]..."
             } else {
-                "<draft-id> --expected-revision <number> [--name <name>]\n       [--image <path> | --add <path> | --select <index> | --remove <index>\n        | --generate gradient|geometry|contours|landscape|grain|waves|patterns --seed <0..4294967295>\n          [--composition left|center|right] [--contrast low|medium|high]\n          [--complexity low|medium|high] [--replace <index> [--recolor]]]\n       [--color <role>=#rrggbb | --lock-color <role> | --unlock-color <role>\n        | --relink <role> | --companion | --correct]"
+                "<draft-id> --expected-revision <number> [--name <name>]\n       [--image <path> | --add <path> | --select <index> | --remove <index>\n        | --generate gradient|geometry|contours|landscape|grain|waves|patterns --seed <0..4294967295>\n          [--composition left|center|right] [--contrast low|medium|high]\n          [--complexity low|medium|high] [--replace <index> [--recolor]]]\n       [--color <role>=#rrggbb... | --lock-color <role> | --unlock-color <role>\n        | --relink <role> | --companion | --correct]"
             };
             format!(
                 "Usage: crowbar theme {} {arguments}\n       [--variant dark|light|warm-paper] [--study natural|muted|vivid|monochrome]\n       [--accent '#rrggbb'] [--json]\n       crowbar theme {} --input <json|-> [--json]\n\n{}\n\nUse absolute paths in JSON input. Command arguments may use relative paths.\n",
