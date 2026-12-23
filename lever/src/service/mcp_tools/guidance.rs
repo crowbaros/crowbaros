@@ -1,6 +1,7 @@
 use super::super::Service;
 use super::super::wire::{RequestOutcome, error_outcome};
 use crate::guidance::{Harness, Inspection, Started, no_channel};
+use crate::harness::{GuidanceFiles, InstructionChannel};
 use crate::mcp;
 use crowbar_protocol::lever::{ErrorCode, GuidanceTarget, HarnessInstanceConfig, ThreadCapabilities};
 use serde_json::Value;
@@ -26,7 +27,7 @@ impl Service {
             id: instance.id.clone(),
             name: instance.name.clone(),
             context: self.definition_context(&instance.id, project),
-            withheld: (!spec.takes_instructions).then(|| no_channel(&instance.name)),
+            withheld: (spec.instructions == InstructionChannel::Missing).then(|| no_channel(&instance.name)),
             reads: spec.guidance_files,
         }
     }
@@ -80,7 +81,7 @@ impl Service {
         let harness = instance.as_ref().map(|instance| {
             let mut harness = self.guided_harness(instance, project);
             if restricted {
-                harness.reads = &[];
+                harness.reads = GuidanceFiles::NONE;
             }
             if follows_brief {
                 harness.withheld = Some(FOLLOWS_BRIEF.into());

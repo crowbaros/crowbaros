@@ -20,9 +20,9 @@ mod tests;
 
 use crate::actions::ActionPermission;
 use crate::harness::{
-    Departing, EffortSelector, EffortTarget, FirstTitleTiming, GivenInstructions, Harness, HarnessCapabilities,
-    HarnessCommand, HarnessConfig, HarnessEvent, HarnessKindSpec, HarnessLaunchOptions, HarnessSpawnError,
-    ModelCatalog, TurnOutcome,
+    Departing, EffortSelector, EffortTarget, FirstTitleTiming, GivenInstructions, GuidanceFiles, Harness,
+    HarnessCapabilities, HarnessCommand, HarnessConfig, HarnessEvent, HarnessKindSpec, HarnessLaunchOptions,
+    HarnessSpawnError, InstructionChannel, ModelCatalog, TurnOutcome,
 };
 use crate::mcp::McpServerSpec;
 use crate::sys::normalize_lexical;
@@ -198,8 +198,11 @@ pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
     spawn: spawn_claude,
     sweep_at_start: Some(transport::sweep_stale_mcp_configs),
     skills_dir: claude_skills_dir,
-    takes_instructions: true,
-    guidance_files: &[&["CLAUDE.md"], &[".claude/CLAUDE.md"], &["CLAUDE.local.md"]],
+    instructions: InstructionChannel::EachStart,
+    guidance_files: GuidanceFiles {
+        names: &[&["CLAUDE.md"], &[".claude/CLAUDE.md"], &["CLAUDE.local.md"]],
+        within_repository: false,
+    },
     continuation_key: claude_continuation_key,
     known_modes: &format::CLAUDE_MODES,
     models_follow_cwd: false,

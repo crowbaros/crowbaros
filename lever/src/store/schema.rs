@@ -919,10 +919,12 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
     migration
         .execute_batch(
             "CREATE TABLE IF NOT EXISTS session_instructions (
-                 thread_id TEXT PRIMARY KEY NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+                 thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+                 turn_number INTEGER NOT NULL,
                  session TEXT NOT NULL,
                  digest TEXT NOT NULL,
-                 given TEXT NOT NULL
+                 given TEXT NOT NULL,
+                 PRIMARY KEY (thread_id, turn_number)
              );
              CREATE INDEX IF NOT EXISTS instructions_by_session ON session_instructions(session);",
         )

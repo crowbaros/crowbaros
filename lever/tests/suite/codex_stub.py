@@ -117,9 +117,9 @@ def told(session):
     return home / f"told-{session}.json"
 
 
-def instruct(session, texts):
+def instruct(session, items):
     if (home / "record-instructions").exists():
-        told(session).write_text(json.dumps(texts))
+        told(session).write_text(json.dumps(items))
 
 
 def discuss_draft():
@@ -499,9 +499,10 @@ for line in sys.stdin:
             turn = 0
         cwd = params["cwd"]
         if method == "thread/start":
-            instruct(sid, [text for text in [params.get("developerInstructions")] if text])
+            instruct(sid, [[0, text] for text in [params.get("developerInstructions")] if text])
         elif method == "thread/fork" and told(params["threadId"]).exists():
-            instruct(sid, json.loads(told(params["threadId"]).read_text()))
+            items = json.loads(told(params["threadId"]).read_text())
+            instruct(sid, [item for item in items if item[0] < int(params["lastTurnId"])])
         assert params["runtimeWorkspaceRoots"] == [cwd]
         sandbox = {"read-only": {"type": "readOnly", "networkAccess": False},
                    "workspace-write": {"type": "workspaceWrite", "networkAccess": False},
@@ -627,7 +628,7 @@ for line in sys.stdin:
             continue
         [item] = params["items"]
         assert item["type"] == "message" and item["role"] == "developer"
-        instruct(sid, [*json.loads(told(sid).read_text()), item["content"][0]["text"]])
+        instruct(sid, [*json.loads(told(sid).read_text()), [turn, item["content"][0]["text"]]])
     elif method == "turn/start":
         assert params["cwd"] == cwd and params["runtimeWorkspaceRoots"] == [cwd]
         policy = params["sandboxPolicy"]["type"]

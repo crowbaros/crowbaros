@@ -401,8 +401,8 @@ impl<'a> Recorded<'a> {
             .max_by_key(|folder| folder.components().count())
     }
 
-    pub(super) fn session_instructions(&self, session: &str) -> Option<String> {
-        self.store.session_instructions(session).ok().flatten()
+    pub(super) fn session_instructions(&self, session: &str, through: Option<u64>) -> Option<String> {
+        self.store.session_instructions(session, through).ok().flatten()
     }
 
     pub(super) fn started_instructions(
@@ -1410,11 +1410,13 @@ impl<'a> Recorder<'a> {
     pub(super) fn save_session_instructions(
         &self,
         thread: &str,
+        turn: u64,
         session: &str,
         digest: &str,
         given: &crowbar_protocol::lever::SessionInstructions,
     ) -> Result<(), String> {
-        self.store.save_session_instructions(thread, session, digest, given)
+        self.store
+            .save_session_instructions(thread, turn, session, digest, given)
     }
 
     pub(super) fn take_recorded_recoveries(&mut self) -> BTreeSet<String> {

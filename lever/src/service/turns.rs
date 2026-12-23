@@ -22,7 +22,7 @@ use crowbar_protocol::lever::{
     ActState, ChangeSummary, CompactionState, ErrorCode, Event as WireEvent, HarnessKind, RequestState, ShareAudit,
     ShareRequestState, SubagentState, TaskSummary, TurnDelegate, TurnOrigin, TurnState,
 };
-pub(super) use instructions::SessionStart;
+pub(super) use instructions::{Given, SessionStart};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque, hash_map};
 use std::time::{Duration, Instant};
 
@@ -2286,8 +2286,11 @@ impl Service {
             let thread_key = HarnessKey::Thread(thread_id.to_string());
             self.park_and_clear_pending_fork_discards(&thread_key);
             let fork = self.native_fork_for_turn(thread_id, turn, &slot_instance, effective_existing);
-            let continued = fork.as_ref().map(|fork| fork.session.as_str()).or(effective_existing);
-            self.give_instructions(thread_id, continued);
+            let continued = match &fork {
+                Some(fork) => Some((fork.session.as_str(), Some(fork.turns.len() as u64))),
+                None => effective_existing.map(|session| (session, None)),
+            };
+            self.give_instructions(thread_id, turn, continued);
             let (tool_ids, sub_ids) = self.recorded().harness_ids(thread_id);
             let references = self
                 .thread_harness(thread_id)

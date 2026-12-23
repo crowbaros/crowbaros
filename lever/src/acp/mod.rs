@@ -52,8 +52,9 @@ pub(crate) mod testing {
 
 use crate::discovery::{SessionDiscoverer, watch_specs_from_paths};
 use crate::harness::{
-    Departing, EffortSelector, EffortTarget, ExternalSession, FirstTitleTiming, Harness, HarnessCapabilities,
-    HarnessConfig, HarnessEvent, HarnessKindSpec, HarnessLaunchOptions, HarnessSpawnError,
+    Departing, EffortSelector, EffortTarget, ExternalSession, FirstTitleTiming, GuidanceFiles, Harness,
+    HarnessCapabilities, HarnessConfig, HarnessEvent, HarnessKindSpec, HarnessLaunchOptions, HarnessSpawnError,
+    InstructionChannel,
 };
 use crate::harness_process::HarnessProcess;
 use crate::keyring::Keyring;
@@ -127,8 +128,8 @@ pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
     spawn: spawn_acp,
     sweep_at_start: None,
     skills_dir: acp_skills_dir,
-    takes_instructions: false,
-    guidance_files: &[],
+    instructions: InstructionChannel::Missing,
+    guidance_files: GuidanceFiles::NONE,
     continuation_key: acp_continuation_key,
     known_modes: &[],
     models_follow_cwd: true,

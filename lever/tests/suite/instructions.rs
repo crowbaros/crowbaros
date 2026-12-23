@@ -18,6 +18,7 @@ struct Lab {
     dir: TempDir,
     lever: Option<RunningLever>,
     peer: Option<UnixStream>,
+    opening_ms: u64,
 }
 
 impl Lab {
@@ -31,6 +32,7 @@ impl Lab {
             dir,
             lever: None,
             peer: None,
+            opening_ms: 0,
         }
     }
 
@@ -39,7 +41,7 @@ impl Lab {
         let script = dir.join("opencode.json");
         std::fs::write(
             &script,
-            json!({"load_session":true,"turns":[{"steps":[{"kind":"text","text":"answered"}]}]}).to_string(),
+            json!({"load_session":true,"new_session_delay_ms":self.opening_ms,"turns":[{"steps":[{"kind":"text","text":"answered"}]}]}).to_string(),
         )
         .unwrap();
         let claude = dir.join("claude.json");
@@ -141,7 +143,8 @@ impl Lab {
 
     fn codex_told(&self, thread: &str) -> Vec<String> {
         let file = self.dir.0.join(format!("told-native-{thread}.json"));
-        serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap()
+        let items: Vec<(u64, String)> = serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
+        items.into_iter().map(|(_, text)| text).collect()
     }
 
     fn claude_told(&self) -> Vec<Value> {
@@ -478,6 +481,106 @@ fn a_damaged_home_starts_the_session_without_it_and_says_so_in_the_thread() {
     lab.restart();
     lab.turn(Some(&thread), "fixture", &folder);
     assert!(lab.codex_told(&thread)[1].ends_with("Second."));
+}
+
+#[test]
+fn a_session_started_without_a_damaged_home_is_told_the_next_start_differs() {
+    let mut lab = Lab::new();
+    lab.start();
+    let style = "global/instructions/style.md";
+    let first = lab.save(style, None, "First.");
+    let folder = lab.dir.0.join("notes");
+    std::fs::create_dir(&folder).unwrap();
+    let threads: Vec<_> = ["fixture", "claude", "opencode"]
+        .map(|instance| (lab.turn(None, instance, &folder), instance))
+        .into();
+    let head = lab.dir.0.join("lever-home/.crowbar-agent/.git/HEAD");
+    let saved = std::fs::read(&head).unwrap();
+    std::fs::write(&head, "damaged").unwrap();
+    lab.restart();
+    for (thread, instance) in &threads {
+        lab.turn(Some(thread), instance, &folder);
+        assert_eq!(lab.of(thread)["started"]["changed"], false, "{instance}");
+    }
+    std::fs::write(&head, saved).unwrap();
+    for (thread, instance) in &threads {
+        let started = lab.of(thread)["started"].clone();
+        assert!(started["withheld"].is_string(), "{started}");
+        assert_eq!(started["changed"], *instance != "fixture", "{instance}");
+    }
+    lab.remove(style, &first);
+    for (thread, instance) in &threads {
+        let started = lab.of(thread)["started"].clone();
+        assert_eq!(started["changed"], *instance == "fixture", "{instance}");
+    }
+}
+
+#[test]
+fn a_session_that_opens_after_its_turn_was_stopped_still_records_what_it_was_given() {
+    let mut lab = Lab::new();
+    lab.opening_ms = 1500;
+    lab.start();
+    let style = "global/instructions/style.md";
+    let first = lab.save(style, None, "First.");
+    let folder = lab.dir.0.join("notes");
+    std::fs::create_dir(&folder).unwrap();
+    let sent = lab.ask(json!({"op":"send","cwd":folder,"instance":"opencode","text":"hello"}));
+    let thread = sent["thread"].as_str().unwrap().to_owned();
+    wait_until("the session to begin opening", || {
+        !lab.opencode_told("opencode").is_empty()
+    });
+    lab.ask(json!({"op":"stop","thread":thread}));
+    assert!(lab.of(&thread).get("started").is_none());
+    wait_until("the session to open", || lab.of(&thread).get("started").is_some());
+    lab.save(style, Some(&first), "Second.");
+    lab.turn(Some(&thread), "opencode", &folder);
+    let seen = lab.of(&thread);
+    assert_eq!(seen["started"]["revision"], json!(first));
+    assert_eq!(seen["started"]["changed"], true);
+    assert_eq!(lab.opencode_told("opencode"), [json!(told(&[(style, "First.")]))]);
+}
+
+#[test]
+fn a_fork_from_before_a_change_is_told_what_applies_now() {
+    let mut lab = Lab::new();
+    std::fs::write(lab.dir.0.join("with-forks"), "").unwrap();
+    lab.start();
+    let style = "global/instructions/style.md";
+    let folder = PathBuf::from("/tmp");
+    let first = lab.save(style, None, "First.");
+    let parent = lab.turn(None, "fixture", &folder);
+    lab.restart();
+    let second = lab.save(style, Some(&first), "Second.");
+    lab.turn(Some(&parent), "fixture", &folder);
+    lab.restart();
+    lab.remove(style, &second);
+    lab.turn(Some(&parent), "fixture", &folder);
+    let history = lab.codex_told(&parent);
+    assert_eq!(history.len(), 3);
+    let withdrawn = history[2].clone();
+    let fork = |lab: &mut Lab, turn: u64, key: &str| {
+        let made = lab.ask(json!({"op":"fork-thread","thread":parent,"key":key,
+            "point":{"turn":turn,"message":"reply"}}));
+        let fork = made["thread"].as_str().unwrap_or_else(|| panic!("{made}")).to_owned();
+        lab.turn(Some(&fork), "fixture", &folder);
+        let peer = lab.peer.as_mut().unwrap();
+        assert_eq!(resume(peer, &fork)["fork"]["native"], true);
+        assert_eq!(lab.of(&fork)["started"]["changed"], false);
+        lab.codex_told(&fork)
+    };
+    assert_eq!(fork(&mut lab, 1, "a"), [history[0].clone(), withdrawn.clone()]);
+    assert_eq!(
+        fork(&mut lab, 2, "b"),
+        [history[..2].to_vec(), vec![withdrawn]].concat()
+    );
+    assert_eq!(fork(&mut lab, 3, "c"), history);
+    lab.save(style, None, "Second.");
+    assert_eq!(fork(&mut lab, 1, "d"), history[..2]);
+    assert_eq!(fork(&mut lab, 2, "e"), history[..2]);
+    assert_eq!(
+        fork(&mut lab, 3, "f"),
+        [history.clone(), vec![history[1].clone()]].concat()
+    );
 }
 
 #[test]
