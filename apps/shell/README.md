@@ -1265,9 +1265,10 @@ exercise the choices and verify which prompts reach the harness.
   pictures the Agent looked at and for those in earlier messages, and takes
   the larger picture, so the original file can be gone. A subagent's picture
   goes to the message box of its thread. In a narrow drawer its pane closes
-  to show it. While the button is off, its description, its tooltip and the
-  line under the picture say why: the picture is loading or its larger copy
-  is gone, or the message box takes text only, as in a Side. When the message
+  to show it. While the button is off, its description and its tooltip say
+  why: the picture is loading or its larger copy is gone, or the message box
+  takes text only, as in a Side. The line under the picture says so too, for
+  text only while the button has the keyboard. When the message
   already holds six images it stays as it is and that line says so.
   [Check the viewed images](../../lab/void/README.md#review-the-images-the-agent-looked-at)
   and [Quote in the full-size view](../../lab/void/README.md#review-quote-in-the-full-size-view).

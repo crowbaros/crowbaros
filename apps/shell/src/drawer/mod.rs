@@ -3387,6 +3387,9 @@ impl AgentSurface {
             && lightbox.launch == agent::types::ImageLaunch::Opening(started)
         {
             lightbox.launch = status.into();
+            if lightbox.launch != agent::types::ImageLaunch::Ready {
+                lightbox.notice = None;
+            }
             cx.notify();
         }
     }
@@ -3414,10 +3417,15 @@ impl AgentSurface {
         }
     }
 
+    /// Why the message box in view takes no picture at all.
+    fn pictures_refused_here(&self, cx: &App) -> Option<SharedString> {
+        self.model.read(cx).agent.pictures_refused_in_view().map(Into::into)
+    }
+
     /// Why the picture in front cannot be quoted in the message box in view.
     fn lightbox_quote_refusal(&self, cx: &App) -> Option<SharedString> {
-        let here = self.model.read(cx).agent.pictures_refused_in_view();
-        here.map(Into::into).or_else(|| self.lightbox()?.quote_refusal())
+        self.pictures_refused_here(cx)
+            .or_else(|| self.lightbox()?.quote_refusal())
     }
 
     /// Stages the picture in front as a quote and goes to the message box,
@@ -3454,6 +3462,8 @@ impl AgentSurface {
         }
         if comment_kept {
             self.focus_composer(window, cx);
+        } else {
+            self.quotes.card.focus_comment(window, cx);
         }
     }
 

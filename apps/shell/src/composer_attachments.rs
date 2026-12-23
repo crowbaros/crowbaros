@@ -163,6 +163,12 @@ fn encode_png(rgba: &image::RgbaImage, fast: bool) -> Result<Vec<u8>, String> {
 /// image may be so, and otherwise shrunk until it may.
 pub(crate) fn stage_png(data_base64: std::sync::Arc<str>, label: String) -> Result<StagedImage, String> {
     let format = image::ImageFormat::Png;
+    let trimmed = data_base64.trim();
+    let data_base64 = if trimmed.len() == data_base64.len() {
+        data_base64
+    } else {
+        trimmed.into()
+    };
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(data_base64.as_bytes())
         .map_err(|_| "Image could not be decoded.".to_string())?;
@@ -728,6 +734,9 @@ mod tests {
             assert_eq!(staged.label.as_deref(), Some("shot.png"));
             assert_eq!((staged.mime_type.as_str(), staged.source_path), ("image/png", None));
         }
+        let bare = encode(&sample_png_bytes(8, 8));
+        let padded = stage_png(format!(" {bare}\n").into(), "shot.png".into()).unwrap();
+        assert_eq!(*padded.data_base64, *bare);
         let mut heavy = sample_png_bytes(8, 8);
         heavy.resize(MAX_ATTACHMENT_PNG_BYTES + 1, 0);
         for bytes in [sample_png_bytes(MAX_ATTACHMENT_EDGE + 1, 2), heavy] {

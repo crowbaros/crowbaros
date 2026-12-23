@@ -227,8 +227,14 @@ impl AgentSurface {
         cx: &mut Context<Self>,
     ) -> Div {
         let (width, height) = item.size();
-        let refused = (view.larger == LargerPicture::Shown && view.focus.quote.is_focused(window))
-            .then(|| self.lightbox_quote_refusal(cx))
+        let refused = view
+            .focus
+            .quote
+            .is_focused(window)
+            .then(|| match view.larger {
+                LargerPicture::Shown => self.lightbox_quote_refusal(cx),
+                _ => self.pictures_refused_here(cx),
+            })
             .flatten();
         let about_quote = view.notice.clone().or(refused);
         let told = about_quote.is_some();

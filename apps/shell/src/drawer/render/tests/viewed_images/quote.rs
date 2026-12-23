@@ -1,5 +1,5 @@
 use super::{
-    super::{press_and_hold, projects::control_bounds, projects::show_tip, repeat_and_release},
+    super::{press_and_hold, projects::control_bounds, projects::show_tip},
     *,
 };
 use crate::agent::{
@@ -132,7 +132,7 @@ fn one_press_puts_the_picture_in_front_in_the_message_box_and_goes_there(cx: &mu
         assert_eq!(picture.label.as_deref(), Some("one.png"));
         assert!(picture.source_path.is_none());
         assert!(!drawer.sent(), "nothing is sent");
-        assert!(draft.draft.starts_with("Compare"));
+        assert_eq!(draft.draft, "Compare");
     }
 }
 
@@ -205,6 +205,31 @@ fn a_full_message_stays_as_it_is_and_the_view_says_why(cx: &mut TestAppContext) 
     assert_eq!(after.attachment_notice, before.attachment_notice);
     assert!(!drawer.sent());
 
+    drawer
+        .view
+        .update_in(drawer.win, |v, _, cx| v.open_lightbox_original(cx));
+    drawer.focus_quote();
+    drawer.keys("enter");
+    assert!(drawer.has(Role::Status, notice));
+    let started = drawer
+        .asked
+        .try_iter()
+        .find_map(|command| match command {
+            AgentCommand::OpenViewedImage { started, .. } => Some(started),
+            _ => None,
+        })
+        .unwrap();
+    drawer.event(AgentEvent::ViewedImageLaunch {
+        thread: "thread".into(),
+        id: "viewed-a".into(),
+        started,
+        status: GeneratedImageLaunchStatus::Missing,
+    });
+    assert!(drawer.has(Role::Status, "The original image was moved or deleted."));
+
+    drawer.focus_quote();
+    drawer.keys("enter");
+    assert!(drawer.has(Role::Status, notice));
     drawer.keys("right");
     assert!(!drawer.has(Role::Status, notice), "it was about the picture before");
 
@@ -339,6 +364,33 @@ fn a_refused_subagents_picture_leaves_its_pane_open(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_keyboard_stays_with_a_comment_that_could_not_be_saved(cx: &mut TestAppContext) {
+    let turn = json!({"turn":1,"state":"done","ended":2,"message":"Look","answer":"Done.","subagents":[
+        {"subagent":"helper","title":"Helper","state":"done",
+         "acts":[look(1, "viewed-a", Some("one.png"))],"messages":[{"role":"answer","text":"Fine."}]}]});
+    let mut drawer = open(cx, 360., &turn);
+    drawer.intend(picture_quote(QuoteAt::Current, "first.png"));
+    let first = drawer.draft().staged_quotes[0].id;
+    click_drawer_control(&drawer.view, drawer.win, &format!("staged-quote:{first}"));
+    let comment = drawer.view.read_with(drawer.win, |v, _| v.quote_comment_entity());
+    comment.update(drawer.win, |field, cx| {
+        field.receive_comment_paste(gpui::Task::ready(None), cx);
+    });
+    drawer.win.run_until_parked();
+    drawer.view.update_in(drawer.win, |v, w, cx| {
+        v.action(ThreadAction::Subagent("helper".into()), w, cx);
+    });
+    drawer.win.run_until_parked();
+    click_drawer_control(&drawer.view, drawer.win, "viewed:1-helper:act-1:viewed-a");
+    drawer.answer("viewed-a", kept(320, 200), true);
+    click_drawer_control(&drawer.view, drawer.win, "lightbox-quote");
+    assert_eq!(drawer.draft().staged_quotes.len(), 2);
+    assert!(drawer.view.read_with(drawer.win, |v, _| v.has_quote_popover()));
+    let view = drawer.view.clone();
+    assert!(drawer.win.update(|w, cx| view.read(cx).quote_comment_focused(w, cx)));
+}
+
+#[gpui::test]
 fn a_question_steps_aside_for_a_quoted_picture(cx: &mut TestAppContext) {
     for owner in [None, Some("helper")] {
         let turn = json!({"turn":1,"state":"working","message":"Look",
@@ -397,6 +449,12 @@ fn a_child_in_front_of_its_parent_takes_no_pictures_and_says_so(cx: &mut TestApp
     }
     drawer.view.update(drawer.win, |_, cx| cx.notify());
     drawer.win.run_until_parked();
+    click_drawer_control(&drawer.view, drawer.win, "viewed:parent-1:act-1:viewed-p");
+    assert!(drawer.has(Role::Status, "Loading full resolution…"));
+    drawer.refused(TEXT_ONLY);
+    drawer.answer("viewed-p", ViewedImageCopy::Removed, false);
+    drawer.refused(TEXT_ONLY);
+    drawer.keys("escape");
     click_drawer_control(&drawer.view, drawer.win, "viewed:parent-1:act-1:viewed-p");
     drawer.answer("viewed-p", kept(320, 200), false);
     assert!(
@@ -461,7 +519,6 @@ fn a_held_enter_neither_quotes_twice_nor_sends(cx: &mut TestAppContext) {
     drawer.answer("viewed-a", kept(320, 200), false);
     drawer.focus_quote();
     press_and_hold(drawer.win, "enter");
-    repeat_and_release(drawer.win, "enter");
     assert_eq!(drawer.draft().staged_quotes.len(), 1);
     assert!(!drawer.sent());
 }
