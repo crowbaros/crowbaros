@@ -1071,6 +1071,60 @@ time.sleep(10)
 """
 
 
+def drawer_edge(session):
+    """How far from the left the open drawer begins."""
+    return next((control['x'] for control in session.agent_view()['controls'] if control['id'] == 'resize'), None)
+
+
+def camera_beside_the_drawer(session, recordings):
+    """The usual width, a region that the drawer lies over, and a width the person chose."""
+    beside_the_drawer(session, recordings, 'usual')
+    beside_the_drawer(session, recordings, 'usual-region', region=((500, 200), (1100, 700)))
+    beside_the_drawer(session, recordings, 'chosen', wider=4)
+
+
+def beside_the_drawer(session, recordings, name, region=None, wider=0):
+    """With the drawer open from before, the person sees all of themselves beside it, and the bubble stays
+    there once the drawer goes."""
+    name = f'recording-camera-beside-drawer-{name}'
+    cards_leave(session)
+    session.key(*AGENT_SUMMON)
+    usual = session.wait('the drawer opens', lambda: session.agent_view()['drawer_up'] and drawer_edge(session))
+    for _ in range(wider):
+        session.key('ctrl', 'alt', 'left')
+    session.wait('the drawer has its width', lambda: drawer_edge(session) <= usual - 40 * wider)
+    time.sleep(.5)
+    edge = drawer_edge(session)
+    before = recordings.files()
+    picker(session)
+    session.key('b')
+    if region:
+        screenshot.drag(session, *region)
+        session.key('ret')
+    else:
+        session.key('ctrl', 'a')
+    session.wait('the person sees all of themselves beside the drawer',
+                 lambda: bubble_on_display(session, f'{name}-count').is_one_disc(), 10)
+    session.wait('the camera is recorded', lambda: recordings.status().get('camera') == 'on', 15)
+    session.check('the drawer is open still', session.agent_view()['drawer_up'] and drawer_edge(session) == edge)
+    seen = {name: steady(session, recordings, name)}
+    box = seen[name][0].box
+    lowest = region[1][1] if region else SCREEN[1]
+    session.check('the bubble is in the corner that the drawer leaves clear',
+                  abs(edge - box[2] - 24) <= 3 and abs(lowest - box[3] - 24) <= 3, f'{box} beside {edge}')
+    for _ in range(wider):
+        session.key('ctrl', 'alt', 'right')
+    session.wait('the drawer has its usual width', lambda: drawer_edge(session) == usual)
+    session.key(*AGENT_SUMMON)
+    session.wait('the drawer closes', lambda: not session.agent_view()['drawer_up'])
+    seen[f'{name}-gone'] = steady(session, recordings, f'{name}-gone')
+    session.check('the bubble stays when the drawer changes its width and goes', seen[f'{name}-gone'][0].is_at(box),
+                  str(seen[f'{name}-gone'][0].box))
+    session.key('meta_l', 'sysrq')
+    path = recordings.new_file(before, 'a recording beside the drawer is saved', timeout=60)
+    compare(session, recordings, path, seen, tuple(-at for at in region[0]) if region else (0, 0))
+
+
 def camera_beside_a_threads_ask(session, recordings):
     """With the drawer open over the bubble, an ask of a thread's shows on it."""
     cards_leave(session)
@@ -1757,6 +1811,7 @@ def endings(session, mark):
     camera_under_the_mark(session, recordings, mark)
     camera_on_a_display_that_changes(session, recordings)
     camera_on_a_narrow_display(session, recordings)
+    camera_beside_the_drawer(session, recordings)
     camera_beside_a_threads_ask(session, recordings)
     camera_kept_from_a_thread(session, recordings)
     camera_let_go(session, recordings)

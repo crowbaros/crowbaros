@@ -400,8 +400,7 @@ fn forget(model: &Entity<Model>, cx: &mut App) {
         m.recording.area = None;
         m.recording.finding = None;
         m.recording.target = None;
-        m.recording.camera.spot = None;
-        m.recording.camera.window_at = None;
+        m.recording.camera.forget_place();
     });
 }
 

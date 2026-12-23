@@ -110,6 +110,8 @@ pub(crate) struct CameraShown {
     pub(crate) mirror: Option<Mirror>,
     /// Where the bubble is, kept through a recording.
     pub(crate) spot: Option<Spot>,
+    /// Whether the person saw the bubble there. Until then it goes where the drawer leaves room.
+    pub(crate) settled: bool,
     /// Its window, and the display that was opened on.
     pub(crate) window: Option<(AnyWindowHandle, Option<DisplayId>)>,
     /// The camera to turn on, and its turn, once it is known where the recorded window is.
@@ -128,6 +130,13 @@ pub(crate) struct CameraShown {
     pub(crate) learning: Option<Task<()>>,
     /// Asks the same again once the display changed.
     pub(crate) measuring: Option<Task<()>>,
+}
+
+impl CameraShown {
+    /// Forgets where the bubble and the recorded window were.
+    pub(crate) fn forget_place(&mut self) {
+        (self.spot, self.settled, self.window_at) = (None, false, None);
+    }
 }
 
 /// The shell's one recording.

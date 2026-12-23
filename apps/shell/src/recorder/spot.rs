@@ -26,15 +26,25 @@ fn share(at: f32, room: f32) -> f32 {
 impl Spot {
     /// A new one in the bottom right corner of an area of this size.
     pub(crate) fn new(area: Size<Pixels>) -> Self {
+        Self::new_in(Bounds::new(Point::default(), area), area)
+    }
+
+    /// A new one in the bottom right corner of the part of an area that is clear, or of the whole
+    /// area where that part has no room for it.
+    pub(crate) fn new_in(clear: Bounds<Pixels>, area: Size<Pixels>) -> Self {
+        let [width, height] = [area.width, area.height].map(f32::from);
         let mut spot = Self {
             across: 1.,
             down: 1.,
-            side: USUAL,
+            side: USUAL.min(width.min(height) / 3.).max(LEAST),
         };
-        let [width, height] = [area.width, area.height].map(f32::from);
-        spot.side = USUAL.min(width.min(height) / 3.).max(LEAST);
-        let bounds = spot.bounds(area);
-        spot.move_to(bounds.origin - point(px(MARGIN), px(MARGIN)), area);
+        let whole = Bounds::new(Point::default(), area);
+        let bubble = spot.bounds(area).size;
+        let clear = clear.intersect(&whole);
+        let fits = bubble.width <= clear.size.width && bubble.height <= clear.size.height;
+        let part = if fits { clear } else { whole };
+        let corner = part.bottom_right() - point(bubble.width, bubble.height);
+        spot.move_to((corner - point(px(MARGIN), px(MARGIN))).max(&part.origin), area);
         spot
     }
 
@@ -104,6 +114,28 @@ mod tests {
                     prop_assert!(side >= 1 && x >= 0 && y >= 0);
                     prop_assert!(x + side <= of[0] && y + side <= of[1], "{x},{y} {side} of {of:?}");
                 }
+            }
+        }
+
+        #[test]
+        fn a_new_bubble_is_whole_in_the_clear_part_where_that_has_room_and_in_the_corner_otherwise(
+            area in areas(), left in -500..5000_i32, top in -500..3000_i32, width in 0..5000_i32, height in 0..3000_i32,
+        ) {
+            let clear = Bounds::new(
+                point(px(left as f32), px(top as f32)),
+                size(px(width as f32), px(height as f32)),
+            );
+            let usual = Spot::new(area).bounds(area);
+            let bubble = Spot::new_in(clear, area).bounds(area);
+            prop_assert_eq!(bubble.size, usual.size);
+            let part = clear.intersect(&Bounds::new(Point::default(), area));
+            if part.size.width < bubble.size.width || part.size.height < bubble.size.height {
+                prop_assert_eq!(bubble, usual);
+            } else {
+                let away = |room: Pixels| px(MARGIN).min(room);
+                let room = part.size - bubble.size;
+                prop_assert_eq!(part.right() - bubble.right(), away(room.width));
+                prop_assert_eq!(part.bottom() - bubble.bottom(), away(room.height));
             }
         }
 
