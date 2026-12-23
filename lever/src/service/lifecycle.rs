@@ -342,7 +342,7 @@ impl Service {
         let ended = self.end_thread_processes(thread, "on thread delete", log);
         self.reply_later_all(ended.replies);
         self.remove_thread_files(thread, log);
-        let warning = if private_review && let Err(err) = self.remove_review_home(thread) {
+        let warning = if private_review && let Err(err) = self.recorded().remove_review_home(thread) {
             let _ = log.write(
                 Event::Error,
                 &format!("could not remove the private review home for {thread}: {err}"),
@@ -389,18 +389,6 @@ impl Service {
             ),
             subscribe: None,
             broadcasts,
-        }
-    }
-
-    fn remove_review_home(&self, thread: &str) -> std::io::Result<()> {
-        let home = self
-            .recorded()
-            .review_home(thread)
-            .ok_or(std::io::ErrorKind::InvalidInput)?;
-        crowbar_fs::refuse_symlink_ancestors(&home)?;
-        match std::fs::remove_dir_all(home) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            result => result,
         }
     }
 

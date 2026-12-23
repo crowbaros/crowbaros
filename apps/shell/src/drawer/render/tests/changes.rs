@@ -429,9 +429,17 @@ fn a_long_name_can_wrap_near_its_middle_without_losing_the_directory_or_unicode(
 #[test]
 fn unavailable_and_partial_histories_are_distinct_from_complete_counts() {
     use crowbar_protocol::lever::ChangeSummary;
-    let label = |files, incomplete| super::super::changes::label(ChangeSummary { files, incomplete });
+    let shared = |files, incomplete, with_parent| {
+        super::super::changes::label(ChangeSummary {
+            files,
+            incomplete,
+            with_parent,
+        })
+    };
+    let label = |files, incomplete| shared(files, incomplete, 0);
     assert_eq!(label(0, true), "File changes unavailable");
     assert_eq!(label(0, false), "No changes found");
     assert_eq!(label(1, true), "1 file changed · partial");
     assert_eq!(label(2, false), "2 files changed");
+    assert_eq!(shared(3, false, 1), "3 files changed · 1 may be the parent’s");
 }

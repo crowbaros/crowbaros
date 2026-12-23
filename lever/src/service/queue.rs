@@ -2,7 +2,7 @@
 
 use super::ops::PendingTurnInput;
 use super::shares::AttachedSharePayload;
-use super::turns::{PendingSteer, TurnDispatch};
+use super::turns::{PendingSteer, TurnDispatch, Wanted};
 use super::wire::{
     Broadcast, Effects, PeerReply, RequestOutcome, STEER_CHANGES_MESSAGE, error_outcome, error_reply, ok_reply,
     queued_event, store_failed, unix_now,
@@ -25,6 +25,7 @@ pub(super) struct QueuedMessage<'a> {
     pub(super) from_surface: bool,
     pub(super) from_person: bool,
     pub(super) requires_caller: bool,
+    pub(super) sent_by: Option<i64>,
     pub(super) attached_shares: Option<AttachedSharePayload>,
     pub(super) images: Vec<ImageAttachmentWire>,
     pub(super) documents: Vec<DocumentAttachmentWire>,
@@ -192,6 +193,7 @@ impl Service {
             from_surface: client.from_surface,
             from_person: client.caller == SendCaller::Person,
             requires_caller: matches!(client.caller, SendCaller::Action { .. }),
+            sent_by: request.sent_by,
             had_shares: has_explicit_shares,
             images: images_json.as_deref(),
             documents: documents_json.as_deref(),
@@ -217,6 +219,7 @@ impl Service {
                 return error_outcome(ErrorCode::StorageError, &err);
             }
         };
+        self.keep_named_mode(thread_id, &wanted, log);
         let steer = self.turns.next_steer_number();
         let pre_strip_shares = attached.audits.clone();
         let saved_share_images = attached.images.clone();
@@ -315,6 +318,14 @@ impl Service {
         self.turns.working_turn(thread_id).is_some_and(|active| {
             active.stop_asked.is_none() && !matches!(active.dispatch, TurnDispatch::HarnessStarted { .. })
         }) && !self.session_change_pending(thread_id)
+    }
+
+    fn keep_named_mode(&mut self, thread_id: &str, wanted: &Wanted<'_>, log: &mut Log) {
+        if wanted.mode.is_some()
+            && let Err(err) = self.record().forget_side_choice(thread_id)
+        {
+            store_failed(log, &err);
+        }
     }
 
     /// Keeps a message to wait behind the thread's newest turn, and replies
@@ -424,6 +435,7 @@ impl Service {
         } else {
             request.pre_saved_documents.clone()
         };
+        self.keep_named_mode(thread_id, &wanted, log);
         let effects = self.queue(
             QueuedMessage {
                 peer_id: Some(client.peer_id),
@@ -434,6 +446,7 @@ impl Service {
                 from_surface: client.from_surface,
                 from_person: client.caller == SendCaller::Person,
                 requires_caller: matches!(client.caller, SendCaller::Action { .. }),
+                sent_by: request.sent_by,
                 attached_shares: attached,
                 images: wire_images,
                 documents: wire_documents,
@@ -522,7 +535,7 @@ impl Service {
                         return Effects::default();
                     }
                     std::task::Poll::Ready(Ok(())) => {
-                        if !delivery.permit.caller.bind_queue(self, &delivery.permit.owner) {
+                        if !delivery.permit.bind_queue(self) {
                             pending.stopped = true;
                             return self.finish_untaken(pending, false, log);
                         }
@@ -573,11 +586,11 @@ impl Service {
         if !share_images.is_empty() {
             self.drop_thread_capture_sessions(&thread_id);
         }
-        let link = self
+        let permit = self
             .turns
             .delivery(&queued.id)
             .filter(|delivery| delivery.permit.can_report(self))
-            .map(|delivery| delivery.permit.link.clone());
+            .map(|delivery| delivery.permit.clone());
         if to != QueuedState::Queued {
             self.discard_delivery(&queued.id);
         }
@@ -628,9 +641,9 @@ impl Service {
                         None,
                     )
                 } else {
-                    link.as_deref().map_or_else(
+                    permit.as_ref().map_or_else(
                         || super::wire::thread_failure(&reply.message),
-                        |link| super::wire::thread_receipt(&reply.message, link),
+                        |permit| permit.receipt(&reply.message),
                     )
                 };
             }
@@ -675,6 +688,7 @@ impl Service {
             from_surface,
             from_person,
             requires_caller,
+            sent_by,
             attached_shares,
             images,
             documents,
@@ -702,6 +716,7 @@ impl Service {
             from_surface,
             from_person,
             requires_caller,
+            sent_by,
             had_shares,
             images: images_json.as_deref(),
             documents: documents_json.as_deref(),
@@ -950,7 +965,7 @@ impl Service {
                                 .filter(|delivery| delivery.permit.can_report(self))
                                 .map_or_else(
                                     || super::wire::thread_failure(&reply),
-                                    |delivery| super::wire::thread_receipt(&reply, &delivery.permit.link),
+                                    |delivery| delivery.permit.receipt(&reply),
                                 )
                         } else {
                             reply

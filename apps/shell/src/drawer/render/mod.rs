@@ -924,7 +924,7 @@ impl Render for AgentSurface {
             } else if state.in_side() {
                 (
                     "Ask in Side",
-                    "The parent keeps working. Send text or a quote here. To bring an answer back, select the part you want and choose Add to conversation.".into(),
+                    "The parent keeps working. Side starts with its access and can work in the same folder. To bring an answer back, select the part you want and choose Add to conversation.".into(),
                 )
             } else if state.no_harness() {
                 (

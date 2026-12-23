@@ -352,9 +352,11 @@ impl Service {
         let mut tools = self.actions.mcp_tool_definitions();
         if let HarnessKey::Thread(thread) = owner {
             if self.offers_main_tools(&thread) {
-                tools.extend(mcp::review_tool_definitions());
-                tools.extend(mcp::discussion_tool_definitions());
-                tools.push(mcp::launch_tool_definition());
+                if self.may_delegate(&thread) {
+                    tools.extend(mcp::review_tool_definitions());
+                    tools.extend(mcp::discussion_tool_definitions());
+                    tools.push(mcp::launch_tool_definition());
+                }
                 tools.extend(mcp::thread_action_definitions());
                 tools.push(mcp::update_project_tool());
                 tools.push(mcp::run_project_script_tool());
@@ -470,6 +472,12 @@ impl Service {
         }
         if tool.is_empty() {
             return mcp_error("Missing tool name.");
+        }
+        if mcp::delegates(tool)
+            && matches!(self.recorded().read_only_thread(&owner_tid), Ok(None))
+            && !self.may_delegate(&owner_tid)
+        {
+            return mcp_error(super::sides::CANNOT_DELEGATE);
         }
 
         if mcp::DISCUSSION_TOOLS.contains(&tool) {

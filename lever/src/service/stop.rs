@@ -160,7 +160,8 @@ impl Service {
         self.stop_project_actions(Some(thread_id), returns_from);
         self.cancel_image_gen_for_thread(thread_id, requested_turn, log);
         let mut broadcasts = if scoped {
-            let mut events = self.withdraw_stopped_work(thread_id, requested_turn, false, log);
+            let mut events = self.withdraw_messages(thread_id, requested_turn, log);
+            events.extend(self.withdraw_stopped_work(thread_id, requested_turn, false, log));
             events.extend(self.stop_turn(thread_id, requested_turn, false, log));
             events
         } else {
@@ -220,6 +221,9 @@ impl Service {
         let keep_reviews = kind.is_some_and(|kind| super::delegation::access_covers_review(kind, mode));
         let mut events = Vec::new();
         for child in self.recorded().known_children(thread, None) {
+            if !self.may_delegate(&child) {
+                continue;
+            }
             if keep_reviews && matches!(self.recorded().desktop_assignment(&child), Ok(None)) {
                 continue;
             }
@@ -230,10 +234,61 @@ impl Service {
         events
     }
 
+    fn withdraw_messages(&mut self, owner: &str, turn: Option<u64>, log: &mut Log) -> Vec<Broadcast> {
+        let mut broadcasts = self.record().withdraw_sent(owner, turn, log);
+        broadcasts.extend(self.stop_unprompted(owner, turn, log));
+        broadcasts
+    }
+
+    pub(super) fn keep_sides_within_parents(&mut self, log: &mut Log) -> Vec<Broadcast> {
+        let mut broadcasts = Vec::new();
+        for link in self.recorded().sides_to_keep().unwrap_or_default() {
+            if self.over_parent(&link, &self.modes_in_use(&link.side)) {
+                broadcasts.extend(self.stop_side_over_parent(&link.side, log));
+            }
+            if !link.archived {
+                broadcasts.extend(self.keep_idle_side(&link, log));
+            }
+        }
+        broadcasts.extend(self.take_deferred_broadcasts());
+        broadcasts
+    }
+
+    fn stop_side_over_parent(&mut self, side: &str, log: &mut Log) -> Vec<Broadcast> {
+        let mut broadcasts = Vec::new();
+        let key = super::HarnessKey::Thread(side.to_owned());
+        let turn_works = self.recorded().working_turn_number(side).is_some();
+        let undelivered = self.withdraw_messages(side, None, log);
+        if !undelivered.is_empty() {
+            let why = super::sides::NOT_DELIVERED;
+            broadcasts.extend(self.record_note(side, why, why, !turn_works, log));
+            broadcasts.extend(undelivered);
+        }
+        let works = self.has_work_to_stop(side);
+        if works && !self.recorded().stop_stands(side) {
+            let why = "Stopped because Side can’t have more access than its parent or work in another folder. Send a message to go on with the parent’s access.";
+            broadcasts.extend(self.record_note(side, why, why, !turn_works, log));
+            broadcasts.extend(self.handle_stop(side, None, log).broadcasts);
+        }
+        if !turn_works {
+            let why = "to keep Side within its parent’s access";
+            if works {
+                let ended = self.kill_harness_slot(&key, why, log);
+                self.reply_later_all(ended.replies);
+                broadcasts.extend(ended.broadcasts);
+            } else {
+                self.stop_harness_slot(&key, why, log);
+                broadcasts.extend(self.recover_recorded_thread(side, log));
+            }
+        }
+        broadcasts
+    }
+
     pub(super) fn stop_attached(&mut self, children: &[String], log: &mut Log) -> Vec<Broadcast> {
         let mut broadcasts = Vec::new();
         for child in children {
             self.cancel_reviews(Some(child), None);
+            self.stop_project_actions(Some(child), None);
             self.cancel_image_gen_for_thread(child, None, log);
             broadcasts.extend(self.cancel_suggestions(Some(child)));
             broadcasts.extend(self.stop_thread(child, None, log));
@@ -243,7 +298,8 @@ impl Service {
 
     fn stop_thread(&mut self, thread_id: &str, requested_turn: Option<u64>, log: &mut Log) -> Vec<Broadcast> {
         self.cancel_compaction(&super::HarnessKey::Thread(thread_id.to_owned()));
-        let mut broadcasts = self.withdraw_stopped_work(thread_id, requested_turn, true, log);
+        let mut broadcasts = self.withdraw_messages(thread_id, None, log);
+        broadcasts.extend(self.withdraw_stopped_work(thread_id, requested_turn, true, log));
         broadcasts.extend(self.stop_turn(thread_id, requested_turn, true, log));
         if requested_turn.is_none() && self.recorded().working_turn_number(thread_id).is_none() {
             broadcasts.extend(self.record().settle_thread_compactions(

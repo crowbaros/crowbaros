@@ -271,6 +271,18 @@ struct SendTarget {
 }
 
 impl SendTarget {
+    fn beside(thread_id: String, instance: &str, harness_name: String, cwd: &str, model: &str, effort: &str) -> Self {
+        let chosen = |value: &str| (!value.is_empty()).then(|| value.to_owned());
+        Self {
+            desired_model: chosen(model),
+            desired_effort: chosen(effort),
+            effort_required: !effort.is_empty(),
+            needs_handoff: true,
+            handoff_kind: Some(HandoffKind::Side),
+            ..Self::read_only(thread_id, instance, harness_name, cwd, model, effort)
+        }
+    }
+
     fn read_only(
         thread_id: String,
         instance: &str,
@@ -326,13 +338,7 @@ struct RecordedTurn<'a> {
 }
 
 impl<'a> RecordedTurn<'a> {
-    fn read_only(
-        origin: SendOrigin<'a>,
-        request: &'a SendRequest,
-        target: SendTarget,
-        turn: u64,
-        started_at: i64,
-    ) -> Self {
+    fn ready(origin: SendOrigin<'a>, request: &'a SendRequest, target: SendTarget, turn: u64, started_at: i64) -> Self {
         Self {
             prepared: PreparedTurn {
                 launch: None,
@@ -514,6 +520,7 @@ impl Service {
         let reason = match kind {
             HandoffKind::Fork => handoff::HandoffReason::Fork,
             HandoffKind::Tasks => return None,
+            HandoffKind::Side => return self.side_handoff(thread_id, turn),
             HandoffKind::Project => handoff::HandoffReason::Project { new_cwd: cwd },
             HandoffKind::Harness => handoff::HandoffReason::Harness {
                 from_harness: from_harness.unwrap_or("the previous harness"),
@@ -779,6 +786,7 @@ impl Service {
         thread_id: &str,
         behind: u64,
         mut queued: QueuedRecord,
+        sender: Option<(String, u64)>,
         broadcasts: &mut Vec<Broadcast>,
         log: &mut Log,
     ) {
@@ -789,6 +797,7 @@ impl Service {
                     thread_id: thread_id.to_string(),
                     message: queued_event(thread_id, behind, &queued),
                 });
+                broadcasts.extend(self.tell_side(sender, log));
             }
             Ok(false) => {}
             Err(err) => {
@@ -859,8 +868,10 @@ impl Service {
             }
         }
         let mut permission = None;
+        let mut sender = None;
         if queued.requires_caller {
             if let Some(mut delivery) = self.turns.take_delivery(&queued.id) {
+                sender = delivery.permit.side_to_tell(self);
                 if let Ok(Some(meta)) = self.recorded().meta(thread_id)
                     && delivery.permit.accepts_queue(self, &meta, &queued)
                 {
@@ -877,7 +888,7 @@ impl Service {
                 }
             }
             if permission.is_none() {
-                self.drop_thread_send(thread_id, behind, queued, broadcasts, log);
+                self.drop_thread_send(thread_id, behind, queued, sender, broadcasts, log);
                 return;
             }
         }
@@ -976,7 +987,7 @@ impl Service {
                                 .and_then(ReplyFrame::refusal_message)
                                 .unwrap_or("The requested delegate is no longer available.")
                                 .to_owned();
-                            self.drop_thread_send(thread_id, behind, queued, broadcasts, log);
+                            self.drop_thread_send(thread_id, behind, queued, None, broadcasts, log);
                             let note = format!("Queued message dropped: {reason}");
                             broadcasts.extend(self.record().note(thread_id, behind, &note, &note, true, log));
                             return;
@@ -1033,7 +1044,7 @@ impl Service {
                         .and_then(ReplyFrame::refusal_message)
                         .unwrap_or("The requested delegate is no longer available.")
                         .to_owned();
-                    self.drop_thread_send(thread_id, behind, queued, broadcasts, log);
+                    self.drop_thread_send(thread_id, behind, queued, None, broadcasts, log);
                     let note = format!("Queued message dropped: {reason}");
                     broadcasts.extend(self.record().note(thread_id, behind, &note, &note, true, log));
                     return;
@@ -1041,11 +1052,7 @@ impl Service {
             }
         } else {
             let folder = match (&permission, drain) {
-                (Some(delivery), _) => delivery
-                    .permit
-                    .verified
-                    .as_ref()
-                    .map(|scope| FolderFingerprint::checked(&scope.destination)),
+                (Some(delivery), _) => delivery.permit.folder(self),
                 (None, Drain::Person(folders)) => {
                     if !self.retry_in_folder(&queued.id, folders) {
                         self.turns.drain_done(thread_id);
@@ -1117,7 +1124,7 @@ impl Service {
                 Some(ErrorCode::StorageError)
             );
             if queued.requires_caller && !retry {
-                self.drop_thread_send(thread_id, behind, queued, broadcasts, log);
+                self.drop_thread_send(thread_id, behind, queued, sender, broadcasts, log);
                 return;
             }
             if let Some(share) = queued_share {
@@ -1890,6 +1897,7 @@ impl Service {
                     None
                 };
                 let request = SendRequest {
+                    sent_by: None,
                     queued_id: None,
                     catalog_folder: folders.map(FolderFingerprint::checked),
                     retry_folders: folders.filter(|_| thread.is_some()).map(<[Folder]>::to_vec),
@@ -1953,7 +1961,7 @@ impl Service {
         let mut client = client;
         if let Some(thread) = request.thread.as_deref() {
             let assignment = match self.recorded().read_only_thread(thread) {
-                Ok(assignment) => assignment,
+                Ok(assignment) => assignment.filter(|_| self.side_to_release(client, request).is_none()),
                 Err(err) => return error_outcome(ErrorCode::StorageError, &err),
             };
             if let Some(expected) = &request.recheck {
@@ -2049,6 +2057,12 @@ impl Service {
             }
         }
         self.send_client_message(client, request, attached, pre_thread_id, log)
+    }
+
+    fn side_to_release<'a>(&self, client: SendClient, request: &'a SendRequest) -> Option<(&'a str, &'a str)> {
+        let (side, mode) = request.thread.as_deref().zip(request.mode.as_deref())?;
+        (client.caller == SendCaller::Person && matches!(self.read_only_side(side), Ok(Some(_))))
+            .then_some((side, mode))
     }
 
     fn send_client_message(
@@ -2661,7 +2675,7 @@ impl Service {
                 "Lever is still saving the Stop. Try again once it is saved.",
             ));
         }
-        let meta = match self.recorded().meta(tid) {
+        let mut meta = match self.recorded().meta(tid) {
             Ok(Some(meta)) => meta,
             Ok(None) => {
                 return Err(error_outcome(
@@ -2681,6 +2695,15 @@ impl Service {
             }
             Ok(false) => {}
             Err(err) => return Err(error_outcome(ErrorCode::StorageError, &err)),
+        }
+        if parsed.requested_mode.is_none()
+            && let Some(link) = self
+                .recorded()
+                .side_link(tid)
+                .map_err(|err| error_outcome(ErrorCode::StorageError, &err))?
+            && let Some(mode) = self.keep_side_mode(&link)?
+        {
+            meta.mode = mode;
         }
         let current_target_id = self.resolve_thread_instance(&meta);
         let Some(instance_id) = parsed
@@ -3306,7 +3329,7 @@ impl Service {
         {
             self.steer_into_turn(client, turn, &session, input, log)
         } else if delivery != Delivery::Steer && self.queueable_turn(thread_id) {
-            if !permit.caller.bind_queue(self, &permit.owner) {
+            if !permit.bind_queue(self) {
                 return error_outcome(
                     ErrorCode::Refused,
                     "The calling turn or session changed. The message was not queued.",
@@ -3474,6 +3497,18 @@ impl Service {
             None
         };
 
+        let plan = if let SendOrigin::Client(client) = origin
+            && let Some((side, mode)) = self.side_to_release(client, request)
+        {
+            let mut released = self.release_side(side, mode, log);
+            if released.reply.as_ref().is_none_or(ReplyFrame::is_error) {
+                return Err(released);
+            }
+            self.defer_broadcasts(std::mem::take(&mut released.broadcasts));
+            self.plan_send_target(origin, request, &parsed, Some(attached.clone()), None, log)?
+        } else {
+            plan
+        };
         if let SendOrigin::Action { permit, .. } = origin
             && !permit.accepts_model(plan.desired_model())
         {
@@ -3605,6 +3640,7 @@ impl Service {
                 request.mode.as_deref().filter(|_| !target.new_thread),
                 crate::store::TurnAttachments {
                     queued_id: request.queued_id.as_deref(),
+                    sent_by: request.sent_by,
                     draft_key: request.draft_key.as_deref(),
                     images: images_json.as_deref(),
                     documents: documents_json.as_deref(),
@@ -3665,6 +3701,9 @@ impl Service {
                     }
                 } else {
                     delivery.check.cancel(self);
+                }
+                if let Some(active) = self.turns.working_turn_mut(&thread) {
+                    active.delivery = Some(delivery);
                 }
             }
             events.extend(self.fail_turn(
@@ -3942,12 +3981,8 @@ impl Service {
         let mut events = Vec::new();
         if let Some(side) = side {
             if side.context == crowbar_protocol::lever::SideContext::Checking {
-                let native = self
-                    .thread_harness(child)
-                    .is_some_and(|h| h.forked_session(&session_id));
-                match self.record().side_prompt(child, native) {
+                match self.record().side_prompt(child) {
                     Ok(Some(history)) => message = format!("{history}\n\n{message}"),
-                    Ok(None) if native => {}
                     Ok(None) => {
                         return self.fail_turn(child, turn, "Side could not recover the parent’s context.", log);
                     }
@@ -3989,12 +4024,9 @@ impl Service {
         result: &ProjectResult,
         log: &mut Log,
     ) -> RequestOutcome {
-        let (parent_turn, harness_name, catalog_folder) = match self.plan_side(request, folders, result) {
+        let (plan, folder) = match self.plan_side(request, folders, result) {
             Ok(plan) => plan,
             Err(outcome) => return outcome,
-        };
-        let Some(folder) = result.folder().filter(|f| f.cwd == request.source.cwd) else {
-            return error_outcome(ErrorCode::Refused, "Side needs a verified parent folder.");
         };
         let source = &request.source;
         let child = format!("t-{}", sys::random_hex(6));
@@ -4002,29 +4034,41 @@ impl Service {
             Ok(message) => message,
             Err(outcome) => return outcome,
         };
-        message.catalog_folder = catalog_folder;
+        message.catalog_folder = plan.catalog_folder;
         let now = unix_now();
         let start = crate::store::SideStart {
             request,
             child: &child,
-            parent_turn,
+            parent_turn: plan.parent_turn,
             title: &side_title(&request.text),
-            folder,
+            folder: &folder,
+            mode: &plan.mode,
         };
         let turn = match self.record().begin_side(&start, now) {
             Ok(turn) => turn,
             Err(err) => return turn_write_failed(Vec::new(), &err, log),
         };
-        let target = SendTarget::read_only(
+        let mut target = SendTarget::beside(
             child,
             &source.instance,
-            harness_name,
+            plan.harness_name,
             &source.cwd,
             &source.model,
             &source.effort,
         );
-        let recorded = RecordedTurn::read_only(SendOrigin::Side, &message, target, turn, now);
-        self.launch_recorded_turn(recorded, log)
+        target.mode = plan.mode;
+        let mut recorded = RecordedTurn::ready(SendOrigin::Side, &message, target, turn, now);
+        recorded.prepared.access = plan.access;
+        let shown = thread_updated(
+            &recorded.prepared.target.thread_id,
+            ThreadChange {
+                mode: Some(recorded.prepared.target.mode.clone()),
+                ..ThreadChange::default()
+            },
+        );
+        let mut outcome = self.launch_recorded_turn(recorded, log);
+        outcome.broadcasts.push(shown);
+        outcome
     }
 
     pub(super) fn launch_review(
@@ -4095,7 +4139,7 @@ impl Service {
         };
         for ((target, message), turn) in launches.into_iter().zip(turns) {
             let origin = request.origin();
-            let recorded = RecordedTurn::read_only(SendOrigin::Review(&origin), &message, target, turn, started_at);
+            let recorded = RecordedTurn::ready(SendOrigin::Review(&origin), &message, target, turn, started_at);
             broadcasts.extend(self.launch_recorded_turn(recorded, log).broadcasts);
         }
         RequestOutcome {
@@ -4161,7 +4205,7 @@ impl Service {
             self.record().keep_return(plan.target, false);
         }
         for ((target, message, origin), turn) in launches.into_iter().zip(turns) {
-            let recorded = RecordedTurn::read_only(SendOrigin::Review(origin), &message, target, turn, now);
+            let recorded = RecordedTurn::ready(SendOrigin::Review(origin), &message, target, turn, now);
             broadcasts.extend(self.launch_recorded_turn(recorded, log).broadcasts);
         }
         RequestOutcome {

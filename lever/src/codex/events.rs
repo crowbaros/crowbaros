@@ -382,6 +382,7 @@ impl Codex {
             }
             Pending::Settings(_, change) => {
                 let text = self.protocol.extras.applied(change);
+                self.protocol.note_planning();
                 if matches!(change, SettingsChange::Fast(_)) {
                     self.protocol.events.push(Event::SwitchesChanged {
                         thread_id: self.protocol.thread.clone(),
@@ -1031,6 +1032,7 @@ impl Codex {
         }
         let thread = (!p.thread.is_empty()).then_some(p.thread.as_str());
         p.events.extend(p.extras.observe(method, result, thread));
+        p.note_planning();
     }
 
     fn extras(&mut self) {

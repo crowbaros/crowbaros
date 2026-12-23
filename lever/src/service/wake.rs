@@ -502,6 +502,7 @@ impl Service {
         }
         effects.extend(self.kill_harnesses_overdue_to_change_mode(log));
         effects.broadcasts.extend(self.reap_stale_and_idle_harnesses(log));
+        effects.broadcasts.extend(self.keep_sides_within_parents(log));
         effects.broadcasts.extend(self.finish_tasks(log));
         let had_delegate_drains = !delegate_drains.is_empty();
         for (thread_id, queued_id, person_retry, folders, result) in delegate_drains {

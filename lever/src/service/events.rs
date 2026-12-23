@@ -69,6 +69,22 @@ impl Service {
                 }
                 Effects::default()
             }
+            HarnessEvent::PlanningChanged {
+                thread_id,
+                session_id,
+                on,
+            } => {
+                if key.thread_id() != Some(thread_id.as_str()) {
+                    return Effects::default();
+                }
+                if let Err(err) = self
+                    .record()
+                    .set_planning(&thread_id, on.then_some(session_id.as_str()))
+                {
+                    store_failed(log, &err);
+                }
+                Effects::default()
+            }
             HarnessEvent::AccessChanged {
                 thread_id,
                 session_id,
@@ -795,8 +811,9 @@ impl Service {
             }
             self.settle_session(scope_instance, session_id);
             if native_fork {
+                let guide = self.side_guide(thread_id);
                 if let Some(active) = self.turns.working_turn_mut(thread_id) {
-                    active.handoff_prompt = None;
+                    active.handoff_prompt = guide;
                     active.handoff_pending = false;
                 }
                 effects
@@ -1241,7 +1258,7 @@ impl Service {
             });
             // Ignore mode reports while a Lever-requested mode change is still settling.
             let settling_mode = self.catalog.has_mode_in_flight(thread_id);
-            if prompt_sent && !settling_mode {
+            if prompt_sent && !settling_mode && !self.side_exceeds_parent(thread_id, &mode) {
                 effects
                     .broadcasts
                     .extend(self.stop_images_on_mode_change(thread_id, &mode, log));
