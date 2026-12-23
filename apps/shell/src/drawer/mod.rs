@@ -2297,10 +2297,12 @@ impl AgentSurface {
             .as_ref()
             .is_none_or(selection::ThreadSelection::is_empty);
         if is_empty {
-            let released =
-                left_release.and_then(|at| self.quotes.last_frame.borrow().link_at(at, window).zip(Some(at)));
-            if let Some((pressed, ((id, link), at))) = pressed.zip(released)
-                && pressed.holds(at)
+            let pressed = pressed.filter(|pressed| left_release.is_some_and(|at| pressed.holds(at)));
+            let shown = pressed.and_then(|pressed| {
+                let shown = self.quotes.last_frame.borrow().link_at(pressed.at, window);
+                Some((pressed, shown?))
+            });
+            if let Some((pressed, (id, link))) = shown
                 && link.same_destination(&pressed.link)
             {
                 if pressed.writing && !matches!(link, selection::Link::Thread { .. }) {

@@ -472,7 +472,7 @@ impl SelectionFrame {
         let part = self
             .segments
             .iter()
-            .find(|part| part.hitbox.is_hovered_at(position, window))?;
+            .find(|part| part.hitbox.bounds.contains(&position) && part.hitbox.is_hovered_at(position, window))?;
         let at = part.layout.index_for_position(position).ok()?;
         let index = part.links.iter().position(|(range, _)| range.contains(&at))?;
         Some((

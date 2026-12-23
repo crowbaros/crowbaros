@@ -469,6 +469,59 @@ fn a_click_that_slips_a_little_anywhere_on_a_link_follows_it_and_selects_nothing
         }
     }
     assert!(wrong.is_empty(), "{} of 72: {wrong:?}", wrong.len());
+    let center = link.center();
+    for (edge, out) in [
+        (
+            gpui::point(link.left() + px(1.), center.y),
+            gpui::point(px(-3.), px(0.)),
+        ),
+        (
+            gpui::point(link.right() - px(1.), center.y),
+            gpui::point(px(3.), px(0.)),
+        ),
+        (gpui::point(center.x, link.top() + px(1.)), gpui::point(px(0.), px(-3.))),
+        (
+            gpui::point(center.x, link.bottom() - px(1.)),
+            gpui::point(px(0.), px(3.)),
+        ),
+    ] {
+        win.simulate_mouse_down(edge, MouseButton::Left, Modifiers::default());
+        win.simulate_mouse_move(edge + out, MouseButton::Left, Modifiers::default());
+        win.simulate_mouse_up(edge + out, MouseButton::Left, Modifiers::default());
+        win.run_until_parked();
+        if browser.opened() != [ADDRESS] || view.read_with(win, |v, _| v.has_selection()) {
+            wrong.push((99, f32::from(out.x + out.y), false));
+        }
+    }
+    assert!(wrong.is_empty(), "across an edge: {wrong:?}");
+}
+
+#[gpui::test]
+fn another_button_calls_a_link_press_off_over_layers_that_cover_the_drawer(cx: &mut TestAppContext) {
+    let (view, win) = drawer(cx, &format!("[Guide]({ADDRESS})"));
+    win.simulate_resize(size(px(1200.), px(800.)));
+    win.run_until_parked();
+    let browser = Browser::new(&view, win);
+    let link = control_bounds(&view, win, "link:md-1:0:0").unwrap().center();
+    let divider = control_bounds(&view, win, "resize-threads").unwrap().center();
+    win.simulate_mouse_down(link, MouseButton::Left, Modifiers::default());
+    win.simulate_mouse_down(divider, MouseButton::Middle, Modifiers::default());
+    win.simulate_mouse_up(link, MouseButton::Left, Modifiers::default());
+    win.run_until_parked();
+    assert!(browser.opened().is_empty(), "the divider");
+
+    let (view, win) = archived_transcript(cx, false, &format!("[Guide]({ADDRESS})\n\nOther words"));
+    let browser = Browser::new(&view, win);
+    let link = control_bounds(&view, win, "link:archived-past:0:0").unwrap().center();
+    for button in [MouseButton::Middle, MouseButton::Right] {
+        win.simulate_mouse_down(link, MouseButton::Left, Modifiers::default());
+        win.simulate_mouse_down(link + gpui::point(px(0.), px(30.)), button, Modifiers::default());
+        win.simulate_mouse_up(link, MouseButton::Left, Modifiers::default());
+        win.run_until_parked();
+        assert!(browser.opened().is_empty(), "{button:?} in an archived thread");
+    }
+    press(win, link, MouseButton::Left);
+    assert_eq!(browser.opened(), [ADDRESS]);
 }
 
 #[gpui::test]
