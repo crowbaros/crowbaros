@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 mod artwork;
+mod colors;
 mod imports;
 
 use super::super::{AppearancePaths, tests::ONE_BLUE_PIXEL_PNG};
@@ -53,7 +54,7 @@ fn theme_actions_create_edit_reopen_and_save_a_reviewed_draft_without_applying_i
     assert!(!choice.to_string().contains("Source"));
     assert!(format_human(created, &choice).contains("Bay"));
     fs::remove_file(&photo).unwrap();
-    let (edited, design) = run(
+    let (edited, mut design) = run(
         "edit",
         json!({"id":"bay","expected_revision":1,"variant":"light","accent":"#ae2456","study":"muted"}),
     )
@@ -67,6 +68,7 @@ fn theme_actions_create_edit_reopen_and_save_a_reviewed_draft_without_applying_i
         assert_eq!(run(act, stale.clone()).unwrap_err().kind, ErrorKind::Conflict);
     }
     let (listed, page) = run("drafts", json!({})).unwrap();
+    design.as_object_mut().unwrap().remove("contrast").unwrap();
     assert_eq!(page["drafts"], json!([design]));
     assert!(format_human(listed, &page).contains("bay"));
     let store = paths.theme_store();
