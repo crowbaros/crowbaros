@@ -4400,6 +4400,12 @@ fn resume_reaches_a_waiting_share_even_when_the_store_has_only_finished_turns() 
 
 #[test]
 fn mcp_clipboard_and_selection_pause_for_inline_share_card_and_resume_same_turn() {
+    for mode in ["ask-first", "full-access"] {
+        clipboard_and_selection_pause_and_resume(mode);
+    }
+}
+
+fn clipboard_and_selection_pause_and_resume(mode: &str) {
     let dir = TempDir::new();
     let fulcrum = FakeShareFulcrum::start(&dir.0);
     let (mut svc, handle, mut log, _) = build_service_with_fulcrum(&dir, full_capabilities(), fulcrum.sock.clone());
@@ -4409,7 +4415,7 @@ fn mcp_clipboard_and_selection_pause_for_inline_share_card_and_resume_same_turn(
             1,
             false,
             false,
-            &json!({ "op": "send", "text": "check clipboard" }),
+            &json!({ "op": "send", "text": "check clipboard", "mode": mode }),
             &mut log,
         )
         .reply
@@ -4417,7 +4423,7 @@ fn mcp_clipboard_and_selection_pause_for_inline_share_card_and_resume_same_turn(
         .as_str()
         .unwrap()
         .to_string();
-    drive_init_and_session(&mut svc, &handle, &mut log, &tid, "s-1", "ask-first");
+    drive_init_and_session(&mut svc, &handle, &mut log, &tid, "s-1", mode);
     handle.take_calls();
     let (auth, session_tok) = mcp_credentials(&handle, &tid);
 

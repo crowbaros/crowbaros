@@ -47,7 +47,7 @@ impl CallFacts {
             self.share |= fulcrum::share_tool_kind(title).is_some();
             self.ours |= self.share || our_tool_title(title);
         }
-        self.ours |= input.is_some_and(|input| input["ServerName"] == MCP_SERVER_NAME);
+        self.ours |= input.is_some_and(|input| input["ServerName"].as_str().is_some_and(mcp::names_our_server));
         if let Some(kind) = kind {
             self.read = kind == ToolKind::Read;
         }

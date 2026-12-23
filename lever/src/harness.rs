@@ -1114,6 +1114,12 @@ pub trait Harness {
     fn cancel_session(&mut self, session_id: &str);
     /// Answers (or withdraws with `None`) a waiting permission request.
     fn answer_permission(&mut self, handle: u64, answer: Option<&str>) -> bool;
+    /// Whether Lever answers this waiting permission request with its one-time
+    /// allow choice, under the session's mode as it is now, instead of asking
+    /// the person.
+    fn allows_request(&self, _handle: u64) -> bool {
+        false
+    }
     /// Answers a structured `question` request with keyed responses.
     fn answer_question(&mut self, _handle: u64, _responses: &std::collections::BTreeMap<String, String>) -> bool {
         false

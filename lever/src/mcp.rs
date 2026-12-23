@@ -80,6 +80,23 @@ pub(crate) const AUTO_ALLOWED_BUILTIN_TOOLS: &[&str] = &[
     TOOL_TASK_MESSAGES,
 ];
 
+pub(crate) fn needs_no_second_ask(tool: &str, actions: &[ActionPermission]) -> bool {
+    if AUTO_ALLOWED_BUILTIN_TOOLS.contains(&tool) {
+        return true;
+    }
+    if is_builtin_tool(tool) {
+        return false;
+    }
+    actions
+        .iter()
+        .find(|action| action.tool_name == tool)
+        .is_some_and(|action| action.needs_root || !action.mutates)
+}
+
+pub(crate) fn names_our_server(name: &str) -> bool {
+    name == MCP_SERVER_NAME || name.starts_with(crowbar_protocol::lever::TOOL_PREFIX)
+}
+
 /// Environment variable holding Lever's private tool Unix socket path.
 pub const ENV_MCP_SOCKET: &str = "CROWBAR_MCP_SOCKET";
 /// Environment variable holding the harness-lifetime authentication secret.

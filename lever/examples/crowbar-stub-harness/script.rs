@@ -1,6 +1,6 @@
 use agent_client_protocol_schema::v1::{Implementation, PermissionOption, StopReason, ToolCallStatus, ToolKind};
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::time::Duration;
 
@@ -525,6 +525,8 @@ pub(super) enum Step {
         #[serde(default)]
         pid_from_file: Option<String>,
     },
+    /// A tool call as Antigravity's CLI reports one (see [`AgyCallStep`]).
+    AgyCall(AgyCallStep),
 }
 
 fn default_mcp_server() -> String {
@@ -579,6 +581,37 @@ pub(super) struct AskStep {
     /// Once allowed, the act runs this long before it ends.
     #[serde(default)]
     pub(super) run_ms: u64,
+}
+
+/// A tool call as Antigravity's CLI reports one, which always asks. It runs
+/// when `input` names a server the session was given.
+#[derive(Debug, Clone, Deserialize)]
+pub(super) struct AgyCallStep {
+    pub(super) id: String,
+    #[serde(default = "default_agy_tool")]
+    pub(super) name: String,
+    #[serde(default = "default_tool_kind")]
+    pub(super) tool_kind: String,
+    pub(super) title: String,
+    /// The tool's input. `{crowbar}` as the server becomes the name of the
+    /// first server the session was given.
+    pub(super) input: Value,
+    #[serde(default = "default_agy_options")]
+    pub(super) options: Value,
+    /// The session changes to this mode in the same write as the request.
+    #[serde(default)]
+    pub(super) mode_after: Option<String>,
+}
+
+fn default_agy_tool() -> String {
+    "call_mcp_tool".to_string()
+}
+
+fn default_agy_options() -> Value {
+    json!([
+        {"optionId": "allow", "name": "Allow", "kind": "allow_once"},
+        {"optionId": "deny", "name": "Deny", "kind": "reject_once"}
+    ])
 }
 
 #[derive(Debug, Clone, Deserialize)]

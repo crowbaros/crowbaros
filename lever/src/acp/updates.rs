@@ -3,8 +3,8 @@
 
 use super::dialect::ChildUpdateBody;
 use super::format::{
-    content_block_text, extract_model_catalog, harness_commands, map_tool_kind, map_tool_status, request_detail,
-    session_update, tool_detail,
+    content_block_text, extract_model_catalog, harness_commands, lever_request, map_tool_kind, map_tool_status,
+    request_detail, session_update, tool_detail,
 };
 use super::pictures::{CallFacts, act_images};
 use super::{AcpHarness, PendingRequest, PendingRpc, PendingSubagentCall, Permission, PromptFrom, QuestionCall};
@@ -370,28 +370,28 @@ impl AcpHarness {
         if harness_subagent_id.is_none() {
             self.prompt_progress(&thread_id);
         }
-        let call = &request.tool_call;
-        let call_id = call.tool_call_id.0.as_ref().to_string();
+        let call_id = request.tool_call.tool_call_id.0.as_ref().to_string();
+        let lever = params.and_then(|params| self.dialect.lever_call(&params["toolCall"]));
+        let guarded = lever.as_ref().is_some_and(|call| call.guarded);
+        let fields = lever.as_ref().map_or(request.tool_call.fields, lever_request);
         self.thread_tool_ids
             .entry(thread_id.clone())
             .or_default()
             .insert(call_id.clone());
-        let kind = call.fields.kind.map(|k| map_tool_kind(k).to_string());
+        let kind = fields.kind.map(|k| map_tool_kind(k).to_string());
         // Do not redact request details so the person sees the exact command or diff to approve.
-        let (kind, detail, path) = match self.dialect.permission_command(&call.fields) {
+        let (kind, detail, path) = match self.dialect.permission_command(&fields) {
             Some(command) => (kind, Some(command), None),
-            None if super::format::image_permission(&call.fields) => {
+            None if super::format::image_permission(&fields) => {
                 (Some(crate::mcp::TOOL_GENERATE_IMAGE.to_owned()), None, None)
             }
             None => {
-                let (detail, path) = request_detail(call.fields.kind, &call.fields, &self.home);
+                let (detail, path) = request_detail(fields.kind, &fields, &self.home);
                 (kind, detail, path)
             }
         };
-        let raw_title = call
-            .fields
+        let raw_title = fields
             .title
-            .clone()
             .filter(|t| !t.trim().is_empty())
             .or_else(|| path.clone())
             .or_else(|| detail.as_ref().and_then(|d| d.lines().next().map(str::to_string)))
@@ -410,7 +410,11 @@ impl AcpHarness {
             handle,
             Permission {
                 rpc_id,
-                request: PendingRequest::Tool(options),
+                request: PendingRequest::Tool {
+                    thread: thread_id.clone(),
+                    guarded,
+                    options,
+                },
             },
         );
         if self.dialect.worker_caller(&call_id).is_some()
@@ -1388,7 +1392,7 @@ impl AcpHarness {
             }
             Ok(SessionUpdate::CurrentModeUpdate(update)) => {
                 if self.session_modes.confirmed.get(session_id).map(String::as_str)
-                    != self.dialect.lever_mode(&update.current_mode_id.0)
+                    != self.lever_mode(session_id, &update.current_mode_id.0)
                 {
                     self.invalidate_mode(session_id);
                 }

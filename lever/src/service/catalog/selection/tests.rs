@@ -9,8 +9,10 @@ fn chosen_access_must_belong_to_the_harness_and_its_mode_family() {
     assert!(permits_mode(HarnessKind::Codex, "read-only+never"));
     assert!(!permits_mode(HarnessKind::Codex, "full-access"));
     assert!(!permits_mode(HarnessKind::Acp, "read-only+never"));
-    assert!(!permits_mode(HarnessKind::Antigravity, "full-access"));
-    assert!(permits_mode(HarnessKind::Antigravity, "ask-first"));
+    for mode in ["ask-first", "accept-edits", "auto", "plan", "full-access"] {
+        assert!(permits_mode(HarnessKind::Antigravity, mode), "{mode}");
+    }
+    assert!(!permits_mode(HarnessKind::Antigravity, "invented"));
     assert!(!permits_mode(HarnessKind::Acp, "invented"));
 }
 

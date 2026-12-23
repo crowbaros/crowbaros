@@ -59,13 +59,22 @@ impl AcpHarness {
         }
     }
 
+    pub(super) fn lever_mode(&self, session_id: &str, value: &str) -> Option<&'static str> {
+        const FULL: &str = "full-access";
+        if self.session_modes.full_access.contains(session_id) && self.dialect.harness_mode(FULL) == Some(value) {
+            return Some(FULL);
+        }
+        self.dialect.lever_mode(value)
+    }
+
     pub(super) fn take_modes(
         &mut self,
         session_id: &str,
         options: Option<&[SessionConfigOption]>,
     ) -> Option<ModeSelector> {
         self.invalidate_mode(session_id);
-        let selector = options.and_then(|opts| extract_modes(opts, self.dialect.as_ref()))?;
+        let mut selector = options.and_then(|opts| extract_modes(opts, self.dialect.as_ref()))?;
+        selector.current = self.lever_mode(session_id, &selector.current_value).map(str::to_string);
         self.mode_config_id = Some(selector.config_id.clone());
         match &selector.current {
             Some(mode) => {
@@ -132,7 +141,7 @@ impl AcpHarness {
         {
             self.session_to_thread.remove(&old);
             self.session_models.remove(&old);
-            self.session_modes.confirmed.remove(&old);
+            self.session_modes.forget(&old);
             self.session_efforts.remove(&old);
             self.session_effort_config_ids.remove(&old);
         }

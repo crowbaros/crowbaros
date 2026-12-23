@@ -209,6 +209,9 @@ impl Service {
             }
             return effects;
         }
+        let allowed = self
+            .thread_harness(thread_id)
+            .is_some_and(|harness| harness.allows_request(handle));
         let filtered;
         let image = kind == Some(crate::mcp::TOOL_GENERATE_IMAGE);
         let (harness_call_id, detail, path) = if image {
@@ -233,16 +236,17 @@ impl Service {
         } else {
             answers
         };
-        if (image && answers.is_empty())
-            || (action
-                && (harness_subagent_id.is_some()
-                    || answers.is_empty()
-                    || detail.is_none_or(|text| text.is_empty() || text.len() > 16 * 1024)))
-            || !public_scope(
-                self.secret_files(),
-                thread_id,
-                &serde_json::json!([title, detail, path, questions, answers]),
-            )
+        if !allowed
+            && ((image && answers.is_empty())
+                || (action
+                    && (harness_subagent_id.is_some()
+                        || answers.is_empty()
+                        || detail.is_none_or(|text| text.is_empty() || text.len() > 16 * 1024)))
+                || !public_scope(
+                    self.secret_files(),
+                    thread_id,
+                    &serde_json::json!([title, detail, path, questions, answers]),
+                ))
         {
             if let Some(harness) = self.thread_harness_mut(thread_id) {
                 harness.answer_permission(handle, None);
@@ -317,6 +321,12 @@ impl Service {
             };
             (turn, None, act)
         };
+        if allowed {
+            if let Some(harness) = self.thread_harness_mut(thread_id) {
+                harness.answer_permission(handle, Some("once"));
+            }
+            return effects;
+        }
         let request = NewRequest {
             thread_id,
             turn_number: recorded_turn,

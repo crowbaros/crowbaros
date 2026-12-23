@@ -1,6 +1,6 @@
 //! ACP payload formatting, config option parsing, and request details.
 
-use super::dialect::AcpDialect;
+use super::dialect::{AcpDialect, LeverCall};
 use crate::format::{line_diff, truncate_detail_lines};
 use crate::harness::{
     EffortOption, EffortSelector, HarnessCommand, ModelCatalog, ModelOption, PromptDocument, PromptImage,
@@ -16,7 +16,7 @@ use agent_client_protocol_schema::v1::{
 
 const ACP_EMBEDDED_TEXT_MAX_BYTES: u64 = 512 * 1024;
 const ACP_EMBEDDED_BLOB_MAX_BYTES: u64 = 5 * 1024 * 1024;
-use crowbar_protocol::lever::TOOL_PREFIX;
+use crowbar_protocol::lever::{TOOL_PREFIX, prefixed_tool_name};
 use serde_json::Value;
 use std::path::Path;
 
@@ -183,6 +183,33 @@ pub(super) fn image_permission(fields: &ToolCallUpdateFields) -> bool {
             .raw_input
             .as_ref()
             .is_some_and(|input| GenerateImageRequest::deserialize(input).is_ok())
+}
+
+pub(super) fn lever_request(call: &LeverCall<'_>) -> ToolCallUpdateFields {
+    let fields = ToolCallUpdateFields::new()
+        .title(prefixed_tool_name(call.tool))
+        .kind(ToolKind::Other)
+        .raw_input(call.arguments.clone());
+    if call.tool == mcp::TOOL_GENERATE_IMAGE {
+        return fields;
+    }
+    fields.content(
+        shown_arguments(call.arguments)
+            .map(|text| ToolCallContent::from(ContentBlock::from(text)))
+            .into_iter()
+            .collect::<Vec<_>>(),
+    )
+}
+
+fn shown_arguments(arguments: &Value) -> Option<String> {
+    const MAX_BYTES: usize = 16 * 1024;
+    arguments.as_object().filter(|map| !map.is_empty())?;
+    let mut text = truncate_detail_lines(&serde_json::to_string_pretty(arguments).ok()?);
+    if text.len() > MAX_BYTES {
+        let more = text.split_off(text.floor_char_boundary(MAX_BYTES)).len();
+        text.push_str(&format!("\n… {more} more bytes"));
+    }
+    Some(text)
 }
 
 /// What a request shows the person: the exact command, or the file and the
@@ -509,6 +536,7 @@ pub(super) fn session_update(raw: &Value, dialect: &dyn AcpDialect) -> Result<Se
         SessionUpdate::ToolCall(call) => {
             if let Some((title, brief)) = dialect.tool_description(raw) {
                 call.title = title;
+                call.kind = ToolKind::Other;
                 if let Some(brief) = brief
                     && call.content.is_empty()
                     && call.raw_output.as_ref().and_then(raw_output_to_detail).is_none()
@@ -520,6 +548,7 @@ pub(super) fn session_update(raw: &Value, dialect: &dyn AcpDialect) -> Result<Se
         SessionUpdate::ToolCallUpdate(call) => {
             if let Some((title, _)) = dialect.tool_description(raw) {
                 call.fields.title = Some(title);
+                call.fields.kind = Some(ToolKind::Other);
             }
         }
         _ => {}
@@ -613,6 +642,37 @@ pub(super) fn value_to_detail(val: &Value) -> Option<String> {
 #[cfg(test)]
 mod share_tests {
     use super::*;
+
+    #[test]
+    fn a_request_for_levers_tool_shows_its_arguments_within_the_limit() {
+        let shown = |tool: &str, arguments: &Value| {
+            let fields = lever_request(&LeverCall {
+                tool,
+                arguments,
+                guarded: false,
+            });
+            assert_eq!(fields.title.as_deref(), Some(format!("crowbar_{tool}").as_str()));
+            request_detail(fields.kind, &fields, Path::new("/home/person")).0
+        };
+        let edit = serde_json::json!({"draft":"night","role":"accent","color":"#336699"});
+        assert_eq!(
+            serde_json::from_str::<Value>(&shown("theme_edit", &edit).unwrap()).unwrap(),
+            edit
+        );
+        assert_eq!(shown("theme_edit", &serde_json::json!({})), None);
+        let private = serde_json::json!({"prompt":"See <shared-clipboard>\nPRIVATE\n</shared-clipboard>"});
+        assert!(!shown("set_wait", &private).unwrap().contains("PRIVATE"));
+        for tool in ["theme_edit", "set_wait"] {
+            for text in ["é".repeat(40_000), "a\n".repeat(20_000)] {
+                let detail = shown(tool, &serde_json::json!({"note":text})).unwrap();
+                assert!(detail.len() < 16 * 1024 + 32, "{}", detail.len());
+                assert!(detail.ends_with("more bytes"), "{detail}");
+            }
+            let many: Vec<_> = (0..1000).collect();
+            let detail = shown(tool, &serde_json::json!({"note":many, "filler":"x".repeat(20_000)})).unwrap();
+            assert!(detail.lines().count() <= 401);
+        }
+    }
 
     #[test]
     fn a_tools_output_keeps_no_shared_block_whatever_its_title() {

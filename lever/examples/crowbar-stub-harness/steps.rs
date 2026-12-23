@@ -1,4 +1,4 @@
-use super::script::{AskStep, ElicitStep, Step, parse_tool_kind, parse_tool_status};
+use super::script::{AgyCallStep, AskStep, ElicitStep, Step, parse_tool_kind, parse_tool_status};
 use super::{Asked, Asking, CancelFlag, Writer};
 use agent_client_protocol_schema::v1::{
     AvailableCommandsUpdate, CLIENT_METHOD_NAMES, ContentBlock, ContentChunk, Diff, JsonRpcMessage, McpServer,
@@ -358,7 +358,8 @@ pub(super) fn emit_step(
         | Step::SubagentAsk { .. }
         | Step::SubagentEnd { .. }
         | Step::SubagentStall { .. }
-        | Step::McpCall { .. } => {}
+        | Step::McpCall { .. }
+        | Step::AgyCall(_) => {}
     }
     false
 }
@@ -457,25 +458,11 @@ pub(super) fn run_mcp_call(
             }))
             .expect("serialize permission request"),
         );
-        let answer = loop {
-            if cancel.is_cancelled() {
-                asking.replies.lock().unwrap().remove(&n.to_string());
-                writer.send(&json!({
-                    "jsonrpc": "2.0",
-                    "method": PROTOCOL_LEVEL_METHOD_NAMES.cancel_request,
-                    "params": { "requestId": n },
-                }));
-                return Asked::Ended;
-            }
-            match rx.recv_timeout(Duration::from_millis(20)) {
-                Ok(reply) => break Some(reply),
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
-                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return Asked::Ended,
-            }
+        let Some(answer) = wait_for_answer(writer, asking, cancel, n, &rx) else {
+            return Asked::Ended;
         };
         let chosen = answer
-            .as_ref()
-            .and_then(|r| r.pointer("/result/outcome"))
+            .pointer("/result/outcome")
             .filter(|o| o.get("outcome").and_then(Value::as_str) == Some("selected"))
             .and_then(|o| o.get("optionId").and_then(Value::as_str));
         match chosen {
@@ -497,7 +484,7 @@ pub(super) fn run_mcp_call(
     }
 
     let Some(stdio) = mcp_servers.iter().find_map(|s| match s {
-        McpServer::Stdio(stdio) if stdio.name == server => Some(stdio),
+        McpServer::Stdio(stdio) if stdio.name == server || stdio.name.starts_with(&format!("{server}_")) => Some(stdio),
         _ => None,
     }) else {
         let msg = format!("MCP server '{server}' not found");
@@ -529,6 +516,98 @@ pub(super) fn run_mcp_call(
         );
     }
     Asked::Went
+}
+
+fn wait_for_answer(
+    writer: &Writer,
+    asking: &Asking<'_>,
+    cancel: &CancelFlag,
+    request: u64,
+    replies: &std::sync::mpsc::Receiver<Value>,
+) -> Option<Value> {
+    loop {
+        if cancel.is_cancelled() {
+            asking.replies.lock().unwrap().remove(&request.to_string());
+            writer.send(&json!({
+                "jsonrpc": "2.0",
+                "method": PROTOCOL_LEVEL_METHOD_NAMES.cancel_request,
+                "params": { "requestId": request },
+            }));
+            return None;
+        }
+        match replies.recv_timeout(Duration::from_millis(20)) {
+            Ok(reply) => return Some(reply),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return None,
+        }
+    }
+}
+
+pub(super) fn run_agy_call(
+    writer: &Writer,
+    session_id: &SessionId,
+    session_cwd: &str,
+    asking: &Asking<'_>,
+    cancel: &CancelFlag,
+    mcp_servers: &[McpServer],
+    step: &AgyCallStep,
+    mode_after: Option<Value>,
+) -> Asked {
+    let server = |name: &str| {
+        mcp_servers.iter().find_map(|server| match server {
+            McpServer::Stdio(stdio) if name == "{crowbar}" || stdio.name == name => Some(stdio),
+            _ => None,
+        })
+    };
+    let mut input = step.input.clone();
+    let stdio = input["ServerName"].as_str().and_then(server);
+    if let Some(stdio) = stdio {
+        input["ServerName"] = json!(stdio.name);
+    }
+    let call = |status: &str| {
+        json!({
+            "sessionUpdate": "tool_call", "toolCallId": step.id, "name": step.name, "args": input,
+            "status": status, "kind": step.tool_kind, "title": step.title, "rawInput": input
+        })
+    };
+    let ended = |status: &str, text: &str| {
+        let mut update = call(status);
+        update["sessionUpdate"] = json!("tool_call_update");
+        update["rawOutput"] = json!(text);
+        update["content"] = json!([{"type": "content", "content": {"type": "text", "text": text}}]);
+        writer.send_raw_update(session_id, update);
+    };
+    writer.send_raw_update(session_id, call("in_progress"));
+    let n = asking.next_request.fetch_add(1, Ordering::Relaxed);
+    let (tx, rx) = std::sync::mpsc::channel();
+    asking.replies.lock().unwrap().insert(n.to_string(), tx);
+    let mut messages = vec![json!({
+        "jsonrpc": "2.0", "id": n, "method": CLIENT_METHOD_NAMES.session_request_permission,
+        "params": {"sessionId": session_id.0.as_ref(), "toolCall": call("pending"), "options": step.options}
+    })];
+    messages.extend(mode_after);
+    writer.send_together(&messages);
+    let Some(answer) = wait_for_answer(writer, asking, cancel, n, &rx) else {
+        return Asked::Ended;
+    };
+    let chosen = &answer["result"]["outcome"]["optionId"];
+    let allowed = step.options.as_array().into_iter().flatten().any(|option| {
+        option["optionId"] == *chosen && option["kind"].as_str().is_some_and(|kind| kind.starts_with("allow"))
+    });
+    if !allowed {
+        ended("failed", "user denied permission");
+        return Asked::Went;
+    }
+    let (ran, text) = match (stdio, input["ToolName"].as_str()) {
+        (Some(stdio), Some(tool)) => invoke_stdio_mcp(stdio, session_cwd, tool, &input["Arguments"], None),
+        _ => (true, "ran".to_string()),
+    };
+    ended(if ran { "completed" } else { "failed" }, &text);
+    if cancel.is_cancelled() {
+        Asked::Ended
+    } else {
+        Asked::Went
+    }
 }
 
 fn invoke_stdio_mcp(

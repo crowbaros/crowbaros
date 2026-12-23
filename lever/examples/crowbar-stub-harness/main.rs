@@ -67,7 +67,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::Duration;
-use steps::{McpCallSpec, ask, emit_step, run_mcp_call};
+use steps::{McpCallSpec, ask, emit_step, run_agy_call, run_mcp_call};
 use subagent::run_subagent_step;
 
 struct Options {
@@ -1240,6 +1240,46 @@ fn run(options: Options) -> Result<(), String> {
                                 break;
                             }
                         },
+                        Step::AgyCall(step) => {
+                            let mode_after = step.mode_after.as_ref().map(|mode| {
+                                session_modes.lock().unwrap().insert(sid_key.clone(), mode.clone());
+                                let options = build_config_options(
+                                    script_models.as_deref(),
+                                    model.as_deref(),
+                                    &modes,
+                                    Some(mode),
+                                    effort.as_deref(),
+                                )
+                                .unwrap_or_default();
+                                json!({
+                                    "jsonrpc": "2.0", "method": CLIENT_METHOD_NAMES.session_update,
+                                    "params": {
+                                        "sessionId": sid_key,
+                                        "update": SessionUpdate::ConfigOptionUpdate(ConfigOptionUpdate::new(options))
+                                    }
+                                })
+                            });
+                            let servers = session_mcps_ref
+                                .lock()
+                                .unwrap()
+                                .get(&sid_key)
+                                .cloned()
+                                .unwrap_or_default();
+                            let asked = run_agy_call(
+                                &writer,
+                                &session_id,
+                                &session_cwd,
+                                &asking,
+                                heard,
+                                &servers,
+                                step,
+                                mode_after,
+                            );
+                            if asked == Asked::Ended {
+                                was_cancelled = true;
+                                break;
+                            }
+                        }
                         Step::ModeChange { mode } => {
                             let sid = session_id.0.as_ref().to_string();
                             session_modes.lock().unwrap().insert(sid, mode.clone());
