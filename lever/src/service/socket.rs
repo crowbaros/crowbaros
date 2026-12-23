@@ -176,7 +176,9 @@ impl Service {
     /// Re-reads Lever's settings file when `inotify` reports a change and
     /// applies any changes without stopping active turns.
     pub fn frames_on_settings_changed(&mut self, log: &mut Log) -> channel::Effects {
-        self.settings_changed(log)
+        let effects = self.settings_changed(log);
+        self.cancel_expired_desktop_work();
+        effects
     }
 
     /// Collects completed background probe results and broadcasts the

@@ -160,6 +160,8 @@ mod tests {
             "capture_display",
             "apps_list",
             "request_secret",
+            "start_recording",
+            "stop_recording",
             "unknown",
         ] {
             assert!(window(denied, &json!({"id":"0x1"})).is_err(), "{denied}");
