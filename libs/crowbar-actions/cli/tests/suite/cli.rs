@@ -10,6 +10,7 @@ mod placement;
 mod profiles;
 mod record;
 mod releases;
+mod sound;
 mod spelling;
 mod suggestions;
 mod theme;

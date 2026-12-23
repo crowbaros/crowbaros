@@ -343,6 +343,9 @@ service runs the shell, that Fulcrum's main thread runs under
 that Fulcrum and the shell run with `oom_score_adj` `-900` while Lever and the
 launcher service stay at `0`,
 that PipeWire and WirePlumber answer `wpctl status` as the person,
+that `crowbar sound get` reads both device lists as the person even if
+the guest has no audio devices, and that `crowbar sound set` refuses a
+device PipeWire does not have,
 that PipeWire and `pipewire-pulse` each run a thread at realtime priority with no RTKit,
 that restarting PipeWire's service leaves one new `pipewire-pulse` and one WirePlumber,
 that `org.bluez` answers on system D-Bus, that Viewer handles default video and audio MIME types and its media runtime links cleanly, that the compositor answers the unlock helper's

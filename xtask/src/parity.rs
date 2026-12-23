@@ -499,6 +499,25 @@ const COVERED_SURFACES: &[ParityRule] = &[
         only_options: &[],
     },
     ParityRule {
+        surface: "Studio Settings — Sound",
+        actions: &["SoundGet", "SoundSet"],
+        required_calls: &[(
+            "apps/studio-settings/src/sound.rs",
+            &[
+                "crowbar_actions::sound::get",
+                "crowbar_actions::sound::set",
+                "crowbar_actions::pw_mon::watch_args",
+                "crowbar_actions::pw_mon::names_a_change",
+            ],
+        )],
+        forbidden_writes: &[(
+            Scan::Only(&["apps/studio-settings/src"]),
+            &["wpctl", "set-volume", "get-volume", "set-mute", "set-default"],
+        )],
+        forbidden_files: &[],
+        only_options: &[],
+    },
+    ParityRule {
         surface: "Studio Settings — Displays",
         actions: &["DisplaysList", "DisplaysConfigure", "DisplaysKeep", "DisplaysRevert"],
         required_calls: &[(
@@ -2778,6 +2797,47 @@ pub fn real_code(given: &str) -> &str {
         }
         let count = |brace: char| prod.code.iter().filter(|token| **token == Token::Punct(brace)).count();
         assert_eq!(count('{'), count('}'), "{}", prod.spelling);
+    }
+
+    #[test]
+    fn sound_delegates_to_the_actions_and_keeps_the_monitor_for_external_changes() {
+        let rule = rule_for("SoundSet");
+        assert!(rule.actions.contains(&"SoundGet"));
+        let mut fake = FakeRepo::new();
+        let file = "apps/studio-settings/src/sound.rs";
+        let source = r#"
+            use crowbar_actions::{sound, pw_mon};
+            fn audio() {
+                sound::get();
+                sound::set(args);
+                pw_mon::watch_args();
+                pw_mon::names_a_change(line);
+            }
+        "#;
+        fake.write(file, source);
+        assert_eq!(fake.check(rule), Vec::<String>::new());
+        for call in [
+            "sound::get",
+            "sound::set",
+            "pw_mon::watch_args",
+            "pw_mon::names_a_change",
+        ] {
+            fake.write(file, &source.replace(call, "local"));
+            let violations = fake.check(rule);
+            assert_eq!(violations.len(), 1, "{violations:?}");
+            assert!(violations[0].contains(call), "{violations:?}");
+        }
+        fake.write(file, source);
+        for bypass in [
+            "use crowbar_actions::wpctl as audio;",
+            r#"fn run() { Command::new("wpctl"); }"#,
+            r#"fn run() { command.arg("set-volume"); }"#,
+            r#"fn run() { command.arg("set-mute"); }"#,
+            r#"fn run() { command.arg("set-default"); }"#,
+        ] {
+            fake.write("apps/studio-settings/src/pages/sound.rs", bypass);
+            assert_eq!(fake.check(rule).len(), 1, "{bypass}");
+        }
     }
 
     #[test]

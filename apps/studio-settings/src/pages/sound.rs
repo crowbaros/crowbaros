@@ -8,84 +8,30 @@ use crate::async_state::AsyncState;
 use crate::layout::Layout;
 use crate::pages::common::{DeviceName, message_card, page_header, tab_focus, toggled, unavailable_card};
 use crate::pages::{PageId, SettingsPage, choices};
-use crate::sound::{AudioBackend, AudioEndpoint, SoundError, SoundSnapshot};
+use crate::sound::AudioBackend;
 use crate::theme::Palette;
+use crowbar_actions::sound::{AudioEndpoint, Change, EndpointKind, SoundSetArgs, SoundSnapshot, Target};
+use crowbar_actions::{ActionError, ErrorKind};
 use crowbar_ui::{TEXT_SECTION, TEXT_SUPPORTING, card, compact::signal, toggle_pill};
 use gpui::{Context, Div, FocusHandle, Role, Window, div, prelude::*, px, rgb};
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::{Arc, mpsc};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum AudioOp {
-    Default,
-    Mute(bool),
-    Volume(u32),
-}
-
-impl AudioOp {
-    fn log_name(self) -> &'static str {
-        match self {
-            Self::Default => "default",
-            Self::Mute(_) => "mute",
-            Self::Volume(_) => "volume",
-        }
-    }
-
-    fn done_status(self) -> &'static str {
-        match self {
-            Self::Default => "Default audio device updated.",
-            Self::Mute(_) => "Mute state updated.",
-            Self::Volume(_) => "Volume updated.",
-        }
+fn feedback(change: Change) -> (&'static str, &'static str) {
+    match change {
+        Change::Default {} => ("default", "Default audio device updated."),
+        Change::Mute { .. } => ("mute", "Mute state updated."),
+        Change::Volume { .. } => ("volume", "Volume updated."),
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum EndpointKind {
-    Sink,
-    Source,
-}
-
-impl EndpointKind {
-    fn endpoints(self, snapshot: &SoundSnapshot) -> &[AudioEndpoint] {
-        match self {
-            Self::Sink => &snapshot.sinks,
-            Self::Source => &snapshot.sources,
-        }
-    }
-
-    fn label(self, default: bool) -> &'static str {
-        match (self, default) {
-            (Self::Sink, true) => "Default output",
-            (Self::Sink, false) => "Output",
-            (Self::Source, true) => "Default microphone",
-            (Self::Source, false) => "Microphone",
-        }
-    }
-}
-
-#[derive(Clone, PartialEq, Eq)]
-struct Target {
-    kind: EndpointKind,
-    id: u32,
-    name: String,
-}
-
-impl Target {
-    fn new(kind: EndpointKind, endpoint: &AudioEndpoint) -> Self {
-        Self {
-            kind,
-            id: endpoint.id,
-            name: endpoint.name.clone(),
-        }
-    }
-
-    fn find<'a>(&self, snapshot: &'a SoundSnapshot) -> Option<&'a AudioEndpoint> {
-        self.kind
-            .endpoints(snapshot)
-            .iter()
-            .find(|ep| ep.id == self.id && ep.name == self.name)
+fn device_label(kind: EndpointKind, default: bool) -> &'static str {
+    match (kind, default) {
+        (EndpointKind::Output, true) => "Default output",
+        (EndpointKind::Output, false) => "Output",
+        (EndpointKind::Input, true) => "Default microphone",
+        (EndpointKind::Input, false) => "Microphone",
     }
 }
 
@@ -114,7 +60,7 @@ impl Controls {
 }
 
 fn endpoints(snapshot: &SoundSnapshot) -> impl Iterator<Item = (EndpointKind, &AudioEndpoint)> {
-    [EndpointKind::Sink, EndpointKind::Source]
+    [EndpointKind::Output, EndpointKind::Input]
         .into_iter()
         .flat_map(move |kind| {
             let list = kind.endpoints(snapshot);
@@ -129,6 +75,9 @@ fn endpoints(snapshot: &SoundSnapshot) -> impl Iterator<Item = (EndpointKind, &A
 pub(crate) struct SoundState {
     pub(crate) async_state: AsyncState<SoundSnapshot>,
     pub(crate) watcher_started: bool,
+    /// Whether the watcher reported a change while the page made one, so
+    /// which came last is not known.
+    overtaken: bool,
 }
 
 impl SoundState {
@@ -136,6 +85,7 @@ impl SoundState {
         Self {
             async_state: AsyncState::new(),
             watcher_started: false,
+            overtaken: false,
         }
     }
 
@@ -143,11 +93,11 @@ impl SoundState {
         self.async_state.begin_refresh()
     }
 
-    pub(crate) fn finish_refresh(&mut self, result: Result<SoundSnapshot, SoundError>) {
+    pub(crate) fn finish_refresh(&mut self, result: Result<SoundSnapshot, ActionError>) {
         match result {
             Ok(snapshot) => self.async_state.finish_ready(snapshot),
-            Err(SoundError::Unavailable(reason)) => self.async_state.finish_unavailable(reason),
-            Err(SoundError::Failed(reason)) => self.async_state.finish_load_failed(reason),
+            Err(err) if err.kind == ErrorKind::Unavailable => self.async_state.finish_unavailable(err.message),
+            Err(err) => self.async_state.finish_load_failed(err.message),
         }
     }
 
@@ -160,26 +110,31 @@ impl SoundState {
         if !self.async_state.is_in_flight() && self.async_state.error().is_none() {
             self.async_state.status.clear();
         }
+        self.overtaken |= self.async_state.is_in_flight();
         self.async_state.sync_value(snapshot);
         true
     }
 
     pub(crate) fn begin_mutation(&mut self) -> bool {
+        self.overtaken = false;
         self.async_state.begin_mutation("Updating audio…")
     }
 
     pub(crate) fn finish_mutation(
         &mut self,
-        op: AudioOp,
-        result: Result<SoundSnapshot, SoundError>,
+        status: &str,
+        result: Result<SoundSnapshot, ActionError>,
     ) -> Result<(), String> {
         match result {
             Ok(snapshot) => {
-                self.async_state.finish_mutation_ok(snapshot, op.done_status());
+                self.async_state.finish_mutation_ok(snapshot, status);
                 Ok(())
             }
             Err(err) => {
-                let msg = err.message().to_string();
+                let msg = match err.kind {
+                    ErrorKind::Conflict => "Audio devices changed. Choose Refresh and try again.".to_string(),
+                    _ => err.message,
+                };
                 self.async_state
                     .finish_mutation_err(msg.clone(), "Audio change failed.");
                 Err(msg)
@@ -198,7 +153,7 @@ impl SoundState {
         } else if state.unavailable().is_some() {
             Some("Unavailable")
         } else if let Some(snapshot) = state.value() {
-            Some(if snapshot.sinks.is_empty() && snapshot.sources.is_empty() {
+            Some(if snapshot.outputs.is_empty() && snapshot.inputs.is_empty() {
                 "No devices"
             } else if state.status.is_empty() {
                 "Changes are live"
@@ -218,11 +173,16 @@ impl SoundState {
         } else if self.async_state.unavailable().is_some() {
             "PipeWire audio unavailable".into()
         } else if let Some(snd) = self.async_state.value() {
-            if let Some(sink) = snd.default_sink() {
+            if let Some(sink) = snd
+                .outputs
+                .iter()
+                .find(|s| s.is_default)
+                .or_else(|| snd.outputs.first())
+            {
                 if sink.muted {
                     format!("Output: {} · Muted", sink.name)
                 } else {
-                    format!("Output: {} · {}%", sink.name, sink.volume_percent())
+                    format!("Output: {} · {}%", sink.name, sink.volume_percent)
                 }
             } else {
                 "No output devices".into()
@@ -240,36 +200,14 @@ pub(crate) struct SoundPage {
     drag: Option<slider::Drag>,
 }
 
-fn run_audio_mutation(
-    backend: &dyn AudioBackend,
-    target: &Target,
-    change: AudioOp,
-) -> Result<SoundSnapshot, SoundError> {
-    let current = backend.fetch()?;
-    let Some(endpoint) = target.find(&current) else {
-        return Err(SoundError::Failed(
-            "Audio devices changed. Choose Refresh and try again.".into(),
-        ));
-    };
-    match change {
-        AudioOp::Default if !endpoint.is_default => backend.set_default(target.id)?,
-        AudioOp::Mute(muted) if endpoint.muted != muted => backend.set_mute(target.id, muted)?,
-        AudioOp::Volume(level) if endpoint.volume_percent() != level => {
-            backend.set_volume(target.id, level as f32 / 100.)?;
-        }
-        _ => return Ok(current),
-    }
-    backend.fetch()
-}
-
 fn device_layout(snapshot: &SoundSnapshot) -> impl Iterator<Item = (EndpointKind, u32, &str, bool)> {
     endpoints(snapshot).map(|(kind, ep)| (kind, ep.id, ep.name.as_str(), ep.is_default))
 }
 
 impl Settings {
     pub(crate) fn sync_sound(&mut self, snapshot: SoundSnapshot, cx: &mut Context<Self>) {
-        let sinks = snapshot.sinks.len();
-        let sources = snapshot.sources.len();
+        let sinks = snapshot.outputs.len();
+        let sources = snapshot.inputs.len();
         let state = &mut self.pages.sound.state;
         let rearranged = state
             .async_state
@@ -340,35 +278,50 @@ impl SoundPage {
             .async_state
             .value()
             .and_then(|s| target.find(s))
-            .is_some_and(|ep| ep.volume_percent() != level)
+            .is_some_and(|ep| ep.volume_percent != level)
         {
-            self.mutate_sound(target, AudioOp::Volume(level), cx);
+            self.mutate_sound(target, Change::Volume { percent: level }, cx);
         }
     }
 
-    fn mutate_sound(&mut self, target: Target, op: AudioOp, cx: &mut Context<Settings>) {
+    fn mutate_sound(&mut self, target: Target, change: Change, cx: &mut Context<Settings>) {
         if self.state.async_state.value().and_then(|s| target.find(s)).is_none() || !self.state.begin_mutation() {
             return;
         }
         self.drag = None;
         let id = target.id;
+        let (op, status) = feedback(change);
         let backend = Arc::clone(&self.backend);
         cx.notify();
         let task = cx
             .background_executor()
-            .spawn(async move { run_audio_mutation(backend.as_ref(), &target, op) });
+            .spawn(async move { backend.set(&SoundSetArgs { target, change }) });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
-                match this.pages.sound.state.finish_mutation(op, result) {
-                    Ok(()) => log::info!("STUDIO event=sound-updated id={id} op={}", op.log_name()),
-                    Err(msg) => log::warn!("STUDIO event=sound-update-failed id={id} op={} {msg}", op.log_name()),
+                match this.pages.sound.state.finish_mutation(status, result) {
+                    Ok(()) => log::info!("STUDIO event=sound-updated id={id} op={op}"),
+                    Err(msg) => log::warn!("STUDIO event=sound-update-failed id={id} op={op} {msg}"),
                 }
                 if this.page == PageId::Sound {
                     this.navigation.reveal = true;
                 }
+                if std::mem::take(&mut this.pages.sound.state.overtaken) {
+                    this.pages.sound.read_again(cx);
+                }
                 cx.notify();
             });
+        })
+        .detach();
+    }
+
+    fn read_again(&self, cx: &mut Context<Settings>) {
+        let backend = Arc::clone(&self.backend);
+        let task = cx.background_executor().spawn(async move { backend.fetch() });
+        cx.spawn(async move |this, cx| {
+            if let Ok(snapshot) = task.await {
+                let _ = this.update(cx, |this, cx| this.sync_sound(snapshot, cx));
+            }
         })
         .detach();
     }
@@ -388,13 +341,13 @@ impl Controls {
         let stacked = choices::stacked(window);
         let enabled = !page.state.async_state.is_in_flight();
         let muted = endpoint.muted;
-        let label = self.target.kind.label(endpoint.is_default);
-        let short_mic = stacked && !endpoint.is_default && self.target.kind == EndpointKind::Source;
+        let label = device_label(self.target.kind, endpoint.is_default);
+        let short_mic = stacked && !endpoint.is_default && self.target.kind == EndpointKind::Input;
         let level = page
             .drag
             .as_ref()
             .filter(|d| d.target == self.target)
-            .map_or_else(|| endpoint.volume_percent(), |d| d.level);
+            .map_or(endpoint.volume_percent, |d| d.level);
         let leading = compact && page.controls.first().is_some_and(|row| row.target == self.target);
         let controls = if stacked && !endpoint.is_default { 50. } else { 42. };
         let name_space = Layout::height(window) - Layout::PAGE_BAR - Layout::ACTIONS - controls;
@@ -447,7 +400,9 @@ impl Controls {
         let mute = choices::activate(switch, enabled, cx, move |this, w, cx| {
             w.focus(&focus, cx);
             this.navigation.reveal = true;
-            this.pages.sound.mutate_sound(target.clone(), AudioOp::Mute(!muted), cx);
+            this.pages
+                .sound
+                .mutate_sound(target.clone(), Change::Mute { muted: !muted }, cx);
         });
         let set_default = (!endpoint.is_default).then(|| {
             let target = self.target.clone();
@@ -467,7 +422,7 @@ impl Controls {
                 w.focus(&focus, cx);
                 this.navigation.browsing = false;
                 this.navigation.reveal = true;
-                this.pages.sound.mutate_sound(target.clone(), AudioOp::Default, cx);
+                this.pages.sound.mutate_sound(target.clone(), Change::Default {}, cx);
             })
         });
         let slider = self.slider(endpoint, level, enabled, p, window, cx);
@@ -603,13 +558,13 @@ impl SettingsPage for SoundPage {
                 match &result {
                     Ok(snapshot) => log::info!(
                         "STUDIO event=sound-loaded sinks={} sources={}",
-                        snapshot.sinks.len(),
-                        snapshot.sources.len()
+                        snapshot.outputs.len(),
+                        snapshot.inputs.len()
                     ),
-                    Err(SoundError::Unavailable(_)) => {
+                    Err(err) if err.kind == ErrorKind::Unavailable => {
                         log::info!("STUDIO event=sound-unavailable");
                     }
-                    Err(SoundError::Failed(reason)) => {
+                    Err(reason) => {
                         log::warn!("STUDIO event=sound-load-failed {reason}");
                     }
                 }
@@ -680,8 +635,8 @@ impl SettingsPage for SoundPage {
                 .map(|(row, (_, endpoint))| row.render(endpoint, self, default_column, p, window, cx)),
         );
         page = page.child(devices);
-        if snapshot.sources.is_empty() || snapshot.sinks.is_empty() {
-            let message = if snapshot.sources.is_empty() {
+        if snapshot.inputs.is_empty() || snapshot.outputs.is_empty() {
+            let message = if snapshot.inputs.is_empty() {
                 "No microphones connected."
             } else {
                 "No outputs connected."
@@ -700,86 +655,45 @@ impl SettingsPage for SoundPage {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Mutex;
-
-    struct FakeAudio {
-        snap: Mutex<SoundSnapshot>,
-    }
-
-    impl AudioBackend for FakeAudio {
-        fn fetch(&self) -> Result<SoundSnapshot, SoundError> {
-            Ok(self.snap.lock().unwrap().clone())
-        }
-
-        fn set_default(&self, id: u32) -> Result<(), SoundError> {
-            let mut s = self.snap.lock().unwrap();
-            for sink in &mut s.sinks {
-                sink.is_default = sink.id == id;
-            }
-            Ok(())
-        }
-
-        fn set_volume(&self, id: u32, volume: f32) -> Result<(), SoundError> {
-            let mut s = self.snap.lock().unwrap();
-            if let Some(sink) = s.sinks.iter_mut().find(|ep| ep.id == id) {
-                sink.volume = volume;
-            }
-            Ok(())
-        }
-
-        fn set_mute(&self, id: u32, muted: bool) -> Result<(), SoundError> {
-            let mut s = self.snap.lock().unwrap();
-            if let Some(sink) = s.sinks.iter_mut().find(|ep| ep.id == id) {
-                sink.muted = muted;
-            }
-            Ok(())
-        }
-
-        fn spawn_watcher(&self, _: mpsc::Sender<SoundSnapshot>) {}
-    }
 
     #[test]
     fn sound_state_syncs_deduplicated_updates_and_tracks_mutations() {
-        let audio = FakeAudio {
-            snap: Mutex::new(SoundSnapshot {
-                sinks: vec![AudioEndpoint {
-                    id: 32,
-                    name: "Studio Monitors".into(),
-                    volume: 0.8,
-                    muted: false,
-                    is_default: true,
-                }],
-                sources: vec![],
-            }),
+        let mut snapshot = SoundSnapshot {
+            outputs: vec![AudioEndpoint {
+                id: 32,
+                name: "Studio Monitors".into(),
+                volume_percent: 80,
+                muted: false,
+                is_default: false,
+            }],
+            inputs: vec![],
         };
         let mut state = SoundState::new();
         assert!(state.begin_refresh());
-        state.finish_refresh(audio.fetch());
+        state.finish_refresh(Ok(snapshot.clone()));
         assert_eq!(state.footer_status(), "Output: Studio Monitors · 80%");
+        assert!(!state.apply_synced_snapshot(snapshot.clone()));
 
-        assert!(!state.apply_synced_snapshot(audio.fetch().unwrap()));
-
-        audio.set_mute(32, true).unwrap();
-        assert!(state.apply_synced_snapshot(audio.fetch().unwrap()));
+        snapshot.outputs[0].muted = true;
+        assert!(state.apply_synced_snapshot(snapshot.clone()));
         assert_eq!(state.footer_status(), "Output: Studio Monitors · Muted");
 
         assert!(state.begin_mutation());
         assert_eq!(state.footer_status(), "Updating audio…");
         assert!(!state.begin_mutation());
         assert!(!state.begin_refresh());
-        let target = Target::new(EndpointKind::Sink, &audio.fetch().unwrap().sinks[0]);
-        let res = run_audio_mutation(&audio, &target, AudioOp::Volume(50));
-        assert!(state.apply_synced_snapshot(res.unwrap()));
+        snapshot.outputs[0].volume_percent = 50;
+        assert!(state.apply_synced_snapshot(snapshot));
         assert!(
             state.async_state.busy,
             "watcher sync during mutation must not clear busy lock"
         );
         assert!(
             state
-                .finish_mutation(AudioOp::Volume(50), Err(SoundError::Failed("wpctl error".into())))
+                .finish_mutation("Volume updated.", Err(ActionError::io("Audio error")))
                 .is_err()
         );
-        assert_eq!(state.async_state.error(), Some("wpctl error"));
+        assert_eq!(state.async_state.error(), Some("Audio error"));
         assert_eq!(state.footer_status(), "Audio change failed.");
     }
 }
