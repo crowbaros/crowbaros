@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+mod guidance;
 mod menu;
 mod position;
 mod requests;
@@ -496,7 +497,7 @@ fn row_label(row: &ThreadRow, place: &RowPlace<'_>, expanded: bool, number: Opti
 }
 
 impl AgentSurface {
-    fn toggle_details(&mut self, id: &str, expanded: bool, cx: &mut Context<Self>) {
+    pub(crate) fn toggle_details(&mut self, id: &str, expanded: bool, cx: &mut Context<Self>) {
         self.navigation_mut().dirty = true;
         if expanded {
             self.navigation_mut().details.insert(id.to_owned());
@@ -952,6 +953,7 @@ impl AgentSurface {
                         })),
                 );
             }
+            detail = detail.children(self.thread_guidance(place, controls, p, cx));
         }
         detail
     }

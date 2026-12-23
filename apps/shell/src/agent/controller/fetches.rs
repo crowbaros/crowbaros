@@ -1,13 +1,29 @@
 // SPDX-License-Identifier: MIT
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use super::types::AgentEffect;
 use crate::agent::slash::{Menu, MenuKind, Wants};
 use crate::agent::state::{AgentState, ReviewTargetsKey};
 use crate::agent::types::{AgentCommand, CatalogScope};
+use crowbar_protocol::lever::{Guidance, GuidanceTarget};
+
+/// What a thread's details show of its guidance.
+#[derive(Clone, Debug, Default)]
+pub(crate) enum GuidanceRead {
+    #[default]
+    Loading,
+    Ready {
+        guidance: Arc<Guidance>,
+        /// Every skill and tool is listed.
+        all: bool,
+    },
+    Unavailable,
+}
 
 #[derive(Debug)]
 pub(super) struct CatalogFetches {
+    guidance: HashMap<String, GuidanceRead>,
     pub(super) reading_history: bool,
     seen_catalog_epoch: u64,
     checking_start: Option<CatalogScope>,
@@ -24,6 +40,7 @@ pub(super) struct CatalogFetches {
 impl CatalogFetches {
     pub(super) fn new(seen_catalog_epoch: u64) -> Self {
         Self {
+            guidance: HashMap::new(),
             reading_history: false,
             seen_catalog_epoch,
             checking_start: None,
@@ -46,6 +63,48 @@ impl CatalogFetches {
         self.asked_commands = None;
         self.asked_review_targets = None;
         self.picker_open = false;
+        self.guidance.clear();
+    }
+
+    pub(super) fn guidance(&self, thread: &str) -> Option<&GuidanceRead> {
+        self.guidance.get(thread)
+    }
+
+    pub(super) fn ask_guidance(&mut self, thread: String, effects: &mut Vec<AgentEffect>) {
+        self.guidance.insert(thread.clone(), GuidanceRead::Loading);
+        effects.push(AgentEffect::SendLeverCommand(AgentCommand::Guidance { thread }));
+    }
+
+    pub(super) fn show_all_guidance(&mut self, thread: &str, shown: bool) {
+        if let Some(GuidanceRead::Ready { all, .. }) = self.guidance.get_mut(thread) {
+            *all = shown;
+        }
+    }
+
+    pub(super) fn hide_guidance(&mut self, thread: &str) {
+        self.guidance.remove(thread);
+    }
+
+    pub(super) fn guidance_arrived(&mut self, guidance: Guidance) -> bool {
+        let GuidanceTarget::Thread(thread) = &guidance.target else {
+            return false;
+        };
+        let Some(read) = self.guidance.get_mut(thread) else {
+            return false;
+        };
+        *read = GuidanceRead::Ready {
+            guidance: Arc::new(guidance),
+            all: false,
+        };
+        true
+    }
+
+    pub(super) fn guidance_refused(&mut self) {
+        for read in self.guidance.values_mut() {
+            if matches!(read, GuidanceRead::Loading) {
+                *read = GuidanceRead::Unavailable;
+            }
+        }
     }
 
     pub(super) fn picker_open(&self) -> bool {

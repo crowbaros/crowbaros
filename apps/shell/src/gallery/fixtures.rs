@@ -1695,6 +1695,92 @@ pub(super) fn quote_of_thread(text: &str, comment: &str, code_language: Option<&
     }))
 }
 
+/// What a thread that started before its instructions changed is given.
+pub(super) fn guidance(thread: &str) -> AgentEvent {
+    use crowbar_protocol::lever::{
+        DefinitionPath, Guidance, GuidanceSkill, GuidanceTarget, HarnessGuidance, InstructionSource, InstructionState,
+        RepositoryGuidance, SessionInstructions, SkillState, StartedInstructions, ThreadCapabilities,
+    };
+    let given = |revision: char, sources: &[(&str, InstructionState)]| SessionInstructions {
+        revision: Some(revision.to_string().repeat(40)),
+        sources: sources
+            .iter()
+            .filter_map(|(path, state)| {
+                Some(InstructionSource {
+                    path: DefinitionPath::try_from((*path).to_owned()).ok()?,
+                    state: *state,
+                })
+            })
+            .collect(),
+        withheld: None,
+    };
+    let sources = [
+        ("global/instructions/style.md", InstructionState::Replaced),
+        ("global/instructions/checks.md", InstructionState::Applies),
+        ("project/site/instructions/style.md", InstructionState::Applies),
+        ("project/site/instructions/project.md", InstructionState::Applies),
+    ];
+    let skill = |name: &str, description: &str, state| GuidanceSkill {
+        name: name.into(),
+        description: description.into(),
+        state,
+    };
+    let tools = [
+        "desktop_context",
+        "capture_window",
+        "list_windows",
+        "read_window",
+        "type_text",
+        "click",
+        "wait",
+        "apps_start",
+        "sound_read",
+        "network_read",
+        "delegate",
+        "task_messages",
+        "launch_thread",
+        "request_secret",
+    ];
+    AgentEvent::Guidance(Box::new(Guidance {
+        target: GuidanceTarget::Thread(thread.into()),
+        harnesses: vec![HarnessGuidance {
+            instance: "opencode".into(),
+            name: "OpenCode".into(),
+            instructions: given('b', &sources),
+            repository: vec![
+                RepositoryGuidance {
+                    path: format!("{HOME}/Projects/site/AGENTS.md"),
+                    read_by_harness: true,
+                },
+                RepositoryGuidance {
+                    path: format!("{HOME}/Projects/site/GEMINI.md"),
+                    read_by_harness: false,
+                },
+            ],
+        }],
+        started: Some(StartedInstructions {
+            given: given('5', &sources[..3]),
+            changed: true,
+        }),
+        capabilities: Some(ThreadCapabilities {
+            skills: vec![
+                skill(
+                    "council",
+                    "Use when the person asks three reviewers to check a change independently.",
+                    SkillState::Missing,
+                ),
+                skill(
+                    "crowbaros",
+                    "Use for CrowbarOS actions, themes, settings and software.",
+                    SkillState::Available,
+                ),
+            ],
+            tools: tools.map(str::to_owned).into(),
+            unavailable: Vec::new(),
+        }),
+    }))
+}
+
 pub(super) fn project_list(concurrent: bool) -> Vec<AgentEvent> {
     use crowbar_protocol::lever::{PendingRequest, ProjectIcon, ProjectSummary, RequestLink};
 

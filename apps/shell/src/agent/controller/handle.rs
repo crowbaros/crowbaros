@@ -107,11 +107,26 @@ impl AgentController {
         self.refuse(recovery.reason, effects);
     }
 
+    pub(crate) fn guidance(&self, thread: &str) -> Option<&super::GuidanceRead> {
+        self.fetches.guidance(thread)
+    }
+
     /// Handles an event arriving from Lever's surface socket.
     pub(crate) fn handle_event(&mut self, event: AgentEvent) -> Vec<AgentEffect> {
         if let AgentEvent::History(delivery) = event {
             return vec![AgentEffect::History(delivery)];
         }
+        let event = match event {
+            AgentEvent::Guidance(guidance) => {
+                let shown = self.fetches.guidance_arrived(*guidance);
+                return shown.then_some(AgentEffect::NotifyDrawer).into_iter().collect();
+            }
+            AgentEvent::Error { .. } | AgentEvent::Disconnected => {
+                self.fetches.guidance_refused();
+                event
+            }
+            _ => event,
+        };
         let selection_changed = matches!(
             event,
             AgentEvent::Threads { .. }

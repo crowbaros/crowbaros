@@ -82,6 +82,7 @@ impl AgentController {
                 | ThreadAction::DismissUndo
                 | ThreadAction::RegenerateTitle(_)
                 | ThreadAction::MarkUnread(_)
+                | ThreadAction::Guidance { .. }
                 | ThreadAction::Copy { .. }
                 | ThreadAction::CopyMessage { .. }
                 | ThreadAction::DiscardDraft(_)
@@ -1237,6 +1238,15 @@ impl AgentController {
                 }
                 self.in_hand.review.promotion = None;
             }
+            ThreadAction::Guidance { thread, show } => match show {
+                ShowGuidance::Hidden => self.fetches.hide_guidance(&thread),
+                _ if matches!(self.fetches.guidance(&thread), Some(GuidanceRead::Ready { .. })) => {
+                    self.fetches
+                        .show_all_guidance(&thread, show == ShowGuidance::Everything);
+                }
+                _ if self.state.connected() => self.fetches.ask_guidance(thread, effects),
+                _ => return false,
+            },
             ThreadAction::ReviewDetails(thread) => {
                 if !self.open_assignment(&thread) {
                     return false;

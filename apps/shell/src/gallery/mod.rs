@@ -133,6 +133,8 @@ pub(crate) const SCENES: [&str; 106] = [
     "list-menu-copy",
     "list-rename",
     "list-delete",
+    "list-guidance",
+    "list-guidance-all",
     "empty",
     "first-run",
     "first-run-no-harness",
@@ -208,6 +210,8 @@ pub(super) enum Then {
         at: (f32, f32),
         copy: bool,
     },
+    /// Open the details of a thread's row.
+    Details(&'static str),
     /// Turn a thread's title into the field it is named in.
     Rename(&'static str),
     /// Take one of the project popup's ways.
@@ -578,6 +582,9 @@ pub(crate) fn run(args: Vec<String>) -> anyhow::Result<()> {
                         }
                     });
                 }
+                Then::Details(thread) => {
+                    let _ = window.update(cx, |view, _, cx| view.toggle_details(thread, true, cx));
+                }
                 Then::Rename(thread) => {
                     let _ = window.update(cx, |view, window, cx| view.start_rename(thread.into(), window, cx));
                 }
@@ -773,8 +780,8 @@ mod tests {
                     Then::ProjectName(text) => AgentIntent::ProjectNameChanged(text.into()),
                     Then::CloneRemote(text) => AgentIntent::ProjectRemoteChanged(text.into()),
                     Then::BrowseParent => AgentIntent::Action(ThreadAction::BrowseProjectParent),
-                    // ThreadMenu and Rename are view-local; verify the target thread exists without controller dispatch.
-                    Then::ThreadMenu { thread, .. } | Then::Rename(thread) => {
+                    // ThreadMenu, Details and Rename are view-local; verify the target thread exists without controller dispatch.
+                    Then::ThreadMenu { thread, .. } | Then::Rename(thread) | Then::Details(thread) => {
                         assert!(
                             controller.state().threads().iter().any(|t| t.thread == thread),
                             "{name}: {thread} is listed"
@@ -917,6 +924,14 @@ mod tests {
                         Some("t-long"),
                         "{name}"
                     );
+                }
+                "list-guidance" | "list-guidance-all" => {
+                    let Some(crate::agent::GuidanceRead::Ready { guidance, all }) = controller.guidance("t-long")
+                    else {
+                        panic!("{name}")
+                    };
+                    assert_eq!(*all, name == "list-guidance-all");
+                    assert!(guidance.started.as_ref().unwrap().changed);
                 }
                 "reviews" | "reviews-done" | "reviews-failed" => {
                     assert_eq!(state.turns()[1].tasks.len(), 3, "{name}");

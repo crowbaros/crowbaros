@@ -3867,7 +3867,7 @@ fn field_text(window: &mut VisualTestContext, name: &str) -> String {
 fn saved_instructions(view: &Entity<LeverSettingsView>, window: &mut VisualTestContext) -> Option<String> {
     use crowbar_protocol::lever::{AgentHomeReply, AgentHomeRequest};
     let request = AgentHomeRequest::Read {
-        path: crate::state::instructions::project_file("release").unwrap(),
+        path: crate::state::instructions::project_file("release")?,
         at: None,
     };
     view.read_with(window, |view, _| match view.backend.agent_home(request) {

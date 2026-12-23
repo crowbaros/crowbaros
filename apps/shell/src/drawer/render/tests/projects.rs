@@ -1685,6 +1685,76 @@ fn a_threads_details_show_a_one_time_wait_in_the_persons_format(cx: &mut TestApp
 }
 
 #[gpui::test]
+fn a_threads_details_say_what_its_session_was_given_without_claiming_it_was_used(cx: &mut TestAppContext) {
+    bind(cx);
+    for width in [360., 760.] {
+        let model = new_thread_before_inventory(cx);
+        let (view, win) =
+            cx.add_window_view(|_, cx| AgentSurface::new(model, "Virtual-1".into(), 0., width, false, cx));
+        win.simulate_resize(size(px(width), px(900.)));
+        win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+        deliver(&view, win, projects());
+        deliver(
+            &view,
+            win,
+            json!({"event":"threads","threads":[
+                {"thread":"chapter","title":"Footnotes","project":"one","cwd":"/work/Books","instance":"codex"}
+            ]}),
+        );
+        win.simulate_keystrokes("ctrl-l enter");
+        click_drawer_control(&view, win, "thread-details:chapter");
+        let opener = "Instructions, skills and tools for this thread";
+        super::focus_button(win, opener);
+        win.simulate_keystrokes("enter");
+        assert!(has(win, Role::Status, "Checking…"), "{width}");
+        let source = |path: &str, state: &str| json!({"path":path,"state":state});
+        let global = "global/instructions/style.md";
+        let own = "project/one/instructions/project.md";
+        deliver(
+            &view,
+            win,
+            json!({"reply":"guidance","thread":"chapter",
+                "started":{"revision":"51c3a9e7".repeat(5),"changed":true,"sources":[
+                    source(global, "replaced"), source("global/instructions/long.md", "too-long"), source(own, "applies")]},
+                "harnesses":[{"instance":"codex","name":"Codex","instructions":{"revision":null,"sources":[]},
+                    "repository":[{"path":"/work/Books/AGENTS.md","read_by_harness":true},
+                                  {"path":"/work/CLAUDE.md","read_by_harness":false}]}],
+                "capabilities":{"tools":["a","b","c","d","e","f","g","h"],"unavailable":["Delegation needs a running session."],
+                    "skills":[{"name":"council","description":"Ask three reviewers.","state":"missing"},
+                              {"name":"crowbaros","description":"Use the OS.","state":"available"}]}}),
+        );
+        for said in [
+            format!(
+                "Instructions at its last start: {global}, replaced by a more specific file. global/instructions/long.md, left out, too long together. {own}. 51c3a9e7, saved revision. Changed since. This thread gets the new version when its harness next starts"
+            ),
+            "Files in the folder: AGENTS.md, read by the harness itself. /work/CLAUDE.md, found".into(),
+            "Skills from CrowbarOS: council, unavailable, not in the harness’s skills folder. crowbaros, available"
+                .into(),
+            "Tools from Lever: 8 available: a, b, c, d, e, f and 2 more. Delegation needs a running session".into(),
+        ] {
+            assert!(has(win, Role::Label, &said), "{width}: {said}");
+        }
+        super::focus_button(win, "Show every skill and tool");
+        win.simulate_keystrokes("space");
+        for said in [
+            "Skills from CrowbarOS: council, unavailable, not in the harness’s skills folder. Ask three reviewers. crowbaros, available. Use the OS",
+            "Tools from Lever: 8 available: a, b, c, d, e, f, g, h. Delegation needs a running session",
+        ] {
+            assert!(has(win, Role::Label, said), "{width}: {said}");
+        }
+        assert!(has(
+            win,
+            Role::Button,
+            "Edit this project’s instructions in Lever Settings"
+        ));
+        super::focus_button(win, opener);
+        win.simulate_keystrokes("enter");
+        assert!(!has(win, Role::Button, "Show fewer skills and tools"));
+        assert!(has(win, Role::Label, "/work/Books") || has(win, Role::Button, "Inspect project Books, /work/Books"));
+    }
+}
+
+#[gpui::test]
 fn folding_a_project_still_identifies_the_current_draft_among_matching_threads(cx: &mut TestAppContext) {
     bind(cx);
     let model = new_thread_before_inventory(cx);

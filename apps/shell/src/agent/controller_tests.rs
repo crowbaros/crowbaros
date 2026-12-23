@@ -7,6 +7,7 @@
 mod changes;
 mod delegate;
 mod forks;
+mod guidance;
 mod projects;
 mod recovery;
 mod requests;
