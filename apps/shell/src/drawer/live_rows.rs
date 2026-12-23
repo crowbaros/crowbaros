@@ -18,6 +18,7 @@ pub(super) struct LiveRows {
 #[derive(Default)]
 struct TurnRows {
     acts: HashMap<String, LiveAct>,
+    shown: usize,
     most: usize,
     answer: usize,
 }
@@ -25,6 +26,7 @@ struct TurnRows {
 struct LiveAct {
     held_until: Option<Instant>,
     preparing: bool,
+    asking: bool,
 }
 
 impl LiveRows {
@@ -66,9 +68,10 @@ impl LiveRows {
             rows.most = shown;
         }
         rows.most = rows.most.max(shown);
-        if shown > 0 {
+        if shown > rows.shown {
             rows.answer = answer;
         }
+        rows.shown = shown;
         rows.most
     }
 
@@ -89,10 +92,11 @@ impl TurnRows {
             }
             live += 1;
             let preparing = turn.preparing_command(act);
+            let asking = turn.approval_label(act).is_some();
             let known = self.acts.get_mut(&act.id);
             let held_until = known
                 .as_ref()
-                .filter(|known| preparing || !known.preparing)
+                .filter(|known| (preparing || !known.preparing) && (asking || !known.asking))
                 .map(|known| known.held_until)
                 .or(run.filter(|_| preparing))
                 .unwrap_or_else(|| {
@@ -100,7 +104,11 @@ impl TurnRows {
                     until
                 });
             earlier = preparing.then_some(held_until);
-            let next = LiveAct { held_until, preparing };
+            let next = LiveAct {
+                held_until,
+                preparing,
+                asking,
+            };
             match known {
                 Some(known) => *known = next,
                 None => {

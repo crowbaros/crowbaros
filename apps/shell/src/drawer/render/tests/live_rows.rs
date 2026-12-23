@@ -480,3 +480,42 @@ fn a_command_that_began_while_the_drawer_was_away_shows_at_once(cx: &mut TestApp
     intent(&mut drawer, AgentIntent::DrawerOpened);
     assert!(drawer.shows("Running make all"));
 }
+
+#[gpui::test]
+fn a_reply_that_began_beside_a_command_releases_the_room_when_the_command_ends(cx: &mut TestAppContext) {
+    let mut drawer = Drawer::open(cx, "full-access", 13);
+    drawer.act("long", "make all", "working");
+    drawer.wait(NAME_AFTER);
+    drawer.event(json!({"event":"text","text":"All of it passed."}));
+    assert!(drawer.shows("Running make all"));
+    drawer.act("long", "make all", "done");
+    assert!(!drawer.status_is_a_button());
+    assert!(drawer.at_end());
+}
+
+#[gpui::test]
+fn a_quick_command_allowed_after_a_long_look_neither_moves_the_conversation_nor_shows_its_name(
+    cx: &mut TestAppContext,
+) {
+    let mut drawer = Drawer::open(cx, "ask-first", 13);
+    let place = drawer.top(BURST);
+    let request = |drawer: &mut Drawer<'_>, state: &str, answer: Value| {
+        drawer.event(
+            json!({"event":"request","request":"ask","act":"asks","kind":"command","title":"Run a command",
+            "detail":"date","state":state,"answer":answer,
+            "answers":[{"answer":"once","name":"Allow once"},{"answer":"no","name":"Reject"}]}),
+        );
+    };
+    drawer.act("asks", "date", "pending");
+    request(&mut drawer, "waiting", Value::Null);
+    drawer.wait(NAME_AFTER * 3);
+    assert!(has(drawer.win, Role::Button, "Allow once"));
+    request(&mut drawer, "answered", "once".into());
+    drawer.act("asks", "date", "working");
+    assert!(!drawer.shows("Running date"));
+    drawer.wait(NAME_AFTER / 2);
+    assert!(!drawer.shows("Running date"));
+    drawer.act("asks", "date", "done");
+    assert_eq!(drawer.top(BURST), place);
+    assert!(!drawer.status_is_a_button());
+}
