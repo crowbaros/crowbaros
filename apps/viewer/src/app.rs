@@ -303,6 +303,7 @@ impl Viewer {
             }
         })
         .detach();
+        crowbar_ui::spelling::close_menu_on_shortcuts(OpenMenu, cx);
         s.focus.focus(w, cx);
         cx.observe_self(|s, cx| {
             if s.pending_reload && s.can_change_file() {

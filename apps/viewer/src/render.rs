@@ -182,10 +182,7 @@ impl Render for Viewer {
         if std::mem::take(&mut self.refocus) {
             self.focus.focus(w, cx);
         }
-        if !self.offers_menu() {
-            self.menu = None;
-        }
-        self.follow_playback();
+        self.follow_menu(w, cx);
         let menu_open = self.menu.is_some();
         if let Some(confirmation) = self.fill_confirmation(w, cx) {
             self.menu = None;
@@ -1131,7 +1128,7 @@ impl Render for Viewer {
             .font(p.interface.font())
             .text_size(p.interface.px(13.))
             .relative()
-            .when(menu_open, |root| Self::menu_keys(root, cx))
+            .when(menu_open, |root| crowbar_ui::spelling::menu_keys(root, cx))
             .key_context(if menu_open {
                 "WritingMenu ViewerMenu"
             } else if self.sheet {

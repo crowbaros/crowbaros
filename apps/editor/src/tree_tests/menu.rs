@@ -256,7 +256,7 @@ fn find_and_prompts_keep_their_own_fields_out_of_the_document_menu(cx: &mut Test
 }
 
 #[gpui::test]
-fn ask_agent_is_off_in_the_menu_while_a_file_picker_is_open(cx: &mut TestAppContext) {
+fn ask_agent_comes_back_in_an_open_menu_when_a_file_picker_closes(cx: &mut TestAppContext) {
     let (editor, win) = window(cx, vec![]);
     win.simulate_input("Draft");
     win.simulate_keystrokes("ctrl-o");
@@ -264,8 +264,16 @@ fn ask_agent_is_off_in_the_menu_while_a_file_picker_is_open(cx: &mut TestAppCont
     assert!(rows(&right_click(win, word)).contains(&("Ask Agent", false)));
     win.simulate_path_prompt_response(|_| None);
     win.run_until_parked();
-    assert!(rows(&assert_window_tree(win)).is_empty());
-    assert!(rows(&right_click(win, word)).contains(&("Ask Agent", true)));
+    let open = assert_window_tree(win);
+    assert!(rows(&open).contains(&("Ask Agent", true)));
+    assert_eq!(open.assert_visible(Role::MenuItem, "Select All").selected, Some(true));
+    win.simulate_keystrokes("escape ctrl-shift-p ctrl-o menu");
+    assert_eq!(rows(&assert_window_tree(win)), [("Edit", false), ("Ask Agent", false)]);
+    win.simulate_path_prompt_response(|_| None);
+    win.run_until_parked();
+    let open = assert_window_tree(win);
+    assert_eq!(rows(&open), [("Edit", true), ("Ask Agent", true)]);
+    assert_eq!(open.assert_visible(Role::MenuItem, "Edit").selected, Some(true));
 }
 
 #[gpui::test]
@@ -311,5 +319,76 @@ fn the_menu_stays_whole_in_a_small_window_with_large_text(cx: &mut TestAppContex
         let ask = open.assert_visible(Role::MenuItem, "Ask Agent").bounds.unwrap();
         assert!(ask.y0 >= menu.y0 && ask.y1 <= menu.y1, "{width}x{height} at {text}");
         win.simulate_keystrokes("escape");
+    }
+}
+
+#[gpui::test]
+fn every_shortcut_closes_the_menu_it_is_pressed_under(cx: &mut TestAppContext) {
+    let (_dir, path) = file("notes.md", TEXT);
+    let (_code, code) = file("main.rs", TEXT);
+    let mut left_open = Vec::new();
+    for path in [path, code] {
+        let name = path.file_name().unwrap().to_str().unwrap().to_owned();
+        for key in [
+            "ctrl-n",
+            "ctrl-o",
+            "ctrl-s",
+            "ctrl-shift-s",
+            "ctrl-w",
+            "ctrl-q",
+            "ctrl-tab",
+            "ctrl-shift-tab",
+            "ctrl-h",
+            "ctrl-g",
+            "ctrl-shift-p",
+            "alt-l",
+            "alt-z",
+            "ctrl-shift-z",
+            "ctrl-z",
+            "ctrl-f",
+            "ctrl-a",
+            "ctrl-x",
+            "ctrl-c",
+            "ctrl-v",
+            "left",
+            "right",
+            "home",
+            "end",
+            "shift-right",
+            "pagedown",
+            "pageup",
+            "shift-alt-down",
+            "delete",
+            "x",
+        ] {
+            let (editor, win) = window(cx, vec![]);
+            win.simulate_input("Other");
+            editor.update_in(win, |editor, w, cx| editor.load(vec![path.clone()], w, cx));
+            win.run_until_parked();
+            win.simulate_input("New ");
+            win.update(|_, cx| cx.write_to_clipboard(ClipboardItem::new_string("text".into())));
+            win.simulate_keystrokes("menu");
+            assert!(!rows(&assert_window_tree(win)).is_empty(), "{name} {key}");
+            win.simulate_keystrokes(key);
+            win.run_until_parked();
+            if !win.windows().is_empty() && !rows(&assert_window_tree(win)).is_empty() {
+                left_open.push(format!("{name} {key}"));
+            }
+            while win.did_prompt_for_paths() {
+                win.simulate_path_prompt_response(|_| None);
+            }
+        }
+    }
+    assert!(left_open.is_empty(), "{left_open:?}");
+}
+
+#[gpui::test]
+fn select_all_closes_the_menu_even_when_everything_is_selected(cx: &mut TestAppContext) {
+    let (_dir, path) = file("main.rs", TEXT);
+    let (editor, win) = window(cx, vec![path]);
+    for keys in ["menu ctrl-a", "menu ctrl-a"] {
+        win.simulate_keystrokes(keys);
+        assert!(rows(&assert_window_tree(win)).is_empty());
+        assert_eq!(selection(&editor, win), 0..TEXT.len());
     }
 }

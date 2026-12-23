@@ -4,8 +4,9 @@ use super::{
     scan::Finding,
     worker::{Request, Worker},
 };
-use crate::{AskAgent, Editor, document};
+use crate::{AskAgent, Editor, Preview, document};
 use crowbar_spelling::IgnoredWords;
+use crowbar_ui::component_input::{press_keeps, pressed_character};
 use crowbar_ui::spelling::{EditAction, EditMenu, Editing, MenuCommand, MenuHost, Word, WordAt, menu_keys, underline};
 use gpui::{prelude::*, *};
 use gpui_component::{
@@ -312,7 +313,13 @@ impl Writing {
         }
     }
 
-    fn open(&mut self, at: Option<WordAt>, anchor: Point<Pixels>, ask: MenuCommand, cx: &mut Context<Editor>) {
+    fn open(
+        &mut self,
+        at: Option<WordAt>,
+        anchor: Point<Pixels>,
+        commands: Vec<MenuCommand>,
+        cx: &mut Context<Editor>,
+    ) {
         let state = self.buffer.read(cx);
         if !state.is_editable() || state.is_composing() {
             return;
@@ -323,7 +330,8 @@ impl Writing {
             can_paste: Editing::can_paste_text(cx),
             can_select_all: state.text().len() > 0,
         };
-        self.menu = Some(EditMenu::new(anchor, editing, cx).command(ask));
+        let menu = EditMenu::new(anchor, editing, cx);
+        self.menu = Some(commands.into_iter().fold(menu, EditMenu::command));
         self.target = at;
         self.lookup(cx);
         cx.notify();
@@ -345,32 +353,15 @@ impl Writing {
     }
 }
 
-fn character(state: &EditorState, offset: usize, pos: Point<Pixels>) -> Option<WordAt> {
-    let text = state.text();
-    let previous = text.floor_char_boundary(offset.saturating_sub(1));
-    for start in [offset, previous] {
-        if let Some(c) = text.char_at(start) {
-            let end = start + c.len_utf8();
-            if state
-                .range_to_bounds(&(start..end))
-                .is_some_and(|bounds| bounds.contains(&pos))
-            {
-                return Some(WordAt::Character(start));
-            }
-        }
-    }
-    None
-}
-
-fn caret_for_press(state: &EditorState, offset: usize, at: Option<WordAt>) -> Option<usize> {
-    let selection = state.selected_range();
-    let inside = selection.contains(&offset) || !selection.is_empty() && at.is_some_and(|at| at.matches(&selection));
-    (!inside).then_some(offset)
-}
-
 impl Editor {
-    pub(crate) fn ask_command(&self) -> MenuCommand {
-        MenuCommand::new("Ask Agent", "Ctrl+Shift+A", self.working.is_none(), AskAgent)
+    pub(crate) fn menu_commands(&self) -> Vec<MenuCommand> {
+        let idle = self.working.is_none();
+        let ask = MenuCommand::new("Ask Agent", "Ctrl+Shift+A", idle, AskAgent);
+        if self.tabs[self.active].preview {
+            vec![MenuCommand::new("Edit", "Ctrl+Shift+P", idle, Preview), ask]
+        } else {
+            vec![ask]
+        }
     }
 
     pub(crate) fn menu_overlay(&self, w: &Window, cx: &Context<Self>) -> Option<Deferred> {
@@ -380,7 +371,7 @@ impl Editor {
     }
 
     pub(crate) fn open_document_menu(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let ask = self.ask_command();
+        let commands = self.menu_commands();
         let Some(writing) = &mut self.writing else { return };
         let state = writing.buffer.read(cx);
         if !state.focus_handle(cx).is_focused(w) {
@@ -390,14 +381,14 @@ impl Editor {
         let anchor = state
             .range_to_bounds(&(at..at))
             .map_or_else(|| state.input_bounds().center(), |bounds| bounds.bottom_left());
-        writing.open(Some(WordAt::Caret(at)), anchor, ask, cx);
+        writing.open(Some(WordAt::Caret(at)), anchor, commands, cx);
     }
 
     fn document_pointer(&mut self, event: &MouseDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         if event.button != MouseButton::Right {
             return;
         }
-        let ask = self.ask_command();
+        let commands = self.menu_commands();
         let palette = self.palette;
         let Some(writing) = &mut self.writing else { return };
         let state = writing.buffer.read(cx);
@@ -409,29 +400,30 @@ impl Editor {
         };
         let text = state.text();
         let (offset, at) = match hit.area {
-            InputHitArea::Text { offset, .. } => (offset, character(state, offset, event.position)),
+            InputHitArea::Text { offset, .. } => (
+                offset,
+                pressed_character(text, offset, |glyph| {
+                    state
+                        .range_to_bounds(glyph)
+                        .is_some_and(|b| b.contains(&event.position))
+                }),
+            ),
             _ => (hit.row.map_or(text.len(), |row| text.line_start_offset(row)), None),
         };
-        let caret = caret_for_press(state, offset, at);
+        let keep = press_keeps(&state.selected_range(), offset, at);
         let focus = state.focus_handle(cx);
         w.prevent_default();
         cx.stop_propagation();
         w.focus(&focus, cx);
-        if let Some(caret) = caret {
+        if !keep {
             writing.buffer.update(cx, |state, cx| {
                 let scroll = state.scroll_offset();
-                state.set_selected_range(caret..caret, cx);
+                state.set_selected_range(offset..offset, cx);
                 state.set_scroll_offset(scroll, cx);
             });
             writing.moved(palette, cx);
         }
-        writing.open(at, event.position, ask, cx);
-    }
-
-    fn clipboard_action<A>(&mut self, _: &A, _: &mut Window, cx: &mut Context<Self>) {
-        self.dismiss_edit_menu();
-        cx.notify();
-        cx.propagate();
+        writing.open(at, event.position, commands, cx);
     }
 
     pub(crate) fn document_area(&self, body: Div, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -464,14 +456,11 @@ impl Editor {
         if self.prompt.is_some() {
             return body.id("document");
         }
-        let body =
-            body.capture_any_mouse_down(cx.listener(Self::document_pointer))
-                .when(writing.menu.is_some(), |body| {
-                    menu_keys(body.key_context("WritingMenu"), cx)
-                        .capture_action(cx.listener(Self::clipboard_action::<input::Copy>))
-                        .capture_action(cx.listener(Self::clipboard_action::<input::Cut>))
-                        .capture_action(cx.listener(Self::clipboard_action::<input::Paste>))
-                });
+        let body = body
+            .capture_any_mouse_down(cx.listener(Self::document_pointer))
+            .when(writing.menu.is_some(), |body| {
+                menu_keys(body.key_context("WritingMenu"), cx)
+            });
         body.id("document")
             .when_some(writing.description(), |body, description| {
                 body.role(Role::Group)

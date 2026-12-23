@@ -326,6 +326,7 @@ pub(crate) const SHORTCUTS: &[Shortcut] = &[
         "Open the menu (or right-click)",
     ),
     hidden(&["ctrl-shift-a"], MENU, Command::AskAgent),
+    hidden(&["ctrl-q"], MENU, Command::Quit),
     hidden(&["ctrl-c"], MENU_OUTSIDE_TEXT, Command::CopyImage),
     hidden(&["ctrl-a"], MENU_OUTSIDE_TEXT, Command::SelectAll),
     hidden(&["enter"], "ViewerPrompt > Input", Command::Confirm),

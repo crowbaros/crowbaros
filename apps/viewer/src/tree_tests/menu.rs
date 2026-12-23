@@ -107,7 +107,7 @@ fn the_shortcuts_beside_the_rows_work_and_close_the_menu(cx: &mut TestAppContext
     let (view, win) = window(win, Some(pdf.path().into()));
     let copied = |win: &mut VisualTestContext| {
         assert!(rows(&assert_window_tree(win)).is_empty());
-        win.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()))
+        copied(win)
     };
     win.simulate_keystrokes("menu ctrl-a menu ctrl-c");
     assert_eq!(copied(win).as_deref(), Some("Hello Viewer"));
@@ -382,4 +382,183 @@ fn a_recording_offers_its_frame_only_after_the_quote_asks(cx: &mut TestAppContex
         }
         assert_eq!(rows(&assert_window_tree(win)).len(), expected.len());
     }
+}
+
+fn copied(win: &mut VisualTestContext) -> Option<String> {
+    win.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()))
+}
+
+fn panel_bounds(view: &Entity<Viewer>, win: &mut VisualTestContext, range: std::ops::Range<usize>) -> Bounds<Pixels> {
+    win.update(|_, cx| view.read(cx).text_field.read(cx).range_to_bounds(&range).unwrap())
+}
+
+#[gpui::test]
+fn the_page_and_its_text_never_both_hold_a_selection_and_the_latest_one_is_quoted(cx: &mut TestAppContext) {
+    use crowbar_ui::quote::QuoteRequest;
+
+    let pdf = pdf_document::tests::fixture_with_streams(TWO_PAGES);
+    let (view, win) = window(cx, Some(pdf.path().into()));
+    win.update(|w, _| w.activate_window());
+    win.simulate_keystrokes("ctrl-t");
+    view.update(win, |s, cx| {
+        s.thumbnails = false;
+        s.refresh_pdf_layout(cx);
+        cx.notify();
+    });
+    win.run_until_parked();
+    let on_page = win.update(|_, cx| {
+        let s = view.read(cx);
+        let (page, layout) = (s.pdf_page_placement(0), &s.page_layouts[&0]);
+        let top = crowbar_ui::titlebar_height(s.palette) + px(page.top);
+        [0, 1].map(|word| {
+            let word = layout.words[word].bounds;
+            point(
+                px(page.left + page.page_w * word.center_x() / layout.width),
+                top + px(page.page_h * f32::midpoint(word.y_min, word.y_max) / layout.height),
+            )
+        })
+    });
+    let letters = panel_bounds(&view, win, 0..1);
+    let word = panel_bounds(&view, win, 6..12);
+    let select = |win: &mut VisualTestContext, how: usize| match how {
+        0 => {
+            win.update(|w, cx| view.read(cx).focus.clone().focus(w, cx));
+            win.simulate_keystrokes("shift-right");
+        }
+        1 => {
+            win.update(|w, cx| view.read(cx).focus.clone().focus(w, cx));
+            win.simulate_keystrokes("ctrl-a");
+        }
+        2 | 3 => {
+            let [from, to] = if how == 2 {
+                on_page
+            } else {
+                [letters.center(), word.center()]
+            };
+            win.simulate_mouse_down(from, MouseButton::Left, Default::default());
+            win.simulate_mouse_move(to, MouseButton::Left, Default::default());
+            win.simulate_mouse_up(to, MouseButton::Left, Default::default());
+        }
+        _ => {
+            win.update(|w, cx| {
+                let field = view.read(cx).text_field.clone();
+                field.update(cx, |field, cx| field.focus(w, cx));
+            });
+            win.simulate_keystrokes("ctrl-home shift-right");
+        }
+    };
+    for first in 0..5 {
+        for second in 0..5 {
+            for how in [first, second] {
+                select(win, how);
+                win.run_until_parked();
+                win.update(|_, cx| {
+                    let s = view.read(cx);
+                    let page = s.page_text_range().map(|(text, range)| text[range].to_owned());
+                    let panel = s.panel_selection(cx).map(|(text, range)| text.slice(range).to_string());
+                    assert_eq!(
+                        (page.is_some(), panel.is_some()),
+                        (how < 3, how >= 3),
+                        "{first} {second}"
+                    );
+                    let QuoteRequest::Submit { text, .. } = s.quote(cx).unwrap();
+                    assert_eq!(text, page.or(panel), "{first} {second}");
+                });
+            }
+        }
+    }
+}
+
+#[gpui::test]
+fn a_shortcut_of_the_page_text_closes_its_menu(cx: &mut TestAppContext) {
+    let pdf = pdf_document::tests::fixture_with_streams(TWO_PAGES);
+    let (_, win) = window(cx, Some(pdf.path().into()));
+    win.simulate_keystrokes("ctrl-t");
+    for key in [
+        "left",
+        "right",
+        "home",
+        "end",
+        "shift-right",
+        "shift-left",
+        "shift-end",
+        "ctrl-end",
+        "pageup",
+        "pagedown",
+        "ctrl-a",
+        "ctrl-c",
+    ] {
+        win.simulate_keystrokes("ctrl-home shift-right shift-right shift-right shift-right shift-right");
+        win.simulate_keystrokes("menu");
+        assert!(rows(&assert_window_tree(win)).contains(&("Copy", true)), "{key}");
+        win.simulate_keystrokes(key);
+        assert!(rows(&assert_window_tree(win)).is_empty(), "{key}");
+    }
+    win.simulate_keystrokes("ctrl-home menu");
+    assert!(rows(&assert_window_tree(win)).contains(&("Copy", false)));
+    win.simulate_keystrokes("ctrl-c");
+    assert!(rows(&assert_window_tree(win)).is_empty());
+}
+
+#[gpui::test]
+fn a_right_click_on_blank_space_in_the_page_text_drops_the_selection(cx: &mut TestAppContext) {
+    let pdf =
+        pdf_document::tests::fixture_with_streams(&["BT /F1 18 Tf 40 240 Td (Hello Viewer) Tj 0 -30 Td (Next) Tj ET"]);
+    let (view, win) = window(cx, Some(pdf.path().into()));
+    win.simulate_keystrokes("ctrl-t");
+    win.run_until_parked();
+    let line = panel_bounds(&view, win, 11..12);
+    let end = win.update(|_, cx| view.read(cx).text_field.read(cx).text().len());
+    let edge = point(line.right() - px(1.), line.center().y);
+    let beyond = point(line.right() + px(30.), line.center().y);
+    let below = line.center() + point(px(0.), px(200.));
+    for (keys, selection, press, kept) in [
+        ("ctrl-home shift-end", 0..12, edge, true),
+        ("ctrl-home shift-end", 0..12, beyond, false),
+        ("ctrl-a", 0..end, below, false),
+    ] {
+        win.simulate_keystrokes(keys);
+        assert_eq!(
+            view.update(win, |s, cx| s.text_field.read(cx).selected_range()),
+            selection
+        );
+        let open = right_click(win, press);
+        assert_eq!(rows(&open)[0], ("Copy", kept), "{keys} {press:?}");
+        win.simulate_keystrokes("escape");
+    }
+}
+
+#[gpui::test]
+fn a_page_menu_offers_select_all_once_the_words_arrive(cx: &mut TestAppContext) {
+    let pdf = pdf_document::tests::fixture_with_streams(TWO_PAGES);
+    let (view, win) = window(cx, Some(pdf.path().into()));
+    view.update(win, |s, cx| {
+        s.page_layouts.clear();
+        cx.notify();
+    });
+    let loading = right_click(win, MIDDLE);
+    assert_eq!(
+        rows(&loading),
+        [("Copy", false), ("Select All", false), ("Ask Agent", true)]
+    );
+    view.update(win, Viewer::fetch_pages);
+    win.run_until_parked();
+    let ready = assert_window_tree(win);
+    assert_eq!(
+        rows(&ready),
+        [("Copy", false), ("Select All", true), ("Ask Agent", true)]
+    );
+    assert_eq!(ready.assert_visible(Role::MenuItem, "Ask Agent").selected, Some(true));
+    win.simulate_keystrokes("up enter menu enter");
+    assert_eq!(copied(win).as_deref(), Some("Hello Viewer"));
+}
+
+#[gpui::test]
+fn quit_works_while_the_menu_is_open(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, win) = window(cx, Some(picture(dir.path())));
+    right_click(win, MIDDLE).assert_visible(Role::MenuItem, "Ask Agent");
+    win.simulate_keystrokes("ctrl-q");
+    win.run_until_parked();
+    assert!(win.windows().is_empty());
 }

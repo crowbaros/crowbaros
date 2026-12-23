@@ -7,7 +7,7 @@ mod spelling;
 mod tree_tests;
 use crowbar_fs::FileTarget;
 use crowbar_ui::crowbar_theme::applications::Application;
-use crowbar_ui::spelling::{EditMenu, MenuCommand, MenuHost, menu_keys};
+use crowbar_ui::spelling::{EditMenu, MenuHost, close_menu_on_shortcuts, menu_keys};
 use crowbar_ui::{
     ButtonVariant, UiPalette, WindowControlFocus, action_button, bootstrap_component_app, prompt_bar, titlebar,
     watch_user_palette, window_controls,
@@ -156,6 +156,7 @@ impl Editor {
             preview_menu: None,
         };
         crowbar_ui::spelling::Dictionary::observe(cx, Editor::start_spelling);
+        close_menu_on_shortcuts(OpenMenu, cx);
         this.add(None, String::new(), w, cx);
         if !paths.is_empty() {
             this.load(paths, w, cx);
@@ -192,8 +193,6 @@ impl Editor {
             return;
         }
         let quote = self.quote(cx);
-        self.dismiss_edit_menu();
-        cx.notify();
         self.focus_buffer(window, cx);
         crowbar_ui::quote::open(quote, cx, |editor, error| editor.message = error);
     }
@@ -208,10 +207,8 @@ impl Editor {
     }
 
     fn open_preview_menu(&mut self, anchor: Point<Pixels>, w: &mut Window, cx: &mut Context<Self>) {
-        let edit = MenuCommand::new("Edit", "Ctrl+Shift+P", self.working.is_none(), Preview);
-        let commands = [edit, self.ask_command()];
         self.focus_buffer(w, cx);
-        self.preview_menu = Some(EditMenu::of_commands("Preview", anchor, commands, cx));
+        self.preview_menu = Some(EditMenu::of_commands("Preview", anchor, self.menu_commands(), cx));
         cx.notify();
     }
 
@@ -401,6 +398,10 @@ fn control(label: &'static str, action: impl Action, enabled: bool, p: UiPalette
 impl Render for Editor {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette;
+        let commands = self.menu_commands();
+        if let Some(menu) = self.edit_menu() {
+            menu.follow(commands);
+        }
         let mut keys = KeyContext::default();
         keys.add(if self.prompt.is_some() {
             "EditorPrompt"

@@ -178,11 +178,18 @@ opens a menu of commands alone, as Viewer does. Choosing one closes the menu
 and dispatches its action from the focused element, so keep the document
 focused while the menu is open. In the `WritingMenu` key context, the arrows
 move, Enter and Space choose, and Escape and Tab close the menu. A view with
-single-key shortcuts leaves out its own key context until the menu closes. It
-keeps the shortcuts its rows show working and closes the menu when one runs.
-Give no shortcut for a key the menu uses itself, such as Space. When what a
-command does changes under an open menu, as Pause does when a recording ends,
-rename its row with `EditMenu::relabel`.
+single-key shortcuts leaves out its own key context until the menu closes, and
+keeps the shortcuts its rows show working. Give no shortcut for a key the menu
+uses itself, such as Space.
+
+Call `close_menu_on_shortcuts` once when the view is made. Any shortcut then
+closes the menu, so a row never acts on something other than what it was
+opened on. Build the commands from the view's state and pass them to
+`EditMenu::follow` on each draw. Rows then stay right while the menu is open,
+as when a recording ends or a page's text arrives, and the marked row stays
+marked. For a component text field, `component_input::press_keeps` says
+whether a right-click landed in the selection, and
+`component_input::pressed_character` finds the letter under it.
 
 ## Time format
 

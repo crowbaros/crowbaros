@@ -2,29 +2,20 @@
 
 use super::*;
 use crate::app::Document;
-use crowbar_ui::spelling::{EditMenu, MenuCommand, MenuHost, menu_keys};
-use gpui::{Div, Focusable};
+use crowbar_ui::{
+    component_input::{press_keeps, pressed_character},
+    spelling::{EditMenu, MenuCommand, MenuHost},
+};
+use gpui::Focusable;
 use gpui_component::input;
 
 impl Viewer {
-    pub(super) fn menu_keys(root: Div, cx: &mut Context<Self>) -> Div {
-        menu_keys(root, cx)
-            .capture_action(cx.listener(Self::shortcut_closes_menu::<AskAgent>))
-            .capture_action(cx.listener(Self::shortcut_closes_menu::<CopyImage>))
-            .capture_action(cx.listener(Self::shortcut_closes_menu::<SelectAll>))
-            .capture_action(cx.listener(Self::shortcut_closes_menu::<input::Copy>))
-            .capture_action(cx.listener(Self::shortcut_closes_menu::<input::SelectAll>))
-    }
-
-    fn shortcut_closes_menu<A>(&mut self, _: &A, _: &mut Window, cx: &mut Context<Self>) {
-        self.menu = None;
-        cx.notify();
-        cx.propagate();
-    }
-
-    pub(super) fn follow_playback(&mut self) {
-        if let (Some(menu), Some(Document::Media(media))) = (&mut self.menu, &self.document) {
-            menu.relabel(&TogglePlayback, media.playback_label());
+    pub(super) fn follow_menu(&mut self, w: &Window, cx: &gpui::App) {
+        if let Some(mut menu) = self.menu.take()
+            && let Some((_, commands)) = self.menu_commands(w, cx)
+        {
+            menu.follow(commands);
+            self.menu = Some(menu);
         }
     }
 
@@ -42,16 +33,15 @@ impl Viewer {
 
     pub(crate) fn open_menu(&mut self, _: &OpenMenu, w: &mut Window, cx: &mut Context<Self>) {
         let panel = self.text_field.read(cx);
-        if panel.focus_handle(cx).is_focused(w) {
+        let anchor = if panel.focus_handle(cx).is_focused(w) {
             let caret = panel.cursor();
-            let anchor = panel
+            panel
                 .range_to_bounds(&(caret..caret))
-                .map_or_else(|| panel.input_bounds().center(), |bounds| bounds.bottom_left());
-            self.open_text_menu(anchor, cx);
+                .map_or_else(|| panel.input_bounds().center(), |bounds| bounds.bottom_left())
         } else {
-            let middle = Bounds::new(Point::default(), w.viewport_size()).center();
-            self.open_shown_menu(middle, cx);
-        }
+            Bounds::new(Point::default(), w.viewport_size()).center()
+        };
+        self.show_menu(anchor, w, cx);
     }
 
     pub(crate) fn shown_pointer(&mut self, event: &MouseDownEvent, w: &mut Window, cx: &mut Context<Self>) {
@@ -59,7 +49,7 @@ impl Viewer {
             self.focus.focus(w, cx);
             self.drag = None;
             self.end_page_selection();
-            self.open_shown_menu(event.position, cx);
+            self.show_menu(event.position, w, cx);
         }
     }
 
@@ -74,74 +64,61 @@ impl Viewer {
         }
         self.text_field.update(cx, |field, cx| {
             field.focus(w, cx);
-            let selection = field.selected_range();
-            if let Some(hit) = field.hit_test(event.position)
-                && let input::InputHitArea::Text { offset, .. } = hit.area
-                && !(selection.start..=selection.end).contains(&offset)
-            {
+            let Some(input::InputHitArea::Text { offset, .. }) = field.hit_test(event.position).map(|hit| hit.area)
+            else {
+                return;
+            };
+            let at = pressed_character(field.text(), offset, |glyph| {
+                field
+                    .range_to_bounds(glyph)
+                    .is_some_and(|b| b.contains(&event.position))
+            });
+            if !press_keeps(&field.selected_range(), offset, at) {
                 let scroll = field.scroll_offset();
                 field.set_selected_range(offset..offset, cx);
                 field.set_scroll_offset(scroll, cx);
             }
         });
-        self.open_text_menu(event.position, cx);
+        self.show_menu(event.position, w, cx);
     }
 
-    fn open_shown_menu(&mut self, anchor: Point<Pixels>, cx: &mut Context<Self>) {
-        let (name, commands) = match &self.document {
-            Some(Document::Image(..)) => (
-                "Picture",
-                vec![MenuCommand::new(
-                    "Copy image",
-                    "Ctrl+C",
-                    self.raster.is_some(),
-                    CopyImage,
-                )],
+    fn show_menu(&mut self, anchor: Point<Pixels>, w: &Window, cx: &mut Context<Self>) {
+        if let Some((name, commands)) = self.menu_commands(w, cx) {
+            self.menu = Some(EditMenu::of_commands(name, anchor, commands, cx));
+            cx.notify();
+        }
+    }
+
+    fn menu_commands(&self, w: &Window, cx: &gpui::App) -> Option<(&'static str, Vec<MenuCommand>)> {
+        if !self.offers_menu() {
+            return None;
+        }
+        let copy = |label, enabled| MenuCommand::new(label, "Ctrl+C", enabled, CopyImage);
+        let (name, mut commands) = match &self.document {
+            Some(Document::Image(..)) => ("Picture", vec![copy("Copy image", self.raster.is_some())]),
+            Some(Document::Pdf(_)) if self.text_field.read(cx).focus_handle(cx).is_focused(w) => (
+                "Page text",
+                vec![
+                    MenuCommand::new("Copy", "Ctrl+C", self.panel_selection(cx).is_some(), input::Copy),
+                    MenuCommand::new("Select All", "Ctrl+A", true, input::SelectAll),
+                ],
             ),
             Some(Document::Pdf(_)) => {
                 let words = self.page_layouts.get(&self.page).is_some_and(|page| !page.is_empty());
-                let selected = self.has_selection(cx);
-                (
-                    "Page",
-                    vec![
-                        MenuCommand::new("Copy", "Ctrl+C", selected, CopyImage),
-                        MenuCommand::new("Select All", "Ctrl+A", words, SelectAll),
-                    ],
-                )
+                let select = MenuCommand::new("Select All", "Ctrl+A", words, SelectAll);
+                ("Page", vec![copy("Copy", self.has_selection(cx)), select])
             }
             Some(Document::Media(media)) => {
                 let mut commands = vec![MenuCommand::new(media.playback_label(), "", true, TogglePlayback)];
                 if media.frame().is_some() {
-                    commands.push(MenuCommand::new("Copy frame", "Ctrl+C", true, CopyImage));
+                    commands.push(copy("Copy frame", true));
                 }
                 ("Recording", commands)
             }
-            None => return,
+            None => return None,
         };
-        self.show_menu(name, anchor, commands, cx);
-    }
-
-    fn open_text_menu(&mut self, anchor: Point<Pixels>, cx: &mut Context<Self>) {
-        let selected = self.panel_selection(cx).is_some();
-        let commands = vec![
-            MenuCommand::new("Copy", "Ctrl+C", selected, input::Copy),
-            MenuCommand::new("Select All", "Ctrl+A", true, input::SelectAll),
-        ];
-        self.show_menu("Page text", anchor, commands, cx);
-    }
-
-    fn show_menu(
-        &mut self,
-        name: &'static str,
-        anchor: Point<Pixels>,
-        commands: Vec<MenuCommand>,
-        cx: &mut Context<Self>,
-    ) {
-        if self.offers_menu() {
-            let ask = MenuCommand::new("Ask Agent", "Ctrl+Shift+A", true, AskAgent);
-            self.menu = Some(EditMenu::of_commands(name, anchor, commands, cx).command(ask));
-            cx.notify();
-        }
+        commands.push(MenuCommand::new("Ask Agent", "Ctrl+Shift+A", true, AskAgent));
+        Some((name, commands))
     }
 }
 
