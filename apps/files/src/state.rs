@@ -138,7 +138,6 @@ pub(crate) enum QuickPreviewContent {
     Ready(Option<String>),
 }
 
-/// Where a menu opens, in window coordinates.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum MenuAnchor {
     Pointer(Point<Pixels>),

@@ -521,7 +521,6 @@ fn render_context_menu(
     menu
 }
 
-/// Opens a `menu` of this `width` at its anchor, moved as little as keeps all of it in the window.
 fn open_menu(
     menu: Stateful<Div>,
     width: Pixels,

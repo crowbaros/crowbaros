@@ -153,8 +153,6 @@ impl FilesController {
         &mut self.panes[self.active_pane]
     }
 
-    /// The folder a pane shows in Columns, between its parents and the selected folder. A pane in
-    /// another view, or at a place that is not a folder, has no columns.
     pub(crate) fn columns_folder(&self, pane_idx: usize) -> Option<&Path> {
         match (self.saved.view_mode, &self.panes[pane_idx].location) {
             (ViewMode::Columns, Location::Directory(dir)) => Some(dir),

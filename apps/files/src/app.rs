@@ -638,7 +638,6 @@ impl FilesApp {
         cx.notify();
     }
 
-    /// A right-click outside an open context menu closes it, and opens the menu of the item it lands on.
     pub(crate) fn move_context_menu(&mut self, pointer: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         self.dismiss_overlay(cx);
         self.focus_browser(window, cx);
@@ -652,7 +651,6 @@ impl FilesApp {
         }
     }
 
-    /// Opens the selected item's menu beside it, scrolled into view.
     fn on_open_context_menu(&mut self, _: &OpenContextMenu, _: &mut Window, cx: &mut Context<Self>) {
         let pane_idx = self.controller.active_pane;
         let pane = self.controller.pane();

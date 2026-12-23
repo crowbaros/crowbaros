@@ -22,16 +22,11 @@ pub(crate) fn grid_columns(width: f32) -> usize {
     ((room / (GRID_TILE + GRID_GAP)).floor() as usize).max(1)
 }
 
-/// The space between a menu and the item it opens beside, or the edge of the window.
 pub(crate) const MENU_MARGIN: f32 = 4.;
 
 const MENU_BESIDE: f32 = 240.;
 const MENU_BESIDE_LEAST: f32 = 80.;
 
-/// The part of an item that stays clear of the menu that opens beside it. A row of List is as wide
-/// as its pane, so the menu covers the rest of it. Where neither side has room for the whole menu,
-/// less of the item stays clear, down to its mark, its icon and the start of its name. Where even
-/// that does not fit, the menu covers part of the item to stay in the window.
 pub(crate) fn beside_menu(item: Bounds<Pixels>, menu: Pixels, window: Pixels, p: UiPalette) -> Bounds<Pixels> {
     let mut clear = item;
     clear.size.width = item.size.width.min(p.grow(MENU_BESIDE));
@@ -42,7 +37,6 @@ pub(crate) fn beside_menu(item: Bounds<Pixels>, menu: Pixels, window: Pixels, p:
     clear
 }
 
-/// How far a pane is scrolled: its items, and in Columns the strip their column stands in.
 #[derive(Default)]
 pub(crate) struct PaneScroll {
     pub(crate) items: ScrollHandle,
@@ -59,7 +53,6 @@ impl PaneScroll {
         }
     }
 
-    /// The item drawn at `at`, if the pane shows one there.
     pub(crate) fn item_at(&self, in_columns: bool, at: Point<Pixels>) -> Option<usize> {
         if !self.view(in_columns).contains(&at) {
             return None;
@@ -68,7 +61,6 @@ impl PaneScroll {
         (0..self.items.children_count()).find(|&ix| self.items.bounds_for_item(ix).is_some_and(|b| b.contains(&at)))
     }
 
-    /// Scrolls just far enough to show an item, and returns where the next frame draws it.
     pub(crate) fn reveal(&self, in_columns: bool, ix: usize) -> Bounds<Pixels> {
         let mut view = self.items.bounds();
         let mut item = self.items.bounds_for_item(ix).unwrap_or(view);
@@ -91,7 +83,6 @@ impl PaneScroll {
     }
 }
 
-/// How far `item` has to move to be in `view`. One that does not fit shows its start.
 fn into_view(item: Range<Pixels>, view: Range<Pixels>) -> Pixels {
     if item.start < view.start || item.end - item.start > view.end - view.start {
         view.start - item.start
