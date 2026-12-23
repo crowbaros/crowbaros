@@ -1025,6 +1025,38 @@ def crowbar_sound_refuses_a_missing_device(out):
     return out.strip().endswith("set-rc 3") and "is gone or has changed" in out
 
 
+def crowbar_network_ready(out):
+    """Whether `crowbar network get` lists the wired interfaces and says how
+    Wi-Fi is, with an adapter or without one, and iwd let the person ask."""
+    try:
+        state = json.loads(out)
+    except ValueError:
+        return False
+    if not isinstance(state, dict) or not isinstance(state.get("ethernet"), list):
+        return False
+    for link in state["ethernet"]:
+        if not (isinstance(link, dict) and isinstance(link.get("name"), str)
+                and link.get("state") in ("up", "down", "unknown")
+                and isinstance(link.get("addresses"), list)):
+            return False
+    wifi = state.get("wifi")
+    if not isinstance(wifi, dict):
+        return False
+    if wifi.get("status") == "unavailable":
+        reason = wifi.get("reason")
+        return isinstance(reason, str) and "Wi-Fi" in reason
+    return (wifi.get("status") == "available" and isinstance(wifi.get("adapter"), str)
+            and isinstance(wifi.get("powered"), bool) and isinstance(wifi.get("networks"), list))
+
+
+def crowbar_network_refuses_an_absent_network(out):
+    """Whether joining a network that is not there is a conflict on a machine
+    with Wi-Fi, and unavailable on one without."""
+    ends = out.strip()
+    return (ends.endswith("connect-rc 3") and "is not in range" in out
+            or ends.endswith("connect-rc 4") and "Wi-Fi" in out)
+
+
 def pipewire_runs_realtime(out):
     """Whether PipeWire and pipewire-pulse, as the person, each run a thread
     under a realtime scheduling policy, and PipeWire has logged no RTKit
@@ -1214,7 +1246,7 @@ def vendor_apps_refuse_root(out):
 def crowbar_describes_its_actions(out):
     """Whether `crowbar` is installed at `/usr/local/bin/crowbar` and
     `crowbar describe` prints a valid schema-1 catalog containing the
-    appearance, apps, input, sound, displays, power, snapshot listing, software, window and
+    appearance, apps, input, sound, network, displays, power, snapshot listing, software, window and
     workspace, and service actions with their types and mutation/root flags."""
     first, sep, body = out.partition("\n")
     if first.strip() != "path /usr/local/bin/crowbar" or not sep:
@@ -1242,6 +1274,12 @@ def crowbar_describes_its_actions(out):
         (("input", "set"), True, False),
         (("sound", "get"), False, False),
         (("sound", "set"), True, False),
+        (("network", "get"), False, False),
+        (("network", "set"), True, False),
+        (("network", "scan"), True, False),
+        (("network", "connect"), True, False),
+        (("network", "disconnect"), True, False),
+        (("network", "forget"), True, False),
         (("displays", "list"), False, False),
         (("displays", "configure"), True, False),
         (("displays", "keep"), True, False),
@@ -2192,6 +2230,12 @@ CHECKS = [
      f"XDG_RUNTIME_DIR=/run/user/{image.PERSON_UID} crowbar sound set output 4294967295 Missing --mute true "
      "2>&1; echo \"set-rc $?\"",
      lambda out: crowbar_sound_refuses_a_missing_device(out), "person"),
+    ("crowbar network get reads the interfaces and Wi-Fi as the person",
+     "crowbar network get --json",
+     lambda out: crowbar_network_ready(out), "person"),
+    ("crowbar network connect refuses a network that is not there",
+     "crowbar network connect 'CrowbarOS boot check' 2>&1; echo \"connect-rc $?\"",
+     lambda out: crowbar_network_refuses_an_absent_network(out), "person"),
     # Intentionally omits CROWBAR_THREAD_ID; thread-scoped launches route via Fulcrum and are tested there.
     ("crowbar apps list and start run an app through the launcher outside a thread's control group",
      PERSON_IN_GUEST + LAUNCHER_PERSON_IN_GUEST

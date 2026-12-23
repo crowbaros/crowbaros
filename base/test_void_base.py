@@ -5530,6 +5530,54 @@ class CrowbarActionsChecks(unittest.TestCase):
                 'output_schema': {'type': 'object'},
             },
             {
+                'thing': 'network',
+                'act': 'get',
+                'mutates': False,
+                'needs_root': False,
+                'input_schema': {'type': 'object'},
+                'output_schema': {'type': 'object'},
+            },
+            {
+                'thing': 'network',
+                'act': 'set',
+                'mutates': True,
+                'needs_root': False,
+                'input_schema': {'type': 'object'},
+                'output_schema': {'type': 'object'},
+            },
+            {
+                'thing': 'network',
+                'act': 'scan',
+                'mutates': True,
+                'needs_root': False,
+                'input_schema': {'type': 'object'},
+                'output_schema': {'type': 'object'},
+            },
+            {
+                'thing': 'network',
+                'act': 'connect',
+                'mutates': True,
+                'needs_root': False,
+                'input_schema': {'type': 'object'},
+                'output_schema': {'type': 'object'},
+            },
+            {
+                'thing': 'network',
+                'act': 'disconnect',
+                'mutates': True,
+                'needs_root': False,
+                'input_schema': {'type': 'object'},
+                'output_schema': {'type': 'object'},
+            },
+            {
+                'thing': 'network',
+                'act': 'forget',
+                'mutates': True,
+                'needs_root': False,
+                'input_schema': {'type': 'object'},
+                'output_schema': {'type': 'object'},
+            },
+            {
                 'thing': 'displays',
                 'act': 'list',
                 'mutates': False,
@@ -5880,6 +5928,42 @@ class CrowbarActionsChecks(unittest.TestCase):
                 self.assertFalse(ok(json.dumps(state)), (group, bad))
         for invalid in ('', '[]', '{}', '{"outputs":[]}', '{"outputs":[],"inputs":null}'):
             self.assertFalse(ok(invalid))
+
+    def test_boot_check_requires_each_network_action_with_its_flags(self):
+        _, ok, _ = self.checks[self.NAME]
+        actions = self.GOOD_CATALOG['actions']
+        for entry in [a for a in actions if a['thing'] == 'network']:
+            others = [a for a in actions if a != entry]
+            for bad in ([], [dict(entry, needs_root=True)], [dict(entry, mutates=not entry['mutates'])]):
+                catalog = dict(self.GOOD_CATALOG, actions=others + bad)
+                self.assertFalse(ok('path /usr/local/bin/crowbar\n' + json.dumps(catalog)), (entry['act'], bad))
+
+    def test_boot_check_reads_the_network_with_wifi_or_without(self):
+        command, ok, as_person = self.checks['crowbar network get reads the interfaces and Wi-Fi as the person']
+        self.assertEqual((command, as_person), ('crowbar network get --json', ['person']))
+        link = dict(name='eth0', state='up', addresses=['10.0.2.15/24'])
+        absent = dict(status='unavailable', reason='No Wi-Fi adapter detected on this machine.')
+        present = dict(status='available', adapter='wlan0', powered=False, networks=[])
+        for wifi in (absent, present):
+            self.assertTrue(ok(json.dumps(dict(ethernet=[link], wifi=wifi))))
+        refused = dict(absent, reason='Permission denied by iwd. Your account must belong to the netdev group.')
+        for wifi in (None, {}, refused, dict(present, powered=None), dict(present, networks=None)):
+            self.assertFalse(ok(json.dumps(dict(ethernet=[link], wifi=wifi))), wifi)
+        for ethernet in (None, [None], [dict(link, state='on')], [dict(link, name=1)]):
+            self.assertFalse(ok(json.dumps(dict(ethernet=ethernet, wifi=absent))), ethernet)
+        for invalid in ('', '[]', '{}'):
+            self.assertFalse(ok(invalid))
+
+    def test_joining_an_absent_network_is_a_conflict_or_unavailable_with_its_reason(self):
+        _, ok, as_person = self.checks['crowbar network connect refuses a network that is not there']
+        self.assertEqual(as_person, ['person'])
+        out_of_range = 'crowbar: conflict: CrowbarOS boot check is not in range.\nconnect-rc 3\n'
+        no_adapter = 'crowbar: unavailable: No Wi-Fi adapter detected on this machine.\nconnect-rc 4\n'
+        for out in (out_of_range, no_adapter):
+            self.assertTrue(ok(out), out)
+        for out in ('', 'connect-rc 3', 'connect-rc 4', out_of_range.replace('rc 3', 'rc 4'),
+                    no_adapter.replace('rc 4', 'rc 0'), no_adapter.replace('rc 4', 'rc 5')):
+            self.assertFalse(ok(out), out)
 
     def test_boot_check_needs_the_actions_on_windows_and_workspaces(self):
         _, ok, _ = self.checks[self.NAME]
