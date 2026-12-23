@@ -213,6 +213,15 @@ impl Pane {
             .collect()
     }
 
+    pub(crate) fn selection_or<'a>(&'a self, entry: &'a Entry) -> Vec<&'a Entry> {
+        let selected = self.selected_entries();
+        if selected.iter().any(|other| other.path == entry.path) {
+            selected
+        } else {
+            vec![entry]
+        }
+    }
+
     pub(crate) fn is_selected(&self, idx: usize) -> bool {
         self.selected == Some(idx) || self.entries.get(idx).is_some_and(|e| self.marked.contains(&e.path))
     }

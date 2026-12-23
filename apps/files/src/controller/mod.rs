@@ -506,14 +506,9 @@ impl FilesController {
         if op == ClipboardOp::Cut && self.pane().location.is_trash() {
             return false;
         }
-        let pane = self.pane();
-        let selected = pane.selected_entries();
-        let entries = if selected.iter().any(|other| other.path == entry.path) {
-            selected
-        } else {
-            vec![&entry]
-        };
-        self.clipboard = entries
+        self.clipboard = self
+            .pane()
+            .selection_or(&entry)
             .into_iter()
             .map(|item| FileClipboard {
                 op,
@@ -544,6 +539,31 @@ impl FilesController {
             .selected_entry()
             .cloned()
             .is_some_and(|entry| self.cut_entry(entry))
+    }
+
+    pub(crate) fn copy_full_path(&mut self, entry: &Entry) -> Option<String> {
+        let pane = self.pane();
+        if pane.location.is_trash() {
+            return None;
+        }
+        let entries = pane.selection_or(entry);
+        let text = crate::transfer::full_paths(entries.iter().map(|item| item.path.as_path()));
+        let subject = match entries.as_slice() {
+            [item] => format!("the full path of “{}”", item.name),
+            items => format!("{} full paths", items.len()),
+        };
+        self.clear_notices();
+        match text {
+            Ok(text) => {
+                self.clipboard.clear();
+                self.status = Some(format!("Copied {subject}"));
+                Some(text)
+            }
+            Err(reason) => {
+                self.error = Some(reason);
+                None
+            }
+        }
     }
 
     /// Ask whether the app may quit now. Returns `true` if no file mutation or preference save is

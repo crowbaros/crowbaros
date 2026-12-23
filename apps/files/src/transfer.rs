@@ -4,7 +4,11 @@ use crate::state::{ClipboardOp, FileClipboard};
 pub(crate) use crowbar_fs::{GNOME_FILES_MIME as GNOME_FILES, KDE_CUT_MIME as KDE_CUT, URI_LIST_MIME as URI_LIST};
 use crowbar_fs::{file_selection, parse_file_uri, percent_encode_path};
 use gpui::{ClipboardEntry, ClipboardItem};
-use std::{collections::HashSet, io::Read, path::PathBuf};
+use std::{
+    collections::HashSet,
+    io::Read,
+    path::{Path, PathBuf},
+};
 
 // A Files-to-Files cut carries the identity observed when the person selected the source.
 pub(crate) const FILES_CUT: &str = "application/vnd.crowbaros.files.cut+json";
@@ -32,6 +36,25 @@ pub(crate) fn offer(clips: &[FileClipboard]) -> ClipboardItem {
         }
     }
     ClipboardItem { entries }
+}
+
+pub(crate) fn full_paths<'a>(paths: impl IntoIterator<Item = &'a Path>) -> Result<String, String> {
+    let lines: Vec<_> = paths
+        .into_iter()
+        .map(|path| {
+            path.to_str().ok_or_else(|| {
+                let name = path
+                    .iter()
+                    .find(|name| name.to_str().is_none())
+                    .unwrap_or(path.as_os_str());
+                format!(
+                    "Could not copy the path: “{}” isn't valid UTF-8. Rename it first.",
+                    name.display()
+                )
+            })
+        })
+        .collect::<Result<_, _>>()?;
+    Ok(lines.join("\n"))
 }
 
 pub(crate) enum Transfer {
@@ -147,6 +170,18 @@ fn read(mime: &str, source: impl Read) -> Result<Transfer, String> {
 mod tests {
     use super::*;
     use std::{ffi::OsString, os::unix::ffi::OsStringExt};
+
+    #[test]
+    fn full_paths_are_joined_without_escaping_or_a_last_line_break() {
+        let paths = ["/home/ada/my book/one.md", "/tmp/two\nlines", "/"].map(Path::new);
+        assert_eq!(
+            full_paths(paths).unwrap(),
+            "/home/ada/my book/one.md\n/tmp/two\nlines\n/"
+        );
+        for path in ["/tmp/two\nlines", "/tmp/ spaces at both ends "] {
+            assert_eq!(full_paths([Path::new(path)]).unwrap(), path);
+        }
+    }
 
     #[test]
     fn files_offers_byte_preserving_uris_and_standard_cut_marker() {
