@@ -39,8 +39,19 @@ server and a tool Lever serves all match. A thread that had used the server
 as `crowbar` made one failed call after the rename, then used the new name.
 
 The CLI's own rules match a server by its whole name. A `deny` rule for
-`mcp(crowbar/theme_edit)` stopped that tool on a server named `crowbar`. One
-for `mcp(crowbar_*/theme_edit)` stopped nothing.
+`mcp(crowbar/theme_edit)` stopped that tool on a server named `crowbar`. On a
+server with a name like the one Lever now uses, only one form worked.
+
+| `deny` rule | `theme_edit` and `list_waits` on `crowbar_0a1b2c3d4e5f` |
+| --- | --- |
+| `mcp(crowbar/theme_edit)` | Both made a request and ran once allowed |
+| `mcp(crowbar_*/theme_edit)`, `mcp(crowbar_*/*)` | The same |
+| `mcp(*/theme_edit)` | The same |
+| `mcp(*)` | The CLI refused both with no request |
+
+Lever therefore looks for `deny` and `ask` rules for `crowbar` in the CLI's
+`settings.json` and leaves a request for a tool they name to the person. That
+check has scripted tests and was not part of the live run.
 
 ## Choices
 

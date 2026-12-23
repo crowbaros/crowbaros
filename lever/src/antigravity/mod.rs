@@ -1,6 +1,7 @@
 pub(crate) mod image_gen;
 mod questions;
 pub(crate) mod review;
+mod rules;
 mod tools;
 mod workers;
 
@@ -254,6 +255,12 @@ impl AcpDialect for AntigravityDialect {
 
     fn lever_call<'a>(&self, update: &'a Value) -> Option<acp::LeverCall<'a>> {
         self.server.as_ref()?.call(update)
+    }
+
+    fn rule_restricts(&self, tool: &str) -> bool {
+        self.folder
+            .as_deref()
+            .is_none_or(|folder| rules::restricts(folder, tool))
     }
 
     fn tool_description(&self, update: &Value) -> Option<(String, Option<String>)> {

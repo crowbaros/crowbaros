@@ -303,6 +303,7 @@ enum PendingRequest {
     Tool {
         thread: String,
         guarded: bool,
+        restricted: bool,
         options: Vec<(String, String)>,
     },
     Questions(Vec<RequestQuestion>),
@@ -1312,6 +1313,7 @@ impl Harness for AcpHarness {
                 PendingRequest::Tool {
                     thread,
                     guarded,
+                    restricted: false,
                     options,
                 },
             ..

@@ -207,6 +207,36 @@ fn a_request_waiting_as_full_access_ends_goes_to_the_person() {
 }
 
 #[test]
+fn full_access_the_cli_leaves_returns_only_when_the_person_picks_it() {
+    let change = |mode: &str| json!({"kind":"mode_change","mode":mode});
+    for (left, shown) in [("default", "ask-first"), ("plan", "plan")] {
+        for picked in [None, Some(shown)] {
+            let lab = Lab::start(&json!([
+                {"steps":[{"kind":"title","title":"Checks"}, command("a"), change(left), command("b")]},
+                {"steps":[change("accept-edits"), command("c")]},
+                {"steps":[command("d")]}
+            ]));
+            let mut peer = lab.peer();
+            let thread = start(&mut peer, "full-access", "go");
+            assert_eq!(finish(&mut peer, &thread, "no").len(), 1, "{left}");
+            assert_eq!(resume(&mut peer, &thread)["mode"], shown);
+            if let Some(mode) = picked {
+                let set = ask_lever(&mut peer, json!({"op":"set-mode","thread":thread,"mode":mode}));
+                assert_eq!(set["reply"], "mode-set", "{set}");
+            }
+            next(&mut peer, &thread, "go on");
+            assert_eq!(finish(&mut peer, &thread, "no").len(), 1, "{left} {picked:?}");
+            assert_eq!(resume(&mut peer, &thread)["mode"], "accept-edits");
+            let set = ask_lever(&mut peer, json!({"op":"set-mode","thread":thread,"mode":"full-access"}));
+            assert_eq!(set["reply"], "mode-set", "{set}");
+            next(&mut peer, &thread, "go on");
+            assert_eq!(finish(&mut peer, &thread, "no"), Vec::<Value>::new());
+            assert_eq!(lab.heard(), ["allow", "deny", "deny", "allow"]);
+        }
+    }
+}
+
+#[test]
 fn full_access_still_asks_when_there_is_no_one_time_choice_or_the_agent_has_a_question() {
     let mut only_always = command("always");
     only_always["options"] = json!([
@@ -274,6 +304,28 @@ fn only_levers_guarded_tools_run_without_a_request_and_the_rest_show_their_argum
         assert_eq!(set["detail"], r#"{"theme":"dark"}"#);
         let detail: Value = serde_json::from_str(wait["detail"].as_str().unwrap()).unwrap();
         assert_eq!(detail, json!({"when":"later","prompt":"Check the draft"}));
+    }
+}
+
+#[test]
+fn a_crowbar_tool_the_clis_rules_name_waits_for_the_person_in_every_mode() {
+    let settings = "work profile/antigravity-cli/settings.json";
+    for mode in ["ask-first", "accept-edits", "auto", "full-access"] {
+        let lab = Lab::start(&json!([{"steps":[
+            lever_tool("waits", "list_waits", &json!({})),
+            lever_tool("read", "appearance_get", &json!({})),
+            lever_tool("set", "appearance_set", &json!({"theme":"dark"}))
+        ]}]));
+        let path = lab.dir.0.join(settings);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let rules = json!({"permissions":{"deny":["mcp(crowbar/appearance_set)"],"ask":["mcp(crowbar/list_waits)"]}});
+        std::fs::write(&path, rules.to_string()).unwrap();
+        let mut peer = lab.peer();
+        let thread = start(&mut peer, mode, "go");
+        let requests = finish(&mut peer, &thread, "no");
+        let titles: Vec<_> = requests.iter().map(|r| r["title"].as_str().unwrap()).collect();
+        assert_eq!(titles, ["crowbar_list_waits", "crowbar_appearance_set"], "{mode}");
+        assert_eq!(lab.heard(), ["deny", "allow", "deny"], "{mode}");
     }
 }
 

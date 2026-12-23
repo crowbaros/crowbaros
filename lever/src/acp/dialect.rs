@@ -153,6 +153,10 @@ pub(crate) trait AcpDialect: Send + Sync {
         None
     }
 
+    fn rule_restricts(&self, _tool: &str) -> bool {
+        false
+    }
+
     fn tool_description(&self, _update: &Value) -> Option<(String, Option<String>)> {
         None
     }

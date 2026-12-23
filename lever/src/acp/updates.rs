@@ -373,6 +373,9 @@ impl AcpHarness {
         let call_id = request.tool_call.tool_call_id.0.as_ref().to_string();
         let lever = params.and_then(|params| self.dialect.lever_call(&params["toolCall"]));
         let guarded = lever.as_ref().is_some_and(|call| call.guarded);
+        let restricted = lever
+            .as_ref()
+            .is_some_and(|call| self.dialect.rule_restricts(call.tool));
         let fields = lever.as_ref().map_or(request.tool_call.fields, lever_request);
         self.thread_tool_ids
             .entry(thread_id.clone())
@@ -413,6 +416,7 @@ impl AcpHarness {
                 request: PendingRequest::Tool {
                     thread: thread_id.clone(),
                     guarded,
+                    restricted,
                     options,
                 },
             },
@@ -1391,9 +1395,8 @@ impl AcpHarness {
                 }
             }
             Ok(SessionUpdate::CurrentModeUpdate(update)) => {
-                if self.session_modes.confirmed.get(session_id).map(String::as_str)
-                    != self.lever_mode(session_id, &update.current_mode_id.0)
-                {
+                let mode = self.reported_mode(session_id, &update.current_mode_id.0);
+                if self.session_modes.confirmed.get(session_id).map(String::as_str) != mode {
                     self.invalidate_mode(session_id);
                 }
             }

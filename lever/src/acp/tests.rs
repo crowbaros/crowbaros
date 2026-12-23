@@ -530,6 +530,116 @@ fn strict_acp_modes_reject_unmapped_values_and_forget_failed_changes() {
 }
 
 #[test]
+fn full_access_lasts_until_the_harness_reports_another_mode_or_the_person_picks_one() {
+    #[derive(Clone, Copy, Debug)]
+    enum Step {
+        Pick(&'static str),
+        Report(&'static str),
+        Mention(&'static str),
+    }
+    struct SharedMode;
+    impl AcpDialect for SharedMode {
+        fn requires_mode_confirmation(&self) -> bool {
+            true
+        }
+
+        fn prepare_spawn_env(&self, config: &HarnessConfig, options: HarnessLaunchOptions) -> SpawnEnvResult {
+            GenericAcpDialect.prepare_spawn_env(config, options)
+        }
+
+        fn mode_pairs(&self) -> &'static [(&'static str, &'static str)] {
+            &[("ask-first", "default"), ("edits", "edits"), ("full-access", "edits")]
+        }
+    }
+    const STEPS: [Step; 9] = [
+        Step::Pick("full-access"),
+        Step::Pick("edits"),
+        Step::Pick("ask-first"),
+        Step::Report("default"),
+        Step::Report("edits"),
+        Step::Report("unknown"),
+        Step::Mention("default"),
+        Step::Mention("edits"),
+        Step::Mention("unknown"),
+    ];
+    let options = |value: &str| {
+        json!([{"id":"mode","name":"Mode","type":"select","category":"mode","currentValue":value,
+            "options":[{"value":"default","name":"Default"},{"value":"edits","name":"Edits"},{"value":"unknown","name":"Unknown"}]}])
+    };
+    let update = |harness: &mut AcpHarness, update: Value| {
+        harness.handle_message(
+            json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":update}}),
+            &mut Vec::new(),
+        );
+    };
+    let report = |harness: &mut AcpHarness, value: &str| {
+        update(
+            harness,
+            json!({"sessionUpdate":"config_option_update","configOptions":options(value)}),
+        );
+    };
+    let config = HarnessConfig {
+        id: "shared".into(),
+        name: "Shared".into(),
+        program: "/bin/cat".into(),
+        args: Vec::new(),
+        env: Vec::new(),
+        watch_paths: Vec::new(),
+        kind: HarnessKind::Acp,
+    };
+    let mut harness =
+        AcpHarness::spawn_with_dialect(&config, HarnessLaunchOptions::default(), Box::new(SharedMode)).unwrap();
+    assert!(harness.bind_session("t1", "s1"));
+    for number in 0..STEPS.len().pow(3) {
+        let steps: Vec<_> = (0..3)
+            .map(|i| STEPS[number / STEPS.len().pow(i) % STEPS.len()])
+            .collect();
+        harness.session_modes.forget("s1");
+        let mut full = false;
+        for step in &steps {
+            match *step {
+                Step::Pick(mode) => {
+                    harness.set_session_mode("t1", None, "s1", mode);
+                    report(&mut harness, "default");
+                    let id = harness
+                        .pending
+                        .iter()
+                        .find_map(|(id, p)| matches!(p, PendingRpc::SetMode { .. }).then_some(*id))
+                        .unwrap();
+                    let value = if mode == "ask-first" { "default" } else { "edits" };
+                    harness.handle_message(
+                        json!({"jsonrpc":"2.0","id":id,"result":{"configOptions":options(value)}}),
+                        &mut Vec::new(),
+                    );
+                    full = mode == "full-access";
+                    assert_eq!(harness.session_current_mode("s1"), Some(mode), "{steps:?}");
+                }
+                Step::Report(value) => {
+                    report(&mut harness, value);
+                    full &= value == "edits";
+                    let shown = match value {
+                        "default" => Some("ask-first"),
+                        "edits" => Some(if full { "full-access" } else { "edits" }),
+                        _ => None,
+                    };
+                    assert_eq!(harness.session_current_mode("s1"), shown, "{steps:?}");
+                }
+                Step::Mention(value) => {
+                    update(
+                        &mut harness,
+                        json!({"sessionUpdate":"current_mode_update","currentModeId":value}),
+                    );
+                    full &= value == "edits";
+                    let shown = harness.session_current_mode("s1");
+                    assert!(shown != Some("full-access") || full, "{steps:?}");
+                }
+            }
+        }
+    }
+    Box::new(harness).kill_tree(&[]);
+}
+
+#[test]
 fn prompt_steering_keeps_one_owner_across_reversed_failed_and_duplicate_replies() {
     let config = HarnessConfig {
         id: "prompt".into(),

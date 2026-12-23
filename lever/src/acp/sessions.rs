@@ -59,9 +59,16 @@ impl AcpHarness {
         }
     }
 
-    pub(super) fn lever_mode(&self, session_id: &str, value: &str) -> Option<&'static str> {
+    pub(super) fn reported_mode(&mut self, session_id: &str, value: &str) -> Option<&'static str> {
         const FULL: &str = "full-access";
-        if self.session_modes.full_access.contains(session_id) && self.dialect.harness_mode(FULL) == Some(value) {
+        if self.dialect.harness_mode(FULL) != Some(value) {
+            let choosing = self.pending.values().any(|pending| {
+                matches!(pending, PendingRpc::SetMode { session_id: session, mode, .. } if session == session_id && mode == FULL)
+            });
+            if !choosing {
+                self.session_modes.full_access.remove(session_id);
+            }
+        } else if self.session_modes.full_access.contains(session_id) {
             return Some(FULL);
         }
         self.dialect.lever_mode(value)
@@ -74,7 +81,9 @@ impl AcpHarness {
     ) -> Option<ModeSelector> {
         self.invalidate_mode(session_id);
         let mut selector = options.and_then(|opts| extract_modes(opts, self.dialect.as_ref()))?;
-        selector.current = self.lever_mode(session_id, &selector.current_value).map(str::to_string);
+        selector.current = self
+            .reported_mode(session_id, &selector.current_value)
+            .map(str::to_string);
         self.mode_config_id = Some(selector.config_id.clone());
         match &selector.current {
             Some(mode) => {

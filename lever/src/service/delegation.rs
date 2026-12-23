@@ -93,6 +93,15 @@ enum ReviewAccessProblem {
 }
 
 impl ReviewAccessProblem {
+    fn task_message(self) -> &'static str {
+        match self {
+            Self::UnconfirmedFullAccess => {
+                "Do this work in the parent thread. Lever cannot confirm that this harness’s access covers a task."
+            }
+            _ => ReviewStatus::IncompatibleAccess.label(),
+        }
+    }
+
     fn side_message(self) -> &'static str {
         match self {
             Self::ChangingSession => "The parent is changing sessions. Finish the change before asking in Side.",
@@ -645,7 +654,7 @@ impl Service {
         if let Some(reason) = self.review_access_problem(thread, parent, usage).map_err(storage)? {
             return Err(refused(match usage {
                 ReviewUse::Side => reason.side_message(),
-                _ => ReviewStatus::IncompatibleAccess.label(),
+                _ => reason.task_message(),
             }));
         }
         self.review_project_limits(cwd, folders, resolved)
@@ -1882,7 +1891,7 @@ mod tests {
     }
 
     #[test]
-    fn full_access_that_lever_provides_cannot_start_side() {
+    fn full_access_that_lever_provides_cannot_start_side_or_a_task() {
         use super::{ReviewAccessProblem, ReviewUse};
         use crate::factory::ProductionHarnessFactory;
         use crate::harness::HarnessConfig;
@@ -1890,11 +1899,14 @@ mod tests {
         use crate::store::{NewThread, Store};
         use std::time::Duration;
 
-        for (kind, refusal) in [
-            (HarnessKind::OpenCode, None),
+        for (kind, side, task) in [
+            (HarnessKind::OpenCode, None, None),
             (
                 HarnessKind::Antigravity,
                 Some("Ask in the parent thread. Lever cannot confirm that this harness’s access covers Side."),
+                Some(
+                    "Do this work in the parent thread. Lever cannot confirm that this harness’s access covers a task.",
+                ),
             ),
         ] {
             let dir = std::env::temp_dir().join(format!("crowbar-side-{}", crate::sys::random_hex(8)));
@@ -1933,10 +1945,17 @@ mod tests {
                 Duration::ZERO,
             );
             let parent = service.recorded().meta("parent").unwrap().unwrap();
-            let problem = service
-                .review_access_problem("parent", &parent, ReviewUse::Side)
-                .unwrap();
-            assert_eq!(problem.map(ReviewAccessProblem::side_message), refusal, "{kind:?}");
+            let problem = |usage| service.review_access_problem("parent", &parent, usage).unwrap();
+            assert_eq!(
+                problem(ReviewUse::Side).map(ReviewAccessProblem::side_message),
+                side,
+                "{kind:?}"
+            );
+            assert_eq!(
+                problem(ReviewUse::Assignment).map(ReviewAccessProblem::task_message),
+                task,
+                "{kind:?}"
+            );
             drop(service);
             std::fs::remove_dir_all(&dir).unwrap();
         }

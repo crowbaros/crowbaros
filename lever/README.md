@@ -259,8 +259,11 @@ Harness instances are never passed on Lever's command line.
   required.
   Each thread keeps its own mode, and a new one follows the default. A
   change of mode decides the next request. It never answers one that is
-  already waiting for the person.
-  A `deny` rule in the CLI's own settings still applies. Commands run outside
+  already waiting for the person. If the CLI leaves `accept-edits` by itself,
+  the thread leaves Full access until the person chooses it again.
+  A `deny` rule in the CLI's own settings still applies, except one for
+  `mcp(crowbar/...)`, which no longer matches Lever's server. See
+  Crowbar tools in Antigravity below. Commands run outside
   the terminal sandbox unless `--sandbox` is in the launch arguments or the
   CLI's settings turn it on. With the sandbox on, Lever still allows a command
   that asks to run outside it. See the
@@ -271,8 +274,14 @@ Harness instances are never passed on Lever's command line.
   the request shows its arguments. In Plan they all ask.
   The CLI lets another server in its settings take the name `crowbar`.
   Lever therefore names its own `crowbar_` with a suffix for the thread and
-  recognizes only that name. Rules for `mcp(crowbar/...)` in the CLI's settings
-  do not match it.
+  recognizes only that name. The CLI's rules for `mcp(crowbar/...)` do not
+  match it, and no wildcard for part of the name does. When a `deny` or `ask`
+  rule for `crowbar` in the config folder's `antigravity-cli/settings.json`
+  names a tool, Lever leaves every request for that tool to the person, in
+  Full access too. It does the same for all Crowbar tools when it cannot read
+  that file. Lever does not read rules kept anywhere else, and an `allow` rule
+  for `mcp(*)` lets the CLI run the tool with no request. `deny` for `mcp(*)`
+  still stops every MCP tool.
 - **Antigravity questions.** The drawer and terminal can answer the CLI's
   ordinary `ask_question` forms. Pick one or more choices as offered, type
   a different answer or skip the whole request. Stop withdraws the question.
@@ -3121,7 +3130,8 @@ on the person socket.
 {"reply":"desktop-accepted","thread":"t-01a2b3c4d5e6","turn":1,"key":"sum","group":"group-c","task":"task-c","child":"t-abcdef012347"}
 ```
 
-The parent needs confirmed Full access in the same folder. A plain
+The parent needs confirmed Full access in the same folder. Antigravity's
+Full access does not qualify, so do the work in that thread. A plain
 folder works. The usual [delegation limits](#review), account, Model,
 effort and project checks apply. The child must use Codex with verified
 read-only commands, disabled helpers and only Lever’s restricted Crowbar
