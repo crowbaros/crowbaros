@@ -2631,7 +2631,7 @@ proposed work from what Lever supports today.
     using workspace `ureq` + `rustls`, with strict input and output image
     validation and atomic private writes (`0700`/`0600`).
   - Image-capable Harnesses (declared on `HarnessKindSpec`, starting with
-    verified Antigravity `1.6.1` native `generate_image` on `gemini-4-neon`,
+    Antigravity `1.6.1` or later and its native `generate_image` on `gemini-4-neon`,
     retaining the `image-generator` capability label) run in an ephemeral,
     unsaved headless session in a private `0700` staging directory (modeled on
     [`titles.rs`](../lever/src/service/titles.rs)), with reference decoding,

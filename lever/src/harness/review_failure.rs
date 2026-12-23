@@ -19,6 +19,10 @@ pub(crate) const FEATURES: &str =
 pub(crate) const VERSION: &str =
     "Lever cannot check a read-only session with this Codex version. Choose another harness or another Codex program.";
 pub(crate) const STOPPED: &str = "Codex stopped before the read-only session could be checked. It may not know a setting Lever uses to limit it. Check the instance or choose another harness.";
+pub(crate) const SUPPORT: &str =
+    "This version of the harness cannot confirm read-only support. Choose another harness or another program.";
+pub(crate) const RECORD: &str = "Antigravity’s own session record did not confirm read-only access, so no message was sent. An update to the CLI can cause this. Other Antigravity work is not affected.";
+pub(crate) const CUSTOMIZED: &str = "Lever cannot confirm a read-only Antigravity session in this folder. It may have its own agent settings, such as an .agents folder, or be reached through a link.";
 pub(crate) const DISCUSSION: &str =
     "The harness could not verify the task message tools. Check the instance’s tool servers.";
 pub(crate) const DESKTOP: &str =
@@ -40,6 +44,9 @@ pub(crate) fn explanation(error: Option<&str>, checked_folder: bool) -> &'static
         Some(reason) if reason.starts_with(FEATURES) => FEATURES,
         Some(reason) if reason.starts_with(VERSION) => VERSION,
         Some(STOPPED) => STOPPED,
+        Some(SUPPORT) => SUPPORT,
+        Some(RECORD) => RECORD,
+        Some(CUSTOMIZED) => CUSTOMIZED,
         Some(DISCUSSION) => DISCUSSION,
         Some(DESKTOP) => DESKTOP,
         Some(WORKSPACE) => WORKSPACE,
@@ -72,8 +79,8 @@ mod tests {
     #[test]
     fn a_reason_is_always_ours_and_an_unknown_cause_says_so() {
         for reason in [
-            TOOLS, ACCESS, MODEL, SANDBOX, START, SETTINGS, HOOKS, SERVERS, FEATURES, VERSION, STOPPED, DISCUSSION,
-            DESKTOP, WORKSPACE, CHANGED,
+            TOOLS, ACCESS, MODEL, SANDBOX, START, SETTINGS, HOOKS, SERVERS, FEATURES, VERSION, STOPPED, SUPPORT,
+            RECORD, CUSTOMIZED, DISCUSSION, DESKTOP, WORKSPACE, CHANGED,
         ] {
             assert_eq!(explanation(Some(reason), true), reason);
         }

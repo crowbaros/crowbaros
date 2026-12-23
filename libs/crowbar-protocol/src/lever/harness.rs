@@ -1030,6 +1030,7 @@ pub enum ReviewStatus {
     NoModelSelection,
     NoModels,
     IncompatibleAccess,
+    UnsupportedSettings,
     Unverified,
 }
 
@@ -1052,6 +1053,7 @@ impl ReviewStatus {
             Self::IncompatibleAccess => {
                 "Lever cannot verify this task fits the parent’s access. Choose a compatible mode on the parent and confirm it in this folder before trying again."
             }
+            Self::UnsupportedSettings => "its settings do not allow a read-only session",
             Self::Unverified => "read-only access for the reviewer and its helpers is unverified",
         }
     }
@@ -1143,6 +1145,9 @@ pub struct ReviewTarget {
     pub instance: String,
     pub name: String,
     pub status: ReviewStatus,
+    /// What to change, when the status alone does not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
     pub models: Vec<ReviewModel>,
 }
 
@@ -1169,6 +1174,13 @@ impl SwitchInfo {
         } else {
             &self.name
         }
+    }
+}
+
+impl ReviewTarget {
+    /// Why this harness is or is not available.
+    pub fn reason(&self) -> &str {
+        self.detail.as_deref().unwrap_or_else(|| self.status.label())
     }
 }
 

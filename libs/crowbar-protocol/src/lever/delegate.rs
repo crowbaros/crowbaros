@@ -198,7 +198,7 @@ pub fn resolve_delegate_target(targets: &[ReviewTarget], request: &SendDelegate)
                     "{} ({}) cannot take a delegated assignment right now: {}.",
                     target_display(target),
                     target.instance,
-                    target.status.label()
+                    target.reason().trim_end_matches('.')
                 ));
             }
             let Some(offered) = target.models.iter().find(|m| m.id == *model) else {
@@ -316,14 +316,21 @@ fn resolve_named_target(targets: &[ReviewTarget], raw_name: &str) -> Result<Turn
             "{} ({}) cannot take a delegated assignment right now: {}.",
             target_display(target),
             target.instance,
-            target.status.label()
+            target.reason().trim_end_matches('.')
         ));
     }
     if unavailable.len() > 1 {
         let names: Vec<String> = unavailable
             .iter()
             .take(4)
-            .map(|t| format!("{} ({}): {}", target_display(t), t.instance, t.status.label()))
+            .map(|t| {
+                format!(
+                    "{} ({}): {}",
+                    target_display(t),
+                    t.instance,
+                    t.reason().trim_end_matches('.')
+                )
+            })
             .collect();
         return Err(format!(
             "“{raw}” matches multiple unavailable targets: {}.",
@@ -380,6 +387,7 @@ mod tests {
 
     fn target(instance: &str, name: &str, status: ReviewStatus, models: &[(&str, &[&str])]) -> ReviewTarget {
         ReviewTarget {
+            detail: None,
             capabilities: None,
             instance: instance.into(),
             name: name.into(),
@@ -570,6 +578,7 @@ mod tests {
             ReviewStatus::NoModelSelection,
             ReviewStatus::NoModels,
             ReviewStatus::IncompatibleAccess,
+            ReviewStatus::UnsupportedSettings,
             ReviewStatus::Unverified,
         ];
         for status in statuses {
@@ -588,6 +597,13 @@ mod tests {
             ] {
                 let err = resolve_delegate_target(&targets, &req).unwrap_err();
                 assert!(err.contains(status.label()), "status {status:?} req {req:?}: {err}");
+                let mut detailed = targets.clone();
+                detailed[0].detail = Some("Reviews need version 2 or newer.".into());
+                let err = resolve_delegate_target(&detailed, &req).unwrap_err();
+                assert!(
+                    err.contains("Reviews need version 2 or newer") && !err.contains(".."),
+                    "{err}"
+                );
             }
         }
     }

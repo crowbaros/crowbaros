@@ -11,6 +11,7 @@ fn sample_review_targets() -> Vec<ReviewTarget> {
             capabilities: None,
             instance: "codex".into(),
             name: "Codex".into(),
+            detail: None,
             status: ReviewStatus::Available,
             models: vec![ReviewModel {
                 id: "gpt-5.4".into(),
@@ -21,6 +22,7 @@ fn sample_review_targets() -> Vec<ReviewTarget> {
             capabilities: None,
             instance: "claude-code".into(),
             name: "Claude Code".into(),
+            detail: None,
             status: ReviewStatus::DelegationOff,
             models: Vec::new(),
         },
@@ -124,12 +126,20 @@ fn blocked_delegates_give_a_short_reason_and_explain_it_without_changing_access(
         (ReviewStatus::NoModels, "No eligible Models"),
         (ReviewStatus::Off, "Switched off"),
         (ReviewStatus::DelegationOff, "Delegation disabled"),
+        (ReviewStatus::UnsupportedVersion, "Check its version"),
+        (ReviewStatus::UnsupportedSettings, "Check its settings"),
     ] {
+        let detail = "Reviews need version 2 or newer.";
         let mut ctrl = connected_parent_controller();
         ctrl.handle_intent(AgentIntent::DrawerOpened);
         ctrl.handle_intent(AgentIntent::DraftChanged("Review @claude".into()));
         let mut targets = sample_review_targets();
         targets[1].status = status;
+        let explained = matches!(
+            status,
+            ReviewStatus::UnsupportedVersion | ReviewStatus::UnsupportedSettings
+        );
+        targets[1].detail = explained.then(|| detail.into());
         ctrl.handle_event(AgentEvent::ReviewTargets {
             capacity: None,
             key: ctrl.state().review_targets_key(),
@@ -140,6 +150,8 @@ fn blocked_delegates_give_a_short_reason_and_explain_it_without_changing_access(
         assert_eq!(row.refusal.as_deref(), Some(hint));
         let slash::Take::Refuse(why) = &row.take else { panic!() };
         assert!(why.contains("Claude Code"));
+        assert_eq!(why.contains(detail), explained);
+        assert_eq!(row.detail == detail, explained);
         if status == ReviewStatus::IncompatibleAccess {
             assert!(why.contains("mode") && why.contains("folder"));
         }

@@ -81,6 +81,7 @@ pub(super) fn scene(name: &str) -> Scene {
                     }),
                     instance: instance.into(),
                     name: name.into(),
+                    detail: None,
                     status: ReviewStatus::Available,
                     models: vec![ReviewModel {
                         id: model.into(),

@@ -336,7 +336,7 @@ Harness instances are never passed on Lever's command line.
   A completed launch means the CLI finished starting the worker.
   The worker can still be busy.
 
-  During a live turn with Antigravity 1.5.x, Lever matches each launch
+  During a live turn with Antigravity 1.5 or later, Lever matches each launch
   against the CLI's local records in that instance's config folder.
   Open the subagent in the thread to see the assignment, acts, requests
   and report. You can answer a worker's questions and see the exact
@@ -988,7 +988,7 @@ ACP today:
   - OpenCode advertises `_meta.steering.supported` at `initialize`. It
     replies to `_session/steering` with `injected` when it takes the message
     at the next step, or `promptRequired` when no prompt runs.
-  - When `initialize` identifies Antigravity ACP Server 1.5.x, Lever sends
+  - When `initialize` identifies Antigravity ACP Server 1.5 or later, Lever sends
     another `session/prompt` on the same session. The CLI ends the earlier
     prompt with `end_turn` and continues work under the latest prompt.
     Lever keeps the answer, acts and questions together on one turn.
@@ -2668,7 +2668,7 @@ Then select it for image generation.
   `backend` and `model` explicitly.
 - **Harness-backed ephemeral image runs.** A harness kind that declares
   `native_image_generator` on `HarnessKindSpec` (currently Antigravity's
-  `image-generator` capability on verified CLI version `1.6.1` only, explicitly
+  `image-generator` capability on CLI version `1.6.1` or later, explicitly
   selecting model `gemini-4-neon` and invoking only the native `generate_image`
   tool) runs in an unsaved headless ACP session in a private `0700` staging
   directory with no Crowbar MCP bridge and no thread or child rows. Reference
@@ -2686,7 +2686,7 @@ Then select it for image generation.
   the run's runtime and output directories. Staged references stay read-only.
   The Harness retains network access and receives the desktop D-Bus address
   and runtime directory for Secret Service sign-in. The Antigravity adapter
-  refuses unverified versions, extra CLI flags, unverified Model overrides
+  refuses older versions, extra CLI flags, unverified Model overrides
   and environment overrides. Only the built-in instance with no custom
   Config folder has a verified sign-in for this flow. A Config folder
   selects another profile with `--gemini-dir`, which the isolated session
@@ -3599,10 +3599,12 @@ If the first check ends before Lever saves the session, start a new review.
 Deleting the child removes its private home, including the session and
 CLI logs, even after a restart. Lever warns if it cannot remove the files.
 
-Antigravity reviews require the official CLI **1.5.30**, the default
+Antigravity reviews need the official CLI **1.5.30 or later**, the default
 desktop sign-in and `gemini-4-neon` at `high` effort. Leave **Config folder**
-and the instance environment empty. Lever creates a private home per
-child and refuses workspace customization folders such as `.agents`.
+and the instance environment empty. When the version or a setting is the
+reason a reviewer is unavailable, the reviewer list says what to change.
+Lever creates a private home per child and refuses workspace customization
+folders such as `.agents`.
 Only `read_file` is available. There is no Swarm, command tool or MCP
 server. Reads can include files in the system temporary directory.
 Keep sensitive material out of the review.
@@ -3612,8 +3614,10 @@ session with a private agent that ignores project hooks and rules. It
 sends a check with a fresh marker and no review text. Once the CLI saves
 the marker, Lever cancels the check and verifies the [session record](../docs/development/lever-council-isolation-2026-12-14.md).
 The folder, Model, effort, agent, tools and permissions must all match.
-The check may reach the provider. A different CLI version or missing
-evidence leaves the review message unsent. Follow-ups queue and resume
+The check may reach the provider. If the record does not confirm every one
+of them, Lever leaves the review message unsent and says so. An update to
+the CLI can cause that. [1.5.30, 1.6.1 and 1.6.3](../docs/development/lever-antigravity-versions-2026-12-23.md)
+passed. Follow-ups queue and resume
 the same session. Deleting the child removes its private home.
 
 If Codex cannot verify the requested access or needs more
@@ -3943,8 +3947,12 @@ folder.
 ```
 
 ```json
-{"reply":"review-targets","thread":"t-01a2b3c4d5e6","parent_mode":"full-access","delegation":"whenever-useful","required_access":"read-only+never","capacity":{"limit":3,"active":1,"available":2},"targets":[{"instance":"work","name":"Work","status":"available","capabilities":{"tools":"commands-with-scratch","file_reads":true,"project_writes":false,"command_network":false,"provider_network":true,"integrations":[]},"models":[{"id":"work/one","efforts":["low","high"]}]},{"instance":"other","name":"Other","status":"unverified","models":[]}]}
+{"reply":"review-targets","thread":"t-01a2b3c4d5e6","parent_mode":"full-access","delegation":"whenever-useful","required_access":"read-only+never","capacity":{"limit":3,"active":1,"available":2},"targets":[{"instance":"work","name":"Work","status":"available","capabilities":{"tools":"commands-with-scratch","file_reads":true,"project_writes":false,"command_network":false,"provider_network":true,"integrations":[]},"models":[{"id":"work/one","efforts":["low","high"]}]},{"instance":"other","name":"Other","status":"unsupported-version","detail":"Reviews need Antigravity 1.5.30 or newer.","models":[]}]}
 ```
+
+When a harness is unavailable for its version or its settings, `status` is
+`unsupported-version` or `unsupported-settings` and `detail` says what to
+change. `unverified` means Lever has no read-only check for that harness.
 
 For an available target, `capabilities` describes [review tools](#review-tools),
 file reads, changes to the project, networking for commands and for the

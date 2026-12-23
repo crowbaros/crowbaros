@@ -1559,8 +1559,10 @@ fn review_targets_explain_unavailable_instances_without_disclosing_settings() {
         {"id":"off","kind":"acp","name":"Off","program":stub_bin(),"enabled":false},
         {"id":"locked","kind":"acp","name":"Locked","program":stub_bin(),"sensitive_env":["EXAMPLE_SECRET"]},
         {"id":"missing","kind":"acp","name":"Missing","program":dir.0.join("missing")},
-        {"id":"free","kind":"opencode","name":"Free","program":stub_bin(),"config_dir":dir.0.join("free"),"free_hosted_models":true},
-        {"id":"signed-out","kind":"opencode","name":"Signed out","program":stub_bin(),"config_dir":dir.0.join("empty")}
+        {"id":"free","kind":"opencode","name":"Free","program":stub_bin(),"config_dir":dir.0.join("free"),"free_hosted_models":true,
+         "env":{"STUB_VERSION":"2.4.5"}},
+        {"id":"signed-out","kind":"opencode","name":"Signed out","program":stub_bin(),"config_dir":dir.0.join("empty"),
+         "env":{"STUB_VERSION":"2.4.5"}}
     ]});
     write_atomic(&settings, &serde_json::to_vec(&cfg).unwrap());
     let extra = vec!["--settings".into(), settings.to_str().unwrap().into()];
@@ -1580,7 +1582,7 @@ fn review_targets_explain_unavailable_instances_without_disclosing_settings() {
     for (id, status) in [
         ("off", "off"),
         ("locked", "locked"),
-        ("signed-out", "not-signed-in"),
+        ("signed-out", "unsupported-settings"),
         ("free", "catalog-unknown"),
         ("missing", "not-installed"),
         ("alpha", "incompatible-access"),
