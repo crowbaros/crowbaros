@@ -78,10 +78,10 @@ directly to Lever over the person socket (`$XDG_RUNTIME_DIR/crowbar-lever/person
   If the chooser fails or the path cannot be used, a note below the field
   says why and you can still type. A choice that arrives after you select
   another harness or leave the form is dropped. One form opens one chooser
-  at a time. Pressing **Browse…** again says that it is still open. **Allow delegation** lets other threads give tasks to
-  this instance when it is available. The switch keeps your choice while
-  the harness is off, missing, locked or needs an update. Its hint names
-  the next step. Switch delegation off to keep the instance for
+  at a time. Pressing **Browse…** again says that it is still open.
+  **Allow delegation** lets other threads give tasks to this instance when
+  it is available. The switch keeps your choice while the harness is off,
+  missing, locked or needs an update. Its hint names the next step. Switch delegation off to keep the instance for
   ordinary threads. A saved restriction follows the instance ID across
   removal. OpenCode also has a **Free hosted Models** switch.
 - **Models** lists names and IDs. Choose which Models appear in the picker,

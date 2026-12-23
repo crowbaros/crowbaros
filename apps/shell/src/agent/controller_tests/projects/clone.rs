@@ -433,3 +433,43 @@ fn choosing_another_parent_puts_away_the_notice_of_a_cancelled_clone() {
     act(&mut ctrl, ThreadAction::UseProjectFolder("/home/person/.shelf".into()));
     assert_eq!(ctrl.project().clone_notice, None);
 }
+
+#[test]
+fn an_earlier_refusal_does_not_place_a_later_error_beside_its_field() {
+    let mut ctrl = editing();
+    let (request, _) = check(&mut ctrl);
+    let taken = CloneField::Name.refuses(ActionError::conflict("Already there"));
+    ctrl.handle_event(AgentEvent::CloneChecked(request, Err(taken)));
+    assert_eq!(ctrl.project().refusal(CloneField::Name), Some("Already there"));
+    act(&mut ctrl, ThreadAction::BrowseProjectParent);
+    act(&mut ctrl, ThreadAction::ToggleProjectBrowse);
+    ctrl.handle_event(AgentEvent::Disconnected);
+    let project = ctrl.project();
+    assert!(project.error.as_deref().unwrap().contains("disconnected"));
+    for field in [CloneField::Remote, CloneField::Parent, CloneField::Name] {
+        assert_eq!(project.refusal(field), None);
+    }
+}
+
+#[test]
+fn a_clone_takes_the_ways_to_write_a_parent_that_a_new_folder_takes() {
+    let mut ctrl = editing();
+    for (parent, destination) in [
+        ("/srv//x", "/srv/x/Books"),
+        ("/srv/./x/", "/srv/x/Books"),
+        ("~//Code", "/home/person/Code/Books"),
+        ("~/./Code", "/home/person/Code/Books"),
+    ] {
+        ctrl.handle_intent(AgentIntent::ProjectPlaceChanged(parent.into()));
+        assert_eq!(check(&mut ctrl).1.destination, destination, "{parent}");
+    }
+    ctrl.handle_intent(AgentIntent::ProjectPlaceChanged("~/Code/../Work".into()));
+    let refused = act(&mut ctrl, ThreadAction::ReviewClone);
+    assert!(refused.contains(&AgentEffect::Focus(FocusTarget::ProjectParent)));
+    assert!(
+        ctrl.project()
+            .refusal(CloneField::Parent)
+            .unwrap()
+            .contains("without “..”")
+    );
+}

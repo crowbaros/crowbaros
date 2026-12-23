@@ -437,11 +437,16 @@ impl ProjectFormState {
         matches!(&self.panel, ProjectPanel::Clone(step) if !matches!(step, CloneStep::Edit(_)))
     }
 
+    fn clear_refusal(&mut self) {
+        self.error = None;
+        self.refused = None;
+    }
+
     fn new_folder_changed(&mut self, state: &mut AgentState) {
         self.follow_place();
         self.checking = None;
         self.clone_notice = None;
-        self.error = None;
+        self.clear_refusal();
         state.clear_error();
     }
 
@@ -490,11 +495,11 @@ impl ProjectFormState {
         self.choosing_parent = false;
         self.browse_dir = None;
         self.repository = None;
-        self.error = None;
+        self.clear_refusal();
     }
 
     pub(super) fn start_browsing(&mut self, effects: &mut Vec<AgentEffect>) {
-        self.error = None;
+        self.clear_refusal();
         self.browse_open = true;
         if self.browse_loading {
             self.browse_again = true;
@@ -559,6 +564,7 @@ impl ProjectFormState {
                 }
                 _ => "Lever disconnected. Try again when it reconnects.",
             };
+            self.clear_refusal();
             self.error = Some(message.into());
         }
         self.archive_request = None;

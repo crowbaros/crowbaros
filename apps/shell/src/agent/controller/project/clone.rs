@@ -8,6 +8,7 @@ use crowbar_actions::{
 };
 use crowbar_fs::new_folder::MAX_NAME_BYTES;
 use crowbar_protocol::lever::DirectoryIdentity;
+use std::path::{Component, Path, PathBuf};
 
 fn suggestion(remote: &str) -> &str {
     repository_name(remote)
@@ -49,7 +50,7 @@ impl ProjectFormState {
         }
         self.checking = None;
         self.clone_notice = None;
-        self.error = None;
+        self.clear_refusal();
         effects.push(AgentEffect::NotifyDrawer);
     }
 
@@ -88,6 +89,11 @@ impl ProjectFormState {
         } else {
             self.folder.clone()
         };
+        let written = Path::new(&destination).components();
+        if written.clone().any(|part| part == Component::ParentDir) {
+            return Err(parent("Enter the parent folder without “..”.".into()));
+        }
+        let destination = written.collect::<PathBuf>().to_string_lossy().into_owned();
         validate_destination(&destination)?;
         Ok(destination)
     }
