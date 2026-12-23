@@ -46,6 +46,11 @@ pub(super) fn needs_room(ask: &agent::PendingAskSnapshot, available: Pixels, p: 
         && available < p.grow(300.)
 }
 
+pub(super) fn is_tight(ask: &agent::PendingAskSnapshot, available: Pixels, p: Palette) -> bool {
+    let list = ask.thread_request().is_some();
+    available < p.grow(if list { 600. } else { 448. })
+}
+
 fn brief_choice<'a>(key: &str, label: &'a str) -> &'a str {
     match (key, label) {
         ("once", "Allow once" | "Share once") => "Once",
@@ -1075,7 +1080,7 @@ impl AgentSurface {
         let small = window.viewport_size().width < px(320.);
         let narrow = minimal && small;
         let compact = available < p.grow(620.);
-        let tight = available < p.grow(448.);
+        let tight = is_tight(ask, available, p);
         let (choice_gap, tray_bottom, detail_gap) = if tight {
             (4., 4., 2.)
         } else if compact {
@@ -1241,7 +1246,7 @@ impl AgentSurface {
                         .when(tight, |d| d.py(px(3.)))
                         .when(chrome::tiny_display(window, p), gpui::Styled::py_0);
                     let panel = decision(interactive).child(header);
-                    return self.thread_choice_panel(panel, compact || small, scroll, p, window, cx);
+                    return self.thread_choice_panel(panel, available, tight, scroll, p, window, cx);
                 }
                 let glyph = if request.kind == "command" { "terminal" } else { "clock" };
                 let lead = icon(glyph, if interactive { p.warning() } else { p.muted }, 15.).into_any_element();

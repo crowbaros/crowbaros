@@ -112,9 +112,10 @@ impl Service {
         if held.id != request {
             return missing();
         }
-        let target = match (answer, responses) {
-            ("no", None) => None,
-            ("once" | "reply", Some(fields)) if fields.len() == 1 => fields.get(THREAD_CHOICE),
+        let only = responses.filter(|fields| fields.len() == 1);
+        let target = match (answer, only.and_then(|fields| fields.get(THREAD_CHOICE))) {
+            ("no", None) if responses.is_none() => None,
+            ("once" | "reply", Some(target)) => Some(target),
             _ => return refuse(ErrorCode::InvalidAnswer, "Choose a thread or don't allow one."),
         };
         let Some(target) = target else {

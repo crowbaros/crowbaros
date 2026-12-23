@@ -2,7 +2,7 @@ use super::super::turns::ThreadRead;
 use super::super::wire::{Broadcast, request_event, store_failed};
 use super::{Recorded, Recorder};
 use crate::log::Log;
-use crate::store::{HistoryAccess, RequestRecord, ThreadPlace};
+use crate::store::{RequestRecord, ThreadPlace};
 use crowbar_protocol::lever::{ThreadChoice, ThreadRequest};
 
 fn chosen(choice: ThreadChoice) -> ThreadRequest {
@@ -41,11 +41,7 @@ impl Recorded<'_> {
             return None;
         }
         let (title, project, to) = self.place_of(target)?;
-        let choice = ThreadChoice {
-            thread: target.to_owned(),
-            title: crate::fulcrum::strip_share_fences(&title),
-            project,
-        };
+        let choice = ThreadChoice::new(target.to_owned(), &crate::fulcrum::strip_share_fences(&title), project);
         let read = ThreadRead {
             request: request.to_owned(),
             asking: asking.to_owned(),
@@ -91,10 +87,7 @@ impl Recorded<'_> {
             caller,
             arguments,
             crate::thread_read::MAX_THREAD_READ_BYTES,
-            |from, to| {
-                self.agent_history_access(from, to)
-                    .or_else(|| self.chose_to_read(from, turn, to).then_some(HistoryAccess::Chosen))
-            },
+            |from, to| self.agent_history_access(from, to).is_some() || self.chose_to_read(from, turn, to),
         )
     }
 

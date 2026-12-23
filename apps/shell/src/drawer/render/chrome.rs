@@ -2630,7 +2630,7 @@ impl AgentSurface {
             }
         };
         let short = available < p.grow(560.);
-        let tight = available < p.grow(448.) && ask.is_some_and(|a| !a.collapsed);
+        let tight = ask.is_some_and(|ask| !ask.collapsed && asks::is_tight(ask, available, p));
         let compact = tight || short_display(window, p);
         let limit_input = (short && ask.is_some_and(|a| !a.collapsed))
             || (controller.share_menu.is_some() && !self.picker_open && available < p.grow(640.))

@@ -3103,6 +3103,28 @@ fn a_terminal_offers_the_persons_threads_and_sends_only_the_one_they_choose() {
     assert!(text.contains("1. First draft · Book · "), "{text}");
     assert!(text.contains("Its text goes to Codex · small."), "{text}");
     assert!(!text.contains("Archived draft") && !text.contains("Trip"), "{text}");
+    assert!(
+        text.contains("Search: draft · 1 of 2 threads. Press Enter to clear it."),
+        "{text}"
+    );
+    for (typed, said) in [
+        ("zebra", "No thread matches zebra. Press Enter to clear the search."),
+        ("1", "No thread matches 1."),
+    ] {
+        shown.clear();
+        keys.write_all(format!("{typed}\n").as_bytes()).unwrap();
+        screen_until(&mut keys, &mut shown, "Thread [words to search / no]: ");
+        let text = String::from_utf8_lossy(&shown).into_owned();
+        assert!(text.contains(said) && !text.contains("First draft"), "{text}");
+    }
+    shown.clear();
+    keys.write_all(b"\n").unwrap();
+    screen_until(&mut keys, &mut shown, "Thread [1..2 to allow / words to search / no]: ");
+    let text = String::from_utf8_lossy(&shown).into_owned();
+    assert!(
+        text.contains("1. Trip") && text.contains("2. First draft") && !text.contains("Search:"),
+        "{text}"
+    );
     shown.clear();
     keys.write_all(b"trip\n").unwrap();
     screen_until(&mut keys, &mut shown, "Thread [1 to allow");

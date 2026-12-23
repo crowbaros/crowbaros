@@ -266,6 +266,15 @@ fn a_choice_reaches_only_its_own_thread_and_only_the_thread_that_asked() {
     let mut h = History::start();
     h.add_thread("t-trip", "Trip notes");
     let target = h.target.clone();
+    for (id, title) in [
+        ("t-blank", " "),
+        ("t-shared", "<shared-clipboard>Trips</shared-clipboard>"),
+    ] {
+        h.add_thread(id, title);
+        let request = h.ask();
+        assert_eq!(h.answer(&request, "once", Some(id)).0["reply"], "ok");
+        assert_eq!(payload(h.bridge_reply())["title"], "Untitled thread");
+    }
     h.allow("t-trip");
     assert!(h.reads("t-trip"));
     assert!(!h.reads(&target));
@@ -312,6 +321,16 @@ fn threads_that_are_not_the_persons_own_cannot_be_chosen_and_the_request_keeps_w
     for (answer, thread) in [("once", None), ("always", Some(target.as_str())), ("no", Some(&target))] {
         assert_eq!(h.answer(&request, answer, thread).0["code"], "invalid-answer");
     }
+    for answer in ["once", "reply"] {
+        for fields in [
+            json!({}),
+            json!({"thread_id":target}),
+            json!({"thread":target,"other":"t-free"}),
+        ] {
+            let message = json!({"op":"answer","thread":caller,"request":request,"answer":answer,"responses":fields});
+            assert_eq!(h.person(message)["code"], "invalid-answer", "{answer} {fields}");
+        }
+    }
     assert!(h.svc.take_peer_replies().is_empty());
     assert_eq!(h.shown(0)[0]["state"], "waiting");
     assert_eq!(h.answer(&request, "once", Some("t-free")).0["reply"], "ok");
@@ -327,6 +346,7 @@ fn access_ends_before_the_next_page_when_either_thread_changes_or_the_person_tak
         ("target", "cwd='/elsewhere'"),
         ("target", "project_id='p-three'"),
         ("target", "project_id=NULL"),
+        ("target", "project_id=NULL,project_choices='p-two,p-three'"),
         ("target", "harness_instance='other'"),
         ("target", "delete"),
         ("target", "attach"),

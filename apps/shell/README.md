@@ -1262,9 +1262,12 @@ exercise the choices and verify which prompts reach the harness.
   shows its reason and [your own threads](../../lever/README.md#a-thread-the-person-chooses).
   Search by title or project. Up and Down choose a thread and Enter allows
   it. Tab moves on to **Don’t allow** and **Allow**. Escape in the card
-  allows none. Nothing is chosen for you. If the text would go to another
-  harness or Model, the card names it once you choose. The turn then keeps
-  a link to the thread, with **Take back** while the Agent can read it.
+  allows none. Nothing is chosen for you. The thread you chose keeps its
+  mark and scrolls into view when you clear the search or the list
+  reorders. **Allow** waits while the search leaves it out. If the text
+  would go to another harness or Model, the card names it once you choose.
+  The turn then keeps a link to the thread, with **Take back** while the
+  Agent can read it.
   When there are live details, press the status (`working-footer:<turn>`)
   to fold or reopen them. A folded row names the current action. Compaction,
   reasoning and tool rows shimmer only while visible and connected, and stay

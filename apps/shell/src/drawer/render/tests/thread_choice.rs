@@ -28,13 +28,40 @@ fn request(search: Option<&str>) -> Value {
 }
 
 fn show(view: &Entity<AgentSurface>, win: &mut VisualTestContext, request: &Value, state: &str) {
+    show_all(view, win, &[request.clone()], state);
+}
+
+fn show_all(view: &Entity<AgentSurface>, win: &mut VisualTestContext, requests: &[Value], state: &str) {
     deliver(
         view,
         win,
         json!({"reply":"resumed","thread":"parent","working":state == "working","turns":[
-            {"turn":1,"state":state,"message":"Compare them","requests":[request]}]}),
+            {"turn":1,"state":state,"message":"Compare them","requests":requests}]}),
     );
     frame(win);
+}
+
+fn chapters(count: i64, latest: i64) -> Value {
+    let threads: Vec<_> = (0..count)
+        .map(|n| {
+            let updated = if n == latest { 200 } else { n + 1 };
+            json!({"thread":format!("t-{n}"),"title":format!("Chapter {n}"),"updated":updated})
+        })
+        .chain([json!({"thread":"parent","title":"Review the work","working":true,"updated":99})])
+        .collect();
+    json!({"event":"threads","threads":threads})
+}
+
+fn in_view(view: &Entity<AgentSurface>, win: &mut VisualTestContext, control: &str, at: &str) {
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    let details = tree.nodes.iter().find(|(_, n)| n.label() == Some("Request details"));
+    let clip = details.unwrap().1.bounds().unwrap();
+    let row = control_bounds(view, win, control).unwrap();
+    let row = win.update(|w, _| row.scale(w.scale_factor()));
+    assert!(
+        f64::from(row.top().0) >= clip.y0 && f64::from(row.bottom().0) <= clip.y1,
+        "{control} {row:?} {clip:?} at {at}"
+    );
 }
 
 fn card<'a>(cx: &'a mut TestAppContext, search: Option<&str>) -> (Entity<AgentSurface>, &'a mut VisualTestContext) {
@@ -245,11 +272,7 @@ fn an_empty_list_says_why(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_long_list_shows_the_newest_and_says_how_to_reach_the_rest(cx: &mut TestAppContext) {
     let (view, win) = card(cx, None);
-    let threads: Vec<_> = (0..70)
-        .map(|n| json!({"thread":format!("t-{n}"),"title":format!("Chapter {n}"),"updated":n + 1}))
-        .chain([json!({"thread":"parent","title":"Review the work","working":true,"updated":99})])
-        .collect();
-    deliver(&view, win, json!({"event":"threads","threads":threads}));
+    deliver(&view, win, chapters(70, 69));
     let shown = titles(win);
     assert_eq!(shown.len(), 50);
     assert_eq!((shown[0].as_str(), shown[49].as_str()), ("Chapter 69", "Chapter 20"));
@@ -258,17 +281,41 @@ fn a_long_list_shows_the_newest_and_says_how_to_reach_the_rest(cx: &mut TestAppC
         win.simulate_keystrokes("down");
     }
     assert_eq!(chosen(win).as_deref(), Some("Chapter 20"));
-    let tree = crowbar_ui::capture_window_tree(win).unwrap();
-    let details = tree.nodes.iter().find(|(_, n)| n.label() == Some("Request details"));
-    let clip = details.unwrap().1.bounds().unwrap();
-    let row = control_bounds(&view, win, "choose-thread:t-20").unwrap();
-    let row = win.update(|w, _| row.scale(w.scale_factor()));
-    assert!(
-        f64::from(row.top().0) >= clip.y0 && f64::from(row.bottom().0) <= clip.y1,
-        "{row:?} {clip:?}"
-    );
+    in_view(&view, win, "choose-thread:t-20", "420x960");
     win.simulate_input("chapter 3");
     assert!(titles(win).contains(&"Chapter 3".to_owned()));
+}
+
+#[gpui::test]
+fn a_chosen_thread_stays_marked_and_in_view_when_the_search_is_cleared_or_the_list_reorders(cx: &mut TestAppContext) {
+    let (view, win) = card(cx, None);
+    deliver(&view, win, chapters(70, 69));
+    frame(win);
+    click_drawer_control(&view, win, "thread-search:ask");
+    win.simulate_input("chapter 3");
+    frame(win);
+    for _ in 0..20 {
+        win.simulate_keystrokes("down");
+    }
+    assert_eq!(chosen(win).as_deref(), Some("Chapter 3"));
+    win.simulate_keystrokes("ctrl-a backspace");
+    assert_eq!(titles(win).len(), 51);
+    assert_eq!(chosen(win).as_deref(), Some("Chapter 3"));
+    in_view(&view, win, "choose-thread:t-3", "420x960");
+    assert!(!allow_disabled(win));
+
+    win.simulate_keystrokes("up");
+    assert_eq!(chosen(win).as_deref(), Some("Chapter 20"));
+    assert_eq!(titles(win).len(), 50);
+    for latest in [5, 6] {
+        deliver(&view, win, chapters(70, latest));
+        assert_eq!(chosen(win).as_deref(), Some("Chapter 20"));
+        in_view(&view, win, "choose-thread:t-20", "420x960");
+        assert!(!allow_disabled(win));
+    }
+    win.simulate_keystrokes("enter");
+    frame(win);
+    assert_eq!(sending(&view, win).as_deref(), Some("once"));
 }
 
 #[gpui::test]
@@ -317,6 +364,32 @@ fn a_request_without_a_thread_says_how_it_ended(cx: &mut TestAppContext) {
         show(&view, win, &settled, "working");
         assert!(has(win, Role::Group, &format!("Compare it with the draft · {receipt}")));
     }
+    show(&view, win, &request(Some("draft")), "interrupted");
+    assert!(has(win, Role::Group, "Compare it with the draft · Withdrawn"));
+}
+
+#[gpui::test]
+fn two_requests_at_once_show_one_card_and_no_row_without_words(cx: &mut TestAppContext) {
+    let (view, win) = card(cx, None);
+    let mut second = request(Some("draft"));
+    second["request"] = json!("second");
+    second["title"] = json!("Read the trip");
+    let mut first = request(Some("trip"));
+    for state in ["waiting", "answered"] {
+        first["state"] = json!(state);
+        first["answer"] = json!((state == "answered").then_some("no"));
+        show_all(&view, win, &[first.clone(), second.clone()], "working");
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        let blank = tree
+            .nodes
+            .iter()
+            .filter(|(_, node)| node.role() == Role::Group && node.label().unwrap_or_default().is_empty())
+            .count();
+        assert_eq!(blank, 0, "{state}");
+        let asking = if state == "waiting" { "ask" } else { "second" };
+        assert!(control_bounds(&view, win, &format!("thread-allow:{asking}")).is_some());
+    }
+    assert!(has(win, Role::Group, "Compare it with the draft · Not allowed"));
 }
 
 #[gpui::test]
@@ -390,21 +463,38 @@ fn every_control_fits_a_narrow_or_short_drawer_with_larger_text_and_a_long_reaso
         });
         let (view, win) =
             cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 420., false, cx));
-        for (width, height) in [
-            (420., 960.),
-            (420., 800.),
-            (420., 740.),
-            (320., 760.),
-            (360., 480.),
-            (640., 400.),
-        ] {
+        let sizes = (10..=24u8).flat_map(|step| [320., 420.].map(|width| (width, f32::from(step) * 40.)));
+        for (width, height) in sizes.chain([(640., 400.)]) {
+            let ask = format!("ask-{width}-{height}");
             let at = format!("{width}x{height}, text {text}, {} bytes", reason.len());
             win.simulate_resize(size(px(width), px(height)));
             deliver(&view, win, rows());
             let mut waiting = request(None);
-            waiting["request"] = json!(format!("ask-{height}"));
+            waiting["request"] = json!(ask);
             waiting["title"] = json!(reason);
             show(&view, win, &waiting, "working");
+            inside(&view, win, "choose-thread:trip", &at);
+            in_view(&view, win, "choose-thread:trip", &at);
+            view.update(win, |v, cx| v.choose_thread("trip".into(), cx));
+            frame(win);
+            frame(win);
+            in_view(&view, win, "choose-thread:trip", &at);
+            let tree = crowbar_ui::capture_window_tree(win).unwrap();
+            let (_, notice) = tree
+                .nodes
+                .iter()
+                .find(|(_, node)| node.label() == Some(RECIPIENT))
+                .unwrap();
+            let allow = control_bounds(&view, win, &format!("thread-allow:{ask}")).unwrap();
+            let allow = win.update(|w, _| allow.scale(w.scale_factor()));
+            assert!(
+                notice.bounds().unwrap().y1 <= f64::from(allow.top().0),
+                "{notice:?} {allow:?} at {at}"
+            );
+            view.update_in(win, |v, _, cx| {
+                v.thread_form_mut().unwrap().chosen = None;
+                cx.notify();
+            });
             win.update(|w, cx| {
                 let search = view
                     .read(cx)
@@ -425,7 +515,7 @@ fn every_control_fits_a_narrow_or_short_drawer_with_larger_text_and_a_long_reaso
                 }
                 frame(win);
                 frame(win);
-                inside(&view, win, &format!("thread-search:ask-{height}"), &at);
+                inside(&view, win, &format!("thread-search:{ask}"), &at);
             }
             win.simulate_keystrokes("shift-tab");
             let overflows = reason.len() > 1000;
@@ -445,8 +535,8 @@ fn every_control_fits_a_narrow_or_short_drawer_with_larger_text_and_a_long_reaso
                 control_bounds(&view, win, name).unwrap_or_else(|| panic!("{name} at {at}"))
             };
             let (refuse, allow) = (
-                bounds(win, &format!("thread-refuse:ask-{height}")),
-                bounds(win, &format!("thread-allow:ask-{height}")),
+                bounds(win, &format!("thread-refuse:{ask}")),
+                bounds(win, &format!("thread-allow:{ask}")),
             );
             for (name, area) in [("refuse", refuse), ("allow", allow)] {
                 assert!(

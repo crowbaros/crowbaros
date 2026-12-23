@@ -366,7 +366,6 @@ pub(crate) struct TaskProgress {
 pub(crate) enum HistoryAccess {
     OwnThread,
     Project(String),
-    Chosen,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -62,13 +62,18 @@ impl ThreadPicker {
         let found: Vec<_> = (0..self.offers.len())
             .filter(|&index| self.offers[index].matches(words))
             .collect();
-        let more = found.len().saturating_sub(SHOWN);
-        if !found.is_empty() {
-            self.shown = found.into_iter().take(SHOWN).collect();
-        } else if self.offers.is_empty() {
+        let (count, all) = (found.len(), self.offers.len());
+        let more = count.saturating_sub(SHOWN);
+        self.shown = found.into_iter().take(SHOWN).collect();
+        if all == 0 {
             eprintln!("  You have no other thread to choose.");
-        } else {
-            eprintln!("  No thread matches {}.", plain(words));
+        } else if count == 0 {
+            eprintln!("  No thread matches {}. Press Enter to clear the search.", plain(words));
+        } else if count < all {
+            eprintln!(
+                "  Search: {} · {count} of {all} threads. Press Enter to clear it.",
+                plain(words)
+            );
         }
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -102,7 +107,8 @@ impl ThreadPicker {
 
     fn prompt(&self) {
         let choices = match self.shown.len() {
-            0 => "no".to_owned(),
+            0 if self.offers.is_empty() => "no".to_owned(),
+            0 => "words to search / no".to_owned(),
             1 => "1 to allow / words to search / no".to_owned(),
             last => format!("1..{last} to allow / words to search / no"),
         };
@@ -120,7 +126,6 @@ impl ThreadPicker {
                 let offer = &self.offers[self.shown[place - 1]];
                 return Some(Picked::Thread(offer.choice.thread.clone()));
             }
-            _ if typed.is_empty() => self.prompt(),
             _ => self.list(typed),
         }
         None

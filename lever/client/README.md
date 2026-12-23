@@ -323,7 +323,9 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   waits.
 - **A thread for the Agent to read.** When the Agent asks for one of your
   threads, the terminal lists up to nine, the most recent first. Type words
-  from a title or project to search, a number to allow that thread or `no`.
+  from a title or project to search, a number from the latest list to allow
+  that thread or `no`. The Agent's words can start the search. A line then
+  says how many threads match, and Enter on an empty line clears it.
   A `*` marks a thread written with another harness or Model, and the line
   below names the one that will receive its text. Down a pipe, choose in
   the drawer or pass the ID:

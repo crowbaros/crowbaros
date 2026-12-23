@@ -5,6 +5,21 @@
 
 use super::{RequestState, RequestWire, ThreadChoice, ThreadRequest, ThreadSummary};
 
+impl ThreadChoice {
+    /// Names `thread` as the person sees it, with or without a title.
+    pub fn new(thread: String, title: &str, project: Option<String>) -> Self {
+        let title = match title.trim() {
+            "" => "Untitled thread",
+            title => title,
+        };
+        Self {
+            thread,
+            title: title.to_owned(),
+            project,
+        }
+    }
+}
+
 /// A thread the person can choose.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ThreadOffer {
@@ -40,14 +55,11 @@ pub fn thread_offers(
                 && thread.side.as_ref().is_none_or(|side| side.independent)
         })
         .map(|thread| ThreadOffer {
-            choice: ThreadChoice {
-                thread: thread.thread.clone(),
-                title: match thread.title.trim() {
-                    "" => "Untitled thread".into(),
-                    title => title.into(),
-                },
-                project: thread.project.as_deref().and_then(&project_name),
-            },
+            choice: ThreadChoice::new(
+                thread.thread.clone(),
+                &thread.title,
+                thread.project.as_deref().and_then(&project_name),
+            ),
             updated: thread.updated,
             new_recipient: reader
                 .is_none_or(|reader| (&reader.instance, &reader.model) != (&thread.instance, &thread.model)),

@@ -2232,7 +2232,9 @@ thread you mean.
   when you take it back, or when either thread is archived, deleted or
   moved to another project, folder or harness. Giving a thread without a
   project one is a move. Lever matching a folder to its project, or checking
-  that match again after you open another project, is not.
+  that match again after you open another project, is not. Access also ends
+  when more than one project comes to fit either thread's folder, since
+  Lever then can't tell which one it belongs to.
 - The request waits up to 200 seconds, inside the bridge's 210. After that
   its row says **Timed out**. The Agent hears that you haven't chosen yet
   and can ask again.

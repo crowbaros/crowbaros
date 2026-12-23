@@ -3,10 +3,11 @@ use super::secret::button;
 use super::*;
 use crate::drawer::focus::reveal_picker_row;
 use crate::drawer::render::forks::relation;
-use crate::drawer::thread_choice::{THREADS_SHOWN, ThreadForm};
+use crate::drawer::thread_choice::{ShownThreads, ThreadForm};
 use crowbar_protocol::lever::{ThreadOffer, thread_receipt};
 
-const SCOPE: &str = "The Agent can read it until this turn ends or you take it back.";
+const AROUND_CARD: f32 = 330.;
+const SCOPE: &str = "Readable until this turn ends or you take it back.";
 
 fn note(text: impl Into<SharedString>, ink: u32, p: Palette) -> Div {
     div()
@@ -74,14 +75,14 @@ impl AgentSurface {
     fn thread_list(
         &self,
         form: &ThreadForm,
-        matching: &[&ThreadOffer],
+        shown: &ShownThreads<'_>,
         any: bool,
         scroll: &ScrollHandle,
         p: Palette,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let now = agent::unix_now();
-        let more = matching.len().saturating_sub(THREADS_SHOWN);
+        let reveal = form.reveals_chosen(shown);
         let list = div()
             .id("thread-choices")
             .role(Role::ListBox)
@@ -91,7 +92,7 @@ impl AgentSurface {
             .flex()
             .flex_col()
             .gap(px(2.));
-        if matching.is_empty() {
+        if shown.rows.is_empty() {
             let text = if any {
                 "No thread matches. Try a word from its title or project."
             } else {
@@ -104,30 +105,30 @@ impl AgentSurface {
                     .aria_label(text),
             );
         }
-        matching
+        shown
+            .rows
             .iter()
-            .take(THREADS_SHOWN)
             .fold(list, |list, offer| {
                 let id = offer.choice.thread.clone();
                 let chosen = form.chosen.as_ref() == Some(&id);
                 let row = thread_row(offer, now, chosen, p)
                     .child(self.control(format!("choose-thread:{id}"), false))
-                    .when(chosen && form.reveal.replace(false), |row| {
-                        row.child(reveal_picker_row(&[scroll]))
-                    })
+                    .when(chosen && reveal, |row| row.child(reveal_picker_row(&[scroll])))
                     .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
                     .on_click(cx.listener(move |this, _, _, cx| this.choose_thread(id.clone(), cx)));
                 list.child(row)
             })
-            .when(more > 0, |list| {
-                list.child(note(format!("{more} more. Search to find one."), p.muted, p).px(px(8.)))
+            .when(shown.more > 0, |list| {
+                let text = format!("{} more. Search to find one.", shown.more);
+                list.child(note(text, p.muted, p).px(px(8.)))
             })
     }
 
     pub(super) fn thread_choice_panel(
         &self,
         panel: Stateful<Div>,
-        together: bool,
+        available: Pixels,
+        tight: bool,
         scroll: ScrollHandle,
         p: Palette,
         window: &mut Window,
@@ -162,11 +163,8 @@ impl AgentSurface {
             );
         };
         let offers = self.thread_offers(cx);
-        let words = form.search.read(cx).text();
-        let matching: Vec<_> = offers.list.iter().filter(|offer| offer.matches(words)).collect();
-        let chosen = matching
-            .iter()
-            .find(|offer| form.chosen.as_ref() == Some(&offer.choice.thread));
+        let shown = form.shown(&offers.list, cx);
+        let chosen = shown.chosen();
         let field = div()
             .relative()
             .flex_none()
@@ -186,7 +184,17 @@ impl AgentSurface {
                 .role(Role::Status)
                 .aria_label(text)
         });
+        let scope = note(SCOPE, p.muted, p).id("thread-scope");
+        let (above, below) = if tight {
+            (sent_to.unwrap_or(scope), None)
+        } else {
+            (scope, sent_to)
+        };
         let line = p.interface.line(20.);
+        let row = p.interface.line(18.) * 2. + px(12.);
+        let lines = ((available - p.grow(if tight { 440. } else { 540. })) / line)
+            .floor()
+            .clamp(1., 5.);
         let reason = note(request.title.clone(), p.text, p)
             .text_size(p.interface.px(style::BODY))
             .line_height(line)
@@ -194,50 +202,34 @@ impl AgentSurface {
             .role(Role::Group)
             .aria_label("Why the Agent asks")
             .aria_description(request.title.clone())
-            .max_h(line * if together { 3. } else { 5. })
+            .max_h(line * lines)
             .overflow_y_scroll()
             .px(pad);
         let reason =
             controls::scroll_panel(reason, form.reason_scroll.clone(), line, p, Some(&form.reason)).flex_none();
-        let field = field.when(together && form.reveals_search(window, cx), |field| {
-            field.child(reveal_picker_row(&[&scroll]))
-        });
-        let head = div()
-            .flex_none()
-            .w_full()
-            .flex()
-            .flex_col()
-            .gap(gap)
-            .child(reason)
-            .child(note(SCOPE, p.muted, p).px(pad))
-            .child(div().flex_none().w_full().px(pad).child(field));
-        let room = (window.viewport_size().height - p.grow(if together { 200. } else { 420. }))
-            .clamp(p.grow(62.), p.grow(if together { 370. } else { 250. }));
-        let mut body = div()
+        let list = div()
             .id("thread-choice-scroll")
             .aria_description(format!("{} {SCOPE}", request.title))
             .w_full()
             .min_h_0()
-            .max_h(room)
+            .max_h(p.grow(250.))
             .overflow_y_scroll()
+            .px(pad)
             .pb(px(4.))
+            .child(self.thread_list(form, &shown, !offers.list.is_empty(), &scroll, p, cx));
+        let content = div()
+            .w_full()
             .flex()
             .flex_col()
-            .gap(gap);
-        let mut panel = panel.min_h_0();
-        if together {
-            body = body.child(head);
-        } else {
-            panel = panel.child(head.pb(gap));
-        }
-        body = body.child(
-            self.thread_list(form, &matching, !offers.list.is_empty(), &scroll, p, cx)
-                .px(pad),
-        );
-        panel = panel.child(request_details(body, scroll, false, p, Some(focus)));
-        if let Some(line) = sent_to {
-            panel = panel.child(line.px(pad).pt(px(4.)));
-        }
+            .gap(gap)
+            .min_h_0()
+            .when(!tight, |content| content.max_h(available - p.grow(AROUND_CARD)))
+            .child(reason)
+            .child(above.px(pad))
+            .child(div().flex_none().w_full().px(pad).child(field))
+            .child(request_details(list, scroll, false, p, Some(focus)).min_h(row))
+            .children(below.map(|line| line.px(pad)));
+        let panel = panel.min_h_0().child(content);
         let mut actions = div()
             .w_full()
             .flex_none()
@@ -280,6 +272,13 @@ impl AgentSurface {
         p: Palette,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
+        let Some((choice, chosen)) = request
+            .choice
+            .as_ref()
+            .and_then(|choice| Some((choice, choice.chosen.as_ref()?)))
+        else {
+            return super::secret::receipt(request, &agent::request_view(&turn.state, request), p);
+        };
         let working = turn.state == agent::TurnState::Working;
         let receipt = thread_receipt(
             &request.wire_state(),
@@ -299,19 +298,6 @@ impl AgentSurface {
             .py(px(2.))
             .text_size(p.interface.px(style::SMALL))
             .line_height(p.interface.line(18.));
-        let Some(choice) = request.choice.as_ref() else {
-            return row
-                .aria_label(format!("{} · {receipt}", request.title))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_color(rgb(p.text))
-                        .child(request.title.clone()),
-                )
-                .child(div().flex_none().text_color(rgb(p.muted)).child(receipt));
-        };
-        let Some(chosen) = &choice.chosen else { return row };
         let place = format!("{} · {receipt}", chosen.project.as_deref().unwrap_or("No project"));
         let opens = state.connected() && !state.is_busy() && self.quote_send_blocker(cx).is_none();
         let (link, thread) = (format!("read-thread:{}", request.id), chosen.thread.clone());

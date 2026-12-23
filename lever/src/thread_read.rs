@@ -261,10 +261,12 @@ pub(crate) fn read_thread(
     caller: &str,
     arguments: &Value,
     max_bytes: usize,
-    access: impl FnOnce(&str, &str) -> Option<crate::store::HistoryAccess>,
+    access: impl FnOnce(&str, &str) -> bool,
 ) -> Result<String, String> {
     let req = parse_read_thread_args(caller, arguments)?;
-    access(caller, &req.thread_id).ok_or(CANNOT_READ)?;
+    if !access(caller, &req.thread_id) {
+        return Err(CANNOT_READ.into());
+    }
     let meta = store.thread_meta(&req.thread_id)?.ok_or(CANNOT_READ)?;
     let record = store.get_thread(&req.thread_id)?.ok_or(CANNOT_READ)?;
 
@@ -1139,7 +1141,7 @@ mod tests {
         max_bytes: usize,
     ) -> Result<String, String> {
         super::read_thread(store, caller, arguments, max_bytes, |from, to| {
-            store.agent_history_access(from, to).unwrap()
+            store.agent_history_access(from, to).unwrap().is_some()
         })
     }
 
