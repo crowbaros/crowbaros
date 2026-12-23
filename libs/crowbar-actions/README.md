@@ -722,7 +722,8 @@ are several adapters, the actions use the one BlueZ numbers first.
   device that is not paired about 30 seconds after the last scan.
 - **`pair`** also trusts the device, so it can connect by itself, and
   connects to it. A device can pair and not connect. That is a success with
-  `connected` false. Some devices show another address once they are paired,
+  `connected` false. `trusted` is false when BlueZ did not take the trust.
+  Some devices show another address once they are paired,
   so take the address for the next action from the answer. While the device
   pairs, the action answers BlueZ's questions for that device alone. It has
   no screen or keys, so a device that needs a PIN typed cannot be paired this
@@ -738,7 +739,8 @@ connected, removing one that is not paired or setting the power it has.
 Pairing is cancelled after 60 seconds. A connection is given up after 30
 seconds, so `pair` can take about 90 in all. If the adapter or the device
 goes away or `bluetoothd` stops during a call, the action ends within a
-second with `unavailable`.
+second with `unavailable`. A pairing that finished before the adapter went is
+kept, and `pair` can then succeed with `connected` false.
 
 | Kind | When |
 | --- | --- |

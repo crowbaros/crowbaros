@@ -195,7 +195,7 @@ impl BluetoothPage {
                     }
                     Err(msg) => log::warn!("STUDIO event=bluetooth-update-failed op={op} {msg}"),
                 }
-                if read_again {
+                if read_again && on_page {
                     this.pages.bluetooth.read_again(cx);
                 }
                 cx.notify();
@@ -212,11 +212,16 @@ impl BluetoothPage {
         self.scan = Some(Held { scan, _limit: limit });
     }
 
+    /// Stops the scan as Stop scan does. During another change it is stopped
+    /// on its own, so that change goes on.
     fn end_scan_at_limit(&mut self, cx: &mut Context<Settings>) {
+        log::info!("STUDIO event=bluetooth-scan-ended");
+        if !self.state.async_state.is_in_flight() {
+            return self.mutate_bluetooth(Action::Discovery(false), cx);
+        }
         let Some(Held { scan, .. }) = self.scan.take() else {
             return;
         };
-        log::info!("STUDIO event=bluetooth-scan-ended");
         let task = cx.background_executor().spawn(async move { scan.stop() });
         cx.spawn(async move |this, cx| {
             let stopped = task.await;
@@ -271,7 +276,12 @@ impl BluetoothPage {
     }
 
     pub(super) fn read_again(&self, cx: &mut Context<Settings>) {
-        self.read(cx, Settings::sync_bluetooth);
+        let round = self.state.round;
+        self.read(cx, move |this, reading, cx| {
+            if this.pages.bluetooth.state.is_current(round) {
+                this.sync_bluetooth(reading, cx);
+            }
+        });
     }
 
     pub(super) fn stop_following(&mut self, cx: &Context<Settings>) {

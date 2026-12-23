@@ -24,6 +24,8 @@ pub(crate) struct BluetoothPageState {
     /// Whether a reading the page did not ask for came while it read or made
     /// a change, so which came last is not known.
     overtaken: bool,
+    /// How many times the page has begun to read or change Bluetooth.
+    round: u64,
 }
 
 /// Puts the devices of `next` in the order `shown` has them, with a new one at
@@ -40,6 +42,7 @@ impl BluetoothPageState {
         Self {
             async_state: AsyncState::new(),
             overtaken: false,
+            round: 0,
         }
     }
 
@@ -56,7 +59,14 @@ impl BluetoothPageState {
 
     pub(crate) fn begin_refresh(&mut self) -> bool {
         let begun = self.async_state.begin_refresh();
-        self.overtaken &= !begun;
+        self.start_round(begun)
+    }
+
+    fn start_round(&mut self, begun: bool) -> bool {
+        if begun {
+            self.overtaken = false;
+            self.round += 1;
+        }
         begun
     }
 
@@ -81,14 +91,19 @@ impl BluetoothPageState {
         true
     }
 
+    /// Whether the page has begun nothing newer since `round`, so a reading
+    /// begun then may still be shown.
+    fn is_current(&self, round: u64) -> bool {
+        self.round == round
+    }
+
     fn take_overtaken(&mut self) -> bool {
         std::mem::take(&mut self.overtaken)
     }
 
     pub(crate) fn begin_mutation(&mut self, pending_status: impl Into<String>) -> bool {
         let begun = self.async_state.begin_mutation(pending_status);
-        self.overtaken &= !begun;
-        begun
+        self.start_round(begun)
     }
 
     pub(crate) fn finish_mutation(
@@ -377,10 +392,11 @@ impl SettingsPage for BluetoothPage {
             let page = &mut this.pages.bluetooth;
             page.state.finish_refresh(reading);
             page.drop_scan_without_power(cx);
-            if page.state.take_overtaken() {
+            let on_page = this.page == crate::pages::PageId::Bluetooth;
+            if page.state.take_overtaken() && on_page {
                 page.read_again(cx);
             }
-            if this.page == crate::pages::PageId::Bluetooth && !this.navigation.browsing {
+            if on_page && !this.navigation.browsing {
                 this.navigation.reveal = true;
             }
             cx.notify();
@@ -427,7 +443,7 @@ impl SettingsPage for BluetoothPage {
                 p,
                 window,
                 "No Bluetooth adapter",
-                "Connect an adapter, then choose Refresh.",
+                "Connect an adapter to use Bluetooth.",
             )),
             Err(reason) => page.child(guidance(p, window, "Bluetooth unavailable", reason)),
             Ok(Some(adapter)) => {
@@ -566,5 +582,20 @@ mod tests {
         assert!(state.take_overtaken());
         assert!(state.apply_synced(Ok(snapshot(false, Vec::new()))));
         assert_eq!(state.footer_status(), "Bluetooth is off");
+    }
+
+    #[test]
+    fn a_reading_is_outdated_once_the_page_has_begun_something_newer() {
+        let mut state = BluetoothPageState::new();
+        assert!(state.begin_refresh());
+        let round = state.round;
+        assert!(!state.begin_mutation("Turning Bluetooth off…"));
+        assert!(state.is_current(round));
+        state.finish_refresh(Ok(BluetoothSnapshot::default()));
+        assert!(state.is_current(round));
+        assert!(state.begin_mutation("Turning Bluetooth off…"));
+        assert!(!state.is_current(round));
+        state.finish_mutation(Ok(BluetoothSnapshot::default()), "").unwrap();
+        assert!(!state.is_current(round));
     }
 }

@@ -60,6 +60,50 @@ fn asked(call: DeviceCall) -> Asked {
 type DeviceAct = fn(&BluetoothDeviceArgs, &mut FakeBluez) -> Result<BluetoothSnapshot, ActionError>;
 const DEVICE_ACTS: [DeviceAct; 4] = [pair_with, connect_with, disconnect_with, remove_with];
 
+/// A BlueZ that loses its adapter or stops as it is asked to take an agent.
+struct LosesOnAgent(FakeBluez, BluetoothSnapshot, Option<Fault>);
+
+impl BluezPort for LosesOnAgent {
+    fn read(&mut self) -> Result<Radio, Fault> {
+        self.0.read()
+    }
+    fn set_powered(&mut self, adapter: &str, powered: bool) -> Result<(), Fault> {
+        self.0.set_powered(adapter, powered)
+    }
+    fn start_discovery(&mut self, adapter: &str) -> Result<(), Fault> {
+        self.0.start_discovery(adapter)
+    }
+    fn stop_discovery(&mut self, adapter: &str) {
+        self.0.stop_discovery(adapter);
+    }
+    fn register_agent(&mut self, _: &str) -> Result<(), Fault> {
+        self.0.show(self.1.clone());
+        self.0.stop(self.2);
+        Err(Fault::Other)
+    }
+    fn unregister_agent(&mut self) {
+        self.0.unregister_agent();
+    }
+    fn trust(&mut self, device: &str) -> Result<(), Fault> {
+        self.0.trust(device)
+    }
+    fn begin(&mut self, device: &str, call: DeviceCall) -> Result<(), Fault> {
+        self.0.begin(device, call)
+    }
+    fn answer(&mut self, wait: Duration) -> Option<Result<(), Fault>> {
+        self.0.answer(wait)
+    }
+    fn give_up(&mut self, device: &str, call: DeviceCall) {
+        self.0.give_up(device, call);
+    }
+    fn remove(&mut self, adapter: &str, device: &str) -> Result<(), Fault> {
+        self.0.remove(adapter, device)
+    }
+    fn pause(&mut self, time: Duration) {
+        self.0.pause(time);
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 enum Loss {
     Adapter,
@@ -604,6 +648,16 @@ fn a_scan_that_cannot_go_on_is_stopped_and_says_why() {
         assert_eq!(fake.waited(), Duration::from_secs(1));
         assert_eq!(fake.take_asked(), [Asked::StartDiscovery, Asked::StopDiscovery]);
     }
+    let replaced: Event = |radio| radio.adapter.as_mut().unwrap().adapter.address = "02:00:00:00:00:03".into();
+    for (event, said) in [(gone, REMOVED), (replaced, REMOVED), (off, "Bluetooth was turned off.")] {
+        let mut scanning = snapshot(true, vec![device(false, false)]);
+        scanning.adapter.as_mut().unwrap().scanning = true;
+        let fake = FakeBluez::new(scanning);
+        fake.after(Duration::from_secs(5) + SETTLE_EVERY, event);
+        let error = scan_with(&args, fake.clone()).unwrap_err();
+        assert_eq!((error.kind, error.message.as_str()), (ErrorKind::Unavailable, said));
+        assert_eq!(fake.take_asked(), [Asked::StartDiscovery, Asked::StopDiscovery]);
+    }
     let fake = bluez(false, false);
     fake.fail(Asked::StartDiscovery, Fault::Busy);
     assert!(scan_with(&args, fake.clone()).is_ok());
@@ -638,6 +692,36 @@ fn a_device_that_pairs_and_does_not_connect_is_paired_and_reported_as_not_connec
         assert_eq!((after.devices[0].paired, after.devices[0].connected), (true, false));
         assert_eq!(fake.take_asked().last(), Some(&Asked::UnregisterAgent));
         assert_eq!(fake.waited(), if silent { CONNECT_LIMIT } else { Duration::ZERO });
+    }
+}
+
+#[test]
+fn a_pairing_waits_for_bluez_to_show_the_connection_it_took() {
+    let mut fake = bluez(false, false);
+    fake.ignore(asked(DeviceCall::Connect));
+    fake.after(SETTLE_EVERY * 2, |radio| radio.devices[0].device.connected = true);
+    let after = pair_with(&args(), &mut fake).unwrap();
+    assert!(after.devices[0].connected);
+    let mut fake = bluez(false, false);
+    fake.ignore(asked(DeviceCall::Connect));
+    let after = pair_with(&args(), &mut fake).unwrap();
+    assert_eq!((after.devices[0].paired, after.devices[0].connected), (true, false));
+    assert_eq!(fake.waited(), SETTLE_LIMIT);
+}
+
+#[test]
+fn a_pairing_agent_refused_for_a_lost_adapter_or_service_says_what_was_lost() {
+    for (radio, stopped, said) in [
+        (BluetoothSnapshot::default(), None, REMOVED),
+        (
+            snapshot(true, Vec::new()),
+            Some(Fault::NoService),
+            "Bluetooth service (bluetoothd) is not running.",
+        ),
+    ] {
+        let mut fake = LosesOnAgent(bluez(false, false), radio, stopped);
+        let error = pair_with(&args(), &mut fake).unwrap_err();
+        assert_eq!((error.kind, error.message.as_str()), (ErrorKind::Unavailable, said));
     }
 }
 

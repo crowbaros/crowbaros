@@ -833,8 +833,8 @@ to read the device list again.
 
 ## Bluetooth
 
-If the page says **No Bluetooth adapter**, connect an adapter and
-choose **Refresh**. If Bluetooth is unavailable, the page explains why.
+If the page says **No Bluetooth adapter**, connect one and its controls
+appear. If Bluetooth is unavailable, the page explains why.
 
 Turn Bluetooth on and choose **Scan** to look for nearby devices. New
 devices appear below the others as they are found. The scan ends when

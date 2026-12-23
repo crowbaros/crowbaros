@@ -114,7 +114,6 @@ impl BluetoothPage {
         cx: &Context<Settings>,
     ) -> Div {
         let section = section(p, w);
-        let compact = Layout::fit(w) == Layout::Compact;
         if self.rows.is_empty() {
             let message = if !adapter.powered {
                 "Turn on Bluetooth to see devices."
@@ -139,29 +138,20 @@ impl BluetoothPage {
             cx,
             enabled: !self.state.async_state.is_in_flight(),
         };
-        section
-            .when(adapter.scanning && compact && !Layout::short(w), |d| {
-                d.child(
-                    div()
-                        .text_size(p.interface.px(TEXT_BODY))
-                        .text_color(rgb(p.muted))
-                        .child("Choose Refresh to check for new devices."),
-                )
-            })
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .min_w_0()
-                    .gap(px(if Layout::short(w) { 2. } else { 4. }))
-                    .children(self.rows.iter().map(|row| {
-                        let duplicate = self
-                            .rows
-                            .iter()
-                            .any(|other| other.trigger != row.trigger && other.device.name == row.device.name);
-                        ui.device(row, self.expanded.as_ref() == Some(&row.trigger), duplicate)
-                    })),
-            )
+        section.child(
+            div()
+                .flex()
+                .flex_col()
+                .min_w_0()
+                .gap(px(if Layout::short(w) { 2. } else { 4. }))
+                .children(self.rows.iter().map(|row| {
+                    let duplicate = self
+                        .rows
+                        .iter()
+                        .any(|other| other.trigger != row.trigger && other.device.name == row.device.name);
+                    ui.device(row, self.expanded.as_ref() == Some(&row.trigger), duplicate)
+                })),
+        )
     }
 }
 

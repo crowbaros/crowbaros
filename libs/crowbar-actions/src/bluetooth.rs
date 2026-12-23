@@ -354,7 +354,7 @@ pub fn set_with(args: &BluetoothSetArgs, port: &mut impl BluezPort) -> Result<Bl
 /// and ends when it is dropped. Another program's scan is left alone.
 pub struct Discovery<P: BluezPort = Bus> {
     port: P,
-    adapter: String,
+    adapter: AdapterObject,
     stopped: bool,
 }
 
@@ -369,9 +369,9 @@ impl<P: BluezPort> Discovery<P> {
     /// [`Discovery::start`] through a given port.
     pub fn start_with(mut port: P) -> Result<(Self, BluetoothSnapshot), ActionError> {
         let radio = port.read()?;
-        let adapter = ready_adapter(&radio)?.path.clone();
+        let adapter = ready_adapter(&radio)?.clone();
         let mut tries = SETTLE_LIMIT;
-        while let Err(fault) = port.start_discovery(&adapter) {
+        while let Err(fault) = port.start_discovery(&adapter.path) {
             if fault == Fault::Busy && !tries.is_zero() {
                 port.pause(SETTLE_EVERY);
                 tries = tries.saturating_sub(SETTLE_EVERY);
@@ -379,7 +379,7 @@ impl<P: BluezPort> Discovery<P> {
             }
             return Err(match port.read() {
                 Err(lost) => lost.into(),
-                Ok(radio) if radio.adapter_at(&adapter).is_none() => adapter_removed(),
+                Ok(radio) if adapter.in_reading(&radio).is_none() => adapter_removed(),
                 Ok(_) if matches!(fault, Fault::Unreachable | Fault::Other) => {
                     ActionError::io("The scan for Bluetooth devices did not start. Try again.")
                 }
@@ -391,9 +391,9 @@ impl<P: BluezPort> Discovery<P> {
             adapter,
             stopped: false,
         };
-        let path = &discovery.adapter;
+        let started = &discovery.adapter;
         let radio = settle(&mut discovery.port, SETTLE_LIMIT, |radio| {
-            radio.adapter_at(path).is_none_or(|adapter| adapter.scanning)
+            started.in_reading(radio).is_none_or(|adapter| adapter.scanning)
         })?;
         discovery.check(&radio)?;
         Ok((discovery, radio.snapshot()))
@@ -402,16 +402,19 @@ impl<P: BluezPort> Discovery<P> {
     /// Ends this scan. The adapter still reads as scanning when another
     /// program is looking for devices too.
     pub fn stop(mut self) -> Result<BluetoothSnapshot, ActionError> {
+        Ok(self.finish()?.snapshot())
+    }
+
+    fn finish(&mut self) -> Result<Radio, ActionError> {
         self.end();
-        let path = &self.adapter;
-        let radio = settle(&mut self.port, SETTLE_LIMIT, |radio| {
-            radio.adapter_at(path).is_none_or(|adapter| !adapter.scanning)
-        })?;
-        Ok(radio.snapshot())
+        let started = &self.adapter;
+        settle(&mut self.port, SETTLE_LIMIT, |radio| {
+            started.in_reading(radio).is_none_or(|adapter| !adapter.scanning)
+        })
     }
 
     fn check(&self, radio: &Radio) -> Result<(), ActionError> {
-        match radio.adapter_at(&self.adapter) {
+        match self.adapter.in_reading(radio) {
             None => Err(adapter_removed()),
             Some(adapter) if !adapter.powered => Err(ActionError::unavailable("Bluetooth was turned off.")),
             Some(_) => Ok(()),
@@ -420,7 +423,7 @@ impl<P: BluezPort> Discovery<P> {
 
     fn end(&mut self) {
         if !std::mem::replace(&mut self.stopped, true) {
-            self.port.stop_discovery(&self.adapter);
+            self.port.stop_discovery(&self.adapter.path);
         }
     }
 }
@@ -453,9 +456,10 @@ pub fn scan_with(args: &BluetoothScanArgs, port: impl BluezPort) -> Result<Bluet
         discovery.check(&radio)?;
         found = radio.snapshot();
     }
-    let after = discovery.stop()?;
+    let after = discovery.finish()?;
+    discovery.check(&after)?;
     Ok(BluetoothSnapshot {
-        adapter: after.adapter,
+        adapter: after.snapshot().adapter,
         devices: found.devices,
     })
 }
@@ -477,20 +481,25 @@ pub fn pair_with(args: &BluetoothDeviceArgs, port: &mut impl BluezPort) -> Resul
     }
     if let Err(fault) = port.register_agent(&place.device.path) {
         port.unregister_agent();
-        return Err(match place.explain(port, fault) {
-            error if matches!(fault, Fault::Already | Fault::Unreachable | Fault::Other) => ActionError {
-                message: "BlueZ did not let CrowbarOS answer for the pairing. Nothing was paired.".into(),
-                ..error
+        return Err(match port.read() {
+            Err(lost) => lost.into(),
+            Ok(radio) => match place.check(&radio) {
+                Err(lost) => lost,
+                Ok(()) if matches!(fault, Fault::Already | Fault::Unreachable | Fault::Other) => ActionError {
+                    message: "BlueZ did not let CrowbarOS answer for the pairing. Nothing was paired.".into(),
+                    ..fault.into()
+                },
+                Ok(()) => fault.into(),
             },
-            error => error,
         });
     }
     let paired = pair_and_connect(port, &place);
     port.unregister_agent();
-    paired?;
+    let connected = paired?;
     let is_paired = |radio: &Radio| place.device(radio).is_some_and(|now| now.paired);
     let radio = settle(port, SETTLE_LIMIT, |radio| {
-        !place.adapter_is_there(radio) || is_paired(radio)
+        let shown = |now: &BluetoothDevice| now.paired && (now.connected || !connected);
+        !place.adapter_is_there(radio) || place.device(radio).is_some_and(shown)
     })?;
     place.check(&radio)?;
     if is_paired(&radio) {
@@ -500,14 +509,15 @@ pub fn pair_with(args: &BluetoothDeviceArgs, port: &mut impl BluezPort) -> Resul
     }
 }
 
-fn pair_and_connect(port: &mut impl BluezPort, place: &Place) -> Result<(), ActionError> {
+/// Says whether BlueZ took the connection too.
+fn pair_and_connect(port: &mut impl BluezPort, place: &Place) -> Result<bool, ActionError> {
     device_call(port, place, DeviceCall::Pair, PAIR_LIMIT)?;
     let _ = port.trust(&place.device.path);
-    let connected = device_call(port, place, DeviceCall::Connect, CONNECT_LIMIT);
-    connected.or_else(|error| {
+    if let Err(error) = device_call(port, place, DeviceCall::Connect, CONNECT_LIMIT) {
         let radio = port.read()?;
-        place.check(&radio).map_err(|_| error)
-    })
+        return place.check(&radio).map(|()| false).map_err(|_| error);
+    }
+    Ok(true)
 }
 
 /// Connects to a paired device.

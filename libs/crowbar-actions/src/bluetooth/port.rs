@@ -77,7 +77,8 @@ impl Radio {
                 let ours = get_object_path(props, bluez::DEVICE_ADAPTER)? == adapter.path;
                 let battery = interfaces
                     .get(bluez::BATTERY_INTERFACE)
-                    .and_then(|battery| get_u8(battery, bluez::BATTERY_PERCENTAGE));
+                    .and_then(|battery| get_u8(battery, bluez::BATTERY_PERCENTAGE))
+                    .filter(|percent| *percent <= 100);
                 ours.then(|| device_object(path.as_str(), props, battery)).flatten()
             })
             .collect();
@@ -114,12 +115,16 @@ impl Radio {
             .find(|object| object.path == path)
             .map(|object| &object.device)
     }
+}
 
-    pub(super) fn adapter_at(&self, path: &str) -> Option<&BluetoothAdapter> {
-        self.adapter
+impl AdapterObject {
+    /// This same adapter as a later reading has it.
+    pub(super) fn in_reading<'a>(&self, radio: &'a Radio) -> Option<&'a BluetoothAdapter> {
+        radio
+            .adapter
             .as_ref()
-            .filter(|object| object.path == path)
-            .map(|object| &object.adapter)
+            .filter(|now| now.path == self.path && now.adapter.address == self.adapter.address)
+            .map(|now| &now.adapter)
     }
 }
 

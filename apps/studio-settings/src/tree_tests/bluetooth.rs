@@ -162,7 +162,7 @@ fn the_short_bluetooth_page_distinguishes_a_missing_adapter_from_an_unavailable_
         super::device_pages::compact_status_fits(cx, "No Bluetooth adapter detected");
         assert_eq!(
             description(cx, Role::Group, "No Bluetooth adapter"),
-            "Connect an adapter, then choose Refresh."
+            "Connect an adapter to use Bluetooth."
         );
     }
     resize(cx, 213., 133.);
@@ -870,7 +870,7 @@ fn losing_the_adapter_while_a_device_pairs_shows_no_adapter_with_the_reason_and_
     visible(cx, Role::Status, "The Bluetooth adapter was removed.");
     assert_eq!(
         description(cx, Role::Group, "No Bluetooth adapter"),
-        "Connect an adapter, then choose Refresh."
+        "Connect an adapter to use Bluetooth."
     );
     let tree = assert_window_tree(cx);
     assert!(tree.find(Role::Switch, "Bluetooth power").is_none());

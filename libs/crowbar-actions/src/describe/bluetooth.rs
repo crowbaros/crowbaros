@@ -77,7 +77,7 @@ pub(super) fn describe(action: ActionId) -> ActionDescriptor {
         ),
         ActionId::BluetoothPair => (
             "Pair with a Bluetooth device, trust it and connect to it.",
-            "Pair with a device that bluetooth scan found, let it connect by itself from then on and connect to it. A device that needs a PIN typed cannot be paired this way. Read connected in the answer: a device can pair and not connect. Some devices show another address once paired, so take it from the answer. A device already paired is left as it is.".to_owned(),
+            "Pair with a device that bluetooth scan found, let it connect by itself from then on and connect to it. A device that needs a PIN typed cannot be paired this way. Read connected and trusted in the answer: a device can pair and not connect, or need asking each time. Some devices show another address once paired, so take it from the answer. A device already paired is left as it is.".to_owned(),
             device_input(),
         ),
         ActionId::BluetoothConnect => (
