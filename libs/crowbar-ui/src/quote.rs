@@ -1,6 +1,11 @@
 mod attachment;
+#[cfg(any(test, feature = "test-support"))]
+mod intake;
 
 pub use attachment::{AttachmentRows, MAX_EDGE, Preview, dimensions, png, preview};
+#[cfg(any(test, feature = "test-support"))]
+pub use intake::Intake;
+
 use crowbar_protocol::quote::{self, MAX_PATH_CHARS, MAX_TEXT_BYTES, QuoteSubmitError};
 pub use crowbar_protocol::quote::{QuoteDestination, QuoteImage, QuoteMetadata, QuoteOffer, QuoteRegion, QuoteRequest};
 use gpui::Context;

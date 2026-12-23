@@ -62,6 +62,25 @@ the current page number. **Attach visible image** in the
 [quote window](../shell/README.md#ask-agent) includes the picture or page
 as it looked when you asked. Until you choose it, the pixels stay in Viewer.
 Check the preview and **To** before staging. Escape cancels the quote.
+
+**Ask Agent** is also in the right-click menu of a picture, PDF page or
+recording, beside the actions for what you see:
+
+| Right-click | The menu |
+| --- | --- |
+| A picture | Copy image, Ask Agent |
+| A PDF page or the page text panel | Copy, Select All, Ask Agent |
+| A recording | Play, Pause or Replay, Copy frame for a video, Ask Agent |
+
+A page keeps its selected text. Right-clicking another page makes that page
+the current one, and the quote names it. Shift+F10 or Menu opens the menu
+from the keyboard, at the caret in the page text and otherwise in the middle
+of the window. Use ↑ and ↓ to move, Enter or Space to choose and Escape or
+Tab to close it. The shortcuts beside the rows work too. Closing it sends
+nothing, and choosing Ask Agent attaches no picture. The grid, Markup, Select
+area, Trim, Fill & Sign and comparisons keep their own controls and have no
+such menu.
+
 The [attachment](../../libs/crowbar-ui/README.md#visual-attachments)
 fits within 1,920 pixels on its longest side and 2 MiB. Viewer keeps
 the original detail for zooming, copying and saving.
@@ -97,6 +116,7 @@ a field or a button has focus.
 | ? | Show keyboard shortcuts |
 | Ctrl+O | Choose one or more files in Files. Cancel or a failed open keeps the current view |
 | Ctrl+Shift+A | Ask Agent about a selection, edit or file |
+| Shift+F10 or Menu | Open the menu for the picture, page or recording |
 | Ctrl+Shift+L | Select an area to quote |
 | Ctrl+E | Mark up a picture or PDF page |
 | Ctrl+S | Save a new PNG copy through Files |

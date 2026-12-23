@@ -240,13 +240,13 @@ fn spelling_in_a_scrolled_line_preserves_selection_and_tracks_dictionary_changes
         let x = input.last_layout.as_ref().unwrap().x_for_index(last + 3);
         point(bounds.left() + x - input.scroll_x, bounds.center().y)
     });
-    for key in ["escape", "enter"] {
+    for key in ["escape", "enter", "space"] {
         win.simulate_mouse_down(pos, MouseButton::Right, Default::default());
         win.simulate_mouse_up(pos, MouseButton::Right, Default::default());
         win.run_until_parked();
         assert!(input.read_with(win, |input, _| input.has_edit_menu()));
         win.simulate_keystrokes(key);
-        if key == "enter" {
+        if key != "escape" {
             assert_eq!(
                 input.read_with(win, |input, _| input.text().to_owned()),
                 format!("{}installation", &original[..last])
@@ -338,7 +338,7 @@ fn clipboard_shortcuts_and_spelling_choices_never_submit_or_leave_a_stale_menu(c
         });
     });
     win.run_until_parked();
-    for key in ["ctrl-x", "ctrl-v", "ctrl-c", "escape", "enter"] {
+    for key in ["ctrl-x", "ctrl-v", "ctrl-c", "tab", "shift-tab", "escape", "enter"] {
         if key == "ctrl-c" {
             win.simulate_keystrokes("ctrl-a");
         }

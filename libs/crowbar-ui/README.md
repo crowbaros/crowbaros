@@ -4,7 +4,7 @@ Shared GPUI UI library for native CrowbarOS apps following `DESIGN.md`. It build
 
 ## What it provides
 
-- **[Ask Agent](../../apps/shell/README.md#ask-agent)** (`src/quote.rs`). `quote::paths` and `quote::document` build a bounded quote of selected paths or text. `quote::open` asks the shell to show it and reports a refusal to the app. `quote::png` bounds a flattened image. `quote::offer` waits for consent on a bounded worker before encoding the visible image or frame. The shell owns the destination and the drawer owns Send.
+- **[Ask Agent](../../apps/shell/README.md#ask-agent)** (`src/quote.rs`). `quote::paths` and `quote::document` build a bounded quote of selected paths or text. `quote::open` asks the shell to show it and reports a refusal to the app. `quote::png` bounds a flattened image. `quote::offer` waits for consent on a bounded worker before encoding the visible image or frame. Under `test-support`, `quote::Intake` runs a test in a process of its own and receives what it would send to the shell. The shell owns the destination and the drawer owns Send.
 
 - **Bundled typography & bootstrap** (`fonts/`, `load_fonts`, `quit_on_last_window`, `bootstrap_app`, and `bootstrap_component_app` under `gpui-component`): Each of the [six embedded faces](fonts/README.md) registers independently. Base includes [Manrope and IBM Plex Mono with their OFL notices](../../docs/appearance/collection.md#offline-installation). The library provides `DESIGN.md` type scale constants (`FONT_UI`, `FONT_MONO`, `TEXT_TITLE`, `TEXT_SECTION`, `TEXT_BODY`, `TEXT_LABEL`, `TEXT_SUPPORTING`, `TEXT_TECHNICAL`, `TEXT_SELECTION_LABEL`).
 - **Live theming** (`src/theme.rs`): `UiPalette` (derived from `crowbar-theme` `ActiveTheme` with Studio Mode override, `on_danger`, `selection_bg`, and `signal_fg`), `ThemeWatcher`, `load_user_active_theme`, `watch_user_theme`, `watch_user_palette`, `spawn_theme_watcher`, and (under the optional `gpui-component` feature) `sync_component_theme` and `watch_component_theme`. `sync_component_theme` edits `gpui_component::Theme` through `Theme::update`, so the library's tokens, which its `Root` and controls draw with, take our colours.
@@ -78,8 +78,8 @@ accessibility bus and Lever’s bridge.
 | [Monitor](../../apps/monitor/src/tree_tests.rs) | Overview charts, process search, sort, selection, stale samples, Force Quit confirmation, service actions, storage and errors |
 | [Packages](../../apps/software/src/workflow/tree_tests.rs) | Installed filters, repository and vendor search, details, update and removal previews, transaction progress, errors and retry |
 | [Files and the file picker](../../apps/files/src/tree_tests/named.rs) | Lists, grid and columns, navigation and split panes, search, file menus, name prompts, archive progress, preview, shortcuts, permanent deletion and unavailable folders |
-| [Editor](../../apps/editor/src/tree_tests.rs) | Tabs, unsaved edits, overflow, file picker and open error, line and replacement prompts, Find controls and match count, Markdown preview and discard |
-| [Viewer](../../apps/viewer/src/tree_tests.rs) | Empty window and open error, shortcuts, PDF pages, outline, search, page text and scroll bar, Fill & Sign, image tools, markup, comparison, media previews and chapters, and [Trim](../../apps/viewer/src/trim/tests/window.rs) with its kept length, save progress, questions and errors |
+| [Editor](../../apps/editor/src/tree_tests.rs) | Tabs, unsaved edits, overflow, file picker and open error, line and replacement prompts, Find controls and match count, Markdown preview, discard and the [right-click menu](../../apps/editor/src/tree_tests/menu.rs) |
+| [Viewer](../../apps/viewer/src/tree_tests.rs) | Empty window and open error, shortcuts, PDF pages, outline, search, page text and scroll bar, Fill & Sign, image tools, markup, comparison, media previews and chapters, the [right-click menu](../../apps/viewer/src/tree_tests/menu.rs), and [Trim](../../apps/viewer/src/trim/tests/window.rs) with its kept length, save progress, questions and errors |
 | [Theme Studio](../../apps/theme-studio/src/ui/tests.rs) | Library sections, empty drafts, study and accent selection, name errors, Save theme and discard, including a narrow window |
 | [Transfer](../../apps/transfer/src/tests.rs) | Send, incoming review, simultaneous transfers, receipts, failure and offline states, Settings and [Browser Drop](../../apps/transfer/src/browser/tests.rs) with a private link |
 | [Studio Settings](../../apps/studio-settings/src/tree_tests.rs) | All twelve page tabs, appearance changes and discard, device and display controls, Wi-Fi prompts with the passphrase masked and revealed, application defaults and snapshots |
@@ -169,6 +169,27 @@ If the document scan is still pending, call `set_word_pending(true)` to
 hold the default choice. Start `lookup` when a word is ready or call
 `set_word_pending(false)` if there is no word at the target. This keeps an
 early Enter press from choosing Cut while corrections are loading.
+
+### Adding an app's commands
+
+`EditMenu::command` puts a `MenuCommand` below the editing choices, as Editor
+does with **Ask Agent**. For a view with no text to edit, `EditMenu::of_commands`
+opens a menu of commands alone, as Viewer does. Choosing one closes the menu
+and dispatches its action from the focused element, so keep the document
+focused while the menu is open. In the `WritingMenu` key context, the arrows
+move, Enter and Space choose, and Escape and Tab close the menu. A view with
+single-key shortcuts leaves out its own key context until the menu closes, and
+keeps the shortcuts its rows show working. Give no shortcut for a key the menu
+uses itself, such as Space.
+
+Call `close_menu_on_shortcuts` once when the view is made. Any shortcut then
+closes the menu, so a row never acts on something other than what it was
+opened on. Build the commands from the view's state and pass them to
+`EditMenu::follow` on each draw. Rows then stay right while the menu is open,
+as when a recording ends or a page's text arrives, and the marked row stays
+marked. For a component text field, `component_input::press_keeps` says
+whether a right-click landed in the selection, and
+`component_input::pressed_character` finds the letter under it.
 
 ## Time format
 

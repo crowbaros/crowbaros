@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 mod compare;
+mod menu;
 use super::app::{CANVAS_PADDING, Document, FOOTER_HEIGHT, INSPECTOR_WIDTH, ImageScale, Prompt, Viewer};
 use super::*;
 use crate::image_document::{TAKEN, taken};
@@ -181,7 +182,10 @@ impl Render for Viewer {
         if std::mem::take(&mut self.refocus) {
             self.focus.focus(w, cx);
         }
+        self.follow_menu(w, cx);
+        let menu_open = self.menu.is_some();
         if let Some(confirmation) = self.fill_confirmation(w, cx) {
+            self.menu = None;
             return confirmation;
         }
         if let Some(markup) = &self.markup {
@@ -445,11 +449,19 @@ impl Render for Viewer {
                                 ))
                                 .into_any_element()
                         };
+                        let page_entity = page_entity.clone();
                         div()
                             .relative()
                             .h(px(height))
                             .w_full()
                             .overflow_hidden()
+                            .on_mouse_down(MouseButton::Right, move |_, _, cx| {
+                                page_entity.update(cx, |s, cx| {
+                                    if s.offers_menu() {
+                                        s.point_at_page(i, cx);
+                                    }
+                                });
+                            })
                             .child(row_child)
                     })
                     .collect::<Vec<_>>()
@@ -572,7 +584,7 @@ impl Render for Viewer {
                         .id("outline-rail")
                         .role(gpui::Role::ListBox)
                         .aria_label("PDF outline")
-                        .key_context("ViewerOutline")
+                        .when(!menu_open, |rail| rail.key_context("ViewerOutline"))
                         .track_focus(&self.outline.focus)
                         .on_action(cx.listener(|s, _: &PanUp, _, cx| {
                             s.outline.step(false);
@@ -721,6 +733,7 @@ impl Render for Viewer {
                             }
                         }),
                     )
+                    .on_mouse_down(MouseButton::Right, cx.listener(Self::shown_pointer))
                     .flex_1()
                     .min_w_0()
                     .min_h_0()
@@ -865,6 +878,7 @@ impl Render for Viewer {
                         .child(if self.text_page != Some(self.page) {
                             div()
                                 .id("page-text-loading")
+                                .track_focus(&gpui::Focusable::focus_handle(self.text_field.read(cx), cx))
                                 .role(Role::Status)
                                 .aria_label("Loading page text…")
                                 .pt(px(12.))
@@ -883,6 +897,7 @@ impl Render for Viewer {
                             div()
                                 .flex_1()
                                 .min_h_0()
+                                .capture_any_mouse_down(cx.listener(Self::text_pointer))
                                 .child(
                                     // Use readonly instead of disabled so focus, selection, and copy remain enabled.
                                     Textarea::new(&self.text_field)
@@ -923,6 +938,7 @@ impl Render for Viewer {
                         }
                     }),
                 )
+                .on_mouse_down(MouseButton::Right, cx.listener(Self::shown_pointer))
                 .on_mouse_up(MouseButton::Left, cx.listener(|s, _, _, _| s.drag = None))
                 .on_mouse_up_out(MouseButton::Left, cx.listener(|s, _, _, _| s.drag = None))
                 .on_mouse_move(cx.listener(|s, e: &MouseMoveEvent, _, cx| {
@@ -999,10 +1015,12 @@ impl Render for Viewer {
         let mut body = div().relative().flex().flex_1().min_h_0().overflow_hidden().child(
             div()
                 .id("canvas")
-                .key_context(if playing_media {
-                    "ViewerCanvas ViewerMedia"
-                } else {
-                    shortcuts::CANVAS
+                .when(!menu_open, |canvas| {
+                    canvas.key_context(if playing_media {
+                        "ViewerCanvas ViewerMedia"
+                    } else {
+                        shortcuts::CANVAS
+                    })
                 })
                 .track_focus(&self.focus)
                 .role(Role::Group)
@@ -1111,7 +1129,10 @@ impl Render for Viewer {
             .font(p.interface.font())
             .text_size(p.interface.px(13.))
             .relative()
-            .key_context(if self.sheet {
+            .when(menu_open, |root| crowbar_ui::spelling::menu_keys(root, cx))
+            .key_context(if menu_open {
+                "WritingMenu ViewerMenu"
+            } else if self.sheet {
                 "ViewerShortcuts"
             } else if self.fill.active {
                 "Viewer Signing"
@@ -1140,6 +1161,7 @@ impl Render for Viewer {
                 lightbox::previous(s, cx);
             }))
             .on_action(cx.listener(Self::ask_agent))
+            .on_action(cx.listener(Self::open_menu))
             .on_action(cx.listener(|s, _: &SmallPrevious, _, cx| media_view::seek_relative(s, -1000, cx)))
             .on_action(cx.listener(|s, _: &SmallNext, _, cx| media_view::seek_relative(s, 1000, cx)))
             .on_action(cx.listener(|s, a: &SeekTenth, _, cx| media_view::seek_tenth(s, a.0, cx)))
@@ -1578,7 +1600,8 @@ impl Render for Viewer {
                 |root| root.child(self.quiet_controls(w)),
             )
             .when_some(hud, |root, text| root.child(hud_toast(text, p)));
-        surface.child(content).children(sheet).into_any_element()
+        let menu = self.menu.as_ref().map(|menu| menu.overlay(&cx.entity(), p, w));
+        surface.child(content).children(sheet).children(menu).into_any_element()
     }
 }
 

@@ -107,6 +107,7 @@ pub(crate) struct Viewer {
     pub(crate) held: Option<lightbox::Item>,
     pub(crate) markup: Option<markup::Markup>,
     pub(crate) trim: Option<trim::Trim>,
+    pub(crate) menu: Option<crowbar_ui::spelling::EditMenu>,
     pub(crate) opening_trim: bool,
     /// Whether the next frame gives the focus back to the picture.
     pub(crate) refocus: bool,
@@ -208,6 +209,7 @@ impl Viewer {
             held: None,
             markup: None,
             trim: None,
+            menu: None,
             opening_trim: false,
             refocus: false,
             retired: Vec::new(),
@@ -301,6 +303,7 @@ impl Viewer {
             }
         })
         .detach();
+        crowbar_ui::spelling::close_menu_on_shortcuts(OpenMenu, cx);
         s.focus.focus(w, cx);
         cx.observe_self(|s, cx| {
             if s.pending_reload && s.can_change_file() {
@@ -697,6 +700,7 @@ impl Viewer {
         self.generation += 1;
         self.pending_reload = false;
         self.trim = None;
+        self.menu = None;
         self.fill.clear(&mut self.retired);
         self.prompt = None;
         self.path = None;
@@ -1108,8 +1112,14 @@ impl Viewer {
             .map(|hit| hit.highlight.byte_start);
         let focus = self.text_focus_pending && self.text && self.layers().chrome_shown() && !text.trim().is_empty();
         self.text_focus_pending = false;
+        let page = (self.text_page == Some(self.page) && text.trim().is_empty()).then(|| self.focus.clone());
         // Async completions run with the window unborrowed in App, so window.update succeeds cleanly.
         let _ = self.window.update(cx, |_, w, cx| {
+            if let Some(page) = page
+                && gpui::Focusable::focus_handle(field.read(cx), cx).is_focused(w)
+            {
+                page.focus(w, cx);
+            }
             field.update(cx, |field, cx| {
                 field.set_value(text, w, cx);
                 if let Some(offset) = offset.filter(|_| focus) {
@@ -1563,6 +1573,15 @@ impl Viewer {
         cx.notify();
     }
 
+    pub(crate) fn point_at_page(&mut self, page: usize, cx: &mut Context<Self>) {
+        if self.page != page {
+            self.clear_panel_selection(cx);
+            self.set_current_page(page);
+            self.fetch_pages(cx);
+            cx.notify();
+        }
+    }
+
     pub(crate) fn drag_page_selection(&mut self, page: usize, x_pts: f32, y_pts: f32, cx: &mut Context<Self>) {
         let Some(mut sel) = self.page_selection else {
             return;
@@ -1663,6 +1682,10 @@ impl Viewer {
         let selection = self.page_selection.filter(|sel| sel.page == self.page)?;
         let layout = self.page_layouts.get(&self.page)?;
         Some((&layout.plain_text, layout.selected_byte_range(selection.word_range())?))
+    }
+
+    pub(crate) fn has_selection(&self, cx: &gpui::App) -> bool {
+        self.page_text_range().is_some() || self.panel_selection(cx).is_some()
     }
 
     pub(crate) fn panel_selection<'a>(
@@ -1835,7 +1858,11 @@ impl Viewer {
             return;
         }
         if matches!(self.document, Some(Document::Pdf(_))) {
-            if let Some(selected) = self.selected_page_text() {
+            let selected = self.selected_page_text().or_else(|| {
+                self.panel_selection(cx)
+                    .map(|(text, range)| text.slice(range).to_string())
+            });
+            if let Some(selected) = selected {
                 cx.write_to_clipboard(ClipboardItem::new_string(selected));
                 self.report("Selection copied.", cx);
                 cx.notify();

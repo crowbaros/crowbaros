@@ -11,11 +11,14 @@ const OUTSIDE_TEXT: &str = "Viewer && !Input";
 const GRID: &str = "ViewerGrid";
 const NOT_SIGNING: &str = "Viewer && !Signing";
 const PLAIN: &str = "Viewer && !Input && !Signing";
+const MENU: &str = "ViewerMenu";
+const MENU_OUTSIDE_TEXT: &str = "ViewerMenu && !Input";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Command {
     Open,
     AskAgent,
+    OpenMenu,
     MarkUp,
     AskArea,
     SaveCopy,
@@ -315,6 +318,17 @@ pub(crate) const SHORTCUTS: &[Shortcut] = &[
         "Ctrl+Shift+A",
         "Ask Agent about this file",
     ),
+    key(
+        &["shift-f10", "menu"],
+        NOT_SIGNING,
+        Command::OpenMenu,
+        "Shift+F10 / Menu",
+        "Open the menu (or right-click)",
+    ),
+    hidden(&["ctrl-shift-a"], MENU, Command::AskAgent),
+    hidden(&["ctrl-q"], MENU, Command::Quit),
+    hidden(&["ctrl-c"], MENU_OUTSIDE_TEXT, Command::CopyImage),
+    hidden(&["ctrl-a"], MENU_OUTSIDE_TEXT, Command::SelectAll),
     hidden(&["enter"], "ViewerPrompt > Input", Command::Confirm),
     hidden(&["up"], "ViewerOutline", Command::PanUp),
     hidden(&["down"], "ViewerOutline", Command::PanDown),
@@ -437,6 +451,7 @@ fn bind(key: &'static str, command: Command, context: &'static str) -> KeyBindin
         Command::Find | Command::FindInField => KeyBinding::new(key, Find, context),
         Command::Open => KeyBinding::new(key, Open, context),
         Command::AskAgent => KeyBinding::new(key, AskAgent, context),
+        Command::OpenMenu => KeyBinding::new(key, OpenMenu, context),
         Command::MarkUp => KeyBinding::new(key, MarkUp, context),
         Command::AskArea => KeyBinding::new(key, AskArea, context),
         Command::SaveCopy => KeyBinding::new(key, SaveCopy, context),

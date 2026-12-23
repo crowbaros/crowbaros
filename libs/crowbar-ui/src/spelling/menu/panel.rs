@@ -23,7 +23,7 @@ fn placement(anchor: Point<Pixels>, viewport: Size<Pixels>, rows: usize, p: UiPa
     Bounds::new(point(left, top), size(width, height))
 }
 
-fn label(choice: &Choice) -> (&str, &'static str) {
+fn label<'a>(menu: &'a EditMenu, choice: &'a Choice) -> (&'a str, &'static str) {
     match choice {
         Choice::Replace(text) => (text, ""),
         Choice::Ignore => ("Ignore", ""),
@@ -33,6 +33,7 @@ fn label(choice: &Choice) -> (&str, &'static str) {
         Choice::Copy => ("Copy", "Ctrl+C"),
         Choice::Paste => ("Paste", "Ctrl+V"),
         Choice::SelectAll => ("Select All", "Ctrl+A"),
+        Choice::Command(index) => (menu.commands[*index].label, menu.commands[*index].shortcut),
     }
 }
 
@@ -59,7 +60,7 @@ pub(super) fn render<T: MenuHost>(menu: &EditMenu, owner: &Entity<T>, p: UiPalet
     let panel = div()
         .id("writing-menu")
         .role(Role::Menu)
-        .aria_label("Text editing")
+        .aria_label(menu.name)
         .absolute()
         .left(bounds.left())
         .top(bounds.top())
@@ -81,7 +82,7 @@ pub(super) fn render<T: MenuHost>(menu: &EditMenu, owner: &Entity<T>, p: UiPalet
         })
         .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
         .children(menu.items.iter().enumerate().map(|(index, item)| {
-            let (text, shortcut) = label(&item.choice);
+            let (text, shortcut) = label(menu, &item.choice);
             let active = menu.selected == Some(index);
             let enabled = item.enabled && !menu.saving;
             let action = item.choice.clone();
@@ -93,6 +94,9 @@ pub(super) fn render<T: MenuHost>(menu: &EditMenu, owner: &Entity<T>, p: UiPalet
                 .aria_label(text.to_owned())
                 .aria_disabled(!enabled)
                 .aria_selected(active)
+                .when(!shortcut.is_empty(), |d| {
+                    d.aria_keyshortcuts(shortcut.replace("Ctrl+", "Control+"))
+                })
                 .h(p.grow(ROW))
                 .w_full()
                 .flex_none()

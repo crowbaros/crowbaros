@@ -4,9 +4,10 @@ use super::{
     scan::Finding,
     worker::{Request, Worker},
 };
-use crate::{Editor, document};
+use crate::{AskAgent, Editor, Preview, document};
 use crowbar_spelling::IgnoredWords;
-use crowbar_ui::spelling::{EditAction, EditMenu, Editing, MenuHost, Word, WordAt, menu_keys, underline};
+use crowbar_ui::component_input::{press_keeps, pressed_character};
+use crowbar_ui::spelling::{EditAction, EditMenu, Editing, MenuCommand, MenuHost, Word, WordAt, menu_keys, underline};
 use gpui::{prelude::*, *};
 use gpui_component::{
     Rope, RopeExt,
@@ -16,8 +17,6 @@ use std::ops::Range;
 
 #[cfg(test)]
 mod tests;
-
-actions!(editor_spelling, [OpenCorrections]);
 
 pub(crate) struct Writing {
     buffer: Entity<EditorState>,
@@ -37,6 +36,7 @@ pub(crate) struct Writing {
     selection: Range<usize>,
     scroll: Point<Pixels>,
     composing: bool,
+    searching: bool,
     _edits: Subscription,
     _movement: Subscription,
 }
@@ -59,17 +59,19 @@ impl Editor {
                 tab.idle = None;
             }
         }
+        self.preview_menu = None;
         cx.notify();
         let tab = &mut self.tabs[self.active];
-        let Some(format) = document::prose(tab.path()).filter(|_| !tab.preview) else {
+        if tab.preview {
             return;
-        };
-        let worker = tab
-            .idle
-            .take()
-            .filter(|(version, w)| *version == tab.buffer.read(cx).display_map().version() && w.matches(format))
-            .map(|(_, w)| w)
-            .or_else(|| Worker::start(format, tab.ignored.clone(), cx));
+        }
+        let worker = document::prose(tab.path()).and_then(|format| {
+            tab.idle
+                .take()
+                .filter(|(version, w)| *version == tab.buffer.read(cx).display_map().version() && w.matches(format))
+                .map(|(_, w)| w)
+                .or_else(|| Worker::start(format, tab.ignored.clone(), cx))
+        });
         let buffer = tab.buffer.clone();
         let marks = tab
             .marks
@@ -108,6 +110,7 @@ impl Editor {
             selection: state.selected_range(),
             scroll: state.scroll_offset(),
             composing: state.is_composing(),
+            searching: state.search_session().is_active(),
             _edits: edits,
             _movement: movement,
         };
@@ -122,6 +125,7 @@ impl Editor {
     }
 
     pub(crate) fn leave_word(&mut self, cx: &mut Context<Self>) {
+        self.preview_menu = None;
         if let Some(writing) = &mut self.writing {
             writing.dismiss();
             writing.active = None;
@@ -183,11 +187,13 @@ impl Writing {
         let selection = state.selected_range();
         let scroll = state.scroll_offset();
         let composing = state.is_composing();
+        let searching = state.search_session().is_active();
         if selection != self.selection
             || scroll != self.scroll
             || self.composing != composing
-            || state.search_session().is_active() && self.menu.is_some()
+            || self.searching != searching
         {
+            self.searching = searching;
             if self.selection != selection || self.composing != composing {
                 self.active = None;
             }
@@ -307,9 +313,15 @@ impl Writing {
         }
     }
 
-    fn open(&mut self, at: Option<WordAt>, anchor: Point<Pixels>, cx: &mut Context<Editor>) {
+    fn open(
+        &mut self,
+        at: Option<WordAt>,
+        anchor: Point<Pixels>,
+        commands: Vec<MenuCommand>,
+        cx: &mut Context<Editor>,
+    ) {
         let state = self.buffer.read(cx);
-        if !state.is_editable() || state.is_composing() || state.search_session().is_active() {
+        if !state.is_editable() || state.is_composing() {
             return;
         }
         let editing = Editing {
@@ -318,7 +330,8 @@ impl Writing {
             can_paste: Editing::can_paste_text(cx),
             can_select_all: state.text().len() > 0,
         };
-        self.menu = Some(EditMenu::new(anchor, editing, cx));
+        let menu = EditMenu::new(anchor, editing, cx);
+        self.menu = Some(commands.into_iter().fold(menu, EditMenu::command));
         self.target = at;
         self.lookup(cx);
         cx.notify();
@@ -340,25 +353,25 @@ impl Writing {
     }
 }
 
-fn character(state: &EditorState, offset: usize, pos: Point<Pixels>) -> Option<WordAt> {
-    let text = state.text();
-    let previous = text.floor_char_boundary(offset.saturating_sub(1));
-    for start in [offset, previous] {
-        if let Some(c) = text.char_at(start) {
-            let end = start + c.len_utf8();
-            if state
-                .range_to_bounds(&(start..end))
-                .is_some_and(|bounds| bounds.contains(&pos))
-            {
-                return Some(WordAt::Character(start));
-            }
+impl Editor {
+    pub(crate) fn menu_commands(&self) -> Vec<MenuCommand> {
+        let idle = self.working.is_none();
+        let ask = MenuCommand::new("Ask Agent", "Ctrl+Shift+A", idle, AskAgent);
+        if self.tabs[self.active].preview {
+            vec![MenuCommand::new("Edit", "Ctrl+Shift+P", idle, Preview), ask]
+        } else {
+            vec![ask]
         }
     }
-    None
-}
 
-impl Editor {
-    fn spelling_keyboard(&mut self, _: &OpenCorrections, w: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn menu_overlay(&self, w: &Window, cx: &Context<Self>) -> Option<Deferred> {
+        let written = self.writing.as_ref().and_then(|writing| writing.menu.as_ref());
+        let menu = self.preview_menu.as_ref().or(written)?;
+        Some(menu.overlay(&cx.entity(), self.palette, w))
+    }
+
+    pub(crate) fn open_document_menu(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let commands = self.menu_commands();
         let Some(writing) = &mut self.writing else { return };
         let state = writing.buffer.read(cx);
         if !state.focus_handle(cx).is_focused(w) {
@@ -368,39 +381,52 @@ impl Editor {
         let anchor = state
             .range_to_bounds(&(at..at))
             .map_or_else(|| state.input_bounds().center(), |bounds| bounds.bottom_left());
-        writing.open(Some(WordAt::Caret(at)), anchor, cx);
+        writing.open(Some(WordAt::Caret(at)), anchor, commands, cx);
     }
 
-    fn spelling_pointer(&mut self, event: &MouseDownEvent, w: &mut Window, cx: &mut Context<Self>) {
+    fn document_pointer(&mut self, event: &MouseDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         if event.button != MouseButton::Right {
             return;
         }
+        let commands = self.menu_commands();
+        let palette = self.palette;
         let Some(writing) = &mut self.writing else { return };
         let state = writing.buffer.read(cx);
-        if state.is_composing() || state.search_session().is_active() {
+        if state.is_composing() {
             return;
         }
         let Some(hit) = state.hit_test(event.position) else {
             return;
         };
-        let InputHitArea::Text { offset, .. } = hit.area else {
-            return;
+        let text = state.text();
+        let (offset, at) = match hit.area {
+            InputHitArea::Text { offset, .. } => (
+                offset,
+                pressed_character(text, offset, |glyph| {
+                    state
+                        .range_to_bounds(glyph)
+                        .is_some_and(|b| b.contains(&event.position))
+                }),
+            ),
+            _ => (hit.row.map_or(text.len(), |row| text.line_start_offset(row)), None),
         };
-        let at = character(state, offset, event.position);
+        let keep = press_keeps(&state.selected_range(), offset, at);
         let focus = state.focus_handle(cx);
         w.prevent_default();
         cx.stop_propagation();
         w.focus(&focus, cx);
-        writing.open(at, event.position, cx);
+        if !keep {
+            writing.buffer.update(cx, |state, cx| {
+                let scroll = state.scroll_offset();
+                state.set_selected_range(offset..offset, cx);
+                state.set_scroll_offset(scroll, cx);
+            });
+            writing.moved(palette, cx);
+        }
+        writing.open(at, event.position, commands, cx);
     }
 
-    fn clipboard_action<A>(&mut self, _: &A, _: &mut Window, cx: &mut Context<Self>) {
-        self.dismiss_edit_menu();
-        cx.notify();
-        cx.propagate();
-    }
-
-    pub(crate) fn spelling_area(&self, body: Div, cx: &mut Context<Self>) -> Stateful<Div> {
+    pub(crate) fn document_area(&self, body: Div, cx: &mut Context<Self>) -> Stateful<Div> {
         let Some(writing) = &self.writing else {
             return body.id("document");
         };
@@ -427,23 +453,13 @@ impl Editor {
                 });
             });
         });
-        if self.prompt.is_some() || writing.buffer.read(cx).search_session().is_active() {
+        if self.prompt.is_some() {
             return body.id("document");
         }
-        let mut keys = KeyContext::default();
-        keys.add("WritingDocument");
-        if writing.menu.is_some() {
-            keys.add("WritingMenu");
-        }
         let body = body
-            .key_context(keys)
-            .capture_any_mouse_down(cx.listener(Self::spelling_pointer))
-            .on_action(cx.listener(Self::spelling_keyboard))
+            .capture_any_mouse_down(cx.listener(Self::document_pointer))
             .when(writing.menu.is_some(), |body| {
-                menu_keys(body, cx)
-                    .capture_action(cx.listener(Self::clipboard_action::<input::Copy>))
-                    .capture_action(cx.listener(Self::clipboard_action::<input::Cut>))
-                    .capture_action(cx.listener(Self::clipboard_action::<input::Paste>))
+                menu_keys(body.key_context("WritingMenu"), cx)
             });
         body.id("document")
             .when_some(writing.description(), |body, description| {
@@ -452,19 +468,16 @@ impl Editor {
                     .aria_description(description)
             })
     }
-
-    pub(crate) fn spelling_overlay(&self, w: &Window, cx: &Context<Self>) -> Option<Deferred> {
-        let menu = self.writing.as_ref()?.menu.as_ref()?;
-        Some(menu.overlay(&cx.entity(), self.palette, w))
-    }
 }
 
 impl MenuHost for Editor {
     fn edit_menu(&mut self) -> Option<&mut EditMenu> {
-        self.writing.as_mut()?.menu.as_mut()
+        let written = self.writing.as_mut().and_then(|writing| writing.menu.as_mut());
+        self.preview_menu.as_mut().or(written)
     }
 
     fn dismiss_edit_menu(&mut self) {
+        self.preview_menu = None;
         if let Some(writing) = &mut self.writing {
             writing.dismiss();
         }

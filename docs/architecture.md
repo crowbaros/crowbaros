@@ -3119,7 +3119,8 @@ check decides it that way.
   install at, and the `crowbar` command's turns that on. No dev-dependency
   turns the command's on, so the tests that need it run with every feature
   on, as CI runs them. `crowbar-ui`'s turns on GPUI's and its window-tree
-  checks. It also enables `crowbar-spelling`'s `test-support` for
+  checks, and `quote::Intake`, which receives a test's quotes in place of the
+  shell. It also enables `crowbar-spelling`'s `test-support` for
   in-memory dictionaries and the same verification path with synthetic
   files and test pins. `crowbar-theme` shares saved
   appearance cases and a revision comparison helper with the readers' tests.

@@ -112,6 +112,7 @@ fn a_pointer_choice_preserves_selection_and_saving_keeps_the_bytes(cx: &mut Test
     win.simulate_mouse_down(at, MouseButton::Right, Default::default());
     win.simulate_mouse_up(at, MouseButton::Right, Default::default());
     assert!(offers(win, "installation"));
+    assert!(offers(win, "Ask Agent"));
     let scale = win.update(|w, _| w.scale_factor());
     let pick = crowbar_ui::assert_window_tree(win)
         .find(Role::MenuItem, "installation")
@@ -178,7 +179,7 @@ fn save_as_rechecks_the_name_and_preview_and_prompt_fields_stay_out(cx: &mut Tes
         let visible = marks(&editor, win);
         win.update(|_, cx| {
             let e = editor.read(cx);
-            assert_eq!(e.writing.is_some(), eligible);
+            assert_eq!(e.writing.as_ref().is_some_and(|w| w.worker.is_some()), eligible);
             assert!(!e.tab().dirty(cx));
         });
         assert_eq!(visible, if eligible { vec![word.clone()] } else { vec![] });
@@ -309,7 +310,7 @@ fn changing_and_closing_tabs_cancels_their_pending_checks_and_lookups(cx: &mut T
     assert_first_word_marked(&editor, win);
     win.update(|w, cx| {
         editor.update(cx, |e, cx| {
-            e.spelling_keyboard(&super::OpenCorrections, w, cx);
+            e.open_document_menu(w, cx);
             assert!(e.writing.as_ref().unwrap().menu.is_some());
             e.add(None, "instalation\n".repeat(1000), w, cx);
             assert!(e.writing.as_ref().unwrap().task.is_some());
@@ -350,7 +351,7 @@ fn confirming_before_the_visible_words_arrive_cannot_cut_the_selection(cx: &mut 
     win.update(|w, cx| {
         editor.update(cx, |e, cx| {
             e.start_spelling(cx);
-            e.spelling_keyboard(&super::OpenCorrections, w, cx);
+            e.open_document_menu(w, cx);
             assert!(e.edit_menu().is_some());
             super::EditMenu::confirm(e, w, cx);
         });
