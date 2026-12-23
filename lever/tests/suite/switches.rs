@@ -816,3 +816,26 @@ fn codex_fast_is_one_setting_for_the_command_and_the_switch() {
     ask_lever(&mut peer, json!({"op":"set-model","thread":thread,"model":"fixture"}));
     assert_eq!(next(&mut peer, &thread, "Which speed?"), "None");
 }
+
+#[test]
+fn a_codex_that_no_longer_changes_its_speed_loses_the_switch_and_runs_at_standard_speed() {
+    let dir = TempDir::new();
+    std::fs::write(dir.0.join("unsupported"), "thread/settings/update\n").unwrap();
+    let lever = codex::start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    offered(&mut peer, "fixture");
+    let (thread, _) = say(
+        &mut peer,
+        &json!({"op":"send","cwd":"/tmp","instance":"fixture","text":"Which speed?"}),
+    );
+    assert_eq!(switch(&mut peer, &thread, "fast", true)["reply"], "switches-set");
+    assert_eq!(next(&mut peer, &thread, "Which speed?"), "priority");
+    let (_, events) = say(&mut peer, &json!({"op":"send","thread":thread,"text":"/fast off"}));
+    assert!(
+        format!("{events:?}").contains("Lever cannot use Fast with this Codex version."),
+        "{events:?}"
+    );
+    assert!(resume(&mut peer, &thread).get("switches").is_none());
+    assert_eq!(switch(&mut peer, &thread, "fast", true)["code"], "invalid-switch");
+    assert_eq!(next(&mut peer, &thread, "Which speed?"), "None");
+}

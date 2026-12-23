@@ -2754,6 +2754,10 @@ impl<'a> Recorder<'a> {
         broadcasts
     }
 
+    pub(super) fn has_note(&self, thread_id: &str, plain_text: &str) -> bool {
+        self.store.has_note(thread_id, plain_text).unwrap_or(false)
+    }
+
     /// Keeps a note on a turn of a thread and tells who is watching.
     pub(super) fn note(
         &mut self,

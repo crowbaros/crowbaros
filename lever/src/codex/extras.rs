@@ -2,7 +2,7 @@ use crate::harness::{HarnessCommand, HarnessEvent, SwitchInfo, SwitchTo, Switche
 use crowbar_protocol::lever::CommandKind;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 const FAST: &str = "fast";
 
@@ -12,6 +12,63 @@ pub(super) fn probes(cwd: &str) -> Vec<(&'static str, Value)> {
         ("collaborationMode/list", json!({})),
         ("account/rateLimits/read", json!({"excludeResetCreditDetails":true})),
     ]
+}
+
+/// Something a later Codex version can stop offering without affecting the
+/// rest of a thread.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Ability {
+    Skills,
+    Planning,
+    Limits,
+    Fast,
+    Compaction,
+    BackgroundCompaction,
+    Suggestions,
+    Steering,
+    Forks,
+    SavedSessions,
+    ReadOnlyChecks,
+    Requests,
+}
+
+impl Ability {
+    pub(super) fn of(method: &str) -> Option<Self> {
+        match method {
+            "skills/list" => Some(Self::Skills),
+            "collaborationMode/list" => Some(Self::Planning),
+            "account/rateLimits/read" => Some(Self::Limits),
+            _ => None,
+        }
+    }
+
+    /// Whether the person would otherwise see it stop working without a word.
+    pub(super) fn silent(self) -> bool {
+        matches!(
+            self,
+            Self::Skills | Self::BackgroundCompaction | Self::Suggestions | Self::Steering | Self::Forks
+        )
+    }
+
+    pub(super) fn missing(self) -> String {
+        if self == Self::ReadOnlyChecks {
+            return crate::harness::review_failure::VERSION.into();
+        }
+        let what = match self {
+            Self::Skills => "listing skills",
+            Self::Planning => "planning",
+            Self::Limits => "account limits",
+            Self::Fast => "Fast",
+            Self::Compaction => "compacting on request",
+            Self::BackgroundCompaction => "background compaction",
+            Self::Suggestions => "suggested replies",
+            Self::Steering => "steering",
+            Self::Forks => "native forks",
+            Self::SavedSessions => "reading saved sessions",
+            Self::ReadOnlyChecks | Self::Requests => "a request this thread needs",
+        };
+        format!("Lever cannot use {what} with this Codex version.")
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -148,9 +205,22 @@ pub(super) struct Extras {
     fast: Option<bool>,
     planning: Option<bool>,
     offers_planning: bool,
+    lost: BTreeSet<Ability>,
 }
 
 impl Extras {
+    /// Returns whether `ability` was still offered until now.
+    pub(super) fn lose(&mut self, ability: Ability) -> bool {
+        if ability == Ability::Fast {
+            self.fast = Some(false);
+        }
+        self.lost.insert(ability)
+    }
+
+    pub(super) fn lacks(&self, ability: Ability) -> bool {
+        self.lost.contains(&ability)
+    }
+
     pub(super) fn planning(&self) -> bool {
         self.planning == Some(true)
     }
@@ -311,12 +381,16 @@ impl Extras {
     }
 
     fn fast_tier(&self) -> Option<&str> {
+        if self.lacks(Ability::Fast) {
+            return None;
+        }
         let fast_tiers = self.fast_tiers.as_ref()?;
         fast_tiers.get(self.model.as_ref()?).map(String::as_str)
     }
 
     pub(super) fn offers(&self, model: &str) -> Option<Vec<SwitchInfo>> {
-        let fast = self.fast_tiers.as_ref()?.contains_key(model).then(|| SwitchInfo {
+        let offered = self.fast_tiers.as_ref()?.contains_key(model) && !self.lacks(Ability::Fast);
+        let fast = offered.then(|| SwitchInfo {
             id: FAST.into(),
             name: "Fast".into(),
             description: "Faster replies that can use more credits.".into(),
@@ -366,12 +440,14 @@ impl Extras {
             });
         };
         if thread_id.is_some() {
-            add(
-                CommandKind::Compact,
-                "compact",
-                "Summarize context and keep the thread's record",
-                None,
-            );
+            if !self.lacks(Ability::Compaction) {
+                add(
+                    CommandKind::Compact,
+                    "compact",
+                    "Summarize context and keep the thread's record",
+                    None,
+                );
+            }
             if let Some(context) = &self.context {
                 add(CommandKind::Context, "context", context, None);
             }
@@ -387,7 +463,7 @@ impl Extras {
                 Some("on | off"),
             );
         }
-        if self.offers_planning {
+        if self.offers_planning && !self.lacks(Ability::Planning) {
             let state = if self.planning == Some(true) { "on" } else { "off" };
             add(
                 CommandKind::Planning,
@@ -435,6 +511,9 @@ impl Extras {
         if let Some(typed) = typed_switch(text)
             && (typed.to != SwitchTo::Unclear || !text.contains('\n'))
         {
+            if self.lacks(Ability::Fast) {
+                return Err(Ability::Fast.missing());
+            }
             if self.fast_tier().is_none() {
                 return Err("This Model does not offer Fast.".into());
             }
@@ -449,6 +528,15 @@ impl Extras {
             let (command, arg) = text
                 .split_once(char::is_whitespace)
                 .map_or((text, ""), |(name, arg)| (name, arg.trim()));
+            let needs = match command {
+                "/compact" => Some(Ability::Compaction),
+                "/limits" => Some(Ability::Limits),
+                "/plan" => Some(Ability::Planning),
+                _ => None,
+            };
+            if let Some(ability) = needs.filter(|ability| self.lacks(*ability)) {
+                return Err(ability.missing());
+            }
             match command {
                 "/compact" if arg.is_empty() => return Ok(Control::Compact),
                 "/limits" if arg.is_empty() => {
