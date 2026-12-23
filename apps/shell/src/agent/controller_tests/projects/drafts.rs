@@ -557,6 +557,10 @@ fn three_started_drafts_recover_once_with_destinations_staging_and_the_first_key
     ctrl.handle_event(catalog(ctrl.state().catalog_scope(), AgentEvent::Offer(sample_offer())));
     ctrl.handle_intent(AgentIntent::Pick(Run::PickModel("acme/large".into())));
     ctrl.handle_intent(AgentIntent::Pick(Run::PickEffort("high".into())));
+    ctrl.handle_intent(AgentIntent::Pick(Run::PickSwitch {
+        id: "fast".into(),
+        on: true,
+    }));
     ctrl.handle_intent(AgentIntent::Pick(Run::PickMode("full-access".into())));
     ctrl.handle_intent(AgentIntent::DraftChanged("First\n  Keep spacing ".into()));
     let first = active(&ctrl);
@@ -610,6 +614,7 @@ fn three_started_drafts_recover_once_with_destinations_staging_and_the_first_key
     assert_eq!(ctrl.state().active_instance(), Some("opencode"));
     assert_eq!(ctrl.state().pending_model(), Some("acme/large"));
     assert_eq!(ctrl.state().pending_effort(), Some("high"));
+    assert_eq!(ctrl.state().draft_picks().switches, [("fast".to_owned(), true)].into());
     assert_eq!(ctrl.state().pending_mode(), Some("full-access"));
     let after = ctrl.render_snapshot();
     assert_eq!(after.staged_images, before.staged_images);

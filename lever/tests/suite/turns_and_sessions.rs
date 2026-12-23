@@ -949,6 +949,7 @@ fn lever_speaks_every_message_documented_in_readme() {
                 "set-capabilities",
                 "set-default-mode",
                 "set-effort",
+                "set-switch",
                 "set-free-models",
                 "set-mode",
                 "set-model",
@@ -1010,6 +1011,7 @@ fn lever_speaks_every_message_documented_in_readme() {
                 "sent",
                 "status",
                 "steered",
+                "switches-set",
                 "text",
                 "turns",
                 "waits",
@@ -1240,6 +1242,7 @@ fn lever_speaks_every_message_documented_in_readme() {
     while !seen_replies.contains_key("effort-set") {
         record(read_frame(&mut peer).unwrap(), &mut seen_replies, &mut seen_events);
     }
+    record(crate::switches::turned_on(), &mut seen_replies, &mut seen_events);
     write_frame(
         &mut peer,
         &json!({ "op": "set-model", "thread": thread_id, "model": "stub/stub-2" }),

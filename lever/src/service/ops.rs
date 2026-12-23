@@ -4,7 +4,7 @@
 mod launch;
 
 use super::catalog::CatalogSource;
-use super::catalog::{FirstChoices, ModelQuery, StartRequest};
+use super::catalog::{FirstChoices, ModelQuery, PERSON_SWITCHES, StartRequest, turned_off};
 use super::decode::SendRequest;
 use super::delegation::{DelegateCheck, ReviewDelivery, ReviewPlans, ReviewRequester};
 use super::instances::{
@@ -26,7 +26,7 @@ use super::{HarnessKey, SendCaller, SendClient, Service};
 use crate::attachments::{self, PreparedDocument, PreparedImage};
 use crate::handoff;
 use crate::harness::REVIEW_ACCESS;
-use crate::harness::{HarnessConfig, ModelCatalog, SessionHistory};
+use crate::harness::{HarnessConfig, ModelCatalog, SessionHistory, Switches};
 use crate::log::Log;
 use crate::mcp::Delivery;
 use crate::project::{Folder, FolderFingerprint, ProjectError};
@@ -69,11 +69,13 @@ pub(super) enum Drain<'a> {
     },
 }
 
+static NO_SWITCHES: Switches = Switches::new();
+
 fn selection(request: &ClientRequest) -> Option<(&str, Option<&str>, Option<&str>)> {
     match request {
         ClientRequest::SetMode { thread, mode } => Some((thread, None, Some(mode))),
         ClientRequest::SetModel { thread, instance, .. } => Some((thread, instance.as_deref(), None)),
-        ClientRequest::SetEffort { thread, .. } => Some((thread, None, None)),
+        ClientRequest::SetEffort { thread, .. } | ClientRequest::SetSwitch { thread, .. } => Some((thread, None, None)),
         _ => None,
     }
 }
@@ -168,6 +170,7 @@ struct ParsedSend<'a> {
     requested_model: Option<&'a str>,
     requested_mode: Option<&'a str>,
     requested_effort: Option<&'a str>,
+    requested_switches: &'a Switches,
     shares: Vec<SendShare>,
 }
 
@@ -181,6 +184,7 @@ impl<'a> ParsedSend<'a> {
             requested_model: request.model.as_deref(),
             requested_mode: request.mode.as_deref(),
             requested_effort: request.effort.as_deref(),
+            requested_switches: request.switches.as_ref().unwrap_or(&NO_SWITCHES),
             shares: request.shares.clone(),
         }
     }
@@ -249,6 +253,7 @@ struct SendTarget {
     desired_model: Option<String>,
     desired_effort: Option<String>,
     effort_required: bool,
+    switches: Switches,
     mode: String,
     project_baseline: Option<String>,
     new_thread: bool,
@@ -284,6 +289,7 @@ impl SendTarget {
             desired_model: Some(model.into()),
             desired_effort: Some(effort.into()),
             effort_required: false,
+            switches: Switches::new(),
             mode: REVIEW_ACCESS.id(),
             project_baseline: None,
             new_thread: false,
@@ -1808,6 +1814,7 @@ impl Service {
                 log,
             ),
             ClientRequest::SetEffort { thread, effort } => self.handle_set_effort(&thread, effort.as_deref(), log),
+            ClientRequest::SetSwitch { thread, switch, on } => self.handle_set_switch(&thread, &switch, on, log),
             ClientRequest::Models {
                 instance,
                 cwd,
@@ -1848,6 +1855,7 @@ impl Service {
                 mode,
                 model,
                 effort,
+                switches,
                 shares,
                 images,
                 documents,
@@ -1905,6 +1913,7 @@ impl Service {
                     mode,
                     model,
                     effort,
+                    switches,
                     shares,
                     images,
                     documents,
@@ -2015,7 +2024,10 @@ impl Service {
             if (request.instance.is_some()
                 || request.mode.is_some()
                 || request.cwd.is_some()
-                || assignment.is_some() && (request.model.is_some() || request.effort.is_some()))
+                || assignment.is_some()
+                    && (request.model.is_some()
+                        || request.effort.is_some()
+                        || request.switches.as_ref().is_some_and(|asked| !asked.is_empty())))
                 && let Err((code, message)) = self.check_review_selection(
                     thread,
                     request.instance.as_deref(),
@@ -2608,6 +2620,7 @@ impl Service {
                 model: desired_model,
                 effort: desired_effort,
                 effort_required,
+                switches,
                 mode,
                 project_baseline,
                 model_gave_way,
@@ -2616,6 +2629,10 @@ impl Service {
             let desired_effort = match origin {
                 SendOrigin::Launch { record, .. } => record.receipt.effort.clone(),
                 _ => desired_effort,
+            };
+            let switches = match origin {
+                SendOrigin::Launch { record, .. } => record.switches.clone(),
+                _ => switches,
             };
             let effort_changed = desired_effort.is_some() && !matches!(origin, SendOrigin::Launch { .. });
             return Ok(SendPlan::New(Box::new(SendTarget {
@@ -2628,6 +2645,7 @@ impl Service {
                 desired_model,
                 desired_effort,
                 effort_required,
+                switches,
                 mode,
                 project_baseline,
                 new_thread: true,
@@ -2834,7 +2852,11 @@ impl Service {
             mode: parsed.requested_mode,
             model: parsed.requested_model,
             effort: parsed.requested_effort,
+            switches: Some(parsed.requested_switches),
         };
+        if !origin.is_person_message() && self.turns_on_a_switch(&instance_id, parsed.text) {
+            return Err(error_outcome(ErrorCode::Unauthorized, PERSON_SWITCHES));
+        }
         if let SendOrigin::Client(client) = origin
             && (first_queued.is_some() || steer_pending || self.recorded().task_pending(tid))
         {
@@ -2885,6 +2907,13 @@ impl Service {
                 {
                     return Err(outcome);
                 }
+                self.check_switches(
+                    Some(&instance_id),
+                    &meta.cwd,
+                    desired_model.as_deref(),
+                    &meta.switches,
+                    parsed.requested_switches,
+                )?;
                 if !request.images.is_empty()
                     && let Err(err) = crate::attachments::prepare_send_images(&request.images)
                 {
@@ -2979,12 +3008,16 @@ impl Service {
                             mode: None,
                             model: None,
                             effort: None,
+                            switches: None,
                         },
                     },
                     log,
                 );
                 if let Some(bc) = pre_broadcast {
+                    let mut switches = updated_meta.switches.clone();
+                    switches.extend(parsed.requested_switches.clone());
                     let mut all = vec![bc];
+                    all.extend(self.save_switches(tid, &switches, log));
                     all.extend(outcome.broadcasts);
                     outcome.broadcasts = all;
                 }
@@ -3009,7 +3042,7 @@ impl Service {
             if let SendOrigin::Client(client) = origin
                 && woken.is_none()
                 && request.resolved_delegate.is_none()
-                && !self.thread_control_requested(tid, parsed.text)
+                && !self.thread_control_requested(tid, &instance_id, parsed.text)
                 && let Some((turn, session_id)) = self.steerable_turn(tid)
             {
                 return Err(self.steer_into_turn(
@@ -3117,6 +3150,9 @@ impl Service {
         };
         let tid = thread_id.as_str();
 
+        let another_model = parsed
+            .requested_model
+            .is_some_and(|model| meta.model.as_deref() != Some(model));
         let mut pre_turn_broadcasts = Vec::new();
         if requested_different_target
             && let Some(transition) = self.apply_target_instance_transition(
@@ -3136,6 +3172,12 @@ impl Service {
             meta = transition.meta;
             pre_turn_broadcasts.push(transition.broadcast);
         }
+        let mut switches = if another_model {
+            turned_off(&meta.switches)
+        } else {
+            meta.switches.clone()
+        };
+        switches.extend(parsed.requested_switches.clone());
 
         let mode_changed = parsed.requested_mode.is_some_and(|m| m != meta.mode);
         let effort_changed = parsed
@@ -3204,6 +3246,7 @@ impl Service {
             desired_model: model,
             desired_effort: effort,
             effort_required: false,
+            switches,
             mode,
             project_baseline: None,
             new_thread: false,
@@ -3260,6 +3303,7 @@ impl Service {
                 mode: None,
                 model: None,
                 effort: None,
+                switches: None,
             },
         };
         let mut permit = permit.clone();
@@ -3365,6 +3409,18 @@ impl Service {
         }
         if let Some(effort) = parsed.requested_effort {
             self.check_effort(Some(plan.instance_id()), plan.cwd(), plan.desired_model(), effort)?;
+        }
+        if let SendPlan::Existing(existing) = &plan {
+            self.check_switches(
+                Some(plan.instance_id()),
+                plan.cwd(),
+                plan.desired_model(),
+                &existing.meta.switches,
+                parsed.requested_switches,
+            )?;
+        }
+        if !origin.is_person_message() && self.turns_on_a_switch(plan.instance_id(), parsed.text) {
+            return Err(error_outcome(ErrorCode::Unauthorized, PERSON_SWITCHES));
         }
 
         let attached = if let Some(pre) = queued_share {
@@ -4168,10 +4224,11 @@ impl Service {
                 },
             ));
         }
-        // Persist requested effort upfront; on_effort_set_failed reverts via mirror_effort if unsupported.
+        // Persist the requested effort and switches upfront; on_choice_set_failed reverts them if refused.
         if target.effort_changed {
             broadcasts.extend(self.save_effort(&target.thread_id, target.desired_effort.as_deref(), log));
         }
+        broadcasts.extend(self.save_switches(&target.thread_id, &target.switches, log));
         if !matches!(
             origin,
             SendOrigin::Review(_) | SendOrigin::TaskResult(_) | SendOrigin::Launch { .. } | SendOrigin::Action { .. }
@@ -4266,6 +4323,11 @@ impl Service {
                 .or(request.catalog_folder);
             self.note_starting_session_folder(&target.thread_id, folder);
         }
+        let starts_with = if target.new_thread {
+            target.switches.clone()
+        } else {
+            Default::default()
+        };
         self.turns.begin_working_turn(
             target.thread_id.clone(),
             WorkingTurn {
@@ -4305,6 +4367,7 @@ impl Service {
                 model_before_switch: None,
                 desired_effort: target.desired_effort,
                 effort_required: target.effort_required,
+                desired_switches: target.switches,
                 mode: target.mode,
                 access,
                 dispatch: TurnDispatch::WaitingForInit,
@@ -4329,6 +4392,7 @@ impl Service {
                 WireReply::Sent {
                     thread: target.thread_id.clone(),
                     turn,
+                    switches: starts_with,
                 }
                 .into(),
             ),

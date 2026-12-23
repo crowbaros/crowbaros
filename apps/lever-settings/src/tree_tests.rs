@@ -3,6 +3,7 @@ mod browse;
 
 use crate::gallery::{GalleryBackend, state_for_scene};
 use crate::view::LeverSettingsView;
+use crowbar_protocol::lever::{AgentHomeReply, AgentHomeRequest};
 use crowbar_ui::assert_window_tree;
 use gpui::{Entity, Role, TestAppContext, VisualTestContext, px, size};
 use std::sync::Arc;
@@ -2651,6 +2652,67 @@ fn a_new_harness_keeps_its_own_model_and_permission_defaults(cx: &mut TestAppCon
     });
 }
 
+fn offer_with_switches(instance: &str, model: &str) -> crowbar_protocol::lever::Offer {
+    use crowbar_protocol::lever::{ModelInfo, Offer, SwitchInfo};
+    let offered = |id: &str, name: &str| SwitchInfo {
+        id: id.into(),
+        name: name.into(),
+        description: format!("{name} uses more credits."),
+    };
+    Offer {
+        instance: Some(instance.into()),
+        supported: true,
+        models: vec![
+            ModelInfo {
+                id: model.into(),
+                name: "Writer".into(),
+                switches: Some(vec![offered("fast", "Fast"), offered("deep", "Deep")]),
+                ..Default::default()
+            },
+            ModelInfo {
+                id: "plain".into(),
+                name: "Plain".into(),
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    }
+}
+
+#[gpui::test]
+fn new_thread_switches_follow_the_pinned_model_and_its_effort_stays(cx: &mut TestAppContext) {
+    cx.update(crate::bind_settings_keys);
+    let (view, window) = open("threads", cx);
+    let saved = |window: &mut VisualTestContext| view.read_with(window, |v, _| v.state.snapshot().new_thread.clone());
+    let before = saved(window);
+    let (instance, model) = (before.instance.clone().unwrap(), before.model.clone().unwrap());
+    window.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            v.state.apply_offer(offer_with_switches(&instance, &model));
+            cx.notify();
+        });
+    });
+    window.run_until_parked();
+    for (width, height) in [(1000., 760.), (560., 640.)] {
+        window.simulate_resize(size(px(width), px(height)));
+        window.run_until_parked();
+        tab_to(window, "Fast for new threads");
+        window.simulate_keystrokes("space");
+        assert_eq!(focus_name(window), "Fast for new threads");
+        assert_eq!(saved(window).switches, [("fast".to_owned(), true)].into());
+        assert_eq!(saved(window).effort, before.effort);
+        window.simulate_keystrokes("enter");
+        assert!(saved(window).switches.is_empty());
+    }
+    click(window, Role::Switch, "Deep for new threads");
+    assert_eq!(saved(window).switches, [("deep".to_owned(), true)].into());
+    click(window, Role::ComboBox, "Default Model for new threads");
+    click(window, Role::ListBoxOption, "Plain");
+    assert!(saved(window).switches.is_empty());
+    let tree = assert_window_tree(window);
+    assert!(tree.find(Role::Switch, "Fast for new threads").is_none());
+}
+
 #[gpui::test]
 fn thread_choices_identify_equal_names_and_offline_defaults(cx: &mut TestAppContext) {
     let (view, window) = open("threads", cx);
@@ -3865,7 +3927,6 @@ fn field_text(window: &mut VisualTestContext, name: &str) -> String {
 }
 
 fn saved_instructions(view: &Entity<LeverSettingsView>, window: &mut VisualTestContext) -> Option<String> {
-    use crowbar_protocol::lever::{AgentHomeReply, AgentHomeRequest};
     let request = AgentHomeRequest::Read {
         path: crate::state::instructions::project_file("release")?,
         at: None,
@@ -3919,7 +3980,7 @@ fn a_project_starts_without_instructions_and_the_keyboard_can_write_remove_and_r
 fn history_finds_a_removed_file_behind_any_number_of_other_saves() {
     use crate::backend::LeverBackend;
     use crate::state::instructions::{Act, Answer, Ask, project_file};
-    use crowbar_protocol::lever::{AgentHomeReply, AgentHomeRequest, DefinitionChange};
+    use crowbar_protocol::lever::DefinitionChange;
     let (backend, _) = GalleryBackend::for_scene("project-instructions-empty");
     let saved = |request| match backend.agent_home(request).unwrap() {
         AgentHomeReply::Saved { revision, .. } => revision,
@@ -3982,7 +4043,6 @@ fn history_finds_a_removed_file_behind_any_number_of_other_saves() {
 
 #[gpui::test]
 fn a_change_made_elsewhere_keeps_the_persons_text_and_a_second_save_replaces_it(cx: &mut TestAppContext) {
-    use crowbar_protocol::lever::AgentHomeRequest;
     cx.update(crate::bind_settings_keys);
     let (view, window) = open("project-instructions-empty", cx);
     let path = crate::state::instructions::project_file("release").unwrap();
@@ -4087,9 +4147,12 @@ fn what_else_applies_names_its_source_and_opens_it_without_losing_unsaved_text(c
     assert_eq!(*backend.opened.lock().unwrap(), [format!("{folder}/AGENTS.md")]);
 }
 
-fn change_elsewhere(view: &Entity<LeverSettingsView>, window: &mut VisualTestContext, text: &str) {
-    use crowbar_protocol::lever::{AgentHomeReply, AgentHomeRequest};
-    let path = crate::state::instructions::project_file("release").unwrap();
+fn change_elsewhere(
+    view: &Entity<LeverSettingsView>,
+    window: &mut VisualTestContext,
+    text: &str,
+) -> Option<AgentHomeReply> {
+    let path = crate::state::instructions::project_file("release")?;
     view.read_with(window, |view, _| {
         let expected = match view.backend.agent_home(AgentHomeRequest::Read {
             path: path.clone(),
@@ -4104,8 +4167,8 @@ fn change_elsewhere(view: &Entity<LeverSettingsView>, window: &mut VisualTestCon
                 expected,
                 text: text.into(),
             })
-            .unwrap()
-    });
+            .ok()
+    })
 }
 
 #[gpui::test]
@@ -4115,7 +4178,7 @@ fn removing_or_restoring_over_a_newer_version_shows_it_and_changes_nothing(cx: &
     for act in ["Remove", "Restore", "Save nothing"] {
         let (view, window) = open("project-instructions", cx);
         press(window, "History");
-        change_elsewhere(&view, window, "Newer.");
+        assert!(change_elsewhere(&view, window, "Newer.").is_some());
         if act == "Save nothing" {
             tab_to(window, INSTRUCTIONS);
             window.simulate_keystrokes("ctrl-a backspace ctrl-s");
@@ -4141,7 +4204,7 @@ fn a_warning_about_a_newer_version_stays_with_the_unsaved_text_until_it_is_settl
     use crate::state::instructions::CHANGED_ELSEWHERE;
     cx.update(crate::bind_settings_keys);
     let (view, window) = open("project-instructions", cx);
-    change_elsewhere(&view, window, "Newer.");
+    assert!(change_elsewhere(&view, window, "Newer.").is_some());
     tab_to(window, INSTRUCTIONS);
     window.simulate_input("Mine. ");
     window.simulate_keystrokes("ctrl-s");
@@ -4155,7 +4218,7 @@ fn a_warning_about_a_newer_version_stays_with_the_unsaved_text_until_it_is_settl
     assert_eq!(instructions_status(window), CHANGED_ELSEWHERE);
     press(window, "History");
     assert_eq!(instructions_status(window), CHANGED_ELSEWHERE);
-    change_elsewhere(&view, window, "Newest.");
+    assert!(change_elsewhere(&view, window, "Newest.").is_some());
     tab_to(window, INSTRUCTIONS);
     window.simulate_keystrokes("ctrl-s");
     window.run_until_parked();
@@ -4170,7 +4233,7 @@ fn a_warning_about_a_newer_version_stays_with_the_unsaved_text_until_it_is_settl
 #[gpui::test]
 fn turning_a_harness_on_or_off_checks_what_else_applies_and_leaves_unsaved_text_alone(cx: &mut TestAppContext) {
     use crate::backend::LiveEvent;
-    use crowbar_protocol::lever::{AgentHomeRequest, DefinitionPath};
+    use crowbar_protocol::lever::DefinitionPath;
     cx.update(crate::bind_settings_keys);
     let state = state_for_scene("project-instructions").unwrap();
     let (backend, providers) = GalleryBackend::for_scene("project-instructions");

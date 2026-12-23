@@ -29,6 +29,10 @@ struct StubModel {
     supports_effort: bool,
     #[serde(default, rename = "supportedEffortLevels")]
     supported_effort_levels: Vec<String>,
+    #[serde(default, rename = "supportsFastMode")]
+    supports_fast_mode: bool,
+    #[serde(default)]
+    unlisted: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -128,6 +132,8 @@ enum Step {
         #[serde(default = "default_exit_code")]
         code: i32,
     },
+    #[serde(rename = "report_switches")]
+    ReportSwitches,
     #[serde(rename = "report_state")]
     ReportState {
         #[serde(default)]
@@ -156,6 +162,20 @@ fn default_exit_code() -> i32 {
 
 #[derive(Debug, Default, Deserialize)]
 struct Script {
+    #[serde(default)]
+    fast_unusable: Option<String>,
+    #[serde(default)]
+    fast_refused: Option<String>,
+    #[serde(default)]
+    no_workflows: bool,
+    #[serde(default)]
+    switch_error: Option<String>,
+    #[serde(default)]
+    late_switch_off_error: Option<String>,
+    #[serde(default)]
+    late_switch_off_after_models: usize,
+    #[serde(default)]
+    refuses_switch_off_at_once: bool,
     #[serde(default)]
     context_usage: Option<Value>,
     #[serde(default)]
@@ -379,6 +399,8 @@ struct SharedState {
     permission_mode: String,
     model: String,
     effort: String,
+    ultracode: bool,
+    fast: bool,
     session_allow_tools: HashSet<String>,
     control_replies: HashMap<String, Value>,
     steers: VecDeque<SteerMsg>,
@@ -387,6 +409,7 @@ struct SharedState {
     mcp_servers: Value,
     session_id: String,
     prompts: usize,
+    models_before_refusal: usize,
     transcript: Option<transcript::Transcript>,
     log_path: Option<PathBuf>,
     script: Script,
@@ -396,6 +419,74 @@ impl SharedState {
     fn save(&mut self, agent: Option<&str>, frame: &Value) {
         if let Some(transcript) = self.transcript.as_mut() {
             transcript.append(agent, frame, &self.model);
+        }
+    }
+
+    fn full_id<'a>(&'a self, model: &'a str) -> &'a str {
+        let listed = self.script.models.iter().find(|listed| listed.value == model);
+        listed
+            .and_then(|listed| listed.resolved_model.as_deref())
+            .unwrap_or(model)
+    }
+
+    fn with_fast_state(&self, mut frame: Value) -> Value {
+        let has_it = self
+            .script
+            .models
+            .iter()
+            .any(|model| model.value == self.model && model.supports_fast_mode);
+        let refused = self.script.fast_refused.clone();
+        let on = self.fast && has_it && refused.is_none();
+        frame["fast_mode_state"] = json!(if on { "on" } else { "off" });
+        if let Some(reason) = refused
+            .filter(|_| self.fast)
+            .or_else(|| (!self.fast).then(|| "sdk_opt_in_required".to_owned()))
+        {
+            frame["fast_mode_disabled_reason"] = json!(reason);
+        }
+        frame
+    }
+
+    fn has_ultracode(&self) -> bool {
+        !self.script.no_workflows
+            && self.script.models.iter().any(|model| {
+                model.value == self.model && model.supported_effort_levels.iter().any(|level| level == "xhigh")
+            })
+    }
+
+    fn set_flags(&mut self, settings: &Value) {
+        if let Some(effort) = settings["effortLevel"].as_str() {
+            effort.clone_into(&mut self.effort);
+            self.ultracode = false;
+        }
+        if let Some(on) = settings["ultracode"].as_bool() {
+            self.ultracode = on && self.has_ultracode();
+        }
+        if let Some(on) = settings["fastMode"].as_bool() {
+            self.fast = on;
+        }
+    }
+
+    fn switch_refusal(&self, settings: &Value) -> Option<&String> {
+        let asked = ["ultracode", "fastMode"].map(|id| settings[id].as_bool());
+        let mut asked = asked.into_iter().flatten().peekable();
+        asked.peek()?;
+        let off = asked
+            .all(|on| !on)
+            .then_some(self.script.late_switch_off_error.as_ref());
+        self.script.switch_error.as_ref().or(off.flatten())
+    }
+
+    fn typed(&mut self, prompt: &str) {
+        if self.script.late_switch_off_error.is_some() {
+            return;
+        }
+        let (command, argument) = prompt.split_once(char::is_whitespace).unwrap_or((prompt, ""));
+        match (command, argument.trim().to_lowercase().as_str()) {
+            ("/effort", "ultracode" | "ultracode on") => self.ultracode = self.has_ultracode(),
+            ("/effort", "ultracode off") => self.ultracode = false,
+            ("/fast", "" | "off") => self.fast = false,
+            _ => {}
         }
     }
 
@@ -1000,6 +1091,19 @@ fn execute_steps(ctx: &StubCtx<'_>, steps: &[Step], parent_tool_use_id: Option<&
                 #[expect(clippy::disallowed_methods, reason = "test stub simulates immediate harness exit")]
                 std::process::exit(*code);
             }
+            Step::ReportSwitches => {
+                let guard = lock.lock().unwrap();
+                let fast = &guard.with_fast_state(json!({}))["fast_mode_state"];
+                let summary = format!(
+                    "{} effort={} fast={} ultracode={}",
+                    guard.model,
+                    guard.effort,
+                    fast.as_str().unwrap_or_default(),
+                    if guard.ultracode { "on" } else { "off" }
+                );
+                drop(guard);
+                stream_text(&summary);
+            }
             Step::ReportState { prefix } => {
                 let guard = lock.lock().unwrap();
                 let summary = format!(
@@ -1213,10 +1317,11 @@ fn main() -> ExitCode {
     for (key, value) in &script.review_init {
         init[key] = value.clone();
     }
-    let init_model = script
-        .models
-        .first()
-        .map_or_else(|| "default".to_string(), |m| m.value.clone());
+    let init_model = transcript
+        .as_ref()
+        .and_then(|transcript| transcript.model.clone())
+        .or_else(|| script.models.first().map(|m| m.value.clone()))
+        .unwrap_or_else(|| "default".to_string());
 
     let shared = Arc::new((
         Mutex::new(SharedState {
@@ -1226,6 +1331,8 @@ fn main() -> ExitCode {
             permission_mode: cli.permission_mode,
             model: init_model,
             effort: String::new(),
+            ultracode: false,
+            fast: false,
             session_allow_tools: HashSet::new(),
             control_replies: HashMap::new(),
             steers: VecDeque::new(),
@@ -1234,6 +1341,7 @@ fn main() -> ExitCode {
             mcp_servers,
             session_id: session_id.clone(),
             prompts: transcript.as_ref().map_or(0, |t| t.prompts),
+            models_before_refusal: 0,
             transcript,
             log_path: cli.log_path,
             script,
@@ -1312,13 +1420,17 @@ fn main() -> ExitCode {
                                 .script
                                 .models
                                 .iter()
+                                .filter(|m| !m.unlisted)
                                 .map(|m| {
+                                    let resumed = guard.transcript.as_ref().and_then(|t| t.model.as_ref());
+                                    let named = m.resolved_model.as_ref().filter(|_| resumed == Some(&m.value));
                                     json!({
-                                        "value": m.value,
+                                        "value": named.unwrap_or(&m.value),
                                         "resolvedModel": m.resolved_model.as_deref().unwrap_or(&m.value),
                                         "displayName": m.display_name.as_deref().unwrap_or(&m.value),
                                         "supportsEffort": m.supports_effort,
                                         "supportedEffortLevels": m.supported_effort_levels,
+                                        "supportsFastMode": m.supports_fast_mode,
                                     })
                                 })
                                 .collect()
@@ -1359,6 +1471,9 @@ fn main() -> ExitCode {
                                     "sandbox_enabled":guard.script.review_controls.get("sandbox_enabled")
                                         .unwrap_or(&settings["sandbox"]["enabled"]),
                                     "session_state":"idle",
+                                    "fast_mode_state":"off",
+                                    "fast_mode_disabled_reason":guard.script.fast_unusable.as_deref()
+                                        .unwrap_or("sdk_opt_in_required"),
                                 }
                             }
                         });
@@ -1391,6 +1506,15 @@ fn main() -> ExitCode {
                             &json!({"type":"control_response","response":{"subtype":"success","request_id":req_id,"response":body}}),
                         );
                     }
+                    "get_settings" => {
+                        let applied = json!({"model":guard.full_id(&guard.model),"effort":guard.effort,
+                            "ultracode":guard.ultracode,"ultracodeAvailable":guard.has_ultracode()});
+                        emit(
+                            &out,
+                            &json!({"type":"control_response","response":{"subtype":"success","request_id":req_id,
+                                "response":{"effective":{},"applied":applied}}}),
+                        );
+                    }
                     "set_permission_mode" => {
                         let mode = req.get("mode").and_then(Value::as_str).unwrap_or("default");
                         guard.permission_mode = mode.to_string();
@@ -1407,32 +1531,49 @@ fn main() -> ExitCode {
                         );
                     }
                     "set_model" => {
-                        let model = req.get("model").and_then(Value::as_str).unwrap_or("default");
-                        guard.model = model.to_string();
+                        let model = req.get("model").and_then(Value::as_str).unwrap_or("default").to_owned();
                         append_log(
                             guard.log_path.as_deref(),
                             &json!({ "event": "set_model", "model": model }),
                         );
-                        emit(
-                            &out,
-                            &json!({
-                                "type": "control_response",
-                                "response": { "subtype": "success", "request_id": req_id, "response": { "model": model } }
-                            }),
-                        );
+                        let named = guard.full_id(&model);
+                        let reply = json!({
+                            "type": "control_response",
+                            "response": { "subtype": "success", "request_id": req_id, "response": { "model": named } }
+                        });
+                        let (shared, out) = (Arc::clone(&shared), Arc::clone(&out));
+                        thread::spawn(move || {
+                            thread::sleep(Duration::from_millis(5));
+                            let mut guard = shared.0.lock().unwrap();
+                            guard.model = model;
+                            emit(&out, &reply);
+                            guard.models_before_refusal = guard.models_before_refusal.saturating_sub(1);
+                            shared.1.notify_all();
+                        });
                     }
                     "apply_flag_settings" => {
-                        let effort = req
-                            .get("settings")
-                            .and_then(|s| s.get("effortLevel"))
-                            .and_then(Value::as_str)
-                            .unwrap_or("")
-                            .to_string();
-                        guard.effort.clone_from(&effort);
-                        append_log(
-                            guard.log_path.as_deref(),
-                            &json!({ "event": "apply_flag_settings", "effortLevel": effort }),
-                        );
+                        let mut logged = req["settings"].clone();
+                        logged["event"] = json!("apply_flag_settings");
+                        append_log(guard.log_path.as_deref(), &logged);
+                        if let Some(error) = guard.switch_refusal(&req["settings"]) {
+                            let refusal = json!({"type":"control_response","response":{"subtype":"error",
+                                "request_id":req_id,"error":error}});
+                            if guard.script.switch_error.is_some() || guard.script.refuses_switch_off_at_once {
+                                emit(&out, &refusal);
+                                continue;
+                            }
+                            guard.models_before_refusal +=
+                                std::mem::take(&mut guard.script.late_switch_off_after_models);
+                            let (shared, out) = (Arc::clone(&shared), Arc::clone(&out));
+                            thread::spawn(move || {
+                                thread::sleep(Duration::from_millis(150));
+                                let guard = shared.0.lock().unwrap();
+                                let _guard = shared.1.wait_while(guard, |state| state.models_before_refusal > 0);
+                                emit(&out, &refusal);
+                            });
+                            continue;
+                        }
+                        guard.set_flags(&req["settings"]);
                         emit(
                             &out,
                             &json!({
@@ -1602,6 +1743,7 @@ fn main() -> ExitCode {
                 guard.interrupted = false;
                 let prior_count = guard.prompts;
                 guard.prompts += 1;
+                guard.typed(&prompt);
                 let prompt_id = guard.prompt_id();
                 guard.save(
                     None,
@@ -1627,6 +1769,13 @@ fn main() -> ExitCode {
                 let model_now = guard.model.clone();
                 let mode_now = guard.permission_mode.clone();
                 let sid_now = guard.session_id.clone();
+                let init = guard.with_fast_state(json!({
+                    "type": "system",
+                    "subtype": "init",
+                    "session_id": sid_now,
+                    "model": model_now,
+                    "permissionMode": mode_now,
+                }));
                 drop(guard);
 
                 let shared_w = Arc::clone(&shared);
@@ -1634,16 +1783,7 @@ fn main() -> ExitCode {
                 let req_id_w = Arc::clone(&next_req_id);
                 thread::spawn(move || {
                     if !review {
-                        emit(
-                            &out_w,
-                            &json!({
-                                "type": "system",
-                                "subtype": "init",
-                                "session_id": sid_now,
-                                "model": model_now,
-                                "permissionMode": mode_now,
-                            }),
-                        );
+                        emit(&out_w, &init);
                     }
                     let ctx = StubCtx {
                         shared: &shared_w,
@@ -1672,16 +1812,14 @@ fn main() -> ExitCode {
                     guard.turn_running = false;
                     guard.interrupted = false;
                     cv.notify_all();
+                    let result = guard.with_fast_state(json!({
+                        "type": "result",
+                        "subtype": "success",
+                        "is_error": false,
+                        "session_id": sid_now,
+                    }));
                     drop(guard);
-                    emit(
-                        &out_w,
-                        &json!({
-                            "type": "result",
-                            "subtype": "success",
-                            "is_error": false,
-                            "session_id": sid_now,
-                        }),
-                    );
+                    emit(&out_w, &result);
                 });
             }
             _ => {}

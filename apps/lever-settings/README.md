@@ -43,7 +43,7 @@ cargo run --locked --features gallery -- --gallery harnesses
 
 The gallery uses sample data. The harness scenes are `harnesses`, `unsaved`,
 `many-models`, `harness-default`, `sensitive-set`, `sensitive-locked`, `add-step-1`,
-`add-step-2` and `add-step-3`. The other pages use `threads`, `threads-titles`,
+`add-step-2` and `add-step-3`. The other pages use `threads`, `threads-titles`, `threads-switches`,
 `project-limits` and `general`. The Projects scenes `project-instructions`
 and `project-instructions-empty` save into a stand-in for the Agent's home. Check availability with `connecting`,
 `stopped` and `settings-error`. The Claude Code scenes simulate the install
@@ -170,8 +170,10 @@ directly to Lever over the person socket (`$XDG_RUNTIME_DIR/crowbar-lever/person
   asks first, since it stops the install. Lever Settings has no install code
   of its own. An install made at a terminal shows at Lever's next look and
   switches nothing on.
-- **Threads** sets the starting harness, Model, effort and mode. Picking a
-  different harness clears the pinned Model and effort. With a pinned harness,
+- **Threads** sets the starting harness, Model, effort, switches and mode.
+  With a pinned Model, each switch it has shows what it costs and starts off.
+  Picking a different harness clears the pinned Model, effort and switches, and
+  picking a different Model clears the effort and switches. With a pinned harness,
   **Last picked** uses the most recent Model choice only if it belongs to
   that harness. Under **Delegation**, choose **Whenever useful**
   (the default), **Ask before delegating**, or **Only when I ask**.
@@ -192,8 +194,10 @@ directly to Lever over the person socket (`$XDG_RUNTIME_DIR/crowbar-lever/person
   Model, Effort or Mode menu to look up its choices. Checking can start a
   harness probe. It sends no message to a Model.
   Choose a harness, Model, Effort or Mode to save it just for this
-  project. Choosing a Model, Effort or Mode also saves the harness
-  that offers it. **Use Lever Settings** in the same menu resets that
+  project. The Model's switches, such as **Fast**, follow Effort once Lever
+  has checked the choices. Set each one **On** or **Off**, or leave it to
+  Lever Settings. Choosing a Model, Effort, switch or Mode also saves the
+  harness that offers it. A different Model or harness clears the switches. **Use Lever Settings** in the same menu resets that
   choice. Reset the other project choices before switching harnesses.
   An explicit choice in a draft takes priority. Existing threads keep
   their own choices. If a saved choice is unavailable, choose another

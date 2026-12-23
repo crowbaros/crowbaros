@@ -227,6 +227,7 @@ pub(crate) enum Run {
     PickModel(String),
     PickInstanceModel { instance: String, model: String },
     PickEffort(String),
+    PickSwitch { id: String, on: bool },
     PickMode(String),
     PickDefaultMode(String),
     SetFreeModels { instance: String, enabled: bool },
@@ -1288,6 +1289,7 @@ mod tests {
             provider_name: Some(provider.to_uppercase()),
             starred: false,
             added: false,
+            switches: Default::default(),
         }
     }
 
@@ -1886,6 +1888,7 @@ mod tests {
                         provider_name: Some("Shared".into()),
                         starred: false,
                         added: false,
+                        switches: Default::default(),
                     },
                     ModelInfo {
                         id: "ollama/qwen3-coder:30b".into(),
@@ -1894,6 +1897,7 @@ mod tests {
                         provider_name: Some("Ollama".into()),
                         starred: false,
                         added: false,
+                        switches: Default::default(),
                     },
                 ],
                 default_model: Some("shared/opus".into()),
@@ -1915,6 +1919,7 @@ mod tests {
                         provider_name: Some("Shared".into()),
                         starred: false,
                         added: false,
+                        switches: Default::default(),
                     },
                     ModelInfo {
                         id: "claude-sonnet-4-6".into(),
@@ -1923,6 +1928,7 @@ mod tests {
                         provider_name: Some("Anthropic".into()),
                         starred: false,
                         added: false,
+                        switches: Default::default(),
                     },
                 ],
                 default_model: Some("claude-sonnet-4-6".into()),

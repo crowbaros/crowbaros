@@ -1,5 +1,5 @@
 use super::super::decode::SendRequest;
-use super::{ErrorCode, RequestOutcome, Service, error_outcome};
+use super::{ErrorCode, RequestOutcome, Service, Switches, error_outcome};
 use crowbar_protocol::lever::{LaunchThread, ProjectStart, StartDefaults, StartSource};
 
 pub(in super::super) enum StartRequest<'a> {
@@ -12,6 +12,7 @@ pub(in super::super) struct FirstChoices {
     pub(in super::super) model: Option<String>,
     pub(in super::super) effort: Option<String>,
     pub(in super::super) effort_required: bool,
+    pub(in super::super) switches: Switches,
     pub(in super::super) mode: String,
     pub(in super::super) project_baseline: Option<String>,
     pub(in super::super) model_gave_way: bool,
@@ -84,6 +85,26 @@ impl Service {
             }
             _ => (None, false),
         };
+        let asked = match request {
+            StartRequest::Send(SendRequest { switches, .. }) | StartRequest::Launch(LaunchThread { switches, .. }) => {
+                switches.as_ref()
+            }
+            StartRequest::Preference => None,
+        };
+        let mut switches: Switches = defaults
+            .switches(instance, selected)
+            .into_iter()
+            .map(|(id, (on, _))| (id.to_owned(), on))
+            .collect();
+        if let Some(asked) = asked {
+            self.check_switches(Some(instance), cwd, selected, &switches, asked)?;
+            switches.extend(asked.clone());
+        } else {
+            switches.clear();
+        }
+        if let Some(offers) = self.switch_offers(instance, cwd, selected) {
+            switches.retain(|id, _| offers.iter().any(|offer| offer.id == *id));
+        }
         let project_mode = project
             .mode_for(instance, implicit.as_deref())
             .filter(|_| requested_mode.is_none());
@@ -108,6 +129,7 @@ impl Service {
             model,
             effort,
             effort_required,
+            switches,
             mode: selected_mode.map_or_else(|| self.start_access(instance), str::to_string),
             project_baseline: baseline
                 .filter(|_| project_mode.is_some() && self.configured_access(instance))

@@ -277,7 +277,7 @@ pub(super) fn render_models_section(
                 } else if can_refresh {
                     refresh_focus.clone()
                 } else {
-                    view.focus_for(&view.detail.tab_key(), cx)
+                    view.focus_for(view.detail.tab_key(), cx)
                 };
                 let rm_focused = rm_focus.is_focused(window);
                 d.child(
@@ -325,7 +325,7 @@ pub(super) fn render_models_section(
                                 if this.state.move_model(&inst_up, &mid_up, -1, this.backend.as_ref()) {
                                     this.reveal_moved_model.set(true);
                                     if idx == 1 {
-                                        window.focus(&this.focus_for(&format!("model-down-{mid_up}"), cx), cx);
+                                        window.focus(&this.focus_for(format!("model-down-{mid_up}"), cx), cx);
                                     }
                                 }
                                 cx.notify();
@@ -351,7 +351,7 @@ pub(super) fn render_models_section(
                                 if this.state.move_model(&inst_down, &mid_down, 1, this.backend.as_ref()) {
                                     this.reveal_moved_model.set(true);
                                     if idx + 2 == total {
-                                        window.focus(&this.focus_for(&format!("model-up-{mid_down}"), cx), cx);
+                                        window.focus(&this.focus_for(format!("model-up-{mid_down}"), cx), cx);
                                     }
                                 }
                                 cx.notify();

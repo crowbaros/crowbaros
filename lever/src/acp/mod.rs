@@ -133,6 +133,7 @@ pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
     continuation_key: acp_continuation_key,
     known_modes: &[],
     models_follow_cwd: true,
+    typed_switch: None,
     native_image_generator: None,
 };
 

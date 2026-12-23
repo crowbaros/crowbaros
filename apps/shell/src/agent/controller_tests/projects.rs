@@ -1257,6 +1257,7 @@ fn with_start() -> ProjectSummary {
         instance: Some("opencode".into()),
         model: Some("acme/large".into()),
         effort: Some("high".into()),
+        switches: Default::default(),
         mode: Some("ask-first".into()),
     };
     project
@@ -1275,6 +1276,7 @@ fn settings_event() -> AgentEvent {
             model: Some("beta/pro".into()),
             mode: Some("full-access".into()),
             effort: Some("low".into()),
+            switches: Default::default(),
         },
         ..Default::default()
     })

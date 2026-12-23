@@ -12,6 +12,7 @@ mod review;
 pub(crate) mod sandbox;
 pub(crate) use review::supports_review;
 mod session;
+mod switches;
 mod transcript;
 pub(crate) mod transport;
 
@@ -22,7 +23,7 @@ use crate::actions::ActionPermission;
 use crate::harness::{
     Departing, EffortSelector, EffortTarget, FirstTitleTiming, GivenInstructions, GuidanceFiles, Harness,
     HarnessCapabilities, HarnessCommand, HarnessConfig, HarnessEvent, HarnessKindSpec, HarnessLaunchOptions,
-    HarnessSpawnError, InstructionChannel, ModelCatalog, TurnOutcome,
+    HarnessSpawnError, InstructionChannel, ModelCatalog, Switches, TurnOutcome,
 };
 use crate::mcp::McpServerSpec;
 use crate::sys::normalize_lexical;
@@ -38,8 +39,8 @@ use format::{
     to_claude_mode, tool_result_images,
 };
 use protocol::{
-    CanUseToolRequest, allow_control_response, apply_flag_settings_request, cancel_async_message_request,
-    deny_control_response, error_control_response, initialize_request, interrupt_request, is_valid_uuid, new_uuid_v4,
+    CanUseToolRequest, allow_control_response, cancel_async_message_request, deny_control_response,
+    error_control_response, flag_settings_request, initialize_request, interrupt_request, is_valid_uuid, new_uuid_v4,
     parse_can_use_tool, question_updated_input, session_permission_updates, set_model_request,
     set_permission_mode_request, stop_task_request, user_message_line,
 };
@@ -206,6 +207,7 @@ pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
     continuation_key: claude_continuation_key,
     known_modes: &format::CLAUDE_MODES,
     models_follow_cwd: false,
+    typed_switch: Some(switches::typed_switch),
     native_image_generator: None,
 };
 
@@ -241,12 +243,48 @@ enum PendingControl {
         session_id: String,
         effort: String,
     },
+    ProbeModel(String),
+    ProbeSwitches(String),
+    StartSession(Box<PendingSessionStart>),
+    CheckModel {
+        thread_id: String,
+        turn: Option<u64>,
+        model: String,
+    },
+    SwitchesSent {
+        thread_id: String,
+        asked: Switches,
+        before: Switches,
+        typed: bool,
+    },
+    SetSwitches {
+        thread_id: String,
+        turn: u64,
+        switches: Switches,
+    },
+    VerifySwitches {
+        thread_id: String,
+        turn: u64,
+        switches: Switches,
+    },
+    ReadSwitches {
+        thread_id: String,
+        typed: bool,
+    },
     Interrupt,
     CancelAsyncMessage {
         steer_id: u64,
         uuid: String,
     },
     StopTask,
+}
+
+struct PendingSessionStart {
+    thread_id: String,
+    session_id: String,
+    afresh: bool,
+    catalog: ModelCatalog,
+    mode: String,
 }
 
 #[derive(Debug, Clone)]
@@ -330,6 +368,7 @@ pub(crate) struct ClaudeHarness {
     session_modes: HashMap<String, String>,
     session_efforts: HashMap<String, EffortSelector>,
     session_current_effort: HashMap<String, String>,
+    switches: switches::SwitchState,
     action_permissions: Vec<ActionPermission>,
 
     active_turn: Option<(u64, String)>,
@@ -423,6 +462,7 @@ impl ClaudeHarness {
             session_modes: HashMap::new(),
             session_efforts: HashMap::new(),
             session_current_effort: HashMap::new(),
+            switches: switches::SwitchState::default(),
             action_permissions: options
                 .mcp_server
                 .as_ref()
@@ -735,6 +775,10 @@ impl Harness for ClaudeHarness {
         self.session_efforts.get(session_id)
     }
 
+    fn session_switches(&self, session_id: &str) -> Switches {
+        self.switches_in(session_id)
+    }
+
     fn session_continuation_key(&self) -> Option<&str> {
         self.session_store.as_deref()
     }
@@ -888,6 +932,8 @@ impl Harness for ClaudeHarness {
         self.forget_context_request();
         self.suggestion_source = None;
         self.active_turn = Some((turn, thread_id.to_string()));
+        let switched = self.typed_switch(thread_id, session_id, text);
+        let text = switched.unwrap_or(text);
         let msg_uuid = new_uuid_v4();
         self.caller.begin(&msg_uuid);
         let line = user_message_line(
@@ -925,6 +971,7 @@ impl Harness for ClaudeHarness {
             });
             return;
         }
+        self.switches.said(text);
         let steer_uuid = new_uuid_v4();
         self.pending_steers.push(PendingSteer {
             steer_id: steer,
@@ -1212,6 +1259,7 @@ impl Harness for ClaudeHarness {
     }
 
     fn set_session_effort(&mut self, thread_id: &str, turn: u64, session_id: &str, effort: &str) {
+        let settings = self.switches.effort_settings(effort);
         let Some(transport) = self.transport.as_mut() else {
             self.pending_events.push_back(HarnessEvent::EffortSetFailed {
                 thread_id: thread_id.to_string(),
@@ -1221,7 +1269,7 @@ impl Harness for ClaudeHarness {
             return;
         };
         let req_id = transport.next_request_id();
-        transport.send_json(&apply_flag_settings_request(&req_id, effort));
+        transport.send_json(&flag_settings_request(&req_id, settings));
         self.pending_controls.insert(
             req_id,
             PendingControl::SetEffort {
@@ -1231,6 +1279,10 @@ impl Harness for ClaudeHarness {
                 effort: effort.to_string(),
             },
         );
+    }
+
+    fn set_session_switches(&mut self, thread_id: &str, turn: u64, session_id: &str, switches: &Switches) {
+        self.apply_switches(thread_id, turn, session_id, switches);
     }
 
     fn is_listing_sessions(&self) -> bool {

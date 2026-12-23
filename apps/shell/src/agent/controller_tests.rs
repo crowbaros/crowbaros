@@ -71,6 +71,7 @@ fn sample_offer() -> Offer {
                 provider_name: Some("Acme".into()),
                 starred: false,
                 added: false,
+                switches: Default::default(),
             },
             ModelInfo {
                 id: "acme/large".into(),
@@ -79,6 +80,7 @@ fn sample_offer() -> Offer {
                 provider_name: Some("Acme".into()),
                 starred: false,
                 added: false,
+                switches: Default::default(),
             },
             ModelInfo {
                 id: "beta/pro".into(),
@@ -87,6 +89,7 @@ fn sample_offer() -> Offer {
                 provider_name: Some("Beta".into()),
                 starred: false,
                 added: false,
+                switches: Default::default(),
             },
         ],
         default_model: Some("acme/small".into()),
@@ -627,6 +630,7 @@ fn thread_switching_preserves_drafts_and_alt_digit_answers_waiting_request() {
         harness_name: None,
         model: None,
         effort: None,
+        switches: Default::default(),
         mode: None,
         working: false,
         session_instance: None,
@@ -653,6 +657,7 @@ fn thread_switching_preserves_drafts_and_alt_digit_answers_waiting_request() {
         harness_name: None,
         model: None,
         effort: None,
+        switches: Default::default(),
         mode: None,
         working: true,
         session_instance: None,
@@ -746,6 +751,7 @@ fn thread_switching_preserves_drafts_and_alt_digit_answers_waiting_request() {
         harness_name: None,
         model: None,
         effort: None,
+        switches: Default::default(),
         mode: None,
         working: false,
         session_instance: None,
@@ -889,6 +895,7 @@ fn run_coalesces_composer_text_reconciles_blocked_actions_and_preserves_menu_cli
         harness_name: None,
         model: None,
         effort: None,
+        switches: Default::default(),
         mode: None,
         working: false,
         session_instance: None,
@@ -927,6 +934,7 @@ fn run_coalesces_composer_text_reconciles_blocked_actions_and_preserves_menu_cli
         harness_name: None,
         model: None,
         effort: None,
+        switches: Default::default(),
         mode: None,
         working: false,
         session_instance: None,
@@ -1066,6 +1074,217 @@ fn a_pick_from_the_picker_sets_the_thread_and_leaves_the_message_box() {
     );
 }
 
+fn offer_with_switches() -> AgentEvent {
+    let mut offer = sample_offer();
+    for (model, ids) in offer.models.iter_mut().zip([&[][..], &["fast", "deep"], &["deep"]]) {
+        let offered = ids.iter().map(|id| crowbar_protocol::lever::SwitchInfo {
+            id: (*id).into(),
+            name: id.to_uppercase(),
+            description: "Uses more credits.".into(),
+        });
+        model.switches = Some(offered.collect());
+    }
+    AgentEvent::Offer(offer)
+}
+
+fn shown_switches(ctrl: &AgentController) -> Vec<(String, bool)> {
+    ctrl.state()
+        .shown_switches()
+        .into_iter()
+        .map(|shown| (shown.id.to_owned(), shown.on))
+        .collect()
+}
+
+fn switches(on: &[(&str, bool)]) -> crowbar_protocol::lever::Switches {
+    on.iter().map(|(id, on)| ((*id).to_owned(), *on)).collect()
+}
+
+#[test]
+fn a_new_threads_switches_belong_to_its_model_and_go_with_its_first_message() {
+    use crate::agent::slash::Run;
+
+    let pick = |id: &str, on: bool| AgentIntent::Pick(Run::PickSwitch { id: id.into(), on });
+    let mut ctrl = connected_controller();
+    ctrl.handle_intent(AgentIntent::DrawerOpened);
+    ctrl.handle_intent(AgentIntent::Action(ThreadAction::New));
+    ctrl.handle_event(offer_with_switches());
+    ctrl.handle_intent(AgentIntent::Pick(Run::PickModel("acme/small".into())));
+    assert!(shown_switches(&ctrl).is_empty());
+    ctrl.handle_intent(AgentIntent::Pick(Run::PickModel("acme/large".into())));
+    assert_eq!(shown_switches(&ctrl), [("fast".into(), false), ("deep".into(), false)]);
+    ctrl.handle_intent(pick("fast", true));
+    ctrl.handle_intent(pick("deep", true));
+    ctrl.handle_intent(pick("fast", false));
+    ctrl.handle_intent(AgentIntent::Pick(Run::PickEffort("high".into())));
+    assert_eq!(shown_switches(&ctrl), [("fast".into(), false), ("deep".into(), true)]);
+    assert_eq!(ctrl.state().switches_on().collect::<Vec<_>>(), ["DEEP"]);
+
+    ctrl.handle_intent(AgentIntent::Pick(Run::PickModel("beta/pro".into())));
+    assert_eq!(shown_switches(&ctrl), [("deep".into(), false)]);
+    ctrl.handle_intent(AgentIntent::Pick(Run::PickModel("acme/large".into())));
+    assert_eq!(shown_switches(&ctrl), [("fast".into(), false), ("deep".into(), false)]);
+
+    ctrl.handle_intent(pick("fast", true));
+    ctrl.handle_intent(AgentIntent::DraftChanged("Go".into()));
+    let sent = ctrl.handle_intent(AgentIntent::Enter);
+    assert!(
+        has_command(
+            &sent,
+            |cmd| matches!(cmd, AgentCommand::Send { switches: chosen, .. } if *chosen == Some(switches(&[("fast", true)])))
+        ),
+        "{sent:?}"
+    );
+}
+
+#[test]
+fn a_threads_switches_show_what_lever_says_is_in_force() {
+    use crate::agent::slash::Run;
+
+    let mut ctrl = connected_controller();
+    ctrl.handle_intent(AgentIntent::DrawerOpened);
+    ctrl.handle_event(offer_with_switches());
+    let resumed = |chosen: serde_json::Value| {
+        crate::agent::wire::parse_agent_event(&serde_json::json!({
+            "reply":"resumed","thread":"t-1","title":"One","model":"acme/large","effort":"high","switches":chosen,
+            "turns":[{"turn":1,"message":"Go","state":"done"}]
+        }))
+        .unwrap()
+    };
+    ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("t-1".into())));
+    ctrl.handle_event(resumed(serde_json::json!({"fast":true,"gone":true})));
+    ctrl.handle_event(offer_with_switches());
+    let gone = ("gone".to_owned(), true);
+    assert_eq!(
+        shown_switches(&ctrl),
+        [("fast".into(), true), ("deep".into(), false), gone.clone()]
+    );
+    let asked = ctrl.handle_intent(AgentIntent::Pick(Run::PickSwitch {
+        id: "deep".into(),
+        on: true,
+    }));
+    assert!(has_command(&asked, |cmd| matches!(
+        cmd,
+        AgentCommand::SetSwitch { thread, switch, on: true } if thread == "t-1" && switch == "deep"
+    )));
+    assert_eq!(
+        shown_switches(&ctrl),
+        [("fast".into(), true), ("deep".into(), false), gone]
+    );
+    for (message, expected) in [
+        (
+            serde_json::json!({"reply":"switches-set","thread":"t-1","switches":{"fast":true,"deep":true}}),
+            [true, true],
+        ),
+        (
+            serde_json::json!({"event":"thread-updated","thread":"t-1","switches":{"fast":false,"deep":true}}),
+            [false, true],
+        ),
+        (
+            serde_json::json!({"event":"thread-updated","thread":"t-1","effort":"low"}),
+            [false, true],
+        ),
+    ] {
+        ctrl.handle_event(crate::agent::wire::parse_agent_event(&message).unwrap());
+        assert_eq!(
+            shown_switches(&ctrl),
+            [("fast".into(), expected[0]), ("deep".into(), expected[1])]
+        );
+    }
+    let refusal = "This thread's Model does not offer the switch deep.";
+    ctrl.handle_event(AgentEvent::Error {
+        code: "invalid-switch".into(),
+        message: refusal.into(),
+        request: None,
+    });
+    assert_eq!(ctrl.state().error(), Some(refusal));
+}
+
+#[test]
+fn a_switch_that_is_on_stays_in_sight_and_can_go_off_when_no_offer_lists_it() {
+    use crate::agent::slash::Run;
+
+    let mut ctrl = connected_controller();
+    ctrl.handle_intent(AgentIntent::DrawerOpened);
+    ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("t-1".into())));
+    let resumed = serde_json::json!({
+        "reply":"resumed","thread":"t-1","title":"One","model":"acme/large","switches":{"fast":true,"deep":false},
+        "turns":[{"turn":1,"message":"Go","state":"done"}]
+    });
+    ctrl.handle_event(crate::agent::wire::parse_agent_event(&resumed).unwrap());
+    let on = [("fast".to_owned(), true)];
+    assert_eq!(shown_switches(&ctrl), on, "before the offer is read");
+    let AgentEvent::Offer(mut offer) = offer_with_switches() else {
+        unreachable!()
+    };
+    let hidden = offer.models.remove(1);
+    offer.models[1].switches.clone_from(&hidden.switches);
+    ctrl.handle_event(AgentEvent::Offer(offer));
+    assert_eq!(shown_switches(&ctrl), on, "with its Model hidden");
+    assert_eq!(ctrl.state().switches_on().collect::<Vec<_>>(), ["FAST"]);
+    let asked = ctrl.handle_intent(AgentIntent::Pick(Run::PickSwitch {
+        id: "fast".into(),
+        on: false,
+    }));
+    assert!(has_command(&asked, |cmd| matches!(
+        cmd,
+        AgentCommand::SetSwitch { thread, switch, on: false } if thread == "t-1" && switch == "fast"
+    )));
+    let set = serde_json::json!({"reply":"switches-set","thread":"t-1","switches":{"fast":false,"deep":false}});
+    ctrl.handle_event(crate::agent::wire::parse_agent_event(&set).unwrap());
+    assert!(shown_switches(&ctrl).is_empty());
+}
+
+#[test]
+fn a_drafts_default_switch_shows_and_can_go_off_while_what_its_model_has_is_unread() {
+    use crate::agent::slash::Run;
+
+    let AgentEvent::Offer(mut unread) = offer_with_switches() else {
+        unreachable!()
+    };
+    unread.models[1].switches = None;
+    let mut none = unread.clone();
+    none.models[1].switches = Some(Vec::new());
+    let on = [("fast".to_owned(), true)];
+    for (offer, expected) in [(None, &on[..]), (Some(unread), &on), (Some(none), &[])] {
+        let mut ctrl = connected_controller();
+        ctrl.handle_intent(AgentIntent::DrawerOpened);
+        ctrl.handle_intent(AgentIntent::Action(ThreadAction::New));
+        ctrl.handle_event(AgentEvent::Instances(crowbar_protocol::lever::InstancesSnapshot {
+            instances: vec![crate::agent::tests::harness_instance("work", "claude-code", "Work")],
+            new_thread: crowbar_protocol::lever::NewThreadStart {
+                instance: Some("work".into()),
+                model: Some("acme/large".into()),
+                switches: switches(&[("fast", true)]),
+                ..Default::default()
+            },
+            ..Default::default()
+        }));
+        if let Some(mut offer) = offer {
+            offer.instance = Some("work".into());
+            ctrl.handle_event(AgentEvent::Offer(offer));
+        }
+        assert_eq!(shown_switches(&ctrl), expected);
+        if expected.is_empty() {
+            continue;
+        }
+        ctrl.handle_intent(AgentIntent::Pick(Run::PickSwitch {
+            id: "fast".into(),
+            on: false,
+        }));
+        assert!(shown_switches(&ctrl).is_empty());
+        ctrl.handle_intent(AgentIntent::DraftChanged("Go".into()));
+        let sent = ctrl.handle_intent(AgentIntent::Enter);
+        let off = Some(switches(&[("fast", false)]));
+        assert!(
+            has_command(
+                &sent,
+                |cmd| matches!(cmd, AgentCommand::Send { switches: chosen, .. } if *chosen == off)
+            ),
+            "{sent:?}"
+        );
+    }
+}
+
 #[test]
 fn opening_the_picker_puts_the_header_menu_away() {
     let mut ctrl = connected_controller();
@@ -1121,6 +1340,7 @@ fn controller_scopes_catalog_fetches_to_active_thread_instance() {
             harness_name: Some("Inst B".into()),
             model: Some("b/model-1".into()),
             effort: None,
+            switches: Default::default(),
             mode: Some("ask-first".into()),
             working: false,
             session_instance: None,
@@ -1455,6 +1675,7 @@ fn inline_share_card_grants_before_answering_handles_alt_digits_and_surfaces_fai
         harness_name: None,
         model: None,
         effort: None,
+        switches: Default::default(),
         mode: Some("ask-first".into()),
         working: true,
         session_instance: None,
@@ -2086,6 +2307,7 @@ fn inline_visual_share_card_grants_exact_window_or_display_target() {
         harness_name: None,
         model: None,
         effort: None,
+        switches: Default::default(),
         mode: Some("ask-first".into()),
         working: true,
         session_instance: None,
@@ -2255,6 +2477,7 @@ fn a_window_cards_grant_holds_once_answered_and_is_revoked_when_its_answer_cross
         harness_name: None,
         model: None,
         effort: None,
+        switches: Default::default(),
         mode: Some("ask-first".into()),
         working: true,
         session_instance: None,
@@ -2561,6 +2784,7 @@ fn round2_revoke_while_busy_token_scoped_card_cleanup_and_off_workspace_refusal(
         harness_name: None,
         model: None,
         effort: None,
+        switches: Default::default(),
         mode: Some("ask-first".into()),
         working: false,
         session_instance: None,
@@ -3566,6 +3790,7 @@ fn global_stop_from_mark_or_key_stops_hands_interrupts_lever_preserves_shares_an
         }],
         model: None,
         effort: None,
+        switches: Default::default(),
         mode: None,
     }));
     let _ = ctrl.handle_intent(AgentIntent::SharesState {
@@ -3776,6 +4001,7 @@ fn a_send_stopped_before_lever_frees_the_composer_and_revokes_only_its_own_grant
         turns: Vec::new(),
         model: None,
         effort: None,
+        switches: Default::default(),
         mode: None,
     }));
     let _ = ctrl.handle_intent(AgentIntent::DesktopSnapshot {
@@ -4016,6 +4242,7 @@ fn the_threads_root_allowance_control_acts_on_the_thread_in_front() {
         harness_name: None,
         model: None,
         effort: None,
+        switches: Default::default(),
         mode: None,
         working: false,
         session_instance: None,
@@ -4422,6 +4649,7 @@ fn instances_update_invalidates_cached_offers_when_models_config_changes() {
             provider_name: None,
             starred: false,
             added: false,
+            switches: Default::default(),
         }],
         modes: vec![],
         default_model: None,
@@ -4933,6 +5161,7 @@ fn disabling_pending_instance_and_pinning_another_harness_do_not_leak_model_or_e
             instance: Some("a".into()),
             model: None,
             effort: None,
+            switches: Default::default(),
             mode: None,
         },
         last_pick: LastPick {
@@ -5100,6 +5329,7 @@ fn disabling_pinned_harness_clears_its_pinned_model_and_launch_edits_evict_offer
             instance: Some("a".into()),
             model: Some("a/pinned".into()),
             effort: Some("high".into()),
+            switches: Default::default(),
             mode: None,
         },
         last_pick: Default::default(),
@@ -5117,6 +5347,7 @@ fn disabling_pinned_harness_clears_its_pinned_model_and_launch_edits_evict_offer
             instance: Some("a".into()),
             model: Some("a/pinned".into()),
             effort: Some("high".into()),
+            switches: Default::default(),
             mode: None,
         },
         last_pick: Default::default(),
@@ -5137,6 +5368,7 @@ fn disabling_pinned_harness_clears_its_pinned_model_and_launch_edits_evict_offer
             provider_name: None,
             starred: false,
             added: false,
+            switches: Default::default(),
         }],
         modes: vec![],
         default_model: None,
@@ -5180,6 +5412,7 @@ fn answering_structured_question_emits_answer_question_command() {
         harness_name: None,
         model: None,
         effort: None,
+        switches: Default::default(),
         mode: None,
         working: true,
         session_instance: None,
@@ -5297,6 +5530,7 @@ fn pending_question_docks_over_composer_stashes_draft_steps_and_submits() {
         harness_name: None,
         model: None,
         effort: None,
+        switches: Default::default(),
         mode: None,
         working: true,
         session_instance: None,
@@ -5592,6 +5826,7 @@ fn waiting_permission_and_share_requests_dock_in_pending_ask_queue_without_hijac
         harness_name: None,
         model: None,
         effort: None,
+        switches: Default::default(),
         mode: None,
         working: true,
         session_instance: None,
@@ -5851,6 +6086,7 @@ fn custom_question_answer_clears_composer_and_does_not_leak_when_no_prior_draft(
             harness_name: None,
             model: None,
             effort: None,
+            switches: Default::default(),
             mode: None,
             working: true,
             session_instance: None,
@@ -6053,6 +6289,7 @@ fn multi_question_progress_persists_across_drawer_close_and_thread_list() {
         harness_name: None,
         model: None,
         effort: None,
+        switches: Default::default(),
         mode: None,
         working: true,
         session_instance: None,
@@ -6200,6 +6437,7 @@ fn controller_with_two_threads() -> AgentController {
         harness_name: None,
         model: None,
         effort: None,
+        switches: Default::default(),
         mode: None,
         working: false,
         session_instance: None,
@@ -6364,6 +6602,7 @@ fn controller_with_a_draft_behind() -> AgentController {
         harness_name: None,
         model: None,
         effort: None,
+        switches: Default::default(),
         mode: None,
         working: false,
         session_instance: None,
@@ -6576,6 +6815,7 @@ fn the_thread_the_drawer_shows_is_seen_once_and_one_marked_unread_stays_so_while
         harness_name: None,
         model: None,
         effort: None,
+        switches: Default::default(),
         mode: None,
         working: false,
         session_instance: None,
@@ -6634,6 +6874,7 @@ fn lever_is_told_again_that_a_thread_was_looked_at_after_a_lost_connection() {
         harness_name: None,
         model: None,
         effort: None,
+        switches: Default::default(),
         mode: None,
         working: false,
         session_instance: None,
@@ -6743,6 +6984,7 @@ fn a_thread_that_could_not_be_opened_is_not_looked_at() {
         harness_name: None,
         model: None,
         effort: None,
+        switches: Default::default(),
         mode: None,
         working: false,
         session_instance: None,
@@ -6830,6 +7072,7 @@ fn staged_quotes_compose_markdown_send_without_composer_text_and_survive_thread_
             harness_name: None,
             model: None,
             effort: None,
+            switches: Default::default(),
             mode: None,
             working: false,
             session_instance: None,
@@ -6918,6 +7161,7 @@ fn unsent_new_threads_appear_as_draft_when_typed_vanish_when_empty_and_support_m
         harness_name: None,
         model: None,
         effort: None,
+        switches: Default::default(),
         mode: None,
         working: false,
         session_instance: None,
@@ -7168,6 +7412,7 @@ fn new_and_open_draft_are_ignored_while_a_send_is_in_flight() {
         harness_name: None,
         model: None,
         effort: None,
+        switches: Default::default(),
         mode: None,
         working: false,
         session_instance: None,
@@ -7401,6 +7646,7 @@ fn global_quote_to_new_thread_creates_sticky_draft_composes_attribution_and_send
         harness_name: None,
         model: None,
         effort: None,
+        switches: Default::default(),
         mode: None,
         working: false,
         session_instance: None,
@@ -7723,6 +7969,7 @@ fn composer_attachments_persist_per_thread_and_unsent_draft_reconcile_on_send_an
         harness_name: None,
         model: None,
         effort: None,
+        switches: Default::default(),
         mode: None,
         working: false,
         session_instance: None,
@@ -8132,6 +8379,7 @@ fn unusable_instance_skips_fetch_syncs_placeholder_blocks_send_and_allows_model_
         harness_name: Some("Claude Work".into()),
         model: Some("claude-opus-4-7".into()),
         effort: None,
+        switches: Default::default(),
         mode: Some("ask-first".into()),
         working: false,
         pending_move: None,
@@ -8291,6 +8539,7 @@ fn new_thread_sent_sets_session_instance_so_cancel_move_works() {
         mode: Some("ask-first".into()),
         model: Some("claude-sonnet-4-6".into()),
         effort: None,
+        switches: Default::default(),
         pending_move: Some(Some(PendingMoveWire {
             from_instance: "opencode".into(),
             from_harness_name: "OpenCode".into(),
@@ -8379,6 +8628,7 @@ fn ambiguous_slash_model_refuses_on_enter_until_user_navigates_menu() {
         provider_name: Some("Acme".into()),
         starred: false,
         added: false,
+        switches: Default::default(),
     };
     let gemini_pro = ModelInfo {
         id: "gemini-pro".into(),
@@ -8387,6 +8637,7 @@ fn ambiguous_slash_model_refuses_on_enter_until_user_navigates_menu() {
         provider_name: Some("Acme".into()),
         starred: false,
         added: false,
+        switches: Default::default(),
     };
     let gemini_exact = ModelInfo {
         id: "gemini".into(),
@@ -8395,6 +8646,7 @@ fn ambiguous_slash_model_refuses_on_enter_until_user_navigates_menu() {
         provider_name: Some("Acme".into()),
         starred: false,
         added: false,
+        switches: Default::default(),
     };
     let _ = ctrl.handle_event(AgentEvent::Offer(Offer {
         instance: Some("opencode".into()),
@@ -8540,6 +8792,7 @@ fn target_instance_change_clears_cached_commands_and_stale_move_event_keeps_sess
         mode: Some("ask-first".into()),
         model: Some("a/m1".into()),
         effort: None,
+        switches: Default::default(),
         pending_move: None,
         moves: Vec::new(),
         working: false,
@@ -8582,6 +8835,7 @@ fn target_instance_change_clears_cached_commands_and_stale_move_event_keeps_sess
         mode: Some("ask-first".into()),
         model: Some("claude-sonnet-4-6".into()),
         effort: None,
+        switches: Default::default(),
         pending_move: Some(Some(PendingMoveWire {
             from_instance: "opencode".into(),
             from_harness_name: "OpenCode".into(),
@@ -8640,6 +8894,7 @@ fn target_instance_change_clears_cached_commands_and_stale_move_event_keeps_sess
         mode: Some("ask-first".into()),
         model: Some("a/m1".into()),
         effort: None,
+        switches: Default::default(),
         pending_move: Some(None),
     });
     let fetch_back = ctrl.handle_intent(AgentIntent::DraftChanged("/".into()));
@@ -8764,6 +9019,7 @@ fn a_removed_quote_is_no_longer_offered_back_once_another_thread_has_been_in_fro
             harness_name: None,
             model: None,
             effort: None,
+            switches: Default::default(),
             mode: None,
             working: false,
             session_instance: None,

@@ -4137,6 +4137,7 @@ mod tests {
             provider_name: Some("Acme".into()),
             starred: false,
             added: false,
+            switches: Default::default(),
         });
         state.push_mode_for_test(ModeInfo {
             id: "ask-first".into(),
