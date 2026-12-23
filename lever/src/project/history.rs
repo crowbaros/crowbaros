@@ -23,7 +23,6 @@ const MAX_PATH_BYTES: usize = 2 * 1024 * 1024;
 const MAX_FILE: usize = 16 * 1024 * 1024;
 const MAX_READ: usize = 96 * 1024 * 1024;
 const MAX_HASHED: usize = 48 * 1024 * 1024;
-const HASH_TIME: Duration = Duration::from_millis(125);
 const MAX_TEXT_FILE: usize = 512 * 1024;
 const MAX_TEXT: usize = 20 * 1024 * 1024;
 const MAX_CHANGES: usize = 128;
@@ -31,8 +30,18 @@ const MAX_CHANGE_PATHS: usize = 64 * 1024;
 const MAX_DIFF: usize = 64 * 1024;
 const MAX_DIFFS: usize = 256 * 1024;
 const MAX_DIFF_LINES: usize = 16_384;
-const CAPTURE_TIME: Duration = Duration::from_millis(500);
-const COMPARE_TIME: Duration = Duration::from_millis(250);
+pub(crate) const TIME_LIMITS: TimeLimits = TimeLimits {
+    capture: Duration::from_millis(500),
+    hash: Duration::from_millis(125),
+    compare: Duration::from_millis(250),
+};
+
+#[derive(Clone, Copy)]
+pub(crate) struct TimeLimits {
+    capture: Duration,
+    hash: Duration,
+    compare: Duration,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Scope {
@@ -100,7 +109,7 @@ struct Scan<'a> {
     paths: usize,
     read: usize,
     hashed: usize,
-    hash_time: Duration,
+    hash_left: Duration,
     text: usize,
     deadline: Instant,
 }
@@ -133,8 +142,8 @@ impl Scope {
     }
 }
 
-pub(crate) fn capture(scope: &Scope, registered: &[String]) -> Snapshot {
-    let deadline = Instant::now() + CAPTURE_TIME;
+pub(crate) fn capture(scope: &Scope, registered: &[String], limits: TimeLimits) -> Snapshot {
+    let deadline = Instant::now() + limits.capture;
     let ancestors = std::env::home_dir()
         .and_then(|home| Folder::for_match(&scope.cwd, &home))
         .unwrap_or_default();
@@ -158,7 +167,7 @@ pub(crate) fn capture(scope: &Scope, registered: &[String]) -> Snapshot {
         paths: 0,
         read: 0,
         hashed: 0,
-        hash_time: Duration::ZERO,
+        hash_left: limits.hash,
         text: 0,
         deadline,
     };
@@ -364,7 +373,7 @@ impl Scan<'_> {
             tail = None;
         }
         let start = Instant::now();
-        if len > MAX_HASHED - self.hashed || self.hash_time >= HASH_TIME {
+        if len > MAX_HASHED - self.hashed || self.hash_left.is_zero() {
             return Err(unavailable());
         }
         self.hashed += len;
@@ -377,8 +386,8 @@ impl Scan<'_> {
         let mut remaining = len - bytes.len();
         self.read += remaining;
         while remaining > 0 {
-            if Instant::now() >= self.deadline || self.hash_time + start.elapsed() >= HASH_TIME {
-                self.hash_time = HASH_TIME;
+            if Instant::now() >= self.deadline || start.elapsed() >= self.hash_left {
+                self.hash_left = Duration::ZERO;
                 return Err(unavailable());
             }
             let carry = tail.unwrap_or_default();
@@ -395,7 +404,7 @@ impl Scan<'_> {
             }
             remaining -= size;
         }
-        self.hash_time += start.elapsed();
+        self.hash_left = self.hash_left.saturating_sub(start.elapsed());
         let digest = hash.finalize().into();
         Ok(if tail == Some(0) {
             Contents::Digest(digest)
@@ -405,8 +414,8 @@ impl Scan<'_> {
     }
 }
 
-pub(crate) fn compare(before: Snapshot, after: Snapshot) -> Comparison {
-    let deadline = Instant::now() + COMPARE_TIME;
+pub(crate) fn compare(before: Snapshot, after: Snapshot, limits: TimeLimits) -> Comparison {
+    let deadline = Instant::now() + limits.compare;
     let mut result = Comparison {
         ancestors: after.ancestors,
         incomplete: before.incomplete || after.incomplete || before.stopped || after.stopped,

@@ -5,6 +5,12 @@ use std::fs;
 use std::os::unix::fs::symlink;
 use std::os::unix::net::UnixListener;
 
+const UNHURRIED: TimeLimits = TimeLimits {
+    capture: Duration::from_secs(3600),
+    hash: Duration::from_secs(3600),
+    compare: Duration::from_secs(3600),
+};
+
 struct Project {
     outer: PathBuf,
     root: PathBuf,
@@ -16,6 +22,14 @@ fn folder(path: &Path) -> Folder {
         path: path.to_str().unwrap().to_owned(),
         identity: DirectoryIdentity::from(&path.metadata().unwrap()).0,
     }
+}
+
+fn capture(scope: &Scope, registered: &[String]) -> Snapshot {
+    super::capture(scope, registered, UNHURRIED)
+}
+
+fn compare(before: Snapshot, after: Snapshot) -> Comparison {
+    super::compare(before, after, UNHURRIED)
 }
 
 impl Project {
@@ -190,9 +204,9 @@ fn a_full_text_budget_does_not_turn_watcher_activity_into_a_change() {
             paths: 0,
             read: 0,
             hashed: 0,
-            hash_time: Duration::ZERO,
+            hash_left: UNHURRIED.hash,
             text: MAX_TEXT,
-            deadline: Instant::now() + CAPTURE_TIME,
+            deadline: Instant::now() + UNHURRIED.capture,
         };
         scan.folder(&p.root, &p.scope.folders[0]).unwrap();
         assert_eq!(scan.read, state.len());
@@ -436,6 +450,49 @@ fn streamed_files_distinguish_binary_data_after_a_text_header_from_split_unicode
 }
 
 #[test]
+fn hashing_that_runs_out_of_time_leaves_large_files_out_and_still_reports_text_edits() {
+    let p = Project::new();
+    p.write("large", vec![b'x'; MAX_TEXT_FILE + 1]);
+    p.write("other", vec![b'x'; MAX_TEXT_FILE + 1]);
+    for hash in [Duration::ZERO, Duration::from_nanos(1)] {
+        p.write("page", "first\n");
+        let before = p.capture();
+        assert!(!before.incomplete);
+        p.write("page", "second\n");
+        let after = super::capture(&p.scope, &[], TimeLimits { hash, ..UNHURRIED });
+        assert!(after.incomplete && !after.stopped);
+        assert_eq!(after.skipped, ["large", "other"].map(PathBuf::from).into());
+        let result = compare(before, after);
+        assert!(result.incomplete);
+        assert_eq!(result.files.len(), 1);
+        assert_eq!(result.files[0].0.path, "page");
+        assert_eq!(result.files[0].1.as_deref(), Some("@@ -1 +1 @@\n-first\n+second\n"));
+    }
+}
+
+#[test]
+fn a_capture_that_runs_out_of_time_is_incomplete_and_reports_no_deletion() {
+    let p = Project::new();
+    p.write("page", "text");
+    let before = p.capture();
+    let capture = Duration::ZERO;
+    let after = super::capture(&p.scope, &[], TimeLimits { capture, ..UNHURRIED });
+    assert!(after.stopped && after.files.is_empty());
+    let result = compare(before, after);
+    assert!(result.incomplete && result.files.is_empty());
+}
+
+#[test]
+fn a_comparison_that_runs_out_of_time_is_incomplete() {
+    let p = Project::new();
+    let before = p.capture();
+    p.write("page", "text");
+    let compare = Duration::ZERO;
+    let result = super::compare(before, p.capture(), TimeLimits { compare, ..UNHURRIED });
+    assert!(result.incomplete && result.files.is_empty());
+}
+
+#[test]
 fn the_diff_budget_counts_each_line_once_for_all_line_endings() {
     for ending in ["\r\n", "\n", "\r"] {
         let text = ending.repeat(MAX_DIFF_LINES);
@@ -444,7 +501,7 @@ fn the_diff_budget_counts_each_line_once_for_all_line_endings() {
                 None,
                 Some(&Contents::Text(body)),
                 MAX_DIFF,
-                Instant::now() + COMPARE_TIME,
+                Instant::now() + UNHURRIED.compare,
             )
         };
         assert!(diff(text.clone()).is_some(), "{ending:?}");
