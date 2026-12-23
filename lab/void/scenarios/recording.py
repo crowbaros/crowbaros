@@ -376,7 +376,7 @@ def clip(session, seconds):
                 "drawbox=c=white:t=fill:enable='lt(mod(t,1),0.1)'\" -f lavfi -i "
                 "\"aevalsrc='if(lt(mod(t,1),0.1),0.5*sin(2*PI*1000*t),0)':s=48000\" "
                 f"-t {seconds} -c:v libx264 -preset ultrafast -c:a pcm_s16le {CLIP}; chmod 644 {CLIP}", timeout=600)
-    session.run("ffmpeg -v error -y -f lavfi -i 'sine=2500:r=48000,volume=2' -t 60 -ac 2 /tmp/recording-tone.wav; "
+    session.run("ffmpeg -v error -y -f lavfi -i 'sine=2500:r=48000,volume=2' -t 300 -ac 2 /tmp/recording-tone.wav; "
                 'chmod 644 /tmp/recording-tone.wav')
     # Unlinked at first, so that the tone is never heard from the speakers.
     person_runs(session, "pw-play -P '{ node.name=recording-tone node.autoconnect=false }' /tmp/recording-tone.wav")
