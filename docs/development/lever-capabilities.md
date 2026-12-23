@@ -184,7 +184,7 @@ Providers.
     **Model**, **prompt**, every **`reference_images`** path and the
     **output path**.
   - In `full-access` mode, the call runs without prompting.
-  - In read-only, review, Side and `plan` threads, Lever refuses
+  - In read-only, review and `plan` threads, Lever refuses
     `generate_image` unconditionally before reading files or making network
     calls.
 - **C14. Explicit disclosure for direct person calls.** When the person

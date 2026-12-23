@@ -1,7 +1,8 @@
 use super::Service;
 use super::decode::MainCaller;
 use super::instances::{ProjectScope, ScopeCheck, ScopeStart, VerifiedScope};
-use super::wire::{RequestOutcome, error_outcome};
+use super::wire::{ReplyFrame, RequestOutcome, error_outcome, thread_receipt};
+use crate::harness::Harness;
 use crate::project::FolderFingerprint;
 use crate::store::{QueuedFolder, ThreadMeta};
 use crate::wayland::AllowanceCheck;
@@ -27,6 +28,27 @@ pub(super) fn stale() -> RequestOutcome {
     )
 }
 
+fn uncovered() -> RequestOutcome {
+    error_outcome(
+        ErrorCode::Refused,
+        "Fulcrum could not confirm that this thread covers the destination’s root and share allowances.",
+    )
+}
+
+pub(super) fn parent_unavailable() -> RequestOutcome {
+    error_outcome(
+        ErrorCode::Working,
+        "The parent can’t take a message right now. The message was not sent. Check the parent and try again.",
+    )
+}
+
+pub(super) fn parent_stopped() -> RequestOutcome {
+    error_outcome(
+        ErrorCode::Refused,
+        "The person stopped the parent. It takes no messages until they write there. The message was not sent.",
+    )
+}
+
 pub(super) fn checking_instances() -> RequestOutcome {
     error_outcome(
         ErrorCode::Working,
@@ -49,10 +71,15 @@ pub(super) enum InstanceReadiness {
 
 pub(super) enum PermissionError {
     Unavailable,
+    AskPerson,
     Other(RequestOutcome),
 }
 
 pub(super) fn live_mode(service: &Service, thread: &str, meta: &ThreadMeta) -> bool {
+    live_session(service, thread, meta) && !service.thread_harness(thread).is_some_and(Harness::is_planning)
+}
+
+pub(super) fn live_session(service: &Service, thread: &str, meta: &ThreadMeta) -> bool {
     let Some(harness) = service.thread_harness(thread) else {
         return meta.working_turn.is_none();
     };
@@ -73,7 +100,6 @@ pub(super) fn live_mode(service: &Service, thread: &str, meta: &ThreadMeta) -> b
         && !service.session_disputed(instance, sid)
         && !service.session_owned_or_loading_elsewhere(instance, thread, sid)
         && service.task_session_available(instance, thread, sid)
-        && !harness.is_planning()
 }
 
 pub(super) fn writable_turn(service: &Service, thread: &str, turn: u64) -> Option<String> {
@@ -116,6 +142,8 @@ pub(super) struct ThreadPermit {
     pub(super) target: String,
     pub(super) link: String,
     pub(super) scope: ProjectScope,
+    pub(super) asks: bool,
+    pub(super) uncovered: bool,
     pub(super) instance: HarnessInstanceConfig,
     pub(super) alias: Option<String>,
     pub(super) send: bool,
@@ -170,9 +198,67 @@ impl ThreadPermit {
         })
     }
 
+    pub(super) fn to_parent(&self) -> bool {
+        self.scope.project.is_none()
+    }
+
+    pub(super) fn waits_for_parent(&self) -> bool {
+        self.to_parent() && self.caller.queued()
+    }
+
+    pub(super) fn side_to_tell(&self, service: &Service) -> Option<(String, u64)> {
+        let (side, turn) = (&self.owner, self.caller.turn);
+        let told = self.waits_for_parent()
+            && !service.recorded().being_deleted(side)
+            && matches!(service.recorded().turn_state(side, turn), Ok(Some(_)));
+        told.then(|| (side.clone(), turn))
+    }
+
+    fn caller_current(&self, service: &Service) -> bool {
+        if self.to_parent() {
+            self.caller.reaches_parent(service, &self.owner, &self.target)
+        } else {
+            self.caller.action_mode(service, &self.owner).as_ref() == Some(&self.mode)
+        }
+    }
+
+    fn not_covered(&mut self) -> PermissionError {
+        if self.to_parent() {
+            self.uncovered = true;
+            PermissionError::AskPerson
+        } else {
+            PermissionError::Other(uncovered())
+        }
+    }
+
+    pub(super) fn bind_queue(&mut self, service: &Service) -> bool {
+        let parent = self.to_parent().then_some(self.target.as_str());
+        self.caller.bind_queue(service, &self.owner, parent)
+    }
+
+    pub(super) fn folder(&self, service: &Service) -> Option<FolderFingerprint> {
+        let checked = FolderFingerprint::checked(&self.verified.as_ref()?.destination);
+        let in_project = !self.to_parent()
+            || service
+                .recorded()
+                .stored_project(&self.target, &self.scope.destination)
+                .is_ok_and(|project| project.is_some());
+        in_project.then_some(checked)
+    }
+
+    pub(super) fn receipt(&self, reply: &ReplyFrame) -> ReplyFrame {
+        let queued = if self.to_parent() {
+            "It reaches the parent when its current turn ends. It is dropped if the person stops this Side or the parent, or Lever restarts first. If it can’t be delivered for another reason, a note in this Side says so."
+        } else {
+            "Lever drops this message if the calling turn ends before delivery."
+        };
+        thread_receipt(reply, &self.link, queued)
+    }
+
     pub(super) fn can_report(&self, service: &Service) -> bool {
-        self.caller.action_mode(service, &self.owner).as_ref() == Some(&self.mode)
-            && service.project_scope(&self.owner, &self.target).as_ref() == Some(&self.scope)
+        self.caller_current(service)
+            && (self.waits_for_parent()
+                || service.project_scope(&self.owner, &self.target).as_ref() == Some(&self.scope))
             && self
                 .verified
                 .as_ref()
@@ -182,7 +268,7 @@ impl ThreadPermit {
     pub(super) fn base_current(&self, service: &Service) -> bool {
         let record = service.recorded();
         self.can_report(service)
-            && service.review_settings_current(self.scope.revision)
+            && (self.waits_for_parent() || service.review_settings_current(self.scope.revision))
             && service.instance_config(&self.instance.id) == Some(&self.instance)
             && !record.being_deleted(&self.target)
             && !record.stop_pending(Some(&self.target))
@@ -190,9 +276,10 @@ impl ThreadPermit {
             && service.review_slot(&self.target).is_none()
             && !service.session_change_pending(&self.target)
             && service.pending_share_alias(&self.target) == self.alias
-            && service
-                .delegation_settings()
-                .is_some_and(|settings| !settings.disabled.contains(&self.instance.id))
+            && (self.to_parent()
+                || service
+                    .delegation_settings()
+                    .is_some_and(|settings| !settings.disabled.contains(&self.instance.id)))
             && (!self.send || service.allows_machine_turns(&self.target))
     }
 
@@ -250,19 +337,26 @@ impl ThreadPermit {
         meta: &ThreadMeta,
         queued: &crate::store::QueuedRecord,
     ) -> bool {
-        let Some(scope) = &self.verified else {
+        if self.verified.is_none() {
             return false;
+        }
+        let folder = self.folder(service);
+        let same_folder = match (service.recorded().queued_folder(&queued.id), &folder) {
+            (Ok(None), None) => true,
+            (Ok(Some(QueuedFolder::Checked(saved))), Some(folder)) => saved.matches(folder),
+            _ => false,
         };
-        let folder = FolderFingerprint::checked(&scope.destination);
-        matches!(service.recorded().queued_folder(&queued.id), Ok(Some(QueuedFolder::Checked(saved))) if saved.matches(&folder))
+        same_folder
             && (!crate::factory::describe(self.instance.kind).models_follow_cwd
-                || service.automatic_folder_matches(
-                    &self.target,
-                    &self.instance.id,
-                    &meta.cwd,
-                    folder,
-                    Some(folder.saved()),
-                ))
+                || folder.is_none_or(|folder| {
+                    service.automatic_folder_matches(
+                        &self.target,
+                        &self.instance.id,
+                        &meta.cwd,
+                        folder,
+                        Some(folder.saved()),
+                    )
+                }))
             && self.accepts_target(service, meta)
             && self.session == meta.harness_session_id
             && self.model == meta.model
@@ -283,6 +377,9 @@ impl ThreadPermit {
     }
 
     pub(super) fn accepts_target(&self, service: &Service, meta: &ThreadMeta) -> bool {
+        if self.to_parent() && !within(&self.mode, &service.access_now(&self.target, &meta.mode)) {
+            return false;
+        }
         self.session
             .as_ref()
             .is_none_or(|session| meta.harness_session_id.as_ref() == Some(session))
@@ -304,7 +401,11 @@ impl ThreadPermit {
                 .effort
                 .as_ref()
                 .is_none_or(|effort| meta.effort.as_ref() == Some(effort))
-            && live_mode(service, &self.target, meta)
+            && if self.to_parent() {
+                live_session(service, &self.target, meta)
+            } else {
+                live_mode(service, &self.target, meta)
+            }
             && service.thread_harness(&self.target).is_none_or(|harness| {
                 harness.session_for_thread(&self.target).is_none_or(|session| {
                     self.expected_model()
@@ -454,7 +555,7 @@ impl PermissionCheck {
         let verified = result.as_ref().ok_or(PermissionError::Unavailable)?;
         if permit.verified.as_ref().is_some_and(|initial| initial != verified)
             || !verified.matches(service, &permit.owner, &permit.target, &permit.scope)
-            || !verified.permits(&permit.instance.id)
+            || !permit.to_parent() && !verified.permits(&permit.instance.id)
         {
             return Poll::Ready(Err(PermissionError::Unavailable));
         }
@@ -462,32 +563,35 @@ impl PermissionCheck {
         if !permit.base_current(service) {
             return Poll::Ready(Err(PermissionError::Other(stale())));
         }
-        let denied = || {
-            PermissionError::Other(error_outcome(
-                ErrorCode::Refused,
-                "Fulcrum could not confirm that this thread covers the destination’s root and share allowances.",
-            ))
-        };
+        if permit.asks && (!permit.to_parent() || permit.uncovered || permit.caller.queued()) {
+            return self.finish(service, permit);
+        }
         let Some(check) = &self.allowances else {
             match self.check_readiness(service, permit) {
                 Poll::Pending => return Poll::Pending,
                 Poll::Ready(Ok(())) => {}
                 Poll::Ready(Err(err)) => return Poll::Ready(Err(PermissionError::Other(err))),
             }
-            self.allowances = Some(
-                service
-                    .check_thread_allowances(&permit.owner, &permit.target)
-                    .ok_or_else(denied)?,
-            );
+            self.allowances = match service.check_thread_allowances(&permit.owner, &permit.target) {
+                None => return Poll::Ready(Err(permit.not_covered())),
+                check => check,
+            };
             return Poll::Pending;
         };
         let allowed = std::task::ready!(service.poll_thread_allowances(check));
         self.allowances = None;
         if !allowed {
-            return Poll::Ready(Err(denied()));
+            return Poll::Ready(Err(permit.not_covered()));
         }
+        self.finish(service, permit)
+    }
+
+    fn finish(&mut self, service: &mut Service, permit: &ThreadPermit) -> Poll<Result<(), PermissionError>> {
         if !permit.base_current(service) {
             return Poll::Ready(Err(PermissionError::Other(stale())));
+        }
+        if permit.to_parent() && !permit.asks && permit.caller.asks_before_parent(service, &permit.owner) {
+            return Poll::Ready(Err(PermissionError::AskPerson));
         }
         match self.check_readiness(service, permit) {
             Poll::Pending => return Poll::Pending,
@@ -498,7 +602,7 @@ impl PermissionCheck {
             && !permit.instance.sensitive_env.is_empty()
             && service.resolve_harness_config(&permit.instance.id).is_err()
         {
-            return Poll::Ready(Err(denied()));
+            return Poll::Ready(Err(PermissionError::Other(uncovered())));
         }
         Poll::Ready(Ok(()))
     }

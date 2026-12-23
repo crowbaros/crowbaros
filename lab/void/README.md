@@ -566,7 +566,7 @@ Inspect the 48 numbered captures in order, 8 to a group:
    `unchanged`.
 3. `removed` and `text-only` show **Quote** off, with the focus outline at
    full strength and the reason under the picture: the larger picture is no
-   longer kept, or the message box of a Side takes text only.
+   longer kept, or the message box takes text only, as in a Side saved with read-only access.
 4. `pane` opens a subagent's picture. `pane-staged` shows it in the thread's
    message box. The pane closes at 360 px and stays open when wide.
 
@@ -721,11 +721,11 @@ keystroke after each switch and the space around Back and Stop.
 | --- | --- | --- |
 | `/side`, `/btw Why`, clear and go Back, then drag across a link and choose **Ask in Side** | 01 | The empty questions left no thread. Only the selected passage is staged in Side. |
 | Type a question, send it, then select part of the answer and choose **Add to conversation** | 02–03 | Side identifies a native copy. The quote and the answer each show the linked thread’s title and status. The parent’s draft and the new quote are together, still unsent. |
-| Start work on the parent, ask two more questions with **Side**, go Back and switch between them | 04 | The narrow drawer has Back. Each Side reports a handoff of recent parent text. |
+| Start work on the parent, ask two more questions with **Side**, go Back and switch between them | 04 | The narrow drawer has Back. Each Side shows the parent’s access, the shared folder and a handoff of recent parent text. |
 | Widen with Ctrl+Alt+Left | 05–06 | Parent and Side have separate Stop controls. When the list fits too, attached questions stay under the parent. |
 | Choose **Make independent**, confirm, stop the parent, then stop the independent thread separately | 07 | The confirmation explains which work continues. Check the saved states in `results.json`. |
 | Restart the shell, reopen parent details and search for `wait` | 08–09 | Both attached questions survive. The person can also find the promoted thread in search. |
-| Ask in Side when the adapter reports write access | 10 | The failed start is visible. The script verifies that the adapter received neither the question nor its handoff. |
+| Ask in Side when the adapter reports access it was not given | 10 | The failed start is visible. The script verifies that the adapter received neither the question nor its handoff. |
 
 ### Review a thread link
 

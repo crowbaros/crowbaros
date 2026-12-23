@@ -18,7 +18,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 pub(super) const RESTRICTED: &str =
-    "Image generation requires a live, writable turn outside plan, review and Side threads.";
+    "Image generation requires a live, writable turn outside Plan, read-only and review threads.";
 const CHANGED: &str = "The session, access, project, Provider or Model changed. Request image generation again.";
 const UNVERIFIED: &str =
     "Lever could not verify the image generation limits for this project. Check Projects in Lever Settings.";

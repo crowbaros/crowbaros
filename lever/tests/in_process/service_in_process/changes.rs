@@ -728,3 +728,74 @@ fn unreadable_history_completes_the_specific_request_as_unavailable() {
     );
     h.svc.shutdown(&mut h.log).unwrap();
 }
+
+#[test]
+fn files_a_side_changed_while_its_parent_worked_are_counted_whichever_finishes_first() {
+    for parent_first in [false, true] {
+        let mut h = ProjectTurn::start();
+        h.wait_for_prompt(1);
+        h.finish(1, TurnOutcome::Done);
+        let parent = h.thread.clone();
+        let sent = h.person(json!({"op":"send","thread":parent,"text":"Keep writing"}));
+        assert_eq!(sent["turn"], 2, "{sent}");
+        h.wait_for_prompt(2);
+        let source = h.person(json!({"op":"resume","thread":parent}));
+        let project = h.person(json!({"op":"list"}))["threads"][0]["project"].clone();
+        let asked = h.person(json!({"op":"ask-side","draft_key":format!("{:032x}", 1),"text":"Fix the title","source":{
+            "thread":parent,"cwd":source["cwd"],"project":project,"instance":source["instance"],"model":"","effort":""}}));
+        assert_eq!(asked["reply"], "sent", "{asked}");
+        let side = asked["thread"].as_str().unwrap().to_owned();
+        drive_init_and_session(&mut h.svc, &h.handle, &mut h.log, &side, "aside", "ask-first");
+        h.thread.clone_from(&side);
+        h.wait_for_prompt(1);
+        fs::write(h.root.0.join("chapter"), "both wrote this\n").unwrap();
+        fs::write(h.root.0.join("title"), "so did either\n").unwrap();
+        let order = if parent_first {
+            [(&parent, 2), (&side, 1)]
+        } else {
+            [(&side, 1), (&parent, 2)]
+        };
+        let mut seen = Vec::new();
+        for (at, (thread, turn)) in order.into_iter().enumerate() {
+            if at == 1 {
+                fs::write(h.root.0.join(format!("last-{turn}")), "alone\n").unwrap();
+            }
+            h.handle.push_event(HarnessEvent::PromptFinished {
+                thread_id: thread.clone(),
+                turn,
+                outcome: TurnOutcome::Done,
+            });
+            let deadline = Instant::now() + Duration::from_secs(3);
+            let mut effects = h.svc.on_harness_readable(&mut h.log);
+            loop {
+                let events = effects.broadcasts.into_iter().map(|b| b.message.clone());
+                seen.extend(events.filter(|event| event["event"] == "turn-changes"));
+                if seen
+                    .iter()
+                    .any(|event| event["thread"] == *thread && event["turn"] == turn)
+                {
+                    break;
+                }
+                assert!(Instant::now() < deadline, "missing changes for {thread}");
+                std::thread::sleep(Duration::from_millis(1));
+                effects = h.svc.on_wake(&mut h.log);
+            }
+        }
+        let last = seen.iter().rfind(|event| event["thread"] == side).unwrap();
+        let files = if parent_first { 3 } else { 2 };
+        assert_eq!(
+            last["changes"],
+            json!({"files":files,"incomplete":false,"with_parent":2}),
+            "{parent_first} {seen:?}"
+        );
+        let saved = h.person(json!({"op":"resume","thread":side}));
+        assert_eq!(saved["turns"][0]["changes"], last["changes"]);
+        assert!(
+            seen.iter()
+                .filter(|event| event["thread"] == parent)
+                .all(|event| event["changes"].get("with_parent").is_none())
+        );
+        let earlier = h.person(json!({"op":"resume","thread":parent}));
+        assert!(earlier["turns"][0]["changes"].get("with_parent").is_none());
+    }
+}

@@ -557,7 +557,7 @@ mod tests {
                 "event": "threads",
                 "threads": [
                     {"thread":"main","title":"Main work","cwd":"/work"},
-                    {"thread":"aside","title":"Word choices","cwd":"/work","side":{"thread":"main","turn":2,"independent":false,"context":"handoff"}}
+                    {"thread":"aside","title":"Word choices","cwd":"/work","side":{"thread":"main","turn":2,"independent":false,"context":"handoff","read_only":true}}
                 ]
             })).unwrap());
         });

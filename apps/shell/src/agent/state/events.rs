@@ -500,7 +500,7 @@ impl AgentState {
                     } else {
                         FolderChoice::Unset
                     };
-                    self.mode = start.mode;
+                    self.mode = start.mode.filter(|_| !self.in_side());
                     let target = start.instance;
                     let side = self.side_draft().map(|source| {
                         self.threads
@@ -517,6 +517,7 @@ impl AgentState {
                                     thread: source.thread.clone(),
                                     independent: false,
                                     context: crowbar_protocol::lever::SideContext::Checking,
+                                    read_only: false,
                                 })
                             })
                     });

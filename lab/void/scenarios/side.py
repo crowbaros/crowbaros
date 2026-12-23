@@ -32,6 +32,7 @@ def scripted_codex(session):
 from pathlib import Path
 root = Path({folder!r})
 (root / 'with-forks').touch()
+(root / 'record-parent').touch()
 (root / 'full').touch()
 (root / 'workspace').write_text('example')
 cfg = Path({stub.home!r}) / '.config' / {SETTINGS!r}
@@ -147,10 +148,13 @@ def record(stub, thread):
     return stub.lever_surface({'op': 'resume', 'thread': thread})
 
 
-def restricted(saved, parent):
-    return (saved['mode'] == 'read-only+never' and saved['side']['thread'] == parent
-            and saved['instance'] == 'fixture' and saved['model'] == 'fixture'
-            and saved['effort'] == 'high' and saved['cwd'] == '/tmp')
+def like_parent(saved, parent):
+    return (saved['side']['thread'] == parent['thread']
+            and all(saved[key] == parent[key] for key in ('mode', 'instance', 'model', 'effort', 'cwd')))
+
+
+def prompts(stub):
+    return [json.loads(line) for line in read(stub, 'parent-prompts').splitlines()]
 
 
 def run(session):
@@ -187,8 +191,12 @@ def exercise(stub, parent, reference):
         session.key('ret')
         child = session.wait('the new Side reports its context and turn state',
                              lambda: attached(session.agent_view(), parent, turn, context, *endings), timeout=60)
-        session.check('the Side keeps the parent folder, harness, Model and effort with read-only access',
-                      restricted(record(stub, child), parent))
+        return child
+
+    def ask(text, turn, context, *endings):
+        child = question(text, turn, context, *endings)
+        session.check('the Side keeps the parent folder, harness, Model, effort and access',
+                      like_parent(record(stub, child), record(stub, parent)))
         return child
 
     for command, staged in [('/side', ''), ('/btw Why', 'Why')]:
@@ -206,12 +214,12 @@ def exercise(stub, parent, reference):
     session.wait('Ask in Side stages the selection without sending', lambda: open_draft(session.agent_view(), '', 1))
     picture(session, '01-quote')
     fixture_file(stub, 'side-answer', f'Friday. See [the dates](crowbar-thread://{reference}).')
-    native = question('Which day', 1, 'native', 'done')
+    native = ask('Which day', 1, 'native', 'done')
     source = json.loads(read(stub, f'native-{parent}.json'))
     copy = json.loads(read(stub, f'native-{native}.json'))
-    session.check('a separate read-only session copied only the completed parent turn',
+    session.check('a separate session with the same access copied only the completed parent turn',
                   len(source) == 1 and len(copy) == 2 and copy[:-1] == source
-                  and read(stub, 'access') == 'readOnly/never' and NOTES not in read(stub, 'reviews'))
+                  and read(stub, 'access') == 'dangerFullAccess/never' and NOTES not in str(prompts(stub)))
     picture(session, '02-native')
     session.check('the quote and the answer both show the thread link',
                   len(thread_links(session.agent_view(), reference)) == 2)
@@ -226,7 +234,7 @@ def exercise(stub, parent, reference):
     for index in range(2):
         click('side')
         session.wait('Side opens while the parent works', lambda: open_draft(session.agent_view(), ''))
-        child = question('wait', 2, 'handoff', 'working')
+        child = ask('wait', 2, 'handoff', 'working')
         session.wait('the Side is answering independently',
                      lambda: record(stub, child)['turns'][-1]['answer'] == 'waiting')
         live.append(child)
@@ -235,10 +243,12 @@ def exercise(stub, parent, reference):
             click('side-back')
             home()
     first, second = live
-    prompts = read(stub, 'reviews')
+    asked = prompts(stub)
+    handed = [parts for parts in asked if 'Turn 2 (working)' in parts[0]]
     session.check('both fresh sessions received bounded parent text and no draft',
-                  first != second and prompts.count('Turn 2 (working)') == 2 and prompts.count('Agent: waiting') == 2
-                  and prompts.count('</thread-history>\n\nwait\n') == 2 and NOTES not in prompts)
+                  first != second and len(handed) == 2 and NOTES not in str(asked)
+                  and all('This is Side' in parts[0] and 'Agent: waiting' in parts[0] and parts[-1] == 'wait'
+                          for parts in handed))
     click('side-threads:0')
     click('side-open:' + first)
     session.wait('switching restores the first live Side', lambda: visible(session.agent_view(), first))
@@ -268,8 +278,8 @@ def exercise(stub, parent, reference):
     session.wait('parent Stop reaches the attached Side',
                  lambda: all(record(stub, tid)['turns'][-1]['state'] == 'stopped' for tid in (parent, first)))
     separate = record(stub, second)
-    session.check('independence preserves read-only access and work with no automatic delivery',
-                  restricted(separate, parent) and separate['turns'][-1]['state'] == 'working'
+    session.check('independence preserves access and work with no automatic delivery',
+                  like_parent(separate, record(stub, parent)) and separate['turns'][-1]['state'] == 'working'
                   and len(record(stub, parent)['turns']) == 2)
     click('thread:' + second)
     session.wait('the independent thread can stop separately', lambda: visible(session.agent_view(), second))
@@ -305,5 +315,6 @@ def exercise(stub, parent, reference):
     click('side')
     session.wait('another question starts in Side', lambda: open_draft(session.agent_view(), ''))
     question('Withhold this', 2, 'checking', 'failed', 'interrupted')
-    session.check('a writable session never receives the question or its handoff', read(stub, 'reviews') == prompts)
+    session.check('a session with access it was not given never receives the question or its handoff',
+                  prompts(stub) == asked)
     picture(session, '10-refused')

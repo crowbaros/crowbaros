@@ -51,6 +51,24 @@ fn aside(id: &str) -> Value {
         "turns":[{"turn":1,"message":"When?","state":"working","answer":"Monday afternoon."}],"working":true})
 }
 
+fn idle_aside(mode: &str, read_only: bool) -> Value {
+    let mut record = aside("one");
+    record["mode"] = json!(mode);
+    record["side"]["read_only"] = json!(read_only);
+    record["working"] = json!(false);
+    record["turns"][0]["state"] = json!("done");
+    record
+}
+
+fn in_idle_side(mode: &str, read_only: bool) -> AgentController {
+    let mut ctrl = with_parent(None);
+    two_harnesses(&mut ctrl, "claude");
+    list(&mut ctrl, None, &["one"]);
+    act(&mut ctrl, ThreadAction::Open("one".into()));
+    resume(&mut ctrl, idle_aside(mode, read_only));
+    ctrl
+}
+
 fn with_parent(project: Option<&str>) -> AgentController {
     let mut ctrl = connect(DraftArchive::default());
     list(&mut ctrl, project, &[]);
@@ -192,7 +210,14 @@ fn ask_in_side_stages_text_keeps_parent_working_and_never_inherits_authority() {
         ctrl.handle_intent(AgentIntent::DraftChanged("What about Tuesday?".into()));
         receive(&mut ctrl, json!({"reply":"sent","thread":"child","turn":1}));
         assert_eq!(ctrl.state().side_parent(), Some("source"));
-        assert!(!ctrl.state().can_share() && !ctrl.state().thread_has_root_allowance());
+        assert_eq!(ctrl.state().shown_mode(), None);
+        receive(
+            &mut ctrl,
+            json!({"event":"thread-updated","thread":"child","mode":"unrestricted"}),
+        );
+        assert_eq!(ctrl.state().shown_mode().as_deref(), Some("unrestricted"));
+        assert!(ctrl.state().can_share());
+        assert!(!ctrl.state().thread_has_root_allowance() && !ctrl.state().has_clipboard_allowance("child"));
         assert_eq!(ctrl.current_draft(), "What about Tuesday?");
         assert!(ctrl.render_snapshot().staged_quotes.is_empty());
         list(&mut ctrl, project, &["child"]);
@@ -420,7 +445,68 @@ fn attached_sides_make_parent_stop_available_and_promotion_needs_an_explicit_con
     assert_eq!(ctrl.state().listed(false).count(), 2);
     assert!(ctrl.state().side().unwrap().independent);
     assert!(ctrl.render_snapshot().review_parent.is_none());
-    assert!(!ctrl.state().can_share());
+    assert_eq!(ctrl.state().shown_mode().as_deref(), Some("read-only+never"));
+}
+
+#[test]
+fn a_side_takes_a_mode_files_and_its_own_harness_but_no_delegate_launch_or_project() {
+    let mut ctrl = in_idle_side("ask-first", false);
+    let pick = ctrl.handle_intent(AgentIntent::Pick(crate::agent::slash::Run::PickMode("plan".into())));
+    assert!(
+        has_command(
+            &pick,
+            |cmd| matches!(cmd, AgentCommand::SetMode { thread, mode } if thread == "one" && mode == "plan")
+        ),
+        "{pick:?}"
+    );
+    assert_eq!(ctrl.pictures_refused_in_view(), None);
+    let harnesses: Vec<_> = ctrl
+        .state()
+        .picker_instances()
+        .iter()
+        .map(|instance| instance.config.id.as_str())
+        .collect();
+    assert_eq!(harnesses, ["opencode"]);
+    assert!(!ctrl.state().can_make_project());
+    for (command, reason) in [
+        ("/launch", "Start independent work from a main thread."),
+        ("/project", "Side stays in its parent’s folder."),
+    ] {
+        ctrl.handle_intent(AgentIntent::DraftChanged(command.into()));
+        no_turn(&ctrl.handle_intent(AgentIntent::Enter));
+        assert_eq!(ctrl.state().error(), Some(reason), "{command}");
+    }
+    ctrl.handle_intent(AgentIntent::DraftChanged("Tell the parent to wait".into()));
+    let sent = ctrl.handle_intent(AgentIntent::Enter);
+    assert!(
+        sent.iter().any(|e| matches!(e,
+            AgentEffect::SendLeverCommand(AgentCommand::Send { thread: Some(thread), text, .. })
+            | AgentEffect::ResumeAndSend { command: AgentCommand::Send { thread: Some(thread), text, .. }, .. }
+            if thread == "one" && text == "Tell the parent to wait"
+        )),
+        "{sent:?}"
+    );
+}
+
+#[test]
+fn a_side_saved_read_only_still_answers_text_and_works_once_a_mode_is_picked() {
+    let mut ctrl = in_idle_side("read-only+never", true);
+    assert_eq!(
+        ctrl.pictures_refused_in_view(),
+        Some("The message box here takes text only.")
+    );
+    assert!(!ctrl.state().can_share() && !ctrl.state().mode_locked());
+    let pick = ctrl.handle_intent(AgentIntent::Pick(crate::agent::slash::Run::PickMode(
+        "ask-first".into(),
+    )));
+    assert!(has_command(
+        &pick,
+        |cmd| matches!(cmd, AgentCommand::SetMode { thread, mode } if thread == "one" && mode == "ask-first")
+    ));
+    list(&mut ctrl, None, &["one"]);
+    resume(&mut ctrl, idle_aside("ask-first", false));
+    assert_eq!(ctrl.pictures_refused_in_view(), None);
+    assert!(ctrl.state().can_share());
 }
 
 #[test]
@@ -743,6 +829,10 @@ fn only_a_message_box_that_takes_text_alone_refuses_pictures() {
 
     act(&mut ctrl, ThreadAction::Open("aside".into()));
     resume(&mut ctrl, aside("aside"));
+    assert_eq!(ctrl.pictures_refused_in_view(), None);
+    let mut saved = aside("aside");
+    saved["side"]["read_only"] = json!(true);
+    resume(&mut ctrl, saved);
     assert_eq!(ctrl.pictures_refused_in_view(), TEXT_ONLY);
 }
 
