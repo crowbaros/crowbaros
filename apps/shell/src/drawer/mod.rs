@@ -20,6 +20,7 @@ pub(crate) mod selection;
 mod style;
 mod thread_list;
 mod waits;
+mod web_link;
 mod window;
 
 #[cfg(feature = "gallery")]
@@ -2040,6 +2041,7 @@ impl AgentSurface {
         if !self.leave_quote_edit(window, cx) {
             return;
         }
+        let writing = self.input.focus_handle(cx).is_focused(window);
         self.quotes.copied = None;
         self.quotes.drag_origin = Some(start.position);
         self.quotes.selecting = true;
@@ -2097,10 +2099,16 @@ impl AgentSurface {
                 start.offset..start.offset,
             ),
         };
-        self.quotes.pending_link = (start.click_count == 1)
-            .then_some(start.clicked_link)
-            .flatten()
-            .map(|link| (link, start.position));
+        self.quotes.pending_link =
+            (start.click_count == 1)
+                .then_some(start.clicked_link)
+                .flatten()
+                .map(|(id, link)| selection::PressedLink {
+                    id,
+                    link,
+                    at: start.position,
+                    writing,
+                });
         let mut sel = selection::ThreadSelection {
             scope: start.scope,
             anchor,
@@ -2228,6 +2236,31 @@ impl AgentSurface {
         }
     }
 
+    fn follow_link(&mut self, id: String, link: selection::Link, window: &mut Window, cx: &mut Context<Self>) {
+        match link {
+            selection::Link::Thread { id, point, .. } => self.open_thread_link(id, point, window, cx),
+            selection::Link::Web { url, .. } => self.open_web_link(url, cx),
+            selection::Link::Copy { url, .. } => self.copy_code(id, url, cx),
+        }
+    }
+
+    fn open_web_link(&mut self, url: String, cx: &mut Context<Self>) {
+        self.quotes.unopened_link = None;
+        let launcher = self.model.read(cx).launcher_client.clone();
+        let address = url.clone();
+        web_link::open(launcher, url, |this| this.quotes.unopened_link = Some(address), cx).detach();
+        cx.notify();
+    }
+
+    fn unopened_link(&self) -> Option<&str> {
+        self.quotes.unopened_link.as_deref()
+    }
+
+    fn dismiss_unopened_link(&mut self, cx: &mut Context<Self>) {
+        self.quotes.unopened_link = None;
+        cx.notify();
+    }
+
     pub(crate) fn end_text_selection(
         &mut self,
         release_pos: Point<Pixels>,
@@ -2244,13 +2277,13 @@ impl AgentSurface {
             .as_ref()
             .is_none_or(selection::ThreadSelection::is_empty);
         if is_empty {
-            if let Some((link, down_pos)) = self.quotes.pending_link.take()
-                && (release_pos - down_pos).magnitude() <= 4.
+            if let Some(pressed) = self.quotes.pending_link.take()
+                && (release_pos - pressed.at).magnitude() <= 4.
             {
-                match link {
-                    selection::Link::Copy(url) => cx.write_to_clipboard(ClipboardItem::new_string(url)),
-                    selection::Link::Thread { id, point, .. } => self.open_thread_link(id, point, window, cx),
+                if pressed.writing && !matches!(pressed.link, selection::Link::Thread { .. }) {
+                    window.focus(&self.input.focus_handle(cx), cx);
                 }
+                self.follow_link(pressed.id, pressed.link, window, cx);
             }
             self.quotes.selection = None;
         } else {

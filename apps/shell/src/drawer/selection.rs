@@ -35,7 +35,7 @@ use crate::{
     model::QuotePopoverState,
     quote_card::QuoteCard,
     theme::Palette,
-    ui::SendMessage,
+    ui::icon,
 };
 
 /// The scope of an archived thread's messages. They can be copied but not
@@ -44,12 +44,26 @@ pub(crate) const ARCHIVED_SCOPE: &str = "archived-";
 
 #[derive(Clone, Debug)]
 pub(crate) enum Link {
-    Copy(String),
+    Copy {
+        url: String,
+        name: String,
+    },
+    Web {
+        url: String,
+        name: String,
+    },
     Thread {
         id: String,
         point: Option<crowbar_protocol::lever::ForkPoint>,
         name: String,
     },
+}
+
+pub(crate) struct PressedLink {
+    pub(super) id: String,
+    pub(super) link: Link,
+    pub(super) at: Point<Pixels>,
+    pub(super) writing: bool,
 }
 
 #[derive(Clone, Copy, Eq, PartialEq, Debug)]
@@ -200,7 +214,8 @@ pub(crate) struct QuoteSelection {
     pub(crate) selection: Option<ThreadSelection>,
     pub(crate) selecting: bool,
     pub(crate) drag_origin: Option<Point<Pixels>>,
-    pub(crate) pending_link: Option<(Link, Point<Pixels>)>,
+    pub(crate) pending_link: Option<PressedLink>,
+    pub(super) unopened_link: Option<String>,
     pub(super) copied: Option<(Copied, Task<()>)>,
     pub(crate) popover: Option<QuotePopoverState>,
     /// The card for a quote being added or a staged quote being edited.
@@ -233,6 +248,7 @@ impl QuoteSelection {
             selecting: false,
             drag_origin: None,
             pending_link: None,
+            unopened_link: None,
             copied: None,
             popover: None,
             card: QuoteCard::new(palette, cx),
@@ -257,6 +273,7 @@ impl QuoteSelection {
         self.selecting = false;
         self.drag_origin = None;
         self.pending_link = None;
+        self.unopened_link = None;
         self.copied = None;
         self.tray_unfolded = false;
         self.details_shown.clear();
@@ -898,7 +915,7 @@ pub(crate) struct SelectionStart {
     pub(crate) offset: usize,
     pub(crate) click_count: usize,
     pub(crate) position: Point<Pixels>,
-    pub(crate) clicked_link: Option<Link>,
+    pub(crate) clicked_link: Option<(String, Link)>,
 }
 
 /// Custom GPUI element wrapping `StyledText` with selection highlight painting and pointer hit-testing.
@@ -923,32 +940,55 @@ pub(crate) struct SelectableText {
     surface: WeakEntity<AgentSurface>,
 }
 
+fn link_id(scope: &str, segment_ix: usize, index: usize) -> String {
+    format!("link:{scope}:{segment_ix}:{index}")
+}
+
 impl SelectableText {
-    fn thread_controls(&self, window: &mut Window, cx: &mut App) -> Vec<AnyElement> {
+    fn link_controls(&self, window: &mut Window, cx: &mut App) -> Vec<AnyElement> {
         let mut controls = Vec::new();
-        for (index, (range, target)) in self.links.iter().enumerate() {
-            let Link::Thread { id, point, name } = target else {
-                continue;
-            };
+        for (index, (range, link)) in self.links.iter().enumerate() {
             let rects = selection_rects(self.text.layout(), range.clone());
             let Some(area) = rects.iter().copied().reduce(|area, rect| area.union(&rect)) else {
                 continue;
             };
-            let key = format!("thread-link-{}-{}-{index}-{id}", self.scope, self.segment_ix);
+            let id = link_id(&self.scope, self.segment_ix, index);
+            let (key, tracked, role, name, address) = match link {
+                Link::Thread { id: thread, name, .. } => (
+                    format!("thread-link-{}-{}-{index}-{thread}", self.scope, self.segment_ix),
+                    format!("thread-link:{thread}"),
+                    Role::Link,
+                    name,
+                    None,
+                ),
+                Link::Web { url, name } => (format!("{id}-{url}"), id.clone(), Role::Link, name, Some(url)),
+                Link::Copy { url, name } => (format!("{id}-{url}"), id.clone(), Role::Button, name, Some(url)),
+            };
+            if address.is_some()
+                && let Some(view) = self.surface.upgrade()
+                && view.read(cx).is_copied(&id)
+                && let Some(line) = rects.iter().find(|line| line.intersects(&self.scroll.bounds()))
+            {
+                let mut note = copied_note(*line, view.read(cx).palette(cx)).into_any_element();
+                note.prepaint_as_root(area.origin, area.size.into(), window, cx);
+                controls.push(note);
+            }
             let focus = Hsla {
                 a: 1.,
                 ..self.highlight_bg
             };
             let view = self.surface.clone();
-            let thread = id.clone();
-            let point = *point;
-            let open = move |w: &mut Window, cx: &mut App| {
-                let _ = view.update(cx, |this, cx| this.open_thread_link(thread.clone(), point, w, cx));
+            let follow = {
+                let (link, id) = (link.clone(), id.clone());
+                move |w: &mut Window, cx: &mut App| {
+                    let _ = view.update(cx, |this, cx| this.follow_link(id.clone(), link.clone(), w, cx));
+                }
             };
-            let click = open.clone();
+            let press = follow.clone();
+            let menu = self.surface.clone();
             let (button, state) = super::focus::track_picker_focus(div().id(SharedString::from(key)), window, cx);
             let mut button = button
-                .role(Role::Link)
+                .role(role)
                 .aria_label(name.clone())
                 .when(state.reveal, |d| {
                     d.child(super::focus::reveal_picker_row(&[&self.scroll]))
@@ -966,17 +1006,28 @@ impl SelectableText {
                             d.border_1().border_color(focus).rounded(px(super::style::RADIUS_S))
                         })
                         .when(line == 0, |d| {
-                            d.child(super::tracked(&self.controls, format!("thread-link:{id}"), true))
+                            d.child(super::tracked(&self.controls, tracked.clone(), true))
                         })
                 }))
-                .on_action(move |_: &SendMessage, w, cx| {
-                    cx.stop_propagation();
-                    open(w, cx);
-                })
-                .on_click(move |event, w, cx| {
-                    if matches!(event, ClickEvent::Keyboard(_)) {
-                        click(w, cx);
+                .on_a11y_action(AccessibleAction::Click, move |_, w, cx| follow(w, cx))
+                .on_key_down(move |event, w, cx| {
+                    if crowbar_ui::is_activate_key(event) {
+                        cx.stop_propagation();
+                        press(w, cx);
                     }
+                })
+                .when_some(address.cloned(), |d, url| {
+                    d.aria_keyshortcuts("Shift+F10")
+                        .on_key_down(move |event: &KeyDownEvent, w, cx| {
+                            let key = &event.keystroke;
+                            if key.key == "menu" || (key.key == "f10" && key.modifiers.shift) {
+                                cx.stop_propagation();
+                                let at = point(area.left(), area.bottom());
+                                let _ = menu.update(cx, |this, cx| {
+                                    this.open_link_menu(id.clone(), url.clone(), at, w, cx);
+                                });
+                            }
+                        })
                 })
                 .into_any_element();
             button.prepaint_as_root(area.origin, area.size.into(), window, cx);
@@ -984,6 +1035,39 @@ impl SelectableText {
         }
         controls
     }
+}
+
+fn copied_note(link: Bounds<Pixels>, p: Palette) -> impl IntoElement {
+    deferred(
+        anchored()
+            .anchor(Anchor::BottomLeft)
+            .attach(link, Anchor::TopLeft)
+            .offset(point(px(0.), px(-4.)))
+            .snap_to_window_with_margin(px(8.))
+            .child(
+                div()
+                    .id("link-copied")
+                    .debug_selector(|| "link-copied".into())
+                    .role(Role::Status)
+                    .aria_label("Copied")
+                    .h(p.grow(28.))
+                    .px(px(8.))
+                    .flex()
+                    .items_center()
+                    .gap(px(5.))
+                    .rounded(px(super::style::RADIUS_M))
+                    .bg(rgb(p.elevated()))
+                    .border_1()
+                    .border_color(rgb(p.line))
+                    .shadow_md()
+                    .text_size(p.interface.px(super::style::SMALL))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(p.text))
+                    .child(icon("check", p.muted, 13.))
+                    .child("Copied"),
+            ),
+    )
+    .with_priority(1)
 }
 
 impl Element for SelectableText {
@@ -1039,7 +1123,7 @@ impl Element for SelectableText {
             layout: self.text.layout().clone(),
             bounds,
         });
-        (hitbox, self.thread_controls(window, cx))
+        (hitbox, self.link_controls(window, cx))
     }
 
     fn paint(
@@ -1090,18 +1174,28 @@ impl Element for SelectableText {
         let links = self.links.clone();
         let surface = self.surface.clone();
         window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
-            if phase != DispatchPhase::Bubble || event.button != MouseButton::Left || !hitbox.is_hovered(window) {
+            if phase != DispatchPhase::Bubble || !hitbox.is_hovered(window) {
+                return;
+            }
+            let clicked_link = layout
+                .index_for_position(event.position)
+                .ok()
+                .and_then(|ix| links.iter().enumerate().find(|(_, (range, _))| range.contains(&ix)))
+                .map(|(index, (_, link))| (link_id(&scope, segment_ix, index), link.clone()));
+            if event.button == MouseButton::Right
+                && let Some((id, Link::Web { url, .. } | Link::Copy { url, .. })) = clicked_link
+            {
+                let _ = surface.update(cx, |this, cx| this.open_link_menu(id, url, event.position, window, cx));
+                cx.stop_propagation();
+                return;
+            }
+            if event.button != MouseButton::Left {
                 return;
             }
             let raw = match layout.index_for_position(event.position) {
                 Ok(ix) | Err(ix) => ix,
             };
             let offset = clamp_char_boundary(&display_text, raw);
-            let clicked_link = layout
-                .index_for_position(event.position)
-                .ok()
-                .and_then(|ix| links.iter().find(|(range, _)| range.contains(&ix)))
-                .map(|(_, link)| link.clone());
             let _ = surface.update(cx, |this, cx| {
                 this.close_thread_menu(cx);
                 this.begin_text_selection(

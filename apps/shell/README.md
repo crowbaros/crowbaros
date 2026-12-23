@@ -1167,8 +1167,20 @@ exercise the choices and verify which prompts reach the harness.
   Unfinished comments last only while Shell is running.
   Escape cancels the comment. Escape on a selection clears it and puts
   the keyboard back in the message.
-  A web link shows the destination's host beside the title. Clicking copies
-  the whole URL to the clipboard.
+  A web link shows the destination's host beside the title. A bare address
+  shows it too when a user name comes before the host. Click an `http://` or
+  `https://` link to open it in your default browser, or use Tab or Shift+Tab
+  and press Enter. The draft, the thread's place and the clipboard stay as
+  they were, and dragging across a link selects its words. Right-click the
+  link, or press Shift+F10 or Menu while it has the keyboard, for **Open
+  link** and **Copy link**. **Copied** shows beside the link for a moment.
+  If the browser cannot be opened, a notice above the message box says so
+  and offers **Copy link**.
+  Any other address, such as `file:`, `mailto:` or a relative path, never
+  goes to the browser. Neither does a web address with a user name or
+  password, or with a host outside ASCII; its `xn--` form opens. Clicking
+  one copies it and shows **Copied**. Links inside code and excerpts from
+  other apps stay literal.
   A block of fenced code says the language its fence named and is coloured
   by it, with the desktop theme's terminal colours, from syntect's grammars;
   code with no grammar, over 64 KiB, or with a line over 2000 bytes shows

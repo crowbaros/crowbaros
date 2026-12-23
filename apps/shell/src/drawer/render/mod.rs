@@ -55,6 +55,7 @@ mod evidence;
 mod forks;
 mod generated_image;
 mod lightbox;
+mod link_notice;
 mod markdown_view;
 mod picker;
 mod quotes;
@@ -1257,6 +1258,7 @@ impl Render for AgentSurface {
                     ),
                 )
             })
+            .when(in_thread, |main| main.children(self.link_notice(column, p, cx)))
             .when(!split && view == View::List, |main| {
                 main.children(below)
                     .child(self.thread_list_footer("list-settings", p, cx))

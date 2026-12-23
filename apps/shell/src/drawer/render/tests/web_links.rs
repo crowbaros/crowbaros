@@ -1,0 +1,655 @@
+// SPDX-License-Identifier: MIT
+use super::{
+    click_drawer_control,
+    projects::{control_bounds, deliver, has},
+    repeat_and_release, text_size,
+    thread_links::{drawer, drawer_with_turn},
+};
+use crate::{
+    agent::ThreadAction,
+    drawer::{
+        AgentSurface,
+        selection::{ExtractedSelection, selection_rects},
+    },
+    launcher_client::LauncherClient,
+    theme::Theme,
+};
+use crowbar_protocol::launcher::web_url_host;
+use gpui::{
+    AccessibleAction, ClipboardItem, Entity, Focusable, Modifiers, MouseButton, Role, TestAppContext,
+    VisualTestContext, px, size,
+};
+use proptest::prelude::*;
+use serde_json::{Value, json};
+use std::{
+    io::{BufRead, BufReader, Write},
+    os::unix::net::UnixListener,
+    sync::mpsc,
+    time::Duration,
+};
+
+pub(super) struct Browser {
+    _dir: tempfile::TempDir,
+    opened: mpsc::Receiver<Value>,
+}
+
+impl Browser {
+    pub(super) fn answering(view: &Entity<AgentSurface>, win: &mut VisualTestContext, reply: Value) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("shell.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let (tx, opened) = mpsc::channel();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let mut line = String::new();
+                BufReader::new(stream.try_clone().unwrap())
+                    .read_line(&mut line)
+                    .unwrap();
+                if tx.send(serde_json::from_str(&line).unwrap()).is_err() {
+                    return;
+                }
+                writeln!(stream, "{reply}").unwrap();
+            }
+        });
+        let model = view.read_with(win, |v, _| v.model.clone());
+        model.update(win, |m, _| m.launcher_client = LauncherClient::with_socket(socket));
+        Self { _dir: dir, opened }
+    }
+
+    pub(super) fn new(view: &Entity<AgentSurface>, win: &mut VisualTestContext) -> Self {
+        Self::answering(view, win, json!({"ok":true}))
+    }
+
+    pub(super) fn opened(&self) -> Vec<String> {
+        self.opened
+            .try_iter()
+            .map(|request| {
+                assert_eq!(request["op"], "open_url");
+                request["url"].as_str().unwrap().to_owned()
+            })
+            .collect()
+    }
+}
+
+fn without_browser(view: &Entity<AgentSurface>, win: &mut VisualTestContext) -> Browser {
+    Browser::answering(view, win, json!({"ok":false,"error":"No browser"}))
+}
+
+fn focused(win: &mut VisualTestContext) -> (Role, Option<String>) {
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    let node = &tree.nodes.iter().find(|(id, _)| *id == tree.focus).unwrap().1;
+    (node.role(), node.label().map(str::to_owned))
+}
+
+fn names(win: &mut VisualTestContext, role: Role) -> Vec<String> {
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    tree.nodes
+        .iter()
+        .filter(|(_, node)| node.role() == role)
+        .filter_map(|(_, node)| node.label().map(str::to_owned))
+        .collect()
+}
+
+fn write_in_draft(view: &Entity<AgentSurface>, win: &mut VisualTestContext) {
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    win.run_until_parked();
+}
+
+fn draft_kept(view: &Entity<AgentSurface>, win: &mut VisualTestContext) {
+    view.read_with(win, |v, cx| {
+        let agent = &v.model.read(cx).agent;
+        assert_eq!(agent.state().thread(), Some("parent"));
+        assert_eq!(agent.current_draft(), "Keep this draft");
+        assert!(!agent.state().sending());
+    });
+}
+
+fn clipboard(win: &mut VisualTestContext) -> Option<String> {
+    win.read_from_clipboard().and_then(|item| item.text())
+}
+
+fn scroll(view: &Entity<AgentSurface>, win: &mut VisualTestContext) -> gpui::Pixels {
+    view.read_with(win, |v, _| v.scroll.active.handle.offset().y)
+}
+
+fn copied(win: &mut VisualTestContext) -> bool {
+    has(win, Role::Status, "Copied")
+}
+
+fn press(win: &mut VisualTestContext, at: gpui::Point<gpui::Pixels>, button: MouseButton) {
+    win.simulate_mouse_down(at, button, Modifiers::default());
+    win.simulate_mouse_up(at, button, Modifiers::default());
+    win.run_until_parked();
+}
+
+const ADDRESS: &str = "https://example.org/help?topic=a&page=2#start";
+const ALERT: &str =
+    "Could not open example.org in your browser. Try the link again, or copy it and paste it into your browser.";
+
+#[gpui::test]
+fn clicking_a_titled_or_bare_web_link_opens_it_once_and_leaves_the_draft_scroll_and_clipboard(cx: &mut TestAppContext) {
+    let answer = format!(
+        "{}[Guide]({ADDRESS}) or http://localhost:8080/status\n\n{}",
+        "A paragraph.\n\n".repeat(40),
+        "Another paragraph.\n\n".repeat(40)
+    );
+    let (view, win) = drawer(cx, &answer);
+    let browser = Browser::new(&view, win);
+    win.write_to_clipboard(ClipboardItem::new_string("Before".into()));
+    write_in_draft(&view, win);
+    view.read_with(win, |v, _| {
+        let handle = &v.scroll.active.handle;
+        handle.set_offset(gpui::point(px(0.), -handle.max_offset().y / 2.));
+    });
+    win.update(|w, _| w.refresh());
+    win.run_until_parked();
+    let before = scroll(&view, win);
+    let segment = view.read_with(win, |v, _| {
+        let frame = v.quotes.last_frame.borrow();
+        let segment = frame
+            .scope_segments("md-1")
+            .into_iter()
+            .find(|s| s.display_text.starts_with("Guide"));
+        segment.unwrap().segment_ix
+    });
+    for (index, address) in [(0, ADDRESS), (1, "http://localhost:8080/status")] {
+        click_drawer_control(&view, win, &format!("link:md-1:{segment}:{index}"));
+        assert_eq!(browser.opened(), [address]);
+        assert!(win.update(|w, cx| view.read(cx).input.focus_handle(cx).is_focused(w)));
+        assert_eq!(scroll(&view, win), before);
+        draft_kept(&view, win);
+    }
+    assert_eq!(clipboard(win).as_deref(), Some("Before"));
+    assert!(!copied(win));
+    win.simulate_input(" with more");
+    view.read_with(win, |v, cx| {
+        assert_eq!(v.model.read(cx).agent.current_draft(), "Keep this draft with more");
+    });
+}
+
+#[gpui::test]
+fn tab_reaches_each_web_link_and_a_held_enter_opens_it_once_without_sending(cx: &mut TestAppContext) {
+    let answer = format!("[Guide]({ADDRESS})\n\n[again]({ADDRESS})\n\nhttps://example.org/b");
+    let (view, win) = drawer(cx, &answer);
+    let browser = Browser::new(&view, win);
+    let links = [
+        "Open Guide, example.org",
+        "Open again, example.org",
+        "Open https://example.org/b",
+    ];
+    assert_eq!(names(win, Role::Link), links);
+    write_in_draft(&view, win);
+    for (index, name) in links.iter().enumerate().rev() {
+        win.simulate_keystrokes("shift-tab");
+        win.run_until_parked();
+        assert_eq!(focused(win), (Role::Link, Some((*name).to_owned())));
+        let link = control_bounds(&view, win, &format!("link:md-1:{index}:0")).unwrap();
+        let ring = win.update(|w, _| {
+            let scale = w.scale_factor();
+            let link = link.scale(scale);
+            w.painted_quads().iter().any(|quad| {
+                quad.border_widths.left.0 > 0.
+                    && quad.border_color.a > 0.99
+                    && quad.bounds.contains(&link.center())
+                    && (quad.bounds.size.width.0 - link.size.width.0).abs() <= 3. * scale
+            })
+        });
+        assert!(ring, "{name}");
+    }
+    win.simulate_keystrokes("enter");
+    for _ in 0..3 {
+        repeat_and_release(win, "enter");
+    }
+    assert_eq!(browser.opened(), [ADDRESS]);
+    win.simulate_keystrokes("tab tab space");
+    win.run_until_parked();
+    assert_eq!(browser.opened(), ["https://example.org/b"]);
+    assert_eq!(focused(win), (Role::Link, Some(links[2].into())));
+    draft_kept(&view, win);
+}
+
+#[gpui::test]
+fn assistive_technology_opens_a_link_that_wraps_around_other_words(cx: &mut TestAppContext) {
+    let answer = format!("Some words that come first here, [a guide with a long title]({ADDRESS}) and more after it.");
+    let (view, win) = drawer(cx, &answer);
+    let browser = Browser::new(&view, win);
+    let lines = view.read_with(win, |v, _| {
+        let frame = v.quotes.last_frame.borrow();
+        let segment = frame.scope_segments("md-1")[0];
+        let at = segment.display_text.find("a guide").unwrap();
+        selection_rects(&segment.layout, at..segment.spans[0].range.end)
+    });
+    assert!(lines.len() > 1);
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    let link = tree.nodes.iter().find(|(_, node)| node.role() == Role::Link).unwrap().0;
+    win.simulate_a11y_action(gpui::accesskit::ActionRequest {
+        action: AccessibleAction::Click,
+        target_tree: gpui::accesskit::TreeId::ROOT,
+        target_node: link,
+        data: None,
+    });
+    win.run_until_parked();
+    assert_eq!(browser.opened(), [ADDRESS]);
+    for line in lines {
+        press(win, line.center(), MouseButton::Left);
+        assert_eq!(browser.opened(), [ADDRESS]);
+    }
+}
+
+#[gpui::test]
+fn selecting_a_web_link_by_drag_or_more_clicks_opens_nothing_more(cx: &mut TestAppContext) {
+    let answer = format!("Read [the Guide]({ADDRESS}) first");
+    let (view, win) = drawer(cx, &answer);
+    let browser = Browser::new(&view, win);
+    let link = view.read_with(win, |v, _| {
+        let frame = v.quotes.last_frame.borrow();
+        let segment = frame.scope_segments("md-1")[0];
+        selection_rects(&segment.layout, "Read ".len().."Read the Guide".len())[0]
+    });
+    let selected = |win: &mut VisualTestContext| {
+        view.read_with(win, |v, _| v.selection_pill_snapshot().map(|pill| pill.extracted))
+    };
+    let start = gpui::point(link.left() + px(1.), link.center().y);
+    let end = gpui::point(link.right() + px(1.), link.center().y);
+    win.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+    win.simulate_mouse_move(end, MouseButton::Left, Modifiers::default());
+    win.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
+    win.run_until_parked();
+    let ExtractedSelection { plain, markdown, .. } = selected(win).unwrap();
+    assert_eq!(
+        (plain.as_str(), markdown),
+        ("the Guide", format!("[the Guide]({ADDRESS})"))
+    );
+    assert!(browser.opened().is_empty());
+
+    let word = gpui::point(link.right() - px(6.), link.center().y);
+    for (clicks, words, opens) in [
+        (1, None, 1),
+        (2, Some("Guide"), 0),
+        (3, Some("Read the Guide (example.org/…) first"), 0),
+    ] {
+        win.simulate_event(gpui::MouseDownEvent {
+            button: MouseButton::Left,
+            position: word,
+            modifiers: Modifiers::default(),
+            click_count: clicks,
+            first_mouse: false,
+        });
+        win.simulate_event(gpui::MouseUpEvent {
+            button: MouseButton::Left,
+            position: word,
+            modifiers: Modifiers::default(),
+            click_count: clicks,
+        });
+        win.run_until_parked();
+        assert_eq!(selected(win).map(|s| s.plain).as_deref(), words, "{clicks}");
+        assert_eq!(browser.opened().len(), opens, "{clicks}");
+    }
+}
+
+#[gpui::test]
+fn the_link_menu_copies_and_opens_from_the_pointer_and_the_keyboard(cx: &mut TestAppContext) {
+    let answer = format!("[Guide]({ADDRESS}) and [Guide]({ADDRESS})");
+    let (view, win) = drawer(cx, &answer);
+    let browser = Browser::new(&view, win);
+    write_in_draft(&view, win);
+    let link = control_bounds(&view, win, "link:md-1:0:0").unwrap();
+    press(win, link.center(), MouseButton::Right);
+    assert_eq!(names(win, Role::MenuItem), ["Open link", "Copy link"]);
+    assert!(has(win, Role::Menu, "Link"));
+    click_drawer_control(&view, win, "thread-menu:copy-link");
+    assert_eq!(clipboard(win).as_deref(), Some(ADDRESS));
+    assert!(copied(win));
+    let note = win.debug_bounds("link-copied").unwrap();
+    assert!(!note.intersects(&link) && note.left() >= px(0.) && note.top() >= px(0.));
+    assert!(win.update(|w, cx| view.read(cx).input.focus_handle(cx).is_focused(w)));
+    win.executor().advance_clock(Duration::from_millis(1600));
+    win.run_until_parked();
+    assert!(!copied(win));
+
+    win.write_to_clipboard(ClipboardItem::new_string("Before".into()));
+    for key in ["shift-f10", "menu"] {
+        write_in_draft(&view, win);
+        win.simulate_keystrokes("shift-tab");
+        win.run_until_parked();
+        win.simulate_keystrokes(key);
+        win.run_until_parked();
+        win.simulate_keystrokes("escape");
+        win.run_until_parked();
+        assert!(names(win, Role::MenuItem).is_empty(), "{key}");
+        assert_eq!(focused(win).0, Role::Link, "{key}");
+        assert_eq!(clipboard(win).as_deref(), Some("Before"), "{key}");
+        win.simulate_keystrokes(key);
+        win.simulate_keystrokes("enter");
+        win.run_until_parked();
+        assert_eq!(browser.opened(), [ADDRESS], "{key}");
+        win.simulate_keystrokes(key);
+        win.simulate_keystrokes("down enter");
+        win.run_until_parked();
+        assert_eq!(clipboard(win).as_deref(), Some(ADDRESS), "{key}");
+        assert!(copied(win), "{key}");
+        assert_eq!(focused(win).0, Role::Link, "{key}");
+        assert!(browser.opened().is_empty(), "{key}");
+        win.write_to_clipboard(ClipboardItem::new_string("Before".into()));
+    }
+    draft_kept(&view, win);
+}
+
+#[gpui::test]
+fn a_link_that_cannot_open_says_so_and_offers_its_address(cx: &mut TestAppContext) {
+    for theme in [Theme::Dark, Theme::Light] {
+        for (width, text) in [(360., 13), (1024., 13), (320., 20)] {
+            let (view, win) = drawer(cx, &format!("[Guide]({ADDRESS})"));
+            win.simulate_resize(size(px(width), px(800.)));
+            let model = view.read_with(win, |v, _| v.model.clone());
+            model.update(win, |m, _| {
+                m.preferences.theme = theme;
+                let mut catalog = crate::theme_catalog::fallback(false, None).saved.catalog;
+                catalog.active = crate::theme::embedded(&m.preferences);
+                catalog.active.text_size = text_size(text);
+                m.themes = Some(catalog);
+            });
+            let _failing = without_browser(&view, win);
+            write_in_draft(&view, win);
+            click_drawer_control(&view, win, "link:md-1:0:0");
+            assert!(has(win, Role::Alert, ALERT), "{theme:?} {width}");
+            for control in ["copy-unopened-link", "dismiss-unopened-link"] {
+                let bounds = control_bounds(&view, win, control).unwrap();
+                assert!(
+                    bounds.left() >= px(0.) && bounds.right() <= px(width),
+                    "{control} {width} {text}"
+                );
+            }
+            click_drawer_control(&view, win, "copy-unopened-link");
+            assert_eq!(clipboard(win).as_deref(), Some(ADDRESS));
+            assert!(has(win, Role::Button, "Copied"));
+            assert!(win.update(|w, cx| view.read(cx).input.focus_handle(cx).is_focused(w)));
+            draft_kept(&view, win);
+
+            let browser = Browser::new(&view, win);
+            click_drawer_control(&view, win, "link:md-1:0:0");
+            assert_eq!(browser.opened(), [ADDRESS]);
+            assert!(!has(win, Role::Alert, ALERT));
+        }
+    }
+}
+
+#[gpui::test]
+fn the_notice_of_a_link_that_cannot_open_works_by_keyboard_and_stays_with_its_thread(cx: &mut TestAppContext) {
+    let (view, win) = drawer(cx, &format!("[Guide]({ADDRESS})"));
+    let _failing = without_browser(&view, win);
+    write_in_draft(&view, win);
+    win.simulate_keystrokes("shift-tab enter");
+    win.run_until_parked();
+    assert!(has(win, Role::Alert, ALERT));
+    let reach = |win: &mut VisualTestContext, name: &str| {
+        for _ in 0..12 {
+            win.simulate_keystrokes("tab");
+            win.run_until_parked();
+            if focused(win).1.as_deref() == Some(name) {
+                return;
+            }
+        }
+        panic!("Tab never reached {name}");
+    };
+    reach(win, "Copy link");
+    win.simulate_keystrokes("enter");
+    win.run_until_parked();
+    assert_eq!(clipboard(win).as_deref(), Some(ADDRESS));
+    reach(win, "Dismiss");
+    win.simulate_keystrokes("enter");
+    win.run_until_parked();
+    assert!(!has(win, Role::Alert, ALERT));
+    assert!(win.update(|w, cx| view.read(cx).input.focus_handle(cx).is_focused(w)));
+    draft_kept(&view, win);
+
+    click_drawer_control(&view, win, "link:md-1:0:0");
+    assert!(has(win, Role::Alert, ALERT));
+    view.update_in(win, |v, w, cx| v.action(ThreadAction::Open("t-abc".into()), w, cx));
+    win.run_until_parked();
+    assert!(!has(win, Role::Alert, ALERT));
+}
+
+#[gpui::test]
+fn an_address_the_browser_never_gets_is_copied_and_says_so(cx: &mut TestAppContext) {
+    let addresses = [
+        ("file:///etc/hostname", "Files (/etc/hostname)"),
+        ("docs/guide.md", "Files (docs/…)"),
+        ("mailto:ana@example.org", "Files (mailto:ana@example.org)"),
+        ("javascript:alert`1`", "Files (javascript:alert`1`)"),
+        ("https://example.org@other.example/a", "Files (other.example/…)"),
+        ("https://other.example\\@example.org/a", "Files (other.example/…)"),
+        ("https://ex\u{0430}mple.org/a", "Files (ex\u{0430}mple.org/…)"),
+    ];
+    for (address, shown) in addresses {
+        let (view, win) = drawer(cx, &format!("[Files]({address})"));
+        let browser = Browser::new(&view, win);
+        let text = view.read_with(win, |v, _| {
+            v.quotes.last_frame.borrow().scope_segments("md-1")[0]
+                .display_text
+                .clone()
+        });
+        assert_eq!(text, shown);
+        assert!(names(win, Role::Link).is_empty(), "{address}");
+        let link = control_bounds(&view, win, "link:md-1:0:0").unwrap();
+        press(win, link.center(), MouseButton::Left);
+        assert_eq!(clipboard(win).as_deref(), Some(address));
+        assert!(copied(win), "{address}");
+        win.executor().advance_clock(Duration::from_millis(1600));
+        win.run_until_parked();
+        assert!(!copied(win), "{address}");
+
+        win.write_to_clipboard(ClipboardItem::new_string("Before".into()));
+        write_in_draft(&view, win);
+        win.simulate_keystrokes("shift-tab");
+        win.run_until_parked();
+        assert_eq!(
+            focused(win),
+            (Role::Button, Some(format!("Copy address of Files, {address}")))
+        );
+        win.simulate_keystrokes("enter");
+        win.run_until_parked();
+        assert_eq!(clipboard(win).as_deref(), Some(address));
+        assert!(copied(win), "{address}");
+        press(win, link.center(), MouseButton::Right);
+        assert_eq!(names(win, Role::MenuItem), ["Copy link"], "{address}");
+        assert!(browser.opened().is_empty(), "{address}");
+        draft_kept(&view, win);
+    }
+}
+
+#[gpui::test]
+fn a_styled_title_is_one_link_and_a_hidden_host_is_shown_beside_a_bare_address(cx: &mut TestAppContext) {
+    let (view, win) = drawer(
+        cx,
+        &format!(
+            "[see **the** `guide`]({ADDRESS})\n\nhttps://example.org@other.example/a\n\nhttps://xn--mnchen-3ya.example/a"
+        ),
+    );
+    let text = view.read_with(win, |v, _| {
+        let frame = v.quotes.last_frame.borrow();
+        frame
+            .scope_segments("md-1")
+            .iter()
+            .map(|s| s.display_text.clone())
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(
+        text,
+        [
+            "see the guide (example.org/…)",
+            "https://example.org@other.example/a (other.example/…)",
+            "https://xn--mnchen-3ya.example/a"
+        ]
+    );
+    assert_eq!(
+        names(win, Role::Link),
+        [
+            "Open see the guide, example.org",
+            "Open https://xn--mnchen-3ya.example/a"
+        ]
+    );
+}
+
+#[gpui::test]
+fn links_in_code_and_in_words_from_other_apps_stay_literal(cx: &mut TestAppContext) {
+    let (view, win) = drawer_with_turn(
+        cx,
+        json!({
+            "turn":1,"state":"done",
+            "message":format!("From clipboard:\n> [copied]({ADDRESS})"),
+            "answer":format!("`[inline]({ADDRESS})`\n```md\n[fenced]({ADDRESS})\n```")
+        }),
+    );
+    let text = view.read_with(win, |v, _| {
+        let frame = v.quotes.last_frame.borrow();
+        frame
+            .segments
+            .iter()
+            .map(|s| s.display_text.clone())
+            .collect::<String>()
+    });
+    for label in ["copied", "inline", "fenced"] {
+        assert!(text.contains(&format!("[{label}]({ADDRESS})")), "{text}");
+    }
+    assert!(names(win, Role::Link).is_empty());
+}
+
+#[gpui::test]
+fn a_web_link_opens_and_reports_a_failure_from_a_quote_a_table_and_a_subagents_pane(cx: &mut TestAppContext) {
+    let answer = format!("> [Quoted]({ADDRESS})\n\n| Where |\n| --- |\n| [Cell]({ADDRESS}) |");
+    let turn = json!({"turn":1,"state":"done","ended":2,"message":"Look","answer":answer,"subagents":[
+        {"subagent":"helper","title":"Helper","state":"done",
+         "messages":[{"role":"answer","text":format!("[Found]({ADDRESS})")}]}]});
+    for width in [360., 1024.] {
+        let (view, win) = drawer_with_turn(cx, turn.clone());
+        win.simulate_resize(size(px(width), px(800.)));
+        win.run_until_parked();
+        let browser = Browser::new(&view, win);
+        assert_eq!(
+            names(win, Role::Link),
+            ["Open Quoted, example.org", "Open Cell, example.org"]
+        );
+        let ids = view.read_with(win, |v, _| {
+            let frame = v.frame.borrow();
+            let ids = frame.controls.iter().map(|(id, ..)| id.clone());
+            ids.filter(|id| id.starts_with("link:")).collect::<Vec<_>>()
+        });
+        for id in ids {
+            click_drawer_control(&view, win, &id);
+            assert_eq!(browser.opened(), [ADDRESS], "{id}");
+        }
+        view.update_in(win, |v, w, cx| v.action(ThreadAction::Subagent("helper".into()), w, cx));
+        win.run_until_parked();
+        assert!(names(win, Role::Link).contains(&"Open Found, example.org".to_owned()));
+        click_drawer_control(&view, win, "link:sub-helper-0:0:0");
+        assert_eq!(browser.opened(), [ADDRESS]);
+        let _failing = without_browser(&view, win);
+        click_drawer_control(&view, win, "link:sub-helper-0:0:0");
+        assert_eq!(names(win, Role::Alert), [ALERT], "{width}");
+    }
+}
+
+#[gpui::test]
+fn a_web_link_opens_from_a_side_and_from_the_conversation_beside_it(cx: &mut TestAppContext) {
+    let (view, win) = drawer(cx, "Done.");
+    win.simulate_resize(size(px(940.), px(900.)));
+    let side = json!({"thread":"parent","turn":1,"independent":false,"context":"handoff"});
+    let turn = |answer: String| json!([{"turn":1,"message":"Look","state":"done","answer":answer}]);
+    deliver(
+        &view,
+        win,
+        json!({"event":"threads","threads":[
+            {"thread":"parent","title":"Plan","turns":1},
+            {"thread":"side","title":"Question","side":side}
+        ]}),
+    );
+    view.update_in(win, |v, w, cx| v.action(ThreadAction::Open("side".into()), w, cx));
+    for reply in [
+        json!({"reply":"resumed","thread":"side","side":side,"turns":turn(format!("[Here]({ADDRESS})"))}),
+        json!({"reply":"review-parent","thread":"parent","parent":{
+            "thread":"parent","title":"Plan","turns":turn(format!("[There]({ADDRESS})"))}}),
+    ] {
+        deliver(&view, win, reply);
+    }
+    let mut links = names(win, Role::Link);
+    links.retain(|name| name.ends_with(", example.org"));
+    links.sort();
+    assert_eq!(links, ["Open Here, example.org", "Open There, example.org"]);
+    let ids = view.read_with(win, |v, _| {
+        let frame = v.frame.borrow();
+        let ids = frame.controls.iter().map(|(id, ..)| id.clone());
+        ids.filter(|id| id.starts_with("link:")).collect::<Vec<_>>()
+    });
+    assert_eq!(ids.len(), 2);
+    for id in ids {
+        let browser = Browser::new(&view, win);
+        click_drawer_control(&view, win, &id);
+        assert_eq!(browser.opened(), [ADDRESS], "{id}");
+        let _failing = without_browser(&view, win);
+        click_drawer_control(&view, win, &id);
+        assert_eq!(names(win, Role::Alert), [ALERT], "{id}");
+    }
+}
+
+#[gpui::test]
+fn a_web_link_under_a_streaming_answer_keeps_the_keyboard(cx: &mut TestAppContext) {
+    let (view, win) = drawer_with_turn(
+        cx,
+        json!({"turn":1,"state":"working","message":"Look","answer":format!("[Guide]({ADDRESS})\n\nMore")}),
+    );
+    let browser = Browser::new(&view, win);
+    write_in_draft(&view, win);
+    for _ in 0..20 {
+        win.simulate_keystrokes("shift-tab");
+        win.run_until_parked();
+        if focused(win).0 == Role::Link {
+            break;
+        }
+    }
+    deliver(
+        &view,
+        win,
+        json!({"event":"text","thread":"parent","turn":1,"text":" words and [Next](https://example.org/n)"}),
+    );
+    assert_eq!(focused(win), (Role::Link, Some("Open Guide, example.org".into())));
+    win.simulate_keystrokes("enter");
+    win.run_until_parked();
+    assert_eq!(browser.opened(), [ADDRESS]);
+}
+
+fn link_to(address: &str) -> (crate::drawer::selection::Link, String) {
+    (
+        super::super::markdown_view::address_link("Guide", address),
+        super::super::markdown_view::link_place(address),
+    )
+}
+
+proptest! {
+    #[test]
+    fn only_an_address_with_a_real_web_host_opens_and_the_host_shown_is_that_one(
+        address in "(https?|HTTPS|file|ftp|javascript|data|mailto)?(:|://|:/)?[a-z0-9.@:\\\\%\\[\\]é-]{0,16}[/?#]?[a-z@/:.]{0,8}",
+        user in "[a-z.]{1,8}",
+        host in "[a-z]{1,8}\\.(example|org)",
+    ) {
+        use crate::drawer::selection::Link;
+        for address in [address, format!("https://{host}/a@{user}"), format!("https://{user}@{host}/a")] {
+            let (link, place) = link_to(&address);
+            match (link, web_url_host(&address)) {
+                (Link::Web { url, name }, Some(real)) => {
+                    prop_assert_eq!(&url, &address);
+                    let named = name.ends_with(&format!(", {real}"));
+                    prop_assert!(named, "{}", name);
+                    prop_assert!(place.starts_with(real));
+                }
+                (Link::Copy { url, name }, None) => {
+                    prop_assert_eq!(&url, &address);
+                    prop_assert!(name.ends_with(&address));
+                }
+                (link, real) => prop_assert!(false, "{:?} {:?}", link, real),
+            }
+        }
+        prop_assert_eq!(link_to(&format!("https://{user}@{host}/a")).1, format!("{host}/…"));
+    }
+}
