@@ -264,10 +264,14 @@ fn probe_instance(instance: &HarnessInstanceConfig, keyring: &dyn Keyring, run_v
     }
 
     let signin_locked = spec.signin_in_keyring && keyring_locked;
-    let probe_account = spec.probe_account.filter(|_| run_version && !signin_locked);
+    let mut probe_account = spec.probe_account.filter(|_| run_version && !signin_locked);
     let env = if run_version && spec.account_probe_needs_keyring && !instance.sensitive_env.is_empty() {
         match keyring.read_env(&instance.id, &instance.sensitive_env) {
             Ok(secrets) => settings::to_harness_config_with_secrets(instance, &secrets).env,
+            Err(_) if !spec.tracks_signin => {
+                probe_account = None;
+                env
+            }
             Err(err) => {
                 return ProbeResult {
                     account: None,

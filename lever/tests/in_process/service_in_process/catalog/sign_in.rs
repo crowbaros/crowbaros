@@ -1,5 +1,5 @@
 use super::*;
-use crowbar_lever::keyring::{Keyring, MemoryKeyring};
+use crowbar_lever::keyring::{Keyring, KeyringError, MemoryKeyring};
 use crowbar_lever::probe::SystemInstanceProber;
 use serde_json::Value;
 use std::os::fd::RawFd;
@@ -309,6 +309,23 @@ fn a_locked_keyring_keeps_lever_from_asking_antigravity_who_is_signed_in() {
     rig.keyring.set_locked(true);
     assert_eq!(rig.check()["state"], "ready");
     assert_eq!(rig.times_asked(), asked);
+}
+
+#[test]
+fn a_secret_that_cannot_be_read_leaves_antigravity_unasked_and_working() {
+    let mut rig = Rig::new(SIGNED_OUT, |instance, _| {
+        instance.sensitive_env = vec!["GEMINI_API_KEY".into()];
+    });
+    rig.keyring.seed(ID, "GEMINI_API_KEY", "example");
+    for failure in [KeyringError::Failed, KeyringError::Locked] {
+        assert_eq!(rig.check()["state"], "not-signed-in");
+        let asked = rig.times_asked();
+        rig.keyring.fail_next(failure("the keyring did not answer".into()));
+        let shown = rig.check();
+        assert_eq!(shown["state"], "ready", "{shown}");
+        assert_eq!(rig.times_asked(), asked);
+        rig.starts_a_thread();
+    }
 }
 
 fn own_folder(answer: &str) -> Rig {
