@@ -306,3 +306,31 @@ fn a_call_that_only_looks_like_levers_asks_the_person() {
     assert_eq!(finish(&mut peer, &thread, "no").len(), count);
     assert_eq!(lab.heard(), vec!["deny"; count]);
 }
+
+#[test]
+fn full_access_covers_work_after_a_turn_ends_and_nothing_after_a_stop() {
+    let ask = |id: &str| {
+        json!({"kind":"ask","id":id,"title":"printf ready","raw_input":{"CommandLine":"printf ready"},"options":[
+            {"optionId":"allow","name":"Allow","kind":"allow_once"}, {"optionId":"deny","name":"Deny","kind":"reject_once"}
+        ]})
+    };
+    let lab = Lab::start(&json!([
+        {"steps":[{"kind":"title","title":"Checks"}], "after":[ask("later")]},
+        {"match":"wait", "stall":true, "ask_on_cancel":ask("stopped")}
+    ]));
+    let mut peer = lab.peer();
+    let thread = start(&mut peer, "full-access", "go");
+    assert_eq!(finish(&mut peer, &thread, "no"), Vec::<Value>::new());
+    wait_until("the later command to be allowed", || lab.heard() == ["allow"]);
+    wait_until("the thread to rest", || resume(&mut peer, &thread)["working"] != true);
+    next(&mut peer, &thread, "wait");
+    assert_eq!(
+        ask_lever(&mut peer, json!({"op":"stop","thread":thread}))["reply"],
+        "ok"
+    );
+    read_until(&mut peer, |f| f["event"] == "stopped" && f["thread"] == thread.as_str());
+    assert_eq!(lab.heard(), ["allow", "cancelled"]);
+    for turn in resume(&mut peer, &thread)["turns"].as_array().unwrap() {
+        assert_eq!(turn["requests"].as_array().map_or(0, Vec::len), 0, "{turn}");
+    }
+}
