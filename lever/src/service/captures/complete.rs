@@ -1,5 +1,6 @@
 use super::super::Service;
 use super::super::ops::CapturedSend;
+use super::super::share_audit_state::Waits;
 use super::super::shares::{
     AnswerShareCtx, AttachedShareImage, CaptureSite, PendingInputOp, PostInputOutcome, WaitingShare, ZoomRegion,
     act_failed_text, format_input_refusal, format_mcp_capture, format_mcp_unchanged, share_kind_noun,
@@ -399,15 +400,16 @@ impl Service {
         text: &str,
         image: Option<&McpImageBlock>,
     ) {
-        if own && let Some(image) = image {
-            let capture = self.hold_capture(site, image.data.clone());
-            self.share_cards()
-                .own_window_shown(site.thread_id, audit, text, &image.data, capture);
-        } else {
-            let payload = image.map(|image| image.data.as_str());
-            self.share_cards()
-                .shown(site.thread_id, kind, audit, Some(text), payload);
-        }
+        let data = image.map(|image| image.data.as_str());
+        let waits = Waits {
+            subagent: site.subagent_id.map(str::to_owned),
+            capture: data
+                .filter(|_| own)
+                .map(|data| self.hold_capture(site, data.to_owned())),
+            of_input: false,
+        };
+        self.share_cards()
+            .captured_shown(site.thread_id, kind, audit, text, data, waits);
     }
 
     fn complete_mcp_share_capture(

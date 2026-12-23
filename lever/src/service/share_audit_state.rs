@@ -67,6 +67,14 @@ pub(super) struct PendingShareAudit {
     /// Normalized base64 prefix (up to 4096 bytes) used only when an echo is
     /// truncated (`>= 64` base64 chars) and uniquely identifies one audit.
     pub(super) image_prefix: Option<String>,
+    pub(super) waits: Waits,
+}
+
+/// What an audit waits for.
+#[derive(Debug, Clone, Default)]
+pub(super) struct Waits {
+    /// The subagent that captured, by Lever's ID, when Lever knows it was one.
+    pub(super) subagent: Option<String>,
     /// The picture held for the act this audit goes to.
     pub(super) capture: Option<CaptureId>,
     /// From an input tool, which Lever has an act of its own for. Only an act
@@ -78,7 +86,7 @@ impl PendingShareAudit {
     pub(super) fn taken(self, named: bool) -> TakenAudit {
         TakenAudit {
             audit: self.audit,
-            capture: self.capture,
+            capture: self.waits.capture,
             named,
         }
     }

@@ -6436,16 +6436,15 @@ An input tool's picture is on the `input` act that Lever records. For the other
 tools it is on the act whose `ShareAudit` it belongs to. If no act took it by
 the time the turn or the subagent that captured it ends, it goes to the newest
 done act of that turn, or that subagent, that may have been its capture. Lever
-drops it when there is none, or when the thread is archived first. Until then it
-is in memory, at most 256 captures
-and 64 MiB of base64 for all threads.
+drops it when there is none, or when the thread is archived first. An act that
+runs code and tells of one capture keeps that one alone. Until then a picture is
+in memory, at most 256 captures and 64 MiB of base64 for all threads.
 
 **Shared pictures are not kept.** A window, display or clipboard picture that the
 person shared reaches the harness, and neither it nor a copy Lever can recognize
-is stored. That holds for
-the person's windows, another thread's windows and every display, also when the
-person allowed them for the whole thread, and for any window attached to a
-message:
+is stored. That holds for the person's windows, another thread's windows and
+every display, also when the person allowed them for the whole thread, and for
+any window attached to a message:
 
 - What a harness reports as the picture of one of Lever's own tools is dropped.
 - A file in Lever's volatile capture folder or under `attachments/` is refused

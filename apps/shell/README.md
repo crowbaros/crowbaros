@@ -791,8 +791,8 @@ exercise the choices and verify which prompts reach the harness.
   (Editor)`, `Shared: Use window (Editor)`, `Shared: Display (Virtual-1)`) with
   metadata only (never raw clipboard text or image payloads), capture pulls
   render as readable acts (e.g. `Captured Editor`, `Captured Virtual-1`) with
-  no picture unless the thread opened the window, input acts render under the `Use` badge with expandable typed-text detail, and the
-  bar mark (and fullscreen `MarkOverlay`) shows `Using` (with the pointer icon
+  no picture unless the thread opened the window, input acts render under the
+  `Use` badge with expandable typed-text detail, and the bar mark (and fullscreen `MarkOverlay`) shows `Using` (with the pointer icon
   in an accent pill, taking precedence over `Working` while yielding to
   `Waiting`) whenever Fulcrum reports the Agent's pointer is actively using a
   window (`active_uses` in `shares_changed` / `list_shares`), and `Looking`

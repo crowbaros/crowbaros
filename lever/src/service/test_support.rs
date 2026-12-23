@@ -405,7 +405,7 @@ impl Service {
 
     /// How many captures wait for an act to show them.
     pub fn waiting_captures_for_test(&mut self) -> usize {
-        self.pending_actions.viewed().waiting_captures()
+        self.waiting_captures()
     }
 
     /// As [`Service::frames_on_capture_ready`].

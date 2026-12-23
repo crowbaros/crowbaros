@@ -1580,12 +1580,20 @@ impl Service {
             act.subagent.clone().unwrap_or_default(),
             harness_call_id.to_owned(),
         );
-        if let Some((id, named)) = self.turns.shares_mut().take_capture_of_act(&call)
-            && let Some(image) = self.pending_actions.viewed().take_capture(id, &act, named)
-        {
+        let Some((id, named)) = self.turns.shares_mut().take_capture_of_act(&call) else {
+            return;
+        };
+        if let Some(image) = self.pending_actions.viewed().take_capture(id, &act, named) {
             self.turns.shares_mut().act_shows_capture(&call);
             self.show_captures(thread, act, vec![image]);
+        } else if !named {
+            self.turns.shares_mut().act_has_unknown_capture(&call);
         }
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    fn waiting_captures(&mut self) -> usize {
+        self.pending_actions.viewed().waiting_captures()
     }
 
     /// Gives the captures no act took to the acts of their turn, and agent,
@@ -1618,7 +1626,7 @@ impl Service {
                     may.then_some((call, act))
                 })
                 .collect();
-            if acts.is_empty() && self.in_harness_batch {
+            if acts.is_empty() && self.hears_a_batch() {
                 continue;
             }
             let captures = self.pending_actions.viewed().take_captures(&place);

@@ -542,6 +542,52 @@ fn a_capture_after_an_inputs_own_shows_at_once_though_its_act_says_nothing() {
 }
 
 #[test]
+fn silent_acts_of_two_agents_each_show_their_own_capture_in_any_order() {
+    for helper_first in [true, false] {
+        for lost in [None, Some(HELPER)] {
+            let (fulcrum, mut viewing) = at_work();
+            viewing.handle.register_subagent(HELPER, None);
+            let working = [HarnessEvent::SubagentUpdated {
+                thread_id: viewing.thread.clone(),
+                harness_subagent_id: HELPER.into(),
+                title: Some("Helper".into()),
+                state: Some("working".into()),
+                error: None,
+                from_launcher: false,
+            }];
+            viewing.tell(working);
+            let arguments = json!({"id":OWN,"fresh":true});
+            let mut captures = Vec::new();
+            for (seed, agent) in [(1, lost), (2, None), (3, Some(HELPER))] {
+                paint(&fulcrum, OWN, seed);
+                captures.push(viewing.capture_by(agent, "capture_window", &arguments));
+            }
+            if lost.is_none() {
+                viewing.report("first", "crowbar_capture_window", said(&captures[0]));
+                let act = viewing.next_with_pictures();
+                viewing.shows(&act, &[&captures[0]]);
+            }
+            for helper in [helper_first, !helper_first] {
+                if helper {
+                    let last = lost.map(|_| "lost").into_iter().chain(["helper"]);
+                    for (call, capture) in last.zip(if lost.is_some() { vec![0, 2] } else { vec![2] }) {
+                        viewing.helper_report(call, None);
+                        let act = viewing.next_with_pictures();
+                        assert_eq!(act["event"], "subagent-act");
+                        viewing.shows(&act, &[&captures[capture]]);
+                    }
+                } else {
+                    viewing.report("main", "crowbar_capture_window", None);
+                    let act = viewing.next_with_pictures();
+                    assert_eq!(act["event"], "act");
+                    viewing.shows(&act, &[&captures[1]]);
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn archiving_a_thread_at_work_drops_the_capture_that_waits_for_its_act() {
     let (_fulcrum, mut viewing) = at_work();
     viewing.capture("capture_window", &json!({"id":OWN}));
