@@ -157,7 +157,11 @@ impl Closing {
     }
 
     fn is_prompt(&self, window: &DesktopWindow) -> bool {
-        !self.known.contains(&window.id) && !self.left.contains(&window.id)
+        let of_thread = window
+            .thread
+            .as_ref()
+            .is_some_and(|thread| self.threads.contains(thread));
+        of_thread && !self.known.contains(&window.id) && !self.left.contains(&window.id)
     }
 
     pub(super) fn window_ids(&self) -> BTreeSet<String> {
@@ -367,7 +371,7 @@ impl Closings {
             if replaced.peer != peer || replaced.end != end {
                 begun.kept.push((replaced.peer, replaced.kept()));
             }
-            prompts.extend(ids(replaced.windows.iter().filter(|window| replaced.is_prompt(window))));
+            prompts.extend(ids(open.waited.iter().filter(|window| replaced.is_prompt(window))));
             lost.extend(replaced.ends.into_iter().flatten());
             told.extend(replaced.told);
         }
@@ -627,6 +631,7 @@ mod tests {
     #[derive(Clone, Copy, Debug)]
     enum Happens {
         Opens(&'static str, i32),
+        OpensAsOneAsks(&'static str, usize),
         Closes { newest: bool },
         HangsOrAnswers,
         Asks(u64, usize),
@@ -636,10 +641,13 @@ mod tests {
     }
 
     const AGENTS: i32 = crowbar_protocol::lever::AGENT_WORKSPACE;
-    const HAPPENS: [Happens; 15] = [
+    const HAPPENS: [Happens; 18] = [
         Happens::Opens("a", 1),
         Happens::Opens("a", AGENTS),
         Happens::Opens("b", 1),
+        Happens::OpensAsOneAsks("a", 0),
+        Happens::OpensAsOneAsks("a", 2),
+        Happens::OpensAsOneAsks("b", 3),
         Happens::Closes { newest: true },
         Happens::Closes { newest: false },
         Happens::HangsOrAnswers,
@@ -676,6 +684,7 @@ mod tests {
         hangs: bool,
         opened: usize,
         left: BTreeSet<String>,
+        at_first: BTreeMap<String, BTreeSet<String>>,
         shown: BTreeMap<String, BTreeSet<String>>,
         unanswered: Vec<(u64, End)>,
     }
@@ -690,6 +699,7 @@ mod tests {
                 hangs: false,
                 opened: 0,
                 left: BTreeSet::new(),
+                at_first: BTreeMap::new(),
                 shown: BTreeMap::new(),
                 unanswered: Vec::new(),
             };
@@ -714,6 +724,10 @@ mod tests {
             }
             if threads.iter().all(|thread| self.closings.of(thread).is_none()) {
                 self.left = ids(&left);
+            }
+            for thread in threads.iter().filter(|thread| self.closings.of(thread).is_none()) {
+                let windows = ids(&self.windows_of(std::slice::from_ref(thread)));
+                self.at_first.insert(thread.clone(), windows);
             }
             let open = Open { waited, left };
             let begun = self
@@ -768,26 +782,37 @@ mod tests {
             }
         }
 
+        fn opens(&mut self, thread: &str, workspace: i32) {
+            self.opened += 1;
+            self.open.push(DesktopWindow {
+                thread: Some(thread.into()),
+                ..window(&self.opened.to_string(), workspace)
+            });
+        }
+
+        fn is_asked(&mut self, peer: u64, which: usize) {
+            let (end, threads) = wish(which);
+            if self.asks(peer, end, threads.clone()) {
+                self.open
+                    .retain(|window| !threads.contains(window.thread.as_ref().unwrap()));
+            }
+        }
+
         fn goes_on(&mut self, happens: Happens) {
             match happens {
-                Happens::Opens(thread, workspace) => {
-                    self.opened += 1;
-                    self.open.push(DesktopWindow {
-                        thread: Some(thread.into()),
-                        ..window(&self.opened.to_string(), workspace)
-                    });
+                Happens::Opens(thread, workspace) => self.opens(thread, workspace),
+                Happens::OpensAsOneAsks(thread, which) => {
+                    self.opens(thread, 1);
+                    if !self.hangs {
+                        self.told_of = self.open.clone();
+                    }
+                    self.is_asked(1, which);
                 }
                 Happens::Closes { newest: true } => drop(self.open.pop()),
                 Happens::Closes { newest: false } if self.open.is_empty() => {}
                 Happens::Closes { newest: false } => drop(self.open.remove(0)),
                 Happens::HangsOrAnswers => self.hangs = !self.hangs,
-                Happens::Asks(peer, which) => {
-                    let (end, threads) = wish(which);
-                    if self.asks(peer, end, threads.clone()) {
-                        self.open
-                            .retain(|window| !threads.contains(window.thread.as_ref().unwrap()));
-                    }
-                }
+                Happens::Asks(peer, which) => self.is_asked(peer, which),
                 Happens::Presses => self.presses(),
                 Happens::Keeps => {
                     for closing in self.closings.take(&["a".into()]) {
@@ -826,6 +851,15 @@ mod tests {
             assert_eq!(self.unanswered, waits, "every request has one reply");
             let times = self.closings.times;
             for closing in &self.closings.waiting {
+                for window in &closing.windows {
+                    let at_first = &self.at_first[window.thread.as_ref().unwrap()];
+                    let later = !at_first.contains(&window.id);
+                    assert_eq!(
+                        closing.is_prompt(window),
+                        later,
+                        "a window that opened later may be a prompt"
+                    );
+                }
                 let Some(says) = closing.told.values().next() else {
                     let lasts = closing.since + times.tell_after + times.gone_for;
                     assert!(self.now < lasts, "a wait that lasts is listed");

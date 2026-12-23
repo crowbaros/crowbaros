@@ -765,11 +765,21 @@ fn a_wait_that_fulcrum_holds_up_is_listed_also_when_its_windows_closed_at_once()
 
 #[test]
 fn a_prompt_open_when_the_person_asks_again_can_still_be_canceled() {
-    for again in ["archive", "delete"] {
+    for (again, read) in [
+        ("archive", true),
+        ("archive", false),
+        ("delete", true),
+        ("delete", false),
+    ] {
         let mut desk = Desk::with(NOW, &[NOTES]);
         desk.waits("archive");
-        desk.has(&[NOTES, PROMPT]);
-        desk.wakes(DRAWER);
+        if read {
+            desk.has(&[NOTES, PROMPT]);
+            desk.wakes(DRAWER);
+        } else {
+            let mine = desk.thread.clone();
+            desk.opens_untold(&[(NOTES, &mine), (PROMPT, &mine)]);
+        }
         for _ in 0..2 {
             desk.waits(again);
         }
@@ -777,9 +787,22 @@ fn a_prompt_open_when_the_person_asks_again_can_still_be_canceled() {
         desk.has(&[NOTES]);
         desk.shows(&[NAMED], true);
         desk.has(&[]);
-        assert_eq!(desk.runs_for(3 * GONE_FOR), [] as [Value; 0], "{again}");
+        assert_eq!(desk.runs_for(3 * GONE_FOR), [] as [Value; 0], "{again} {read}");
         desk.is_kept();
     }
+}
+
+#[test]
+fn a_project_that_replaces_the_wait_of_one_thread_takes_no_window_of_another_for_a_prompt() {
+    let (mut desk, _, archive) = project_with_windows();
+    desk.waits("archive");
+    assert_eq!(desk.asks(DRAWER, archive)["count"], 2);
+    desk.ends_with("kept");
+    desk.has(&[NOTES, LEFT]);
+    assert_eq!(desk.runs_for(3 * TELL_AFTER), [] as [Value; 0]);
+    desk.shows(&[NAMED], false);
+    desk.has(&[LEFT]);
+    desk.ends_with("project-archived");
 }
 
 #[test]
