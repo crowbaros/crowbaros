@@ -758,7 +758,7 @@ mod tests {
         &mut VisualTestContext,
     ) {
         cx.update(gpui_component::init);
-        let state = state_for_scene("project-instructions").unwrap();
+        let state = state_for_scene("project-instructions").unwrap_or_else(|error| panic!("{error}"));
         let (backend, providers) = GalleryBackend::for_scene("project-instructions");
         let backend = Arc::new(backend);
         let shared = Arc::clone(&backend);
