@@ -108,6 +108,99 @@ fn what_the_layout_cannot_take_is_refused_and_changes_nothing() {
     assert_eq!(rects(&compositor), before);
 }
 
+#[test]
+fn a_place_out_of_range_is_refused_before_any_of_the_request_is_applied() {
+    let file = layout_file("far");
+    let compositor = plugged(file.clone());
+    let mut control = Control::connect(&compositor);
+    let shown = r#"{"op":"outputs"}"#;
+    let before = control.ask(shown);
+
+    for (x, y) in [
+        (1_000_001, 0),
+        (0, -1_000_001),
+        (i64::from(i32::MAX), 0),
+        (0, i64::from(i32::MIN)),
+        (i64::MAX, 0),
+    ] {
+        let reply = control.ask(&format!(
+            r#"{{"op":"configure_output","name":"DP-1","width":1920,"height":1080,"x":{x},"y":{y},"scale":180}}"#
+        ));
+        assert!(reply.starts_with(r#"{"reply":"error""#), "{x},{y} gave {reply}");
+        assert!(reply.contains("within 1000000 pixels"), "{reply}");
+        assert_eq!(control.ask(shown), before, "{x},{y}");
+        assert!(!file.exists(), "{x},{y} was saved");
+    }
+
+    for (x, y) in [(1_000_000, -1_000_000), (-1_000_000, 1_000_000)] {
+        let place = format!(r#"{{"op":"configure_output","name":"DP-1","x":{x},"y":{y}}}"#);
+        assert_eq!(control.ask(&place), OK);
+        assert_eq!(rects(&compositor)[0], Rect::new(x, y, 2560, 1440));
+        compositor.with(|state| state.pointer_moved(f64::MAX, f64::MAX));
+    }
+}
+
+#[test]
+fn a_saved_place_out_of_range_is_left_out_and_the_pointer_still_moves() {
+    for (x, y) in [(i64::from(i32::MAX), 0), (0, i64::from(i32::MAX)), (1 << 31, 1_000_001)] {
+        let file = layout_file("far-saved");
+        let kept = r#""width":1920,"height":1080,"refresh":60000"#;
+        std::fs::write(
+            &file,
+            format!(r#"{{"identity":"{MONITOR}",{kept},"x":{x},"y":{y},"scale":180}}"#),
+        )
+        .unwrap();
+        let layout = file.clone();
+        let compositor = Compositor::start_with(own_uid(), own_uid(), move |state| {
+            state.keep_layout_in(&layout);
+            plug(state, "DP-1", MONITOR, (2560, 1440, 60_000), DENSE_MM);
+            state.set_backend(crowbar_compositor::backend::headless::Headless::default());
+        });
+
+        compositor.with(|state| state.pointer_moved(f64::MAX, f64::MAX));
+        assert_eq!(
+            rects(&compositor),
+            [Rect::new(0, 0, 1280, 720)],
+            "{x},{y}: the saved mode and scale, and a place of Fulcrum's own"
+        );
+
+        compositor.with(|state| state.add_output("HDMI-A-1", (1920, 1080), 60_000));
+        let mut control = Control::connect(&compositor);
+        assert_eq!(
+            control.ask(r#"{"op":"configure_output","name":"HDMI-A-1","x":0,"y":720}"#),
+            OK
+        );
+        let saved = std::fs::read_to_string(&file).unwrap();
+        assert!(
+            saved.contains(&format!(r#"{{"identity":"{MONITOR}",{kept},"scale":180}}"#)),
+            "{saved}"
+        );
+    }
+}
+
+#[test]
+fn a_display_fulcrum_places_itself_stays_in_range() {
+    let compositor = plugged(layout_file("pushed"));
+    let mut control = Control::connect(&compositor);
+    for request in [
+        r#"{"op":"configure_output","name":"DP-1","scale":360}"#,
+        r#"{"op":"configure_output","name":"HDMI-A-1","x":1000000,"y":0}"#,
+        r#"{"op":"configure_output","name":"DP-1","scale":120}"#,
+    ] {
+        assert_eq!(control.ask(request), OK);
+    }
+    assert_eq!(rects(&compositor)[1].x, 1_000_000, "moved along by a new scale");
+
+    compositor.with(|state| state.add_output("DP-3", (1920, 1080), 60_000));
+    assert_eq!(rects(&compositor)[2].x, 1_000_000, "placed to the right of the others");
+
+    drop(control);
+    let mut control = Control::connect(&compositor);
+    let deadline = trial(&mut control);
+    assert_eq!(decide(&mut control, "revert_output", deadline), OK);
+    assert_eq!(rects(&compositor)[1].x, 1_000_000, "put back after a trial");
+}
+
 /// A 4K monitor of 27 inches.
 const DENSE: &str = "CRB Studio 27 4K SN0043";
 const DENSE_MM: (u32, u32) = (597, 336);

@@ -21,8 +21,10 @@
 //!
 //! A monitor it does not name takes its preferred mode, the place to the
 //! right of the others, and a scale picked from its density (see
-//! `default_scale.rs`), which is not kept here. A line that cannot be read
-//! is left out, and the rest still apply.
+//! `default_scale.rs`), which is not kept here. A place more than 1,000,000
+//! logical pixels from the desktop's origin on either axis is left out, and
+//! that monitor's mode and scale still apply. A line that cannot be read is
+//! left out, and the rest still apply.
 
 use std::{
     collections::BTreeMap,
@@ -34,7 +36,7 @@ use crate::{
     event_loop::TimerId,
     json::{Value, parse_object, quote},
     log,
-    model::output::Output,
+    model::output::{Output, PLACE_LIMIT, valid_place},
 };
 
 /// The most monitors the file keeps.
@@ -217,12 +219,24 @@ impl Layout {
 }
 
 fn parse_line(line: &str) -> Result<(String, Placement), String> {
-    let object = parse_object(line)?;
+    let mut object = parse_object(line)?;
     let identity = match object.get("identity") {
         Some(Value::String(identity)) if !identity.is_empty() => identity.clone(),
         _ => return Err("a monitor names its identity".into()),
     };
+    if let (Some(Value::Number(x)), Some(Value::Number(y))) = (object.get("x"), object.get("y"))
+        && let Err(error) = place(*x, *y)
+    {
+        log::warning!("a saved place was left out: {error}");
+        object.remove("x");
+        object.remove("y");
+    }
     Ok((identity, placement_of(&object)?))
+}
+
+fn place(x: i64, y: i64) -> Result<(i32, i32), String> {
+    valid_place(x, y)
+        .ok_or_else(|| format!("a place is within {PLACE_LIMIT} pixels of the desktop's origin, not {x},{y}"))
 }
 
 /// The fields of a placement in an object: each optional, none other.
@@ -241,7 +255,7 @@ pub(crate) fn placement_of(object: &BTreeMap<String, Value>) -> Result<Placement
         _ => return Err("a mode names its width and height".into()),
     };
     let position = match (number("x")?, number("y")?) {
-        (Some(x), Some(y)) => Some((fits(x)?, fits(y)?)),
+        (Some(x), Some(y)) => Some(place(x, y)?),
         (None, None) => None,
         _ => return Err("a place names its x and y".into()),
     };
@@ -310,5 +324,31 @@ mod tests {
         assert_eq!(layout.get("A"), None, "a mode with no height");
         assert_eq!(layout.get("B").and_then(|placement| placement.scale_120), Some(180));
         assert_eq!(layout.monitors.len(), 1);
+    }
+
+    #[test]
+    fn a_place_is_taken_exactly_when_both_axes_are_in_range() {
+        let edges = [
+            i64::MIN,
+            i64::from(i32::MIN),
+            -1_000_001,
+            -1_000_000,
+            0,
+            1_000_000,
+            1_000_001,
+            i64::from(i32::MAX),
+            1 << 31,
+            i64::MAX,
+        ];
+        let in_range = |at: i64| (-1_000_000..=1_000_000).contains(&at);
+        for (x, y) in edges.into_iter().flat_map(|x| edges.map(|y| (x, y))) {
+            let object = BTreeMap::from([("x".into(), Value::Number(x)), ("y".into(), Value::Number(y))]);
+            let taken = placement_of(&object).ok().and_then(|placement| placement.position);
+            assert_eq!(
+                taken,
+                (in_range(x) && in_range(y)).then_some((x as i32, y as i32)),
+                "{x},{y}"
+            );
+        }
     }
 }
