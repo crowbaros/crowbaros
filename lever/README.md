@@ -3543,6 +3543,8 @@ reopen the record with `crowbar-agent tasks PARENT` or in the drawer.
 The verified parent can read it again through `task_messages`. The
 automatic report and harness handoff omit the discussion. Deleting a
 child removes messages it sent, received directly or originated.
+The [client checks](../docs/development/lever-task-messages-2026-12-22.md)
+ran task messages on the real Codex and OpenCode CLIs with a scripted Model.
 
 #### `review-targets`
 

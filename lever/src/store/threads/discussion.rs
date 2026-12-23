@@ -110,7 +110,7 @@ impl Store {
         self.all_or_none("send a task message", || {
             let refused = |reason| Ok((PostResult::Refused(reason), None));
             let Some(page) = self.discussion(scope, folder)? else {
-                return refused("This task discussion is unavailable.");
+                return refused("This task discussion is unavailable. Continue without it.");
             };
             let to = match post.to.as_str() {
                 "group" => None,

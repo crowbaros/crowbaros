@@ -196,3 +196,46 @@ fn terminal_keeps_the_group_discussion_apart_from_the_persons_decision() {
         }
     }
 }
+
+#[test]
+fn collaboration_keeps_the_required_review_tools_when_starting_and_reusing_a_child() {
+    let dir = TempDir::new();
+    let (_lever, mut peer, parent) = review_parent(&dir.0);
+    let with = |key: &str, tools: &str, options: Value| {
+        let mut request = collaborative(key, options);
+        request["arguments"]["assignments"][0]["tools"] = json!(tools);
+        request
+    };
+    let turn = send_calls(
+        &dir.0,
+        &mut peer,
+        &parent,
+        json!([
+            with("files", "files-only", json!({})),
+            with("commands", "commands", json!({}))
+        ]),
+    );
+    let result = tool_results(&mut peer, &parent, turn);
+    let replies = &result["replies"];
+    assert!(replies[0]["error"].is_string(), "{replies}");
+    let child = replies[1]["child"].as_str().unwrap();
+    assert_eq!(text_of(&turn_events(&mut peer, &parent, turn + 1)), "answered");
+    let turn = send_calls(
+        &dir.0,
+        &mut peer,
+        &parent,
+        json!([
+            with("less", "files-only", json!({"reuse_child":child})),
+            with("same", "commands", json!({"reuse_child":child}))
+        ]),
+    );
+    let result = tool_results(&mut peer, &parent, turn);
+    let replies = &result["replies"];
+    assert!(replies[0]["error"].is_string(), "{replies}");
+    assert_eq!(replies[1]["child"], child, "{replies}");
+    let tasks = call(&mut peer, json!({"op":"tasks","thread":parent}))["tasks"].clone();
+    for task in tasks.as_array().unwrap() {
+        assert_eq!(task["tools"], "commands", "{tasks}");
+        assert!(task["discussion"].is_object(), "{tasks}");
+    }
+}

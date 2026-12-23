@@ -7,7 +7,7 @@ use crate::store::{DiscussionScope, NewTaskMessage, PostResult, ReviewFolder, Ta
 use crowbar_protocol::lever::TaskChild;
 use std::time::{Duration, Instant};
 
-const UNAVAILABLE: &str = "This task discussion is unavailable.";
+const UNAVAILABLE: &str = "This task discussion is unavailable. Continue without it.";
 const MAX_WAITS: usize = 16;
 
 #[derive(serde::Deserialize)]
