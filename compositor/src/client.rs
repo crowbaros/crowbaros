@@ -189,8 +189,9 @@ pub(crate) struct Client {
     pub pid: Option<u32>,
     /// When the client connected.
     pub connected_at: Instant,
-    /// On the person's actions socket, the thread whose control group the
-    /// peer is in, if any.
+    /// On the person's actions socket, the thread whose rules the peer is
+    /// held to, or `(unattributed)` where it is in Lever's control group and
+    /// in no thread's. `None` where the peer is the person's own.
     pub acting_thread: Option<String>,
     pub objects: HashMap<u32, Object>,
     /// The client broke the protocol, or its connection failed. It is

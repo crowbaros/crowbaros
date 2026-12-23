@@ -1373,7 +1373,9 @@ the inhibitor. There is no command-line action for this request.
   out of `/crowbar-lever`. It can still have a program outside act for it, as
   Base's launcher service starts any app it is asked to. And where Base could
   not give Lever its control group, Lever and its threads run outside it and
-  count as the person here.
+  count as the person here. Where the kernel has version 1 control groups
+  alone, no caller's group can be understood, and every caller is held to a
+  thread's rules.
 
 No app and not the shell is offered the global, and Lever's manager
 connection is not. The shell arranges windows over [its control
