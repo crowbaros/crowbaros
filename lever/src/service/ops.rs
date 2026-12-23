@@ -237,13 +237,6 @@ impl SendPlan {
         }
     }
 
-    fn held_switches(&self) -> &Switches {
-        match self {
-            Self::New(_) => &NO_SWITCHES,
-            Self::Existing(plan) => &plan.meta.switches,
-        }
-    }
-
     fn new_thread(&self) -> bool {
         matches!(self, Self::New(_))
     }
@@ -3400,13 +3393,15 @@ impl Service {
         if let Some(effort) = parsed.requested_effort {
             self.check_effort(Some(plan.instance_id()), plan.cwd(), plan.desired_model(), effort)?;
         }
-        self.check_switches(
-            Some(plan.instance_id()),
-            plan.cwd(),
-            plan.desired_model(),
-            plan.held_switches(),
-            parsed.requested_switches,
-        )?;
+        if let SendPlan::Existing(existing) = &plan {
+            self.check_switches(
+                Some(plan.instance_id()),
+                plan.cwd(),
+                plan.desired_model(),
+                &existing.meta.switches,
+                parsed.requested_switches,
+            )?;
+        }
         if !origin.is_person_message() && self.turns_on_a_switch(plan.instance_id(), parsed.text) {
             return Err(error_outcome(ErrorCode::Unauthorized, PERSON_SWITCHES));
         }

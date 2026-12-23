@@ -581,13 +581,14 @@ impl AgentState {
         let model = self.shown_model()?;
         self.active_models()?
             .iter()
-            .find(|offered| offered.id == model)
-            .map(|offered| offered.switches.as_slice())
+            .find(|offered| offered.id == model)?
+            .switches
+            .as_deref()
     }
 
     fn unlisted_switch<'a>(&'a self, id: &'a str) -> ShownSwitch<'a> {
         let models = self.active_models().unwrap_or_default();
-        let mut others = models.iter().flat_map(|model| &model.switches);
+        let mut others = models.iter().flat_map(|model| model.switches.iter().flatten());
         ShownSwitch {
             id,
             name: others.find(|other| other.id == id).map_or(id, SwitchInfo::label),

@@ -990,9 +990,9 @@ pub struct ModelInfo {
     pub starred: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub added: bool,
-    /// The switches the harness reports for this Model.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub switches: Vec<SwitchInfo>,
+    /// The switches this Model has, or `None` while Lever has not read them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub switches: Option<Vec<SwitchInfo>>,
 }
 
 impl ModelInfo {

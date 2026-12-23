@@ -1212,7 +1212,7 @@ pub(super) fn scene(name: &str) -> Scene {
                         models: vec![
                             model("claude-sonnet-4-6", "Claude Sonnet 4.6", "anthropic", "Anthropic"),
                             ModelInfo {
-                                switches: claude_switches(),
+                                switches: Some(claude_switches()),
                                 ..model("claude-opus-5-5", "Claude Opus 5.5", "anthropic", "Anthropic")
                             },
                             model("claude-haiku-4-5", "Claude Haiku 4.5", "anthropic", "Anthropic"),

@@ -116,7 +116,7 @@ impl FakeBackend {
                         provider_name: Some("OpenAI".into()),
                         starred: false,
                         added: false,
-                        switches: Vec::new(),
+                        switches: Some(Vec::new()),
                     },
                     ModelInfo {
                         id: "anthropic/claude-sonnet".into(),
@@ -125,7 +125,7 @@ impl FakeBackend {
                         provider_name: Some("Anthropic".into()),
                         starred: false,
                         added: false,
-                        switches: Vec::new(),
+                        switches: Some(Vec::new()),
                     },
                 ],
                 default_model: Some("openai/gpt-5".into()),
@@ -2881,6 +2881,8 @@ fn a_saved_switch_is_said_to_stay_off_only_once_the_model_is_known_to_lack_it() 
         id: "writer".into(),
         ..Default::default()
     });
+    assert!(said(Some(&offer)).contains("has not read"));
+    offer.models[0].switches = Some(Vec::new());
     assert!(said(Some(&offer)).contains("stays off"));
 }
 
@@ -2895,12 +2897,11 @@ fn a_projects_switches_go_before_lever_settings_and_leave_with_their_model() {
     let query = page.inspect(&snapshot, false).unwrap();
     let mut choices = query.run(&backend).unwrap();
     for model in &mut choices.offer.models {
-        model.switches = ["fast", "deep"]
-            .map(|id| SwitchInfo {
-                id: id.into(),
-                ..Default::default()
-            })
-            .into();
+        let offered = ["fast", "deep"].map(|id| SwitchInfo {
+            id: id.into(),
+            ..Default::default()
+        });
+        model.switches = Some(offered.into());
     }
     page.inspected(query, Ok(choices));
     snapshot.new_thread.switches = [("fast".to_owned(), true)].into();

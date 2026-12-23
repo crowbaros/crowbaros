@@ -248,7 +248,7 @@ impl CatalogState {
 
     pub(super) fn home_models_event(&self, instance: &HarnessInstanceConfig) -> Option<Broadcast> {
         let current = self.catalog(&instance.id, &default_cwd())?;
-        let models = customized_models(Some(&instance.models), current, false);
+        let models = customized_models(Some((instance.kind, &instance.models)), current, false);
         let free = offers_free_hosted_models(instance);
         let steering = self.steering(&instance.id);
         Some(Broadcast {
@@ -1207,9 +1207,11 @@ impl Service {
     }
 
     fn switch_offers(&self, instance: &str, cwd: &str, model: Option<&str>) -> Option<&[SwitchInfo]> {
-        let catalog = self.model_catalog(instance, &self.models_dir(instance, Some(cwd)))?;
-        let model = model.or(catalog.default_model.as_deref())?;
-        catalog.switches.get(model).map(Vec::as_slice)
+        let read = self
+            .model_catalog(instance, &self.models_dir(instance, Some(cwd)))
+            .and_then(|catalog| catalog.switches.get(model.or(catalog.default_model.as_deref())?));
+        let has_none = self.reads_switches(instance).is_none();
+        read.map(Vec::as_slice).or(has_none.then_some(&[]))
     }
 
     pub(super) fn check_switches(
@@ -1221,7 +1223,7 @@ impl Service {
         switches: &Switches,
     ) -> Result<(), RequestOutcome> {
         let offers = instance.and_then(|id| self.switch_offers(id, cwd, model));
-        let known = instance.is_some_and(|id| offers.is_some() || self.reads_switches(id).is_none());
+        let known = offers.is_some();
         let offers = offers.unwrap_or_default();
         for (id, on) in switches {
             if offers.iter().any(|offer| offer.id == *id) || (!on && held.contains_key(id)) {

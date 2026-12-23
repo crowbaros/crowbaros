@@ -2657,7 +2657,7 @@ fn offer_with_switches(instance: &str, model: &str) -> crowbar_protocol::lever::
             ModelInfo {
                 id: model.into(),
                 name: "Writer".into(),
-                switches: vec![offered("fast", "Fast"), offered("deep", "Deep")],
+                switches: Some(vec![offered("fast", "Fast"), offered("deep", "Deep")]),
                 ..Default::default()
             },
             ModelInfo {

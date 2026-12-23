@@ -1073,14 +1073,12 @@ fn a_pick_from_the_picker_sets_the_thread_and_leaves_the_message_box() {
 fn offer_with_switches() -> AgentEvent {
     let mut offer = sample_offer();
     for (model, ids) in offer.models.iter_mut().zip([&[][..], &["fast", "deep"], &["deep"]]) {
-        model.switches = ids
-            .iter()
-            .map(|id| crowbar_protocol::lever::SwitchInfo {
-                id: (*id).into(),
-                name: id.to_uppercase(),
-                description: "Uses more credits.".into(),
-            })
-            .collect();
+        let offered = ids.iter().map(|id| crowbar_protocol::lever::SwitchInfo {
+            id: (*id).into(),
+            name: id.to_uppercase(),
+            description: "Uses more credits.".into(),
+        });
+        model.switches = Some(offered.collect());
     }
     AgentEvent::Offer(offer)
 }
@@ -1230,6 +1228,57 @@ fn a_switch_that_is_on_stays_in_sight_and_can_go_off_when_no_offer_lists_it() {
     let set = serde_json::json!({"reply":"switches-set","thread":"t-1","switches":{"fast":false,"deep":false}});
     ctrl.handle_event(crate::agent::wire::parse_agent_event(&set).unwrap());
     assert!(shown_switches(&ctrl).is_empty());
+}
+
+#[test]
+fn a_drafts_default_switch_shows_and_can_go_off_while_what_its_model_has_is_unread() {
+    use crate::agent::slash::Run;
+
+    let AgentEvent::Offer(mut unread) = offer_with_switches() else {
+        unreachable!()
+    };
+    unread.models[1].switches = None;
+    let mut none = unread.clone();
+    none.models[1].switches = Some(Vec::new());
+    let on = [("fast".to_owned(), true)];
+    for (offer, expected) in [(None, &on[..]), (Some(unread), &on), (Some(none), &[])] {
+        let mut ctrl = connected_controller();
+        ctrl.handle_intent(AgentIntent::DrawerOpened);
+        ctrl.handle_intent(AgentIntent::Action(ThreadAction::New));
+        ctrl.handle_event(AgentEvent::Instances(crowbar_protocol::lever::InstancesSnapshot {
+            instances: vec![crate::agent::tests::harness_instance("work", "claude-code", "Work")],
+            new_thread: crowbar_protocol::lever::NewThreadStart {
+                instance: Some("work".into()),
+                model: Some("acme/large".into()),
+                switches: switches(&[("fast", true)]),
+                ..Default::default()
+            },
+            ..Default::default()
+        }));
+        if let Some(mut offer) = offer {
+            offer.instance = Some("work".into());
+            ctrl.handle_event(AgentEvent::Offer(offer));
+        }
+        assert_eq!(shown_switches(&ctrl), expected);
+        if expected.is_empty() {
+            continue;
+        }
+        ctrl.handle_intent(AgentIntent::Pick(Run::PickSwitch {
+            id: "fast".into(),
+            on: false,
+        }));
+        assert!(shown_switches(&ctrl).is_empty());
+        ctrl.handle_intent(AgentIntent::DraftChanged("Go".into()));
+        let sent = ctrl.handle_intent(AgentIntent::Enter);
+        let off = Some(switches(&[("fast", false)]));
+        assert!(
+            has_command(
+                &sent,
+                |cmd| matches!(cmd, AgentCommand::Send { switches: chosen, .. } if *chosen == off)
+            ),
+            "{sent:?}"
+        );
+    }
 }
 
 #[test]

@@ -1063,7 +1063,8 @@ exercise the choices and verify which prompts reach the harness.
   and **Lever Settings**. A switch, such as **Fast** or **Ultracode**, is a
   row with what it costs, and shows only when the harness reports it for this
   Model. One that is on also shows while no list has it, as when its Model is
-  hidden, so it can always be turned off. The control in the message box
+  hidden or Lever has not read what the Model offers, so it can always be
+  turned off. The control in the message box
   names each one that is on. A typed `/fast` changes the same switch. Picking
   another Model turns them off. With the free hosted Models switch present, narrower windows
   show **Lever Settings** as a gear. The switch names the OpenCode instance

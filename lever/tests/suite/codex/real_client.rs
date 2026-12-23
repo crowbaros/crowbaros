@@ -280,7 +280,7 @@ fn real_codex_keeps_fast_as_one_setting_through_a_restart_and_a_model_change() {
         assert_eq!(offered(PLAIN_CALLS)[0]["id"], "fast", "{offer}");
         let slower = models
             .iter()
-            .find(|model| model.get("switches").is_none())
+            .find(|model| model["switches"] == json!([]))
             .map(|model| model["id"].clone());
         let sent = call(
             &mut peer,

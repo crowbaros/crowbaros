@@ -31,6 +31,8 @@ struct StubModel {
     supported_effort_levels: Vec<String>,
     #[serde(default, rename = "supportsFastMode")]
     supports_fast_mode: bool,
+    #[serde(default)]
+    unlisted: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -1377,6 +1379,7 @@ fn main() -> ExitCode {
                                 .script
                                 .models
                                 .iter()
+                                .filter(|m| !m.unlisted)
                                 .map(|m| {
                                     let resumed = guard.transcript.as_ref().and_then(|t| t.model.as_ref());
                                     let named = m.resolved_model.as_ref().filter(|_| resumed == Some(&m.value));

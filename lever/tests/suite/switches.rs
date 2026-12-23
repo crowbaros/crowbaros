@@ -463,6 +463,61 @@ fn defaults_reach_new_threads_alone_and_a_project_goes_before_lever_settings() {
 }
 
 #[test]
+fn a_default_a_models_unread_switches_may_have_starts_on_unless_the_first_message_says_off() {
+    let cases = [
+        ("extra", json!({}), "ultracode=on", json!(["ultracode"])),
+        (
+            "extra",
+            json!({"ultracode":false}),
+            "ultracode=off",
+            json!(["ultracode"]),
+        ),
+        ("bare", json!({}), "ultracode=off", json!([])),
+    ];
+    for ((model, asked, runs, read), launches) in cases.iter().flat_map(|case| [(case, false), (case, true)]) {
+        let claude = Claude::new(json!({"models":[
+            {"value":"steady","supportsEffort":true,"supportedEffortLevels":LEVELS},
+            {"value":"extra","unlisted":true,"supportsEffort":true,"supportedEffortLevels":LEVELS},
+            {"value":"bare","unlisted":true,"supportsEffort":true,"supportedEffortLevels":["low"]}
+        ]}));
+        let mut settings: Value = serde_json::from_slice(&std::fs::read(&claude.settings).unwrap()).unwrap();
+        settings["instances"][0]["models"] = json!({"added":[{"id":model,"name":"Added"}]});
+        settings["new_thread"] = json!({"instance":"claude-code","model":model,"switches":{"ultracode":true}});
+        std::fs::write(&claude.settings, settings.to_string()).unwrap();
+        std::fs::create_dir_all(claude.dir.0.join("lever-home")).unwrap();
+        let (_lever, mut peer) = claude.start();
+        let listed = |peer: &mut UnixStream, model: &str| {
+            let offer = ask_lever(peer, json!({"op":"models","instance":"claude-code","cwd":claude.cwd()}));
+            let mut models = offer["models"].as_array().unwrap().iter();
+            let found = models.find(|listed| listed["id"] == model).unwrap();
+            let switches = found.get("switches")?.as_array().unwrap().iter();
+            Some(switches.map(|switch| switch["id"].clone()).collect::<Value>())
+        };
+        assert_eq!(listed(&mut peer, "steady"), Some(json!(["ultracode"])));
+        assert_eq!(listed(&mut peer, model), None);
+        let mut start = json!({"op":"send","cwd":claude.cwd(),"switches":asked,"text":"one"});
+        if launches {
+            start = json!({"op":"launch-thread","plain_talk":true,"mode":"full-access","switches":asked,"message":"one","request_id":"one"});
+        }
+        let started = ask_lever(&mut peer, start);
+        let thread = started["thread"].as_str().or(started["thread_id"].as_str());
+        let thread = thread.unwrap_or_else(|| panic!("{model} {asked}: {started}"));
+        crate::common::wait_until("the first turn to end", || {
+            resume(&mut peer, thread)["turns"][0]["state"] == "done"
+        });
+        let record = resume(&mut peer, thread);
+        assert!(record["turns"].to_string().contains(runs), "{model} {asked}: {record}");
+        assert_eq!(record["model"], *model);
+        assert_eq!(
+            record["switches"]["ultracode"] == true,
+            *runs == "ultracode=on",
+            "{record}"
+        );
+        assert_eq!(listed(&mut peer, model).as_ref(), Some(read));
+    }
+}
+
+#[test]
 fn work_a_thread_hands_out_starts_with_its_switches_off() {
     let claude = Claude::new(json!({"version":"2.1.345"}));
     let (_lever, mut peer) = claude.start();

@@ -51,13 +51,17 @@ pub(crate) struct EmptyModelsHint {
 
 pub(super) fn switches_to_show(offer: Option<&Offer>, model: Option<&str>, saved: &Switches) -> Vec<SwitchInfo> {
     let listed = offer.and_then(|offer| offer.models.iter().find(|m| Some(m.id.as_str()) == model));
-    let offered = listed.filter(|_| offer.is_some_and(|offer| offer.supported));
-    let offered = offered.map_or(&[][..], |model| model.switches.as_slice());
-    let missing = if listed.is_some() || offer.is_some_and(|offer| !offer.supported) {
+    let read = if offer.is_some_and(|offer| !offer.supported) {
+        Some(&[][..])
+    } else {
+        listed.and_then(|model| model.switches.as_deref())
+    };
+    let missing = if read.is_some() {
         "This Model does not list it, so it stays off."
     } else {
         "Lever has not read what this Model offers, so what this costs is not known yet."
     };
+    let offered = read.unwrap_or_default();
     let unlisted = saved
         .keys()
         .filter(|id| !offered.iter().any(|offer| offer.id == **id))

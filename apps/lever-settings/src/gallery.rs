@@ -713,14 +713,14 @@ fn claude_code_offer(instance: &str) -> Offer {
         provider_name: None,
         starred: false,
         added: false,
-        switches: Vec::new(),
+        switches: Some(Vec::new()),
     };
     Offer {
         instance: Some(instance.into()),
         supported: true,
         models: vec![
             ModelInfo {
-                switches: claude_switches(),
+                switches: Some(claude_switches()),
                 ..model("opus", "Opus")
             },
             model("sonnet", "Sonnet"),
@@ -755,7 +755,7 @@ fn sample_offer(instance: &str) -> Offer {
                 provider_name: Some("Anthropic".into()),
                 starred: true,
                 added: false,
-                switches: Vec::new(),
+                switches: Some(Vec::new()),
             },
             ModelInfo {
                 id: "openai/gpt-5".into(),
@@ -764,7 +764,7 @@ fn sample_offer(instance: &str) -> Offer {
                 provider_name: Some("OpenAI".into()),
                 starred: false,
                 added: false,
-                switches: Vec::new(),
+                switches: Some(Vec::new()),
             },
             ModelInfo {
                 id: "openai/gpt-4o-mini".into(),
@@ -773,7 +773,7 @@ fn sample_offer(instance: &str) -> Offer {
                 provider_name: Some("OpenAI".into()),
                 starred: false,
                 added: false,
-                switches: Vec::new(),
+                switches: Some(Vec::new()),
             },
             ModelInfo {
                 id: "local/qwen-coder".into(),
@@ -782,7 +782,7 @@ fn sample_offer(instance: &str) -> Offer {
                 provider_name: Some("Ollama".into()),
                 starred: false,
                 added: true,
-                switches: Vec::new(),
+                switches: Some(Vec::new()),
             },
         ],
         default_model: Some("anthropic/claude-sonnet-4".into()),

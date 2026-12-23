@@ -8,9 +8,9 @@ use crate::render::{discussion_lines, mode_name, refused, task_line, task_origin
 use crowbar_protocol::lever::{
     CancelCapabilityRequest, CapabilityAvailability, CapabilityBackend, CapabilityResolvedTarget, CapabilityTarget,
     ClientRequest, ErrorCode, Event, GenerateImageRequest, HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind,
-    InstanceModelsConfig, InstancesSnapshot, LaunchThread, NewThreadStart, ProviderKeyStatus, REPEAT_WARNING,
-    RecoverTasks, RecoveryAction, RecoveryState, Reply, ReviewMembers, ReviewRequest, TaskHistory, TaskSummary,
-    ThreadState,
+    InstanceModelsConfig, InstancesSnapshot, LaunchThread, ModelInfo, NewThreadStart, ProviderKeyStatus,
+    REPEAT_WARNING, RecoverTasks, RecoveryAction, RecoveryState, Reply, ReviewMembers, ReviewRequest, TaskHistory,
+    TaskSummary, ThreadState,
 };
 use std::collections::BTreeMap;
 use std::io::{Read, Result};
@@ -1227,6 +1227,16 @@ pub(crate) fn efforts(lever: &mut Connection, instance: Option<&str>, model: &st
     Ok(Ended::Done)
 }
 
+fn no_switches(model: &ModelInfo) -> Option<String> {
+    let id = plain(&model.id);
+    match &model.switches {
+        None => Some(format!(
+            "Lever has not read which switches {id} has. It reads them when it lists the harness's Models or runs a turn on this one."
+        )),
+        Some(switches) => switches.is_empty().then(|| format!("{id} has no switches.")),
+    }
+}
+
 pub(crate) fn switches(lever: &mut Connection, instance: Option<&str>, model: &str) -> Result<Ended> {
     let reply = lever.request(&ClientRequest::Models {
         instance: instance.map(str::to_string),
@@ -1244,10 +1254,10 @@ pub(crate) fn switches(lever: &mut Connection, instance: Option<&str>, model: &s
         eprintln!("crowbar-agent: The harness does not offer the Model {}.", plain(model));
         return Ok(Ended::Failed);
     };
-    if found.switches.is_empty() {
-        eprintln!("{} has no switches.", plain(model));
+    if let Some(none) = no_switches(found) {
+        eprintln!("{none}");
     }
-    for switch in &found.switches {
+    for switch in found.switches.iter().flatten() {
         println!(
             "{}  {}  {}",
             plain(&switch.id),
@@ -1837,6 +1847,19 @@ mod tests {
         assert_eq!(ago(7199), "1 hour ago");
         assert_eq!(ago(7200), "2 hours ago");
         assert_eq!(ago(3 * 86400 + 5), "3 days ago");
+    }
+
+    #[test]
+    fn a_model_whose_switches_are_unread_is_not_said_to_have_none() {
+        let mut model = ModelInfo {
+            id: "extra".into(),
+            ..Default::default()
+        };
+        assert!(no_switches(&model).unwrap().contains("has not read"));
+        model.switches = Some(Vec::new());
+        assert_eq!(no_switches(&model).as_deref(), Some("extra has no switches."));
+        model.switches = Some(vec![Default::default()]);
+        assert_eq!(no_switches(&model), None);
     }
 
     #[test]

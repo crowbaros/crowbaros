@@ -4060,7 +4060,7 @@ Request:
 Reply:
 
 ```json
-{"reply":"models","instance":"opencode","supported":true,"models":[{"id":"stub/stub-1","name":"Stub One","provider":"stub","provider_name":"stub"}],"default":"stub/stub-1","free_hosted_models":false,"modes":[{"id":"ask-first","name":"Ask first"},{"id":"full-access","name":"Full access"},{"id":"plan","name":"Plan"}],"steering":true}
+{"reply":"models","instance":"opencode","supported":true,"models":[{"id":"stub/stub-1","name":"Stub One","provider":"stub","provider_name":"stub","switches":[]}],"default":"stub/stub-1","free_hosted_models":false,"modes":[{"id":"ask-first","name":"Ask first"},{"id":"full-access","name":"Full access"},{"id":"plan","name":"Plan"}],"steering":true}
 ```
 
 - `supported`: `true` when the harness exposes Model selection (or reported
@@ -4068,9 +4068,11 @@ Reply:
 - `models`: `{id, name}` entries offered by the harness (empty when none are
   available), each with the `provider` the harness has it from and that
   provider's `provider_name`, when the harness says. `name` is the Model's
-  name without its provider. A Model with [switches](#set-switch) lists them
-  in `switches`, each as `{id, name, description}`. The description says what
-  the switch does and what it costs.
+  name without its provider. `switches` lists the Model's
+  [switches](#set-switch), each as `{id, name, description}`. The description
+  says what the switch does and what it costs. The list is empty for a Model
+  with none. It is absent while Lever has not read them, as for a Model added
+  by ID before its first turn, and a default switch can then start on.
 - `default`: the harness's default Model ID, or `null`.
 - `free_hosted_models`: Lever's saved setting.
 - `modes`: the modes Lever offers for this harness, as `{id, name}` entries:
@@ -4631,7 +4633,9 @@ actual working directory again. Project choices apply only to the
 selected project harness. When the project inherits its harness,
 they apply only to the default instance. An effort or a switch saved with a
 Model applies only on that Model. A default for a switch the Model does not
-offer stays unused. A project mode must fit the starting access
+offer stays unused. While Lever has not read what the Model offers, the
+first turn asks the harness for it, so a client shows the default as on.
+A project mode must fit the starting access
 and, for configured access, the folder's own policy. Saving these choices
 cannot enable a disabled harness or grant an allowance. Delegation still
 requires the instance and every enclosing folder to allow it. Starting
@@ -6495,7 +6499,7 @@ which the examples below leave out:
   `models` reply:
 
   ```json
-  {"event":"models","instance":"opencode","supported":true,"models":[{"id":"stub/stub-1","name":"Stub One","provider":"stub","provider_name":"stub"}],"default":"stub/stub-1","free_hosted_models":false,"modes":[{"id":"ask-first","name":"Ask first"}],"steering":true}
+  {"event":"models","instance":"opencode","supported":true,"models":[{"id":"stub/stub-1","name":"Stub One","provider":"stub","provider_name":"stub","switches":[]}],"default":"stub/stub-1","free_hosted_models":false,"modes":[{"id":"ask-first","name":"Ask first"}],"steering":true}
   ```
 
 - **`free-models`** — to connections that sent `watch`, when `set-free-models`

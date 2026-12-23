@@ -434,8 +434,8 @@ pub struct ModelCatalog {
     pub supported: bool,
     pub models: Vec<ModelOption>,
     pub efforts: HashMap<String, Vec<EffortOption>>,
-    /// The switches each Model has. A Model left out has none, or its harness
-    /// has yet to report them.
+    /// The switches each Model has. A Model is left out until its harness
+    /// reports them.
     #[serde(default)]
     pub switches: HashMap<String, Vec<SwitchInfo>>,
     pub default_model: Option<String>,
