@@ -9,7 +9,7 @@ use crate::factory;
 pub use crate::harness::resolve_executable;
 use crate::keyring::{KEYRING_LOCKED_DETAIL, Keyring, KeyringStatus, LockedKeyring};
 use crate::settings;
-use crate::sys::WakePipe;
+use crate::sys::{WakePipe, WakeSender};
 pub use crate::version::parse_semver;
 use crowbar_protocol::lever::{HarnessInstanceConfig, HarnessKind, InstanceState};
 use std::collections::HashMap;
@@ -128,7 +128,8 @@ pub(crate) fn probe_keyring(
     keyring: &dyn Keyring,
     query_keyring: bool,
 ) -> KeyringProbe {
-    if instance.sensitive_env.is_empty() {
+    let holds_signin = query_keyring && instance.enabled && factory::describe(instance.kind).signin_in_keyring;
+    if instance.sensitive_env.is_empty() && !holds_signin {
         return KeyringProbe {
             sensitive_env_set: Vec::new(),
             keyring_locked: false,
@@ -262,23 +263,15 @@ fn probe_instance(instance: &HarnessInstanceConfig, keyring: &dyn Keyring, run_v
         };
     }
 
-    if !spec.tracks_signin {
-        return ProbeResult {
-            account: None,
-            installed: true,
-            state: InstanceState::Ready,
-            version,
-            signed_in_as: None,
-            state_detail: None,
-            sensitive_env_set,
-            keyring_locked: false,
-            keyring_probed,
-        };
-    }
-
+    let signin_locked = spec.signin_in_keyring && keyring_locked;
+    let mut probe_account = spec.probe_account.filter(|_| run_version && !signin_locked);
     let env = if run_version && spec.account_probe_needs_keyring && !instance.sensitive_env.is_empty() {
         match keyring.read_env(&instance.id, &instance.sensitive_env) {
             Ok(secrets) => settings::to_harness_config_with_secrets(instance, &secrets).env,
+            Err(_) if !spec.tracks_signin => {
+                probe_account = None;
+                env
+            }
             Err(err) => {
                 return ProbeResult {
                     account: None,
@@ -296,8 +289,7 @@ fn probe_instance(instance: &HarnessInstanceConfig, keyring: &dyn Keyring, run_v
     } else {
         env
     };
-    if run_version
-        && let Some(probe_account) = spec.probe_account
+    if let Some(probe_account) = probe_account
         && let Some(probe) = probe_account(&program_path, instance, &env, ACCOUNT_TIMEOUT)
     {
         let effective_version = version.clone().or(probe.version);
@@ -368,12 +360,12 @@ fn probe_instance(instance: &HarnessInstanceConfig, keyring: &dyn Keyring, run_v
         None => ProbeResult {
             account: None,
             installed: true,
-            state: InstanceState::NotSignedIn,
+            state: spec.unknown_signin_state(),
             version,
             signed_in_as: None,
             state_detail: None,
             sensitive_env_set,
-            keyring_locked: false,
+            keyring_locked: signin_locked,
             keyring_probed,
         },
     }
@@ -484,7 +476,7 @@ pub fn extract_version_string(output: &str) -> Option<String> {
     (!truncated.is_empty()).then_some(truncated)
 }
 
-/// Payload of a completed background probe batch.
+/// Results a background probe has ready.
 #[derive(Debug)]
 pub enum ProbeBatchResults {
     /// Full probe results (including version and sign-in checks).
@@ -493,17 +485,66 @@ pub enum ProbeBatchResults {
     KeyringOnly(HashMap<String, KeyringProbe>),
 }
 
-/// Result batch delivered from the background probe thread to Lever's `poll(2)` loop.
+/// Results delivered from the background probe threads to Lever's `poll(2)` loop.
+/// A full probe delivers each instance as its check ends.
 #[derive(Debug)]
 pub struct ProbeBatch {
     pub generation: u64,
     pub results: ProbeBatchResults,
+    /// Whether this generation has nothing more to deliver.
+    pub finished: bool,
+}
+
+#[derive(Clone)]
+struct ProbeOutbox {
+    generation: u64,
+    pending: Arc<Mutex<Option<ProbeBatch>>>,
+    wake: WakeSender,
+}
+
+impl ProbeOutbox {
+    fn deliver(&self, results: ProbeBatchResults, finished: bool) {
+        if let Ok(mut pending) = self.pending.lock() {
+            match (pending.as_mut(), results) {
+                (
+                    Some(ProbeBatch {
+                        results: ProbeBatchResults::Full(held),
+                        finished: held_finished,
+                        ..
+                    }),
+                    ProbeBatchResults::Full(more),
+                ) => {
+                    held.extend(more);
+                    *held_finished |= finished;
+                }
+                (_, results) => {
+                    *pending = Some(ProbeBatch {
+                        generation: self.generation,
+                        results,
+                        finished,
+                    });
+                }
+            }
+        }
+        self.wake.wake();
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ProbeMode {
     Full,
     KeyringOnly,
+}
+
+fn probe_side_by_side(prober: &dyn InstanceProber, instances: &[HarnessInstanceConfig], outbox: &ProbeOutbox) {
+    std::thread::scope(|scope| {
+        for inst in instances {
+            scope.spawn(|| {
+                let result = HashMap::from([(inst.id.clone(), prober.probe(inst))]);
+                outbox.deliver(ProbeBatchResults::Full(result), false);
+            });
+        }
+    });
 }
 
 /// Non-blocking runner for [`InstanceProber`] integrated with Lever's
@@ -534,7 +575,7 @@ impl ProbeRunner {
         self.wake.fd()
     }
 
-    pub(crate) fn wake_sender(&self) -> crate::sys::WakeSender {
+    pub(crate) fn wake_sender(&self) -> WakeSender {
         self.wake.sender()
     }
 
@@ -602,18 +643,23 @@ impl ProbeRunner {
     fn spawn_batch(&mut self, generation: u64, mode: ProbeMode, instances: Vec<HarnessInstanceConfig>) {
         self.in_flight_gen = Some(generation);
         let prober = Arc::clone(&self.prober);
-        let pending = Arc::clone(&self.pending);
-        let wake = self.wake.sender();
+        let outbox = ProbeOutbox {
+            generation,
+            pending: Arc::clone(&self.pending),
+            wake: self.wake.sender(),
+        };
+        let unstarted = outbox.clone();
+        let nothing = move || match mode {
+            ProbeMode::Full => ProbeBatchResults::Full(HashMap::new()),
+            ProbeMode::KeyringOnly => ProbeBatchResults::KeyringOnly(HashMap::new()),
+        };
         let spawned = std::thread::Builder::new()
             .name("lever-probe".to_string())
             .spawn(move || {
                 let results = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match mode {
                     ProbeMode::Full => {
-                        let mut out = HashMap::with_capacity(instances.len());
-                        for inst in &instances {
-                            out.insert(inst.id.clone(), prober.probe(inst));
-                        }
-                        ProbeBatchResults::Full(out)
+                        probe_side_by_side(prober.as_ref(), &instances, &outbox);
+                        nothing()
                     }
                     ProbeMode::KeyringOnly => {
                         let mut out = HashMap::with_capacity(instances.len());
@@ -623,35 +669,23 @@ impl ProbeRunner {
                         ProbeBatchResults::KeyringOnly(out)
                     }
                 }))
-                .unwrap_or_else(|_| match mode {
-                    ProbeMode::Full => ProbeBatchResults::Full(HashMap::new()),
-                    ProbeMode::KeyringOnly => ProbeBatchResults::KeyringOnly(HashMap::new()),
-                });
-                if let Ok(mut guard) = pending.lock() {
-                    *guard = Some(ProbeBatch { generation, results });
-                }
-                wake.wake();
+                .unwrap_or_else(|_| nothing());
+                outbox.deliver(results, true);
             });
         if spawned.is_err() {
             // Notify poll loop on spawn failure so waiting callers are never stranded.
-            if let Ok(mut guard) = self.pending.lock() {
-                *guard = Some(ProbeBatch {
-                    generation,
-                    results: match mode {
-                        ProbeMode::Full => ProbeBatchResults::Full(HashMap::new()),
-                        ProbeMode::KeyringOnly => ProbeBatchResults::KeyringOnly(HashMap::new()),
-                    },
-                });
-            }
-            self.wake.sender().wake();
+            unstarted.deliver(nothing(), true);
         }
     }
 
-    /// Drains the wake pipe, returns any completed batch, and starts a queued
-    /// follow-up probe if one arrived while this batch ran.
+    /// Drains the wake pipe and returns the results that are ready. Once a
+    /// probe has finished, starts a queued follow-up if one arrived while it ran.
     pub fn take_result(&mut self) -> Option<ProbeBatch> {
         self.wake.drain();
         let batch = self.pending.lock().ok().and_then(|mut g| g.take())?;
+        if !batch.finished {
+            return Some(batch);
+        }
         self.in_flight_gen = None;
         if let Some((next_mode, next_instances)) = self.queued.take() {
             let generation = self.next_gen;
@@ -803,12 +837,40 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    fn next_batch(runner: &mut ProbeRunner) -> ProbeBatch {
+        (0..2000)
+            .find_map(|_| {
+                std::thread::sleep(Duration::from_millis(5));
+                runner.take_result()
+            })
+            .expect("the check never answered")
+    }
+
+    fn probed(batch: &ProbeBatch) -> Vec<String> {
+        let ProbeBatchResults::Full(results) = &batch.results else {
+            panic!("expected a full probe");
+        };
+        results.keys().cloned().collect()
+    }
+
+    fn finish(runner: &mut ProbeRunner) -> (u64, Vec<String>) {
+        let mut ids = Vec::new();
+        loop {
+            let batch = next_batch(runner);
+            ids.extend(probed(&batch));
+            if batch.finished {
+                ids.sort();
+                return (batch.generation, ids);
+            }
+        }
+    }
+
     #[test]
     fn queued_probe_requests_merge_by_instance_id_instead_of_dropping_earlier_instances() {
-        struct SlowProber(Arc<std::sync::Barrier>);
+        struct SlowProber(Arc<Mutex<()>>);
         impl InstanceProber for SlowProber {
             fn probe(&self, _instance: &HarnessInstanceConfig) -> ProbeResult {
-                self.0.wait();
+                drop(self.0.lock().unwrap());
                 ProbeResult {
                     account: None,
                     installed: true,
@@ -822,8 +884,9 @@ mod tests {
                 }
             }
         }
-        let barrier = Arc::new(std::sync::Barrier::new(2));
-        let mut runner = ProbeRunner::new(Box::new(SlowProber(Arc::clone(&barrier)))).unwrap();
+        let gate = Arc::new(Mutex::new(()));
+        let held = gate.lock().unwrap();
+        let mut runner = ProbeRunner::new(Box::new(SlowProber(Arc::clone(&gate)))).unwrap();
         let a = HarnessInstanceConfig {
             id: "a".into(),
             ..settings::builtin_opencode()
@@ -837,40 +900,41 @@ mod tests {
             ..settings::builtin_opencode()
         };
 
-        let _g1 = runner.request_probe(vec![a.clone()]);
+        let g1 = runner.request_probe(vec![a.clone()]);
         let _g2 = runner.request_probe(vec![a.clone(), b.clone()]);
         let g3 = runner.request_probe(vec![c.clone()]);
         assert_eq!(runner.queued.as_ref().map(|(_, v)| v.len()), Some(3));
 
-        barrier.wait();
-        let mut got1 = None;
-        for _ in 0..100 {
-            if let Some(batch) = runner.take_result() {
-                got1 = Some(batch);
-                break;
+        drop(held);
+        assert_eq!(finish(&mut runner), (g1, vec!["a".to_string()]));
+        assert_eq!(finish(&mut runner), (g3, ["a", "b", "c"].map(String::from).to_vec()));
+    }
+
+    #[test]
+    fn each_harness_is_delivered_when_its_own_check_ends() {
+        struct Gated(Arc<Mutex<()>>);
+        impl InstanceProber for Gated {
+            fn probe(&self, instance: &HarnessInstanceConfig) -> ProbeResult {
+                if instance.id == "slow" {
+                    drop(self.0.lock().unwrap());
+                }
+                probe_instance(instance, &LockedKeyring, false)
             }
-            std::thread::sleep(Duration::from_millis(5));
         }
-        assert!(got1.is_some());
-        for _ in 0..3 {
-            barrier.wait();
-        }
-        let mut got2 = None;
-        for _ in 0..100 {
-            if let Some(batch) = runner.take_result() {
-                got2 = Some(batch);
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        let batch = got2.expect("merged queued batch finished");
-        assert_eq!(batch.generation, g3);
-        let ProbeBatchResults::Full(results) = batch.results else {
-            panic!("expected Full probe batch");
-        };
-        assert!(results.contains_key("a"));
-        assert!(results.contains_key("b"));
-        assert!(results.contains_key("c"));
+        let instances = ["slow", "quick"].map(|id| HarnessInstanceConfig {
+            id: id.into(),
+            ..settings::builtin_opencode()
+        });
+        let gate = Arc::new(Mutex::new(()));
+        let held = gate.lock().unwrap();
+        let mut runner = ProbeRunner::new(Box::new(Gated(Arc::clone(&gate)))).unwrap();
+        let generation = runner.request_probe(instances.into());
+        let first = next_batch(&mut runner);
+        assert!(!first.finished && runner.in_flight());
+        assert_eq!(probed(&first), ["quick"]);
+        drop(held);
+        assert_eq!(finish(&mut runner), (generation, vec!["slow".to_string()]));
+        assert!(!runner.in_flight());
     }
 
     #[test]

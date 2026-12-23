@@ -149,6 +149,19 @@ pub struct ThreadLocation {
     pub folder_identity: Option<WorkingFolderIdentity>,
 }
 
+impl ThreadLocation {
+    /// Whether both name the same project, path and folder.
+    pub fn same_place(&self, other: &Self) -> bool {
+        self.project == other.project
+            && self.cwd == other.cwd
+            && match (&self.folder_identity, &other.folder_identity) {
+                (Some(saved), Some(current)) => saved.same_folder(current),
+                (None, None) => true,
+                _ => false,
+            }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MoveToProject {

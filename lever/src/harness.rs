@@ -24,6 +24,7 @@ pub(crate) mod review_failure;
 
 /// The mode a thread starts in when the person has chosen none.
 pub const STARTING_MODE: &str = "ask-first";
+pub(crate) const FULL_ACCESS: &str = "full-access";
 
 /// The person's name for one of Lever's modes.
 pub fn mode_name(lever_id: &str) -> Option<&'static str> {
@@ -1114,6 +1115,12 @@ pub trait Harness {
     fn cancel_session(&mut self, session_id: &str);
     /// Answers (or withdraws with `None`) a waiting permission request.
     fn answer_permission(&mut self, handle: u64, answer: Option<&str>) -> bool;
+    /// Whether `mode` covers this waiting permission request, so that Lever
+    /// may answer it with its one-time allow choice. Lever checks that the
+    /// thread is in `mode`.
+    fn mode_covers_request(&self, _handle: u64, _mode: &str) -> bool {
+        false
+    }
     /// Answers a structured `question` request with keyed responses.
     fn answer_question(&mut self, _handle: u64, _responses: &std::collections::BTreeMap<String, String>) -> bool {
         false
@@ -1322,7 +1329,8 @@ pub struct HarnessKindSpec {
     pub isolates_added_config_dir: bool,
     /// Whether instances of this kind offer free hosted Models.
     pub supports_free_hosted_models: bool,
-    /// Whether instances of this kind track sign-in state rather than starting `Ready`.
+    /// Whether an instance counts as not signed in until a check finds a sign-in.
+    /// Without it an instance is `Ready` until a check says otherwise.
     pub tracks_signin: bool,
     /// Whether seeing non-empty provider Models from a live session implies sign-in.
     pub live_models_imply_signin: bool,
@@ -1341,6 +1349,9 @@ pub struct HarnessKindSpec {
     /// Optional live subprocess probe for sign-in identity and version.
     pub probe_account: Option<AccountProber>,
     pub account_probe_needs_keyring: bool,
+    /// Whether the program keeps its sign-in in the person's keyring, so that
+    /// `probe_account` runs only while the keyring is unlocked.
+    pub signin_in_keyring: bool,
     /// Small Model ID preferred by this kind when writing thread titles, if known.
     pub small_title_model: Option<&'static str>,
     /// When Lever asks a Model for a new thread's first title.
@@ -1365,8 +1376,9 @@ pub struct HarnessKindSpec {
 }
 
 impl HarnessKindSpec {
-    /// Readiness state shown for an enabled instance before its first probe finishes.
-    pub const fn pre_probe_state(&self) -> InstanceState {
+    /// Readiness state of an enabled, installed instance whose sign-in Lever
+    /// has not checked or could not learn.
+    pub const fn unknown_signin_state(&self) -> InstanceState {
         if self.tracks_signin {
             InstanceState::NotSignedIn
         } else {

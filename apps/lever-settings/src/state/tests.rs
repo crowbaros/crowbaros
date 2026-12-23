@@ -1679,7 +1679,7 @@ fn antigravity_offers_terminal_sign_in_without_claiming_an_account() {
     assert!(state.set_new_thread_instance(Some("opencode".into()), &backend));
     assert!(state.set_new_thread_mode(Some("full-access".into()), &backend));
     assert!(state.set_new_thread_instance(Some("work".into()), &backend));
-    assert_eq!(state.snapshot().new_thread.mode, None);
+    assert_eq!(state.snapshot().new_thread.mode.as_deref(), Some("full-access"));
 }
 
 #[test]
@@ -1692,6 +1692,9 @@ fn an_empty_model_list_only_suggests_choices_this_harness_offers() {
         state.empty_models_hint(&inst).text,
         "Add a Model or enable free hosted Models in Setup."
     );
+    let query = state.model_query("opencode").unwrap();
+    state.apply_models_result(&query, Err(BackendError::Transport("Stopped.".into())), false);
+    assert_eq!(state.empty_models_hint(&inst).text, "Choose Refresh to try again.");
     inst.state = InstanceState::NotSignedIn;
     assert!(state.empty_models_hint(&inst).text.contains("free hosted Models"));
     inst.config.free_hosted_models = true;
@@ -1709,6 +1712,25 @@ fn an_empty_model_list_only_suggests_choices_this_harness_offers() {
             .text,
         "Choose Install or enter the program path in Setup, then check again."
     );
+}
+
+#[test]
+fn an_empty_models_heading_waits_for_an_answer_before_it_says_none_are_listed() {
+    let backend = FakeBackend::with_defaults();
+    let mut state = LeverSettingsState::new(PageId::Harnesses);
+    assert_eq!(state.empty_models_heading("opencode"), "Models");
+    state.load_initial(&backend);
+    let snapshot = state.snapshot().clone();
+    state.offers.clear();
+    state.apply_snapshot(snapshot);
+    assert_eq!(state.empty_models_heading("opencode"), "Models");
+    let query = state.model_query("opencode").unwrap();
+    let mut offer = backend.models("opencode", false, true).unwrap();
+    state.apply_models_result(&query, Err(BackendError::Transport("Stopped.".into())), false);
+    assert_eq!(state.empty_models_heading("opencode"), "Models didn’t load");
+    offer.models.clear();
+    state.apply_models_result(&query, Ok(offer), false);
+    assert_eq!(state.empty_models_heading("opencode"), "No Models listed");
 }
 
 #[test]
@@ -2962,6 +2984,10 @@ fn saving_effort_or_mode_keeps_the_checked_choices_only_for_the_same_folder_harn
         let mut page = Projects::default();
         let mut project = book("draft");
         project.start.model = Some("openai/gpt-5".into());
+        project.folder_identities.insert(
+            project.primary.clone(),
+            crowbar_protocol::lever::DirectoryIdentity("41:257:1797534084000000001".into()),
+        );
         page.replace(Ok(vec![project.clone()]));
         let query = page.inspect(&snapshot, false).unwrap();
         let result = query.run(&backend);
@@ -2973,8 +2999,17 @@ fn saving_effort_or_mode_keeps_the_checked_choices_only_for_the_same_folder_harn
         project.start.instance = Some("opencode".into());
         project.start.effort = Some("high".into());
         project.start.mode = Some("ask-first".into());
-        page.replace(Ok(vec![project.clone()]));
-        assert!(page.choices.is_some());
+        for identity in [
+            "41:257:1797534084000000001",
+            "fs-00000000000000a1:257:1797534084000000001",
+        ] {
+            project.folder_identities.insert(
+                project.primary.clone(),
+                crowbar_protocol::lever::DirectoryIdentity(identity.into()),
+            );
+            page.replace(Ok(vec![project.clone()]));
+            assert!(page.choices.is_some(), "{identity}");
+        }
         match changed {
             "folder" => project.primary = "/another/Book".into(),
             "identity" => {

@@ -9,11 +9,11 @@ use super::entries::{Ignores, excluded_name};
 use crowbar_fs::open_dir_beneath_nofollow;
 use crowbar_protocol::lever::{
     CopyExclusion, CopyExclusions, CopyFolder, CopyStart, CreateProjectCopy, DirectoryIdentity, LaunchCopy,
-    ProjectCopy, ProjectCopyStatus,
+    ProjectCopy, ProjectCopyStatus, same_folder,
 };
 pub(super) use git::info_exclude;
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{File, Metadata};
+use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -120,8 +120,8 @@ pub(crate) fn validate(request: &CreateProjectCopy) -> Result<()> {
     Ok(())
 }
 
-fn identity(meta: &Metadata) -> String {
-    DirectoryIdentity::from(meta).0
+fn identity(folder: &File) -> io::Result<String> {
+    DirectoryIdentity::of(folder).map(|identity| identity.0)
 }
 
 fn open_folder(path: &Path) -> io::Result<File> {
@@ -132,7 +132,7 @@ fn open_folder(path: &Path) -> io::Result<File> {
 pub(crate) fn verify(folder: &CopyFolder) -> Result<File> {
     let check = || -> io::Result<File> {
         let file = open_folder(Path::new(&folder.path))?;
-        if identity(&file.metadata()?) != folder.identity {
+        if !same_folder(&folder.identity, &identity(&file)?) {
             return Err(io::Error::other("folder identity changed"));
         }
         Ok(file)

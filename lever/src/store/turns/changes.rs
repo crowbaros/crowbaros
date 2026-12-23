@@ -44,6 +44,7 @@ impl Store {
                 Ok(Folder {
                     path: row.get(0)?,
                     identity: row.get(1)?,
+                    device: None,
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;

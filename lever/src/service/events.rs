@@ -17,7 +17,7 @@ use crate::harness::{
     CompactionStatus, ContextUsage, EffortOption, EffortTarget, HarnessCommand, HarnessEvent, ModelCatalog, TurnOutcome,
 };
 use crate::log::{Event, Log};
-use crate::store::{ActPatch, HandoffKind, SubagentActPatch};
+use crate::store::{ActPatch, HandoffKind, SubagentActPatch, ThreadMeta};
 use crowbar_protocol::lever::{
     ActState, CompactionState, ErrorCode, Event as WireEvent, Reply as WireReply, RequestState, SubagentState,
     TurnState,
@@ -25,6 +25,13 @@ use crowbar_protocol::lever::{
 
 impl Service {
     pub(super) fn apply_harness_event(&mut self, key: &HarnessKey, event: HarnessEvent, log: &mut Log) -> Effects {
+        if matches!(
+            event,
+            HarnessEvent::ModelsProbed { result: Ok(_), .. } | HarnessEvent::SessionReady { .. }
+        ) && let Some(instance) = self.slot_instance_id(key)
+        {
+            self.recheck_sign_in(instance);
+        }
         match event {
             HarnessEvent::PromptSuggestion { session_id, turn, text } => Effects {
                 broadcasts: self
@@ -1159,13 +1166,13 @@ impl Service {
             let levels = harness.session_effort(session_id).map_or_default(|s| s.options.clone());
             self.note_efforts(inst_id, CatalogSource::Session(thread_id), &model, levels, log);
         }
-        let has_pending_move = self
+        let moving = self
             .recorded()
             .meta(thread_id)
             .ok()
             .flatten()
-            .is_some_and(|meta| meta.has_pending_move());
-        if !self.settling(thread_id) && !has_pending_move {
+            .filter(ThreadMeta::has_pending_move);
+        if !self.settling(thread_id) && moving.is_none() {
             let mut model_changed = false;
             if let Some(model) = current_model {
                 let (changes, saved) = self.save_model(thread_id, &model);
@@ -1183,9 +1190,17 @@ impl Service {
                 effects.broadcasts.extend(self.mirror_effort(thread_id, log));
             }
         }
-        if let Some(mode) = current_mode
-            && !has_pending_move
-        {
+        if let Some(mode) = current_mode {
+            if let Some(meta) = moving {
+                effects.broadcasts.extend(self.session_mode_before_move(
+                    thread_id,
+                    &meta,
+                    instance_id.as_deref(),
+                    &mode,
+                    log,
+                ));
+                return effects;
+            }
             let prompt_sent = self.turns.working_turn(thread_id).is_none_or(|a| {
                 matches!(
                     a.dispatch,
@@ -1212,6 +1227,37 @@ impl Service {
             }
         }
         effects
+    }
+
+    fn session_mode_before_move(
+        &mut self,
+        thread_id: &str,
+        meta: &ThreadMeta,
+        reporting: Option<&str>,
+        mode: &str,
+        log: &mut Log,
+    ) -> Option<Broadcast> {
+        let mut snapshot = meta.pending_move.clone()?;
+        if reporting != Some(snapshot.from_instance.as_str()) {
+            return None;
+        }
+        self.record().mode_before_move(thread_id, mode, log);
+        snapshot.mode = Some(mode.to_string());
+        let target = self.resolve_thread_instance(meta)?;
+        let pending = self.pending_move_wire(
+            &snapshot,
+            &target,
+            meta.harness_name.as_deref(),
+            meta.model.as_deref(),
+            &meta.mode,
+        );
+        Some(thread_updated(
+            thread_id,
+            ThreadChange {
+                pending_move: Some(Some(pending)),
+                ..ThreadChange::default()
+            },
+        ))
     }
 
     fn on_mode_set(&mut self, thread_id: &str, turn: Option<u64>, log: &mut Log) -> Effects {

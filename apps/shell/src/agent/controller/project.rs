@@ -103,11 +103,7 @@ pub(crate) struct ProjectFormState {
 pub(super) fn same_destination(saved: Option<&ProjectSummary>, current: Option<&ProjectSummary>) -> bool {
     match (saved, current) {
         (None, None) => true,
-        (Some(saved), Some(current)) => {
-            saved.id == current.id
-                && saved.primary == current.primary
-                && saved.folder_identities.get(&saved.primary) == current.folder_identities.get(&current.primary)
-        }
+        (Some(saved), Some(current)) => saved.id == current.id && saved.same_primary_folder(current),
         _ => false,
     }
 }

@@ -14,6 +14,7 @@ use super::super::{SendClient, Service};
 use crate::observation::Observation;
 use crate::project::{
     CheckedFolders, Folder, FolderFingerprint, FolderJob, PreparedProject, ProjectError, ProjectMaker, ProjectTarget,
+    open_unfollowed,
 };
 use crate::store::{ReviewFolder, ReviewGroup, TaskResultPage};
 use crowbar_protocol::lever::{
@@ -483,7 +484,7 @@ impl FolderCheck {
             folders = Folder::ancestors(&folder.cwd);
         }
         let current = folders.first()?;
-        (current.path == folder.cwd && current.identity == folder.identity).then_some(folders)
+        current.is(&folder.cwd, &folder.identity).then_some(folders)
     }
 
     fn launch_folders(
@@ -545,7 +546,7 @@ fn verify_copy_destination(
         folders.iter().find(|folder| folder.path == copy.working.path)
     }
     .ok_or_else(invalid)?;
-    if working.path != copy.working.path || working.identity != copy.working.identity {
+    if !copy.working.is(&working.path, &working.identity) {
         return Err(invalid());
     }
     crate::project::copies::verify_launch(copy)?;
@@ -554,7 +555,7 @@ fn verify_copy_destination(
         .verified_folders(home, reserved)
         .and_then(|items| items.into_iter().next())
         .ok_or_else(invalid)?;
-    if root.path != copy.source.path || root.identity != copy.source.identity {
+    if !copy.source.is(&root.path, &root.identity) {
         return Err(invalid());
     }
     if let Some(matches) = matches {
@@ -595,16 +596,17 @@ fn resolve(
     }
     let folder = if require_real || process_cwd.is_some() {
         let path = if require_real { cwd } else { real };
-        let project = path.symlink_metadata().ok().filter(std::fs::Metadata::is_dir)?;
+        let project = open_unfollowed(&path).ok()?;
         if let Some(process_cwd) = process_cwd {
             let running = process_cwd.metadata().ok()?;
+            let project = project.metadata().ok()?;
             if running.dev() != project.dev() || running.ino() != project.ino() {
                 return None;
             }
         }
         Some(ReviewFolder {
             cwd: path.into_os_string().into_string().ok()?,
-            identity: DirectoryIdentity::from(&project).0,
+            identity: DirectoryIdentity::of(&project).ok()?.0,
         })
     } else {
         None
@@ -1698,10 +1700,12 @@ mod tests {
                 },
                 cwd: "/work/Book".into(),
                 created: false,
+                refreshed: Vec::new(),
                 enclosing: Vec::new(),
                 folder: crate::project::Folder {
                     path: "/work/Book".into(),
                     identity: "1:2".into(),
+                    device: None,
                 },
             })),
             ..Default::default()
@@ -1769,13 +1773,15 @@ mod tests {
                 assert!(ready.is_empty());
             }
             tx.send(ProjectResult {
-                folders: Some(Ok(CheckedFolders::Opened(
-                    crate::project::Folder {
+                folders: Some(Ok(CheckedFolders::Opened {
+                    folder: crate::project::Folder {
                         path: "/work/Book".into(),
                         identity: "1:2".into(),
+                        device: None,
                     },
-                    None,
-                ))),
+                    refreshed: Vec::new(),
+                    project: None,
+                })),
                 ..Default::default()
             })
             .unwrap();
@@ -1783,7 +1789,10 @@ mod tests {
             assert_eq!(replies.len(), usize::from(!already_finished));
             let (peer, _, result) = ready.pop().unwrap();
             assert_eq!(peer, already_finished.then_some(7));
-            assert!(matches!(result.folders, Some(Ok(CheckedFolders::Opened(_, None)))));
+            assert!(matches!(
+                result.folders,
+                Some(Ok(CheckedFolders::Opened { project: None, .. }))
+            ));
         }
     }
 

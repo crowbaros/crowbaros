@@ -24,7 +24,7 @@ use super::{HarnessKey, SendClient, Service};
 use crate::factory;
 use crate::harness::{self, EffortOption, EffortSelector, EffortTarget, HarnessCommand, ModelCatalog};
 use crate::log::Log;
-use crate::project::{Folder, FolderFingerprint};
+use crate::project::{Folder, FolderFingerprint, SavedFingerprint};
 use crate::store::{PendingMoveUpdate, SameSessionTarget, ThreadMeta};
 use crowbar_protocol::lever::{
     AccessMode, CHOOSE_ACCESS, CONFIGURED_ACCESS, ClientRequest, ErrorCode, Event as WireEvent, HarnessInstanceConfig,
@@ -105,7 +105,7 @@ pub(super) enum CatalogSource<'a> {
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct DirectoryOffers {
-    folder: Option<FolderFingerprint>,
+    folder: Option<SavedFingerprint>,
     data: Offers,
 }
 
@@ -116,6 +116,13 @@ enum Offers {
 }
 
 impl DirectoryOffers {
+    fn is_for(&self, folder: Option<FolderFingerprint>) -> bool {
+        match (self.folder, folder) {
+            (Some(saved), Some(folder)) => saved.matches(&folder),
+            (saved, folder) => saved.is_none() && folder.is_none(),
+        }
+    }
+
     fn models(&self) -> Option<&ModelCatalog> {
         match &self.data {
             Offers::Models(catalog) => Some(catalog),
@@ -708,7 +715,7 @@ impl Service {
             .entry(dir.into())
             .or_insert_with(|| {
                 Arc::new(DirectoryOffers {
-                    folder,
+                    folder: folder.map(FolderFingerprint::saved),
                     data: Offers::Efforts(HashMap::new()),
                 })
             });
@@ -772,7 +779,7 @@ impl Service {
                 return true;
             }
             let st = self.instance_status(inst);
-            match st.state {
+            match st.state.for_work(inst.kind) {
                 InstanceState::Ready | InstanceState::SignedIn => return true,
                 InstanceState::NotSignedIn if self.instance_provider_models_seen(&inst.id) => return true,
                 _ => {}
@@ -839,7 +846,7 @@ impl Service {
         slot.offers.insert(
             dir.to_string(),
             Arc::new(DirectoryOffers {
-                folder,
+                folder: folder.map(FolderFingerprint::saved),
                 data: Offers::Models(cat),
             }),
         );

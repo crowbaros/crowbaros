@@ -64,7 +64,7 @@ impl Service {
             ProbeResult {
                 account: None,
                 installed: true,
-                state: factory::describe(inst.kind).pre_probe_state(),
+                state: factory::describe(inst.kind).unknown_signin_state(),
                 version: None,
                 signed_in_as: None,
                 state_detail: None,
