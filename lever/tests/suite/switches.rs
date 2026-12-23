@@ -339,26 +339,63 @@ fn typed_claude_commands_change_the_same_switches() {
         ("/fast", true),
         ("/fast ON", true),
         ("/fast Off", false),
+        ("/FAST ON", true),
+        ("/FaSt OFF", false),
     ] {
         next(&mut peer, &thread, command);
         assert_eq!(resume(&mut peer, &thread)["switches"]["fast"], state, "{command}");
         let speed = if state { "fast=on" } else { "fast=off" };
         assert!(next(&mut peer, &thread, "check").contains(speed), "{command}");
     }
-    for on in [true, false] {
-        next(
-            &mut peer,
-            &thread,
-            if on {
-                "/effort Ultracode on"
-            } else {
-                "/effort ultracode OFF"
-            },
-        );
-        crate::common::wait_until("the typed command to change the switch", || {
-            resume(&mut peer, &thread)["switches"]["ultracode"] == on
-        });
+    for (command, on) in [
+        ("/effort Ultracode on", true),
+        ("/effort ultracode OFF", false),
+        ("/EFFORT ULTRACODE", true),
+        ("/EFFORT ultracode Off", false),
+    ] {
+        next(&mut peer, &thread, command);
+        crate::common::wait_until(command, || resume(&mut peer, &thread)["switches"]["ultracode"] == on);
+        let state = if on { "ultracode=on" } else { "ultracode=off" };
+        assert!(next(&mut peer, &thread, "check").contains(state), "{command}");
     }
+}
+
+#[test]
+fn a_typed_switch_waits_for_the_working_turn() {
+    let steps = json!([{"step":"text","text":"Working"},{"step":"await_steer","timeout_ms":900}]);
+    let claude = Claude::new(json!({"rules":[{"contains":"Work slowly","steps":steps}]}));
+    let (_lever, mut peer) = claude.start();
+    let start = json!({"op":"send","instance":"claude-code","model":"quick","cwd":claude.cwd(),"text":"one"});
+    let (thread, _) = say(&mut peer, &start);
+    for (command, id) in [("/fast on", "fast"), ("/effort ultracode on", "ultracode")] {
+        ask_lever(&mut peer, json!({"op":"send","thread":thread,"text":"Work slowly"}));
+        read_until(&mut peer, |v| v["event"] == "text" && v["text"] == "Working");
+        let typed = ask_lever(&mut peer, json!({"op":"send","thread":thread,"text":command}));
+        assert_eq!(typed["reply"], "queued", "{command} {typed}");
+        crate::common::wait_until(command, || resume(&mut peer, &thread)["switches"][id] == true);
+        crate::common::wait_until(command, || resume(&mut peer, &thread)["working"] != true);
+        assert!(
+            next(&mut peer, &thread, "check").contains(&format!("{id}=on")),
+            "{command}"
+        );
+    }
+}
+
+#[test]
+fn a_refused_typed_switch_says_why_and_shows_what_is_in_force() {
+    let claude = Claude::new(json!({"switch_error":"fast mode needs credits"}));
+    let (_lever, mut peer) = claude.start();
+    let start = json!({"op":"send","instance":"claude-code","model":"quick","cwd":claude.cwd(),"text":"one"});
+    let (thread, _) = say(&mut peer, &start);
+    let (_, events) = say(&mut peer, &json!({"op":"send","thread":thread,"text":"/fast on"}));
+    let note = events.iter().find(|event| event["event"] == "note");
+    let note = note.unwrap_or_else(|| panic!("{events:?}"));
+    assert_eq!(
+        note["text"],
+        "Claude Code did not turn Fast on. Its reason: fast mode needs credits"
+    );
+    let record = resume(&mut peer, &thread);
+    assert!(!record["switches"].to_string().contains("true"), "{record}");
 }
 
 #[test]
@@ -369,8 +406,7 @@ fn defaults_reach_new_threads_alone_and_a_project_goes_before_lever_settings() {
     std::fs::create_dir_all(&book).unwrap();
     let project = ask_lever(&mut peer, json!({"op":"open-project","path":book}))["project"].clone();
     offered(&mut peer, "claude-code");
-    let message =
-        |text: &str| json!({"op":"send","instance":"claude-code","model":"quick","cwd":claude.cwd(),"text":text});
+    let message = |text: &str| json!({"op":"send","instance":"claude-code","model":"quick","switches":{},"cwd":claude.cwd(),"text":text});
     let (before, _) = say(&mut peer, &message("before"));
     let global =
         json!({"instance":"claude-code","model":"quick","switches":{"fast":true,"ultracode":true,"unknown":true}});
@@ -386,7 +422,8 @@ fn defaults_reach_new_threads_alone_and_a_project_goes_before_lever_settings() {
         json!({"op":"set-project-start","project":project,"expected":{},"start":start}),
     );
     assert_eq!(saved["reply"], "project-saved", "{saved}");
-    let mut in_project = json!({"op":"send","project":project,"cwd":book,"expected_start":start,"text":"book"});
+    let mut in_project =
+        json!({"op":"send","project":project,"cwd":book,"expected_start":start,"switches":{},"text":"book"});
     let (_, events) = say(&mut peer, &in_project);
     assert!(text_of(&events).ends_with("fast=on ultracode=off"), "{events:?}");
     let listed = ask_lever(&mut peer, json!({"op":"projects"}));
@@ -394,15 +431,33 @@ fn defaults_reach_new_threads_alone_and_a_project_goes_before_lever_settings() {
     let seen_before_switches = listed["projects"][0]["start"].clone();
     assert_eq!(seen_before_switches, json!({"instance":"claude-code","model":"quick"}));
     in_project["expected_start"] = seen_before_switches;
-    let (_, events) = say(&mut peer, &in_project);
-    assert!(text_of(&events).ends_with("fast=on ultracode=on"), "{events:?}");
+    let refused = ask_lever(&mut peer, in_project.clone());
+    assert_eq!(refused["reply"], "error", "{refused}");
+    for mut older in [in_project.clone(), message("older")] {
+        older.as_object_mut().unwrap().remove("switches");
+        let (thread, events) = say(&mut peer, &older);
+        assert!(text_of(&events).ends_with("fast=off ultracode=off"), "{events:?}");
+        assert!(resume(&mut peer, &thread).get("switches").is_none());
+    }
+    let mut older = json!({"op":"launch-thread","plain_talk":true,"instance":"claude-code","model":"quick",
+        "mode":"full-access","message":"older","request_id":"older"});
+    for (switches, expected) in [(None, false), (Some(json!({})), true)] {
+        if let Some(switches) = switches {
+            older["switches"] = switches;
+            older["request_id"] = json!("newer");
+        }
+        let launched = ask_lever(&mut peer, older.clone());
+        assert_eq!(launched["reply"], "thread-launched", "{launched}");
+        let record = resume(&mut peer, launched["thread_id"].as_str().unwrap());
+        assert_eq!(record["switches"]["ultracode"] == true, expected, "{record}");
+    }
     in_project["expected_start"] = start;
     in_project["switches"] = json!({"fast":false});
     let (_, events) = say(&mut peer, &in_project);
     assert!(text_of(&events).ends_with("fast=off ultracode=off"), "{events:?}");
     let (_, events) = say(
         &mut peer,
-        &json!({"op":"send","instance":"claude-code","model":"steady","cwd":claude.cwd(),"text":"other Model"}),
+        &json!({"op":"send","instance":"claude-code","model":"steady","switches":{},"cwd":claude.cwd(),"text":"other Model"}),
     );
     assert!(text_of(&events).ends_with("fast=off ultracode=off"), "{events:?}");
 }
@@ -429,6 +484,13 @@ fn work_a_thread_hands_out_starts_with_its_switches_off() {
     let record = resume(&mut peer, child);
     assert_eq!(task["task"]["state"], "done", "{task} {record}");
     assert!(record.get("switches").is_none(), "{record}");
+    for request in [
+        json!({"op":"send","thread":child,"switches":{"fast":true},"text":"Again"}),
+        json!({"op":"set-switch","thread":child,"switch":"fast","on":true}),
+    ] {
+        assert_eq!(ask_lever(&mut peer, request.clone())["reply"], "error", "{request}");
+    }
+    assert!(resume(&mut peer, child).get("switches").is_none());
     let set = live_log_entries(&log)
         .into_iter()
         .skip(before)
@@ -445,7 +507,7 @@ fn codex_runs_at_the_speed_the_switch_shows_whatever_its_own_settings_say() {
     let lever = codex::start(&dir.0);
     let mut peer = handshake(&lever.person);
     wait_for_instance_state(&mut peer, "fixture", "signed-in");
-    offered(&mut peer, "fixture");
+    let models = offered(&mut peer, "fixture");
     let start = json!({"op":"send","cwd":"/tmp","instance":"fixture","text":"Which speed?"});
     let (thread, events) = say(&mut peer, &start);
     assert_eq!(text_of(&events), "None");
@@ -459,9 +521,34 @@ fn codex_runs_at_the_speed_the_switch_shows_whatever_its_own_settings_say() {
     assert_eq!(receipt["reply"], "review-accepted", "{receipt}");
     read_until(&mut peer, |v| v["event"] == "task" && v["task"]["ended"].is_number());
     assert_eq!(std::fs::read_to_string(dir.0.join("review-tier")).unwrap(), "None");
+    assert_eq!(offered(&mut peer, "fixture"), models);
+    crate::common::wait_until("the parent to take the review", || {
+        resume(&mut peer, &thread)["working"] != true
+    });
+    let again = switch(&mut peer, &thread, "fast", true);
+    assert_eq!(again["reply"], "switches-set", "{again}");
     std::fs::write(dir.0.join("configured-tier"), "flex").unwrap();
     let (_, events) = say(&mut peer, &start);
     assert_eq!(text_of(&events), "as configured");
+}
+
+#[test]
+fn a_codex_model_change_never_turns_fast_on() {
+    let dir = TempDir::new();
+    for (file, text) in [("configured-tier", "fast"), ("full", ""), ("second-model", "")] {
+        std::fs::write(dir.0.join(file), text).unwrap();
+    }
+    let lever = codex::start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    wait_for_instance_state(&mut peer, "fixture", "signed-in");
+    offered(&mut peer, "fixture");
+    let start = json!({"op":"send","cwd":"/tmp","instance":"fixture","model":"basic","text":"Which speed?"});
+    let (thread, _) = say(&mut peer, &start);
+    let set = ask_lever(&mut peer, json!({"op":"set-model","thread":thread,"model":"fixture"}));
+    assert_eq!(set["reply"], "model-set", "{set}");
+    assert_eq!(next(&mut peer, &thread, "Which speed?"), "None");
+    let record = resume(&mut peer, &thread);
+    assert!(!record["switches"].to_string().contains("true"), "{record}");
 }
 
 #[test]
@@ -484,7 +571,22 @@ fn codex_fast_is_one_setting_for_the_command_and_the_switch() {
         assert_eq!(next(&mut peer, &thread, "Which speed?"), "priority");
         let commands = ask_lever(&mut peer, json!({"op":"commands","thread":thread}));
         assert!(commands.to_string().contains("Fast on"), "{commands}");
-        for (typed, on, speed) in [("/fast off", false, "None"), ("/fast", true, "priority")] {
+        ask_lever(&mut peer, json!({"op":"send","thread":thread,"text":"Which change?"}));
+        let asked = read_until(&mut peer, |v| v["event"] == "request");
+        let typed = ask_lever(&mut peer, json!({"op":"send","thread":thread,"text":"/FAST off"}));
+        assert_eq!(typed["reply"], "queued", "{typed}");
+        let answer = json!({"op":"answer","thread":thread,"request":asked["request"],"answer":"reply","responses":{"part":"Recovery"}});
+        assert_eq!(ask_lever(&mut peer, answer)["reply"], "ok");
+        crate::common::wait_until("the typed command to change the switch", || {
+            resume(&mut peer, &thread)["switches"]["fast"] == false
+        });
+        crate::common::wait_until("the turn to end", || resume(&mut peer, &thread)["working"] != true);
+        for (typed, on, speed) in [
+            ("/fast off", false, "None"),
+            ("/fast", true, "priority"),
+            ("/FAST Off", false, "None"),
+            ("/FaSt ON", true, "priority"),
+        ] {
             next(&mut peer, &thread, typed);
             assert_eq!(resume(&mut peer, &thread)["switches"]["fast"], on, "{typed}");
             assert_eq!(next(&mut peer, &thread, "Which speed?"), speed, "{typed}");

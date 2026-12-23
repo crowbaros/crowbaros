@@ -1,4 +1,4 @@
-use crate::harness::{SwitchInfo, Switches};
+use crate::harness::{SwitchInfo, SwitchTo, Switches, TypedSwitch};
 use serde_json::{Map, Value, json};
 use std::collections::{HashSet, VecDeque};
 
@@ -16,12 +16,17 @@ pub(super) struct SwitchState {
     said_command: bool,
 }
 
-pub(super) fn turns_on(text: &str) -> bool {
-    let text = text.to_lowercase();
-    match text.split_whitespace().collect::<Vec<_>>().as_slice() {
-        ["/fast", to @ ..] => to != ["off"],
-        ["/effort", to @ ..] => to.contains(&ULTRACODE) && to != [ULTRACODE, "off"],
-        _ => false,
+pub(super) fn typed_switch(text: &str) -> Option<TypedSwitch> {
+    TypedSwitch::read(FAST, "/fast", SwitchTo::Other, text)
+        .or_else(|| TypedSwitch::read(ULTRACODE, "/effort ultracode", SwitchTo::On, text))
+}
+
+pub(super) fn command(id: &str, on: bool) -> &'static str {
+    match (id == FAST, on) {
+        (true, true) => "/fast on",
+        (true, false) => "/fast off",
+        (false, true) => "/effort ultracode on",
+        (false, false) => "/effort ultracode off",
     }
 }
 
@@ -134,8 +139,16 @@ impl SwitchState {
         before
     }
 
-    pub(super) fn revert(&mut self, before: Switches) {
+    pub(super) fn refused(&mut self, before: Switches) -> String {
+        let changes: Vec<_> = before
+            .keys()
+            .map(|id| {
+                let name = if id == FAST { "Fast" } else { "Ultracode" };
+                format!("{name} {}", if self.is_on(id) { "on" } else { "off" })
+            })
+            .collect();
         self.set.extend(before);
+        format!("Claude Code did not turn {}.", changes.join(" and "))
     }
 
     pub(super) fn effort_settings(&self, effort: &str) -> Value {
@@ -167,25 +180,6 @@ impl SwitchState {
 
     pub(super) fn take_said_command(&mut self) -> bool {
         std::mem::take(&mut self.said_command)
-    }
-
-    pub(super) fn typed(&self, now: &Switches, text: &str) -> Option<Switches> {
-        let now = *now.get(FAST)?;
-        let on = match text.split_whitespace().collect::<Vec<_>>().as_slice() {
-            ["/fast"] => !now,
-            ["/fast", to] if to.eq_ignore_ascii_case("on") => true,
-            ["/fast", to] if to.eq_ignore_ascii_case("off") => false,
-            _ => return None,
-        };
-        Some(Switches::from([(FAST.to_owned(), on)]))
-    }
-
-    pub(super) fn typed_command(typed: &Switches) -> &'static str {
-        if typed.get(FAST) == Some(&true) {
-            "/fast on"
-        } else {
-            "/fast off"
-        }
     }
 
     pub(super) fn refused_fast(&self, turn: &Value) -> Option<(Switches, String)> {

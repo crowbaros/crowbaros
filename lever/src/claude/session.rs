@@ -5,7 +5,7 @@ use super::format::redact_claude_text;
 use super::protocol::{
     control_request_line, flag_settings_request, initialize_request, new_uuid_v4, set_model_request,
 };
-use super::switches::{SwitchState, settings};
+use super::switches::{command, settings, typed_switch};
 use super::transport::{self, ClaudeTransport, prepare_spawn_env, thread_args, unsaved_args, write_private_mcp_config};
 use super::{ClaudeHarness, PendingControl, PendingSessionSpawn};
 use crate::harness::{EffortSelector, EffortTarget, HarnessEvent, HarnessSpawnError, SwitchInfo, Switches};
@@ -347,12 +347,15 @@ impl ClaudeHarness {
             .map_or_default(|offers| self.switches.now(offers))
     }
 
-    pub(super) fn send_switches(&mut self, switches: &Switches) {
+    pub(super) fn send_switches(&mut self, thread_id: &str, switches: &Switches) {
         if !switches.is_empty() {
             let before = self.switches.change(switches);
             self.control(
                 |id| flag_settings_request(id, settings(switches)),
-                PendingControl::SwitchesSent { before },
+                PendingControl::SwitchesSent {
+                    thread_id: thread_id.to_owned(),
+                    before,
+                },
             );
         }
     }
@@ -383,12 +386,14 @@ impl ClaudeHarness {
 
     pub(super) fn typed_switch(&mut self, thread_id: &str, session_id: &str, text: &str) -> Option<&'static str> {
         self.switches.said(text);
-        let typed = self.switches.typed(&self.switches_in(session_id), text)?;
-        self.send_switches(&typed);
+        let typed = typed_switch(text)?;
+        let on = typed.state(*self.switches_in(session_id).get(typed.id)?)?;
+        self.send_switches(thread_id, &Switches::from([(typed.id.to_owned(), on)]));
         self.pending_events.push_back(HarnessEvent::SwitchesChanged {
             thread_id: thread_id.to_owned(),
+            typed: true,
             note: None,
         });
-        Some(SwitchState::typed_command(&typed))
+        Some(command(typed.id, on))
     }
 }

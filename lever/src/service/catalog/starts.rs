@@ -85,19 +85,25 @@ impl Service {
             }
             _ => (None, false),
         };
+        let asked = match request {
+            StartRequest::Send(SendRequest { switches, .. }) | StartRequest::Launch(LaunchThread { switches, .. }) => {
+                switches.as_ref()
+            }
+            StartRequest::Preference => None,
+        };
         let mut switches: Switches = defaults
             .switches(instance, selected)
             .into_iter()
             .map(|(id, (on, _))| (id.to_owned(), on))
             .collect();
+        if let Some(asked) = asked {
+            self.check_switches(Some(instance), cwd, selected, &switches, asked)?;
+            switches.extend(asked.clone());
+        } else {
+            switches.clear();
+        }
         if let Some(offers) = self.switch_offers(instance, cwd, selected) {
             switches.retain(|id, _| offers.iter().any(|offer| offer.id == *id));
-        }
-        if let StartRequest::Send(SendRequest { switches: asked, .. })
-        | StartRequest::Launch(LaunchThread { switches: asked, .. }) = request
-        {
-            self.check_switches(Some(instance), cwd, selected, &Switches::new(), asked)?;
-            switches.extend(asked.clone());
         }
         let project_mode = project
             .mode_for(instance, implicit.as_deref())

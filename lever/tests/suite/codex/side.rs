@@ -56,7 +56,15 @@ fn a_side_asks_for_the_standard_speed_whatever_the_parent_runs_at_and_a_fork_kee
     assert_eq!(speed(&mut drawer, &parent), "priority");
     let side = ask(&mut drawer, &parent, 1, "Which speed?");
     assert_eq!(text_of(&turn_events(&mut drawer, &side, 1)), "None");
+    for change in [
+        json!({"op":"send","thread":side,"switches":{"fast":true},"text":"Which speed?"}),
+        json!({"op":"set-switch","thread":side,"switch":"fast","on":true}),
+    ] {
+        assert_eq!(call(&mut drawer, change.clone())["reply"], "error", "{change}");
+    }
     assert!(resume(&mut drawer, &side).get("switches").is_none());
+    let again = json!({"op":"set-switch","thread":parent,"switch":"fast","on":true});
+    assert_eq!(call(&mut drawer, again)["reply"], "switches-set");
     let fork = call(&mut drawer, json!({"op":"fork-thread","thread":parent,"key":"copy"}));
     let fork = fork["thread"].as_str().unwrap_or_else(|| panic!("{fork}")).to_owned();
     assert_eq!(resume(&mut drawer, &fork)["switches"]["fast"], true);

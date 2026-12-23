@@ -124,7 +124,7 @@ fn a_launch_uses_only_explicit_draft_picks_and_leaves_destination_preferences_to
                 instance: picks.instance,
                 model: picks.model,
                 effort: picks.effort,
-                switches: explicit.then(|| ("fast".to_owned(), true)).into_iter().collect(),
+                switches: Some(explicit.then(|| ("fast".to_owned(), true)).into_iter().collect()),
                 mode: picks.mode,
                 ..Default::default()
             }
@@ -143,6 +143,7 @@ fn a_lost_reply_only_retries_the_original_launch_and_never_selects_the_result() 
         LaunchThread {
             plain_talk: true,
             request_id: Some(key.into()),
+            switches: Some(Default::default()),
             ..Default::default()
         }
     );
@@ -346,6 +347,7 @@ fn a_running_source_keeps_its_turn_quotes_and_allowances_when_a_link_arrives() {
         LaunchThread {
             project: Some("two".into()),
             message: Some("Index".into()),
+            switches: Some(Default::default()),
             request_id: Some(key.into()),
             ..Default::default()
         }

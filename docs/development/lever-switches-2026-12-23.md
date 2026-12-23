@@ -25,6 +25,7 @@ At the start every session reported fast mode off with the reason
 | `/fast on` before any opt-in | Refused as unavailable in the Agent SDK |
 | `/fast on` after `{"fastMode":true}` | On |
 | `/fast off` | Off, and the opt-in was gone too |
+| `/FAST on` | Taken as a message for the Model, not as a command |
 | `CLAUDE_CODE_DISABLE_FAST_MODE=1` | Off with `disabled_by_env`. No Model reported support |
 
 Lever uses the first. It treats a typed `/fast` as the same switch and
@@ -71,6 +72,13 @@ does differently. It now behaves as Claude Code does.
 - `/effort` and `/fast` ignore the case of the word that follows them, so
   `/effort Ultracode on` works. A thread could turn Ultracode on that way.
   Lever now refuses it in any case, as it refuses the plain form.
+- The commands themselves are lowercase only. `/FAST on` and `/EFFORT
+  ultracode on` went to the Model as a message. Lever reads them as the
+  command in any case, for the person and for an Agent alike, and passes the
+  lowercase form on.
+- A `/fast on` steered into a working turn came without the opt-in, so
+  Claude Code refused it and the thread did not say so. A typed switch now
+  waits for the turn to end, on Codex as well.
 
 Codex showed two more.
 
@@ -93,8 +101,8 @@ each request asked of the Model.
 | Each switch on | `speed: fast` with the `fast-mode-2026-02-01` beta, and a message that Ultracode is on | `service_tier: priority` |
 | Effort to Low | `effort: low`, both switches still on | Not tried |
 | Lever restarted, session resumed | The same, after a thread on Haiku 4.5 resumed first | `service_tier: priority` |
-| `/fast off`, then `/fast` | Standard speed, then `speed: fast` | No service tier, then `priority` |
-| `/effort ultracode off`, then `on` | A message that it is off, then on | Not offered |
+| `/fast off`, then `/FAST` | Standard speed, then `speed: fast` | No service tier, then `priority` |
+| `/EFFORT ultracode off`, then `/effort Ultracode on` | A message that it is off, then on | Not offered |
 | Another Model, then back | Standard speed and no Ultracode on both | No service tier on both |
 
 With Ultracode on, the scripted Model started a workflow with one subagent.

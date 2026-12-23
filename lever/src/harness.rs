@@ -382,6 +382,50 @@ pub(crate) fn with_switches(mut session: Switches, chosen: &Switches) -> Switche
     session
 }
 
+/// What a typed command does to a switch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SwitchTo {
+    On,
+    Off,
+    /// The state it is not in.
+    Other,
+    /// The words after the command say none of these.
+    Unclear,
+}
+
+/// A message that is a harness's own command for one of its switches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TypedSwitch {
+    pub id: &'static str,
+    pub to: SwitchTo,
+}
+
+impl TypedSwitch {
+    pub(crate) fn read(id: &'static str, command: &str, bare: SwitchTo, text: &str) -> Option<Self> {
+        let text = text.to_lowercase();
+        let mut words = text.split_whitespace();
+        if !command.split(' ').all(|word| words.next() == Some(word)) {
+            return None;
+        }
+        let to = match (words.next(), words.next()) {
+            (None, _) => bare,
+            (Some("on"), None) => SwitchTo::On,
+            (Some("off"), None) => SwitchTo::Off,
+            _ => SwitchTo::Unclear,
+        };
+        Some(Self { id, to })
+    }
+
+    pub(crate) fn state(self, now: bool) -> Option<bool> {
+        match self.to {
+            SwitchTo::On => Some(true),
+            SwitchTo::Off => Some(false),
+            SwitchTo::Other => Some(!now),
+            SwitchTo::Unclear => None,
+        }
+    }
+}
+
 /// The Models and modes a harness offers.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModelCatalog {
@@ -660,10 +704,13 @@ pub enum HarnessEvent {
         turn: u64,
         message: String,
     },
-    /// The harness says a session's switches changed outside
-    /// [`Harness::set_session_switches`], with why when it turned one off.
+    /// A session's switches changed outside
+    /// [`Harness::set_session_switches`]. One can come on only when the person
+    /// typed a command for it. `note` says why the harness turned one off or
+    /// refused one.
     SwitchesChanged {
         thread_id: String,
+        typed: bool,
         note: Option<String>,
     },
     /// The effort levels of a Model, read from a session Lever opened for
@@ -1407,9 +1454,9 @@ pub struct HarnessKindSpec {
     /// Whether the Models this kind offers, and its default, depend on the
     /// working directory a session opens in.
     pub models_follow_cwd: bool,
-    /// Whether a typed message asks this harness to turn a switch on, or
-    /// `None` when its Models have no switches.
-    pub turns_on_switch: Option<fn(&str) -> bool>,
+    /// Reads a message as this harness's command for a switch, or `None` when
+    /// its Models have no switches.
+    pub typed_switch: Option<fn(&str) -> Option<TypedSwitch>>,
     /// Native image-generation capability declared by this harness kind, when
     /// supported for ephemeral headless runs and in-thread deferral.
     pub native_image_generator: Option<NativeImageGeneratorSpec>,
@@ -1453,6 +1500,39 @@ pub trait HarnessFactory {
 mod tests {
     use super::*;
     use std::os::unix::fs::symlink;
+
+    #[test]
+    fn a_typed_switch_reads_the_same_in_any_letter_case_and_spacing() {
+        let mixed = |text: &str| text.replace('a', "A").replace('o', "O");
+        let cases = [str::to_owned, str::to_uppercase, mixed];
+        for (command, bare) in [("/fast", SwitchTo::Other), ("/effort ultracode", SwitchTo::On)] {
+            for (rest, to) in [
+                ("", bare),
+                ("on", SwitchTo::On),
+                ("off", SwitchTo::Off),
+                ("on now", SwitchTo::Unclear),
+                ("yes", SwitchTo::Unclear),
+            ] {
+                for gap in [" ", "\t", "\n", "  "] {
+                    for text in cases.map(|case| case(&format!(" {command} {rest} ")).replace(' ', gap)) {
+                        let read = TypedSwitch::read("id", command, bare, &text);
+                        assert_eq!(read, Some(TypedSwitch { id: "id", to }), "{text:?}");
+                    }
+                }
+            }
+            for other in [
+                "",
+                "fast on",
+                "/faster",
+                "/effort",
+                "/effort high",
+                "/effort high ultracode",
+                "/plan on",
+            ] {
+                assert_eq!(TypedSwitch::read("id", command, bare, other), None, "{other}");
+            }
+        }
+    }
 
     struct TestDir(PathBuf);
 

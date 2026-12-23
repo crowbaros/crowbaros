@@ -311,7 +311,7 @@ impl Protocol {
                 .models
                 .iter()
                 .filter(|m| !m.hidden)
-                .map(|m| (m.id.clone(), self.extras.offers(&m.id)))
+                .filter_map(|m| Some((m.id.clone(), self.extras.offers(&m.id)?)))
                 .collect(),
             models: self
                 .models

@@ -58,10 +58,10 @@ pub struct LaunchThread {
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
-    /// Switches to start with, over the defaults. Only the person can choose
-    /// them.
-    #[serde(default, skip_serializing_if = "Switches::is_empty")]
-    pub switches: Switches,
+    /// Switches to start with, over the defaults. Every switch starts off when
+    /// the field is left out. Only the person can choose them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub switches: Option<Switches>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

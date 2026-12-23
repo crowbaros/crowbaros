@@ -1508,7 +1508,9 @@ fn main() -> ExitCode {
                         let mut logged = req["settings"].clone();
                         logged["event"] = json!("apply_flag_settings");
                         append_log(guard.log_path.as_deref(), &logged);
-                        if req["settings"].get("ultracode").is_some()
+                        if ["ultracode", "fastMode"]
+                            .iter()
+                            .any(|id| req["settings"].get(id).is_some())
                             && let Some(error) = &guard.script.switch_error
                         {
                             emit(

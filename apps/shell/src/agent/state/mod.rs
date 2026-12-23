@@ -7,6 +7,7 @@ use crowbar_protocol::lever::{
 use serde::Serialize;
 mod events;
 mod models;
+pub(crate) use models::ShownSwitch;
 mod shares;
 pub(crate) use shares::YoloMode;
 #[cfg(test)]

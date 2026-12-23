@@ -666,7 +666,7 @@ pub(crate) enum AgentCommand {
         mode: Option<String>,
         model: Option<String>,
         effort: Option<String>,
-        switches: Switches,
+        switches: Option<Switches>,
         shares: Vec<SendShare>,
         images: Vec<SendImage>,
         documents: Vec<SendDocument>,

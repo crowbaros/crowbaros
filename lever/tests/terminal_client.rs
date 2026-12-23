@@ -462,7 +462,12 @@ fn resume_for_links(lab: &Lab, turns: Value) -> (Running, UnixStream) {
     assert_eq!(read_framed(&mut stream), json!({"version":1}));
     write_framed(&mut stream, &json!({"version":1}));
     assert_eq!(read_framed(&mut stream), json!({"op":"resume","thread":"t-1"}));
-    write_framed(&mut stream, &json!({"reply":"resumed","thread":"t-1","turns":turns}));
+    let switches = json!({"deep":false,"fast":true,"ultracode":true});
+    write_framed(
+        &mut stream,
+        &json!({"reply":"resumed","thread":"t-1","switches":switches,"turns":turns}),
+    );
+    client.wait_for_err("Switched on: fast, ultracode\n");
     (client, stream)
 }
 
@@ -1530,7 +1535,7 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
                 (35, "launch-thread") => {
                     assert_eq!(
                         req,
-                        json!({"op":"launch-thread","project":"Book","title":"Proof","request_id":"proof-1"})
+                        json!({"op":"launch-thread","project":"Book","title":"Proof","switches":{},"request_id":"proof-1"})
                     );
                     write_framed(&mut stream, &reply_launched);
                 }

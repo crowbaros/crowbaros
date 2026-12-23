@@ -1553,7 +1553,7 @@ impl AgentController {
             instance: choices.instance,
             model: choices.model,
             effort: choices.effort,
-            switches,
+            switches: Some(switches),
             mode: choices.mode,
             message: message.as_deref().map(str::to_owned),
             request_id: Some(key),

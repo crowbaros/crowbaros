@@ -283,7 +283,7 @@ pub(crate) fn launch_request_detail(input: &Value) -> String {
         _ => return invalid.into(),
     };
     if args.create_folder
-        || !args.switches.is_empty()
+        || args.switches.is_some()
         || args.plain_talk
             && matches!(
                 args.workspace,

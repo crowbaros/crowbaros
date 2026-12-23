@@ -69,6 +69,8 @@ pub(super) enum Drain<'a> {
     },
 }
 
+static NO_SWITCHES: Switches = Switches::new();
+
 fn selection(request: &ClientRequest) -> Option<(&str, Option<&str>, Option<&str>)> {
     match request {
         ClientRequest::SetMode { thread, mode } => Some((thread, None, Some(mode))),
@@ -182,7 +184,7 @@ impl<'a> ParsedSend<'a> {
             requested_model: request.model.as_deref(),
             requested_mode: request.mode.as_deref(),
             requested_effort: request.effort.as_deref(),
-            requested_switches: &request.switches,
+            requested_switches: request.switches.as_ref().unwrap_or(&NO_SWITCHES),
             shares: request.shares.clone(),
         }
     }
@@ -236,9 +238,8 @@ impl SendPlan {
     }
 
     fn held_switches(&self) -> &Switches {
-        static NONE: Switches = Switches::new();
         match self {
-            Self::New(_) => &NONE,
+            Self::New(_) => &NO_SWITCHES,
             Self::Existing(plan) => &plan.meta.switches,
         }
     }
@@ -2023,7 +2024,10 @@ impl Service {
             if (request.instance.is_some()
                 || request.mode.is_some()
                 || request.cwd.is_some()
-                || assignment.is_some() && (request.model.is_some() || request.effort.is_some()))
+                || assignment.is_some()
+                    && (request.model.is_some()
+                        || request.effort.is_some()
+                        || request.switches.as_ref().is_some_and(|asked| !asked.is_empty())))
                 && let Err((code, message)) = self.check_review_selection(
                     thread,
                     request.instance.as_deref(),
@@ -2968,8 +2972,6 @@ impl Service {
                     },
                     log,
                 )?;
-                let mut switches = turned_off(&meta.switches);
-                switches.extend(parsed.requested_switches.clone());
                 let (updated_meta, pre_broadcast) = match transition {
                     Some(t) => {
                         self.update_last_pick(
@@ -3002,6 +3004,8 @@ impl Service {
                     log,
                 );
                 if let Some(bc) = pre_broadcast {
+                    let mut switches = updated_meta.switches.clone();
+                    switches.extend(parsed.requested_switches.clone());
                     let mut all = vec![bc];
                     all.extend(self.save_switches(tid, &switches, log));
                     all.extend(outcome.broadcasts);
@@ -3028,7 +3032,7 @@ impl Service {
             if let SendOrigin::Client(client) = origin
                 && woken.is_none()
                 && request.resolved_delegate.is_none()
-                && !self.thread_control_requested(tid, parsed.text)
+                && !self.thread_control_requested(tid, &instance_id, parsed.text)
                 && let Some((turn, session_id)) = self.steerable_turn(tid)
             {
                 return Err(self.steer_into_turn(
@@ -3136,17 +3140,9 @@ impl Service {
         };
         let tid = thread_id.as_str();
 
-        let runs_on_another = requested_different_target
-            || parsed
-                .requested_model
-                .is_some_and(|model| meta.model.as_deref() != Some(model));
-        let mut switches = if runs_on_another {
-            turned_off(&meta.switches)
-        } else {
-            meta.switches.clone()
-        };
-        switches.extend(parsed.requested_switches.clone());
-
+        let another_model = parsed
+            .requested_model
+            .is_some_and(|model| meta.model.as_deref() != Some(model));
         let mut pre_turn_broadcasts = Vec::new();
         if requested_different_target
             && let Some(transition) = self.apply_target_instance_transition(
@@ -3166,6 +3162,12 @@ impl Service {
             meta = transition.meta;
             pre_turn_broadcasts.push(transition.broadcast);
         }
+        let mut switches = if another_model {
+            turned_off(&meta.switches)
+        } else {
+            meta.switches.clone()
+        };
+        switches.extend(parsed.requested_switches.clone());
 
         let mode_changed = parsed.requested_mode.is_some_and(|m| m != meta.mode);
         let effort_changed = parsed

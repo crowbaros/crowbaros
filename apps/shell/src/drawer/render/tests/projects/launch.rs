@@ -87,6 +87,7 @@ fn named_launch_requires_a_deliberate_choice_between_matching_folders(cx: &mut T
         assert_eq!(
             launches(&rx),
             [LaunchThread {
+                switches: Some(Default::default()),
                 request_id: Some(format!("{:032x}", 12)),
                 message: Some("Check the ending".into()),
                 project: expected.map(str::to_owned),

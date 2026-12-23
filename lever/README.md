@@ -929,13 +929,18 @@ ACP today:
   Ultracode. An adapter reports each with an ID, a name and a sentence on
   what it costs, so clients need nothing for one harness alone. A thread
   keeps its choice through a restart. Before a turn's prompt, after the
-  effort, Lever sets the session to it. The thread then shows what is in
-  force. A turn whose switch the harness refuses fails unsent, and the
-  thread goes back to what the session is at. Setting an effort leaves the
+  effort, Lever sets the session to it, so what the thread shows is what
+  its next turn runs with. A turn whose switch the harness refuses fails
+  unsent with the reason. A switch that did not come on goes back to off.
+  One that did not go off is asked again before the next turn. Whatever a
+  session reports, only the person turns a switch on, with a request or a
+  typed command, in any letter case. Such a command waits behind the working
+  turn, as the other thread controls do. Setting an effort leaves the
   switches alone, and the reverse. A change of Model or harness turns each
   off, and returning to the first Model does not bring it back. A Fork takes
   its source's switches with its Model and effort. Side, delegated work,
-  titles, image generation and a thread an Agent launches start with none.
+  titles, image generation and a thread an Agent launches start with none,
+  and so does a thread from a client that does not send `switches`.
   A switch nobody chose is off, so what the harness's own settings say, such
   as `service_tier` in Codex's, does not turn one on. Text a thread sends
   another or itself is refused when the harness would read it as a command
@@ -1089,9 +1094,11 @@ ACP today:
     After setting the switches it reads `get_settings` and withholds the
     message if Ultracode differs. Fast mode reports its state with each
     turn. If Claude Code says it is off, Lever turns the switch off and adds
-    a note with the reason. A typed `/fast` sets the same switch. The session
-    is read again after any slash command, so `/effort ultracode on` shows
-    too. A read-only review verifies that Ultracode is off.
+    a note with the reason. A typed `/fast` or `/effort ultracode` sets the
+    same switch, and Lever sends the command on in the lowercase that Claude
+    Code takes for one. When Claude Code refuses the change, a note gives its
+    reason. The session is read again after any slash command. A read-only
+    review verifies that Ultracode is off.
   - *Codex reasoning, command output, and compaction.* In `codex app-server`
     threads, main-session `item/reasoning/summaryTextDelta`,
     `item/reasoning/textDelta`, and `item/reasoning/summaryPartAdded` (plus
@@ -5126,7 +5133,7 @@ working in the original.
 The person and surface sockets take `ClientRequest::LaunchThread`.
 The Crowbar bridge takes `launch_thread` with the same fields and no
 `op`. Both start a fresh thread. For example,
-`{"op":"launch-thread","project":"Book","message":"Check the ending","request_id":"ending-1"}`
+`{"op":"launch-thread","project":"Book","message":"Check the ending","switches":{},"request_id":"ending-1"}`
 starts turn 1. Omit `message` to leave the thread idle. Omit `title`
 for automatic titling. A launch updates list watchers without subscribing
 the caller to the new conversation or changing the person's last pick.
@@ -5207,8 +5214,9 @@ A project mode must fit the folder's access and Lever Settings. Lever
 keeps the folder's access with the launch and checks it when the first
 message arrives, even after a restart. A cached offer cannot override
 tighter live access. Changing project preferences leaves the choices
-of an already launched thread intact. Only the person can choose `switches`,
-and a thread an Agent launches starts with none on, whatever the defaults.
+of an already launched thread intact. Only the person can choose `switches`.
+A thread an Agent launches, or one launched without the field, starts with
+none on, whatever the defaults. Send `{}` to take the defaults.
 Project defaults without a harness apply to the default harness.
 Lever checks the catalog in the actual working folder, including
 additional project folders and copies. It skips a saved Model or effort
@@ -5471,9 +5479,12 @@ Request:
 - `model`: optional Model ID to select for the thread before sending the turn.
 - `switches`: optional [switches](#set-switch) to turn on or off with this
   message, such as `{"fast":true}`. Those left out keep the thread's choice,
-  or a new thread's default. Only the person can send them. One the Model
-  does not offer gives `invalid-switch`, except to turn off one the thread
-  already has.
+  or a new thread's default. A new thread sent without the field at all
+  starts with every switch off, so a client that cannot show a switch never
+  starts one. Send `{}` to take the defaults. Only the person can send
+  switches, and a read-only child takes none. One the Model does not offer
+  gives `invalid-switch`, except to turn off one the thread already has or
+  a default turns on.
 - `effort`: optional effort for the thread from this turn on, one of the
   levels `efforts` gives for its Model. Lever refuses a first turn when
   it knows an explicit or project Model or effort is unavailable in

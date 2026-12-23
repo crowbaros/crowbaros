@@ -200,9 +200,10 @@ impl ClaudeHarness {
 
     fn read_fast_state(&mut self, thread_id: &str, turn: &Value, events: &mut Vec<HarnessEvent>) {
         if let Some((off, note)) = self.switches.refused_fast(turn) {
-            self.send_switches(&off);
+            self.send_switches(thread_id, &off);
             events.push(HarnessEvent::SwitchesChanged {
                 thread_id: thread_id.to_owned(),
+                typed: false,
                 note: Some(note),
             });
         }
@@ -290,7 +291,15 @@ impl ClaudeHarness {
                     catalog: self.cached_catalog.clone(),
                 });
             }
-            PendingControl::SwitchesSent { before } if !ok => self.switches.revert(before),
+            PendingControl::SwitchesSent { thread_id, before } if !ok => {
+                let refused = self.switches.refused(before);
+                let reason = self.redact_for_thread(Some(&thread_id), err_msg);
+                events.push(HarnessEvent::SwitchesChanged {
+                    thread_id,
+                    typed: false,
+                    note: Some(format!("{refused} Its reason: {reason}")),
+                });
+            }
             PendingControl::SetSwitches {
                 thread_id,
                 turn,
@@ -324,7 +333,11 @@ impl ClaudeHarness {
             }),
             PendingControl::ReadSwitches(thread_id) => {
                 if self.switches.read_ultracode(body) {
-                    events.push(HarnessEvent::SwitchesChanged { thread_id, note: None });
+                    events.push(HarnessEvent::SwitchesChanged {
+                        thread_id,
+                        typed: true,
+                        note: None,
+                    });
                 }
             }
             PendingControl::InitializeThread {
@@ -411,7 +424,7 @@ impl ClaudeHarness {
                 if ok {
                     self.name_model(&model, body["model"].as_str());
                     if self.session_models.insert(session_id.clone(), model.clone()).as_ref() != Some(&model) {
-                        self.send_switches(&self.switches.all_off());
+                        self.send_switches(&thread_id, &self.switches.all_off());
                     }
                     self.sync_session_effort(&session_id, &model);
                     self.read_settings(PendingControl::CheckModel { thread_id, turn, model });

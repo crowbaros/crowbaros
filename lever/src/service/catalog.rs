@@ -23,7 +23,8 @@ use super::wire::{
 use super::{HarnessKey, SendClient, Service};
 use crate::factory;
 use crate::harness::{
-    self, EffortOption, EffortSelector, EffortTarget, HarnessCommand, ModelCatalog, SwitchInfo, Switches,
+    self, EffortOption, EffortSelector, EffortTarget, HarnessCommand, ModelCatalog, SwitchInfo, SwitchTo, Switches,
+    TypedSwitch,
 };
 use crate::log::Log;
 use crate::project::{Folder, FolderFingerprint, SavedFingerprint};
@@ -751,8 +752,8 @@ impl Service {
         self.model_catalog(instance_id, &default_cwd())
     }
 
-    pub(super) fn thread_control_requested(&self, thread: &str, text: &str) -> bool {
-        self.catalog.is_thread_control(thread, text)
+    pub(super) fn thread_control_requested(&self, thread: &str, instance: &str, text: &str) -> bool {
+        self.catalog.is_thread_control(thread, text) || self.typed_switch(instance, text).is_some()
     }
 
     pub(super) fn configured_access(&self, instance: &str) -> bool {
@@ -1220,7 +1221,7 @@ impl Service {
         switches: &Switches,
     ) -> Result<(), RequestOutcome> {
         let offers = instance.and_then(|id| self.switch_offers(id, cwd, model));
-        let known = instance.is_some_and(|id| offers.is_some() || self.turns_on_switch(id).is_none());
+        let known = instance.is_some_and(|id| offers.is_some() || self.reads_switches(id).is_none());
         let offers = offers.unwrap_or_default();
         for (id, on) in switches {
             if offers.iter().any(|offer| offer.id == *id) || (!on && held.contains_key(id)) {
@@ -1244,12 +1245,17 @@ impl Service {
         Ok(())
     }
 
-    fn turns_on_switch(&self, instance: &str) -> Option<fn(&str) -> bool> {
-        factory::describe(self.instance_config(instance)?.kind).turns_on_switch
+    fn reads_switches(&self, instance: &str) -> Option<fn(&str) -> Option<TypedSwitch>> {
+        factory::describe(self.instance_config(instance)?.kind).typed_switch
+    }
+
+    fn typed_switch(&self, instance: &str, text: &str) -> Option<TypedSwitch> {
+        self.reads_switches(instance)?(text)
     }
 
     pub(super) fn turns_on_a_switch(&self, instance: &str, text: &str) -> bool {
-        self.turns_on_switch(instance).is_some_and(|turns_on| turns_on(text))
+        self.typed_switch(instance, text)
+            .is_some_and(|typed| typed.to != SwitchTo::Off)
     }
 
     pub(super) fn switches_on(&self, meta: &ThreadMeta) -> Vec<String> {
@@ -1369,13 +1375,6 @@ impl Service {
         vec![switches_changed(thread_id, switches.clone())]
     }
 
-    fn turn_off_switches(&mut self, thread_id: &str, log: &mut Log) -> Vec<Broadcast> {
-        let Ok(Some(meta)) = self.recorded().meta(thread_id) else {
-            return Vec::new();
-        };
-        self.save_switches(thread_id, &turned_off(&meta.switches), log)
-    }
-
     /// Keeps the effort levels a thread's session offers for its Model, and
     /// returns the session's effort selector.
     pub(super) fn note_session_efforts(&mut self, thread_id: &str, log: &mut Log) -> Option<Option<EffortSelector>> {
@@ -1471,7 +1470,7 @@ impl Service {
         self.save_effort(thread_id, effort.as_deref(), log)
     }
 
-    pub(super) fn mirror_switches(&mut self, thread_id: &str, log: &mut Log) -> Vec<Broadcast> {
+    pub(super) fn mirror_switches(&mut self, thread_id: &str, typed: bool, log: &mut Log) -> Vec<Broadcast> {
         let Some(harness) = self.thread_harness(thread_id) else {
             return Vec::new();
         };
@@ -1485,13 +1484,16 @@ impl Service {
         if let Some(asked) = self.recorded().switches_asked(thread_id) {
             switches = harness::with_switches(switches, asked);
         }
+        for (id, on) in &mut switches {
+            *on &= typed || meta.switches.get(id) == Some(&true);
+        }
         switches.retain(|id, on| *on || meta.switches.contains_key(id));
         self.save_switches(thread_id, &switches, log)
     }
 
     pub(super) fn mirror_choices(&mut self, thread_id: &str, log: &mut Log) -> Vec<Broadcast> {
         let mut broadcasts = self.mirror_effort(thread_id, log);
-        broadcasts.extend(self.mirror_switches(thread_id, log));
+        broadcasts.extend(self.mirror_switches(thread_id, false, log));
         broadcasts
     }
 
@@ -1871,6 +1873,15 @@ impl Service {
         self.check_model_offer(instance_id, catalog, model)
     }
 
+    fn moved_meta(&mut self, thread_id: &str, meta: &ThreadMeta, log: &mut Log) -> ThreadMeta {
+        self.save_switches(thread_id, &turned_off(&meta.switches), log);
+        self.recorded()
+            .meta(thread_id)
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| meta.clone())
+    }
+
     pub(super) fn apply_target_instance_transition(
         &mut self,
         req: TargetTransition<'_>,
@@ -1917,12 +1928,7 @@ impl Service {
             let mode_changed = restored_mode != meta.mode;
             let effort_changed = reconciled_effort != meta.effort;
             self.rearm_thread_for_runnable_instance(thread_id);
-            let updated_meta = self
-                .recorded()
-                .meta(thread_id)
-                .ok()
-                .flatten()
-                .unwrap_or_else(|| meta.clone());
+            let updated_meta = self.moved_meta(thread_id, meta, log);
             let broadcast = thread_updated(
                 thread_id,
                 ThreadChange {
@@ -1931,6 +1937,7 @@ impl Service {
                     model: model.map(str::to_string),
                     mode: mode_changed.then(|| restored_mode.clone()),
                     effort: effort_changed.then(|| reconciled_effort.clone()),
+                    switches: (updated_meta.switches != meta.switches).then(|| updated_meta.switches.clone()),
                     pending_move: Some(None),
                     ..ThreadChange::default()
                 },
@@ -2003,12 +2010,7 @@ impl Service {
             } else {
                 self.catalog.forget_pending_effort(thread_id);
             }
-            let updated_meta = self
-                .recorded()
-                .meta(thread_id)
-                .ok()
-                .flatten()
-                .unwrap_or_else(|| meta.clone());
+            let updated_meta = self.moved_meta(thread_id, meta, log);
             let pending_wire = updated_meta.pending_move.as_ref().map(|snap| {
                 self.pending_move_wire(
                     snap,
@@ -2029,6 +2031,7 @@ impl Service {
                     model: updated_meta.model.clone(),
                     mode: mode_changed.then(|| new_mode.clone()),
                     effort: effort_changed.then(|| reconciled_effort.clone()),
+                    switches: (updated_meta.switches != meta.switches).then(|| updated_meta.switches.clone()),
                     pending_move: Some(pending_wire),
                     ..ThreadChange::default()
                 },
@@ -2071,12 +2074,7 @@ impl Service {
             } else {
                 self.catalog.forget_pending_effort(thread_id);
             }
-            let updated_meta = self
-                .recorded()
-                .meta(thread_id)
-                .ok()
-                .flatten()
-                .unwrap_or_else(|| meta.clone());
+            let updated_meta = self.moved_meta(thread_id, meta, log);
             let mode_changed = new_mode != meta.mode;
             let effort_changed = reconciled_effort != meta.effort;
             self.rearm_thread_for_runnable_instance(thread_id);
@@ -2088,6 +2086,7 @@ impl Service {
                     model: updated_meta.model.clone(),
                     mode: mode_changed.then(|| new_mode.clone()),
                     effort: effort_changed.then(|| reconciled_effort.clone()),
+                    switches: (updated_meta.switches != meta.switches).then(|| updated_meta.switches.clone()),
                     ..ThreadChange::default()
                 },
             );
@@ -2170,9 +2169,7 @@ impl Service {
                         .into(),
                     ),
                     subscribe: None,
-                    broadcasts: std::iter::once(outcome.broadcast)
-                        .chain(self.turn_off_switches(thread_id, log))
-                        .collect(),
+                    broadcasts: vec![outcome.broadcast],
                 };
             }
             Ok(None) => {}
@@ -2190,7 +2187,7 @@ impl Service {
             self.catalog.forget_pending_effort(thread_id);
             self.catalog.clear_tentative_effort(thread_id);
             broadcasts.extend(self.save_effort(thread_id, None, log));
-            broadcasts.extend(self.turn_off_switches(thread_id, log));
+            broadcasts.extend(self.save_switches(thread_id, &turned_off(&meta.switches), log));
         }
         self.update_last_pick(Some(instance_id), Some(model), Some(None), log);
         self.rearm_thread_for_runnable_instance(thread_id);

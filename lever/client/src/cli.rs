@@ -1,6 +1,7 @@
 use crate::commands::{AddHarnessArgs, Assignment, GenerateImageArgs, SetHarnessArgs};
 use crowbar_protocol::lever::{
-    HarnessKind, LaunchThread, MAX_ASSIGNMENT_BYTES, MAX_CONDITION_BYTES, NewThreadStart, RecoveryAction, ReviewRequest,
+    HarnessKind, LaunchThread, MAX_ASSIGNMENT_BYTES, MAX_CONDITION_BYTES, NewThreadStart, RecoveryAction,
+    ReviewRequest, Switches,
 };
 use std::collections::BTreeMap;
 
@@ -452,6 +453,7 @@ fn parse_launch(args: &[String]) -> Result<Command, String> {
         return Err(usage.into());
     };
     let valid = |text: &str| !text.trim().is_empty() && !text.starts_with('-') && !text.contains(char::is_control);
+    let mut switches = Switches::new();
     let mut launch = LaunchThread::default();
     match destination.as_str() {
         "--no-project" => launch.plain_talk = true,
@@ -464,7 +466,7 @@ fn parse_launch(args: &[String]) -> Result<Command, String> {
         }
         if flag == "--switch" {
             let (switch, on) = parse_switch(Some(value))?;
-            if launch.switches.insert(switch, on).is_some() {
+            if switches.insert(switch, on).is_some() {
                 return Err(usage.into());
             }
             rest = tail;
@@ -485,6 +487,7 @@ fn parse_launch(args: &[String]) -> Result<Command, String> {
         *choice = Some(value.clone());
         rest = tail;
     }
+    launch.switches = Some(switches);
     launch.message = match rest {
         [] => None,
         [message] if !message.starts_with('-') && !message.trim().is_empty() => Some(message.clone()),
@@ -1291,6 +1294,7 @@ mod tests {
             read(&["launch", "My book"]),
             Ok(Command::Launch(LaunchThread {
                 project: Some("My book".into()),
+                switches: Some(Switches::new()),
                 ..Default::default()
             }))
         );
@@ -1322,6 +1326,7 @@ mod tests {
                 request_id: Some("retry".into()),
                 title: Some("Check".into()),
                 message: Some("- read this".into()),
+                switches: Some(Switches::new()),
                 ..Default::default()
             }))
         );

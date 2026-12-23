@@ -8,6 +8,7 @@ use super::super::types::{
     CommandInfo, EffortInfo, LastPick, Mark, ModeInfo, ModelInfo, NewThreadStart, Offer, TurnState,
 };
 use super::{AgentState, ModePick, SettingPick};
+use std::collections::BTreeMap;
 
 fn model_id_label(id: &str) -> String {
     let bare = id
@@ -28,6 +29,16 @@ fn model_id_label(id: &str) -> String {
         })
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+const UNLISTED_SWITCH: &str = "What it costs is not listed here. It stays on until you turn it off.";
+
+pub(crate) struct ShownSwitch<'a> {
+    pub(crate) id: &'a str,
+    pub(crate) name: &'a str,
+    pub(crate) description: &'a str,
+    pub(crate) on: bool,
+    pub(crate) listed: bool,
 }
 
 impl AgentState {
@@ -87,7 +98,7 @@ impl AgentState {
             switches: self
                 .shown_switches()
                 .into_iter()
-                .map(|(offered, on)| (offered.id.clone(), on))
+                .map(|shown| (shown.id.to_owned(), shown.on))
                 .collect(),
         }
     }
@@ -179,13 +190,13 @@ impl AgentState {
         let defaults = self
             .active_instance()
             .map_or_default(|id| start.switches(id, self.shown_model().as_deref()));
-        sources.extend(self.shown_switches().into_iter().filter_map(|(offered, _)| {
-            let source = if self.new_thread.switches.contains_key(&offered.id) {
+        sources.extend(self.shown_switches().into_iter().filter_map(|shown| {
+            let source = if self.new_thread.switches.contains_key(shown.id) {
                 "This draft"
             } else {
-                defaults.get(offered.id.as_str())?.1.label()
+                defaults.get(shown.id)?.1.label()
             };
-            Some((offered.label(), source))
+            Some((shown.name, source))
         }));
         Some(sources)
     }
@@ -561,18 +572,32 @@ impl AgentState {
         SettingPick::Pending
     }
 
+    fn active_models(&self) -> Option<&[ModelInfo]> {
+        self.active_instance()
+            .map_or(Some(self.models.as_slice()), |id| self.offer_models(id))
+    }
+
     fn offered_switches(&self) -> Option<&[SwitchInfo]> {
         let model = self.shown_model()?;
-        let models = self
-            .active_instance()
-            .map_or(Some(self.models.as_slice()), |id| self.offer_models(id))?;
-        models
+        self.active_models()?
             .iter()
             .find(|offered| offered.id == model)
             .map(|offered| offered.switches.as_slice())
     }
 
-    pub(crate) fn shown_switches(&self) -> Vec<(&SwitchInfo, bool)> {
+    fn unlisted_switch<'a>(&'a self, id: &'a str) -> ShownSwitch<'a> {
+        let models = self.active_models().unwrap_or_default();
+        let mut others = models.iter().flat_map(|model| &model.switches);
+        ShownSwitch {
+            id,
+            name: others.find(|other| other.id == id).map_or(id, SwitchInfo::label),
+            description: UNLISTED_SWITCH,
+            on: true,
+            listed: false,
+        }
+    }
+
+    pub(crate) fn shown_switches(&self) -> Vec<ShownSwitch<'_>> {
         static NO_PROJECT: ProjectStart = ProjectStart {
             instance: None,
             model: None,
@@ -585,26 +610,37 @@ impl AgentState {
             .active_instance()
             .filter(|_| self.thread.is_none())
             .map_or_default(|id| start.switches(id, self.shown_model().as_deref()));
-        let on = |id: &str| {
-            if self.thread.is_some() {
-                self.thread_instance.switches.get(id).copied()
-            } else {
-                let default = defaults.get(id).map(|(on, _)| *on);
-                self.new_thread.switches.get(id).copied().or(default)
-            }
+        let mut chosen: BTreeMap<&str, bool> = defaults.into_iter().map(|(id, (on, _))| (id, on)).collect();
+        let own = if self.thread.is_some() {
+            &self.thread_instance.switches
+        } else {
+            &self.new_thread.switches
         };
-        self.offered_switches()
+        chosen.extend(own.iter().map(|(id, on)| (id.as_str(), *on)));
+        let offered = self.offered_switches();
+        let mut shown: Vec<_> = offered
             .unwrap_or_default()
             .iter()
-            .map(|offered| (offered, on(&offered.id).unwrap_or_default()))
-            .collect()
+            .map(|offered| ShownSwitch {
+                id: &offered.id,
+                name: offered.label(),
+                description: &offered.description,
+                on: chosen.remove(offered.id.as_str()).unwrap_or_default(),
+                listed: true,
+            })
+            .collect();
+        if self.thread.is_some() || offered.is_none() {
+            let unlisted = chosen.into_iter().filter(|(_, on)| *on);
+            shown.extend(unlisted.map(|(id, _)| self.unlisted_switch(id)));
+        }
+        shown
     }
 
     pub(crate) fn switches_on(&self) -> impl Iterator<Item = &str> {
         self.shown_switches()
             .into_iter()
-            .filter(|(_, on)| *on)
-            .map(|(offered, _)| offered.label())
+            .filter(|shown| shown.on)
+            .map(|shown| shown.name)
     }
 
     pub(crate) fn switches_to_send(&self) -> Switches {

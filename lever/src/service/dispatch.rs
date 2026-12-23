@@ -347,7 +347,7 @@ impl Service {
         if from_thread
             && match &request {
                 ClientRequest::SetSwitch { .. } => true,
-                ClientRequest::Send { switches, .. } => !switches.is_empty(),
+                ClientRequest::Send { switches, .. } => switches.as_ref().is_some_and(|asked| !asked.is_empty()),
                 _ => false,
             }
         {

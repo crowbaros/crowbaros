@@ -2517,6 +2517,83 @@ fn a_models_switches_turn_on_and_off_by_key_and_pointer_and_say_what_they_cost()
     assert!(switches(win).is_empty());
 }
 
+#[test]
+fn a_switch_no_offer_lists_can_go_off_by_key_and_the_picker_keeps_the_keyboard() {
+    use crate::agent::{AgentIntent, ThreadAction, wire::parse_agent_event};
+    use gpui::{Role, px, size};
+    use serde_json::json;
+
+    let (mut cx, model) = large_text_drawer(review_drawer);
+    cx.update(crate::ui::bind_keys);
+    cx.update(crate::composer::bind);
+    model.update(&mut cx, |m, _| {
+        m.agent.handle_event(picker_instances(true));
+        m.agent
+            .handle_intent(AgentIntent::Action(ThreadAction::Open("t-1".into())));
+        for event in [
+            json!({"reply":"models","instance":"work","supported":true,"models":[{"id":"plain","name":"Plain"}],
+                "modes":[{"id":"ask-first","name":"Ask first"}]}),
+            json!({"reply":"resumed","thread":"t-1","title":"One","instance":"work","model":"hidden",
+                "mode":"ask-first","switches":{"ultracode":true},"turns":[{"turn":1,"message":"Go","state":"done"}]}),
+        ] {
+            m.agent.handle_event(parse_agent_event(&event).unwrap());
+        }
+    });
+    let held = model.clone();
+    let (view, win) =
+        cx.add_window_view(|_, cx| super::AgentSurface::new(model, "Virtual-1".into(), 0., 1080., false, cx));
+    let shown = |win: &mut gpui::VisualTestContext| {
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        let row = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.role() == Role::Switch && node.label() == Some("ultracode"));
+        row.map(|(id, node)| (*id == tree.focus, node.description().unwrap().to_owned()))
+    };
+    win.simulate_resize(size(px(880.), px(900.)));
+    win.run_until_parked();
+    win.update(|w, cx| view.update(cx, |v, cx| v.toggle_picker(w, cx)));
+    win.run_until_parked();
+    for _ in 0..24 {
+        if shown(win).unwrap().0 {
+            break;
+        }
+        win.simulate_keystrokes("tab");
+        win.update(gpui::Window::simulate_next_frame);
+        win.run_until_parked();
+    }
+    let (focused, says) = shown(win).unwrap();
+    assert!(focused);
+    assert_eq!(
+        says,
+        "What it costs is not listed here. It stays on until you turn it off."
+    );
+    press_and_hold(win, "space");
+    held.update(win, |m, cx| {
+        let set = json!({"reply":"switches-set","thread":"t-1","switches":{"ultracode":false}});
+        m.agent.handle_event(parse_agent_event(&set).unwrap());
+        cx.notify();
+    });
+    win.run_until_parked();
+    assert_eq!(shown(win), None);
+    win.simulate_keystrokes("tab");
+    win.update(gpui::Window::simulate_next_frame);
+    win.run_until_parked();
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    let focus = tree.nodes.iter().find(|(id, _)| *id == tree.focus);
+    assert!(
+        focus.is_some_and(|(_, node)| node.label().is_some()),
+        "Tab found nothing: {focus:?}"
+    );
+    win.simulate_keystrokes("escape");
+    win.run_until_parked();
+    win.update(|w, cx| {
+        let v = view.read(cx);
+        assert!(!v.picker_open);
+        assert!(gpui::Focusable::focus_handle(v.input.read(cx), cx).is_focused(w));
+    });
+}
+
 #[gpui::test]
 fn a_clipped_command_description_is_readable_on_hover(cx: &mut gpui::TestAppContext) {
     use gpui::{point, px, size};

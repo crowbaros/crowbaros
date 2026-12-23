@@ -290,7 +290,7 @@ fn real_codex_keeps_fast_as_one_setting_through_a_restart_and_a_model_change() {
         assert_eq!(text_of(&turn_events(&mut peer, &thread, 1)), "standard");
         assert_eq!(set(&mut peer, &thread, true)["switches"]["fast"], true);
         assert_eq!(speed(&mut peer, &thread), "priority");
-        typed(&mut peer, &thread, "/fast off");
+        typed(&mut peer, &thread, "/FAST Off");
         assert_eq!(resume(&mut peer, &thread)["switches"]["fast"], false);
         assert_eq!(speed(&mut peer, &thread), "standard");
         typed(&mut peer, &thread, "/fast");

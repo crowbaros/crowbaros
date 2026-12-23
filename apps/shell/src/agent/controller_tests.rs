@@ -1089,7 +1089,7 @@ fn shown_switches(ctrl: &AgentController) -> Vec<(String, bool)> {
     ctrl.state()
         .shown_switches()
         .into_iter()
-        .map(|(offered, on)| (offered.id.clone(), on))
+        .map(|shown| (shown.id.to_owned(), shown.on))
         .collect()
 }
 
@@ -1128,7 +1128,7 @@ fn a_new_threads_switches_belong_to_its_model_and_go_with_its_first_message() {
     assert!(
         has_command(
             &sent,
-            |cmd| matches!(cmd, AgentCommand::Send { switches: chosen, .. } if *chosen == switches(&[("fast", true)]))
+            |cmd| matches!(cmd, AgentCommand::Send { switches: chosen, .. } if *chosen == Some(switches(&[("fast", true)])))
         ),
         "{sent:?}"
     );
@@ -1151,7 +1151,11 @@ fn a_threads_switches_show_what_lever_says_is_in_force() {
     ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("t-1".into())));
     ctrl.handle_event(resumed(serde_json::json!({"fast":true,"gone":true})));
     ctrl.handle_event(offer_with_switches());
-    assert_eq!(shown_switches(&ctrl), [("fast".into(), true), ("deep".into(), false)]);
+    let gone = ("gone".to_owned(), true);
+    assert_eq!(
+        shown_switches(&ctrl),
+        [("fast".into(), true), ("deep".into(), false), gone.clone()]
+    );
     let asked = ctrl.handle_intent(AgentIntent::Pick(Run::PickSwitch {
         id: "deep".into(),
         on: true,
@@ -1160,7 +1164,10 @@ fn a_threads_switches_show_what_lever_says_is_in_force() {
         cmd,
         AgentCommand::SetSwitch { thread, switch, on: true } if thread == "t-1" && switch == "deep"
     )));
-    assert_eq!(shown_switches(&ctrl), [("fast".into(), true), ("deep".into(), false)]);
+    assert_eq!(
+        shown_switches(&ctrl),
+        [("fast".into(), true), ("deep".into(), false), gone]
+    );
     for (message, expected) in [
         (
             serde_json::json!({"reply":"switches-set","thread":"t-1","switches":{"fast":true,"deep":true}}),
@@ -1188,6 +1195,41 @@ fn a_threads_switches_show_what_lever_says_is_in_force() {
         request: None,
     });
     assert_eq!(ctrl.state().error(), Some(refusal));
+}
+
+#[test]
+fn a_switch_that_is_on_stays_in_sight_and_can_go_off_when_no_offer_lists_it() {
+    use crate::agent::slash::Run;
+
+    let mut ctrl = connected_controller();
+    ctrl.handle_intent(AgentIntent::DrawerOpened);
+    ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("t-1".into())));
+    let resumed = serde_json::json!({
+        "reply":"resumed","thread":"t-1","title":"One","model":"acme/large","switches":{"fast":true,"deep":false},
+        "turns":[{"turn":1,"message":"Go","state":"done"}]
+    });
+    ctrl.handle_event(crate::agent::wire::parse_agent_event(&resumed).unwrap());
+    let on = [("fast".to_owned(), true)];
+    assert_eq!(shown_switches(&ctrl), on, "before the offer is read");
+    let AgentEvent::Offer(mut offer) = offer_with_switches() else {
+        unreachable!()
+    };
+    let hidden = offer.models.remove(1);
+    offer.models[1].switches.clone_from(&hidden.switches);
+    ctrl.handle_event(AgentEvent::Offer(offer));
+    assert_eq!(shown_switches(&ctrl), on, "with its Model hidden");
+    assert_eq!(ctrl.state().switches_on().collect::<Vec<_>>(), ["FAST"]);
+    let asked = ctrl.handle_intent(AgentIntent::Pick(Run::PickSwitch {
+        id: "fast".into(),
+        on: false,
+    }));
+    assert!(has_command(&asked, |cmd| matches!(
+        cmd,
+        AgentCommand::SetSwitch { thread, switch, on: false } if thread == "t-1" && switch == "fast"
+    )));
+    let set = serde_json::json!({"reply":"switches-set","thread":"t-1","switches":{"fast":false,"deep":false}});
+    ctrl.handle_event(crate::agent::wire::parse_agent_event(&set).unwrap());
+    assert!(shown_switches(&ctrl).is_empty());
 }
 
 #[test]

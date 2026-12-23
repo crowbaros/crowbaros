@@ -324,6 +324,7 @@ impl Codex {
                 if matches!(change, SettingsChange::Fast(_)) {
                     self.protocol.events.push(Event::SwitchesChanged {
                         thread_id: self.protocol.thread.clone(),
+                        typed: true,
                         note: None,
                     });
                 }

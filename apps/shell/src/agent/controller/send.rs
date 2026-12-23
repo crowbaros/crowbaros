@@ -618,11 +618,7 @@ impl AgentController {
         } else {
             (None, None, None)
         };
-        let switches = if thread.is_none() {
-            self.state.switches_to_send()
-        } else {
-            Default::default()
-        };
+        let switches = thread.is_none().then(|| self.state.switches_to_send());
         let images = collect_send_images(&staged_quotes, &staged_images);
         let documents = collect_send_documents(&staged_documents);
         let key = self.composer.active_key(&self.state);

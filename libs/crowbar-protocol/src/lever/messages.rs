@@ -292,9 +292,10 @@ pub enum ClientRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         effort: Option<String>,
         /// Switches to turn on or off. Those left out keep the thread's
-        /// choice, or a new thread's default.
-        #[serde(default, skip_serializing_if = "Switches::is_empty")]
-        switches: Switches,
+        /// choice, or a new thread's default. A new thread from a client that
+        /// leaves out the field starts with every switch off.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        switches: Option<Switches>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         shares: Vec<SendShare>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]

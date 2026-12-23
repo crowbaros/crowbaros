@@ -2,8 +2,9 @@
 mod commands;
 use super::turn::field_fill;
 use super::*;
+use crate::agent::ShownSwitch;
 use crate::drawer::focus::{reveal_on_focus, reveal_picker_row, track_picker_focus, track_picker_focus_with};
-use crowbar_protocol::lever::{HarnessInstanceStatus, SwitchInfo, mode_description};
+use crowbar_protocol::lever::{HarnessInstanceStatus, mode_description};
 use std::fmt::Write as _;
 
 pub(crate) fn shown_list<T>(picker_open: bool, list: Option<T>) -> Option<T> {
@@ -501,17 +502,18 @@ fn switch_track(on: bool, p: Palette) -> Div {
         )
 }
 
-fn model_switch(offered: &SwitchInfo, on: bool, p: Palette) -> Stateful<Div> {
+fn model_switch(shown: &ShownSwitch<'_>, p: Palette) -> Stateful<Div> {
+    let on = shown.on;
     let text = |size: f32, line: f32| {
         div()
             .text_size(p.interface.px(size))
             .line_height(p.interface.line(line))
     };
     div()
-        .id(SharedString::from(format!("picker-switch-{}", offered.id)))
+        .id(SharedString::from(format!("picker-switch-{}", shown.id)))
         .role(Role::Switch)
-        .aria_label(offered.label().to_owned())
-        .aria_description(offered.description.clone())
+        .aria_label(shown.name.to_owned())
+        .aria_description(shown.description.to_owned())
         .aria_toggled(if on { Toggled::True } else { Toggled::False })
         .relative()
         .flex_none()
@@ -533,12 +535,12 @@ fn model_switch(offered: &SwitchInfo, on: bool, p: Palette) -> Stateful<Div> {
                     text(style::UI, 18.)
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(p.text))
-                        .child(offered.label().to_owned()),
+                        .child(shown.name.to_owned()),
                 )
                 .child(
                     text(style::SMALL, 16.)
                         .text_color(rgb(p.muted))
-                        .child(offered.description.clone()),
+                        .child(shown.description.to_owned()),
                 ),
         )
         .child(
@@ -1155,8 +1157,8 @@ impl AgentSurface {
         } else {
             min_lists_room(p) - picker_row(p)
         };
-        let offered_switches = state.shown_switches();
-        let min_lists = if offered_switches.is_empty() {
+        let shown_switches = state.shown_switches();
+        let min_lists = if shown_switches.is_empty() {
             min_lists
         } else {
             min_lists.max(min_lists_room(p) + picker_row(p))
@@ -1633,14 +1635,14 @@ impl AgentSurface {
         }
 
         let mut switches = Vec::new();
-        for (offered, on) in offered_switches {
+        for shown in shown_switches {
             let run = Run::PickSwitch {
-                id: offered.id.clone(),
-                on: !on,
+                id: shown.id.to_owned(),
+                on: !shown.on,
             };
-            let row = model_switch(offered, on, p)
+            let row = model_switch(&shown, p)
                 .aria_disabled(locked)
-                .child(tracked(&self.frame, format!("picker-switch:{}", offered.id), false))
+                .child(tracked(&self.frame, format!("picker-switch:{}", shown.id), false))
                 .when(!locked, |button| {
                     let (button, focus) = track_picker_focus(button, window, cx);
                     let button = button
@@ -1648,7 +1650,14 @@ impl AgentSurface {
                         .hover(move |s| s.bg(rgb(p.surface)))
                         .focus(style::button_focus(p))
                         .when(focus.reveal, |b| b.child(reveal_picker_row(&[&panel_scroll])));
-                    picker_action(button, AgentIntent::Pick(run), cx)
+                    let leaves = !shown.listed;
+                    let activate = move |this: &mut Self, w: &mut Window, cx: &mut Context<Self>| {
+                        if leaves {
+                            w.focus(&this.picker_search.focus_handle(cx), cx);
+                        }
+                        this.dispatch_intent(AgentIntent::Pick(run.clone()), w, cx);
+                    };
+                    activate_button(button, activate, cx)
                 });
             switches.push(row);
         }

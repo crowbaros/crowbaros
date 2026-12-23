@@ -201,7 +201,7 @@ pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
     continuation_key: claude_continuation_key,
     known_modes: &format::CLAUDE_MODES,
     models_follow_cwd: false,
-    turns_on_switch: Some(switches::turns_on),
+    typed_switch: Some(switches::typed_switch),
     native_image_generator: None,
 };
 
@@ -246,6 +246,7 @@ enum PendingControl {
         model: String,
     },
     SwitchesSent {
+        thread_id: String,
         before: Switches,
     },
     SetSwitches {

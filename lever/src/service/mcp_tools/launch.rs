@@ -205,14 +205,15 @@ impl Service {
     pub(in super::super) fn handle_launch(
         &mut self,
         peer: u64,
-        args: LaunchThread,
+        mut args: LaunchThread,
         source: Option<Source>,
     ) -> RequestOutcome {
         let bridge = source.is_some();
+        let asked = args.switches.take_if(|_| bridge).unwrap_or_default();
         let result = (|| {
             if let Some(source) = source.as_ref() {
                 source.needs_approval(self)?;
-                if !args.switches.is_empty() {
+                if !asked.is_empty() {
                     return Err(error_outcome(
                         ErrorCode::Unauthorized,
                         crate::service::catalog::PERSON_SWITCHES,
@@ -566,11 +567,7 @@ impl Service {
         let source = launch.source.as_ref().map(|s| (s.thread.as_str(), s.caller.turn));
         let configured_access = choice.configured_access;
         let project_baseline = choice.project_baseline.clone();
-        let switches = if source.is_some() {
-            Default::default()
-        } else {
-            choice.switches.clone()
-        };
+        let switches = choice.switches.clone();
         let thread = launch.setup.map(|s| s.thread);
         let receipt = launch
             .destination

@@ -94,7 +94,7 @@ impl Service {
             return Ok(ProjectStart::default());
         };
         let mut current = self.project_preferences(request.project.as_ref())?;
-        if expected.switches.is_empty() {
+        if request.switches.is_none() {
             current.switches.clear();
         }
         let current = current.for_send(self.default_instance_id().as_deref());

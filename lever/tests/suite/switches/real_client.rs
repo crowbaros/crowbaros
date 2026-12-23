@@ -121,8 +121,8 @@ fn real_claude_keeps_its_switches_through_effort_restart_and_model_changes() {
     assert_eq!(offered(&mut peer, "real"), models);
     for (command, fast, ultracode) in [
         ("/fast off", false, true),
-        ("/fast", true, true),
-        ("/effort ultracode off", true, false),
+        ("/FAST", true, true),
+        ("/EFFORT ultracode off", true, false),
         ("/effort Ultracode on", true, true),
     ] {
         next(&mut peer, &thread, command);

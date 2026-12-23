@@ -89,7 +89,7 @@ pub(super) struct SendRequest {
     pub(super) mode: Option<String>,
     pub(super) model: Option<String>,
     pub(super) effort: Option<String>,
-    pub(super) switches: Switches,
+    pub(super) switches: Option<Switches>,
     pub(super) shares: Vec<SendShare>,
     pub(super) images: Vec<SendImage>,
     pub(super) documents: Vec<SendDocument>,
@@ -380,11 +380,11 @@ fn optional_filled(value: &Value, field: &str, message: &str) -> Decoded<Option<
     }
 }
 
-fn switches(value: Option<&Value>) -> Decoded<Switches> {
+fn switches(value: Option<&Value>) -> Decoded<Option<Switches>> {
     match value {
-        None | Some(Value::Null) => Ok(Switches::new()),
+        None | Some(Value::Null) => Ok(None),
         Some(value) => match Switches::deserialize(value) {
-            Ok(switches) if switches.keys().all(|id| !id.trim().is_empty()) => Ok(switches),
+            Ok(switches) if switches.keys().all(|id| !id.trim().is_empty()) => Ok(Some(switches)),
             _ => refused("Expected switches to be an object of switch IDs, each true or false."),
         },
     }
@@ -1815,7 +1815,7 @@ mod tests {
                 mode: some("ask-first"),
                 model: some("a/model"),
                 effort: some("high"),
-                switches: [("fast".to_owned(), true), ("ultracode".to_owned(), false)].into(),
+                switches: Some([("fast".to_owned(), true), ("ultracode".to_owned(), false)].into()),
                 shares: vec![
                     SendShare {
                         kind: "window".into(),

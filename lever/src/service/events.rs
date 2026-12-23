@@ -188,8 +188,8 @@ impl Service {
                 turn,
                 message,
             } => self.on_choice_set_failed(&thread_id, turn, &message, log),
-            HarnessEvent::SwitchesChanged { thread_id, note } => {
-                self.on_switches_changed(&thread_id, note.as_deref(), log)
+            HarnessEvent::SwitchesChanged { thread_id, typed, note } => {
+                self.on_switches_changed(&thread_id, typed, note.as_deref(), log)
             }
             HarnessEvent::EffortsProbed { target, result } => {
                 self.on_probe_answer(key, ProbeAnswer::Efforts(target, result), log)
@@ -1312,10 +1312,10 @@ impl Service {
         Effects::default()
     }
 
-    fn on_switches_changed(&mut self, thread_id: &str, note: Option<&str>, log: &mut Log) -> Effects {
+    fn on_switches_changed(&mut self, thread_id: &str, typed: bool, note: Option<&str>, log: &mut Log) -> Effects {
         let mut broadcasts = Vec::new();
         if !self.catalog.has_pending_effort(thread_id) {
-            broadcasts.extend(self.mirror_switches(thread_id, log));
+            broadcasts.extend(self.mirror_switches(thread_id, typed, log));
         }
         if let Some(note) = note {
             let after_turn = !self.turns.has_working_turn(thread_id);
