@@ -7,6 +7,7 @@ use super::{
     system_application_dirs, try_exec_runs, valid_id,
 };
 use crate::error::ActionError;
+use crate::settings_store;
 use crate::windows::SocketWindows;
 pub use crowbar_protocol::launcher::FolderApp;
 use crowbar_protocol::launcher::{ActivationToken, FolderLaunch, Request};
@@ -61,8 +62,10 @@ pub struct FolderCommand {
 
 impl FolderApps {
     pub fn for_user() -> Result<Self, ActionError> {
+        let home = super::types::personal_home_dir().ok_or_else(|| ActionError::unavailable("No home folder."))?;
+        settings_store::visible(home.join(PERSONAL_MIMEAPPS))?;
         Ok(Self {
-            home: super::types::personal_home_dir().ok_or_else(|| ActionError::unavailable("No home folder."))?,
+            home,
             uid: crowbar_ipc::peer::current_euid(),
             system_applications: system_application_dirs(),
             system_mimeapps: SYSTEM_MIMEAPPS.into(),

@@ -94,21 +94,21 @@ impl VendorAppsPort for Engine {
 
 /// Lists all known vendor-app recipes and which are installed, with versions.
 pub fn list() -> Result<VendorAppList, ActionError> {
-    let cx = install::Context::from_env().map_err(ActionError::unavailable)?;
+    let cx = install::Context::from_env()?;
     let mut out = Output::Discard;
     install::list_apps(&cx, &mut out)
 }
 
 /// Shows one vendor app's recipe details, TOML, installed state, and root acts.
 pub fn show(name: &str) -> Result<VendorAppDetails, ActionError> {
-    let cx = install::Context::from_env().map_err(ActionError::unavailable)?;
+    let cx = install::Context::from_env()?;
     let mut out = Output::Discard;
     install::show_app(&cx, name, &mut out)
 }
 
 /// Validates and saves a person's recipe in `~/.config/crowbaros/recipes/<name>.toml`.
 pub fn save(args: &VendorAppSaveArgs) -> Result<VendorAppSaveResult, ActionError> {
-    let cx = install::Context::from_env().map_err(ActionError::unavailable)?;
+    let cx = install::Context::from_env()?;
     install::save_recipe(&cx, args)
 }
 
@@ -135,7 +135,7 @@ pub fn install_confirmed(
     revision: RecipeRevision,
     mut on_output: impl FnMut(OutputStream, &str),
 ) -> Result<VendorAppInstallResult, ActionError> {
-    let cx = install::Context::from_env().map_err(ActionError::unavailable)?;
+    let cx = install::Context::from_env()?;
     let mut out = Output::Captured(&mut on_output);
     install::install_app(&cx, &root_helper::default_socket_path(), name, Some(revision), &mut out)
 }
@@ -146,7 +146,7 @@ pub fn install_at(
     name: &str,
     mut on_output: impl FnMut(OutputStream, &str),
 ) -> Result<VendorAppInstallResult, ActionError> {
-    let cx = install::Context::from_env().map_err(ActionError::unavailable)?;
+    let cx = install::Context::from_env()?;
     let mut out = Output::Captured(&mut on_output);
     install::install_app(&cx, root_helper_socket, name, None, &mut out)
 }
@@ -158,7 +158,7 @@ pub fn remove_at(
     name: &str,
     mut on_output: impl FnMut(OutputStream, &str),
 ) -> Result<VendorAppRemoveResult, ActionError> {
-    let cx = install::Context::from_env().map_err(ActionError::unavailable)?;
+    let cx = install::Context::from_env()?;
     let mut out = Output::Captured(&mut on_output);
     install::remove_app(&cx, root_helper_socket, name, &mut out)
 }
@@ -170,7 +170,7 @@ pub fn update_at(
     names: &[String],
     mut on_output: impl FnMut(OutputStream, &str),
 ) -> Result<VendorAppUpdateResult, ActionError> {
-    let cx = install::Context::from_env().map_err(ActionError::unavailable)?;
+    let cx = install::Context::from_env()?;
     let mut out = Output::Captured(&mut on_output);
     install::update_apps(&cx, root_helper_socket, names, &mut out)
 }
@@ -178,7 +178,7 @@ pub fn update_at(
 /// Looks up the latest release of installed vendor apps (or the named
 /// subset) as [`update_at`] does, and installs nothing.
 pub fn check(names: &[String]) -> Result<VendorAppCheckResult, ActionError> {
-    let cx = install::Context::from_env().map_err(ActionError::unavailable)?;
+    let cx = install::Context::from_env()?;
     let mut out = Output::Discard;
     install::check_apps(&cx, names, &mut out)
 }

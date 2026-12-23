@@ -90,6 +90,11 @@ impl ActionError {
         Self::new(ErrorKind::PermissionDenied, message)
     }
 
+    /// The person's settings are there, and a sandbox hides them from this process.
+    pub fn settings_hidden() -> Self {
+        Self::unavailable("This program cannot see the person's settings here.")
+    }
+
     /// Which no at Fulcrum's ask this error is, as the root helper reports
     /// one, or `None` for any other error.
     pub fn ask_refusal(&self) -> Option<AskRefusal> {

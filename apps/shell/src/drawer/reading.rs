@@ -66,6 +66,7 @@ pub(super) struct LiveMotion {
     pub(super) shimmer_task: Option<Task<()>>,
     pub(super) shimmer_rendered: Cell<bool>,
     pub(super) live_tails: Rc<RefCell<HashMap<String, LiveTailEntry>>>,
+    pub(super) live_rows: RefCell<super::live_rows::LiveRows>,
 }
 
 #[derive(Default)]

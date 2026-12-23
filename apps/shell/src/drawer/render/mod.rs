@@ -318,6 +318,7 @@ impl Render for AgentSurface {
             }
         }
         if behind_picker || !model.agent.drawer_up() {
+            self.live_rows().borrow_mut().clear();
             self.clear_private_inputs(cx);
             return div().size_full();
         }
@@ -369,8 +370,10 @@ impl Render for AgentSurface {
             self.unwrapped_code.clear();
             self.copied_code = None;
             self.clear_live_tails();
+            self.live_rows().borrow_mut().clear();
             self.reset_selection_for_thread_change(window, cx);
         }
+        self.follow_live_rows(state.turns(), cx);
         let archived = match &controller.project.panel {
             agent::controller::ProjectPanel::ArchivedThread { thread, .. } => Some(thread.as_str()),
             _ => None,
@@ -1979,10 +1982,10 @@ impl Render for AgentSurface {
             && let Some(turn) = state.turns().last()
             && let Some(footer) = turn.live_footer()
         {
-            if let Some(act) = footer.act
-                && controller.expanded_acts.contains(&act.id)
-            {
-                keep_tails.insert(format!("live-act:{}", act.id));
+            for act in turn.acts.iter().filter(|act| act.unfinished()) {
+                if controller.expanded_acts.contains(&act.id) {
+                    keep_tails.insert(format!("live-act:{}", act.id));
+                }
             }
             for act in footer.waiting_commands {
                 if act.shows_live_tail() {

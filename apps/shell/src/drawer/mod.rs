@@ -9,6 +9,7 @@ mod columns;
 mod effects;
 mod focus;
 mod lightbox;
+mod live_rows;
 mod mark;
 mod previews;
 mod project_folder;
@@ -856,6 +857,27 @@ impl AgentSurface {
         self.scroll.live_motion.live_tails.borrow_mut().clear();
     }
 
+    fn live_rows(&self) -> &RefCell<live_rows::LiveRows> {
+        &self.scroll.live_motion.live_rows
+    }
+
+    pub(super) fn follow_live_rows(&self, turns: &[agent::Turn], cx: &mut Context<Self>) {
+        let now = cx.background_executor().now();
+        if !self.live_rows().borrow_mut().follow(turns, now) {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(live_rows::NAME_AFTER).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.live_rows().borrow_mut().reveal(cx.background_executor().now()) {
+                    this.stay_at_end();
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     pub(super) fn retain_live_tails(&self, keep: &std::collections::HashSet<String>) {
         self.scroll
             .live_motion
@@ -1011,6 +1033,13 @@ impl AgentSurface {
 
     fn cancel_question_auto_advance(&mut self) {
         self.question_advance_task = None;
+    }
+
+    fn stay_at_end(&mut self) {
+        if self.near_bottom() {
+            self.scroll_to_bottom = true;
+            self.scroll.active.to_bottom();
+        }
     }
 
     fn jump_to_latest(&mut self, composing: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -1513,12 +1542,7 @@ impl AgentSurface {
                 self.scroll_to_bottom = true;
                 cx.notify();
             }
-            ViewEffect::ScrollToBottomIfNearBottom => {
-                if self.near_bottom() {
-                    self.scroll_to_bottom = true;
-                    self.scroll.active.to_bottom();
-                }
-            }
+            ViewEffect::ScrollToBottomIfNearBottom => self.stay_at_end(),
             ViewEffect::ResetScroll => {
                 self.navigation_mut().leave_requests();
                 self.scroll_to_bottom = false;

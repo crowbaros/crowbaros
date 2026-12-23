@@ -1214,6 +1214,11 @@ exercise the choices and verify which prompts reach the harness.
   Below the message, **Working** gives way to **Replying** as the answer
   streams in. After ten seconds with no activity from the Agent, the status
   says **Waiting for first response**. The elapsed time covers the whole turn.
+  Under **Working**, a row names the command or other act once it has run for
+  0.3 seconds, and it opens to the output so far. When the act ends, its room
+  stays until the reply starts or the turn ends, so the conversation above
+  holds still from one command to the next. A command that needs an answer
+  shows at once.
   If you scroll up, the drawer keeps the passage in view as the answer
   grows, including when you hide the drawer and come back. Choose **Jump to
   live reply** to follow new text or **Jump to latest** after the reply ends.
