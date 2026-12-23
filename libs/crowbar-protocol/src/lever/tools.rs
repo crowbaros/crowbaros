@@ -24,6 +24,10 @@ pub const MCP_TOOL_PREFIX: &str = concat!("mcp__", server_name!(), "__");
 pub const TOOL_REQUEST_SECRET: &str = "request_secret";
 /// The MCP tool that asks the person to choose one of their threads for the Agent to read.
 pub const TOOL_REQUEST_THREAD: &str = "request_thread";
+/// The read-only MCP tool that looks up the notes of the calling thread's project.
+pub const TOOL_FIND_NOTES: &str = "find_notes";
+/// The MCP tool that suggests a project note, which the person keeps or not.
+pub const TOOL_KEEP_NOTE: &str = "keep_note";
 pub const TOOL_LIST_PROJECTS: &str = "list_projects";
 pub const TOOL_UPDATE_PROJECT: &str = "update_project";
 pub const TOOL_RUN_PROJECT_SCRIPT: &str = "run_project_script";
@@ -211,6 +215,8 @@ mod tests {
             (TOOL_READ_THREAD, "read_thread"),
             (TOOL_LIST_THREADS, "list_threads"),
             (TOOL_REQUEST_THREAD, "request_thread"),
+            (TOOL_FIND_NOTES, "find_notes"),
+            (TOOL_KEEP_NOTE, "keep_note"),
             (TOOL_WAIT_THREAD, "wait_thread"),
             (TOOL_GENERATE_IMAGE, "generate_image"),
             (TOOL_START_RECORDING, "start_recording"),

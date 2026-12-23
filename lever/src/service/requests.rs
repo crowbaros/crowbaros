@@ -87,6 +87,9 @@ impl Service {
         if waiting.record.choice.is_some() {
             return self.answer_thread_request(thread_id, request_id, answer, responses.as_ref(), log);
         }
+        if waiting.record.note.is_some() {
+            return self.answer_note(thread_id, request_id, answer, responses.as_ref(), log);
+        }
         let handle = match waiting.target {
             super::turns::RequestTarget::Harness(handle) => handle,
             super::turns::RequestTarget::Bridge(peer) => {

@@ -11,6 +11,7 @@
 
 mod bridge;
 pub(crate) mod desktop;
+pub(crate) mod notes;
 mod project_actions;
 pub(crate) mod secret;
 pub(crate) mod thread_request;
@@ -34,13 +35,13 @@ use std::time::Duration;
 
 pub use crowbar_protocol::lever::{
     MCP_SERVER_NAME, TOOL_CANCEL_TASK, TOOL_CAPTURE, TOOL_CAPTURE_DISPLAY, TOOL_CAPTURE_WINDOW, TOOL_CLICK,
-    TOOL_DELEGATE, TOOL_DESKTOP_CONTEXT, TOOL_DOUBLE_CLICK, TOOL_DRAG, TOOL_END_WAIT, TOOL_GENERATE_IMAGE, TOOL_KEY,
-    TOOL_LAUNCH_THREAD, TOOL_LIST_HARNESSES, TOOL_LIST_PROJECTS, TOOL_LIST_THREADS, TOOL_LIST_WAITS, TOOL_MAKE_PROJECT,
-    TOOL_READ_CLIPBOARD, TOOL_READ_SELECTION, TOOL_READ_TERMINAL, TOOL_READ_THREAD, TOOL_READ_TREE,
-    TOOL_REQUEST_SECRET, TOOL_REQUEST_THREAD, TOOL_REVIEW_TARGETS, TOOL_RUN_AS_ROOT, TOOL_RUN_AS_ROOT_IN_ORDER,
-    TOOL_RUN_PROJECT_SCRIPT, TOOL_SCROLL, TOOL_SEND_THREAD, TOOL_SET_WAIT, TOOL_START_RECORDING, TOOL_STOP_RECORDING,
-    TOOL_STOP_THREAD, TOOL_TASK_MESSAGE, TOOL_TASK_MESSAGES, TOOL_TASK_RESULT, TOOL_TYPE, TOOL_UPDATE_PROJECT,
-    TOOL_WAIT, TOOL_WAIT_THREAD, TOOL_ZOOM,
+    TOOL_DELEGATE, TOOL_DESKTOP_CONTEXT, TOOL_DOUBLE_CLICK, TOOL_DRAG, TOOL_END_WAIT, TOOL_FIND_NOTES,
+    TOOL_GENERATE_IMAGE, TOOL_KEEP_NOTE, TOOL_KEY, TOOL_LAUNCH_THREAD, TOOL_LIST_HARNESSES, TOOL_LIST_PROJECTS,
+    TOOL_LIST_THREADS, TOOL_LIST_WAITS, TOOL_MAKE_PROJECT, TOOL_READ_CLIPBOARD, TOOL_READ_SELECTION,
+    TOOL_READ_TERMINAL, TOOL_READ_THREAD, TOOL_READ_TREE, TOOL_REQUEST_SECRET, TOOL_REQUEST_THREAD,
+    TOOL_REVIEW_TARGETS, TOOL_RUN_AS_ROOT, TOOL_RUN_AS_ROOT_IN_ORDER, TOOL_RUN_PROJECT_SCRIPT, TOOL_SCROLL,
+    TOOL_SEND_THREAD, TOOL_SET_WAIT, TOOL_START_RECORDING, TOOL_STOP_RECORDING, TOOL_STOP_THREAD, TOOL_TASK_MESSAGE,
+    TOOL_TASK_MESSAGES, TOOL_TASK_RESULT, TOOL_TYPE, TOOL_UPDATE_PROJECT, TOOL_WAIT, TOOL_WAIT_THREAD, TOOL_ZOOM,
 };
 use crowbar_protocol::recorder::{THREAD_LIMIT, THREAD_USUAL};
 
@@ -74,6 +75,8 @@ pub(crate) const AUTO_ALLOWED_BUILTIN_TOOLS: &[&str] = &[
     TOOL_READ_THREAD,
     TOOL_LIST_THREADS,
     TOOL_REQUEST_THREAD,
+    TOOL_FIND_NOTES,
+    TOOL_KEEP_NOTE,
     TOOL_WAIT_THREAD,
     TOOL_LIST_HARNESSES,
     TOOL_LIST_PROJECTS,
@@ -204,6 +207,7 @@ fn call_timeout(tool: &str) -> Duration {
             | TOOL_MAKE_PROJECT
             | TOOL_REQUEST_SECRET
             | TOOL_REQUEST_THREAD
+            | TOOL_KEEP_NOTE
             | TOOL_LAUNCH_THREAD
             | TOOL_UPDATE_PROJECT
             | TOOL_RUN_PROJECT_SCRIPT
@@ -428,6 +432,8 @@ pub(crate) fn is_history_or_task_tool(title: &str) -> bool {
         TOOL_READ_THREAD,
         TOOL_LIST_THREADS,
         TOOL_REQUEST_THREAD,
+        TOOL_FIND_NOTES,
+        TOOL_KEEP_NOTE,
         TOOL_WAIT_THREAD,
         TOOL_LIST_PROJECTS,
     ]
@@ -803,7 +809,7 @@ pub fn tool_definitions_with_extra(extra: &[Value]) -> Value {
 
 /// Returns the MCP `tools/list` tool definitions served by Lever.
 pub fn tool_definitions() -> Value {
-    json!([
+    let mut tools = json!([
         {
             "name": TOOL_MAKE_PROJECT,
             "description": "Create a new folder for the main thread or reuse its own project folder. Ask the person to open any other existing folder or choose between overlapping projects. Use the returned path for this turn. Later turns start there.",
@@ -1514,7 +1520,11 @@ pub fn tool_definitions() -> Value {
         },
         thread_request::definition(),
         secret::definition()
-    ])
+    ]);
+    if let Some(tools) = tools.as_array_mut() {
+        tools.extend(notes::definitions());
+    }
+    tools
 }
 
 /// Extracts a caller harness-session hint from MCP `tools/call` params `_meta`,
@@ -1733,7 +1743,7 @@ fn serve_input(
                 };
                 let arguments = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
                 let meta_session = if is_main_tool(tool_name)
-                    || (matches!(tool_name, TOOL_REQUEST_SECRET | TOOL_REQUEST_THREAD)
+                    || (matches!(tool_name, TOOL_REQUEST_SECRET | TOOL_REQUEST_THREAD | TOOL_KEEP_NOTE)
                         && extra_meta_session_key.is_some_and(|key| key.starts_with(REVIEW_META_KEY)))
                 {
                     extra_meta_session_key.and_then(|key| {
@@ -2350,6 +2360,7 @@ mod tests {
             TOOL_READ_THREAD,
             TOOL_LIST_THREADS,
             TOOL_REQUEST_THREAD,
+            TOOL_FIND_NOTES,
             TOOL_WAIT_THREAD,
             TOOL_LIST_HARNESSES,
             TOOL_LIST_PROJECTS,
@@ -2372,6 +2383,8 @@ mod tests {
         assert_eq!(wait["inputSchema"]["properties"]["timeout_ms"]["default"], 30_000);
         assert_eq!(wait["inputSchema"]["properties"]["timeout_ms"]["maximum"], 180_000);
         assert_eq!(call_timeout(TOOL_WAIT_THREAD), BRIDGE_LONG_CALL_TIMEOUT);
-        assert_eq!(call_timeout(TOOL_REQUEST_THREAD), BRIDGE_LONG_CALL_TIMEOUT);
+        for tool in [TOOL_REQUEST_THREAD, TOOL_KEEP_NOTE] {
+            assert_eq!(call_timeout(tool), BRIDGE_LONG_CALL_TIMEOUT);
+        }
     }
 }

@@ -3,6 +3,7 @@
 
 use crate::connection::{Connection, Happening, Typing, plain};
 use crate::ended::Ended;
+use crate::notes::{self, Decided, NoteAsk};
 use crate::onboarding::{self, Selection};
 use crate::render::{
     Answer, ThreadActivity, answers_of, message_line, refused, show_act, show_delegate, show_move, show_note,
@@ -11,8 +12,8 @@ use crate::render::{
 use crate::thread_choice::{Picked, ThreadPicker};
 use crowbar_protocol::lever::{
     ClientRequest, ErrorCode, Event, PendingMoveWire, QueuedState, Reply, RequestQuestion, RequestState, RequestWire,
-    SendDelegate, ServerMessage, SubagentState, THREAD_CHOICE, TOOL_REQUEST_THREAD, ThreadMoveWire, TurnOrigin,
-    TurnState, TurnWire,
+    SendDelegate, ServerMessage, SubagentState, THREAD_CHOICE, TOOL_KEEP_NOTE, TOOL_REQUEST_THREAD, ThreadMoveWire,
+    TurnOrigin, TurnState, TurnWire,
 };
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::io::{Error, ErrorKind, IsTerminal, Result, Write, stderr};
@@ -30,6 +31,10 @@ enum Asking {
         request: String,
         picker: ThreadPicker,
     },
+    Note {
+        request: String,
+        ask: NoteAsk,
+    },
     Questions {
         request: String,
         questions: Vec<RequestQuestion>,
@@ -42,7 +47,8 @@ enum Asking {
 impl Asking {
     fn request_id(&self) -> &str {
         match self {
-            Asking::Choice { request, .. }
+            Asking::Note { request, .. }
+            | Asking::Choice { request, .. }
             | Asking::Thread { request, .. }
             | Asking::Questions { request, .. }
             | Asking::Private { request, .. } => request,
@@ -372,6 +378,7 @@ fn event_thread(event: &Event) -> Option<&str> {
         | Event::Projects { .. }
         | Event::ThreadChanges { .. }
         | Event::ProjectScript(_)
+        | Event::NotesChanged { .. }
         | Event::Threads { .. }
         | Event::Models(_)
         | Event::FreeModels { .. }
@@ -477,6 +484,11 @@ fn watch(
                 asking = Some(Asking::Thread {
                     request: req_id,
                     picker: ThreadPicker::open(lever, thread, request.choice.as_deref())?,
+                });
+            } else if request.kind == TOOL_KEEP_NOTE {
+                asking = Some(Asking::Note {
+                    request: req_id,
+                    ask: NoteAsk::open(request.note.as_deref()),
                 });
             } else if request.kind == "question" && !request.questions.is_empty() {
                 asking = Some(Asking::Questions {
@@ -614,6 +626,27 @@ fn watch(
                             })?;
                         }
                         None => asking = Some(Asking::Thread { request, picker }),
+                    },
+                    Some(Asking::Note { request, mut ask }) => match ask.accept(&line) {
+                        Some(decided) => {
+                            let (answer, responses) = match decided {
+                                Decided::Keep(draft) => {
+                                    let fields = notes::fields(&draft);
+                                    if let Some((_, taken)) = &mut taken {
+                                        taken.note = Some(Box::new(draft));
+                                    }
+                                    ("once", Some(fields))
+                                }
+                                Decided::No => ("no", None),
+                            };
+                            lever.send(&ClientRequest::Answer {
+                                thread: thread.to_string(),
+                                request,
+                                answer: answer.into(),
+                                responses,
+                            })?;
+                        }
+                        None => asking = Some(Asking::Note { request, ask }),
                     },
                     Some(Asking::Questions {
                         request,

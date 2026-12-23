@@ -381,6 +381,10 @@ pub enum ClientRequest {
     },
     ListProjects(super::ListProjects),
     UpdateProject(super::UpdateProject),
+    ProjectNotes(super::FindNotes),
+    KeepNote(super::KeepNote),
+    ForgetNote(super::ForgetNote),
+    RestoreNote(super::RestoreNote),
     RemoveProject {
         project: String,
     },
@@ -784,6 +788,17 @@ pub enum Reply {
         project: String,
         revision: String,
     },
+    ProjectNotes(super::FoundNotes),
+    NoteKept {
+        project: String,
+        note: super::ProjectNote,
+    },
+    /// The note changed since the client read it. Nothing was saved. `note`
+    /// is the note as it stands, or `None` once it is forgotten.
+    NoteChanged {
+        project: String,
+        note: Option<super::ProjectNote>,
+    },
     ProjectCopy {
         copy: Box<ProjectCopy>,
     },
@@ -1001,6 +1016,10 @@ pub enum Event {
         waiting: Vec<String>,
     },
     ProjectScript(Box<super::ProjectScriptRun>),
+    /// A note of `project` was kept, corrected, forgotten or put back.
+    NotesChanged {
+        project: String,
+    },
     Projects {
         projects: Vec<ProjectSummary>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]

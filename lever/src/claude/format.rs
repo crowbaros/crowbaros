@@ -263,6 +263,7 @@ pub(crate) fn format_tool_call(
                 | mcp::TOOL_READ_THREAD
                 | mcp::TOOL_LIST_THREADS
                 | mcp::TOOL_REQUEST_THREAD
+                | mcp::TOOL_FIND_NOTES
                 | mcp::TOOL_WAIT_THREAD
                 | mcp::TOOL_LIST_HARNESSES
                 | mcp::TOOL_LIST_PROJECTS

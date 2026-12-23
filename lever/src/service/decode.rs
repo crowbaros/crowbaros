@@ -277,6 +277,10 @@ pub(super) fn writes_settings(request: &ClientRequest) -> bool {
         | ClientRequest::Transcript { .. }
         | ClientRequest::ListProjects(_)
         | ClientRequest::UpdateProject(_)
+        | ClientRequest::ProjectNotes(_)
+        | ClientRequest::KeepNote(_)
+        | ClientRequest::ForgetNote(_)
+        | ClientRequest::RestoreNote(_)
         | ClientRequest::RemoveProject { .. }
         | ClientRequest::PreviewProjectArchive { .. }
         | ClientRequest::ArchiveProject { .. }
@@ -978,6 +982,10 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
                 Err(_) => return refused("Check the project choices and action definitions."),
             }
         }
+        "project-notes" | "keep-note" | "forget-note" | "restore-note" => match serde_json::from_value(value.clone()) {
+            Ok(request) => request,
+            Err(_) => return refused("Check the project, the note and its revision."),
+        },
         "create-project-copy" | "project-copies" | "cancel-project-copy" | "choose-fork-copy" => {
             let Ok(request) = serde_json::from_value(value.clone()) else {
                 return refused("Check the project, key and copy choices.");

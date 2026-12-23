@@ -2,6 +2,9 @@ mod actions;
 mod archive;
 mod copies;
 mod moves;
+mod notes;
+
+pub(crate) use notes::NoteFilter;
 
 use super::{HistoryAccess, LaunchProject, Store, ThreadPlace, ThreadSummary};
 use crate::project::{Folder, PreparedProject, ProjectError, ProjectMaker, ProjectPaths};

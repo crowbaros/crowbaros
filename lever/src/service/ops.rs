@@ -2544,10 +2544,13 @@ impl Service {
                 .any(|turn| turn.subagents.iter().any(|sub| sub.state == SubagentState::Working));
         if !self.request_from_thread() {
             for request in record.turns.iter_mut().flat_map(|turn| &mut turn.requests) {
-                if request.kind == crate::mcp::TOOL_REQUEST_THREAD
-                    && let Some(waiting) = self.recorded().waiting_request(&request.id)
+                if matches!(
+                    request.kind.as_str(),
+                    crate::mcp::TOOL_REQUEST_THREAD | crate::mcp::TOOL_KEEP_NOTE
+                ) && let Some(waiting) = self.recorded().waiting_request(&request.id)
                 {
                     request.choice.clone_from(&waiting.record.choice);
+                    request.note.clone_from(&waiting.record.note);
                 }
                 if crate::mcp::private_tool_detail(&request.kind, &request.title)
                     && let Some(waiting) = self.recorded().waiting_request(&request.id)

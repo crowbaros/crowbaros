@@ -7,9 +7,9 @@ use crate::connection::plain;
 use crate::links::AnswerLinks;
 use crowbar_protocol::lever::{
     ActWire, ErrorCode, Event, NoteWire, PendingMoveWire, QueuedState, QueuedWire, RecoveryState, Reply, RequestState,
-    RequestWire, SubagentEventWire, SubagentState, SubagentWire, TAKE_BACK, TOOL_REQUEST_THREAD, TaskDiscussion,
-    TaskParent, TaskState, TaskSummary, ThreadMoveWire, TurnDelegate, TurnOrigin, TurnWire, canonical_mode_name,
-    steer_offset,
+    RequestWire, SubagentEventWire, SubagentState, SubagentWire, TAKE_BACK, TOOL_KEEP_NOTE, TOOL_REQUEST_THREAD,
+    TaskDiscussion, TaskParent, TaskState, TaskSummary, ThreadMoveWire, TurnDelegate, TurnOrigin, TurnWire,
+    canonical_mode_name, steer_offset,
 };
 use std::collections::HashMap;
 use std::io::{IsTerminal, Result, Write, stderr};
@@ -553,6 +553,10 @@ pub(crate) fn show_request(
     }
     if request.kind == TOOL_REQUEST_THREAD {
         show_thread_request(&tag, request, thread, asking);
+        return Ok(());
+    }
+    if request.kind == TOOL_KEEP_NOTE {
+        crate::notes::show_request(&tag, request, thread, asking);
         return Ok(());
     }
     let detail = request.detail.as_deref().map_or_default(plain);

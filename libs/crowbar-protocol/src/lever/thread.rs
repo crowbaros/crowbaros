@@ -926,6 +926,9 @@ pub struct RequestWire {
     pub secret: Option<SecretRequest>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub choice: Option<Box<ThreadRequest>>,
+    /// The note a waiting `keep_note` request suggests.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<Box<super::NoteDraft>>,
     #[serde(default = "default_request_waiting")]
     pub state: RequestState,
     #[serde(default, skip_serializing_if = "Option::is_none")]

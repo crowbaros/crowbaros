@@ -24,7 +24,7 @@ impl Recorded<'_> {
                 .is_ok_and(|side| side.is_none_or(|side| side.independent))
     }
 
-    pub(in crate::service) fn may_ask_for_threads(&self, thread: &str, turn: u64) -> bool {
+    pub(in crate::service) fn may_ask_the_person(&self, thread: &str, turn: u64) -> bool {
         self.turns
             .working_turn(thread)
             .is_some_and(|active| active.turn == turn && active.from_person && active.stop_asked.is_none())

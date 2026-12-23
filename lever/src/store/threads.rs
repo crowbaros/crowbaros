@@ -9,6 +9,8 @@ mod reviews;
 mod search;
 mod sides;
 
+pub(crate) use projects::NoteFilter;
+
 use super::Store;
 use super::records::*;
 use crate::harness::{ImportedAct, STARTING_MODE, SessionHistory};

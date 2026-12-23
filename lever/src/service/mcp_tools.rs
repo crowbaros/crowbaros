@@ -9,6 +9,7 @@ mod harnesses;
 mod images;
 mod launch;
 mod make_project;
+mod notes;
 mod project_actions;
 mod reviews;
 mod secrets;
@@ -36,6 +37,7 @@ use std::time::{Duration, Instant};
 enum Confirmation {
     Secret(Box<secrets::PendingSecret>),
     Thread(thread_request::PendingThread),
+    Note(notes::PendingNote),
     Action(ConfirmedAction),
     Image(Box<images::PendingImage>),
     Launch(Box<launch::PendingLaunch>),
@@ -47,6 +49,7 @@ impl Confirmation {
         match self {
             Self::Secret(held) => Some(held.deadline),
             Self::Thread(held) => Some(held.deadline),
+            Self::Note(held) => Some(held.deadline),
             Self::Action(_) | Self::Image(_) | Self::Launch(_) | Self::Project(_) => None,
         }
     }
@@ -259,6 +262,7 @@ impl Service {
             .flat_map(|peer| match self.mcp.confirmations.get(&peer) {
                 Some(Confirmation::Secret(_)) => self.expire_secret(peer, log),
                 Some(Confirmation::Thread(_)) => self.expire_thread_request(peer, log),
+                Some(Confirmation::Note(_)) => self.expire_note(peer, log),
                 _ => Vec::new(),
             })
             .collect()
@@ -482,6 +486,7 @@ impl Service {
                 }
                 mcp::TOOL_GENERATE_IMAGE => images::RESTRICTED,
                 mcp::TOOL_REQUEST_THREAD => thread_request::RESTRICTED,
+                mcp::TOOL_KEEP_NOTE => notes::RESTRICTED,
                 _ => "This tool is unavailable to a read-only assignment.",
             });
         }
@@ -491,6 +496,9 @@ impl Service {
         }
         if tool == mcp::TOOL_REQUEST_THREAD {
             return self.request_thread(peer_id, &owner_tid, &call, log);
+        }
+        if tool == mcp::TOOL_KEEP_NOTE {
+            return self.suggest_note(peer_id, &owner_tid, &call, log);
         }
         if matches!(tool, mcp::TOOL_UPDATE_PROJECT | mcp::TOOL_RUN_PROJECT_SCRIPT) {
             return self.agent_change_project(peer_id, owner_tid, &call);
@@ -694,12 +702,15 @@ impl Service {
             mcp::TOOL_WAIT_THREAD => {
                 self.handle_mcp_wait_thread(peer_id, &thread_id, caller_session, is_subagent, &call)
             }
-            mcp::TOOL_READ_THREAD | mcp::TOOL_LIST_THREADS => {
+            mcp::TOOL_READ_THREAD | mcp::TOOL_LIST_THREADS | mcp::TOOL_FIND_NOTES => {
                 let Some((turn, _)) =
                     caller_session.and_then(|sid| self.history_caller(&thread_id, auth, session, sid, is_subagent))
                 else {
                     return mcp_error(crate::thread_read::UNAVAILABLE);
                 };
+                if tool == mcp::TOOL_FIND_NOTES {
+                    return self.find_notes(&thread_id, &call);
+                }
                 let record = self.recorded();
                 let result = if tool == mcp::TOOL_READ_THREAD {
                     record.read_thread_mcp(&thread_id, turn, arguments)

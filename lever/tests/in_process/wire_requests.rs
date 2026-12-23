@@ -9,8 +9,9 @@ use crowbar_lever::service::{
 };
 use crowbar_lever::store::Store;
 use crowbar_protocol::lever::{
-    CapabilitySettings, ClientRequest, HarnessInstanceConfig, HarnessKind, InstanceModelsConfig, LastPick,
-    NewThreadStart, ProviderConfig, ProviderKind, SecretValue, TitleModel, TurnText,
+    CapabilitySettings, ClientRequest, FindNotes, ForgetNote, HarnessInstanceConfig, HarnessKind, InstanceModelsConfig,
+    KeepNote, LastPick, NewThreadStart, NoteDraft, NoteKind, ProjectNote, ProviderConfig, ProviderKind, RestoreNote,
+    SecretValue, TitleModel, TurnText,
 };
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -65,6 +66,10 @@ fn sockets_that_take(request: &ClientRequest) -> &'static [Socket] {
         | ClientRequest::Transcript { .. }
         | ClientRequest::ListProjects(_)
         | ClientRequest::UpdateProject(_)
+        | ClientRequest::ProjectNotes(_)
+        | ClientRequest::KeepNote(_)
+        | ClientRequest::ForgetNote(_)
+        | ClientRequest::RestoreNote(_)
         | ClientRequest::RemoveProject { .. }
         | ClientRequest::PreviewProjectArchive { .. }
         | ClientRequest::ArchiveProject { .. }
@@ -385,6 +390,36 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
             archive: "one".into(),
             request: None,
         },
+        ClientRequest::ProjectNotes(FindNotes {
+            project: "p-book".into(),
+            search: Some("sqlite".into()),
+            kind: Some(NoteKind::Decision),
+        }),
+        ClientRequest::KeepNote(KeepNote {
+            project: "p-book".into(),
+            note: Some("n-1".into()),
+            expected_revision: Some(1),
+            draft: NoteDraft::default(),
+        }),
+        ClientRequest::ForgetNote(ForgetNote {
+            project: "p-book".into(),
+            note: "n-1".into(),
+            expected_revision: 1,
+        }),
+        ClientRequest::RestoreNote(RestoreNote {
+            project: "p-book".into(),
+            note: ProjectNote {
+                id: "n-1".into(),
+                kind: NoteKind::Fact,
+                text: "Short".into(),
+                source: None,
+                source_unavailable: false,
+                from_agent: false,
+                created: 1,
+                updated: 1,
+                revision: 1,
+            },
+        }),
         ClientRequest::UpdateProject(crowbar_protocol::lever::UpdateProject {
             project: "p-book".into(),
             expected_revision: None,

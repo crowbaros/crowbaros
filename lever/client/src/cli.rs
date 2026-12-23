@@ -10,6 +10,13 @@ usage: crowbar-agent                          talk with the Agent, a line at a t
        crowbar-agent --harness ID [\"<req>\"]   start a thread on harness instance ID
        crowbar-agent --list                   list the threads
        crowbar-agent projects                 list project names, IDs and folders
+       crowbar-agent notes PROJECT [--search WORDS] [--kind KIND]
+                                              print a project's notes as Markdown
+       crowbar-agent notes PROJECT add KIND [--source S] TEXT
+       crowbar-agent notes PROJECT edit NOTE --expect REV [--kind KIND]
+                     [--source S|--no-source] [TEXT]
+       crowbar-agent notes PROJECT forget NOTE --expect REV
+                                              keep, correct or forget a note
        crowbar-agent launch PROJECT|--no-project [--harness ID] [--model M]
                      [--effort E] [--mode MODE] [--title TITLE] [--key KEY] [MESSAGE]
                                               start independent work by name or ID and print its link
@@ -160,6 +167,7 @@ pub(crate) enum Command {
     },
     List,
     Projects,
+    Notes(crate::notes::NoteCommand),
     Launch(LaunchThread),
     Lifecycle {
         op: String,
@@ -690,6 +698,11 @@ pub(crate) fn command(args: &[String]) -> Result<Command, String> {
             } else {
                 Err("projects takes no arguments".into())
             };
+        }
+        if first == "notes" {
+            return crate::notes::parse(&args[1..])
+                .map(Command::Notes)
+                .ok_or_else(|| crate::notes::USAGE.into());
         }
         if first == "launch" {
             return parse_launch(&args[1..]);

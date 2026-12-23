@@ -930,7 +930,11 @@ impl ClaudeHarness {
                         && !self.stop_requested
                         && matches!(
                             crowbar_mcp_tool_name(name),
-                            Some(crate::mcp::TOOL_REQUEST_SECRET | crate::mcp::TOOL_REQUEST_THREAD)
+                            Some(
+                                crate::mcp::TOOL_REQUEST_SECRET
+                                    | crate::mcp::TOOL_REQUEST_THREAD
+                                    | crate::mcp::TOOL_KEEP_NOTE
+                            )
                         )
                         && let Some(session) = self.thread_to_session.get(&thread_id)
                         && !child_task

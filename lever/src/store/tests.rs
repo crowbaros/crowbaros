@@ -4,6 +4,7 @@ mod discussion;
 mod forks;
 mod generated_images;
 mod launches;
+mod notes;
 mod projects;
 mod promotion;
 mod repeat;

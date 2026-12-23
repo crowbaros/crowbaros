@@ -1608,6 +1608,7 @@ dependencies = [
  "libc",
  "linux-raw-sys",
  "png",
+ "proptest",
  "rusqlite",
  "rustix",
  "serde",
