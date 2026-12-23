@@ -1141,8 +1141,8 @@ pub(super) fn scene(name: &str) -> Scene {
         "picker-claude" => Scene {
             events: {
                 use crowbar_protocol::lever::{
-                    HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind, InstanceModelsConfig, InstanceState,
-                    InstancesSnapshot,
+                    EffortInfo, HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind, InstanceModelsConfig,
+                    InstanceState, InstancesSnapshot, ModelInfo,
                 };
                 vec![
                     connected(None),
@@ -1209,8 +1209,9 @@ pub(super) fn scene(name: &str) -> Scene {
                         ],
                         new_thread: crowbar_protocol::lever::NewThreadStart {
                             instance: Some("claude-code".into()),
-                            model: Some("claude-sonnet-4-6".into()),
+                            model: Some("claude-opus-5-5".into()),
                             effort: None,
+                            switches: [("ultracode".to_owned(), true)].into(),
                             mode: Some("accept-edits".into()),
                         },
                         last_pick: Default::default(),
@@ -1223,7 +1224,10 @@ pub(super) fn scene(name: &str) -> Scene {
                         supported: true,
                         models: vec![
                             model("claude-sonnet-4-6", "Claude Sonnet 4.6", "anthropic", "Anthropic"),
-                            model("claude-opus-4-7", "Claude Opus 4.7", "anthropic", "Anthropic"),
+                            ModelInfo {
+                                switches: Some(claude_switches()),
+                                ..model("claude-opus-5-5", "Claude Opus 5.5", "anthropic", "Anthropic")
+                            },
                             model("claude-haiku-4-5", "Claude Haiku 4.5", "anthropic", "Anthropic"),
                         ],
                         default_model: Some("claude-sonnet-4-6".into()),
@@ -1252,9 +1256,24 @@ pub(super) fn scene(name: &str) -> Scene {
                             .collect(),
                         steering: true,
                     }),
+                    AgentEvent::Efforts {
+                        instance: Some("claude-code".into()),
+                        model: "claude-opus-5-5".into(),
+                        efforts: [("low", "Low"), ("medium", "Medium"), ("high", "High"), ("max", "Max")]
+                            .into_iter()
+                            .map(|(id, name)| EffortInfo {
+                                id: id.into(),
+                                name: name.into(),
+                            })
+                            .collect(),
+                    },
                 ]
             },
-            then: vec![action(ThreadAction::New), Then::Picker],
+            then: vec![
+                action(ThreadAction::New),
+                Then::Intent(AgentIntent::Pick(crate::agent::slash::Run::PickEffort("high".into()))),
+                Then::Picker,
+            ],
         },
         "request-question" => Scene {
             events: {

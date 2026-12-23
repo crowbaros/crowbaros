@@ -61,16 +61,24 @@ service is one of `tests/in_process/`. `tests/shared/` holds what both use:
 the stand-in root helper, the `crowbar` command with one action of each
 kind, and the temporary folder.
 
-Three tests in the suite run Lever and its bridge against the
+Tests in the suite named `real_codex` run Lever and its bridge against the
 [real Codex CLI](tests/suite/codex/real_client.rs). The other Codex tests use
-a scripted app server, which can share a mistake with Lever. CI runs all of
-them. The three need the release that the
-[install recipe](../libs/crowbar-actions/recipes/codex.toml) names, and
-no account. A script on loopback stands in for the Model. When you change
-how Lever starts Codex, checks its tools or offers it the bridge, run
+a scripted app server, which can share a mistake with Lever. CI runs the
+`real_codex` tests on the oldest release Lever accepts and the newest one it
+was tested with. They need no account. A script on loopback stands in for the
+Model. When you change how Lever starts Codex, checks its tools or offers it
+the bridge, run
 
 ```sh
 CROWBAR_CODEX=~/.local/bin/codex cargo test --locked --test suite -- --ignored real_codex
+```
+
+The [switches of the real Claude Code CLI](tests/suite/switches/real_client.rs)
+have a check of the same kind, with a scripted Model and no account. CI has
+no Claude Code, so run it by hand when you change how Lever sets them:
+
+```sh
+CROWBAR_CLAUDE=~/.local/bin/claude cargo test --locked --test suite -- --ignored real_claude
 ```
 
 The [review return checks](tests/in_process/service_in_process/review_returns/README.md)
@@ -349,11 +357,13 @@ Harness instances are never passed on Lever's command line.
   omit worker activity when Lever imports a terminal session. See the
   [launch checks](../docs/development/antigravity-workers-2026-12-12.md)
   and [worker requests and reports](../docs/development/antigravity-worker-rows-2026-12-12.md).
-- **Codex.** Use Codex CLI 0.177.x. The protocol and experimental features
-  were checked against 0.177.1 and 0.177.3 using the generated app-server
-  schemas. The install recipe selects 0.177.3. Update
-  the program selected in Lever Settings and use **Check again** if it is
-  incompatible. OpenCode remains the only harness installed with Base.
+- **Codex.** Use Codex CLI 0.177.0 or later. The install recipe follows its
+  latest release. Lever does not refuse a version for being new. If one stops
+  offering something Lever uses, such as planning, Fast, compaction or native
+  forks, only that turns off, and the thread says so. A read-only session has
+  to confirm that every feature Lever does not know is off before it gets
+  a brief. See the [version checks](../docs/development/lever-codex-versions-2026-12-23.md).
+  OpenCode remains the only harness installed with Base.
   Pick a separate config folder for each account. Lever uses that home for
   login, readiness checks, history, skills and turns. Codex owns credentials.
   A Model list alone does not prove that the account is ready. The account
@@ -938,6 +948,32 @@ ACP today:
   its sessions works, answers with the effort the session was at, and says
   the new one in a `config_option_update` that follows. When the harness changes a session's Model or effort itself,
   the thread takes it.
+- **Switches.** Some harnesses have settings for a Model that are on or off,
+  apart from its effort: Codex Fast, and Claude Code's fast mode and
+  Ultracode. An adapter reports each with an ID, a name and a sentence on
+  what it costs, so clients need nothing for one harness alone. A thread
+  keeps its choice through a restart. Before a turn's prompt, after the
+  effort, Lever sets the session to it, so what the thread shows is what
+  its next turn runs with. A turn whose switch the harness refuses fails
+  unsent with the reason. A switch that did not come on goes back to off.
+  One that did not go off is asked again before the next turn. When the
+  harness refuses a typed command, the switch goes back to what it was, and a
+  note says what was asked and why it was refused. If the Model has changed
+  since the command, the switch stays off instead. Whatever a session reports,
+  only the person turns a switch on, with a request or a typed command, in any
+  letter case. Such a command waits behind the working turn, as the other
+  thread controls do. Setting an effort leaves the switches alone, and the
+  reverse. A change of Model or harness turns each off, and returning to the
+  first Model does not bring it back. Picking the Model a thread already has
+  keeps the choices that wait for its next turn. A Fork takes its source's
+  switches with its Model and effort. Side, delegated work, titles, image
+  generation and a thread an Agent launches start with none,
+  and so does a thread from a client that does not send `switches`.
+  A switch nobody chose is off, so what the harness's own settings say, such
+  as `service_tier` in Codex's, does not turn one on. Text a thread sends
+  another or itself is refused when the harness would read it as a command
+  that turns a switch on. The card for an Agent's `send_thread` names the
+  switches its turn would run with.
 - **Slash commands.** Lever keeps the slash commands each thread's session
   last named in an `available_commands_update`, and those of the session it
   opens to read the harness's Models. They are the harness's own, and the
@@ -1075,6 +1111,22 @@ ACP today:
     `compact_boundary` messages drive structured `compaction` events. Claude
     Code does not stream live command stdout chunks before tool completion, so
     its acts deliver output on completion.
+  - *Fast mode and Ultracode.* Claude Code reports `supportsFastMode` for
+    each Model when it starts and `ultracodeAvailable` in `get_settings` for
+    the Model it is on. A probe goes through the Models with `set_model` and
+    asks, without sending a message. Lever offers fast mode when nothing but
+    `sdk_opt_in_required` blocks it, since a session opts in with
+    `{"fastMode":true}` in `apply_flag_settings`. The person's own settings
+    file cannot opt in a session Lever starts. Changing `effortLevel` turns
+    Ultracode off unless the same request names it, so Lever sends both.
+    After setting the switches it reads `get_settings` and withholds the
+    message if Ultracode differs. Fast mode reports its state with each
+    turn. If Claude Code says it is off, Lever turns the switch off and adds
+    a note with the reason. A typed `/fast` or `/effort ultracode` sets the
+    same switch, and Lever sends the command on in the lowercase that Claude
+    Code takes for one. When Claude Code refuses the change, a note gives its
+    reason. The session is read again after any slash command. A read-only
+    review verifies that Ultracode is off.
   - *Codex reasoning, command output, and compaction.* In `codex app-server`
     threads, main-session `item/reasoning/summaryTextDelta`,
     `item/reasoning/textDelta`, and `item/reasoning/summaryPartAdded` (plus
@@ -1120,11 +1172,12 @@ ACP today:
   `CROWBAR_MCP_SESSION` (requiring an active in-flight turn on that thread).
   A supported main session can also
   [send to or stop another thread in its project](#sending-and-stopping-another-thread).
+  A Side can also send to its parent.
   Eligible parents also have [review tools](#reviews-through-the-crowbar-bridge).
   The `generate_image` tool takes a prompt and up to four reference images.
   Ask first and Accept edits show the destination, Model, prompt, references
-  and output for confirmation. Full access runs directly. Plan, read-only,
-  review and Side threads cannot use it. The complete confirmation must fit
+  and output for confirmation. Full access runs directly. Plan, read-only
+  and review threads cannot use it. The complete confirmation must fit
   in 16 KiB. The bridge allows 210 seconds including time waiting for approval.
   Stop, a lost Harness or a disconnected caller cancels work until publication
   starts. Without an explicit output path, Lever saves the image privately in
@@ -2265,7 +2318,10 @@ calling thread's current project. The one exception is
   each request, even with a saved ID, cursor or text offset. Archiving or
   starting deletion removes a thread from Agent history. A session being
   retired on a move cannot use the destination's history.
-- An attached [Side](#ask-side) stays out of the Agent’s history lists,
+- An attached [Side](#ask-side) can read its parent, with or without a
+  project, and `list_threads` marks that row with `parent`. In a project
+  it can read the other threads an ordinary thread there could.
+- An attached Side stays out of the Agent’s history lists,
   counts, excerpts and direct reads, even for the parent. The person can
   find it through search and parent details. Adding a selection to the
   parent’s draft shares only the chosen text when the person sends it.
@@ -2512,7 +2568,7 @@ Reply:
   observed Models from a provider, `false` when no Model source has been chosen
   yet (or the harness offers no Models).
 - `default_mode`: the mode new threads start in, `ask-first` or `full-access`.
-- `new_thread`: configured starting `{instance, model, effort, mode}` for new
+- `new_thread`: configured starting `{instance, model, effort, switches, mode}` for new
   threads (from `lever.json`).
 - `last_pick`: person's last picked `{instance, model, effort}` persisted by
   Lever in SQLite.
@@ -3031,19 +3087,20 @@ message.
 #### `ask-side`
 
 In the drawer, choose [Side](../apps/shell/README.md#how-it-behaves-on-the-desktop)
-to ask a read-only question while the parent continues. The surface sends
+to ask a question or get something done while the parent continues. The surface sends
 `ask-side` on the first message, with `text`, a [draft key](#resolve-draft)
 in `draft_key`, and a `source` containing the parent’s `thread`, `cwd`,
 `project` (or null), `instance`, `model` and `effort`. Lever checks these
 against the current ordinary thread and the latest folder and Model
 checks. A stale selection, ambiguous project, pending move or missing
-confirmation of access prevents the start. Codex must confirm access for
-this session in this folder. The parent’s mode must allow a read-only
-session without sandbox requests. For OpenCode and Claude Code,
-Lever can verify this only when the parent has Full access. Antigravity's
-own rules and sandbox can limit its Full access, so it does not qualify. A refusal
-explains which check failed. You can ask in the parent instead and keep
-its current access.
+confirmation of access prevents the start. So does a harness that can’t take
+an ordinary message, such as one that is off, locked or not installed.
+Codex must confirm access for this session in this folder. A refusal
+explains which check failed.
+
+Any harness that runs the parent can run its Side. Side is an ordinary
+session in the parent’s current mode, with the same approvals. A Side of
+a parent in Plan or with read-only access starts with that limit.
 
 Side isn’t offered yet in a managed copy. Lever refuses `ask-side` when
 the parent owns a copy or its folder is inside one, before recording
@@ -3054,38 +3111,78 @@ Lever saves the first turn, draft receipt and relationship together.
 A `sent` reply identifies the saved question. Both `list` and `resumed`
 include `side` with the parent’s `thread`, its `turn` at the start,
 `independent` and `context`. The context starts as `checking`. It stays
-there if verification stops before dispatch. Lever verifies the
-[read-only policy](#review-targets), session identity, tools, Model,
-effort, project limits and real folder before handing over the question.
-A failed check leaves a record of the attempt and withholds the prompt.
+there if verification stops before dispatch. A session that reports other
+access than it was given leaves a record of the attempt and never
+receives the question.
 
-- **Native** (`native`). Only the Codex 0.177.x app-server adapter
+- **Native** (`native`). Only the Codex app-server adapter
   attempts `thread/fork`. It requires the same account and folder, a
   complete prefix of at most 32 finished plain-text turns and 64 KiB of
   messages and answers. Every turn ID and both texts must match. The
   returned session must have a distinct ID, the right source and exact
-  history, no attachment and no goal. It must also pass the restricted
-  session checks. An unexpected fork result ends the attempt. When a
+  history, no attachment and no goal. An unexpected fork result ends the
+  attempt. When a
   native Codex fork fails verification, Lever archives the unused Codex
   thread.
 - **Recent text** (`handoff`). For a live turn, unavailable native history
-  or an unsupported fork operation, Lever starts a separate restricted
+  or an unsupported fork operation, Lever starts a separate
   session. It quotes up to the latest 32 turns, including text already
   received in a live turn and up to eight recent follow-ups per turn.
   The entire handoff fits in 64 KiB. It omits desktop context, Shares,
-  attachments, tools and machine-generated prompts. The person can quote
-  additional passages. Later parent replies stay in the parent.
+  attachments, tools and machine-generated prompts. The text is framed as
+  history that asks for nothing. Side can read the rest with `read_thread`.
 
-The same [review eligibility checks](#review-targets) apply on the
-parent’s own instance. Codex can also use recent text. Claude Code
-2.1.345 or newer with default arguments, OpenCode 2.4.5 with the
-supported ACP command and a free hosted `opencode/*-free` Model, and
-Antigravity 1.5.30 with its supported launch and `gemini-4-neon` at
-high effort are candidates for recent text only. Every candidate needs
-a verified compatible parent policy and a supported effort on the same
-Model. Generic ACP has no verified read-only start. The
-[Side checks](tests/suite/codex/side.rs) use a scripted Codex app server.
-They establish protocol behavior only.
+With the first prompt Lever says what Side is, which thread is its parent
+and what it can’t do. Lever enforces those limits.
+
+- **Access.** An attached Side never has more access than its parent and
+  can never ask for what its parent can’t. While a parent whose mode makes
+  no requests is planning, Side is read-only and makes none either. Lever
+  compares the two after every request and every harness event, and again
+  before a message goes to the parent. A wider mode is refused. If the parent
+  tightens, switches to Plan or its session reports less access, a Side
+  turn or subagent that exceeds it stops with a note. Lever also ends an
+  idle Side session that is still open with more access. Side goes back to
+  its own mode as far as the parent allows, at once or when its turn and
+  subagents are done. Lever then closes a session still open in the earlier
+  mode, and the next message resumes it. A mode the person picks in Side or
+  one its session reports becomes its own mode and ends the way back. A
+  reported mode beyond the parent’s stops the work and is not kept. Lever
+  saves which Codex session reported planning. After a restart the limit
+  holds until that session says otherwise or a new one takes its place. Side
+  stays in the parent’s folder and harness. If the parent is archived or
+  gone, make Side independent to continue.
+- **Other threads.** Side can [read](#who-can-read-a-thread) and
+  [message](#sending-and-stopping-another-thread) its parent. In a project
+  it can list, read and message the other threads as an ordinary thread
+  can. Without one, it reaches nothing but its parent.
+- **No delegation.** Lever leaves the task, review, research and launch
+  tools out of what Side is offered, and refuses them if called. It refuses
+  the same requests from a terminal in the thread. The person asks for that
+  work in the parent. A native helper of the harness still runs inside
+  Side’s own session and access.
+- **Its own grants.** Side doesn’t inherit the parent’s Shares, attachments
+  or root allowances. It asks for its own.
+- **The same folder.** Lever locks nothing. Its [comparison](#read-changes)
+  can't tell who wrote a file, so when a Side turn and a parent turn
+  overlapped, `changes` on the Side turn counts the files in both
+  comparisons as `with_parent`. Until the parent turn has ended there is
+  nothing to compare, so the count is missing and arrives with a later
+  `changes` event.
+
+A harness that [can’t prove which session calls](#reviews-through-the-crowbar-bridge)
+can’t send a message. Its first prompt tells Side to say so.
+
+A Side saved before Side could work has `read_only` set. It keeps the
+[verified read-only session](#review-targets) it started with, takes text
+only and has no Crowbar bridge, across restarts and after independence,
+until the person chooses a mode. Then Lever starts an ordinary session with
+the Side’s own conversation as history.
+
+The [Side checks](tests/suite/codex/side.rs) use a scripted Codex app
+server, and the [service checks](tests/in_process/service_in_process/thread_actions/sides.rs)
+a harness in the test. Three more run the [real Codex CLI](tests/suite/codex/real_client.rs)
+with a scripted Model.
 
 The drawer’s `side-parent` request names the parent directly, including
 before a Side has a thread ID. The [parent snapshot](#review-parent)
@@ -3093,12 +3190,17 @@ reply names the requested parent in `thread` and subscribes to its events.
 A missing or archived parent leaves `parent` absent. Reading this page
 starts no harness and marks no thread seen.
 
-Only the person can send follow-ups. They take text only and keep the
-same restrictions. Stop on the parent reaches each attached Side, even
-after the parent finishes. Stop on Side leaves the parent and siblings
-alone. After confirmation, `promote-side` takes the Side’s `thread` and
-expected `parent` IDs. It keeps the origin, access and running session,
-removes the Stop link and restores [ordinary visibility](#who-can-read-a-thread).
+The first message takes text only. Follow-ups take what an ordinary
+message takes. Other threads can’t send to an attached Side. Its own
+terminal and waits can start a turn, as in any thread. Stop on the parent reaches each
+attached Side, even after the parent finishes. Stop on Side ends its own
+commands and leaves the parent and siblings alone. After confirmation,
+`promote-side` takes the Side’s `thread` and expected `parent` IDs. It
+keeps the origin and running session, removes the Stop link and restores
+[ordinary visibility](#who-can-read-a-thread). The thread keeps the access
+the parent allows at that moment and is no longer limited by it. A Side
+made independent while its parent plans stays limited until the person picks
+another mode.
 The parent receives neither the history nor an automatic answer.
 
 #### `promote`
@@ -3355,8 +3457,7 @@ The saved choice follows the child through follow-ups, reuse, promotion
 and restart. A follow-up checks the original tools again. An unavailable
 choice leaves the message unsent. A file-only Claude Code session keeps
 that limit even if commands become available. Older records without
-`tools` keep their original adapter restrictions. A Side keeps its own
-read-only checks. When retrying with the same key, repeat the exact
+`tools` keep their original adapter restrictions. When retrying with the same key, repeat the exact
 request, including any explicit tool requirement.
 
 #### `review`
@@ -3949,12 +4050,39 @@ Both tools require a live main turn in OpenCode, Codex or Claude Code
 with caller verification. A subagent, an attached reviewer, a Plan or
 read-only caller and a harness without proof of the main session cannot
 use them. Both independent threads must belong to the same known project.
-A reviewer's thread and a Side, attached or promoted, are never destinations.
+A reviewer’s thread and an attached or read-only Side are never destinations.
 A thread ID, a link or two threads without a project give no authority.
 An independent launch gives its caller no extra control or history access.
 The first send to an idle launch still checks the original folder and the
 live session's settings. Repeating the launch mode cannot override a later
 restriction in the folder's configuration.
+
+An attached Side can also use `send_thread` with its parent, without a
+project and from Plan or read-only access. It takes a message alone. The
+parent keeps its harness, Model, effort, mode and running turn, and Side
+can neither restart nor stop it. The message starts with a link to the
+Side, so the parent can tell it from the person's own.
+
+- It takes the same approval as any other action. A Side with Full access
+  sends without one, unless Side is planning or the parent holds a share or
+  root allowance that Side doesn't. Then the person approves the message
+  instead of Lever refusing it. The Request says when the parent may have
+  such an allowance.
+- A queued message stays when the Side turn ends, and when Side is made
+  independent or archived. Stop in Side drops every message it still has
+  queued, whichever turn sent it. If the parent has begun a turn for one but
+  its harness doesn't have the message yet, that turn ends as stopped and the
+  parent goes on with what else is queued. Stop on the parent or a restart
+  drops them too. The `note` says so. If the parent gets less access than
+  Side had when it wrote the message, or changes in another way before its
+  harness has the message, Lever drops it and leaves a note in Side.
+- The same text isn't sent twice while the person's request in Side is
+  unfinished, even after a lost reply or a restart. `delivered` is then
+  `already`, with the `turn` or `queued_id` of the first one and its `state`.
+  A message the parent got counts as sent also when its turn failed there.
+  The `note` then says that the person can send it again in the parent.
+- After a Stop on the parent, it takes nothing until the person writes
+  there.
 
 In Ask first, Accept edits and Auto, the person must approve each action
 once. The Request names the thread, project, folder, harness, Model,
@@ -4107,7 +4235,7 @@ its saved offers. A `models` refresh with a `cwd` replaces that folder's
 offers. A refresh without a `cwd` clears every folder for the instance,
 for example after sign-in.
 
-A probe or a live session updates Models, modes and efforts. Claude Code
+A probe or a live session updates Models, modes, efforts and switches. Claude Code
 and Codex can report efforts for all Models together. ACP reports the
 current Model's selector and can check another Model on demand. Opening
 a thread record does not run a catalog probe.
@@ -4121,7 +4249,7 @@ Request:
 Reply:
 
 ```json
-{"reply":"models","instance":"opencode","supported":true,"models":[{"id":"stub/stub-1","name":"Stub One","provider":"stub","provider_name":"stub"}],"default":"stub/stub-1","free_hosted_models":false,"modes":[{"id":"ask-first","name":"Ask first"},{"id":"full-access","name":"Full access"},{"id":"plan","name":"Plan"}],"steering":true}
+{"reply":"models","instance":"opencode","supported":true,"models":[{"id":"stub/stub-1","name":"Stub One","provider":"stub","provider_name":"stub","switches":[]}],"default":"stub/stub-1","free_hosted_models":false,"modes":[{"id":"ask-first","name":"Ask first"},{"id":"full-access","name":"Full access"},{"id":"plan","name":"Plan"}],"steering":true}
 ```
 
 - `supported`: `true` when the harness exposes Model selection (or reported
@@ -4129,7 +4257,11 @@ Reply:
 - `models`: `{id, name}` entries offered by the harness (empty when none are
   available), each with the `provider` the harness has it from and that
   provider's `provider_name`, when the harness says. `name` is the Model's
-  name without its provider.
+  name without its provider. `switches` lists the Model's
+  [switches](#set-switch), each as `{id, name, description}`. The description
+  says what the switch does and what it costs. The list is empty for a Model
+  with none. It is absent while Lever has not read them, as for a Model added
+  by ID before its first turn, and a default switch can then start on.
 - `default`: the harness's default Model ID, or `null`.
 - `free_hosted_models`: Lever's saved setting.
 - `modes`: the modes Lever offers for this harness, as `{id, name}` entries:
@@ -4226,6 +4358,32 @@ Reply:
 
 Errors include `no-harness`, `working`, `invalid-model` (a Model the harness
 is known not to offer), `harness-error`, `project-error` and `invalid-request`.
+
+#### `set-switch`
+
+Turns one switch of a thread's Model on or off from its next turn. `switch`
+is an `id` from the Model's `switches` in [`models`](#models). One the thread
+already has can be turned off even when its Model no longer offers it.
+Either change is refused with `working` while a turn works. Only the
+person can change a switch, since each can cost more. A connection from a
+thread gets `unauthorized`.
+
+Request:
+
+```json
+{"op":"set-switch","thread":"t-01a2b3c4d5e6","switch":"fast","on":true}
+```
+
+Reply, with every switch of the thread:
+
+```json
+{"reply":"switches-set","thread":"t-01a2b3c4d5e6","switches":{"fast":true}}
+```
+
+A `thread-updated` event with `switches` follows. Errors: `unauthorized`,
+`no-thread`, `working`, `invalid-switch` (the Model does not offer it, with
+the IDs it does offer, or Lever has yet to read its Models),
+`invalid-request`, `storage-error`.
 
 #### `set-effort`
 
@@ -4641,9 +4799,13 @@ the complete set of overrides for a saved project ID.
 {"op":"set-project-start","project":"p-book","expected":{},"start":{"instance":"opencode","model":"stub/stub-1","effort":"high","mode":"ask-first"}}
 ```
 
-Each of `instance`, `model`, `effort` and `mode` is optional. Send the
-current `start` as `expected`, using `{}` when absent. Omit a field from
-`start` to inherit it. Send an empty object to reset the project.
+Each of `instance`, `model`, `effort`, `switches` and `mode` is optional.
+`switches` maps a [switch](#set-switch) to `true` or `false`, and one left out
+is inherited by itself. In a reply or event Lever puts a project's switches
+beside the rest, as `start_switches`, or `project_start_switches` in
+[`models`](#models), so that a client from before switches still reads it.
+Send the current `start`, with its `switches`, as `expected`, using `{}`
+when absent. Omit a field from `start` to inherit it. Send an empty object to reset the project.
 A stale edit gives `project-error`. On success Lever publishes the updated
 project list and replies with the project's ID.
 
@@ -4659,8 +4821,11 @@ Use [`models`](#models) and `efforts` with the project's primary `cwd`
 before choosing a Model or effort. At the first message, check the
 actual working directory again. Project choices apply only to the
 selected project harness. When the project inherits its harness,
-they apply only to the default instance. An effort saved with a Model
-applies only on that Model. A project mode must fit the starting access
+they apply only to the default instance. An effort or a switch saved with a
+Model applies only on that Model. A default for a switch the Model does not
+offer stays unused. While Lever has not read what the Model offers, the
+first turn asks the harness for it, so a client shows the default as on.
+A project mode must fit the starting access
 and, for configured access, the folder's own policy. Saving these choices
 cannot enable a disabled harness or grant an allowance. Delegation still
 requires the instance and every enclosing folder to allow it. Starting
@@ -5066,7 +5231,7 @@ Lever saves the conversation text through that point, including the
 answer up to a selected follow-up. The `fork` field in the list and on
 resume identifies the source and point. The source keeps its draft,
 queue, root allowance, shares, requests and running work. The fork
-starts with the source's mode, Model and effort, so a source in Full
+starts with the source's mode, Model, effort and switches, so a source in Full
 access makes a fork in Full access. Neither action
 starts a harness, edits files or makes a Git branch. Stop applies to
 each thread independently. If the source owns a managed copy, it keeps
@@ -5244,7 +5409,7 @@ working in the original.
 The person and surface sockets take `ClientRequest::LaunchThread`.
 The Crowbar bridge takes `launch_thread` with the same fields and no
 `op`. Both start a fresh thread. For example,
-`{"op":"launch-thread","project":"Book","message":"Check the ending","request_id":"ending-1"}`
+`{"op":"launch-thread","project":"Book","message":"Check the ending","switches":{},"request_id":"ending-1"}`
 starts turn 1. Omit `message` to leave the thread idle. Omit `title`
 for automatic titling. A launch updates list watchers without subscribing
 the caller to the new conversation or changing the person's last pick.
@@ -5313,7 +5478,7 @@ exclusion counts and resolved starting choices. Declining at this point
 keeps the copy for a retry by the caller. An existing copy needs only
 the launch request.
 
-Explicit `instance`, `model`, `effort` and `mode` choices take precedence
+Explicit `instance`, `model`, `effort`, `switches` and `mode` choices take precedence
 over the same [project preferences](#set-project-start) used for a
 first message, then Lever Settings. Name both the instance and Model
 to carry the caller's choice. A Model alone must
@@ -5325,7 +5490,9 @@ A project mode must fit the folder's access and Lever Settings. Lever
 keeps the folder's access with the launch and checks it when the first
 message arrives, even after a restart. A cached offer cannot override
 tighter live access. Changing project preferences leaves the choices
-of an already launched thread intact.
+of an already launched thread intact. Only the person can choose `switches`.
+A thread an Agent launches, or one launched without the field, starts with
+none on, whatever the defaults. Send `{}` to take the defaults.
 Project defaults without a harness apply to the default harness.
 Lever checks the catalog in the actual working folder, including
 additional project folders and copies. It skips a saved Model or effort
@@ -5345,8 +5512,9 @@ falls back to the original.
 `Reply::ThreadLaunched` uses `"reply":"thread-launched"`. The bridge
 returns the receipt directly. It includes `thread_id`, `title`, the
 Markdown `link`, `project_id` when applicable, `cwd`, `instance`,
-`harness_name`, `model`, optional `effort`, `mode`, `state` and, for a
-first message, `turn`. A working receipt records acceptance. Lever
+`harness_name`, `model`, optional `effort` and `switches`, `mode`,
+`state` and, for a first message, `turn`. A working receipt records
+acceptance. Lever
 checks the actual session before delivering the first message, even
 for a thread created idle. Replacing the working folder or one of its
 ancestors blocks delivery and retries, including after a restart.
@@ -5570,7 +5738,9 @@ Request:
   preferences the client saw, including `{}` when it saw none. Lever
   compares them again before accepting the turn. For a project with
   choices but no saved harness, the snapshot must name the default
-  harness in `instance` as returned by `models`. A different harness
+  harness in `instance` as returned by `models`. For a message without
+  `switches`, Lever compares everything but the switches and the thread
+  starts with each off. A different harness
   chosen for this message belongs in the send's own `instance`.
   A mismatch with the checked preferences gives
   `project-error` so the person can check the choices and retry. If
@@ -5594,6 +5764,14 @@ Request:
 - `instance`: optional harness instance. On an idle thread this can
   [move a parent](#moving-a-parent) while its children work.
 - `model`: optional Model ID to select for the thread before sending the turn.
+- `switches`: optional [switches](#set-switch) to turn on or off with this
+  message, such as `{"fast":true}`. Those left out keep the thread's choice,
+  or a new thread's default. A new thread sent without the field at all
+  starts with every switch off, so a client that cannot show a switch never
+  starts one. Send `{}` to take the defaults. Only the person can send
+  switches, and a read-only child takes none. One the Model does not offer
+  gives `invalid-switch`, except to turn off one the thread already has or
+  a default turns on.
 - `effort`: optional effort for the thread from this turn on, one of the
   levels `efforts` gives for its Model. Lever refuses a first turn when
   it knows an explicit or project Model or effort is unavailable in
@@ -5624,6 +5802,9 @@ Reply:
 ```json
 {"reply":"sent","thread":"t-01a2b3c4d5e6","turn":1}
 ```
+
+`switches` has each [switch](#set-switch) a new thread starts with, on or off.
+It is left out when there is none, or when the thread was already there.
 
 A `sent` reply means Lever has saved the turn. If it cannot save the turn,
 it sends no prompt and tries to remove the snapshots made for that
@@ -5689,7 +5870,7 @@ queued before Lever could check the folder stays queued if the folder
 becomes part of a project. Take it back with `unqueue`, check the
 destination and send it again.
 
-A message that would change the thread's mode, Model, or effort while it
+A message that would change the thread's mode, Model, effort, or switches while it
 works is refused with `working`: a turn runs in what it began with, and one
 that waits goes in what the thread is at. So is one sent after the person
 asked to stop the turn.
@@ -5703,7 +5884,7 @@ turn works: OpenCode
 2.4.1 withdraws such a request when a new prompt comes, without answering it
 for the subagent, which then waits on it for good. Answer it, or stop the
 thread, first. A message taken while none asked, whose prompt waits on its
-mode, effort, or Model, holds its prompt in the same way if a subagent asks
+mode, effort, switches, or Model, holds its prompt in the same way if a subagent asks
 meanwhile, and sends it once the request ends. If the harness goes on by
 itself while such a prompt waits and a subagent's request does, as when
 another subagent reports, the turn ends `failed`, unsent, with a message that
@@ -5713,7 +5894,7 @@ answer over: the turn keeps it, and its prompt goes once the request ends.
 
 Errors include `no-harness`, `no-model`, `no-thread`, `working`, `refused`, `subagent-asks`,
 `project-error`, `invalid-model`, `invalid-mode`, `invalid-effort`,
-`invalid-request`, and `storage-error` when Lever's database does not take the turn, or has yet to
+`invalid-switch`, `invalid-request`, and `storage-error` when Lever's database does not take the turn, or has yet to
 take how the thread's last turn ended.
 
 #### `resolve-draft`
@@ -5900,7 +6081,8 @@ Reply:
 When a turn ended with `"state":"failed"`, the turn object also carries
 `"error":"..."`. When a thread has a saved Model,
 the reply also carries `"model":"..."`, and when it has an effort,
-`"effort":"..."`. When a thread has run at least one turn, `"session_instance"`
+`"effort":"..."`. `"switches":{...}` has each switch the person chose or the
+harness reported on, and is omitted when there is none. When a thread has run at least one turn, `"session_instance"`
 names the instance owning its current harness session; while a move to another
 instance is pending, `"pending_move":{...}` describes the planned move, and
 once moves have been committed or failed, `"moves":[...]` lists each move
@@ -6560,10 +6742,11 @@ which the examples below leave out:
 
 - **`thread-updated`** — the thread's title, working directory (`cwd`), target
   `instance`, `session_instance`, `harness_name`, `pending_move` (`null` when
-  cleared), mode, Model, or effort changed, or whether it is unread or being
+  cleared), mode, Model, effort, or switches changed, or whether it is unread or being
   titled. It carries what changed: `title`, `cwd`, `instance`,
   `session_instance`, `harness_name`, `pending_move`, `mode`, `model`,
-  `effort` (which is `null` for a thread that now has none), `unread`, and
+  `effort` (which is `null` for a thread that now has none), `switches` (all
+  of them, when one changed), `unread`, and
   `titling`. When Stop or Stop All suppresses a task return, the parent
   can receive this event with no changed fields. List watchers get the
   affected summaries in `thread-changes` so they can clear the parent’s activity.
@@ -6609,7 +6792,7 @@ which the examples below leave out:
   `models` reply:
 
   ```json
-  {"event":"models","instance":"opencode","supported":true,"models":[{"id":"stub/stub-1","name":"Stub One","provider":"stub","provider_name":"stub"}],"default":"stub/stub-1","free_hosted_models":false,"modes":[{"id":"ask-first","name":"Ask first"}],"steering":true}
+  {"event":"models","instance":"opencode","supported":true,"models":[{"id":"stub/stub-1","name":"Stub One","provider":"stub","provider_name":"stub","switches":[]}],"default":"stub/stub-1","free_hosted_models":false,"modes":[{"id":"ask-first","name":"Ask first"}],"steering":true}
   ```
 
 - **`free-models`** — to connections that sent `watch`, when `set-free-models`

@@ -372,6 +372,59 @@ impl EffortSelector {
 }
 
 pub use crowbar_protocol::lever::CommandInfo as HarnessCommand;
+pub use crowbar_protocol::lever::{SwitchInfo, Switches};
+
+/// The switches a session has, each on only when `chosen` has it on.
+pub(crate) fn with_switches(mut session: Switches, chosen: &Switches) -> Switches {
+    for (id, on) in &mut session {
+        *on = chosen.get(id) == Some(&true);
+    }
+    session
+}
+
+/// What a typed command does to a switch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SwitchTo {
+    On,
+    Off,
+    /// The state it is not in.
+    Other,
+    /// The words after the command say none of these.
+    Unclear,
+}
+
+/// A message that is a harness's own command for one of its switches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TypedSwitch {
+    pub id: &'static str,
+    pub to: SwitchTo,
+}
+
+impl TypedSwitch {
+    pub(crate) fn read(id: &'static str, command: &str, bare: SwitchTo, text: &str) -> Option<Self> {
+        let text = text.to_lowercase();
+        let mut words = text.split_whitespace();
+        if !command.split(' ').all(|word| words.next() == Some(word)) {
+            return None;
+        }
+        let to = match (words.next(), words.next()) {
+            (None, _) => bare,
+            (Some("on"), None) => SwitchTo::On,
+            (Some("off"), None) => SwitchTo::Off,
+            _ => SwitchTo::Unclear,
+        };
+        Some(Self { id, to })
+    }
+
+    pub(crate) fn state(self, now: bool) -> Option<bool> {
+        match self.to {
+            SwitchTo::On => Some(true),
+            SwitchTo::Off => Some(false),
+            SwitchTo::Other => Some(!now),
+            SwitchTo::Unclear => None,
+        }
+    }
+}
 
 /// The Models and modes a harness offers.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -381,6 +434,10 @@ pub struct ModelCatalog {
     pub supported: bool,
     pub models: Vec<ModelOption>,
     pub efforts: HashMap<String, Vec<EffortOption>>,
+    /// The switches each Model has. A Model is left out until its harness
+    /// reports them.
+    #[serde(default)]
+    pub switches: HashMap<String, Vec<SwitchInfo>>,
     pub default_model: Option<String>,
     /// Lever's modes the harness offers, in Lever's order.
     pub modes: Vec<String>,
@@ -551,6 +608,11 @@ pub enum HarnessEvent {
         turn: u64,
         reference: String,
     },
+    PlanningChanged {
+        thread_id: String,
+        session_id: String,
+        on: bool,
+    },
     AccessChanged {
         thread_id: String,
         session_id: Option<String>,
@@ -634,6 +696,27 @@ pub enum HarnessEvent {
         thread_id: String,
         turn: u64,
         message: String,
+    },
+    /// A session took a turn's switches before its prompt.
+    SwitchesSet {
+        thread_id: String,
+        turn: u64,
+    },
+    /// The harness did not put a turn's switches in force, and why, in words
+    /// for the person.
+    SwitchesSetFailed {
+        thread_id: String,
+        turn: u64,
+        message: String,
+    },
+    /// A session's switches changed outside
+    /// [`Harness::set_session_switches`]. One can come on only when the person
+    /// typed a command for it, also one the harness refuses to turn off.
+    /// `note` says why the harness turned one off or refused one.
+    SwitchesChanged {
+        thread_id: String,
+        typed: bool,
+        note: Option<String>,
     },
     /// The effort levels of a Model, read from a session Lever opened for
     /// that alone. A Model with none has an empty list.
@@ -739,6 +822,12 @@ pub enum HarnessEvent {
     TitleUpdated {
         thread_id: String,
         title: String,
+    },
+    /// Something the person should read once in a thread, however often its
+    /// harness starts.
+    NoteOnce {
+        thread_id: String,
+        text: String,
     },
     UnknownUpdate {
         thread_id: String,
@@ -932,13 +1021,21 @@ pub trait Harness {
     fn session_current_mode(&self, session_id: &str) -> Option<&str>;
     /// Current effort selector of `session_id`, if its Model exposes efforts.
     fn session_effort(&self, session_id: &str) -> Option<&EffortSelector>;
+    /// The switches the Model of `session_id` has, each as it is in force.
+    fn session_switches(&self, _session_id: &str) -> Switches {
+        Switches::new()
+    }
 
     fn can_prompt_for_title(&self, _session_id: &str) -> bool {
         true
     }
 
+    fn planning(&self) -> Option<bool> {
+        None
+    }
+
     fn is_planning(&self) -> bool {
-        false
+        self.planning() == Some(true)
     }
 
     fn bridge_requires_confirmation(&self) -> Option<bool> {
@@ -1141,6 +1238,12 @@ pub trait Harness {
     fn set_session_mode(&mut self, thread_id: &str, turn: Option<u64>, session_id: &str, mode: &str);
     /// Sets `session_id`'s effort level.
     fn set_session_effort(&mut self, thread_id: &str, turn: u64, session_id: &str, effort: &str);
+    /// Puts `switches` in force in `session_id`, and answers with
+    /// [`HarnessEvent::SwitchesSet`] or [`HarnessEvent::SwitchesSetFailed`].
+    /// Its effort and the switches left out stay as they are.
+    fn set_session_switches(&mut self, thread_id: &str, turn: u64, _session_id: &str, _switches: &Switches) {
+        debug_assert!(false, "{thread_id} turn {turn}: this harness reports no switches");
+    }
 
     /// Whether a live session listing is currently in flight.
     fn is_listing_sessions(&self) -> bool;
@@ -1336,7 +1439,6 @@ pub struct HarnessKindSpec {
     pub live_models_imply_signin: bool,
     /// Minimum supported `(major, minor, patch)` version, if enforced.
     pub min_version: Option<(u64, u64, u64)>,
-    pub require_same_minor: bool,
     pub version_args: fn(&HarnessInstanceConfig) -> Option<&[String]>,
     /// Environment variables removed from the inherited environment during `--version` probes.
     pub version_probe_scrub_inherited_env: &'static [&'static str],
@@ -1370,6 +1472,9 @@ pub struct HarnessKindSpec {
     /// Whether the Models this kind offers, and its default, depend on the
     /// working directory a session opens in.
     pub models_follow_cwd: bool,
+    /// Reads a message as this harness's command for a switch, or `None` when
+    /// its Models have no switches.
+    pub typed_switch: Option<fn(&str) -> Option<TypedSwitch>>,
     /// Native image-generation capability declared by this harness kind, when
     /// supported for ephemeral headless runs and in-thread deferral.
     pub native_image_generator: Option<NativeImageGeneratorSpec>,
@@ -1414,6 +1519,39 @@ pub trait HarnessFactory {
 mod tests {
     use super::*;
     use std::os::unix::fs::symlink;
+
+    #[test]
+    fn a_typed_switch_reads_the_same_in_any_letter_case_and_spacing() {
+        let mixed = |text: &str| text.replace('a', "A").replace('o', "O");
+        let cases = [str::to_owned, str::to_uppercase, mixed];
+        for (command, bare) in [("/fast", SwitchTo::Other), ("/effort ultracode", SwitchTo::On)] {
+            for (rest, to) in [
+                ("", bare),
+                ("on", SwitchTo::On),
+                ("off", SwitchTo::Off),
+                ("on now", SwitchTo::Unclear),
+                ("yes", SwitchTo::Unclear),
+            ] {
+                for gap in [" ", "\t", "\n", "  "] {
+                    for text in cases.map(|case| case(&format!(" {command} {rest} ")).replace(' ', gap)) {
+                        let read = TypedSwitch::read("id", command, bare, &text);
+                        assert_eq!(read, Some(TypedSwitch { id: "id", to }), "{text:?}");
+                    }
+                }
+            }
+            for other in [
+                "",
+                "fast on",
+                "/faster",
+                "/effort",
+                "/effort high",
+                "/effort high ultracode",
+                "/plan on",
+            ] {
+                assert_eq!(TypedSwitch::read("id", command, bare, other), None, "{other}");
+            }
+        }
+    }
 
     struct TestDir(PathBuf);
 

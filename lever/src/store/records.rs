@@ -4,8 +4,8 @@ use crate::attachments::PictureFile;
 use crowbar_protocol::lever::{
     ActState, CompactionState, DocumentAttachmentWire, HarnessKind, ImageAttachmentWire, PendingMoveWire, QueuedState,
     RequestQuestion, RequestState, ResearchRequest, ReviewAssignment, ReviewRequest, ShareAudit, ShareRequestWire,
-    SubagentState, TaskChild, TaskKind, TaskParent, TaskSummary, ThreadMoveWire, ThreadState, TurnDelegate, TurnOrigin,
-    TurnState,
+    SubagentState, Switches, TaskChild, TaskKind, TaskParent, TaskSummary, ThreadMoveWire, ThreadState, TurnDelegate,
+    TurnOrigin, TurnState,
 };
 
 #[derive(serde::Serialize, PartialEq, Eq)]
@@ -61,6 +61,33 @@ pub(crate) struct SideStart<'a> {
     pub parent_turn: u64,
     pub title: &'a str,
     pub folder: &'a ReviewFolder,
+    pub mode: &'a str,
+}
+
+pub(crate) struct SideLink {
+    pub side: String,
+    pub parent: String,
+    pub instance: String,
+    pub independent: bool,
+    pub read_only: bool,
+    pub mode: String,
+    pub own_mode: String,
+    pub parent_mode: Option<String>,
+    pub parent_archived: bool,
+    pub same_folder: bool,
+    pub archived: bool,
+}
+
+pub(crate) struct PriorMessage {
+    pub turn: Option<u64>,
+    pub queued: Option<String>,
+    pub state: String,
+}
+
+impl SideLink {
+    pub(crate) fn works_beside(&self) -> bool {
+        !self.independent && !self.read_only
+    }
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -365,6 +392,7 @@ pub(crate) struct TaskProgress {
 #[derive(PartialEq, Eq)]
 pub(crate) enum HistoryAccess {
     OwnThread,
+    Parent,
     Project(String),
 }
 
@@ -477,6 +505,7 @@ pub enum HandoffKind {
     Project,
     Harness,
     ProjectAndHarness,
+    Side,
     Tasks,
 }
 
@@ -487,6 +516,7 @@ impl HandoffKind {
             Self::Project => "project",
             Self::Harness => "harness",
             Self::ProjectAndHarness => "project-and-harness",
+            Self::Side => "side",
             Self::Tasks => "tasks",
         }
     }
@@ -497,6 +527,7 @@ impl HandoffKind {
             Some("project") => Some(Self::Project),
             Some("harness") => Some(Self::Harness),
             Some("project-and-harness") => Some(Self::ProjectAndHarness),
+            Some("side") => Some(Self::Side),
             Some("tasks") => Some(Self::Tasks),
             _ => None,
         }
@@ -505,6 +536,7 @@ impl HandoffKind {
     pub const fn combine(self, other: Self) -> Self {
         match (self, other) {
             (Self::Fork, _) | (_, Self::Fork) => Self::Fork,
+            (Self::Side, _) | (_, Self::Side) => Self::Side,
             (Self::Tasks, kind) | (kind, Self::Tasks) => kind,
             (Self::Project, Self::Project) => Self::Project,
             (Self::Harness, Self::Harness) => Self::Harness,
@@ -706,6 +738,8 @@ pub struct ThreadMeta {
     pub model: Option<String>,
     /// The effort chosen for this thread, one of its Model's levels, if any.
     pub effort: Option<String>,
+    /// The switches chosen for this thread, each on or off.
+    pub switches: Switches,
     pub mode: String,
     pub latest_turn: Option<u64>,
     pub working_turn: Option<u64>,
@@ -750,6 +784,7 @@ pub struct ThreadRecord {
     pub harness_name: Option<String>,
     pub model: Option<String>,
     pub effort: Option<String>,
+    pub switches: Switches,
     pub mode: String,
     pub started: i64,
     pub updated: i64,
@@ -1149,6 +1184,7 @@ pub(crate) struct LaunchRecord<'a> {
     pub(crate) configured_access: bool,
     pub(crate) request: &'a crowbar_protocol::lever::LaunchThread,
     pub(crate) source: Option<(&'a str, u64)>,
+    pub(crate) switches: &'a Switches,
     pub(crate) folders: &'a [crate::project::Folder],
     pub(crate) receipt: &'a crowbar_protocol::lever::ThreadLaunch,
 }

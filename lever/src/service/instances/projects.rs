@@ -31,8 +31,7 @@ use std::time::{Duration, Instant};
 
 #[derive(Clone, PartialEq, Eq)]
 pub(in super::super) struct ProjectScope {
-    pub(in super::super) id: String,
-    pub(in super::super) name: String,
+    pub(in super::super) project: Option<(String, String)>,
     source: String,
     pub(in super::super) destination: String,
     copies: [Option<Box<ProjectCopy>>; 2],
@@ -89,6 +88,9 @@ impl VerifiedScope {
         scope: &ProjectScope,
     ) -> bool {
         let record = service.recorded();
+        let Some((project, _)) = &scope.project else {
+            return matches!(record.side_link(caller), Ok(Some(link)) if link.parent == target);
+        };
         [
             (caller, &scope.source, &self.source),
             (target, &scope.destination, &self.destination),
@@ -98,7 +100,7 @@ impl VerifiedScope {
             service.session_matches_folders(thread, folders)
                 && record
                     .verified_project(thread, cwd, folders)
-                    .is_ok_and(|owner| owner.as_ref() == Some(&scope.id))
+                    .is_ok_and(|owner| owner.as_ref() == Some(project))
         })
     }
 
@@ -356,7 +358,8 @@ impl ProjectCheck {
                     ClientRequest::Resume { thread }
                     | ClientRequest::SetMode { thread, .. }
                     | ClientRequest::SetModel { thread, .. }
-                    | ClientRequest::SetEffort { thread, .. } => Some(thread),
+                    | ClientRequest::SetEffort { thread, .. }
+                    | ClientRequest::SetSwitch { thread, .. } => Some(thread),
                     ClientRequest::Send { thread, .. } => thread.as_deref(),
                     _ => None,
                 },
@@ -932,13 +935,16 @@ impl Service {
 
     pub(in super::super) fn project_scope(&self, caller: &str, target: &str) -> Option<ProjectScope> {
         let record = self.recorded();
-        let crate::store::HistoryAccess::Project(id) = record.agent_history_access(caller, target)? else {
-            return None;
+        let project = match record.agent_history_access(caller, target)? {
+            crate::store::HistoryAccess::Project(id) => {
+                let name = record.action_project(&id).ok()?.name;
+                Some((id, name))
+            }
+            crate::store::HistoryAccess::Parent => None,
+            crate::store::HistoryAccess::OwnThread => return None,
         };
-        let project = record.action_project(&id).ok()?;
         Some(ProjectScope {
-            id,
-            name: project.name,
+            project,
             source: record.meta(caller).ok()??.cwd,
             destination: record.meta(target).ok()??.cwd,
             copies: [record.thread_copy(caller).ok()?, record.thread_copy(target).ok()?],

@@ -10,10 +10,11 @@ mod search;
 mod sides;
 
 pub(crate) use projects::NoteFilter;
+pub(super) use sides::WITH_PARENT;
 
 use super::Store;
 use super::records::*;
-use crate::harness::{ImportedAct, STARTING_MODE, SessionHistory};
+use crate::harness::{ImportedAct, STARTING_MODE, SessionHistory, Switches};
 use crate::settings::OPENCODE_INSTANCE_ID;
 use crate::sys;
 use crowbar_protocol::lever::{
@@ -23,6 +24,17 @@ use crowbar_protocol::lever::{
 use rusqlite::{OptionalExtension, params, params_from_iter, types::Value as SqlValue};
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
+
+fn read_switches(row: &rusqlite::Row<'_>, column: &str) -> rusqlite::Result<Switches> {
+    let saved: Option<String> = row.get(column)?;
+    Ok(saved
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default())
+}
+
+fn switches_column(switches: &Switches) -> Option<String> {
+    (!switches.is_empty()).then(|| serde_json::json!(switches).to_string())
+}
 
 fn thread_copy_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Option<Box<crowbar_protocol::lever::ThreadCopy>>> {
     let Some(copy_id) = row.get("copy_id")? else {
@@ -715,6 +727,7 @@ impl Store {
             model: Option<String>,
             mode: Option<String>,
             effort: Option<String>,
+            switches: Switches,
             needs_history: bool,
             needs_handoff: bool,
             handoff_kind: Option<String>,
@@ -728,7 +741,7 @@ impl Store {
                         harness_name, harness_session_id, model, mode, effort, \
                         needs_history, needs_handoff, handoff_kind, handoff_from_harness, \
                         pre_move_harness_name, pre_move_kind, pre_move_accent, \
-                        pre_move_model, pre_move_mode, pre_move_effort, pending_mode_tightened \
+                        pre_move_model, pre_move_mode, pre_move_effort, pending_mode_tightened, switches \
                  FROM threads WHERE id = ?1",
                 params![thread_id],
                 |r| {
@@ -742,6 +755,7 @@ impl Store {
                         model: r.get(6)?,
                         mode: r.get(7)?,
                         effort: r.get(8)?,
+                        switches: read_switches(r, "switches")?,
                         needs_history: r.get(9)?,
                         needs_handoff: r.get(10)?,
                         handoff_kind: r.get(11)?,
@@ -799,6 +813,7 @@ impl Store {
             harness_session_id: row.harness_session_id,
             model: row.model,
             effort: row.effort,
+            switches: row.switches,
             mode: row.mode.unwrap_or_else(|| STARTING_MODE.to_string()),
             latest_turn,
             working_turn,
@@ -1023,6 +1038,7 @@ impl Store {
                 "UPDATE threads SET needs_handoff = 0, handoff_kind = NULL, handoff_from_harness = NULL WHERE id = ?1",
                 params![thread_id],
             )
+            .and_then(|_| self.settle_side(thread_id, false))
             .map_err(|e| format!("could not clear thread handoff flag: {e}"))?;
         Ok(())
     }
@@ -2497,6 +2513,17 @@ impl Store {
         Ok(())
     }
 
+    /// Saves the switches chosen for a thread, each on or off.
+    pub fn set_thread_switches(&self, thread_id: &str, switches: &Switches, now: i64) -> Result<(), String> {
+        self.conn
+            .execute(
+                "UPDATE threads SET switches = ?1, updated_at = ?2 WHERE id = ?3",
+                params![switches_column(switches), now, thread_id],
+            )
+            .map_err(|e| format!("could not update thread switches: {e}"))?;
+        Ok(())
+    }
+
     /// Records the session the harness gave a thread. A session is one
     /// thread's alone within its harness instance, so any other thread in the
     /// same instance on this ID loses it: that harness has given the ID out
@@ -2536,7 +2563,13 @@ impl Store {
             .conn
             .unchecked_transaction()
             .map_err(|e| format!("could not store harness session id: {e}"))?;
-        if native_fork {
+        if native_fork
+            && self
+                .settle_side(thread_id, true)
+                .map_err(|e| format!("could not record the Side session: {e}"))?
+        {
+            self.clear_needs_handoff(thread_id)?;
+        } else if native_fork {
             let saved = both
                 .execute(
                     "UPDATE thread_forks SET native=1 WHERE thread_id=?1 AND native=0
@@ -2749,7 +2782,7 @@ impl Store {
                         EXISTS (SELECT 1 FROM queued WHERE thread_id = t.id AND state = 'queued') AS has_queued,
                         {last_reply} AS last_reply, f.source, f.boundary, f.message, f.before, f.native,
                         t.copy_id, c.branch AS copy_branch, json_extract(c.details,'$.source.path') AS copy_source,
-                        s.parent AS side_parent,s.parent_turn AS side_turn,s.independent AS side_independent,s.context AS side_context,
+                        s.parent AS side_parent,s.parent_turn AS side_turn,s.independent AS side_independent,s.context AS side_context,s.read_only AS side_read_only,
                         t.finished
                  FROM threads t
                  LEFT JOIN thread_sides s ON s.child=t.id
@@ -3023,6 +3056,7 @@ impl Store {
             started: i64,
             updated: i64,
             effort: Option<String>,
+            switches: Switches,
             snapshot: SnapshotColumns,
         }
         let row: Option<ThreadHeaderRow> = self
@@ -3034,7 +3068,7 @@ impl Store {
                         pre_move_model, pre_move_mode, pre_move_effort, pending_mode_tightened, \
                         f.source, f.boundary, f.message, f.before, f.native, t.copy_id, c.branch AS copy_branch, json_extract(c.details,'$.source.path') AS copy_source, \
                         CASE WHEN project_state IN ('chosen','matched') AND project_choices IS NULL THEN project_id END AS owner, \
-                        t.needs_history AND coalesce(t.harness_session_id,'')<>'' AS needs_history \
+                        t.needs_history AND coalesce(t.harness_session_id,'')<>'' AS needs_history, switches \
                  FROM threads t LEFT JOIN thread_forks f ON f.thread_id=t.id LEFT JOIN project_copies c ON c.id=t.copy_id WHERE t.id = ?1",
                 params![thread_id],
                 |r| {
@@ -3054,6 +3088,7 @@ impl Store {
                         started: r.get(8)?,
                         updated: r.get(9)?,
                         effort: r.get(10)?,
+                        switches: read_switches(r, "switches")?,
                         snapshot: SnapshotColumns {
                             harness_name: r.get(11)?,
                             kind: r.get(12)?,
@@ -3074,14 +3109,14 @@ impl Store {
 
         let mut turn_stmt = self
             .conn
-            .prepare(
+            .prepare(&format!(
                 "SELECT turn_number, message, context, shares, answer, state, error, mode, created_at, ended_at, origin, images, documents, delegate,
-                        c.file_count, c.incomplete
+                        c.file_count, c.incomplete, {WITH_PARENT}
                  FROM turns LEFT JOIN turn_changes c ON c.turn_id=turns.id AND c.project=(
                      SELECT project_id FROM threads WHERE id=?1 AND archived=0 AND project_choices IS NULL
                      AND project_state IN ('matched','chosen')
-                 ) WHERE thread_id = ?1 AND turn_number BETWEEN ?2 AND ?3 ORDER BY turn_number ASC",
-            )
+                 ) WHERE thread_id = ?1 AND turn_number BETWEEN ?2 AND ?3 ORDER BY turn_number ASC"
+            ))
             .map_err(|e| format!("could not prepare turns query: {e}"))?;
         let turn_rows = turn_stmt
             .query_map(params![thread_id, first, last], |r| {
@@ -3107,6 +3142,7 @@ impl Store {
                         Some(files) => Some(crowbar_protocol::lever::ChangeSummary {
                             files,
                             incomplete: r.get(15)?,
+                            with_parent: r.get(16)?,
                         }),
                         None => None,
                     },
@@ -3374,6 +3410,7 @@ impl Store {
             harness_name: header.harness_name,
             model: header.model,
             effort: header.effort,
+            switches: header.switches,
             mode: header.mode.unwrap_or_else(|| STARTING_MODE.to_string()),
             started: header.started,
             updated: header.updated,

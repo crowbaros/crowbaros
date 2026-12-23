@@ -6,7 +6,7 @@ use std::path::Path;
 
 /// The version of the schema this Lever writes. A database whose stored
 /// version is newer was written by a newer Lever and is not opened.
-pub(super) const SCHEMA_VERSION: u32 = 58;
+pub(super) const SCHEMA_VERSION: u32 = 60;
 
 fn stored_text(conn: &Connection) -> Option<String> {
     conn.query_row("SELECT value FROM meta WHERE key = 'schema_version'", [], |r| {
@@ -94,6 +94,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
                  model TEXT,\n\
                  mode TEXT,\n\
                  effort TEXT,\n\
+                 switches TEXT,\n\
                  needs_history INTEGER NOT NULL DEFAULT 0,\n\
                  needs_handoff INTEGER NOT NULL DEFAULT 0,\n\
                  handoff_kind TEXT,\n\
@@ -339,6 +340,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
     ensure_column(conn, "threads", "access_session_id", "TEXT")?;
     ensure_column(conn, "turns", "mode", "TEXT")?;
     ensure_column(conn, "threads", "effort", "TEXT")?;
+    ensure_column(conn, "threads", "switches", "TEXT")?;
     ensure_column(conn, "requests", "subagent_id", "TEXT")?;
     ensure_column(conn, "turns", "origin", "TEXT")?;
     ensure_column(conn, "acts", "at", "INTEGER")?;
@@ -730,7 +732,13 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
     for column in ["scripts", "trusted_setup"] {
         ensure_column(&migration, "projects", column, "TEXT NOT NULL DEFAULT '[]'")?;
     }
-    for column in ["default_instance", "default_model", "default_effort", "default_mode"] {
+    for column in [
+        "default_instance",
+        "default_model",
+        "default_effort",
+        "default_mode",
+        "default_switches",
+    ] {
         ensure_column(&migration, "projects", column, "TEXT")?;
     }
     ensure_column(
@@ -803,6 +811,13 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
              CREATE INDEX IF NOT EXISTS attached_sides ON thread_sides(parent) WHERE independent=0;",
         )
         .map_err(|e| format!("could not prepare Side threads: {e}"))?;
+    ensure_column(&migration, "thread_sides", "read_only", "INTEGER NOT NULL DEFAULT 1")?;
+    ensure_column(&migration, "thread_sides", "chosen", "TEXT")?;
+    ensure_column(&migration, "threads", "planning_session", "TEXT")?;
+    for table in ["turns", "steers", "queued"] {
+        ensure_column(&migration, table, "sent_by", "INTEGER")?;
+    }
+    ensure_column(&migration, "turns", "prompted", "INTEGER NOT NULL DEFAULT 0")?;
     ensure_column(&migration, "projects", "icon", "TEXT NOT NULL DEFAULT 'folder'")?;
     if prev_schema_version.is_some_and(|v| v < 40) && table_has_column(&migration, "thread_forks", "copy_id")? {
         migration
@@ -1036,6 +1051,11 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
          BEGIN
              UPDATE task_groups SET recovery_version=recovery_version+1
              WHERE delivery='held' AND parent_thread=NEW.id;
+         END;
+         CREATE TEMP TRIGGER side_choice AFTER UPDATE OF mode ON main.threads
+         WHEN NEW.mode IS NOT OLD.mode
+         BEGIN
+             UPDATE thread_sides SET chosen=NULL WHERE child=NEW.id;
          END;
          CREATE TEMP TRIGGER recovery_child_waits AFTER UPDATE OF waits_stopped ON main.threads
          WHEN NEW.waits_stopped IS NOT OLD.waits_stopped

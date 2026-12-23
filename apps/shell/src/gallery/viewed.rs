@@ -178,7 +178,8 @@ pub(super) fn one() -> ResumedThread {
     thread
 }
 
-/// A Side of another thread, whose message box takes text only.
+/// A Side with the read-only access it was saved with, whose message box
+/// takes text only.
 pub(super) fn side() -> ResumedThread {
     ResumedThread {
         thread: "t-side".into(),
@@ -188,6 +189,7 @@ pub(super) fn side() -> ResumedThread {
             turn: 1,
             independent: false,
             context: SideContext::Handoff,
+            read_only: true,
         })),
         ..one()
     }

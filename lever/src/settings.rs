@@ -362,6 +362,9 @@ pub fn validate_new_thread(nt: &NewThreadStart) -> Result<(), String> {
     {
         return Err("Invalid starting effort.".to_string());
     }
+    if nt.switches.keys().any(|id| id.trim().is_empty() || has_control(id)) {
+        return Err("Invalid starting switch.".to_string());
+    }
     if let Some(mode) = nt.mode.as_deref() {
         if !harness::is_mode(mode) {
             return Err(format!("There is no mode {mode}."));

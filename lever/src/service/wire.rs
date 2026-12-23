@@ -59,11 +59,12 @@ pub(super) const UNSAVED_SESSION_MESSAGE: &str = "Lever could not save this thre
 /// again, and what Lever keeps as that note's source.
 pub(super) const NEW_SESSION_NOTE: &str = "The harness could not pick this thread's session up again. It began a new one, which has none of the turns before.";
 pub(super) const NEW_SESSION_SOURCE: &str = r#"{"lever":"new-session"}"#;
+pub(super) const SWITCH_OFF_SOURCE: &str = r#"{"lever":"switch-off"}"#;
 pub(super) const HARNESS_EXITED_SOURCE: &str = r#"{"lever":"harness-exited"}"#;
 /// Why a message sent while a turn works is refused when it would change what
 /// the turn runs with.
-pub(super) const STEER_CHANGES_MESSAGE: &str = "A message sent while the thread works cannot change its mode, Model, or \
-     effort. Send it without them, or when the turn ends.";
+pub(super) const STEER_CHANGES_MESSAGE: &str = "A message sent while the thread works cannot change its mode, Model, \
+     effort, or switches. Send it without them, or when the turn ends.";
 
 impl ReplyFrame {
     /// The contract's reply, when this is one.
@@ -191,6 +192,7 @@ pub(super) struct ThreadChange {
     pub(super) mode: Option<String>,
     pub(super) model: Option<String>,
     pub(super) effort: Option<Option<String>>,
+    pub(super) switches: Option<harness::Switches>,
     pub(super) pending_move: Option<Option<PendingMoveWire>>,
     pub(super) unread: Option<bool>,
     pub(super) titling: Option<bool>,
@@ -210,6 +212,7 @@ pub(super) fn thread_updated(thread_id: &str, change: ThreadChange) -> Broadcast
             mode: change.mode,
             model: change.model,
             effort: change.effort,
+            switches: change.switches,
             pending_move: change.pending_move,
             unread: change.unread,
             titling: change.titling,
@@ -322,9 +325,9 @@ pub(super) fn subagent_text_event(
     .into()
 }
 
-pub(super) fn thread_receipt(reply: &ReplyFrame, link: &str) -> ReplyFrame {
+pub(super) fn thread_receipt(reply: &ReplyFrame, link: &str, queued_note: &str) -> ReplyFrame {
     let value = match reply.as_reply() {
-        Some(wire::Reply::Sent { thread, turn }) => {
+        Some(wire::Reply::Sent { thread, turn, .. }) => {
             serde_json::json!({"thread_id":thread,"link":link,"delivered":"started","turn":turn,"state":"working"})
         }
         Some(wire::Reply::Steered { thread, turn }) => {
@@ -333,12 +336,32 @@ pub(super) fn thread_receipt(reply: &ReplyFrame, link: &str) -> ReplyFrame {
         Some(wire::Reply::Queued { thread, queued, .. }) => {
             serde_json::json!({
                 "thread_id": thread, "link": link, "delivered": "queued", "queued_id": queued, "state": "working",
-                "note": "Lever drops this message if the calling turn ends before delivery."
+                "note": queued_note
             })
         }
         _ => return thread_failure(reply),
     };
     mcp_result(true, value.to_string(), None)
+}
+
+pub(super) fn mode_set(thread: &str, mode: &str) -> RequestOutcome {
+    RequestOutcome {
+        reply: Some(
+            wire::Reply::ModeSet {
+                thread: thread.to_owned(),
+                mode: mode.to_owned(),
+            }
+            .into(),
+        ),
+        subscribe: None,
+        broadcasts: vec![thread_updated(
+            thread,
+            ThreadChange {
+                mode: Some(mode.to_owned()),
+                ..ThreadChange::default()
+            },
+        )],
+    }
 }
 
 pub(super) fn thread_failure(reply: &ReplyFrame) -> ReplyFrame {
@@ -545,6 +568,7 @@ pub(super) fn resumed_thread(
         mode: Some(r.mode.clone()),
         model: r.model.clone(),
         effort: r.effort.clone(),
+        switches: r.switches.clone(),
         pending_move,
         moves: r.moves.iter().map(ThreadMoveRecord::to_wire).collect(),
         turns: part.turns,

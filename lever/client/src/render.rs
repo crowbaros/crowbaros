@@ -7,9 +7,9 @@ use crate::connection::plain;
 use crate::links::AnswerLinks;
 use crowbar_protocol::lever::{
     ActWire, ErrorCode, Event, NoteWire, PendingMoveWire, QueuedState, QueuedWire, RecoveryState, Reply, RequestState,
-    RequestWire, SubagentEventWire, SubagentState, SubagentWire, TAKE_BACK, TOOL_KEEP_NOTE, TOOL_REQUEST_THREAD,
-    TaskDiscussion, TaskParent, TaskState, TaskSummary, ThreadMoveWire, TurnDelegate, TurnOrigin, TurnWire,
-    canonical_mode_name, steer_offset,
+    RequestWire, SubagentEventWire, SubagentState, SubagentWire, Switches, TAKE_BACK, TOOL_KEEP_NOTE,
+    TOOL_REQUEST_THREAD, TaskDiscussion, TaskParent, TaskState, TaskSummary, ThreadMoveWire, TurnDelegate, TurnOrigin,
+    TurnWire, canonical_mode_name, steer_offset,
 };
 use std::collections::HashMap;
 use std::io::{IsTerminal, Result, Write, stderr};
@@ -158,6 +158,15 @@ pub(crate) fn task_origin(parent: &TaskParent) -> String {
         parent.turn,
         plain(&parent.group)
     )
+}
+
+pub(crate) fn switched_on(switches: &Switches) -> Option<String> {
+    let on: Vec<_> = switches
+        .iter()
+        .filter(|(_, on)| **on)
+        .map(|(id, _)| plain(id))
+        .collect();
+    (!on.is_empty()).then(|| on.join(", "))
 }
 
 pub(crate) fn task_line(task: &TaskSummary, group_status: Option<RecoveryState>) -> String {

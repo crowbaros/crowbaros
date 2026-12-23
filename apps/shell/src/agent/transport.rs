@@ -94,6 +94,7 @@ impl CommandSender {
             mode,
             model: None,
             effort: None,
+            switches: Default::default(),
             shares: Vec::new(),
             images: Vec::new(),
             documents: Vec::new(),
@@ -470,6 +471,7 @@ pub(super) fn start_with_stream_clone(
                 AgentCommand::ReadAttachment { .. } => "read-attachment",
                 AgentCommand::SetModel { .. } => "set-model",
                 AgentCommand::SetEffort { .. } => "set-effort",
+                AgentCommand::SetSwitch { .. } => "set-switch",
                 AgentCommand::FetchEfforts { .. } => "efforts",
                 AgentCommand::FetchCommands { .. } => "commands",
                 AgentCommand::FetchReviewTargets { .. } => "review-targets",
@@ -681,6 +683,7 @@ pub(super) fn start_with_stream_clone(
                     mode,
                     model,
                     effort,
+                    switches,
                     shares,
                     images,
                     documents,
@@ -696,6 +699,7 @@ pub(super) fn start_with_stream_clone(
                     mode,
                     model,
                     effort,
+                    switches,
                     shares,
                     images,
                     documents,
@@ -712,6 +716,7 @@ pub(super) fn start_with_stream_clone(
                     instance,
                 },
                 AgentCommand::SetEffort { thread, effort } => ClientRequest::SetEffort { thread, effort },
+                AgentCommand::SetSwitch { thread, switch, on } => ClientRequest::SetSwitch { thread, switch, on },
                 AgentCommand::FetchEfforts { instance, model, scope } => {
                     let request = ClientRequest::Efforts {
                         instance,
@@ -894,6 +899,7 @@ pub(super) fn start_with_stream_clone(
                     | "models"
                     | "set-model"
                     | "set-effort"
+                    | "set-switch"
                     | "efforts"
                     | "end-wait"
                     | "resolve-draft" => {

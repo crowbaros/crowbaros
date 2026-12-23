@@ -6,7 +6,7 @@ mod notes;
 
 pub(crate) use notes::NoteFilter;
 
-use super::{HistoryAccess, LaunchProject, Store, ThreadPlace, ThreadSummary};
+use super::{HistoryAccess, LaunchProject, Store, ThreadPlace, ThreadSummary, read_switches, switches_column};
 use crate::project::{Folder, PreparedProject, ProjectError, ProjectMaker, ProjectPaths};
 use crate::sys;
 use crowbar_protocol::lever::{DirectoryIdentity, ProjectIcon, ProjectStart, ProjectSummary, SetProjectStart};
@@ -26,12 +26,14 @@ fn read_start(row: &rusqlite::Row<'_>) -> rusqlite::Result<ProjectStart> {
         model: row.get("default_model")?,
         effort: row.get("default_effort")?,
         mode: row.get("default_mode")?,
+        switches: read_switches(row, "default_switches")?,
     })
 }
 
 fn project_start(conn: &Connection, id: &str) -> Result<(String, ProjectStart), ProjectError> {
     conn.prepare_cached(
-        "SELECT f.path,p.default_instance,p.default_model,p.default_effort,p.default_mode FROM project_folders f
+        "SELECT f.path,p.default_instance,p.default_model,p.default_effort,p.default_mode,p.default_switches
+         FROM project_folders f
          JOIN projects p ON p.id=f.project WHERE f.project=?1 AND f.main=1 AND p.archive_id IS NULL",
     )?
     .query_row([id], |row| Ok((row.get(0)?, read_start(row)?)))
@@ -42,7 +44,7 @@ fn project_start(conn: &Connection, id: &str) -> Result<(String, ProjectStart), 
 fn projects(conn: &Connection, visible: Option<bool>) -> Result<Vec<ProjectSummary>, ProjectError> {
     let mut query = conn.prepare(
         "SELECT p.id,p.name,f.path,f.main,f.identity,p.pinned,p.icon,
-                p.default_instance,p.default_model,p.default_effort,p.default_mode,p.archive_id
+                p.default_instance,p.default_model,p.default_effort,p.default_mode,p.default_switches,p.archive_id
          FROM projects p JOIN project_folders f ON f.project=p.id
          WHERE ?1 IS NULL OR (p.visibility='visible')=?1
          ORDER BY p.rowid,f.main DESC,f.rowid",
@@ -217,16 +219,17 @@ impl Membership {
 
 const AGENT_HISTORY: &str = "WITH eligible AS NOT MATERIALIZED (
     SELECT t.id, CASE WHEN t.project_state IN ('matched','chosen') AND t.project_choices IS NULL
-                      THEN t.project_id END AS project
+                      THEN t.project_id END AS project,
+           (SELECT parent FROM thread_sides WHERE child=t.id AND independent=0) AS beside
       FROM threads t
      WHERE t.archived=0
        AND NOT EXISTS (SELECT 1 FROM tasks WHERE child_thread=t.id)
        AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=t.id)
-       AND NOT EXISTS (SELECT 1 FROM thread_sides WHERE child=t.id AND independent=0)
+       AND NOT EXISTS (SELECT 1 FROM thread_sides WHERE child=t.id AND independent=0 AND read_only=1)
 )
-SELECT t.id, c.project FROM eligible c, eligible t
- WHERE c.id=?1 AND (c.id=t.id OR (c.project=t.project AND c.project<>''
-    AND EXISTS (SELECT 1 FROM projects WHERE id=c.project)))";
+SELECT t.id, c.project, c.beside=t.id AS parent FROM eligible c, eligible t
+ WHERE c.id=?1 AND (c.id=t.id OR (t.beside IS NULL AND (c.beside=t.id OR (c.project=t.project AND c.project<>''
+    AND EXISTS (SELECT 1 FROM projects WHERE id=c.project)))))";
 
 impl Store {
     pub(crate) fn agent_history_access(&self, caller: &str, target: &str) -> rusqlite::Result<Option<HistoryAccess>> {
@@ -235,6 +238,8 @@ impl Store {
             .query_row(params![caller, target], |row| {
                 if caller == target {
                     Ok(HistoryAccess::OwnThread)
+                } else if row.get::<_, Option<bool>>(2)? == Some(true) {
+                    Ok(HistoryAccess::Parent)
                 } else {
                     row.get(1).map(HistoryAccess::Project)
                 }
@@ -309,8 +314,16 @@ impl Store {
         }
         let start = &change.start;
         tx.execute(
-            "UPDATE projects SET default_instance=?2,default_model=?3,default_effort=?4,default_mode=?5 WHERE id=?1",
-            params![change.project, start.instance, start.model, start.effort, start.mode],
+            "UPDATE projects SET default_instance=?2,default_model=?3,default_effort=?4,default_mode=?5,
+             default_switches=?6 WHERE id=?1",
+            params![
+                change.project,
+                start.instance,
+                start.model,
+                start.effort,
+                start.mode,
+                switches_column(&start.switches)
+            ],
         )?;
         let saved = projects(&tx, Some(true))?;
         tx.commit()?;
@@ -536,7 +549,8 @@ impl Store {
     ) -> Result<LaunchProject, ProjectError> {
         let mut query = self.conn.prepare_cached(
             "SELECT p.id,p.name,f.path,f.identity,p.default_instance,p.default_model,p.default_effort,
-                    p.default_mode,p.default_workspace,p.archive_id IS NULL AND (p.visibility='visible' OR p.id IS ?3)
+                    p.default_mode,p.default_workspace,p.archive_id IS NULL AND (p.visibility='visible' OR p.id IS ?3),
+                    p.default_switches
              FROM projects p JOIN project_folders f ON p.id=f.project
              WHERE ((p.id=?1 OR (p.name=?1 AND NOT EXISTS(SELECT 1 FROM projects WHERE id=?1)))
                     AND ((?2 IS NULL AND f.main=1) OR f.path=?2)) OR (?1 IS NULL AND f.path=?2) LIMIT 2",

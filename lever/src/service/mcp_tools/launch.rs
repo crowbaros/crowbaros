@@ -205,13 +205,20 @@ impl Service {
     pub(in super::super) fn handle_launch(
         &mut self,
         peer: u64,
-        args: LaunchThread,
+        mut args: LaunchThread,
         source: Option<Source>,
     ) -> RequestOutcome {
         let bridge = source.is_some();
+        let asked = args.switches.take_if(|_| bridge).unwrap_or_default();
         let result = (|| {
             if let Some(source) = source.as_ref() {
                 source.needs_approval(self)?;
+                if !asked.is_empty() {
+                    return Err(error_outcome(
+                        ErrorCode::Unauthorized,
+                        crate::service::catalog::PERSON_SWITCHES,
+                    ));
+                }
             }
             request::validate(&args)?;
             let destination = Destination::resolve(self, &args, source.as_ref())?;
@@ -569,6 +576,7 @@ impl Service {
             project_baseline: project_baseline.as_deref(),
             request: &launch.args,
             source,
+            switches: &receipt.switches,
             folders: checked,
             receipt: &receipt,
         };
@@ -910,6 +918,7 @@ mod tests {
                 instance: None,
                 model: None,
                 effort: None,
+                switches: Default::default(),
                 mode: None,
                 request_id: Some(key.into()),
             }

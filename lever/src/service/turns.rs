@@ -44,6 +44,7 @@ pub(super) enum TurnDispatch {
     WaitingForSession,
     WaitingForModel,
     WaitingForEffort,
+    WaitingForSwitches,
     WaitingForMode,
     WaitingForChanges,
     /// The prompt is ready, and waits while a subagent of the thread asks:
@@ -156,6 +157,7 @@ pub(super) struct WorkingTurn {
     /// when its Model offers it.
     pub(super) desired_effort: Option<String>,
     pub(super) effort_required: bool,
+    pub(super) desired_switches: crate::harness::Switches,
     /// The thread's mode, which the session is set to before the prompt.
     pub(super) mode: String,
     pub(super) access: Option<String>,
@@ -204,6 +206,7 @@ impl WorkingTurn {
             model_before_switch: None,
             desired_effort: None,
             effort_required: false,
+            desired_switches: Default::default(),
             mode: meta.mode,
             access: None,
             dispatch,
@@ -303,14 +306,20 @@ pub(super) struct Wanted<'a> {
     pub(super) mode: Option<&'a str>,
     pub(super) model: Option<&'a str>,
     pub(super) effort: Option<&'a str>,
+    pub(super) switches: Option<&'a crate::harness::Switches>,
 }
 
 impl Wanted<'_> {
-    /// Whether it asks for a mode, Model, or effort the thread is not at.
+    /// Whether it asks for a mode, Model, effort, or switch the thread is
+    /// not at.
     pub(super) fn changes(&self, meta: &ThreadMeta) -> bool {
         self.mode.is_some_and(|m| m != meta.mode)
             || self.model.is_some_and(|m| meta.model.as_deref() != Some(m))
             || self.effort.is_some_and(|e| meta.effort.as_deref() != Some(e))
+            || self.switches.is_some_and(|s| {
+                s.iter()
+                    .any(|(id, on)| *on != meta.switches.get(id).is_some_and(|now| *now))
+            })
     }
 }
 
@@ -964,13 +973,15 @@ impl TurnTracker {
             .map(Box::as_ref)
     }
 
-    pub(super) fn release_caller_queue(&mut self, owner: &str, turn: u64) -> HashMap<String, HashSet<String>> {
+    pub(super) fn release_caller_queue(
+        &mut self,
+        owner: &str,
+        ends: impl Fn(&super::thread_access::ThreadPermit) -> bool,
+    ) -> HashMap<String, HashSet<String>> {
         let mut released = HashMap::<String, HashSet<String>>::new();
         for (id, mut delivery) in self.queued_deliveries.extract_if(|_, delivery| {
             let permit = &delivery.permit;
-            permit.owner == owner
-                && permit.caller.turn == turn
-                && matches!(permit.caller.proof, super::decode::MainProof::Queued(_))
+            permit.owner == owner && permit.caller.queued() && ends(permit)
         }) {
             if let Some(check) = delivery.check.take_allowances() {
                 self.retired_allowances.push(check);
@@ -1638,6 +1649,26 @@ impl Service {
         self.turns.has_working_turn(thread_id) || self.session_change_pending(thread_id)
     }
 
+    pub(super) fn modes_in_use(&self, thread_id: &str) -> Vec<String> {
+        let active = self.turns.working_turn(thread_id);
+        if active.is_some_and(|active| active.stop_asked.is_some()) {
+            return Vec::new();
+        }
+        let live = self
+            .thread_harness(thread_id)
+            .filter(|_| !self.settling(thread_id))
+            .and_then(|harness| harness.session_current_mode(harness.session_for_thread(thread_id)?));
+        active
+            .map(|active| active.mode.clone())
+            .or_else(|| {
+                self.has_work_to_stop(thread_id)
+                    .then(|| self.recorded().last_turn_mode(thread_id).unwrap_or_default())
+            })
+            .into_iter()
+            .chain(live.map(str::to_owned))
+            .collect()
+    }
+
     /// Whether the harness has yet to answer a change Lever asked of a
     /// thread's session, or the thread is being deleted or waiting on
     /// outliving subagents/requests/steers before detaching a pre-move session.
@@ -1763,6 +1794,8 @@ impl Service {
         }
 
         if let Some(active) = self.turns.take_working_turn(tid) {
+            let sender = self.unprompted_sender(&active);
+            broadcasts.extend(self.tell_side(sender, log));
             let (state, end) = if active.stop_asked.is_some() {
                 (TurnState::Stopped, TurnEnd::Stopped)
             } else {
@@ -1926,6 +1959,37 @@ impl Service {
         self.stop_turn_work(thread_id, requested_turn, current, true, log)
     }
 
+    pub(super) fn stop_unprompted(&mut self, sender: &str, sent_in: Option<u64>, log: &mut Log) -> Vec<Broadcast> {
+        let unprompted: Vec<_> = self
+            .turns
+            .working_turns()
+            .filter_map(|(parent, active)| {
+                let permit = &active.delivery.as_ref()?.permit;
+                (permit.owner == sender
+                    && permit.waits_for_parent()
+                    && sent_in.is_none_or(|turn| permit.caller.turn == turn))
+                .then(|| (parent.clone(), active.turn))
+            })
+            .collect();
+        let mut broadcasts = Vec::new();
+        for (parent, turn) in unprompted {
+            broadcasts.extend(self.stop_working_turn(&parent, Some(turn), log));
+            self.turns.want_drain(parent);
+        }
+        broadcasts
+    }
+
+    pub(super) fn tell_side(&mut self, sender: Option<(String, u64)>, log: &mut Log) -> Vec<Broadcast> {
+        sender.map_or_else(Vec::new, |(side, turn)| {
+            let why = super::sides::NOT_DELIVERED;
+            self.record().note(&side, turn, why, why, true, log)
+        })
+    }
+
+    fn unprompted_sender(&self, active: &WorkingTurn) -> Option<(String, u64)> {
+        active.delivery.as_ref()?.permit.side_to_tell(self)
+    }
+
     pub(super) fn stop_turn_work(
         &mut self,
         thread_id: &str,
@@ -1968,17 +2032,21 @@ impl Service {
             }
         }
 
-        let Some(active) = self.turns.working_turn_mut(thread_id) else {
-            return broadcasts;
+        broadcasts.extend(self.stop_working_turn(thread_id, requested_turn, log));
+        broadcasts
+    }
+
+    fn stop_working_turn(&mut self, thread_id: &str, requested_turn: Option<u64>, log: &mut Log) -> Vec<Broadcast> {
+        let Some(active) = self
+            .turns
+            .working_turn_mut(thread_id)
+            .filter(|active| requested_turn.is_none_or(|turn| active.turn == turn))
+        else {
+            return Vec::new();
         };
-        if let Some(t) = requested_turn
-            && active.turn != t
-        {
-            return broadcasts;
-        }
 
         let stop_uncommitted_move = active.move_commit.as_ref().is_some_and(|mc| !mc.committed);
-        let ended = match &active.dispatch {
+        match &active.dispatch {
             // HarnessStarted turns share cancel_session + stop_timeout handling since they have no Lever prompt.
             TurnDispatch::PromptInFlight { session_id } | TurnDispatch::HarnessStarted { session_id, .. } => {
                 let sid = session_id.clone();
@@ -1990,7 +2058,9 @@ impl Service {
                 }
                 Vec::new()
             }
-            TurnDispatch::WaitingForMode | TurnDispatch::WaitingForEffort if !stop_uncommitted_move => {
+            TurnDispatch::WaitingForMode | TurnDispatch::WaitingForEffort | TurnDispatch::WaitingForSwitches
+                if !stop_uncommitted_move =>
+            {
                 // End unprompted turn now, but track modes_in_flight so the thread stays busy until the mode/effort RPC settles.
                 let turn = active.turn;
                 self.turns.take_working_turn(thread_id);
@@ -2011,6 +2081,7 @@ impl Service {
             | TurnDispatch::WaitingForSession
             | TurnDispatch::WaitingForMode
             | TurnDispatch::WaitingForEffort
+            | TurnDispatch::WaitingForSwitches
             | TurnDispatch::WaitingForModel
             | TurnDispatch::WaitingForChanges
             | TurnDispatch::WaitingForSubagentAnswer => {
@@ -2049,9 +2120,7 @@ impl Service {
                 });
                 ended
             }
-        };
-        broadcasts.extend(ended);
-        broadcasts
+        }
     }
 
     /// The Model a thread's session goes back to if a change to
@@ -2315,22 +2384,23 @@ impl Service {
         effective_existing: Option<&str>,
     ) -> Option<crate::harness::NativeFork> {
         let thread_key = HarnessKey::Thread(thread_id.to_string());
-        if self.review_slot(thread_id).is_some() {
-            (turn == 1 && effective_existing.is_none())
-                .then(|| self.recorded().native_side(thread_id, slot_instance))
-                .flatten()
-        } else {
-            self.turns
-                .working_turn(thread_id)
-                .filter(|active| {
-                    effective_existing.is_none() && active.handoff_prompt.is_some() && active.move_commit.is_none()
-                })
-                .and_then(|_| self.recorded().native_fork(thread_id, turn, slot_instance))
-        }
-        .and_then(|mut fork| {
-            fork.known_sessions = Some(self.known_sessions_for_fork_excluding(Some(&thread_key))?);
-            Some(fork)
-        })
+        self.turns
+            .working_turn(thread_id)
+            .filter(|active| {
+                self.review_slot(thread_id).is_none()
+                    && effective_existing.is_none()
+                    && active.handoff_prompt.is_some()
+                    && active.move_commit.is_none()
+            })
+            .and_then(|_| {
+                self.recorded()
+                    .native_fork(thread_id, turn, slot_instance)
+                    .or_else(|| self.recorded().native_side(thread_id, slot_instance))
+            })
+            .and_then(|mut fork| {
+                fork.known_sessions = Some(self.known_sessions_for_fork_excluding(Some(&thread_key))?);
+                Some(fork)
+            })
     }
 
     /// A turn whose session has its Model: the session is set to the
@@ -2364,6 +2434,7 @@ impl Service {
         };
         let turn = active.turn;
         let desired_effort = active.desired_effort.clone();
+        let switches = active.desired_switches.clone();
         let mode = active.mode.clone();
         if let Some(effort) = desired_effort.as_deref() {
             let offered = self
@@ -2389,6 +2460,17 @@ impl Service {
                 }
                 return Vec::new();
             }
+        }
+        if let Some(harness) = self.thread_harness_mut(thread_id)
+            && let now = harness.session_switches(&session_id)
+            && let wanted = crate::harness::with_switches(now.clone(), &switches)
+            && wanted != now
+        {
+            harness.set_session_switches(thread_id, turn, &session_id, &wanted);
+            if let Some(active) = self.turns.working_turn_mut(thread_id) {
+                active.dispatch = TurnDispatch::WaitingForSwitches;
+            }
+            return Vec::new();
         }
         let needs_mode = self.thread_harness(thread_id).is_some_and(|h| {
             h.capabilities().supports_modes && h.session_current_mode(&session_id) != Some(mode.as_str())
@@ -2485,17 +2567,19 @@ impl Service {
             .min()
     }
 
-    fn record_changes(&mut self, finished: changes::Finished, log: &mut Log) -> Option<Broadcast> {
+    fn record_changes(&mut self, finished: changes::Finished, log: &mut Log) -> Vec<Broadcast> {
         let changes::Finished {
             thread,
             turn,
             target,
             result,
         } = finished;
-        let current = self.change_target(&thread, turn, log)?;
-        if current.project != target.project || current.id != target.id {
-            return None;
-        }
+        let Some(current) = self
+            .change_target(&thread, turn, log)
+            .filter(|current| current.project == target.project && current.id == target.id)
+        else {
+            return Vec::new();
+        };
         let result = result.filter(|_| current == target);
         let ancestors = result
             .as_ref()
@@ -2508,7 +2592,7 @@ impl Service {
                 false
             })
         {
-            return None;
+            return Vec::new();
         }
         let summary = result
             .filter(|r| !r.incomplete || !r.files.is_empty())
@@ -2518,7 +2602,17 @@ impl Service {
                     .map_err(|err| store_failed(log, err.message()))
                     .ok()
             });
-        Some(changes_event(&thread, turn, summary))
+        let beside = self.recorded().changes_beside(&target).unwrap_or_else(|error| {
+            store_failed(log, error.message());
+            Vec::new()
+        });
+        std::iter::once(changes_event(&thread, turn, summary))
+            .chain(
+                beside
+                    .into_iter()
+                    .map(|(side, turn, summary)| changes_event(&side, turn, Some(summary))),
+            )
+            .collect()
     }
 
     pub(super) fn close_changes(&mut self, log: &mut Log) {
@@ -2533,7 +2627,7 @@ impl Service {
             .changes
             .advance()
             .into_iter()
-            .filter_map(|finished| self.record_changes(finished, log))
+            .flat_map(|finished| self.record_changes(finished, log))
             .collect();
         let ready: Vec<_> = self
             .turns
@@ -2731,6 +2825,7 @@ impl Service {
             active.share_prompt = None;
             active.share_images.clear();
         }
+        self.record().prompt_sent(thread_id, turn, log);
         let mut broadcasts = self
             .record()
             .settle_thread_compactions(thread_id, &CompactionState::Cancelled, log);
@@ -2780,6 +2875,7 @@ impl Service {
             "The turn failed before the action finished.",
         );
         let active = self.turns.take_working_turn(thread_id);
+        let sender = active.as_ref().and_then(|active| self.unprompted_sender(active));
         self.drop_thread_capture_sessions(thread_id);
         if let Some(active) = active
             && let Some(mc) = active.move_commit
@@ -2819,6 +2915,7 @@ impl Service {
             }
         }
         broadcasts.extend(self.end_turn(thread_id, turn, TurnState::Failed, Some(message), log));
+        broadcasts.extend(self.tell_side(sender, log));
         self.refresh_idle_timers();
         broadcasts.push(Broadcast {
             thread_id: thread_id.to_string(),
@@ -2947,9 +3044,10 @@ impl Service {
         {
             let turn = active.turn;
             let active = self.turns.take_working_turn(thread_id)?;
+            let sender = self.unprompted_sender(&active);
             // Hold the thread via modes_in_flight/pending_set_models until in-flight session config RPCs settle.
             match active.dispatch {
-                TurnDispatch::WaitingForMode | TurnDispatch::WaitingForEffort => {
+                TurnDispatch::WaitingForMode | TurnDispatch::WaitingForEffort | TurnDispatch::WaitingForSwitches => {
                     self.catalog.mode_asked(thread_id);
                 }
                 TurnDispatch::WaitingForModel => {
@@ -2965,6 +3063,7 @@ impl Service {
                 _ => {}
             }
             broadcasts.extend(self.end_turn(thread_id, turn, TurnState::Failed, Some(NOT_SENT_MESSAGE), log));
+            broadcasts.extend(self.tell_side(sender, log));
             broadcasts.push(Broadcast {
                 thread_id: thread_id.to_string(),
                 message: turn_failed(thread_id, turn, NOT_SENT_MESSAGE),
@@ -3168,6 +3267,7 @@ fn changes_event(thread: &str, turn: u64, summary: Option<ChangeSummary>) -> Bro
             changes: summary.unwrap_or(ChangeSummary {
                 files: 0,
                 incomplete: true,
+                with_parent: 0,
             }),
         }
         .into(),

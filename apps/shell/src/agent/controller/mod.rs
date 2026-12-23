@@ -540,7 +540,7 @@ impl AgentController {
     /// Whether a quote for `target` may hold pictures. No target is the new
     /// draft a quote starts when neither a thread nor a draft is in view.
     fn takes_pictures(&self, target: Option<&QuoteTarget>) -> bool {
-        target.map_or(!self.state.in_side(), |target| self.accepts_image_quote(target))
+        target.map_or(!self.state.takes_text_only(), |target| self.accepts_image_quote(target))
     }
 
     /// Why the message box in view takes no pictures, when it takes none.
@@ -548,7 +548,7 @@ impl AgentController {
         let target = self.composer.quote_target_in_view(&self.state);
         if self.takes_pictures(target.as_ref()) {
             None
-        } else if self.state.in_side() || self.state.task_parent().is_some() {
+        } else if self.state.takes_text_only() || self.state.task_parent().is_some() {
             Some("The message box here takes text only.")
         } else {
             Some("Wait for the thread to load.")

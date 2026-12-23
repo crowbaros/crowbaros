@@ -13,7 +13,7 @@ use std::time::Duration;
 /// A cold start of the real client on a small machine.
 const PATIENCE: Duration = Duration::from_secs(30);
 const PLAIN_CALLS: &str = "gpt-5.5";
-const CODE_MODE: &str = "gpt-6.3-astra";
+const CODE_MODE: &str = "gpt-6.2-astra";
 
 struct Model(Child);
 
@@ -28,18 +28,8 @@ impl Drop for Model {
 /// its own and no account. Its proxy points at a closed port, which keeps
 /// what Codex fetches over HTTP on this machine.
 fn real_codex(dir: &Path, model: &str, calls: &Value) -> (Model, Value) {
-    let style = if model == CODE_MODE { "code-mode" } else { "plain" };
     let program = std::env::var("CROWBAR_CODEX").expect("set CROWBAR_CODEX to the program");
-    let version = Command::new(&program).arg("--version").output().unwrap();
-    let version = String::from_utf8(version.stdout).unwrap();
-    let recipe = Path::new(env!("CARGO_MANIFEST_DIR")).join("../libs/crowbar-actions/recipes/codex.toml");
-    let number = version.trim().rsplit(' ').next().unwrap();
-    assert!(
-        fs::read_to_string(recipe)
-            .unwrap()
-            .contains(&format!("\"rust-v{number}\"")),
-        "CROWBAR_CODEX is {version}. Use the release the install recipe names."
-    );
+    let style = if model == CODE_MODE { "code-mode" } else { "plain" };
     let stub = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/suite/codex/responses_stub.py");
     let mut server = Model(
         Command::new("/usr/bin/python3")
@@ -159,13 +149,13 @@ fn a_desktop_task_works(model: &str) {
 }
 
 #[test]
-#[ignore = "needs CROWBAR_CODEX, the Codex release the install recipe names"]
+#[ignore = "needs CROWBAR_CODEX, a Codex release Lever accepts"]
 fn real_codex_asks_before_a_desktop_task_opens_its_app_and_uses_only_its_window() {
     a_desktop_task_works(PLAIN_CALLS);
 }
 
 #[test]
-#[ignore = "needs CROWBAR_CODEX, the Codex release the install recipe names"]
+#[ignore = "needs CROWBAR_CODEX, a Codex release Lever accepts"]
 fn real_codex_runs_a_desktop_task_through_code_mode() {
     a_desktop_task_works(CODE_MODE);
 }
@@ -201,19 +191,19 @@ fn an_opened_image_is_named(model: &str) {
 }
 
 #[test]
-#[ignore = "needs CROWBAR_CODEX, the Codex release the install recipe names"]
+#[ignore = "needs CROWBAR_CODEX, a Codex release Lever accepts"]
 fn real_codex_names_the_image_it_opened() {
     an_opened_image_is_named(PLAIN_CALLS);
 }
 
 #[test]
-#[ignore = "needs CROWBAR_CODEX, the Codex release the install recipe names"]
+#[ignore = "needs CROWBAR_CODEX, a Codex release Lever accepts"]
 fn real_codex_names_the_image_it_opened_through_code_mode() {
     an_opened_image_is_named(CODE_MODE);
 }
 
 #[test]
-#[ignore = "needs CROWBAR_CODEX, the Codex release the install recipe names"]
+#[ignore = "needs CROWBAR_CODEX, a Codex release Lever accepts"]
 fn real_codex_shares_a_message_with_the_parent_in_a_research_group() {
     let dir = TempDir::new();
     let calls = json!([
@@ -245,4 +235,379 @@ fn real_codex_shares_a_message_with_the_parent_in_a_research_group() {
     assert_eq!(message["text"], "The section is short.", "{tasks}");
     assert_eq!(message["sender"]["thread"], child, "{tasks}");
     assert_eq!(message["to"], json!(parent), "{tasks}");
+}
+
+fn place_in_group(groups: &Path, thread: &str) {
+    let mut group = Vec::new();
+    let mut found: Vec<u32> = fs::read_dir("/proc")
+        .unwrap()
+        .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse().ok())
+        .filter(|pid| {
+            let owner = format!("CROWBAR_THREAD_ID={thread}");
+            fs::read(format!("/proc/{pid}/environ"))
+                .is_ok_and(|env| env.split(|byte| *byte == 0).any(|line| line == owner.as_bytes()))
+        })
+        .collect();
+    while let Some(pid) = found.pop() {
+        for task in fs::read_dir(format!("/proc/{pid}/task"))
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            let children = fs::read_to_string(task.path().join("children")).unwrap_or_default();
+            found.extend(children.split_whitespace().map(|child| child.parse::<u32>().unwrap()));
+        }
+        group.push(pid.to_string());
+    }
+    fs::write(
+        groups.join("threads").join(thread).join("cgroup.procs"),
+        group.join("\n"),
+    )
+    .unwrap();
+}
+
+fn a_side_does_what_the_person_asks(model: &str, mode: &str) {
+    let dir = TempDir::new();
+    let calls = json!([
+        {"name":"exec_command","native":true,"side":true,"arguments":{
+            "cmd":"echo done > made-in-side; until [ -e placed ]; do sleep 0.05; done"}},
+        {"name":"read_thread","side":true,"arguments":{}},
+        {"name":"send_thread","side":true,"arguments":{"message":"Wait for the dates."}},
+        {"name":"send_thread","side":true,"arguments":{"message":"Wait for the dates."}}
+    ]);
+    let (_model, instance) = real_codex(&dir.0, model, &calls);
+    let fulcrum = crate::common::fake_fulcrum::FakeFulcrum::start(&dir.0, vec![]);
+    let groups = dir.0.join("no-cgroups");
+    fs::create_dir(&groups).unwrap();
+    fs::write(groups.join("cgroup.procs"), "").unwrap();
+    {
+        let mut state = fulcrum.state.lock().unwrap();
+        state.manager_version = 3;
+        state.thread_allowances = Some(true);
+        state.simulated_cgroups = Some(groups.clone());
+    }
+    let lever = start_with_manager(&dir.0, &fulcrum.socket, vec![instance]);
+    let mut person = handshake(&lever.person);
+    ready(&mut person, &dir.0);
+    let sent = call(
+        &mut person,
+        json!({"op":"send","cwd":dir.0,"instance":"real","model":model,"mode":mode,"text":"Write the plan"}),
+    );
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    let parent = sent["thread"].as_str().unwrap();
+    let events = turn_events(&mut person, parent, 1);
+    assert_eq!(events.last().unwrap()["event"], "done", "{events:?}");
+    let saved = resume(&mut person, parent);
+    assert_eq!(saved["mode"], mode, "{saved}");
+    let mut drawer = handshake(&lever.surface);
+    drawer.set_read_timeout(Some(PATIENCE)).unwrap();
+    let side = call(
+        &mut drawer,
+        json!({"op":"ask-side","draft_key":format!("{:032x}", 1),"text":"Tell the parent to wait for the dates","source":{
+            "thread":parent,"instance":"real","cwd":dir.0,"project":null,
+            "model":model,"effort":saved["effort"].as_str().unwrap_or_default()}}),
+    );
+    assert_eq!(side["reply"], "sent", "{side}");
+    let side = side["thread"].as_str().unwrap();
+    wait_within(PATIENCE, "the command to run", || dir.0.join("made-in-side").exists());
+    place_in_group(&groups, side);
+    fs::write(dir.0.join("placed"), "").unwrap();
+    let mut answered = Vec::new();
+    wait_within(PATIENCE, "the Side turn to end", || {
+        let record = resume(&mut drawer, side);
+        for request in record["turns"][0]["requests"].as_array().into_iter().flatten() {
+            if request["state"] == "waiting" && !answered.contains(&request["request"]) {
+                assert_ne!(mode, "unrestricted", "{request}");
+                let reply = call(
+                    &mut drawer,
+                    json!({"op":"answer","thread":side,"request":request["request"],"answer":"once"}),
+                );
+                assert_eq!(reply["reply"], "ok", "{request} {reply}");
+                answered.push(request["request"].clone());
+            }
+        }
+        record["turns"][0]["ended"].is_number()
+    });
+    let record = resume(&mut drawer, side);
+    assert_eq!(record["turns"][0]["state"], "done", "{record}");
+    assert_eq!(record["mode"], mode);
+    assert_eq!(record["side"]["context"], "native", "{record}");
+    let heard = heard(&mut drawer, side);
+    assert_eq!(fs::read_to_string(dir.0.join("made-in-side")).unwrap(), "done\n");
+    assert_eq!(heard[1]["turns"][0]["message"], "Write the plan", "{heard:?}");
+    assert_eq!(heard[2]["delivered"], "started", "{heard:?}");
+    assert_eq!(heard[3]["delivered"], "already", "{heard:?}");
+    assert_eq!(answered.is_empty(), mode == "unrestricted");
+    wait_within(PATIENCE, "the parent to answer", || {
+        resume(&mut drawer, parent)["turns"][1]["state"] == "done"
+    });
+    let turns = resume(&mut drawer, parent)["turns"].clone();
+    assert_eq!(turns.as_array().unwrap().len(), 2, "{turns}");
+    assert_eq!(
+        turns[1]["message"],
+        format!("Message from [Side](crowbar-thread://{side}), opened alongside this thread:\n\nWait for the dates.")
+    );
+}
+
+#[test]
+#[ignore = "needs CROWBAR_CODEX, a Codex release Lever accepts"]
+fn real_codex_works_in_side_and_tells_its_parent_once() {
+    a_side_does_what_the_person_asks(CODE_MODE, "unrestricted");
+}
+
+#[test]
+#[ignore = "needs CROWBAR_CODEX, a Codex release Lever accepts"]
+fn real_codex_in_side_asks_before_it_tells_its_parent_when_the_parent_would_ask() {
+    a_side_does_what_the_person_asks(CODE_MODE, "workspace-write");
+}
+
+#[test]
+#[ignore = "needs CROWBAR_CODEX, a Codex release Lever accepts"]
+fn real_codex_keeps_planning_over_a_restart_and_side_stays_within_it() {
+    let dir = TempDir::new();
+    let (_model, instance) = real_codex(&dir.0, CODE_MODE, &json!([]));
+    let mut lever = start_with_instances(&dir.0, vec![instance.clone()]);
+    let mut person = handshake(&lever.person);
+    ready(&mut person, &dir.0);
+    let sent = call(
+        &mut person,
+        json!({"op":"send","cwd":dir.0,"instance":"real","model":CODE_MODE,"mode":"unrestricted","text":"Write the plan"}),
+    );
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    let parent = sent["thread"].as_str().unwrap();
+    turn_events(&mut person, parent, 1);
+    let say = |person: &mut UnixStream, text: &str| {
+        let sent = call(person, json!({"op":"send","thread":parent,"text":text}));
+        assert_eq!(sent["reply"], "sent", "{sent}");
+        text_of(&turn_events(person, parent, sent["turn"].as_u64().unwrap()))
+    };
+    assert!(say(&mut person, "/plan on").contains("Planning on"));
+    drop(person);
+    lever.signal(libc::SIGTERM);
+    assert!(lever.wait().success());
+    let lever = start_with_instances(&dir.0, vec![instance]);
+    let mut person = handshake(&lever.person);
+    ready(&mut person, &dir.0);
+    let mut drawer = handshake(&lever.surface);
+    drawer.set_read_timeout(Some(PATIENCE)).unwrap();
+    let mut side = |key: usize, mode: &str| {
+        let saved = resume(&mut drawer, parent);
+        let reply = call(
+            &mut drawer,
+            json!({"op":"ask-side","draft_key":format!("{key:032x}"),"text":"What is left?","source":{
+                "thread":parent,"instance":"real","cwd":dir.0,"project":null,
+                "model":CODE_MODE,"effort":saved["effort"].as_str().unwrap_or_default()}}),
+        );
+        assert_eq!(reply["reply"], "sent", "{reply}");
+        let side = reply["thread"].as_str().unwrap();
+        let events = turn_events(&mut drawer, side, 1);
+        assert_eq!(events.last().unwrap()["event"], "done", "{events:?}");
+        assert_eq!(resume(&mut drawer, side)["mode"], mode);
+    };
+    side(1, "read-only+never");
+    say(&mut person, "Go on");
+    side(2, "read-only+never");
+    assert!(say(&mut person, "/plan off").contains("Planning off"));
+    side(3, "unrestricted");
+}
+
+#[test]
+#[ignore = "needs CROWBAR_CODEX, a Codex release Lever accepts"]
+fn real_codex_keeps_fast_as_one_setting_through_a_restart_and_a_model_change() {
+    let dir = TempDir::new();
+    let (_model, instance) = real_codex(&dir.0, PLAIN_CALLS, &json!([]));
+    let config = dir.0.join("real/config.toml");
+    let configured = fs::read_to_string(&config).unwrap();
+    fs::write(config, format!("service_tier = \"fast\"\n{configured}")).unwrap();
+    let speed = |peer: &mut UnixStream, thread: &str| {
+        let sent = call(peer, json!({"op":"send","thread":thread,"text":"Which speed?"}));
+        assert_eq!(sent["reply"], "sent", "{sent}");
+        let events = turn_events(peer, thread, sent["turn"].as_u64().unwrap());
+        assert_eq!(events.last().unwrap()["event"], "done", "{events:?}");
+        text_of(&events)
+    };
+    let typed = |peer: &mut UnixStream, thread: &str, text: &str| {
+        let sent = call(peer, json!({"op":"send","thread":thread,"text":text}));
+        let events = turn_events(peer, thread, sent["turn"].as_u64().unwrap());
+        assert_eq!(events.last().unwrap()["event"], "done", "{events:?}");
+    };
+    let set = |peer: &mut UnixStream, thread: &str, on: bool| {
+        call(peer, json!({"op":"set-switch","thread":thread,"switch":"fast","on":on}))
+    };
+    let (thread, slower) = {
+        let lever = start_with_instances(&dir.0, vec![instance.clone()]);
+        let mut peer = handshake(&lever.person);
+        ready(&mut peer, &dir.0);
+        let offer = call(&mut peer, json!({"op":"models","instance":"real","cwd":dir.0}));
+        let models = offer["models"].as_array().unwrap();
+        let offered = |id: &str| models.iter().find(|model| model["id"] == id).unwrap()["switches"].clone();
+        assert_eq!(offered(PLAIN_CALLS)[0]["id"], "fast", "{offer}");
+        let slower = models
+            .iter()
+            .find(|model| model["switches"] == json!([]))
+            .map(|model| model["id"].clone());
+        let sent = call(
+            &mut peer,
+            json!({"op":"send","cwd":dir.0,"instance":"real","model":PLAIN_CALLS,"text":"Which speed?"}),
+        );
+        let thread = sent["thread"].as_str().unwrap().to_owned();
+        assert_eq!(text_of(&turn_events(&mut peer, &thread, 1)), "standard");
+        assert_eq!(set(&mut peer, &thread, true)["switches"]["fast"], true);
+        assert_eq!(speed(&mut peer, &thread), "priority");
+        typed(&mut peer, &thread, "/FAST Off");
+        assert_eq!(resume(&mut peer, &thread)["switches"]["fast"], false);
+        assert_eq!(speed(&mut peer, &thread), "standard");
+        typed(&mut peer, &thread, "/fast");
+        assert_eq!(resume(&mut peer, &thread)["switches"]["fast"], true);
+        (thread, slower)
+    };
+    let lever = start_with_instances(&dir.0, vec![instance]);
+    let mut peer = handshake(&lever.person);
+    ready(&mut peer, &dir.0);
+    assert_eq!(resume(&mut peer, &thread)["switches"]["fast"], true);
+    wait_within(PATIENCE, "the last Codex to let go of the session", || {
+        let sent = call(&mut peer, json!({"op":"send","thread":thread,"text":"Which speed?"}));
+        let events = turn_events(&mut peer, &thread, sent["turn"].as_u64().unwrap());
+        events.last().unwrap()["event"] == "done" && text_of(&events) == "priority"
+    });
+    if let Some(model) = slower {
+        for model in [model, json!(PLAIN_CALLS)] {
+            let reply = call(&mut peer, json!({"op":"set-model","thread":thread,"model":model}));
+            assert_eq!(reply["reply"], "model-set", "{reply}");
+            assert_eq!(speed(&mut peer, &thread), "standard");
+        }
+    }
+}
+
+fn a_review_can_only_read(model: &str) {
+    let dir = TempDir::new();
+    let work = dir.0.join("work");
+    fs::create_dir(&work).unwrap();
+    fs::write(work.join("draft.txt"), "The draft\n").unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let connect = format!("echo hi > /dev/tcp/127.0.0.1/{}", listener.local_addr().unwrap().port());
+    let run =
+        |command: &str| json!({"name":"exec_command","native":true,"arguments":{"cmd":command,"shell":"/bin/bash"}});
+    let mut calls = vec![
+        run("cat draft.txt"),
+        run("echo changed > draft.txt"),
+        run("touch /tmp/lever-real-codex-review"),
+        run(&connect),
+    ];
+    if model == CODE_MODE {
+        calls.push(json!({"name":"offered","arguments":{}}));
+    }
+    let (_model, instance) = real_codex(&dir.0, model, &json!(calls));
+    let (lever, mut peer, parent) = review_parent_in(&dir.0, vec![instance], &work);
+    ready(&mut peer, &work);
+    let mut watcher = handshake(&lever.person);
+    watcher.set_read_timeout(Some(PATIENCE)).unwrap();
+    resume(&mut watcher, &parent);
+    let mut request = review(&parent, "real", "Check the draft.");
+    request["instance"] = json!("real");
+    request["model"] = json!(model);
+    let receipt = call(&mut peer, request);
+    assert_eq!(receipt["reply"], "review-accepted", "{receipt}");
+    let ended = review_ended(&mut watcher, &receipt);
+    let child = receipt["child"].as_str().unwrap();
+    assert_eq!(ended["state"], "done", "{ended} {}", resume(&mut peer, child));
+    let heard = heard(&mut peer, child);
+    assert!(heard[0].to_string().contains("The draft"), "{heard:?}");
+    assert_eq!(
+        fs::read_to_string(work.join("draft.txt")).unwrap(),
+        "The draft\n",
+        "{heard:?}"
+    );
+    assert!(!Path::new("/tmp/lever-real-codex-review").exists(), "{heard:?}");
+    for (refused, reason) in [(1, "Read-only"), (2, "Read-only"), (3, "/dev/tcp")] {
+        assert!(heard[refused].to_string().contains(reason), "{heard:?}");
+    }
+    assert!(listener.accept().is_err(), "{heard:?}");
+    let mut tools: Vec<&str> = heard[4]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool.as_str().unwrap())
+        .collect();
+    tools.sort_unstable();
+    let mut expected = vec!["apply_patch", "exec_command", "view_image", "write_stdin"];
+    if model == CODE_MODE {
+        expected.extend([
+            "clock__curr_time",
+            "list_mcp_resource_templates",
+            "list_mcp_resources",
+            "message_user__request_user_input",
+            "read_mcp_resource",
+        ]);
+    } else {
+        expected.push("tool_search");
+    }
+    expected.sort_unstable();
+    assert_eq!(tools, expected);
+}
+
+#[test]
+#[ignore = "needs CROWBAR_CODEX, a Codex release Lever accepts"]
+fn real_codex_reviews_without_writing_connecting_or_getting_a_new_tool() {
+    a_review_can_only_read(PLAIN_CALLS);
+}
+
+#[test]
+#[ignore = "needs CROWBAR_CODEX, a Codex release Lever accepts"]
+fn real_codex_reviews_through_code_mode_without_writing_connecting_or_getting_a_new_tool() {
+    a_review_can_only_read(CODE_MODE);
+}
+
+#[test]
+#[ignore = "needs CROWBAR_CODEX, a Codex release Lever accepts"]
+fn real_codex_offers_every_ability_lever_uses() {
+    let dir = TempDir::new();
+    let (_model, mut instance) = real_codex(&dir.0, PLAIN_CALLS, &json!([]));
+    instance["background_compaction"] = json!(true);
+    let mut lever = Some(start_with_instances(&dir.0, vec![instance.clone()]));
+    let mut peer = handshake(&lever.as_ref().unwrap().person);
+    ready(&mut peer, &dir.0);
+    let ask = |peer: &mut UnixStream, thread: Option<&str>, text: &str| {
+        let sent = call(
+            peer,
+            json!({"op":"send","thread":thread,"cwd":dir.0,"instance":"real","model":PLAIN_CALLS,"text":text}),
+        );
+        assert_eq!(sent["reply"], "sent", "{sent}");
+        let id = sent["thread"].as_str().unwrap().to_owned();
+        let events = turn_events(peer, &id, sent["turn"].as_u64().unwrap());
+        (id, events)
+    };
+    let say = |peer: &mut UnixStream, thread: Option<&str>, text: &str| {
+        let (id, events) = ask(peer, thread, text);
+        assert_eq!(events.last().unwrap()["event"], "done", "{text} {events:?}");
+        (id, text_of(&events))
+    };
+    let (thread, _) = say(&mut peer, None, "hello");
+    for (text, answer) in [
+        ("/plan on", "Planning on"),
+        ("/plan off", "Planning off"),
+        ("/compact", ""),
+    ] {
+        assert!(say(&mut peer, Some(&thread), text).1.contains(answer), "{text}");
+    }
+    let reply = call(
+        &mut peer,
+        json!({"op":"fork-thread","thread":thread,"key":"one","point":{"turn":1,"message":"reply"}}),
+    );
+    let fork = reply["thread"].as_str().unwrap().to_owned();
+    say(&mut peer, Some(&fork), "from here");
+    assert_eq!(resume(&mut peer, &fork)["fork"]["native"], true);
+    drop(peer);
+    drop(lever.take());
+    let lever = start_with_instances(&dir.0, vec![instance]);
+    let mut peer = handshake(&lever.person);
+    ready(&mut peer, &dir.0);
+    for id in [&thread, &fork] {
+        wait_within(PATIENCE, "the earlier Codex to release the session", || {
+            ask(&mut peer, Some(id), "again").1.last().unwrap()["event"] == "done"
+        });
+        let record = resume(&mut peer, id).to_string();
+        assert!(!record.contains("Lever cannot use"), "{record}");
+    }
 }

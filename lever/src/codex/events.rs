@@ -72,7 +72,7 @@ impl Codex {
                 self.protocol.models.clear();
             }
             if let Some(sid) = self.protocol.fork_candidate.take() {
-                self.request_fork_discard(sid, message, false);
+                self.request_fork_discard(sid, message, AfterDiscard::Fail);
             } else {
                 self.protocol.fail(&message);
             }
@@ -126,6 +126,10 @@ impl Codex {
             return Ok(());
         }
         match task {
+            Pending::Suggestion(..) if error.as_ref().is_some_and(unsupported) => {
+                self.protocol.lose(Ability::Suggestions);
+                return Ok(());
+            }
             Pending::Suggestion(turn, expected) => {
                 if error.is_none()
                     && result["sourceTurnId"] == expected
@@ -145,6 +149,13 @@ impl Codex {
                     None if result["turnId"].as_str() == Some(expected.as_str()) => {
                         Event::SteerAnswered { steer, taken: Ok(()) }
                     }
+                    Some(err) if unsupported(&err) => {
+                        self.protocol.lose(Ability::Steering);
+                        Event::SteerAnswered {
+                            steer,
+                            taken: Err(Ability::Steering.missing()),
+                        }
+                    }
                     Some(err)
                         if result.is_null()
                             && matches!(err["code"].as_i64(), Some(-32602..=-32600))
@@ -163,6 +174,20 @@ impl Codex {
             Pending::Extra(method) => {
                 if error.is_none() {
                     self.observe(method, &result);
+                } else if error.as_ref().is_some_and(unsupported)
+                    && let Some(ability) = Ability::of(method)
+                {
+                    self.protocol.lose(ability);
+                }
+                return Ok(());
+            }
+            Pending::Compaction => {
+                let missing = match &error {
+                    Some(error) => unsupported(error),
+                    None => review::feature_missing(&result, "async_compaction"),
+                };
+                if missing {
+                    self.protocol.lose(Ability::BackgroundCompaction);
                 }
                 return Ok(());
             }
@@ -173,12 +198,38 @@ impl Codex {
             _ => {}
         }
         if let Some(error) = error {
-            if matches!(task, Pending::ForkScope | Pending::ForkTurns)
+            let without_fork = matches!(task, Pending::ForkScope | Pending::ForkTurns)
                 || matches!(task, Pending::Open)
                     && self.protocol.fork.is_some()
-                    && matches!(error["code"].as_i64(), Some(-32602..=-32601))
-            {
+                    && (unsupported(&error) || matches!(error["code"].as_i64(), Some(-32602..=-32601)));
+            if without_fork {
+                if unsupported(&error) {
+                    self.protocol.lose(Ability::Forks);
+                }
                 return self.open(None);
+            }
+            if matches!(task, Pending::ForkGoal(_))
+                && unsupported(&error)
+                && let Some(sid) = self.protocol.fork_candidate.take()
+            {
+                self.protocol.lose(Ability::Forks);
+                self.request_fork_discard(sid, "Lever could not start this thread from the fork. Send the message again to continue with its history.".into(), AfterDiscard::Reopen);
+                return Ok(());
+            }
+            if unsupported(&error) {
+                let ability = match task {
+                    Pending::Settings(_, extras::SettingsChange::Planning(_)) => Ability::Planning,
+                    Pending::Settings(_, extras::SettingsChange::Fast(_)) => Ability::Fast,
+                    Pending::Compact(_) => Ability::Compaction,
+                    Pending::History | Pending::Scope => Ability::SavedSessions,
+                    Pending::Features(_) | Pending::ReviewFeatures(_) | Pending::ReviewTools(_) => {
+                        Ability::ReadOnlyChecks
+                    }
+                    Pending::Requirements(_) if self.protocol.review.is_some() => Ability::ReadOnlyChecks,
+                    _ => Ability::Requests,
+                };
+                self.protocol.lose(ability);
+                return Err(ability.missing());
             }
             let msg = error["message"].as_str().unwrap_or_default();
             if matches!(task, Pending::Open) && msg.contains("already has an active writer") {
@@ -245,15 +296,25 @@ impl Codex {
                 if let Some(review) = &mut p.review {
                     review.configure(&result["config"])?;
                 }
-                let access = Access::read(&result)?.for_cwd(&p.cwd);
-                self.call(
-                    "configRequirements/read",
-                    json!({}),
-                    Pending::Requirements(Box::new(access)),
-                );
+                let access = Box::new(Access::read(&result)?.for_cwd(&p.cwd));
+                if p.review.is_some() {
+                    self.call(
+                        "experimentalFeature/list",
+                        json!({"limit":1000}),
+                        Pending::Features(access),
+                    );
+                } else {
+                    self.requirements(access);
+                }
                 if matches!(self.protocol.work, Some(Work::Probe(_) | Work::Open { .. })) {
                     self.extras();
                 }
+            }
+            Pending::Features(access) => {
+                if let Some(review) = &mut self.protocol.review {
+                    review.turn_off(&result)?;
+                }
+                self.requirements(access);
             }
             Pending::Requirements(access) => {
                 self.checked_access(*access, &result)?;
@@ -321,6 +382,14 @@ impl Codex {
             }
             Pending::Settings(_, change) => {
                 let text = self.protocol.extras.applied(change);
+                self.protocol.note_planning();
+                if matches!(change, SettingsChange::Fast(_)) {
+                    self.protocol.events.push(Event::SwitchesChanged {
+                        thread_id: self.protocol.thread.clone(),
+                        typed: true,
+                        note: None,
+                    });
+                }
                 self.finish_control(text);
             }
             Pending::Open => {
@@ -335,6 +404,11 @@ impl Codex {
                 } else {
                     self.verify_opened(result)?;
                 }
+            }
+            Pending::ReviewFeatures(opened) => {
+                let review = self.protocol.review.as_ref().ok_or("The read-only session ended.")?;
+                review.check_features(&result)?;
+                self.list_review_tools(opened);
             }
             Pending::ReviewTools(opened) => {
                 let review = self.protocol.review.as_ref().ok_or("The read-only session ended.")?;
@@ -351,6 +425,7 @@ impl Codex {
             Pending::Compact(_)
             | Pending::Suggestion(..)
             | Pending::Extra(_)
+            | Pending::Compaction
             | Pending::Steer(..)
             | Pending::Interrupt
             | Pending::Unsubscribe
@@ -367,12 +442,21 @@ impl Codex {
             if self.protocol.loading.as_deref().is_some_and(|old| old != sid) {
                 return Err("Codex resumed a different read-only session.".into());
             }
+            let params = json!({"threadId":sid,"limit":1000});
             self.protocol.loading = Some(sid.into());
-            self.list_review_tools(Box::new(result));
+            self.call(
+                "experimentalFeature/list",
+                params,
+                Pending::ReviewFeatures(Box::new(result)),
+            );
             Ok(())
         } else {
             self.ready(&result)
         }
+    }
+
+    fn requirements(&mut self, access: Box<Access>) {
+        self.call("configRequirements/read", json!({}), Pending::Requirements(access));
     }
 
     fn list_review_tools(&mut self, opened: Box<Value>) {
@@ -420,7 +504,10 @@ impl Codex {
             p.withdraw(Some(&params["requestId"]));
             return;
         }
-        if p.discarding_fork.is_some() {
+        if p.discarding_fork
+            .as_ref()
+            .is_some_and(|discard| p.review.is_none() || discard.after != AfterDiscard::Reopen)
+        {
             return;
         }
         let checking_review = p.review.is_some() && matches!(p.work, Some(Work::Open { .. }));
@@ -467,7 +554,7 @@ impl Codex {
         if method == "thread/settings/updated" {
             if let Some(review) = &p.review {
                 let settings = &params["threadSettings"];
-                if !review.matches(settings["model"].as_str(), settings["reasoningEffort"].as_str()) {
+                if !review.matches(settings["model"].as_str(), settings["effort"].as_str()) {
                     self.stop_for_access("Codex changed the read-only session’s Model or effort.");
                     return;
                 }
@@ -945,6 +1032,7 @@ impl Codex {
         }
         let thread = (!p.thread.is_empty()).then_some(p.thread.as_str());
         p.events.extend(p.extras.observe(method, result, thread));
+        p.note_planning();
     }
 
     fn extras(&mut self) {
@@ -1094,12 +1182,18 @@ impl Codex {
 
     pub(super) fn push_exited(&mut self) {
         self.protocol.exited = true;
+        if self.protocol.review.is_some() && !self.protocol.initialized {
+            self.protocol.initialized = true;
+            self.protocol.events.push(Event::InitializeFailed {
+                message: crate::harness::review_failure::STOPPED.into(),
+            });
+        }
         if !matches!(self.protocol.events.last(), Some(Event::Exited)) {
             self.protocol.events.push(Event::Exited);
         }
     }
 
-    fn request_fork_discard(&mut self, sid: String, message: String, stop_for_access: bool) {
+    fn request_fork_discard(&mut self, sid: String, message: String, after: AfterDiscard) {
         let p = &mut self.protocol;
         p.fork = None;
         p.forked = false;
@@ -1111,7 +1205,7 @@ impl Codex {
                 session_id: sid.clone(),
             },
             message,
-            stop_for_access,
+            after,
             deadline: Instant::now() + FORK_ARCHIVE_TIMEOUT,
         });
         p.events.push(Event::CheckForkDiscard {
@@ -1134,13 +1228,14 @@ impl Codex {
                         | Pending::ForkScope
                         | Pending::ForkTurns
                         | Pending::ForkGoal(_)
+                        | Pending::ReviewFeatures(_)
                         | Pending::ReviewTools(_)
                 )
         });
         p.discarding_fork = Some(ForkDiscard {
             phase: DiscardPhase::AwaitingForkReply { open_id },
             message,
-            stop_for_access: true,
+            after: AfterDiscard::StopForAccess,
             deadline: Instant::now() + FORK_ARCHIVE_TIMEOUT,
         });
     }
@@ -1154,7 +1249,7 @@ impl Codex {
             match discard.phase {
                 DiscardPhase::AwaitingApproval { session_id } => {
                     self.protocol.deferred_archive = Some(session_id);
-                    if discard.stop_for_access {
+                    if discard.after == AfterDiscard::StopForAccess {
                         self.stop_for_access(&discard.message);
                     } else {
                         self.protocol.fail(&discard.message);
@@ -1162,7 +1257,7 @@ impl Codex {
                     return;
                 }
                 DiscardPhase::Archiving { session_id, request_id } if self.protocol.fork_archive_unflushed => {
-                    if discard.stop_for_access {
+                    if discard.after == AfterDiscard::StopForAccess {
                         self.protocol.deferred_archive = Some(session_id);
                         self.stop_for_access(&discard.message);
                     } else {
@@ -1195,7 +1290,16 @@ impl Codex {
                 self.protocol.note(text);
             }
         }
-        if discard.stop_for_access {
+        if discard.after == AfterDiscard::Reopen
+            && matches!(
+                end,
+                DiscardEnd::Done | DiscardEnd::Refused | DiscardEnd::NoCandidate | DiscardEnd::Failed
+            )
+        {
+            if let Err(message) = self.open(None) {
+                self.protocol.fail(&message);
+            }
+        } else if discard.after == AfterDiscard::StopForAccess {
             self.stop_for_access(&discard.message);
         } else {
             self.protocol.fail(&discard.message);
@@ -1206,8 +1310,15 @@ impl Codex {
     }
 
     pub(super) fn stop_for_access(&mut self, message: &str) {
+        if let Some(discard) = &mut self.protocol.discarding_fork
+            && discard.after == AfterDiscard::Reopen
+        {
+            discard.after = AfterDiscard::StopForAccess;
+            discard.message = message.into();
+            return;
+        }
         if let Some(sid) = self.protocol.fork_candidate.take() {
-            self.request_fork_discard(sid, message.into(), true);
+            self.request_fork_discard(sid, message.into(), AfterDiscard::StopForAccess);
             return;
         }
         if self.protocol.fork.is_some()
@@ -1281,7 +1392,13 @@ impl Codex {
             current_model: p.model.clone(),
         };
         self.observe(method, result);
+        let compacts =
+            self.protocol.background_compaction == Some(true) && !self.unsaved && self.protocol.review.is_none();
         self.protocol.events.push(ready);
+        if compacts {
+            let params = json!({"threadId":self.protocol.session,"limit":1000});
+            self.call("experimentalFeature/list", params, Pending::Compaction);
+        }
         Ok(())
     }
 
@@ -1324,6 +1441,9 @@ impl Codex {
             return Ok(());
         }
         access.apply_turn(&mut params);
+        if p.review.is_some() || self.unsaved {
+            params["serviceTier"] = Value::Null;
+        }
         if let Some(review) = &p.review {
             if access.id() != crate::harness::REVIEW_ACCESS.id()
                 || !review.matches(p.model.as_deref(), params["effort"].as_str())
@@ -1357,6 +1477,18 @@ impl Codex {
         }
         self.call("turn/start", params, Pending::Turn(turn));
         Ok(())
+    }
+}
+
+/// Whether Codex refused a request because this version does not know it.
+/// Codex answers an unknown method or parameter as an invalid request.
+fn unsupported(error: &Value) -> bool {
+    match error["code"].as_i64() {
+        Some(-32601) => true,
+        Some(-32600) => error["message"]
+            .as_str()
+            .is_some_and(|m| m.starts_with("Invalid request: ")),
+        _ => false,
     }
 }
 

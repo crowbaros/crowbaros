@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 pub(crate) use crate::launcher_client::git::{CloneJob, ClonePlan};
-use crowbar_protocol::lever::{DirectoryIdentity, ProjectSummary, RequestLink, TaskParent, TaskSummary, TurnOrigin};
+use crowbar_protocol::lever::{
+    DirectoryIdentity, ProjectSummary, RequestLink, Switches, TaskParent, TaskSummary, TurnOrigin,
+};
 use serde::Serialize;
 use std::collections::BTreeMap;
 
@@ -48,6 +50,7 @@ pub(crate) struct ResumedThread {
     pub(crate) harness_name: Option<String>,
     pub(crate) model: Option<String>,
     pub(crate) effort: Option<String>,
+    pub(crate) switches: Switches,
     pub(crate) mode: Option<String>,
     pub(crate) working: bool,
     pub(crate) pending_move: Option<PendingMoveWire>,
@@ -350,6 +353,7 @@ pub(crate) enum AgentEvent {
         mode: Option<String>,
         model: Option<String>,
         effort: Option<Option<String>>,
+        switches: Option<Switches>,
         pending_move: Option<Option<PendingMoveWire>>,
     },
     ThreadMoved {
@@ -426,6 +430,10 @@ pub(crate) enum AgentEvent {
     EffortSet {
         thread: String,
         effort: Option<String>,
+    },
+    SwitchesSet {
+        thread: String,
+        switches: Switches,
     },
     ModeSet {
         thread: String,
@@ -661,6 +669,7 @@ pub(crate) enum AgentCommand {
         mode: Option<String>,
         model: Option<String>,
         effort: Option<String>,
+        switches: Option<Switches>,
         shares: Vec<SendShare>,
         images: Vec<SendImage>,
         documents: Vec<SendDocument>,
@@ -674,6 +683,11 @@ pub(crate) enum AgentCommand {
         thread: String,
         model: String,
         instance: Option<String>,
+    },
+    SetSwitch {
+        thread: String,
+        switch: String,
+        on: bool,
     },
     SetEffort {
         thread: String,

@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: MIT
 use crowbar_protocol::lever::{
-    HarnessInstanceStatus, InstanceState, ProjectStart, STARTING_MODES, StartDefaults, StartSource,
+    HarnessInstanceStatus, InstanceState, ProjectStart, STARTING_MODES, StartDefaults, StartSource, SwitchInfo,
+    Switches,
 };
 
 use super::super::types::{
     CommandInfo, EffortInfo, LastPick, Mark, ModeInfo, ModelInfo, NewThreadStart, Offer, TurnState,
 };
 use super::{AgentState, ModePick, SettingPick};
+use std::collections::BTreeMap;
 
 fn model_id_label(id: &str) -> String {
     let bare = id
@@ -27,6 +29,16 @@ fn model_id_label(id: &str) -> String {
         })
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+const UNLISTED_SWITCH: &str = "What it costs is not listed here. It stays on until you turn it off.";
+
+pub(crate) struct ShownSwitch<'a> {
+    pub(crate) id: &'a str,
+    pub(crate) name: &'a str,
+    pub(crate) description: &'a str,
+    pub(crate) on: bool,
+    pub(crate) listed: bool,
 }
 
 impl AgentState {
@@ -83,6 +95,11 @@ impl AgentState {
             model: self.new_thread_model(),
             effort: self.new_thread_effort(),
             mode: self.shown_mode(),
+            switches: self
+                .shown_switches()
+                .into_iter()
+                .map(|shown| (shown.id.to_owned(), shown.on))
+                .collect(),
         }
     }
 
@@ -92,6 +109,7 @@ impl AgentState {
             model: self.pending_model.clone(),
             effort: self.pending_effort.clone(),
             mode: self.pending_mode.clone(),
+            switches: self.new_thread.switches.clone(),
         }
     }
 
@@ -136,7 +154,7 @@ impl AgentState {
         };
     }
 
-    pub(crate) fn project_sources(&self) -> Option<[(&'static str, &'static str); 4]> {
+    pub(crate) fn project_sources(&self) -> Option<Vec<(&str, &'static str)>> {
         let start = self.project_defaults()?;
         let source = |explicit: &Option<String>, inherited: Option<StartSource>| {
             if explicit.is_some() {
@@ -157,7 +175,7 @@ impl AgentState {
         } else {
             Some(StartSource::Settings)
         };
-        Some([
+        let mut sources = vec![
             ("Harness", source(&self.pending_instance, Some(harness))),
             (
                 "Model",
@@ -168,7 +186,19 @@ impl AgentState {
                 source(&self.pending_effort, self.project_effort().map(|(_, s)| s)),
             ),
             ("Mode", source(&self.pending_mode, mode)),
-        ])
+        ];
+        let defaults = self
+            .active_instance()
+            .map_or_default(|id| start.switches(id, self.shown_model().as_deref()));
+        sources.extend(self.shown_switches().into_iter().filter_map(|shown| {
+            let source = if self.new_thread.switches.contains_key(shown.id) {
+                "This draft"
+            } else {
+                defaults.get(shown.id)?.1.label()
+            };
+            Some((shown.name, source))
+        }));
+        Some(sources)
     }
 
     pub(super) fn project_mode(&self) -> Option<&str> {
@@ -469,6 +499,7 @@ impl AgentState {
         }
         if switched || self.pending_model.as_deref() != Some(model) {
             self.pending_effort = None;
+            self.new_thread.switches.clear();
         }
         self.last_model = Some(model.to_string());
         self.pending_model = Some(model.to_string());
@@ -492,6 +523,7 @@ impl AgentState {
             None => {
                 if self.pending_model.as_deref() != Some(model) {
                     self.pending_effort = None;
+                    self.new_thread.switches.clear();
                 }
                 self.pending_model = Some(model.to_string());
                 SettingPick::Pending
@@ -524,15 +556,124 @@ impl AgentState {
         }
     }
 
+    pub(crate) fn pick_switch(&mut self, id: &str, on: bool) -> SettingPick {
+        if self.mode_locked() {
+            return SettingPick::Refused;
+        }
+        if let Some(thread) = &self.thread {
+            return SettingPick::SetThread {
+                thread: thread.clone(),
+                instance: None,
+                value: id.to_string(),
+            };
+        }
+        self.pending_model = self.shown_model();
+        self.new_thread.switches.insert(id.to_string(), on);
+        SettingPick::Pending
+    }
+
+    fn active_models(&self) -> Option<&[ModelInfo]> {
+        self.active_instance()
+            .map_or(Some(self.models.as_slice()), |id| self.offer_models(id))
+    }
+
+    fn offered_switches(&self) -> Option<&[SwitchInfo]> {
+        let model = self.shown_model()?;
+        self.active_models()?
+            .iter()
+            .find(|offered| offered.id == model)?
+            .switches
+            .as_deref()
+    }
+
+    fn unlisted_switch<'a>(&'a self, id: &'a str) -> ShownSwitch<'a> {
+        let models = self.active_models().unwrap_or_default();
+        let mut others = models.iter().flat_map(|model| model.switches.iter().flatten());
+        ShownSwitch {
+            id,
+            name: others.find(|other| other.id == id).map_or(id, SwitchInfo::label),
+            description: UNLISTED_SWITCH,
+            on: true,
+            listed: false,
+        }
+    }
+
+    pub(crate) fn shown_switches(&self) -> Vec<ShownSwitch<'_>> {
+        static NO_PROJECT: ProjectStart = ProjectStart {
+            instance: None,
+            model: None,
+            effort: None,
+            mode: None,
+            switches: Switches::new(),
+        };
+        let start = self.defaults_for(self.draft_project().map_or(&NO_PROJECT, |project| &project.start));
+        let defaults = self
+            .active_instance()
+            .filter(|_| self.thread.is_none())
+            .map_or_default(|id| start.switches(id, self.shown_model().as_deref()));
+        let mut chosen: BTreeMap<&str, bool> = defaults.into_iter().map(|(id, (on, _))| (id, on)).collect();
+        let own = if self.thread.is_some() {
+            &self.thread_instance.switches
+        } else {
+            &self.new_thread.switches
+        };
+        chosen.extend(own.iter().map(|(id, on)| (id.as_str(), *on)));
+        let offered = self.offered_switches();
+        let mut shown: Vec<_> = offered
+            .unwrap_or_default()
+            .iter()
+            .map(|offered| ShownSwitch {
+                id: &offered.id,
+                name: offered.label(),
+                description: &offered.description,
+                on: chosen.remove(offered.id.as_str()).unwrap_or_default(),
+                listed: true,
+            })
+            .collect();
+        if self.thread.is_some() || offered.is_none() {
+            let unlisted = chosen.into_iter().filter(|(_, on)| *on);
+            shown.extend(unlisted.map(|(id, _)| self.unlisted_switch(id)));
+        }
+        shown
+    }
+
+    pub(crate) fn switches_on(&self) -> impl Iterator<Item = &str> {
+        self.shown_switches()
+            .into_iter()
+            .filter(|shown| shown.on)
+            .map(|shown| shown.name)
+    }
+
+    pub(crate) fn switches_to_send(&self) -> Switches {
+        let offered = self.offered_switches();
+        let mut switches = self.new_thread.switches.clone();
+        switches.retain(|id, _| offered.is_none_or(|offered| offered.iter().any(|each| each.id == *id)));
+        switches
+    }
+
     pub(crate) fn in_side(&self) -> bool {
         self.thread_instance.side.is_some() || self.thread_instance.side_draft.is_some()
+    }
+
+    pub(crate) fn beside_a_parent(&self) -> bool {
+        let place = &self.thread_instance;
+        place.side_draft.is_some() || place.side.as_ref().is_some_and(|side| !side.independent)
+    }
+
+    pub(crate) fn takes_text_only(&self) -> bool {
+        let place = &self.thread_instance;
+        place.side_draft.is_some() || place.side.as_ref().is_some_and(|side| side.read_only)
+    }
+
+    pub(crate) fn can_make_project(&self) -> bool {
+        !self.mode_locked() && !self.in_side()
     }
 
     pub(crate) fn thread_options_available(&self) -> bool {
         !self.loading
             && !self.thread_instance.awaiting_history
             && self.thread_instance.parent.is_none()
-            && !self.in_side()
+            && self.thread_instance.side_draft.is_none()
     }
 
     /// The thread's mode, Model, and effort cannot change now.
@@ -636,7 +777,10 @@ impl AgentState {
         let own = self.thread.as_ref().and(self.thread_instance.as_deref());
         self.instances
             .iter()
-            .filter(|inst| inst.config.enabled || own == Some(inst.config.id.as_str()))
+            .filter(|inst| {
+                let own = own == Some(inst.config.id.as_str());
+                own || inst.config.enabled && !self.beside_a_parent()
+            })
             .collect()
     }
 

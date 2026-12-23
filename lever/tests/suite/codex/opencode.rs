@@ -60,18 +60,13 @@ fn launch(peer: &mut UnixStream, parent: &str, key: &str) -> Value {
 }
 
 #[test]
-fn opencode_side_checks_the_parent_mode_before_giving_the_question_to_a_read_only_session() {
+fn opencode_side_works_in_its_parents_mode_in_a_session_of_its_own() {
     for mode in ["plan", "full-access"] {
         let dir = TempDir::new();
         fs::write(dir.0.join("case"), "side-parent").unwrap();
         let (lever, mut peer, _) = setup(&dir.0);
         crate::common::check_side_access(&lever, &mut peer, "work", MODEL, mode);
-        if mode == "plan" {
-            assert!(calls(&dir.0).is_empty());
-            assert!(!dir.0.join("pid").exists());
-        } else {
-            assert_eq!(calls(&dir.0).matches("session.create").count(), 1);
-        }
+        assert!(!calls(&dir.0).contains("restricted"));
     }
 }
 

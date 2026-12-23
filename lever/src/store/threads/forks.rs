@@ -303,7 +303,12 @@ impl Store {
         if let Some(receipt) = previous(&tx, request)? {
             return Ok(receipt);
         }
-        if self.agent_history_access(&request.thread, &request.thread)?.is_none() {
+        if self.agent_history_access(&request.thread, &request.thread)?.is_none()
+            || self
+                .side_link(&request.thread)
+                .map_err(ProjectError::Storage)?
+                .is_some_and(|side| !side.independent)
+        {
             return Err(invalid("Choose an available, independent thread."));
         }
         let point = resolve(&tx, request)?;
@@ -318,9 +323,9 @@ impl Store {
         let thread = format!("t-{}", sys::random_hex(6));
         tx.execute(
             "INSERT INTO threads(id,title,cwd,project_id,project_state,harness_instance,harness_name,
-                 mode,model,effort,created_at,updated_at,needs_handoff,handoff_kind)
+                 mode,model,effort,switches,created_at,updated_at,needs_handoff,handoff_kind)
              SELECT ?1,'Fork · ' || substr(title,1,100),coalesce(?4,cwd),project_id,'chosen',harness_instance,harness_name,
-                 mode,model,effort,?2,?2,1,'fork' FROM threads WHERE id=?3",
+                 mode,model,effort,switches,?2,?2,1,'fork' FROM threads WHERE id=?3",
             params![thread, now, request.thread, copy.as_ref().map(|c| &c.source.path)],
         )?;
         inherit(&tx, &thread, &origin)?;

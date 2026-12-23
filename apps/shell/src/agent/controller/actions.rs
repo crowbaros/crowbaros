@@ -784,7 +784,7 @@ impl AgentController {
                             choices: thread.project_choices.clone(),
                         }
                     }
-                    ThreadAction::AskMakeProject if !self.state.mode_locked() && !self.state.list_view() => {
+                    ThreadAction::AskMakeProject if self.state.can_make_project() && !self.state.list_view() => {
                         let Some(thread) = self.state.thread() else {
                             return false;
                         };
@@ -1555,12 +1555,18 @@ impl AgentController {
         } else {
             Default::default()
         };
+        let switches = if self.state.thread().is_none() {
+            self.state.switches_to_send()
+        } else {
+            Default::default()
+        };
         let request = Box::new(crowbar_protocol::lever::LaunchThread {
             project: project.as_ref().map(|p| p.id.clone()),
             plain_talk: project.is_none(),
             instance: choices.instance,
             model: choices.model,
             effort: choices.effort,
+            switches: Some(switches),
             mode: choices.mode,
             message: message.as_deref().map(str::to_owned),
             request_id: Some(key),
@@ -1648,6 +1654,7 @@ impl AgentController {
                 blank.model.as_deref(),
                 blank.mode,
                 blank.effort,
+                blank.switches,
             );
         }
         self.set_composer_text(launcher_prompt.unwrap_or_default(), effects);

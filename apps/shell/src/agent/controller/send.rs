@@ -180,6 +180,26 @@ impl AgentController {
                 }
                 self.composer.refresh_active_unsent_meta(&self.state);
             }
+            Run::PickSwitch { id, on } => {
+                let pick = self.state.pick_switch(&id, on);
+                if pick == SettingPick::Refused {
+                    return self.refuse(
+                        "The Agent is working on this thread. /stop ends the turn.".into(),
+                        effects,
+                    );
+                }
+                self.state.clear_error();
+                if self.state.configured()
+                    && let SettingPick::SetThread { thread, value, .. } = pick
+                {
+                    effects.push(AgentEffect::SendLeverCommand(AgentCommand::SetSwitch {
+                        thread,
+                        switch: value,
+                        on,
+                    }));
+                }
+                self.composer.refresh_active_unsent_meta(&self.state);
+            }
             Run::PickMode(mode) => {
                 let pick = self.state.pick_mode(&mode);
                 if pick == ModePick::Refused {
@@ -425,15 +445,21 @@ impl AgentController {
         {
             return self.refuse(reason.into(), effects);
         }
-        if self.state.in_side() {
-            if staged_delegate.is_some() {
-                return self.refuse("Side cannot delegate a task.".into(), effects);
-            }
+        if self.state.beside_a_parent() && staged_delegate.is_some() {
+            return self.refuse(
+                "Side can’t delegate a task. Ask for it in the parent thread.".into(),
+                effects,
+            );
+        }
+        if self.state.takes_text_only() {
             if !staged_images.is_empty()
                 || !staged_documents.is_empty()
                 || staged_quotes.iter().any(|q| !q.images.is_empty())
             {
-                return self.refuse("Send text and text quotes only to Side.".into(), effects);
+                return self.refuse(
+                    "Send this Side text and text quotes only. You can attach files once it has replied.".into(),
+                    effects,
+                );
             }
             if !self.state.can_send() || !self.state.configured() {
                 return;
@@ -468,6 +494,7 @@ impl AgentController {
                     mode: None,
                     model: None,
                     effort: None,
+                    switches: Default::default(),
                     shares: Vec::new(),
                     images: Vec::new(),
                     documents: Vec::new(),
@@ -597,6 +624,7 @@ impl AgentController {
         } else {
             (None, None, None)
         };
+        let switches = thread.is_none().then(|| self.state.switches_to_send());
         let images = collect_send_images(&staged_quotes, &staged_images);
         let documents = collect_send_documents(&staged_documents);
         let key = self.composer.active_key(&self.state);
@@ -647,6 +675,7 @@ impl AgentController {
                 mode,
                 model,
                 effort,
+                switches,
                 shares,
                 images,
                 documents,

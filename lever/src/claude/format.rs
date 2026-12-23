@@ -156,6 +156,7 @@ pub(crate) fn parse_initialize_catalog(init: &Value) -> ModelCatalog {
     ModelCatalog {
         supported: true,
         efforts,
+        switches: HashMap::new(),
         models,
         default_model,
         modes: CLAUDE_MODES.iter().map(|m| (*m).to_string()).collect(),

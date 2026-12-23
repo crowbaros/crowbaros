@@ -21,7 +21,8 @@ crowbar-agent notes PROJECT add KIND [--source S] TEXT
 crowbar-agent notes PROJECT edit NOTE --expect REV [--kind KIND] [--source S|--no-source] [TEXT]
 crowbar-agent notes PROJECT forget NOTE --expect REV
 crowbar-agent launch PROJECT|--no-project [--harness ID] [--model M]
-              [--effort E] [--mode MODE] [--title TITLE] [--key KEY] [MESSAGE]
+              [--effort E] [--switch NAME=on|off]... [--mode MODE]
+              [--title TITLE] [--key KEY] [MESSAGE]
 crowbar-agent --archive ID             # hide a thread, retaining its record
 crowbar-agent --delete ID              # delete a stopped thread and its session
 crowbar-agent --resume ID [--harness H]
@@ -32,6 +33,8 @@ crowbar-agent --resume ID [--harness H] --model M
                                        # set a thread's Model, or move it to harness H
 crowbar-agent --model M "<request>"    # start a thread with Model M
 crowbar-agent --resume ID --effort E   # set a thread's effort
+crowbar-agent --resume ID --switch NAME=on|off
+                                       # turn a switch of a thread's Model on or off
 crowbar-agent --resume ID --mode MODE  # set a thread's mode
 crowbar-agent --mode MODE "<request>"  # start a thread in a mode
 crowbar-agent --resume ID --answer R A # answer a thread's request R with A
@@ -63,6 +66,8 @@ crowbar-agent research THREAD TURN --harness ID --model MODEL --effort LEVEL
 crowbar-agent desktop THREAD TURN --harness ID --model MODEL --effort LEVEL
               [--key KEY] [--done-when TEXT] [--stop-when TEXT] BRIEF
 crowbar-agent efforts [--harness ID] M # list the effort levels of Model M
+crowbar-agent switches [--harness ID] M
+                                       # list the switches of Model M and what they cost
 crowbar-agent commands [--harness ID]  # list the commands and skills an instance offers
 crowbar-agent commands --resume ID     # list this thread’s controls and reported usage
 crowbar-agent waits                    # list what the threads wait on
@@ -70,7 +75,8 @@ crowbar-agent end-wait W               # end wait W
 crowbar-agent free-models [--harness ID] [on|off]
                                        # show or switch OpenCode's free hosted Models
 crowbar-agent default-mode [MODE]      # show or set the mode new threads start in
-crowbar-agent default-start [--harness ID] [--model M] [--effort E] [--mode MODE] [--clear]
+crowbar-agent default-start [--harness ID] [--model M] [--effort E]
+              [--switch NAME=on|off]... [--mode MODE] [--clear]
                                        # show or set how new threads start
 crowbar-agent login [--harness ID]       # sign in to a harness instance in the terminal
 crowbar-agent status                   # Lever's status, what works, and what waits
@@ -295,6 +301,11 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   it can take `--harness ID`. `--resume ID --effort E` sets a thread's effort
   from its next turn. For a new thread, Lever uses a compatible starting
   choice or the Model's own default.
+- **Switches.** `crowbar-agent switches M` lists what a Model has to turn on
+  or off apart from its effort, such as `fast`, with what each costs.
+  `--resume ID --switch NAME=on` sets one for a thread from its next turn.
+  Starting a thread, or opening one with `--resume ID`, names those that are
+  on. `crowbar-agent launch` names them in its summary.
 - **Commands and skills.** `crowbar-agent commands --resume ID` lists the
   commands a thread offers. The list shows tokens used and remaining
   beside `/context` or `/compact` when the harness reports them.
@@ -307,9 +318,11 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   Codex offers. `/context` shows the last reported token use in this thread.
   `/limits` shows account usage and reset times when available. `/compact`
   asks Codex to summarize its context and keeps Lever’s record intact.
-  `/plan on` and `/plan off` switch planning independently of access. The
-  thread follows the configured speed until you send `/fast on` or
-  `/fast off` for a Model that supports Fast. Fast can use more credits.
+  `/plan on` and `/plan off` switch planning independently of access.
+  `/fast on` and `/fast off` set the same switch as `--switch fast=on` and
+  `fast=off`, for a Model that supports Fast. It is off until you turn it on,
+  even when the Codex settings ask for a fast speed. Fast can use more
+  credits.
 - **Waits.** `crowbar-agent waits` lists every wait that outlasts its turn,
   each with its ID, its thread, what it waits on, and how it stands: held,
   came, when a schedule next comes, or once. `crowbar-agent end-wait W` ends

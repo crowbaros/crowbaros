@@ -462,7 +462,12 @@ fn resume_for_links(lab: &Lab, turns: Value) -> (Running, UnixStream) {
     assert_eq!(read_framed(&mut stream), json!({"version":1}));
     write_framed(&mut stream, &json!({"version":1}));
     assert_eq!(read_framed(&mut stream), json!({"op":"resume","thread":"t-1"}));
-    write_framed(&mut stream, &json!({"reply":"resumed","thread":"t-1","turns":turns}));
+    let switches = json!({"deep":false,"fast":true,"ultracode":true});
+    write_framed(
+        &mut stream,
+        &json!({"reply":"resumed","thread":"t-1","switches":switches,"turns":turns}),
+    );
+    client.wait_for_err("Switched on: fast, ultracode\n");
     (client, stream)
 }
 
@@ -1360,6 +1365,7 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
     let reply_default_mode = find_reply("default-mode");
     let reply_efforts = find_reply("efforts");
     let reply_effort_set = find_reply("effort-set");
+    let reply_switches_set = find_reply("switches-set");
     let reply_commands = find_reply("commands");
     let reply_steered = find_reply("steered");
     let ev_steered = find_event("steered");
@@ -1370,7 +1376,7 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
 
     let server_ops = doc_ops.clone();
     let server = std::thread::spawn(move || {
-        for turn_case in 0..38 {
+        for turn_case in 0..40 {
             let (mut stream, _) = listener.accept().expect("accept client");
             let ver = read_framed(&mut stream);
             assert_eq!(ver, json!({ "version": 1 }));
@@ -1427,7 +1433,9 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
                 }
                 (3, "stop") => write_framed(&mut stream, &reply_ok),
                 (4, "send") => {
-                    write_framed(&mut stream, &reply_sent);
+                    let mut started = reply_sent.clone();
+                    started["switches"] = json!({"deep":false,"fast":true,"ultracode":true});
+                    write_framed(&mut stream, &started);
                     write_framed(&mut stream, &ev_script);
                     for ev in [
                         &ev_message,
@@ -1472,6 +1480,13 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
                 (16, "archive") => write_framed(&mut stream, &reply_archived),
                 (17, "delete") => write_framed(&mut stream, &reply_deleted),
                 (18, "efforts") => write_framed(&mut stream, &reply_efforts),
+                (38, "set-switch") => write_framed(&mut stream, &reply_switches_set),
+                (39, "models") => {
+                    let mut offer = reply_models.clone();
+                    offer["models"][0]["switches"] =
+                        json!([{"id":"fast","name":"Fast","description":"Uses more credits."}]);
+                    write_framed(&mut stream, &offer);
+                }
                 (19, "set-effort") => write_framed(&mut stream, &reply_effort_set),
                 (20, "commands") => write_framed(&mut stream, &reply_commands),
                 (21, "send") => {
@@ -1526,9 +1541,11 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
                 (35, "launch-thread") => {
                     assert_eq!(
                         req,
-                        json!({"op":"launch-thread","project":"Book","title":"Proof","request_id":"proof-1"})
+                        json!({"op":"launch-thread","project":"Book","title":"Proof","switches":{},"request_id":"proof-1"})
                     );
-                    write_framed(&mut stream, &reply_launched);
+                    let mut launched = reply_launched.clone();
+                    launched["switches"] = json!({"deep":false,"fast":true});
+                    write_framed(&mut stream, &launched);
                 }
                 (31, "research") => {
                     assert_eq!(
@@ -1611,6 +1628,7 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
     let done = lab.run(&["List the files"], "");
     assert_eq!(done.status, 0, "{done:?}");
     assert_eq!(done.out, "Here are the files.\n");
+    assert!(done.err.starts_with("Switched on: fast, ultracode\n"), "{done:?}");
     assert!(!done.err.contains("Build PDF"), "{done:?}");
     assert!(done.err.contains("[act] Run ls (done): Cargo.toml"), "{done:?}");
     assert!(done.err.contains("[request] Run: echo hi"), "{done:?}");
@@ -1855,6 +1873,7 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
     assert_eq!(launch.status, 0, "{launch:?}");
     assert_eq!(launch.out, "[Proof](crowbar-thread://t-abc)\n");
     assert!(launch.err.contains("--resume t-abc"), "{launch:?}");
+    assert!(launch.err.contains(" · high · fast on · "), "{launch:?}");
     let returned = lab.run(&["recover", "t-01a2b3c4d5e6", "--return", "group-a"], "");
     assert_eq!(returned.status, 0, "{returned:?}");
     assert!(returned.out.contains("Report requested."), "{returned:?}");
@@ -1886,6 +1905,18 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
         "{desktop:?}"
     );
     assert!(!desktop.out.contains("Calculator"), "{desktop:?}");
+    let switched = lab.run(&["--resume", "t-01a2b3c4d5e6", "--switch", "fast=on"], "");
+    assert_eq!(
+        (switched.status, switched.err.as_str()),
+        (0, "t-01a2b3c4d5e6 has fast on from its next turn.\n"),
+        "{switched:?}"
+    );
+    let offered = lab.run(&["switches", "stub/stub-1"], "");
+    assert_eq!(
+        (offered.status, offered.out.as_str()),
+        (0, "fast  Fast  Uses more credits.\n"),
+        "{offered:?}"
+    );
     server.join().unwrap();
     assert_eq!(*sent_ops.lock().unwrap(), doc_ops);
 }

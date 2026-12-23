@@ -95,6 +95,7 @@ fn sockets_that_take(request: &ClientRequest) -> &'static [Socket] {
         | ClientRequest::SetModel { .. }
         | ClientRequest::Efforts { .. }
         | ClientRequest::SetEffort { .. }
+        | ClientRequest::SetSwitch { .. }
         | ClientRequest::Commands { .. }
         | ClientRequest::SetMode { .. }
         | ClientRequest::SetDefaultMode { .. }
@@ -288,6 +289,7 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
             mode: None,
             model: None,
             effort: None,
+            switches: Default::default(),
             shares: Vec::new(),
             images: Vec::new(),
             documents: Vec::new(),
@@ -567,6 +569,11 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
             cwd: None,
             instance: None,
             model: "a/model".into(),
+        },
+        ClientRequest::SetSwitch {
+            thread: thread(),
+            switch: "fast".into(),
+            on: true,
         },
         ClientRequest::SetEffort {
             thread: thread(),

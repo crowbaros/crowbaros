@@ -500,7 +500,7 @@ impl AgentState {
                     } else {
                         FolderChoice::Unset
                     };
-                    self.mode = start.mode;
+                    self.mode = start.mode.filter(|_| !self.in_side());
                     let target = start.instance;
                     let side = self.side_draft().map(|source| {
                         self.threads
@@ -517,6 +517,7 @@ impl AgentState {
                                     thread: source.thread.clone(),
                                     independent: false,
                                     context: crowbar_protocol::lever::SideContext::Checking,
+                                    read_only: false,
                                 })
                             })
                     });
@@ -531,9 +532,11 @@ impl AgentState {
                         .map(|i| i.config.name.clone());
                     self.model = start.model;
                     self.effort = start.effort;
+                    self.thread_instance.switches = start.switches;
                     self.pending_instance = None;
                     self.pending_model = None;
                     self.pending_effort = None;
+                    self.new_thread.switches.clear();
                     self.thread_commands = None;
                     self.pending_mode = None;
                 } else {
@@ -1054,6 +1057,7 @@ impl AgentState {
                 mode,
                 model,
                 effort,
+                switches,
                 pending_move,
             } => {
                 let mut changed = false;
@@ -1146,6 +1150,12 @@ impl AgentState {
                     && self.effort != effort
                 {
                     self.effort = effort;
+                    changed = true;
+                }
+                if let Some(switches) = switches
+                    && self.thread_instance.switches != switches
+                {
+                    self.thread_instance.switches = switches;
                     changed = true;
                 }
                 if let Some(title) = title {
@@ -1504,6 +1514,13 @@ impl AgentState {
                 self.effort = effort;
                 true
             }
+            AgentEvent::SwitchesSet { thread, switches } => {
+                if self.thread.as_deref() != Some(thread.as_str()) || self.thread_instance.switches == switches {
+                    return false;
+                }
+                self.thread_instance.switches = switches;
+                true
+            }
             AgentEvent::Waits(waits) => {
                 let changed = self.waits != waits;
                 self.waits = waits;
@@ -1675,6 +1692,7 @@ impl AgentState {
                     self.pending_instance = None;
                     self.pending_model = None;
                     self.pending_effort = None;
+                    self.new_thread.switches.clear();
                     changed = true;
                 }
                 self.instance_offers.retain(|id, _| enabled_ids.iter().any(|e| e == id));

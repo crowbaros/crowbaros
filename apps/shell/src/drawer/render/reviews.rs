@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 use super::*;
 use crowbar_protocol::lever::{
-    REPEAT_WARNING, RecoveryAction, RecoveryState, SideContext, TaskDiscussion, TaskKind, TaskState, TaskSummary,
-    ThreadState, ThreadSummary,
+    REPEAT_WARNING, RecoveryAction, RecoveryState, TaskDiscussion, TaskKind, TaskState, TaskSummary, ThreadState,
+    ThreadSummary,
 };
 use std::fmt::Write as _;
 
@@ -299,10 +299,8 @@ impl AgentSurface {
                     .tooltip(move |_, cx| cx.new(|_| style::Tip::new(full.clone(), p)).into()),
             )
             .when_some(
-                if state.side_draft().is_some() || state.side().is_some_and(|s| s.context == SideContext::Checking) {
-                    Some("Read-only required".into())
-                } else if state.side().is_some() {
-                    Some("Read-only".into())
+                if state.side_draft().is_some() {
+                    Some("Parent’s access".into())
                 } else {
                     state.shown_mode().map(|mode| agent::mode_name(&mode, state.modes()))
                 },

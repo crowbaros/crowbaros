@@ -10,9 +10,10 @@ use crowbar_protocol::lever::{
     ClientRequest, DocumentAttachmentWire, ErrorCode, HarnessInstanceConfig, ImageAttachmentWire, LastPick,
     MAX_ASSIGNMENT_BYTES, MAX_CONDITION_BYTES, MAX_DELEGATE_NAME_BYTES, MAX_SEND_DOCUMENTS, MAX_SEND_IMAGES,
     NewThreadStart, SHARE_KIND_CLIPBOARD, SHARE_KIND_DISPLAY, SHARE_KIND_USE_DISPLAY, SHARE_KIND_USE_WINDOW,
-    SHARE_KIND_WINDOW, SecretValue, SendDelegate, SendDocument, SendImage, SendShare, TitleModel, TurnDelegate,
-    TurnText,
+    SHARE_KIND_WINDOW, SecretValue, SendDelegate, SendDocument, SendImage, SendShare, Switches, TitleModel,
+    TurnDelegate, TurnText,
 };
+use serde::Deserialize;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -75,6 +76,7 @@ pub(super) enum DiscussionAction {
 #[derive(Clone)]
 pub(super) struct SendRequest {
     pub(super) queued_id: Option<String>,
+    pub(super) sent_by: Option<i64>,
     pub(super) catalog_folder: Option<crate::project::FolderFingerprint>,
     pub(super) retry_folders: Option<Vec<crate::project::Folder>>,
     pub(super) draft_key: Option<String>,
@@ -88,6 +90,7 @@ pub(super) struct SendRequest {
     pub(super) mode: Option<String>,
     pub(super) model: Option<String>,
     pub(super) effort: Option<String>,
+    pub(super) switches: Option<Switches>,
     pub(super) shares: Vec<SendShare>,
     pub(super) images: Vec<SendImage>,
     pub(super) documents: Vec<SendDocument>,
@@ -114,6 +117,7 @@ impl SendRequest {
             mode: Some(launch.mode.clone()),
             model: Some(launch.model.clone()),
             effort: launch.effort.clone(),
+            switches: Default::default(),
             shares: Vec::new(),
             images: Vec::new(),
             documents: Vec::new(),
@@ -138,6 +142,7 @@ impl SendRequest {
             mode: None,
             model: None,
             effort: None,
+            switches: Default::default(),
             shares: Vec::new(),
             images: Vec::new(),
             documents: Vec::new(),
@@ -159,6 +164,7 @@ impl SendRequest {
             ));
         }
         Ok(Self {
+            sent_by: None,
             queued_id: None,
             catalog_folder: None,
             retry_folders: None,
@@ -173,6 +179,7 @@ impl SendRequest {
             mode: None,
             model: None,
             effort: None,
+            switches: Default::default(),
             shares: Vec::new(),
             images: Vec::new(),
             documents: Vec::new(),
@@ -200,6 +207,7 @@ impl From<SendRequest> for ClientRequest {
             mode: request.mode,
             model: request.model,
             effort: request.effort,
+            switches: request.switches,
             shares: request.shares,
             images: request.images,
             documents: request.documents,
@@ -308,6 +316,7 @@ pub(super) fn writes_settings(request: &ClientRequest) -> bool {
         | ClientRequest::SetModel { .. }
         | ClientRequest::Efforts { .. }
         | ClientRequest::SetEffort { .. }
+        | ClientRequest::SetSwitch { .. }
         | ClientRequest::Commands { .. }
         | ClientRequest::SetMode { .. }
         | ClientRequest::Instances
@@ -374,6 +383,16 @@ fn optional_filled(value: &Value, field: &str, message: &str) -> Decoded<Option<
         None | Some(Value::Null) => Ok(None),
         Some(Value::String(s)) if !s.trim().is_empty() => Ok(Some(s.clone())),
         _ => refused(message),
+    }
+}
+
+fn switches(value: Option<&Value>) -> Decoded<Option<Switches>> {
+    match value {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => match Switches::deserialize(value) {
+            Ok(switches) if switches.keys().all(|id| !id.trim().is_empty()) => Ok(Some(switches)),
+            _ => refused("Expected switches to be an object of switch IDs, each true or false."),
+        },
     }
 }
 
@@ -1156,6 +1175,16 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
             thread: thread(value)?,
             effort: optional_filled(value, "effort", "Expected effort to be a non-empty string or null.")?,
         },
+        "set-switch" => {
+            let (Some(switch), Some(on)) = (filled(value, "switch"), value["on"].as_bool()) else {
+                return refused("Expected a non-empty string switch field and a boolean on field.");
+            };
+            ClientRequest::SetSwitch {
+                thread: thread(value)?,
+                switch: switch.to_string(),
+                on,
+            }
+        }
         "commands" => {
             let thread = match value.get("thread") {
                 None | Some(Value::Null) => None,
@@ -1454,6 +1483,7 @@ fn send(value: &Value) -> Decoded<SendRequest> {
         _ => return refused("Expected mode to be a string or null."),
     };
     let effort = optional_filled(value, "effort", "Expected effort to be a non-empty string or null.")?;
+    let switches = switches(value.get("switches"))?;
     let shares = send_shares(value)?;
     let draft_key = value
         .get("draft_key")
@@ -1473,6 +1503,7 @@ fn send(value: &Value) -> Decoded<SendRequest> {
     };
     Ok(SendRequest {
         queued_id: None,
+        sent_by: None,
         expected_start,
         catalog_folder: None,
         retry_folders: None,
@@ -1486,6 +1517,7 @@ fn send(value: &Value) -> Decoded<SendRequest> {
         mode,
         model,
         effort,
+        switches,
         shares,
         images,
         documents,
@@ -1794,6 +1826,7 @@ mod tests {
                 mode: some("ask-first"),
                 model: some("a/model"),
                 effort: some("high"),
+                switches: Some([("fast".to_owned(), true), ("ultracode".to_owned(), false)].into()),
                 shares: vec![
                     SendShare {
                         kind: "window".into(),
@@ -1853,6 +1886,7 @@ mod tests {
                 mode: None,
                 model: None,
                 effort: None,
+                switches: Default::default(),
                 shares: Vec::new(),
                 images: Vec::new(),
                 documents: Vec::new(),
@@ -2237,6 +2271,11 @@ mod tests {
                 instance: None,
                 model: "a/model".into(),
             },
+            ClientRequest::SetSwitch {
+                thread: "t-1".into(),
+                switch: "fast".into(),
+                on: true,
+            },
             ClientRequest::SetEffort {
                 thread: thread(),
                 effort: some("high"),
@@ -2297,6 +2336,7 @@ mod tests {
                     instance: some("opencode"),
                     model: some("a/model"),
                     effort: some("high"),
+                    switches: [("fast".to_owned(), true)].into(),
                     mode: some("ask-first"),
                 },
             },
