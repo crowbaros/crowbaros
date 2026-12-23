@@ -153,6 +153,10 @@ impl PendingActions {
         self.definitions.start(peer, request, self.wake_tx.as_ref())
     }
 
+    pub(super) fn has_agent_home(&self) -> bool {
+        self.definitions.home().is_some()
+    }
+
     pub(super) fn read_instructions(
         &mut self,
         thread: &str,

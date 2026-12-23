@@ -1321,6 +1321,13 @@ impl Service {
         } else {
             self.note_session_efforts(thread_id, log);
         }
+        if self.opened_without_instructions(thread_id) {
+            self.stop_harness_slot(
+                &HarnessKey::Thread(thread_id.into()),
+                "so that its next start gives the person's instructions",
+                log,
+            );
+        }
 
         let resumed_outcome = self.resume_from_store(thread_id);
         let resumed_reply = resumed_outcome

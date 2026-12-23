@@ -197,6 +197,7 @@ pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
     spawn: spawn_claude,
     sweep_at_start: Some(transport::sweep_stale_mcp_configs),
     skills_dir: claude_skills_dir,
+    also_reads_skills: &[],
     instructions: InstructionChannel::EachStart,
     guidance_files: GuidanceFiles {
         names: &[&["CLAUDE.md"], &[".claude/CLAUDE.md"], &["CLAUDE.local.md"]],

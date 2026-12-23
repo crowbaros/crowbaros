@@ -1,6 +1,6 @@
 use super::super::Service;
-use super::super::wire::{RequestOutcome, error_outcome};
-use crate::guidance::{Harness, Inspection, Started, no_channel};
+use super::super::wire::{RequestOutcome, guidance_refused};
+use crate::guidance::{Harness, Inspection, no_channel};
 use crate::harness::{GuidanceFiles, InstructionChannel};
 use crate::mcp;
 use crowbar_protocol::lever::{ErrorCode, GuidanceTarget, HarnessInstanceConfig, ThreadCapabilities};
@@ -8,6 +8,8 @@ use serde_json::Value;
 use std::path::PathBuf;
 
 const FOLLOWS_BRIEF: &str = "Reviews and other delegated work follow their brief.";
+const READ_ONLY: &str = "A read-only session gets no skills and none of the other Crowbar tools.";
+const DESKTOP: &str = "A desktop task gets no skills and only the tools for its own windows.";
 
 impl Service {
     pub(in crate::service) fn handle_guidance(&mut self, peer: u64, target: GuidanceTarget) -> RequestOutcome {
@@ -17,7 +19,7 @@ impl Service {
         };
         match inspection {
             Ok(inspection) => self.pending_actions.inspect_guidance(peer, inspection),
-            Err(outcome) => outcome,
+            Err((code, message)) => guidance_refused(target, code, message),
         }
     }
 
@@ -32,11 +34,11 @@ impl Service {
         }
     }
 
-    fn inspect_project(&self, project: &str) -> Result<Inspection, RequestOutcome> {
+    fn inspect_project(&self, project: &str) -> Result<Inspection, (ErrorCode, &'static str)> {
         let (folder, _) = self
             .recorded()
             .project_start(project)
-            .map_err(|_| error_outcome(ErrorCode::Refused, "This project is no longer available."))?;
+            .map_err(|_| (ErrorCode::Refused, "This project is no longer available."))?;
         Ok(Inspection {
             harnesses: self
                 .enabled_instances()
@@ -51,15 +53,10 @@ impl Service {
         })
     }
 
-    fn inspect_thread(&mut self, thread: &str) -> Result<Inspection, RequestOutcome> {
+    fn inspect_thread(&mut self, thread: &str) -> Result<Inspection, (ErrorCode, &'static str)> {
         let meta = match self.recorded().meta(thread) {
             Ok(Some(meta)) if !self.recorded().being_deleted(thread) => meta,
-            _ => {
-                return Err(error_outcome(
-                    ErrorCode::NoThread,
-                    "This thread is no longer available.",
-                ));
-            }
+            _ => return Err((ErrorCode::NoThread, "This thread is no longer available.")),
         };
         let project = self.recorded().guided_project(thread, &meta.cwd);
         let instance = meta
@@ -74,10 +71,7 @@ impl Service {
             .as_deref()
             .and_then(|id| self.recorded().project_folder_over(id, &cwd))
             .unwrap_or_else(|| cwd.clone());
-        let started = self
-            .recorded()
-            .started_instructions(thread)
-            .map(|(given, digest)| Started { given, digest });
+        let started = self.recorded().started_instructions(thread);
         let harness = instance.as_ref().map(|instance| {
             let mut harness = self.guided_harness(instance, project);
             if restricted {
@@ -88,8 +82,21 @@ impl Service {
             }
             harness
         });
-        let capabilities = self.thread_capabilities(thread, restricted);
-        let skills = instance.filter(|_| !restricted).zip(self.skill_targets());
+        let missing = match &instance {
+            None => Some("This thread’s harness is no longer set up.".to_owned()),
+            Some(instance) if !instance.enabled => Some(format!("{} is turned off.", instance.name)),
+            Some(_) => None,
+        };
+        let skills = instance
+            .filter(|_| !restricted && missing.is_none())
+            .zip(self.skill_targets());
+        let capabilities = match missing {
+            Some(reason) => ThreadCapabilities {
+                unavailable: vec![reason],
+                ..Default::default()
+            },
+            None => self.thread_capabilities(thread),
+        };
         Ok(Inspection {
             target: GuidanceTarget::Thread(thread.into()),
             harnesses: harness.into_iter().collect(),
@@ -101,22 +108,18 @@ impl Service {
         })
     }
 
-    fn thread_capabilities(&mut self, thread: &str, restricted: bool) -> ThreadCapabilities {
+    fn thread_capabilities(&mut self, thread: &str) -> ThreadCapabilities {
         let named = |tools: &[Value]| {
             tools
                 .iter()
                 .filter_map(|tool| tool["name"].as_str().map(str::to_owned))
                 .collect::<Vec<_>>()
         };
-        if restricted {
-            let tools = if self.discussion_bridge(thread) {
-                named(&mcp::discussion_tool_definitions())
-            } else {
-                Vec::new()
-            };
+        if let Some(tools) = self.assignment_tools(thread) {
+            let desktop = self.desktop_slot(thread).is_some();
             return ThreadCapabilities {
-                tools,
-                unavailable: vec!["A read-only session gets no skills and none of the other Crowbar tools.".into()],
+                tools: named(&tools),
+                unavailable: vec![if desktop { DESKTOP } else { READ_ONLY }.into()],
                 ..Default::default()
             };
         }

@@ -167,6 +167,7 @@ pub(crate) enum AgentEvent {
         source: Option<Box<ResumedThread>>,
     },
     Guidance(Box<crowbar_protocol::lever::Guidance>),
+    GuidanceRefused(crowbar_protocol::lever::GuidanceTarget),
     ReviewEvidence {
         thread: String,
         evidence: Option<Box<crowbar_protocol::lever::ReviewEvidence>>,

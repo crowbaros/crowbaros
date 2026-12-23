@@ -4,8 +4,8 @@ use super::widgets::{
 };
 use crate::backend::{BackendError, LeverBackend};
 use crate::state::instructions::{
-    Act, Answer, Ask, CHANGED_ELSEWHERE, Loaded, Opens, Saved, Versions, project_file, scope_label, sources, when,
-    withheld,
+    Act, Answer, Ask, CHANGED_ELSEWHERE, Loaded, NEWER_SHOWN, Opens, Saved, Versions, project_file, scope_label,
+    sources, when, withheld,
 };
 use crowbar_protocol::lever::{DefinitionChange, DefinitionPath, Guidance, MAX_DEFINITION_BYTES, ProjectSummary};
 use crowbar_ui::{FocusPool, RADIUS_CONTROL, TEXT_BODY, UiPalette};
@@ -26,6 +26,7 @@ const HINT: &str = "A thread gets these when its harness starts, and keeps them 
 struct Draft {
     from: Option<String>,
     text: String,
+    conflict: bool,
 }
 
 pub(crate) struct Instructions {
@@ -42,6 +43,8 @@ pub(crate) struct Instructions {
     history_open: bool,
     versions_shown: usize,
     stale: bool,
+    sources_stale: bool,
+    conflict: bool,
     busy: Option<&'static str>,
     error: Option<String>,
     notice: Option<String>,
@@ -79,6 +82,8 @@ impl Instructions {
             history_open: false,
             versions_shown: VERSIONS_AT_ONCE,
             stale: false,
+            sources_stale: false,
+            conflict: false,
             busy: None,
             error: None,
             notice: None,
@@ -116,6 +121,8 @@ impl Instructions {
             if self.stale {
                 self.keep_draft(cx);
                 self.reset(self.open.clone(), window, cx);
+            } else if self.sources_stale && self.guidance.is_some() {
+                self.read_sources(cx);
             }
             return;
         }
@@ -130,12 +137,42 @@ impl Instructions {
         self.stale = true;
     }
 
+    pub(super) fn recheck_sources(&mut self) {
+        self.sources_stale = true;
+    }
+
+    fn read_sources(&mut self, cx: &mut Context<Self>) {
+        self.sources_stale = false;
+        let Some(project) = self.project.as_ref().map(|project| project.id.clone()) else {
+            return;
+        };
+        let backend = Arc::clone(&self.backend);
+        let generation = self.generation;
+        cx.spawn(async move |this, cx| {
+            let read = cx
+                .background_executor()
+                .spawn(async move { backend.project_guidance(&project) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.generation == generation {
+                    match read {
+                        Ok(guidance) => this.guidance = Some(guidance),
+                        Err(error) => this.error = Some(error.to_string()),
+                    }
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     fn keep_draft(&mut self, cx: &Context<Self>) {
         let Some(path) = self.open.clone() else { return };
         if self.dirty(cx) {
             let draft = Draft {
                 from: self.saved.as_ref().map(|saved| saved.text.clone()),
                 text: self.text(cx).to_string(),
+                conflict: self.conflict,
             };
             self.drafts.insert(path, draft);
         }
@@ -149,6 +186,8 @@ impl Instructions {
         self.versions = Versions::default();
         self.versions_shown = VERSIONS_AT_ONCE;
         self.stale = false;
+        self.sources_stale = false;
+        self.conflict = false;
         self.busy = None;
         self.error = None;
         self.notice = None;
@@ -236,8 +275,12 @@ impl Instructions {
                 self.accept(*loaded);
                 let saved = self.saved.as_ref().map_or_else(String::new, |saved| saved.text.clone());
                 self.fill(&saved, window, cx);
-                self.field.update(cx, |field, cx| field.set_value(text, window, cx));
-                self.error = Some(CHANGED_ELSEWHERE.into());
+                self.conflict = matches!(ask.act, Act::Save(_));
+                if self.conflict {
+                    self.field.update(cx, |field, cx| field.set_value(text, window, cx));
+                } else {
+                    self.error = Some(NEWER_SHOWN.into());
+                }
             }
             Ok(Answer::Loaded(loaded)) => {
                 let written = match &ask.act {
@@ -246,6 +289,7 @@ impl Instructions {
                 };
                 let typed_since = written.filter(|text| **text != *self.text(cx)).map(|_| self.text(cx));
                 self.accept(*loaded);
+                self.conflict = false;
                 let saved = self.saved.as_ref().map_or_else(String::new, |saved| saved.text.clone());
                 self.fill(&saved, window, cx);
                 if let Some(text) = typed_since {
@@ -260,9 +304,8 @@ impl Instructions {
                 if matches!(ask.act, Act::Load)
                     && let Some(draft) = self.drafts.remove(&ask.path)
                 {
-                    if draft.from.as_deref() != self.saved.as_ref().map(|saved| saved.text.as_str()) {
-                        self.error = Some(CHANGED_ELSEWHERE.into());
-                    }
+                    self.conflict =
+                        draft.conflict || draft.from.as_deref() != self.saved.as_ref().map(|saved| saved.text.as_str());
                     self.field
                         .update(cx, |field, cx| field.set_value(draft.text, window, cx));
                 }
@@ -294,6 +337,7 @@ impl Instructions {
         let saved = self.saved.as_ref().map_or_else(String::new, |saved| saved.text.clone());
         self.fill(&saved, window, cx);
         self.error = None;
+        self.conflict = false;
         window.focus(&self.field.focus_handle(cx), cx);
         cx.notify();
     }
@@ -429,10 +473,12 @@ impl Instructions {
                 .aria_label("Save instructions"),
             );
         }
+        let conflict = self.conflict && dirty;
         let (text, color) = match (&self.error, self.busy, &self.notice) {
             (Some(error), ..) => (Some(error.clone()), palette.warning),
             (_, Some(busy), _) => (Some(busy.to_owned()), palette.muted),
             (_, _, Some(notice)) => (Some(notice.clone()), palette.muted),
+            _ if conflict => (None, palette.muted),
             _ => (dirty.then(|| "Unsaved changes".to_owned()), palette.muted),
         };
         group.child(
@@ -446,6 +492,17 @@ impl Instructions {
                     div()
                         .flex_1()
                         .min_w(px(160.))
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.))
+                        .children(conflict.then(|| {
+                            message(
+                                "instructions-conflict",
+                                CHANGED_ELSEWHERE.into(),
+                                palette.warning,
+                                palette,
+                            )
+                        }))
                         .children(text.map(|text| message("instructions-status", text, color, palette))),
                 )
                 .child(actions),

@@ -503,6 +503,7 @@ impl AgentSurface {
             self.navigation_mut().details.insert(id.to_owned());
         } else {
             self.navigation_mut().details.remove(id);
+            self.model.update(cx, |model, _| model.agent.hide_guidance(id));
         }
         cx.notify();
     }

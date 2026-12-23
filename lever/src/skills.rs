@@ -8,7 +8,7 @@
 //! for that skill. Lever manages only direct links into [`SYSTEM_SKILLS_DIR`].
 
 use crate::factory;
-use crate::harness::canonicalize_best_effort;
+use crate::harness::{canonicalize_best_effort, instance_home_dir};
 use crowbar_protocol::lever::{GuidanceSkill, HarnessInstanceConfig, SkillState};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, DirBuilder};
@@ -111,11 +111,13 @@ impl SkillsSync {
         let shipped = read_system_skills(&self.system_skills_dir)
             .map_err(|_| "Lever could not read the shipped skills.".to_owned())?
             .unwrap_or_default();
-        let shared = self.home_dir.join(".agents/skills");
+        let home = instance_home_dir(instance, &self.home_dir);
+        let read = factory::describe(instance.kind).also_reads_skills;
+        let folders: Vec<_> = read.iter().map(|shared| home.join(shared)).chain([folder]).collect();
         Ok(shipped
             .into_iter()
             .map(|(name, source)| {
-                let entries = [folder.join(&name), shared.join(&name)];
+                let entries: Vec<_> = folders.iter().map(|folder| folder.join(&name)).collect();
                 let present = |entry: &&PathBuf| entry.join(SKILL_MANIFEST).is_file();
                 let state = if entries
                     .iter()
@@ -795,6 +797,48 @@ mod tests {
             "parent-traversal link must never be treated as a managed system link"
         );
         assert_eq!(fs::read_link(agents_skills.join("user-skill")).unwrap(), user_ext);
+    }
+
+    #[test]
+    fn a_skill_counts_only_in_a_folder_its_harness_was_seen_to_read() {
+        let tmp = TempDir::new().unwrap();
+        let shipped = tmp.path().join("system-skills");
+        write_skill(&shipped, "council");
+        let folders = [
+            ".agents/skills",
+            ".claude/skills",
+            ".codex/skills",
+            ".config/opencode/skills",
+        ];
+        for (instance, reads) in [
+            (factory::builtin_codex(), &[folders[0], folders[2]][..]),
+            (factory::builtin_opencode(), &[folders[0], folders[1], folders[3]]),
+            (factory::builtin_claude_code(), &[folders[1]]),
+        ] {
+            for folder in folders {
+                for own_home in [false, true] {
+                    let mut instance = instance.clone();
+                    let case = format!("{} {folder} {own_home}", instance.id);
+                    let levers = tmp.path().join(case.replace('/', "-"));
+                    let mut home = levers.clone();
+                    if own_home {
+                        home.push("own");
+                        instance.env.insert("HOME".into(), home.display().to_string());
+                        for folder in folders {
+                            write_skill(&levers.join(folder), "council");
+                        }
+                    }
+                    write_skill(&home.join(folder), "council");
+                    let sync = SkillsSync::new(shipped.clone(), levers.clone(), levers.join(".config"));
+                    let expected = if reads.contains(&folder) {
+                        SkillState::Personal
+                    } else {
+                        SkillState::Missing
+                    };
+                    assert_eq!(sync.status(&instance).unwrap()[0].state, expected, "{case}");
+                }
+            }
+        }
     }
 
     #[test]

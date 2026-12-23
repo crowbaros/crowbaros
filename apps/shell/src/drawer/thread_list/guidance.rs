@@ -27,11 +27,14 @@ enum Line {
 fn instruction_lines(given: &SessionInstructions, lines: &mut Vec<Line>) {
     if let Some(reason) = &given.withheld {
         lines.push(Line::Said(reason.clone()));
-        return;
-    }
-    if given.sources.is_empty() {
+    } else if given.sources.is_empty() {
         lines.push(Line::Said("None apply.".into()));
+    } else {
+        source_lines(given, lines);
     }
+}
+
+fn source_lines(given: &SessionInstructions, lines: &mut Vec<Line>) {
     for source in &given.sources {
         let note = match source.state {
             InstructionState::Applies => "",
@@ -47,6 +50,10 @@ fn instructions(guidance: &Guidance) -> Part {
     let mut lines = Vec::new();
     let title = if let Some(started) = &guidance.started {
         instruction_lines(&started.given, &mut lines);
+        if started.given.withheld.is_some() && !started.given.sources.is_empty() {
+            lines.push(Line::Said("It still has these from an earlier start.".into()));
+            source_lines(&started.given, &mut lines);
+        }
         if let Some(revision) = &started.given.revision {
             let short = revision.get(..8).unwrap_or(revision).to_owned();
             lines.push(Line::Literal(short, "saved revision"));
@@ -89,7 +96,7 @@ fn repository(harness: &HarnessGuidance, folder: Option<&str>, home: Option<&str
             .collect()
     };
     Part {
-        title: "Files in the folder",
+        title: "Guidance files",
         lines,
     }
 }

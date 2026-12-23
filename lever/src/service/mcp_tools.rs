@@ -302,18 +302,8 @@ impl Service {
             return error_outcome(ErrorCode::Unauthorized, "MCP bridge authentication failed.");
         };
         if let HarnessKey::Thread(thread) = &owner
-            && self.desktop_slot(thread).is_some()
+            && let Some(tools) = self.assignment_tools(thread)
         {
-            return self.desktop_tool_list(thread);
-        }
-        if let HarnessKey::Thread(thread) = &owner
-            && self.restricted_bridge(thread)
-        {
-            let tools = if self.discussion_bridge(thread) {
-                mcp::discussion_tool_definitions()
-            } else {
-                Vec::new()
-            };
             return RequestOutcome {
                 reply: Some(WireReply::McpTools { tools, complete: true }.into()),
                 ..Default::default()
@@ -348,11 +338,22 @@ impl Service {
         self.mcp_tool_list(owner, Ok(None))
     }
 
-    pub(super) fn thread_tools(
-        &mut self,
-        thread: &str,
-        limit: Result<Option<ProjectCapabilityRule>, ()>,
-    ) -> Vec<Value> {
+    fn assignment_tools(&mut self, thread: &str) -> Option<Vec<Value>> {
+        if self.desktop_slot(thread).is_some() {
+            return Some(self.desktop_tools(thread));
+        }
+        if !self.restricted_bridge(thread) {
+            return None;
+        }
+        Some(if self.discussion_bridge(thread) {
+            mcp::discussion_tool_definitions()
+        } else {
+            Vec::new()
+        })
+    }
+
+    fn thread_tools(&mut self, thread: &str, limit: Result<Option<ProjectCapabilityRule>, ()>) -> Vec<Value> {
+        self.refresh_actions();
         let mut tools = self.actions.mcp_tool_definitions();
         if self.offers_main_tools(thread) {
             tools.extend(mcp::review_tool_definitions());
@@ -377,10 +378,11 @@ impl Service {
     }
 
     fn mcp_tool_list(&mut self, owner: HarnessKey, limit: Result<Option<ProjectCapabilityRule>, ()>) -> RequestOutcome {
-        self.refresh_actions();
-        let tools = match owner {
-            HarnessKey::Thread(thread) => self.thread_tools(&thread, limit),
-            _ => self.actions.mcp_tool_definitions(),
+        let tools = if let HarnessKey::Thread(thread) = owner {
+            self.thread_tools(&thread, limit)
+        } else {
+            self.refresh_actions();
+            self.actions.mcp_tool_definitions()
         };
         RequestOutcome {
             reply: Some(WireReply::McpTools { tools, complete: false }.into()),

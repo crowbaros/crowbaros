@@ -725,6 +725,7 @@ impl LeverBackend for LiveLeverBackend {
         let target = GuidanceTarget::Project(project.into());
         match self.request(&ClientRequest::Guidance(target.clone()))? {
             Reply::Guidance(guidance) if guidance.target == target => Ok(guidance),
+            Reply::GuidanceRefused { message, .. } => Err(BackendError::Transport(message)),
             _ => Err(BackendError::Transport(
                 "Lever did not say what applies to this project.".into(),
             )),

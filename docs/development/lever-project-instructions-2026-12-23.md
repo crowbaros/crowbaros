@@ -28,6 +28,11 @@ On Codex, a fork after the first reply of a thread that had since been given
 a change was told the change as well. Without that message its Model heard
 only the first text.
 
+OpenCode 2.4.5 also took over a session started in a terminal, with the
+file saved before the thread was opened. Its Model got the text once with the
+first message, not again with the second, and the new text after a change and
+a restart.
+
 ## What each CLI does by itself
 
 These ran on the CLIs directly, with marked files in a Git repository and
@@ -47,8 +52,9 @@ a subfolder as the working folder.
   Lever sends the setting with every text, so a recorded prompt never holds
   one. A restricted read-only session took the text the same way.
 - **OpenCode watches the file.** It compares the file with what the session
-  was told and announces the difference. A new session in the same process
-  and folder can miss a file written just before it.
+  was told and announces the difference. Once a process has opened a session
+  in a folder, it does not find a file written later. Opening the session
+  again in that process, or a new one, did not help. A new process found it.
 - **Long text.** 131 KB arrived whole through all three channels Lever uses.
 - **Files they read.** Codex read `AGENTS.md` from the repository root down
   and `AGENTS.override.md` in its place in the same folder. OpenCode read
@@ -58,6 +64,9 @@ a subfolder as the working folder.
 - **How far up they look.** With a repository inside a larger folder, Codex
   and OpenCode read only the repository's own file. Outside Git they read
   only the working folder's. Claude Code read the folder above in both cases.
+- **Skills they read.** With one marked skill in each folder, Codex listed
+  those in `~/.agents/skills` and its own folder. OpenCode listed those and
+  `~/.claude/skills`. Claude Code listed only `~/.claude/skills`.
 - **Forks.** `thread/fork` with `lastTurnId` leaves out a developer message
   added after that turn, and ignores a different `developerInstructions`.
 

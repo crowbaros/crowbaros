@@ -883,6 +883,13 @@ pub enum Reply {
     },
     AgentHome(super::AgentHomeReply),
     Guidance(super::Guidance),
+    /// Lever could not say what applies to this target.
+    GuidanceRefused {
+        #[serde(flatten)]
+        target: super::GuidanceTarget,
+        code: ErrorCode,
+        message: String,
+    },
     CapabilityStatus(CapabilityStatus),
     ThreadImageStatus(ThreadImageStatus),
     GeneratedImage(GeneratedImageResult),

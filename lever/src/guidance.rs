@@ -35,7 +35,6 @@ fn repository(cwd: &Path, top: &Path, reads: GuidanceFiles) -> Vec<RepositoryGui
         Path::new("/")
     };
     cwd.ancestors()
-        .take_while(|folder| folder.starts_with(top))
         .flat_map(|folder| {
             let found: Vec<_> = FILES.iter().filter(|name| folder.join(name).is_file()).collect();
             let read: Vec<_> = reads
@@ -46,9 +45,11 @@ fn repository(cwd: &Path, top: &Path, reads: GuidanceFiles) -> Vec<RepositoryGui
                 .collect();
             found
                 .into_iter()
-                .map(|name| RepositoryGuidance {
+                .map(|name| (name, read.contains(&name)))
+                .filter(|(_, read)| *read || folder.starts_with(top))
+                .map(|(name, read_by_harness)| RepositoryGuidance {
                     path: folder.join(name).display().to_string(),
-                    read_by_harness: read.contains(&name),
+                    read_by_harness,
                 })
                 .collect::<Vec<_>>()
         })
@@ -63,7 +64,8 @@ pub(crate) struct Harness {
     pub(crate) reads: GuidanceFiles,
 }
 
-pub(crate) struct Started {
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Held {
     pub(crate) given: SessionInstructions,
     pub(crate) digest: String,
 }
@@ -73,7 +75,7 @@ pub(crate) struct Inspection {
     pub(crate) harnesses: Vec<Harness>,
     pub(crate) cwd: PathBuf,
     pub(crate) top: PathBuf,
-    pub(crate) started: Option<Started>,
+    pub(crate) started: Option<Held>,
     pub(crate) capabilities: Option<ThreadCapabilities>,
     pub(crate) skills: Option<(SkillsSync, HarnessInstanceConfig)>,
 }
@@ -158,6 +160,7 @@ mod tests {
             "book/part/AGENTS.md",
             "book/AGENTS.md",
             "book/CLAUDE.md",
+            "AGENTS.md",
         ];
         let [working, middle, top] = ["book/part/one", "book/part", "book"];
         for (repository_at, folders) in [
@@ -165,9 +168,13 @@ mod tests {
             (Some(working), &[working]),
             (Some(middle), &[working, middle]),
             (Some(top), &[working, middle, top]),
-            (Some(""), &[working, middle, top]),
+            (Some(""), &[working, middle, top, ""]),
         ] {
-            let root = root.join(repository_at.unwrap_or("none").replace('/', "-"));
+            let root = root.join(
+                repository_at
+                    .map_or("none", |at| if at.is_empty() { "above" } else { at })
+                    .replace('/', "-"),
+            );
             let work = root.join(working);
             fs::create_dir_all(work.join(".claude")).unwrap();
             for file in files {
@@ -185,27 +192,37 @@ mod tests {
                 (HarnessKind::Acp, &[], false),
             ] {
                 let spec = crate::factory::describe(kind);
-                let found: Vec<_> = repository(&work, &root.join(top), spec.guidance_files)
-                    .into_iter()
-                    .map(|file| {
-                        let path = Path::new(&file.path).strip_prefix(&root).unwrap();
-                        (path.to_str().unwrap().to_owned(), file.read_by_harness)
-                    })
-                    .collect();
                 let reads = |path: &str| {
                     let overridden = kind == HarnessKind::Codex && path == "book/part/AGENTS.md";
                     let within = |folder: &&str| {
-                        let name = path.strip_prefix(*folder).and_then(|rest| rest.strip_prefix('/'));
+                        let name = Path::new(path).strip_prefix(folder).ok().and_then(Path::to_str);
                         name.is_some_and(|name| known.contains(&name))
                     };
-                    let folders = if everywhere { &[working, middle, top] } else { folders };
+                    let folders = if everywhere {
+                        &[working, middle, top, ""]
+                    } else {
+                        folders
+                    };
                     !overridden && folders.iter().any(within)
                 };
-                assert_eq!(
-                    found,
-                    expected.map(|path| (path.to_owned(), reads(path))),
-                    "{kind:?} with a repository at {repository_at:?}"
-                );
+                for project in [top, middle, working] {
+                    let found: Vec<_> = repository(&work, &root.join(project), spec.guidance_files)
+                        .into_iter()
+                        .filter_map(|file| {
+                            let path = Path::new(&file.path).strip_prefix(&root).ok()?;
+                            Some((path.to_str().unwrap().to_owned(), file.read_by_harness))
+                        })
+                        .collect();
+                    let listed: Vec<_> = expected
+                        .into_iter()
+                        .map(|path| (path.to_owned(), reads(path)))
+                        .filter(|(path, read)| *read || Path::new(path).starts_with(project))
+                        .collect();
+                    assert_eq!(
+                        found, listed,
+                        "{kind:?} in {project} with a repository at {repository_at:?}"
+                    );
+                }
             }
         }
         let spec = crate::factory::describe(HarnessKind::Codex);

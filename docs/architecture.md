@@ -2377,8 +2377,8 @@ today from the deliveries that establish these guarantees.
   the earlier text. Where there is no such place, use `Missing` and [say so](../lever/README.md#what-a-session-is-given). Keep them out of
   the person's message. Record the revision and paths a session was given,
   never the text. Describe a harness's own guidance files in
-  `guidance_files` only after checking which ones it reads and in which
-  folders.
+  `guidance_files`, and folders of skills in `also_reads_skills`, only after
+  checking which ones it reads.
 
 ### Delegation between threads
 

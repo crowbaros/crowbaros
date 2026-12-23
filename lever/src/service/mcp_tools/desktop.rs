@@ -1,5 +1,5 @@
 use super::super::turns::TurnDispatch;
-use super::{McpCall, RequestOutcome, Service, WireReply, fulcrum, mcp};
+use super::{McpCall, Service, fulcrum, mcp};
 use crate::harness::REVIEW_ACCESS;
 
 pub(super) const STARTING: &str = "The parent thread isn’t ready yet. Wait a moment, then make the same call again.";
@@ -31,19 +31,15 @@ impl Service {
         })
     }
 
-    pub(super) fn desktop_tool_list(&mut self, child: &str) -> RequestOutcome {
+    pub(super) fn desktop_tools(&mut self, child: &str) -> Vec<serde_json::Value> {
         self.drain_fulcrum_events();
         self.refresh_actions();
-        let tools = if (self.desktop_current(child) || self.desktop_parent_starting(child))
+        if (self.desktop_current(child) || self.desktop_parent_starting(child))
             && let Some(action) = self.desktop_launch_action()
         {
             mcp::desktop::definitions(action.to_mcp_tool_json())
         } else {
             Vec::new()
-        };
-        RequestOutcome {
-            reply: Some(WireReply::McpTools { tools, complete: true }.into()),
-            ..RequestOutcome::default()
         }
     }
 

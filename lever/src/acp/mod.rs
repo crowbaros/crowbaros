@@ -127,6 +127,7 @@ pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
     spawn: spawn_acp,
     sweep_at_start: None,
     skills_dir: acp_skills_dir,
+    also_reads_skills: &[],
     instructions: InstructionChannel::Missing,
     guidance_files: GuidanceFiles::NONE,
     continuation_key: acp_continuation_key,

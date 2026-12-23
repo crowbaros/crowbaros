@@ -226,3 +226,44 @@ fn a_threads_guidance_says_which_shipped_skills_are_in_place_for_its_harness() {
     write_skill(&xdg.join("opencode/skills"), "council");
     assert_eq!(states(), expected("personal"));
 }
+
+#[test]
+fn only_a_few_inspections_run_at_once_and_a_refused_one_names_what_was_asked() {
+    let dir = TempDir::new();
+    let mut log = Log::open(dir.0.join("lever.log")).unwrap();
+    let mut svc = Service::with_settings(
+        Store::open(&dir.0.join("lever.db"), unix_now()).unwrap(),
+        SettingsManager::from_file(dir.0.join("lever.json")),
+        Box::new(FakeHarnessHandle::new(Default::default()).factory()),
+        Box::new(StubProber),
+        MemoryKeyring::unlocked(),
+        None,
+        dir.0.join("tool.sock"),
+        Duration::from_secs(60),
+        Duration::from_secs(5),
+        Duration::from_secs(5),
+        Duration::from_millis(50),
+    );
+    let send = json!({"op":"send","text":"hello","instance":"opencode"});
+    let sent = svc.handle_request(1, true, false, &send, &mut log).reply.unwrap();
+    let request = json!({"op":"guidance","thread":sent["thread"]});
+    for _ in 0..2 {
+        for peer in 0..4 {
+            assert!(
+                svc.handle_request(peer, true, false, &request, &mut log)
+                    .reply
+                    .is_none()
+            );
+        }
+        let refused = svc.handle_request(9, true, false, &request, &mut log).reply.unwrap();
+        assert_eq!(refused["reply"], "guidance-refused", "{refused}");
+        assert_eq!(refused["thread"], sent["thread"], "{refused}");
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let mut answered = 0;
+        while answered < 4 {
+            answered += svc.on_wake(&mut log).replies.len();
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+}

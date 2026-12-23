@@ -1732,7 +1732,7 @@ fn a_threads_details_say_what_its_session_was_given_without_claiming_it_was_used
             format!(
                 "Instructions at its last start: {global}, replaced by a more specific file. global/instructions/long.md, left out, too long together. {own}. 51c3a9e7, saved revision. Changed since. This thread gets the new version when its harness next starts"
             ),
-            "Files in the folder: AGENTS.md, read by the harness itself. /work/CLAUDE.md, found".into(),
+            "Guidance files: AGENTS.md, read by the harness itself. /work/CLAUDE.md, found".into(),
             "Skills from CrowbarOS: council, unavailable, not in the harness’s skills folder. crowbaros, available"
                 .into(),
             "Tools from Lever: 8 available: a, b, c, d, e, f and 2 more. Delegation needs a running session".into(),
@@ -1752,6 +1752,23 @@ fn a_threads_details_say_what_its_session_was_given_without_claiming_it_was_used
             Role::Button,
             "Edit this project’s instructions in Lever Settings"
         ));
+        for (sources, said) in [
+            (
+                json!([source(own, "applies")]),
+                format!(
+                    "Instructions at its last start: Check the home. It still has these from an earlier start. {own}"
+                ),
+            ),
+            (json!([]), "Instructions at its last start: Check the home".into()),
+        ] {
+            deliver(
+                &view,
+                win,
+                json!({"reply":"guidance","thread":"chapter","harnesses":[],
+                    "started":{"revision":null,"changed":false,"withheld":"Check the home.","sources":sources}}),
+            );
+            assert!(has(win, Role::Label, &said), "{width}: {said}");
+        }
         super::focus_button(win, opener);
         win.simulate_keystrokes("enter");
         assert!(!has(win, Role::Button, "Show fewer skills and tools"));
@@ -1799,6 +1816,11 @@ fn open_guidance_is_checked_again_when_the_person_comes_back_to_the_drawer(cx: &
     );
     leave_and_return(win);
     assert_eq!(asked(), 1);
+    for expanded in [true, false] {
+        view.update(win, |view, cx| view.toggle_details("chapter", expanded, cx));
+    }
+    leave_and_return(win);
+    assert_eq!(asked(), 0);
 }
 
 #[gpui::test]

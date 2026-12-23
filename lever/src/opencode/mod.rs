@@ -185,8 +185,9 @@ pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
     small_title_model: None,
     first_title_timing: FirstTitleTiming::HarnessOwned,
     spawn: spawn_opencode,
-    sweep_at_start: None,
+    sweep_at_start: Some(instructions::sweep),
     skills_dir: opencode_skills_dir,
+    also_reads_skills: &[".agents/skills", ".claude/skills"],
     instructions: InstructionChannel::EachStart,
     guidance_files: GuidanceFiles {
         names: &[&["AGENTS.md", "CLAUDE.md"]],

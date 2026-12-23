@@ -69,6 +69,7 @@ pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
     first_title_timing: FirstTitleTiming::OnFirstTurnDoneIfUntitled,
     spawn: super::spawn,
     sweep_at_start: None,
+    also_reads_skills: &[".agents/skills"],
     instructions: InstructionChannel::History,
     guidance_files: GuidanceFiles {
         names: &[&["AGENTS.override.md", "AGENTS.md"]],

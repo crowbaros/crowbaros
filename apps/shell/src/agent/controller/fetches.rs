@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use super::types::AgentEffect;
@@ -19,8 +19,9 @@ pub(crate) enum GuidanceRead {
     Unavailable,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct OpenGuidance {
+    thread: String,
     read: GuidanceRead,
     asking: bool,
     outdated: bool,
@@ -28,7 +29,7 @@ struct OpenGuidance {
 
 #[derive(Debug)]
 pub(super) struct CatalogFetches {
-    guidance: HashMap<String, OpenGuidance>,
+    guidance: Option<OpenGuidance>,
     pub(super) reading_history: bool,
     seen_catalog_epoch: u64,
     checking_start: Option<CatalogScope>,
@@ -45,7 +46,7 @@ pub(super) struct CatalogFetches {
 impl CatalogFetches {
     pub(super) fn new(seen_catalog_epoch: u64) -> Self {
         Self {
-            guidance: HashMap::new(),
+            guidance: None,
             reading_history: false,
             seen_catalog_epoch,
             checking_start: None,
@@ -68,15 +69,32 @@ impl CatalogFetches {
         self.asked_commands = None;
         self.asked_review_targets = None;
         self.picker_open = false;
-        self.guidance.clear();
+        self.guidance = None;
+    }
+
+    fn open_guidance(&mut self, thread: &str) -> Option<&mut OpenGuidance> {
+        self.guidance.as_mut().filter(|open| open.thread == thread)
     }
 
     pub(super) fn guidance(&self, thread: &str) -> Option<&GuidanceRead> {
-        self.guidance.get(thread).map(|open| &open.read)
+        let open = self.guidance.as_ref().filter(|open| open.thread == thread)?;
+        Some(&open.read)
     }
 
     pub(super) fn ask_guidance(&mut self, thread: String, effects: &mut Vec<AgentEffect>) {
-        let open = self.guidance.entry(thread.clone()).or_default();
+        if self.open_guidance(&thread).is_none() {
+            self.guidance = Some(OpenGuidance {
+                thread,
+                read: GuidanceRead::Loading,
+                asking: false,
+                outdated: false,
+            });
+        }
+        self.refresh_guidance(effects);
+    }
+
+    pub(super) fn refresh_guidance(&mut self, effects: &mut Vec<AgentEffect>) {
+        let Some(open) = &mut self.guidance else { return };
         if matches!(open.read, GuidanceRead::Unavailable) {
             open.read = GuidanceRead::Loading;
         }
@@ -84,53 +102,71 @@ impl CatalogFetches {
             open.outdated = true;
         } else {
             open.asking = true;
-            effects.push(AgentEffect::SendLeverCommand(AgentCommand::Guidance { thread }));
+            effects.push(AgentEffect::SendLeverCommand(AgentCommand::Guidance {
+                thread: open.thread.clone(),
+            }));
         }
     }
 
-    pub(super) fn refresh_guidance(&mut self, changed: Option<&[ThreadSummary]>, effects: &mut Vec<AgentEffect>) {
-        let open: Vec<_> = self
-            .guidance
-            .keys()
-            .filter(|id| changed.is_none_or(|rows| rows.iter().any(|row| row.thread == **id)))
-            .cloned()
-            .collect();
-        for thread in open {
-            self.ask_guidance(thread, effects);
+    pub(super) fn threads_changed(
+        &mut self,
+        changed: &[ThreadSummary],
+        removed: Option<&[String]>,
+        effects: &mut Vec<AgentEffect>,
+    ) {
+        let Some(open) = &self.guidance else { return };
+        let listed = changed.iter().any(|row| row.thread == open.thread);
+        if removed.map_or(!listed, |removed| removed.contains(&open.thread)) {
+            self.guidance = None;
+        } else if listed {
+            self.refresh_guidance(effects);
         }
     }
 
     pub(super) fn show_all_guidance(&mut self, thread: &str, shown: bool) {
-        if let Some(GuidanceRead::Ready { all, .. }) = self.guidance.get_mut(thread).map(|open| &mut open.read) {
+        if let Some(GuidanceRead::Ready { all, .. }) = self.open_guidance(thread).map(|open| &mut open.read) {
             *all = shown;
         }
     }
 
     pub(super) fn hide_guidance(&mut self, thread: &str) {
-        self.guidance.remove(thread);
+        self.guidance.take_if(|open| open.thread == thread);
     }
 
     pub(super) fn guidance_arrived(&mut self, guidance: Guidance) -> Vec<AgentEffect> {
-        let GuidanceTarget::Thread(thread) = guidance.target.clone() else {
+        let target = guidance.target.clone();
+        self.guidance_answered(&target, |read| GuidanceRead::Ready {
+            all: matches!(read, GuidanceRead::Ready { all: true, .. }),
+            guidance: Arc::new(guidance),
+        })
+    }
+
+    pub(super) fn guidance_refused(&mut self, target: &GuidanceTarget) -> Vec<AgentEffect> {
+        self.guidance_answered(target, |_| GuidanceRead::Unavailable)
+    }
+
+    fn guidance_answered(
+        &mut self,
+        target: &GuidanceTarget,
+        read: impl FnOnce(&GuidanceRead) -> GuidanceRead,
+    ) -> Vec<AgentEffect> {
+        let GuidanceTarget::Thread(thread) = target else {
             return Vec::new();
         };
-        let Some(open) = self.guidance.get_mut(&thread) else {
+        let Some(open) = self.open_guidance(thread) else {
             return Vec::new();
         };
         open.asking = false;
-        open.read = GuidanceRead::Ready {
-            all: matches!(open.read, GuidanceRead::Ready { all: true, .. }),
-            guidance: Arc::new(guidance),
-        };
+        open.read = read(&open.read);
         let mut effects = vec![AgentEffect::NotifyDrawer];
         if std::mem::take(&mut open.outdated) {
-            self.ask_guidance(thread, &mut effects);
+            self.refresh_guidance(&mut effects);
         }
         effects
     }
 
-    pub(super) fn guidance_refused(&mut self) {
-        for open in self.guidance.values_mut() {
+    pub(super) fn guidance_lost(&mut self) {
+        if let Some(open) = &mut self.guidance {
             open.asking = false;
             open.outdated = false;
             if matches!(open.read, GuidanceRead::Loading) {

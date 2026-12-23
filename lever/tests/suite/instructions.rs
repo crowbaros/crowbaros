@@ -353,10 +353,12 @@ fn a_running_thread_keeps_its_instructions_and_its_next_session_gets_each_change
     );
     assert_eq!(lab.claude_told()[3..], [Value::Null]);
     assert_eq!(lab.opencode_told("opencode").len(), 3);
-    let left: Vec<_> = std::fs::read_dir(lab.dir.0.join("lever-runtime/crowbar-lever/instructions"))
-        .unwrap()
-        .collect();
-    assert!(left.is_empty(), "{left:?}");
+    let files = lab.dir.0.join("lever-runtime/crowbar-lever/instructions");
+    let left = || std::fs::read_dir(&files).unwrap().count();
+    assert_eq!(left(), 0);
+    std::fs::write(files.join("t-gone.md"), "Left by a crash.").unwrap();
+    lab.restart();
+    assert_eq!(left(), 0);
 }
 
 #[test]
@@ -392,7 +394,7 @@ fn a_moved_thread_leaves_one_projects_instructions_for_the_others() {
     let new = format!("project/{other}/instructions/project.md");
     lab.save(&old, None, "Book.");
     lab.save(&new, None, "Other.");
-    for instance in ["claude", "opencode"] {
+    for instance in ["claude", "opencode", "fixture"] {
         let thread = lab.turn(None, instance, &book_folder);
         let known = lab.ask(json!({"op":"projects"}));
         let place = |id: &str, folder: &Path| {
@@ -408,15 +410,12 @@ fn a_moved_thread_leaves_one_projects_instructions_for_the_others() {
             "from":place(&book, &book_folder),"to":place(&other, &other_folder)}));
         assert_eq!(moved["reply"], "project-saved", "{moved}");
         lab.turn(Some(&thread), instance, &other_folder);
-        let given = if instance == "claude" {
-            lab.claude_told()
-        } else {
-            lab.opencode_told("opencode")
-        };
-        assert_eq!(
-            given,
-            [json!(told(&[(&old, "Book.")])), json!(told(&[(&new, "Other.")]))]
-        );
+        let (book, other) = (told(&[(&old, "Book.")]), told(&[(&new, "Other.")]));
+        match instance {
+            "claude" => assert_eq!(lab.claude_told(), [json!(book), json!(other)]),
+            "opencode" => assert_eq!(lab.opencode_told("opencode"), [json!(book), json!(other)]),
+            _ => assert_eq!(lab.codex_holds(&thread), Some(other)),
+        }
         assert_eq!(applying(&lab.of(&thread)["started"]), [(new.as_str(), "applies")]);
     }
 }
@@ -666,4 +665,228 @@ fn side_and_forks_follow_the_person_while_a_review_follows_its_brief() {
         "Reviews and other delegated work follow their brief."
     );
     assert_eq!(seen["capabilities"]["skills"], json!([]));
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Start {
+    New,
+    Resumed,
+    Forked,
+    ForkedAsNew,
+    WithHistory,
+    RefusedOnce,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Meanwhile {
+    Same,
+    Changed,
+    Removed,
+    Unreadable,
+}
+
+impl Lab {
+    fn begin(&mut self, start: Start, thread: Option<&str>) -> String {
+        let folder = Path::new("/tmp");
+        let mark = |name: &str| self.dir.0.join(name);
+        let (missing, elsewhere) = (mark("missing"), mark("foreign-folder"));
+        let refuse = mark("refuse-instructions");
+        let thread = match start {
+            Start::Forked | Start::ForkedAsNew => {
+                let made = self.ask(json!({"op":"fork-thread","thread":thread,"key":thread}));
+                Some(made["thread"].as_str().unwrap_or_else(|| panic!("{made}")).to_owned())
+            }
+            _ => thread.map(str::to_owned),
+        };
+        match start {
+            Start::New | Start::Resumed | Start::Forked => self.turn(thread.as_deref(), "fixture", folder),
+            Start::ForkedAsNew => {
+                std::fs::write(&elsewhere, "").unwrap();
+                let id = self.turn(thread.as_deref(), "fixture", folder);
+                assert_eq!(resume(self.peer.as_mut().unwrap(), &id)["fork"]["native"], false);
+                std::fs::remove_file(elsewhere).unwrap();
+                id
+            }
+            Start::WithHistory => {
+                std::fs::write(&missing, "").unwrap();
+                let id = thread.unwrap();
+                let sent = self.ask(json!({"op":"send","thread":id,"text":"hello"}));
+                let peer = self.peer.as_mut().unwrap();
+                let asked = read_until(peer, |frame| {
+                    frame["event"] == "request" && frame["thread"] == json!(id)
+                });
+                let answered = json!({"op":"answer","thread":id,"request":asked["request"],"answer":"once"});
+                write_frame(peer, &answered).unwrap();
+                let events = turn_events(peer, &id, sent["turn"].as_u64().unwrap());
+                assert_eq!(events.last().unwrap()["event"], "done", "{events:?}");
+                std::fs::remove_file(missing).unwrap();
+                id
+            }
+            Start::RefusedOnce => {
+                std::fs::write(&refuse, "").unwrap();
+                let id = thread.unwrap();
+                let sent = self.ask(json!({"op":"send","thread":id,"text":"hello"}));
+                turn_events(self.peer.as_mut().unwrap(), &id, sent["turn"].as_u64().unwrap());
+                std::fs::remove_file(refuse).unwrap();
+                self.turn(Some(&id), "fixture", folder)
+            }
+        }
+    }
+
+    fn codex_holds(&self, thread: &str) -> Option<String> {
+        let told = self.codex_told(thread).pop()?;
+        told.find(HEADING).map(|at| told[at..].to_owned())
+    }
+}
+
+#[test]
+fn what_a_start_records_is_what_the_session_holds_and_the_next_start_gives_only_a_difference() {
+    std::thread::scope(|scope| {
+        for meanwhile in [
+            Meanwhile::Same,
+            Meanwhile::Changed,
+            Meanwhile::Removed,
+            Meanwhile::Unreadable,
+        ] {
+            scope.spawn(move || what_each_start_leaves(meanwhile));
+        }
+    });
+}
+
+fn what_each_start_leaves(meanwhile: Meanwhile) {
+    let style = "global/instructions/style.md";
+    let starts = [
+        Start::New,
+        Start::Resumed,
+        Start::Forked,
+        Start::ForkedAsNew,
+        Start::WithHistory,
+        Start::RefusedOnce,
+    ];
+    let mut lab = Lab::new();
+    std::fs::write(lab.dir.0.join("with-forks"), "").unwrap();
+    lab.start();
+    let first = lab.save(style, None, "First.");
+    let threads: Vec<_> = starts
+        .map(|start| {
+            (
+                start,
+                (start != Start::New).then(|| lab.turn(None, "fixture", Path::new("/tmp"))),
+            )
+        })
+        .into();
+    let head = lab.dir.0.join("lever-home/.crowbar-agent/.git/HEAD");
+    let whole = std::fs::read(&head).unwrap();
+    let one = Some(told(&[(style, "First.")]));
+    let (applies, revision) = match meanwhile {
+        Meanwhile::Same => (one.clone(), Some(first.clone())),
+        Meanwhile::Changed => {
+            let second = lab.save(style, Some(&first), "Second.");
+            (Some(told(&[(style, "Second.")])), Some(second))
+        }
+        Meanwhile::Removed => {
+            lab.remove(style, &first);
+            (None, None)
+        }
+        Meanwhile::Unreadable => {
+            std::fs::write(&head, "damaged").unwrap();
+            (one.clone(), Some(first.clone()))
+        }
+    };
+    lab.restart();
+    let started: Vec<_> = threads
+        .into_iter()
+        .map(|(start, thread)| (start, lab.begin(start, thread.as_deref())))
+        .collect();
+    for (start, thread) in &started {
+        let case = format!("{start:?} {meanwhile:?}");
+        let unread = meanwhile == Meanwhile::Unreadable;
+        let continues = !matches!(start, Start::New | Start::ForkedAsNew | Start::WithHistory);
+        let held = lab.codex_holds(thread);
+        assert_eq!(held, applies.clone().filter(|_| !unread || continues), "{case}");
+        let seen = lab.of(thread)["started"].clone();
+        assert_eq!(seen["withheld"].is_string(), unread, "{case} {seen}");
+        assert_eq!(!applying(&seen).is_empty(), held.is_some(), "{case} {seen}");
+        if held.is_some() {
+            assert_eq!(seen["revision"], json!(revision), "{case} {seen}");
+        }
+    }
+    std::fs::write(&head, whole).unwrap();
+    lab.restart();
+    for (start, thread) in &started {
+        let case = format!("{start:?} {meanwhile:?}");
+        let differs = lab.codex_holds(thread) != applies;
+        assert_eq!(lab.of(thread)["started"]["changed"], differs, "{case}");
+        let before = lab.codex_told(thread).len();
+        lab.turn(Some(thread), "fixture", Path::new("/tmp"));
+        assert_eq!(lab.codex_holds(thread), applies, "{case}");
+        assert_eq!(lab.codex_told(thread).len(), before + usize::from(differs), "{case}");
+        assert_eq!(lab.of(thread)["started"]["changed"], false, "{case}");
+    }
+}
+
+#[test]
+fn an_archived_projects_thread_still_says_what_it_was_given_and_what_applies() {
+    let mut lab = Lab::new();
+    lab.start();
+    let (book, folder) = lab.project("book");
+    let path = format!("project/{book}/instructions/project.md");
+    lab.save(&path, None, "Book.");
+    std::fs::write(folder.join("AGENTS.md"), "Rules.").unwrap();
+    std::fs::create_dir(folder.join("part")).unwrap();
+    let thread = lab.turn(None, "fixture", &folder.join("part"));
+    let before = lab.of(&thread);
+    assert_eq!(applying(&before["started"]), [(path.as_str(), "applies")]);
+    assert_eq!(before["harnesses"][0]["repository"].as_array().unwrap().len(), 1);
+    let preview = lab.ask(json!({"op":"preview-project-archive","project":book}));
+    let archived = lab.ask(json!({"op":"archive-project","project":book,"revision":preview["revision"]}));
+    assert_eq!(archived["reply"], "project-archived", "{archived}");
+    let after = lab.of(&thread);
+    assert_eq!(after["started"], before["started"]);
+    assert_eq!(after["harnesses"], before["harnesses"]);
+}
+
+#[test]
+fn a_harness_that_cannot_run_offers_nothing_and_the_drawer_asks_only_about_threads() {
+    let mut lab = Lab::new();
+    lab.start();
+    let (book, folder) = lab.project("book");
+    let thread = lab.turn(None, "plain", &folder);
+    assert!(!lab.of(&thread)["capabilities"]["tools"].as_array().unwrap().is_empty());
+    let mut drawer = handshake(&lab.lever.as_ref().unwrap().surface);
+    for (target, reply) in [
+        (json!({"thread":thread}), "guidance"),
+        (json!({"project":book}), "guidance-refused"),
+        (json!({"thread":"t-gone"}), "guidance-refused"),
+    ] {
+        let mut request = target.clone();
+        request["op"] = json!("guidance");
+        write_frame(&mut drawer, &request).unwrap();
+        let answer = read_until(&mut drawer, |frame| frame.get("reply").is_some());
+        assert_eq!(answer["reply"], reply, "{answer}");
+        for (key, value) in target.as_object().unwrap() {
+            assert_eq!(&answer[key], value, "{answer}");
+        }
+    }
+    let mut instance = lab.ask(json!({"op":"instances"}))["instances"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|instance| instance["id"] == "plain")
+        .unwrap()
+        .clone();
+    instance["enabled"] = json!(false);
+    let turned_off = lab.ask(json!({"op":"update-instance","instance":instance}));
+    assert_eq!(turned_off["reply"], "instance", "{turned_off}");
+    let offered = lab.of(&thread)["capabilities"].clone();
+    assert_eq!(
+        offered,
+        json!({"skills":[],"tools":[],"unavailable":["Plain is turned off."]})
+    );
+    lab.ask(json!({"op":"remove-instance","id":"plain"}));
+    let offered = lab.of(&thread)["capabilities"].clone();
+    assert_eq!(
+        offered,
+        json!({"skills":[],"tools":[],"unavailable":["This thread’s harness is no longer set up."]})
+    );
 }

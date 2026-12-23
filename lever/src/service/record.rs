@@ -384,7 +384,7 @@ impl<'a> Recorded<'a> {
     }
 
     pub(super) fn guided_project(&self, thread: &str, cwd: &str) -> Option<String> {
-        self.stored_project(thread, cwd).ok().flatten()
+        self.store.guided_project(thread, cwd).ok().flatten()
     }
 
     pub(super) fn project_folder_over(&self, project: &str, cwd: &std::path::Path) -> Option<std::path::PathBuf> {
@@ -393,6 +393,7 @@ impl<'a> Recorded<'a> {
             .projects()
             .ok()?
             .into_iter()
+            .chain(self.store.hidden_projects().ok()?)
             .find(|known| known.id == project)?;
         std::iter::once(project.primary)
             .chain(project.folders)
@@ -401,14 +402,11 @@ impl<'a> Recorded<'a> {
             .max_by_key(|folder| folder.components().count())
     }
 
-    pub(super) fn session_instructions(&self, session: &str, through: Option<u64>) -> Option<String> {
+    pub(super) fn session_instructions(&self, session: &str, through: Option<u64>) -> Option<crate::guidance::Held> {
         self.store.session_instructions(session, through).ok().flatten()
     }
 
-    pub(super) fn started_instructions(
-        &self,
-        thread: &str,
-    ) -> Option<(crowbar_protocol::lever::SessionInstructions, String)> {
+    pub(super) fn started_instructions(&self, thread: &str) -> Option<crate::guidance::Held> {
         self.store.started_instructions(thread).ok().flatten()
     }
 
@@ -1412,11 +1410,9 @@ impl<'a> Recorder<'a> {
         thread: &str,
         turn: u64,
         session: &str,
-        digest: &str,
-        given: &crowbar_protocol::lever::SessionInstructions,
+        held: &crate::guidance::Held,
     ) -> Result<(), String> {
-        self.store
-            .save_session_instructions(thread, turn, session, digest, given)
+        self.store.save_session_instructions(thread, turn, session, held)
     }
 
     pub(super) fn take_recorded_recoveries(&mut self) -> BTreeSet<String> {

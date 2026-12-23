@@ -830,7 +830,7 @@ impl Service {
         }
         effects
             .broadcasts
-            .extend(self.record_given_instructions(thread_id, session_id, log));
+            .extend(self.record_given_instructions(thread_id, session_id, afresh, log));
         // Re-read the waiting turn since the original turn may have been stopped while the session opened.
         let desired_model = self
             .turns
@@ -931,6 +931,7 @@ impl Service {
             self.sync_fallback_pid(&HarnessKey::Thread(thread_id.to_string()));
             return effects;
         }
+        self.forget_given_instructions(thread_id, turn);
         if self.review_slot(thread_id).is_some()
             && self
                 .turns

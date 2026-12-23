@@ -647,14 +647,14 @@ proptest! {
     #[test]
     fn every_instruction_is_given_whole_from_general_to_specific_or_named_as_left_out(
         files in prop::collection::btree_map(
-            (prop::sample::select(vec!["global", "machine/desk", "harness/one", "project/p-a"]), "[a-z]{1,3}"),
-            ("[ -~]{1,40}", prop::sample::select(vec![0_usize, 1, 20_000, 60_000, MAX_DEFINITION_BYTES - 40])),
-            0..8,
+            (prop::sample::select(vec!["global", "machine/desk", "harness/one", "project/p-a"]), "[a-z]{1,3}|[a-z]{64}"),
+            (prop::sample::select(vec![0_usize, 1, 20_000, 60_000, MAX_DEFINITION_BYTES - 40]), "[ -~]{1,40}"),
+            0..30,
         ),
     ) {
         let files: Vec<_> = files
             .into_iter()
-            .map(|((scope, name), (words, padding))| {
+            .map(|((scope, name), (padding, words))| {
                 (key(&format!("{scope}/instructions/{name}.md")), words + &"x".repeat(padding))
             })
             .collect();
@@ -667,25 +667,22 @@ proptest! {
         ordered.sort_by(|(a, _), (b, _)| (a.scope(), a.name()).cmp(&(b.scope(), b.name())));
         let paths: Vec<_> = ordered.iter().map(|(path, _)| path).collect();
         prop_assert_eq!(given.summary.sources.iter().map(|source| &source.path).collect::<Vec<_>>(), paths);
-        let (mut position, mut total) = (0, 0);
+        prop_assert!(text.len() <= MAX_SESSION_INSTRUCTION_BYTES, "{}", text.len());
+        let (mut position, mut unnamed) = (0, 0);
         for ((path, words), source) in ordered.iter().zip(&given.summary.sources) {
             let section = format!("\n\n## {path}\n\n{words}");
             if source.state == InstructionState::Applies {
                 let found = text[position..].find(&section);
                 prop_assert!(found.is_some(), "{} is missing or out of order", path);
                 position += found.unwrap() + section.len();
-                total += words.len();
             } else {
                 prop_assert_eq!(source.state, InstructionState::TooLong);
                 prop_assert!(!text.contains(&section));
-                prop_assert!(text.lines().nth(2).unwrap().contains(&path.to_string()));
+                unnamed += usize::from(!text.lines().nth(2).unwrap().contains(&path.to_string()));
+                prop_assert!(text.len() + section.len() > MAX_SESSION_INSTRUCTION_BYTES - 1024);
             }
         }
-        prop_assert!(total <= MAX_SESSION_INSTRUCTION_BYTES);
-        let all = ordered.iter().map(|(_, words)| words.len()).sum::<usize>();
-        if all <= MAX_SESSION_INSTRUCTION_BYTES {
-            prop_assert_eq!(total, all);
-        }
+        prop_assert_eq!(unnamed > 0, text.lines().nth(2).unwrap().ends_with(&format!(" and {unnamed} more")));
         prop_assert_eq!(given.summary.sources.last().unwrap().state, InstructionState::Applies);
     }
 }

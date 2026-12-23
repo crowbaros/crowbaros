@@ -1407,6 +1407,8 @@ pub struct HarnessKindSpec {
     pub sweep_at_start: Option<fn()>,
     /// Resolves the skills directory for a configured instance of this kind.
     pub skills_dir: SkillsDirResolver,
+    /// Other folders in its home where this kind was seen to read skills.
+    pub also_reads_skills: &'static [&'static str],
     pub instructions: InstructionChannel,
     pub guidance_files: GuidanceFiles,
     /// Resolves the continuation key identifying this instance's backing session store.

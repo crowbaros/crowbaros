@@ -1,7 +1,7 @@
 use super::DefinitionPath;
 use serde::{Deserialize, Serialize};
 
-/// The most of the person's text one session is given.
+/// The most one session is given, with the headings Lever adds.
 pub const MAX_SESSION_INSTRUCTION_BYTES: usize = 128 * 1024;
 
 /// Whose guidance to inspect.
@@ -34,7 +34,8 @@ pub struct SessionInstructions {
     /// The saved revision of the Agent's home they were read at.
     pub revision: Option<String>,
     pub sources: Vec<InstructionSource>,
-    /// Why the harness gets none of them.
+    /// Why the harness gets none of them. For a started session, `sources`
+    /// then names what its history still holds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub withheld: Option<String>,
 }
@@ -49,7 +50,7 @@ pub struct StartedInstructions {
 }
 
 /// A guidance file in the working folder or a folder above it, up to the
-/// project's.
+/// project's. Above that, only a file the harness reads itself is listed.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RepositoryGuidance {
     pub path: String,
@@ -107,7 +108,7 @@ pub struct Guidance {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::lever::{ClientRequest, Reply};
+    use crate::lever::{ClientRequest, ErrorCode, Reply};
     use serde_json::json;
 
     #[test]
@@ -125,6 +126,13 @@ mod tests {
             let request = ClientRequest::Guidance(target.clone());
             assert_eq!(serde_json::to_value(&request).unwrap(), wire);
             assert_eq!(serde_json::from_value::<ClientRequest>(wire).unwrap(), request);
+            let refused = Reply::GuidanceRefused {
+                target: target.clone(),
+                code: ErrorCode::Working,
+                message: "Try again.".into(),
+            };
+            let sent = serde_json::to_value(&refused).unwrap();
+            assert_eq!(serde_json::from_value::<Reply>(sent).unwrap(), refused);
             let reply = Reply::Guidance(Guidance {
                 target,
                 harnesses: Vec::new(),

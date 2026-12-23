@@ -6,6 +6,8 @@ use crowbar_protocol::lever::{
 use std::collections::BTreeMap;
 
 pub(crate) const CHANGED_ELSEWHERE: &str = "These instructions changed elsewhere. Your text is still here. Save again to replace the saved version, or discard to load it.";
+pub(crate) const NEWER_SHOWN: &str =
+    "These instructions changed elsewhere. The newer version is shown and nothing was changed.";
 const UNEXPECTED: &str = "Lever did not confirm the instructions. Check your Lever version.";
 
 pub(crate) fn project_file(project: &str) -> Option<DefinitionPath> {
@@ -237,17 +239,22 @@ pub(crate) fn sources(guidance: &Guidance, folder: &str, open: &DefinitionPath) 
                 opens: Opens::Definition(path.clone()),
             }
         });
-    let files = files.into_iter().map(|(path, readers)| Source {
-        title: path
-            .strip_prefix(folder)
-            .map_or(path, |rest| rest.trim_start_matches('/'))
-            .to_owned(),
-        detail: match readers.as_slice() {
-            [] => "Found in the folder".into(),
-            [one] => format!("Found in the folder · {one} reads it itself"),
-            names => format!("Found in the folder · {} read it themselves", joined(names)),
-        },
-        opens: Opens::File(path.to_owned()),
+    let files = files.into_iter().map(|(path, readers)| {
+        let within = path.strip_prefix(folder);
+        let place = if within.is_some() {
+            "Found in the folder"
+        } else {
+            "Found in a folder above"
+        };
+        Source {
+            title: within.map_or(path, |rest| rest.trim_start_matches('/')).to_owned(),
+            detail: match readers.as_slice() {
+                [] => place.into(),
+                [one] => format!("{place} · {one} reads it itself"),
+                names => format!("{place} · {} read it themselves", joined(names)),
+            },
+            opens: Opens::File(path.to_owned()),
+        }
     });
     definitions.chain(files).collect()
 }

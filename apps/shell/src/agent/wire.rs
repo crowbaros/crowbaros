@@ -198,6 +198,7 @@ pub(super) fn agent_event_of_reply(reply: WireReply) -> Option<AgentEvent> {
         }),
         WireReply::Resumed(resumed) => Some(AgentEvent::Resumed(resumed_from_wire(*resumed))),
         WireReply::Guidance(guidance) => Some(AgentEvent::Guidance(Box::new(guidance))),
+        WireReply::GuidanceRefused { target, .. } => Some(AgentEvent::GuidanceRefused(target)),
         WireReply::ReviewEvidence { thread, evidence } => Some(AgentEvent::ReviewEvidence { thread, evidence }),
         WireReply::Text(slice) if slice.text == TurnText::Message => Some(AgentEvent::MessageSlice(slice)),
         WireReply::Text(slice) if slice.text == TurnText::Answer => Some(AgentEvent::AnswerSlice(slice)),

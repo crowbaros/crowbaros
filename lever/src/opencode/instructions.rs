@@ -1,5 +1,21 @@
-use crate::runtime_dir::open_lever_runtime_subdir;
+use crate::runtime_dir::{open_lever_runtime_subdir, sweep_regular_files_at};
+use std::ffi::OsStr;
+use std::os::fd::{AsFd, OwnedFd};
 use std::path::PathBuf;
+
+fn folder(runtime: Option<&OsStr>, create: bool) -> Result<(OwnedFd, PathBuf), String> {
+    open_lever_runtime_subdir(runtime, crate::sys::current_uid(), "instructions", create, true)
+}
+
+pub(super) fn sweep() {
+    sweep_in(std::env::var_os("XDG_RUNTIME_DIR").as_deref());
+}
+
+pub(super) fn sweep_in(runtime: Option<&OsStr>) {
+    if let Ok((folder, _)) = folder(runtime, false) {
+        sweep_regular_files_at(folder.as_fd(), crate::sys::current_uid(), |name| name.ends_with(b".md"));
+    }
+}
 
 pub(super) struct InstructionFile(PathBuf);
 
@@ -9,9 +25,7 @@ impl InstructionFile {
     }
 
     pub(super) fn path_for(thread: &str) -> Option<PathBuf> {
-        let runtime = std::env::var_os("XDG_RUNTIME_DIR");
-        let uid = crate::sys::current_uid();
-        let (_, folder) = open_lever_runtime_subdir(runtime.as_deref(), uid, "instructions", true, true).ok()?;
+        let (_, folder) = folder(std::env::var_os("XDG_RUNTIME_DIR").as_deref(), true).ok()?;
         Some(folder.join(format!("{thread}.md")))
     }
 
@@ -22,6 +36,7 @@ impl InstructionFile {
         };
         match written {
             Err(error) if text.is_some() || error.kind() != std::io::ErrorKind::NotFound => {
+                let _ = std::fs::remove_file(&self.0);
                 Err("Lever could not write them for OpenCode. Check the free space.".into())
             }
             _ => Ok(()),

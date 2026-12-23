@@ -590,12 +590,25 @@ impl Store {
     }
 
     pub(crate) fn stored_project(&self, thread: &str, cwd: &str) -> Result<Option<(String, String)>, ProjectError> {
+        self.project_of(thread, cwd, false)
+    }
+
+    pub(crate) fn guided_project(&self, thread: &str, cwd: &str) -> Result<Option<String>, ProjectError> {
+        Ok(self.project_of(thread, cwd, true)?.map(|(project, _)| project))
+    }
+
+    fn project_of(
+        &self,
+        thread: &str,
+        cwd: &str,
+        even_archived: bool,
+    ) -> Result<Option<(String, String)>, ProjectError> {
         Ok(self
             .conn
             .query_row(
-                "SELECT project_id,project_state FROM threads WHERE id=?1 AND cwd=?2 AND archived=0
+                "SELECT project_id,project_state FROM threads WHERE id=?1 AND cwd=?2 AND (?3 OR archived=0)
              AND project_id IS NOT NULL AND project_choices IS NULL AND project_state IN ('chosen','matched')",
-                params![thread, cwd],
+                params![thread, cwd, even_archived],
                 |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
             )
             .optional()?)

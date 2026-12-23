@@ -4029,7 +4029,13 @@ fn what_else_applies_names_its_source_and_opens_it_without_losing_unsaved_text(c
     window.run_until_parked();
     let folder = &crate::gallery::sample_project().primary;
     let rows = view.read_with(window, |view, _| {
-        let guidance = view.backend.project_guidance("release").unwrap();
+        let mut guidance = view.backend.project_guidance("release").unwrap();
+        guidance.harnesses[1]
+            .repository
+            .push(crowbar_protocol::lever::RepositoryGuidance {
+                path: "/home/CLAUDE.md".into(),
+                read_by_harness: true,
+            });
         let own = crate::state::instructions::project_file("release").unwrap();
         crate::state::instructions::sources(&guidance, folder, &own)
             .into_iter()
@@ -4047,6 +4053,10 @@ fn what_else_applies_names_its_source_and_opens_it_without_losing_unsaved_text(c
             (
                 "AGENTS.md".into(),
                 "Found in the folder · OpenCode and Codex read it themselves".into()
+            ),
+            (
+                "/home/CLAUDE.md".into(),
+                "Found in a folder above · Codex reads it itself".into()
             ),
         ]
     );
@@ -4075,4 +4085,128 @@ fn what_else_applies_names_its_source_and_opens_it_without_losing_unsaved_text(c
     assert_eq!(saved_instructions(&view, window).unwrap(), original);
     press(window, "Open AGENTS.md in Editor");
     assert_eq!(*backend.opened.lock().unwrap(), [format!("{folder}/AGENTS.md")]);
+}
+
+fn change_elsewhere(view: &Entity<LeverSettingsView>, window: &mut VisualTestContext, text: &str) {
+    use crowbar_protocol::lever::{AgentHomeReply, AgentHomeRequest};
+    let path = crate::state::instructions::project_file("release").unwrap();
+    view.read_with(window, |view, _| {
+        let expected = match view.backend.agent_home(AgentHomeRequest::Read {
+            path: path.clone(),
+            at: None,
+        }) {
+            Ok(AgentHomeReply::Read { revision, .. }) => Some(revision),
+            _ => None,
+        };
+        view.backend
+            .agent_home(AgentHomeRequest::Edit {
+                path,
+                expected,
+                text: text.into(),
+            })
+            .unwrap()
+    });
+}
+
+#[gpui::test]
+fn removing_or_restoring_over_a_newer_version_shows_it_and_changes_nothing(cx: &mut TestAppContext) {
+    use crate::state::instructions::NEWER_SHOWN;
+    cx.update(crate::bind_settings_keys);
+    for act in ["Remove", "Restore", "Save nothing"] {
+        let (view, window) = open("project-instructions", cx);
+        press(window, "History");
+        change_elsewhere(&view, window, "Newer.");
+        if act == "Save nothing" {
+            tab_to(window, INSTRUCTIONS);
+            window.simulate_keystrokes("ctrl-a backspace ctrl-s");
+            window.run_until_parked();
+        } else {
+            let tree = assert_window_tree(window);
+            let named = tree.controls.iter().find(|control| control.name.starts_with(act));
+            press(window, &named.unwrap().name.clone());
+        }
+        assert!(
+            assert_window_tree(window).find(Role::Status, NEWER_SHOWN).is_some(),
+            "{act}"
+        );
+        assert_eq!(field_text(window, INSTRUCTIONS), "Newer.", "{act}");
+        window.simulate_keystrokes("ctrl-s");
+        window.run_until_parked();
+        assert_eq!(saved_instructions(&view, window).unwrap(), "Newer.", "{act}");
+    }
+}
+
+#[gpui::test]
+fn a_warning_about_a_newer_version_stays_with_the_unsaved_text_until_it_is_settled(cx: &mut TestAppContext) {
+    use crate::state::instructions::CHANGED_ELSEWHERE;
+    cx.update(crate::bind_settings_keys);
+    let (view, window) = open("project-instructions", cx);
+    change_elsewhere(&view, window, "Newer.");
+    tab_to(window, INSTRUCTIONS);
+    window.simulate_input("Mine. ");
+    window.simulate_keystrokes("ctrl-s");
+    window.run_until_parked();
+    assert_eq!(instructions_status(window), CHANGED_ELSEWHERE);
+    let mine = field_text(window, INSTRUCTIONS);
+    press(window, "Open global/instructions/style.md");
+    assert_eq!(instructions_status(window), "");
+    press(window, "Back to this project");
+    assert_eq!(field_text(window, INSTRUCTIONS), mine);
+    assert_eq!(instructions_status(window), CHANGED_ELSEWHERE);
+    press(window, "History");
+    assert_eq!(instructions_status(window), CHANGED_ELSEWHERE);
+    change_elsewhere(&view, window, "Newest.");
+    tab_to(window, INSTRUCTIONS);
+    window.simulate_keystrokes("ctrl-s");
+    window.run_until_parked();
+    assert_eq!(instructions_status(window), CHANGED_ELSEWHERE);
+    assert_eq!(saved_instructions(&view, window).unwrap(), "Newest.");
+    window.simulate_keystrokes("ctrl-s");
+    window.run_until_parked();
+    assert_eq!(instructions_status(window), "Saved.");
+    assert_eq!(saved_instructions(&view, window).unwrap(), mine);
+}
+
+#[gpui::test]
+fn turning_a_harness_on_or_off_checks_what_else_applies_and_leaves_unsaved_text_alone(cx: &mut TestAppContext) {
+    use crate::backend::LiveEvent;
+    use crowbar_protocol::lever::{AgentHomeRequest, DefinitionPath};
+    cx.update(crate::bind_settings_keys);
+    let state = state_for_scene("project-instructions").unwrap();
+    let (backend, providers) = GalleryBackend::for_scene("project-instructions");
+    let (tx, rx) = async_channel::unbounded();
+    let (view, window) = cx.add_window_view(|w, cx| {
+        let view = LeverSettingsView::new(state, providers, Arc::new(backend), Some(rx), None, w, cx);
+        crate::gallery_view(view, w, cx)
+    });
+    window.simulate_resize(size(px(800.), px(640.)));
+    window.run_until_parked();
+    tab_to(window, INSTRUCTIONS);
+    window.simulate_input("Mine. ");
+    let mine = field_text(window, INSTRUCTIONS);
+    let path = DefinitionPath::try_from("global/instructions/order.md".to_owned()).unwrap();
+    view.read_with(window, |view, _| {
+        let edit = AgentHomeRequest::Edit {
+            path,
+            expected: None,
+            text: "Order.".into(),
+        };
+        view.backend.agent_home(edit).unwrap()
+    });
+    let listed = |window: &mut VisualTestContext| {
+        assert_window_tree(window)
+            .find(Role::Button, "Open global/instructions/order.md")
+            .is_some()
+    };
+    for (enabled, expected) in [(true, false), (false, true)] {
+        let mut snapshot = view.read_with(window, |view, _| view.state.snapshot().clone());
+        snapshot.instances[0].config.enabled = enabled;
+        tx.try_send(LiveEvent::Instances(Box::new(snapshot))).unwrap();
+        tx.try_send(LiveEvent::Projects(Ok(vec![crate::gallery::sample_project()])))
+            .unwrap();
+        window.run_until_parked();
+        assert_eq!(listed(window), expected, "{enabled}");
+        assert_eq!(field_text(window, INSTRUCTIONS), mine);
+        assert_eq!(focus_name(window), INSTRUCTIONS);
+    }
 }

@@ -847,9 +847,10 @@ there for now.
 - **Which files.** The [resolved](#personal-instructions-and-skills) file
   for each name, from the general scopes to the specific ones. Different
   names add up. Each file follows a heading with its path, in the person's
-  own words. One session takes up to 128 KiB of them. The more specific
-  files come first when that is not enough. A file that does not fit is
-  left out whole and named in the text.
+  own words. One session takes up to 128 KiB, headings included. The more
+  specific files come first when that is not enough. A file that does not
+  fit is left out whole. The text names as many of those as 1 KiB holds and
+  counts the rest.
 - **Codex** gets them as developer instructions, after any the person set
   in Codex's own configuration. A resumed or forked Codex thread keeps
   what its history says, so Lever adds a developer message when the text
@@ -862,7 +863,10 @@ there for now.
   change reaches it.
 - **OpenCode** reads them from a private file in Lever's runtime folder
   that its `instructions` setting names. Lever writes the file just before
-  the session opens and removes it with the harness.
+  the session opens and removes it with the harness. OpenCode looks for the
+  file once for each folder it opens. When Lever has read the history of a
+  session from a terminal, it therefore starts OpenCode again for the first
+  message if you have an Agent's home.
 - **Antigravity and other ACP commands** have no channel for them. Lever
   leaves the person's message as it is and says so in the thread's details.
 
@@ -870,7 +874,10 @@ A running session keeps what it started with. [Side](#ask-side) follows the
 person's instructions and starts its session again for each question.
 Reviews, research and desktop tasks follow their brief. Titles and image
 runs get none. If the Agent's home cannot be read, the session starts
-without them and a note in the thread gives the reason.
+without them and a note in the thread gives the reason. A Codex session
+that continues still has what its history says, and the thread's details go
+on naming it. What Lever records for a start is what that session holds, so
+the next start adds text only when it differs.
 
 The text grants nothing. Permissions, folder limits, delegation and asks
 stay with Lever, the harness and the OS whatever the instructions say.
@@ -885,7 +892,8 @@ mark a commit made outside it. The file's history lists the commit.
 #### `guidance`
 
 The person or the drawer can ask what applies to a `thread`, or to a
-`project` on each enabled harness. Only the person can ask.
+`project` on each enabled harness. The drawer can ask only about a thread.
+An Agent cannot ask.
 
 ```json
 {"op":"guidance","thread":"t-book"}
@@ -899,20 +907,29 @@ The person or the drawer can ask what applies to a `thread`, or to a
   source has a `path` and a `state` of `applies`, `replaced` or `too-long`.
   `withheld` gives the reason a harness gets none of them.
 - `repository` lists `AGENTS.md`, `CLAUDE.md` and similar files in the
-  working folder and the folders above it, up to the project's. Lever never
+  working folder and the folders above it, up to the project's. Above that,
+  it lists only the files that harness reads itself. Lever never
   reads, copies or changes them. `read_by_harness` is true where that
   harness is known to read that file in that folder. Claude Code reads its
   files in every folder above. Codex and OpenCode look no higher than the
   Git repository around the working folder, and only in the working folder
   when there is none.
-- `started` is what the thread's latest session was given. `changed` says
+- `started` is what the thread's latest session holds. With `withheld`, its
+  `sources` name what the session's history still has. `changed` says
   that the next one would get something else. It is absent for a thread
   with no recorded start. A `thread-updated` event follows a start that was
   given something else than the last, so a client that shows this can ask
   again.
 - `capabilities` names the shipped skills with a `state` of `available`,
-  `personal` or `missing`, and the tools Lever registers for the thread.
-  `unavailable` says what the thread cannot have now and why.
+  `personal` or `missing`, and the tools Lever's bridge offers the thread. A
+  skill counts only in a folder that kind of harness was seen to read: its
+  own skills folder, `~/.agents/skills` for Codex and OpenCode, and
+  `~/.claude/skills` for OpenCode. `unavailable` says what the thread cannot
+  have now and why. A harness that is off or removed offers nothing.
+
+When Lever cannot answer, the reply is `guidance-refused` with the same
+`thread` or `project`, a `code` and a `message`. Lever runs four checks at a
+time and refuses more with `working`.
 
 None of this says that a Model used anything.
 

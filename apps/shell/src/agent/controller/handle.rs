@@ -111,10 +111,14 @@ impl AgentController {
         self.fetches.guidance(thread)
     }
 
+    pub(crate) fn hide_guidance(&mut self, thread: &str) {
+        self.fetches.hide_guidance(thread);
+    }
+
     pub(crate) fn refresh_guidance(&mut self) -> Vec<AgentEffect> {
         let mut effects = Vec::new();
         if self.state.connected() {
-            self.fetches.refresh_guidance(None, &mut effects);
+            self.fetches.refresh_guidance(&mut effects);
         }
         effects
     }
@@ -128,17 +132,19 @@ impl AgentController {
             AgentEvent::Guidance(guidance) => {
                 return self.fetches.guidance_arrived(*guidance);
             }
-            AgentEvent::Error { .. } | AgentEvent::Disconnected => {
-                self.fetches.guidance_refused();
+            AgentEvent::GuidanceRefused(target) => return self.fetches.guidance_refused(&target),
+            AgentEvent::Disconnected => {
+                self.fetches.guidance_lost();
                 event
             }
             _ => event,
         };
         let mut guidance = Vec::new();
         match &event {
-            AgentEvent::Connected { .. } => self.fetches.refresh_guidance(None, &mut guidance),
-            AgentEvent::Threads { threads, .. } | AgentEvent::ThreadChanges { threads, .. } => {
-                self.fetches.refresh_guidance(Some(threads), &mut guidance);
+            AgentEvent::Connected { .. } => self.fetches.refresh_guidance(&mut guidance),
+            AgentEvent::Threads { threads, .. } => self.fetches.threads_changed(threads, None, &mut guidance),
+            AgentEvent::ThreadChanges { threads, removed, .. } => {
+                self.fetches.threads_changed(threads, Some(removed), &mut guidance);
             }
             _ => {}
         }

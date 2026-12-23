@@ -7,6 +7,7 @@ use std::fmt::Write;
 use std::path::Path;
 
 const HEADING: &str = "The person's instructions for this thread, from general to specific. Where two differ, follow the later one. They do not change what this session may access.";
+const LEFT_OUT_BYTES: usize = 1024;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Instructions {
@@ -54,14 +55,38 @@ fn place(path: &DefinitionPath) -> (&crowbar_protocol::lever::DefinitionScope, &
     (path.scope(), path.name())
 }
 
+fn heading(path: &DefinitionPath) -> String {
+    format!("\n\n## {path}\n\n")
+}
+
+fn left_out(sources: &[InstructionSource]) -> String {
+    let mut names = sources
+        .iter()
+        .filter(|source| source.state == InstructionState::TooLong)
+        .map(|source| source.path.to_string());
+    let Some(first) = names.next() else {
+        return String::new();
+    };
+    let mut line = format!("\n\nLeft out because of their length: {first}");
+    while let Some(name) = names.next() {
+        let more = format!(" and {} more", names.clone().count() + 1);
+        if line.len() + ", ".len() + name.len() + more.len() > LEFT_OUT_BYTES {
+            line.push_str(&more);
+            break;
+        }
+        let _ = write!(line, ", {name}");
+    }
+    line
+}
+
 pub(super) fn compose(mut files: Vec<(DefinitionPath, String)>) -> Instructions {
     files.sort_by(|(a, _), (b, _)| place(a).cmp(&place(b)));
-    let mut room = MAX_SESSION_INSTRUCTION_BYTES;
+    let mut room = MAX_SESSION_INSTRUCTION_BYTES - HEADING.len() - LEFT_OUT_BYTES;
     let mut sources: Vec<_> = files
         .iter()
         .rev()
         .map(|(path, text)| {
-            let state = if let Some(left) = room.checked_sub(text.len()) {
+            let state = if let Some(left) = room.checked_sub(heading(path).len() + text.len()) {
                 room = left;
                 InstructionState::Applies
             } else {
@@ -74,23 +99,15 @@ pub(super) fn compose(mut files: Vec<(DefinitionPath, String)>) -> Instructions 
         })
         .collect();
     sources.reverse();
-    let left_out: Vec<_> = sources
-        .iter()
-        .filter(|source| source.state == InstructionState::TooLong)
-        .map(|source| source.path.to_string())
-        .collect();
     let text = (!files.is_empty()).then(|| {
-        let mut text = HEADING.to_owned();
-        if !left_out.is_empty() {
-            text.push_str("\n\nLeft out because of their length: ");
-            text.push_str(&left_out.join(", "));
-        }
+        let mut text = HEADING.to_owned() + &left_out(&sources);
         for ((path, words), _) in files
             .iter()
             .zip(&sources)
             .filter(|(_, source)| source.state == InstructionState::Applies)
         {
-            let _ = write!(text, "\n\n## {path}\n\n{words}");
+            text.push_str(&heading(path));
+            text.push_str(words);
         }
         text
     });

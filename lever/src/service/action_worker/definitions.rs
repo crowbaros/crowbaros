@@ -1,4 +1,4 @@
-use super::super::wire::{PeerReply, ReplyFrame, RequestOutcome, error_outcome, error_reply};
+use super::super::wire::{PeerReply, ReplyFrame, RequestOutcome, error_outcome, error_reply, guidance_refused};
 use crate::agent_home::{self, Instructions};
 use crate::guidance::Inspection;
 use crowbar_protocol::lever::{AgentHomeRequest, DefinitionContext, ErrorCode, Reply};
@@ -13,7 +13,10 @@ pub(super) struct Definitions {
     home: Option<PathBuf>,
     pending: Option<Pending>,
     finished: Option<(mpsc::Sender<Finished>, mpsc::Receiver<Finished>)>,
+    inspecting: usize,
 }
+
+const MAX_INSPECTIONS: usize = 4;
 
 pub(in crate::service) type InstructionsRead = Result<Instructions, String>;
 
@@ -72,6 +75,10 @@ impl Definitions {
         RequestOutcome::default()
     }
 
+    pub(super) fn home(&self) -> Option<&PathBuf> {
+        self.home.as_ref().filter(|home| !agent_home::is_empty(home))
+    }
+
     fn spawn(
         &mut self,
         name: &str,
@@ -98,7 +105,7 @@ impl Definitions {
         context: DefinitionContext,
         wake: Option<&UnixStream>,
     ) -> Poll<InstructionsRead> {
-        let Some(home) = self.home.clone().filter(|home| !agent_home::is_empty(home)) else {
+        let Some(home) = self.home().cloned() else {
             return Poll::Ready(Ok(Instructions::default()));
         };
         let thread = thread.to_owned();
@@ -114,14 +121,23 @@ impl Definitions {
     }
 
     pub(super) fn inspect(&mut self, peer: u64, inspection: Inspection, wake: Option<&UnixStream>) -> RequestOutcome {
+        let target = inspection.target.clone();
+        if self.inspecting >= MAX_INSPECTIONS {
+            return guidance_refused(
+                target,
+                ErrorCode::Working,
+                "Lever is busy with other checks. Try again in a moment.",
+            );
+        }
         let home = self.home.clone();
         let started = self.spawn("guidance", wake, move || {
             Finished::Inspection(peer, Reply::Guidance(inspection.run(home.as_deref())).into())
         });
         if started {
+            self.inspecting += 1;
             RequestOutcome::default()
         } else {
-            error_outcome(ErrorCode::StorageError, UNAVAILABLE)
+            guidance_refused(target, ErrorCode::StorageError, UNAVAILABLE)
         }
     }
 
@@ -138,11 +154,14 @@ impl Definitions {
         for finished in self.finished.iter().flat_map(|(_, receiver)| receiver.try_iter()) {
             match finished {
                 Finished::Session(read) => sessions.push(read),
-                Finished::Inspection(peer_id, message) => replies.push(PeerReply {
-                    peer_id,
-                    message,
-                    subscribe: None,
-                }),
+                Finished::Inspection(peer_id, message) => {
+                    self.inspecting -= 1;
+                    replies.push(PeerReply {
+                        peer_id,
+                        message,
+                        subscribe: None,
+                    });
+                }
             }
         }
         replies

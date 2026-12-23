@@ -207,12 +207,15 @@ directly to Lever over the person socket (`$XDG_RUNTIME_DIR/crowbar-lever/person
   that harness starts again. It grants no access.
   Unsaved text stays with its project while you visit another page. Closing
   the window asks first. If the saved version changed elsewhere, your text
-  stays in the field and the next **Save** replaces that version.
+  stays in the field with a warning, and the next **Save** replaces that
+  version. **Remove** and **Restore** then show the newer version and change
+  nothing.
   **Also applies here** names the other instructions that reach this
   project, for every project, this machine or one harness, and says where a
   more specific file replaces one. **Open** edits that file in the same
   field. It also lists guidance files such as `AGENTS.md` in the project's
-  folder, with the harnesses known to read each one. Those open in Editor
+  folder, with the harnesses known to read each one, and the files above it
+  that a harness reads itself. Those open in Editor
   and Lever leaves them alone. The files are in the
   [Agent's home](../../lever/README.md#personal-instructions-and-skills).
 - **Image generation** under **Projects** applies to a folder and its
