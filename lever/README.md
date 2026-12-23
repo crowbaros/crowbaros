@@ -3523,7 +3523,7 @@ fails, Lever withholds the message. Pressing Stop during this final
 check also withholds the message. The idle process can remain until
 normal cleanup.
 
-OpenCode reviews need version 2.4.5, which [Base bundles](../base/config.json).
+OpenCode reviews need version 2.4.5 or later. [Base bundles one](../base/config.json).
 In Lever Settings, keep `acp` as the only argument and turn on **Free hosted Models**.
 Choose an offered `opencode/` Model ending in `-free` and an explicit
 effort. No sign-in is needed. The hosted Model receives the brief and
@@ -3534,10 +3534,13 @@ state directory. Lever resolves the program using the same search path as
 the version check. If the keyring sets `PATH`, use an absolute program
 path. The review omits project configuration and the instance
 environment, including proxy and certificate variables.
-Lever verifies the folder, the absence of tool servers and the session
-permissions that allow only `read`. It checks the selected
+Lever verifies the folder, that no configuration adds a tool server and the
+session permissions that allow only `read`. It checks the selected
 Model, effort and agent on resume. Follow-ups queue and repeat every
-check. OpenCode enforces these tool limits within the person's account.
+check. If a later version answers any of them differently, Lever withholds
+the message. [2.4.5 and 2.6.7](../docs/development/lever-opencode-versions-2026-12-23.md)
+answered the same. OpenCode enforces these tool limits within the person's
+account.
 If the first check ends before Lever saves the session, start a new review.
 Deleting the child removes its private home, including the session and
 CLI logs, even after a restart. Lever warns if it cannot remove the files.

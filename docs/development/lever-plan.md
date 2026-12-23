@@ -78,7 +78,7 @@ child cannot replace that result. Related assignments form a task group.
 | Harness | Can its main session request a review? | Can it take a verified review? |
 | --- | --- | --- |
 | Codex | Yes | Yes, with [verified limits](lever-codex-review-2026-12-13.md) |
-| OpenCode | Yes | Only [2.4.5 with verified free Models and read-only permissions](lever-opencode-review-2026-12-13.md). [Base bundles this version](../../base/config.json). |
+| OpenCode | Yes | [2.4.5 or later](lever-opencode-versions-2026-12-23.md), with verified free Models and read-only permissions. [Base bundles 2.4.5](../../base/config.json). |
 | Claude Code | Yes, with [proof of each main session call](lever-claude-caller-2026-12-13.md) | [Files only](lever-claude-review-2026-12-13.md) or [offline commands with private scratch space](lever-claude-commands-2026-12-21.md) |
 | Antigravity | No. [Worker calls remain unverified](lever-antigravity-caller-2026-12-13.md) | [1.5.30 or later](lever-antigravity-versions-2026-12-23.md), with Gemini Neon at high effort and a verified read-only agent |
 | Generic ACP | Requires evidence for the particular server | Requires evidence for the particular server |

@@ -9,7 +9,8 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::time::Duration;
 
-pub(crate) const VERSION: &str = "2.4.5";
+/// The oldest CLI whose answers about a read-only session Lever has checked.
+pub(crate) const MIN_VERSION: (u64, u64, u64) = (2, 4, 5);
 const AGENT: &str = "crowbar-review";
 const DESCRIPTION: &str = "Read-only review";
 
@@ -64,6 +65,7 @@ impl Review {
             .env("LANG", "C.UTF-8")
             .env("OPENCODE_DISABLE_AUTOUPDATE", "1")
             .env("OPENCODE_DISABLE_CLAUDE_CODE", "1")
+            .env("OPENCODE_CONFIG_PROJECT_DISABLE", "1")
             .env("OPENCODE_DISABLE_PROJECT_CONFIG", "1")
             .env("OPENCODE_CONFIG_CONTENT", settings(self.target.collaborate).to_string());
         cmd
@@ -176,7 +178,7 @@ pub(super) fn spawn(
         thread,
         target,
         "OpenCode",
-        |version| version == (2, 4, 5),
+        MIN_VERSION,
         AGENT,
         Box::new(move |existing, cancel| review.prepare(existing, cancel)),
     );
