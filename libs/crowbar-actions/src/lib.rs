@@ -8,6 +8,7 @@
 
 pub mod appearance;
 pub mod apps;
+pub mod bluetooth;
 pub mod bluez;
 pub mod chrony;
 mod curl;

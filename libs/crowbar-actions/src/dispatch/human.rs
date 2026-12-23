@@ -5,6 +5,7 @@ mod time_zone;
 mod transfer;
 
 use crate::appearance::drafts::{DraftInfo, DraftPage, SavedTheme, SuggestionResult};
+use crate::bluetooth::BluetoothSnapshot;
 use crate::displays::{DisplayConfigured, DisplayDecided, DisplayList};
 
 use crate::appearance::{
@@ -583,6 +584,14 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
         }
         ActionId::SoundGet | ActionId::SoundSet => serde_json::from_value::<SoundSnapshot>(output.clone())
             .map_or_else(|_| output.to_string(), |state| format_sound(&state)),
+        ActionId::BluetoothGet
+        | ActionId::BluetoothSet
+        | ActionId::BluetoothScan
+        | ActionId::BluetoothPair
+        | ActionId::BluetoothConnect
+        | ActionId::BluetoothDisconnect
+        | ActionId::BluetoothRemove => serde_json::from_value::<BluetoothSnapshot>(output.clone())
+            .map_or_else(|_| output.to_string(), |state| format_bluetooth(id, &state)),
         ActionId::DisplaysList => serde_json::from_value::<DisplayList>(output.clone()).map_or_else(
             |_| serde_json::to_string_pretty(output).unwrap_or_default(),
             |list| format_displays(&list),
@@ -1048,6 +1057,46 @@ fn format_sound(state: &SoundSnapshot) -> String {
                 device.volume_percent
             ));
         }
+    }
+    lines.join("\n")
+}
+
+fn format_bluetooth(id: ActionId, state: &BluetoothSnapshot) -> String {
+    let Some(adapter) = &state.adapter else {
+        return "No Bluetooth adapter was found.".into();
+    };
+    let mut lines = vec![format!(
+        "Bluetooth {} · {} {}",
+        if adapter.powered { "on" } else { "off" },
+        printable(&adapter.name),
+        printable(&adapter.address)
+    )];
+    if adapter.scanning {
+        lines.push(if id == ActionId::BluetoothScan {
+            "This scan is over. Another program is still scanning.".into()
+        } else {
+            "A program is scanning for devices.".into()
+        });
+    }
+    if state.devices.is_empty() {
+        lines.push("Devices: none".into());
+        return lines.join("\n");
+    }
+    lines.push("Devices:".into());
+    for device in &state.devices {
+        let paired = if device.paired { "paired" } else { "not paired" };
+        let connected = if device.connected { "connected" } else { "not connected" };
+        let signal = device
+            .signal_dbm
+            .map_or_else(String::new, |dbm| format!(" · {dbm} dBm"));
+        let battery = device
+            .battery_percent
+            .map_or_else(String::new, |level| format!(" · {level}% battery"));
+        lines.push(format!(
+            "  {}  {} · {paired} · {connected}{signal}{battery}",
+            printable(&device.address),
+            printable(&device.name)
+        ));
     }
     lines.join("\n")
 }

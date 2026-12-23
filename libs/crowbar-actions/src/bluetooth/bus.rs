@@ -1,0 +1,253 @@
+// SPDX-License-Identifier: MIT
+//! The Bluetooth port on the system bus.
+
+use super::port::{BluezPort, DeviceCall, Fault, Radio};
+use super::{CONNECT_LIMIT, PAIR_LIMIT};
+use crate::bluez;
+use crate::dbus_props::fetch_managed_objects;
+use serde::Serialize;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::thread;
+use std::time::Duration;
+use zbus::blocking::Connection;
+use zbus::blocking::connection::Builder;
+use zbus::zvariant::{DynamicType, ObjectPath, Value};
+
+const AGENT_PATH: &str = "/com/crowbaros/BluezAgent";
+const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
+const QUICK_LIMIT: Duration = Duration::from_secs(5);
+const SLOW_LIMIT: Duration = PAIR_LIMIT.saturating_add(CONNECT_LIMIT);
+
+type Connect = Box<dyn Fn(Duration) -> zbus::Result<Connection> + Send>;
+
+/// BlueZ on the system bus, which is reached at the first call. Calls that
+/// answer at once share one connection, which also holds a scan. Pairing and
+/// connecting have another, so a slow answer never holds up a reading.
+pub struct Bus {
+    connect: Connect,
+    quick: Option<Connection>,
+    slow: Option<Connection>,
+    answer: Option<Receiver<Result<(), Fault>>>,
+}
+
+fn system(limit: Duration) -> zbus::Result<Connection> {
+    Builder::system()?.method_timeout(limit).build()
+}
+
+fn call(
+    connection: &Connection,
+    path: &str,
+    interface: &str,
+    method: &str,
+    body: &(impl Serialize + DynamicType),
+) -> Result<(), Fault> {
+    connection.call_method(Some(bluez::BUS_NAME), path, Some(interface), method, body)?;
+    Ok(())
+}
+
+fn object(path: &str) -> Result<ObjectPath<'_>, Fault> {
+    ObjectPath::try_from(path).map_err(|_| Fault::Gone)
+}
+
+impl Bus {
+    pub(super) fn new() -> Self {
+        Self::over(Box::new(system))
+    }
+
+    fn over(connect: Connect) -> Self {
+        Self {
+            connect,
+            quick: None,
+            slow: None,
+            answer: None,
+        }
+    }
+
+    fn quick(&mut self) -> Result<Connection, Fault> {
+        opened(&mut self.quick, &self.connect, QUICK_LIMIT)
+    }
+
+    fn slow(&mut self) -> Result<Connection, Fault> {
+        opened(&mut self.slow, &self.connect, SLOW_LIMIT)
+    }
+
+    fn set(&mut self, path: &str, interface: &str, property: &str, value: bool) -> Result<(), Fault> {
+        let body = (interface, property, Value::from(value));
+        call(&self.quick()?, path, PROPERTIES, "Set", &body)
+    }
+}
+
+fn opened(kept: &mut Option<Connection>, connect: &Connect, limit: Duration) -> Result<Connection, Fault> {
+    if let Some(connection) = kept {
+        return Ok(connection.clone());
+    }
+    Ok(kept.insert(connect(limit)?).clone())
+}
+
+impl BluezPort for Bus {
+    fn read(&mut self) -> Result<Radio, Fault> {
+        Ok(Radio::read(&fetch_managed_objects(&self.quick()?, bluez::BUS_NAME)?))
+    }
+
+    fn set_powered(&mut self, adapter: &str, powered: bool) -> Result<(), Fault> {
+        self.set(adapter, bluez::ADAPTER_INTERFACE, bluez::ADAPTER_POWERED, powered)
+    }
+
+    fn start_discovery(&mut self, adapter: &str) -> Result<(), Fault> {
+        call(
+            &self.quick()?,
+            adapter,
+            bluez::ADAPTER_INTERFACE,
+            bluez::ADAPTER_START_DISCOVERY,
+            &(),
+        )
+    }
+
+    fn stop_discovery(&mut self, adapter: &str) {
+        let _ = self.quick().and_then(|quick| {
+            call(
+                &quick,
+                adapter,
+                bluez::ADAPTER_INTERFACE,
+                bluez::ADAPTER_STOP_DISCOVERY,
+                &(),
+            )
+        });
+    }
+
+    fn register_agent(&mut self, device: &str) -> Result<(), Fault> {
+        let slow = self.slow()?;
+        let agent = Agent {
+            device: device.to_owned(),
+        };
+        slow.object_server().at(AGENT_PATH, agent)?;
+        call(
+            &slow,
+            bluez::AGENT_MANAGER_PATH,
+            bluez::AGENT_MANAGER_INTERFACE,
+            bluez::AGENT_MANAGER_REGISTER_AGENT,
+            &(object(AGENT_PATH)?, bluez::AGENT_CAPABILITY_NO_INPUT_NO_OUTPUT),
+        )
+    }
+
+    fn unregister_agent(&mut self) {
+        self.answer = None;
+        let Some(slow) = self.slow.take() else { return };
+        if let Ok(path) = ObjectPath::try_from(AGENT_PATH) {
+            let _ = zbus::blocking::Proxy::new(
+                &slow,
+                bluez::BUS_NAME,
+                bluez::AGENT_MANAGER_PATH,
+                bluez::AGENT_MANAGER_INTERFACE,
+            )
+            .and_then(|manager| manager.call_noreply(bluez::AGENT_MANAGER_UNREGISTER_AGENT, &(path,)));
+        }
+        let _ = slow.close();
+    }
+
+    fn trust(&mut self, device: &str) -> Result<(), Fault> {
+        self.set(device, bluez::DEVICE_INTERFACE, bluez::DEVICE_TRUSTED, true)
+    }
+
+    fn begin(&mut self, device: &str, asked: DeviceCall) -> Result<(), Fault> {
+        let method = match asked {
+            DeviceCall::Pair => bluez::DEVICE_PAIR,
+            DeviceCall::Connect => bluez::DEVICE_CONNECT,
+            DeviceCall::Disconnect => bluez::DEVICE_DISCONNECT,
+        };
+        let slow = self.slow()?;
+        let device = device.to_owned();
+        let (answered, answer) = mpsc::channel();
+        thread::Builder::new()
+            .name("crowbar-bluetooth-call".into())
+            .spawn(move || {
+                let _ = answered.send(call(&slow, &device, bluez::DEVICE_INTERFACE, method, &()));
+            })
+            .map_err(|_| Fault::Other)?;
+        self.answer = Some(answer);
+        Ok(())
+    }
+
+    fn answer(&mut self, wait: Duration) -> Option<Result<(), Fault>> {
+        match self.answer.as_ref()?.recv_timeout(wait) {
+            Ok(answer) => Some(answer),
+            Err(RecvTimeoutError::Timeout) => None,
+            Err(RecvTimeoutError::Disconnected) => Some(Err(Fault::Other)),
+        }
+    }
+
+    fn give_up(&mut self, device: &str, asked: DeviceCall) {
+        let method = match asked {
+            DeviceCall::Pair => bluez::DEVICE_CANCEL_PAIRING,
+            DeviceCall::Connect => bluez::DEVICE_DISCONNECT,
+            DeviceCall::Disconnect => return,
+        };
+        let _ = self
+            .quick()
+            .and_then(|quick| call(&quick, device, bluez::DEVICE_INTERFACE, method, &()));
+    }
+
+    fn remove(&mut self, adapter: &str, device: &str) -> Result<(), Fault> {
+        call(
+            &self.quick()?,
+            adapter,
+            bluez::ADAPTER_INTERFACE,
+            bluez::ADAPTER_REMOVE_DEVICE,
+            &(object(device)?,),
+        )
+    }
+
+    fn pause(&mut self, time: Duration) {
+        thread::sleep(time);
+    }
+}
+
+impl Drop for Bus {
+    fn drop(&mut self) {
+        for connection in self.slow.take().into_iter().chain(self.quick.take()) {
+            let _ = connection.close();
+        }
+    }
+}
+
+#[derive(Debug, zbus::DBusError)]
+#[zbus(prefix = "org.bluez.Error")]
+enum AgentError {
+    Rejected(String),
+}
+
+struct Agent {
+    device: String,
+}
+
+impl Agent {
+    fn answer(&self, device: &ObjectPath<'_>) -> Result<(), AgentError> {
+        if device.as_str() == self.device {
+            Ok(())
+        } else {
+            Err(AgentError::Rejected("Another device is being paired.".into()))
+        }
+    }
+}
+
+#[zbus::interface(name = "org.bluez.Agent1")]
+impl Agent {
+    fn release(&self) {}
+
+    fn request_confirmation(&self, device: ObjectPath<'_>, _passkey: u32) -> Result<(), AgentError> {
+        self.answer(&device)
+    }
+
+    fn request_authorization(&self, device: ObjectPath<'_>) -> Result<(), AgentError> {
+        self.answer(&device)
+    }
+
+    fn authorize_service(&self, device: ObjectPath<'_>, _uuid: String) -> Result<(), AgentError> {
+        self.answer(&device)
+    }
+
+    fn cancel(&self) {}
+}
+
+#[cfg(test)]
+mod tests;
