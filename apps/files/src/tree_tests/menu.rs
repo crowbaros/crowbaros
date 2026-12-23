@@ -289,6 +289,38 @@ fn alt_enter_opens_the_menu_beside_the_selected_item(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn alt_enter_leaves_the_start_of_the_item_clear_in_a_narrow_window(cx: &mut TestAppContext) {
+    let dir = numbered(6);
+    let (app, win) = browser(cx, dir.path());
+    app.update(win, |app, _| app.controller.saved.show_inspector = false);
+    for text in [13, 16, 20] {
+        let palette = UiPalette::default().with_text_size(TextSize::new(text).unwrap());
+        app.update(win, |app, cx| app.set_palette(palette, cx));
+        for width in [780., 800., 860., 940.] {
+            win.simulate_resize(size(px(width), px(520.)));
+            for view in VIEWS {
+                let case = format!("{view} at {width}, {text}px");
+                win.simulate_keystrokes(view);
+                win.simulate_keystrokes("home");
+                win.run_until_parked();
+                let row = item(win, "note 000.txt", 0);
+                win.simulate_keystrokes("alt-enter");
+                win.run_until_parked();
+                let shown = menu(win, "note 000.txt");
+                assert_inside(shown, width, 520., &case);
+                assert!(
+                    shown.left() >= row.left() + palette.grow(80.) || shown.right() <= row.left(),
+                    "{case}: {shown:?} covers the start of {row:?}"
+                );
+                assert_marked_and_undimmed(win, row, shown, &case);
+                win.simulate_keystrokes("escape");
+                win.run_until_parked();
+            }
+        }
+    }
+}
+
+#[gpui::test]
 fn alt_enter_brings_the_items_column_into_a_narrow_pane(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let inner = dir.path().join("Library/Drafts");

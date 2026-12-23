@@ -11,15 +11,14 @@ use crate::{
         Entry, SortField,
         archive::{Action, Format},
     },
+    layout::{MENU_MARGIN, beside_menu},
     state::{MenuAnchor, Overlay, QuickPreviewContent, ViewMode},
 };
 use crowbar_ui::{Icon, TEXT_BODY, TEXT_LABEL, TEXT_SECTION, TEXT_SUPPORTING, TEXT_TECHNICAL, UiPalette};
 use gpui::{
-    Anchor, AnyElement, Context, Div, FontWeight, MouseButton, MouseDownEvent, ObjectFit, Role, Stateful, Window,
-    anchored, div, img, point, prelude::*, px, rgb, rgba, size,
+    Anchor, AnyElement, Context, Div, FontWeight, MouseButton, MouseDownEvent, ObjectFit, Pixels, Role, Stateful,
+    Window, anchored, div, img, point, prelude::*, px, rgb, rgba, size,
 };
-
-const MENU_MARGIN: f32 = 4.;
 
 pub(crate) fn render_overlay(
     app: &mut FilesApp,
@@ -35,7 +34,7 @@ pub(crate) fn render_overlay(
         Overlay::SortMenu => render_sort_menu(ctrl, focus, p, cx),
         Overlay::ContextMenu(entry, anchor) => {
             let menu = render_context_menu(ctrl, app.picker.is_some(), entry, focus, p, cx);
-            open_menu(menu, *anchor, w, cx)
+            open_menu(menu, p.grow(256.), *anchor, w, p, cx)
         }
         Overlay::Compress(items) => compression_menu(items.len(), focus, p, cx),
         Overlay::ConfirmDelete(entry) => render_confirm_delete(entry, focus, p, cx),
@@ -290,7 +289,6 @@ fn render_context_menu(
         .track_scroll(focus.scroll())
         .role(Role::Group)
         .aria_label(format!("Actions for {}", entry.name))
-        .w(p.grow(256.))
         .p(px(6.))
         .rounded(px(6.))
         .bg(rgb(p.surface))
@@ -523,14 +521,24 @@ fn render_context_menu(
     menu
 }
 
-/// Opens `menu` at its anchor, moved as little as keeps all of it in the window.
-fn open_menu(menu: Stateful<Div>, anchor: MenuAnchor, window: &Window, cx: &mut Context<FilesApp>) -> Stateful<Div> {
+/// Opens a `menu` of this `width` at its anchor, moved as little as keeps all of it in the window.
+fn open_menu(
+    menu: Stateful<Div>,
+    width: Pixels,
+    anchor: MenuAnchor,
+    window: &Window,
+    p: UiPalette,
+    cx: &mut Context<FilesApp>,
+) -> Stateful<Div> {
     let room = window.viewport_size() - size(px(2. * MENU_MARGIN), px(2. * MENU_MARGIN));
     let place = anchored().snap_to_window_with_margin(px(MENU_MARGIN));
     let place = match anchor {
         MenuAnchor::Pointer(at) => place.position(at),
         MenuAnchor::Beside(item) => place
-            .attach(item, Anchor::TopRight)
+            .attach(
+                beside_menu(item, width, window.viewport_size().width, p),
+                Anchor::TopRight,
+            )
             .offset(point(px(MENU_MARGIN), px(0.))),
     };
     div()
@@ -546,7 +554,7 @@ fn open_menu(menu: Stateful<Div>, anchor: MenuAnchor, window: &Window, cx: &mut 
             MouseButton::Right,
             cx.listener(|this, event: &MouseDownEvent, w, cx| this.move_context_menu(event.position, w, cx)),
         )
-        .child(place.child(menu.occlude().max_w(room.width).max_h(room.height)))
+        .child(place.child(menu.occlude().w(width).max_w(room.width).max_h(room.height)))
 }
 
 fn compression_menu(count: usize, focus: &mut ControlFocus, p: UiPalette, cx: &mut Context<FilesApp>) -> Stateful<Div> {

@@ -2,6 +2,7 @@
 //! The measures of Grid, which the pane that draws it and the keys that step through it share, and
 //! where a pane's items are on screen.
 
+use crowbar_ui::UiPalette;
 use gpui::{Bounds, Pixels, Point, ScrollHandle, point, px};
 use std::ops::Range;
 
@@ -21,9 +22,24 @@ pub(crate) fn grid_columns(width: f32) -> usize {
     ((room / (GRID_TILE + GRID_GAP)).floor() as usize).max(1)
 }
 
-/// How much of an item stays clear of the menu that opens beside it. A row of List is as wide as
-/// its pane, so the menu covers the rest of it.
-pub(crate) const MENU_BESIDE: f32 = 240.;
+/// The space between a menu and the item it opens beside, or the edge of the window.
+pub(crate) const MENU_MARGIN: f32 = 4.;
+
+const MENU_BESIDE: f32 = 240.;
+const MENU_BESIDE_LEAST: f32 = 80.;
+
+/// The part of an item that stays clear of the menu that opens beside it. A row of List is as wide
+/// as its pane, so the menu covers the rest of it. Where neither side has room for the whole menu,
+/// less of the item stays clear, as long as its mark, its icon and the start of its name do.
+pub(crate) fn beside_menu(item: Bounds<Pixels>, menu: Pixels, window: Pixels, p: UiPalette) -> Bounds<Pixels> {
+    let mut clear = item;
+    clear.size.width = item.size.width.min(p.grow(MENU_BESIDE));
+    let room = window - menu - px(2. * MENU_MARGIN) - item.left();
+    if item.left() < menu + px(MENU_MARGIN) && room >= p.grow(MENU_BESIDE_LEAST) {
+        clear.size.width = clear.size.width.min(room);
+    }
+    clear
+}
 
 /// How far a pane is scrolled: its items, and in Columns the strip their column stands in.
 #[derive(Default)]

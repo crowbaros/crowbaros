@@ -660,8 +660,7 @@ impl FilesApp {
             return;
         };
         let in_columns = self.controller.columns_folder(pane_idx).is_some();
-        let mut item = self.pane_scrolls[pane_idx].reveal(in_columns, row_idx);
-        item.size.width = item.size.width.min(self.palette.grow(layout::MENU_BESIDE));
+        let item = self.pane_scrolls[pane_idx].reveal(in_columns, row_idx);
         self.controller.show_context_menu(entry, MenuAnchor::Beside(item));
         cx.notify();
     }
