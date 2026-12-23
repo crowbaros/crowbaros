@@ -1401,6 +1401,7 @@ impl AgentSurface {
                     .relative()
                     .max_h(p.interface.line(108.))
                     .overflow_y_scroll()
+                    .when(step == ProjectStep::Notes, gpui::Styled::flex_none)
                     .px(px(12.))
                     .pb(px(12.))
                     .child(failure_card(err, p))

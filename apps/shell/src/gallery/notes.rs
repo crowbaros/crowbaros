@@ -167,6 +167,7 @@ pub(super) fn scene(name: &str) -> Option<Scene> {
                 open(),
                 found(None, kept()),
                 edit(),
+                act(NoteAction::Save),
                 event(NotesEvent::Changed {
                     project: PROJECT.into(),
                     note: Some(now),
