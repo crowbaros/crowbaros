@@ -63,6 +63,51 @@ class ProjectGallery(unittest.TestCase):
             project_gallery.generated_images()
         self.assertEqual(shots, list(enumerate(['inline', 'files', 'viewer', 'missing'])))
 
+    def test_viewed_image_captures_open_a_thumbnail_step_to_the_third_and_return_to_it(self):
+        scenes = {
+            'viewed-image': ['reply-menu', 'copy-reply', '1', 'run'],
+            'viewed-images': ['reply-menu', 'copy-reply', *map(str, range(16, 0, -1)), 'run'],
+            'viewed-image-removed': ['reply-menu', 'copy-reply', '2', '1', 'run'],
+            'viewed-images-subagent': [],
+        }
+        shots = []
+
+        def gallery_scene(scene, *_):
+            stops = scenes[scene]
+            state = {'at': -1, 'view': None, 'tab': 0}
+
+            def run(tool, *args):
+                self.assertEqual(tool, 'wtype')
+                for key in (after for flag, after in zip(args, args[1:]) if flag == '-k'):
+                    if key == 'Tab' and state['view'] is None:
+                        state['at'] += 1
+                    elif key == 'Tab':
+                        state['tab'] += 1
+                    elif key == 'Escape':
+                        state['view'] = None
+                    elif key in ('Left', 'Right'):
+                        state['view'] += 1 if key == 'Right' else -1
+                    elif stops[state['at']] != 'run' and state['view'] is None:
+                        state['view'] = int(stops[state['at']])
+
+            def capture(number, name, **options):
+                self.assertEqual(number, len(shots))
+                place = stops[state['at']] if state['at'] >= 0 else None
+                shots.append((name, place, state['view'], state['tab']))
+
+            context = MagicMock()
+            context.__enter__.return_value = run, capture, 0, 0
+            return context
+
+        with patch.object(project_gallery, 'gallery_scene', gallery_scene):
+            project_gallery.viewed_images()
+        self.assertEqual(shots, [
+            ('one', None, None, 0), ('thumbnail', '1', None, 0), ('full-size', '1', 1, 0), ('viewer', '1', 1, 1),
+            ('changed', '1', 1, 1), ('many', None, None, 0), ('last', '16', 16, 0), ('third', '16', 3, 0),
+            ('back', '16', None, 0), ('unfolded', 'run', None, 0), ('icon', None, None, 0), ('removed', '1', 1, 0),
+            ('unavailable', '1', 2, 0), ('subagent', None, None, 0),
+        ])
+
     def test_paging_requires_three_new_thread_labels_and_their_detail_controls(self):
         for theme, width in [('light', 360), ('dark', 760), ('light', 1024)]:
             edge = 360 if width == 360 else 288

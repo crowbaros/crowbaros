@@ -2794,7 +2794,9 @@ impl Service {
             }
         }
         // Clear unconsumed share audits at turn end (keeping share_act_calls for late updates) so future turns do not leak withholding.
-        self.turns.shares_mut().clear_pending_share_audits_for_thread(thread_id);
+        self.look_at_reported_pictures(thread_id);
+        self.pending_actions.viewed().drop_held(thread_id);
+        self.turns.shares_mut().turn_ended(thread_id, turn);
         if self.desktop_slot(thread_id).is_some_and(|scope| scope.turn == turn) {
             self.mcp.remove_harness(&HarnessKey::Thread(thread_id.into()));
             self.drop_thread_capture_sessions(thread_id);

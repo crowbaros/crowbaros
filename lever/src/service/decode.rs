@@ -933,6 +933,18 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
             }
             ClientRequest::OpenGeneratedImage(request)
         }
+        "read-viewed-image" | "open-viewed-image" => {
+            let Ok(request) = serde_json::from_value(value.clone()) else {
+                return refused("Choose a picture the Agent looked at.");
+            };
+            if let ClientRequest::ReadViewedImage(named) | ClientRequest::OpenViewedImage(named) = &request
+                && (!crate::attachments::is_plain_thread_id(&named.thread)
+                    || !crate::attachments::is_plain_attachment_id(&named.id))
+            {
+                return refused("Invalid thread or picture ID.");
+            }
+            request
+        }
         "read-attachment" => {
             let Some(thread) = non_empty(value, "thread") else {
                 return refused("read-attachment requires a thread ID.");
@@ -1830,6 +1842,14 @@ mod tests {
                 thread: thread(),
                 id: "image-1".into(),
                 target: crowbar_protocol::lever::GeneratedImageTarget::Viewer,
+            }),
+            ClientRequest::ReadViewedImage(crowbar_protocol::lever::ViewedImageRequest {
+                thread: thread(),
+                id: "viewed-1".into(),
+            }),
+            ClientRequest::OpenViewedImage(crowbar_protocol::lever::ViewedImageRequest {
+                thread: thread(),
+                id: "viewed-1".into(),
             }),
             ClientRequest::ReadAttachment {
                 thread: thread(),

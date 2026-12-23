@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 use super::fixtures::*;
-use super::{Scene, Then};
+use super::{Scene, Then, viewed};
 use crate::{
     agent::{
         AgentEvent, AgentIntent, ShareAudit, ShareRequest, ThreadAction,
@@ -112,8 +112,19 @@ pub(super) fn scene(name: &str) -> Scene {
             events: with(chrome_thread()),
             then: vec![action(ThreadAction::HeaderMenu)],
         },
-        "generated-image" | "generated-image-missing" => {
-            let thread = generated_image_thread(name == "generated-image-missing");
+        "generated-image"
+        | "generated-image-missing"
+        | "viewed-image"
+        | "viewed-images"
+        | "viewed-image-removed"
+        | "viewed-images-subagent" => {
+            let thread = match name {
+                "viewed-image" => viewed::one(),
+                "viewed-images" => viewed::many(),
+                "viewed-image-removed" => viewed::removed(),
+                "viewed-images-subagent" => viewed::subagent(),
+                _ => generated_image_thread(name == "generated-image-missing"),
+            };
             let row = summary(&thread.thread, &thread.title, HOME, "done", 24, 0);
             let mut events = with(thread);
             for event in &mut events {
@@ -121,10 +132,14 @@ pub(super) fn scene(name: &str) -> Scene {
                     threads.insert(0, row.clone());
                 }
             }
-            Scene {
-                events,
-                then: Vec::new(),
+            let mut then = Vec::new();
+            if name.starts_with("viewed") {
+                then.push(Then::AnswerViewedImages);
             }
+            if name == "viewed-images-subagent" {
+                then.push(action(ThreadAction::Subagent("sub-captures".into())));
+            }
+            Scene { events, then }
         }
         "timeline" | "timeline-expanded" => {
             let thread = timeline_thread();

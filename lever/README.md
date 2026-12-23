@@ -5259,6 +5259,8 @@ Request:
 - `text`: message text (may be empty when `images` is non-empty).
 - `images`: optional array of up to 6 attached PNG images (`{"mime_type":"image/png","data_base64":"...","label":"..."}`, each ≤ 2 MiB raw PNG). Lever validates, downscales to ≤ 1920 px, persists full PNGs under `<store_dir>/attachments/<thread>/<id>.png` (`0700`/`0600`, removed on unqueue or thread deletion), stores compact ≤ 240 px PNG thumbnails in SQLite and broadcasts them on `message`/`steered`/`queued` and `resume`, and forwards images to vision harnesses (or file paths to non-vision harnesses).
 - `{"op":"read-attachment","thread":"...","id":"..."}` reads a persisted attachment back as `{"reply":"attachment","id":"...","mime_type":"image/png","width":...,"height":...,"data_base64":"..."}`.
+- `{"op":"read-viewed-image","thread":"...","id":"viewed-..."}`, on the surface socket alone, reads the larger copy of a picture the Agent looked at. The reply is `{"reply":"viewed-image","thread":"...","id":"...","copy":{...},"original":true}`. `copy` has `"state":"kept"` with `width`, `height` and `data_base64` (a PNG of at most 1920 px and 2 MiB), `"state":"removed"` when only the thumbnail is left, or `"state":"unavailable"` when Lever has no such picture or cannot answer. `original` says that a file the picture came from is still there and unchanged.
+- `{"op":"open-viewed-image","thread":"...","id":"viewed-..."}`, on the surface socket alone, opens that file in Viewer once Lever has checked it again. The reply is `{"reply":"viewed-image-launch","thread":"...","id":"...","status":"opened"}`, with the same `status` values as `generated-image-launch`. Neither request takes a path.
 - `cwd`: optional absolute path for a new thread's working directory (defaults
   to `$HOME`). Once Lever knows the harness offers no Model there, `send` is
   refused with `no-model` and starts no thread. Before it knows, a new
@@ -6088,6 +6090,21 @@ which the examples below leave out:
   before launch. The `generated-image-launch` reply echoes `thread` and `id`
   and reports `opened`, `missing`, `changed` or `unavailable` in `status`.
 
+  A finished act that looked at pictures carries them in `viewed_images`, on
+  `act` or `subagent-act` and in the saved turn, in the order the Agent saw
+  them. Lever sends the act again once it has read them, which can be after
+  the turn ends, and every later event for the act carries them too:
+
+  ```json
+  {"id":"viewed-01a2b3c4d5e6f708192a3b4c","name":"chart.png","width":2400,"height":1200,"thumbnail_base64":"..."}
+  ```
+
+  Identical pictures in a thread have the same `id`. `name` is the file's name
+  without its folder, and is absent when a tool returned the picture. `width`
+  and `height` are the original's. The thumbnail is a PNG of at most 240 px and
+  64 KiB, empty when its private file cannot be read. See
+  [Pictures the Agent looks at](#pictures-the-agent-looks-at).
+
 - **`act-output`** — a live stdout/stderr output chunk for an active act while
   it runs (with Lever's own `act` ID and `text`), emitted when the harness
   streams command output (such as Codex `item/commandExecution/outputDelta`).
@@ -6326,7 +6343,9 @@ Lever stores its state in `--state` (mode `0700`, owned by the person):
   (linking parent and child turns and recording a requested Stop), `acts`, `thoughts`,
   `compactions`, `requests`,
   `notes` (with `raw_json` keeping the JSON of each update shown as a note),
-  `subagents`, `subagent_messages`, and `subagent_acts`, the `waits` that
+  `subagents`, `subagent_messages`, and `subagent_acts`, `generated_images`,
+  `viewed_images` and `act_images` (sizes, digests and the files' paths, never
+  a picture's bytes), the `waits` that
   outlast their turn (each with its hold, its next time, and when it last
   started turns), `root_asks` (a thread's acts as root that wait on the
   person's answer), and the starting mode. Its `meta` table keeps the schema's
@@ -6348,6 +6367,11 @@ Lever stores its state in `--state` (mode `0700`, owned by the person):
   said. How a turn or subagent ended is tried again until the database takes it,
   so a thread is not left `working` in the record after its work is over, and
   `list` and `resume` say how it ended in the meantime.
+- `attachments/<thread>/` (mode `0700`, files `0600`) holds a thread's private
+  pictures and documents: what the person attached, `generated/` with the
+  thumbnails of generated images, and `viewed/` with
+  [the pictures the Agent looked at](#pictures-the-agent-looks-at). Archiving
+  keeps the folder and deleting the thread removes it. A fork copies none of it.
 - `lever.log` (mode `0600`, rotated at 4 MiB to `lever.log.1`): UTC-timestamped
   lines for `start`, `restart`, `listening`, `connection`, `harness`, `stop`,
   and `error`. Nothing a peer sent, a thread said, or a harness answered is
@@ -6355,3 +6379,52 @@ Lever stores its state in `--state` (mode `0700`, owned by the person):
 - `running` (mode `0600`): holds Lever's PID while running and is removed on a
   clean stop. If present at the next start, Lever logs a `restart` entry naming
   the previous PID and marks any still-working turns and subagents `interrupted`.
+
+### Pictures the Agent looks at
+
+When an act that opened a picture or got one from a tool is done, Lever keeps
+two PNGs of it with the thread's private files:
+
+- `viewed/<id>.png`: a thumbnail of at most 240 px and 64 KiB.
+- `viewed/<id>.full.png`: a larger copy of at most 1920 px and 2 MiB.
+
+Changing or deleting the original changes neither. The harness reports a path,
+the bytes, or both. With both, the bytes are the picture and the file is only
+checked for **Open in Viewer**. A path alone counts only for an act that reads.
+One worker thread reads and decodes, so the event loop never waits on a file.
+It takes a regular file or returned bytes of at most 20 MiB that hold a PNG,
+JPEG or WebP of at most 8192 px a side and 33,554,432 pixels, and at most 16
+pictures for one act. Anything else leaves the act with its text, and the turn
+goes on.
+
+**Limit.** Lever keeps 64 MiB of larger copies for each thread
+(`MAX_VIEWED_COPY_BYTES_PER_THREAD`). Past that it removes the copies whose last
+use is oldest and keeps their thumbnails. Seeing the same picture again counts as
+a use and brings a removed copy back. The number comes from the 674 PNG and JPEG
+pictures under `docs/` in December 2026, encoded by Lever:
+
+| | median | 90th percentile | largest |
+|---|---|---|---|
+| Thumbnail | 16 KB | 43 KB | 65 KB |
+| Larger copy | 144 KB | 1.22 MB | 2.09 MB |
+
+So a thread keeps about 460 larger copies of the median size, 55 at the 90th
+percentile and 32 of the largest.
+
+**Shared pictures are never kept here.** A window, display or clipboard picture
+that the person shared reaches the harness and is not stored:
+
+- An act of Lever's own tools shows no picture.
+- A file in Lever's volatile capture folder or under `attachments/` is refused
+  by where the opened file is, whatever path or link led to it. The bytes the
+  harness returned for it are refused with it.
+- Lever remembers the digests of the last 4096 shared pictures it handed over,
+  by a tool or with a message, across threads. It refuses returned bytes and
+  files with one of them, such as a copy the Agent made. The digests are in
+  memory alone, so Lever does not know such a copy again after it restarts.
+- A harness may encode a picture again. In a turn that was shown a shared
+  picture, Lever therefore keeps no picture that a command or a run of code
+  returned, and none said to come from a file it cannot check.
+
+A Claude review sees only its own folder. Lever reads no path outside that
+folder for it, and uses the returned bytes.

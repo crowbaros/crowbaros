@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
+use super::viewed_images::ViewedRun;
 use super::*;
+use crate::agent::types::pictures_of_run;
 use crowbar_protocol::lever::{ForkMessage, ForkPoint};
 
 pub(super) struct ParentPane<'a> {
@@ -242,32 +244,45 @@ impl AgentSurface {
                             }
                             agent::TimelineItem::WorkBurst { key, entries } => {
                                 let (burst_icon, summary, running) = turn.burst_summary(&entries, None);
+                                let summary = div()
+                                    .id(SharedString::from(format!("parent-{key}")))
+                                    .role(Role::Label)
+                                    .aria_label(summary.clone())
+                                    .w_full()
+                                    .px(px(4.))
+                                    .py(px(2.))
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.))
+                                    .text_size(p.interface.px(style::SMALL))
+                                    .line_height(p.interface.line(18.))
+                                    .text_color(rgb(p.muted))
+                                    .child(div().flex_none().child(icon(burst_icon.asset(), p.muted, 14.)))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .overflow_hidden()
+                                            .text_ellipsis()
+                                            .child(summary),
+                                    )
+                                    .when(running, |row| {
+                                        row.child(div().flex_none().child(style::state_dot(p.focus)))
+                                    });
+                                let run = ViewedRun {
+                                    thread: parent.thread(),
+                                    place: format!("parent-{}", turn.turn),
+                                    pictures: pictures_of_run(entries.iter().filter_map(|entry| entry.act())),
+                                };
+                                let row = surface.viewed_images_row(&run, &reading.handle, p, w, cx);
                                 record = record.child(
                                     div()
-                                        .id(SharedString::from(format!("parent-{key}")))
-                                        .role(Role::Label)
-                                        .aria_label(summary.clone())
                                         .w_full()
-                                        .px(px(4.))
-                                        .py(px(2.))
                                         .flex()
-                                        .items_center()
-                                        .gap(px(8.))
-                                        .text_size(p.interface.px(style::SMALL))
-                                        .line_height(p.interface.line(18.))
-                                        .text_color(rgb(p.muted))
-                                        .child(div().flex_none().child(icon(burst_icon.asset(), p.muted, 14.)))
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .overflow_hidden()
-                                                .text_ellipsis()
-                                                .child(summary),
-                                        )
-                                        .when(running, |row| {
-                                            row.child(div().flex_none().child(style::state_dot(p.focus)))
-                                        }),
+                                        .flex_col()
+                                        .gap(px(4.))
+                                        .child(summary)
+                                        .children(row),
                                 );
                             }
                             agent::TimelineItem::Subagent(sub) => {

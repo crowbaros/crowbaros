@@ -588,9 +588,8 @@ impl Service {
                 self.route_in_directory(client, request, log)
             }
             ClientRequest::OpenGeneratedImage(request) => self.handle_open_generated_image(peer_id, request),
-            ClientRequest::ReadViewedImage(_) | ClientRequest::OpenViewedImage(_) => {
-                error_outcome(ErrorCode::InvalidRequest, "Not available.")
-            }
+            ClientRequest::ReadViewedImage(request) => self.handle_read_viewed_image(peer_id, &request),
+            ClientRequest::OpenViewedImage(request) => self.handle_open_viewed_image(peer_id, request),
             ClientRequest::ReadAttachment { thread, id } => self.handle_read_attachment(&thread, &id),
             ClientRequest::Waits { thread, watch } => self.handle_waits(thread.as_deref(), watch, log),
             ClientRequest::EndWait { wait } => self.handle_end_wait(&wait, log),

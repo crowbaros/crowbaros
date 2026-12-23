@@ -10,17 +10,18 @@ use super::wire::{
     Broadcast, PeerReply, act_event, act_output_event, compaction_event, queued_event, request_event, store_failed,
     subagent_act_event, subagent_text_event, text_event, thought_event, thread_moved, unix_now,
 };
+use crate::attachments::ViewedPicture;
 use crate::harness::{ReviewSession, SessionHistory};
 use crate::log::{Event, Log};
 use crate::project::actions::{ActionProject, CopySetup};
 use crate::project::copies::{CopyPage, CopyPlan};
 use crate::project::{Folder, ForkChoice, PreparedProject, ProjectError, ProjectPaths};
 use crate::store::{
-    ActPatch, ArchiveScope, CommitThreadMove, CopyLaunch, DiscussionPage, DiscussionScope, GroupStop, LeftAct,
-    NewQueuedTurn, NewRequest, NewTaskMessage, NewThread, NewThreadMove, PendingMoveUpdate, PostResult, ProjectStop,
-    QueuedRecord, ReviewFolder, ReviewGroup, ReviewPlan, ReviewResult, ReviewReturn, SameSessionTarget, Store,
-    SubagentActPatch, SubagentPatch, SubagentRecord, TaskEvidence, TaskResultPage, ThreadMeta, ThreadMoveRecord,
-    ThreadRecord, ThreadSummary, TitleBy, WaitRecord,
+    ActPatch, ActPlace, ArchiveScope, CommitThreadMove, CopyLaunch, DiscussionPage, DiscussionScope, GroupStop,
+    LeftAct, NewQueuedTurn, NewRequest, NewTaskMessage, NewThread, NewThreadMove, PendingMoveUpdate, PostResult,
+    ProjectStop, QueuedRecord, ReviewFolder, ReviewGroup, ReviewPlan, ReviewResult, ReviewReturn, SameSessionTarget,
+    Store, SubagentActPatch, SubagentPatch, SubagentRecord, TaskEvidence, TaskResultPage, ThreadMeta, ThreadMoveRecord,
+    ThreadRecord, ThreadSummary, TitleBy, TurnRecord, ViewedFiles, WaitRecord,
 };
 use crowbar_protocol::lever::{ActState, ErrorCode, RECORDING_ACT, TOOL_GENERATE_IMAGE};
 use crowbar_protocol::lever::{
@@ -90,11 +91,35 @@ impl<'a> Recorded<'a> {
         &self,
         thread: &str,
         id: &str,
-    ) -> Result<Option<crate::store::GeneratedImageFile>, String> {
+    ) -> Result<Option<crate::attachments::PictureFile>, String> {
         if self.being_deleted(thread) {
             return Ok(None);
         }
         self.store.generated_image_file(thread, id)
+    }
+
+    /// The act a harness's call stands for, unless its thread is being
+    /// deleted.
+    pub(super) fn act_of_call(&self, thread: &str, subagent: Option<&str>, call: &str) -> Option<ActPlace> {
+        (!self.being_deleted(thread))
+            .then(|| self.store.act_of_call(thread, subagent, call).ok().flatten())
+            .flatten()
+    }
+
+    pub(super) fn viewed_files(&self, thread: &str, id: &str) -> Result<Option<ViewedFiles>, String> {
+        if self.being_deleted(thread) {
+            return Ok(None);
+        }
+        self.store.viewed_files(thread, id)
+    }
+
+    pub(super) fn fill_viewed_thumbnails(&self, thread: &str, turn: &mut TurnRecord) {
+        self.store.fill_viewed_thumbnails(thread, turn);
+    }
+
+    /// The folder Lever keeps its state in.
+    pub(super) fn state_dir(&self) -> Option<&std::path::Path> {
+        self.store.path().parent()
     }
 
     pub(super) fn read_changes(
@@ -2988,6 +3013,36 @@ impl<'a> Recorder<'a> {
                 detail: Some(&detail.to_string()),
             },
         )
+    }
+
+    /// Keeps the pictures an act looked at and tells who watches the thread
+    /// of the act again. A turn that has ended still gets them. When the
+    /// store does not take them the act keeps its text alone.
+    pub(super) fn viewed_images(
+        &mut self,
+        thread: &str,
+        act: &ActPlace,
+        mut pictures: Vec<(usize, ViewedPicture)>,
+    ) -> Option<Broadcast> {
+        for (_, picture) in &mut pictures {
+            let secrets = self.turns.secrets();
+            if let Some(name) = &mut picture.name {
+                *name = secrets.redact(thread, name).into_owned();
+            }
+            picture.original = picture
+                .original
+                .take()
+                .filter(|file| secrets.redact(thread, &file.path) == file.path);
+        }
+        let record = self.store.record_viewed_images(thread, act, pictures).ok()?;
+        let message = match &act.subagent {
+            Some(id) => subagent_act_event(thread, act.turn, id, &record),
+            None => act_event(thread, act.turn, &record),
+        };
+        Some(Broadcast {
+            thread_id: thread.to_owned(),
+            message,
+        })
     }
 
     fn generated_image(

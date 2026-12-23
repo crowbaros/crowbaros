@@ -11,11 +11,16 @@ use std::{
 };
 
 use base64::Engine as _;
-use crowbar_protocol::lever::{ForkPoint, MAX_THUMBNAIL_BASE64_BYTES, MAX_THUMBNAIL_PNG_BYTES, THUMBNAIL_MAX_EDGE};
+use crowbar_protocol::lever::{
+    ForkPoint, MAX_THUMBNAIL_PNG_BYTES, MAX_VIEWED_COPY_PNG_BYTES, MAX_VIEWED_THUMBNAIL_PNG_BYTES, THUMBNAIL_MAX_EDGE,
+    VIEWED_COPY_MAX_EDGE,
+};
 use gpui::{prelude::*, *};
 
 use super::{
     AgentSurface, ControlFrame,
+    lightbox::LightboxState,
+    previews::Previews,
     reading::{Highlight, Reading},
     thread_list::SearchHit,
 };
@@ -64,54 +69,6 @@ pub(crate) struct SelectionPillSnapshot {
     pub(crate) source: Option<Bounds<Pixels>>,
     pub(crate) thread_area: Option<Bounds<Pixels>>,
     pub(super) copied: Option<Copied>,
-}
-
-/// Source for one image inside the full-size lightbox carousel.
-#[derive(Clone)]
-pub(crate) enum LightboxSource {
-    Staged(crate::agent::StagedImage),
-    Attachment {
-        thread: String,
-        attachment: crate::agent::ImageAttachmentWire,
-    },
-}
-
-impl LightboxSource {
-    pub(crate) fn title(&self) -> Option<String> {
-        match self {
-            Self::Staged(img) => img.label.clone(),
-            Self::Attachment { attachment, .. } => attachment.label.clone(),
-        }
-    }
-
-    pub(crate) fn attachment_id(&self) -> Option<&str> {
-        match self {
-            Self::Staged(_) => None,
-            Self::Attachment { attachment, .. } => Some(attachment.id.as_str()),
-        }
-    }
-}
-
-/// Computes the next clamped lightbox index when stepping by `delta` (`-1` or `+1`).
-pub(crate) fn step_lightbox_index(index: usize, len: usize, delta: isize) -> usize {
-    if len <= 1 {
-        return 0;
-    }
-    let next = (index as isize + delta).clamp(0, (len - 1) as isize);
-    next as usize
-}
-
-/// Open state of the in-shell full-size image lightbox.
-#[derive(Clone)]
-pub(crate) struct LightboxState {
-    pub(crate) items: Vec<LightboxSource>,
-    pub(crate) index: usize,
-    pub(crate) title: Option<String>,
-    pub(crate) attachment_id: Option<String>,
-    pub(crate) image: Option<Arc<RenderImage>>,
-    pub(crate) owns_image: bool,
-    pub(crate) loading: bool,
-    pub(crate) error: Option<String>,
 }
 
 const MAX_PNG_DECODE_EDGE: u32 = 8192;
@@ -186,20 +143,36 @@ fn decode_png_bounded(
     Some((orig_w, orig_h, render))
 }
 
-pub(super) fn generated_thumbnail(data_base64: &str) -> Option<Arc<RenderImage>> {
-    if data_base64.len() > MAX_THUMBNAIL_BASE64_BYTES {
+/// Decodes a PNG of at most `max_bytes` and `max_edge`, which it never scales.
+fn decode_kept_png(data_base64: &str, max_bytes: usize, max_edge: u32, shape: Option<f32>) -> Option<Arc<RenderImage>> {
+    if data_base64.len() > max_bytes.div_ceil(3) * 4 {
         return None;
     }
     let bytes = base64::engine::general_purpose::STANDARD.decode(data_base64).ok()?;
-    if bytes.len() > MAX_THUMBNAIL_PNG_BYTES {
+    if bytes.len() > max_bytes {
         return None;
     }
-    decode_png_bounded(&bytes, THUMBNAIL_MAX_EDGE, None, THUMBNAIL_MAX_EDGE).map(|(_, _, render)| render)
+    decode_png_bounded(&bytes, max_edge, shape, max_edge).map(|(_, _, render)| render)
+}
+
+pub(super) fn generated_thumbnail(data_base64: &str) -> Option<Arc<RenderImage>> {
+    decode_kept_png(data_base64, MAX_THUMBNAIL_PNG_BYTES, THUMBNAIL_MAX_EDGE, None)
+}
+
+/// The thumbnail of a picture the Agent looked at, cut to fill a frame of
+/// `shape` when one is given.
+pub(super) fn viewed_thumbnail(data_base64: &str, shape: Option<f32>) -> Option<Arc<RenderImage>> {
+    decode_kept_png(data_base64, MAX_VIEWED_THUMBNAIL_PNG_BYTES, THUMBNAIL_MAX_EDGE, shape)
+}
+
+/// The larger copy of a picture the Agent looked at.
+pub(super) fn viewed_copy(data_base64: &str) -> Option<Arc<RenderImage>> {
+    decode_kept_png(data_base64, MAX_VIEWED_COPY_PNG_BYTES, VIEWED_COPY_MAX_EDGE, None)
 }
 
 /// Decodes a base64-encoded PNG image with strict bounds for full-size lightbox display.
-pub(crate) fn decode_png_base64(data_base64: &str) -> Option<(u32, u32, Arc<RenderImage>)> {
-    decode_png_base64_bounded(data_base64, LIGHTBOX_MAX_EDGE, None)
+pub(crate) fn decode_png_base64(data_base64: &str) -> Option<Arc<RenderImage>> {
+    decode_png_base64_bounded(data_base64, LIGHTBOX_MAX_EDGE, None).map(|(_, _, render)| render)
 }
 
 /// Decodes a base64-encoded PNG image with strict bounds, downscaled for compact tray/popover thumbnails.
@@ -241,7 +214,7 @@ pub(crate) struct QuoteSelection {
     pub(crate) undo_blur: Option<Subscription>,
     /// Counts removals, so each one's offer runs its own time.
     pub(crate) removals: u64,
-    pub(crate) thumb_cache: RefCell<HashMap<String, Arc<RenderImage>>>,
+    pub(super) previews: RefCell<Previews<Arc<RenderImage>>>,
     pub(crate) lightbox: Option<LightboxState>,
     pub(crate) picker_pointer: Option<Point<Pixels>>,
 }
@@ -268,7 +241,7 @@ impl QuoteSelection {
             undo_focus: cx.focus_handle().tab_stop(true),
             undo_blur: None,
             removals: 0,
-            thumb_cache: RefCell::new(HashMap::new()),
+            previews: RefCell::default(),
             lightbox: None,
             picker_pointer: None,
         }
@@ -2636,17 +2609,5 @@ mod tests {
             extracted.markdown,
             "Intro\n\n|  | Option A |\n| --- | --- |\n|  | a \\| b |\n\n| X | Y |"
         );
-    }
-
-    #[test]
-    fn step_lightbox_index_clamps_to_bounds() {
-        assert_eq!(super::step_lightbox_index(0, 0, 1), 0);
-        assert_eq!(super::step_lightbox_index(0, 1, 1), 0);
-        assert_eq!(super::step_lightbox_index(0, 1, -1), 0);
-        assert_eq!(super::step_lightbox_index(0, 3, -1), 0);
-        assert_eq!(super::step_lightbox_index(0, 3, 1), 1);
-        assert_eq!(super::step_lightbox_index(1, 3, 1), 2);
-        assert_eq!(super::step_lightbox_index(2, 3, 1), 2);
-        assert_eq!(super::step_lightbox_index(2, 3, -1), 1);
     }
 }

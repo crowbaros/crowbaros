@@ -1,5 +1,6 @@
-use super::{ActPatch, ActRecord, GeneratedImageFile, Store, SubagentActPatch};
-use crate::attachments::GeneratedImage;
+use super::{ActPatch, ActRecord, Store, SubagentActPatch};
+use crate::attachments::previews::{self, Kept};
+use crate::attachments::{GeneratedImage, PictureFile};
 use crate::fulcrum::encode_base64;
 use crate::sys;
 use crowbar_protocol::lever::{
@@ -108,7 +109,14 @@ impl Store {
             Ok(act)
         })?;
         if let Some(state) = self.path().parent() {
-            let _ = crate::attachments::previews::save(state, &self.state_identity, thread, &id, &thumbnail);
+            let _ = previews::save(
+                state,
+                &self.state_identity,
+                thread,
+                Kept::GeneratedThumbnail,
+                &id,
+                &thumbnail,
+            );
         }
         act.detail = None;
         act.generated_image = Some(Box::new(GeneratedImageWire {
@@ -123,13 +131,13 @@ impl Store {
         Ok(act)
     }
 
-    pub(crate) fn generated_image_file(&self, thread: &str, id: &str) -> Result<Option<GeneratedImageFile>, String> {
+    pub(crate) fn generated_image_file(&self, thread: &str, id: &str) -> Result<Option<PictureFile>, String> {
         self.conn
             .query_row(
                 "SELECT path, sha256, bytes FROM generated_images WHERE thread_id=?1 AND id=?2",
                 params![thread, id],
                 |row| {
-                    Ok(GeneratedImageFile {
+                    Ok(PictureFile {
                         path: row.get(0)?,
                         sha256: row.get(1)?,
                         bytes: u64::from(row.get::<_, u32>(2)?),

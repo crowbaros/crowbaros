@@ -20,6 +20,7 @@ requirements](../../base/README.md#what-the-host-needs). The build replaces
 | [Agent drawer](#review-a-drawer-change) | `lab/void/desktop_check.py --only drawer` | 60 `drawer-*.png` frames, projects, cloning, keyboard focus, drafts, first turns, terminal starts, waiting requests and private input |
 | [Delegated reviews](#review-delegated-work) | `lab/void/project_gallery.py --reviews` | Failures, evidence, reviewer access and keyboard selection in both themes |
 | [Generated images](#review-generated-images) | `lab/void/project_gallery.py --generated-images` | 24 frames of inline previews, keyboard focus and a missing original in both themes |
+| [Images the Agent looked at](#review-the-images-the-agent-looked-at) | `lab/void/project_gallery.py --viewed-images` | 84 frames of thumbnail rows, the full-size view, keyboard focus, a missing larger picture and a subagent in both themes |
 | [Draft recovery](#review-draft-recovery) | `lab/void/desktop_check.py --only drafts` | Ten `drawer-drafts-*.png` frames, staged material, first keystrokes, restarts and interrupted sends |
 | [Assignment recovery](#review-assignment-recovery) | `lab/void/desktop_check.py --only assignment-recovery` | Eight `drawer-recovery-*.png` frames, one assignment, the rest of its group, a repeat warning, Stop group and restart |
 | [Desktop assignment](#review-a-desktop-assignment) | `lab/void/desktop_check.py --only desktop-assignment` | Three `drawer-desktop-*.png` frames, an app request, lock and the child's Calculator |
@@ -515,6 +516,38 @@ tests run the image worker against a local fixture and check the launcher
 request with a stand-in on a private socket. To check the installed apps
 in Base, open a generated image in Viewer and reveal it in Files, then
 move the original and repeat after restarting Lever.
+
+### Review the images the Agent looked at
+
+Run `lab/void/project_gallery.py --viewed-images` with the
+[project gallery prerequisites](#review-the-project-list-in-both-themes).
+It uses fixed records on a private headless display and answers for Lever
+itself, so it runs without a Provider, a guest or a connection to Lever.
+
+Inspect the 84 numbered captures in order, 14 to a group:
+
+1. `one` shows a thumbnail under the folded run. Shift+Tab three times from
+   the composer outlines it (`thumbnail`), Enter opens it (`full-size`) and
+   Tab reaches **Open in Viewer** (`viewer`). The stand-in answers that the
+   original has changed (`changed`).
+2. `many` shows 16 pictures from 17 looks: one was looked at twice, and one
+   file changed in between. `last` opens the sixteenth, Left thirteen times
+   reaches `3 / 16` (`third`) and Escape returns to the thumbnail that
+   opened the view (`back`). `unfolded` shows the row under the open run.
+3. `icon` shows a thumbnail that cannot be read in the same tile. `removed`
+   keeps the thumbnail and says the larger picture is no longer kept.
+   `unavailable` offers **Try again**.
+4. `subagent` shows a subagent's pictures in its pane and none in the thread.
+
+Check that the rows line up and wrap without clipping, that the focus ring
+stays clear of each picture and that the arrows and Close hold their place
+from one picture to the next. The check covers a 360 px drawer, a 760 px
+drawer with the thread list visible and a 1024 px window, in Dark and Light.
+The two wider layouts use larger interface text.
+
+The shell's `viewed_image` tests check the accessible names, Tab, Enter,
+Space and the arrow keys, the return of focus, a removed or failed picture
+and the reads themselves against a stand-in socket.
 
 ### Review the project list in both themes
 

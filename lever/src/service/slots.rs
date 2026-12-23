@@ -157,6 +157,12 @@ impl HarnessSlots {
         self.slots.get(&HarnessKey::Thread(thread.into()))?.desktop.as_ref()
     }
 
+    /// The instance and the folder of a harness that runs for a review.
+    pub(super) fn review_folder(&self, thread: &str) -> Option<(&str, &str)> {
+        let slot = self.slots.get(&HarnessKey::Thread(thread.into()))?;
+        Some((&slot.instance_id, &slot.review.as_ref()?.cwd))
+    }
+
     pub(super) fn desktop_slot_ready(&self, thread: &str) -> bool {
         self.slots.get(&HarnessKey::Thread(thread.into())).is_some_and(|slot| {
             slot.desktop.is_some()
@@ -3450,5 +3456,58 @@ mod tests {
         assert_eq!(due[0].1.session, "sess-1");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn only_a_claude_review_is_held_to_its_folder_for_pictures() {
+        use crowbar_protocol::lever::{ActState, HarnessKind};
+        for kind in HarnessKind::ALL {
+            let dir = std::env::temp_dir().join(format!("crowbar-slots-sight-{}", crate::sys::random_hex(6)));
+            std::fs::create_dir_all(&dir).unwrap();
+            let config = crate::harness::HarnessConfig {
+                id: "one".into(),
+                name: "One".into(),
+                program: "one".into(),
+                args: Vec::new(),
+                env: Vec::new(),
+                watch_paths: Vec::new(),
+                kind,
+            };
+            let mut service = Service::new(
+                Store::open(&dir.join("lever.sqlite"), 1).unwrap(),
+                Some(config),
+                Box::new(ProductionHarnessFactory),
+                None,
+                None,
+                dir.join("tool.sock"),
+                Duration::from_secs(1),
+                Duration::from_secs(1),
+                Duration::from_secs(1),
+                Duration::from_secs(1),
+            );
+            let act = crate::store::ActPlace {
+                id: "act".into(),
+                turn: 1,
+                subagent: None,
+                kind: "read".into(),
+                title: "Read".into(),
+                state: ActState::Done,
+            };
+            for review in [false, true] {
+                let slot = managed("one", StubHarness::new(None).0, false, review);
+                service
+                    .harnesses
+                    .slots
+                    .insert(HarnessKey::Thread("thread".into()), slot);
+                let held = review && kind == HarnessKind::ClaudeCode;
+                assert_eq!(
+                    service.sight_of(&act, "thread").only_beneath,
+                    held.then(|| "/tmp".into()),
+                    "{kind:?}"
+                );
+            }
+            drop(service);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 }

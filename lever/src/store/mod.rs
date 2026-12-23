@@ -24,6 +24,7 @@ pub use turns::ANSWER_BREAK;
 pub(crate) use turns::{NewQueuedTurn, NewSteer, QueuedFolder, TurnAttachments};
 pub use waits::WaitRecord;
 
+use crate::attachments::previews::{self, Kept};
 use crate::harness::STARTING_MODE;
 use crate::sys;
 use crowbar_protocol::lever::{DirectoryIdentity, LastPick};
@@ -51,8 +52,8 @@ fn generated_image(
     let thumbnail_base64 = store
         .path()
         .parent()
-        .and_then(|state| crate::attachments::previews::read(state, thread, &id, digest))
-        .unwrap_or_default();
+        .and_then(|state| previews::read(state, thread, Kept::GeneratedThumbnail, &id, digest))
+        .map_or_else(String::new, |png| crate::fulcrum::encode_base64(&png));
     Ok(Some(Box::new(GeneratedImageWire {
         id,
         mime_type: row.get(at + 1)?,

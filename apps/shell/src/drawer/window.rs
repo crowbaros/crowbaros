@@ -60,34 +60,52 @@ pub(crate) fn reconcile_drawer_window(model: &Entity<Model>, cx: &mut App) -> bo
     apply_effects_from_app(model, effects, cx)
 }
 
+fn on_surface(
+    model: &Entity<Model>,
+    cx: &mut App,
+    update: impl FnOnce(&mut super::AgentSurface, &mut Window, &mut Context<super::AgentSurface>),
+) {
+    if let Some(window) = agent_window(model.read(cx)) {
+        let _ = window.update(cx, update);
+    }
+}
+
 /// Reconciles external drawer closure (if any) and processes one Lever
 /// `AgentEvent`, applying its emitted effects. Returns `true` when windows
 /// should be refreshed.
 pub(crate) fn handle_agent_event(model: &Entity<Model>, agent_event: agent::AgentEvent, cx: &mut App) -> bool {
-    if let agent::AgentEvent::Attachment { id, data_base64, .. } = &agent_event {
-        if let Some(w) = agent_window(model.read(cx)) {
-            let id = id.clone();
-            let b64 = data_base64.clone();
-            let _ = w.update(cx, |surface, window, cx| {
-                surface.deliver_lightbox_attachment(&id, &b64, window, cx);
+    let agent_event = match agent_event {
+        agent::AgentEvent::Attachment { id, data_base64, .. } => {
+            on_surface(model, cx, |surface, window, cx| {
+                surface.deliver_lightbox_attachment(&id, data_base64, window, cx);
             });
+            return false;
         }
-        return false;
-    }
+        agent::AgentEvent::ViewedImage(reply) => {
+            on_surface(model, cx, |surface, window, cx| {
+                surface.deliver_viewed_image(reply, window, cx);
+            });
+            return false;
+        }
+        agent::AgentEvent::ViewedImageLaunch { started, status, .. } => {
+            on_surface(model, cx, |surface, _, cx| {
+                surface.deliver_viewed_launch(started, status, cx);
+            });
+            return false;
+        }
+        event => event,
+    };
     match &agent_event {
         agent::AgentEvent::Error { message, .. } => {
-            if let Some(w) = agent_window(model.read(cx)) {
-                let msg = message.clone();
-                let _ = w.update(cx, |surface, _, cx| surface.fail_lightbox_loading(&msg, cx));
-            }
+            on_surface(model, cx, |surface, window, cx| {
+                surface.fail_lightbox_attachment(message, window, cx);
+            });
         }
         agent::AgentEvent::Disconnected => {
-            if let Some(w) = agent_window(model.read(cx)) {
-                let _ = w.update(cx, |surface, window, cx| {
-                    surface.remember_place(Some(window), cx);
-                    surface.fail_lightbox_loading("The Agent is not reachable right now.", cx);
-                });
-            }
+            on_surface(model, cx, |surface, window, cx| {
+                surface.remember_place(Some(window), cx);
+                surface.fail_lightbox_attachment("The Agent is not reachable right now.", window, cx);
+            });
         }
         _ => {}
     }

@@ -881,6 +881,7 @@ mod tests {
         ] {
             turn.acts.push(ActRecord {
                 generated_image: None,
+                viewed_images: Vec::new(),
                 id: title.into(),
                 kind: "other".into(),
                 title: title.into(),
@@ -900,6 +901,7 @@ mod tests {
         let mut t1 = sample_turn(1, "Let's build a note app", "Sure, let's pick a layout.");
         t1.acts.push(ActRecord {
             generated_image: None,
+            viewed_images: Vec::new(),
             id: "act-1".into(),
             kind: "command".into(),
             title: "ls".into(),
@@ -997,6 +999,7 @@ mod tests {
         let detail = format!("HEAD_NOISE {} error[E0425]: TAIL_EXIT_VERDICT", "é".repeat(3_500));
         t1.acts.push(ActRecord {
             generated_image: None,
+            viewed_images: Vec::new(),
             id: "act-1".into(),
             kind: "command".into(),
             title: "cargo test".into(),
@@ -1027,6 +1030,7 @@ mod tests {
         for i in 0..45 {
             t2.acts.push(ActRecord {
                 generated_image: None,
+                viewed_images: Vec::new(),
                 id: format!("act-{i}"),
                 kind: "command".into(),
                 title: format!("step-{i}"),

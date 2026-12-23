@@ -41,7 +41,7 @@ cargo run --release --locked --features gallery -- --drawer-gallery thread \
   [--theme light] [--text large] [--display-width 1280] [--width 900] [--place window] [--scroll top]
 ```
 
-Its scenes are `thread`, `thread-more`, `generated-image`, `generated-image-missing`, `quotes-one`, `quotes-mixed`, `quotes-many`, `quotes-all`, `quotes-clear`, `quotes-undo`, `quote-edit`, `quote-edit-words`, `quote-edit-pictures`, `quote-comment`, `quote-structure`, `quotes-sent`, `quotes-sent-details`, `request`, `request-act`, `request-warning`, `request-question`, `request-question-multi`, `request-plan`, `share`, `share-menu`, `share-clipboard-menu`, `share-both`, `share-use`, `share-use-menu`, `mark-using`, `list`, `project-list`, `project-activity`, `list-menu`, `list-menu-copy`, `list-rename`, `list-delete`, `empty`, `first-run`, `first-run-no-harness`, `commands`,
+Its scenes are `thread`, `thread-more`, `generated-image`, `generated-image-missing`, `viewed-image`, `viewed-images`, `viewed-image-removed`, `viewed-images-subagent`, `quotes-one`, `quotes-mixed`, `quotes-many`, `quotes-all`, `quotes-clear`, `quotes-undo`, `quote-edit`, `quote-edit-words`, `quote-edit-pictures`, `quote-comment`, `quote-structure`, `quotes-sent`, `quotes-sent-details`, `request`, `request-act`, `request-warning`, `request-question`, `request-question-multi`, `request-plan`, `share`, `share-menu`, `share-clipboard-menu`, `share-both`, `share-use`, `share-use-menu`, `mark-using`, `list`, `project-list`, `project-activity`, `list-menu`, `list-menu-copy`, `list-rename`, `list-delete`, `empty`, `first-run`, `first-run-no-harness`, `commands`,
 `models`, `picker`, `picker-instances`, `picker-claude`, `picker-move`, `thread-moved`, `thread-instance-off`, `thread-instance-removed`, `thread-no-harness`, `trouble`, `subagents`, `subagents-open`, `failed`, `offline`, `project`, `project-name`, `project-folder`, `delete`, `long`,
 `reviews`, `reviews-done`, `reviews-failed`, the [assignment recovery scenes](#assignment-recovery-scenes),
 `review-child`, `review-question`,
@@ -1245,6 +1245,21 @@ exercise the choices and verify which prompts reach the harness.
   image ID and choice of app back to Lever. A moved or changed original
   leaves the preview in place with a notice beside the action.
   [Check the image gallery](../../lab/void/README.md#review-generated-images).
+  The pictures the Agent looks at show as a row of thumbnails under the run
+  of work they belong to (`viewed:<place>:<act>:<id>`), folded or open, also
+  while the Agent still works. A picture it looked at twice in a run shows
+  once, and a file that changed in between shows both versions. A subagent's
+  pictures are in its pane. Choose a thumbnail to see it full size. The
+  arrow buttons (`lightbox-prev`, `lightbox-next`) and Left and Right go
+  through that row, Tab stays inside the view, and Escape or Close
+  (`lightbox-close`) returns to the thumbnail. The larger picture is read
+  from Lever when its thumbnail is opened, on a connection of its own, and
+  decoded away from the drawer's thread. When Lever no longer keeps it, the
+  thumbnail stays with a line that says so. **Open in Viewer**
+  (`lightbox-viewer`) is there while the original file is unchanged. As with
+  generated images, the shell sends only the thread and image ID and never
+  sees a path. The same view shows the pictures in a message or a quote.
+  [Check the viewed images](../../lab/void/README.md#review-the-images-the-agent-looked-at).
   Native subagents render inline as flat one-line rows (`subagent:<id>`) showing their harness
   mark, title, live activity or settled excerpt, optional **Waiting for you** badge, and elapsed
   or completion time. Clicking a native subagent row opens its prompt, acts, messages, and

@@ -292,6 +292,14 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
             id: "image-1".into(),
             target: crowbar_protocol::lever::GeneratedImageTarget::Viewer,
         }),
+        ClientRequest::ReadViewedImage(crowbar_protocol::lever::ViewedImageRequest {
+            thread: thread(),
+            id: "viewed-1".into(),
+        }),
+        ClientRequest::OpenViewedImage(crowbar_protocol::lever::ViewedImageRequest {
+            thread: thread(),
+            id: "viewed-1".into(),
+        }),
         ClientRequest::ReadAttachment {
             thread: thread(),
             id: "img-missing".into(),

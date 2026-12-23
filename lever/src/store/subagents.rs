@@ -2,7 +2,7 @@
 
 use super::Store;
 use super::records::*;
-use super::turns::ANSWER_BREAK;
+use super::turns::{ANSWER_BREAK, ActOwner};
 use crate::sys;
 use crowbar_protocol::lever::{ActState, SubagentState};
 use rusqlite::{OptionalExtension, params};
@@ -56,6 +56,7 @@ impl Store {
             .query_map(params![subagent_id], |r| {
                 Ok(ActRecord {
                     generated_image: super::generated_image(self, r, 7)?,
+                    viewed_images: Vec::new(),
                     id: r.get(0)?,
                     kind: r.get(1)?,
                     title: r.get(2)?,
@@ -66,8 +67,11 @@ impl Store {
                 })
             })
             .map_err(|e| format!("could not query subagent acts: {e}"))?;
-        rows.collect::<Result<Vec<_>, _>>()
-            .map_err(|e| format!("could not read subagent act row: {e}"))
+        let mut acts = rows
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| format!("could not read subagent act row: {e}"))?;
+        self.attach_subagent_viewed_images(subagent_id, &mut acts)?;
+        Ok(acts)
     }
 
     /// Inserts or updates a subagent owned by `patch.thread_id` and returns
@@ -448,8 +452,10 @@ impl Store {
                     params![new_kind, new_title, new_state.as_str(), new_detail, id],
                 )
                 .map_err(|e| format!("could not update subagent act: {e}"))?;
+            let viewed_images = self.viewed_images_with_thumbnails(patch.thread_id, ActOwner::Subagent, &id)?;
             ActRecord {
                 generated_image: None,
+                viewed_images,
                 id,
                 kind: new_kind,
                 title: new_title,
@@ -493,6 +499,7 @@ impl Store {
                 .map_err(|e| format!("could not insert subagent act: {e}"))?;
             ActRecord {
                 generated_image: None,
+                viewed_images: Vec::new(),
                 id,
                 kind: new_kind,
                 title: new_title,

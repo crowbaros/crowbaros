@@ -6,7 +6,7 @@ use std::path::Path;
 
 /// The version of the schema this Lever writes. A database whose stored
 /// version is newer was written by a newer Lever and is not opened.
-pub(super) const SCHEMA_VERSION: u32 = 53;
+pub(super) const SCHEMA_VERSION: u32 = 54;
 
 fn stored_text(conn: &Connection) -> Option<String> {
     conn.query_row("SELECT value FROM meta WHERE key = 'schema_version'", [], |r| {
@@ -858,6 +858,38 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
              CREATE INDEX IF NOT EXISTS generated_images_by_thread ON generated_images(thread_id);",
         )
         .map_err(|e| format!("could not prepare generated images: {e}"))?;
+    migration
+        .execute_batch(
+            "CREATE TABLE IF NOT EXISTS viewed_images (
+                 id TEXT PRIMARY KEY,
+                 thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+                 sha256 TEXT NOT NULL,
+                 width INTEGER NOT NULL,
+                 height INTEGER NOT NULL,
+                 thumbnail_sha256 BLOB NOT NULL,
+                 copy_sha256 BLOB,
+                 copy_bytes INTEGER,
+                 used INTEGER NOT NULL,
+                 UNIQUE (thread_id, sha256),
+                 CHECK ((copy_sha256 IS NULL) = (copy_bytes IS NULL))
+             );
+             CREATE TABLE IF NOT EXISTS act_images (
+                 image_id TEXT NOT NULL REFERENCES viewed_images(id) ON DELETE CASCADE,
+                 act_id TEXT REFERENCES acts(id) ON DELETE CASCADE,
+                 subagent_act_id TEXT REFERENCES subagent_acts(id) ON DELETE CASCADE,
+                 position INTEGER NOT NULL,
+                 name TEXT,
+                 path TEXT,
+                 bytes INTEGER,
+                 sha256 TEXT,
+                 UNIQUE (act_id, position),
+                 UNIQUE (subagent_act_id, position),
+                 CHECK ((act_id IS NULL) <> (subagent_act_id IS NULL)),
+                 CHECK ((path IS NULL) = (bytes IS NULL) AND (path IS NULL) = (sha256 IS NULL))
+             );
+             CREATE INDEX IF NOT EXISTS act_images_by_image ON act_images(image_id);",
+        )
+        .map_err(|e| format!("could not prepare viewed images: {e}"))?;
     migration
         .execute(
             "INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', ?1)",
