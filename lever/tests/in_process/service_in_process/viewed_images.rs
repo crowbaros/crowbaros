@@ -1414,6 +1414,34 @@ fn a_relative_path_in_a_thread_without_a_whole_folder_is_only_a_name() {
 }
 
 #[test]
+fn a_hard_link_to_a_file_of_levers_is_refused_and_any_other_is_a_picture() {
+    let mut viewing = Viewing::new();
+    let attached = viewing
+        .dir
+        .0
+        .join("attachments")
+        .join(&viewing.thread)
+        .join("generated");
+    fs::create_dir_all(&attached).unwrap();
+    let attached = attached.join("image.png");
+    fs::write(&attached, png(1, 60, 40)).unwrap();
+    let captured = viewing.capture_file("unknown.png", &png(2, 60, 40));
+    for (index, file) in [attached, captured].iter().enumerate() {
+        let link = viewing.dir.0.join(format!("hard-{index}.png"));
+        fs::hard_link(file, &link).unwrap();
+        viewing.view(&format!("path-{index}"), vec![at(&link)]);
+        viewing.view(&format!("both-{index}"), vec![returned_from(&link, &png(3, 60, 40))]);
+    }
+    viewing.nothing_kept();
+    let own = viewing.dir.0.join("own.png");
+    fs::write(&own, png(4, 60, 40)).unwrap();
+    let link = viewing.dir.0.join("own-link.png");
+    fs::hard_link(&own, &link).unwrap();
+    let act = viewing.see("own", vec![at(&link)]);
+    assert_eq!(act["viewed_images"][0]["name"], "own-link.png");
+}
+
+#[test]
 fn a_call_known_as_a_share_stays_one_under_a_later_name() {
     let mut viewing = Viewing::new();
     let events = [

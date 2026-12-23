@@ -12,9 +12,10 @@ use crowbar_fs::open_regular_nonblock;
 use crowbar_protocol::lever::MAX_OUTPUT_IMAGE_BYTES;
 use sha2::{Digest, Sha256};
 use std::collections::VecDeque;
-use std::fs::File;
+use std::fs::{File, Metadata};
 use std::io::{Read, Write};
 use std::os::fd::AsRawFd;
+use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
@@ -448,6 +449,12 @@ impl Sight {
                 .is_some_and(|name| self.refused.iter().any(|folder| folder.join(name).exists()))
     }
 
+    /// Whether a file with another name has it in a refused folder.
+    fn is_linked_from_refused(&self, file: &File) -> bool {
+        file.metadata()
+            .is_ok_and(|file| file.nlink() > 1 && self.refused.iter().any(|folder| holds(folder, &file)))
+    }
+
     fn read(&self, path: &Path) -> FileSeen {
         if !path.is_absolute() {
             if self.refuses_relative(path) {
@@ -471,7 +478,7 @@ impl Sight {
                 FileSeen::Unread
             };
         };
-        if self.refuses(&opened) {
+        if self.refuses(&opened) || self.is_linked_from_refused(&file) {
             return FileSeen::Refused;
         }
         if self
@@ -487,6 +494,17 @@ impl Sight {
             _ => FileSeen::Unread,
         }
     }
+}
+
+/// Whether a folder of Lever's, or one inside it, has `file` under any name.
+fn holds(folder: &Path, file: &Metadata) -> bool {
+    std::fs::read_dir(folder).is_ok_and(|entries| {
+        entries.flatten().any(|entry| {
+            entry.metadata().is_ok_and(|there| {
+                (there.dev(), there.ino()) == (file.dev(), file.ino()) || there.is_dir() && holds(&entry.path(), file)
+            })
+        })
+    })
 }
 
 fn open(path: &Path) -> Option<(PathBuf, File)> {
