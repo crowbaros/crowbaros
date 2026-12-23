@@ -1,7 +1,6 @@
 //! Normalization and formatting between Claude Code `stream-json` frames
 //! and Lever's harness-agnostic domain model.
 
-use crate::actions::ActionPermission;
 use crate::harness::{EffortOption, HarnessCommand, MAX_IMAGES_IN_ACT, ModelCatalog, ModelOption, ViewedImage};
 use crate::mcp;
 use aho_corasick::{AhoCorasick, AhoCorasickKind, MatchKind};
@@ -215,21 +214,6 @@ pub(crate) fn normalize_tool_name(raw: &str) -> String {
         return format!("mcp_{}", rest.replace("__", "_"));
     }
     raw.to_string()
-}
-
-/// Returns `true` when Lever's MCP tool `tool` is read-only or guarded by
-/// Fulcrum / root elevation so Claude Code should never prompt a second time.
-pub(crate) fn should_auto_allow_crowbar_mcp(tool: &str, action_permissions: &[ActionPermission]) -> bool {
-    if mcp::AUTO_ALLOWED_BUILTIN_TOOLS.contains(&tool) {
-        return true;
-    }
-    if mcp::is_builtin_tool(tool) {
-        return false;
-    }
-    action_permissions
-        .iter()
-        .find(|perm| perm.tool_name == tool)
-        .is_some_and(|perm| perm.needs_root || !perm.mutates)
 }
 
 #[derive(Debug, Clone)]

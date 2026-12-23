@@ -5,8 +5,8 @@ use super::events::usable_task_title;
 use super::format::{
     CLAUDE_MODES, crowbar_mcp_tool_name, format_exit_plan_mode, format_permission_request, format_tool_call,
     format_tool_result_detail, from_claude_mode, normalize_tool_name, parse_account_auth, parse_ask_user_question,
-    parse_initialize_catalog, parse_initialize_commands, redact_claude_text, should_auto_allow_crowbar_mcp,
-    single_choice_answers_map, structured_question_answers_map, to_claude_mode,
+    parse_initialize_catalog, parse_initialize_commands, redact_claude_text, single_choice_answers_map,
+    structured_question_answers_map, to_claude_mode,
 };
 use super::protocol::{
     allow_control_response, is_valid_uuid, new_uuid_v4, question_updated_input, session_permission_updates,
@@ -15,7 +15,7 @@ use super::protocol::{
 use super::transport::{SCRUBBED_CLAUDE_ENV, prepare_spawn_env, probe_args, write_private_mcp_config};
 use crate::actions::ActionPermission;
 use crate::harness::PromptImage;
-use crate::mcp::McpServerSpec;
+use crate::mcp::{McpServerSpec, needs_no_second_ask};
 use serde_json::json;
 use std::collections::{BTreeMap, HashMap};
 use std::os::unix::fs::PermissionsExt;
@@ -456,19 +456,19 @@ fn crowbar_mcp_tools_normalize_and_auto_allow_root_and_readonly() {
             needs_root: false,
         },
     ];
-    assert!(should_auto_allow_crowbar_mcp("run_as_root", &perms));
-    assert!(should_auto_allow_crowbar_mcp("run_as_root_in_order", &perms));
-    assert!(should_auto_allow_crowbar_mcp("desktop_context", &perms));
-    assert!(should_auto_allow_crowbar_mcp("read_clipboard", &perms));
-    assert!(should_auto_allow_crowbar_mcp("read_thread", &perms));
-    assert!(should_auto_allow_crowbar_mcp("list_threads", &perms));
-    assert!(should_auto_allow_crowbar_mcp("wait_thread", &perms));
-    assert!(should_auto_allow_crowbar_mcp("list_harnesses", &perms));
-    assert!(should_auto_allow_crowbar_mcp("wifi_scan", &perms));
-    assert!(should_auto_allow_crowbar_mcp("package_install", &perms));
+    assert!(needs_no_second_ask("run_as_root", &perms));
+    assert!(needs_no_second_ask("run_as_root_in_order", &perms));
+    assert!(needs_no_second_ask("desktop_context", &perms));
+    assert!(needs_no_second_ask("read_clipboard", &perms));
+    assert!(needs_no_second_ask("read_thread", &perms));
+    assert!(needs_no_second_ask("list_threads", &perms));
+    assert!(needs_no_second_ask("wait_thread", &perms));
+    assert!(needs_no_second_ask("list_harnesses", &perms));
+    assert!(needs_no_second_ask("wifi_scan", &perms));
+    assert!(needs_no_second_ask("package_install", &perms));
 
-    assert!(!should_auto_allow_crowbar_mcp("make_project", &perms));
-    assert!(!should_auto_allow_crowbar_mcp("launch_thread", &perms));
+    assert!(!needs_no_second_ask("make_project", &perms));
+    assert!(!needs_no_second_ask("launch_thread", &perms));
     let launch = format_permission_request(
         "mcp__crowbar__launch_thread",
         &json!({
@@ -480,9 +480,9 @@ fn crowbar_mcp_tools_normalize_and_auto_allow_root_and_readonly() {
     let detail = launch.detail.unwrap();
     assert!(detail.contains("No project") && detail.contains("Check the conclusion"));
     assert!(!detail.contains('{'));
-    assert!(!should_auto_allow_crowbar_mcp("set_wait", &perms));
-    assert!(!should_auto_allow_crowbar_mcp("notes_create", &perms));
-    assert!(!should_auto_allow_crowbar_mcp("unknown_dynamic", &perms));
+    assert!(!needs_no_second_ask("set_wait", &perms));
+    assert!(!needs_no_second_ask("notes_create", &perms));
+    assert!(!needs_no_second_ask("unknown_dynamic", &perms));
 
     let read_thread_call = format_tool_call(
         "mcp__crowbar__read_thread",
@@ -1447,13 +1447,12 @@ fn an_os_actions_call_carries_every_field_of_its_input() {
 
 #[test]
 fn claude_auto_allow_classifies_every_builtin_mcp_tool_consistently() {
-    use super::format::should_auto_allow_crowbar_mcp;
     let defs = crate::mcp::tool_definitions();
     let tools = defs.as_array().expect("tool_definitions array");
     assert!(!tools.is_empty());
     for def in tools {
         let name = def["name"].as_str().expect("tool name");
-        let auto = should_auto_allow_crowbar_mcp(name, &[]);
+        let auto = needs_no_second_ask(name, &[]);
         let expected_gated = matches!(
             name,
             crate::mcp::TOOL_MAKE_PROJECT | crate::mcp::TOOL_SET_WAIT | crate::mcp::TOOL_GENERATE_IMAGE
@@ -1463,7 +1462,7 @@ fn claude_auto_allow_classifies_every_builtin_mcp_tool_consistently() {
             assert!(auto, "read-only tool {name} must be auto-allowed");
         }
     }
-    assert!(!should_auto_allow_crowbar_mcp(crate::mcp::TOOL_GENERATE_IMAGE, &[]));
+    assert!(!needs_no_second_ask(crate::mcp::TOOL_GENERATE_IMAGE, &[]));
 }
 
 #[test]

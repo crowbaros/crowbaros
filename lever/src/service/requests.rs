@@ -173,6 +173,20 @@ impl Service {
         }
     }
 
+    fn mode_allows_request(&self, thread_id: &str, handle: u64) -> bool {
+        let (Ok(Some(meta)), Some(harness)) = (self.recorded().meta(thread_id), self.thread_harness(thread_id)) else {
+            return false;
+        };
+        let confirmed = harness
+            .session_for_thread(thread_id)
+            .and_then(|session| harness.session_current_mode(session));
+        !meta.has_pending_move()
+            && !self.session_change_pending(thread_id)
+            && !self.turn_starting(thread_id)
+            && confirmed == Some(meta.mode.as_str())
+            && harness.mode_covers_request(handle, &meta.mode)
+    }
+
     /// Keeps a request the harness asked, and tells who watches its thread.
     /// A request the database does not take is answered `cancelled`: what the
     /// record cannot hold, nobody could answer after a restart either.
@@ -215,6 +229,7 @@ impl Service {
             }
             return effects;
         }
+        let allowed = self.mode_allows_request(thread_id, handle);
         let filtered;
         let image = kind == Some(crate::mcp::TOOL_GENERATE_IMAGE);
         let (harness_call_id, detail, path) = if image {
@@ -239,16 +254,17 @@ impl Service {
         } else {
             answers
         };
-        if (image && answers.is_empty())
-            || (action
-                && (harness_subagent_id.is_some()
-                    || answers.is_empty()
-                    || detail.is_none_or(|text| text.is_empty() || text.len() > 16 * 1024)))
-            || !public_scope(
-                self.secret_files(),
-                thread_id,
-                &serde_json::json!([title, detail, path, questions, answers]),
-            )
+        if !allowed
+            && ((image && answers.is_empty())
+                || (action
+                    && (harness_subagent_id.is_some()
+                        || answers.is_empty()
+                        || detail.is_none_or(|text| text.is_empty() || text.len() > 16 * 1024)))
+                || !public_scope(
+                    self.secret_files(),
+                    thread_id,
+                    &serde_json::json!([title, detail, path, questions, answers]),
+                ))
         {
             if let Some(harness) = self.thread_harness_mut(thread_id) {
                 harness.answer_permission(handle, None);
@@ -323,6 +339,12 @@ impl Service {
             };
             (turn, None, act)
         };
+        if allowed {
+            if let Some(harness) = self.thread_harness_mut(thread_id) {
+                harness.answer_permission(handle, Some("once"));
+            }
+            return effects;
+        }
         let request = NewRequest {
             thread_id,
             turn_number: recorded_turn,

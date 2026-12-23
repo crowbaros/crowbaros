@@ -356,7 +356,7 @@ mod tests {
         ] {
             let name = format!("mcp__crowbar__{tool}");
             assert!(hooks()["PreToolUse"][0]["matcher"].as_str().unwrap().contains(tool));
-            assert!(!super::super::format::should_auto_allow_crowbar_mcp(tool, &[]));
+            assert!(!crate::mcp::needs_no_second_ask(tool, &[]));
             let mut msg = message();
             msg["message"]["content"][0]["name"] = json!(name);
             msg["message"]["content"][0]["input"] = args.clone();
