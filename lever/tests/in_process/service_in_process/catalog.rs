@@ -1,4 +1,5 @@
 mod lookup;
+mod sign_in;
 mod verification;
 
 use super::*;
@@ -444,6 +445,16 @@ fn with_prober(
     probe: Box<dyn InstanceProber>,
     keyring: std::sync::Arc<dyn crowbar_lever::keyring::Keyring>,
 ) -> (Service, FakeHarnessHandle, Log) {
+    with_prober_and_fulcrum(dir, settings, probe, keyring, None)
+}
+
+fn with_prober_and_fulcrum(
+    dir: &TempDir,
+    settings: SettingsManager,
+    probe: Box<dyn InstanceProber>,
+    keyring: std::sync::Arc<dyn crowbar_lever::keyring::Keyring>,
+    fulcrum: Option<PathBuf>,
+) -> (Service, FakeHarnessHandle, Log) {
     let handle = FakeHarnessHandle::new(full_capabilities());
     let svc = Service::with_settings(
         Store::open(&dir.0.join("lever.db"), unix_now()).unwrap(),
@@ -451,7 +462,7 @@ fn with_prober(
         Box::new(handle.factory()),
         probe,
         keyring,
-        None,
+        fulcrum,
         dir.0.join("tool.sock"),
         DEFAULT_IDLE_TIMEOUT,
         DEFAULT_STOP_TIMEOUT,

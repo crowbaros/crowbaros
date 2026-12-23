@@ -275,8 +275,12 @@ impl InstanceCoordinator {
         self.probed.get(instance_id)
     }
 
+    fn probing(&self) -> bool {
+        self.probe_runner.as_ref().is_some_and(ProbeRunner::in_flight)
+    }
+
     pub(super) fn checking(&self) -> bool {
-        self.probe_runner.as_ref().is_some_and(ProbeRunner::in_flight) && self.completed_gen < self.requested_gen
+        self.probing() && self.completed_gen < self.requested_gen
     }
 
     pub(super) fn probe_generation(&self) -> (u64, u64) {
@@ -373,7 +377,7 @@ impl Service {
             .instances
             .iter()
             .filter(|inst| inst.enabled && factory::native_image_generator(inst.kind).is_some())
-            .map(|inst| (inst.id.clone(), self.instance_status(inst).state))
+            .map(|inst| (inst.id.clone(), self.instance_status(inst).state.for_work(inst.kind)))
             .collect();
         Capabilities::new(&mut self.instances, &self.store, states)
     }
@@ -482,13 +486,36 @@ impl Service {
         desktop_unlocked
     }
 
-    /// Whether an instance's keyring was locked when Lever last looked.
-    pub(super) fn any_keyring_locked(&self) -> bool {
-        self.instances.probed.values().any(|p| p.keyring_locked)
+    pub(super) fn keyring_may_be_locked(&self) -> bool {
+        self.instances.probing() || self.instances.probed.values().any(|p| p.keyring_locked)
+    }
+
+    fn ask_sign_ins(&mut self, ids: &[String]) -> Option<u64> {
+        let asked: Vec<HarnessInstanceConfig> = self
+            .instances
+            .settings()
+            .enabled_instances()
+            .filter(|inst| ids.contains(&inst.id) && factory::describe(inst.kind).signin_in_keyring)
+            .cloned()
+            .collect();
+        if asked.is_empty() {
+            return None;
+        }
+        Some(self.instances.probe_runner.as_mut()?.request_probe(asked))
+    }
+
+    pub(super) fn recheck_sign_in(&mut self, id: String) {
+        if self
+            .instances
+            .probe_of(&id)
+            .is_some_and(|probe| probe.state == InstanceState::NotSignedIn)
+        {
+            self.ask_sign_ins(&[id]);
+        }
     }
 
     /// Queues a keyring-only background probe (never starting harness
-    /// programs) for every instance that declares `sensitive_env`.
+    /// programs) for every instance that keeps something in the keyring.
     pub(super) fn request_keyring_probe(&mut self) {
         let affected: Vec<HarnessInstanceConfig> = self
             .instances
@@ -496,7 +523,9 @@ impl Service {
             .settings()
             .instances
             .iter()
-            .filter(|inst| !inst.sensitive_env.is_empty())
+            .filter(|inst| {
+                !inst.sensitive_env.is_empty() || (inst.enabled && factory::describe(inst.kind).signin_in_keyring)
+            })
             .cloned()
             .collect();
         if !affected.is_empty()
@@ -587,9 +616,9 @@ impl Service {
         }
     }
 
-    /// Collects completed background probe results, updates instance states,
-    /// answers any waiting `instances` / `check-instances` peers, and
-    /// broadcasts the updated snapshot.
+    /// Collects background probe results as they arrive, updates instance
+    /// states and broadcasts the updated snapshot. Peers waiting for
+    /// `instances` / `check-instances` are answered once the probe finishes.
     pub(super) fn collect_instance_probes(&mut self, log: &mut Log) -> Effects {
         let Some(batch) = self.instances.probe_runner.as_mut().and_then(ProbeRunner::take_result) else {
             return Effects::default();
@@ -597,6 +626,7 @@ impl Service {
         let mut changed = false;
         let mut unlocked_ids = Vec::new();
         let mut merged_home = Vec::new();
+        let mut unasked_signins = Vec::new();
         if batch.generation >= self.instances.settings_probe_gen {
             match batch.results {
                 ProbeBatchResults::Full(results) => {
@@ -696,6 +726,7 @@ impl Service {
                             }
                         }
                         if was_locked && !kr.keyring_locked {
+                            unasked_signins.push(id.clone());
                             unlocked_ids.push(id);
                         }
                     }
@@ -709,7 +740,11 @@ impl Service {
         if changed || had_unlocked {
             self.rearm_threads_for_runnable_instances();
         }
-        self.instances.completed_gen = self.instances.completed_gen.max(batch.generation);
+        if let Some(generation) = self.ask_sign_ins(&unasked_signins) {
+            self.instances.requested_gen = generation;
+        } else if batch.finished {
+            self.instances.completed_gen = self.instances.completed_gen.max(batch.generation);
+        }
         let mut replies = Vec::new();
         let mut remaining = Vec::new();
         let snapshot = self.instances_snapshot();
@@ -888,7 +923,7 @@ impl Service {
                         } else if !matches!(existing.state, InstanceState::Off | InstanceState::Locked) {
                             existing.state
                         } else {
-                            factory::describe(inst.kind).pre_probe_state()
+                            factory::describe(inst.kind).unknown_signin_state()
                         };
                         quick.state_detail = None;
                     }
