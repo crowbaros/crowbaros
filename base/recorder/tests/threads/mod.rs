@@ -554,6 +554,36 @@ fn the_persons_start_ends_a_threads_recording_saves_it_and_begins() {
 }
 
 #[test]
+fn who_follows_hears_idle_between_a_threads_recording_and_the_persons_that_overtakes_it() {
+    let recorder = Recorder::start(SCENE, Some(STUB));
+    let mut follower = recorder.follow();
+    let _begun = recorder.begins_for_thread(allowed());
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(recorder.begin(display()), Reply::Started);
+    let mut threads = Vec::new();
+    let mut was_idle = false;
+    let own = loop {
+        let Event::State { status } = follower.next() else {
+            continue;
+        };
+        match &status {
+            State::Idle => was_idle = true,
+            State::Starting { id, .. } | State::Recording { id, .. } if status.thread().is_some() => {
+                assert!(!was_idle);
+                threads.push(*id);
+            }
+            State::Starting { id, .. } | State::Recording { id, .. } => break *id,
+            State::Saving => {}
+        }
+    };
+    assert!(
+        was_idle && !threads.is_empty() && !threads.contains(&own),
+        "{threads:?} and {own}"
+    );
+    saved(recorder.ask(&Request::Stop { id: None }));
+}
+
+#[test]
 fn a_start_beside_a_tickets_redemption_loses_neither_the_ticket_nor_the_persons_recording() {
     let recorder = Recorder::start(SCENE, Some(STUB));
     recorder.has_thread(THREAD);

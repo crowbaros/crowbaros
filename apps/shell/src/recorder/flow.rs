@@ -728,8 +728,10 @@ impl Flow {
         let mut effects = Vec::new();
         if aside.is_some() || matches!(self.phase, Phase::Starting { .. }) {
             (self.phase, self.thread) = aside.unwrap_or_default();
-            self.held_back = None;
-            effects = self.unwatch();
+            if !self.waits_for(Layer::Countdown) {
+                self.held_back = None;
+                effects = self.unwatch();
+            }
         }
         if self.stop == Stop::Wanted {
             self.stop = Stop::No;
@@ -943,6 +945,7 @@ mod tests {
         /// The turn of the camera that is held.
         watching: Option<u64>,
         turns: u64,
+        unended_is_a_threads: Option<bool>,
     }
 
     impl Desktop {
@@ -954,14 +957,21 @@ mod tests {
             }
         }
 
-        /// An answer comes only to what was asked.
+        /// An answer comes only to what was asked, and a recording of the other owner only after Idle or a lost link.
         fn can_be_told(&self, input: &Input) -> bool {
             match input {
                 Input::Started | Input::Refused(Asked::Start, _) => self.unanswered,
                 Input::Refused(Asked::Stop, _) | Input::SavedFirst(_) => self.stops > 0,
                 Input::Refused(Asked::Change, _) => self.changes > 0,
+                Input::Heard(state) => self.can_follow(state),
                 _ => true,
             }
+        }
+
+        fn can_follow(&self, state: &State) -> bool {
+            let has_an_owner = matches!(state, State::Starting { .. } | State::Recording { .. });
+            let is_a_threads = state.thread().is_some();
+            !has_an_owner || self.unended_is_a_threads.is_none_or(|before| before == is_a_threads)
         }
 
         fn follow(&mut self, flow: &Flow, input: &Input, effects: &[Effect]) {
@@ -1037,8 +1047,13 @@ mod tests {
                     self.ending &= matches!(state, State::Recording { .. } | State::Starting { .. });
                     let waits = self.unanswered && state.thread().is_some();
                     self.recording = matches!(state, State::Recording { .. }) && !self.ending && !waits;
+                    self.unended_is_a_threads = match state {
+                        State::Idle => None,
+                        State::Saving => self.unended_is_a_threads,
+                        State::Starting { .. } | State::Recording { .. } => Some(state.thread().is_some()),
+                    };
                 }
-                Input::Lost => (self.recording, self.ending) = (false, false),
+                Input::Lost => (self.recording, self.ending, self.unended_is_a_threads) = (false, false, None),
                 Input::Refused(Asked::Stop, _) | Input::SavedFirst(_) => self.ending = false,
                 _ => {}
             }
@@ -1170,6 +1185,197 @@ mod tests {
         }
     }
 
+    fn keeps_one_recording(told: Vec<Input>) -> Result<Vec<Input>, TestCaseError> {
+        let now = Instant::now();
+        let mut flow = Flow::default();
+        let mut desktop = Desktop::default();
+        let mut held_back = Vec::new();
+        for input in told {
+            if !desktop.can_be_told(&input) {
+                held_back.push(input);
+                continue;
+            }
+            let input = desktop.meant(input);
+            let effects = flow.step(input.clone(), now);
+            desktop.follow(&flow, &input, &effects);
+
+            if let Input::SavedFirst(saved) = &input {
+                let said = vec![Effect::SayOf(saved.clone(), SAVED_FIRST.to_owned())];
+                prop_assert_eq!(effects, said);
+            }
+            let mark = flow.mark();
+            if desktop.recording {
+                prop_assert!(matches!(mark, Some(Mark::Recording(_))), "{mark:?}");
+            }
+            let mut pressed = flow.clone();
+            let effects = pressed.step(Input::Toggle, now);
+            if desktop.locked {
+                prop_assert_eq!(effects, vec![]);
+            } else if desktop.open == Some(Layer::Preparation) {
+                prop_assert_eq!(effects, vec![]);
+            } else if desktop.open.is_some() {
+                let unwatch = desktop.watching.map(Effect::Unwatch);
+                prop_assert_eq!(effects, [Effect::Close].into_iter().chain(unwatch).collect::<Vec<_>>());
+                prop_assert_eq!(pressed.mark(), mark);
+                if matches!(mark, None | Some(Mark::Ready)) {
+                    prop_assert_eq!(pressed.step(Input::Toggle, now), vec![Effect::Pick]);
+                }
+            } else if flow.stops() {
+                let sent = requests(&effects).len();
+                prop_assert_eq!(pressed.mark(), Some(Mark::Saving));
+                let begun = if sent == 0 { recording(0) } else { Input::Toggle };
+                let later = [Input::Toggle, begun, Input::Toggle, Input::Stop]
+                    .map(|input| requests(&pressed.step(input, now)).len());
+                prop_assert_eq!(sent + later.iter().sum::<usize>(), 1);
+            } else if mark == Some(Mark::Saving) && flow.thread().is_none() {
+                prop_assert_eq!(effects, vec![Effect::Say(SAVING.to_owned())]);
+                prop_assert_eq!(pressed.mark(), mark);
+            } else {
+                prop_assert_eq!(effects, vec![Effect::Pick]);
+            }
+        }
+        Ok(held_back)
+    }
+
+    fn of(id: u64, input: Input) -> Input {
+        let Input::Heard(mut state) = input else {
+            return input;
+        };
+        if let State::Starting { id: own, .. } | State::Recording { id: own, .. } = &mut state {
+            *own = id;
+        }
+        Input::Heard(state)
+    }
+
+    fn picker_opens() -> [Input; 2] {
+        [Input::Toggle, Input::Opened]
+    }
+
+    fn start_is_asked() -> [Input; 2] {
+        let chose = Input::Chose(chosen(Target::Window { id: "0x5".into() }, false));
+        [chose, Input::Begin]
+    }
+
+    fn ends() -> [Input; 2] {
+        [Input::Heard(State::Saving), Input::Heard(State::Idle)]
+    }
+
+    #[test]
+    fn a_threads_recording_and_the_persons_after_each_other_keep_one_mark_whenever_stop_and_the_answer_come() {
+        let of_a_thread = |id| [of(id, for_a_thread(starting())), of(id, for_a_thread(recording(0)))];
+        let of_the_person = |id| [of(id, starting()), of(id, recording(0))];
+        let overtakes = [
+            picker_opens().to_vec(),
+            of_a_thread(1).to_vec(),
+            start_is_asked().to_vec(),
+            ends().to_vec(),
+            of_the_person(2).to_vec(),
+        ];
+        let between = [
+            picker_opens().to_vec(),
+            start_is_asked().to_vec(),
+            of_the_person(1).to_vec(),
+            ends().to_vec(),
+            of_a_thread(2).to_vec(),
+            ends().to_vec(),
+            of_the_person(3).to_vec(),
+        ];
+        for order in [overtakes.concat(), between.concat()] {
+            let asked = order.iter().position(|input| matches!(input, Input::Begin)).unwrap();
+            for stop in asked + 1..=order.len() + 1 {
+                for answer in asked + 1..=order.len() {
+                    let mut told = order.clone();
+                    told.insert(answer, Input::Started);
+                    told.insert(stop, Input::Toggle);
+                    assert_eq!(
+                        keeps_one_recording(told).unwrap(),
+                        [],
+                        "stop at {stop}, answer at {answer}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_late_refusal_of_one_start_leaves_the_camera_of_the_next_countdown() {
+        let with_a_camera = Input::Chose(Chosen {
+            camera: Some("a camera".to_owned()),
+            ..chosen(display(), false)
+        });
+        let refused = Some((Refusal::Unavailable, "Why not.".to_owned()));
+        for why in [None, refused] {
+            let now = Instant::now();
+            let mut flow = Flow::default();
+            let first = [picker_opens(), start_is_asked()].concat();
+            let next = [
+                Input::Lost,
+                Input::Toggle,
+                for_a_thread(starting()),
+                Input::Opened,
+                with_a_camera.clone(),
+            ];
+            for input in first.into_iter().chain(next) {
+                flow.step(input, now);
+            }
+            let effects = flow.step(Input::Refused(Asked::Start, why), now);
+            assert!(
+                !effects.iter().any(|effect| matches!(effect, Effect::Unwatch(_))),
+                "{effects:?}"
+            );
+            assert_eq!(flow.camera(), Some(Watching::Opening));
+            assert_eq!(flow.step(Input::CountedDown, now), []);
+            assert!(flow.waits_for_the_camera());
+            let shown = flow.step(Input::Seen(1, Sight::Frame), now);
+            assert!(matches!(requests(&shown)[..], [Request::Start { .. }]), "{shown:?}");
+        }
+    }
+
+    #[test]
+    fn a_camera_held_back_for_a_threads_recording_outlives_a_late_refusal_of_an_older_start() {
+        let now = Instant::now();
+        let mut flow = Flow::default();
+        let with_a_camera = Input::Chose(Chosen {
+            camera: Some("a camera".to_owned()),
+            ..chosen(display(), false)
+        });
+        let refused_beside_the_thread = Sight::Closed(Some((Refusal::ForThread, "Why not.".to_owned())));
+        let told = [
+            picker_opens().to_vec(),
+            start_is_asked().to_vec(),
+            vec![
+                Input::Lost,
+                Input::Toggle,
+                for_a_thread(starting()),
+                Input::Opened,
+                with_a_camera,
+                Input::Seen(1, refused_beside_the_thread),
+                Input::Refused(Asked::Start, None),
+                Input::CountedDown,
+            ],
+            ends().to_vec(),
+            vec![of(2, recording(0))],
+        ];
+        for input in told.concat() {
+            flow.step(input, now);
+        }
+        let turned_on = Effect::Watch(2, "a camera".to_owned(), Stage::During { id: 2 });
+        assert_eq!(flow.step(Input::Started, now), [turned_on]);
+    }
+
+    #[test]
+    fn a_recording_of_the_other_owner_is_told_only_after_idle_or_a_lost_link() {
+        let whose = [starting(), for_a_thread(starting())];
+        for (first, second) in [(0, 1), (1, 0)] {
+            let direct = vec![whose[first].clone(), Input::Heard(State::Saving), whose[second].clone()];
+            assert_eq!(keeps_one_recording(direct).unwrap(), [whose[second].clone()]);
+            for between in [Input::Heard(State::Idle), Input::Lost] {
+                let told = vec![whose[first].clone(), between, whose[second].clone()];
+                assert_eq!(keeps_one_recording(told).unwrap(), []);
+            }
+        }
+    }
+
     proptest! {
         #[test]
         fn each_press_of_stop_ends_the_recording_it_was_pressed_for_and_no_other(
@@ -1212,53 +1418,7 @@ mod tests {
         fn every_order_of_keys_locks_and_answers_keeps_one_recording(
             told in prop::collection::vec(inputs(), 1..60),
         ) {
-            let now = Instant::now();
-            let mut flow = Flow::default();
-            let mut desktop = Desktop::default();
-            for input in told {
-                if !desktop.can_be_told(&input) {
-                    continue;
-                }
-                let input = desktop.meant(input);
-                let effects = flow.step(input.clone(), now);
-                desktop.follow(&flow, &input, &effects);
-
-                if let Input::SavedFirst(saved) = &input {
-                    let said = vec![Effect::SayOf(saved.clone(), SAVED_FIRST.to_owned())];
-                    prop_assert_eq!(effects, said);
-                }
-                let mark = flow.mark();
-                if desktop.recording {
-                    prop_assert!(matches!(mark, Some(Mark::Recording(_))), "{mark:?}");
-                }
-                let mut pressed = flow.clone();
-                let effects = pressed.step(Input::Toggle, now);
-                if desktop.locked {
-                    prop_assert_eq!(effects, vec![]);
-                } else if desktop.open == Some(Layer::Preparation) {
-                    prop_assert_eq!(effects, vec![]);
-                } else if desktop.open.is_some() {
-                    let unwatch = desktop.watching.map(Effect::Unwatch);
-                    prop_assert_eq!(effects, [Effect::Close].into_iter().chain(unwatch).collect::<Vec<_>>());
-                    prop_assert_eq!(pressed.mark(), mark);
-                    if matches!(mark, None | Some(Mark::Ready)) {
-                        prop_assert_eq!(pressed.step(Input::Toggle, now), vec![Effect::Pick]);
-                    }
-                } else if flow.stops() {
-                    let sent = requests(&effects).len();
-                    prop_assert_eq!(pressed.mark(), Some(Mark::Saving));
-                    let begun = if sent == 0 { recording(0) } else { Input::Toggle };
-                    let later = [Input::Toggle, begun, Input::Toggle, Input::Stop].map(|input| {
-                        requests(&pressed.step(input, now)).len()
-                    });
-                    prop_assert_eq!(sent + later.iter().sum::<usize>(), 1);
-                } else if mark == Some(Mark::Saving) && flow.thread().is_none() {
-                    prop_assert_eq!(effects, vec![Effect::Say(SAVING.to_owned())]);
-                    prop_assert_eq!(pressed.mark(), mark);
-                } else {
-                    prop_assert_eq!(effects, vec![Effect::Pick]);
-                }
-            }
+            keeps_one_recording(told)?;
         }
 
         #[test]
