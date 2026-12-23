@@ -246,3 +246,72 @@ fn real_codex_shares_a_message_with_the_parent_in_a_research_group() {
     assert_eq!(message["sender"]["thread"], child, "{tasks}");
     assert_eq!(message["to"], json!(parent), "{tasks}");
 }
+
+#[test]
+#[ignore = "needs CROWBAR_CODEX, the Codex release the install recipe names"]
+fn real_codex_tells_its_model_the_persons_instructions_and_each_change_on_resume() {
+    let dir = TempDir::new();
+    fs::create_dir(dir.0.join("lever-home")).unwrap();
+    let (_model, instance) = real_codex(&dir.0, PLAIN_CALLS, &json!("developer"));
+    let config = dir.0.join("real/config.toml");
+    let own = fs::read_to_string(&config).unwrap();
+    fs::write(&config, format!("developer_instructions = \"Set in Codex.\"\n{own}")).unwrap();
+    let path = "global/instructions/style.md";
+    let mut thread: Option<String> = None;
+    let mut revision: Option<String> = None;
+    let mut told = |step: Option<&str>| {
+        let lever = start_with_instances(&dir.0, vec![instance.clone()]);
+        let mut peer = handshake(&lever.person);
+        ready(&mut peer, &dir.0);
+        let request = match step {
+            Some(text) => {
+                json!({"op":"agent-home","action":"edit","path":path,"text":text,"expected":revision})
+            }
+            None => json!({"op":"agent-home","action":"remove","path":path,"expected":revision}),
+        };
+        let saved = call(&mut peer, request);
+        assert_eq!(saved["result"], "saved", "{saved}");
+        revision = Some(saved["revision"].as_str().unwrap().into());
+        let mut events = Vec::new();
+        wait_within(PATIENCE, "the earlier Codex to let go of its session", || {
+            let sent = call(
+                &mut peer,
+                json!({"op":"send","thread":thread,"cwd":dir.0,"instance":"real","model":PLAIN_CALLS,"text":"hello"}),
+            );
+            assert_eq!(sent["reply"], "sent", "{sent}");
+            let id = sent["thread"].as_str().unwrap().to_owned();
+            events = turn_events(&mut peer, &id, sent["turn"].as_u64().unwrap());
+            thread = Some(id);
+            !events.last().unwrap().to_string().contains("other Codex client")
+        });
+        assert_eq!(events.last().unwrap()["event"], "done", "{events:?}");
+        let blocks: Vec<String> = serde_json::from_str(&text_of(&events)).unwrap();
+        blocks
+            .into_iter()
+            .filter(|text| text.contains("The person's"))
+            .collect::<Vec<_>>()
+    };
+    let heading = format!("\n\n## {path}\n\n");
+    let first = told(Some("Short sentences."));
+    assert_eq!(first.len(), 1, "{first:?}");
+    assert!(
+        first[0].starts_with("Set in Codex.\n\nThe person's instructions"),
+        "{first:?}"
+    );
+    assert!(first[0].ends_with(&format!("{heading}Short sentences.")), "{first:?}");
+    let second = told(Some("Long sentences."));
+    assert_eq!(second[..1], first[..], "{second:?}");
+    assert_eq!(second.len(), 2, "{second:?}");
+    assert!(
+        second[1].starts_with("The person's instructions changed."),
+        "{second:?}"
+    );
+    assert!(second[1].ends_with(&format!("{heading}Long sentences.")), "{second:?}");
+    let third = told(None);
+    assert_eq!(third[..2], second[..], "{third:?}");
+    assert_eq!(
+        third[2..],
+        ["The person's earlier instructions for this thread no longer apply."],
+        "{third:?}"
+    );
+}

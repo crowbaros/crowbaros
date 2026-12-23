@@ -8,7 +8,9 @@ CALLS, a JSON list of `{"name", "arguments"}` for the Crowbar bridge, or for
 Codex itself with `"native": true`. After the last one, its answer is a JSON
 list of what each tool said. Codex lists no
 tools in the request of a Model that calls them through code mode. The answer
-says so when Codex and the wanted style differ.
+says so when Codex and the wanted style differ. When CALLS is the word
+"developer", each answer lists the text blocks of the developer messages the
+Model was sent, without Codex's own tagged ones.
 """
 import http.server
 import json
@@ -35,7 +37,15 @@ def message(text):
             "content": [{"type": "output_text", "text": text}]}
 
 
+def developer(request):
+    blocks = [block["text"] for item in request["input"] if item.get("role") == "developer"
+              for block in item["content"]]
+    return message(json.dumps([text for text in blocks if not text.lstrip().startswith("<")]))
+
+
 def reply(request):
+    if CALLS == "developer":
+        return developer(request)
     if CODE_MODE == bool(request.get("tools")):
         return message("Codex did not offer its tools in the wanted style.")
     outputs = [item for item in request["input"] if item.get("type") in OUTPUTS]
