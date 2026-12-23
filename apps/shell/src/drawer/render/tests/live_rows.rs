@@ -555,3 +555,34 @@ fn a_command_already_running_in_the_thread_opened_next_shows_at_once(cx: &mut Te
     drawer.win.run_until_parked();
     assert!(drawer.shows("Running make other"));
 }
+
+#[gpui::test]
+fn a_row_the_person_opened_stays_when_its_command_is_allowed(cx: &mut TestAppContext) {
+    let mut drawer = Drawer::open(cx, "ask-first", 13);
+    let detail = (1..12).map(|n| format!("line {n}\n")).collect::<String>();
+    let act = |state: &str| json!({"event":"act","act":"asks","kind":"command","title":"make all","state":state,"detail":detail});
+    let request = |state: &str, answer: Value| {
+        json!({"event":"request","request":"ask","act":"asks","kind":"command","title":"Run a command",
+            "detail":"make all","state":state,"answer":answer,
+            "answers":[{"answer":"once","name":"Allow once"},{"answer":"no","name":"Reject"}]})
+    };
+    drawer.event(act("pending"));
+    drawer.event(request("waiting", Value::Null));
+    drawer.view.update(drawer.win, |v, cx| {
+        v.model.update(cx, |m, _| {
+            m.agent.handle_intent(crate::agent::AgentIntent::AskToggleCollapsed);
+        });
+        cx.notify();
+    });
+    drawer.win.run_until_parked();
+    click_drawer_control(&drawer.view, drawer.win, "act:asks");
+    drawer.wait(NAME_AFTER);
+    let place = drawer.top(BURST);
+    drawer.event(request("answered", "once".into()));
+    assert_eq!(drawer.top(BURST), place);
+    drawer.event(act("working"));
+    assert!(drawer.shows("Running make all"));
+    assert_eq!(drawer.top(BURST), place);
+    drawer.wait(NAME_AFTER);
+    assert_eq!(drawer.top(BURST), place);
+}

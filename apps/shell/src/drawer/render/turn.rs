@@ -1919,7 +1919,7 @@ impl AgentSurface {
 
         let live_footer = {
             let rows = self.live_rows().borrow();
-            turn.live_footer_without(|act| rows.holds(turn, act))
+            turn.live_footer_without(|act| rows.holds(turn, act) && !controller.expanded_acts.contains(&act.id))
         };
         let ask = live_footer
             .as_ref()
