@@ -217,5 +217,5 @@ pub(super) fn summary(proj: &ProjectFormState, room: Pixels, p: Palette) -> Opti
         let shown = lines.iter().map(String::as_str).chain([text]);
         shown.collect::<Vec<_>>().join("\n")
     });
-    Some(summary_card("project-archive-summary", lines, room, p).when_some(read, |card, read| card.aria_label(read)))
+    Some(summary_card("project-archive-summary", lines, room, p).when_some(read, StatefulInteractiveElement::aria_label))
 }
