@@ -37,6 +37,8 @@ pub(crate) struct Request {
     pub(crate) questions: Vec<RequestQuestion>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) secret: Option<crowbar_protocol::lever::SecretRequest>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) choice: Option<Box<crowbar_protocol::lever::ThreadRequest>>,
     pub(crate) state: RequestState,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) answer: Option<String>,
@@ -50,8 +52,21 @@ impl Request {
         self.kind == crowbar_protocol::lever::TOOL_REQUEST_SECRET
     }
 
+    pub(crate) fn chooses_thread(&self) -> bool {
+        self.kind == crowbar_protocol::lever::TOOL_REQUEST_THREAD
+    }
+
+    pub(crate) fn wire_state(&self) -> crowbar_protocol::lever::RequestState {
+        use crowbar_protocol::lever::RequestState as Wire;
+        match self.state {
+            RequestState::Waiting => Wire::Waiting,
+            RequestState::Answered => Wire::Answered,
+            RequestState::Withdrawn => Wire::Withdrawn,
+        }
+    }
+
     pub(crate) fn action_card(&self, app_name: impl Fn(&str) -> Option<String>) -> Option<ActionRequest> {
-        if self.kind == "command" || self.private() {
+        if self.kind == "command" || self.private() || self.chooses_thread() {
             return None;
         }
         action_request(&self.title, &self.detail, app_name)
@@ -86,6 +101,9 @@ impl Request {
                 _ => "Withdrawn",
             }
             .to_owned();
+        }
+        if self.chooses_thread() {
+            return if answer == "no" { "Not allowed" } else { "Allowed" }.to_owned();
         }
         if let Some(found) = self.answers.iter().find(|a| a.answer == answer) {
             let name = found.label();

@@ -7,7 +7,7 @@ use crate::agent::{
 };
 use gpui::{Entity, Focusable, Role, TestAppContext, VisualTestContext, px, size};
 
-fn files(target_key: String, count: usize) -> AgentIntent {
+pub(super) fn files(target_key: String, count: usize) -> AgentIntent {
     AgentIntent::StageAttachments {
         target_key,
         images: (0..count.min(MAX_SEND_IMAGES))

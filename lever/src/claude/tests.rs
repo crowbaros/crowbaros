@@ -1684,10 +1684,10 @@ fn private_call_evidence_expires_even_when_the_tool_result_never_arrives() {
             "message":{"role":"assistant","content":[{"type":"tool_use","id":"first","name":"mcp__crowbar__request_secret","input":input}]}}),
         &mut events,
     );
-    assert_eq!(h.secret_call_session("parent", Some("first"), &input), Some("session"));
+    assert_eq!(h.request_call_session("parent", Some("first"), &input), Some("session"));
     h.handle_message(json!({"type":"result","subtype":"error","is_error":true}), &mut events);
     h.send_prompt("parent", 2, "session", None, Default::default(), "Try again");
-    assert_eq!(h.secret_call_session("parent", Some("first"), &input), None);
+    assert_eq!(h.request_call_session("parent", Some("first"), &input), None);
 }
 
 #[test]

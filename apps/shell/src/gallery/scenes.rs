@@ -231,6 +231,14 @@ pub(super) fn scene(name: &str) -> Scene {
             events: with(request_act_thread()),
             then: Vec::new(),
         },
+        "request-thread" | "request-thread-chosen" | "request-thread-read" => Scene {
+            events: with(thread_choice_thread(name == "request-thread-read")),
+            then: if name == "request-thread-chosen" {
+                vec![Then::ChooseThread("t-long")]
+            } else {
+                Vec::new()
+            },
+        },
         "request-warning" | "request-scope" => {
             let mut t = turn(1, "Show which files changed.", "", TurnState::Working, (15, 0));
             let mut choices = answers();
@@ -245,6 +253,7 @@ pub(super) fn scene(name: &str) -> Scene {
             });
             t.requests.push(Request {
                 secret: None,
+                choice: None,
                 id: "changes".into(),
                 act: None,
                 subagent: None,
@@ -1273,6 +1282,7 @@ pub(super) fn scene(name: &str) -> Scene {
                 );
                 t.requests = vec![Request {
                     secret: None,
+                    choice: None,
                     id: "r-q".into(),
                     act: None,
                     subagent: None,
@@ -1345,6 +1355,7 @@ pub(super) fn scene(name: &str) -> Scene {
                 );
                 t.requests = vec![Request {
                     secret: None,
+                    choice: None,
                     id: "r-q".into(),
                     act: None,
                     subagent: None,
@@ -1430,6 +1441,7 @@ pub(super) fn scene(name: &str) -> Scene {
                 t.mode = Some("plan".into());
                 t.requests = vec![Request {
                     secret: None,
+                    choice: None,
                     id: "r-plan".into(),
                     act: None,
                     subagent: None,
@@ -2337,6 +2349,7 @@ fn reviews(name: &str) -> Scene {
 fn coverage_question() -> Request {
     Request {
         secret: None,
+        choice: None,
         id: "coverage".into(),
         act: None,
         subagent: None,

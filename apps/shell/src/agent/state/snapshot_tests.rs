@@ -66,6 +66,7 @@ fn bare_act() -> Act {
 fn request(id: &str, state: RequestState) -> Request {
     Request {
         secret: None,
+        choice: None,
         id: id.into(),
         act: text("a-1"),
         subagent: text("s-1"),
@@ -98,6 +99,7 @@ fn bare_request() -> Request {
         path: None,
         answers: Vec::new(),
         secret: None,
+        choice: None,
         questions: Vec::new(),
         state: RequestState::Waiting,
         answer: None,

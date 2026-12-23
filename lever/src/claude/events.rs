@@ -1058,14 +1058,17 @@ impl ClaudeHarness {
                     if is_new
                         && self.active_turn.is_some()
                         && !self.stop_requested
-                        && crowbar_mcp_tool_name(name) == Some(crate::mcp::TOOL_REQUEST_SECRET)
+                        && matches!(
+                            crowbar_mcp_tool_name(name),
+                            Some(crate::mcp::TOOL_REQUEST_SECRET | crate::mcp::TOOL_REQUEST_THREAD)
+                        )
                         && let Some(session) = self.thread_to_session.get(&thread_id)
                         && !child_task
                             .as_ref()
                             .is_some_and(|task| self.stopped_subagent_tasks.contains(task))
                     {
                         self.caller
-                            .observe_secret(value, &call_id, session, child_task.as_deref(), &input);
+                            .observe_request(value, &call_id, session, child_task.as_deref(), &input);
                     }
                     if let Some(ref task_id) = child_task {
                         self.tool_owner_subagent.insert(call_id.clone(), task_id.clone());
