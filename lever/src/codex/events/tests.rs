@@ -2073,6 +2073,10 @@ fn a_tool_on_another_server_reports_its_pictures_and_levers_own_never_do() {
         pictures(&mut p, false, mcp_call("failed", "pics", "snap", "failed")),
         []
     );
+    for server in ["", " ", " crowbar "] {
+        let nobodys = mcp_call(&format!("server-{server}"), server, "snap", "completed");
+        assert_eq!(pictures(&mut p, false, nobodys), [], "{server:?}");
+    }
     let mut unnamed = mcp_call("unnamed", "", "snap", "completed");
     unnamed.as_object_mut().unwrap().remove("server");
     assert_eq!(pictures(&mut p, false, unnamed), []);
