@@ -317,7 +317,7 @@ fn a_bounded_command_reads_its_input_to_the_end_and_is_held_to_its_limits() {
         cmd
     };
     let long = Duration::from_secs(20);
-    let input = vec![b'x'; 32 * 1024];
+    let input = vec![b'x'; 4 << 20];
     let exchange = |script, input, wait, most| bounded_exchange_until(sh(script), input, wait, most, None);
     let heard = exchange("cat", Some(input.as_slice()), long, input.len()).unwrap();
     assert!(heard.success && heard.stdout == input);
