@@ -66,7 +66,7 @@ impl Rect {
     }
 
     /// The point nearest to a place, no farther right or down than the
-    /// corner of the last pixel. A rectangle with no area gives its corner.
+    /// corner of the last pixel. A side with no length counts as one pixel.
     pub(crate) fn nearest_point(&self, x: f64, y: f64) -> (f64, f64) {
         let within = |at: f64, start: i32, length: i32| {
             let last = i64::from(start) + i64::from(length.max(1)) - 1;
