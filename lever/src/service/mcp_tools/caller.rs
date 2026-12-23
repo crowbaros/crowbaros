@@ -194,7 +194,7 @@ impl Service {
     pub(super) fn not_main(&self, thread: &str, otherwise: &str) -> RequestOutcome {
         let unknown = self
             .thread_harness(thread)
-            .and_then(|harness| harness.callers_unknown());
+            .and_then(crate::harness::Harness::callers_unknown);
         error_outcome(ErrorCode::Unauthorized, unknown.unwrap_or(otherwise))
     }
 
