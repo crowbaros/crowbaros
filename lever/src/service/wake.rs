@@ -190,7 +190,15 @@ impl Service {
         effects.extend(root_effects);
         let recording_effects = self.process_recordings(log);
         effects.extend(recording_effects);
-        let (mut replies, offers) = self.pending_actions.drain_replies();
+        let super::action_worker::FinishedActions {
+            mut replies,
+            offers,
+            prepared,
+        } = self.pending_actions.finished();
+        for ready in prepared {
+            let outcome = self.begin_root_ask(ready.peer, &ready.thread, ready.turn, vec![ready.act], ready.since, log);
+            effects.push_outcome(Some(ready.peer), outcome);
+        }
         for offer in offers {
             let detail = serde_json::to_string(&offer.presentation).unwrap_or_default();
             let recorded = self.record().own_act(

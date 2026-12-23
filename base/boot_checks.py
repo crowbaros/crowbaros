@@ -1412,6 +1412,9 @@ def crowbar_describes_its_actions(out):
         (("system-copy", "run"), True, False),
         (("system-copy", "changes"), False, False),
         (("system-copy", "discard"), True, False),
+        (("system-copy", "apply"), True, True),
+        (("system-copy", "undo"), True, True),
+        (("system-copy", "applied"), False, True),
         (("software", "search"), False, False),
         (("software", "show"), False, False),
         (("software", "install"), True, True),
@@ -2046,6 +2049,75 @@ def a_system_copy_leaves_the_system_alone(out):
             and all(count.isdigit() and int(count) > 0 for count in counts)
             and len(digests) == 2 and digests[0] == digests[1]
             and re.fullmatch(r"[0-9a-f]{64}", digests[0]) is not None)
+
+
+SYSTEM_COPY_APPLY_CHECK = (
+    f"PASSWORD={shlex.quote(image.LAB_ACCOUNT['password'])}\n"
+    + (rootfs.HERE / "checks/system_copy_apply_check.sh").read_text()
+)
+APPLY_BEFORE = "644 before 644 before 644 before"
+SYSTEM_COPY_APPLY_LINES = {
+    "uid": str(image.PERSON_UID),
+    "first": APPLY_BEFORE,
+    "run-rc": "0",
+    "refused-asked": "1",
+    "refused-rc": "5",
+    "refused-held": APPLY_BEFORE,
+    "meanwhile-asked": "1",
+    "meanwhile-rc": "3",
+    "meanwhile-held": "644 before 644 other 644 before",
+    "stale-asked": "0",
+    "stale-rc": "3",
+    "stale-held": "644 before 644 other 644 before",
+    "records": "0",
+    "yes-asked": "1",
+    "yes-rc": "0",
+    "yes-held": "644 before after 755 before after 644 before",
+    "again-asked": "0",
+    "again-rc": "3",
+    "undone-asked": "1",
+    "undone-rc": "0",
+    "undone-held": APPLY_BEFORE,
+    "killed-asked": "1",
+    "killed-rc": "4",
+    "killed-held": "644 before after 644 before 644 before",
+    "killed-state": "partial applied not_applied",
+    "temporary": "0",
+    "recovered-asked": "1",
+    "recovered-rc": "0",
+    "recovered-held": APPLY_BEFORE,
+    "states": "applied undone applied undone",
+    "others": "same",
+    "discard-rc": "0",
+}
+SYSTEM_COPY_APPLY_SHOWN = [
+    "Change 2 files under /etc",
+    "1. What changes",
+    "The files change now. Programs may use them at once or when they next start. An undo gives back the files, not what a running program did with them.",
+    "Changes: /etc/apply-check-one",
+    "Changes: /etc/apply-check-two",
+    "2. Change a file",
+    "File: /etc/apply-check-one",
+    "Adds line 2: after",
+    "3. Change a file",
+    "File: /etc/apply-check-two",
+    "Permissions: 0644 becomes 0755",
+    "Adds line 2: after",
+]
+
+
+def a_yes_applies_what_was_shown(out):
+    """Whether the person was shown every changed line of two files from a
+    system copy, and those two alone changed on a yes. A no, a file changed
+    before the ask or while it waited, and a second send changed nothing. An
+    undo gave the files back. With the root helper killed between the two
+    files, its record said after it restarted which of them had changed, and
+    an undo gave that one back."""
+    lines = labelled(out)
+    shown = lines.get("shown", [])
+    start = shown.index(SYSTEM_COPY_APPLY_SHOWN[0]) if SYSTEM_COPY_APPLY_SHOWN[0] in shown else 0
+    return (all(only(lines, name) == value for name, value in SYSTEM_COPY_APPLY_LINES.items())
+            and shown[start:start + len(SYSTEM_COPY_APPLY_SHOWN)] == SYSTEM_COPY_APPLY_SHOWN)
 
 
 PANIC_RECORDS = "/var/log/crowbar-pstore"
@@ -2792,6 +2864,9 @@ CHECKS = [
     ("the person acts as root in a copy of the system and the real one stays as it was",
      SYSTEM_COPY_CHECK,
      lambda out: a_system_copy_leaves_the_system_alone(out), "person"),
+    ("a yes applies what a system copy showed, and a stop partway is on record and undone",
+     SYSTEM_COPY_APPLY_CHECK,
+     lambda out: a_yes_applies_what_was_shown(out), "person"),
     ("no failed kernel messages", "dmesg --level=emerg,alert,crit",
      lambda out: out.strip() == ""),
 ]
@@ -2809,6 +2884,9 @@ AFTER_A_PANIC = [
     ("the person reads the kernel panic's last messages",
      f"echo \"message $(cat {PANIC_RECORDS}/*/* | grep -cF {shlex.quote(PANIC_MESSAGE)})\"",
      lambda out: person_reads_the_panic(out), "person"),
+    ("what was applied from a system copy is still on record after a kernel panic",
+     "crowbar system-copy applied --json | jq -r '[.records[:4][].state] | join(\" \")'",
+     lambda out: out.strip() == SYSTEM_COPY_APPLY_LINES["states"], "person"),
 ]
 
 

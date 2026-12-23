@@ -6,7 +6,7 @@
 //! each file under `/etc` a second, unchanged copy is kept, by its number. The
 //! root folder itself is the empty path.
 
-use super::eligible::Reason;
+use crowbar_ipc::root_helper::AppliedFileRule;
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
@@ -25,7 +25,7 @@ pub(super) struct FileEntry {
     pub(super) mode: u32,
     pub(super) identity: Identity,
     pub(super) kept: Option<u64>,
-    pub(super) fixed: Option<Reason>,
+    pub(super) fixed: Option<AppliedFileRule>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,10 +38,10 @@ pub(super) struct Identity {
 pub(super) type Index = BTreeMap<PathBuf, Entry>;
 
 const HEADER: &[u8] = b"crowbaros system copy 1\0";
-const FIXED: [(&str, Reason); 3] = [
-    ("owner", Reason::Owner),
-    ("names", Reason::Names),
-    ("attributes", Reason::Attributes),
+const FIXED: [(&str, AppliedFileRule); 3] = [
+    ("owner", AppliedFileRule::Owner),
+    ("names", AppliedFileRule::Names),
+    ("attributes", AppliedFileRule::Attributes),
 ];
 
 pub(super) fn encode(index: &Index) -> Vec<u8> {
@@ -56,7 +56,7 @@ pub(super) fn encode(index: &Index) -> Vec<u8> {
                 let kept = file.kept.map_or_else(|| "-".to_owned(), |kept| kept.to_string());
                 let fixed = FIXED
                     .iter()
-                    .find(|(_, reason)| Some(*reason) == file.fixed)
+                    .find(|(_, rule)| Some(*rule) == file.fixed)
                     .map_or("-", |(word, _)| word);
                 (
                     format!(

@@ -11,6 +11,8 @@ use super::index::{Entry, FileEntry, Identity, Index};
 use super::store::failed;
 use super::{Watch, tree};
 use crate::error::ActionError;
+use crowbar_ipc::root_helper::AppliedFileRule;
+pub use crowbar_ipc::root_helper::SystemCopyFile;
 use rustix::fs::{AtFlags, FileType, readlinkat, statat};
 use rustix::io::Errno;
 use serde::{Deserialize, Serialize};
@@ -32,14 +34,6 @@ pub enum SystemCopyChangeKind {
     Added,
     Changed,
     Removed,
-}
-
-/// One side of a file's change: its permissions in octal, and all its text.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SystemCopyFile {
-    pub mode: String,
-    pub text: String,
 }
 
 /// One path that differs from the system the copy was made from. It holds
@@ -164,7 +158,7 @@ impl Contents for Files<'_> {
     fn after(&self, path: &Path, expected: Identity) -> Result<Box<dyn Read>, Reason> {
         let file = tree::open_file(self.root, path).map_err(|_| Reason::Unreadable)?;
         if tree::has_attributes(&file) {
-            Err(Reason::Attributes)
+            Err(AppliedFileRule::Attributes.into())
         } else if identity(&file).is_ok_and(|now| now == expected) {
             Ok(Box::new(file))
         } else {
@@ -219,8 +213,8 @@ fn sides(path: &Path, before: Option<&Entry>, after: Option<&Now>, contents: &im
     eligible::path(path)?;
     let before = match before {
         Some(Entry::File(file)) => {
-            if let Some(reason) = file.fixed {
-                return Err(reason);
+            if let Some(rule) = file.fixed {
+                return Err(rule.into());
             }
             let bytes = contents.before(file).map_err(|_| Reason::Unreadable)?;
             Some(side(file.mode, bytes)?)
@@ -307,7 +301,14 @@ pub(super) fn compare(
         };
         let (sides, reason) = match sides(path, before, after, contents).and_then(fitting) {
             Ok(sides) => (sides, None),
-            Err(reason) => ((None, None), Some(if outside { Reason::OutsideEtc } else { reason })),
+            Err(reason) => (
+                (None, None),
+                Some(if outside {
+                    AppliedFileRule::OutsideEtc.into()
+                } else {
+                    reason
+                }),
+            ),
         };
         changes.push(SystemCopyChange {
             path: format!("/{}", path.to_string_lossy()),

@@ -5,8 +5,10 @@
 //! The copy is a tree of files the person's account owns, which shares the
 //! disk blocks of the system it was made from. A command in it is root only
 //! of the namespaces `bwrap` gives it. Nothing here runs with more authority
-//! than the person has.
+//! than the person has. Chosen changes reach the real system only through the
+//! root helper.
 
+mod apply;
 mod build;
 mod compare;
 mod eligible;
@@ -19,12 +21,17 @@ mod store;
 mod tests;
 mod tree;
 
+pub use apply::{
+    SystemCopyAppliedArgs, SystemCopyApplyArgs, SystemCopyRecord, SystemCopyRecords, SystemCopyUndoArgs, applied_at,
+    undo_at,
+};
 pub use build::LeftOut;
 pub use compare::{SystemCopyChange, SystemCopyChangeKind, SystemCopyFile};
 pub use run::{SystemCopyEnding, SystemCopyRan, SystemCopyRunArgs};
 pub use store::Caller;
 
 use crate::error::ActionError;
+pub use crowbar_ipc::root_helper::{AppliedChanges, AppliedFile, AppliedFileState, AppliedState};
 use crowbar_ipc::root_helper::{ENV_THREAD_ID, OutputStream};
 use rustix::fs::{Mode, OFlags, ioctl_ficlone};
 use serde::{Deserialize, Serialize};
@@ -283,7 +290,11 @@ impl SystemCopies {
         args: &SystemCopyChangesArgs,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<SystemCopyChanges, ActionError> {
-        let held = self.existing(&args.id)?.hold(&args.id, &self.caller)?;
+        page(self.compared(&args.id, cancelled)?, args.from)
+    }
+
+    fn compared(&self, id: &str, cancelled: &dyn Fn() -> bool) -> Result<Vec<SystemCopyChange>, ActionError> {
+        let held = self.existing(id)?.hold(id, &self.caller)?;
         let corrupt = || ActionError::corrupt_state("This system copy is damaged and cannot be compared. Discard it.");
         let open = |name: &str| tree::open_folder(&held.folder, OsStr::new(name)).map_err(|_| corrupt());
         let (root, kept) = (open(ROOT)?, open(KEPT)?);
@@ -296,7 +307,7 @@ impl SystemCopies {
         let index = index::decode(&bytes).ok_or_else(corrupt)?;
         let watch = Watch::new(cancelled);
         let now = compare::read_tree(&root, &watch)?;
-        let changes = compare::compare(
+        compare::compare(
             &index,
             &now,
             &compare::Files {
@@ -304,8 +315,7 @@ impl SystemCopies {
                 root: &root,
             },
             &watch,
-        )?;
-        page(changes, args.from)
+        )
     }
 
     /// Removes a copy (`system-copy discard`).

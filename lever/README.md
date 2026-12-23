@@ -1328,7 +1328,10 @@ ACP today:
   unless the person's own OpenCode rules override them, while non-root
   mutating actions (`mutates: true`, `needs_root: false`) remain `ask` in Ask
   first.
-- **A thread's acts as root** (`src/service/root_asks.rs`): an action that changes the system as root,
+- **A thread's acts as root** (`src/service/root_asks.rs`): an action that changes the system as root
+  (for `system_copy_apply`, which the catalog names in `prepared`, the act that
+  `crowbar system-copy apply --prepare` printed for the call, so that what is
+  kept and sent again holds the files themselves),
   `run_as_root` (`{"argv":[...],"cwd":"/"}`: one explicit command, never a
   shell string), and `run_as_root_in_order` (`{"acts":[...]}`: commands and
   actions such as `{"action":"software install","args":{...}}` behind one
@@ -1355,7 +1358,7 @@ ACP today:
   thread or of every thread, archiving it, or deleting it withdraws its
   acts as root: Lever closes their connections, the root helper cancels
   each ask with Fulcrum, nothing runs (of one that had begun, a command is ended, and a
-  software, power, or snapshot change finishes), and a tool that waits is told. A Stop at Fulcrum begins no turn
+  software, power, snapshot, or file change finishes), and a tool that waits is told. A Stop at Fulcrum begins no turn
   from a parked act. A thread may have 4 acts as
   root waiting, and Lever 8 in all. A thread's act never falls back to a
   password.

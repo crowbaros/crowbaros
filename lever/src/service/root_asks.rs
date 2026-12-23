@@ -24,7 +24,8 @@ use crate::store::{QueuedFolder, RootAskRecord};
 use crate::sys;
 use crowbar_ipc::frames::{FrameError, FramedStream};
 use crowbar_ipc::root_helper::{
-    AskRefusal, BeginError, Exchange, MAX_REPLY_FRAME, RootAct, RootReply, RootRequest, ask_refusal,
+    APPLIED_ANSWER_LOST, AskRefusal, BeginError, Exchange, MAX_REPLY_FRAME, RootAct, RootReply, RootRequest,
+    ask_refusal,
 };
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -259,9 +260,12 @@ impl RootAskCoordinator {
 fn run_root_request(stream: UnixStream, request: &RootRequest, on_running: &mut dyn FnMut()) -> RootOutcome {
     let framed = FramedStream::from_stream(stream, MAX_REPLY_FRAME);
     let deadline = Instant::now() + HANDSHAKE_TIMEOUT;
-    let lost = |e: FrameError, output: String| RootOutcome::Failed {
-        message: format!("Lost the root helper before it answered: {e}"),
-        output,
+    let lost = |e: FrameError, output: String| {
+        let mut message = format!("Lost the root helper before it answered: {e}");
+        if request.changes_files() {
+            message = format!("{message}. {APPLIED_ANSWER_LOST}");
+        }
+        RootOutcome::Failed { message, output }
     };
     let mut exchange = match Exchange::begin(framed, request, deadline) {
         Ok(exchange) => exchange,
@@ -469,14 +473,16 @@ impl Service {
         self.root_asks.in_turn_wait = wait;
     }
 
-    /// A thread's tool asks to act as root: one act, or an ordered list of
-    /// them behind one ask. The reply waits for the person's answer.
+    /// A thread's tool, called at `since`, asks to act as root: one act, or an
+    /// ordered list of them behind one ask. The reply waits for the person's
+    /// answer.
     pub(super) fn begin_root_ask(
         &mut self,
         peer_id: u64,
         thread_id: &str,
         turn: u64,
         acts: Vec<RootAct>,
+        since: Instant,
         log: &mut Log,
     ) -> RequestOutcome {
         let mcp_error = |text: &str| RequestOutcome {
@@ -531,7 +537,7 @@ impl Service {
         let id = record.id.clone();
         let in_turn = InTurn {
             peer_id,
-            deadline: Instant::now() + self.root_asks.in_turn_wait,
+            deadline: since + self.root_asks.in_turn_wait,
         };
         if let Err(err) = self.root_asks.start(record, Some(in_turn)) {
             let _ = self.store.forget_root_ask(&id);

@@ -6,12 +6,12 @@
 //! and the packages it downloaded. Links are copied as they are and never
 //! followed.
 
-use super::eligible::Reason;
 use super::index::{Entry, FileEntry, Identity, Index};
 use super::isolation::COVERED;
 use super::store::{KEPT, ROOT, failed};
 use super::{Share, Watch, tree};
 use crate::error::ActionError;
+use crowbar_ipc::root_helper::{AppliedFileRule, applied_owner};
 use rustix::fs::{
     AtFlags, FileType, Mode, OFlags, Stat, Timespec, Timestamps, fchmod, futimens, mkdirat, openat, readlinkat, statat,
     symlinkat, unlinkat, utimensat,
@@ -286,7 +286,7 @@ impl<'a> Builder<'a> {
             }
             (
                 Some(self.copies),
-                fixed(&from, (system.uid(), system.gid()) == self.owner, system.nlink()),
+                fixed(&from, (system.uid(), system.gid()), self.owner, system.nlink()),
             )
         } else {
             (None, None)
@@ -307,15 +307,10 @@ impl<'a> Builder<'a> {
     }
 }
 
-fn fixed(file: &File, owned: bool, names: u64) -> Option<Reason> {
-    if !owned {
-        Some(Reason::Owner)
-    } else if names > 1 {
-        Some(Reason::Names)
-    } else if tree::has_attributes(file) {
-        Some(Reason::Attributes)
-    } else {
-        None
+fn fixed(file: &File, owner: (u32, u32), root: (u32, u32), names: u64) -> Option<AppliedFileRule> {
+    match applied_owner(owner, root, names) {
+        Ok(()) => tree::has_attributes(file).then_some(AppliedFileRule::Attributes),
+        Err(rule) => Some(rule),
     }
 }
 

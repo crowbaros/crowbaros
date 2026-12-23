@@ -287,7 +287,7 @@ pub(crate) fn action_help(id: ActionId) -> String {
         | ActionId::RecordDiscard => {
             format!("Usage: crowbar record {} [--json]\n\n{}\n", id.act(), desc.description)
         }
-        ActionId::SystemCopyCreate | ActionId::SystemCopyList => {
+        ActionId::SystemCopyCreate | ActionId::SystemCopyList | ActionId::SystemCopyApplied => {
             format!(
                 "Usage: crowbar system-copy {} [--json]\n\n{}\n",
                 id.act(),
@@ -300,6 +300,14 @@ pub(crate) fn action_help(id: ActionId) -> String {
         ),
         ActionId::SystemCopyChanges => format!(
             "Usage: crowbar system-copy changes <id> [--from <number>] [--json] [--input <json|->]\n\n{}\n",
+            desc.description
+        ),
+        ActionId::SystemCopyApply => format!(
+            "Usage: crowbar system-copy apply <id> --digest <digest> [--json] [--prepare] -- <path> [<path>...]\n       crowbar system-copy apply --input <json|-> [--json] [--prepare]\n\n{}\n\n--prepare prints the act as root and asks for nothing.\n",
+            desc.description
+        ),
+        ActionId::SystemCopyUndo => format!(
+            "Usage: crowbar system-copy undo <record> [--json] [--input <json|->]\n\n{}\n",
             desc.description
         ),
         ActionId::SystemCopyDiscard => format!(

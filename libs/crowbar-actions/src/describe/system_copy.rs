@@ -2,15 +2,22 @@
 
 use super::{ActionDescriptor, ActionId, empty_input_schema};
 use crate::system_copy::{ID_PATTERN, MAX_SECONDS, MAX_WORDS};
+use crowbar_ipc::root_helper::MAX_APPLIED_FILES;
 use serde_json::{Value, json};
 
+#[derive(Clone, Copy)]
 pub(super) enum Action {
     Create,
     List,
     Run,
     Changes,
     Discard,
+    Apply,
+    Undo,
+    Applied,
 }
+
+const RECORD_PATTERN: &str = "^a-[0-9a-z]{8}$";
 
 fn id_property() -> Value {
     json!({"type":"string","pattern":ID_PATTERN,"description":"A system copy's ID from system-copy create or list."})
@@ -142,6 +149,68 @@ fn changes() -> Value {
     })
 }
 
+fn paths(description: &str) -> Value {
+    json!({"type":"array","items":{"type":"string"},"description":description})
+}
+
+fn apply_input() -> Value {
+    json!({
+        "type":"object","additionalProperties":false,"required":["id","paths","digest"],
+        "properties":{
+            "id":id_property(),
+            "paths":{
+                "type":"array","minItems":1,"maxItems":MAX_APPLIED_FILES,"items":{"type":"string"},
+                "description":"The files to change on the real system, as system-copy changes names them. Each must be one that can be applied."
+            },
+            "digest":{"type":"string","description":"The digest from system-copy changes. If the copy changed since, nothing is asked for."}
+        }
+    })
+}
+
+fn undo_input() -> Value {
+    json!({
+        "type":"object","additionalProperties":false,"required":["record"],
+        "properties":{"record":{"type":"string","pattern":RECORD_PATTERN,"description":"The record that system-copy apply gave or system-copy applied lists."}}
+    })
+}
+
+fn changed() -> Value {
+    json!({
+        "type":"object","additionalProperties":false,"required":["record","changed"],
+        "properties":{
+            "record":{"type":"string","description":"What system-copy undo takes to go back."},
+            "changed":paths("Files changed on the real system."),
+            "left":paths("Files an undo left alone, since something else changed them. It is left out when there are none.")
+        }
+    })
+}
+
+fn applied() -> Value {
+    json!({
+        "type":"object","additionalProperties":false,"required":["records"],
+        "properties":{"records":{"type":"array","description":"The newest first.","items":{
+            "type":"object","additionalProperties":false,"required":["record","created","state","files"],
+            "properties":{
+                "record":{"type":"string"},
+                "created":{"type":"string","description":"When it began, in UTC."},
+                "thread":{"type":"string","description":"The thread that asked. It is left out for the person's own."},
+                "undoes":{"type":"string","description":"The record it undid. It is left out when it is no undo."},
+                "state":{
+                    "type":"string","enum":["applying","applied","partial","not_applied","undone"],
+                    "description":"What took effect as a whole. partial says that some files were changed and others were not."
+                },
+                "files":{"type":"array","items":{
+                    "type":"object","additionalProperties":false,"required":["path","state"],
+                    "properties":{
+                        "path":{"type":"string"},
+                        "state":{"type":"string","enum":["waiting","applied","not_applied","undone","changed_since"]}
+                    }
+                }}
+            }
+        }}}
+    })
+}
+
 pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
     let (summary, description, mutates, input_schema, output_schema) = match action {
         Action::Create => (
@@ -179,14 +248,36 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
             one_copy(),
             one_copy(),
         ),
+        Action::Apply => (
+            "Bring chosen changes from a system copy to the real system, after the person sees every changed line.",
+            "Give the paths and the digest from system-copy changes. The person is shown each file, its permissions when they change and every line that goes or comes, and one yes covers them all. The files change right after the yes, one after another. If any real file is not what the copy began with, nothing changes. A program that already runs may need a restart to read a file again. An ask shows 120 changed lines at most, so choose fewer files for more.",
+            true,
+            apply_input(),
+            changed(),
+        ),
+        Action::Undo => (
+            "Take back what system-copy apply changed on the real system.",
+            "Each file that is still as it was applied goes back to what it held before, behind an ask like that of apply. A file something else changed since is named and left alone. What a running program did with a file is not taken back.",
+            true,
+            undo_input(),
+            changed(),
+        ),
+        Action::Applied => (
+            "List what system-copy apply and undo changed on the real system, and what was cut short.",
+            "Each record says which of its files took effect, also after a crash. Give its record to system-copy undo.",
+            false,
+            empty_input_schema(),
+            applied(),
+        ),
     };
+    let needs_root = matches!(action, Action::Apply | Action::Undo | Action::Applied);
     ActionDescriptor {
         thing: id.thing().into(),
         act: id.act().into(),
         summary: summary.into(),
         description: description.into(),
         mutates,
-        needs_root: false,
+        needs_root,
         input_schema,
         output_schema,
     }

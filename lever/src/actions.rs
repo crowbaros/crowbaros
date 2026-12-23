@@ -53,6 +53,8 @@ pub(crate) struct ActionTool {
     pub description: String,
     pub mutates: bool,
     pub needs_root: bool,
+    /// Whether `crowbar` has to work out the act as root from the arguments.
+    pub prepared: bool,
     pub input_schema: Value,
     pub output_schema: Value,
 }
@@ -136,6 +138,7 @@ pub(crate) fn parse_description(bytes: &[u8]) -> Result<Vec<ActionTool>, String>
             description,
             mutates: action.mutates,
             needs_root: action.needs_root,
+            prepared: raw.prepared.contains(&command),
             input_schema: action.input_schema,
             output_schema: action.output_schema,
         });
@@ -592,6 +595,8 @@ impl ActionCatalog {
 
 /// Invokes one discovered OS action using an explicit `crowbar` binary path,
 /// suitable for running off Lever's main event loop with cancellation support.
+/// Of an action that is `prepared`, it answers with the act as root to ask
+/// for, and nothing is asked for or changed.
 pub(crate) fn invoke_binary(
     bin: &Path,
     action: &ActionTool,
@@ -611,15 +616,12 @@ pub(crate) fn invoke_binary(
         Ok(b) => b,
         Err(e) => return (false, format!("Failed to encode arguments: {e}")),
     };
-    match run_bounded(
-        bin,
-        &[&action.thing, &action.act, "--json", "--input", "-"],
-        Some(&bytes),
-        ctx,
-        log,
-        INVOKE_TIMEOUT,
-        MAX_OUTPUT_BYTES,
-    ) {
+    let prepare = action.prepared.then_some("--prepare");
+    let words: Vec<&str> = [action.thing.as_str(), &action.act, "--json", "--input", "-"]
+        .into_iter()
+        .chain(prepare)
+        .collect();
+    match run_bounded(bin, &words, Some(&bytes), ctx, log, INVOKE_TIMEOUT, MAX_OUTPUT_BYTES) {
         Ok((0, stdout, _)) => {
             let text = String::from_utf8_lossy(&stdout).trim().to_string();
             (true, text)

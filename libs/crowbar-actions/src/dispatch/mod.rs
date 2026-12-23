@@ -52,8 +52,8 @@ use crate::software::{
 use crate::sound::{self, SoundGetArgs, SoundSetArgs};
 use crate::spelling::{self, SpellingGetArgs, SpellingPaths, SpellingSetArgs, SpellingWordArgs};
 use crate::system_copy::{
-    SystemCopies, SystemCopyChangesArgs, SystemCopyCreateArgs, SystemCopyDiscardArgs, SystemCopyListArgs,
-    SystemCopyRunArgs,
+    self, SystemCopies, SystemCopyAppliedArgs, SystemCopyApplyArgs, SystemCopyChangesArgs, SystemCopyCreateArgs,
+    SystemCopyDiscardArgs, SystemCopyListArgs, SystemCopyRunArgs, SystemCopyUndoArgs,
 };
 use crate::theme::{self, ThemeValidateArgs};
 use crate::time_format::{self, TimeFormatChoice, TimeFormatGetArgs, TimeFormatPaths};
@@ -99,6 +99,24 @@ pub struct DispatchContext<'a> {
     pub vendor_apps: &'a dyn VendorAppsPort,
     pub passphrase: &'a dyn PassphrasePort,
     pub root_helper_socket: &'a Path,
+}
+
+/// The act as root an [`ActionId::is_prepared`] action asks for with `args`,
+/// as the root helper reads it. Nothing is asked for or changed.
+pub fn prepare_json(id: ActionId, args: Value, ctx: &DispatchContext<'_>) -> Result<Value, ActionError> {
+    match (id, ctx.system_copies) {
+        (ActionId::SystemCopyApply, Some(copies)) => {
+            let parsed: SystemCopyApplyArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for system-copy apply: {e}")))?;
+            let act = copies.to_apply(&parsed, ctx.cancelled)?;
+            serde_json::to_value(act).map_err(|e| ActionError::internal(e.to_string()))
+        }
+        _ => Err(ActionError::invalid_input(format!(
+            "{} {} has nothing to prepare.",
+            id.thing(),
+            id.act()
+        ))),
+    }
 }
 
 fn saved_appearance(result: appearance::SaveResult) -> Result<Value, ActionError> {
@@ -265,6 +283,9 @@ pub fn run_json_streaming_in(
             | ActionId::SystemCopyRun
             | ActionId::SystemCopyChanges
             | ActionId::SystemCopyDiscard
+            | ActionId::SystemCopyApply
+            | ActionId::SystemCopyUndo
+            | ActionId::SystemCopyApplied
     );
     let args = match args {
         Value::Null if !requires_object => Value::Object(serde_json::Map::new()),
@@ -890,6 +911,21 @@ pub fn run_json_streaming_in(
             let parsed: SystemCopyDiscardArgs = serde_json::from_value(args)
                 .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for system-copy discard: {e}")))?;
             serde_json::json!(system_copies()?.discard(&parsed, ctx.cancelled)?)
+        }
+        ActionId::SystemCopyApply => {
+            let parsed: SystemCopyApplyArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for system-copy apply: {e}")))?;
+            serde_json::json!(system_copies()?.apply(ctx.root_helper_socket, &parsed, ctx.cancelled, on_output)?)
+        }
+        ActionId::SystemCopyUndo => {
+            let parsed: SystemCopyUndoArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for system-copy undo: {e}")))?;
+            serde_json::json!(system_copy::undo_at(ctx.root_helper_socket, &parsed, on_output)?)
+        }
+        ActionId::SystemCopyApplied => {
+            let _: SystemCopyAppliedArgs = serde_json::from_value(args)
+                .map_err(|_| ActionError::invalid_input("System-copy applied takes no arguments."))?;
+            serde_json::json!(system_copy::applied_at(ctx.root_helper_socket)?)
         }
         ActionId::SnapshotsCreate | ActionId::SnapshotsRestore => {
             let parsed: SnapshotLabelArgs = serde_json::from_value(args).map_err(|e| {

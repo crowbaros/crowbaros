@@ -90,12 +90,18 @@ both, [the layers](../../docs/architecture.md)).
   `CORES_IN_HOME`), and
   the services Base keeps up (`KEPT_UP_SERVICES`, `service_act_refusal`),
   which `services start` may start and `services stop` and
-  `services restart` refuse. It also holds each named act once, for the
-  helper and its callers alike: `RootAction` (the thirteen thing and act
+  `services restart` refuse. For changes from a system copy it holds which
+  files may be changed at all (`applied_path`, `applied_owner`,
+  `applied_attributes`, `applied_mode`, `applied_text` and their limits, each
+  refusal an `AppliedFileRule`), so that `system-copy changes` and the root
+  helper never disagree. `misleads` and `unseen` say which characters would show
+  a person something other than what is there. It also holds each named act once,
+  for the helper and its callers alike: `RootAction` (the seventeen thing and act
   pairs), the argument keys, the `RootAct` constructors that build each
   request, and the result each act answers with (`Snapshot`,
   `SnapshotInventory`, `SnapshotChange`, `ServiceActResult`, `CoreCopy`,
-  `PowerActResult`, `SoftwareResult`, `SoftwareUpdateResult`), and
+  `PowerActResult`, `SoftwareResult`, `SoftwareUpdateResult`, `TimeZoneChange`,
+  `AppliedChanges`, `AppliedRecords`), and
   `STORAGE_TOP`, where the snapshot helper mounts the whole of the person's
   storage, which Studio Settings leaves out of the volumes it lists. A caller's
   end of the socket is here once as well: `Exchange` makes the handshake at

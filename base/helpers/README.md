@@ -16,7 +16,7 @@ service, `crowbar-launcher`, is a program of its own, in
 
 | Command | Runs as | What it does |
 | --- | --- | --- |
-| `crowbar-root-helper` | root | Base's root helper. Listens on `/run/crowbar-root-helper/socket` in a `0750` `root:<person_group>` directory, checks every caller's user ID with `SO_PEERCRED` against the person's account (`1003`) alone (refusing `crowbar-shell`, root, and every other account before reading a byte), attributes each caller to a Lever thread or the person's own program via its control group (`crowbar_ipc::cgroup`), runs read-only root queries (`snapshots list`, `status`) with no ask, and for `software install`, `software remove`, `software update` (each followed by `crowbar-boot-kernel`'s check), `power restart`, `power off`, `power sleep`, `snapshots create`, `snapshots restore`, `services start`, `services stop`, `services restart`, `diagnostics core`, and `time-zone set` acts, an explicit root command (`argv` and a working directory), and ordered lists of them, from the person or a thread, sends the exact act in its own words, a title, a sentence, and rows, to Fulcrum's root-only ask socket (`--fulcrum-socket /run/crowbar-trusted/root-helper/compositor`) marked as the person's or that thread's, carries it out only on Fulcrum's matching `yes` (XBPS, or Void's `reboot`, `poweroff`, or `zzz`, `sv` on a service in `/var/service`, the snapshot change itself, a copy of a core in `/var/log/crowbar-cores` that the person's own account writes to `~/.cache/crowbaros/cores`, or the link at `/etc/localtime`). The person's own `time-zone set` on the desktop needs no ask. It refuses to stop or restart [a service Base keeps up](#the-services-base-keeps-up), with the reason, before any ask, and streams any output straight back to the caller. One confirmed act or batch runs at a time, so the machine never restarts partway through a package transaction. A thread's ask waits through Fulcrum's restart. The person's own act from a text console or over SSH, or with Fulcrum away, takes their password at the caller's terminal instead, checked against `/etc/shadow`, or no password while YOLO mode is on; a thread's never does. It keeps YOLO mode's record, the sudoers rule `--yolo-rule /etc/sudoers.d/90-crowbaros-yolo`, and holds a link to Fulcrum's ask socket so Fulcrum follows it. |
+| `crowbar-root-helper` | root | Base's root helper. Listens on `/run/crowbar-root-helper/socket` in a `0750` `root:<person_group>` directory, checks every caller's user ID with `SO_PEERCRED` against the person's account (`1003`) alone (refusing `crowbar-shell`, root, and every other account before reading a byte), attributes each caller to a Lever thread or the person's own program via its control group (`crowbar_ipc::cgroup`), runs read-only root queries (`snapshots list`, `system-copy applied`, `status`) with no ask, and for `software install`, `software remove`, `software update` (each followed by `crowbar-boot-kernel`'s check), `power restart`, `power off`, `power sleep`, `snapshots create`, `snapshots restore`, `services start`, `services stop`, `services restart`, `diagnostics core`, and `time-zone set` acts, an explicit root command (`argv` and a working directory), and ordered lists of them, and for [`system-copy apply` and `system-copy undo`](#changed-files), from the person or a thread, sends the exact act in its own words, a title, a sentence, and rows, to Fulcrum's root-only ask socket (`--fulcrum-socket /run/crowbar-trusted/root-helper/compositor`) marked as the person's or that thread's, carries it out only on Fulcrum's matching `yes` (XBPS, or Void's `reboot`, `poweroff`, or `zzz`, `sv` on a service in `/var/service`, the snapshot change itself, a copy of a core in `/var/log/crowbar-cores` that the person's own account writes to `~/.cache/crowbaros/cores`, or the link at `/etc/localtime`). The person's own `time-zone set` on the desktop needs no ask. It refuses to stop or restart [a service Base keeps up](#the-services-base-keeps-up), with the reason, before any ask, and streams any output straight back to the caller. One confirmed act or batch runs at a time, so the machine never restarts partway through a package transaction. A thread's ask waits through Fulcrum's restart. The person's own act from a text console or over SSH, or with Fulcrum away, takes their password at the caller's terminal instead, checked against `/etc/shadow`, or no password while YOLO mode is on; a thread's never does. It keeps YOLO mode's record, the sudoers rule `--yolo-rule /etc/sudoers.d/90-crowbaros-yolo`, and holds a link to Fulcrum's ask socket so Fulcrum follows it. |
 | `crowbar-snapshots` | root | Verifies the permanent home and reads or stages snapshots in Base's private Btrfs store. On the desktop, `crowbar-root-helper` lists, makes, and restores system snapshots with this same code, behind Fulcrum's ask for a change. At a console, `sudo crowbar-snapshots create LABEL` or `rollback LABEL` asks the person to type `yes` at the terminal first. |
 | `crowbar-boot-kernel` | root | Settles which kernel the system root boots. Base's boot menu names one kernel, and a package update leaves the kernels it replaces in `/boot`. The menu moves to the newest Void kernel there, newer than the one it boots, whose initramfs is built and, while NVIDIA's driver is installed (`/var/lib/dkms/nvidia`, its source in `/usr/src/nvidia-*`, or the booted kernel's module), whose `modules.dep` lists NVIDIA's `nvidia`, `nvidia-modeset`, `nvidia-drm`, and `nvidia-uvm` with their files there. A newer kernel that is not ready is held back with a warning that names what it lacks and where DKMS's `make.log` is. It fails when the kernel the menu keeps lacks something, as after a driver update whose build failed. Void runs it as the kernel hook `/etc/kernel.d/post-install/90-crowbar-boot-menu` (`--hook`), after DKMS and dracut, on the root the hook runs in; there, before an update's new driver is built, a kernel that is not ready is only noted. `crowbar-root-helper` runs the same check after every `software` act: it writes the warning in the act's output, fails `software update` on it, and fails any act when the kernel the menu keeps is not ready, since xbps reports success when DKMS fails. |
 | `crowbar-unlock` | root | The compositor's unlock authority. It takes the person's password from the shell's user ID alone, checks it against `/etc/shadow` through libcrypt, and only then tells the compositor to unlock. A wrong password costs a pause, and it hears one attempt at a time. Once it has answered, the password that matched unlocks the person's keyring: `gnome-keyring-daemon --replace --unlock`, run as the person in the apps' environment, gets it on its standard input alone, and the helper logs whether the keyring unlocked, never the password. That runs on a thread of its own, one at a time, so the next unlock is answered at once; one that comes while the keyring is still being unlocked skips it. Locking leaves the keyring as it is. `crowbar-unlock lock` locks, as zzz's suspend hook does; `crowbar-unlock hash PASSWORD` prints a hash for `/etc/shadow`, as the image build sets the lab's password |
@@ -162,8 +162,9 @@ The decisions settled here:
    - **Room for the person:** threads' acts may hold at most 8 of the 16
      connections at once, waiting on their asks or running, so the person's
      own asks always have room.
-   - **Current policy:** `status` and read-only `snapshots list` run with
-     no ask and no password (using a shared flock so concurrent listings do
+   - **Current policy:** `status`, read-only `snapshots list` and
+     `system-copy applied` run with
+     no ask and no password (`snapshots list` using a shared flock so concurrent listings do
      not conflict with each other while conflicting with writes). Software,
      power, snapshot, service, and diagnostics acts and explicit commands run behind
      Fulcrum's ask with no password and no terminal: a thread's always, and
@@ -366,6 +367,95 @@ The decisions settled here:
      whatever it names, before any service starts, so a timed YOLO mode
      never outlasts a boot. A rule until turned off stays, and the helper
      tells Fulcrum so when it connects.
+
+### Changed files
+
+`system-copy apply` brings chosen changes from a
+[copy of the system](../../libs/crowbar-actions/README.md#copies-of-the-system)
+to the real files, and `system-copy undo` takes them back
+(`root_helper/files/`). Each is asked for by itself and refused in a list.
+
+```json
+{"thing":"system-copy","act":"apply","args":{"changes":[
+  {"path":"/etc/motd","before":{"mode":"0644","text":"welcome\n"},"after":{"mode":"0644","text":"hello\n"}}]}}
+{"thing":"system-copy","act":"undo","args":{"record":"a-0123abcz"}}
+{"thing":"system-copy","act":"applied","args":{}}
+```
+
+**What may be asked for.** The helper decides this from the request alone,
+before it looks at the system. The rules are in
+[`crowbar-ipc`](../../libs/crowbar-ipc/README.md), where `crowbar-actions`
+reads them too.
+
+- 1 to 16 files, each named once, with at most 32 KiB in each side and 112 KiB
+  in all.
+- An absolute path below `/etc`, of at most 256 bytes, with no `.`, `..` or
+  empty part.
+- None on the list of files for accounts, sign-in, SSH or startup, those that
+  root, Fulcrum or the shell runs or loads, and CrowbarOS's own. Those are
+  `permission-denied`. Every other refusal here is `invalid-input`. The list
+  holds those known in what Base ships and in some common software, and cannot be
+  complete. For the settings of any
+  other program, which may name something it runs, the ask shows every line and is
+  what the person has to go by.
+- Permissions that let everyone read and root alone write, with no set-user-ID,
+  set-group-ID or sticky bit.
+- Text whose only control characters are line breaks and tabs.
+- No character, in the path or the text, that draws nothing, draws as another
+  space or reorders what is around it (`misleads`).
+- At most 120 changed lines. A long line counts once for each 100 characters.
+
+**What the real files must be.** The helper opens `/` and then each folder from
+the one above it, never through a link. Each folder must be root's, writable by
+nobody else, open for everyone to read and without an access list. The file
+itself must be a regular file of `root:root` with one name, no extended
+attributes but Btrfs's own, and exactly the permissions and bytes in `before`.
+With no `before` there must be no file. All of this holds for every file before the ask, and again after the yes while the
+act lock is held. Otherwise the answer is a `conflict` that names the files,
+with the same words for one that is missing, unreadable or different, and says
+to make a new copy if the system changed. Nothing changes. So an act that was already applied and is sent again is a conflict.
+
+**What the ask shows.** One card, titled with the number of files. The first
+section lists every file, in the order of their paths, and says whether it is
+added, changed or removed. An undo then names the files it leaves alone. So all
+that an act touches is at the top, and the caller cannot choose what comes last.
+Then each file has a section with its path, its permissions when they are new,
+and a row for each line removed or added, with its number. Fulcrum takes 16 rows
+in a section, so a longer file goes on in the next one. A last line with no line
+break says so. The same words go to a terminal.
+
+A line with a tab or a space at its end is quoted as a command's word is. So is
+a line or a path with a letter of a script written from right to left. Such a
+letter is plain text, so the file can be changed, but it would draw the text
+around it in another order: a `#` that begins the line could show at its end.
+A character that misleads never comes this far, since the file is refused.
+
+**What happens on a yes.** The helper writes a record, then takes the files in
+the order shown. It writes each new file beside the old one, sees that it reaches the
+disk, checks the old one again and puts the new one in its place. A new file
+never replaces one that appeared meanwhile. Then it marks the file in the record.
+Once this has begun it goes on, even if the caller goes.
+
+**When it is cut short.** If a step fails, the helper stops there. The answer
+says which files changed, which did not, and how to undo it. If the helper itself
+is killed or the machine stops, it compares each file with the record when it
+next starts, and removes its own temporary files (`.crowbar-<record>-<number>`).
+It neither goes on nor takes anything back. The caller gets no answer then, so
+`crowbar` points to `system-copy applied`. If the record could not be saved
+when the act stopped, `system-copy applied` and `system-copy undo` compare the
+files themselves, with no restart. A record is compared whatever the rules say of
+its files now, but an undo is held to them for each file it changes.
+
+**Records.** They are in `/var/lib/crowbar-root-helper/applied`, which only root
+opens, one file for each act with both sides of every file and who asked. The
+helper keeps 32 and drops the oldest for a new one, but never one that was cut
+short with some files changed. If all 32 were, the next act is refused until one is undone. An undo
+always has room, and never drops the record it takes back.
+`system-copy applied` lists them without any text of the files and takes no ask.
+
+An undo builds the way back for each file that is still as the act left it, and
+goes through the same checks, ask and record. Files that something else changed
+since are named on the card and in the answer, and stay as they are.
 
 ### The services Base keeps up
 

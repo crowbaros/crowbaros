@@ -1,4 +1,6 @@
-//! Background worker pool and cancellation tracking for non-root `crowbar` OS actions.
+//! Background worker pool and cancellation tracking for the `crowbar` OS actions
+//! that Lever runs itself, and for working out an act as root that is not the
+//! tool's arguments.
 
 mod capabilities;
 mod definitions;
@@ -37,8 +39,35 @@ pub(super) struct ViewerOffer {
     pub(super) presentation: crowbar_protocol::viewer::Presentation,
 }
 
+/// An act as root that `crowbar` worked out for a tool call that still waits.
+pub(super) struct PreparedAct {
+    pub(super) peer: u64,
+    pub(super) thread: String,
+    pub(super) turn: u64,
+    pub(super) act: crowbar_ipc::root_helper::RootAct,
+    /// When the tool was called.
+    pub(super) since: std::time::Instant,
+}
+
+/// What finished actions leave for the service to do.
+pub(super) struct FinishedActions {
+    pub(super) replies: Vec<PeerReply>,
+    pub(super) offers: Vec<ViewerOffer>,
+    pub(super) prepared: Vec<PreparedAct>,
+}
+
+/// The act as root `text` holds, if it is the action that was called.
+fn prepared_act(text: &str, thing: &str, name: &str) -> Option<crowbar_ipc::root_helper::RootAct> {
+    use crowbar_ipc::root_helper::RootAct;
+    serde_json::from_str(text)
+        .ok()
+        .filter(|act| matches!(act, RootAct::Action { thing: found, act, .. } if found == thing && act == name))
+}
+
 struct PendingActionEntry {
     viewer: bool,
+    /// The action whose act as root this works out, and when it was called.
+    prepares: Option<(String, String, std::time::Instant)>,
     req_id: u64,
     thread_id: String,
     turn: Option<u64>,
@@ -184,6 +213,9 @@ impl PendingActions {
             peer_id,
             PendingActionEntry {
                 viewer: action.thing == "viewer" && matches!(action.act.as_str(), "open" | "compare" | "jump"),
+                prepares: action
+                    .prepared
+                    .then(|| (action.thing.clone(), action.act.clone(), std::time::Instant::now())),
                 req_id,
                 thread_id: thread_id.clone(),
                 turn,
@@ -275,15 +307,37 @@ impl PendingActions {
             .is_some_and(|wake| self.image_launches.read_viewed(peer, request, state, files, wake))
     }
 
-    pub(super) fn drain_replies(&mut self) -> (Vec<PeerReply>, Vec<ViewerOffer>) {
-        let mut offers = Vec::new();
+    pub(super) fn finished(&mut self) -> FinishedActions {
+        let (mut offers, mut prepared) = (Vec::new(), Vec::new());
         self.drain_wake();
         let mut replies = self.image_launches.drain_replies();
         replies.extend(self.definitions.completed());
-        while let Ok((peer_id, req_id, ok, text)) = self.rx.try_recv() {
+        while let Ok((peer_id, req_id, mut ok, mut text)) = self.rx.try_recv() {
             if self.active.get(&peer_id).is_some_and(|e| e.req_id == req_id)
                 && let Some(entry) = self.active.remove(&peer_id)
             {
+                if ok && let Some((thing, name, since)) = entry.prepares {
+                    match prepared_act(&text, &thing, &name) {
+                        Some(act) => {
+                            prepared.push(PreparedAct {
+                                peer: peer_id,
+                                thread: entry.thread_id,
+                                turn: entry.turn.unwrap_or_default(),
+                                act,
+                                since,
+                            });
+                            continue;
+                        }
+                        None => {
+                            (ok, text) = (
+                                false,
+                                format!(
+                                    "crowbar did not say which act as root {thing} {name} is. Nothing was asked for."
+                                ),
+                            );
+                        }
+                    }
+                }
                 if ok
                     && entry.viewer
                     && let Some(turn) = entry.turn
@@ -303,7 +357,11 @@ impl PendingActions {
                 });
             }
         }
-        (replies, offers)
+        FinishedActions {
+            replies,
+            offers,
+            prepared,
+        }
     }
 
     pub(super) fn cancel_peer(&mut self, peer_id: u64) {

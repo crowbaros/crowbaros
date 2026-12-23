@@ -34,15 +34,23 @@ mod act_words;
 mod actions;
 mod ask;
 mod exchange;
+mod system_copy;
+mod unseen;
 
 pub use act_words::{ActRow, ActWords, AskAct, BatchWords, batch_title};
 pub use actions::{
-    ARG_LABEL, ARG_NAME, ARG_PACKAGES, ARG_SYNC, ARG_ZONE, CoreCopy, PowerAct, PowerActResult, RootAction, ServiceAct,
-    ServiceActResult, Snapshot, SnapshotChange, SnapshotInventory, SoftwareResult, SoftwareUpdateResult,
-    TimeZoneChange,
+    APPLIED_ANSWER_LOST, ARG_CHANGES, ARG_LABEL, ARG_NAME, ARG_PACKAGES, ARG_RECORD, ARG_SYNC, ARG_ZONE, CoreCopy,
+    PowerAct, PowerActResult, RootAction, ServiceAct, ServiceActResult, Snapshot, SnapshotChange, SnapshotInventory,
+    SoftwareResult, SoftwareUpdateResult, TimeZoneChange,
 };
 pub use ask::{AskRefusal, ask_refusal};
 pub use exchange::{BeginError, Exchange};
+pub use system_copy::{
+    AppliedChanges, AppliedFile, AppliedFileRule, AppliedFileState, AppliedRecord, AppliedRecords, AppliedState,
+    MAX_APPLIED_BYTES, MAX_APPLIED_FILES, MAX_APPLIED_PATH, MAX_APPLIED_TEXT, SystemCopyEdit, SystemCopyFile,
+    applied_attributes, applied_mode, applied_owner, applied_path, applied_text, is_valid_applied_record,
+};
+pub use unseen::{misleads, unseen};
 
 use crate::frames;
 use crate::secret::Secret;
@@ -243,6 +251,14 @@ pub enum CallerIdentity {
 }
 
 impl CallerIdentity {
+    /// The thread that asked, or `None` for the person's own program.
+    pub fn thread(&self) -> Option<&str> {
+        match self {
+            Self::Person => None,
+            Self::Thread { thread_id } => Some(thread_id),
+        }
+    }
+
     /// Compact single-token label for audit logs (never contains whitespace).
     pub fn audit_label(&self) -> String {
         match self {
@@ -1043,6 +1059,14 @@ mod tests {
             act: act.clone(),
         };
         let mut read = std::collections::BTreeSet::new();
+
+        let (longest, written) = ask_contract!("ask.files.request");
+        let ask: FulcrumAskRequest = serde_json::from_str(written).unwrap();
+        assert_eq!(
+            serde_json::to_value(&ask).unwrap(),
+            serde_json::from_str::<Value>(written).unwrap()
+        );
+        read.insert(longest);
 
         for ((file, written), request) in [
             (

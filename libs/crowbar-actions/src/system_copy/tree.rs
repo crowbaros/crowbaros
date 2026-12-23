@@ -6,6 +6,7 @@
 //! no depth is too deep for it. It opens up a folder a command closed. It ends
 //! with [`Errno::CANCELED`] when it is told to stop.
 
+use crowbar_ipc::root_helper::applied_attributes;
 use rustix::fs::{
     AtFlags, Dir, Mode, OFlags, RenameFlags, ResolveFlags, flistxattr, openat, openat2, renameat_with, unlinkat,
 };
@@ -68,9 +69,7 @@ fn open_to_empty(parent: &File, name: &OsStr) -> Result<File> {
 pub(super) fn has_attributes(file: &File) -> bool {
     let mut names = [0; 4096];
     match flistxattr(file, &mut names) {
-        Ok(length) => names[..length]
-            .split(|byte| *byte == 0)
-            .any(|name| !name.is_empty() && !name.starts_with(b"btrfs.")),
+        Ok(length) => applied_attributes(&names[..length]).is_err(),
         Err(error) => error != Errno::OPNOTSUPP,
     }
 }

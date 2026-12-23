@@ -610,6 +610,14 @@ pub(super) fn run_approved_plan(
     let mut emit_output = |stream: OutputStream, text: &str| emit_output(Some(stream), text);
     let emit_output: &mut dyn FnMut(OutputStream, &str) = &mut emit_output;
     match plan {
+        ResolvedPlan::Files(act) => match backend.files().run(&act).and_then(|changed| result_value(&changed)) {
+            Ok(result) => (RootReply::Ok { result }, op, "ok".to_string()),
+            Err((code, message)) => (
+                RootReply::Error { code, message },
+                op,
+                format!("error:{}", code.as_str()),
+            ),
+        },
         ResolvedPlan::Single(act) => match backend.run_resolved_act(&act, caller_closed, emit_output) {
             Ok(result) => (RootReply::Ok { result }, op, "ok".to_string()),
             Err((code, message)) => (

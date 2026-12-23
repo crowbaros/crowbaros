@@ -33,10 +33,22 @@ packages. It cannot download a package or show that a service runs. Success
 there does not prove that the change works on the real system.
 
 `system_copy_changes` lists what changed and why some of it could not be
-applied. It applies nothing. To make the change on the real system, use the
-named action or `run_as_root`, which asks as usual. Discard the copy when you
-no longer need it. If the answer says isolation is unavailable, nothing ran.
-Do not run the command on the real system instead without the person's word.
+applied. It applies nothing. To bring files under `/etc` to the real system,
+give `system_copy_apply` their paths and the digest from that answer. The person
+reads every changed line in one ask, so choose only the files the task needs.
+Do not repeat the change with `run_as_root`, which would show them a command and
+not the lines. Use the software actions for packages, and a named action or
+`run_as_root` for anything else that cannot be applied.
+
+A conflict means that nothing changed: read the copy's changes again, or begin
+with a new copy if a real file changed. A program may need a restart or reload
+to use what was applied. `system_copy_undo` takes the record from the answer and
+gives back the files, not what a running program did with them. If an act was cut
+short or its answer never came, `system_copy_applied` says what took effect.
+
+Discard the copy when you no longer need it. If the answer says isolation is
+unavailable, nothing ran. Do not run the command on the real system instead
+without the person's word.
 
 ## External credentials
 

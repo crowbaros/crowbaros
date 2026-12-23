@@ -1,6 +1,7 @@
 //! The system calls std does not offer the helpers: a command run as an
-//! account, signals to init and to a process group, and a descriptor kept
-//! across exec. Accounts and the sockets they own are `crowbar_person::account`'s.
+//! account, signals to init and to a process group, a descriptor kept across
+//! exec, and the names of a file's extended attributes. Accounts and the
+//! sockets they own are `crowbar_person::account`'s.
 
 use crowbar_person::account::{groups_of, take_account};
 use std::io;
@@ -66,6 +67,25 @@ pub(crate) fn keep_across_exec(fd: &impl AsRawFd) -> io::Result<()> {
         return Err(io::Error::last_os_error());
     }
     Ok(())
+}
+
+/// The names of the extended attributes an open file or folder has, each
+/// ended by a NUL. An access list is one of them.
+pub(crate) fn attributes(file: &std::fs::File) -> io::Result<Vec<u8>> {
+    let mut names = vec![0_u8; 64 << 10];
+    // SAFETY: the kernel writes at most `names.len()` bytes into `names`,
+    // through a descriptor we hold.
+    let size = unsafe { libc::flistxattr(file.as_raw_fd(), names.as_mut_ptr().cast(), names.len()) };
+    match usize::try_from(size) {
+        Ok(size) => {
+            names.truncate(size);
+            Ok(names)
+        }
+        Err(_) => match io::Error::last_os_error() {
+            error if error.raw_os_error() == Some(libc::EOPNOTSUPP) => Ok(Vec::new()),
+            error => Err(error),
+        },
+    }
 }
 
 #[cfg(test)]

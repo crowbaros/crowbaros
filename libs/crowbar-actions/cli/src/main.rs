@@ -15,7 +15,7 @@ use cli_help::{action_help, usage};
 use crowbar_actions::appearance::AppearancePaths;
 use crowbar_actions::apps::FolderApps;
 use crowbar_actions::describe::{ActionId, describe, describe_only};
-use crowbar_actions::dispatch::{DispatchContext, format_human, run_json_streaming_in};
+use crowbar_actions::dispatch::{DispatchContext, format_human, prepare_json, run_json_streaming_in};
 use crowbar_actions::error::ActionError;
 use crowbar_actions::fulcrum::SocketFulcrumBridge;
 use crowbar_actions::idle_art::IdleArtPaths;
@@ -68,6 +68,7 @@ fn run(raw_args: &[String]) -> Result<(String, bool), (ActionError, bool)> {
     let mut rest: Vec<String> = Vec::new();
     let mut want_help = false;
     let mut want_version = false;
+    let mut want_prepared = false;
     let mut input_arg: Option<String> = None;
     let mut seen_action_flag = false;
     let mut after_double_dash = false;
@@ -97,6 +98,10 @@ fn run(raw_args: &[String]) -> Result<(String, bool), (ActionError, bool)> {
             }
             "--version" | "-V" if inline_val.is_none() => {
                 want_version = true;
+                i += 1;
+            }
+            "--prepare" if inline_val.is_none() => {
+                want_prepared = true;
                 i += 1;
             }
             "--input" => {
@@ -301,6 +306,7 @@ fn run(raw_args: &[String]) -> Result<(String, bool), (ActionError, bool)> {
         | ActionId::SystemCopyList
         | ActionId::SystemCopyRun
         | ActionId::SystemCopyChanges
+        | ActionId::SystemCopyApply
         | ActionId::SystemCopyDiscard => Some(SystemCopies::for_caller().map_err(|e| (e, json_requested))?),
         _ => None,
     };
@@ -348,6 +354,10 @@ fn run(raw_args: &[String]) -> Result<(String, bool), (ActionError, bool)> {
         passphrase: &terminal::TerminalPassphrase,
         root_helper_socket: &socket,
     };
+    if want_prepared {
+        let act = prepare_json(id, args_value, &ctx).map_err(|e| (e, json_requested))?;
+        return Ok((act.to_string(), true));
+    }
     let mut json_log_tail = String::new();
     const MAX_JSON_ERROR_TAIL: usize = 2048;
     let (id, output) = run_json_streaming_in(thing, act, args_value, &ctx, |stream, text| {

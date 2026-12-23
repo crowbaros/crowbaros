@@ -84,6 +84,55 @@ struct CallerLink<'a> {
     take_password: &'a mut dyn FnMut(&str, bool) -> Taken,
 }
 
+/// Answers a read-only query that takes no arguments, with no ask.
+fn answer_query(
+    thing: &str,
+    act: &str,
+    args: &Value,
+    answer: &dyn Fn() -> Result<Value, (RootErrorCode, String)>,
+) -> (RootReply, String, String) {
+    let op = format!("act:{thing}.{act}");
+    let takes_none = match args {
+        Value::Null => true,
+        Value::Object(map) => map.is_empty(),
+        _ => false,
+    };
+    let answered = if takes_none {
+        answer()
+    } else {
+        Err((
+            RootErrorCode::InvalidInput,
+            format!("Action '{thing} {act}' takes no arguments."),
+        ))
+    };
+    match answered {
+        Ok(result) => (RootReply::Ok { result }, op, "ok".to_string()),
+        Err((code, message)) => (
+            RootReply::Error { code, message },
+            op,
+            format!("error:{}", code.as_str()),
+        ),
+    }
+}
+
+/// The plan for one act asked for by itself, checked against the system.
+fn resolve_one(
+    act: &RootAct,
+    caller: &CallerIdentity,
+    backend: &dyn Backend,
+) -> Result<ResolvedPlan, (RootErrorCode, String)> {
+    if let RootAct::Action { thing, act, args } = act {
+        match RootAction::named(thing, act) {
+            Some(RootAction::SystemCopyApply) => return backend.files().apply(args, caller).map(ResolvedPlan::Files),
+            Some(RootAction::SystemCopyUndo) => return backend.files().undo(args, caller).map(ResolvedPlan::Files),
+            _ => {}
+        }
+    }
+    ResolvedAct::resolve(act, &|| backend.needs_xbps_index())
+        .and_then(|resolved| against_the_system(resolved, backend))
+        .map(ResolvedPlan::Single)
+}
+
 /// Handles one parsed, authenticated, and attributed request, streaming any
 /// intermediate [`RootReply::Output`] frames directly via `emit_output`.
 ///
@@ -109,33 +158,16 @@ fn handle_request(
             RootAct::Action { thing, act, args }
                 if RootAction::named(&thing, &act) == Some(RootAction::SnapshotsList) =>
             {
-                let valid_args = match &args {
-                    Value::Null => true,
-                    Value::Object(map) => map.is_empty(),
-                    _ => false,
-                };
-                if !valid_args {
-                    return (
-                        RootReply::Error {
-                            code: RootErrorCode::InvalidInput,
-                            message: "Action 'snapshots list' takes no arguments.".into(),
-                        },
-                        "act:snapshots.list".to_string(),
-                        "error:invalid-input".to_string(),
-                    );
-                }
-                match backend.list_snapshots().and_then(|inventory| result_value(&inventory)) {
-                    Ok(result) => (
-                        RootReply::Ok { result },
-                        "act:snapshots.list".to_string(),
-                        "ok".to_string(),
-                    ),
-                    Err((code, message)) => (
-                        RootReply::Error { code, message },
-                        "act:snapshots.list".to_string(),
-                        format!("error:{}", code.as_str()),
-                    ),
-                }
+                answer_query(&thing, &act, &args, &|| {
+                    backend.list_snapshots().and_then(|inventory| result_value(&inventory))
+                })
+            }
+            RootAct::Action { thing, act, args }
+                if RootAction::named(&thing, &act) == Some(RootAction::SystemCopyApplied) =>
+            {
+                answer_query(&thing, &act, &args, &|| {
+                    backend.files().applied().and_then(|records| result_value(&records))
+                })
             }
             other => {
                 let label = match &other {
@@ -144,23 +176,14 @@ fn handle_request(
                     }
                     RootAct::Command { .. } => "act:command".to_string(),
                 };
-                let resolved = match ResolvedAct::resolve(&other, &|| backend.needs_xbps_index())
-                    .and_then(|resolved| against_the_system(resolved, backend))
-                {
-                    Ok(resolved) => resolved,
+                let plan = match resolve_one(&other, &caller, backend) {
+                    Ok(plan) => plan,
                     Err((code, message)) => {
                         let outcome = refused_before_ask(&other, code, "refused:mutating_or_unsupported");
                         return (RootReply::Error { code, message }, label, outcome);
                     }
                 };
-                execute_plan_behind_ask(
-                    ResolvedPlan::Single(resolved),
-                    &caller,
-                    caller_closed,
-                    backend,
-                    emit_output,
-                    link,
-                )
+                execute_plan_behind_ask(plan, &caller, caller_closed, backend, emit_output, link)
             }
         },
         RootRequest::Batch { acts, .. } => {

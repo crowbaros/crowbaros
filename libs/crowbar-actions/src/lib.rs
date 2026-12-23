@@ -49,7 +49,6 @@ pub mod theme;
 pub mod time_format;
 pub mod time_zone;
 pub mod transfer;
-mod unseen;
 pub mod vendor_apps;
 pub mod viewer;
 pub mod watch;

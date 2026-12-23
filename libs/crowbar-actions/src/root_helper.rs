@@ -126,6 +126,14 @@ fn map_error_code(code: RootErrorCode) -> ErrorKind {
     }
 }
 
+const DISCONNECTED: &str = "The root helper disconnected during";
+
+/// Whether the root helper went away after a request was sent, so that only it
+/// can say what the act did.
+pub(crate) fn lost_the_answer(error: &ActionError) -> bool {
+    error.kind == ErrorKind::Unavailable && error.message.starts_with(DISCONNECTED)
+}
+
 fn map_frame_error(err: FrameError, stage: &str) -> ActionError {
     let pre_handshake = matches!(stage, "connect" | "handshake");
     match err {
@@ -135,7 +143,7 @@ fn map_frame_error(err: FrameError, stage: &str) -> ActionError {
                     "The root helper refused or closed the connection during {stage}."
                 ))
             } else {
-                ActionError::unavailable(format!("The root helper disconnected during {stage}."))
+                ActionError::unavailable(format!("{DISCONNECTED} {stage}."))
             }
         }
         FrameError::TimedOut => {
@@ -161,7 +169,7 @@ fn map_frame_error(err: FrameError, stage: &str) -> ActionError {
                         "The root helper refused or closed the connection during {stage}."
                     ))
                 } else {
-                    ActionError::unavailable(format!("The root helper disconnected during {stage}: {e}"))
+                    ActionError::unavailable(format!("{DISCONNECTED} {stage}: {e}"))
                 }
             }
             _ => ActionError::io(format!("Root helper I/O error during {stage}: {e}")),

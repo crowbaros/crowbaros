@@ -1549,6 +1549,7 @@ dependencies = [
  "crowbar-ipc",
  "crowbar-person",
  "libc",
+ "proptest",
  "serde",
  "serde_json",
  "tempfile",

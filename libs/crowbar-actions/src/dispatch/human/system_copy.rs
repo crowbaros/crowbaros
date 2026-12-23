@@ -2,7 +2,8 @@
 
 use super::printable;
 use crate::system_copy::{
-    SystemCopyChangeKind, SystemCopyChanges, SystemCopyCreated, SystemCopyEnding, SystemCopyList, SystemCopyRan,
+    AppliedChanges, AppliedFileState, AppliedState, SystemCopyChangeKind, SystemCopyChanges, SystemCopyCreated,
+    SystemCopyEnding, SystemCopyList, SystemCopyRan, SystemCopyRecords,
 };
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -86,5 +87,79 @@ pub(super) fn changes(output: &Value) -> String {
         }
         let _ = write!(text, "\nDigest {}\nUse --json to read both sides.", found.digest);
         text
+    })
+}
+
+fn files(paths: &[String]) -> String {
+    let lines: Vec<_> = paths.iter().map(|path| format!("\n  {}", printable(path))).collect();
+    lines.concat()
+}
+
+pub(super) fn applied(output: &Value) -> String {
+    show(output, |changed: AppliedChanges| {
+        format!(
+            "Changed on the real system:{}\nTake it back with: crowbar system-copy undo {}",
+            files(&changed.changed),
+            changed.record
+        )
+    })
+}
+
+pub(super) fn undone(output: &Value) -> String {
+    show(output, |changed: AppliedChanges| {
+        let left = if changed.left.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "\nLeft alone, since something else changed them:{}",
+                files(&changed.left)
+            )
+        };
+        format!(
+            "Back as they were:{}{left}\nTake this back with: crowbar system-copy undo {}",
+            files(&changed.changed),
+            changed.record
+        )
+    })
+}
+
+pub(super) fn records(output: &Value) -> String {
+    show(output, |kept: SystemCopyRecords| {
+        if kept.records.is_empty() {
+            return "Nothing was applied from a system copy.".into();
+        }
+        let mut lines = Vec::new();
+        for record in &kept.records {
+            let state = match record.state {
+                AppliedState::Applying => "being applied",
+                AppliedState::Applied => "applied",
+                AppliedState::Partial => "applied in part",
+                AppliedState::NotApplied => "not applied",
+                AppliedState::Undone => "undone",
+            };
+            let whose = record
+                .thread
+                .as_deref()
+                .map_or_else(|| "yours".to_owned(), |thread| format!("thread {}", printable(thread)));
+            let undoes = record
+                .undoes
+                .as_deref()
+                .map_or_else(String::new, |undone| format!("  undo of {undone}"));
+            lines.push(format!(
+                "{}  {}  {whose}  {state}{undoes}",
+                record.record, record.created
+            ));
+            for file in &record.files {
+                let state = match file.state {
+                    AppliedFileState::Waiting => "waiting",
+                    AppliedFileState::Applied => "applied",
+                    AppliedFileState::NotApplied => "not applied",
+                    AppliedFileState::Undone => "undone",
+                    AppliedFileState::ChangedSince => "changed since",
+                };
+                lines.push(format!("  {state:<13} {}", printable(&file.path)));
+            }
+        }
+        lines.join("\n")
     })
 }

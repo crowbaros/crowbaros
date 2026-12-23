@@ -1,6 +1,7 @@
 mod auth;
 mod commands;
 mod cores;
+mod files;
 mod fulcrum_batch;
 mod fulcrum_contract;
 mod password;
@@ -11,6 +12,7 @@ mod words;
 mod yolo;
 
 use super::acts::ResolvedAct;
+use super::files::Files;
 use super::fulcrum::{AskOutcome, ask_fulcrum_on_socket};
 use super::{AuditEvent, Backend};
 use crowbar_ipc::cgroup::{CgroupCaller, DEFAULT_LEVER_CGROUP_PATH, caller_from_proc_cgroup_under};
@@ -66,6 +68,8 @@ pub(super) struct FakeBackend {
     pub(super) yolo_on: bool,
     /// The cores in the stand-in's cores directory, with their sizes.
     pub(super) cores: Vec<(&'static str, u64)>,
+    /// A stand-in for `/etc` and the records of what was changed there.
+    pub(super) files: Files,
 }
 
 impl FakeBackend {
@@ -102,6 +106,7 @@ impl FakeBackend {
             password_pauses: AtomicUsize::new(0),
             yolo_on: false,
             cores: vec![("core.crowbar-lever.812.1765300000", 3 << 20)],
+            files: Files::under("/nonexistent".as_ref()),
         }
     }
 
@@ -207,6 +212,10 @@ impl Backend for FakeBackend {
             return Err((RootErrorCode::IoError, "simulated failure".into()));
         }
         Ok(json!({ "ok": true, "step": idx }))
+    }
+
+    fn files(&self) -> &Files {
+        &self.files
     }
 
     fn record(&self, event: AuditEvent) {
