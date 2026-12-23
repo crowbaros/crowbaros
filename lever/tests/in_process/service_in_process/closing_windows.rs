@@ -360,22 +360,41 @@ fn an_answer_to_one_wish_never_carries_out_another() {
 }
 
 #[test]
-fn a_thread_is_kept_also_when_its_windows_closed_as_the_person_answered() {
+fn an_answer_counts_also_when_the_windows_closed_as_the_person_gave_it() {
+    for (op, end, says) in [
+        ("archive", true, "archived"),
+        ("delete", true, "deleted"),
+        ("delete", false, "kept"),
+    ] {
+        let mut desk = Desk::with(NOW, &[NOTES]);
+        desk.waits(op);
+        let shown = desk.shows(&[NAMED], false);
+        desk.svc.set_closing_times_for_test(TELL_AFTER, LONG);
+        desk.has(&[]);
+        desk.wakes(DRAWER);
+        assert_eq!(desk.answer_to(DRAWER, &shown, end)["reply"], says);
+        desk.svc.set_closing_times_for_test(TELL_AFTER, GONE_FOR);
+        assert_eq!(desk.runs_for(3 * GONE_FOR), [] as [Value; 0]);
+        if end {
+            desk.comes_to_its_end();
+        } else {
+            desk.is_kept();
+        }
+    }
+}
+
+#[test]
+fn a_prompt_that_opens_as_the_person_answers_is_not_lost_with_the_window_that_closed() {
     let mut desk = Desk::with(NOW, &[NOTES]);
-    desk.waits("delete");
+    let mine = desk.thread.clone();
+    desk.waits("archive");
     let shown = desk.shows(&[NAMED], false);
     desk.svc.set_closing_times_for_test(TELL_AFTER, LONG);
     desk.has(&[]);
     desk.wakes(DRAWER);
-    let late = desk.answer_to(DRAWER, &shown, true);
-    assert_eq!(
-        (&late["reply"], &late["count"]),
-        (&json!("closing"), &json!(0)),
-        "it ends by itself"
-    );
-    assert_eq!(desk.answer_to(DRAWER, &shown, false)["reply"], "kept");
-    desk.svc.set_closing_times_for_test(TELL_AFTER, GONE_FOR);
-    assert_eq!(desk.runs_for(3 * GONE_FOR), [] as [Value; 0]);
+    desk.opens_untold(&[(PROMPT, &mine)]);
+    let reply = desk.answer_to(DRAWER, &shown, true);
+    assert_eq!(reply["windows"], json!(["Agent’s workspace: Editor — Save changes?"]));
     desk.is_kept();
 }
 
@@ -683,6 +702,111 @@ fn an_answer_for_a_project_ends_nothing_while_fulcrum_does_not_say_what_is_open(
         (&archived["reply"], &archived["request"]),
         (&json!("project-archived"), &json!("archive-1"))
     );
+}
+
+#[test]
+fn an_answer_to_what_the_list_shows_is_refused_and_not_lost_while_fulcrum_hangs() {
+    for (op, done) in [("archive", "archived"), ("delete", "deleted")] {
+        let mut desk = Desk::with(NOW, &[NOTES]);
+        desk.waits(op);
+        let shown = desk.shows(&[NAMED], false);
+        desk.svc.set_closing_times_for_test(TELL_AFTER, LONG);
+        desk.has(&[]);
+        desk.wakes(DRAWER);
+        assert_eq!(desk.closing(), shown);
+        desk.holds_its_answers(true);
+        assert_eq!(desk.answer_to(DRAWER, &shown, true)["code"], "refused");
+        assert_eq!(desk.closing(), shown);
+        desk.svc.set_closing_times_for_test(TELL_AFTER, GONE_FOR);
+
+        let gone = desk.shows(&[], false);
+        assert_eq!(gone["count"], 0);
+        assert_eq!(desk.answer_to(DRAWER, &gone, true)["code"], "refused");
+        desk.is_kept();
+        desk.holds_its_answers(false);
+        desk.ends_with(done);
+    }
+}
+
+#[test]
+fn a_wait_that_fulcrum_holds_up_is_listed_also_when_its_windows_closed_at_once() {
+    for (op, done) in [("archive", "archived"), ("delete", "deleted")] {
+        let mut desk = Desk::with(NOW, &[NOTES]);
+        desk.svc.set_closing_times_for_test(LONG, LONG);
+        desk.waits(op);
+        desk.has(&[]);
+        desk.wakes(DRAWER);
+        desk.holds_its_answers(true);
+        desk.svc.set_closing_times_for_test(TELL_AFTER, GONE_FOR);
+        assert_eq!(desk.shows(&[], false)["count"], 0);
+        desk.holds_its_answers(false);
+        desk.ends_with(done);
+    }
+
+    let (mut desk, preview, archive) = project_with_windows();
+    desk.svc.set_closing_times_for_test(LONG, LONG);
+    desk.asks(DRAWER, archive);
+    desk.has(&[]);
+    desk.wakes(DRAWER);
+    desk.holds_its_answers(true);
+    desk.svc.set_closing_times_for_test(TELL_AFTER, GONE_FOR);
+    let [mine, busy] = [&desk.thread, &desk.busy].map(Clone::clone);
+    let listed = desk.until("the project is listed", |desk| {
+        desk.wakes(DRAWER);
+        [&mine, &busy].into_iter().find_map(|thread| {
+            let closing = desk.row(thread)?["closing"].clone();
+            closing.is_object().then_some(closing)
+        })
+    });
+    assert_eq!(listed["project"], preview["project"]);
+    desk.holds_its_answers(false);
+    assert_eq!(desk.ends_with("project-archived")["request"], "archive-1");
+}
+
+#[test]
+fn a_prompt_open_when_the_person_asks_again_can_still_be_canceled() {
+    for again in ["archive", "delete"] {
+        let mut desk = Desk::with(NOW, &[NOTES]);
+        desk.waits("archive");
+        desk.has(&[NOTES, PROMPT]);
+        desk.wakes(DRAWER);
+        for _ in 0..2 {
+            desk.waits(again);
+        }
+        desk.replies();
+        desk.has(&[NOTES]);
+        desk.shows(&[NAMED], true);
+        desk.has(&[]);
+        assert_eq!(desk.runs_for(3 * GONE_FOR), [] as [Value; 0], "{again}");
+        desk.is_kept();
+    }
+}
+
+#[test]
+fn a_client_hears_of_every_request_it_replaces_but_the_same_one_again() {
+    let mut desk = Desk::with(NOW, &[NOTES]);
+    desk.waits("archive");
+    desk.waits("archive");
+    assert_eq!(desk.replies(), []);
+    desk.waits("delete");
+    let kept = json!({ "reply": "kept", "thread": desk.thread });
+    assert_eq!(desk.replies(), [(DRAWER, kept)]);
+    desk.has(&[]);
+    desk.ends_with("deleted");
+
+    let (mut desk, preview, archive) = project_with_windows();
+    let mut second = archive.clone();
+    second["request"] = json!("archive-2");
+    for request in [&archive, &archive, &second] {
+        assert_eq!(desk.asks(DRAWER, request.clone())["reply"], "closing");
+    }
+    let said = desk.ends_with("kept");
+    assert_eq!(
+        (&said["request"], &said["project"]),
+        (&json!("archive-1"), &preview["project"])
+    );
+    desk.has(&[]);
+    assert_eq!(desk.ends_with("project-archived")["request"], "archive-2");
 }
 
 #[test]

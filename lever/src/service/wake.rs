@@ -120,7 +120,7 @@ impl Service {
             self.next_secret_expiry(),
             self.next_secret_request(),
             self.next_idle_windows_wait(),
-            self.closings().next_wait(std::time::Instant::now()),
+            self.fulcrum.closings().next_wait(std::time::Instant::now()),
         ]
         .into_iter()
         .flatten()

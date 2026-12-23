@@ -1,7 +1,7 @@
 //! Lever's persistent Wayland connection to Fulcrum and the reconnect
 //! generation tracked beside it.
 
-use super::closing::{Closings, Open};
+use super::closing::{Begun, Closings, End, Open};
 use super::idle_windows::{IdleWindows, Windows};
 use crate::fulcrum::{self, DesktopContext, DesktopWindow};
 use crate::wayland::{FulcrumWaylandManager, Output, TreeBridgeEvent};
@@ -10,6 +10,17 @@ use std::os::fd::RawFd;
 use std::path::PathBuf;
 use std::task::Poll;
 use std::time::{Duration, Instant};
+
+fn ask_to_close(manager: &mut FulcrumWaylandManager, windows: &[DesktopWindow]) -> bool {
+    let mut of_threads: BTreeMap<&str, Vec<DesktopWindow>> = BTreeMap::new();
+    for window in windows {
+        let thread = window.thread.as_deref().unwrap_or_default();
+        of_threads.entry(thread).or_default().push(window.clone());
+    }
+    of_threads
+        .iter()
+        .all(|(thread, windows)| manager.close_windows(thread, windows))
+}
 
 /// Owns Lever's persistent Wayland connection to Fulcrum and the reconnect
 /// generation last observed by the service.
@@ -299,18 +310,17 @@ impl FulcrumLink {
         self.manager.as_ref().is_none_or(FulcrumWaylandManager::has_no_fulcrum)
     }
 
-    pub(super) fn ask_to_close(&mut self, windows: &[DesktopWindow]) -> bool {
-        let Some(mgr) = self.manager.as_mut() else {
-            return false;
-        };
-        let mut of_threads: BTreeMap<&str, Vec<DesktopWindow>> = BTreeMap::new();
-        for window in windows {
-            let thread = window.thread.as_deref().unwrap_or_default();
-            of_threads.entry(thread).or_default().push(window.clone());
-        }
-        of_threads
-            .iter()
-            .all(|(thread, windows)| mgr.close_windows(thread, windows))
+    pub(super) fn begin_closing(
+        &mut self,
+        peer: u64,
+        end: End,
+        threads: Vec<String>,
+        open: Open,
+        answers: bool,
+    ) -> Begun {
+        let manager = self.manager.as_mut().filter(|_| answers);
+        let ask = |windows: &[DesktopWindow]| manager.is_some_and(|manager| ask_to_close(manager, windows));
+        self.closings.wait(peer, end, threads, open, Instant::now(), ask)
     }
 
     pub(super) fn note_closings(&mut self, now: Instant) -> (Vec<String>, Vec<String>) {

@@ -127,6 +127,38 @@ fn an_answer_to_what_is_no_longer_shown_is_not_sent_and_holds_nothing_up() {
 }
 
 #[test]
+fn every_reply_to_an_answer_lets_the_thread_be_used_again() {
+    for reply in [
+        json!({"reply":"closing","thread":"t-1","revision":"r2","end":"archive","count":0,"asked":true}),
+        json!({"reply":"closing","thread":"t-2","revision":"r2","end":"archive","project":"one","count":1}),
+        json!({"reply":"kept","thread":"t-1"}),
+        json!({"reply":"archived","thread":"t-1"}),
+        json!({"reply":"deleted","thread":"t-1"}),
+        json!({"reply":"error","code":"refused","message":"The desktop is not answering.","thread":"t-1"}),
+        json!({"reply":"error","code":"working","message":"Stop this thread first.","thread":"t-1"}),
+    ] {
+        let mut ctrl = controller_with_two_threads();
+        ctrl.handle_event(changes(closing(None)));
+        act(&mut ctrl, answer("r1", true));
+        assert!(ctrl.state().is_busy());
+        let event = crate::agent::wire::agent_event_of_reply(serde_json::from_value(reply.clone()).unwrap());
+        ctrl.handle_event(event.expect("the drawer hears it"));
+        assert!(!ctrl.state().is_busy(), "{reply}");
+    }
+}
+
+#[test]
+fn a_request_that_only_begins_to_wait_holds_the_thread_until_the_list_says_so() {
+    let mut ctrl = controller_with_two_threads();
+    act(&mut ctrl, ThreadAction::Archive);
+    let waits = json!({"reply":"closing","thread":"t-1","revision":"r1","end":"archive","count":1,"asked":true});
+    ctrl.handle_event(crate::agent::wire::agent_event_of_reply(serde_json::from_value(waits).unwrap()).unwrap());
+    assert!(ctrl.state().is_busy());
+    ctrl.handle_event(changes(closing(None)));
+    assert!(!ctrl.state().is_busy());
+}
+
+#[test]
 fn an_answer_that_lever_cannot_check_is_refused_and_can_be_given_again() {
     let says = "The desktop is not answering, so Lever couldn’t check for open windows. Try again in a moment.";
     for project in [None, Some("one")] {
@@ -287,6 +319,26 @@ fn a_project_that_waits_leaves_the_review_of_another_alone() {
                 ProjectPanel::ReviewArchive { project, preview: Some(_), .. } if project == "two"));
             says(&ctrl, how);
         }
+    }
+}
+
+#[test]
+fn a_project_archived_again_while_it_waits_ends_with_its_last_request() {
+    for listed_first in [true, false] {
+        let mut ctrl = with_projects();
+        let first = confirm(&mut ctrl, "one");
+        ctrl.handle_event(changes(closing(Some("one"))));
+        let second = confirm(&mut ctrl, "one");
+        assert_ne!(first, second);
+        if listed_first {
+            ctrl.handle_event(changes(closing(Some("one"))));
+        }
+        ends(&mut ctrl, Ends::Kept, "one", Some(&first));
+        if !listed_first {
+            ctrl.handle_event(changes(closing(Some("one"))));
+        }
+        ends(&mut ctrl, Ends::Archived, "one", Some(&second));
+        says(&ctrl, Ends::Archived);
     }
 }
 

@@ -45,41 +45,37 @@ impl End {
             _ => None,
         }
     }
-
-    fn is_about(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Self::Archive(a) | Self::Delete(a), Self::Archive(b) | Self::Delete(b)) => a == b,
-            _ => self.project() == other.project(),
-        }
-    }
-}
-
-pub(super) enum Ends {
-    ByItself,
-    Losing(BTreeSet<String>),
 }
 
 pub(super) struct Closing {
     pub(super) end: End,
-    ends: Option<Ends>,
+    ends: Option<BTreeSet<String>>,
     pub(super) peer: u64,
     threads: Vec<String>,
     known: BTreeSet<String>,
     left: BTreeSet<String>,
     windows: Vec<DesktopWindow>,
+    rows: BTreeSet<String>,
     asked: bool,
     since: Instant,
     gone: Option<Instant>,
-    look_after: Instant,
+    look_after: Option<Instant>,
     prompt_closed: Option<Instant>,
     paused: bool,
-    told: BTreeMap<String, WindowsClosing>,
+    pub(super) told: BTreeMap<String, WindowsClosing>,
 }
 
 #[derive(Default)]
 pub(super) struct Open {
     pub(super) waited: Vec<DesktopWindow>,
     pub(super) left: Vec<DesktopWindow>,
+}
+
+#[derive(Default)]
+pub(super) struct Begun {
+    pub(super) waits: Option<Reply>,
+    pub(super) kept: Vec<(u64, Reply)>,
+    pub(super) changed: BTreeSet<String>,
 }
 
 pub(super) struct Closings {
@@ -150,6 +146,14 @@ pub(super) fn window_names(windows: &[DesktopWindow]) -> Vec<String> {
     names
 }
 
+fn ids<'a>(windows: impl IntoIterator<Item = &'a DesktopWindow>) -> BTreeSet<String> {
+    windows.into_iter().map(|window| window.id.clone()).collect()
+}
+
+fn rows(windows: &[DesktopWindow]) -> BTreeSet<String> {
+    windows.iter().filter_map(|window| window.thread.clone()).collect()
+}
+
 impl Closing {
     fn waits_for(&self, window: &DesktopWindow) -> bool {
         self.windows.iter().any(|known| known.id == window.id)
@@ -164,10 +168,14 @@ impl Closing {
     }
 
     pub(super) fn window_ids(&self) -> BTreeSet<String> {
-        self.windows.iter().map(|window| window.id.clone()).collect()
+        ids(&self.windows)
     }
 
-    pub(super) fn revision(&self) -> String {
+    pub(super) fn shows(&self, revision: &str) -> bool {
+        self.revision() == revision || self.told.values().any(|told| told.revision == revision)
+    }
+
+    fn revision(&self) -> String {
         let (how, what) = match &self.end {
             End::Archive(thread) => ("archive", thread),
             End::Delete(thread) => ("delete", thread),
@@ -200,8 +208,17 @@ impl Closing {
         } else if prompts(&self.windows) {
             self.prompt_closed = Some(now);
         }
-        self.gone = open.is_empty().then(|| self.gone.unwrap_or(now));
+        let gone = self.gone.filter(|_| open.is_empty());
+        self.look_after = self.look_after.filter(|_| gone.is_some());
+        self.gone = open.is_empty().then(|| gone.unwrap_or(now));
+        if !open.is_empty() {
+            self.rows = rows(&open);
+        }
         self.windows = open;
+    }
+
+    fn closes_down(&self) -> bool {
+        self.gone.is_some() && !self.paused && self.look_after.is_none()
     }
 
     fn note(&mut self, open: Option<Vec<DesktopWindow>>, now: Instant, times: Times) -> Vec<String> {
@@ -209,20 +226,12 @@ impl Closing {
             self.see(open, now);
         }
         self.paused |= self.pauses_at(times).is_some_and(|at| at <= now);
-        let closing_down = self.gone.is_some() && !self.paused;
-        if closing_down || self.tells_at(times).is_some_and(|at| now < at) {
+        if self.closes_down() || self.tells_at(times).is_some_and(|at| now < at) {
             return Vec::new();
         }
         let says = self.says();
-        let mut told: BTreeMap<String, WindowsClosing> = self
-            .windows
-            .iter()
-            .filter_map(|window| Some((window.thread.clone()?, says.clone())))
-            .collect();
-        if told.is_empty() {
-            told = self.told.keys().map(|thread| (thread.clone(), says.clone())).collect();
-        }
-        let before = std::mem::replace(&mut self.told, told);
+        let told = self.rows.iter().map(|thread| (thread.clone(), says.clone()));
+        let before = std::mem::replace(&mut self.told, told.collect());
         before
             .keys()
             .chain(self.told.keys())
@@ -242,7 +251,7 @@ impl Closing {
     }
 
     fn tells_at(&self, times: Times) -> Option<Instant> {
-        if self.gone.is_some() || !self.told.is_empty() {
+        if self.closes_down() || !self.told.is_empty() {
             return None;
         }
         let wait = if self.asked { times.tell_after } else { Duration::ZERO };
@@ -251,7 +260,7 @@ impl Closing {
 
     fn ends_at(&self, times: Times) -> Option<Instant> {
         let gone = self.gone.filter(|_| !self.paused)?;
-        Some(self.look_after.max(gone + times.gone_for))
+        self.look_after.max(Some(gone + times.gone_for))
     }
 
     fn due(&self, now: Instant, times: Times) -> Option<Duration> {
@@ -290,10 +299,10 @@ impl Closings {
             .find(|closing| closing.threads.iter().any(|id| id == thread))
     }
 
-    pub(super) fn begin_end(&mut self, thread: &str, how: Ends) {
+    pub(super) fn begin_end(&mut self, thread: &str, losing: BTreeSet<String>) {
         let waits = |closing: &&mut Closing| closing.threads.iter().any(|id| id == thread);
         if let Some(closing) = self.waiting.iter_mut().find(waits) {
-            closing.ends = Some(how);
+            closing.ends = Some(losing);
         }
     }
 
@@ -307,8 +316,8 @@ impl Closings {
             .any(|closing| closing.ends_at(self.times).is_some_and(|at| at <= now))
     }
 
-    pub(super) fn look_again_later(&mut self) {
-        let later = Instant::now() + self.times.look_again;
+    pub(super) fn look_again_later(&mut self, now: Instant) {
+        let later = Some(now + self.times.look_again);
         for closing in &mut self.waiting {
             closing.look_after = later;
         }
@@ -350,14 +359,62 @@ impl Closings {
             .collect()
     }
 
-    fn add(&mut self, closing: Closing) {
+    pub(super) fn wait(
+        &mut self,
+        peer: u64,
+        end: End,
+        threads: Vec<String>,
+        open: Open,
+        now: Instant,
+        ask: impl FnOnce(&[DesktopWindow]) -> bool,
+    ) -> Begun {
+        let mut begun = Begun::default();
+        let (mut lost, mut prompts, mut told) = (BTreeSet::new(), BTreeSet::new(), BTreeMap::new());
+        for replaced in self.take(&threads) {
+            if replaced.peer != peer || replaced.end != end {
+                begun.kept.push((replaced.peer, replaced.kept()));
+            }
+            prompts.extend(ids(replaced.windows.iter().filter(|window| replaced.is_prompt(window))));
+            lost.extend(replaced.ends.into_iter().flatten());
+            told.extend(replaced.told);
+        }
+        begun.changed.extend(told.keys().cloned());
+        let windows = open.waited;
+        let asks: Vec<DesktopWindow> = windows
+            .iter()
+            .filter(|window| !lost.contains(&window.id))
+            .cloned()
+            .collect();
+        if asks.is_empty() {
+            return begun;
+        }
+        let mut closing = Closing {
+            end,
+            ends: None,
+            peer,
+            threads,
+            known: &ids(&windows) - &prompts,
+            left: ids(&open.left),
+            rows: rows(&windows),
+            windows,
+            asked: ask(&asks),
+            since: now,
+            gone: None,
+            look_after: None,
+            prompt_closed: None,
+            paused: false,
+            told,
+        };
+        begun.changed.extend(closing.note(None, now, self.times));
+        begun.waits = Some(closing.waits());
         self.waiting.push(closing);
+        begun
     }
 }
 
 impl Service {
     pub(super) fn looks_for_windows(&mut self) -> bool {
-        self.fetch_fulcrum_snapshot().is_some() || self.fulcrum_is_gone()
+        self.fetch_fulcrum_snapshot().is_some() || self.fulcrum.is_gone()
     }
 
     pub(super) fn wait_for_windows(
@@ -367,11 +424,12 @@ impl Service {
         threads: Vec<String>,
         log: &mut Log,
     ) -> Option<RequestOutcome> {
-        let waits = threads.first().and_then(|thread| self.closings().of(thread));
+        let first = threads.first().cloned();
+        let waits = first.as_ref().and_then(|thread| self.fulcrum.closings().of(thread));
         let looked = waits.is_some_and(|closing| closing.ends.is_some());
         let sure = looked || self.looks_for_windows();
-        let found = self.windows_of(&threads).filter(|open| sure || !open.waited.is_empty());
-        let Some(Open { waited: windows, left }) = found else {
+        let found = self.fulcrum.windows_of(&threads);
+        let Some(open) = found.filter(|open| sure || !open.waited.is_empty()) else {
             return Some(match end {
                 End::Project { request: Some(key), .. } => {
                     error_outcome_for_request(ErrorCode::Refused, NOT_ANSWERING, &key)
@@ -379,78 +437,33 @@ impl Service {
                 _ => error_outcome(ErrorCode::Refused, NOT_ANSWERING),
             });
         };
-        let mut lost = BTreeSet::new();
-        let mut told = BTreeMap::new();
-        for replaced in self.closings_mut().take(&threads) {
-            self.show_as_it_was(&replaced);
-            match replaced.ends {
-                Some(Ends::Losing(windows)) => lost.extend(windows),
-                Some(Ends::ByItself) => {}
-                None if replaced.peer == peer && replaced.end.is_about(&end) => {}
-                None => self.tell(replaced.peer, replaced.kept()),
-            }
-            told.extend(replaced.told);
+        let begun = self.fulcrum.begin_closing(peer, end, threads, open, sure);
+        for (peer, reply) in begun.kept {
+            self.tell(peer, reply);
         }
-        let ask: Vec<DesktopWindow> = windows
-            .iter()
-            .filter(|window| !lost.contains(&window.id))
-            .cloned()
-            .collect();
-        if ask.is_empty() {
-            return None;
+        self.show_again(begun.changed);
+        let waits = begun.waits?;
+        if let Reply::Closing { closing, .. } = &waits {
+            let (first, count, asked) = (first.unwrap_or_default(), closing.count, closing.asked);
+            let said = format!("the end of {first} waits for {count} window(s), asked={asked}");
+            let _ = log.write(Event::Harness, &said);
         }
-        let asked = sure && self.ask_windows_to_close(&ask);
-        let count = windows.len();
-        let _ = log.write(
-            Event::Harness,
-            &format!("the end of {} waits for {count} window(s), asked={asked}", threads[0]),
-        );
-        let now = Instant::now();
-        let mut closing = Closing {
-            end,
-            ends: None,
-            peer,
-            threads,
-            known: windows.iter().map(|window| window.id.clone()).collect(),
-            left: left.into_iter().map(|window| window.id).collect(),
-            windows,
-            asked,
-            since: now,
-            gone: None,
-            look_after: now,
-            prompt_closed: None,
-            paused: false,
-            told,
-        };
-        let times = self.closings().times;
-        let changed = closing.note(None, now, times);
-        let outcome = RequestOutcome {
-            reply: Some(closing.waits().into()),
-            broadcasts: changed
-                .iter()
-                .map(|thread| thread_updated(thread, ThreadChange::default()))
-                .collect(),
-            subscribe: None,
-        };
-        self.closings_mut().add(closing);
-        Some(outcome)
+        Some(RequestOutcome {
+            reply: Some(waits.into()),
+            ..RequestOutcome::default()
+        })
     }
 
     pub(super) fn keep_thread(&mut self, thread: &str) {
-        for closing in self.closings_mut().take(&[thread.to_owned()]) {
-            self.show_as_it_was(&closing);
+        for closing in self.fulcrum.closings_mut().take(&[thread.to_owned()]) {
             self.tell(closing.peer, closing.kept());
+            self.show_again(closing.told.into_keys());
         }
     }
 
-    pub(super) fn show_as_it_was(&mut self, closing: &Closing) {
-        self.defer_broadcasts(
-            closing
-                .told
-                .keys()
-                .map(|thread| thread_updated(thread, ThreadChange::default()))
-                .collect::<Vec<_>>(),
-        );
+    pub(super) fn show_again(&mut self, threads: impl IntoIterator<Item = String>) {
+        let rows = threads.into_iter();
+        self.defer_broadcasts(rows.map(|thread| thread_updated(&thread, ThreadChange::default())));
     }
 
     pub(super) fn tell(&mut self, peer_id: u64, message: impl Into<ReplyFrame>) {
@@ -519,10 +532,11 @@ mod tests {
             known: BTreeSet::from(["asked".to_owned()]),
             left: left.iter().map(|&id| id.to_owned()).collect(),
             windows: vec![window("asked", 1)],
+            rows: BTreeSet::from(["a".to_owned()]),
             asked: true,
             since: now,
             gone: None,
-            look_after: now,
+            look_after: None,
             prompt_closed: None,
             paused: false,
             told: BTreeMap::new(),
@@ -640,7 +654,7 @@ mod tests {
         closings.note(|_| Some(Vec::new()), start);
         let due = start + STEP;
         assert!(closings.ready(due));
-        closings.look_again_later();
+        closings.look_again_later(due);
         assert!(!closings.ready(due));
         assert_eq!(closings.note(|_| None, due).1, [] as [String; 0]);
         let wait = closings.next_wait(due).unwrap();
@@ -678,6 +692,250 @@ mod tests {
             }
         }
         assert_eq!(revisions.len(), ends.len() * sets.len());
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum Happens {
+        Opens(&'static str, i32),
+        Closes { newest: bool },
+        HangsOrAnswers,
+        Asks(u64, usize),
+        Presses,
+        Keeps,
+        Nothing,
+    }
+
+    const AGENTS: i32 = crowbar_protocol::lever::AGENT_WORKSPACE;
+    const HAPPENS: [Happens; 15] = [
+        Happens::Opens("a", 1),
+        Happens::Opens("a", AGENTS),
+        Happens::Opens("b", 1),
+        Happens::Closes { newest: true },
+        Happens::Closes { newest: false },
+        Happens::HangsOrAnswers,
+        Happens::Asks(1, 0),
+        Happens::Asks(2, 0),
+        Happens::Asks(1, 1),
+        Happens::Asks(1, 2),
+        Happens::Asks(1, 3),
+        Happens::Presses,
+        Happens::Keeps,
+        Happens::Nothing,
+        Happens::Nothing,
+    ];
+
+    fn wish(which: usize) -> (End, Vec<String>) {
+        let project = |request: &str| End::Project {
+            project: "p".into(),
+            revision: "r".into(),
+            request: Some(request.into()),
+        };
+        match which {
+            0 => (End::Archive("a".into()), vec!["a".into()]),
+            1 => (End::Delete("a".into()), vec!["a".into()]),
+            2 => (project("first"), vec!["a".into(), "b".into()]),
+            _ => (project("second"), vec!["a".into(), "b".into()]),
+        }
+    }
+
+    struct Desk {
+        closings: Closings,
+        now: Instant,
+        open: Vec<DesktopWindow>,
+        told_of: Vec<DesktopWindow>,
+        hangs: bool,
+        opened: usize,
+        left: BTreeSet<String>,
+        shown: BTreeMap<String, BTreeSet<String>>,
+        unanswered: Vec<(u64, End)>,
+    }
+
+    impl Desk {
+        fn new() -> Self {
+            let mut desk = Self {
+                closings: waiting(Instant::now(), &[], STEP * 9),
+                now: Instant::now(),
+                open: Vec::new(),
+                told_of: Vec::new(),
+                hangs: false,
+                opened: 0,
+                left: BTreeSet::new(),
+                shown: BTreeMap::new(),
+                unanswered: Vec::new(),
+            };
+            desk.closings.waiting.clear();
+            (desk.closings.times.tell_after, desk.closings.times.gone_for) = (STEP * 3, STEP * 2);
+            for happens in [Happens::Opens("a", 1), Happens::Opens("a", AGENTS), Happens::Asks(1, 0)] {
+                desk.goes_on(happens);
+            }
+            desk
+        }
+
+        fn windows_of(&self, threads: &[String]) -> Vec<DesktopWindow> {
+            let of_threads = |window: &&DesktopWindow| threads.contains(window.thread.as_ref().unwrap());
+            self.told_of.iter().filter(of_threads).cloned().collect()
+        }
+
+        fn asks(&mut self, peer: u64, end: End, threads: Vec<String>) -> bool {
+            let windows = self.windows_of(&threads).into_iter();
+            let (waited, left): (Vec<_>, _) = windows.partition(|window| self.closings.counts(window));
+            if self.hangs && waited.is_empty() {
+                return false;
+            }
+            if threads.iter().all(|thread| self.closings.of(thread).is_none()) {
+                self.left = ids(&left);
+            }
+            let open = Open { waited, left };
+            let begun = self
+                .closings
+                .wait(peer, end.clone(), threads, open, self.now, |_| !self.hangs);
+            for (told, kept) in begun.kept {
+                let Reply::Kept { project, request, .. } = kept else {
+                    panic!("{kept:?}");
+                };
+                let of = |(to, asked): &(u64, End)| {
+                    let same = match asked {
+                        End::Project { request: key, .. } => project.is_some() && *key == request,
+                        _ => project.is_none(),
+                    };
+                    *to == told && same && (*to, asked) != (peer, &end)
+                };
+                let at = self.unanswered.iter().position(of).expect("this request had its reply");
+                self.unanswered.remove(at);
+            }
+            if begun.waits.is_none() {
+                self.unanswered.retain(|asked| *asked != (peer, end.clone()));
+            } else if !self.unanswered.contains(&(peer, end.clone())) {
+                self.unanswered.push((peer, end));
+            }
+            begun.waits.is_none()
+        }
+
+        fn ends(&mut self, thread: &str, losing: BTreeSet<String>, shown: &BTreeSet<String>) -> bool {
+            self.closings.begin_end(thread, losing);
+            let closing = self.closings.of(thread).unwrap();
+            let (peer, end, threads) = (closing.peer, closing.end.clone(), closing.threads.clone());
+            if !self.asks(peer, end, threads.clone()) {
+                return false;
+            }
+            let lost = ids(&self.windows_of(&threads));
+            assert!(lost.is_subset(&(shown | &self.left)), "{lost:?} {shown:?}");
+            self.open.retain(|window| !lost.contains(&window.id));
+            true
+        }
+
+        fn presses(&mut self) {
+            let listed = self.closings.waiting.iter().find_map(|closing| {
+                let (thread, says) = closing.told.first_key_value()?;
+                Some((thread.clone(), says.revision.clone()))
+            });
+            let Some((thread, revision)) = listed else { return };
+            let closing = self.closings.of(&thread).unwrap();
+            assert!(closing.shows(&revision), "an answer to what is listed counts");
+            if !self.hangs {
+                let shown = self.shown[&revision].clone();
+                assert!(self.ends(&thread, closing.window_ids(), &shown), "nothing else opened");
+            }
+        }
+
+        fn goes_on(&mut self, happens: Happens) {
+            match happens {
+                Happens::Opens(thread, workspace) => {
+                    self.opened += 1;
+                    self.open.push(DesktopWindow {
+                        thread: Some(thread.into()),
+                        ..window(&self.opened.to_string(), workspace)
+                    });
+                }
+                Happens::Closes { newest: true } => drop(self.open.pop()),
+                Happens::Closes { newest: false } if self.open.is_empty() => {}
+                Happens::Closes { newest: false } => drop(self.open.remove(0)),
+                Happens::HangsOrAnswers => self.hangs = !self.hangs,
+                Happens::Asks(peer, which) => {
+                    let (end, threads) = wish(which);
+                    if self.asks(peer, end, threads.clone()) {
+                        self.open
+                            .retain(|window| !threads.contains(window.thread.as_ref().unwrap()));
+                    }
+                }
+                Happens::Presses => self.presses(),
+                Happens::Keeps => {
+                    for closing in self.closings.take(&["a".into()]) {
+                        self.unanswered
+                            .retain(|asked| *asked != (closing.peer, closing.end.clone()));
+                    }
+                }
+                Happens::Nothing => {}
+            }
+            if !self.hangs {
+                self.told_of = self.open.clone();
+            }
+            self.now += STEP;
+            if self.hangs && self.closings.ready(self.now) {
+                self.closings.look_again_later(self.now);
+            }
+            let told_of = self.told_of.clone();
+            let of = |threads: &[String]| {
+                let of_threads = |window: &&DesktopWindow| threads.contains(window.thread.as_ref().unwrap());
+                Some(told_of.iter().filter(of_threads).cloned().collect())
+            };
+            for thread in self.closings.note(of, self.now).1 {
+                assert!(!self.hangs, "nothing ends while Fulcrum hangs");
+                self.ends(&thread, BTreeSet::new(), &BTreeSet::new());
+            }
+            self.is_sound();
+        }
+
+        fn is_sound(&mut self) {
+            let waits: Vec<_> = self
+                .closings
+                .waiting
+                .iter()
+                .map(|closing| (closing.peer, closing.end.clone()))
+                .collect();
+            assert_eq!(self.unanswered, waits, "every request has one reply");
+            let times = self.closings.times;
+            for closing in &self.closings.waiting {
+                let Some(says) = closing.told.values().next() else {
+                    let lasts = closing.since + times.tell_after + times.gone_for;
+                    assert!(self.now < lasts, "a wait that lasts is listed");
+                    continue;
+                };
+                if says.revision == closing.revision() {
+                    self.shown.insert(says.revision.clone(), closing.window_ids());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn in_any_order_every_request_has_one_reply_and_only_windows_that_were_shown_end() {
+        for run in 0..6000u64 {
+            let mut random = run;
+            let mut happened = Vec::new();
+            let mut next = || {
+                random = random.wrapping_add(0x9e37_79b9_7f4a_7c15);
+                let mixed = (random ^ (random >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+                HAPPENS[((mixed ^ (mixed >> 27)) >> 32) as usize % HAPPENS.len()]
+            };
+            let mut orders: Vec<Happens> = (0..14).map(|_| next()).collect();
+            orders.extend([Happens::Closes { newest: true }; 20]);
+            let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let mut desk = Desk::new();
+                for (at, happens) in orders.into_iter().enumerate() {
+                    if at == 14 {
+                        desk.hangs = false;
+                    }
+                    happened.push(happens);
+                    desk.goes_on(happens);
+                }
+                for _ in 0..2 {
+                    desk.goes_on(Happens::Presses);
+                }
+                assert!(!desk.closings.any() && desk.unanswered.is_empty());
+            }));
+            assert!(ran.is_ok(), "{run}: {happened:?}");
+        }
     }
 
     fn named(app: &str, title: &str) -> String {

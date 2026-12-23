@@ -1815,7 +1815,9 @@ exercise the choices and verify which prompts reach the harness.
   names or what it ends has changed. If you cancel what the app
   asks, or the window stays open for a minute, the drawer says that the thread
   was not archived or deleted, and only you go on with it: closing the window
-  later offers **Archive thread** or **Delete thread**. A window that has opened
+  later offers **Archive thread** or **Delete thread**. If the desktop stops
+  answering as the last window closes, the drawer says so, and Lever goes on
+  once it answers. A window that has opened
   since is asked to close first. Sending the thread a
   message keeps it too. When Lever refuses, the
   surface says why and

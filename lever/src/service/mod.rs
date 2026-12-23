@@ -1072,42 +1072,18 @@ impl Service {
         self.fulcrum.next_idle_windows_wait()
     }
 
-    fn closings(&self) -> &closing::Closings {
-        self.fulcrum.closings()
-    }
-
-    fn closings_mut(&mut self) -> &mut closing::Closings {
-        self.fulcrum.closings_mut()
-    }
-
-    fn windows_of(&self, threads: &[String]) -> Option<closing::Open> {
-        self.fulcrum.windows_of(threads)
-    }
-
-    fn fulcrum_is_gone(&self) -> bool {
-        self.fulcrum.is_gone()
-    }
-
-    fn ask_windows_to_close(&mut self, windows: &[fulcrum::DesktopWindow]) -> bool {
-        self.fulcrum.ask_to_close(windows)
-    }
-
-    fn note_closings(&mut self, now: Instant) -> (Vec<String>, Vec<String>) {
-        self.fulcrum.note_closings(now)
-    }
-
     /// Sets how long windows that were asked to close have before the thread
     /// list says what is waited for, and how long they must be gone.
     #[cfg(any(test, feature = "test-support"))]
     pub fn set_closing_times_for_test(&mut self, tell_after: Duration, gone_for: Duration) {
-        self.closings_mut().set_times(tell_after, gone_for);
+        self.fulcrum.closings_mut().set_times(tell_after, gone_for);
     }
 
     /// Sets how long windows may stay open before only the person's answer
     /// ends what waits for them.
     #[cfg(any(test, feature = "test-support"))]
     pub fn set_closing_pause_for_test(&mut self, pause_after: Duration) {
-        self.closings_mut().set_pause(pause_after);
+        self.fulcrum.closings_mut().set_pause(pause_after);
     }
 
     #[cfg(any(test, feature = "test-support"))]

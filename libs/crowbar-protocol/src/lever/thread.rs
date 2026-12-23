@@ -454,7 +454,8 @@ pub struct WindowsClosing {
     /// app and title.
     #[serde(default)]
     pub windows: Vec<String>,
-    /// How many windows are still open.
+    /// How many windows are still open. With none and not `paused`, it goes
+    /// on once Fulcrum has answered that they are gone.
     #[serde(default)]
     pub count: usize,
     /// Whether the windows were asked to close. When they could not be, only

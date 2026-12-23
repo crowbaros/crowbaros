@@ -70,7 +70,7 @@ impl Service {
             actions: scripts.len(),
             ..Default::default()
         };
-        if let Some(open) = self.windows_of(&members(&scope)) {
+        if let Some(open) = self.fulcrum.windows_of(&members(&scope)) {
             preview.windows = open.waited.len();
             preview.window_names = window_names(&open.waited);
         }

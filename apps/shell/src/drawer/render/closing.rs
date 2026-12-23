@@ -44,15 +44,26 @@ fn words(closing: &WindowsClosing, subject: &str) -> ClosingWords {
     };
     let project = closing.project.is_some();
     let keep = if project { "Keep project" } else { "Keep thread" };
-    if closing.paused && closing.count == 0 {
+    if closing.count == 0 {
         let end = match closing.end {
             ThreadEnding::Delete => "Delete thread",
             ThreadEnding::Archive if project => "Archive project",
             ThreadEnding::Archive => "Archive thread",
         };
+        let (waits, detail) = if closing.paused {
+            (
+                format!("The windows have closed, but {subject} was not {done}."),
+                format!("Keep it, or {now} it now."),
+            )
+        } else {
+            (
+                format!("The windows have closed, but the desktop isn’t answering, so {subject} isn’t {done} yet."),
+                "Lever goes on once the desktop answers.".into(),
+            )
+        };
         return ClosingWords {
-            waits: format!("The windows have closed, but {subject} was not {done}."),
-            detail: format!("Keep it, or {now} it now."),
+            waits,
+            detail,
             keep,
             end,
             ends: end.into(),

@@ -330,6 +330,8 @@ struct NewThreadChoices {
 pub(crate) struct AgentState {
     list_view: bool,
     loading: bool,
+    #[serde(skip)]
+    answered: Option<String>,
     threads: std::sync::Arc<Vec<ThreadSummary>>,
     #[serde(skip)]
     list_received: u64,
@@ -1894,6 +1896,11 @@ impl AgentState {
     pub(crate) fn begin_loading(&mut self) {
         self.loading = true;
         self.error = None;
+    }
+
+    pub(crate) fn begin_ending_windows(&mut self) {
+        self.begin_loading();
+        self.answered.clone_from(&self.thread);
     }
 
     pub(crate) fn begin_sending(&mut self, message: &str) {

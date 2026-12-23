@@ -289,6 +289,18 @@ fn the_list_names_the_thread_the_project_and_the_windows_that_are_waited_for(cx:
             "Archive project",
         ),
         (
+            json!({"revision":"r1","end":"archive","windows":[],"count":0,"asked":true}),
+            "The windows have closed, but the desktop isn’t answering, so “Read the ending” isn’t archived yet. Lever goes on once the desktop answers.".to_owned(),
+            "Keep thread",
+            "Archive thread",
+        ),
+        (
+            json!({"revision":"r1","end":"delete","windows":[],"count":0,"asked":true}),
+            "The windows have closed, but the desktop isn’t answering, so “Read the ending” isn’t deleted yet. Lever goes on once the desktop answers.".to_owned(),
+            "Keep thread",
+            "Delete thread",
+        ),
+        (
             json!({"revision":"r1","end":"archive","windows":["Workspace 1: Editor — notes.txt"],"count":1,"asked":false}),
             "Workspace 1: Editor — notes.txt must close before “Read the ending” is archived. Lever couldn’t ask it to close. Close it yourself. End anyway loses what isn’t saved.".to_owned(),
             "Keep thread",

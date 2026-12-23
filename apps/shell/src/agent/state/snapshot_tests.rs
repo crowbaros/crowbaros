@@ -323,6 +323,7 @@ fn full_state() -> AgentState {
     AgentState {
         list_view: true,
         loading: true,
+        answered: None,
         threads: wire(json!([{
             "archived": true,
             "thread": "t-1",

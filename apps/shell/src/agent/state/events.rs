@@ -1742,6 +1742,11 @@ impl AgentState {
                 self.error = Some(message);
                 true
             }
+            AgentEvent::StillWaits => {
+                let answered = self.answered.take();
+                self.loading &= answered.is_none() || answered != self.thread;
+                true
+            }
             AgentEvent::Kept { thread, .. } => {
                 if self.thread.as_deref() == Some(thread.as_str()) {
                     self.loading = false;

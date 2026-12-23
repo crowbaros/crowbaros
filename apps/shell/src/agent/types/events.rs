@@ -455,6 +455,7 @@ pub(crate) enum AgentEvent {
         thread: String,
         message: String,
     },
+    StillWaits,
     Kept {
         thread: String,
         request: Option<String>,

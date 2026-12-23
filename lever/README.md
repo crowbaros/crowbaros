@@ -4332,10 +4332,12 @@ Only the person can answer:
 
 With `end` true, Lever archives or deletes the thread now and what is unsaved in
 the windows it named is lost. That counts only for exactly what the person was
-shown. `revision` is the one `closing` had, and it changes with the end (an
-archive, a delete or a project's archive), the thread or project, and the set of
-windows. For an earlier one Lever ends nothing and replies `closing` with what
-waits now. For the current one it looks at the windows once more. If another has
+shown. `revision` is the one `closing` has in the list, or had in the reply, and
+it changes with the end (an archive, a delete or a project's archive), the
+thread or project, and the set of windows. The list keeps the last windows it
+named while Lever makes sure that they are gone, and an answer to those still
+counts. For an earlier one Lever ends nothing and replies `closing` with what
+waits now. For one that counts it looks at the windows once more. If another has
 opened, it asks that one to close, ends nothing and replies `closing` as well.
 If Fulcrum does not answer, Lever ends nothing, replies `refused` with the
 `thread` to the client that answered, and the wait goes on.
@@ -4358,15 +4360,21 @@ names the `thread` it answered for.
 - The windows must be gone for half a second, so that an app can finish saving
   or open what it asks in another window. Lever looks once more before it ends
   the thread. If Fulcrum does not answer, nothing ends and Lever looks again
-  after five seconds.
+  after five seconds. Once the two seconds have passed, the list then has
+  `closing` with a `count` of 0 and no `paused`, also when it named no window
+  before.
 - A turn goes on while windows are waited for, and is interrupted with the
   archive. A thread that works when its windows are gone is not deleted: the
   reply is `working`.
 - Archiving a thread waits for its own windows. Its attached threads are only
   stopped, so theirs stay open.
 - A newer `archive`, `delete` or `archive-project` for a thread takes the place
-  of the one that waits, whose reply is `kept`. If the list already showed the
-  earlier one, it shows the newer one at once.
+  of the one that waits, whose reply is `kept`, also when the same client sent
+  both. Only the same request again from the same client gets one last reply for
+  both. For `archive-project` that means the same `revision` and `request` too.
+  If the list already showed the earlier one, it shows the newer one at once.
+  A window that had opened while the earlier one waited still counts as what an
+  app asks.
 - While Fulcrum is away Lever keeps waiting. A request that comes while Fulcrum
   does not answer waits for the windows it last told of. If Lever knows of none
   to wait for, the request is `refused`: silence and errors never mean that no

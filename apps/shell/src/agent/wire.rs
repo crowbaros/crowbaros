@@ -265,7 +265,7 @@ pub(super) fn agent_event_of_reply(reply: WireReply) -> Option<AgentEvent> {
             request,
         }),
         WireReply::ProjectUpdated { project, revision } => Some(AgentEvent::ProjectUpdated { project, revision }),
-        WireReply::Closing { .. } => None,
+        WireReply::Closing { .. } => Some(AgentEvent::StillWaits),
         WireReply::Kept { thread, request, .. } => Some(AgentEvent::Kept { thread, request }),
         WireReply::Archived {
             thread,

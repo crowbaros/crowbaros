@@ -776,7 +776,8 @@ pub enum Reply {
         request: Option<String>,
     },
     /// The thread, or the project, that waited for its windows to close is
-    /// kept as it was.
+    /// kept as it was. Also the last reply to a request that a different one
+    /// for the same thread has replaced.
     Kept {
         thread: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]

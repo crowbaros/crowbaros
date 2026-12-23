@@ -912,7 +912,7 @@ impl AgentController {
                     return false;
                 };
                 if end && closing.project.is_none() && self.state.thread() == Some(thread.as_str()) {
-                    self.state.begin_loading();
+                    self.state.begin_ending_windows();
                 } else {
                     self.state.clear_error();
                 }
