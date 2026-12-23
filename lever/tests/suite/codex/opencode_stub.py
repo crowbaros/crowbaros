@@ -12,6 +12,7 @@ model = "opencode/example-free"
 agent = "crowbar-review"
 sid = "ses_" + home.name
 case = (root / "case").read_text() if (root / "case").exists() else ""
+installed = (root / "version").read_text() if (root / "version").exists() else "2.4.5"
 rules = [{"action": "*", "resource": "*", "effect": "deny"},
          {"action": "read", "resource": "*", "effect": "allow"}]
 
@@ -123,10 +124,11 @@ def api(args):
 
 
 if "--version" in sys.argv:
-    print("2.4.5")
+    print(installed)
     sys.exit()
 
-review = os.getenv("OPENCODE_DISABLE_PROJECT_CONFIG") == "1"
+review = os.getenv("OPENCODE_CONFIG_PROJECT_DISABLE") == "1"
+assert os.getenv("OPENCODE_DISABLE_PROJECT_CONFIG") == os.getenv("OPENCODE_CONFIG_PROJECT_DISABLE")
 if review:
     assert os.getcwd() == "/tmp"
     assert "OPENCODE_CONFIG_DIR" not in os.environ and "EXTRA" not in os.environ
@@ -150,7 +152,7 @@ for line in sys.stdin:
     method = req.get("method")
     params = req.get("params", {})
     if method == "initialize":
-        version = "2.4.6" if review and case == "version" else "2.4.5"
+        version = "2.4.4" if review and case == "version" else installed
         result = {"protocolVersion": 1, "_meta": {"steering": {"supported": True}},
                   "agentInfo": {"name": "OpenCode", "version": version},
                   "agentCapabilities": {"sessionCapabilities": {"resume": {}, "delete": {}}}}

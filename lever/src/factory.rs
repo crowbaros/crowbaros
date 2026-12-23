@@ -286,8 +286,8 @@ pub(crate) fn review_block(
             "Antigravity reviews need the default config folder and sign-in. Clear the instance’s Config folder and environment.",
         ),
         HarnessKind::Antigravity => None,
-        HarnessKind::OpenCode if version != Some(opencode::review::VERSION) => {
-            too_old("Reviews need OpenCode 2.4.5, which Base includes.")
+        HarnessKind::OpenCode if parsed.is_none_or(|v| v < opencode::review::MIN_VERSION) => {
+            too_old("Reviews need OpenCode 2.4.5 or newer. Base includes one.")
         }
         HarnessKind::OpenCode if !instance.free_hosted_models => {
             settings("Turn on Free hosted Models to use OpenCode for reviews.")
@@ -567,10 +567,15 @@ mod tests {
         let mut instance = builtin_opencode();
         assert!(review_efforts(&instance, Some("2.4.5")).is_empty());
         instance.free_hosted_models = true;
-        for version in [None, Some("2.4.4"), Some("2.4.6")] {
+        for version in [None, Some("unknown"), Some("2.4.4")] {
             assert!(review_efforts(&instance, version).is_empty());
         }
-        assert!(review_efforts(&instance, Some("2.4.5")).contains(&"high"));
+        for version in ["2.4.5", "2.6.7", "3.0.0"] {
+            assert!(review_efforts(&instance, Some(version)).contains(&"high"));
+        }
+        let (major, minor, patch) = opencode::review::MIN_VERSION;
+        let (_, reason) = review_block(&instance, Some("1.0.0")).unwrap();
+        assert!(reason.contains(&format!("{major}.{minor}.{patch}")), "{reason}");
         instance.program = "opencode".into();
         instance.sensitive_env.push("PATH".into());
         assert!(review_efforts(&instance, Some("2.4.5")).is_empty());
