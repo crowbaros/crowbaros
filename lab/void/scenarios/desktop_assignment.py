@@ -57,6 +57,16 @@ def restricted(result, child, window):
             and all('error' not in reply for reply in replies[5:]))
 
 
+def open_task(session, stub, task):
+    """Opens a task from the parent, whose answer can be taller than the drawer."""
+    card = 'task:' + task
+    session.wait('the drawer shows the task or a way to it', lambda: (v := session.agent_view())
+                 and (stub.control(v, card) or stub.control(v, 'newest')))
+    if not stub.control(session.agent_view(), card):
+        stub.click_control('newest', click=session.click)
+    stub.click_control(card, click=session.click)
+
+
 def run(session):
     with side.scripted_codex(session) as stub:
         drafts.open_drawer(session)
@@ -69,7 +79,7 @@ def run(session):
                               model='fixture', effort='high', brief='Check 12 + 30 in Calculator.')
         session.check('Lever accepts a desktop task', receipt['reply'] == 'desktop-accepted')
         child = receipt['child']
-        stub.click_control('task:' + receipt['task'], click=session.click)
+        open_task(session, stub, receipt['task'])
         request = session.wait('the child asks to open Calculator', lambda: (v := session.agent_view())
                                and side.visible(v, child) and stub.waiting_request(v))
         session.check('the request names Calculator', 'com.crowbaros.Calc.desktop' in json.dumps(request))
@@ -96,7 +106,7 @@ def run(session):
             session.wait('the desktop unlocks', lambda: not session.snapshot()['locked'])
         drafts.open_drawer(session)
         if not side.visible(session.agent_view(), child):
-            stub.click_control('task:' + receipt['task'], click=session.click)
+            open_task(session, stub, receipt['task'])
         session.wait('the child opens', lambda: side.visible(session.agent_view(), child))
         session.key('ctrl', 'shift', 'w')
         session.wait('the child’s workspace opens', lambda: session.snapshot().get('visiting') == child)

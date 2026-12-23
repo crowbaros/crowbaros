@@ -524,6 +524,7 @@ impl Service {
         self.take_fulcrum_input_on_wake();
         effects.extend(self.process_waits());
         self.finish_thread_waits(&mut effects.replies);
+        self.cancel_expired_desktop_work();
         effects.broadcasts.extend(self.take_deferred_broadcasts());
         effects.broadcasts.extend(self.activity_changed());
         effects.replies.extend(self.drain_peer_replies());
