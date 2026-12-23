@@ -728,6 +728,10 @@ impl AgentSurface {
         let available = state.connected() && !busy && (!proj.making() || !state.mode_locked());
         let label = |text| project_label(text, p);
         let stop = state.can_stop().then(|| self.stop_control(state, true, p, cx));
+        let card_width = (column - 2. * style::GUTTER).min(520.);
+        let link_notice = matches!(proj.panel, ProjectPanel::ArchivedThread { .. })
+            .then(|| self.link_notice(card_width, p, cx))
+            .flatten();
         let field = |input, control, glyph| project_field(&self.frame, input, control, glyph, p, window, cx);
         let inspecting = matches!(proj.panel, ProjectPanel::Inspect(_));
         let title = match (step, &proj.panel) {
@@ -822,7 +826,6 @@ impl AgentSurface {
                         this.action(ThreadAction::CancelMakeProject, w, cx);
                     })),
             );
-        let card_width = (column - 2. * style::GUTTER).min(520.);
         let mut card = div()
             .id("agent-project")
             .role(Role::Dialog)
@@ -839,7 +842,9 @@ impl AgentSurface {
             .flex()
             .flex_col()
             .on_mouse_down_out(cx.listener(|this, _, w, cx| {
-                this.action(ThreadAction::CancelMakeProject, w, cx);
+                if !this.thread_menu_open() {
+                    this.action(ThreadAction::CancelMakeProject, w, cx);
+                }
             }))
             .child(bar);
 
@@ -876,6 +881,7 @@ impl AgentSurface {
                                 info.child(tracked(&self.frame, "archived-transcript".into(), false))
                             }),
                     );
+                    card = card.children(link_notice);
                 }
                 if let ProjectPanel::Inspect(id) = &proj.panel {
                     if let Some(project) = proj.recoverable(id) {

@@ -200,7 +200,7 @@ When `gio launch` fails, the refusal carries the bounded line
 ## Open a web link
 
 The shell socket accepts `open_url` with a single `url` for a sign-in
-or token page. The shell and launcher both check for an HTTP or HTTPS
+or token page, or a link the person opens in an answer. The shell and launcher both check for an HTTP or HTTPS
 link with a host and no credentials or control characters. The launcher
 passes the whole URL as one argument to `gio open --` in the person's
 desktop environment. The default browser opens it outside the Agent's

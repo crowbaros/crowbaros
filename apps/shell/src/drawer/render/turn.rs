@@ -279,70 +279,36 @@ pub(super) struct TurnView<'a> {
     pub(super) shimmer_phase: Option<f32>,
 }
 
+fn live_rows(room: usize, shown: usize, p: Palette) -> Div {
+    const GAP: f32 = 4.;
+    const TOP: f32 = 6.;
+    let rows = room as f32;
+    let row = p.interface.line(18.) + px(6.);
+    div()
+        .w_full()
+        .min_h(row * rows + px(GAP * (rows - 1.).max(0.) + TOP + 1.))
+        .pt(px(TOP))
+        .border_t_1()
+        .border_color(if shown == 0 {
+            transparent_black()
+        } else {
+            rgb(style::mix(p.canvas, p.line, 0.22)).into()
+        })
+        .flex()
+        .flex_col()
+        .gap(px(GAP))
+}
+
 struct LiveProgress<'a> {
     footer: agent::LiveFooter<'a>,
     other_commands: Option<(&'a str, &'a [agent::WorkEntry<'a>])>,
     replying: bool,
-}
-
-fn defer_command_row(
-    thread: &str,
-    turn: &agent::Turn,
-    pending: Option<&agent::Act>,
-    window: &mut Window,
-    cx: &mut App,
-) -> bool {
-    if turn.mode.as_deref() != Some("ask-first") {
-        return false;
-    }
-    let count = turn.acts.len();
-    let seen = window.use_keyed_state(format!("seen-acts:{thread}:{}", turn.turn), cx, |_, _| {
-        std::cell::Cell::new(count)
-    });
-    let added = seen.read(cx).replace(count) < count;
-    let Some(act) = pending else {
-        return false;
-    };
-    if turn.has_waiting_ask()
-        || turn.approval_label(act).is_some()
-        || act.next_detail_offset().is_some()
-        || act
-            .detail
-            .as_deref()
-            .is_some_and(|s| !s.trim().is_empty() && s.trim() != act.title.trim())
-        || turn.acts.last().is_none_or(|last| last.id != act.id)
-    {
-        return false;
-    }
-    let first = turn
-        .acts
-        .iter()
-        .rev()
-        .take_while(|a| turn.preparing_command(a))
-        .last()
-        .unwrap_or(act);
-    let key = format!("command-preview:{thread}:{}:{}", turn.turn, first.id);
-    let deferred = window.use_keyed_state(key, cx, |_, cx| {
-        if added {
-            cx.spawn(async move |deferred, cx| {
-                cx.background_executor()
-                    .timer(std::time::Duration::from_millis(120))
-                    .await;
-                let _ = deferred.update(cx, |deferred, cx| {
-                    *deferred = false;
-                    cx.notify();
-                });
-            })
-            .detach();
-        }
-        added
-    });
-    *deferred.read(cx)
+    room: usize,
 }
 
 impl LiveProgress<'_> {
-    fn has_rows(&self) -> bool {
-        self.footer.has_rows() || self.other_commands.is_some()
+    fn rows(&self) -> usize {
+        self.footer.rows() + usize::from(self.other_commands.is_some())
     }
 }
 
@@ -1032,7 +998,8 @@ impl AgentSurface {
         let stopping = controller.state.stopping(&controller.stopping);
         let asks = turn.has_waiting_ask();
         let sending = turn.sending_answer();
-        let has_rows = progress.has_rows();
+        let shown = progress.rows();
+        let room = progress.room;
         let footer = &progress.footer;
         let open = !controller.collapsed_live_footers.contains(&turn.turn);
         let elapsed = turn.elapsed(now).filter(|s| *s > 0);
@@ -1046,7 +1013,7 @@ impl AgentSurface {
             ("Sending decision…".into(), p.muted)
         } else {
             let phase = if progress.replying
-                && !has_rows
+                && shown == 0
                 && footer.waiting_commands.is_empty()
                 && turn.tasks.is_empty()
                 && turn.subagents.is_empty()
@@ -1079,7 +1046,7 @@ impl AgentSurface {
             .turn_status(header_label.clone(), header_color, asks, p)
             .id(SharedString::from(control.clone()))
             .aria_label(header_label);
-        if has_rows {
+        if room > 0 {
             let action = ThreadAction::ToggleLiveFooter(turn.turn);
             header = header
                 .role(Role::Button)
@@ -1101,15 +1068,8 @@ impl AgentSurface {
             .flex_col()
             .gap(px(6.))
             .child(self.progress_row(header, turn, view, window, cx));
-        if open && has_rows {
-            let mut rows = div()
-                .w_full()
-                .pt(px(6.))
-                .border_t_1()
-                .border_color(rgb(style::mix(p.canvas, p.line, 0.22)))
-                .flex()
-                .flex_col()
-                .gap(px(4.));
+        if open && room > 0 {
+            let mut rows = live_rows(room, shown, p);
             if let Some(comp) = footer.compaction {
                 rows = rows.child(live_compaction_row(
                     &self.frame,
@@ -1957,7 +1917,10 @@ impl AgentSurface {
             turn_col = turn_col.child(lines);
         }
 
-        let live_footer = working.then(|| turn.live_footer()).flatten();
+        let live_footer = {
+            let rows = self.live_rows().borrow();
+            turn.live_footer_without(|act| rows.holds(turn, act) && !controller.expanded_acts.contains(&act.id))
+        };
         let ask = live_footer
             .as_ref()
             .and_then(|_| self.expanded_turn_ask(controller, turn));
@@ -2284,22 +2247,19 @@ impl AgentSurface {
             turn_col = turn_col.child(self.failed_turn(controller, turn, err, view, window, cx));
         }
         if let Some(mut footer) = live_footer {
-            let defer = defer_command_row(
-                controller.state.thread().unwrap_or_default(),
-                turn,
-                pending.filter(|_| other_commands.is_none()),
-                window,
-                cx,
-            );
             footer.act = footer
                 .act
-                .filter(|act| !defer && requested.is_none_or(|shown| shown.id != act.id));
-            let progress = LiveProgress {
+                .filter(|act| requested.is_none_or(|shown| shown.id != act.id));
+            let mut progress = LiveProgress {
+                replying: has_trailing_answer && footer.held.is_empty(),
                 footer,
                 other_commands,
-                replying: has_trailing_answer && !defer,
+                room: 0,
             };
-            if ask.is_none() || progress.has_rows() {
+            let shown = progress.rows();
+            let room = self.live_rows().borrow_mut().room(turn, shown, progress.replying);
+            progress.room = room;
+            if ask.is_none() || shown > 0 {
                 turn_col = turn_col.child(self.live_active_turn_footer(controller, turn, progress, view, window, cx));
             } else if self.reachable
                 && !short
@@ -2313,7 +2273,16 @@ impl AgentSurface {
                     .id(("waiting-for-permission", turn.turn))
                     .role(Role::Status)
                     .aria_label(label);
-                turn_col = turn_col.child(self.progress_row(status, turn, view, window, cx));
+                let open = !controller.collapsed_live_footers.contains(&turn.turn);
+                turn_col = turn_col.child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.))
+                        .child(self.progress_row(status, turn, view, window, cx))
+                        .children((open && room > 0).then(|| live_rows(room, 0, p))),
+                );
             }
         }
         for queued in &turn.queued {
