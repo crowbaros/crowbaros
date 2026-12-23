@@ -57,9 +57,10 @@ pub(crate) fn parse_search(value: &Value) -> Result<NoteSearch, &'static str> {
             cursor: None,
         });
     }
-    NoteSearch::deserialize(value).map_err(
-        |_| "Give find_notes a search, a kind (decision, fact, question or reference) or a cursor, or nothing.",
-    )
+    NoteSearch::deserialize(value)
+        .ok()
+        .filter(|query| query.search.as_ref().is_none_or(|words| words.len() <= MAX_NOTE_SEARCH_BYTES))
+        .ok_or("Give find_notes a search of up to 256 bytes, a kind (decision, fact, question or reference) or a cursor, or nothing.")
 }
 
 pub(crate) fn parse_suggestion(value: &Value) -> Result<NoteDraft, &'static str> {
@@ -100,6 +101,7 @@ mod tests {
         }
         assert!(parse_search(&json!({"kind":"rule"})).is_err());
         assert!(parse_search(&json!({"project":"p-1"})).is_err());
+        assert!(parse_search(&json!({"search":"x".repeat(MAX_NOTE_SEARCH_BYTES + 1)})).is_err());
         assert!(parse_search(&json!(null)).is_ok());
     }
 }
