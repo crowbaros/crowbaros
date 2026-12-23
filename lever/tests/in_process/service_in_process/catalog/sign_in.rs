@@ -175,7 +175,7 @@ impl Rig {
         let cwd = self.dir.0.to_str().unwrap().to_owned();
         let targets = self.ask(&json!({
             "op": "review-targets", "cwd": cwd, "instance": ID,
-            "parent_instance": ID, "parent_mode": "full-access",
+            "parent_instance": "main", "parent_mode": "full-access",
         }));
         targets["targets"][0]["status"].clone()
     }
@@ -195,7 +195,7 @@ impl Rig {
         }
     }
 
-    fn main_thread(&mut self) -> String {
+    fn add_main(&mut self) {
         let main = self.dir.0.join("main");
         std::fs::write(&main, "#!/bin/sh\necho 2.4.1\n").unwrap();
         std::fs::set_permissions(&main, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -203,6 +203,10 @@ impl Rig {
         let added = self.ask(&json!({"op": "add-instance", "instance": instance}));
         assert_eq!(added["reply"], "instance", "{added}");
         self.settled();
+    }
+
+    fn main_thread(&mut self) -> String {
+        self.add_main();
         let sent = self.ask(&json!({
             "op": "send", "instance": "main", "text": "Hello", "cwd": self.dir.0, "mode": "full-access",
         }));
@@ -292,6 +296,7 @@ fn antigravity_shows_the_sign_in_the_cli_reports_at_each_check() {
 fn a_sign_in_check_without_an_answer_leaves_antigravity_threads_and_delegation_working() {
     let mut rig = Rig::new(SIGNED_IN, |_, _| {});
     rig.load_models();
+    rig.add_main();
     assert_eq!(rig.delegation(), "available");
     for answer in [NO_KEYRING, OLDER_CLI, KILLED, HANGS] {
         rig.answer(answer);
@@ -318,7 +323,8 @@ fn a_secret_that_cannot_be_read_leaves_antigravity_unasked_and_working() {
     });
     rig.keyring.seed(ID, "GEMINI_API_KEY", "example");
     for failure in [KeyringError::Failed, KeyringError::Locked] {
-        assert_eq!(rig.check()["state"], "not-signed-in");
+        rig.check();
+        assert_eq!(rig.settled()["state"], "not-signed-in");
         let asked = rig.times_asked();
         rig.keyring.fail_next(failure("the keyring did not answer".into()));
         let shown = rig.check();
@@ -360,7 +366,8 @@ fn an_antigravity_folder_the_cli_did_not_check_is_never_reported_signed_out() {
     let mut rig = own_folder(SIGNED_OUT);
     rig.load_models();
     assert_eq!(rig.check()["state"], "ready");
-    assert_ne!(rig.delegation(), "not-signed-in");
+    rig.add_main();
+    assert_eq!(rig.delegation(), "unverified");
     rig.starts_a_thread();
 }
 
