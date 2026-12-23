@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: MIT
 use super::{
     new_thread_before_inventory,
-    projects::{control_bounds, deliver},
+    projects::{control_bounds, deliver, request_source, waiting_threads},
     text_size,
 };
-use crate::agent::{AgentEvent, AgentIntent, DraftIntake, ThreadAction, slash::Run, wire::parse_agent_event};
-use crate::drawer::{AgentSurface, style};
+use crate::agent::{
+    AgentEvent, AgentIntent, DraftIntake, ThreadAction, VisualShareTarget, slash::Run, wire::parse_agent_event,
+};
+use crate::compositor::{Client, ShareAllowance, ShareKind, Snapshot, Workspace};
+use crate::drawer::{AgentSurface, render::controls::control_id, style};
 use gpui::{Bounds, Entity, Focusable, Modifiers, Pixels, TestAppContext, VisualTestContext, point, px, size};
 use serde_json::json;
 use std::num::NonZeroU16;
@@ -351,25 +354,26 @@ fn the_picker_opens_and_stays_over_the_control_that_opened_it(cx: &mut TestAppCo
     }
 }
 
+fn assert_presses_keep_the_selection(view: &Entity<AgentSurface>, win: &mut VisualTestContext, ids: &[&str]) {
+    for id in ids {
+        let control = control_bounds(view, win, id).unwrap_or_else(|| panic!("missing {id}"));
+        assert!(message_box(win).contains(&control.center()), "{id}");
+        view.update(win, |v, cx| {
+            v.input.update(cx, |input, cx| input.restore_selection((0, 5), cx));
+        });
+        win.simulate_click(control.center(), Modifiers::default());
+        win.run_until_parked();
+        win.update(|w, cx| {
+            let input = view.read(cx).input.read(cx);
+            assert_eq!(input.selection(), (0, 5), "{id}");
+            assert!(input.focus_handle(cx).is_focused(w), "{id}");
+        });
+    }
+}
+
 #[gpui::test]
 fn a_press_on_a_control_that_is_off_leaves_the_caret_alone(cx: &mut TestAppContext) {
     let (view, win) = drawer(cx, DEFAULT_TEXT);
-    let expect = |view: &Entity<AgentSurface>, win: &mut VisualTestContext, ids: &[&str]| {
-        for id in ids {
-            let control = control_bounds(view, win, id).unwrap_or_else(|| panic!("missing {id}"));
-            assert!(message_box(win).contains(&control.center()), "{id}");
-            view.update(win, |v, cx| {
-                v.input.update(cx, |input, cx| input.restore_selection((0, 5), cx));
-            });
-            win.simulate_click(control.center(), Modifiers::default());
-            win.run_until_parked();
-            win.update(|w, cx| {
-                let input = view.read(cx).input.read(cx);
-                assert_eq!(input.selection(), (0, 5), "{id}");
-                assert!(input.focus_handle(cx).is_focused(w), "{id}");
-            });
-        }
-    };
     send(&view, win, |v, cx| {
         v.input.update(cx, |input, cx| input.set_text("first\nlast", cx));
     });
@@ -383,17 +387,42 @@ fn a_press_on_a_control_that_is_off_leaves_the_caret_alone(cx: &mut TestAppConte
         intake
     });
     win.run_until_parked();
-    expect(&view, win, &["send", "reference-files"]);
+    assert_presses_keep_the_selection(&view, win, &["send", "reference-files"]);
     drop(intake);
     send(&view, win, |v, cx| {
         v.model
             .update(cx, |m, _| m.agent.handle_event(AgentEvent::Disconnected));
     });
-    expect(
+    assert_presses_keep_the_selection(
         &view,
         win,
         &["send", "picker", "mode", "share-clipboard", "share-window", "share-use"],
     );
+}
+
+#[gpui::test]
+fn a_press_on_a_share_that_opens_nothing_leaves_the_caret_alone(cx: &mut TestAppContext) {
+    let (view, win) = drawer(cx, DEFAULT_TEXT);
+    open_fork(&view, win);
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    send(&view, win, |v, cx| {
+        v.input.update(cx, |input, cx| input.set_text("first\nlast", cx));
+    });
+    let intent = view.read_with(win, |v, cx| {
+        let thread = v.model.read(cx).agent.state().thread().unwrap().to_owned();
+        AgentIntent::SharesChanged(vec![ShareAllowance {
+            thread,
+            kind: ShareKind::DesktopSound.as_str().into(),
+            target: None,
+            turn_only: false,
+        }])
+    });
+    send(&view, win, |v, cx| {
+        v.model.update(cx, |m, _| {
+            m.agent.handle_intent(intent);
+        });
+    });
+    assert_presses_keep_the_selection(&view, win, &["share-sound-active"]);
 }
 
 #[gpui::test]
@@ -436,6 +465,211 @@ fn a_subagent_and_its_thread_keep_their_own_edges_side_by_side_and_alone(cx: &mu
             );
         } else {
             near(&format!("back at {width}"), close.left() + px(8.), words.left());
+        }
+    }
+}
+
+fn share_windows(view: &Entity<AgentSurface>, win: &mut VisualTestContext) {
+    let window = |id: &str, workspace| Client {
+        address: id.into(),
+        class: "com.crowbaros.Editor".into(),
+        title: format!("Notes {id}"),
+        workspace: Workspace { id: workspace },
+        ..Default::default()
+    };
+    let clients = [("0x1", 1), ("0x2", 1), ("0x3", 1), ("0x4", 2), ("0x5", 2)].map(|(id, at)| window(id, at));
+    send(view, win, |v, cx| {
+        v.model.update(cx, |m, _| {
+            m.agent.handle_intent(AgentIntent::DesktopSnapshot {
+                snapshot: Snapshot {
+                    connected: true,
+                    workspace: 1,
+                    active: clients[0].clone(),
+                    clients: clients.to_vec(),
+                    ..Default::default()
+                },
+                displays: vec!["Virtual-1".into()],
+            })
+        });
+    });
+}
+
+fn toggle(view: &Entity<AgentSurface>, win: &mut VisualTestContext, menu: &ThreadAction) {
+    win.update(|w, cx| view.update(cx, |v, cx| v.action(menu.clone(), w, cx)));
+    win.run_until_parked();
+    win.update(gpui::Window::simulate_next_frame);
+    win.run_until_parked();
+}
+
+#[gpui::test]
+fn an_open_share_menu_gives_way_to_the_message_box_and_shows_the_focused_row(cx: &mut TestAppContext) {
+    let targets = ["0x1", "0x2", "0x3"]
+        .map(|id| VisualShareTarget::Window(id.into()))
+        .into_iter()
+        .chain([VisualShareTarget::Display("Virtual-1".into())]);
+    let rows: Vec<_> = targets
+        .map(|t| control_id(&ThreadAction::SelectVisualTarget(t)))
+        .collect();
+    for text in [DEFAULT_TEXT, 20] {
+        let (view, win) = drawer(cx, text);
+        share_windows(&view, win);
+        for menu in [
+            ThreadAction::ToggleVisualShareMenu,
+            ThreadAction::ToggleUseShareMenu,
+            ThreadAction::ToggleShareMenu,
+        ] {
+            for width in [640., 1890.] {
+                for height in (560u16..=760).step_by(20) {
+                    let at = format!("{menu:?} with {text} px text at {width} by {height}");
+                    resize(win, width, height.into());
+                    toggle(&view, win, &menu);
+                    let field = message_box(win);
+                    let send = control_bounds(&view, win, "send").unwrap();
+                    let list = view.read_with(win, |v, _| v.share_menu_scroll.bounds());
+                    assert!(field.bottom() <= px(height.into()), "{at}: {field:?}");
+                    assert!(
+                        field.contains(&send.center()) && send.bottom() <= field.bottom(),
+                        "{at}: {send:?}"
+                    );
+                    if menu != ThreadAction::ToggleShareMenu {
+                        for row in rows.iter().chain(rows.first()) {
+                            let row = control_bounds(&view, win, row).unwrap();
+                            assert!(list.size.height >= 2. * row.size.height, "{at}: {row:?} in {list:?}");
+                            assert!(
+                                row.top() >= list.top() - px(1.) && row.bottom() <= list.bottom() + px(1.),
+                                "{at}: {row:?} in {list:?}"
+                            );
+                            win.simulate_keystrokes("down");
+                            win.run_until_parked();
+                        }
+                    }
+                    toggle(&view, win, &menu);
+                }
+            }
+        }
+    }
+}
+
+#[gpui::test]
+fn a_share_menu_keeps_the_right_edge_and_its_width_with_larger_text(cx: &mut TestAppContext) {
+    for text in [DEFAULT_TEXT, 20] {
+        let (view, win) = drawer(cx, text);
+        share_windows(&view, win);
+        let p = view.read_with(win, AgentSurface::palette);
+        for menu in [
+            ThreadAction::ToggleVisualShareMenu,
+            ThreadAction::ToggleUseShareMenu,
+            ThreadAction::ToggleShareMenu,
+        ] {
+            for width in [640., 1890.] {
+                resize(win, width, HEIGHT);
+                toggle(&view, win, &menu);
+                let panel = win.debug_bounds("share-menu").unwrap();
+                let field = message_box(win);
+                near("right", panel.right(), field.right());
+                near("width", panel.size.width, p.grow(style::CARD_MAX).min(field.size.width));
+                toggle(&view, win, &menu);
+            }
+        }
+    }
+}
+
+#[gpui::test]
+fn a_long_draft_scrolls_to_keep_the_caret_in_view(cx: &mut TestAppContext) {
+    let (view, win) = drawer(cx, DEFAULT_TEXT);
+    for (width, height) in [(1890., HEIGHT), (360., 800.), (1890., 560.)] {
+        resize(win, width, height);
+        send(&view, win, |v, cx| {
+            v.input
+                .update(cx, |input, cx| input.set_text(vec!["words"; 40].join("\n"), cx));
+        });
+        let field = message_box(win);
+        for (key, times) in [("up", 40), ("down", 40), ("up", 5), ("up", 30), ("down", 9)] {
+            for _ in 0..times {
+                win.simulate_keystrokes(key);
+            }
+            win.run_until_parked();
+            let (caret, text) = view.read_with(win, |v, cx| v.input.read(cx).caret_and_text());
+            let at = format!("{times} times {key} at {width} by {height}: {caret:?} in {text:?} in {field:?}");
+            assert!(
+                caret.top() >= text.top() - px(1.) && caret.bottom() <= text.bottom() + px(1.),
+                "{at}"
+            );
+            assert!(text.top() >= field.top() && text.bottom() <= field.bottom(), "{at}");
+            assert!(field.bottom() <= px(height), "{at}");
+        }
+    }
+}
+
+#[gpui::test]
+fn a_back_button_reaches_past_the_edge_wherever_it_shows(cx: &mut TestAppContext) {
+    let (view, win) = drawer(cx, DEFAULT_TEXT);
+    let past = |what: &str, view: &Entity<AgentSurface>, win: &mut VisualTestContext, control: &str| {
+        let area = area(view, win);
+        let back = control_bounds(view, win, control).unwrap_or_else(|| panic!("{what}: no {control}"));
+        let inset = px(style::column_inset(area.size.width.into()));
+        near(what, back.left() + px(8.), area.left() + inset);
+    };
+    win.simulate_keystrokes("ctrl-l");
+    for width in [360., 640., 759.] {
+        resize(win, width, HEIGHT);
+        assert!(view.read_with(win, |v, cx| v.model.read(cx).agent.state().list_view()));
+        past(&format!("list at {width}"), &view, win, "list-back");
+    }
+    resize(win, 1890., HEIGHT);
+    let back = control_bounds(&view, win, "list-back").unwrap();
+    near("beside a thread", back.left() + px(8.), px(style::GUTTER));
+    win.simulate_keystrokes("alt-left");
+    open_fork(&view, win);
+    deliver(&view, win, waiting_threads(false, true));
+    win.simulate_keystrokes("ctrl-shift-l");
+    deliver(&view, win, request_source("second"));
+    for width in [360., 640., 760., 1890.] {
+        resize(win, width, HEIGHT);
+        past(&format!("visit at {width}"), &view, win, "request-back");
+    }
+}
+
+#[gpui::test]
+fn a_thread_beside_its_review_keeps_its_header_buttons_on_its_own_edges(cx: &mut TestAppContext) {
+    cx.update(crate::ui::bind_keys);
+    let model = super::open_review(cx);
+    let (view, win) = cx.add_window_view(|_, cx| AgentSurface::new(model, "Virtual-1".into(), 0., 1890., false, cx));
+    for width in [760., 900., 1000.] {
+        resize(win, width, HEIGHT);
+        let pane = view.read_with(win, |v, _| v.scroll.beside.width());
+        let inset = px(style::column_inset(pane.into()));
+        let back = control_bounds(&view, win, "threads").unwrap();
+        near(&format!("back at {width}"), back.left() + px(8.), inset);
+        let new = control_bounds(&view, win, "new-thread").unwrap();
+        near(&format!("new thread at {width}"), new.right() - px(8.), pane - inset);
+    }
+}
+
+#[gpui::test]
+fn a_subagents_request_and_its_question_leave_the_same_room_below(cx: &mut TestAppContext) {
+    let (view, win) = drawer(cx, DEFAULT_TEXT);
+    open_fork(&view, win);
+    for (width, height) in [(700., HEIGHT), (640., 640.), (360., HEIGHT)] {
+        resize(win, width, height);
+        let below = style::message_room(width, px(height), view.read_with(win, AgentSurface::palette)).below;
+        for (kind, card) in [("permission", "subagent-request"), ("question", "composer-surround")] {
+            deliver(
+                &view,
+                win,
+                json!({"reply":"resumed","thread":"child","title":"Monday","cwd":"/work","working":true,"turns":[
+                    {"turn":1,"state":"working","message":"Tidy up",
+                        "subagents":[{"subagent":"helper","title":"Tidy the notes","state":"working"}],
+                        "requests":[{"request":kind,"subagent":"helper","kind":kind,"title":"Which notes?",
+                            "state":"waiting","answers":[{"answer":"reply","name":"Answer"}],
+                            "questions":[{"id":"q","prompt":"Which notes?"}]}]}
+                ]}),
+            );
+            if view.read_with(win, |v, _| v.frame.borrow().subagent_area.is_none()) {
+                super::click_drawer_control(&view, win, "subagent:helper");
+            }
+            let card = win.debug_bounds(card).unwrap_or_else(|| panic!("no {kind} at {width}"));
+            near(&format!("{kind} at {width}"), px(height) - card.bottom(), below);
         }
     }
 }

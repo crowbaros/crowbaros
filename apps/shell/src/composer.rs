@@ -1456,6 +1456,17 @@ mod tests {
     use crowbar_ui::TextBuffer;
     use crowbar_ui::spelling::Editing as ContextMenuItems;
     use crowbar_ui::text_input::ime;
+    use gpui::{Bounds, Pixels, point, px, size};
+
+    impl super::Composer {
+        pub(crate) fn caret_and_text(&self) -> (Bounds<Pixels>, Bounds<Pixels>) {
+            let text = self.laid.bounds.unwrap();
+            let (row, x) = self.laid.place(self.state.cursor_offset()).unwrap();
+            let line = super::line_height(self.palette);
+            let top = line * row as f32 - self.scroll_y;
+            (Bounds::new(text.origin + point(x, top), size(px(1.), line)), text)
+        }
+    }
 
     #[test]
     fn the_field_fits_as_many_complete_lines_as_the_space_allows() {

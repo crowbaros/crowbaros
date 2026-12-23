@@ -197,6 +197,7 @@ impl AgentSurface {
                     .flex()
                     .items_center()
                     .gap(px(5.))
+                    .when(open_action.is_none(), style::keep_focus)
                     .when(open_action.is_some(), |d| {
                         d.tab_index(0)
                             .role(Role::Button)
@@ -1079,6 +1080,7 @@ impl AgentSurface {
 
         let mut panel = div()
             .w_full()
+            .min_h_0()
             .p(px(6.))
             .rounded(px(style::RADIUS_L))
             .bg(rgb(p.elevated()))
@@ -1770,7 +1772,20 @@ impl AgentSurface {
             ]
         };
 
-        panel = panel.child(scroll_rows);
+        panel = panel.child(
+            div()
+                .relative()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .child(scroll_rows)
+                .child(controls::overflow(
+                    self.share_menu_scroll.clone(),
+                    p.elevated(),
+                    p,
+                    false,
+                )),
+        );
         panel.child(Self::share_menu_footer(footer_hints, p))
     }
 

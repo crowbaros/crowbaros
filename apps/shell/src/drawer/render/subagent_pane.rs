@@ -46,6 +46,7 @@ impl AgentSurface {
         } = pane;
         let column = style::column_width(width);
         let inset = style::column_inset(width);
+        let room = style::message_room(width, window.viewport_size().height, p);
         let waits_on_person = turn.requests.iter().any(|r| {
             r.subagent.as_deref() == Some(sub.id.as_str())
                 && matches!(
@@ -365,7 +366,7 @@ impl AgentSurface {
                         chrome::ComposerView {
                             layout: chrome::ComposerLayout::Full,
                             column,
-                            room: style::message_room(width, window.viewport_size().height, p),
+                            room,
                             focused: composer_focused,
                             waiting: None,
                             palette: p,
@@ -381,9 +382,12 @@ impl AgentSurface {
                             .when_else(
                                 tiny_request,
                                 |area| area.flex().flex_col().min_h_0().px(px(4.)).pb(px(1.)),
-                                |area| area.flex_none().px(px(style::GUTTER)).pb(px(12.)),
+                                |area| area.flex_none().px(px(style::GUTTER)).pb(room.below),
                             )
-                            .child(self.pending_ask_panel(controller, ask, p, window, cx)),
+                            .child(
+                                self.pending_ask_panel(controller, ask, p, window, cx)
+                                    .debug_selector(|| "subagent-request".into()),
+                            ),
                     )
                 }
             })

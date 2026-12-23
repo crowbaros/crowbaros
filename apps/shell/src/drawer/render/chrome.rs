@@ -609,6 +609,7 @@ impl AgentSurface {
             .focus(style::button_focus(p))
             .relative()
             .flex_none()
+            .ml(px(-8.))
             .h(if show_label {
                 p.grow(style::CONTROL)
             } else {
@@ -791,9 +792,9 @@ impl AgentSurface {
         let mut bar = div()
             .flex_none()
             .h(header_height(window, p))
-            .pl(px(if titled && !beside && !split { inset - 8. } else { inset }))
+            .pl(px(inset))
             .pr(px(inset - 8.))
-            .when(narrow_thread, |bar| bar.px(px(4.)))
+            .when(narrow_thread, |bar| bar.pl(px(12.)).pr(px(4.)))
             .flex()
             .items_center()
             .gap(px(if available < 304. { 0. } else { 4. }))
@@ -2756,7 +2757,7 @@ impl AgentSurface {
             self.picker_open || controller.share_menu.is_some(),
             controller.menu.as_ref(),
         );
-        let list_open = self.picker_open || menu.is_some();
+        let list_open = self.picker_open || controller.share_menu.is_some() || menu.is_some();
         let area = div()
             .when_else(
                 list_open || tight,
@@ -2770,6 +2771,7 @@ impl AgentSurface {
             .when(single_line || answering, |area| area.py(px(1.)));
         let roomy = question.is_none() && !inline_actions && ask.is_none_or(|a| a.collapsed);
         let menu_width = |menu: Div| menu.max_w(p.grow(style::CARD_MAX));
+        let share_menu = |menu| menu_width(menu).self_end().debug_selector(|| "share-menu".into());
         area.child(
             div()
                 .min_h_0()
@@ -2789,15 +2791,15 @@ impl AgentSurface {
                 })
                 .when(
                     controller.share_menu == Some(ShareMenuKind::Clipboard) && !self.picker_open,
-                    |d| d.child(menu_width(self.share_menu_panel(controller, p, cx)).self_end()),
+                    |d| d.child(share_menu(self.share_menu_panel(controller, p, cx))),
                 )
                 .when(
                     controller.share_menu == Some(ShareMenuKind::Visual) && !self.picker_open,
-                    |d| d.child(menu_width(self.visual_share_menu_panel(controller, false, p, cx)).self_end()),
+                    |d| d.child(share_menu(self.visual_share_menu_panel(controller, false, p, cx))),
                 )
                 .when(
                     controller.share_menu == Some(ShareMenuKind::Use) && !self.picker_open,
-                    |d| d.child(menu_width(self.visual_share_menu_panel(controller, true, p, cx)).self_end()),
+                    |d| d.child(share_menu(self.visual_share_menu_panel(controller, true, p, cx))),
                 )
                 .when_some(
                     waiting
