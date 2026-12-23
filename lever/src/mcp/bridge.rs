@@ -50,8 +50,10 @@ impl Operation {
     fn response(self, id: &Value, result: Result<Reply, String>) -> Value {
         if let Self::List = self {
             let tools = match result {
-                Ok(Reply::McpTools { tools, complete: false }) => return list_response(id, &tools),
-                Ok(Reply::McpTools { tools, complete: true }) => tools,
+                Ok(Reply::McpTools { tools, complete: true }) => {
+                    return serde_json::json!({"jsonrpc":"2.0","id":id,"result":{"tools":tools}});
+                }
+                Ok(Reply::McpTools { tools, complete: false }) => tools,
                 Ok(_) => {
                     eprintln!("crowbar-mcp: unexpected reply while listing OS actions");
                     Vec::new()
@@ -61,7 +63,7 @@ impl Operation {
                     Vec::new()
                 }
             };
-            return serde_json::json!({"jsonrpc":"2.0","id":id,"result":{"tools":tools}});
+            return list_response(id, &tools);
         }
         let outcome = match result {
             Ok(Reply::McpResult { ok, text, image }) => ToolCallOutcome { ok, text, image },

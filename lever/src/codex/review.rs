@@ -272,6 +272,47 @@ mod tests {
     }
 
     #[test]
+    fn each_kind_of_child_accepts_only_its_own_tools() {
+        let named = |names: Vec<String>| -> Value {
+            names
+                .into_iter()
+                .map(|name| (name.clone(), json!({"name":name})))
+                .collect::<serde_json::Map<_, _>>()
+                .into()
+        };
+        let desktop_tools = mcp::desktop::definitions(json!({"name":mcp::desktop::start_tool()}));
+        let sets = [
+            named(vec![]),
+            named(mcp::DISCUSSION_TOOLS.iter().map(ToString::to_string).collect()),
+            named(
+                desktop_tools
+                    .iter()
+                    .map(|tool| tool["name"].as_str().unwrap().to_owned())
+                    .collect(),
+            ),
+        ];
+        let children = [
+            Review::new(session()),
+            Review::new(ReviewSession {
+                collaborate: true,
+                ..session()
+            }),
+            Review::desktop(session()),
+        ];
+        for (kind, child) in children.iter().enumerate() {
+            for (set, tools) in sets.iter().enumerate() {
+                let status = json!({"nextCursor":null,"data":[{"name":mcp::MCP_SERVER_NAME,
+                    "runtimeStatus":"connected","tools":tools,"resources":[],"resourceTemplates":[]}]});
+                assert_eq!(
+                    child.check_tools(&status).is_ok(),
+                    kind != 0 && kind == set,
+                    "{kind} {set}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn a_collaborator_refuses_a_config_that_already_names_the_message_server() {
         let mut config = json!({"agents":{"enabled":false},"web_search":"disabled","plugins":{},
             "features":{},"mcp_servers":{"example":{"enabled":true}}});

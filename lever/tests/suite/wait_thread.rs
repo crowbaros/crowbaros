@@ -117,13 +117,17 @@ fn wait_thread_bridge_keeps_reading_cancellation_and_closes_pending_sockets_on_e
     let mut cancelled = accept_call(&listener);
     let mut other = accept_call(&listener);
     let list = json!({"jsonrpc":"2.0","id":7,"method":"tools/list"});
+    let accept_list = || {
+        readable(&listener);
+        let (mut listing, _) = listener.accept().unwrap();
+        listing.set_read_timeout(Some(LIMIT)).unwrap();
+        frames::state_version(&mut listing, VERSION_1, DEFAULT_MAX_FRAME).unwrap();
+        let request: Value = frames::read_frame(&mut listing, DEFAULT_MAX_FRAME).unwrap();
+        assert_eq!(request["op"], "mcp-list-tools");
+        listing
+    };
     writeln!(input, "{list}").unwrap();
-    readable(&listener);
-    let (mut listing, _) = listener.accept().unwrap();
-    listing.set_read_timeout(Some(LIMIT)).unwrap();
-    frames::state_version(&mut listing, VERSION_1, DEFAULT_MAX_FRAME).unwrap();
-    let request: Value = frames::read_frame(&mut listing, DEFAULT_MAX_FRAME).unwrap();
-    assert_eq!(request["op"], "mcp-list-tools");
+    let mut listing = accept_list();
     writeln!(input, "{cancel}\n{ping}").unwrap();
     assert_eq!(cancelled.read(&mut [0]).unwrap(), 0);
     assert_eq!(read(), json!({"jsonrpc":"2.0","id":2,"result":{}}));
@@ -140,6 +144,21 @@ fn wait_thread_bridge_keeps_reading_cancellation_and_closes_pending_sockets_on_e
     let names = tools["result"]["tools"].as_array().unwrap();
     assert!(names.iter().any(|tool| tool["name"] == "example"));
     assert!(names.iter().any(|tool| tool["name"] == "wait_thread"));
+    writeln!(input, "{list}").unwrap();
+    drop(accept_list());
+    let tools = read();
+    let names = tools["result"]["tools"].as_array().unwrap();
+    assert!(names.iter().any(|tool| tool["name"] == "wait_thread"));
+    writeln!(input, "{list}").unwrap();
+    frames::write_frame(
+        &mut accept_list(),
+        &Reply::McpTools {
+            tools: Vec::new(),
+            complete: true,
+        },
+    )
+    .unwrap();
+    assert_eq!(read()["result"]["tools"], json!([]));
     frames::write_frame(
         &mut other,
         &Reply::McpResult {
