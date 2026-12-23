@@ -225,6 +225,39 @@ fn label_end(source: &str) -> Option<usize> {
     None
 }
 
+fn destination_end(source: &str) -> Option<usize> {
+    let start = source.len() - source.trim_start().len();
+    let mut open = 0usize;
+    for (at, c) in source.char_indices().skip_while(|(at, _)| *at < start) {
+        match c {
+            '(' => open += 1,
+            ')' if open == 0 => return Some(at),
+            ')' => open -= 1,
+            c if c.is_whitespace() => {
+                let rest = source[at..].trim_start();
+                return (open == 0 && rest.starts_with(')')).then(|| source.len() - rest.len());
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn bare_address(source: &str) -> &str {
+    let open = source.matches('(').count();
+    let mut closed = source.matches(')').count();
+    let mut address = source;
+    while let Some(last) = address.chars().next_back() {
+        match last {
+            ')' if closed > open => closed -= 1,
+            '.' | ',' | ';' | ':' | '!' | '?' | '\'' | '"' => {}
+            _ => break,
+        }
+        address = &address[..address.len() - 1];
+    }
+    address
+}
+
 fn inline(source: &str, look: &Look, out: &mut Line) {
     let bytes = source.as_bytes();
     let mut at = 0;
@@ -303,7 +336,7 @@ fn inline(source: &str, look: &Look, out: &mut Line) {
             b'[' => {
                 let link = label_end(rest).and_then(|mid| {
                     let label = &rest[1..mid];
-                    let end = rest[mid + 2..].find(')')?;
+                    let end = destination_end(&rest[mid + 2..])?;
                     let destination = &rest[mid + 2..mid + 2 + end];
                     let thread = LinkTarget::parse(destination) != LinkTarget::Other;
                     let target = if thread { destination } else { destination.trim() };
@@ -353,7 +386,7 @@ fn inline(source: &str, look: &Look, out: &mut Line) {
                 let end = rest
                     .find(|c: char| c.is_whitespace() || c == '<' || c == '>')
                     .unwrap_or(rest.len());
-                let address = rest[..end].trim_end_matches(['.', ',', ';', ':', '!', '?', ')', '\'', '"']);
+                let address = bare_address(&rest[..end]);
                 if address.len() > "https://".len() {
                     flush!(at);
                     let mut inner = look.clone();
@@ -878,6 +911,49 @@ mod tests {
         assert_eq!(spans("`a **b** _c_`"), [pair("a **b** _c_", "c")]);
         assert_eq!(spans("`` a`b ``"), [pair("a`b", "c")]);
         assert_eq!(spans("**`bold code`**"), [pair("bold code", "sc")]);
+    }
+
+    fn parenthesised_path() -> impl proptest::strategy::Strategy<Value = String> {
+        use proptest::prelude::*;
+        "[a-z_.]{0,4}".prop_recursive(4, 24, 3, |inner| {
+            proptest::collection::vec(inner, 1..4)
+                .prop_map(|parts| parts.iter().map(|part| format!("a({part})")).collect::<String>())
+        })
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn an_address_keeps_the_parentheses_it_opens_and_leaves_the_ones_around_it(
+            path in parenthesised_path(),
+            around in proptest::sample::select(vec![("", ""), ("(", ")"), ("(", ")."), ("((", ")),"), ("", ").")]),
+            space in proptest::sample::select(vec!["", " "]),
+        ) {
+            let address = format!("https://example.org/wiki/{path}z()");
+            let (before, after) = around;
+            for (source, words) in [
+                (format!("{before}[Guide]({space}{address}{space}){after} (more)"), "Guide"),
+                (format!("{before}{address}{after} (more)"), address.as_str()),
+            ] {
+                let read = line(&source);
+                proptest::prop_assert_eq!(&read.text, &format!("{before}{words}{after} (more)"));
+                proptest::prop_assert_eq!(read.spans.len(), 1);
+                proptest::prop_assert_eq!(&read.text[read.spans[0].range.clone()], words);
+                proptest::prop_assert_eq!(read.spans[0].look.link.as_deref(), Some(address.as_str()));
+            }
+        }
+    }
+
+    #[test]
+    fn a_link_whose_address_never_closes_stays_as_typed_around_the_address() {
+        for source in [
+            "[Guide](https://example.org/a_(b)",
+            "[Guide](https://example.org/a_(b) and more",
+        ] {
+            let read = line(source);
+            assert_eq!(read.text, source);
+            let links = read.spans.iter().filter_map(|span| span.look.link.as_deref());
+            assert_eq!(links.collect::<Vec<_>>(), ["https://example.org/a_(b)"]);
+        }
     }
 
     #[test]

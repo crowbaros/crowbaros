@@ -1177,10 +1177,13 @@ exercise the choices and verify which prompts reach the harness.
   If the browser cannot be opened, a notice above the message box says so
   and offers **Copy link**.
   Any other address, such as `file:`, `mailto:` or a relative path, never
-  goes to the browser. Neither does a web address with a user name or
-  password, or with a host outside ASCII; its `xn--` form opens. Clicking
-  one copies it and shows **Copied**. Links inside code and excerpts from
-  other apps stay literal.
+  goes to the browser. Neither does a web address the launcher refuses, such
+  as one with a user name or password, a host outside ASCII (its `xn--` form
+  opens) or a malformed escape like `50%`. Clicking one copies it and shows
+  **Copied**. Links inside code and excerpts from other apps stay literal.
+  Links in an archived thread's messages work the same way, and the notice
+  shows in that panel. Characters that reverse the direction of text are left
+  out of a line with a link, so the host always reads as it is.
   A block of fenced code says the language its fence named and is coloured
   by it, with the desktop theme's terminal colours, from syntect's grammars;
   code with no grammar, over 64 KiB, or with a line over 2000 bytes shows

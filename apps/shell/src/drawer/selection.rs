@@ -215,6 +215,8 @@ pub(crate) struct QuoteSelection {
     pub(crate) selecting: bool,
     pub(crate) drag_origin: Option<Point<Pixels>>,
     pub(crate) pending_link: Option<PressedLink>,
+    pub(super) archived: Option<String>,
+    pub(super) opening_link: Option<Task<()>>,
     pub(super) unopened_link: Option<String>,
     pub(super) copied: Option<(Copied, Task<()>)>,
     pub(crate) popover: Option<QuotePopoverState>,
@@ -248,6 +250,8 @@ impl QuoteSelection {
             selecting: false,
             drag_origin: None,
             pending_link: None,
+            archived: None,
+            opening_link: None,
             unopened_link: None,
             copied: None,
             popover: None,
@@ -268,13 +272,18 @@ impl QuoteSelection {
         }
     }
 
-    pub(crate) fn reset(&mut self) {
+    pub(super) fn leave_words(&mut self) {
         self.selection = None;
         self.selecting = false;
         self.drag_origin = None;
         self.pending_link = None;
+        self.opening_link = None;
         self.unopened_link = None;
         self.copied = None;
+    }
+
+    pub(crate) fn reset(&mut self) {
+        self.leave_words();
         self.tray_unfolded = false;
         self.details_shown.clear();
         self.lightbox = None;

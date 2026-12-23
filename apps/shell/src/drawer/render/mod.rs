@@ -371,7 +371,12 @@ impl Render for AgentSurface {
             self.clear_live_tails();
             self.reset_selection_for_thread_change(window, cx);
         }
-        if state.list_view() {
+        let archived = match &controller.project.panel {
+            agent::controller::ProjectPanel::ArchivedThread { thread, .. } => Some(thread.as_str()),
+            _ => None,
+        };
+        self.read_archived(archived);
+        if state.list_view() && archived.is_none() {
             self.reset_selection_for_thread_change(window, cx);
         }
         self.settle_quote_tray(&controller.staged_quotes, cx);
@@ -1869,6 +1874,7 @@ impl Render for AgentSurface {
             root.child(self.fork_folder_layer(folder, state.connected(), p, window, cx))
         } else if showing_project_form {
             root.child(self.project_popup(&controller, viewport_width, p, &surface_focus, window, cx))
+                .children(self.thread_menu_layer(&controller, p, window, cx))
         } else {
             root.when_some(columns.threads, |root, list| {
                 root.child(self.sidebar(&controller, mark(), list.width, p, window, cx))

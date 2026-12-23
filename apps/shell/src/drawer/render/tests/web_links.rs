@@ -6,7 +6,7 @@ use super::{
     thread_links::{drawer, drawer_with_turn},
 };
 use crate::{
-    agent::ThreadAction,
+    agent::{AgentEvent, ThreadAction},
     drawer::{
         AgentSurface,
         selection::{ExtractedSelection, selection_rects},
@@ -617,6 +617,173 @@ fn a_web_link_under_a_streaming_answer_keeps_the_keyboard(cx: &mut TestAppContex
     win.simulate_keystrokes("enter");
     win.run_until_parked();
     assert_eq!(browser.opened(), [ADDRESS]);
+}
+
+fn archived_transcript<'a>(
+    cx: &'a mut TestAppContext,
+    from_list: bool,
+    messages: &str,
+) -> (Entity<AgentSurface>, &'a mut VisualTestContext) {
+    let (view, win) = drawer(cx, "Done.");
+    deliver(
+        &view,
+        win,
+        json!({"event":"threads","threads":[
+            {"thread":"parent","title":"Research","turns":1},
+            {"thread":"past","title":"Footnotes","archived":true,"turns":1}
+        ]}),
+    );
+    if from_list {
+        view.update_in(win, |v, w, cx| v.action(ThreadAction::List, w, cx));
+        win.run_until_parked();
+        view.read_with(win, |v, cx| assert!(v.model.read(cx).agent.state().list_view()));
+    }
+    view.update_in(win, |v, w, cx| {
+        v.action(ThreadAction::ArchivedThread("past".into()), w, cx);
+        v.model.update(cx, |m, _| {
+            m.agent.handle_event(AgentEvent::Transcript {
+                thread: "past".into(),
+                markdown: messages.into(),
+            })
+        });
+        cx.notify();
+    });
+    win.run_until_parked();
+    assert!(has(win, Role::Dialog, "Footnotes"));
+    (view, win)
+}
+
+#[gpui::test]
+fn links_in_an_archived_transcript_open_copy_and_show_their_menu_over_the_panel(cx: &mut TestAppContext) {
+    for from_list in [false, true] {
+        let (view, win) = archived_transcript(cx, from_list, &format!("[Guide]({ADDRESS})\n\n[Files](file:///a)"));
+        let browser = Browser::new(&view, win);
+        win.write_to_clipboard(ClipboardItem::new_string("Before".into()));
+        click_drawer_control(&view, win, "link:archived-past:0:0");
+        assert_eq!(browser.opened(), [ADDRESS], "{from_list}");
+        click_drawer_control(&view, win, "link:archived-past:1:0");
+        assert_eq!(clipboard(win).as_deref(), Some("file:///a"), "{from_list}");
+        assert!(copied(win), "{from_list}");
+
+        let link = control_bounds(&view, win, "link:archived-past:0:0").unwrap();
+        press(win, link.center(), MouseButton::Right);
+        assert_eq!(names(win, Role::MenuItem), ["Open link", "Copy link"], "{from_list}");
+        click_drawer_control(&view, win, "thread-menu:copy-link");
+        assert_eq!(clipboard(win).as_deref(), Some(ADDRESS), "{from_list}");
+        assert!(has(win, Role::Dialog, "Footnotes"), "{from_list}");
+
+        for _ in 0..12 {
+            if focused(win).0 == Role::Link {
+                break;
+            }
+            win.simulate_keystrokes("tab");
+            win.run_until_parked();
+        }
+        assert_eq!(focused(win).0, Role::Link, "{from_list}");
+        win.simulate_keystrokes("shift-f10");
+        win.run_until_parked();
+        assert_eq!(names(win, Role::MenuItem), ["Open link", "Copy link"], "{from_list}");
+        press(win, gpui::point(px(2.), px(790.)), MouseButton::Left);
+        assert!(names(win, Role::MenuItem).is_empty(), "{from_list}");
+        assert!(has(win, Role::Dialog, "Footnotes"), "{from_list}");
+        assert_eq!(focused(win).0, Role::Link, "{from_list}");
+        win.simulate_keystrokes("menu escape");
+        win.run_until_parked();
+        assert!(has(win, Role::Dialog, "Footnotes"), "{from_list}");
+        assert_eq!(focused(win).0, Role::Link, "{from_list}");
+        win.simulate_keystrokes("enter");
+        win.run_until_parked();
+        assert_eq!(browser.opened(), [ADDRESS], "{from_list}");
+        press(win, gpui::point(px(2.), px(790.)), MouseButton::Left);
+        assert!(!has(win, Role::Dialog, "Footnotes"), "{from_list}");
+    }
+}
+
+#[gpui::test]
+fn a_link_that_cannot_open_from_an_archived_transcript_says_so_there_and_only_there(cx: &mut TestAppContext) {
+    for (from_list, width) in [(false, 360.), (true, 360.), (true, 1024.)] {
+        let (view, win) = archived_transcript(cx, from_list, &format!("[Guide]({ADDRESS})"));
+        win.simulate_resize(size(px(width), px(800.)));
+        win.run_until_parked();
+        let _failing = without_browser(&view, win);
+        click_drawer_control(&view, win, "link:archived-past:0:0");
+        assert_eq!(names(win, Role::Alert), [ALERT], "{from_list} {width}");
+        win.update(|w, _| w.refresh());
+        win.run_until_parked();
+        click_drawer_control(&view, win, "copy-unopened-link");
+        assert_eq!(clipboard(win).as_deref(), Some(ADDRESS), "{from_list} {width}");
+        click_drawer_control(&view, win, "dismiss-unopened-link");
+        assert!(names(win, Role::Alert).is_empty(), "{from_list} {width}");
+        assert!(has(win, Role::Dialog, "Footnotes"), "{from_list} {width}");
+
+        click_drawer_control(&view, win, "link:archived-past:0:0");
+        assert_eq!(names(win, Role::Alert), [ALERT], "{from_list} {width}");
+        view.update_in(win, |v, w, cx| v.action(ThreadAction::CancelMakeProject, w, cx));
+        win.run_until_parked();
+        assert!(!has(win, Role::Dialog, "Footnotes"), "{from_list} {width}");
+        assert!(names(win, Role::Alert).is_empty(), "{from_list} {width}");
+    }
+}
+
+#[gpui::test]
+fn a_late_failure_says_nothing_after_the_thread_changes_or_the_link_is_opened_again(cx: &mut TestAppContext) {
+    let (view, win) = drawer(cx, &format!("[Guide]({ADDRESS})"));
+    let failing = without_browser(&view, win);
+    view.update_in(win, |v, w, cx| {
+        v.open_web_link(ADDRESS.into(), cx);
+        v.action(ThreadAction::Open("t-abc".into()), w, cx);
+    });
+    win.run_until_parked();
+    assert_eq!(failing.opened(), [ADDRESS]);
+    assert!(names(win, Role::Alert).is_empty());
+    view.read_with(win, |v, _| assert_eq!(v.unopened_link(), None));
+
+    let first = without_browser(&view, win);
+    view.update_in(win, |v, _, cx| v.open_web_link(ADDRESS.into(), cx));
+    let second = Browser::new(&view, win);
+    view.update_in(win, |v, _, cx| v.open_web_link(ADDRESS.into(), cx));
+    win.run_until_parked();
+    assert_eq!(first.opened(), [ADDRESS]);
+    assert_eq!(second.opened(), [ADDRESS]);
+    assert!(names(win, Role::Alert).is_empty());
+}
+
+#[gpui::test]
+fn words_that_turn_the_text_around_cannot_disguise_the_host(cx: &mut TestAppContext) {
+    for (answer, shown, name) in [
+        (
+            "[\u{202e}Guide](https://moc.elgoog.com/a)",
+            "Guide (moc.elgoog.com/…)",
+            "Open Guide, moc.elgoog.com",
+        ),
+        (
+            "Read \u{202e}\u{2067}this: [Guide](https://moc.elgoog.com/a) first",
+            "Read this: Guide (moc.elgoog.com/…) first",
+            "Open Guide, moc.elgoog.com",
+        ),
+        (
+            "[\u{202e}](https://moc.elgoog.com/a)",
+            " (moc.elgoog.com/…)",
+            "Open https://moc.elgoog.com/a",
+        ),
+        (
+            "https://moc.elgoog.com/\u{202e}a",
+            "https://moc.elgoog.com/a (moc.elgoog.com/…)",
+            "Open https://moc.elgoog.com/a",
+        ),
+    ] {
+        let (view, win) = drawer(cx, answer);
+        let text = view.read_with(win, |v, _| {
+            v.quotes.last_frame.borrow().scope_segments("md-1")[0]
+                .display_text
+                .clone()
+        });
+        assert_eq!(text, shown);
+        assert_eq!(names(win, Role::Link), [name]);
+        let browser = Browser::new(&view, win);
+        click_drawer_control(&view, win, "link:md-1:0:0");
+        assert_eq!(browser.opened().len(), 1);
+    }
 }
 
 fn link_to(address: &str) -> (crate::drawer::selection::Link, String) {

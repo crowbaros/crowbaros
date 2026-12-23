@@ -332,27 +332,35 @@ fn address_hides_host(url: &str) -> bool {
         .is_some_and(|(_, rest)| !rest.starts_with(link_host(url)))
 }
 
+fn turns_text(c: char) -> bool {
+    matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
+fn in_reading_order(text: &str) -> Cow<'_, str> {
+    if text.contains(turns_text) {
+        Cow::Owned(text.replace(turns_text, ""))
+    } else {
+        Cow::Borrowed(text)
+    }
+}
+
 pub(super) fn address_link(label: &str, url: &str) -> Link {
+    let label = in_reading_order(label);
     let label = label.split_whitespace().collect::<Vec<_>>().join(" ");
-    let titled = !label.is_empty() && label != url;
+    let shown = in_reading_order(url);
+    let titled = !label.is_empty() && label != shown;
+    let host = web_url_host(url);
+    let name = match host {
+        Some(host) if titled => format!("Open {label}, {host}"),
+        Some(_) => format!("Open {shown}"),
+        None if titled => format!("Copy address of {label}, {shown}"),
+        None => format!("Copy {shown}"),
+    };
     let url = url.to_owned();
-    match web_url_host(&url) {
-        Some(host) => Link::Web {
-            name: if titled {
-                format!("Open {label}, {host}")
-            } else {
-                format!("Open {url}")
-            },
-            url,
-        },
-        None => Link::Copy {
-            name: if titled {
-                format!("Copy address of {label}, {url}")
-            } else {
-                format!("Copy {url}")
-            },
-            url,
-        },
+    if host.is_some() {
+        Link::Web { url, name }
+    } else {
+        Link::Copy { url, name }
     }
 }
 
@@ -496,14 +504,22 @@ fn styled_segment(
     let mut links = Vec::new();
     let mut at = 0;
     let mut link_start = None;
+    let linked = line.spans.iter().any(|span| span.look.link.is_some());
+    let shown = |text| {
+        if linked {
+            in_reading_order(text)
+        } else {
+            Cow::Borrowed(text)
+        }
+    };
     for (index, span) in line.spans.iter().enumerate() {
         if span.range.start > at {
-            let chunk = &line.text[at..span.range.start];
-            display.push_str(chunk);
+            let chunk = shown(&line.text[at..span.range.start]);
+            display.push_str(&chunk);
             runs.push(run(chunk.len(), None));
         }
         let start_in_display = display.len();
-        let chunk = &line.text[span.range.clone()];
+        let chunk = &*shown(&line.text[span.range.clone()]);
         if let Some(url) = &span.look.link
             && let target = LinkTarget::parse(url)
             && target != LinkTarget::Other
@@ -512,6 +528,7 @@ fn styled_segment(
             let point = target.point();
             let base_title = row.map(|t| t.title.trim()).filter(|s| !s.is_empty()).unwrap_or(chunk);
             let location = row.and(point);
+            let base_title = &*in_reading_order(base_title);
             let title = message_label(base_title, location, '\u{a0}');
             let (status, dot) = row.map_or(("Unavailable", p.muted), |t| thread_status(t, p));
             let active = row.filter(|row| sel.can_follow(row, point.is_some()));
@@ -566,7 +583,7 @@ fn styled_segment(
                 .get(index + 1)
                 .is_some_and(|next| next.range.start == span.range.end && next.look.link == span.look.link);
             if !continues && (display[start..] != **url || address_hides_host(url)) {
-                let suffix = format!(" ({})", link_place(url));
+                let suffix = format!(" ({})", in_reading_order(&link_place(url)));
                 display.push_str(&suffix);
                 runs.push(TextRun {
                     len: suffix.len(),
@@ -598,10 +615,11 @@ fn styled_segment(
         at = span.range.end;
     }
     if at < line.text.len() {
-        let chunk = &line.text[at..];
-        display.push_str(chunk);
+        let chunk = shown(&line.text[at..]);
+        display.push_str(&chunk);
         runs.push(run(chunk.len(), None));
     }
+    runs.retain(|run| run.len > 0);
     let text = StyledText::new(display.clone()).with_runs(runs.clone());
     Some((
         SelectableSegmentSpec {

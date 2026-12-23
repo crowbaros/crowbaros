@@ -1863,6 +1863,13 @@ impl AgentSurface {
         }
     }
 
+    fn read_archived(&mut self, thread: Option<&str>) {
+        if self.quotes.archived.as_deref() != thread {
+            self.quotes.leave_words();
+            self.quotes.archived = thread.map(str::to_owned);
+        }
+    }
+
     fn quote_selection(&self) -> &selection::QuoteSelection {
         &self.quotes
     }
@@ -2248,7 +2255,12 @@ impl AgentSurface {
         self.quotes.unopened_link = None;
         let launcher = self.model.read(cx).launcher_client.clone();
         let address = url.clone();
-        web_link::open(launcher, url, |this| this.quotes.unopened_link = Some(address), cx).detach();
+        self.quotes.opening_link = Some(web_link::open(
+            launcher,
+            url,
+            |this| this.quotes.unopened_link = Some(address),
+            cx,
+        ));
         cx.notify();
     }
 

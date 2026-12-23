@@ -9,9 +9,14 @@ pub(super) fn open(
     failed: impl FnOnce(&mut AgentSurface) + 'static,
     cx: &Context<AgentSurface>,
 ) -> Task<()> {
-    let launch = cx.background_executor().spawn(async move { launcher.open_url(url) });
+    let (sender, reply) = async_channel::bounded(1);
+    cx.background_executor()
+        .spawn(async move {
+            let _ = sender.send(launcher.open_url(url)).await;
+        })
+        .detach();
     cx.spawn(async move |this, cx| {
-        if launch.await.is_err() {
+        if !matches!(reply.recv().await, Ok(Ok(_))) {
             let _ = this.update(cx, |this, cx| {
                 failed(this);
                 cx.notify();
