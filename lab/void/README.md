@@ -415,7 +415,7 @@ of its row. Open the 14 `archive-windows-*.png` frames in order.
 | Archive a third thread, **End anyway** | 08–09 | Editor closes with its question open and the thread is archived. |
 | Archive a thread whose Editor is still in the Agent’s workspace | 10 | No notice. **Undo** is on offer. |
 | Delete a thread whose terminal runs a command | 11 | The terminal closes with no notice and the thread is gone. |
-| Delete a thread with unsaved text: Shift+Tab, Enter, then Shift+Tab twice, Enter | 12–13 | The notice says **deleted** and **Keep thread** has the focus ring. Enter keeps the thread, its window and the text. |
+| Delete a thread with unsaved text: Shift+Tab, Enter, then Shift+Tab three times, Enter | 12–13 | The notice says **deleted** and **Keep thread** has the focus ring. Enter keeps the thread, its window and the text. |
 | Delete it again, **Discard** | 14 | The thread is gone, with no **Undo**. |
 
 The check compares Lever’s list, the processes and the bytes on disk at each

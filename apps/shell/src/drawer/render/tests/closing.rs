@@ -368,3 +368,42 @@ fn the_keyboard_works_on_after_a_delete_is_confirmed(cx: &mut TestAppContext) {
         }
     }
 }
+
+#[gpui::test]
+fn shift_tab_after_a_delete_from_the_list_goes_up_from_the_footer_to_keep_thread(cx: &mut TestAppContext) {
+    for thread in ["t", "other"] {
+        let (view, win, rx) = drawer(cx, 13, 360.);
+        let waiting = |closing: &Value| {
+            let row = |id: &str, title: &str| {
+                let closing = if id == thread { closing } else { &Value::Null };
+                json!({"thread":id,"title":title,"cwd":"/work/Books","turns":1,"state":"done","closing":closing})
+            };
+            json!({"event":"threads","threads":[row("t", "Read the ending"), row("other", "Footnotes")]})
+        };
+        deliver(&view, win, waiting(&Value::Null));
+        win.simulate_keystrokes("ctrl-l");
+        let row = control_bounds(&view, win, &format!("thread:{thread}"))
+            .unwrap()
+            .center();
+        win.simulate_mouse_down(row, gpui::MouseButton::Right, gpui::Modifiers::default());
+        win.simulate_mouse_up(row, gpui::MouseButton::Right, gpui::Modifiers::default());
+        let delete = control_bounds(&view, win, "thread-menu:delete").unwrap().center();
+        win.simulate_click(delete, gpui::Modifiers::default());
+        win.simulate_keystrokes("shift-tab");
+        assert_eq!(focused(win).as_deref(), Some("Delete thread"), "{thread}");
+        win.simulate_keystrokes("enter");
+        let deletes = |command: AgentCommand| matches!(command, AgentCommand::Lifecycle { thread: id, delete: true } if id == thread);
+        assert!(rx.try_iter().any(deletes), "{thread}");
+        let closing = json!({"revision":"r1","end":"delete","windows":["Workspace 1: Editor — notes.txt"],"count":1,"asked":true});
+        deliver(&view, win, waiting(&closing));
+        let order = [(); 3].map(|()| {
+            win.simulate_keystrokes("shift-tab");
+            focused(win).unwrap_or_default()
+        });
+        let end = "End anyway. Unsaved work in Workspace 1: Editor — notes.txt is lost.";
+        assert_eq!(order, ["Lever Settings", end, "Keep thread"], "{thread}");
+        settles(win);
+        win.simulate_keystrokes("enter");
+        assert_eq!(answers(&rx), [(thread.to_owned(), false)]);
+    }
+}
