@@ -5,14 +5,14 @@ fn request(parent: &str, key: usize, text: &str) -> Value {
         "model":"fixture","effort":"high","project":null},"draft_key":format!("{key:032x}"),"text":text})
 }
 
-fn setup(dir: &Path) -> (RunningLever, UnixStream, String) {
+pub(super) fn setup(dir: &Path) -> (RunningLever, UnixStream, String) {
     std::fs::write(dir.join("with-forks"), "").unwrap();
     let (lever, _, parent) = review_parent(dir);
     let peer = handshake(&lever.surface);
     (lever, peer, parent)
 }
 
-fn ask(peer: &mut UnixStream, parent: &str, key: usize, text: &str) -> String {
+pub(super) fn ask(peer: &mut UnixStream, parent: &str, key: usize, text: &str) -> String {
     let reply = call(peer, request(parent, key, text));
     assert_eq!(reply["reply"], "sent", "{reply}");
     assert_eq!(reply["turn"], 1);

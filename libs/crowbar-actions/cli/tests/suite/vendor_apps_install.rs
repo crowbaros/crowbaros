@@ -243,9 +243,7 @@ impl Person {
     }
 
     fn recipe(&self) -> String {
-        let mut recipe = self.shipped_recipe();
-        recipe.origin.tag = None;
-        recipe.to_toml()
+        self.shipped_recipe().to_toml()
     }
 
     fn write_recipe(&self, folder: &Path, text: &str) {
@@ -348,18 +346,20 @@ impl Drop for Person {
 }
 
 #[test]
-fn the_shipped_codex_recipe_installs_and_keeps_the_compatible_release() {
-    let person = Person::new();
-    let recipe = person.shipped_recipe();
-    person.write_recipe(&person.shipped(), &recipe.to_toml());
-    let version = recipe.origin.tag.as_deref().unwrap().strip_prefix("rust-v").unwrap();
-    person.stand_in.publish(version, None, None);
-    person.stand_in.publish("9.0.0", None, None);
-    person.ok(&["vendor-apps", "install", "codex"]);
-    assert_eq!(person.codex_says(), format!("codex-cli {version}"));
-    let out = person.ok(&["vendor-apps", "update"]);
-    assert!(!out.contains("Downloading"), "{out}");
-    assert_eq!(person.codex_says(), format!("codex-cli {version}"));
+fn the_shipped_codex_recipe_follows_the_latest_release_and_a_tag_keeps_one() {
+    for (tag, after) in [(None, "9.0.0"), (Some("rust-v0.1.0"), "0.1.0")] {
+        let person = Person::new();
+        let mut recipe = person.shipped_recipe();
+        assert_eq!(recipe.origin.tag, None);
+        recipe.origin.tag = tag.map(str::to_owned);
+        person.write_recipe(&person.shipped(), &recipe.to_toml());
+        person.stand_in.publish("0.1.0", None, None);
+        person.ok(&["vendor-apps", "install", "codex"]);
+        assert_eq!(person.codex_says(), "codex-cli 0.1.0");
+        person.stand_in.publish("9.0.0", None, None);
+        person.ok(&["vendor-apps", "update"]);
+        assert_eq!(person.codex_says(), format!("codex-cli {after}"));
+    }
 }
 
 #[test]

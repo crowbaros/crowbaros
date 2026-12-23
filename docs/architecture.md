@@ -2344,6 +2344,13 @@ today from the deliveries that establish these guarantees.
   same prefix on the detached session and rule out an inherited goal
   before sending. The fallback reads the fork's own saved turns,
   including when the source has since changed or disappeared.
+- **Let harnesses move ahead of Lever.** A harness has a minimum version and
+  never a maximum or an exact one. Check each ability on the live session.
+  When one is missing, turn off that ability alone and name it. Read-only and
+  permission checks fail closed, whatever the version. Ask the session for
+  what is in effect, because a harness can echo back a setting it no longer
+  knows. Where it lists its features, turn off the ones Lever does not know
+  before a restricted session gets its brief.
 - **Keep portable choices apart from execution.** The Agent's home holds
   portable definitions and preferences. Each Lever owns its local folder
   associations, credentials through the existing secret store, permissions,
