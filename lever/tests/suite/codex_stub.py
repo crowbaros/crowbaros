@@ -267,7 +267,7 @@ for line in sys.stdin:
         result = {"data": [{"name":"example", "runtimeStatus":"disabled", "tools":{}, "resources":[], "resourceTemplates":[]}], "nextCursor":None}
         if desktop:
             names = call_tools(bridge, [])["tools"]
-            result["data"].append({"name": "crowbar", "runtimeStatus": "ready",
+            result["data"].append({"name": "crowbar", "runtimeStatus": "connected",
                                    "tools": {name: {"name": name} for name in names},
                                    "resources": [], "resourceTemplates": []})
         if (home / "changed-during-check").exists():
@@ -275,7 +275,7 @@ for line in sys.stdin:
         if (home / "helper-during-check").exists():
             emit("thread/started", thread={"id":"unexpected","parentThreadId":sid})
         if (home / "active-tool").exists():
-            result["data"][0]["runtimeStatus"] = "ready"
+            result["data"][0]["runtimeStatus"] = "connected"
         if (home / "missing-server").exists():
             result["data"] = []
         if (home / "unknown-tools").exists():
@@ -398,11 +398,13 @@ for line in sys.stdin:
             assert params["config"]["mcp_servers"]["example"]["enabled"] is False
             if desktop:
                 assert "WAYLAND_DISPLAY" not in os.environ
-                bridge = params["config"]["mcp_servers.crowbar"]
+                bridge = params["config"]["mcp_servers"]["crowbar"]
                 assert bridge["env"]["CROWBAR_MCP_SESSION"]
                 assert bridge["args"] == ["mcp-bridge"]
+                assert bridge["default_tools_approval_mode"] == "approve"
             else:
-                assert "mcp_servers.crowbar" not in params["config"]
+                assert "crowbar" not in params["config"]["mcp_servers"]
+            assert not any(key.startswith("mcp_servers.") for key in params["config"])
             assert params["sandbox"] == "read-only" and params["approvalPolicy"] == "never"
             with (home / "review-sessions").open("a") as output:
                 print(method, file=output)

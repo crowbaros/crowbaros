@@ -54,7 +54,7 @@ impl Review {
         }
     }
 
-    pub(super) fn verify_servers(&self, servers: &[McpServerSpec]) -> Result<(), String> {
+    fn verify_servers(&self, servers: &[McpServerSpec]) -> Result<(), String> {
         if !self.desktop {
             return if servers.is_empty() {
                 Ok(())
@@ -121,7 +121,8 @@ impl Review {
         Ok(())
     }
 
-    pub(super) fn apply(&self, params: &mut Value, fresh: bool) {
+    pub(super) fn apply(&self, params: &mut Value, fresh: bool, servers: &[McpServerSpec]) -> Result<(), String> {
+        self.verify_servers(servers)?;
         let mut config = json!({"agents.enabled":false,"web_search":"disabled","mcp_servers":{},
             "model_reasoning_effort":self.session.effort});
         for flag in DISABLED {
@@ -130,11 +131,17 @@ impl Review {
         for name in &self.servers {
             config["mcp_servers"][name] = json!({"enabled":false});
         }
+        for server in servers {
+            let mut bridge = super::events::server_config(server);
+            bridge["default_tools_approval_mode"] = json!("approve");
+            config["mcp_servers"][&server.name] = bridge;
+        }
         params["model"] = json!(self.session.model);
         params["config"] = config;
         if fresh {
             params["allowProviderModelFallback"] = json!(false);
         }
+        Ok(())
     }
 
     pub(super) fn verify(&self, result: &Value) -> Result<(), String> {
@@ -165,7 +172,7 @@ impl Review {
         if !result.get("nextCursor").is_some_and(Value::is_null)
             || rows.iter().any(|row| {
                 let ready = if self.desktop && row["name"] == mcp::MCP_SERVER_NAME {
-                    row["runtimeStatus"] == "ready" && mcp::desktop::verified_tools(&row["tools"])
+                    row["runtimeStatus"] == "connected" && mcp::desktop::verified_tools(&row["tools"])
                 } else {
                     row["runtimeStatus"] == "disabled" && row["tools"] == json!({})
                 };
@@ -224,6 +231,22 @@ mod tests {
     }
 
     #[test]
+    fn the_desktop_bridge_shares_one_server_table_and_leaves_asking_to_lever() {
+        let mut desktop = Review::desktop(session());
+        desktop.servers.insert("example".into());
+        let bridge = McpServerSpec::crowbar("/lever".into(), Path::new("/socket"), "auth", "session");
+        let mut params = json!({});
+        desktop.apply(&mut params, true, &[bridge]).unwrap();
+        let config = params["config"].as_object().unwrap();
+        assert!(!config.keys().any(|key| key.starts_with("mcp_servers.")));
+        assert_eq!(config["mcp_servers"]["example"], json!({"enabled":false}));
+        let bridge = &config["mcp_servers"][mcp::MCP_SERVER_NAME];
+        assert_eq!(bridge["enabled"], true);
+        assert_eq!(bridge["default_tools_approval_mode"], "approve");
+        assert!(desktop.apply(&mut json!({}), true, &[]).is_err());
+    }
+
+    #[test]
     fn desktop_needs_the_entire_verified_tool_set_and_no_other_service_or_resources() {
         let mut review = Review::new(session());
         let mut desktop = Review::desktop(session());
@@ -247,14 +270,15 @@ mod tests {
         status["data"]
             .as_array_mut()
             .unwrap()
-            .push(json!({"name":mcp::MCP_SERVER_NAME,"runtimeStatus":"ready",
+            .push(json!({"name":mcp::MCP_SERVER_NAME,"runtimeStatus":"connected",
             "tools":tools,"resources":[],"resourceTemplates":[]}));
         assert!(desktop.check_tools(&status).is_ok());
         assert!(review.check_tools(&status).is_err());
         for (path, bad) in [
             ("/nextCursor", json!("next")),
-            ("/data/0/runtimeStatus", json!("ready")),
+            ("/data/0/runtimeStatus", json!("connected")),
             ("/data/1/runtimeStatus", json!("disabled")),
+            ("/data/1/runtimeStatus", json!("starting")),
             ("/data/1/resources", json!([{}])),
             ("/data/1/resourceTemplates", json!([{}])),
             ("/data/1/tools", json!({})),
