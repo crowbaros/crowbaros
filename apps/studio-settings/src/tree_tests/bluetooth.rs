@@ -1038,7 +1038,7 @@ fn a_change_made_elsewhere_during_the_pages_own_is_read_again_after_it(cx: &mut 
     cx.update(|window, cx| {
         window.dispatch_keystroke(gpui::Keystroke::parse("space").unwrap(), cx);
         view.update(cx, |settings, cx| {
-            settings.sync_bluetooth(Begun::read(|| elsewhere), cx)
+            settings.sync_bluetooth(Begun::read(|| elsewhere), cx);
         });
     });
     cx.run_until_parked();
