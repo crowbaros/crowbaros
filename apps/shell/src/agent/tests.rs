@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 mod generated_image;
+mod viewed_image;
 
 use super::state::*;
 use super::transport::{
@@ -296,6 +297,7 @@ fn parses_every_lever_surface_message() {
             turn: 1,
             act: Act {
                 generated_image: None,
+                viewed_images: Vec::new(),
                 id: "act-a".into(),
                 kind: "edit".into(),
                 title: "Edit main.rs".into(),
@@ -414,6 +416,7 @@ fn turn_streaming_acts_notes_and_mark_transitions_behind_drawer() {
             turn: 1,
             act: Act {
                 generated_image: None,
+                viewed_images: Vec::new(),
                 id: "act-1".into(),
                 kind: "command".into(),
                 title: "shell".into(),
@@ -432,6 +435,7 @@ fn turn_streaming_acts_notes_and_mark_transitions_behind_drawer() {
             turn: 1,
             act: Act {
                 generated_image: None,
+                viewed_images: Vec::new(),
                 id: "act-1".into(),
                 kind: "command".into(),
                 title: "id -un".into(),
@@ -1751,6 +1755,7 @@ fn turn_finishing_during_disconnect_lights_done_on_reconnect() {
 fn terminal_turn_never_displays_unfinished_act_as_working() {
     let working_act = Act {
         generated_image: None,
+        viewed_images: Vec::new(),
         id: "a1".into(),
         kind: "command".into(),
         title: "sleep 10".into(),
@@ -1762,6 +1767,7 @@ fn terminal_turn_never_displays_unfinished_act_as_working() {
     };
     let pending_act = Act {
         generated_image: None,
+        viewed_images: Vec::new(),
         id: "a2".into(),
         kind: "command".into(),
         title: "ls".into(),
@@ -1773,6 +1779,7 @@ fn terminal_turn_never_displays_unfinished_act_as_working() {
     };
     let stopped_err_act = Act {
         generated_image: None,
+        viewed_images: Vec::new(),
         id: "a3".into(),
         kind: "command".into(),
         title: "sleep 45".into(),
@@ -8366,6 +8373,7 @@ fn work_burst_summary_orders_clauses_by_first_appearance_and_picks_representativ
 
     let make = |id: &str, kind: &str, title: &str, state: ActState| Act {
         generated_image: None,
+        viewed_images: Vec::new(),
         id: id.into(),
         kind: kind.into(),
         title: title.into(),
@@ -8486,6 +8494,7 @@ fn turn_timeline_interleaves_compactions_thoughts_bursts_prose_and_steers() {
 
     let act = |id: &str, kind: &str, title: &str, at: Option<usize>| Act {
         generated_image: None,
+        viewed_images: Vec::new(),
         id: id.into(),
         kind: kind.into(),
         title: title.into(),
@@ -8716,6 +8725,7 @@ fn wire_and_state_apply_thoughts_act_output_compactions_and_thought_paging() {
 fn share_audit_acts_inside_work_bursts_never_leak_raw_clipboard_or_selection_text() {
     let make = |id: &str, title: &str, detail: &str| Act {
         generated_image: None,
+        viewed_images: Vec::new(),
         id: id.into(),
         kind: "other".into(),
         title: title.into(),
@@ -8825,6 +8835,7 @@ fn turn_timeline_preserves_equal_offset_seq_mixed_agents_and_cut_answer_order() 
         acts: vec![
             Act {
                 generated_image: None,
+                viewed_images: Vec::new(),
                 id: "a1".into(),
                 kind: "command".into(),
                 title: "first".into(),
@@ -8836,6 +8847,7 @@ fn turn_timeline_preserves_equal_offset_seq_mixed_agents_and_cut_answer_order() 
             },
             Act {
                 generated_image: None,
+                viewed_images: Vec::new(),
                 id: "a2".into(),
                 kind: "command".into(),
                 title: "second".into(),
@@ -8847,6 +8859,7 @@ fn turn_timeline_preserves_equal_offset_seq_mixed_agents_and_cut_answer_order() 
             },
             Act {
                 generated_image: None,
+                viewed_images: Vec::new(),
                 id: "a3".into(),
                 kind: "command".into(),
                 title: "after-sub".into(),
@@ -8947,6 +8960,7 @@ fn turn_timeline_preserves_equal_offset_seq_mixed_agents_and_cut_answer_order() 
     turn.cut_answer = Some(1000);
     turn.acts = vec![Act {
         generated_image: None,
+        viewed_images: Vec::new(),
         id: "a-late".into(),
         kind: "command".into(),
         title: "late".into(),
@@ -9062,6 +9076,7 @@ fn turn_timeline_property_invariants_hold_across_small_offset_domains() {
                             acts: vec![
                                 Act {
                                     generated_image: None,
+                                    viewed_images: Vec::new(),
                                     id: "a1".into(),
                                     kind: "command".into(),
                                     title: "cmd1".into(),
@@ -9073,6 +9088,7 @@ fn turn_timeline_property_invariants_hold_across_small_offset_domains() {
                                 },
                                 Act {
                                     generated_image: None,
+                                    viewed_images: Vec::new(),
                                     id: "legacy".into(),
                                     kind: "other".into(),
                                     title: "Compact context".into(),
@@ -9088,6 +9104,7 @@ fn turn_timeline_property_invariants_hold_across_small_offset_domains() {
                                 },
                                 Act {
                                     generated_image: None,
+                                    viewed_images: Vec::new(),
                                     id: "a2".into(),
                                     kind: "read".into(),
                                     title: "f.rs".into(),
@@ -9483,6 +9500,7 @@ fn waiting_command_classification_distinguishes_waiting_commands_from_normal_run
 
     let make_act = |kind: &str, title: &str, state: ActState| Act {
         generated_image: None,
+        viewed_images: Vec::new(),
         id: "a-1".into(),
         kind: kind.into(),
         title: title.into(),
@@ -9825,6 +9843,7 @@ fn live_footer_splits_active_rows_from_settled_timeline_without_duplication() {
 fn a_recordings_acts_read_as_sentences_and_never_as_tool_names_or_json() {
     let act = |kind: &str, title: &str, state, detail: Option<&str>| Act {
         generated_image: None,
+        viewed_images: Vec::new(),
         id: "act".into(),
         kind: kind.into(),
         title: title.into(),

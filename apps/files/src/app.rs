@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: MIT
 
 use crate::{
-    CancelArchive, CancelOverlay, ChooseTar, ChooseZip, CompressItem, CopyItem, CreateTheme, CutItem, DeletePermanent,
-    DuplicateItem, ExtendDown, ExtendUp, ExtractItem, FocusPath, FocusSearch, FollowThemeWallpaper, GoBack, GoForward,
-    GoUp, MoveDown, MoveLeft, MoveRight, MoveUp, NewFolder, OpenContextMenu, OpenSelected, OpenTerminal, PasteItem,
-    PinWallpaper, QuickPreview, Quit, Refresh, RenameItem, SelectFirst, SelectLast, SendToDevice, SwitchPane,
-    ToggleHelp, ToggleHidden, ToggleInspector, TogglePin, ToggleSplit, TrashItem, ViewColumns, ViewGrid, ViewList,
+    CancelArchive, CancelOverlay, ChooseTar, ChooseZip, CompressItem, CopyFullPath, CopyItem, CreateTheme, CutItem,
+    DeletePermanent, DuplicateItem, ExtendDown, ExtendUp, ExtractItem, FocusPath, FocusSearch, FollowThemeWallpaper,
+    GoBack, GoForward, GoUp, MoveDown, MoveLeft, MoveRight, MoveUp, NewFolder, OpenContextMenu, OpenSelected,
+    OpenTerminal, PasteItem, PinWallpaper, QuickPreview, Quit, Refresh, RenameItem, SelectFirst, SelectLast,
+    SendToDevice, SwitchPane, ToggleHelp, ToggleHidden, ToggleInspector, TogglePin, ToggleSplit, TrashItem,
+    ViewColumns, ViewGrid, ViewList,
     cache::PaneLoadQueue,
     controller::{
         self, FilesController, OpenEntryAction, PaneLoadJob, PaneLoadResult, PromptSubmitAction, QuickPreviewJob,
@@ -1206,6 +1207,16 @@ impl FilesApp {
         }
     }
 
+    pub(crate) fn copy_full_path(&mut self, entry: &Entry, cx: &mut Context<Self>) {
+        if self.picker.is_some() {
+            return;
+        }
+        if let Some(text) = self.controller.copy_full_path(entry) {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+        }
+        cx.notify();
+    }
+
     pub(crate) fn cut_entry(&mut self, entry: Entry, cx: &mut Context<Self>) {
         if self.controller.cut_entry(entry) {
             self.publish_clipboard(cx);
@@ -1222,11 +1233,7 @@ impl FilesApp {
         if self.controller.pane().location.is_trash() {
             return;
         }
-        let pane = self.controller.pane();
-        let mut entries = pane.selected_entries();
-        if !entries.iter().any(|e| e.path == entry.path) {
-            entries = vec![&entry];
-        }
+        let entries = self.controller.pane().selection_or(&entry);
         if entries
             .iter()
             .all(|e| ArchiveAction::Compress(Format::Zip).available(e))
@@ -1470,6 +1477,11 @@ impl FilesApp {
             .on_action(cx.listener(Self::on_focus_path))
             .on_action(cx.listener(Self::on_focus_search))
             .on_action(cx.listener(Self::on_copy))
+            .on_action(cx.listener(|this, _: &CopyFullPath, _, cx| {
+                if let Some(entry) = this.controller.pane().selected_entry().cloned() {
+                    this.copy_full_path(&entry, cx);
+                }
+            }))
             .on_action(cx.listener(Self::on_cut))
             .on_action(cx.listener(|this, _: &PasteItem, _, cx| this.paste_into_active(cx)))
             .on_action(cx.listener(|this, _: &ChooseZip, _, cx| this.compress_as(Format::Zip, cx)))

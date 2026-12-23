@@ -1,6 +1,8 @@
 use super::super::ops::CapturedSend;
 use super::super::shares::{AnswerShareCtx, PendingInputOp};
-use super::files::{CAPTURE_TTL, CaptureEntry, remove_volatile_capture_entry, write_volatile_capture_bytes};
+use super::files::{
+    CAPTURE_TTL, CaptureEntry, captures_dir, remove_volatile_capture_entry, write_volatile_capture_bytes,
+};
 use super::recordings::Recordings;
 use crate::fulcrum;
 use crate::runtime_dir;
@@ -311,6 +313,32 @@ impl CaptureCoordinator {
         }
     }
 
+    fn runtime_root(&self) -> Option<PathBuf> {
+        #[cfg(any(test, feature = "test-support"))]
+        let overridden = self
+            .runtime_override
+            .as_deref()
+            .and_then(runtime_dir::normalize_abs_dir);
+        #[cfg(not(any(test, feature = "test-support")))]
+        let overridden = None;
+        overridden.or_else(|| runtime_dir::volatile_runtime_root(std::env::var_os("XDG_RUNTIME_DIR").as_deref()))
+    }
+
+    /// The folders that hold, or held, the volatile capture files.
+    pub(in super::super) fn capture_folders(&self) -> Vec<PathBuf> {
+        let written = self
+            .files
+            .values()
+            .flatten()
+            .map(|entry| captures_dir(&entry.runtime_root));
+        let mut folders: Vec<_> = written
+            .chain(self.runtime_root().as_deref().map(captures_dir))
+            .collect();
+        folders.sort();
+        folders.dedup();
+        folders
+    }
+
     /// Writes a `0600` image file into volatile `$XDG_RUNTIME_DIR/crowbar-lever/captures/`
     /// (requiring an absolute, UID-owned, non-symlink `XDG_RUNTIME_DIR` — never
     /// falling back to disk-backed `/tmp`) for harnesses that do not advertise
@@ -321,15 +349,7 @@ impl CaptureCoordinator {
         mime_type: &str,
         data_base64: &str,
     ) -> Option<PathBuf> {
-        #[cfg(any(test, feature = "test-support"))]
-        let overridden = self
-            .runtime_override
-            .as_deref()
-            .and_then(runtime_dir::normalize_abs_dir);
-        #[cfg(not(any(test, feature = "test-support")))]
-        let overridden = None;
-        let runtime_root = overridden
-            .or_else(|| runtime_dir::volatile_runtime_root(std::env::var_os("XDG_RUNTIME_DIR").as_deref()))?;
+        let runtime_root = self.runtime_root()?;
         let bytes = fulcrum::decode_base64(data_base64)?;
         let (path, filename) = write_volatile_capture_bytes(&runtime_root, thread_id, mime_type, &bytes)?;
         self.files.entry(thread_id.to_string()).or_default().push(CaptureEntry {

@@ -165,7 +165,7 @@ pub fn run_json_streaming_in(
 ) -> Result<(ActionId, Value), ActionError> {
     let Some(id) = ActionId::from_parts(thing, act) else {
         return Err(ActionError::invalid_input(format!(
-            "Unknown action '{thing} {act}'. Run 'crowbar describe' to list available actions."
+            "Unknown action '{thing} {act}'. Run 'crowbar --help' to list the actions."
         )));
     };
     let requires_object = matches!(

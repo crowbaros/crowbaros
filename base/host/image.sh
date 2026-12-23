@@ -51,26 +51,20 @@ cat > "$R/etc/fstab" <<FSTAB
 LABEL=$ROOT_LABEL	/	btrfs	rw,noatime	0 0
 tmpfs	/tmp	tmpfs	defaults,nosuid,nodev	0 0
 FSTAB
-SV="$R/etc/runit/runsvdir/default"
-for s in agetty-ttyS0 dhcpcd chronyd sshd; do ln -sfn "/etc/sv/$s" "$SV/$s"; done
-ln -sfn /usr/share/zoneinfo/UTC "$R/etc/localtime"
-# Persist rotated service and kernel logs in /var/log/socklog across boots.
-for s in socklog-unix nanoklogd; do ln -sfn "/etc/sv/$s" "$SV/$s"; done
+install -D -m 644 /dev/null "$R/var/lib/crowbaros/offered-services"
 install -d -m 700 "$R/root/.ssh"
 install -m 600 "$PUBKEY" "$R/root/.ssh/authorized_keys"
 # Disable SSH password auth; the account password is for desktop unlock and sudo only.
 printf 'PasswordAuthentication no\nKbdInteractiveAuthentication no\n' > "$R/etc/ssh/sshd_config.d/10-crowbaros.conf"
 
 # Named crowbaros-nvidia.conf to avoid shadowing the package's nouveau-blacklisting nvidia.conf; preserves VRAM across suspend.
-for s in dbus iwd bluetoothd; do ln -sfn "/etc/sv/$s" "$SV/$s"; done
 chroot "$R" groupadd -r netdev
 chroot "$R" groupadd -r crowbar-recorder
 chroot "$R" getent group bluetooth >/dev/null || chroot "$R" groupadd -r bluetooth
 sh "$REPO_ROOT/base/host/install-desktop.sh" "$R" system
 
 # Fixed UIDs (1000 compositor in _seatd, 1001 shell, $PERSON_UID person with socklog log access); tty2 getty disabled for compositor.
-ln -sfn /etc/sv/seatd "$SV/seatd"
-rm -f "$SV/agetty-tty2"
+rm -f "$R/etc/runit/runsvdir/default/agetty-tty2"
 chroot "$R" useradd -m -u 1000 -G _seatd crowbar-compositor
 chroot "$R" useradd -m -u 1001 crowbar-shell
 chroot "$R" useradd -m -u "$PERSON_UID" -G netdev,wheel,audio,bluetooth,socklog -s /bin/bash -c "$PERSON_FULL_NAME" "$PERSON"
@@ -84,7 +78,7 @@ if [ ! -e "$config/ghostty/config" ] && [ ! -e "$config/ghostty/config.ghostty" 
   install -m 600 -o "$PERSON_UID" -g "$PERSON_UID" "$DESKTOP/ghostty/config.ghostty" "$config/ghostty/config.ghostty"
 fi
 install -m 600 -o "$PERSON_UID" -g "$PERSON_UID" "$DESKTOP/ghostty/ghostty.conf" "$config/crowbaros/ghostty.conf"
-sh "$REPO_ROOT/base/host/install-desktop.sh" "$R" services
+REQUIRE_SERVICES=1 sh "$REPO_ROOT/base/host/install-desktop.sh" "$R" services
 for path in "$@"; do install -D -m 755 "$path" "$R/usr/local/bin/$(basename "$path")"; done
 sh "$REPO_ROOT/base/host/install-desktop.sh" "$R" helpers opencode
 if [ -n "${MURMURATION_PAIR:-}" ]; then

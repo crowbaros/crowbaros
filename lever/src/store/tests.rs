@@ -10,6 +10,7 @@ mod repeat;
 mod resume;
 mod sides;
 mod thread_reads;
+mod viewed_images;
 
 fn prepared(path: &str) -> crate::project::PreparedProject {
     crate::project::PreparedProject {

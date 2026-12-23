@@ -15,6 +15,11 @@ pub(super) struct CaptureEntry {
     pub(super) created_at: Instant,
 }
 
+/// Where the capture files of `runtime_root` are.
+pub(super) fn captures_dir(runtime_root: &Path) -> PathBuf {
+    runtime_root.join("crowbar-lever").join("captures")
+}
+
 fn volatile_capture_extension(mime_type: &str) -> &'static str {
     match mime_type {
         "image/jpeg" => "jpg",
@@ -38,8 +43,7 @@ pub(super) fn write_volatile_capture_bytes(
     let ext = volatile_capture_extension(mime_type);
     let filename = format!("{safe_tid}-{}.{ext}", sys::random_hex(6));
     runtime_dir::create_private_file_at(caps_fd.as_fd(), &filename, bytes, false).ok()?;
-    let full_path = runtime_root.join("crowbar-lever").join("captures").join(&filename);
-    Some((full_path, filename))
+    Some((captures_dir(runtime_root).join(&filename), filename))
 }
 
 pub(super) fn remove_volatile_capture_entry(entry: &CaptureEntry) {

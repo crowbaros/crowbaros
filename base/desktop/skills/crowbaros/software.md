@@ -8,7 +8,8 @@ the root helper. Fulcrum presents any required ask on the desktop.
 For software outside Void's repositories, check `crowbar vendor-apps list`.
 Inspect a recipe with `crowbar vendor-apps show <name>` and install with
 `crowbar vendor-apps install <name>`. Personal recipes belong under
-`~/.config/crowbaros/recipes/`. Use `crowbar describe` for recipe actions.
+`~/.config/crowbaros/recipes/`. Use `crowbar describe vendor-apps` for
+recipe actions.
 
 ## Browsers and sign-ins
 

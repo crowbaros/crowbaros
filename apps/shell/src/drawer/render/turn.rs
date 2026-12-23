@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT
 use super::super::selection::SelectionRenderCtx;
 use super::markdown_view::{answer_blocks, message_bubble, message_bubble_with, parse_bubble_blocks, quote_pictures};
+use super::viewed_images::ViewedRun;
 use super::*;
+use crate::agent::types::pictures_of_run;
 use crowbar_actions::time_format::TimeFormat;
 use crowbar_protocol::lever::{CompactionState, ForkMessage, ForkPoint, message_link};
 
@@ -1119,8 +1121,8 @@ impl AgentSurface {
             if let Some(thought) = footer.thought {
                 rows = rows.child(self.live_thought_row(controller, turn.turn, thought, row_phase, view, cx));
             }
-            if let Some((key, entries)) = progress.other_commands {
-                rows = rows.child(self.work_burst_row(controller, turn, key, entries, view, cx));
+            if let Some(commands) = progress.other_commands {
+                rows = rows.child(self.work_burst_row(controller, turn, commands, view, window, cx));
             }
             if let Some(act) = footer.act {
                 rows = rows.child(self.live_act_row(controller, turn, act, row_phase, view, cx));
@@ -1421,9 +1423,9 @@ impl AgentSurface {
         &self,
         controller: &AgentRenderSnapshot,
         turn: &agent::Turn,
-        key: &str,
-        entries: &[agent::WorkEntry<'_>],
+        (key, entries): (&str, &[agent::WorkEntry<'_>]),
         view: &TurnView<'_>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let (p, sel) = (view.palette, view.sel);
@@ -1497,7 +1499,12 @@ impl AgentSurface {
             }
             col = col.child(list);
         }
-        col
+        let run = ViewedRun {
+            thread: controller.state.thread(),
+            place: turn.turn.to_string(),
+            pictures: pictures_of_run(entries.iter().filter_map(|entry| entry.act())),
+        };
+        col.children(self.viewed_images_row(&run, &view.reading.handle, p, window, cx))
     }
 
     pub(super) fn inline_subagent_row(
@@ -2132,7 +2139,7 @@ impl AgentSurface {
                     .thought_row(controller, turn.turn, thought, view, cx)
                     .into_any_element(),
                 agent::TimelineItem::WorkBurst { key, entries } => self
-                    .work_burst_row(controller, turn, key, entries, view, cx)
+                    .work_burst_row(controller, turn, (key, entries), view, window, cx)
                     .into_any_element(),
                 agent::TimelineItem::Subagent(sub) => div()
                     .w_full()
@@ -2695,7 +2702,7 @@ impl AgentSurface {
             let render = att
                 .thumbnail_base64
                 .as_deref()
-                .and_then(|b64| self.cached_thumbnail_shaped(&format!("att-{}", att.id), b64, size, cx));
+                .and_then(|b64| self.cached_thumbnail_shaped(&format!("att-{}", att.id), b64, size));
             let images_for_lb = all_images.clone();
             let thread_clone = thread_id.map(str::to_string);
             let card = div()
@@ -2710,7 +2717,7 @@ impl AgentSurface {
                 .hover(|s| s.opacity(0.9))
                 .on_click(cx.listener(move |this, _, w, cx| {
                     if let Some(tid) = thread_clone.clone() {
-                        this.open_lightbox_attachments(tid, &images_for_lb, idx, w, cx);
+                        this.open_lightbox_attachments(&tid, &images_for_lb, idx, w, cx);
                     }
                 }))
                 .when_some(render, |el, r| {

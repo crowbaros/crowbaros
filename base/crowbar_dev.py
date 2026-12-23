@@ -47,6 +47,8 @@ CFG = rootfs.CFG
 DEFAULT_STORE = Path("/var/lib/crowbar-dev")
 DEFAULT_ROOT_HELPER_SOCKET = Path("/run/crowbar-root-helper/socket")
 DEFAULT_BIN_DIR = Path("/usr/local/bin")
+SNAPSHOTS_CLI = DEFAULT_BIN_DIR / "crowbar-snapshots"
+SNAPSHOT_CANCELLED = 3
 DEFAULT_SERVICE_DIR = Path("/var/service")
 DEFAULT_LOG_DIR = Path("/var/log")
 
@@ -633,8 +635,8 @@ def elevate_command(argv, cwd, snapshot_label=None, dry_run=False):
         return
 
     if os.geteuid() == 0:
-        if snapshot_label and Path("/usr/local/bin/crowbar-snapshots").is_file():
-            run_snapshot_cli(snapshot_label)
+        if snapshot_label:
+            take_snapshot(snapshot_label)
         subprocess.run(argv, cwd=cwd, check=True)
         return
 
@@ -668,34 +670,42 @@ def elevate_command(argv, cwd, snapshot_label=None, dry_run=False):
                 die(f"root helper refused ({code}): {detail}")
             return
 
-    if snapshot_label and Path("/usr/local/bin/crowbar-snapshots").is_file():
-        print(
-            f"crowbar-dev: taking system snapshot `{snapshot_label}` via sudo before applying...",
-            flush=True,
-        )
-        subprocess.run(
-            ["sudo", "/usr/local/bin/crowbar-snapshots", "create", snapshot_label],
-            input="yes\n",
-            text=True,
-            check=False,
-        )
+    if snapshot_label:
+        take_snapshot(snapshot_label, elevate=("sudo",))
     subprocess.run(["sudo", *argv], cwd=cwd, check=True)
 
 
-def run_snapshot_cli(label):
-    result = subprocess.run(
-        ["/usr/local/bin/crowbar-snapshots", "create", label],
-        input="yes\n",
-        text=True,
-        capture_output=True,
-        check=False,
-    )
-    if result.returncode != 0:
-        print(
-            f"crowbar-dev: warning: snapshot `{label}` did not complete: "
-            f"{(result.stderr or result.stdout).strip()}",
-            file=sys.stderr,
+def has_terminal():
+    try:
+        os.close(os.open("/dev/tty", os.O_RDWR | os.O_NOCTTY))
+    except OSError:
+        return False
+    return True
+
+
+def stop_without_snapshot(label, reason):
+    die(f"stopped without system snapshot `{label}`: {reason}. Pass `--no-snapshot` to go on without one.")
+
+
+def require_snapshot_prompt(label):
+    """Exit unless `crowbar-snapshots` is installed and can ask the person here."""
+    if not SNAPSHOTS_CLI.is_file():
+        stop_without_snapshot(label, f"{SNAPSHOTS_CLI} is not installed")
+    if not has_terminal():
+        stop_without_snapshot(
+            label, "it is confirmed at a terminal, and there is none here (over SSH, connect with `ssh -t`)"
         )
+
+
+def take_snapshot(label, elevate=()):
+    """Take the system snapshot `label`, or exit."""
+    require_snapshot_prompt(label)
+    print(f"crowbar-dev: taking system snapshot `{label}` first...", flush=True)
+    status = subprocess.run([*elevate, str(SNAPSHOTS_CLI), "create", label], check=False).returncode
+    if status == SNAPSHOT_CANCELLED:
+        stop_without_snapshot(label, "it was cancelled")
+    if status != 0:
+        stop_without_snapshot(label, f"crowbar-snapshots exited with status {status}")
 
 
 def verify_elf_libraries(binary_path):
@@ -1529,6 +1539,12 @@ def cmd_apply(args):
     if restarts["staged"]:
         print("  staged:   " + ", ".join(restarts["staged"]) + " (pass --restart-now to restart immediately)")
 
+    snapshot_label = None
+    if not args.no_snapshot and needs_snapshot(programs, layers):
+        snapshot_label = f"dev-apply-{datetime.now(timezone.utc).strftime('%Y%m%d-%H%M%S')}"
+        if not args.dry_run and (os.geteuid() == 0 or not root_helper_socket().exists()):
+            require_snapshot_prompt(snapshot_label)
+
     profile = "dev" if args.dev else "release"
     built = build_programs_native(ROOT, programs, profile=profile, run_tests=args.test, dry_run=args.dry_run)
 
@@ -1541,9 +1557,6 @@ def cmd_apply(args):
             extra_env["OPENCODE_LICENSE"] = str(image.opencode_license())
 
     git_info = git_describe(ROOT)
-    snapshot_label = None
-    if not args.no_snapshot and needs_snapshot(programs, layers):
-        snapshot_label = f"dev-apply-{datetime.now(timezone.utc).strftime('%Y%m%d-%H%M%S')}"
 
     plan = {
         "repo_root": str(ROOT),

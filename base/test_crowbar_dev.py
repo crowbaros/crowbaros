@@ -1,11 +1,15 @@
 # SPDX-License-Identifier: MIT
 """Unit tests for CrowbarOS's self-hosting developer bootstrap and live-apply tool."""
+import contextlib
 import inspect
 import io
 import os
 from pathlib import Path
+import pty
+import re
 import socket
 import subprocess
+import sys
 import tarfile
 import tempfile
 import threading
@@ -88,6 +92,146 @@ class SharedInstallDesktop(unittest.TestCase):
                 (stage / "home/person/.agents/skills/crowbaros").readlink(),
                 Path("/usr/share/crowbaros/skills/crowbaros"),
             )
+
+
+class SystemServices(unittest.TestCase):
+    """The system services an image enables are the ones a live apply offers a machine."""
+
+    ENABLED = "etc/runit/runsvdir/default"
+    OFFERED = "var/lib/crowbaros/offered-services"
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        script = (rootfs.HERE / "host/install-desktop.sh").read_text(encoding="utf-8")
+        self.listed = set(re.search(r'^SYSTEM_SERVICES="(.*)"$', script, re.M)[1].split())
+
+    def root(self, name, packages=None):
+        root = self.tmp / name
+        for service in self.listed if packages is None else packages:
+            (root / "etc/sv" / service).mkdir(parents=True)
+        (root / self.ENABLED).mkdir(parents=True)
+        return root
+
+    def install(self, root, mode="services", required=False, check=True):
+        tools = self.tmp / "tools"
+        tools.mkdir(exist_ok=True)
+        (tools / "chroot").write_text("#!/bin/sh\n", encoding="utf-8")
+        (tools / "chroot").chmod(0o755)
+        env = dict(os.environ, REPO_ROOT=str(rootfs.ROOT), DESKTOP=str(rootfs.HERE / "desktop"),
+                   PATH=f"{tools}:{os.environ['PATH']}")
+        env.pop("REQUIRE_SERVICES", None)
+        if required:
+            env["REQUIRE_SERVICES"] = "1"
+        return subprocess.run(
+            ["sh", str(rootfs.HERE / "host/install-desktop.sh"), str(root), mode],
+            env=env, check=check, capture_output=True, text=True,
+        )
+
+    def image(self, name, packages=None, check=True):
+        root = self.root(name, packages)
+        (root / self.OFFERED).parent.mkdir(parents=True)
+        (root / self.OFFERED).touch()
+        result = self.install(root, required=True, check=check)
+        return root if check else result
+
+    def enabled(self, root):
+        return {link.name for link in (root / self.ENABLED).iterdir()
+                if not link.name.startswith("crowbar-")}
+
+    def test_the_image_enables_services_only_through_the_script_an_apply_runs(self):
+        image_sh = (rootfs.HERE / "host/image.sh").read_text(encoding="utf-8")
+        self.assertNotIn("/etc/sv", image_sh)
+        self.assertEqual(
+            [line for line in image_sh.splitlines() if "runsvdir" in line or "/var/service" in line],
+            ['rm -f "$R/etc/runit/runsvdir/default/agetty-tty2"'],
+        )
+        record = f'install -D -m 644 /dev/null "$R/{self.OFFERED}"'
+        services = 'REQUIRE_SERVICES=1 sh "$REPO_ROOT/base/host/install-desktop.sh" "$R" services'
+        self.assertLess(image_sh.index(record), image_sh.index(services))
+
+    def test_an_image_enables_and_records_every_listed_service(self):
+        root = self.image("image")
+        self.assertEqual(self.enabled(root), self.listed)
+        self.assertEqual(set((root / self.OFFERED).read_text().split()), self.listed)
+        for service in self.listed:
+            self.assertEqual((root / self.ENABLED / service).readlink(), Path("/etc/sv") / service)
+
+    def test_an_image_without_a_listed_services_package_is_not_built(self):
+        result = self.image("lacking", self.listed - {"nanoklogd"}, check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("nanoklogd: not turned on", result.stderr)
+
+    def test_only_the_services_mode_enables_anything(self):
+        root = self.root("system")
+        self.install(root, "system")
+        self.assertEqual(list((root / self.ENABLED).iterdir()), [])
+        script = (rootfs.HERE / "host/install-desktop.sh").read_text(encoding="utf-8")
+        self.assertEqual(script.count("runsvdir"), 1)
+        self.assertNotIn("/var/service", script)
+        self.assertEqual(script.count("enable_system_services"), 2)
+        body = script[script.index("install_services() {"):script.index("install_helpers() {")]
+        self.assertEqual(script.count("$SV"), body.count("$SV"))
+
+    def test_an_apply_enables_a_service_new_to_the_machine_and_leaves_off_one_turned_off(self):
+        ordered = sorted(self.listed)
+        for turned_off in (set(ordered[::2]), set(ordered[1::2])):
+            with self.subTest(turned_off=turned_off):
+                root = self.image("-".join(sorted(turned_off)))
+                for service in self.listed:
+                    (root / self.ENABLED / service).unlink()
+                (root / self.OFFERED).write_text("".join(f"{s}\n" for s in sorted(turned_off)))
+                self.install(root)
+                self.assertEqual(self.enabled(root), self.listed - turned_off)
+                self.assertEqual(sorted((root / self.OFFERED).read_text().split()), ordered)
+
+    def test_a_machine_from_before_the_record_gets_what_came_after_it_and_never_sshd(self):
+        older = {"agetty-ttyS0", "dhcpcd", "sshd", "socklog-unix", "nanoklogd", "dbus", "iwd", "bluetoothd", "seatd"}
+        newer = self.listed - older
+        self.assertLessEqual(older, self.listed)
+        self.assertIn("chronyd", newer)
+        for name, kept in (("untouched", older), ("no-ssh", older - {"sshd", "agetty-ttyS0"}), ("none", set())):
+            with self.subTest(name):
+                root = self.root(name)
+                for service in kept:
+                    (root / self.ENABLED / service).symlink_to(f"/etc/sv/{service}")
+                for _ in range(2):
+                    self.install(root)
+                    self.assertEqual(self.enabled(root), kept | newer)
+
+    def test_a_down_file_and_a_link_of_the_persons_own_stay(self):
+        root = self.image("own")
+        down = root / "etc/sv/chronyd/down"
+        down.touch()
+        link = root / self.ENABLED / "iwd"
+        link.unlink()
+        link.symlink_to("/etc/sv/my-iwd")
+        self.install(root)
+        self.assertTrue(down.exists())
+        self.assertEqual(link.readlink(), Path("/etc/sv/my-iwd"))
+
+    def test_a_service_whose_package_is_missing_waits_for_it(self):
+        root = self.root("missing", self.listed - {"chronyd"})
+        self.assertIn("chronyd: not turned on", self.install(root).stderr)
+        self.assertNotIn("chronyd", self.enabled(root))
+        (root / "etc/sv/chronyd").mkdir()
+        self.install(root)
+        self.assertIn("chronyd", self.enabled(root))
+
+    def test_the_time_zone_is_utc_only_where_there_is_none(self):
+        root = self.root("zone")
+        localtime = root / "etc/localtime"
+        self.install(root, "system")
+        self.assertEqual(localtime.readlink(), Path("/usr/share/zoneinfo/UTC"))
+        localtime.unlink()
+        localtime.symlink_to("/usr/share/zoneinfo/Asia/Tokyo")
+        self.install(root, "system")
+        self.assertEqual(localtime.readlink(), Path("/usr/share/zoneinfo/Asia/Tokyo"))
+        localtime.unlink()
+        localtime.write_bytes(b"TZif")
+        self.install(root, "system")
+        self.assertEqual(localtime.read_bytes(), b"TZif")
 
 
 class TargetResolutionAndClassification(unittest.TestCase):
@@ -381,6 +525,149 @@ class RootHelperFraming(unittest.TestCase):
             self.assertTrue(ok)
             self.assertEqual(code, "status")
             self.assertEqual(payload["version"], 1)
+
+
+class SnapshotBeforeRootCommand(unittest.TestCase):
+    """A root command that needs a snapshot runs only once that was taken."""
+
+    LABEL = "dev-apply-1"
+    COMMAND = ["/usr/bin/install-everything"]
+
+    def _elevate(self, route, label=LABEL, installed=True, terminal=True, create_status=0):
+        """Run `elevate_command` on `route`; return the programs run and the exit message."""
+        ran = []
+
+        def fake_run(argv, **kwargs):
+            argv = list(argv)
+            self.assertEqual(argv[0] == "sudo", route != "root")
+            argv = argv[1:] if argv[0] == "sudo" else argv
+            ran.append(argv)
+            if argv[1:2] == ["create"]:
+                self.assertEqual(kwargs, {"check": False})
+                return subprocess.CompletedProcess(argv, create_status)
+            return subprocess.CompletedProcess(argv, 0)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cli = Path(tmp) / "crowbar-snapshots"
+            if installed:
+                cli.touch()
+            sock_path = Path(tmp) / "root-helper.sock"
+            if route == "helper away":
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as abandoned:
+                    abandoned.bind(str(sock_path))
+            message = None
+            with (
+                patch.object(crowbar_dev, "SNAPSHOTS_CLI", cli),
+                patch.object(crowbar_dev, "has_terminal", return_value=terminal),
+                patch.object(crowbar_dev, "root_helper_socket", return_value=sock_path),
+                patch("os.geteuid", return_value=0 if route == "root" else 1003),
+                patch("subprocess.run", side_effect=fake_run),
+                patch("sys.stdout", io.StringIO()),
+                patch("sys.stderr", io.StringIO()),
+            ):
+                try:
+                    crowbar_dev.elevate_command(self.COMMAND, cwd="/", snapshot_label=label)
+                except SystemExit as stopped:
+                    message = str(stopped)
+        return ran, message
+
+    def test_no_snapshot_stops_before_the_command_on_every_route(self):
+        failures = {
+            "not installed": {"installed": False},
+            "terminal": {"terminal": False},
+            "status 1": {"create_status": 1},
+            "cancelled": {"create_status": 3},
+        }
+        for route in ("root", "sudo", "helper away"):
+            for reason, world in failures.items():
+                with self.subTest(route=route, reason=reason):
+                    ran, message = self._elevate(route, **world)
+                    self.assertNotIn(self.COMMAND, ran)
+                    self.assertIsNotNone(message)
+                    self.assertIn(reason, message)
+                    self.assertIn("--no-snapshot", message)
+                    self.assertEqual(len(ran), 1 if "create_status" in world else 0)
+
+    def test_the_command_runs_last_once_the_snapshot_was_taken(self):
+        for route in ("root", "sudo", "helper away"):
+            with self.subTest(route=route):
+                ran, message = self._elevate(route)
+                self.assertIsNone(message)
+                self.assertEqual([argv[1:] for argv in ran[:-1]], [["create", self.LABEL]])
+                self.assertEqual(ran[-1], self.COMMAND)
+
+    def test_without_a_label_only_the_command_runs(self):
+        for route in ("root", "sudo", "helper away"):
+            with self.subTest(route=route):
+                ran, message = self._elevate(route, label=None, installed=False, terminal=False)
+                self.assertIsNone(message)
+                self.assertEqual(ran, [self.COMMAND])
+
+    def test_apply_builds_with_no_terminal_only_when_the_root_helper_can_ask(self):
+        args = crowbar_dev.build_parser().parse_args(["apply", "services"])
+        for uid, helper in ((0, False), (0, True), (1003, False), (1003, True)):
+            with self.subTest(uid=uid, helper=helper), tempfile.TemporaryDirectory() as tmp:
+                cli = Path(tmp) / "crowbar-snapshots"
+                cli.touch()
+                sock_path = Path(tmp) / "root-helper.sock"
+                if helper:
+                    sock_path.touch()
+                message = None
+                with (
+                    patch.object(crowbar_dev, "SNAPSHOTS_CLI", cli),
+                    patch.object(crowbar_dev, "has_terminal", return_value=False),
+                    patch.object(crowbar_dev, "root_helper_socket", return_value=sock_path),
+                    patch("os.geteuid", return_value=uid),
+                    patch.object(crowbar_dev, "build_programs_native", return_value={}) as build,
+                    patch.object(crowbar_dev, "elevate_command") as elevate,
+                    patch("sys.stdout", io.StringIO()),
+                ):
+                    try:
+                        crowbar_dev.cmd_apply(args)
+                    except SystemExit as stopped:
+                        message = str(stopped)
+                goes_on = uid != 0 and helper
+                self.assertEqual(build.called, goes_on)
+                self.assertEqual(elevate.called, goes_on)
+                if goes_on:
+                    self.assertIsNone(message)
+                    self.assertTrue(elevate.call_args.kwargs["snapshot_label"])
+                else:
+                    self.assertIn("--no-snapshot", message)
+
+    def test_root_helper_gets_the_snapshot_first_and_its_refusal_stops(self):
+        refusal = (False, "io-error", "Batch failed at act 1 of 2: btrfs")
+        with (
+            tempfile.NamedTemporaryFile() as sock_path,
+            patch("os.geteuid", return_value=1003),
+            patch.object(crowbar_dev, "root_helper_socket", return_value=Path(sock_path.name)),
+            patch.object(crowbar_dev, "run_via_root_helper", return_value=refusal) as helper,
+            patch("subprocess.run") as run,
+        ):
+            with self.assertRaises(SystemExit):
+                crowbar_dev.elevate_command(self.COMMAND, cwd="/", snapshot_label=self.LABEL)
+        acts = helper.call_args.args[1]["acts"]
+        self.assertEqual([act["kind"] for act in acts], ["action", "command"])
+        self.assertEqual((acts[0]["thing"], acts[0]["act"]), ("snapshots", "create"))
+        self.assertEqual(acts[0]["args"], {"label": self.LABEL})
+        run.assert_not_called()
+
+    def test_has_terminal_tells_whether_there_is_a_controlling_terminal(self):
+        script = f"import sys; sys.path.insert(0, {str(rootfs.HERE)!r}); import crowbar_dev; print(crowbar_dev.has_terminal())"
+        result = subprocess.run(
+            [sys.executable, "-c", script], start_new_session=True, capture_output=True, text=True, check=True
+        )
+        self.assertEqual(result.stdout.strip(), "False")
+        pid, terminal = pty.fork()
+        if pid == 0:
+            os.execv(sys.executable, [sys.executable, "-c", script])
+        shown = b""
+        with contextlib.suppress(OSError):
+            while chunk := os.read(terminal, 1024):
+                shown += chunk
+        os.close(terminal)
+        os.waitpid(pid, 0)
+        self.assertEqual(shown.decode().strip(), "True")
 
 
 class AtomicInstallAndAutoRollback(unittest.TestCase):

@@ -780,7 +780,7 @@ impl Tray<'_, '_> {
             .p(px(3.))
             .gap(px(8.))
             .hover(move |s| s.bg(rgb(tray_fill(p, 0.06))))
-            .child(self.surface.staged_quote_tile(quote, p, self.cx))
+            .child(self.surface.staged_quote_tile(quote, p))
             .child(
                 div()
                     .flex_1()
@@ -879,7 +879,7 @@ impl Tray<'_, '_> {
 impl AgentSurface {
     /// The square at the head of a staged quote's row: its first picture, or
     /// a mark for quoted words or code.
-    fn staged_quote_tile(&self, quote: &agent::StagedQuote, p: Palette, cx: &mut Context<Self>) -> Div {
+    fn staged_quote_tile(&self, quote: &agent::StagedQuote, p: Palette) -> Div {
         let tile = div()
             .debug_selector(|| "staged-quote-tile".into())
             .flex_none()
@@ -904,8 +904,7 @@ impl AgentSurface {
                 .justify_center()
                 .child(mark);
         };
-        let render =
-            self.cached_thumbnail_shaped(&format!("staged-{}", image.id), &image.data_base64, (TILE, TILE), cx);
+        let render = self.cached_thumbnail_shaped(&format!("staged-{}", image.id), &image.data_base64, (TILE, TILE));
         let pictures = quote.images.len();
         tile.bg(rgb(p.canvas))
             .when_some(render, |tile, r| {
@@ -989,7 +988,7 @@ impl AgentSurface {
             let img_id = image.id;
             let all = quote.images.clone();
             let size = frame(image);
-            let render = self.cached_thumbnail_shaped(&format!("staged-{img_id}"), &image.data_base64, size, cx);
+            let render = self.cached_thumbnail_shaped(&format!("staged-{img_id}"), &image.data_base64, size);
             pictures = pictures.child(
                 div()
                     .relative()
@@ -1334,163 +1333,5 @@ impl AgentSurface {
             d.child(reveal_picker_row(&[&self.quote_tray_scroll()]))
         })
         .into_any_element()
-    }
-
-    /// Full-size in-shell image lightbox when clicking a thumbnail in the tray or thread.
-    pub(super) fn lightbox_layer(&self, p: Palette, cx: &mut Context<Self>) -> Option<Deferred> {
-        let lb = self.lightbox_snapshot()?;
-        let total = lb.items.len();
-        let has_prev = lb.index > 0;
-        let has_next = lb.index + 1 < total;
-        let mut header = div()
-            .w_full()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(8.))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .text_ellipsis()
-                    .text_size(p.interface.px(style::SMALL))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(p.text))
-                    .child(lb.title.unwrap_or_else(|| "Image".to_string())),
-            );
-        if total > 1 {
-            header = header.child(
-                div()
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap(px(4.))
-                    .child(
-                        div()
-                            .id("lightbox-prev")
-                            .size(px(22.))
-                            .rounded(px(style::RADIUS_S))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .when(has_prev, |b| {
-                                b.cursor_pointer()
-                                    .hover(move |s| s.bg(rgb(style::hover_fill(p))))
-                                    .on_click(cx.listener(|this, _, w, cx| this.step_lightbox(-1, w, cx)))
-                            })
-                            .when(!has_prev, |b| b.opacity(0.35))
-                            .child(icon("chevron-left", p.muted, 13.)),
-                    )
-                    .child(
-                        div()
-                            .font(literal_font(p.mono))
-                            .text_size(p.mono.px(style::META))
-                            .text_color(rgb(p.muted))
-                            .px(px(4.))
-                            .child(format!("{} / {total}", lb.index + 1)),
-                    )
-                    .child(
-                        div()
-                            .id("lightbox-next")
-                            .size(px(22.))
-                            .rounded(px(style::RADIUS_S))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .when(has_next, |b| {
-                                b.cursor_pointer()
-                                    .hover(move |s| s.bg(rgb(style::hover_fill(p))))
-                                    .on_click(cx.listener(|this, _, w, cx| this.step_lightbox(1, w, cx)))
-                            })
-                            .when(!has_next, |b| b.opacity(0.35))
-                            .child(icon("chevron-right", p.muted, 13.)),
-                    ),
-            );
-        }
-        header = header.child(
-            div()
-                .id("lightbox-close")
-                .size(px(22.))
-                .rounded(px(style::RADIUS_S))
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .hover(move |s| s.bg(rgb(style::hover_fill(p))))
-                .child(icon("close", p.muted, 13.))
-                .on_click(cx.listener(|this, _, w, cx| this.close_lightbox(w, cx))),
-        );
-        let card = div()
-            .max_w(px(880.))
-            .max_h(px(640.))
-            .p(px(12.))
-            .rounded(px(style::RADIUS_M))
-            .bg(rgb(p.elevated()))
-            .border_1()
-            .border_color(rgb(p.line))
-            .shadow_lg()
-            .flex()
-            .flex_col()
-            .gap(px(8.))
-            .occlude()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(header)
-            .child(
-                div()
-                    .flex_1()
-                    .min_h(p.grow(120.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .overflow_hidden()
-                    .rounded(px(style::RADIUS_S))
-                    .bg(rgb(p.canvas))
-                    .when_some(lb.image, |el, render| {
-                        el.child(
-                            img(render)
-                                .max_w(px(840.))
-                                .max_h(px(560.))
-                                .object_fit(ObjectFit::Contain),
-                        )
-                    })
-                    .when_some(lb.error, |el, err| {
-                        el.child(
-                            div()
-                                .p(px(12.))
-                                .text_size(p.interface.px(style::SMALL))
-                                .text_color(rgb(p.muted))
-                                .child(err),
-                        )
-                    }),
-            )
-            .when(lb.loading, |el| {
-                el.child(
-                    div()
-                        .text_size(p.interface.px(style::META))
-                        .text_color(rgb(p.muted))
-                        .child("Loading full resolution…"),
-                )
-            });
-
-        let layer = div()
-            .id("image-lightbox-backdrop")
-            .absolute()
-            .inset_0()
-            .bg(rgba(0x0000_00b8))
-            .flex()
-            .items_center()
-            .justify_center()
-            .p(px(20.))
-            .occlude()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, w, cx| {
-                    cx.stop_propagation();
-                    this.close_lightbox(w, cx);
-                }),
-            )
-            .child(card);
-
-        Some(deferred(layer).with_priority(3))
     }
 }

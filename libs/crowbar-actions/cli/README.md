@@ -10,6 +10,8 @@ reads the command line (`src/cli_flags.rs`), prints help (`src/cli_help.rs`),
 builds the dispatch context, and prints the answer (`src/main.rs`). The
 command's conventions, its flags, its exit codes, and how it asks for a
 password off the desktop are in [the library's README](../README.md).
+`crowbar --help` lists the actions, and `crowbar describe <thing> <act>`
+describes one.
 
 It is a crate of its own because its dispatch must be able to install a
 vendor app. It links [`crowbar-vendor-apps`](../../crowbar-vendor-apps/README.md)

@@ -650,7 +650,7 @@ A person or Lever can create or update a recipe in
 `~/.config/crowbaros/recipes/<name>.toml` through `crowbar vendor-apps save`:
 
 - Accepts either a structured `recipe` object (described in full in
-  `crowbar describe` under `vendor-apps save`) or raw `toml` text, plus
+  `crowbar describe vendor-apps save`) or raw `toml` text, plus
   `check_release` (default `false`). Saving creates or updates the person's
   recipe file at `~/.config/crowbaros/recipes/<name>.toml`.
 - Always validates every key, origin URL (HTTPS for real hosts; loopback HTTP

@@ -3003,6 +3003,7 @@ fn use_share_composer_tray_turn_uses_and_inline_card_lifecycle() {
 
     let typed_act = Act {
         generated_image: None,
+        viewed_images: Vec::new(),
         id: "act-1".into(),
         kind: "input".into(),
         title: "Typed in Terminal — ~/Code/crowbaros".into(),

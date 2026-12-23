@@ -14,7 +14,7 @@ use cli_flags::{parse_action_flags, split_flag};
 use cli_help::{action_help, usage};
 use crowbar_actions::appearance::AppearancePaths;
 use crowbar_actions::apps::FolderApps;
-use crowbar_actions::describe::{ActionId, describe};
+use crowbar_actions::describe::{ActionId, describe, describe_only};
 use crowbar_actions::dispatch::{DispatchContext, format_human, run_json_streaming_in};
 use crowbar_actions::error::ActionError;
 use crowbar_actions::fulcrum::SocketFulcrumBridge;
@@ -158,14 +158,19 @@ fn run(raw_args: &[String]) -> Result<(String, bool), (ActionError, bool)> {
     }
 
     if positionals.first().map(String::as_str) == Some("describe") {
-        if positionals.len() != 1 || !rest.is_empty() || input_arg.is_some() {
+        if seen_action_flag || input_arg.is_some() {
             return Err((
-                ActionError::invalid_input("crowbar describe takes no arguments."),
+                ActionError::invalid_input("Usage: crowbar describe [<thing> [<act>]]"),
                 json_requested,
             ));
         }
+        let catalog = if rest.is_empty() {
+            describe()
+        } else {
+            describe_only(&rest).map_err(|e| (e, json_requested))?
+        };
         let encoded =
-            serde_json::to_string(&describe()).map_err(|e| (ActionError::internal(e.to_string()), json_requested))?;
+            serde_json::to_string(&catalog).map_err(|e| (ActionError::internal(e.to_string()), json_requested))?;
         return Ok((encoded, true));
     }
 
@@ -183,7 +188,7 @@ fn run(raw_args: &[String]) -> Result<(String, bool), (ActionError, bool)> {
     let Some(id) = ActionId::from_parts(thing, act) else {
         return Err((
             ActionError::invalid_input(format!(
-                "Unknown action '{thing} {act}'. Run 'crowbar describe' to list available actions."
+                "Unknown action '{thing} {act}'. Run 'crowbar --help' to list the actions."
             )),
             json_requested,
         ));

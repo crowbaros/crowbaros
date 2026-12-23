@@ -1,0 +1,573 @@
+use super::{click_drawer_control, drawer_test_model, focus_button, projects::has};
+use crate::{
+    agent::{
+        AgentEvent, AgentIntent, CommandSender, ThreadAction, connected_controller,
+        types::{AgentCommand, ImageLaunch},
+        wire::parse_agent_event,
+    },
+    drawer::{
+        AgentSurface, handle_agent_event,
+        lightbox::LargerPicture,
+        selection::{viewed_copy, viewed_thumbnail},
+    },
+    model::Model,
+};
+use base64::Engine as _;
+use crowbar_protocol::lever::{
+    GeneratedImageLaunchStatus, MAX_VIEWED_COPY_PNG_BYTES, MAX_VIEWED_THUMBNAIL_PNG_BYTES, THUMBNAIL_MAX_EDGE,
+    VIEWED_COPY_MAX_EDGE, ViewedImageCopy, ViewedImageReply,
+};
+use gpui::{Entity, Focusable, Modifiers, Role, TestAppContext, VisualTestContext, px, size};
+use serde_json::{Value, json};
+use std::sync::mpsc::Receiver;
+
+const FAILED: &str = "Couldn’t load the larger picture.";
+const REMOVED: &str = "The larger picture is no longer kept.";
+
+fn png(width: u32, height: u32) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    image::RgbaImage::from_pixel(width, height, image::Rgba([40, 90, 140, 255]))
+        .write_to(&mut std::io::Cursor::new(&mut bytes), image::ImageFormat::Png)
+        .unwrap();
+    bytes
+}
+
+fn encoded(bytes: &[u8]) -> String {
+    base64::engine::general_purpose::STANDARD.encode(bytes)
+}
+
+fn look(act: usize, picture: &str, name: Option<&str>) -> Value {
+    json!({"act":format!("act-{act}"),"kind":"read","title":"one.png","state":"done","at":0,"order":act,
+        "viewed_images":[{"id":picture,"name":name,"width":640,"height":400,"thumbnail_base64":encoded(&png(240, 150))}]})
+}
+
+struct Drawer<'a> {
+    model: Entity<Model>,
+    view: Entity<AgentSurface>,
+    win: &'a mut VisualTestContext,
+    asked: Receiver<AgentCommand>,
+}
+
+fn open<'a>(cx: &'a mut TestAppContext, width: f32, turn: &Value) -> Drawer<'a> {
+    cx.update(crate::ui::bind_keys);
+    cx.update(crate::composer::bind);
+    let model = drawer_test_model(cx);
+    let (sender, asked) = CommandSender::capture_commands();
+    model.update(cx, |m, _| {
+        m.agent_tx = Some(sender);
+        m.agent = connected_controller();
+        m.agent.handle_intent(AgentIntent::DrawerOpened);
+        let threads = json!({"event":"threads","threads":[
+            {"thread":"thread","title":"Captures"},{"thread":"other","title":"Other"}]});
+        m.agent.handle_event(parse_agent_event(&threads).unwrap());
+        m.agent
+            .handle_intent(AgentIntent::Action(ThreadAction::Open("thread".into())));
+        let resumed = json!({"reply":"resumed","thread":"thread","title":"Captures","turns":[turn]});
+        m.agent.handle_event(parse_agent_event(&resumed).unwrap());
+    });
+    let (view, win) =
+        cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., width, false, cx));
+    let handle = win.update(|w, _| w.window_handle());
+    model.update(win, |m, _| m.agent_window = Some(handle));
+    win.simulate_resize(size(px(width), px(920.)));
+    win.run_until_parked();
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    win.run_until_parked();
+    Drawer {
+        model,
+        view,
+        win,
+        asked,
+    }
+}
+
+impl Drawer<'_> {
+    fn focused(&mut self) -> Option<String> {
+        self.win.update(gpui::Window::simulate_next_frame);
+        self.win.run_until_parked();
+        let tree = crowbar_ui::capture_window_tree(self.win).unwrap();
+        tree.nodes
+            .iter()
+            .find(|(id, _)| *id == tree.focus)
+            .and_then(|(_, node)| node.label().map(str::to_owned))
+    }
+
+    fn keys(&mut self, keys: &str) -> Option<String> {
+        self.win.simulate_keystrokes(keys);
+        self.win.run_until_parked();
+        self.focused()
+    }
+
+    fn event(&mut self, event: AgentEvent) {
+        let model = self.model.clone();
+        TestAppContext::update(self.win, |cx| handle_agent_event(&model, event, cx));
+        self.win.run_until_parked();
+    }
+
+    fn answer(&mut self, id: &str, copy: ViewedImageCopy, original: bool) {
+        self.event(AgentEvent::ViewedImage(ViewedImageReply {
+            thread: "thread".into(),
+            id: id.into(),
+            copy,
+            original,
+        }));
+    }
+
+    fn asked(&self) -> Vec<String> {
+        self.asked
+            .try_iter()
+            .filter_map(|command| match command {
+                AgentCommand::ReadViewedImage(request) => {
+                    assert_eq!(request.thread, "thread");
+                    Some(request.id)
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn has(&mut self, role: Role, name: &str) -> bool {
+        has(self.win, role, name)
+    }
+
+    fn larger(&mut self) -> LargerPicture {
+        self.view
+            .read_with(self.win, |v, _| v.lightbox().unwrap().larger.clone())
+    }
+
+    fn thumbnails(&mut self) -> Vec<String> {
+        crowbar_ui::capture_window_tree(self.win)
+            .unwrap()
+            .nodes
+            .iter()
+            .filter(|(_, node)| node.role() == Role::Button)
+            .filter_map(|(_, node)| node.label())
+            .filter(|label| label.starts_with("View full size"))
+            .map(str::to_owned)
+            .collect()
+    }
+}
+
+fn kept(width: u32, height: u32) -> ViewedImageCopy {
+    ViewedImageCopy::Kept {
+        width,
+        height,
+        data_base64: encoded(&png(width, height)),
+    }
+}
+
+fn three() -> Value {
+    json!({"turn":1,"state":"done","ended":2,"message":"Look","answer":"They match.","acts":[
+        look(1, "viewed-a", Some("one.png")), look(2, "viewed-b", Some("one.png")),
+        look(3, "viewed-a", Some("one.png")), look(4, "viewed-c", None)]})
+}
+
+const TILES: [&str; 3] = [
+    "View full size, one.png, 1 of 3",
+    "View full size, one.png, 2 of 3",
+    "View full size, Image, 3 of 3",
+];
+
+#[test]
+fn viewed_pictures_decode_only_within_what_lever_keeps() {
+    let thumbnail = |bytes: &[u8]| viewed_thumbnail(&encoded(bytes), None).is_some();
+    let edge = THUMBNAIL_MAX_EDGE;
+    assert!(thumbnail(&png(edge, edge)));
+    assert!(viewed_thumbnail(&encoded(&png(edge, 40)), Some(1.4)).is_some());
+    assert!(!thumbnail(&png(edge + 1, 1)));
+    assert!(!thumbnail(b"not a picture"));
+    let mut heavy = png(1, 1);
+    heavy.resize(MAX_VIEWED_THUMBNAIL_PNG_BYTES + 1, 0);
+    assert!(!thumbnail(&heavy));
+    assert!(viewed_copy(&encoded(&png(VIEWED_COPY_MAX_EDGE, 2))).is_some());
+    assert!(viewed_copy(&encoded(&png(2, VIEWED_COPY_MAX_EDGE + 1))).is_none());
+    heavy.resize(MAX_VIEWED_COPY_PNG_BYTES + 1, 0);
+    assert!(viewed_copy(&encoded(&heavy)).is_none());
+}
+
+#[gpui::test]
+fn a_run_shows_its_pictures_once_each_folded_and_open_in_rows_that_fit(cx: &mut TestAppContext) {
+    for width in [360., 1024.] {
+        let mut drawer = open(cx, width, &three());
+        assert_eq!(drawer.thumbnails(), TILES, "{width}");
+        let bounds = drawer.view.read_with(drawer.win, |v, _| {
+            v.frame
+                .borrow()
+                .controls
+                .iter()
+                .filter(|(id, _, _)| id.starts_with("viewed:"))
+                .map(|(_, bounds, _)| *bounds)
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(bounds.len(), 3);
+        assert!(
+            bounds
+                .iter()
+                .all(|b| b.top() == bounds[0].top() && b.right() <= px(width)),
+            "{width} {bounds:?}"
+        );
+        click_drawer_control(&drawer.view, drawer.win, "burst:act-1");
+        assert!(drawer.view.read_with(drawer.win, |v, cx| {
+            v.model
+                .read(cx)
+                .agent
+                .render_snapshot()
+                .expanded_bursts
+                .contains("burst:act-1")
+        }));
+        assert_eq!(drawer.thumbnails(), TILES);
+    }
+}
+
+#[gpui::test]
+fn pictures_show_while_the_agent_works_and_a_broken_thumbnail_keeps_its_place(cx: &mut TestAppContext) {
+    let mut broken = look(1, "viewed-a", Some("one.png"));
+    broken["viewed_images"][0]["thumbnail_base64"] = json!("");
+    let turn = json!({"turn":1,"state":"working","message":"Look","acts":[broken,
+        {"act":"now","kind":"command","title":"cargo test","state":"working","at":0,"order":9}]});
+    let mut drawer = open(cx, 360., &turn);
+    assert_eq!(drawer.thumbnails(), ["View full size, one.png, 1 of 1"]);
+    let shown = |drawer: &mut Drawer<'_>| {
+        drawer.view.read_with(drawer.win, |v, cx| {
+            let acts = &v.model.read(cx).agent.state().turns()[0].acts;
+            v.viewed_thumbnail("thread", &acts[0].viewed_images[0], None).is_some()
+        })
+    };
+    assert!(!shown(&mut drawer));
+    let mut again = look(1, "viewed-a", Some("one.png"));
+    again["event"] = json!("act");
+    again["thread"] = json!("thread");
+    again["turn"] = json!(1);
+    drawer.event(parse_agent_event(&again).unwrap());
+    assert!(shown(&mut drawer), "a thumbnail that came later shows");
+}
+
+#[gpui::test]
+fn the_keyboard_opens_steps_through_and_leaves_the_full_size_view(cx: &mut TestAppContext) {
+    for width in [360., 1024.] {
+        let mut drawer = open(cx, width, &three());
+        focus_button(drawer.win, TILES[1]);
+        assert_eq!(drawer.keys("enter").as_deref(), Some("one.png, 2 of 3"));
+        assert_eq!(drawer.asked(), ["viewed-b"]);
+        assert!(drawer.has(Role::Dialog, "one.png, 2 of 3"));
+        assert!(drawer.has(Role::Status, "2 of 3"));
+        assert!(drawer.has(Role::Status, "Loading full resolution…"));
+        assert!(!drawer.has(Role::Button, "Open in Viewer"));
+
+        drawer.answer("viewed-a", kept(320, 200), true);
+        drawer.event(AgentEvent::ViewedImage(ViewedImageReply {
+            thread: "other".into(),
+            id: "viewed-b".into(),
+            copy: ViewedImageCopy::Removed,
+            original: true,
+        }));
+        drawer.event(AgentEvent::Error {
+            code: "harness-failed".into(),
+            message: "Something else".into(),
+            request: None,
+        });
+        assert_eq!(
+            drawer.larger(),
+            LargerPicture::Loading,
+            "another answer changes nothing"
+        );
+        drawer.answer("viewed-b", kept(320, 200), true);
+        assert_eq!(drawer.larger(), LargerPicture::Shown);
+        assert!(drawer.view.read_with(drawer.win, |v, _| {
+            let view = v.lightbox().unwrap();
+            view.image.is_some() && view.data_base64.is_some()
+        }));
+
+        let round = ["Open in Viewer", "Previous image", "Next image", "Close"];
+        for name in round.iter().chain(&round) {
+            assert_eq!(drawer.keys("tab").as_deref(), Some(*name), "{width}");
+        }
+        for name in round.iter().rev().skip(1) {
+            assert_eq!(drawer.keys("shift-tab").as_deref(), Some(*name), "{width}");
+        }
+        for control in ["lightbox-viewer", "lightbox-prev", "lightbox-next", "lightbox-close"] {
+            let bounds = super::projects::control_bounds(&drawer.view, drawer.win, control).unwrap();
+            assert!(
+                bounds.right() <= px(width) && bounds.size.width >= px(24.),
+                "{control} {bounds:?}"
+            );
+        }
+
+        assert_eq!(drawer.keys("right").as_deref(), Some("Image, 3 of 3"));
+        assert_eq!(drawer.keys("right").as_deref(), Some("Image, 3 of 3"));
+        assert_eq!(drawer.asked(), ["viewed-c"]);
+        assert_eq!(drawer.keys("tab").as_deref(), Some("Previous image"));
+        assert_eq!(drawer.keys("tab").as_deref(), Some("Close"));
+        drawer.keys("shift-tab");
+        drawer.keys("enter");
+        assert!(drawer.has(Role::Status, "2 of 3"));
+        assert_eq!(
+            drawer.keys("space").as_deref(),
+            Some("Next image"),
+            "the first picture has none before it"
+        );
+        assert!(drawer.has(Role::Status, "1 of 3"));
+        drawer.keys("left");
+        assert_eq!(drawer.asked(), ["viewed-b", "viewed-a"]);
+
+        assert_eq!(drawer.keys("escape").as_deref(), Some(TILES[1]));
+        assert!(drawer.view.read_with(drawer.win, |v, _| !v.has_lightbox()));
+        assert_eq!(drawer.keys("space").as_deref(), Some("one.png, 2 of 3"));
+        drawer.keys("shift-tab");
+        assert_eq!(drawer.keys("enter").as_deref(), Some(TILES[1]));
+    }
+}
+
+#[gpui::test]
+fn a_pointer_opens_a_thumbnail_and_closing_leaves_the_keyboard_on_it(cx: &mut TestAppContext) {
+    let mut drawer = open(cx, 360., &three());
+    click_drawer_control(&drawer.view, drawer.win, "viewed:1:act-4:viewed-c");
+    assert_eq!(drawer.focused().as_deref(), Some("Image, 3 of 3"));
+    drawer
+        .win
+        .simulate_click(gpui::point(px(4.), px(4.)), Modifiers::default());
+    assert_eq!(drawer.focused().as_deref(), Some(TILES[2]));
+    drawer.win.simulate_input("words");
+    drawer.model.read_with(drawer.win, |m, _| {
+        assert_eq!(m.agent.current_draft(), "");
+    });
+}
+
+#[gpui::test]
+fn a_removed_copy_keeps_the_thumbnail_and_a_failed_read_can_be_tried_again(cx: &mut TestAppContext) {
+    let mut drawer = open(cx, 360., &three());
+    click_drawer_control(&drawer.view, drawer.win, "viewed:1:act-1:viewed-a");
+    drawer.answer("viewed-a", ViewedImageCopy::Removed, true);
+    assert!(drawer.has(Role::Status, REMOVED));
+    assert!(drawer.has(Role::Button, "Open in Viewer"));
+    assert!(!drawer.has(Role::Button, "Try again"));
+    assert!(
+        drawer
+            .view
+            .read_with(drawer.win, |v, _| v.lightbox().unwrap().image.is_none())
+    );
+
+    drawer.keys("right");
+    drawer.answer("viewed-b", ViewedImageCopy::Unavailable, false);
+    assert!(drawer.has(Role::Status, FAILED));
+    assert!(!drawer.has(Role::Button, "Open in Viewer"));
+    drawer.asked();
+    assert_eq!(drawer.keys("shift-tab").as_deref(), Some("Try again"));
+    assert_eq!(
+        drawer.keys("enter").as_deref(),
+        Some("one.png, 2 of 3"),
+        "the keyboard stays in the view"
+    );
+    assert_eq!(drawer.asked(), ["viewed-b"]);
+    let broken = ViewedImageCopy::Kept {
+        width: 4,
+        height: 4,
+        data_base64: "bm90IGEgcGljdHVyZQ==".into(),
+    };
+    drawer.answer("viewed-b", broken, false);
+    assert_eq!(drawer.larger(), LargerPicture::Failed(FAILED.into()));
+    assert!(
+        drawer
+            .model
+            .read_with(drawer.win, |m, _| m.agent.state().error().is_none())
+    );
+}
+
+#[gpui::test]
+fn the_original_opens_in_viewer_and_a_changed_one_is_explained_in_the_view(cx: &mut TestAppContext) {
+    let mut drawer = open(cx, 360., &three());
+    click_drawer_control(&drawer.view, drawer.win, "viewed:1:act-1:viewed-a");
+    drawer.answer("viewed-a", kept(64, 40), true);
+    let started = |drawer: &Drawer<'_>| {
+        drawer.asked.try_iter().find_map(|command| match command {
+            AgentCommand::OpenViewedImage { request, started } => {
+                assert_eq!((request.thread.as_str(), request.id.as_str()), ("thread", "viewed-a"));
+                Some(started)
+            }
+            _ => None,
+        })
+    };
+    assert_eq!(drawer.keys("tab").as_deref(), Some("Open in Viewer"));
+    drawer.keys("enter");
+    let first = started(&drawer).unwrap();
+    drawer.keys("enter");
+    assert!(started(&drawer).is_none(), "one attempt at a time");
+    let result = |started, status| AgentEvent::ViewedImageLaunch {
+        thread: "thread".into(),
+        id: "viewed-a".into(),
+        started,
+        status,
+    };
+    drawer.event(result(first, GeneratedImageLaunchStatus::Changed));
+    assert!(drawer.has(Role::Status, "The original image has changed. It wasn’t opened."));
+    drawer.keys("enter");
+    let second = started(&drawer).unwrap();
+    drawer.event(result(first, GeneratedImageLaunchStatus::Missing));
+    let launch = |drawer: &mut Drawer<'_>| drawer.view.read_with(drawer.win, |v, _| v.lightbox().unwrap().launch);
+    assert_eq!(launch(&mut drawer), ImageLaunch::Opening(second));
+    drawer.event(result(second, GeneratedImageLaunchStatus::Opened));
+    assert_eq!(launch(&mut drawer), ImageLaunch::Ready);
+}
+
+#[gpui::test]
+fn the_view_keeps_the_keyboard_until_the_thread_changes(cx: &mut TestAppContext) {
+    let mut drawer = open(cx, 360., &three());
+    click_drawer_control(&drawer.view, drawer.win, "viewed:1:act-1:viewed-a");
+    let focus = crate::agent::AgentEffect::Focus(crate::agent::FocusTarget::Composer);
+    drawer.view.update_in(drawer.win, |v, w, cx| {
+        v.apply_effects(vec![focus], Some(w), cx);
+    });
+    assert_eq!(drawer.focused().as_deref(), Some("one.png, 1 of 3"));
+    let model = drawer.model.clone();
+    model.update(drawer.win, |m, cx| {
+        m.agent
+            .handle_intent(AgentIntent::Action(ThreadAction::Open("other".into())));
+        cx.notify();
+    });
+    drawer.view.update(drawer.win, |_, cx| cx.notify());
+    drawer.win.run_until_parked();
+    drawer.win.update(|w, cx| {
+        let v = drawer.view.read(cx);
+        assert!(!v.has_lightbox());
+        assert!(v.input.focus_handle(cx).is_focused(w) || v.focus.is_focused(w));
+    });
+}
+
+#[gpui::test]
+fn a_subagents_pictures_show_in_its_pane_after_each_run_and_not_in_the_thread(cx: &mut TestAppContext) {
+    let mut acts = vec![
+        look(1, "viewed-a", Some("one.png")),
+        look(2, "viewed-a", Some("one.png")),
+        look(3, "viewed-b", Some("two.png")),
+    ];
+    acts[2]["at"] = json!(6);
+    let turn = json!({"turn":1,"state":"done","ended":2,"message":"Look","answer":"Done.","subagents":[
+        {"subagent":"helper","title":"Helper","state":"done","acts":acts,
+         "messages":[{"role":"answer","text":"First."},{"role":"answer","text":"Last."}]}]});
+    for width in [360., 1024.] {
+        let mut drawer = open(cx, width, &turn);
+        assert!(drawer.thumbnails().is_empty(), "{width}");
+        drawer.view.update_in(drawer.win, |v, w, cx| {
+            v.action(ThreadAction::Subagent("helper".into()), w, cx);
+        });
+        drawer.win.run_until_parked();
+        let shown = ["View full size, one.png, 1 of 1", "View full size, two.png, 1 of 1"];
+        assert_eq!(drawer.thumbnails(), shown, "{width}");
+        click_drawer_control(&drawer.view, drawer.win, "viewed:1-helper:act-3:viewed-b");
+        assert_eq!(drawer.asked(), ["viewed-b"]);
+        assert_eq!(drawer.keys("escape").as_deref(), Some(shown[1]), "{width}");
+    }
+}
+
+#[gpui::test]
+fn a_sent_picture_uses_the_same_controls_and_ends_its_wait_with_an_error(cx: &mut TestAppContext) {
+    let picture = |id: &str| {
+        json!({"id":id,"mime_type":"image/png","width":320,"height":200,"label":format!("{id}.png"),
+            "thumbnail_base64":encoded(&png(64, 40))})
+    };
+    let turn = json!({"turn":1,"state":"done","ended":2,"message":"Look","answer":"Done.",
+        "images":[picture("first"),picture("second")]});
+    let mut drawer = open(cx, 360., &turn);
+    let images = drawer
+        .model
+        .read_with(drawer.win, |m, _| m.agent.state().turns()[0].images.clone());
+    drawer.view.update_in(drawer.win, |v, w, cx| {
+        v.open_lightbox_attachments("thread", &images, 0, w, cx);
+    });
+    assert_eq!(drawer.focused().as_deref(), Some("first.png, 1 of 2"));
+    drawer.event(AgentEvent::Attachment {
+        id: "first".into(),
+        mime_type: "image/png".into(),
+        width: 320,
+        height: 200,
+        data_base64: encoded(&png(320, 200)),
+    });
+    assert_eq!(drawer.larger(), LargerPicture::Shown);
+    assert_eq!(drawer.keys("tab").as_deref(), Some("Next image"));
+    drawer.keys("enter");
+    drawer.event(AgentEvent::Error {
+        code: "invalid-request".into(),
+        message: "The picture is gone.".into(),
+        request: None,
+    });
+    assert_eq!(drawer.larger(), LargerPicture::Failed("The picture is gone.".into()));
+    drawer.keys("escape");
+    drawer
+        .win
+        .update(|w, cx| assert!(drawer.view.read(cx).input.focus_handle(cx).is_focused(w)));
+}
+
+#[gpui::test]
+fn a_parents_pictures_show_beside_its_child_and_are_read_from_the_parent(cx: &mut TestAppContext) {
+    let mut drawer = open(cx, 1024., &three());
+    let mut turn = three();
+    turn["acts"] = json!([look(1, "viewed-p", Some("parent.png"))]);
+    let link = json!({"thread":"thread","turn":1,"group":"check","task":"test"});
+    for event in [
+        json!({"event":"threads","threads":[{"thread":"thread","title":"Captures"},
+            {"thread":"child","title":"Review","parent":link}]}),
+        json!({"reply":"resumed","thread":"child","parent":link,
+            "turns":[{"turn":1,"message":"Review","state":"done","answer":"Fine."}]}),
+        json!({"reply":"review-parent","thread":"child","parent":{"thread":"thread","turns":[turn]}}),
+    ] {
+        if event["reply"] == "resumed" {
+            drawer.model.update(drawer.win, |m, _| {
+                m.agent
+                    .handle_intent(AgentIntent::Action(ThreadAction::Open("child".into())));
+            });
+        }
+        drawer.event(parse_agent_event(&event).unwrap());
+    }
+    drawer.view.update(drawer.win, |_, cx| cx.notify());
+    drawer.win.run_until_parked();
+    assert_eq!(drawer.thumbnails(), ["View full size, parent.png, 1 of 1"]);
+    drawer.asked();
+    click_drawer_control(&drawer.view, drawer.win, "viewed:parent-1:act-1:viewed-p");
+    assert_eq!(drawer.asked(), ["viewed-p"]);
+}
+
+#[gpui::test]
+fn a_long_row_decodes_once_and_leaves_the_window_when_it_is_no_longer_shown(cx: &mut TestAppContext) {
+    let count = 140;
+    let acts: Vec<Value> = (0..count)
+        .map(|at| look(at, &format!("viewed-{at}"), Some("one.png")))
+        .collect();
+    let turn = json!({"turn":1,"state":"done","ended":2,"message":"Look","answer":"Done.","acts":acts});
+    let mut drawer = open(cx, 1024., &turn);
+    let redraw = |drawer: &mut Drawer<'_>| {
+        drawer.view.update(drawer.win, |_, cx| cx.notify());
+        drawer.win.run_until_parked();
+    };
+    let images: Vec<_> = drawer.view.read_with(drawer.win, |v, _| {
+        (0..count)
+            .map(|at| {
+                let key = format!("viewed-tile:thread:viewed-{at}");
+                v.cached_preview(&key, || panic!("{key} was not kept")).unwrap()
+            })
+            .collect()
+    });
+    for _ in 0..3 {
+        redraw(&mut drawer);
+    }
+    let left = |drawer: &mut Drawer<'_>| {
+        drawer
+            .win
+            .update(|w, _| images.iter().filter(|image| w.has_image_atlas_entry(image)).count())
+    };
+    let drawn = left(&mut drawer);
+    assert!(drawn > 0);
+    drawer.view.read_with(drawer.win, |v, _| {
+        for (at, image) in images.iter().enumerate() {
+            let kept = v.cached_preview(&format!("viewed-tile:thread:viewed-{at}"), || None);
+            assert!(std::sync::Arc::ptr_eq(&kept.unwrap(), image), "{at} was decoded again");
+        }
+    });
+    drawer.model.update(drawer.win, |m, _| {
+        m.agent
+            .handle_intent(AgentIntent::Action(ThreadAction::Open("other".into())));
+    });
+    for _ in 0..4 {
+        redraw(&mut drawer);
+    }
+    assert_eq!(left(&mut drawer), drawn.min(128));
+}

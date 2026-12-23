@@ -1,5 +1,6 @@
 //! Record and patch DTOs persisted in Lever's SQLite store.
 
+use crate::attachments::PictureFile;
 use crowbar_protocol::lever::{
     ActState, CompactionState, DocumentAttachmentWire, HarnessKind, ImageAttachmentWire, PendingMoveWire, QueuedState,
     RequestQuestion, RequestState, ResearchRequest, ReviewAssignment, ReviewRequest, ShareAudit, ShareRequestWire,
@@ -935,10 +936,23 @@ pub struct NewRequest<'a> {
     pub questions: &'a [RequestQuestion],
 }
 
-pub(crate) struct GeneratedImageFile {
-    pub(crate) path: String,
-    pub(crate) sha256: String,
-    pub(crate) bytes: u64,
+/// Where an act the harness reported stands in a thread's record.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ActPlace {
+    pub(crate) id: String,
+    pub(crate) turn: u64,
+    pub(crate) subagent: Option<String>,
+    pub(crate) kind: String,
+    pub(crate) title: String,
+    pub(crate) state: ActState,
+}
+
+/// What Lever has of a picture the Agent looked at, besides its thumbnail:
+/// the digest of the larger copy while it is kept, and each file it came from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ViewedFiles {
+    pub(crate) copy_sha256: Option<Vec<u8>>,
+    pub(crate) originals: Vec<PictureFile>,
 }
 
 /// An act of Lever's own that was under way when Lever ended.
@@ -953,6 +967,9 @@ pub struct LeftAct {
 #[derive(Debug, Clone)]
 pub struct ActRecord {
     pub generated_image: Option<Box<crowbar_protocol::lever::GeneratedImageWire>>,
+    /// The pictures the Agent looked at. A thread's record is read without
+    /// their thumbnails.
+    pub viewed_images: Vec<crowbar_protocol::lever::ViewedImageWire>,
     pub id: String,
     pub kind: String,
     pub title: String,

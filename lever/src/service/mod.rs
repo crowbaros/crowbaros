@@ -36,6 +36,7 @@ mod secrets;
 mod share_audit_state;
 mod share_cards;
 mod share_ledger;
+mod shared_pictures;
 mod shares;
 mod slots;
 mod socket;
@@ -575,7 +576,10 @@ mod tests {
 pub use test_support::{Broadcast, Effects, PeerReply, RequestOutcome};
 pub use wire::{DRAWER_LIST_SUBSCRIPTION, THREAD_LIST_SUBSCRIPTION, names_a_thread, unix_now};
 
-use action_worker::{ActionInvocationRequest, PendingActions, refresh_actions_catalog};
+use action_worker::{
+    ActionInvocationRequest, PendingActions, Sight, ViewedCall, ViewedJob, is_own_tool, refresh_actions_catalog,
+    runs_code,
+};
 use captures::CaptureCoordinator;
 use catalog::CatalogState;
 use discovery::DiscoveryCoordinator;
@@ -596,8 +600,10 @@ use crate::keyring::Keyring;
 use crate::log::{Event, Log};
 use crate::probe::InstanceProber;
 use crate::settings::SettingsManager;
-use crate::store::Store;
-use crowbar_protocol::lever::{SHARE_KIND_DISPLAY, SHARE_KIND_USE_DISPLAY, SHARE_KIND_USE_WINDOW, SHARE_KIND_WINDOW};
+use crate::store::{ActPlace, Store};
+use crowbar_protocol::lever::{
+    ActState, SHARE_KIND_DISPLAY, SHARE_KIND_USE_DISPLAY, SHARE_KIND_USE_WINDOW, SHARE_KIND_WINDOW,
+};
 use std::collections::BTreeSet;
 use std::os::fd::RawFd;
 use std::path::{Path, PathBuf};
@@ -844,6 +850,7 @@ impl Service {
             titles: titles::TitleCoordinator::default(),
         };
         service.capabilities().remember_initial_status();
+        service.restore_shared_pictures();
         service
     }
 
@@ -1451,10 +1458,157 @@ impl Service {
         self.peers.keep_broadcasts(broadcasts);
     }
 
+    fn restore_shared_pictures(&mut self) {
+        if let Ok(saved) = self.store.shared_pictures() {
+            self.turns.shares_mut().pictures_mut().restore(saved);
+        }
+    }
+
+    /// Saves the digests of the pictures shared since the last call. What
+    /// could not be saved is tried again with the next.
+    fn save_shared_pictures(&mut self) {
+        let pictures = self.turns.shares_mut().pictures_mut();
+        if !pictures.unsaved().is_empty() && self.store.save_shared_pictures(pictures.unsaved()).is_ok() {
+            pictures.saved();
+        }
+    }
+
     fn take_deferred_broadcasts(&mut self) -> Vec<wire::Broadcast> {
+        self.save_shared_pictures();
         let mut broadcasts = self.peers.take_broadcasts();
         broadcasts.extend(self.take_image_broadcasts());
+        broadcasts.extend(self.take_viewed_broadcasts());
         broadcasts
+    }
+
+    fn pictures_reported(
+        &mut self,
+        thread: String,
+        subagent: Option<String>,
+        call: String,
+        images: Vec<crate::harness::ViewedImage>,
+    ) {
+        if let Some(act) = self.recorded().act_of_call(&thread, subagent.as_deref(), &call) {
+            let call = ViewedCall { thread, subagent, call };
+            if images.is_empty() {
+                self.pending_actions.viewed().withdraw(&call);
+                self.take_back_pictures(&call.thread, &act);
+            }
+            self.pending_actions.viewed().hold(call, images);
+        }
+    }
+
+    fn look_at_reported_pictures(&mut self, thread: &str) {
+        for call in self.pending_actions.viewed().held_calls(thread) {
+            let act = self
+                .recorded()
+                .act_of_call(&call.thread, call.subagent.as_deref(), &call.call);
+            if act
+                .as_ref()
+                .is_some_and(|act| matches!(act.state, ActState::Pending | ActState::Working))
+            {
+                continue;
+            }
+            let Some(mut images) = self.pending_actions.viewed().take_held(&call) else {
+                continue;
+            };
+            let Some(act) = act.filter(|act| act.state == ActState::Done) else {
+                continue;
+            };
+            if !self.shows_pictures(&call, &act) {
+                self.take_back_pictures(thread, &act);
+                continue;
+            }
+            images.retain(|image| image.data_base64.is_some() || act.kind == "read");
+            if images.is_empty() {
+                continue;
+            }
+            let sight = self.sight_of(&act, thread);
+            self.pending_actions.viewed().look_at(ViewedJob {
+                call,
+                act,
+                images,
+                sight,
+            });
+        }
+    }
+
+    fn shows_pictures(&self, call: &ViewedCall, act: &ActPlace) -> bool {
+        let shares = self.turns.shares();
+        let key = (
+            call.thread.clone(),
+            act.subagent.clone().unwrap_or_default(),
+            call.call.clone(),
+        );
+        shares.share_act_call(&key).is_none()
+            && !is_own_tool(&act.kind, &act.title)
+            && !(runs_code(&act.kind, &act.title) && shares.pictures().shown_by(&call.thread, act.turn))
+    }
+
+    fn sight_of(&self, act: &ActPlace, thread: &str) -> Sight {
+        let mut refused = self.captures.capture_folders();
+        refused.extend(
+            self.recorded()
+                .state_dir()
+                .map(crate::attachments::previews::attachments_root),
+        );
+        Sight {
+            refused,
+            folder: self.recorded().meta(thread).ok().flatten().map(|meta| meta.cwd.into()),
+            only_beneath: self
+                .harnesses
+                .review_folder(thread)
+                .filter(|(instance, _)| {
+                    self.instances
+                        .settings()
+                        .instance(instance)
+                        .is_some_and(|instance| crate::factory::review_sees_only_its_folder(instance.kind))
+                })
+                .map(|(_, folder)| folder.into()),
+            shown_a_share: self.turns.shares().pictures().shown_by(thread, act.turn),
+        }
+    }
+
+    /// Removes the pictures an act already shows, after a later word of it
+    /// said that they may not be kept.
+    fn take_back_pictures(&mut self, thread: &str, act: &ActPlace) {
+        if self.store.has_viewed_images(act).unwrap_or(true) {
+            let act = self.record().viewed_images(thread, act, Vec::new());
+            self.defer_broadcasts(act);
+        }
+    }
+
+    fn take_viewed_broadcasts(&mut self) -> Vec<wire::Broadcast> {
+        for looked in self.pending_actions.viewed().take_looked_at() {
+            let call = &looked.call;
+            let Some(act) = self
+                .recorded()
+                .act_of_call(&call.thread, call.subagent.as_deref(), &call.call)
+                .filter(|act| act.id == looked.act.id)
+            else {
+                continue;
+            };
+            let shared = self.turns.shares().pictures();
+            let (mut pictures, mut refused) = (Vec::new(), looked.refused);
+            if self.shows_pictures(call, &act) {
+                for seen in looked.seen {
+                    if seen.digests.iter().any(|digest| shared.is_shared(digest)) {
+                        refused = true;
+                    } else {
+                        pictures.push((seen.position, seen.picture));
+                    }
+                }
+            } else {
+                refused = true;
+            }
+            if !pictures.is_empty() {
+                let act = self.record().viewed_images(&call.thread, &act, pictures);
+                self.defer_broadcasts(act);
+            } else if refused {
+                self.take_back_pictures(&call.thread, &act);
+            }
+        }
+        self.peers.take_broadcasts()
     }
 
     fn take_image_broadcasts(&mut self) -> Vec<wire::Broadcast> {
@@ -1815,6 +1969,7 @@ impl Service {
             store_failed(log, &err);
         }
         self.record().save_endings();
+        self.save_shared_pictures();
         self.store.close()
     }
 }

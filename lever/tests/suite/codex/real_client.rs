@@ -170,6 +170,48 @@ fn real_codex_runs_a_desktop_task_through_code_mode() {
     a_desktop_task_works(CODE_MODE);
 }
 
+fn an_opened_image_is_named(model: &str) {
+    let dir = TempDir::new();
+    let file = dir.0.join("shot.png");
+    image::RgbImage::new(64, 48).save(&file).unwrap();
+    let calls = json!([{"name":"view_image","native":true,"arguments":{"path":file}}]);
+    let (_model, instance) = real_codex(&dir.0, model, &calls);
+    let lever = start_with_instances(&dir.0, vec![instance]);
+    let mut peer = handshake(&lever.person);
+    ready(&mut peer, &dir.0);
+    let sent = call(
+        &mut peer,
+        json!({"op":"send","cwd":dir.0,"instance":"real","model":model,"text":"Look at the picture"}),
+    );
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    let thread = sent["thread"].as_str().unwrap();
+    let events = turn_events(&mut peer, thread, 1);
+    assert_eq!(events.last().unwrap()["event"], "done", "{events:?}");
+    let record = resume(&mut peer, thread);
+    let act = &record["turns"][0]["acts"][0];
+    for (field, wanted) in [
+        ("kind", json!("read")),
+        ("title", json!("View image")),
+        ("state", json!("done")),
+        ("detail", json!(file)),
+    ] {
+        assert_eq!(act[field], wanted, "{field}: {record}");
+    }
+    crate::common::assert_pictures(&lever, thread, &[(Some("shot.png"), 64, 48)]);
+}
+
+#[test]
+#[ignore = "needs CROWBAR_CODEX, the Codex release the install recipe names"]
+fn real_codex_names_the_image_it_opened() {
+    an_opened_image_is_named(PLAIN_CALLS);
+}
+
+#[test]
+#[ignore = "needs CROWBAR_CODEX, the Codex release the install recipe names"]
+fn real_codex_names_the_image_it_opened_through_code_mode() {
+    an_opened_image_is_named(CODE_MODE);
+}
+
 #[test]
 #[ignore = "needs CROWBAR_CODEX, the Codex release the install recipe names"]
 fn real_codex_shares_a_message_with_the_parent_in_a_research_group() {

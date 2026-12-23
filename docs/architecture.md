@@ -1070,7 +1070,8 @@ Three callers reach the same action:
 - **The `crowbar` command** (`crowbar-cli`, in
   [`libs/crowbar-actions/cli/`](../libs/crowbar-actions/cli/README.md)) is the
   library at a terminal, at a console, and over SSH. `crowbar describe` prints
-  the catalog of every action.
+  the catalog of every action, and `crowbar describe <thing> [<act>]` prints
+  only the entries named.
 - **The Agent** gets each action as a tool. Lever links no action: it runs
   `crowbar describe` and makes a tool from each entry. It runs the `crowbar`
   command to carry out one that needs no root, as the thread that called it,
@@ -2426,7 +2427,15 @@ proposed work from what Lever supports today.
   thumbnails (≤240 px) and sends them over the surface socket on the thread
   act/turn so `crowbar-shell` renders previews inline without reading personal
   paths directly; opening the full image in Viewer goes through Base's
-  launcher.
+  launcher. Pictures the Agent looked at take the same way. An adapter reports
+  them in `HarnessEvent::ActImages` as a path or returned bytes, neither read
+  nor decoded. The service holds them until the act is done. One worker thread
+  ([`viewed.rs`](../lever/src/service/action_worker/viewed.rs)) then reads and
+  encodes them, and the event loop writes the files and rows and sends the act
+  again. The larger copy travels only when the drawer asks for it, by thread
+  and picture ID over the surface socket. Lever keeps neither a picture
+  the person shared nor a copy it can recognize
+  ([the rules](../lever/README.md#pictures-the-agent-looks-at)).
 
 ### Remote access
 

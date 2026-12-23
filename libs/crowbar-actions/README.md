@@ -317,6 +317,17 @@ conventions:
    }
    ```
 
+   - `crowbar describe <thing> <act>` prints the same document with only that
+     action, and `crowbar describe <thing>` with every action of the thing:
+
+     ```sh
+     crowbar describe theme edit
+     crowbar describe theme
+     ```
+
+     Each entry is the one the full catalog has. An unknown name exits `2`
+     and lists the names there are. Use these forms to look an action up.
+     The full catalog is for a program, such as Lever, that reads all of it.
    - The document's types, `CatalogDescription` and `ActionDescriptor`, and
      `DESCRIPTION_SCHEMA_VERSION` are defined once, in
      `crowbar_protocol::describe`. This crate builds and prints them and offers
@@ -1029,7 +1040,7 @@ or replaced while the page is open.
 
 ## Viewer
 
-Use `crowbar describe` to discover the same actions Lever exposes as
+Use `crowbar describe viewer` to discover the same actions Lever exposes as
 `viewer_info`, `viewer_frame`, `viewer_page`, `viewer_text`, `viewer_open`,
 `viewer_compare` and `viewer_jump`. Command-line paths resolve from the
 working directory. Give absolute paths with `--input` and through the tools.
@@ -1586,8 +1597,8 @@ paths relative to the working directory. Supply one source object.
 
 Use `CC-BY-4.0` or `CC0-1.0` for work you can license. V2 bundles keep
 their own terms. Omit unused fields. Explicit nulls, mixing the three
-forms and unknown fields are errors. See `crowbar describe` for both
-schemas.
+forms and unknown fields are errors. See `crowbar describe theme export`
+for both schemas.
 
 ## Appearance files and access preferences
 
@@ -2143,8 +2154,8 @@ desktop revisions separately if the person wants to apply it.
 #### Warmer suggestions
 
 For “Give me three warmer versions of Nord and keep my font”, use
-`theme suggest` from `crowbar describe`. These two forms make the same
-request. Each invocation creates its own set.
+`theme suggest`, which `crowbar describe theme suggest` explains. These
+two forms make the same request. Each invocation creates its own set.
 
 ```sh
 crowbar theme suggest --from nord --json

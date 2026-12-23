@@ -36,6 +36,7 @@ fn share() -> serde_json::Value {
 fn act(id: &str, state: ActState) -> Act {
     Act {
         generated_image: None,
+        viewed_images: Vec::new(),
         id: id.into(),
         kind: "execute".into(),
         title: format!("run {id}"),
@@ -50,6 +51,7 @@ fn act(id: &str, state: ActState) -> Act {
 fn bare_act() -> Act {
     Act {
         generated_image: None,
+        viewed_images: Vec::new(),
         id: "a-bare".into(),
         kind: "other".into(),
         title: "Act".into(),

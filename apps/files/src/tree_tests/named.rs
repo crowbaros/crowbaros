@@ -4,7 +4,7 @@ use crate::fs_model::SidebarEntry;
 use crowbar_ui::assert_window_tree;
 use gpui::{TestAppContext, VisualTestContext, px, size};
 
-fn press(win: &mut VisualTestContext, key: &'static str) {
+pub(super) fn press(win: &mut VisualTestContext, key: &'static str) {
     win.simulate_keystrokes(key);
     win.simulate_event(gpui::KeyUpEvent {
         keystroke: gpui::Keystroke::parse(key).unwrap(),
@@ -12,7 +12,10 @@ fn press(win: &mut VisualTestContext, key: &'static str) {
     win.run_until_parked();
 }
 
-fn browser<'a>(cx: &'a mut TestAppContext, folder: &Path) -> (gpui::Entity<FilesApp>, &'a mut VisualTestContext) {
+pub(super) fn browser<'a>(
+    cx: &'a mut TestAppContext,
+    folder: &Path,
+) -> (gpui::Entity<FilesApp>, &'a mut VisualTestContext) {
     cx.update(|cx| {
         bootstrap_app(cx);
         crowbar_ui::bind_text_input_keys(cx);

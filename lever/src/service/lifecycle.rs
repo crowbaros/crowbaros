@@ -2,6 +2,7 @@
 
 mod archive;
 
+use super::action_worker::viewed_reply;
 use super::decode::ThreadEnd;
 use super::turns::{DeleteTarget, PendingDelete};
 use super::wire::{
@@ -10,7 +11,10 @@ use super::wire::{
 };
 use super::{HarnessKey, Service};
 use crate::log::{Event, Log};
-use crowbar_protocol::lever::{ErrorCode, Event as WireEvent, Reply as WireReply};
+use crowbar_protocol::lever::{
+    ErrorCode, Event as WireEvent, GeneratedImageLaunchStatus, Reply as WireReply, ViewedImageCopy, ViewedImageLaunch,
+    ViewedImageRequest,
+};
 use serde_json::Value;
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -313,6 +317,7 @@ impl Service {
         self.waits.drop_thread(thread);
         self.withdraw_root_asks(thread, "This thread was deleted.", log);
         let cancelled_actions = self.pending_actions.cancel_thread(thread, "This thread was deleted.");
+        self.pending_actions.viewed().drop_held(thread);
         self.reply_later_all(cancelled_actions);
         self.cleanup_thread_shares(thread);
         self.mcp.forget_thread(thread);
@@ -411,7 +416,6 @@ impl Service {
         peer_id: u64,
         request: crowbar_protocol::lever::OpenGeneratedImage,
     ) -> RequestOutcome {
-        use crowbar_protocol::lever::GeneratedImageLaunchStatus;
         let status = match self.recorded().generated_image_file(&request.thread, &request.id) {
             Ok(Some(file)) => {
                 if self.pending_actions.launch_generated_image(peer_id, &request, file) {
@@ -431,6 +435,41 @@ impl Service {
                 }
                 .into(),
             ),
+            ..RequestOutcome::default()
+        }
+    }
+
+    pub(super) fn handle_read_viewed_image(&mut self, peer_id: u64, request: &ViewedImageRequest) -> RequestOutcome {
+        let recorded = self.recorded();
+        let state = recorded.state_dir().map(PathBuf::from);
+        if let (Some(state), Ok(Some(files))) = (state, recorded.viewed_files(&request.thread, &request.id))
+            && self.pending_actions.read_viewed_image(peer_id, request, state, files)
+        {
+            return RequestOutcome::default();
+        }
+        RequestOutcome {
+            reply: Some(viewed_reply(request, ViewedImageCopy::Unavailable, false).into()),
+            ..RequestOutcome::default()
+        }
+    }
+
+    pub(super) fn handle_open_viewed_image(&mut self, peer_id: u64, request: ViewedImageRequest) -> RequestOutcome {
+        let status = match self.recorded().viewed_files(&request.thread, &request.id) {
+            Ok(Some(files)) => {
+                if self
+                    .pending_actions
+                    .open_viewed_image(peer_id, &request, files.originals)
+                {
+                    return RequestOutcome::default();
+                }
+                GeneratedImageLaunchStatus::Unavailable
+            }
+            Ok(None) => GeneratedImageLaunchStatus::Missing,
+            Err(_) => GeneratedImageLaunchStatus::Unavailable,
+        };
+        let ViewedImageRequest { thread, id } = request;
+        RequestOutcome {
+            reply: Some(WireReply::ViewedImageLaunch(ViewedImageLaunch { thread, id, status }).into()),
             ..RequestOutcome::default()
         }
     }

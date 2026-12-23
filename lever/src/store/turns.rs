@@ -2,6 +2,10 @@
 
 mod changes;
 mod generated_images;
+mod shared_pictures;
+mod viewed_images;
+
+pub(crate) use shared_pictures::{MAX_SHARED_PICTURES, PictureDigest};
 
 use super::Store;
 use super::records::*;
@@ -11,6 +15,8 @@ use crowbar_protocol::lever::{
     ActState, CompactionState, QueuedState, RequestState, SubagentState, TurnDelegate, TurnOrigin, TurnState,
 };
 use rusqlite::{OptionalExtension, params};
+
+pub(super) use viewed_images::ActOwner;
 
 pub use crowbar_protocol::lever::ANSWER_BREAK;
 
@@ -826,10 +832,12 @@ impl Store {
                     params![new_kind, new_title, new_state.as_str(), new_detail, id],
                 )
                 .map_err(|e| format!("could not update act: {e}"))?;
+            let viewed_images = self.viewed_images_with_thumbnails(patch.thread_id, ActOwner::Turn, &id)?;
             (
                 orig_turn,
                 ActRecord {
                     generated_image: None,
+                    viewed_images,
                     id,
                     kind: new_kind,
                     title: new_title,
@@ -869,6 +877,7 @@ impl Store {
                 patch.turn_number,
                 ActRecord {
                     generated_image: None,
+                    viewed_images: Vec::new(),
                     id,
                     kind: new_kind,
                     title: new_title,

@@ -12,6 +12,7 @@ mod drafts;
 mod export;
 mod history;
 mod icons;
+mod narrow;
 mod profiles;
 mod record;
 mod settings;
@@ -30,6 +31,7 @@ mod viewer;
 mod zone_suggestions;
 
 pub use crowbar_protocol::describe::{ActionDescriptor, CatalogDescription, DESCRIPTION_SCHEMA_VERSION};
+pub use narrow::describe_only;
 use serde_json::{Value, json};
 pub use viewer::viewer_usage;
 
@@ -816,10 +818,14 @@ pub fn descriptor_for(id: ActionId) -> ActionDescriptor {
 
 /// Returns the full machine-readable catalog for `crowbar describe`.
 pub fn describe() -> CatalogDescription {
+    catalog_of(ActionId::ALL)
+}
+
+fn catalog_of(ids: &[ActionId]) -> CatalogDescription {
     CatalogDescription {
         schema_version: DESCRIPTION_SCHEMA_VERSION,
-        actions: ActionId::ALL.iter().copied().map(descriptor_for).collect(),
-        person_only: ActionId::ALL
+        actions: ids.iter().copied().map(descriptor_for).collect(),
+        person_only: ids
             .iter()
             .filter(|id| id.is_the_persons_alone())
             .map(|id| format!("{} {}", id.thing(), id.act()))

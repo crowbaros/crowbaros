@@ -8,7 +8,9 @@ mod code;
 mod columns;
 mod effects;
 mod focus;
+mod lightbox;
 mod mark;
+mod previews;
 mod project_folder;
 mod reading;
 mod render;
@@ -33,8 +35,12 @@ pub(crate) use window::{
     toggle_from_bar, trigger_in_drawer_quote,
 };
 
+use crowbar_protocol::lever::{
+    GeneratedImageLaunchStatus, ViewedImageCopy, ViewedImageReply, ViewedImageRequest, ViewedImageWire,
+};
 use effects::{RoutedEffect, ViewEffect, classify_effect, execute_shell_effect};
 use gpui::{prelude::*, *};
+use lightbox::{LargerPicture, LightboxSource, LightboxState};
 use std::{cell::RefCell, rc::Rc, time::Duration};
 use window::show_agent_surface;
 
@@ -56,6 +62,7 @@ pub(super) const PROJECT_NAME_FIELD: style::Field = style::Field {
     height: 24.,
     padding: 4.,
 };
+const VIEWED_IMAGE_FAILED: &str = "Couldn’t load the larger picture.";
 const PROJECT_SEARCH_FIELD: style::Field = style::Field {
     text: 14.,
     height: 24.,
@@ -1427,6 +1434,7 @@ impl AgentSurface {
                 }
                 if let Some(window) = window {
                     match target {
+                        FocusTarget::Surface | FocusTarget::Composer if self.has_lightbox() => {}
                         FocusTarget::Surface | FocusTarget::Composer if self.resume_quote(window, cx) => {}
                         FocusTarget::Surface | FocusTarget::Composer
                             if self.navigation_mut().restore_project_row(window, cx) => {}
@@ -1844,9 +1852,14 @@ impl AgentSurface {
     }
 
     pub(crate) fn reset_selection_for_thread_change(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.drop_lightbox_image(Some(window), cx);
+        let held = self
+            .take_lightbox(window, cx)
+            .is_some_and(|lightbox| lightbox.holds_focus(window));
         self.leave_quote_target(window, cx);
         self.quotes.reset();
+        if held {
+            self.focus_composer(window, cx);
+        }
     }
 
     fn quote_selection(&self) -> &selection::QuoteSelection {
@@ -2667,41 +2680,29 @@ impl AgentSurface {
         self.quotes.lightbox.is_some()
     }
 
-    pub(crate) fn lightbox_snapshot(&self) -> Option<selection::LightboxState> {
-        self.quotes.lightbox.clone()
+    fn lightbox(&self) -> Option<&LightboxState> {
+        self.quotes.lightbox.as_ref()
     }
 
-    pub(crate) fn cached_thumbnail(
-        &self,
-        cache_key: &str,
-        b64: &str,
-        cx: &mut Context<Self>,
-    ) -> Option<std::sync::Arc<RenderImage>> {
-        self.cached_preview(
-            cache_key,
-            || selection::decode_png_thumbnail_base64(b64).map(|(_, _, render)| render),
-            cx,
-        )
+    pub(crate) fn cached_thumbnail(&self, cache_key: &str, b64: &str) -> Option<std::sync::Arc<RenderImage>> {
+        self.cached_preview(cache_key, || {
+            selection::decode_png_thumbnail_base64(b64).map(|(_, _, render)| render)
+        })
     }
 
     fn cached_preview(
         &self,
         cache_key: &str,
         decode: impl FnOnce() -> Option<std::sync::Arc<RenderImage>>,
-        cx: &mut Context<Self>,
     ) -> Option<std::sync::Arc<RenderImage>> {
-        if let Some(img) = self.quotes.thumb_cache.borrow().get(cache_key) {
-            return Some(img.clone());
+        self.quotes.previews.borrow_mut().get(cache_key, decode)
+    }
+
+    /// Lets go of the small pictures the drawer has not shown for longest.
+    fn let_go_of_previews(&self, window: &mut Window, cx: &mut Context<Self>) {
+        for image in self.quotes.previews.borrow_mut().next_frame() {
+            cx.drop_image(image, Some(window));
         }
-        let render = decode()?;
-        let mut cache = self.quotes.thumb_cache.borrow_mut();
-        if cache.len() >= 128 {
-            for (_, old) in cache.drain() {
-                cx.drop_image(old, None);
-            }
-        }
-        cache.insert(cache_key.to_string(), render.clone());
-        Some(render)
     }
 
     /// A picture's thumbnail, cut to fill a frame `width` by `height`, kept
@@ -2711,23 +2712,11 @@ impl AgentSurface {
         id: &str,
         data_base64: &str,
         (width, height): (f32, f32),
-        cx: &mut Context<Self>,
     ) -> Option<std::sync::Arc<RenderImage>> {
         let key = format!("{id}-{}x{}", width.round(), height.round());
-        self.cached_preview(
-            &key,
-            || selection::decode_png_thumbnail_shaped(data_base64, width / height),
-            cx,
-        )
-    }
-
-    fn drop_lightbox_image(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
-        if let Some(lb) = self.quotes.lightbox.take()
-            && lb.owns_image
-            && let Some(img) = lb.image
-        {
-            cx.drop_image(img, window);
-        }
+        self.cached_preview(&key, || {
+            selection::decode_png_thumbnail_shaped(data_base64, width / height)
+        })
     }
 
     fn apply_intake_outcome(
@@ -3111,62 +3100,23 @@ impl AgentSurface {
         .detach();
     }
 
-    fn load_lightbox_item(
+    fn open_lightbox(
         &mut self,
-        items: Vec<selection::LightboxSource>,
+        items: Vec<LightboxSource>,
         index: usize,
+        opener: Option<FocusHandle>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.drop_lightbox_image(Some(window), cx);
-        let Some(item) = items.get(index) else {
+        if items.is_empty() {
             return;
-        };
-        let title = item.title();
-        let attachment_id = item.attachment_id().map(str::to_string);
-        match item {
-            selection::LightboxSource::Staged(image) => {
-                let render = selection::decode_png_base64(&image.data_base64).map(|(_, _, r)| r);
-                self.quotes.lightbox = Some(selection::LightboxState {
-                    items,
-                    index,
-                    title,
-                    attachment_id: None,
-                    image: render,
-                    owns_image: true,
-                    loading: false,
-                    error: None,
-                });
-            }
-            selection::LightboxSource::Attachment { thread, attachment } => {
-                let preview = attachment
-                    .thumbnail_base64
-                    .as_deref()
-                    .and_then(|b64| self.cached_thumbnail(&format!("att-{}", attachment.id), b64, cx));
-                let lever = self.model.read(cx).agent_tx.clone();
-                let (loading, error) = if let Some(lever) = lever {
-                    lever.dispatch(agent::types::AgentCommand::ReadAttachment {
-                        thread: thread.clone(),
-                        id: attachment.id.clone(),
-                    });
-                    (true, None)
-                } else {
-                    (false, Some("The Agent is not reachable right now.".to_string()))
-                };
-                self.quotes.lightbox = Some(selection::LightboxState {
-                    items,
-                    index,
-                    title,
-                    attachment_id,
-                    image: preview,
-                    owns_image: false,
-                    loading,
-                    error,
-                });
-            }
         }
-        window.focus(&self.focus, cx);
-        cx.notify();
+        self.take_lightbox(window, cx);
+        let lightbox = LightboxState::new(items, index, opener, cx);
+        let view = lightbox.focus.view.clone();
+        self.quotes.lightbox = Some(lightbox);
+        window.focus(&view, cx);
+        self.load_lightbox_item(window, cx);
     }
 
     pub(crate) fn open_lightbox_staged_list(
@@ -3176,103 +3126,281 @@ impl AgentSurface {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if images.is_empty() {
-            return;
-        }
-        let items: Vec<selection::LightboxSource> =
-            images.iter().cloned().map(selection::LightboxSource::Staged).collect();
-        let clamped = index.min(items.len() - 1);
-        self.load_lightbox_item(items, clamped, window, cx);
+        let items = images.iter().cloned().map(LightboxSource::Staged).collect();
+        self.open_lightbox(items, index, None, window, cx);
     }
 
     pub(crate) fn open_lightbox_attachments(
         &mut self,
-        thread: String,
+        thread: &str,
         attachments: &[agent::ImageAttachmentWire],
         index: usize,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if attachments.is_empty() {
-            return;
-        }
-        let items: Vec<selection::LightboxSource> = attachments
+        let items = attachments
             .iter()
             .cloned()
-            .map(|attachment| selection::LightboxSource::Attachment {
-                thread: thread.clone(),
+            .map(|attachment| LightboxSource::Attachment {
+                thread: thread.to_owned(),
                 attachment,
             })
             .collect();
-        let clamped = index.min(items.len() - 1);
-        self.load_lightbox_item(items, clamped, window, cx);
+        self.open_lightbox(items, index, None, window, cx);
+    }
+
+    /// Opens one of a run's pictures full size among the others of the run.
+    /// The keyboard returns to the thumbnail it was opened from.
+    fn open_lightbox_viewed(
+        &mut self,
+        thread: &str,
+        images: &[std::sync::Arc<ViewedImageWire>],
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let items = images
+            .iter()
+            .cloned()
+            .map(|image| LightboxSource::Viewed {
+                thread: thread.to_owned(),
+                image,
+            })
+            .collect();
+        let opener = window.focused(cx);
+        self.open_lightbox(items, index, opener, window, cx);
+    }
+
+    /// Asks for the larger picture of the item in view.
+    fn load_lightbox_item(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let lever = self.model.read(cx).agent_tx.clone();
+        let Some(lightbox) = self.quotes.lightbox.as_mut() else {
+            return;
+        };
+        let old = lightbox.image.take();
+        lightbox.decoding = None;
+        lightbox.data_base64 = None;
+        lightbox.original = false;
+        lightbox.launch = agent::types::ImageLaunch::Ready;
+        lightbox.larger = LargerPicture::Loading;
+        match (lightbox.item(), lever) {
+            (Some(LightboxSource::Staged(image)), _) => lightbox.data_base64 = Some(image.data_base64.clone()),
+            (Some(LightboxSource::Attachment { thread, attachment }), Some(lever)) => {
+                lever.dispatch(agent::types::AgentCommand::ReadAttachment {
+                    thread: thread.clone(),
+                    id: attachment.id.clone(),
+                });
+            }
+            (Some(LightboxSource::Viewed { thread, image }), Some(lever)) => {
+                lever.dispatch(agent::types::AgentCommand::ReadViewedImage(ViewedImageRequest {
+                    thread: thread.clone(),
+                    id: image.id.clone(),
+                }));
+            }
+            (_, None) => lightbox.larger = LargerPicture::Failed("The Agent is not reachable right now.".into()),
+            (None, Some(_)) => {}
+        }
+        if let Some(old) = old {
+            cx.drop_image(old, Some(window));
+        }
+        self.decode_lightbox_image(window, cx);
+        self.settle_lightbox(window, cx);
+    }
+
+    fn retry_lightbox(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.lightbox().is_some_and(LightboxState::can_retry) {
+            self.load_lightbox_item(window, cx);
+        }
     }
 
     pub(crate) fn step_lightbox(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((items, current)) = self.quotes.lightbox.as_ref().map(|lb| (lb.items.clone(), lb.index)) else {
+        let Some(lightbox) = self.quotes.lightbox.as_mut() else {
             return;
         };
-        let next = selection::step_lightbox_index(current, items.len(), delta);
-        if next == current {
+        let next = lightbox::step_lightbox_index(lightbox.index, lightbox.items.len(), delta);
+        if next == lightbox.index {
             return;
         }
-        self.load_lightbox_item(items, next, window, cx);
+        lightbox.index = next;
+        self.load_lightbox_item(window, cx);
+    }
+
+    fn step_lightbox_focus(&self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(next) = self.lightbox().and_then(|view| view.step_focus(forward, window)) {
+            window.focus(&next, cx);
+            cx.notify();
+        }
+    }
+
+    fn settle_lightbox(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(next) = self.lightbox().and_then(|view| view.settle_focus(window)) {
+            window.focus(&next, cx);
+        }
+        cx.notify();
     }
 
     pub(crate) fn deliver_lightbox_attachment(
         &mut self,
         id: &str,
-        data_base64: &str,
+        data_base64: String,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(lb) = self.quotes.lightbox.as_mut() else {
+        let Some(lightbox) = self.quotes.lightbox.as_mut() else {
             return;
         };
-        if lb.attachment_id.as_deref() != Some(id) {
+        if lightbox.item().is_some_and(|item| item.is_attachment(id)) {
+            lightbox.data_base64 = Some(data_base64.into());
+            self.decode_lightbox_image(window, cx);
+        }
+    }
+
+    pub(crate) fn deliver_viewed_image(
+        &mut self,
+        reply: ViewedImageReply,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(lightbox) = self.quotes.lightbox.as_mut() else {
+            return;
+        };
+        if !lightbox
+            .item()
+            .is_some_and(|item| item.is_viewed(&reply.thread, &reply.id))
+        {
             return;
         }
-        match selection::decode_png_base64(data_base64) {
-            Some((_, _, render)) => {
-                if lb.owns_image
-                    && let Some(old) = lb.image.take()
-                {
+        lightbox.original = reply.original;
+        match reply.copy {
+            ViewedImageCopy::Kept { data_base64, .. } => {
+                lightbox.data_base64 = Some(data_base64.into());
+                self.decode_lightbox_image(window, cx);
+            }
+            ViewedImageCopy::Removed => lightbox.larger = LargerPicture::Removed,
+            ViewedImageCopy::Unavailable => lightbox.larger = LargerPicture::Failed(VIEWED_IMAGE_FAILED.into()),
+        }
+        self.settle_lightbox(window, cx);
+    }
+
+    /// Decodes the larger picture away from the drawer's thread. Stepping to
+    /// another picture or closing the view ends it.
+    fn decode_lightbox_image(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(lightbox) = self.quotes.lightbox.as_mut() else {
+            return;
+        };
+        let Some(data) = lightbox.data_base64.clone() else {
+            return;
+        };
+        let viewed = matches!(lightbox.item(), Some(LightboxSource::Viewed { .. }));
+        let decoded = cx.background_spawn(async move {
+            if viewed {
+                selection::viewed_copy(&data)
+            } else {
+                selection::decode_png_base64(&data)
+            }
+        });
+        lightbox.decoding = Some(cx.spawn_in(window, async move |this, cx| {
+            let image = decoded.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                let Some(lightbox) = this.quotes.lightbox.as_mut() else {
+                    return;
+                };
+                let old = lightbox.image.take();
+                if image.is_some() {
+                    lightbox.larger = LargerPicture::Shown;
+                    lightbox.image = image;
+                } else {
+                    let failed = if viewed {
+                        VIEWED_IMAGE_FAILED
+                    } else {
+                        "Could not decode image."
+                    };
+                    lightbox.data_base64 = None;
+                    lightbox.larger = LargerPicture::Failed(failed.into());
+                }
+                if let Some(old) = old {
                     cx.drop_image(old, Some(window));
                 }
-                lb.image = Some(render);
-                lb.owns_image = true;
-                lb.loading = false;
-                lb.error = None;
-            }
-            None => {
-                lb.loading = false;
-                lb.error = Some("Could not decode image.".to_string());
-            }
+                this.settle_lightbox(window, cx);
+            });
+        }));
+    }
+
+    /// Ends the wait for a sent picture, whose reply carries no thread and
+    /// may be any error. A picture the Agent looked at ends its own wait.
+    pub(crate) fn fail_lightbox_attachment(&mut self, message: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(lightbox) = self.quotes.lightbox.as_mut() else {
+            return;
+        };
+        if lightbox.larger != LargerPicture::Loading
+            || !matches!(lightbox.item(), Some(LightboxSource::Attachment { .. }))
+        {
+            return;
         }
+        lightbox.larger = LargerPicture::Failed(message.to_owned().into());
+        self.settle_lightbox(window, cx);
+    }
+
+    /// Asks for the original file of the picture in view to open in Viewer.
+    fn open_lightbox_original(&mut self, cx: &mut Context<Self>) {
+        let Some(lever) = self.model.read(cx).agent_tx.clone() else {
+            return;
+        };
+        let Some(lightbox) = self.quotes.lightbox.as_mut() else {
+            return;
+        };
+        if !lightbox.original || matches!(lightbox.launch, agent::types::ImageLaunch::Opening(_)) {
+            return;
+        }
+        let Some(LightboxSource::Viewed { thread, image }) = lightbox.item() else {
+            return;
+        };
+        let started = std::time::Instant::now();
+        lever.dispatch(agent::types::AgentCommand::OpenViewedImage {
+            request: ViewedImageRequest {
+                thread: thread.clone(),
+                id: image.id.clone(),
+            },
+            started,
+        });
+        lightbox.launch = agent::types::ImageLaunch::Opening(started);
         cx.notify();
     }
 
-    pub(crate) fn fail_lightbox_loading(&mut self, message: &str, cx: &mut Context<Self>) {
-        let Some(lb) = self.quotes.lightbox.as_mut() else {
-            return;
-        };
-        if !lb.loading {
-            return;
+    pub(crate) fn deliver_viewed_launch(
+        &mut self,
+        started: std::time::Instant,
+        status: GeneratedImageLaunchStatus,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(lightbox) = self.quotes.lightbox.as_mut()
+            && lightbox.launch == agent::types::ImageLaunch::Opening(started)
+        {
+            lightbox.launch = status.into();
+            cx.notify();
         }
-        lb.loading = false;
-        lb.error = Some(message.to_string());
+    }
+
+    /// Ends the full-size view. Returns what it was, when there was one.
+    fn take_lightbox(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<LightboxState> {
+        let mut lightbox = self.quotes.lightbox.take()?;
+        if let Some(image) = lightbox.image.take() {
+            cx.drop_image(image, Some(window));
+        }
         cx.notify();
+        Some(lightbox)
     }
 
     pub(crate) fn close_lightbox(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.quotes.lightbox.is_some() {
-            self.drop_lightbox_image(Some(window), cx);
-            if self.quote_editing_id().is_some() {
-                self.quotes.card.focus_comment(window, cx);
-            } else if !self.model.read(cx).agent.state().list_view() {
-                window.focus(&self.input.focus_handle(cx), cx);
-            }
-            cx.notify();
+        let Some(lightbox) = self.take_lightbox(window, cx) else {
+            return;
+        };
+        if let Some(opener) = lightbox.opener.filter(|opener| opener.is_rendered(window)) {
+            window.focus(&opener, cx);
+        } else if self.quote_editing_id().is_some() {
+            self.quotes.card.focus_comment(window, cx);
+        } else if !self.model.read(cx).agent.state().list_view() {
+            window.focus(&self.input.focus_handle(cx), cx);
         }
     }
 
@@ -3478,9 +3606,9 @@ impl AgentSurface {
         self.remember_place(Some(window), cx);
         self.remember_list(Some(window), cx);
         log::info!("SHELL agent-surface up=false");
-        self.drop_lightbox_image(Some(window), cx);
-        for (_, old) in self.quotes.thumb_cache.borrow_mut().drain() {
-            cx.drop_image(old, Some(window));
+        self.take_lightbox(window, cx);
+        for image in self.quotes.previews.borrow_mut().take_all() {
+            cx.drop_image(image, Some(window));
         }
         let effects = self.model.update(cx, |m, _| {
             if m.agent_window == Some(window.window_handle()) {

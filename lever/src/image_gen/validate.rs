@@ -418,11 +418,7 @@ pub(crate) fn sniff_image_format(bytes: &[u8]) -> Option<VerifiedImageFormat> {
     }
 }
 
-fn decode_and_verify_dimensions(
-    bytes: &[u8],
-    format: VerifiedImageFormat,
-    label: &str,
-) -> Result<(image::DynamicImage, Orientation), ImageGenError> {
+fn check_complete(bytes: &[u8], format: VerifiedImageFormat, label: &str) -> Result<(), ImageGenError> {
     let complete = match format {
         VerifiedImageFormat::Png => bytes.ends_with(b"\x00\x00\x00\x00IEND\xae\x42\x60\x82"),
         VerifiedImageFormat::Jpeg => bytes.ends_with(b"\xff\xd9"),
@@ -435,7 +431,24 @@ fn decode_and_verify_dimensions(
             "{label} is incomplete or has an invalid length."
         )));
     }
+    Ok(())
+}
 
+/// A picture's pixels as stored, with the turn its file says to show it at
+/// and the size it has once turned.
+pub(crate) struct DecodedPicture {
+    pub(crate) image: image::DynamicImage,
+    pub(crate) orientation: Orientation,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+}
+
+/// Decodes a picture within Lever's limits on size and memory.
+pub(crate) fn decode_picture(
+    bytes: &[u8],
+    format: VerifiedImageFormat,
+    label: &str,
+) -> Result<DecodedPicture, ImageGenError> {
     let mut limits = Limits::default();
     limits.max_image_width = Some(MAX_IMAGE_DIMENSION);
     limits.max_image_height = Some(MAX_IMAGE_DIMENSION);
@@ -489,7 +502,18 @@ fn decode_and_verify_dimensions(
             format!("{label} decoded dimensions did not match header."),
         ));
     }
-    Ok((decoded, orientation))
+    let (width, height) = match orientation {
+        Orientation::Rotate90 | Orientation::Rotate270 | Orientation::Rotate90FlipH | Orientation::Rotate270FlipH => {
+            (height, width)
+        }
+        _ => (width, height),
+    };
+    Ok(DecodedPicture {
+        image: decoded,
+        orientation,
+        width,
+        height,
+    })
 }
 
 pub(crate) fn load_reference_images(paths: &[PathBuf]) -> Result<Vec<VerifiedReferenceImage>, ImageGenError> {
@@ -562,13 +586,15 @@ pub(crate) fn load_reference_images(paths: &[PathBuf]) -> Result<Vec<VerifiedRef
                 path.display()
             )));
         };
-        decode_and_verify_dimensions(&bytes, format, "Reference image").map_err(|err| {
-            ImageGenError::invalid(format!(
-                "Reference image '{}' is invalid: {}",
-                path.display(),
-                err.message
-            ))
-        })?;
+        check_complete(&bytes, format, "Reference image")
+            .and_then(|()| decode_picture(&bytes, format, "Reference image"))
+            .map_err(|err| {
+                ImageGenError::invalid(format!(
+                    "Reference image '{}' is invalid: {}",
+                    path.display(),
+                    err.message
+                ))
+            })?;
         out.push(VerifiedReferenceImage { format, bytes });
     }
     Ok(out)
@@ -588,26 +614,15 @@ pub(crate) fn verify_output_image(bytes: &[u8]) -> Result<VerifiedOutputImage, I
             "Provider returned non-image bytes (expected PNG, JPEG, or WebP).",
         ));
     };
-    let (decoded, orientation) = decode_and_verify_dimensions(bytes, format, "Returned image")?;
-    let (width, height) = match orientation {
-        Orientation::Rotate90 | Orientation::Rotate270 | Orientation::Rotate90FlipH | Orientation::Rotate270FlipH => {
-            (decoded.height(), decoded.width())
-        }
-        _ => (decoded.width(), decoded.height()),
-    };
-    let thumbnail =
-        crate::attachments::generated_thumbnail_png(decoded, orientation).map_err(ImageGenError::storage)?;
-    let digest = Sha256::digest(bytes);
-    let mut sha256 = String::with_capacity(64);
-    for byte in digest {
-        use std::fmt::Write as _;
-        let _ = write!(&mut sha256, "{byte:02x}");
-    }
+    check_complete(bytes, format, "Returned image")?;
+    let picture = decode_picture(bytes, format, "Returned image")?;
+    let thumbnail = crate::attachments::generated_thumbnail_png(picture.image, picture.orientation)
+        .map_err(ImageGenError::storage)?;
     Ok(VerifiedOutputImage {
         format,
-        width,
-        height,
-        sha256,
+        width: picture.width,
+        height: picture.height,
+        sha256: format!("{:x}", Sha256::digest(bytes)),
         thumbnail,
         bytes: bytes.to_vec(),
     })

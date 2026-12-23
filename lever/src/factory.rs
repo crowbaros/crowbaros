@@ -204,6 +204,12 @@ pub(crate) fn private_review_store(key: &str) -> bool {
     key.starts_with("opencode:") || key.starts_with("antigravity:")
 }
 
+/// Whether a harness of this kind reviews where the person's other files are
+/// hidden, so that a path outside its folder may name another file there.
+pub(crate) fn review_sees_only_its_folder(kind: HarnessKind) -> bool {
+    kind == HarnessKind::ClaudeCode
+}
+
 pub(crate) fn can_collaborate(kind: HarnessKind) -> bool {
     matches!(kind, HarnessKind::Codex | HarnessKind::OpenCode)
 }

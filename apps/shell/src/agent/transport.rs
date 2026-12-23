@@ -3,6 +3,7 @@
 //! command writer, and runtime-directory persistence for active thread & picks.
 
 mod drafts;
+mod images;
 mod project_actions;
 #[cfg(test)]
 pub(crate) use project_actions::tests::project_service;
@@ -10,10 +11,11 @@ pub(crate) use project_actions::{ProjectActions, SavedAction};
 
 use crate::agent::controller::{AgentController, DraftArchive};
 use crowbar_ipc::frames::{FrameError, FramedStream, encode_frame};
-use crowbar_protocol::lever::{
-    ClientRequest, GeneratedImageLaunchStatus, LEVER_SOCKET_ENV, OpenGeneratedImage, Reply, ServerMessage, read_reply,
-};
+use crowbar_protocol::lever::{ClientRequest, LEVER_SOCKET_ENV, Reply, ServerMessage, read_reply};
 use drafts::DraftWriter;
+use images::OriginalImage;
+#[cfg(test)]
+pub(super) use images::viewed_reads;
 use project_actions::LaunchControl;
 use std::{
     io::{self, ErrorKind, Write},
@@ -63,7 +65,7 @@ impl CommandSender {
         let _ = self.tx.send(command);
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "gallery"))]
     pub(crate) fn capture_commands() -> (Self, mpsc::Receiver<AgentCommand>) {
         let (tx, rx) = mpsc::channel();
         (
@@ -282,53 +284,6 @@ fn catalog_requests(path: PathBuf, events: Sender<AgentEvent>) -> impl Fn(Catalo
     }
 }
 
-fn image_launch_reply(
-    path: &Path,
-    request: &OpenGeneratedImage,
-    started: Instant,
-) -> Option<GeneratedImageLaunchStatus> {
-    let deadline = started + crowbar_protocol::launcher::LAUNCH_TIMEOUT + INIT_DEADLINE;
-    let mut stream = FramedStream::connect_before(path, 4096, deadline).ok()?;
-    stream.handshake_before(SURFACE_VERSION, deadline).ok()?;
-    stream
-        .write_frame_before(&ClientRequest::OpenGeneratedImage(request.clone()), deadline)
-        .ok()?;
-    match stream.read_frame_before::<Reply>(deadline).ok()? {
-        Reply::GeneratedImageLaunch { thread, id, status } if thread == request.thread && id == request.id => {
-            Some(status)
-        }
-        _ => None,
-    }
-}
-
-fn image_launch_requests(path: PathBuf, events: Sender<AgentEvent>) -> impl Fn(OpenGeneratedImage, Instant) {
-    let (tx, rx) = mpsc::sync_channel::<(OpenGeneratedImage, Instant)>(1);
-    let report = move |request: OpenGeneratedImage, started, status| {
-        let _ = events.send(AgentEvent::GeneratedImageLaunch {
-            thread: request.thread,
-            id: request.id,
-            started,
-            status,
-        });
-    };
-    let completed = report.clone();
-    std::thread::spawn(move || {
-        for (request, started) in rx {
-            let status =
-                image_launch_reply(&path, &request, started).unwrap_or(GeneratedImageLaunchStatus::Unavailable);
-            completed(request, started, status);
-        }
-    });
-    move |request, started| {
-        if let Err(
-            mpsc::TrySendError::Full((request, started)) | mpsc::TrySendError::Disconnected((request, started)),
-        ) = tx.try_send((request, started))
-        {
-            report(request, started, GeneratedImageLaunchStatus::Unavailable);
-        }
-    }
-}
-
 #[derive(Default)]
 struct ReviewTargetsLookup {
     key: ReviewTargetsKey,
@@ -443,7 +398,8 @@ pub(super) fn start_with_stream_clone(
     let launch_projects = projects.clone();
     let catalog = catalog_requests(path.clone(), events.clone());
     let review_targets = review_targets_requests(path.clone(), events.clone());
-    let open_image = image_launch_requests(path.clone(), events.clone());
+    let open_image = images::launches(path.clone(), events.clone());
+    let read_viewed_image = images::viewed_reads(path.clone(), events.clone(), images::VIEWED_IMAGE_DEADLINE);
     let writer_for_cmds = writer.clone();
     let events_for_cmds = events.clone();
     let active_for_cmds = active_thread.clone();
@@ -475,6 +431,8 @@ pub(super) fn start_with_stream_clone(
                 AgentCommand::OpenHistory { .. } => "open-history",
                 AgentCommand::OpenRequest(_) => "open-request",
                 AgentCommand::OpenGeneratedImage { .. } => "open-generated-image",
+                AgentCommand::OpenViewedImage { .. } => "open-viewed-image",
+                AgentCommand::ReadViewedImage(_) => "read-viewed-image",
                 AgentCommand::EarlierTurns { .. } => "read-turns",
                 AgentCommand::SideParent { .. } => "side-parent",
                 AgentCommand::PromoteSide { .. } => "promote-side",
@@ -614,7 +572,15 @@ pub(super) fn start_with_stream_clone(
                     index: None,
                 },
                 AgentCommand::OpenGeneratedImage { request, started } => {
-                    open_image(request, started);
+                    open_image(OriginalImage::Generated(request), started);
+                    continue;
+                }
+                AgentCommand::OpenViewedImage { request, started } => {
+                    open_image(OriginalImage::Viewed(request), started);
+                    continue;
+                }
+                AgentCommand::ReadViewedImage(request) => {
+                    read_viewed_image(request);
                     continue;
                 }
                 AgentCommand::SearchHistory(query) => ClientRequest::SearchHistory(query),
