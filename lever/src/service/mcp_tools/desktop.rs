@@ -39,7 +39,7 @@ impl Service {
     pub(super) fn desktop_tool_list(&mut self, child: &str) -> RequestOutcome {
         self.drain_fulcrum_events();
         self.refresh_actions();
-        let tools = if self.desktop_current(child)
+        let tools = if (self.desktop_current(child) || self.desktop_parent_starting(child))
             && let Some(action) = self.desktop_launch_action()
         {
             mcp::desktop::definitions(action.to_mcp_tool_json())

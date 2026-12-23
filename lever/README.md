@@ -3084,6 +3084,8 @@ result under `Desktop results for turn 1` in this example.
 The read-only limit applies to commands. Apps run as the same user and
 can change files and settings through their own controls. Stopping the
 task cannot undo those effects. See the [trust model](../docs/architecture.md#what-is-not-separated).
+The [Codex check](../docs/development/lever-codex-desktop-2026-12-22.md)
+ran a task on the real CLI with a scripted Model.
 
 #### Assignment conditions
 

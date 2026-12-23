@@ -440,49 +440,51 @@ fn a_message_that_wakes_an_idle_parent_leaves_the_childs_request_waiting() {
 
 #[test]
 fn a_brief_waits_for_its_starting_parent_and_goes_once() {
-    let dir = TempDir::new();
-    let (_fulcrum, lever, mut peer, parent) = start_desktop_with(
-        &dir.0,
-        json!([
-            {"name":"apps_start","arguments":{"id":"sample.desktop"}}
-        ]),
-        false,
-        &["--idle-timeout-ms", "150"],
-    );
-    let mut watcher = handshake(&lever.person);
-    watcher
-        .set_read_timeout(Some(std::time::Duration::from_secs(8)))
-        .unwrap();
-    resume(&mut watcher, &parent);
-    let file = |name: &str| dir.0.join(name);
-    fs::write(file("hold-review"), "").unwrap();
-    let receipt = call(&mut peer, assignment(&parent));
-    let child = receipt["child"].as_str().unwrap();
-    wait_until("the child is checked", || file("checking-review").exists());
-    std::thread::sleep(std::time::Duration::from_millis(600));
-    fs::write(file("opened"), "").unwrap();
-    fs::write(file("hold-check"), "").unwrap();
-    let sent = call(
-        &mut peer,
-        json!({"op":"send","thread":parent,"text":"Another question"}),
-    );
-    assert_eq!(sent["reply"], "sent", "{sent}");
-    wait_until("the parent starts", || file("checking-parent").exists());
-    fs::remove_file(file("hold-review")).unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(500));
-    let record = resume(&mut peer, child);
-    assert_eq!(record["turns"][0]["state"], "working", "{record}");
-    assert_eq!(
-        record["turns"][0]["requests"].as_array().map_or(0, Vec::len),
-        0,
-        "{record}"
-    );
-    fs::remove_file(file("hold-check")).unwrap();
-    let answer = ask_to_start(&mut peer, child);
-    assert_eq!(call(&mut peer, answer)["reply"], "ok");
-    assert_eq!(review_ended(&mut watcher, &receipt)["state"], "done");
-    let record = resume(&mut peer, child);
-    assert_eq!(record["turns"].as_array().unwrap().len(), 1, "{record}");
+    for (hold, held) in [("hold-list", "listing-tools"), ("hold-review", "checking-review")] {
+        let dir = TempDir::new();
+        let (_fulcrum, lever, mut peer, parent) = start_desktop_with(
+            &dir.0,
+            json!([
+                {"name":"apps_start","arguments":{"id":"sample.desktop"}}
+            ]),
+            false,
+            &["--idle-timeout-ms", "150"],
+        );
+        let mut watcher = handshake(&lever.person);
+        watcher
+            .set_read_timeout(Some(std::time::Duration::from_secs(8)))
+            .unwrap();
+        resume(&mut watcher, &parent);
+        let file = |name: &str| dir.0.join(name);
+        fs::write(file(hold), "").unwrap();
+        let receipt = call(&mut peer, assignment(&parent));
+        let child = receipt["child"].as_str().unwrap();
+        wait_until("the child is checked", || file(held).exists());
+        std::thread::sleep(std::time::Duration::from_millis(600));
+        fs::write(file("opened"), "").unwrap();
+        fs::write(file("hold-check"), "").unwrap();
+        let sent = call(
+            &mut peer,
+            json!({"op":"send","thread":parent,"text":"Another question"}),
+        );
+        assert_eq!(sent["reply"], "sent", "{sent}");
+        wait_until("the parent starts", || file("checking-parent").exists());
+        fs::remove_file(file(hold)).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        let record = resume(&mut peer, child);
+        assert_eq!(record["turns"][0]["state"], "working", "{record}");
+        assert_eq!(
+            record["turns"][0]["requests"].as_array().map_or(0, Vec::len),
+            0,
+            "{record}"
+        );
+        fs::remove_file(file("hold-check")).unwrap();
+        let answer = ask_to_start(&mut peer, child);
+        assert_eq!(call(&mut peer, answer)["reply"], "ok");
+        assert_eq!(review_ended(&mut watcher, &receipt)["state"], "done");
+        let record = resume(&mut peer, child);
+        assert_eq!(record["turns"].as_array().unwrap().len(), 1, "{record}");
+    }
 }
 
 #[test]

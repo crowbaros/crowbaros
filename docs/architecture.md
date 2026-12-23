@@ -2218,8 +2218,9 @@ from what [Lever supports today](../lever/README.md#review).
 - **Desktop access belongs to one assigned turn.** A [desktop task](../lever/README.md#desktop)
   needs a fresh attached child, confirmed Full access in the parent
   and a verified restricted session in the child. Keep commands read-only.
-  Only that session gets the limited Crowbar bridge. Reviews and research
-  get no desktop access. Check the assignment, caller, session, workspace
+  Only that session gets the limited Crowbar bridge. Codex approves its
+  calls without asking, so Lever's own checks are the only gate. Reviews
+  and research get no desktop access. Check the assignment, caller, session, workspace
   and current permissions again on calls and after confirmation. Launch
   an approved app with the child's own control group and Wayland socket.
   Refuse a missing placement. Use Fulcrum's thread ownership and input

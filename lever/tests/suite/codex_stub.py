@@ -266,6 +266,10 @@ for line in sys.stdin:
             continue
         result = {"data": [{"name":"example", "runtimeStatus":"disabled", "tools":{}, "resources":[], "resourceTemplates":[]}], "nextCursor":None}
         if desktop:
+            if (home / "hold-list").exists():
+                (home / "listing-tools").touch()
+                while (home / "hold-list").exists():
+                    time.sleep(.01)
             names = call_tools(bridge, [])["tools"]
             result["data"].append({"name": "crowbar", "runtimeStatus": "connected",
                                    "tools": {name: {"name": name} for name in names},
