@@ -242,6 +242,8 @@ struct ThreadListItem {
     #[serde(skip_serializing_if = "Option::is_none")]
     project_id: Option<String>,
     thread_id: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    parent: bool,
     title: String,
     cwd: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -390,6 +392,10 @@ pub(crate) fn list_threads(
     max_bytes: usize,
 ) -> Result<String, String> {
     let req = parse_list_threads_args(arguments)?;
+    let parent = store
+        .side_link(caller)?
+        .filter(crate::store::SideLink::works_beside)
+        .map(|side| side.parent);
     let (summaries, total) = store.agent_history_page(caller, unavailable, req.offset, req.limit)?;
 
     let mut response = ListThreadsResponse {
@@ -401,7 +407,7 @@ pub(crate) fn list_threads(
     };
 
     for summary in &summaries {
-        let item = thread_list_item(summary);
+        let item = thread_list_item(summary, parent.as_deref());
         response.threads.push(item);
         update_list_cursors(&mut response, req.offset, total);
 
@@ -577,11 +583,12 @@ fn derive_thread_state(record: &ThreadRecord) -> ThreadState {
         .map_or(ThreadState::Idle, |t| ThreadState::from(t.state.as_str()))
 }
 
-fn thread_list_item(summary: &ThreadSummary) -> ThreadListItem {
+fn thread_list_item(summary: &ThreadSummary, parent: Option<&str>) -> ThreadListItem {
     ThreadListItem {
         copy: summary.copy.clone(),
         project_id: summary.project.clone(),
         thread_id: summary.id.clone(),
+        parent: parent == Some(summary.id.as_str()),
         title: crate::fulcrum::strip_share_fences(&summary.title),
         cwd: summary.cwd.clone(),
         instance: summary.harness_instance.clone(),

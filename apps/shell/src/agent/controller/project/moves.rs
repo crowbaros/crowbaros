@@ -125,6 +125,7 @@ impl ProjectFormState {
             || state.thread() != Some(&request.thread)
             || state.can_stop()
             || !state.thread_options_available()
+            || state.in_side()
         {
             self.error = Some("Finish the conversation’s current work and requests before moving it.".into());
             return;

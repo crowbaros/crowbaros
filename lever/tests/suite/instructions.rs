@@ -632,7 +632,17 @@ fn side_and_forks_follow_the_person_while_a_review_follows_its_brief() {
     turn_events(&mut drawer, &side, 1);
     let one = told(&[(style, "First.")]);
     assert_eq!(lab.codex_told(&side), [one.as_str()]);
-    assert_eq!(applying(&lab.of(&side)["started"]), [(style, "applies")]);
+    let seen = lab.of(&side);
+    assert_eq!(applying(&seen["started"]), [(style, "applies")]);
+    let offered = &seen["capabilities"];
+    assert!(!offered["tools"].as_array().unwrap().contains(&json!("delegate")));
+    assert_eq!(
+        offered["unavailable"],
+        json!([
+            "Lever could not read the system's actions.",
+            "Side can’t give tasks, reviews or research to other threads or launch one. Ask for that in the parent thread."
+        ])
+    );
 
     lab.save(style, Some(&first), "Second.");
     let fork = lab.ask(json!({"op":"fork-thread","thread":parent,"key":"later"}));
@@ -665,6 +675,17 @@ fn side_and_forks_follow_the_person_while_a_review_follows_its_brief() {
         "Reviews and other delegated work follow their brief."
     );
     assert_eq!(seen["capabilities"]["skills"], json!([]));
+    lab.peer = None;
+    lab.lever.take().unwrap().kill_and_wait();
+    rusqlite::Connection::open(lab.dir.0.join("state/lever.sqlite"))
+        .unwrap()
+        .execute("UPDATE thread_sides SET read_only=1", [])
+        .unwrap();
+    lab.start();
+    assert_eq!(
+        lab.of(&side)["harnesses"][0]["instructions"]["withheld"],
+        "A read-only Side keeps what it started with. Choose a mode for it to give it your instructions."
+    );
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

@@ -1094,27 +1094,44 @@ exercise the choices and verify which prompts reach the harness.
   earlier message still waits. Otherwise it says **Write a follow-up**.
   Stop drops what waits, which then shows as not sent. If delivery is
   uncertain, Lever says so and never resends the message on its own.
-- **Side** opens a read-only question alongside a conversation, with
-  or without a project. The original turn keeps running. Choose **Side**
-  above the conversation. The button says **Ask in Side** when there’s
+- **Side** lets you ask something or get something done alongside a
+  conversation, with or without a project. The original turn keeps
+  running. Choose **Side** above the conversation. The button says **Ask in Side** when there’s
   room and shows two speech bubbles when space is tight. You can also
   type `/side` or `/btw`, or select a passage and choose **Ask in Side**. Words
   after a shortcut become the question.
   A selection appears as a quote. Check the draft and press Enter to
   send. The parent keeps its own draft, reading position and focus.
-- Side uses the parent’s folder, harness, Model and effort, with every switch
-  off. The drawer
-  describes the [context Lever could verify](../../lever/README.md#ask-side).
+- Side starts with the parent’s folder, harness, Model, effort and access,
+  and with every switch off.
+  The lines under its title show the access it has now, the folder
+  it shares with the parent and the [context Lever could verify](../../lever/README.md#ask-side).
   A native copy includes the completed conversation through the named
   reply. A handoff includes excerpts of recent text, including an answer
-  in progress. Quote more from the parent if needed. Side takes text
-  only. Attachments, Shares and root allowances stay with the parent.
-  If Lever cannot verify read-only access, it explains why. The
-  unsent question and quote stay in a draft you can reopen and retry.
+  in progress. The first message takes text and text quotes. After that,
+  attach files, share a window or allow root there as in any thread.
+  Side doesn’t inherit the parent’s Shares, attachments or root allowances.
+  It asks for its own.
+  If Side can’t start, it explains why. The unsent question and quote
+  stay in a draft you can reopen and retry.
   The Side list counts drafts separately from threads.
   Side isn’t available yet in a thread that works in a managed copy.
   The drawer leaves `/side`, `/btw` and **Ask in Side** out there, and
   **Side** explains why without touching the draft.
+- Side can edit files, run commands and use the desktop with the same
+  approvals as its parent. Ask it to tell the parent something and it
+  sends one message with a link back to Side. It can’t delegate, start a
+  thread or move to another folder or harness. Choose a mode, Model or
+  effort for it in the message box. A mode with more access than the
+  parent’s, or one that can ask for more, is refused. If the parent’s access tightens while Side works,
+  the Side turn stops and says so. Side gets its own mode back once the
+  parent allows it and Side’s work is done. Both work in one folder and nothing is
+  locked. When files changed while both were working, the changes row under
+  the Side turn says how many may not be its own:
+  **3 files changed · 2 may be the parent’s**. The count appears once the
+  parent’s turn has ended too.
+- A Side you asked before Side could work keeps its read-only access and
+  takes text only. Choose a mode for it to let it work.
 - **Back** returns to the parent. At 760 pixels the parent stays beside
   Side and **Close Side** returns to the conversation. At 1,024 pixels
   the thread list fits too. Open **Side threads** under the parent title
@@ -1127,7 +1144,9 @@ exercise the choices and verify which prompts reach the harness.
   own work. **Stop all** in the parent stops attached work too and
   keeps the records. **Make independent** asks for confirmation, gives
   the thread its own row and lets it keep working when the parent stops.
-  It stays read-only and follows the ordinary project history rules.
+  It keeps the access it has and follows the ordinary project history
+  rules. If the parent is planning then, pick another mode in the thread
+  to let it do more.
   See the [scripted drawer check](../../lab/void/README.md#review-side).
 - A thread link in an answer or a quoted passage from a thread shows the
   thread's current title and status. So does a bare `crowbar-thread://`
@@ -1316,7 +1335,7 @@ exercise the choices and verify which prompts reach the harness.
   goes to the message box of its thread. In a narrow drawer its pane closes
   to show it. While the button is off, its description and its tooltip say
   why: the picture is loading or its larger copy is gone, or the message box
-  takes text only, as in a Side. The line under the picture says so too, for
+  takes text only, as for the first message in a Side. The line under the picture says so too, for
   text only while the button has the keyboard. When the message
   already holds six images it stays as it is and that line says so.
   [Check the viewed images](../../lab/void/README.md#review-the-images-the-agent-looked-at)

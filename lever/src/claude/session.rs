@@ -120,9 +120,7 @@ impl ClaudeHarness {
         let mut transport = transport;
         let req_id = transport.next_request_id();
         if let Some(session) = review {
-            let mut request = super::protocol::review_initialize_request(&req_id);
-            self.add_instructions(&mut request);
-            transport.send_json(&request);
+            transport.send_json(&super::protocol::review_initialize_request(&req_id));
             self.review = Some(super::review::Review::new(
                 session.clone(),
                 session_id,
@@ -134,7 +132,10 @@ impl ClaudeHarness {
         }
         let mut request = initialize_request(&req_id);
         request["request"]["promptSuggestions"] = serde_json::Value::Bool(self.options.prompt_suggestions && !unsaved);
-        self.add_instructions(&mut request);
+        if let Some(text) = &self.instructions {
+            request["request"]["appendSystemPrompt"] = text.as_str().into();
+            request["request"]["systemPromptSnapshot"] = false.into();
+        }
         let requested_hooks = !unsaved && spawn.mcp_servers.iter().any(|s| s.name == mcp::MCP_SERVER_NAME);
         if requested_hooks {
             request["request"]["hooks"] = super::caller::hooks();
@@ -152,13 +153,6 @@ impl ClaudeHarness {
         );
         self.transport = Some(transport);
         Ok(())
-    }
-
-    fn add_instructions(&self, request: &mut serde_json::Value) {
-        if let Some(text) = &self.instructions {
-            request["request"]["appendSystemPrompt"] = text.as_str().into();
-            request["request"]["systemPromptSnapshot"] = false.into();
-        }
     }
 
     pub(super) fn can_retry_missing_resume(&self) -> bool {

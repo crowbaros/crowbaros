@@ -54,13 +54,6 @@ pub(crate) struct OpenCodeAcpDialect {
 }
 
 impl OpenCodeAcpDialect {
-    pub(super) fn instructed_from(file: std::path::PathBuf) -> Self {
-        Self {
-            instructions: InstructionFile::at(file).into(),
-            ..Self::default()
-        }
-    }
-
     fn empty_shell_input(input: Option<&Value>, locations: &[ToolCallLocation]) -> bool {
         match input {
             Some(Value::Object(map)) if map.len() == 1 => {

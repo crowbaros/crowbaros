@@ -86,7 +86,7 @@ def api(args):
                 "policies": [{"action": "provider.use", "resource": "*", "effect": "deny"},
                              {"action": "provider.use", "resource": "opencode", "effect": "allow"}],
                 "agents": {agent: {"description": "Read-only review", "mode": "primary", "permissions": rules}},
-                "snapshots": False, "instructions": [str(home / "instructions.md")]}
+                "snapshots": False}
         result = [{"type": "directory", "path": str(home / ".config/opencode")}, {"type": "document", "info": info}]
         if case == "project":
             result.append({"type": "document", "info": {"permissions": []}})
@@ -136,7 +136,6 @@ if review:
         permissions.update({"crowbar_task_message":"allow", "crowbar_task_messages":"allow"})
         rules = [{"action":name,"resource":"*","effect":value} for name,value in config["permission"].items()]
     assert config["permission"] == config["agent"][agent]["permission"] == permissions
-    assert config["instructions"] == [str(home / "instructions.md")]
     assert "mcp" not in config and config["enabled_providers"] == ["opencode"]
 if sys.argv[1] == "api":
     assert review
@@ -160,7 +159,8 @@ for line in sys.stdin:
         result = {}
     elif method == "session/new":
         assert not review
-        result = {"sessionId": "probe", "configOptions": options(False)}
+        opened = f"probe-{os.getpid()}" if case == "side-parent" else "probe"
+        result = {"sessionId": opened, "configOptions": options(False)}
     elif method == "session/set_config_option":
         opts = options(False)
         selected = next(opt for opt in opts if opt["id"] == params["configId"])
@@ -186,7 +186,8 @@ for line in sys.stdin:
             opts[1]["currentValue"] = "low"
         result = {"configOptions": opts}
     elif method == "session/prompt" and not review and case == "side-parent":
-        assert params["prompt"][0]["text"] == "Check dates"
+        texts = [block["text"] for block in params["prompt"]]
+        assert texts == ["Check dates"] or "This is Side" in texts[0] and texts[-1] == "Which day?", texts
         send(method="session/update", params={"sessionId": params["sessionId"], "update": {
             "sessionUpdate": "tool_call", "kind": "read", "name": "read", "title": "read",
             "toolCallId": "parent-read", "status": "completed"}})
@@ -195,8 +196,6 @@ for line in sys.stdin:
         assert review and params["sessionId"] == sid
         assert not params["prompt"][0]["text"].lstrip().startswith("/")
         note(json.dumps(params["prompt"]))
-        if (home / "instructions.md").exists():
-            note("instructed " + (home / "instructions.md").read_text())
         prompt = req["id"]
         if case == "discussion":
             count_examples(server)

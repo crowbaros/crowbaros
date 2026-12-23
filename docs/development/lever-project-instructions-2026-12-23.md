@@ -50,7 +50,7 @@ a subfolder as the working folder.
   `systemPromptSnapshot: false` at initialization made it send the current
   one. A later start without that setting went back to the recorded prompt.
   Lever sends the setting with every text, so a recorded prompt never holds
-  one. A restricted read-only session took the text the same way.
+  one.
 - **OpenCode watches the file.** It compares the file with what the session
   was told and announces the difference. Once a process has opened a session
   in a folder, it does not find a file written later. Opening the session
@@ -74,6 +74,5 @@ a subfolder as the working folder.
 
 Antigravity needs an account to open a session. Its ACP options list no
 place for added instructions, so Lever reports that it has none and does not
-say which files it reads. A Side session on OpenCode was checked with the
-scripted CLI and the real one's report of its configuration. Whether a
+say which files it reads. Side ran with the scripted CLIs only. Whether a
 Model follows the text is a question for [Hone](hone-plan.md).

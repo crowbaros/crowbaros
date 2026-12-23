@@ -1,4 +1,5 @@
 use super::super::Service;
+use super::super::sides::CANNOT_DELEGATE;
 use super::super::wire::{RequestOutcome, guidance_refused};
 use crate::guidance::{Harness, Inspection, no_channel};
 use crate::harness::{GuidanceFiles, InstructionChannel};
@@ -8,6 +9,8 @@ use serde_json::Value;
 use std::path::PathBuf;
 
 const FOLLOWS_BRIEF: &str = "Reviews and other delegated work follow their brief.";
+const READ_ONLY_SIDE: &str =
+    "A read-only Side keeps what it started with. Choose a mode for it to give it your instructions.";
 const READ_ONLY: &str = "A read-only session gets no skills and none of the other Crowbar tools.";
 const DESKTOP: &str = "A desktop task gets no skills and only the tools for its own windows.";
 
@@ -66,6 +69,7 @@ impl Service {
             .cloned();
         let restricted = self.restricted_bridge(thread);
         let follows_brief = self.recorded().follows_brief(thread);
+        let side = !matches!(self.recorded().side_link(thread), Ok(None));
         let cwd = PathBuf::from(&meta.cwd);
         let top = project
             .as_deref()
@@ -78,7 +82,7 @@ impl Service {
                 harness.reads = GuidanceFiles::NONE;
             }
             if follows_brief {
-                harness.withheld = Some(FOLLOWS_BRIEF.into());
+                harness.withheld = Some(if side { READ_ONLY_SIDE } else { FOLLOWS_BRIEF }.into());
             }
             harness
         });
@@ -139,6 +143,8 @@ impl Service {
         }
         if !self.offers_main_tools(thread) {
             unavailable.push("Delegation and project tools need a running session that can use them.".into());
+        } else if !self.may_delegate(thread) {
+            unavailable.push(CANNOT_DELEGATE.into());
         }
         ThreadCapabilities {
             tools,

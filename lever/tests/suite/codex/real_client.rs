@@ -237,6 +237,180 @@ fn real_codex_shares_a_message_with_the_parent_in_a_research_group() {
     assert_eq!(message["to"], json!(parent), "{tasks}");
 }
 
+fn place_in_group(groups: &Path, thread: &str) {
+    let mut group = Vec::new();
+    let mut found: Vec<u32> = fs::read_dir("/proc")
+        .unwrap()
+        .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse().ok())
+        .filter(|pid| {
+            let owner = format!("CROWBAR_THREAD_ID={thread}");
+            fs::read(format!("/proc/{pid}/environ"))
+                .is_ok_and(|env| env.split(|byte| *byte == 0).any(|line| line == owner.as_bytes()))
+        })
+        .collect();
+    while let Some(pid) = found.pop() {
+        for task in fs::read_dir(format!("/proc/{pid}/task"))
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            let children = fs::read_to_string(task.path().join("children")).unwrap_or_default();
+            found.extend(children.split_whitespace().map(|child| child.parse::<u32>().unwrap()));
+        }
+        group.push(pid.to_string());
+    }
+    fs::write(
+        groups.join("threads").join(thread).join("cgroup.procs"),
+        group.join("\n"),
+    )
+    .unwrap();
+}
+
+fn a_side_does_what_the_person_asks(model: &str, mode: &str) {
+    let dir = TempDir::new();
+    let calls = json!([
+        {"name":"exec_command","native":true,"side":true,"arguments":{
+            "cmd":"echo done > made-in-side; until [ -e placed ]; do sleep 0.05; done"}},
+        {"name":"read_thread","side":true,"arguments":{}},
+        {"name":"send_thread","side":true,"arguments":{"message":"Wait for the dates."}},
+        {"name":"send_thread","side":true,"arguments":{"message":"Wait for the dates."}}
+    ]);
+    let (_model, instance) = real_codex(&dir.0, model, &calls);
+    let fulcrum = crate::common::fake_fulcrum::FakeFulcrum::start(&dir.0, vec![]);
+    let groups = dir.0.join("no-cgroups");
+    fs::create_dir(&groups).unwrap();
+    fs::write(groups.join("cgroup.procs"), "").unwrap();
+    {
+        let mut state = fulcrum.state.lock().unwrap();
+        state.manager_version = 3;
+        state.thread_allowances = Some(true);
+        state.simulated_cgroups = Some(groups.clone());
+    }
+    let lever = start_with_manager(&dir.0, &fulcrum.socket, vec![instance]);
+    let mut person = handshake(&lever.person);
+    ready(&mut person, &dir.0);
+    let sent = call(
+        &mut person,
+        json!({"op":"send","cwd":dir.0,"instance":"real","model":model,"mode":mode,"text":"Write the plan"}),
+    );
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    let parent = sent["thread"].as_str().unwrap();
+    let events = turn_events(&mut person, parent, 1);
+    assert_eq!(events.last().unwrap()["event"], "done", "{events:?}");
+    let saved = resume(&mut person, parent);
+    assert_eq!(saved["mode"], mode, "{saved}");
+    let mut drawer = handshake(&lever.surface);
+    drawer.set_read_timeout(Some(PATIENCE)).unwrap();
+    let side = call(
+        &mut drawer,
+        json!({"op":"ask-side","draft_key":format!("{:032x}", 1),"text":"Tell the parent to wait for the dates","source":{
+            "thread":parent,"instance":"real","cwd":dir.0,"project":null,
+            "model":model,"effort":saved["effort"].as_str().unwrap_or_default()}}),
+    );
+    assert_eq!(side["reply"], "sent", "{side}");
+    let side = side["thread"].as_str().unwrap();
+    wait_within(PATIENCE, "the command to run", || dir.0.join("made-in-side").exists());
+    place_in_group(&groups, side);
+    fs::write(dir.0.join("placed"), "").unwrap();
+    let mut answered = Vec::new();
+    wait_within(PATIENCE, "the Side turn to end", || {
+        let record = resume(&mut drawer, side);
+        for request in record["turns"][0]["requests"].as_array().into_iter().flatten() {
+            if request["state"] == "waiting" && !answered.contains(&request["request"]) {
+                assert_ne!(mode, "unrestricted", "{request}");
+                let reply = call(
+                    &mut drawer,
+                    json!({"op":"answer","thread":side,"request":request["request"],"answer":"once"}),
+                );
+                assert_eq!(reply["reply"], "ok", "{request} {reply}");
+                answered.push(request["request"].clone());
+            }
+        }
+        record["turns"][0]["ended"].is_number()
+    });
+    let record = resume(&mut drawer, side);
+    assert_eq!(record["turns"][0]["state"], "done", "{record}");
+    assert_eq!(record["mode"], mode);
+    assert_eq!(record["side"]["context"], "native", "{record}");
+    let heard = heard(&mut drawer, side);
+    assert_eq!(fs::read_to_string(dir.0.join("made-in-side")).unwrap(), "done\n");
+    assert_eq!(heard[1]["turns"][0]["message"], "Write the plan", "{heard:?}");
+    assert_eq!(heard[2]["delivered"], "started", "{heard:?}");
+    assert_eq!(heard[3]["delivered"], "already", "{heard:?}");
+    assert_eq!(answered.is_empty(), mode == "unrestricted");
+    wait_within(PATIENCE, "the parent to answer", || {
+        resume(&mut drawer, parent)["turns"][1]["state"] == "done"
+    });
+    let turns = resume(&mut drawer, parent)["turns"].clone();
+    assert_eq!(turns.as_array().unwrap().len(), 2, "{turns}");
+    assert_eq!(
+        turns[1]["message"],
+        format!("Message from [Side](crowbar-thread://{side}), opened alongside this thread:\n\nWait for the dates.")
+    );
+}
+
+#[test]
+#[ignore = "needs CROWBAR_CODEX, a Codex release Lever accepts"]
+fn real_codex_works_in_side_and_tells_its_parent_once() {
+    a_side_does_what_the_person_asks(CODE_MODE, "unrestricted");
+}
+
+#[test]
+#[ignore = "needs CROWBAR_CODEX, a Codex release Lever accepts"]
+fn real_codex_in_side_asks_before_it_tells_its_parent_when_the_parent_would_ask() {
+    a_side_does_what_the_person_asks(CODE_MODE, "workspace-write");
+}
+
+#[test]
+#[ignore = "needs CROWBAR_CODEX, a Codex release Lever accepts"]
+fn real_codex_keeps_planning_over_a_restart_and_side_stays_within_it() {
+    let dir = TempDir::new();
+    let (_model, instance) = real_codex(&dir.0, CODE_MODE, &json!([]));
+    let mut lever = start_with_instances(&dir.0, vec![instance.clone()]);
+    let mut person = handshake(&lever.person);
+    ready(&mut person, &dir.0);
+    let sent = call(
+        &mut person,
+        json!({"op":"send","cwd":dir.0,"instance":"real","model":CODE_MODE,"mode":"unrestricted","text":"Write the plan"}),
+    );
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    let parent = sent["thread"].as_str().unwrap();
+    turn_events(&mut person, parent, 1);
+    let say = |person: &mut UnixStream, text: &str| {
+        let sent = call(person, json!({"op":"send","thread":parent,"text":text}));
+        assert_eq!(sent["reply"], "sent", "{sent}");
+        text_of(&turn_events(person, parent, sent["turn"].as_u64().unwrap()))
+    };
+    assert!(say(&mut person, "/plan on").contains("Planning on"));
+    drop(person);
+    lever.signal(libc::SIGTERM);
+    assert!(lever.wait().success());
+    let lever = start_with_instances(&dir.0, vec![instance]);
+    let mut person = handshake(&lever.person);
+    ready(&mut person, &dir.0);
+    let mut drawer = handshake(&lever.surface);
+    drawer.set_read_timeout(Some(PATIENCE)).unwrap();
+    let mut side = |key: usize, mode: &str| {
+        let saved = resume(&mut drawer, parent);
+        let reply = call(
+            &mut drawer,
+            json!({"op":"ask-side","draft_key":format!("{key:032x}"),"text":"What is left?","source":{
+                "thread":parent,"instance":"real","cwd":dir.0,"project":null,
+                "model":CODE_MODE,"effort":saved["effort"].as_str().unwrap_or_default()}}),
+        );
+        assert_eq!(reply["reply"], "sent", "{reply}");
+        let side = reply["thread"].as_str().unwrap();
+        let events = turn_events(&mut drawer, side, 1);
+        assert_eq!(events.last().unwrap()["event"], "done", "{events:?}");
+        assert_eq!(resume(&mut drawer, side)["mode"], mode);
+    };
+    side(1, "read-only+never");
+    say(&mut person, "Go on");
+    side(2, "read-only+never");
+    assert!(say(&mut person, "/plan off").contains("Planning off"));
+    side(3, "unrestricted");
+}
+
 #[test]
 #[ignore = "needs CROWBAR_CODEX, a Codex release Lever accepts"]
 fn real_codex_tells_its_model_the_persons_instructions_and_each_change_on_resume() {

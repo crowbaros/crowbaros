@@ -689,6 +689,7 @@ impl Service {
                 from_surface: false,
                 from_person: false,
                 requires_caller: false,
+                sent_by: None,
                 attached_shares: None,
                 images: Vec::new(),
                 documents: Vec::new(),

@@ -93,7 +93,7 @@ fn live_side_has_back_parent_and_list_at_the_drawers_existing_breakpoints(cx: &m
         for id in ["side-back", "ask-promotion", "side-threads:0", "stop"] {
             assert!(visible(&view, win, id), "Missing {id} at {width}");
         }
-        for id in ["side", "root-allowance", "make-project", "share"] {
+        for id in ["side", "root-allowance", "make-project"] {
             assert!(!visible(&view, win, id), "Unexpected {id} at {width}");
         }
         for (id, expected) in [
@@ -109,7 +109,20 @@ fn live_side_has_back_parent_and_list_at_the_drawers_existing_breakpoints(cx: &m
         model.read_with(win, |m, _| assert_eq!(m.agent.current_draft(), "Keep my Side draft"));
     }
     let identity = crowbar_ui::capture_window_tree(win).unwrap();
-    assert!(identity.nodes.iter().any(|(_, n)| n.label() == Some("Read-only")));
+    let access = crate::agent::mode_name("read-only+never", &[]);
+    assert!(identity.nodes.iter().any(|(_, n)| n.label() == Some(access.as_str())));
+    for text in [
+        "Recent text through parent turn 1. Files, shares and tools omitted.",
+        "Works in /work, the same folder as its parent.",
+    ] {
+        assert!(
+            identity
+                .nodes
+                .iter()
+                .any(|(_, n)| n.value() == Some(text) || n.label() == Some(text)),
+            "{text}"
+        );
+    }
     assert!(
         identity
             .nodes
@@ -154,13 +167,12 @@ fn pressing_side_and_back_without_typing_discards_the_empty_draft(cx: &mut TestA
         .unwrap();
     assert_eq!(
         side.1.description(),
-        Some("Ask a read-only question alongside this conversation")
+        Some("Ask or get something done alongside this conversation")
     );
     click_drawer_control(&view, win, "side");
     model.read_with(win, |m, _| assert_eq!(m.agent.state().side_parent(), Some("parent")));
     let draft = crowbar_ui::capture_window_tree(win).unwrap();
-    assert!(draft.nodes.iter().any(|(_, n)| n.label() == Some("Read-only required")));
-    assert!(!draft.nodes.iter().any(|(_, n)| n.label() == Some("Read-only")));
+    assert!(draft.nodes.iter().any(|(_, n)| n.label() == Some("Parent’s access")));
     win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
     click_drawer_control(&view, win, "side-back");
     model.read_with(win, |m, _| {

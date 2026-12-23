@@ -5,13 +5,12 @@ use crate::sys;
 use serde_json::{Value, json};
 use std::os::fd::AsFd;
 use std::os::unix::net::UnixStream;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Command;
 use std::time::Duration;
 
 pub(crate) const VERSION: &str = "2.4.5";
 const AGENT: &str = "crowbar-review";
-const INSTRUCTIONS: &str = "instructions.md";
 const DESCRIPTION: &str = "Read-only review";
 
 pub(crate) fn supported_launch(program: &str, args: &[String], free: bool) -> bool {
@@ -40,12 +39,12 @@ fn permissions(collaborate: bool) -> serde_json::Map<String, Value> {
     permissions
 }
 
-fn settings(collaborate: bool, instructions: &Path) -> Value {
+fn settings(collaborate: bool) -> Value {
     let permission = permissions(collaborate);
     json!({
         "permission":permission,
         "agent":{(AGENT):{"mode":"primary","description":DESCRIPTION,"permission":permission}},
-        "instructions":[instructions], "default_agent":AGENT, "enabled_providers":["opencode"], "share":"disabled","autoupdate":false,"snapshot":false
+        "default_agent":AGENT, "enabled_providers":["opencode"], "share":"disabled","autoupdate":false,"snapshot":false
     })
 }
 
@@ -66,10 +65,7 @@ impl Review {
             .env("OPENCODE_DISABLE_AUTOUPDATE", "1")
             .env("OPENCODE_DISABLE_CLAUDE_CODE", "1")
             .env("OPENCODE_DISABLE_PROJECT_CONFIG", "1")
-            .env(
-                "OPENCODE_CONFIG_CONTENT",
-                settings(self.target.collaborate, &self.home.join(INSTRUCTIONS)).to_string(),
-            );
+            .env("OPENCODE_CONFIG_CONTENT", settings(self.target.collaborate).to_string());
         cmd
     }
 
@@ -91,7 +87,6 @@ impl Review {
         let expected = json!([
             {"type":"directory","path":self.home.join(".config/opencode")},
             {"type":"document","info":{
-                "instructions":[self.home.join(INSTRUCTIONS)],
                 "default_agent":AGENT,"update":"disable","share":"disabled","permissions":rules,
                 "policies":[
                     {"action":"provider.use","resource":"*","effect":"deny"},
@@ -189,7 +184,7 @@ pub(super) fn spawn(
         config,
         cmd,
         options.cgroup_dir.as_deref(),
-        Box::new(OpenCodeAcpDialect::instructed_from(home.join(INSTRUCTIONS))),
+        Box::<OpenCodeAcpDialect>::default(),
         home,
         Some(check),
         false,

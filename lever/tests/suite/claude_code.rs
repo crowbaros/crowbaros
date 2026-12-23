@@ -2077,18 +2077,18 @@ fn review(peer: &mut UnixStream, parent: &str, key: &str) -> Value {
 }
 
 #[test]
-fn claude_side_checks_the_parent_mode_before_giving_the_question_to_a_read_only_session() {
+fn claude_side_works_in_its_parents_mode_without_a_restricted_session() {
     for mode in ["ask-first", "full-access"] {
         let dir = TempDir::new();
         let (lever, mut peer) = configured_parent(&dir.0, json!({"version":"2.1.345","rules":[]}));
         common::check_side_access(&lever, &mut peer, "claude-code", "sonnet", mode);
-        let launches = live_log_entries(&dir.0.join("log"))
-            .into_iter()
-            .filter(|e| e["event"] == "spawn" && e["argv"].as_array().unwrap().contains(&json!("--restricted")))
-            .count();
-        assert_eq!(launches, usize::from(mode == "full-access"));
+        assert!(
+            !live_log_entries(&dir.0.join("log"))
+                .into_iter()
+                .any(|e| e["event"] == "spawn" && e["argv"].as_array().unwrap().contains(&json!("--restricted")))
+        );
         let told = live_log_entries(&dir.0.join("account/instructions.jsonl"));
-        assert_eq!(told.len(), 1 + launches);
+        assert_eq!(told.len(), 2);
         for entry in told {
             assert!(
                 entry["text"].as_str().unwrap().ends_with(common::SIDE_INSTRUCTIONS),
