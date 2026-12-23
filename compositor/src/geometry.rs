@@ -251,11 +251,11 @@ pub(crate) fn subtract_rect(piece: Rect, cover: Rect, out: &mut Vec<Rect>) {
 mod proofs {
     use super::*;
 
-    /// Contract: on either axis, the nearest point is computed without a
-    /// panic, is on a pixel of the rectangle, and is the place itself where
-    /// the rectangle holds it.
+    /// Contract: on the horizontal axis, whose sum the vertical one shares,
+    /// the nearest point is computed without a panic, is on a pixel of the
+    /// rectangle, and is the place itself where the rectangle holds it.
     /// Domain: every start and positive length, and every place that is a
-    /// number.
+    /// number, on that axis.
     /// Assumptions / bounds: a positive length; no unwind bounds or stubs.
     #[kani::proof]
     fn nearest_point_is_inside() {
