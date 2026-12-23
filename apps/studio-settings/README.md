@@ -791,7 +791,7 @@ field or choose **Connect** to submit. **Cancel** or Escape clears the
 field. Submitting or cancelling returns focus to **Scan**.
 
 Network follows changes to Wi-Fi made with `crowbar`, by the Agent or by
-another program. They use the same
+another program. The page, `crowbar` and the Agent use the same
 [network actions](../../libs/crowbar-actions/README.md#network). Try
 `crowbar network get` to see the same networks. A change elsewhere keeps
 the open network, your place and what you typed. **Refresh** reads the
@@ -800,7 +800,9 @@ signal strength or list order keeps the same network open. If the network
 disappears or its security changes, choose the network again.
 
 While Wi-Fi joins a network, the page says **Connecting to** and its name.
-That network then offers **Disconnect**, which stops the join.
+A join started elsewhere offers **Disconnect**, which stops it. One started
+on this page ends by itself within 45 seconds, and
+`crowbar network disconnect` stops it sooner.
 
 A passphrase field closes, and what you typed is wiped, when the network can
 no longer be joined with it. The status says why. The network may have gone

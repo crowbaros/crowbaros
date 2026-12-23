@@ -339,6 +339,15 @@ fn named(ssid: &str) -> Result<(), ActionError> {
     Ok(())
 }
 
+fn not_blank(adapter: Option<&str>, security: Option<&WifiSecurity>) -> Result<(), ActionError> {
+    if adapter.is_some_and(str::is_empty) || security.is_some_and(|security| security.as_str().is_empty()) {
+        return Err(ActionError::invalid_input(
+            "Give the adapter and the security as 'crowbar network get' shows them, or leave them out.",
+        ));
+    }
+    Ok(())
+}
+
 fn choose<'a, T>(
     networks: &'a [T],
     name: impl Fn(&T) -> NetworkName,
@@ -443,6 +452,7 @@ pub fn scan(args: &NetworkScanArgs) -> Result<NetworkSnapshot, ActionError> {
 
 /// Starts a scan through `net`, unless one is under way.
 pub fn scan_with(args: &NetworkScanArgs, net: &dyn NetworkPort) -> Result<NetworkSnapshot, ActionError> {
+    not_blank(args.adapter.as_deref(), None)?;
     let reading = net.read();
     let station = powered(&reading, args.adapter.as_deref())?;
     if station.scanning {
@@ -475,6 +485,7 @@ pub fn connect_with(
     net: &dyn NetworkPort,
 ) -> Result<NetworkSnapshot, ActionError> {
     named(&args.ssid)?;
+    not_blank(args.adapter.as_deref(), args.security.as_ref())?;
     let mut given = match (typed, &args.passphrase_file) {
         (Some(typed), _) => Some(typed),
         (None, Some(path)) => Some(passphrase::read_file(path)?),
@@ -513,6 +524,7 @@ pub fn connect_with(
 fn joined(adapter: &str, network: &WifiNetwork, net: &dyn NetworkPort) -> Result<NetworkSnapshot, ActionError> {
     let name = network.name();
     let deadline = net.now() + CONNECT_LIMIT;
+    let mut stopped = false;
     loop {
         net.pause(JOIN_EVERY);
         let reading = net.read();
@@ -520,7 +532,8 @@ fn joined(adapter: &str, network: &WifiNetwork, net: &dyn NetworkPort) -> Result
         if station.is_on(&name) {
             return Ok(reading.into());
         }
-        if !station.uses(&name) {
+        let stopped_before = std::mem::replace(&mut stopped, !station.uses(&name));
+        if stopped && stopped_before {
             return Err(ActionError::io(Doing::joining(&name.security, network.known).failed()));
         }
         if net.now() >= deadline {
@@ -613,6 +626,7 @@ pub fn disconnect_with(args: &NetworkDisconnectArgs, net: &dyn NetworkPort) -> R
             "Provide the network's name with its security.",
         ));
     }
+    not_blank(args.adapter.as_deref(), args.security.as_ref())?;
     let reading = net.read();
     let station = powered(&reading, args.adapter.as_deref())?;
     let current = station.networks.iter().find(|net| net.in_use());
@@ -653,10 +667,13 @@ pub fn forget_with(
     net: &dyn NetworkPort,
 ) -> Result<NetworkSnapshot, ActionError> {
     named(&args.ssid)?;
+    not_blank(args.adapter.as_deref(), args.security.as_ref())?;
     let reading = net.read();
     let saved = reading.saved.as_ref().map_err(Clone::clone)?;
-    if args.adapter.is_some() {
+    if shown.is_some() {
         powered(&reading, args.adapter.as_deref())?;
+    } else if args.adapter.is_some() {
+        station(&reading, args.adapter.as_deref())?;
     }
     let name = choose(saved, NetworkName::clone, &args.ssid, args.security.as_ref(), |ssid| {
         format!("{ssid} is not a saved network. Run 'crowbar network get' and choose again.")

@@ -309,6 +309,75 @@ fn a_network_being_joined_is_waited_for_and_never_asked_about_or_joined_again() 
 }
 
 #[test]
+fn a_join_iwd_drops_and_takes_up_again_at_once_has_not_failed() {
+    for net in being_joined() {
+        let port = Port {
+            while_waiting: |port| {
+                let mut wifi = port.wifi.borrow_mut();
+                let net = &mut wifi.as_mut().unwrap().networks[0];
+                net.connected = !net.joining;
+                net.joining = false;
+            },
+            ..Port::new(vec![net])
+        };
+        assert!(connect_with(&join("Home"), None, &port, &port).is_ok());
+        assert!(port.calls().is_empty());
+    }
+}
+
+#[test]
+fn a_blank_adapter_or_security_is_refused_before_anything_is_read() {
+    let port = Port {
+        wifi: RefCell::new(Err(ActionError::unavailable("read"))),
+        ..Port::new(Vec::new())
+    };
+    let (ssid, blank) = ("Home".to_owned(), Some(String::new()));
+    let forget = |adapter: Option<String>, security: Option<&str>| NetworkForgetArgs {
+        ssid: ssid.clone(),
+        security: security.map(|kind| kind.to_owned().into()),
+        adapter,
+    };
+    for result in [
+        scan_with(&NetworkScanArgs { adapter: blank.clone() }, &port),
+        forget_with(&forget(blank.clone(), None), None, &port),
+        forget_with(&forget(None, Some("")), None, &port),
+        connect_with(
+            &NetworkConnectArgs {
+                adapter: blank.clone(),
+                ..join("Home")
+            },
+            None,
+            &port,
+            &port,
+        ),
+        disconnect_with(
+            &NetworkDisconnectArgs {
+                adapter: blank.clone(),
+                ..NetworkDisconnectArgs::default()
+            },
+            &port,
+        ),
+    ] {
+        assert_eq!(result.unwrap_err().kind, ErrorKind::InvalidInput);
+    }
+}
+
+#[test]
+fn a_saved_network_is_forgotten_with_the_radio_off_when_its_adapter_is_named() {
+    let port = Port::new(vec![known("Home")]);
+    port.wifi.borrow_mut().as_mut().unwrap().powered = false;
+    let args = |adapter: &str| NetworkForgetArgs {
+        ssid: "Home".into(),
+        security: None,
+        adapter: Some(adapter.into()),
+    };
+    let err = forget_with(&args("wlan1"), None, &port).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Conflict);
+    forget_with(&args("wlan0"), None, &port).unwrap();
+    assert!(port.saved.borrow().is_empty());
+}
+
+#[test]
 fn a_join_under_way_that_ends_without_a_connection_is_a_failed_join() {
     for (net, part) in being_joined().into_iter().zip([
         "saved passphrase may be out of date",
@@ -405,7 +474,7 @@ fn every_change_is_refused_without_wifi_with_the_radio_off_or_with_another_adapt
                     security: None,
                     adapter: Some("wlan0".into()),
                 },
-                None,
+                Some(&known("Home")),
                 port,
             )
         },
