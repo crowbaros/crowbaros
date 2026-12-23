@@ -1,7 +1,9 @@
 pub(crate) mod image_gen;
 mod questions;
 pub(crate) mod review;
+mod rules;
 mod sign_in;
+mod tools;
 mod workers;
 
 use crate::acp::{self, AcpDialect, AcpHarness};
@@ -11,6 +13,7 @@ use crate::harness::{
     instance_home_dir,
 };
 use crate::keyring::Keyring;
+use crate::mcp::{MCP_SERVER_NAME, McpServerSpec};
 use agent_client_protocol_schema::v1::{
     Error as AcpError, ErrorCode, Implementation, PermissionOption, ToolCallUpdateFields, ToolKind,
 };
@@ -76,10 +79,14 @@ fn spawn_antigravity(
     if let Some(target) = options.review.take() {
         return review::spawn(config, options, target);
     }
+    let dialect = AntigravityDialect {
+        server: tools::LeverServer::for_thread(&options),
+        ..Default::default()
+    };
     Ok(Box::new(AcpHarness::spawn_with_dialect(
         config,
         options,
-        Box::<AntigravityDialect>::default(),
+        Box::new(dialect),
     )?))
 }
 
@@ -109,6 +116,7 @@ pub(crate) struct AntigravityDialect {
     store_key: Option<String>,
     folder: Option<PathBuf>,
     worker_links: bool,
+    server: Option<tools::LeverServer>,
 }
 
 fn supported_server(agent: Option<&Implementation>) -> bool {
@@ -235,6 +243,34 @@ impl AcpDialect for AntigravityDialect {
             .find_map(|key| warning.get(key)?.as_str().map(str::trim).filter(|s| !s.is_empty()))
     }
 
+    fn answers_in_full_access(&self) -> bool {
+        !KIND.owns_full_access()
+    }
+
+    fn enrich_mcp_server(&self, spec: &McpServerSpec) -> McpServerSpec {
+        let mut spec = spec.clone();
+        if let Some(server) = &self.server
+            && spec.name == MCP_SERVER_NAME
+        {
+            server.name().clone_into(&mut spec.name);
+        }
+        spec
+    }
+
+    fn lever_call<'a>(&self, update: &'a Value) -> Option<acp::LeverCall<'a>> {
+        self.server.as_ref()?.call(update)
+    }
+
+    fn rule_restricts(&self, tool: &str) -> bool {
+        self.folder
+            .as_deref()
+            .is_none_or(|folder| rules::restricts(folder, tool))
+    }
+
+    fn generates_image(&self, update: &Value) -> bool {
+        update["name"] == image_gen::NATIVE_TOOL
+    }
+
     fn tool_description(&self, update: &Value) -> Option<(String, Option<String>)> {
         let name = native_tool(update)?;
         let input = &update["rawInput"];
@@ -283,6 +319,7 @@ impl AcpDialect for AntigravityDialect {
             ("accept-edits", "accept-edits"),
             ("auto", "auto"),
             ("plan", "plan"),
+            ("full-access", "accept-edits"),
         ]
     }
 }
@@ -543,7 +580,8 @@ mod tests {
         let modes = extract_modes(&options, &dialect).unwrap();
         assert_eq!(modes.current.as_deref(), Some("ask-first"));
         assert_eq!(modes.modes, ["ask-first", "plan"]);
-        assert_eq!(dialect.harness_mode("full-access"), None);
+        assert_eq!(dialect.harness_mode("full-access"), Some("accept-edits"));
+        assert_eq!(dialect.lever_mode("accept-edits"), Some("accept-edits"));
     }
 
     #[test]

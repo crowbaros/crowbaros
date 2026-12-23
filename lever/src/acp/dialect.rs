@@ -56,6 +56,12 @@ pub(crate) struct Worker {
     pub(crate) prompt: String,
 }
 
+pub(crate) struct LeverCall<'a> {
+    pub(crate) tool: &'a str,
+    pub(crate) arguments: &'a Value,
+    pub(crate) guarded: bool,
+}
+
 pub(crate) type ReadReports = Box<dyn FnOnce() -> BTreeMap<String, String> + Send>;
 
 pub(crate) struct WorkerBatch {
@@ -137,6 +143,22 @@ pub(crate) trait AcpDialect: Send + Sync {
 
     fn permission_warning<'a>(&self, _option: &'a PermissionOption) -> Option<&'a str> {
         None
+    }
+
+    fn answers_in_full_access(&self) -> bool {
+        false
+    }
+
+    fn lever_call<'a>(&self, _update: &'a Value) -> Option<LeverCall<'a>> {
+        None
+    }
+
+    fn rule_restricts(&self, _tool: &str) -> bool {
+        false
+    }
+
+    fn generates_image(&self, _update: &Value) -> bool {
+        false
     }
 
     fn tool_description(&self, _update: &Value) -> Option<(String, Option<String>)> {

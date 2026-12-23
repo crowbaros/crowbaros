@@ -1,7 +1,7 @@
 use super::request::{label, project_error};
 use super::{CHANGED, Destination, LaunchThread, RequestOutcome, Service, invalid, refused};
 use crate::project::copies;
-use crowbar_protocol::lever::{CopyStart, CreateProjectCopy, LaunchCopy, LaunchWorkspace, ProjectCopy};
+use crowbar_protocol::lever::{CopyStart, CreateProjectCopy, LaunchCopy, LaunchWorkspace, ProjectCopy, same_folder};
 use std::path::Path;
 
 pub(super) enum Workspace {
@@ -125,7 +125,7 @@ impl Workspace {
         if let Some(copy) = self.copy() {
             let project = destination.project.as_ref().ok_or_else(|| refused(CHANGED))?;
             if project.id != copy.project
-                || project.folder.identity != copy.source.identity
+                || !same_folder(&project.folder.identity, &copy.source.identity)
                 || !label(&copy.source.path)
                 || !label(&copy.working.path)
                 || copy.git.as_ref().is_some_and(|git| !label(&git.branch))

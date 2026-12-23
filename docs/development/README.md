@@ -16,6 +16,7 @@ and the [desktop check](../../lab/void/README.md#the-desktop-check).
 | [Running the council](lever-council-2026-12-13.md) | Installed harnesses, scripted providers, three independent reviews, one stopped reviewer and the limits of the trials |
 | [Checking review harnesses](lever-review-harnesses-2026-12-12.md) | Main sessions, helper calls, access, Model and effort checks, refusals and Stop across the five adapters |
 | [Antigravity through Lever](antigravity-authenticated-2026-12-12.md) | CLI sign-in, session folders, permission requests, MCP and Stop following the [ACP checks](antigravity-acp-2026-12-11.md) |
+| [Antigravity Full access](antigravity-full-access-2026-12-23.md) | What a tool request says, the reported modes, the terminal sandbox and Full access through Lever |
 | [Installing Antigravity](antigravity-install-2026-12-12.md) | Lever Settings, the official CLI download, restart, existing programs and install conflicts |
 | [Antigravity sign-in recovery](antigravity-sign-in-2026-12-12.md) | Per-instance login guidance and retrying a failed turn after the CLI regains access to a sign-in |
 | [Antigravity sign-in status](antigravity-sign-in-status-2026-12-23.md) | What `agy login --status` answers when signed in, without a keyring and for separate folders |

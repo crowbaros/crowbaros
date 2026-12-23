@@ -5,7 +5,7 @@ use super::format::{ModeSelector, extract_effort, extract_model_catalog, extract
 use super::history::HistoryBuilder;
 use super::{AcpHarness, PendingRpc};
 use crate::format::redact_ids;
-use crate::harness::{EffortTarget, HarnessEvent, ModelCatalog, TurnOutcome};
+use crate::harness::{EffortTarget, FULL_ACCESS, HarnessEvent, ModelCatalog, TurnOutcome};
 use agent_client_protocol_schema::ProtocolVersion;
 use agent_client_protocol_schema::v1::{
     AGENT_METHOD_NAMES, CloseSessionRequest, Error as AcpError, ErrorCode, InitializeResponse, ListSessionsRequest,
@@ -798,6 +798,9 @@ impl AcpHarness {
         match serde_json::from_value::<SetSessionConfigOptionResponse>(result) {
             Ok(resp) => {
                 self.take_effort(&session_id, &resp.config_options);
+                if mode == FULL_ACCESS {
+                    self.session_modes.full_access.insert(session_id.clone());
+                }
                 let modes = self.take_modes(&session_id, Some(&resp.config_options));
                 let confirmed = modes.as_ref().map_or_else(
                     || !self.dialect.requires_mode_confirmation(),
@@ -809,6 +812,7 @@ impl AcpHarness {
                     events.push(HarnessEvent::ModeSet { thread_id, turn });
                 } else {
                     self.invalidate_mode(&session_id);
+                    self.session_modes.full_access.remove(&session_id);
                     events.push(HarnessEvent::ModeSetFailed {
                         thread_id,
                         turn,

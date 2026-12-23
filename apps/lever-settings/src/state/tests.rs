@@ -1679,7 +1679,7 @@ fn antigravity_offers_terminal_sign_in_without_claiming_an_account() {
     assert!(state.set_new_thread_instance(Some("opencode".into()), &backend));
     assert!(state.set_new_thread_mode(Some("full-access".into()), &backend));
     assert!(state.set_new_thread_instance(Some("work".into()), &backend));
-    assert_eq!(state.snapshot().new_thread.mode, None);
+    assert_eq!(state.snapshot().new_thread.mode.as_deref(), Some("full-access"));
 }
 
 #[test]
@@ -2984,6 +2984,10 @@ fn saving_effort_or_mode_keeps_the_checked_choices_only_for_the_same_folder_harn
         let mut page = Projects::default();
         let mut project = book("draft");
         project.start.model = Some("openai/gpt-5".into());
+        project.folder_identities.insert(
+            project.primary.clone(),
+            crowbar_protocol::lever::DirectoryIdentity("41:257:1797534084000000001".into()),
+        );
         page.replace(Ok(vec![project.clone()]));
         let query = page.inspect(&snapshot, false).unwrap();
         let result = query.run(&backend);
@@ -2995,8 +2999,17 @@ fn saving_effort_or_mode_keeps_the_checked_choices_only_for_the_same_folder_harn
         project.start.instance = Some("opencode".into());
         project.start.effort = Some("high".into());
         project.start.mode = Some("ask-first".into());
-        page.replace(Ok(vec![project.clone()]));
-        assert!(page.choices.is_some());
+        for identity in [
+            "41:257:1797534084000000001",
+            "fs-00000000000000a1:257:1797534084000000001",
+        ] {
+            project.folder_identities.insert(
+                project.primary.clone(),
+                crowbar_protocol::lever::DirectoryIdentity(identity.into()),
+            );
+            page.replace(Ok(vec![project.clone()]));
+            assert!(page.choices.is_some(), "{identity}");
+        }
         match changed {
             "folder" => project.primary = "/another/Book".into(),
             "identity" => {

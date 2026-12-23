@@ -565,3 +565,50 @@ fn hiding_a_project_preserves_a_staged_share_until_the_folder_changes() {
     ));
     assert_eq!(ctrl.current_clipboard_share(), ClipboardShareMode::Off);
 }
+
+#[test]
+fn a_drives_new_device_number_leaves_drafts_reviews_and_grants_alone_but_a_replacement_does_not() {
+    use crate::agent::controller::ClipboardShareMode;
+    for (current, same) in [
+        ("fs-00000000000000a1:257:1797534084000000001", true),
+        ("fs-00000000000000a1:257:1797534084000000002", false),
+    ] {
+        let listed = |identity: &str| {
+            let mut projects = destinations();
+            projects[0] = verified("one", "/home/person/Code", identity);
+            projects[1] = verified("two", "/other/Books", identity);
+            AgentEvent::Projects(vec![], projects, None)
+        };
+        let mut ctrl = conversation();
+        ctrl.handle_event(listed("41:257:1797534084000000001"));
+        act(&mut ctrl, ThreadAction::PickClipboardShare(ClipboardShareMode::Once));
+        compare(&mut ctrl, Some("two"), None);
+        ctrl.handle_event(listed(current));
+        assert_eq!(
+            ctrl.current_clipboard_share() == ClipboardShareMode::Once,
+            same,
+            "{current}"
+        );
+        let moved = act(&mut ctrl, ThreadAction::MoveConversation);
+        assert_eq!(
+            has_command(&moved, |cmd| matches!(cmd, AgentCommand::MoveToProject(_))),
+            same,
+            "{current}"
+        );
+
+        let mut ctrl = conversation();
+        ctrl.handle_event(listed("41:257:1797534084000000001"));
+        compare(&mut ctrl, Some("two"), Some("A chosen passage"));
+        act(&mut ctrl, ThreadAction::StartFresh);
+        ctrl.handle_intent(AgentIntent::DraftChanged("A new question".into()));
+        let scope = ctrl.state().catalog_scope();
+        ctrl.handle_event(catalog(scope, AgentEvent::Offer(sample_offer())));
+        ctrl.handle_event(listed(current));
+        let sent = ctrl.handle_intent(AgentIntent::Enter);
+        assert_eq!(
+            has_command(&sent, |cmd| matches!(cmd, AgentCommand::Send { .. })),
+            same,
+            "{current}"
+        );
+    }
+}

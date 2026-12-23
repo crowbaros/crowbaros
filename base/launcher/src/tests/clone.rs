@@ -27,8 +27,8 @@ fn request(source: &Path, destination: &Path) -> Value {
 }
 
 fn check_success(reply: Value, destination: &Path) {
-    let checkout = destination.symlink_metadata().unwrap();
-    assert!(reply == json!({"ok":true,"identity":DirectoryIdentity::from(&checkout)}));
+    let checkout = DirectoryIdentity::at(destination).unwrap();
+    assert!(reply == json!({"ok":true,"identity":checkout}));
 }
 
 #[test]

@@ -30,8 +30,8 @@ mod workers;
 mod tests;
 
 pub(crate) use dialect::{
-    AcpDialect, ChildUpdateBody, ChildUpdateEnvelope, GenericAcpDialect, QuestionForms, ReadLaunch, SpawnEnvResult,
-    Worker, WorkerBatch, WorkerLinks,
+    AcpDialect, ChildUpdateBody, ChildUpdateEnvelope, GenericAcpDialect, LeverCall, QuestionForms, ReadLaunch,
+    SpawnEnvResult, Worker, WorkerBatch, WorkerLinks,
 };
 pub(crate) use discovery::AcpSessionDiscoverer;
 pub(crate) use review::{AcpReview, ReviewProbe};
@@ -301,14 +301,24 @@ struct Permission {
 }
 
 enum PendingRequest {
-    Tool(Vec<(String, String)>),
+    Tool {
+        covered: Covered,
+        options: Vec<(String, String)>,
+    },
     Questions(Vec<RequestQuestion>),
+}
+
+#[derive(Clone, Copy)]
+enum Covered {
+    Never,
+    InFullAccess,
+    WhenWritable,
 }
 
 impl Permission {
     fn cancel(self, transport: &mut AcpTransport) {
         match self.request {
-            PendingRequest::Tool(_) => transport.send_result_response(
+            PendingRequest::Tool { .. } => transport.send_result_response(
                 self.rpc_id,
                 RequestPermissionResponse::new(RequestPermissionOutcome::Cancelled),
             ),
@@ -337,7 +347,15 @@ struct SessionModes {
     suggestion_source: Option<(u64, String)>,
     review: Option<Box<AcpReview>>,
     confirmed: HashMap<String, String>,
+    full_access: HashSet<String>,
     failures: Vec<HarnessEvent>,
+}
+
+impl SessionModes {
+    fn forget(&mut self, session_id: &str) {
+        self.confirmed.remove(session_id);
+        self.full_access.remove(session_id);
+    }
 }
 
 /// Live ACP v1 harness adapter.
@@ -967,7 +985,7 @@ impl Harness for AcpHarness {
         if let Some(sid) = session_id {
             self.session_to_thread.remove(&sid);
             self.session_models.remove(&sid);
-            self.session_modes.confirmed.remove(&sid);
+            self.session_modes.forget(&sid);
             self.session_efforts.remove(&sid);
             self.session_effort_config_ids.remove(&sid);
             self.retired_root_to_thread
@@ -988,7 +1006,7 @@ impl Harness for AcpHarness {
         if let Some(session_id) = self.thread_to_session.remove(thread_id) {
             self.session_to_thread.remove(&session_id);
             self.session_models.remove(&session_id);
-            self.session_modes.confirmed.remove(&session_id);
+            self.session_modes.forget(&session_id);
             self.session_efforts.remove(&session_id);
             self.session_effort_config_ids.remove(&session_id);
         }
@@ -1273,7 +1291,7 @@ impl Harness for AcpHarness {
         let selection = match (&permission.request, answer) {
             (_, None) | (PendingRequest::Questions(_), Some("no")) => None,
             (PendingRequest::Questions(_), Some(_)) => return false,
-            (PendingRequest::Tool(options), Some(answer)) => {
+            (PendingRequest::Tool { options, .. }, Some(answer)) => {
                 let Some((_, id)) = options.iter().find(|(ours, _)| ours == answer) else {
                     return false;
                 };
@@ -1293,6 +1311,24 @@ impl Harness for AcpHarness {
         }
         let _ = self.transport.process.on_writable();
         true
+    }
+
+    fn mode_covers_request(&self, handle: u64, mode: &str) -> bool {
+        let Some(Permission {
+            request: PendingRequest::Tool { covered, options },
+            ..
+        }) = self.permissions.get(&handle)
+        else {
+            return false;
+        };
+        options.iter().any(|(answer, _)| answer == "once")
+            && match (covered, mode) {
+                (Covered::InFullAccess | Covered::WhenWritable, crate::harness::FULL_ACCESS) => {
+                    self.dialect.answers_in_full_access()
+                }
+                (Covered::WhenWritable, "ask-first" | "accept-edits" | "auto") => true,
+                _ => false,
+            }
     }
 
     fn answer_question(&mut self, handle: u64, responses: &BTreeMap<String, String>) -> bool {
@@ -1393,6 +1429,8 @@ impl Harness for AcpHarness {
             SessionConfigId::new(config_id),
             value,
         );
+        self.invalidate_mode(session_id);
+        self.session_modes.full_access.remove(session_id);
         let id = self
             .transport
             .send_request(AGENT_METHOD_NAMES.session_set_config_option, &req);

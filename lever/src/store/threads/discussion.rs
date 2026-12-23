@@ -42,7 +42,7 @@ impl Store {
                 "SELECT g.delivery='collecting' AND NOT g.stopped AND NOT p.waits_stopped,d.limited
              FROM task_groups g JOIN task_discussions d ON d.group_id=g.id
              JOIN threads p ON p.id=g.parent_thread
-             WHERE g.id=?1 AND g.kind='research' AND g.parent_thread=?2 AND g.folder_id=?3
+             WHERE g.id=?1 AND g.kind='research' AND g.parent_thread=?2 AND same_folder(g.folder_id,?3)
                AND NOT p.archived AND p.cwd=?4 AND NOT EXISTS(
                  SELECT 1 FROM tasks t WHERE t.group_id=g.id AND t.cwd<>p.cwd)",
                 params![scope.group, scope.parent, folder.identity, folder.cwd],

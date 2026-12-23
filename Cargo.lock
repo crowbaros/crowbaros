@@ -1675,6 +1675,7 @@ version = "0.1.0"
 dependencies = [
  "crowbar-ipc",
  "proptest",
+ "rustix",
  "serde",
  "serde_json",
 ]
