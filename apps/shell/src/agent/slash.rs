@@ -9,7 +9,9 @@
 //! for words.
 
 use crate::agent::{self, AgentState, Provider};
-use crowbar_protocol::lever::{CommandKind, HarnessInstanceStatus, ReviewCapabilities, ReviewStatus, TurnDelegate};
+use crowbar_protocol::lever::{
+    CommandKind, HarnessInstanceStatus, ReviewCapabilities, ReviewStatus, ReviewTarget, TurnDelegate,
+};
 
 const WORKING: &str = "The Agent is working on this thread. /stop ends the turn.";
 
@@ -442,7 +444,8 @@ pub(super) fn menu_for_draft(
     }
 }
 
-fn target_status_refusal(name: &str, status: ReviewStatus) -> (&'static str, String) {
+fn target_status_refusal(name: &str, target: &ReviewTarget) -> (&'static str, String) {
+    let status = target.status;
     match status {
         ReviewStatus::Off => ("Switched off", format!("{name} is turned off in Lever Settings.")),
         ReviewStatus::DelegationOff => (
@@ -469,10 +472,18 @@ fn target_status_refusal(name: &str, status: ReviewStatus) -> (&'static str, Str
                 ReviewStatus::SettingsError => "Check Lever Settings",
                 ReviewStatus::CatalogUnknown => "Models not checked",
                 ReviewStatus::NoModelSelection => "Cannot list Models",
+                ReviewStatus::UnsupportedVersion => "Check its version",
+                ReviewStatus::UnsupportedSettings => "Check its settings",
                 ReviewStatus::Unverified => "Access unverified",
                 _ => status.label(),
             };
-            (short, format!("{name} is unavailable ({}).", status.label()))
+            (
+                short,
+                match &target.detail {
+                    Some(detail) => format!("{name} is unavailable. {detail}"),
+                    None => format!("{name} is unavailable ({}).", status.label()),
+                },
+            )
         }
     }
 }
@@ -575,13 +586,13 @@ fn targets(prefix: &str, query: &str, state: &AgentState) -> Menu {
                 }
             }
         } else {
-            let (hint, reason) = target_status_refusal(&display, target.status);
-            let search = format!("{display} {} {}", target.instance, target.status.label());
+            let (hint, reason) = target_status_refusal(&display, target);
+            let search = format!("{display} {} {}", target.instance, target.reason());
             unavailable.push((
                 Item {
                     id: format!("target-unavailable:{}", target.instance),
                     label: display,
-                    detail: target.status.label().to_owned(),
+                    detail: target.reason().to_owned(),
                     tag: Some("Unavailable".into()),
                     current: false,
                     refusal: Some(hint.into()),

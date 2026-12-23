@@ -86,7 +86,17 @@ def record(marker):
     agent_path = cwd / ".agents/agents/shadow/agent.md" if case == "shadow" else definition
     profile = field(8, agent_path.as_uri())
     profile += b"".join(field(tag, field(1, int(case == "inherit" and tag == 7))) for tag in (2, 4, 7, 9))
-    settings = field(28, chosen) + field(46, tools) + field(13, field(42, policy)) + field(57, profile)
+    limits = field(10, field(7, 0)) + field(42, policy) + field(46, 0) + field(50, 0)
+    limits += {"answers-all": field(46, 1), "adds-messages": field(50, 1), "allows-all": field(53, 1), "denies-all": field(53, 2),
+               "reads-anywhere": field(10, field(16, "/"))}.get(case, b"")
+    profile += {"mcp-server": field(3, field(2, "server")), "mcp-inherit": field(3, field(1, 1)),
+                "other-folder": field(6, "/other"), "inherits-all": field(14, 1),
+                "written-out": field(3, field(1, 0))}.get(case, b"")
+    settings = field(28, chosen) + field(46, tools) + field(13, limits) + field(57, profile)
+    if case.startswith("planner-"):
+        settings += field(int(case[8:]), 1 if case == "planner-55" else "")
+    if case == "written-out":
+        settings += field(55, 0)
     effective = field(1, settings) + field(12, workspace)
     if case == "workspace":
         effective += field(12, "file:///extra")
@@ -128,8 +138,9 @@ def record(marker):
     db.close()
 
 
+installed = (root / "version").read_text() if (root / "version").exists() else "1.5.30"
 if "--version" in sys.argv:
-    print("1.5.30")
+    print(installed)
     sys.exit()
 
 if review:
@@ -143,7 +154,7 @@ for line in sys.stdin:
     method = req.get("method")
     params = req.get("params", {})
     if method == "initialize":
-        version = "1.5.31" if review and case == "version" else "1.5.30"
+        version = "1.5.29" if review and case == "version" else installed
         result = {"protocolVersion": 1, "agentInfo": {"name": "Antigravity ACP Server", "version": version},
                   "agentCapabilities": {"sessionCapabilities": {"resume": {}}}}
     elif method in ("session/new", "session/resume"):

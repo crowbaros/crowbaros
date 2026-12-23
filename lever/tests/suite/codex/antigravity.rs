@@ -49,7 +49,11 @@ fn antigravity_plan_and_terminal_sandbox_cannot_qualify_a_reviewer_or_its_worker
         offered["efforts"].as_array().unwrap().contains(&json!("high")),
         "{targets}"
     );
-    assert_eq!(targets["targets"][0]["status"], "unverified", "{targets}");
+    assert_eq!(targets["targets"][0]["status"], "unsupported-version", "{targets}");
+    assert_eq!(
+        targets["targets"][0]["detail"], "Reviews need Antigravity 1.5.30 or newer.",
+        "{targets}"
+    );
     let log = dir.0.join("stub.log");
     let before = session_starts(&log);
     assert!(before > 0);
@@ -64,7 +68,10 @@ fn antigravity_plan_and_terminal_sandbox_cannot_qualify_a_reviewer_or_its_worker
         });
         let refused = call(&mut peer, request);
         assert_eq!(refused["code"], "refused", "{refused}");
-        assert!(refused["message"].as_str().unwrap().contains("helpers"), "{refused}");
+        assert!(
+            refused["message"].as_str().unwrap().contains("1.5.30 or newer"),
+            "{refused}"
+        );
     }
     assert_eq!(
         call(&mut peer, json!({"op":"tasks","thread":parent}))["tasks"],
@@ -183,12 +190,13 @@ fn antigravity_parent(dir: &Path) -> (RunningLever, UnixStream, String) {
     std::fs::create_dir(&cwd).unwrap();
     let (lever, mut peer, parent) = review_parent_in(dir, vec![instance], &cwd);
     peer.set_read_timeout(Some(std::time::Duration::from_secs(6))).unwrap();
+    let version = std::fs::read_to_string(dir.join("version")).unwrap_or_else(|_| "1.5.30".into());
     crate::common::wait_until("Antigravity version", || {
         call(&mut peer, json!({"op":"instances"}))["instances"]
             .as_array()
             .unwrap()
             .iter()
-            .any(|i| i["id"] == ID && i["version"] == "1.5.30")
+            .any(|i| i["id"] == ID && i["version"] == version)
     });
     (lever, peer, parent)
 }
@@ -288,6 +296,74 @@ fn antigravity_checks_the_effective_session_before_every_prompt() {
 }
 
 #[test]
+fn a_newer_antigravity_reviews_when_its_record_confirms_it_and_says_when_it_does_not() {
+    for version in ["1.5.30", "1.6.3", "2.0.0"] {
+        let dir = TempDir::new();
+        std::fs::write(dir.0.join("version"), version).unwrap();
+        let (_lever, mut peer, parent) = antigravity_parent(&dir.0);
+        for case in ["ok", "denies-all", "written-out"] {
+            let receipt = launch(&mut peer, &parent, &dir.0, case);
+            assert_eq!(review_ended(&mut peer, &receipt)["state"], "done", "{version} {case}");
+        }
+        for (case, reason) in [
+            ("allow", "own session record did not confirm read-only access"),
+            ("absent", "own session record did not confirm read-only access"),
+            ("customizations", "agent settings"),
+        ] {
+            if case == "customizations" {
+                std::fs::create_dir(dir.0.join("example folder/.agents")).unwrap();
+            }
+            let receipt = launch(&mut peer, &parent, &dir.0, case);
+            assert_eq!(review_ended(&mut peer, &receipt)["state"], "failed", "{version} {case}");
+            let child = resume(&mut peer, receipt["child"].as_str().unwrap());
+            assert!(child.to_string().contains(reason), "{version} {case} {child}");
+        }
+        assert_eq!(calls(&dir.0).matches("Review fixture").count(), 3, "{version}");
+    }
+}
+
+#[test]
+fn a_reviewer_that_is_off_for_its_settings_says_which() {
+    let dir = TempDir::new();
+    let (_lever, mut peer, parent) = antigravity_parent(&dir.0);
+    let settings: Value = serde_json::from_str(&std::fs::read_to_string(dir.0.join("settings.json")).unwrap()).unwrap();
+    let mut instance = settings["instances"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|instance| instance["id"] == ID)
+        .unwrap()
+        .clone();
+    instance["config_dir"] = json!(dir.0.join("other"));
+    let reply = call(&mut peer, json!({"op":"update-instance","instance":instance}));
+    assert_eq!(reply["reply"], "instance", "{reply}");
+    call(&mut peer, json!({"op":"check-instances","id":ID}));
+    call(
+        &mut peer,
+        json!({"op":"models","instance":ID,"cwd":dir.0.join("example folder")}),
+    );
+    let target = call(&mut peer, json!({"op":"review-targets","thread":parent,"instance":ID}))["targets"][0].clone();
+    assert_eq!(target["status"], "unsupported-settings", "{target}");
+    assert!(target["detail"].as_str().unwrap().contains("Config folder"), "{target}");
+}
+
+#[test]
+fn an_unreadable_version_is_the_reason_before_the_folder_has_models() {
+    let dir = TempDir::new();
+    std::fs::write(dir.0.join("version"), "nightly").unwrap();
+    let (_lever, mut peer, parent) = antigravity_parent(&dir.0);
+    let target = call(&mut peer, json!({"op":"review-targets","thread":parent,"instance":ID}))["targets"][0].clone();
+    assert_eq!(target["status"], "unverified", "{target}");
+    assert!(
+        target["detail"]
+            .as_str()
+            .unwrap()
+            .contains("could not read the version"),
+        "{target}"
+    );
+}
+
+#[test]
 fn antigravity_withholds_the_brief_on_missing_or_conflicting_evidence() {
     let dir = TempDir::new();
     let (_lever, mut peer, parent) = antigravity_parent(&dir.0);
@@ -320,6 +396,24 @@ fn antigravity_withholds_the_brief_on_missing_or_conflicting_evidence() {
         "call_mcp_tool",
         "allow",
         "missing-deny",
+        "answers-all",
+        "adds-messages",
+        "allows-all",
+        "reads-anywhere",
+        "mcp-server",
+        "mcp-inherit",
+        "other-folder",
+        "inherits-all",
+        "planner-2",
+        "planner-26",
+        "planner-36",
+        "planner-39",
+        "planner-40",
+        "planner-41",
+        "planner-42",
+        "planner-44",
+        "planner-55",
+        "planner-60",
         "hook",
         "parent",
         "early",

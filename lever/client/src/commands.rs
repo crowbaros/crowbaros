@@ -1182,7 +1182,7 @@ pub(crate) fn reviewers(lever: &mut Connection, thread: &str, instance: Option<&
             "{}  {} · {}",
             plain(&target.instance),
             plain(&target.name),
-            target.status.label()
+            plain(target.reason())
         );
         if let Some(access) = target.capabilities {
             println!("  {} · {}", access.tools.id(), access.description());

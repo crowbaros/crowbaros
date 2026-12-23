@@ -1292,7 +1292,7 @@ fn review_harness() -> AcpHarness {
             effort: "high".into(),
         },
         "fixture",
-        "1",
+        |version| version >= (1, 0, 0),
         "review",
         Box::new(|_, _| None),
     ));
