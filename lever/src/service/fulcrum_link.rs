@@ -1,6 +1,7 @@
 //! Lever's persistent Wayland connection to Fulcrum and the reconnect
 //! generation tracked beside it.
 
+use super::closing::{Begun, Closings, End, Open};
 use super::idle_windows::{IdleWindows, Windows};
 use crate::fulcrum::{self, DesktopContext, DesktopWindow};
 use crate::wayland::{FulcrumWaylandManager, Output, TreeBridgeEvent};
@@ -10,12 +11,24 @@ use std::path::PathBuf;
 use std::task::Poll;
 use std::time::{Duration, Instant};
 
+fn ask_to_close(manager: &mut FulcrumWaylandManager, windows: &[DesktopWindow]) -> bool {
+    let mut of_threads: BTreeMap<&str, Vec<DesktopWindow>> = BTreeMap::new();
+    for window in windows {
+        let thread = window.thread.as_deref().unwrap_or_default();
+        of_threads.entry(thread).or_default().push(window.clone());
+    }
+    of_threads
+        .iter()
+        .all(|(thread, windows)| manager.close_windows(thread, windows))
+}
+
 /// Owns Lever's persistent Wayland connection to Fulcrum and the reconnect
 /// generation last observed by the service.
 pub(super) struct FulcrumLink {
     manager: Option<FulcrumWaylandManager>,
     generation: u64,
     idle_windows: IdleWindows,
+    closings: Closings,
 }
 
 impl FulcrumLink {
@@ -31,6 +44,7 @@ impl FulcrumLink {
             manager,
             generation,
             idle_windows: IdleWindows::default(),
+            closings: Closings::default(),
         }
     }
 
@@ -271,6 +285,47 @@ impl FulcrumLink {
 
     pub(super) fn windows_closed_while_idle(&self, thread: &str) -> &[DesktopWindow] {
         self.idle_windows.closed(thread)
+    }
+
+    pub(super) fn closings(&self) -> &Closings {
+        &self.closings
+    }
+
+    pub(super) fn closings_mut(&mut self) -> &mut Closings {
+        &mut self.closings
+    }
+
+    pub(super) fn windows_of(&self, threads: &[String]) -> Option<Open> {
+        let Some(manager) = self.manager.as_ref() else {
+            return Some(Open::default());
+        };
+        let windows = manager
+            .windows_of(threads)
+            .or_else(|| manager.windows_last_told(threads))?;
+        let (waited, left) = windows.into_iter().partition(|window| self.closings.counts(window));
+        Some(Open { waited, left })
+    }
+
+    pub(super) fn is_gone(&self) -> bool {
+        self.manager.as_ref().is_none_or(FulcrumWaylandManager::has_no_fulcrum)
+    }
+
+    pub(super) fn begin_closing(
+        &mut self,
+        peer: u64,
+        end: End,
+        threads: Vec<String>,
+        open: Open,
+        answers: bool,
+    ) -> Begun {
+        let manager = self.manager.as_mut().filter(|_| answers);
+        let ask = |windows: &[DesktopWindow]| manager.is_some_and(|manager| ask_to_close(manager, windows));
+        self.closings.wait(peer, end, threads, open, Instant::now(), ask)
+    }
+
+    pub(super) fn note_closings(&mut self, now: Instant) -> (Vec<String>, Vec<String>) {
+        let manager = self.manager.as_ref();
+        self.closings.note(|threads| manager?.windows_of(threads), now)
     }
 
     #[cfg(any(test, feature = "test-support"))]

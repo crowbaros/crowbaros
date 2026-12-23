@@ -1,13 +1,14 @@
 //! Thread archive and delete lifecycle handlers.
 
 mod archive;
+mod waiting;
 
 use super::action_worker::viewed_reply;
+use super::closing::End;
 use super::decode::ThreadEnd;
 use super::turns::{DeleteTarget, PendingDelete};
 use super::wire::{
-    Broadcast, Effects, PeerReply, RequestOutcome, ThreadChange, error_outcome, error_reply, refusal_about,
-    store_failed, thread_updated,
+    Broadcast, Effects, RequestOutcome, ThreadChange, error_outcome, error_reply, store_failed, thread_updated,
 };
 use super::{HarnessKey, Service};
 use crate::log::{Event, Log};
@@ -124,6 +125,13 @@ impl Service {
                 Err(err) => return error_outcome(ErrorCode::StorageError, &err),
             }
         };
+        if archive == Some(false) {
+            self.keep_thread(thread);
+        } else if archive == Some(true)
+            && let Some(waits) = self.wait_for_windows(peer_id, End::Archive(thread.into()), vec![thread.into()], log)
+        {
+            return waits;
+        }
         if let Some(archived) = archive {
             if let Err(e) = self.record().archive(thread, archived, &children) {
                 return error_outcome(ErrorCode::StorageError, &e);
@@ -211,6 +219,9 @@ impl Service {
                 "Stop this thread and wait for it to finish before deleting it.",
             );
         }
+        if let Some(waits) = self.wait_for_windows(peer_id, End::Delete(thread.into()), vec![thread.into()], log) {
+            return waits;
+        }
         let mut sessions: VecDeque<DeleteTarget> = VecDeque::new();
         match self.recorded().retired_sessions_with_keys(thread) {
             Ok(retired) => {
@@ -276,7 +287,7 @@ impl Service {
         }
         let initial_key = HarnessKey::Thread(thread.to_string());
         self.turns.push_pending_delete(PendingDelete {
-            peer_id,
+            peers: vec![peer_id],
             thread: thread.into(),
             harness_key: initial_key,
             remaining: sessions,
@@ -573,11 +584,7 @@ impl Service {
                     self.refresh_idle_timers();
                     return Effects {
                         broadcasts: Vec::new(),
-                        replies: vec![PeerReply {
-                            peer_id: pending.peer_id,
-                            message: refusal_about(error_reply(ErrorCode::StorageError, &err), thread),
-                            subscribe: None,
-                        }],
+                        replies: pending.replies(error_reply(ErrorCode::StorageError, &err)),
                     };
                 }
             }
@@ -607,15 +614,7 @@ impl Service {
         self.refresh_idle_timers();
         Effects {
             broadcasts: outcome.broadcasts,
-            replies: outcome
-                .reply
-                .map(|reply| PeerReply {
-                    peer_id: pending.peer_id,
-                    message: refusal_about(reply, thread),
-                    subscribe: None,
-                })
-                .into_iter()
-                .collect(),
+            replies: outcome.reply.map_or_default(|reply| pending.replies(reply)),
         }
     }
 
@@ -633,15 +632,7 @@ impl Service {
                 self.refresh_idle_timers();
                 return Effects {
                     broadcasts: outcome.broadcasts,
-                    replies: outcome
-                        .reply
-                        .map(|reply| PeerReply {
-                            peer_id: pending.peer_id,
-                            message: refusal_about(reply, thread),
-                            subscribe: None,
-                        })
-                        .into_iter()
-                        .collect(),
+                    replies: outcome.reply.map_or_default(|reply| pending.replies(reply)),
                 };
             };
             let Some(dispatch_instance) =
@@ -683,11 +674,7 @@ impl Service {
                 self.refresh_idle_timers();
                 return Effects {
                     broadcasts: Vec::new(),
-                    replies: vec![PeerReply {
-                        peer_id: pending.peer_id,
-                        message: refusal_about(error_reply(ErrorCode::HarnessError, &err), thread),
-                        subscribe: None,
-                    }],
+                    replies: pending.replies(error_reply(ErrorCode::HarnessError, &err)),
                 };
             }
             self.turns.pending_delete_at_mut(i).harness_key = harness_key.clone();

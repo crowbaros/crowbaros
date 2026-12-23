@@ -214,6 +214,20 @@ pub(super) fn thread_updated(thread_id: &str, change: ThreadChange) -> Broadcast
     }
 }
 
+pub(super) fn include_name(names: &mut Vec<String>, text: &str) {
+    if names.len() >= 3 {
+        return;
+    }
+    let mut chars = text.lines().next().unwrap_or_default().trim().chars();
+    let mut name: String = chars.by_ref().take(60).collect();
+    if chars.next().is_some() {
+        name.push('…');
+    }
+    if !name.is_empty() && !names.contains(&name) {
+        names.push(name);
+    }
+}
+
 /// A `thread-moved` event, to whoever watches the thread.
 pub(super) fn thread_moved(thread_id: &str, moved: ThreadMoveWire) -> Broadcast {
     Broadcast {
@@ -395,6 +409,18 @@ pub(super) fn refusal_about(mut reply: ReplyFrame, thread: &str) -> ReplyFrame {
     reply
 }
 
+pub(super) fn without_request(mut reply: ReplyFrame) -> ReplyFrame {
+    if let ReplyFrame::Reply(inner) = &mut reply
+        && let wire::Reply::Error { request, .. }
+        | wire::Reply::ProjectArchived { request, .. }
+        | wire::Reply::Closing { request, .. }
+        | wire::Reply::Kept { request, .. } = inner.as_mut()
+    {
+        *request = None;
+    }
+    reply
+}
+
 pub(super) fn error_outcome(code: ErrorCode, message: &str) -> RequestOutcome {
     RequestOutcome {
         reply: Some(error_reply(code, message)),
@@ -532,6 +558,7 @@ pub(super) fn thread_summary_wire(t: &ThreadSummary, harness_name: Option<String
         mode: Some(t.mode.clone()),
         unread: t.unread,
         titling: false,
+        closing: None,
     }
 }
 

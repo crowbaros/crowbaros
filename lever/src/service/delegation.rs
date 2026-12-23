@@ -1859,7 +1859,7 @@ mod tests {
         assert!(service.recorded().review_available("parent", "child"));
         let responses = ["parent", "child"].map(|thread| {
             service.turns.push_pending_delete(PendingDelete {
-                peer_id: 1,
+                peers: vec![1],
                 thread: thread.into(),
                 harness_key: HarnessKey::Thread(thread.into()),
                 remaining: Default::default(),

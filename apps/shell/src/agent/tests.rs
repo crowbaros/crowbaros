@@ -168,6 +168,7 @@ fn parses_every_lever_surface_message() {
                 mode: Some("plan".into()),
                 unread: false,
                 titling: false,
+                closing: None,
             }],
             finished: false,
         })
@@ -3100,6 +3101,7 @@ fn summary(id: &str, cwd: &str, working: bool) -> ThreadSummary {
         working,
         unread: false,
         titling: false,
+        closing: None,
     }
 }
 
@@ -4880,6 +4882,7 @@ fn threads_snapshot_keeps_optimistic_model_and_status_or_error_bumps_catalog_epo
                 updated: 1,
                 unread: false,
                 titling: false,
+                closing: None,
             }],
             finished: false,
         },
