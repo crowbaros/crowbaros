@@ -127,6 +127,32 @@ fn an_answer_to_what_is_no_longer_shown_is_not_sent_and_holds_nothing_up() {
 }
 
 #[test]
+fn an_answer_that_lever_cannot_check_is_refused_and_can_be_given_again() {
+    let says = "The desktop is not answering, so Lever couldn’t check for open windows. Try again in a moment.";
+    for project in [None, Some("one")] {
+        for front in [true, false] {
+            let mut ctrl = controller_with_two_threads();
+            ctrl.handle_event(AgentEvent::Offer(sample_offer()));
+            if !front {
+                act(&mut ctrl, ThreadAction::New);
+            }
+            ctrl.handle_event(changes(closing(project)));
+            act(&mut ctrl, answer("r1", true));
+            ctrl.handle_event(AgentEvent::EndRefused {
+                thread: "t-1".into(),
+                code: crowbar_protocol::lever::ErrorCode::Refused,
+                message: says.into(),
+            });
+            assert!(!ctrl.state().is_busy());
+            assert_eq!(ctrl.state().error(), Some(says));
+            let row = ctrl.state().threads().iter().find(|row| row.thread == "t-1").unwrap();
+            assert_eq!(row.closing, closing(project), "the notice stays");
+            assert!(has_command(&act(&mut ctrl, answer("r1", true)), |_| true));
+        }
+    }
+}
+
+#[test]
 fn ending_the_windows_of_a_project_does_not_hold_up_the_thread_in_front() {
     let mut ctrl = controller_with_two_threads();
     ctrl.handle_event(changes(closing(Some("one"))));

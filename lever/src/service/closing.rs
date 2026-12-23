@@ -15,12 +15,16 @@ use std::time::{Duration, Instant};
 const TELL_AFTER: Duration = Duration::from_secs(2);
 const GONE_FOR: Duration = Duration::from_millis(500);
 const PAUSE_AFTER: Duration = Duration::from_secs(60);
+const LOOK_AGAIN: Duration = Duration::from_secs(5);
+pub(super) const NOT_ANSWERING: &str =
+    "The desktop is not answering, so Lever couldn’t check for open windows. Try again in a moment.";
 
 #[derive(Clone, Copy)]
 struct Times {
     tell_after: Duration,
     gone_for: Duration,
     pause_after: Duration,
+    look_again: Duration,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -66,6 +70,7 @@ pub(super) struct Closing {
     asked: bool,
     since: Instant,
     gone: Option<Instant>,
+    look_after: Instant,
     prompt_closed: Option<Instant>,
     paused: bool,
     told: BTreeMap<String, WindowsClosing>,
@@ -90,6 +95,7 @@ impl Default for Closings {
                 tell_after: TELL_AFTER,
                 gone_for: GONE_FOR,
                 pause_after: PAUSE_AFTER,
+                look_again: LOOK_AGAIN,
             },
         }
     }
@@ -219,7 +225,8 @@ impl Closing {
     }
 
     fn ends_at(&self, times: Times) -> Option<Instant> {
-        self.gone.filter(|_| !self.paused).map(|gone| gone + times.gone_for)
+        let gone = self.gone.filter(|_| !self.paused)?;
+        Some(self.look_after.max(gone + times.gone_for))
     }
 
     fn due(&self, now: Instant, times: Times) -> Option<Duration> {
@@ -235,6 +242,7 @@ impl Closings {
     #[cfg(any(test, feature = "test-support"))]
     pub(super) fn set_times(&mut self, tell_after: Duration, gone_for: Duration) {
         (self.times.tell_after, self.times.gone_for) = (tell_after, gone_for);
+        self.times.look_again = gone_for;
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -272,6 +280,13 @@ impl Closings {
         self.waiting
             .iter()
             .any(|closing| closing.ends_at(self.times).is_some_and(|at| at <= now))
+    }
+
+    pub(super) fn look_again_later(&mut self) {
+        let later = Instant::now() + self.times.look_again;
+        for closing in &mut self.waiting {
+            closing.look_after = later;
+        }
     }
 
     pub(super) fn told(&self, thread: &str) -> Option<&WindowsClosing> {
@@ -316,6 +331,10 @@ impl Closings {
 }
 
 impl Service {
+    pub(super) fn looks_for_windows(&mut self) -> bool {
+        self.fetch_fulcrum_snapshot().is_some() || self.fulcrum_is_gone()
+    }
+
     pub(super) fn wait_for_windows(
         &mut self,
         peer: u64,
@@ -324,15 +343,15 @@ impl Service {
         log: &mut Log,
     ) -> Option<RequestOutcome> {
         let waits = threads.first().and_then(|thread| self.closings().of(thread));
-        let looked = waits.is_some_and(|closing| matches!(closing.ends, Some(Ends::ByItself)));
-        let reached = !looked && self.fetch_fulcrum_snapshot().is_some();
-        let sure = looked || reached || self.fulcrum_is_gone();
+        let looked = waits.is_some_and(|closing| closing.ends.is_some());
+        let sure = looked || self.looks_for_windows();
         let found = self.windows_of(&threads).filter(|open| sure || !open.waited.is_empty());
         let Some(Open { waited: windows, left }) = found else {
-            let says = "The desktop is not answering, so Lever couldn’t check for open windows. Try again in a moment.";
             return Some(match end {
-                End::Project { request: Some(key), .. } => error_outcome_for_request(ErrorCode::Refused, says, &key),
-                _ => error_outcome(ErrorCode::Refused, says),
+                End::Project { request: Some(key), .. } => {
+                    error_outcome_for_request(ErrorCode::Refused, NOT_ANSWERING, &key)
+                }
+                _ => error_outcome(ErrorCode::Refused, NOT_ANSWERING),
             });
         };
         let mut lost = BTreeSet::new();
@@ -355,7 +374,7 @@ impl Service {
         if ask.is_empty() {
             return None;
         }
-        let asked = reached && self.ask_windows_to_close(&ask);
+        let asked = sure && self.ask_windows_to_close(&ask);
         let count = windows.len();
         let _ = log.write(
             Event::Harness,
@@ -373,6 +392,7 @@ impl Service {
             asked,
             since: now,
             gone: None,
+            look_after: now,
             prompt_closed: None,
             paused: false,
             told,
@@ -477,6 +497,7 @@ mod tests {
             asked: true,
             since: now,
             gone: None,
+            look_after: now,
             prompt_closed: None,
             paused: false,
             told: BTreeMap::new(),
@@ -487,6 +508,7 @@ mod tests {
                 tell_after: STEP,
                 gone_for: STEP,
                 pause_after,
+                look_again: STEP,
             },
         }
     }
@@ -583,6 +605,22 @@ mod tests {
                 assert_eq!(told, Some((0, true)));
             }
         }
+    }
+
+    #[test]
+    fn a_look_that_fails_ends_nothing_and_is_made_again_only_later() {
+        let start = Instant::now();
+        let mut closings = waiting(start, &[], Duration::from_secs(60));
+        closings.times.look_again = STEP * 50;
+        closings.note(|_| Some(Vec::new()), start);
+        let due = start + STEP;
+        assert!(closings.ready(due));
+        closings.look_again_later();
+        assert!(!closings.ready(due));
+        assert_eq!(closings.note(|_| None, due).1, [] as [String; 0]);
+        let wait = closings.next_wait(due).unwrap();
+        assert!(wait > STEP * 40, "{wait:?}");
+        assert_eq!(closings.note(|_| None, due + wait).1, ["a"]);
     }
 
     #[test]

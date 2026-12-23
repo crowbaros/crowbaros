@@ -1092,8 +1092,8 @@ impl Service {
         self.fulcrum.ask_to_close(windows)
     }
 
-    fn note_closings(&mut self) -> (Vec<String>, Vec<String>) {
-        self.fulcrum.note_closings()
+    fn note_closings(&mut self, now: Instant) -> (Vec<String>, Vec<String>) {
+        self.fulcrum.note_closings(now)
     }
 
     /// Sets how long windows that were asked to close have before the thread

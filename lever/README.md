@@ -4266,6 +4266,8 @@ archive, a delete or a project's archive), the thread or project, and the set of
 windows. For an earlier one Lever ends nothing and replies `closing` with what
 waits now. For the current one it looks at the windows once more. If another has
 opened, it asks that one to close, ends nothing and replies `closing` as well.
+If Fulcrum does not answer, Lever ends nothing, replies `refused` with the
+`thread` to the client that answered, and the wait goes on.
 
 With `end` false, or when the person sends the thread a message, the reply is
 `kept` and the thread is as it was. That holds with any `revision`, since
@@ -4284,7 +4286,8 @@ names the `thread` it answered for.
   person. The same request again asks every window that is open then.
 - The windows must be gone for half a second, so that an app can finish saving
   or open what it asks in another window. Lever looks once more before it ends
-  the thread.
+  the thread. If Fulcrum does not answer, nothing ends and Lever looks again
+  after five seconds.
 - A turn goes on while windows are waited for, and is interrupted with the
   archive. A thread that works when its windows are gone is not deleted: the
   reply is `working`.

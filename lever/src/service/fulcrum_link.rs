@@ -313,10 +313,9 @@ impl FulcrumLink {
             .all(|(thread, windows)| mgr.close_windows(thread, windows))
     }
 
-    pub(super) fn note_closings(&mut self) -> (Vec<String>, Vec<String>) {
+    pub(super) fn note_closings(&mut self, now: Instant) -> (Vec<String>, Vec<String>) {
         let manager = self.manager.as_ref();
-        self.closings
-            .note(|threads| manager?.windows_of(threads), Instant::now())
+        self.closings.note(|threads| manager?.windows_of(threads), now)
     }
 
     #[cfg(any(test, feature = "test-support"))]

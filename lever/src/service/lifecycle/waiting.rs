@@ -1,5 +1,5 @@
 use super::{ErrorCode, Log, RequestOutcome, Service, ThreadEnd, error_outcome};
-use crate::service::closing::{End, Ends};
+use crate::service::closing::{End, Ends, NOT_ANSWERING};
 use crate::service::wire::{Effects, ThreadChange, refusal_about, thread_updated, without_request};
 use std::time::Instant;
 
@@ -31,6 +31,13 @@ impl Service {
             }
         } else if closing.revision() == revision {
             let shown = closing.window_ids();
+            if !self.looks_for_windows() {
+                let refused = error_outcome(ErrorCode::Refused, NOT_ANSWERING);
+                return RequestOutcome {
+                    reply: refused.reply.map(|reply| refusal_about(reply, thread)),
+                    ..refused
+                };
+            }
             self.end_waiting(thread, Ends::Losing(shown), log)
         } else {
             return RequestOutcome {
@@ -57,10 +64,11 @@ impl Service {
         if !self.closings().any() {
             return effects;
         }
-        if self.closings().ready(Instant::now()) {
-            self.fetch_fulcrum_snapshot();
+        let now = Instant::now();
+        if self.closings().ready(now) && !self.looks_for_windows() {
+            self.closings_mut().look_again_later();
         }
-        let (changed, ready) = self.note_closings();
+        let (changed, ready) = self.note_closings(now);
         effects.broadcasts.extend(
             changed
                 .iter()
