@@ -41,9 +41,10 @@ fn unwritten(e: rusqlite::Error) -> String {
 
 impl Store {
     /// What a speaker has said, without the texts in which nothing past
-    /// `already` is settled. A place the record gives an act, a steered message
-    /// or the like settles what was said before it, and the end of the turn or
-    /// the subagent settles the rest. `None` when the speaker is gone.
+    /// `already` is settled. An act or a thought settles what was said before
+    /// it, since the words after it begin a paragraph of their own
+    /// ([`Store::append_answer`]). The end of the turn or the subagent settles
+    /// the rest. `None` when the speaker is gone.
     pub(crate) fn said(&self, speaker: &Speaker, already: u64) -> Result<Option<Said>, String> {
         match &speaker.subagent {
             None => self.answer_said(speaker, already),
@@ -57,10 +58,7 @@ impl Store {
             .query_row(
                 "SELECT t.id, t.state, length(CAST(t.answer AS BLOB)), (SELECT COALESCE(MAX(at), 0) FROM (
                      SELECT MAX(at) AS at FROM acts WHERE thread_id=?1 AND turn_number=?2
-                     UNION ALL SELECT MAX(at) FROM thoughts WHERE thread_id=?1 AND turn_number=?2
-                     UNION ALL SELECT MAX(at) FROM compactions WHERE thread_id=?1 AND turn_number=?2
-                     UNION ALL SELECT MAX(at) FROM steers WHERE thread_id=?1 AND turn_number=?2
-                     UNION ALL SELECT MAX(at) FROM subagents WHERE thread_id=?1 AND turn_number=?2))
+                     UNION ALL SELECT MAX(at) FROM thoughts WHERE thread_id=?1 AND turn_number=?2))
                  FROM turns t WHERE t.thread_id=?1 AND t.turn_number=?2",
                 params![speaker.thread, speaker.turn as i64],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),

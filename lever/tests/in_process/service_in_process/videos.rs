@@ -146,6 +146,14 @@ impl Showing {
         }
     }
 
+    fn thought(&self) -> HarnessEvent {
+        HarnessEvent::ThoughtChunk {
+            thread_id: self.thread.clone(),
+            harness_thought_id: None,
+            text: "Now the other".into(),
+        }
+    }
+
     fn act(&self, call: &str) -> HarnessEvent {
         HarnessEvent::Act {
             thread_id: self.thread.clone(),
@@ -863,6 +871,8 @@ fn however_a_reply_arrives_its_videos_are_those_the_drawer_finds_in_it() {
             let broken = random(3) == 0;
             if broken {
                 events.push(showing.act(&format!("act-{round}-{step}")));
+            } else if random(4) == 0 {
+                events.push(showing.thought());
             }
             if random(4) == 0 {
                 events.push(showing.text(PIECES[random(PIECES.len())]));
@@ -901,16 +911,28 @@ fn a_video_shows_as_soon_as_something_follows_it_and_not_before() {
     let named = |events: &[Value]| events.iter().filter(|event| event["event"] == "video").count();
     let words = showing.text("![One](one.mp4)");
     assert_eq!(named(&showing.tell([words])), 0);
-    let thought = HarnessEvent::ThoughtChunk {
-        thread_id: showing.thread.clone(),
-        harness_thought_id: None,
-        text: "Now the other".into(),
-    };
+    let thought = showing.thought();
     assert_eq!(named(&showing.tell([thought])), 1);
     let words = showing.text("\n\n![Two](two.mp4)");
     assert_eq!(named(&showing.tell([words])), 0);
     let act = showing.act("act");
     assert_eq!(named(&showing.tell([act])), 1);
+}
+
+#[test]
+fn a_video_stays_one_when_words_follow_a_thought_without_a_line_of_their_own() {
+    let mut showing = Showing::new();
+    for piece in ["Here it is:", "![Demo](demo.mp4)", "It runs for 12 seconds."] {
+        let events = [showing.text(piece), showing.thought()];
+        showing.tell(events);
+    }
+    showing.reply("");
+    let turn = showing.recorded()["turns"][0].clone();
+    let answer = turn["answer"].as_str().unwrap();
+    assert_eq!(answer, "Here it is:\n\n![Demo](demo.mp4)\n\nIt runs for 12 seconds.");
+    let at = video_embeds(answer)[0].range.start as u64;
+    assert_eq!(turn["videos"].as_array().unwrap().len(), 1);
+    assert_eq!(turn["videos"][0]["at"], at);
 }
 
 #[test]

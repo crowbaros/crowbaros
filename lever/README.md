@@ -6503,8 +6503,9 @@ these for Lever and for the drawer. An ordinary link stays a link, and an addres
 with another scheme or a host is never touched.
 
 Lever reads the stored answer, and what each subagent said, for the part that
-nothing more is written into. That is up to the last act, thought, steered
-message or the like, and all of it once the turn or the subagent ends. Each video
+nothing more is written into. That is up to the last act or thought, after which
+the words begin a new paragraph, and all of it once the turn or the subagent ends.
+Each video
 gets a row at once, so the drawer can show its name and **Open in Viewer**
 straight away. A turn has at most 8, those of its subagents included. The last
 words of a turn that Lever's own end cut short are not read for videos.

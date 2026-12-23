@@ -690,6 +690,28 @@ fn stopping_archiving_and_clean_shutdown_zero_the_unlinked_file_even_for_open_re
 }
 
 #[test]
+fn a_video_whose_escaped_address_holds_a_private_answer_is_not_kept() {
+    let mut s = Session::new("ask-first");
+    s.supply();
+    s.service
+        .set_viewer_for_test(s.dir.0.join("no-viewer"), Duration::from_secs(1));
+    let escaped: String = SAMPLE.bytes().map(|byte| format!("%{byte:02X}")).collect();
+    s.handle.push_event(HarnessEvent::TextChunk {
+        thread_id: s.thread.clone(),
+        text: format!(
+            "![One](file:///films/{escaped}.mp4)\n\n![Two](file:///{escaped}/two.mp4)\n\n![Three](three.mp4)\n\n"
+        ),
+    });
+    s.finish();
+    let db = rusqlite::Connection::open(s.dir.0.join("lever.db")).unwrap();
+    let names: String = db
+        .query_row("SELECT group_concat(name) FROM videos", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(names, "three.mp4");
+    s.check_storage();
+}
+
+#[test]
 fn a_video_whose_real_path_holds_a_private_answer_is_kept_by_the_path_the_reply_gave() {
     let mut s = Session::new("ask-first");
     s.supply();

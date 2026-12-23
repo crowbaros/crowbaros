@@ -5,7 +5,7 @@
 use crate::viewer::is_video;
 use std::collections::HashMap;
 use std::ops::Range;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// The longest path an embed can name, in bytes.
 const MAX_PATH_BYTES: usize = 4096;
@@ -16,10 +16,8 @@ const MAX_PATH_BYTES: usize = 4096;
 pub struct VideoEmbed {
     /// The embed in the reply, from its `!` to its closing `)`.
     pub range: Range<usize>,
-    /// The words between the brackets. They can be empty.
-    pub name: String,
-    /// The file, absolute or relative to the thread's folder, with escapes and
-    /// percent signs read.
+    /// The file, absolute or relative to the thread's folder, with escapes
+    /// read, and the percent signs of a `file:///` address.
     pub path: String,
 }
 
@@ -27,11 +25,6 @@ impl VideoEmbed {
     /// The file's name without its folder.
     pub fn file_name(&self) -> &str {
         file_name(&self.path)
-    }
-
-    /// The file, for a reply of a thread that works in `folder`.
-    pub fn resolve(&self, folder: &Path) -> PathBuf {
-        folder.join(&self.path)
     }
 }
 
@@ -214,7 +207,6 @@ fn embed_on(reply: &str, line: Range<usize>, ticks: &Ticks) -> Option<VideoEmbed
         return None;
     }
     Some(VideoEmbed {
-        name: unescape(reply[label..label_end].trim()),
         path: local_video(&unescape(&reply[destination]))?,
         range: line,
     })

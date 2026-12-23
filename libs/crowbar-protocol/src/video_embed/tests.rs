@@ -27,7 +27,6 @@ fn an_embed_gives_its_place_its_words_and_its_file() {
         &reply[embed.range.clone()],
         "![The *new* menu](/home/alex/Videos/menu.webm)"
     );
-    assert_eq!(embed.name, "The *new* menu");
     assert_eq!(embed.path, "/home/alex/Videos/menu.webm");
     assert_eq!(embed.file_name(), "menu.webm");
 }
@@ -55,7 +54,7 @@ fn a_destination_can_be_absolute_relative_a_file_address_or_in_angle_brackets() 
         let found = video_embeds(embed);
         assert_eq!(found.len(), 1, "{embed}");
         assert_eq!(found[0].range, 0..embed.len(), "{embed}");
-        assert_eq!(found[0].resolve(folder), Path::new(file), "{embed}");
+        assert_eq!(folder.join(&found[0].path), Path::new(file), "{embed}");
     }
 }
 

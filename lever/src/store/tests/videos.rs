@@ -148,12 +148,12 @@ fn an_answer_is_settled_up_to_the_last_thing_that_came_after_it() {
     assert_eq!(settled(0), (0, false, 0, false));
     store.append_thought("thread", turn, None, "Hm", 12).unwrap();
     assert_eq!(settled(0), (11, true, 1, false));
-    store.append_answer("thread", turn, " words", 13).unwrap();
+    assert_eq!(store.append_answer("thread", turn, " words", 13).unwrap(), "\n\n");
     assert_eq!(settled(0), (11, false, 1, false));
     assert_eq!(settled(11), (11, false, 0, false));
     store
         .finish_turn("thread", turn, &TurnState::Stopped, None, 14)
         .unwrap();
-    assert_eq!(settled(11), (17, true, 1, true));
+    assert_eq!(settled(11), (19, true, 1, true));
     assert_eq!(store.said(&speaker(turn + 1), 0).unwrap(), None);
 }

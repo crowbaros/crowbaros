@@ -3135,14 +3135,21 @@ impl<'a> Recorder<'a> {
         self.turns.words_read(speaker, settled);
     }
 
-    /// Keeps a row for each video that is new, and gives its ID, the file it
+    /// Keeps a row for each new video whose name and path hold no secret once
+    /// their escapes are read, and gives its ID, the file it
     /// names and what to tell who watches the thread.
     pub(super) fn embedded_videos(
         &mut self,
         speaker: &Speaker,
         turn_id: i64,
-        videos: Vec<NewVideo>,
+        mut videos: Vec<NewVideo>,
     ) -> Result<Vec<(String, String, Broadcast)>, String> {
+        let secrets = self.turns.secrets();
+        videos.retain(|video| {
+            [&video.path, &video.name]
+                .into_iter()
+                .all(|text| secrets.redact(&speaker.thread, text) == text.as_str())
+        });
         let added = self.store.add_videos(speaker, turn_id, videos)?;
         Ok(added
             .into_iter()
