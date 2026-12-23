@@ -347,6 +347,27 @@ for line in sys.stdin:
                 listed.append("read_thread")
             result["data"].append({"name":"crowbar", "runtimeStatus":"connected", "tools":{n:{"name":n} for n in listed},
                                    "resources":[], "resourceTemplates":[]})
+        slow = home / "slow-bridge"
+        if bridge and slow.exists():
+            order = slow.read_text()
+            slow.unlink()
+            settled = {"name": "crowbar", "status": "failed" if order == "failed" else "ready", "error": None}
+            starting = {**result["data"][-1], "runtimeStatus": "starting"}
+            if order == "before":
+                emit("mcpServer/startupStatus/updated", **settled)
+            send(id=i, result={**result, "data": [*result["data"][:-1], starting]})
+            if order != "before":
+                (home / "bridge-starting").touch()
+                while not (home / "start-bridge").exists():
+                    time.sleep(.01)
+                emit("mcpServer/startupStatus/updated", **{**settled, "name": "example"})
+                emit("mcpServer/startupStatus/updated", **{**settled, "status": "starting"})
+                emit("mcpServer/startupStatus/updated", **settled)
+            if order == "failed":
+                (home / "bridge-failed").touch()
+            continue
+        if bridge and (home / "bridge-failed").exists():
+            result["data"][-1].update(runtimeStatus="failed", tools={})
         if (home / "changed-during-check").exists():
             emit("thread/settings/updated", threadSettings={"model":"other", "reasoningEffort":"high"})
         if (home / "helper-during-check").exists():

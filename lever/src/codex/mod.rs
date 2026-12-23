@@ -112,6 +112,7 @@ struct Codex {
 struct Protocol {
     background_compaction: Option<bool>,
     review: Option<review::Review>,
+    bridge_start: review::BridgeStart,
     checked_prompt: Option<(String, PromptCheck)>,
     launch: Option<LaunchSession>,
     initialized: bool,
@@ -392,6 +393,7 @@ impl Protocol {
     }
 
     fn prune_open_pending(&mut self) {
+        self.bridge_start = review::BridgeStart::default();
         self.pending.retain(|_, task| {
             !matches!(
                 task,
@@ -405,6 +407,7 @@ impl Protocol {
     }
 
     fn prune_session_pending(&mut self) {
+        self.bridge_start = review::BridgeStart::default();
         self.pending.retain(|_, task| {
             !matches!(
                 task,

@@ -337,12 +337,15 @@ impl Codex {
                 }
             }
             Pending::ReviewTools(opened) => {
-                self.protocol
-                    .review
-                    .as_ref()
-                    .ok_or("The read-only session ended.")?
-                    .check_tools(&result)?;
-                self.ready(&opened)?;
+                let review = self.protocol.review.as_ref().ok_or("The read-only session ended.")?;
+                match review.check_tools(&result)? {
+                    review::Tools::Verified => self.ready(&opened)?,
+                    review::Tools::Starting => {
+                        if let Some(opened) = self.protocol.bridge_start.hold(opened, review.tools_failure())? {
+                            self.list_review_tools(opened);
+                        }
+                    }
+                }
             }
             Pending::Turn(_) => self.bind_turn(required(&result["turn"], "id")?),
             Pending::Compact(_)
@@ -365,15 +368,16 @@ impl Codex {
                 return Err("Codex resumed a different read-only session.".into());
             }
             self.protocol.loading = Some(sid.into());
-            self.call(
-                "mcpServerStatus/list",
-                json!({"threadId":sid}),
-                Pending::ReviewTools(Box::new(result)),
-            );
+            self.list_review_tools(Box::new(result));
             Ok(())
         } else {
             self.ready(&result)
         }
+    }
+
+    fn list_review_tools(&mut self, opened: Box<Value>) {
+        let params = json!({"threadId":self.protocol.loading});
+        self.call("mcpServerStatus/list", params, Pending::ReviewTools(opened));
     }
 
     fn bind_turn(&mut self, id: &str) {
@@ -420,6 +424,16 @@ impl Codex {
             return;
         }
         let checking_review = p.review.is_some() && matches!(p.work, Some(Work::Open { .. }));
+        if method == "mcpServer/startupStatus/updated" {
+            if checking_review
+                && params["name"] == mcp::MCP_SERVER_NAME
+                && params["status"] != "starting"
+                && let Some(opened) = p.bridge_start.settle()
+            {
+                self.list_review_tools(opened);
+            }
+            return;
+        }
         if method == "thread/started" {
             let t = &params["thread"];
             let spawn = &t["source"]["subAgent"]["thread_spawn"];
@@ -1007,6 +1021,7 @@ impl Codex {
         access.apply_thread(&mut params);
         if let Some(review) = &p.review {
             review.apply(&mut params, p.loading.is_none(), servers)?;
+            p.bridge_start = review::BridgeStart::default();
         } else if self.unsaved {
             params["config"] = json!({"mcp_servers":{},"features.hooks":false});
         } else {
