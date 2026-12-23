@@ -128,7 +128,13 @@ impl AgentSurface {
         });
     }
 
-    fn history_notice(&self, controller: &AgentRenderSnapshot, p: Palette, cx: &mut Context<Self>) -> Option<Div> {
+    fn history_notice(
+        &self,
+        controller: &AgentRenderSnapshot,
+        column: f32,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
         let state = &controller.state;
         let link = self.navigation().history_to_load(state)?;
         let harness = state
@@ -146,7 +152,7 @@ impl AgentSurface {
         Some(
             div()
                 .w_full()
-                .max_w(px(style::COLUMN_MAX))
+                .max_w(px(column))
                 .mx_auto()
                 .flex_none()
                 .px(px(style::GUTTER))
@@ -478,7 +484,8 @@ impl Render for AgentSurface {
             let keys = header_keys.clone();
             cx.defer_in(window, move |this, w, cx| this.fold_header_menu(&keys, w, cx));
         }
-        let column = thread_width.min(style::COLUMN_MAX);
+        let column = style::column_width(thread_width);
+        let room = style::message_room(thread_width, window.viewport_size().height, p);
         let selected = changes.map(|v| v.turn);
         if self.scroll.change_turn != selected {
             self.scroll.changes = ScrollHandle::new();
@@ -615,6 +622,7 @@ impl Render for AgentSurface {
         };
         let mut body = column_body(true, true);
 
+        let card = || div().w_full().max_w(p.grow(style::CARD_MAX));
         if controller.confirm_delete {
             let target = controller.delete_target.as_deref().or(state.thread());
             let named = target
@@ -646,7 +654,7 @@ impl Render for AgentSurface {
                     )
                 })
                 .child(
-                    div()
+                    card()
                         .text_size(p.interface.px(style::BODY))
                         .line_height(p.interface.line(style::BODY_LINE))
                         .text_color(rgb(p.muted))
@@ -689,8 +697,7 @@ impl Render for AgentSurface {
             };
             body = body.child(
                 div().pt(px(16.)).w_full().child(
-                    div()
-                        .w_full()
+                    card()
                         .p(px(18.))
                         .rounded(px(style::RADIUS_L))
                         .bg(rgb(style::block_fill(p)))
@@ -789,7 +796,7 @@ impl Render for AgentSurface {
             let selection = self.selection_render_ctx(state, &reading, p, cx);
             body = body.pt_0().child(self.change_page(view, &selection, p, window, cx));
         } else if state.turns().is_empty()
-            && let Some(notice) = self.history_notice(&controller, p, cx)
+            && let Some(notice) = self.history_notice(&controller, column, p, cx)
         {
             body = body.child(notice.px_0());
         } else if state.turns().is_empty() && (state.is_busy() || state.working()) {
@@ -907,7 +914,13 @@ impl Render for AgentSurface {
             let (commands, sharing) = hints
                 .then(|| self.start_actions(&controller, short, p, window, cx))
                 .unzip();
-            let group = || div().flex_none().flex().flex_col().gap(px(if short { 4. } else { 8. }));
+            let group = || {
+                card()
+                    .flex_none()
+                    .flex()
+                    .flex_col()
+                    .gap(px(if short { 4. } else { 8. }))
+            };
             let explanation = || {
                 div()
                     .text_size(p.interface.px(style::UI))
@@ -1017,10 +1030,10 @@ impl Render for AgentSurface {
             reading.offset().y < px(-1.)
         };
         let show_newest = showing_turns && self.scroll.active.show_newest;
+        let in_column = |strip: Div| strip.w(px(column)).mx_auto();
         let (above, below) = if view == View::List && !split {
-            let sized = |strip: Div| strip.w(px(column)).mx_auto();
             let (above, below) = self.activity_strip(&controller, style::GUTTER, p, window, cx);
-            (above.map(sized), below.map(sized))
+            (above.map(in_column), below.map(in_column))
         } else {
             (None, None)
         };
@@ -1052,7 +1065,7 @@ impl Render for AgentSurface {
                 cx,
             ))
             .when(show_thread && view != View::Form && !split, |main| {
-                main.children(self.scope_bar(&controller, p, cx))
+                main.children(self.scope_bar(&controller, p, cx).map(in_column))
             })
             .when(view == View::List && !split, |main| {
                 main.child(
@@ -1088,7 +1101,8 @@ impl Render for AgentSurface {
                         .role(Role::Status)
                         .aria_label(label)
                         .flex_none()
-                        .px(px(style::GUTTER))
+                        .pl(px(style::column_inset(thread_width)))
+                        .pr(px(style::column_inset(thread_width) - 8.))
                         .py(px(4.))
                         .flex()
                         .items_center()
@@ -1122,9 +1136,9 @@ impl Render for AgentSurface {
         let main = main.when(show_thread, |main| {
             main.when(in_thread && !self.picker_open, |main| {
                 main.when(!state.turns().is_empty(), |main| {
-                    main.children(self.history_notice(&controller, p, cx))
+                    main.children(self.history_notice(&controller, column, p, cx))
                 })
-                .children(self.fork_origin(&controller, p, cx))
+                .children(self.fork_origin(&controller, column, p, cx))
             })
             .when(
                 in_thread && (state.task_parent().is_some() || state.in_side()),
@@ -1134,7 +1148,7 @@ impl Render for AgentSurface {
                 },
             )
             .when(in_thread && !self.picker_open, |main| {
-                main.children(self.side_details(&controller, parent.is_some(), p, cx))
+                main.children(self.side_details(&controller, column, parent.is_some(), p, cx))
             })
             .when(in_thread, |main| {
                 main.children(self.waiting_reviews(state, state.thread(), thread_width, p, cx))
@@ -1220,6 +1234,7 @@ impl Render for AgentSurface {
                 d.child(
                     div().flex_none().w_full().pb(px(4.)).child(
                         div()
+                            .debug_selector(|| "thread-notice".into())
                             .w(px(column - 2. * style::GUTTER))
                             .mx_auto()
                             .px(px(12.))
@@ -1269,7 +1284,7 @@ impl Render for AgentSurface {
             .when(in_thread, |main| main.children(self.link_notice(column, p, cx)))
             .when(!split && view == View::List, |main| {
                 main.children(below)
-                    .child(self.thread_list_footer("list-settings", p, cx))
+                    .child(in_column(self.thread_list_footer("list-settings", p, cx)))
             })
         });
         let main_mounted = controller.fork_folders.is_none() && !showing_project_form && !subagent_narrow;
@@ -1280,6 +1295,7 @@ impl Render for AgentSurface {
                     chrome::ComposerView {
                         layout: composer_layout,
                         column,
+                        room,
                         focused: composer_focused,
                         waiting: Some(chrome::WaitingView {
                             shimmer_phase,
@@ -1890,6 +1906,7 @@ impl Render for AgentSurface {
                     parent,
                     reading: &self.scroll.beside,
                     sidebar: split,
+                    below: room.below,
                 };
                 root.child(self.beside(&controller, pane, p, now, window, cx))
             })

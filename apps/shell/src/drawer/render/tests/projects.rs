@@ -1256,7 +1256,7 @@ pub(super) fn control_bounds(
     })
 }
 
-fn waiting_threads(first: bool, second: bool) -> Value {
+pub(super) fn waiting_threads(first: bool, second: bool) -> Value {
     let waiting = |owner: &str, active: bool| {
         if active {
             vec![json!({"link":{"thread":owner,"turn":1,"request":"same"},"title":format!("Continue {owner}?")})]
@@ -1275,7 +1275,7 @@ fn waiting_threads(first: bool, second: bool) -> Value {
     ]})
 }
 
-fn request_source(owner: &str) -> Value {
+pub(super) fn request_source(owner: &str) -> Value {
     let mut reply = json!({"reply":"request-source","link":{"thread":owner,"turn":1,"request":"same"},
         "source":{"thread":owner,"title":owner,"working":true,
             "turns":[{"turn":1,"state":"working","message":"Read this chapter",
