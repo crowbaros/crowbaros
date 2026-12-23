@@ -2079,7 +2079,7 @@ class DesktopServicesCheck(unittest.TestCase):
             'for service in compositor shell launcher unlock ctrl-alt-del root-helper lever pipewire monitor-status apps transfer recorder vendor-updates zone-suggestions; do',
             script,
         )
-        self.assertIn('ln -sfn /etc/sv/seatd "$SV/seatd"', script)
+        self.assertRegex(script, r'\nSYSTEM_SERVICES="[^"]*\bseatd\b')
         command = next(command for name, command, *_ in boot_checks.CHECKS
                        if name == "the desktop's services stay up")
         for service in ('seatd', 'crowbar-compositor', 'crowbar-shell', 'crowbar-launcher',
@@ -4500,9 +4500,9 @@ class ClockIsKept(unittest.TestCase):
             self.assertFalse(boot_checks.clock_is_kept(bad), bad)
 
     def test_the_image_ships_utc_and_starts_chrony(self):
-        script = (rootfs.HERE / 'host/image.sh').read_text()
-        self.assertIn('ln -sfn /usr/share/zoneinfo/UTC "$R/etc/localtime"', script)
-        self.assertRegex(script, r'for s in [^;]*\bchronyd\b[^;]*; do ln -sfn "/etc/sv/\$s"')
+        script = image_install_scripts()
+        self.assertIn('ln -s /usr/share/zoneinfo/UTC "$R/etc/localtime"', script)
+        self.assertRegex(script, r'\nSYSTEM_SERVICES="[^"]*\bchronyd\b')
         self.assertIn('chrony', rootfs.CFG['packages'])
 
 

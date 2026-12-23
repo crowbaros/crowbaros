@@ -1289,6 +1289,28 @@ base/crowbar_dev.py list                   # list programs, projects, and syncab
   Through `crowbar-root-helper` the snapshot and the sync are one Ask. As root
   or through `sudo`, `crowbar-snapshots` asks for a `yes` at the terminal, so
   over SSH connect with `ssh -t`. Only `--no-snapshot` goes on without one.
+- **System services match the image.** `SYSTEM_SERVICES` in
+  [`host/install-desktop.sh`](host/install-desktop.sh) is the one list of
+  system services, such as `chronyd`, for the image and for `apply services`
+  and `apply --all`. An apply turns on a listed service only the first time a
+  machine is offered it. `/var/lib/crowbaros/offered-services` records the
+  offers, and the image starts it with every service it enables. To turn a
+  service off for good, remove its link in `/etc/runit/runsvdir/default` or put
+  a `down` file in its `/etc/sv` folder. An apply leaves both as they are and
+  names each service whose link is gone. Link it again to turn it back on.
+
+  On a machine without the record, an apply takes every listed service but
+  `chronyd` that is missing as turned off, so it never opens SSH or a serial
+  login there. An image from before a service joined the list also lacks its
+  link, such as `bluetoothd` in one from before 2026-11-25. The apply names it,
+  and you link it by hand. `chronyd` is turned on once, even if its link was
+  removed before the record began.
+
+  This covers the system's services alone. An apply of `services` links all of
+  the desktop's own `crowbar-*` services again, even one whose link was removed.
+- **The time zone stays.** `apply system` and `apply --all` link
+  `/etc/localtime` to UTC only when nothing is there, which programs already
+  read as UTC. They keep any zone the person chose.
 
 ## Not yet
 
