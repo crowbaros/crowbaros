@@ -1651,7 +1651,7 @@ impl Render for AgentSurface {
                             use agent::controller::{CloneStep, ProjectPanel};
                             match &this.model.read(cx).agent.project().panel {
                                 ProjectPanel::Clone(CloneStep::Edit(_))
-                                    if plain && this.clone_fields().can_review(w, cx) =>
+                                    if plain && this.clone_fields().can_review(&this.project_name_input, w, cx) =>
                                 {
                                     this.action(ThreadAction::ReviewClone, w, cx);
                                 }
@@ -1682,8 +1682,10 @@ impl Render for AgentSurface {
                         {
                             taken = this.scroll_project_review(key, cx);
                         }
-                        (ProjectStep::Clone, _) if !modifiers.modified() => taken = this.scroll_project_review(key, cx),
                         (ProjectStep::Name, "enter") if plain => this.action(ThreadAction::ConfirmMakeProject, w, cx),
+                        (ProjectStep::Clone | ProjectStep::Name, _) if !modifiers.modified() => {
+                            taken = this.scroll_project_review(key, cx);
+                        }
                         _ => taken = false,
                     }
                     if taken {

@@ -2,6 +2,7 @@
 use super::models::render_models_section;
 use super::{ColorStripSpec, Detail, render_inline_color_strip};
 use crate::state::{LeverSettingsState, SensitiveVarState, sensitive_var_state};
+use crate::view::browse::{PathField, path_field, path_problem};
 use crate::view::icons::Icon;
 use crate::view::widgets::{
     HarnessStatus, WidgetCtx, accent_u32, attach_activation_custom_border, ghost_action, ghost_icon_action,
@@ -566,9 +567,13 @@ fn render_setup(
 
     pane.child(
         runtime_fields(
+            view,
             inst.config.kind,
-            [&view.program_input, &view.config_dir_input, &view.args_input],
+            [PathField::Program, PathField::ConfigFolder],
+            &view.args_input,
             palette,
+            window,
+            cx,
         )
         .px(px(16.))
         .when(roomy, |d| d.gap(px(8.))),
@@ -576,25 +581,33 @@ fn render_setup(
 }
 
 pub(super) fn runtime_fields(
+    view: &LeverSettingsView,
     kind: crowbar_protocol::lever::HarnessKind,
-    [program, config, args]: [&gpui::Entity<crowbar_ui::TextInput>; 3],
+    [program, config]: [PathField; 2],
+    args: &gpui::Entity<crowbar_ui::TextInput>,
     palette: UiPalette,
+    window: &Window,
+    cx: &mut Context<LeverSettingsView>,
 ) -> Div {
+    let connected = view.state.connected;
+    let mut path_row = |title, description, field| {
+        flat_row(
+            title,
+            description,
+            path_field(view, field, connected, palette, window, cx),
+            palette,
+        )
+        .children(path_problem(view, field, palette, cx))
+    };
     div()
         .flex()
         .flex_col()
         .w_full()
-        .child(flat_input_row(
-            "Program path",
-            "Path or command.",
-            program.clone(),
-            palette,
-        ))
-        .child(flat_input_row(
+        .child(path_row("Program path", "Path or command.", program))
+        .child(path_row(
             "Config folder",
             crate::state::config_folder_hint(kind),
-            config.clone(),
-            palette,
+            config,
         ))
         .child(flat_input_row(
             "Launch arguments",
@@ -899,6 +912,10 @@ pub(super) fn flat_input_row(
     input: gpui::Entity<crowbar_ui::TextInput>,
     palette: UiPalette,
 ) -> Div {
+    flat_row(title, description, crate::view::widgets::input_field(input), palette)
+}
+
+fn flat_row(title: &str, description: &str, control: Div, palette: UiPalette) -> Div {
     div()
         .w_full()
         .pt(px(8.))
@@ -926,5 +943,5 @@ pub(super) fn flat_input_row(
                         .child(description.to_string()),
                 ),
         )
-        .child(crate::view::widgets::input_field(input).w_full())
+        .child(control.w_full())
 }

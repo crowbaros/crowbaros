@@ -43,7 +43,7 @@ mod time_format;
 mod trials;
 
 use bus_group::BusGroup;
-use crowbar_actions::git::{GitCloneArgs, GitEnvironment};
+use crowbar_actions::git::{CloneField, GitCloneArgs, GitEnvironment};
 use crowbar_actions::input::INPUT_FILE_NAME;
 use crowbar_actions::power::{POWER_FILE_NAME, PowerAct};
 use crowbar_actions::windows::placement::{self, PlacementCaptureArgs, WINDOWS_FILE_NAME, WindowsPaths};
@@ -359,7 +359,7 @@ fn dispatch(
             })?;
             Ok(done())
         }
-        Request::CloneRepository { .. } => Err("A clone needs a connection".into()),
+        Request::CloneRepository { .. } | Request::CheckClone { .. } => Err("A clone needs a connection".into()),
         Request::ThemeTrial { .. } => Err("A theme trial needs a connection".into()),
         Request::WatchSpelling {} => Err("A spelling watch needs a connection".into()),
         Request::ChangeSpelling { edit } => spelling::change(person, edit).map(|()| done()),
@@ -729,8 +729,9 @@ struct ShellServer {
 impl ShellServer {
     fn clone_project(&self, connection: &UnixStream, args: &GitCloneArgs) -> Reply<GitCloneReply> {
         let Ok(_guard) = self.writes.checkout.try_lock() else {
-            let busy =
-                crowbar_actions::ActionError::unavailable("Another clone is in progress. Try again when it finishes.");
+            let busy = CloneField::Remote.refuses(crowbar_actions::ActionError::unavailable(
+                "Another clone is in progress. Try again when it finishes.",
+            ));
             return Reply::Refused(serde_json::json!(busy));
         };
         let environment = GitEnvironment::Desktop {
@@ -794,6 +795,15 @@ impl ShellServer {
             }
             drop(reader);
             let reply = self.clone_project(&connection, &args);
+            let _ = line::write_json_line(&mut connection, &reply);
+            return;
+        }
+        if let Request::CheckClone { args } = parsed {
+            drop(reader);
+            let reply = match crowbar_actions::git::check_clone_destination(&args, &self.person.dir) {
+                Ok(plan) => Reply::Accepted(plan),
+                Err(error) => Reply::Refused(serde_json::json!(error)),
+            };
             let _ = line::write_json_line(&mut connection, &reply);
             return;
         }
@@ -2775,6 +2785,7 @@ mod tests {
             json!({"op": "appearance"}),
             json!({"op": "watch_appearance"}),
             json!({"op":"clone_repository","args":{"remote":"/source/Book.git","destination":"/home/alex/Book"}}),
+            json!({"op":"check_clone","args":{"remote":"/source/Book.git","destination":"/home/alex/Book"}}),
             json!({"op": "drawer_place"}),
             json!({"op": "dock_pins"}),
             json!({"op": "launcher_usage"}),

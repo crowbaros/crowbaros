@@ -597,10 +597,17 @@ of errors. HTTPS can use Base's system Git credential helper. SSH requires
 a known host and noninteractive access. Git prompts, hooks, templates
 and recursive submodule checkout are disabled.
 
-Give the full path of a new folder under an existing, writable parent,
-without symbolic links. The action clones in a private folder beside the
-destination, then renames it without replacing anything. An existing file,
-folder or symbolic link wins even if it appears during the clone.
+Give the full path of a new folder under an existing, writable parent.
+The path must be the real one: a parent reached through a symbolic link is
+refused. `check_clone_destination` accepts such a parent and returns the
+resolved path to clone to. A refusal in the library is a `CloneRefusal`, which
+names the part of the request to change: the remote, the parent or the name.
+A missing `~/Projects` is created with the clone. If the clone fails, the
+action removes it again when it is empty and has not been replaced.
+
+The action clones in a private folder beside the destination, then renames
+it without replacing anything. An existing file, folder or symbolic link
+wins even if it appears during the clone.
 Cancellation stops the Git process group. Failure and cancellation clean
 up the private folder. A completed checkout stays on disk. For a drawer
 clone, the [launcher service](../../base/launcher/README.md#cloning-a-repository)

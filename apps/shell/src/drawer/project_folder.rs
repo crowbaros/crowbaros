@@ -1,13 +1,14 @@
 use super::{AgentIntent, AgentSurface, PROJECT_NAME_FIELD};
+use crowbar_fs::new_folder::PROJECTS_PLACE;
 use crowbar_ui::{TextInput, TextInputEvent, UiPalette};
 use gpui::{App, AppContext, Context, Entity, Focusable, ScrollHandle, Subscription, Window, px};
 
 pub(super) struct ProjectFolderInput {
     pub(super) remote: Entity<TextInput>,
-    pub(super) destination: Entity<TextInput>,
+    pub(super) parent: Entity<TextInput>,
     pub(super) review_scroll: ScrollHandle,
     _remote_sub: Subscription,
-    _destination_sub: Subscription,
+    _parent_sub: Subscription,
 }
 
 impl ProjectFolderInput {
@@ -21,7 +22,7 @@ impl ProjectFolderInput {
                 "Git remote",
             )
         });
-        let destination = cx.new(|cx| field(TextInput::new("~/book", 8192, cx), "Destination folder"));
+        let parent = cx.new(|cx| field(TextInput::new(PROJECTS_PLACE, 8192, cx), "Parent folder"));
         let remote_sub = cx.subscribe(&remote, |this, field, event, cx| {
             if *event == TextInputEvent::Changed {
                 let remote = field.update(cx, |input, cx| {
@@ -34,23 +35,23 @@ impl ProjectFolderInput {
                 this.update_project_field(AgentIntent::ProjectRemoteChanged(remote), cx);
             }
         });
-        let destination_sub = cx.subscribe(&destination, |this, field, event, cx| {
+        let parent_sub = cx.subscribe(&parent, |this, field, event, cx| {
             if *event == TextInputEvent::Changed {
-                let folder = field.read(cx).text().to_owned();
-                this.update_project_field(AgentIntent::ProjectFolderChanged(folder), cx);
+                let place = field.read(cx).text().to_owned();
+                this.update_project_field(AgentIntent::ProjectPlaceChanged(place), cx);
             }
         });
         Self {
             remote,
-            destination,
+            parent,
             review_scroll: ScrollHandle::new(),
             _remote_sub: remote_sub,
-            _destination_sub: destination_sub,
+            _parent_sub: parent_sub,
         }
     }
 
     pub(super) fn set_palette(&self, palette: UiPalette, cx: &mut App) {
-        for input in [&self.remote, &self.destination] {
+        for input in [&self.remote, &self.parent] {
             input.update(cx, |input, _| input.set_palette(palette));
         }
     }
@@ -59,8 +60,8 @@ impl ProjectFolderInput {
         super::reading::scroll_by_key(&self.review_scroll, key, px(18.))
     }
 
-    pub(super) fn can_review(&self, window: &Window, cx: &App) -> bool {
-        [&self.remote, &self.destination]
+    pub(super) fn can_review(&self, name: &Entity<TextInput>, window: &Window, cx: &App) -> bool {
+        [&self.remote, &self.parent, name]
             .into_iter()
             .any(|input| input.focus_handle(cx).is_focused(window) && !input.read(cx).is_composing())
     }

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+use crowbar_actions::{ActionError, git::CloneField};
 use crowbar_protocol::lever::{RequestLink, TaskSummary};
 
 use super::super::types::{AgentCommand, RequestView, ThreadSource, request_view};
@@ -84,7 +85,8 @@ impl AgentController {
                 | ThreadAction::Copy { .. }
                 | ThreadAction::CopyMessage { .. }
                 | ThreadAction::DiscardDraft(_)
-        );
+        ) || (self.project.choosing_parent
+            && matches!(action, ThreadAction::ToggleProjectBrowse));
         if self.state.is_busy() && !allowed_while_busy {
             return false;
         }
@@ -810,27 +812,20 @@ impl AgentController {
                 ));
             }
             ThreadAction::PickProjectPlace(place) => {
-                let next = join_project_place(&place, &self.project.name);
-                self.project.place = Some(place);
-                self.project.browse_open = false;
-                self.project.browse_again = false;
-                self.project.error = None;
-                self.state.clear_error();
-                self.project.folder.clone_from(&next);
-                effects.push(AgentEffect::SetProjectFolderText(next));
-                if self.project.name.trim().is_empty() {
-                    effects.push(AgentEffect::Focus(FocusTarget::ProjectName));
+                self.project.pick_place(&mut self.state, place, effects);
+                effects.push(AgentEffect::Focus(FocusTarget::ProjectName));
+            }
+            ThreadAction::BrowseProjectParent => {
+                if self.state.configured() && self.state.connected() {
+                    self.project.choose_parent(&mut self.state, effects);
                 } else {
-                    effects.push(AgentEffect::Focus(FocusTarget::ProjectFolder));
+                    let error = ActionError::unavailable("The Agent is not reachable right now.");
+                    self.project.refuse(CloneField::Parent.refuses(error), effects);
                 }
             }
             ThreadAction::ToggleProjectBrowse => {
                 if self.project.browse_open {
-                    self.project.browse_open = false;
-                    self.project.browse_again = false;
-                    self.project.browse_dir = None;
-                    self.project.repository = None;
-                    self.project.error = None;
+                    self.project.close_browser();
                 } else if self.state.configured() && self.state.connected() && !self.project.saving {
                     self.project.start_browsing(effects);
                 } else {
@@ -858,6 +853,12 @@ impl AgentController {
                 }
                 self.project.review_folder(folder, effects);
             }
+            ThreadAction::UseProjectFolder(folder) if self.project.choosing_parent => {
+                if !self.project.can_use_folder() || self.project.browse_dir.as_ref() != Some(&folder) {
+                    return false;
+                }
+                self.project.use_parent(&mut self.state, &folder, effects);
+            }
             ThreadAction::UseProjectFolder(folder) => {
                 if !self.project.can_use_folder() || self.project.browse_dir.as_ref() != Some(&folder) {
                     return false;
@@ -865,8 +866,7 @@ impl AgentController {
                 self.project.place = None;
                 self.project.error = None;
                 self.state.clear_error();
-                self.project.folder.clone_from(&folder);
-                effects.push(AgentEffect::SetProjectFolderText(folder));
+                self.project.folder = folder;
                 self.project.confirm(&mut self.state, effects);
             }
             ThreadAction::ConfirmMakeProject => self.project.confirm(&mut self.state, effects),
