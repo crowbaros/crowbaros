@@ -632,6 +632,32 @@ fn on_writable_epipe_during_fork_discard_preserves_verification_error() {
 }
 
 #[test]
+fn a_read_only_codex_that_exits_at_once_says_why_even_when_the_write_fails_first() {
+    let mut codex = codex_with_closed_stdin();
+    codex.protocol.initialized = false;
+    codex.protocol.review = Some(review::Review::new(crate::harness::ReviewSession {
+        cwd: "/tmp".into(),
+        model: "sample".into(),
+        effort: "high".into(),
+        tools: None,
+        collaborate: false,
+    }));
+    codex.process.queue_line(&initialize());
+    assert!(!codex.on_writable());
+    assert!(codex.has_pending_events());
+    let events = codex.on_readable();
+    assert!(
+        matches!(
+            events.as_slice(),
+            [Event::InitializeFailed { message }, Event::Exited]
+                if message == crate::harness::review_failure::STOPPED
+        ),
+        "{events:?}"
+    );
+    Box::new(codex).kill_tree(&[]);
+}
+
+#[test]
 fn post_ready_failure_preserves_forked_session_until_discarded_or_forgotten() {
     let mut codex = test_codex("cat >/dev/null", None);
     codex.protocol.access = Some(

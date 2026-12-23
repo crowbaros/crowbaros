@@ -62,6 +62,8 @@ def features():
     if configured:
         for name in read_lines(home / "features-stuck-on"):
             states[name] = True
+        for name in read_lines(home / "features-held-off"):
+            states[name] = False
     return [{"name": name, "stage": "stable", "enabled": on, "defaultEnabled": FEATURES.get(name, True)}
             for name, on in states.items() if name not in read_lines(home / "features-gone")]
 

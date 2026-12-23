@@ -17,8 +17,8 @@ pub(crate) const SERVERS: &str =
 pub(crate) const FEATURES: &str =
     "Codex could not confirm that everything a read-only session must not use is off. Check the instance settings.";
 pub(crate) const VERSION: &str =
-    "Lever cannot check a read-only session with this Codex version. Choose another reviewer or another Codex program.";
-pub(crate) const STOPPED: &str = "Codex stopped before the read-only session could be checked. It may not know a setting Lever uses to limit it. Check the instance or choose another reviewer.";
+    "Lever cannot check a read-only session with this Codex version. Choose another harness or another Codex program.";
+pub(crate) const STOPPED: &str = "Codex stopped before the read-only session could be checked. It may not know a setting Lever uses to limit it. Check the instance or choose another harness.";
 pub(crate) const DISCUSSION: &str =
     "The harness could not verify the task message tools. Check the instance’s tool servers.";
 pub(crate) const DESKTOP: &str =

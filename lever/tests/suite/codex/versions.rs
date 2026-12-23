@@ -79,28 +79,34 @@ fn a_missing_ability_is_named_and_leaves_the_thread_working() {
 
 #[test]
 fn background_compaction_says_when_codex_no_longer_offers_it() {
-    for gone in [false, true] {
+    for (marker, value, wanted, told) in [
+        ("features-gone", "", true, false),
+        ("features-gone", "async_compaction", true, true),
+        ("features-gone", "async_compaction", false, false),
+        ("features-held-off", "async_compaction", true, false),
+        ("unsupported", "experimentalFeature/list", true, true),
+        ("broken", "experimentalFeature/list", true, false),
+    ] {
         let dir = TempDir::new();
-        if gone {
-            std::fs::write(dir.0.join("features-gone"), "async_compaction\n").unwrap();
-        }
+        std::fs::write(dir.0.join(marker), value).unwrap();
         let mut instance = codex_instance("other", "Other", &dir.0);
-        instance["background_compaction"] = json!(true);
+        instance["background_compaction"] = json!(wanted);
         let lever = start_with_instances(&dir.0, vec![instance]);
         let mut peer = handshake(&lever.person);
         call(&mut peer, json!({"op":"check-instances","id":"other"}));
-        let sent = call(
-            &mut peer,
-            json!({"op":"send","cwd":"/tmp","instance":"other","text":"hello"}),
-        );
-        let id = sent["thread"].as_str().unwrap();
-        assert_eq!(text_of(&turn_events(&mut peer, id, 1)), "answered");
-        let record = resume(&mut peer, id).to_string();
-        assert_eq!(
-            record.contains("Lever cannot use background compaction"),
-            gone,
-            "{record}"
-        );
+        let mut thread = None;
+        for turn in 1..=2 {
+            let sent = call(
+                &mut peer,
+                json!({"op":"send","thread":thread,"cwd":"/tmp","instance":"other","text":"hello"}),
+            );
+            let id = sent["thread"].as_str().unwrap().to_owned();
+            assert_eq!(text_of(&turn_events(&mut peer, &id, turn)), "answered");
+            thread = Some(id);
+        }
+        let record = resume(&mut peer, thread.as_deref().unwrap()).to_string();
+        let said = record.contains("Lever cannot use background compaction");
+        assert_eq!(said, told, "{marker} {value} {wanted} {record}");
     }
 }
 

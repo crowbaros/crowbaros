@@ -39,7 +39,6 @@ chatgpt.com and wrote to the Codex home. With it, they did neither. If a
 later version drops one of the twelve, Codex exits or the check fails, and
 the review is refused with that reason.
 
-
 - Each of the twelve has to be listed and off.
 - Any feature that 0.177.0 did not have on by default is turned off, and has
   to be off.

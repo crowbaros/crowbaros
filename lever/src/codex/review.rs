@@ -134,9 +134,9 @@ impl Feature {
     }
 }
 
-/// Whether the session gives a full list of features without `name` on.
+/// Whether the session gives a full list of features without `name`.
 pub(super) fn feature_missing(result: &Value, name: &str) -> bool {
-    Feature::list(result).is_ok_and(|features| !features.iter().any(|f| f.name == name && f.enabled))
+    Feature::list(result).is_ok_and(|features| !features.iter().any(|f| f.name == name))
 }
 
 fn named(reason: &str, name: &str) -> String {

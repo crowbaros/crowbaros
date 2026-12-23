@@ -578,6 +578,8 @@ impl Harness for Codex {
             if self.protocol.discarding_fork.is_some() {
                 self.finish_fork_discard(DiscardEnd::Exited);
                 self.push_exited();
+            } else if self.protocol.review.is_some() && !self.protocol.initialized {
+                self.push_exited();
             }
             return false;
         }
