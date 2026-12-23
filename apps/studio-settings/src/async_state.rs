@@ -127,6 +127,13 @@ impl<T> AsyncState<T> {
         self.error = None;
     }
 
+    /// Completes an in-flight refresh and keeps the data, which is newer than
+    /// what the refresh read.
+    pub(crate) fn finish_kept(&mut self) {
+        self.refreshing = false;
+        self.error = None;
+    }
+
     /// Updates ready data from an out-of-band watcher without clearing
     /// in-flight `busy`, `refreshing`, or inline errors.
     pub(crate) fn sync_value(&mut self, value: T) {

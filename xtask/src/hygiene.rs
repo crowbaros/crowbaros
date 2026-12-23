@@ -607,11 +607,6 @@ const OUTSIDE_NAMES_KEPT: &[(&str, &str, &str)] = &[
         "sample text of a command, shown in a scene of the shell's design gallery; nothing runs it",
     ),
     (
-        "apps/studio-settings/src/bluetooth.rs",
-        "org.bluez.Agent1",
-        "the name in `#[zbus::interface(name = ...)]`, which takes a literal alone; a test in the file holds it to `crowbar_actions::bluez::AGENT_INTERFACE`",
-    ),
-    (
         "apps/studio-settings/src/network.rs",
         "net.connman.iwd.Agent",
         "the name in `#[zbus::interface(name = ...)]`, which takes a literal alone; a test in the file holds it to `crowbar_actions::iwd::AGENT_INTERFACE`",

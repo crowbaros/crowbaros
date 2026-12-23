@@ -1,57 +1,128 @@
 // SPDX-License-Identifier: MIT
-//! Bluetooth page: adapter power/discovery and device pairing/connection via `BluetoothBackend`.
+//! Bluetooth page: adapter power and scan, device pairing and connection, and live sync.
 
-mod action;
+pub(crate) mod action;
 mod controls;
 
 use crate::Settings;
 use crate::async_state::AsyncState;
-use crate::bluetooth::{BluetoothAdapter, BluetoothBackend, BluetoothError, BluetoothState};
+use crate::bluetooth::{BluetoothBackend, Reading, reading};
+use crate::latest::{Begun, Latest};
 use crate::layout::Layout;
 use crate::pages::common::{PageAction, device_button, message_card, page_header, tab_focus, toggled};
 use crate::pages::{SettingsPage, choices};
 use crate::theme::Palette;
-use action::Action;
+use action::{Action, Held};
+use crowbar_actions::bluetooth::{BluetoothAdapter, BluetoothDevice, BluetoothSnapshot};
+use crowbar_actions::{ActionError, ErrorKind};
 use crowbar_ui::{TEXT_BODY, TEXT_SECTION, TEXT_SUPPORTING, card, toggle_pill};
 use gpui::{Context, Div, FocusHandle, Role, Window, div, prelude::*, px, rgb};
 use std::sync::Arc;
+use std::time::Instant;
 
 /// Pure, GPUI-independent state machine for the Bluetooth page.
 pub(crate) struct BluetoothPageState {
-    pub(crate) async_state: AsyncState<BluetoothState>,
+    pub(crate) async_state: AsyncState<Reading>,
+    /// Whether a reading the page did not ask for came while it read or made
+    /// a change, so which came last is not known.
+    overtaken: bool,
+    latest: Latest,
+}
+
+/// Puts the devices of `next` in the order `shown` has them, with a new one at
+/// the end of its group, so a row moves only when it changes group.
+fn keep_order(shown: &[BluetoothDevice], next: &mut BluetoothSnapshot) {
+    next.devices.sort_by_key(|device| {
+        let place = shown.iter().position(|earlier| earlier.address == device.address);
+        (!device.connected, !device.paired, place.unwrap_or(usize::MAX))
+    });
 }
 
 impl BluetoothPageState {
     pub(crate) fn new() -> Self {
         Self {
             async_state: AsyncState::new(),
+            overtaken: false,
+            latest: Latest::default(),
         }
     }
 
-    pub(crate) fn begin_refresh(&mut self) -> bool {
-        self.async_state.begin_refresh()
+    fn devices(&self) -> &[BluetoothDevice] {
+        match self.async_state.value() {
+            Some(Ok(snapshot)) => &snapshot.devices,
+            _ => &[],
+        }
     }
 
-    pub(crate) fn finish_refresh(&mut self, state: BluetoothState) {
-        self.async_state.finish_ready(state);
+    fn addresses(&self) -> Vec<String> {
+        self.devices().iter().map(|device| device.address.clone()).collect()
+    }
+
+    pub(crate) fn begin_refresh(&mut self) -> bool {
+        let begun = self.async_state.begin_refresh();
+        self.overtaken &= !begun;
+        begun
+    }
+
+    pub(crate) fn finish_refresh(&mut self, reading: Begun<Reading>) {
+        if self.latest.take(reading.at) {
+            self.async_state.finish_ready(reading.value);
+        } else {
+            self.async_state.finish_kept();
+        }
+    }
+
+    /// Shows a reading the page did not ask for, and keeps an error and a
+    /// change under way. Returns false when it shows nothing new. A reading
+    /// older than what the page shows is dropped, and the page reads again.
+    pub(crate) fn apply_synced(&mut self, reading: Begun<Reading>) -> bool {
+        let newest = self.latest.take(reading.at);
+        self.overtaken |= self.async_state.is_in_flight() || !newest;
+        if !newest {
+            return false;
+        }
+        let mut reading = reading.value;
+        if let Ok(next) = &mut reading {
+            keep_order(self.devices(), next);
+        }
+        if self.async_state.value() == Some(&reading) {
+            return false;
+        }
+        if !self.async_state.is_in_flight() && self.async_state.error().is_none() {
+            self.async_state.status.clear();
+        }
+        self.async_state.sync_value(reading);
+        true
+    }
+
+    /// Whether to read again, once nothing is under way.
+    fn take_overtaken(&mut self) -> bool {
+        !self.async_state.is_in_flight() && std::mem::take(&mut self.overtaken)
     }
 
     pub(crate) fn begin_mutation(&mut self, pending_status: impl Into<String>) -> bool {
-        self.async_state.begin_mutation(pending_status)
+        let begun = self.async_state.begin_mutation(pending_status);
+        self.overtaken &= !begun;
+        begun
     }
 
     pub(crate) fn finish_mutation(
         &mut self,
-        result: Result<BluetoothState, BluetoothError>,
+        result: Result<BluetoothSnapshot, ActionError>,
         done_status: impl Into<String>,
     ) -> Result<(), String> {
+        let result = match result {
+            Err(error) if error.kind == ErrorKind::Conflict => Err("Bluetooth changed. Try again.".into()),
+            result => reading(result),
+        };
         match result {
-            Ok(state) => {
-                self.async_state.finish_mutation_ok(state, done_status);
+            Ok(mut next) => {
+                self.latest.take(Instant::now());
+                keep_order(self.devices(), &mut next);
+                self.async_state.finish_mutation_ok(Ok(next), done_status);
                 Ok(())
             }
-            Err(err) => {
-                let msg = err.message().to_string();
+            Err(msg) => {
                 self.async_state
                     .finish_mutation_err(msg.clone(), "Bluetooth request failed.");
                 Err(msg)
@@ -66,16 +137,22 @@ impl BluetoothPageState {
         if self.async_state.busy {
             return Some("Working…".into());
         }
-        Some(match self.async_state.value()? {
-            BluetoothState::NoAdapter => "No adapter".into(),
-            BluetoothState::Unavailable(_) => "Unavailable".into(),
-            BluetoothState::Available { adapter, .. } if !adapter.powered => "Bluetooth off".into(),
-            BluetoothState::Available { adapter, .. } if adapter.discovering => "Scanning…".into(),
-            BluetoothState::Available { devices, .. } => match devices.iter().filter(|d| d.connected).count() {
+        let Ok(snapshot) = self.async_state.value()? else {
+            return Some("Unavailable".into());
+        };
+        Some(match &snapshot.adapter {
+            None => "No adapter".into(),
+            Some(adapter) if !adapter.powered => "Bluetooth off".into(),
+            Some(adapter) if adapter.scanning => "Scanning…".into(),
+            Some(_) => match self.connected() {
                 0 => "Bluetooth on".into(),
                 count => format!("{count} connected"),
             },
         })
+    }
+
+    fn connected(&self) -> usize {
+        self.devices().iter().filter(|device| device.connected).count()
     }
 
     pub(crate) fn footer_status(&self) -> String {
@@ -84,21 +161,21 @@ impl BluetoothPageState {
         } else if self.async_state.is_loading() {
             "Checking Bluetooth adapters…".into()
         } else if let Some(bt) = self.async_state.value() {
-            match bt {
-                BluetoothState::Available { adapter, devices } => {
-                    let connected = devices.iter().filter(|d| d.connected).count();
+            match bt.as_ref().map(|snapshot| &snapshot.adapter) {
+                Ok(Some(adapter)) => {
+                    let connected = self.connected();
                     if !adapter.powered {
                         "Bluetooth is off".into()
-                    } else if adapter.discovering {
-                        "Scanning for nearby devices. Choose Refresh to see results.".into()
+                    } else if adapter.scanning {
+                        "Scanning for nearby devices…".into()
                     } else if connected > 0 {
                         format!("Bluetooth on · {connected} connected")
                     } else {
                         "Bluetooth on · Ready".into()
                     }
                 }
-                BluetoothState::NoAdapter => "No Bluetooth adapter detected".into(),
-                BluetoothState::Unavailable(_) => "Bluetooth unavailable".into(),
+                Ok(None) => "No Bluetooth adapter detected".into(),
+                Err(_) => "Bluetooth unavailable".into(),
             }
         } else {
             "Bluetooth ready".into()
@@ -114,6 +191,10 @@ pub(crate) struct BluetoothPage {
     adapter: Option<BluetoothAdapter>,
     rows: Vec<controls::Row>,
     expanded: Option<FocusHandle>,
+    scan: Option<Held>,
+    /// Whether the page's own scan has reached its limit and is stopping.
+    scan_stopping: bool,
+    watch: Option<Box<dyn Send>>,
 }
 
 impl BluetoothPage {
@@ -126,6 +207,9 @@ impl BluetoothPage {
             adapter: None,
             rows: Vec::new(),
             expanded: None,
+            scan: None,
+            scan_stopping: false,
+            watch: None,
         }
     }
 
@@ -138,12 +222,8 @@ impl BluetoothPage {
     ) -> (gpui::Stateful<Div>, Div) {
         let enabled = !self.state.async_state.is_in_flight();
         let powered = adapter.powered;
-        let scanning = adapter.discovering;
-        let name = if adapter.alias.trim().is_empty() {
-            &adapter.name
-        } else {
-            &adapter.alias
-        };
+        let scanning = adapter.scanning;
+        let name = &adapter.name;
         let details = if adapter.address.is_empty() {
             name.clone()
         } else {
@@ -188,7 +268,7 @@ impl BluetoothPage {
                         label: if scanning { "Stop scan" } else { "Scan" }.into(),
                         p,
                         primary: false,
-                        enabled,
+                        enabled: enabled && !self.scan_stopping,
                     },
                     w,
                     cx,
@@ -272,11 +352,15 @@ impl SettingsPage for BluetoothPage {
     fn on_enter(&mut self, cx: &mut Context<Settings>) {
         if self.state.async_state.is_idle() {
             self.refresh(cx);
+        } else {
+            self.read_again(cx);
         }
     }
 
-    fn on_leave(&mut self, _: &mut Context<Settings>) {
+    fn on_leave(&mut self, cx: &mut Context<Settings>) {
         self.expanded = None;
+        self.drop_scan(cx);
+        self.stop_following(cx);
     }
 
     fn cancel_escape(&mut self, w: &mut Window, cx: &mut Context<Settings>) -> bool {
@@ -295,31 +379,30 @@ impl SettingsPage for BluetoothPage {
         if !self.state.begin_refresh() {
             return false;
         }
-        let backend = Arc::clone(&self.backend);
         cx.notify();
-        let task = cx.background_executor().spawn(async move { backend.fetch() });
-        cx.spawn(async move |this, cx| {
-            let bt_state = task.await;
-            let _ = this.update(cx, |this, cx| {
-                match &bt_state {
-                    BluetoothState::Available { devices, .. } => {
-                        log::info!(
-                            "STUDIO event=bluetooth-loaded state=available devices={}",
-                            devices.len()
-                        );
-                    }
-                    BluetoothState::NoAdapter | BluetoothState::Unavailable(_) => {
-                        log::info!("STUDIO event=bluetooth-loaded state=unavailable devices=0");
-                    }
-                }
-                this.pages.bluetooth.state.finish_refresh(bt_state);
-                if this.page == crate::pages::PageId::Bluetooth && !this.navigation.browsing {
-                    this.navigation.reveal = true;
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+        self.read(cx, |this, reading, cx| {
+            match &reading.value {
+                Ok(BluetoothSnapshot {
+                    adapter: Some(_),
+                    devices,
+                }) => log::info!(
+                    "STUDIO event=bluetooth-loaded state=available devices={}",
+                    devices.len()
+                ),
+                _ => log::info!("STUDIO event=bluetooth-loaded state=unavailable devices=0"),
+            }
+            let page = &mut this.pages.bluetooth;
+            page.state.finish_refresh(reading);
+            page.drop_scan_without_power(cx);
+            let on_page = this.page == crate::pages::PageId::Bluetooth;
+            if page.state.take_overtaken() && on_page {
+                page.read_again(cx);
+            }
+            if on_page && !this.navigation.browsing {
+                this.navigation.reveal = true;
+            }
+            cx.notify();
+        });
         true
     }
 
@@ -356,15 +439,16 @@ impl SettingsPage for BluetoothPage {
             return page.child(message_card(p, "Bluetooth state has not loaded yet."));
         };
 
+        let state = state.as_ref().map(|snapshot| &snapshot.adapter);
         match state {
-            BluetoothState::NoAdapter => page.child(guidance(
+            Ok(None) => page.child(guidance(
                 p,
                 window,
                 "No Bluetooth adapter",
-                "Connect an adapter, then choose Refresh.",
+                "Connect an adapter to use Bluetooth.",
             )),
-            BluetoothState::Unavailable(reason) => page.child(guidance(p, window, "Bluetooth unavailable", reason)),
-            BluetoothState::Available { adapter, .. } => {
+            Err(reason) => page.child(guidance(p, window, "Bluetooth unavailable", reason)),
+            Ok(Some(adapter)) => {
                 let (controls, info) = self.adapter_controls(adapter, p, window, cx);
                 let devices = self.devices_card(adapter, p, window, cx);
                 if Layout::short(window) {
@@ -388,119 +472,145 @@ impl SettingsPage for BluetoothPage {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::bluetooth::BluetoothDevice;
-    use std::sync::Mutex;
+    use std::time::Duration;
 
-    struct FakeBluetooth {
-        state: Mutex<BluetoothState>,
+    fn device(last: u8, paired: bool, connected: bool) -> BluetoothDevice {
+        BluetoothDevice {
+            address: format!("02:00:00:00:00:{last:02X}"),
+            name: format!("Device {last}"),
+            icon: None,
+            paired,
+            trusted: false,
+            connected,
+            signal_dbm: None,
+            battery_percent: None,
+        }
     }
 
-    impl BluetoothBackend for FakeBluetooth {
-        fn fetch(&self) -> BluetoothState {
-            self.state.lock().unwrap().clone()
+    fn snapshot(powered: bool, devices: Vec<BluetoothDevice>) -> BluetoothSnapshot {
+        BluetoothSnapshot {
+            adapter: Some(BluetoothAdapter {
+                name: "Desk".into(),
+                address: "02:00:00:00:00:02".into(),
+                powered,
+                scanning: false,
+            }),
+            devices,
         }
+    }
 
-        fn set_powered(&self, _: &str, powered: bool) -> Result<(), BluetoothError> {
-            let mut s = self.state.lock().unwrap();
-            if let BluetoothState::Available { adapter, .. } = &mut *s {
-                adapter.powered = powered;
-            }
-            Ok(())
-        }
+    fn now(value: Reading) -> Begun<Reading> {
+        Begun::read(|| value)
+    }
 
-        fn set_discovery(&self, _: &str, discover: bool) -> Result<(), BluetoothError> {
-            let mut s = self.state.lock().unwrap();
-            if let BluetoothState::Available { adapter, .. } = &mut *s {
-                adapter.discovering = discover;
-            }
-            Ok(())
-        }
-
-        fn pair(&self, _: &str) -> Result<(), BluetoothError> {
-            Err(BluetoothError::Failed("Pairing timed out".into()))
-        }
-
-        fn connect(&self, path: &str) -> Result<(), BluetoothError> {
-            let mut s = self.state.lock().unwrap();
-            if let BluetoothState::Available { devices, .. } = &mut *s
-                && let Some(d) = devices.iter_mut().find(|d| d.path == path)
-            {
-                d.connected = true;
-            }
-            Ok(())
-        }
-
-        fn disconnect(&self, _: &str) -> Result<(), BluetoothError> {
-            Ok(())
-        }
-
-        fn forget(&self, _: &str, _: &str) -> Result<(), BluetoothError> {
-            Ok(())
-        }
+    fn loaded(first: BluetoothSnapshot) -> BluetoothPageState {
+        let mut state = BluetoothPageState::new();
+        assert!(state.begin_refresh());
+        state.finish_refresh(now(reading(Ok(first))));
+        state
     }
 
     #[test]
     fn bluetooth_state_tracks_power_connect_and_error_recovery() {
-        let bt = FakeBluetooth {
-            state: Mutex::new(BluetoothState::Available {
-                adapter: BluetoothAdapter {
-                    path: "/org/bluez/hci0".into(),
-                    name: "hci0".into(),
-                    alias: "CrowbarOS".into(),
-                    address: "10:20:30:40:50:60".into(),
-                    powered: false,
-                    discovering: false,
-                },
-                devices: vec![BluetoothDevice {
-                    path: "/org/bluez/hci0/dev_1".into(),
-                    adapter_path: "/org/bluez/hci0".into(),
-                    address: "AA:BB:CC:DD:EE:FF".into(),
-                    name: "Studio Headphones".into(),
-                    icon: None,
-                    paired: false,
-                    trusted: true,
-                    connected: false,
-                    rssi: Some(-50),
-                    battery_percentage: Some(90),
-                }],
-            }),
-        };
-
         let mut state = BluetoothPageState::new();
         assert!(state.begin_refresh());
         assert!(!state.begin_mutation("Blocked while refreshing"));
-        state.finish_refresh(bt.fetch());
+        state.finish_refresh(now(Ok(snapshot(false, Vec::new()))));
         assert_eq!(state.footer_status(), "Bluetooth is off");
 
         assert!(state.begin_mutation("Turning Bluetooth on…"));
         assert!(!state.begin_mutation("Concurrent op"));
-        let BluetoothState::Available {
-            mut adapter,
-            mut devices,
-        } = bt.fetch()
-        else {
-            unreachable!()
-        };
-        let res = Action::Power(true).run(&bt, &adapter);
-        adapter.powered = true;
-        assert!(state.finish_mutation(res, "").is_ok());
+        let on = snapshot(true, vec![device(1, true, false)]);
+        assert!(state.finish_mutation(Ok(on), "").is_ok());
         assert_eq!(state.footer_status(), "Bluetooth on · Ready");
 
-        assert!(state.begin_mutation("Pairing…"));
-        let mut device = devices.remove(0);
-        let pair_res = Action::Pair(device.clone()).run(&bt, &adapter);
-        assert!(state.finish_mutation(pair_res, "Paired.").is_err());
-        assert_eq!(state.async_state.error(), Some("Pairing timed out"));
+        for (error, said) in [
+            (ActionError::io("Pairing timed out"), "Pairing timed out"),
+            (
+                ActionError::conflict("Run 'crowbar bluetooth get'."),
+                "Bluetooth changed. Try again.",
+            ),
+        ] {
+            assert!(state.begin_mutation("Pairing…"));
+            assert!(state.finish_mutation(Err(error), "Paired.").is_err());
+            assert_eq!(state.async_state.error(), Some(said));
+            assert_eq!(state.footer_status(), "Bluetooth request failed.");
+        }
 
         assert!(state.begin_mutation("Connecting…"));
-        device.paired = true;
-        *bt.state.lock().unwrap() = BluetoothState::Available {
-            adapter: adapter.clone(),
-            devices: vec![device.clone()],
-        };
-        let conn_res = Action::Connect(device).run(&bt, &adapter);
-        assert!(state.finish_mutation(conn_res, "Connected.").is_ok());
+        let connected = snapshot(true, vec![device(1, true, true)]);
+        assert!(state.finish_mutation(Ok(connected), "Connected.").is_ok());
+        assert_eq!(state.footer_status(), "Connected.");
+        assert_eq!(state.async_state.error(), None);
         state.async_state.status.clear();
         assert_eq!(state.footer_status(), "Bluetooth on · 1 connected");
+    }
+
+    #[test]
+    fn a_row_moves_only_when_it_changes_group_and_a_new_device_goes_last_in_its_own() {
+        let mut state = loaded(snapshot(
+            true,
+            vec![device(1, true, false), device(2, false, false), device(3, false, false)],
+        ));
+        let mut order = |devices: Vec<BluetoothDevice>| {
+            let changed = state.apply_synced(now(reading(Ok(snapshot(true, devices)))));
+            let last = state.addresses().iter().map(|a| a[16..].to_owned()).collect::<String>();
+            (changed, last)
+        };
+        let same = vec![device(3, false, false), device(2, false, false), device(1, true, false)];
+        assert_eq!(order(same), (false, "123".into()));
+        let mut found = vec![device(5, false, false), device(4, false, false)];
+        found.extend([device(3, false, false), device(2, false, false), device(1, true, false)]);
+        assert_eq!(order(found.clone()), (true, "12354".into()));
+        found[2] = device(3, true, true);
+        assert_eq!(order(found), (true, "31254".into()));
+    }
+
+    #[test]
+    fn a_reading_from_elsewhere_keeps_an_error_and_a_change_under_way() {
+        let mut state = loaded(snapshot(true, Vec::new()));
+        assert!(state.begin_mutation("Pairing…"));
+        assert!(state.apply_synced(now(Ok(snapshot(true, vec![device(1, false, false)])))));
+        assert!(state.async_state.busy);
+        assert_eq!(state.footer_status(), "Pairing…");
+        assert!(
+            state
+                .finish_mutation(Err(ActionError::io("Timed out.")), "Paired.")
+                .is_err()
+        );
+        assert!(state.take_overtaken());
+        assert!(state.apply_synced(now(Err("Bluetooth stopped.".into()))));
+        assert_eq!(state.async_state.error(), Some("Timed out."));
+        assert_eq!(state.compact_notice().as_deref(), Some("Unavailable"));
+        assert!(!state.take_overtaken());
+        assert!(state.begin_mutation("Turning Bluetooth on…"));
+        assert!(!state.apply_synced(now(Err("Bluetooth stopped.".into()))));
+        assert!(state.finish_mutation(Ok(snapshot(true, Vec::new())), "Done.").is_ok());
+        assert!(state.take_overtaken());
+        assert!(state.apply_synced(now(Ok(snapshot(false, Vec::new())))));
+        assert_eq!(state.footer_status(), "Bluetooth is off");
+    }
+
+    #[test]
+    fn an_older_reading_never_replaces_a_newer_one_and_is_followed_by_another() {
+        let start = Instant::now();
+        let begun = |after: u64, powered| Begun {
+            at: start + Duration::from_secs(after),
+            value: Ok(snapshot(powered, Vec::new())),
+        };
+        let mut state = BluetoothPageState::new();
+        assert!(state.begin_refresh());
+        assert!(state.apply_synced(begun(2, true)));
+        assert!(!state.take_overtaken(), "nothing is read while the page is reading");
+        state.finish_refresh(begun(1, false));
+        assert_eq!(state.async_state.value(), Some(&begun(2, true).value));
+        assert!(state.take_overtaken());
+
+        assert!(!state.apply_synced(begun(1, false)));
+        assert_eq!(state.async_state.value(), Some(&begun(2, true).value));
+        assert!(state.take_overtaken());
+        assert!(!state.take_overtaken());
+        assert!(state.apply_synced(begun(3, false)));
+        assert!(!state.take_overtaken());
     }
 }

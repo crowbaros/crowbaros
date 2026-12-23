@@ -8,9 +8,11 @@
 
 pub mod appearance;
 pub mod apps;
+pub mod bluetooth;
 pub mod bluez;
 pub mod chrony;
 mod curl;
+pub mod dbus_props;
 pub mod default_apps;
 pub mod describe;
 pub mod diagnostics;

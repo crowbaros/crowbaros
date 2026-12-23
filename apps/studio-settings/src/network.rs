@@ -5,8 +5,10 @@
 //! `net.connman.iwd.Agent` D-Bus callback and are never written to logs, error
 //! strings, files, or command-line arguments.
 
-pub(crate) use crate::dbus_props::ManagedObjects;
-use crate::dbus_props::{PropMap, fetch_managed_objects, get_bool, get_object_path, get_string, is_service_missing};
+pub(crate) use crowbar_actions::dbus_props::ManagedObjects;
+use crowbar_actions::dbus_props::{
+    PropMap, fetch_managed_objects, get_bool, get_object_path, get_string, is_service_missing,
+};
 use crowbar_actions::iwd;
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};

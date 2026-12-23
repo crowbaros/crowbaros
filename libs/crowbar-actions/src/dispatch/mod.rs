@@ -22,6 +22,7 @@ use crate::appearance::{
     WallpaperSetArgs,
 };
 use crate::apps::{self, AppsListArgs, AppsStartArgs, FolderApps, OpenFolderArgs};
+use crate::bluetooth::{self, BluetoothDeviceArgs, BluetoothGetArgs, BluetoothScanArgs, BluetoothSetArgs};
 use crate::default_apps::{self, DefaultAppsGetArgs, DefaultAppsSetArgs};
 use crate::describe::ActionId;
 use crate::diagnostics::{self, CoreNameArgs};
@@ -187,6 +188,13 @@ pub fn run_json_streaming_in(
             | ActionId::TimeFormatSet
             | ActionId::SoundGet
             | ActionId::SoundSet
+            | ActionId::BluetoothGet
+            | ActionId::BluetoothSet
+            | ActionId::BluetoothScan
+            | ActionId::BluetoothPair
+            | ActionId::BluetoothConnect
+            | ActionId::BluetoothDisconnect
+            | ActionId::BluetoothRemove
             | ActionId::ThemeDrafts
             | ActionId::ThemeCreate
             | ActionId::ThemeEdit
@@ -667,6 +675,35 @@ pub fn run_json_streaming_in(
             let parsed: SoundSetArgs = serde_json::from_value(args)
                 .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for sound set: {e}")))?;
             serde_json::json!(sound::set(&parsed)?)
+        }
+        ActionId::BluetoothGet => {
+            let _: BluetoothGetArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for bluetooth get: {e}")))?;
+            serde_json::json!(bluetooth::get()?)
+        }
+        ActionId::BluetoothSet => {
+            let parsed: BluetoothSetArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for bluetooth set: {e}")))?;
+            serde_json::json!(bluetooth::set(&parsed)?)
+        }
+        ActionId::BluetoothScan => {
+            let parsed: BluetoothScanArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for bluetooth scan: {e}")))?;
+            serde_json::json!(bluetooth::scan(&parsed)?)
+        }
+        ActionId::BluetoothPair
+        | ActionId::BluetoothConnect
+        | ActionId::BluetoothDisconnect
+        | ActionId::BluetoothRemove => {
+            let parsed: BluetoothDeviceArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for bluetooth {act}: {e}")))?;
+            let run = match id {
+                ActionId::BluetoothPair => bluetooth::pair,
+                ActionId::BluetoothConnect => bluetooth::connect,
+                ActionId::BluetoothDisconnect => bluetooth::disconnect,
+                _ => bluetooth::remove,
+            };
+            serde_json::json!(run(&parsed)?)
         }
         ActionId::DisplaysList => {
             let _: DisplaysListArgs = serde_json::from_value(args)

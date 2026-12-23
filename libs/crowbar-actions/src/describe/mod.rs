@@ -4,6 +4,7 @@
 mod apps_windows;
 #[cfg(test)]
 mod argument_tests;
+mod bluetooth;
 mod cursor;
 mod default_apps;
 mod displays;
@@ -164,11 +165,18 @@ pub enum ActionId {
     DefaultAppsSet,
     SoundGet,
     SoundSet,
+    BluetoothGet,
+    BluetoothSet,
+    BluetoothScan,
+    BluetoothPair,
+    BluetoothConnect,
+    BluetoothDisconnect,
+    BluetoothRemove,
 }
 
 impl ActionId {
     /// Number of actions in [`ActionId`]; kept equal to the highest [`Self::index`] + 1.
-    pub const COUNT: usize = 116;
+    pub const COUNT: usize = 123;
 
     /// Every action offered by this crate, in canonical display order.
     pub const ALL: &'static [Self] = &[
@@ -288,6 +296,13 @@ impl ActionId {
         Self::DefaultAppsSet,
         Self::SoundGet,
         Self::SoundSet,
+        Self::BluetoothGet,
+        Self::BluetoothSet,
+        Self::BluetoothScan,
+        Self::BluetoothPair,
+        Self::BluetoothConnect,
+        Self::BluetoothDisconnect,
+        Self::BluetoothRemove,
     ];
 
     /// Exhaustive 0-based index for compile-time coverage checks against [`Self::ALL`].
@@ -409,6 +424,13 @@ impl ActionId {
             Self::DefaultAppsSet => 113,
             Self::SoundGet => 114,
             Self::SoundSet => 115,
+            Self::BluetoothGet => 116,
+            Self::BluetoothSet => 117,
+            Self::BluetoothScan => 118,
+            Self::BluetoothPair => 119,
+            Self::BluetoothConnect => 120,
+            Self::BluetoothDisconnect => 121,
+            Self::BluetoothRemove => 122,
         }
     }
 
@@ -447,6 +469,13 @@ impl ActionId {
             Self::GitClone => "git",
             Self::InputGet | Self::InputSet => "input",
             Self::SoundGet | Self::SoundSet => "sound",
+            Self::BluetoothGet
+            | Self::BluetoothSet
+            | Self::BluetoothScan
+            | Self::BluetoothPair
+            | Self::BluetoothConnect
+            | Self::BluetoothDisconnect
+            | Self::BluetoothRemove => "bluetooth",
             Self::DisplaysList | Self::DisplaysConfigure | Self::DisplaysKeep | Self::DisplaysRevert => "displays",
             Self::RecordStart
             | Self::RecordStop
@@ -555,7 +584,11 @@ impl ActionId {
             Self::ViewerCompare | Self::ProfileCompare => "compare",
             Self::ViewerJump => "jump",
             Self::GitClone => "clone",
-            Self::SpellingRemove | Self::SoftwareRemove | Self::VendorAppsRemove | Self::AppearanceRemove => "remove",
+            Self::SpellingRemove
+            | Self::SoftwareRemove
+            | Self::VendorAppsRemove
+            | Self::AppearanceRemove
+            | Self::BluetoothRemove => "remove",
             Self::SoftwareUpdate | Self::VendorAppsUpdate => "update",
             Self::VendorAppsCheck => "check",
             Self::WindowsMove => "move",
@@ -581,13 +614,19 @@ impl ActionId {
             Self::RecordResume => "resume",
             Self::RecordDiscard => "discard",
             Self::TransferSet | Self::TimeZoneSet | Self::ZoneSuggestionsSet => "set",
-            Self::TimeZoneGet | Self::ZoneSuggestionsGet | Self::SoundGet => "get",
+            Self::TimeZoneGet | Self::ZoneSuggestionsGet | Self::SoundGet | Self::BluetoothGet => "get",
             Self::TimeZoneList => "list",
             Self::TransferDevices => "devices",
             Self::TransferSend => "send",
             Self::IdleArtGet | Self::TimeFormatGet | Self::DefaultAppsGet => "get",
-            Self::IdleArtSet | Self::TimeFormatSet | Self::DefaultAppsSet | Self::SoundSet => "set",
+            Self::IdleArtSet | Self::TimeFormatSet | Self::DefaultAppsSet | Self::SoundSet | Self::BluetoothSet => {
+                "set"
+            }
             Self::IdleArtDisable => "disable",
+            Self::BluetoothScan => "scan",
+            Self::BluetoothPair => "pair",
+            Self::BluetoothConnect => "connect",
+            Self::BluetoothDisconnect => "disconnect",
             Self::DisplaysConfigure => "configure",
             Self::DisplaysKeep => "keep",
             Self::DisplaysRevert => "revert",
@@ -672,6 +711,13 @@ pub fn descriptor_for(id: ActionId) -> ActionDescriptor {
         ActionId::InputGet => settings::describe(id, settings::Action::InputGet),
         ActionId::InputSet => settings::describe(id, settings::Action::InputSet),
         ActionId::SoundGet | ActionId::SoundSet => sound::describe(id),
+        ActionId::BluetoothGet
+        | ActionId::BluetoothSet
+        | ActionId::BluetoothScan
+        | ActionId::BluetoothPair
+        | ActionId::BluetoothConnect
+        | ActionId::BluetoothDisconnect
+        | ActionId::BluetoothRemove => bluetooth::describe(id),
         ActionId::DisplaysList => displays::describe(id, displays::Action::List),
         ActionId::DisplaysConfigure => displays::describe(id, displays::Action::Configure),
         ActionId::DisplaysKeep => displays::describe(id, displays::Action::Keep),

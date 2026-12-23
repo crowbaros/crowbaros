@@ -2822,8 +2822,15 @@ record.
   change. `crowbar_protocol::service_report` reads the service report, and
   `crowbar_actions::meminfo` reads `/proc/meminfo`.
   `crowbar_actions::iwd` and `crowbar_actions::bluez` hold each service's
-  names and tell which of its known errors a message names, and each caller
-  keeps its own transport. XBPS's package database is XML, and Packages
+  names and tell which of its known errors a message names.
+  [Bluetooth](../libs/crowbar-actions/README.md#bluetooth) in
+  `crowbar_actions::bluetooth` reads BlueZ's objects and makes every call for
+  Studio Settings or `crowbar`, behind a port that tests replace. BlueZ ties
+  a scan and a pairing agent to the connection that asked for them, so one
+  value holds that connection for as long as either lasts.
+  `crowbar_actions::dbus_props::watch` tells an open page that a service's
+  objects changed. The launcher keeps the shell's own switch and its own
+  transport, and Studio Settings keeps its own for Wi-Fi. XBPS's package database is XML, and Packages
   reads it
   ([`apps/software/src/transactions.rs`](../apps/software/src/transactions.rs)),
   so `crowbar-actions` links no XML reader. The cost: a change in what one of
@@ -3177,8 +3184,8 @@ the programs a crate starts is
   comes from, and no other start may be one. A program named only among
   another program's arguments, as one handed to `timeout` or `sh -c`, is not
   seen.
-- **The strings that stay.** `OUTSIDE_NAMES_KEPT` lists the three strings
-  elsewhere that stay, each with its reason: the two names in
+- **The strings that stay.** `OUTSIDE_NAMES_KEPT` lists the two strings
+  elsewhere that stay, each with its reason: iwd's agent in
   `#[zbus::interface(name = ...)]`, which takes a literal alone and which a
   test holds to the owner's constant, and one line of sample text in the
   shell's design gallery. An entry with no reason, or one its file no longer
