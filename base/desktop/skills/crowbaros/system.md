@@ -223,7 +223,8 @@ colors** or **Installing themes**.
 
 Start a private draft with `theme_create`, either blank, with `image` or
 `from` an ID in `theme_list`. `accent` is the sample that the palette grows
-from. `colors` then sets any of the 36 roles exactly.
+from. `colors` then sets any of the 36 roles exactly. The role `accent` can
+differ from the sample, which is the `accent` in each answer.
 
 ```json
 {"name":"Foggy Harbor","variant":"dark","accent":"#5cc8b0","colors":[{"role":"canvas","value":"#0e151b"},{"role":"text","value":"#e6edf3"},{"role":"ansi0","value":"#6b8f94"}]}
@@ -238,8 +239,7 @@ these until you set them. Terminal cyan, `ansi6` and `ansi14`, follows
 A copy made with `from` keeps the theme's palette and wallpapers. Passing
 `accent`, `variant` or `study` replaces that palette with a new one. To
 adapt it, leave them out and set roles in `colors`, including `accent`.
-Roles the theme sets itself show as `custom` in `theme_drafts` and do not
-follow your changes.
+A role that `theme_drafts` shows as `custom` does not follow the others.
 
 Each answer gives the new `revision` and, in `contrast`, the `pairs` below
 target. Send fixes as one `colors` list to `theme_edit` until `failing` is 0.
@@ -247,7 +247,8 @@ If `remaining` is lower than `failing`, `"color":{"action":"correct"}` fixes
 the difference. `theme_drafts` with the ID in `colors` shows every role and
 what `correct` would change.
 
-Once the palette is settled, draw a wallpaper from it with `theme_edit`:
+To draw a wallpaper from the palette, settle the colors first, then use
+`theme_edit`:
 
 ```json
 {"id":"foggy-harbor","expected_revision":1,"generate":{"generator":"landscape","seed":7}}
@@ -263,7 +264,8 @@ it or use it in the theme. Then `add` the picture file to your draft.
 Look at the result. Start Theme Studio with `apps_start` and the `id`
 `com.crowbaros.ThemeStudio.desktop`, open the draft under **Drafts** and
 capture the window. Make changes with `theme_edit`, since an edit in that
-window shows on the person's desktop.
+window shows on the person's desktop. Then open the draft there again.
+The window keeps the revision it opened.
 
 Then describe the design and offer a preview, which changes the person's
 desktop for up to 30 seconds. If they accept, call `theme_preview`:
