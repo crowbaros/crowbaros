@@ -1762,7 +1762,7 @@ fn sign_in_and_the_list_of_available_models_are_independent(cx: &mut TestAppCont
         label.clone()
     };
     let label = work(window);
-    assert!(label.contains("Check Models · Signed in"), "{label}");
+    assert!(label.starts_with("Work, opencode-work, Signed in"), "{label}");
     click(window, Role::Tab, "Models");
     click(window, Role::Button, "Open Setup");
     assert_eq!(focus_name(window), "Setup");
@@ -1783,11 +1783,142 @@ fn sign_in_and_the_list_of_available_models_are_independent(cx: &mut TestAppCont
         });
         window.run_until_parked();
         let label = work(window);
-        assert!(
-            label.contains("Signed in") && !label.contains("Check Models"),
-            "{label}"
-        );
+        assert!(label.contains("Signed in"), "{label}");
         assert_eq!(label.contains("No Models listed"), empty, "{label}");
+    }
+}
+
+fn show_instances(
+    view: &Entity<LeverSettingsView>,
+    window: &mut VisualTestContext,
+    change: impl Fn(&mut crowbar_protocol::lever::HarnessInstanceStatus),
+) {
+    window.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            let mut snapshot = v.state.snapshot().clone();
+            snapshot.instances.iter_mut().for_each(&change);
+            v.state.apply_snapshot(snapshot);
+            cx.notify();
+        });
+    });
+    window.run_until_parked();
+}
+
+#[gpui::test]
+fn working_harnesses_show_their_own_status_before_any_model_list_arrives(cx: &mut TestAppContext) {
+    use crowbar_protocol::lever::InstanceState;
+    for _ in 0..2 {
+        let (view, window) = open("connecting", cx);
+        let mut snapshot = state_for_scene("harnesses").unwrap().snapshot().clone();
+        for instance in &mut snapshot.instances {
+            instance.config.enabled = true;
+            instance.installed = true;
+            instance.state = InstanceState::SignedIn;
+            instance.signed_in_as = None;
+        }
+        assert!(snapshot.instances.len() > 1);
+        window.update(|_, cx| {
+            view.update(cx, |v, cx| {
+                v.state.apply_snapshot(snapshot.clone());
+                cx.notify();
+            });
+        });
+        window.run_until_parked();
+        let tree = assert_window_tree(window);
+        for instance in &snapshot.instances {
+            let config = &instance.config;
+            assert!(view.read_with(window, |v, _| v.state.model_offer(&config.id).is_none()));
+            let shown = format!("{}, {}, Signed in", config.name, config.id);
+            assert!(
+                tree.controls.iter().any(|c| c.role == Role::ListItem
+                    && (c.name == shown || c.name.starts_with(&format!("{shown}, version ")))),
+                "{shown}"
+            );
+        }
+    }
+}
+
+#[gpui::test]
+fn a_model_list_that_fails_to_load_says_so_beside_the_sign_in_until_it_loads(cx: &mut TestAppContext) {
+    use crate::backend::BackendError;
+    use crowbar_protocol::lever::InstanceState;
+    let (view, window) = open("sensitive-set", cx);
+    let label = |window: &mut VisualTestContext| {
+        let tree = assert_window_tree(window);
+        let row = tree
+            .controls
+            .iter()
+            .find(|c| c.role == Role::ListItem && c.name.starts_with("Work,"))
+            .unwrap();
+        assert!(tree.find(Role::Status, &row.name).is_some());
+        row.name.clone()
+    };
+    let load = |window: &mut VisualTestContext, result: Result<_, BackendError>| {
+        window.update(|_, cx| {
+            view.update(cx, |v, cx| {
+                let query = v.state.model_query("opencode-work").unwrap();
+                v.state.apply_models_result(&query, result, false);
+                cx.notify();
+            });
+        });
+        window.run_until_parked();
+    };
+    let offer = view.read_with(window, |v, _| v.state.model_offer("opencode").unwrap().clone());
+    click(window, Role::Tab, "Models");
+    for error in [
+        BackendError::Transport("The harness stopped.".into()),
+        BackendError::Disconnected("Lever did not answer.".into()),
+    ] {
+        load(window, Err(error));
+        let shown = label(window);
+        assert!(shown.contains("Models didn’t load · Signed in"), "{shown}");
+        assert!(
+            !assert_window_tree(window)
+                .find(Role::Button, "Refresh")
+                .unwrap()
+                .disabled
+        );
+        load(window, Ok(offer.clone()));
+        assert!(!label(window).contains("Models didn’t load"));
+        load(window, Err(BackendError::Transport("The harness stopped.".into())));
+        assert!(
+            !label(window).contains("Models didn’t load"),
+            "a list already here stays in use"
+        );
+        window.update(|_, cx| {
+            view.update(cx, |v, _| {
+                v.state.offers.get_mut("opencode-work").unwrap().models = None;
+            });
+        });
+    }
+    show_instances(&view, window, |i| i.state = InstanceState::NotSignedIn);
+    show_instances(&view, window, |i| i.state = InstanceState::SignedIn);
+    let shown = label(window);
+    assert!(!shown.contains("Models didn’t load"), "{shown}");
+}
+
+#[gpui::test]
+fn antigravity_shows_its_sign_in_and_the_button_that_changes_it(cx: &mut TestAppContext) {
+    use crowbar_protocol::lever::{HarnessKind, InstanceState};
+    let (view, window) = open("sensitive-set", cx);
+    for (state, label, button) in [
+        (InstanceState::SignedIn, "Signed in", "Sign in again"),
+        (InstanceState::NotSignedIn, "Not signed in", "Sign in"),
+        (InstanceState::Ready, "Installed", "Sign in"),
+    ] {
+        show_instances(&view, window, |i| {
+            if i.config.id == "opencode-work" {
+                i.config.kind = HarnessKind::Antigravity;
+                i.signed_in_as = None;
+                i.version = None;
+                i.state = state;
+            }
+        });
+        let tree = assert_window_tree(window);
+        let shown = format!("Work, opencode-work, {label}");
+        assert!(tree.find(Role::ListItem, &shown).is_some(), "{shown}");
+        assert!(tree.find(Role::Status, &shown).is_some(), "{shown}");
+        assert!(!tree.find(Role::Button, button).unwrap().disabled, "{button}");
     }
 }
 

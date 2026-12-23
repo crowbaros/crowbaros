@@ -69,7 +69,7 @@ pub(super) fn render_models_section(
                 .child(if automatic {
                     "Harness default".into()
                 } else if total == 0 {
-                    "No Models listed".into()
+                    state.empty_models_heading(&id).into()
                 } else if hidden_count > 0 {
                     format!("{} shown · {hidden_count} hidden", total - hidden_count)
                 } else {
