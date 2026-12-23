@@ -951,6 +951,11 @@ impl AgentController {
             self.shares.disconnected(&self.state, &mut effects);
         }
 
+        if error_code == Some(ErrorCode::MayRepeat)
+            && let Some(turn) = self.state.turns().last().map(|newest| newest.turn)
+        {
+            self.apply_action(ThreadAction::AskRetry(turn), &mut effects);
+        }
         if is_error {
             self.shares
                 .lever_refused(&self.state, error_request.as_deref(), error_code.as_ref(), &mut effects);

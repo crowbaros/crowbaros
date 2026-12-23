@@ -97,7 +97,10 @@ and no text in the reply that the CLI wrote about itself. Claude Code asked for
 `opus` and refused with 404 stayed on that Model.
 
 `real_codex_that_cannot_reach_its_model_ends_the_turn_with_the_cause` keeps
-the Codex case and is run by hand with `CROWBAR_CODEX`. The
+the Codex case and is run by hand with `CROWBAR_CODEX`.
+`real_codex_that_loses_its_model_ends_the_turn_though_a_command_keeps_printing`
+is run the same way. Codex 0.177.3 goes on sending a command's output between
+its notices, and Lever ended that turn as `unreachable` too. The
 [scripted](../../lever/tests/suite/codex/unanswered.rs)
 [harnesses](../../lever/tests/suite/claude_code/unanswered.rs) send the frames
 seen here.

@@ -573,7 +573,15 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
     ensure_column(&migration, "turns", "done_when", "TEXT")?;
     ensure_column(&migration, "turns", "stop_when", "TEXT")?;
     ensure_column(&migration, "turns", "failure", "TEXT")?;
-    ensure_column(&migration, "turns", "incomplete", "INTEGER NOT NULL DEFAULT 0")?;
+    if !table_has_column(&migration, "turns", "incomplete")? {
+        ensure_column(&migration, "turns", "incomplete", "INTEGER NOT NULL DEFAULT 0")?;
+        migration
+            .execute(
+                "UPDATE turns SET incomplete = 1 WHERE state IN ('failed','interrupted')",
+                [],
+            )
+            .map_err(|e| format!("could not mark earlier turns incomplete: {e}"))?;
+    }
     ensure_column(&migration, "tasks", "at", "INTEGER")?;
     ensure_column(&migration, "tasks", "seq", "INTEGER")?;
     ensure_column(&migration, "tasks", "stop_queue_through", "INTEGER")?;

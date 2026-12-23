@@ -6,8 +6,7 @@ use crate::ended::Ended;
 use crate::onboarding::{self, Selection};
 use crate::render::{
     Answer, ThreadActivity, answers_of, message_line, no_answer, refused, show_act, show_delegate, show_move,
-    show_note, show_pending_move, show_queued, show_request, show_subagent, show_subagent_act, task_origin,
-    write_answer,
+    show_note, show_pending_move, show_request, show_subagent, show_subagent_act, task_origin, write_answer,
 };
 use crowbar_protocol::lever::{
     CONTINUE_MESSAGE, ClientRequest, ErrorCode, Event, PendingMoveWire, QueuedState, Reply, RequestQuestion,
@@ -207,7 +206,6 @@ fn send(
             },
         });
     }
-    activity.forget_retry();
     let (begun, active_turn) = match reply {
         Reply::Sent { thread, turn } => (thread, Some(turn)),
         Reply::Steered { thread, turn } => {
@@ -330,9 +328,32 @@ fn wait_to_go(lever: &mut Connection, thread: &str, queued_id: &str) -> Result<O
                 | QueuedState::Other(_) => {}
             },
             Event::Message { thread: tid, turn, .. } if went && tid == thread => return Ok(Some(turn)),
+            Event::Failed {
+                thread: tid,
+                message,
+                failure: Some(failure),
+                retry: Some(_),
+                ..
+            } if tid == thread && failure.stops_queue() => {
+                still_waits(thread, &no_answer(Some(&failure), Some(&message)));
+            }
+            Event::Interrupted {
+                thread: tid, failure, ..
+            } if tid == thread => {
+                let why = failure.as_ref().and_then(TurnFailure::reason);
+                still_waits(thread, why.as_deref().unwrap_or("The turn before it was interrupted."));
+            }
             _ => {}
         }
     }
+}
+
+fn still_waits(thread: &str, why: &str) {
+    eprintln!(
+        "crowbar-agent: Your message still waits. {} It goes once you send the message before it again with `crowbar-agent retry {}`, or send another. Ctrl-C takes it back.",
+        plain(why),
+        plain(thread)
+    );
 }
 
 struct WatchStart {
@@ -677,7 +698,7 @@ fn watch(
             continue;
         }
         if let Event::Queued { queued, .. } = &event {
-            show_queued(&mut answer, queued, thread)?;
+            activity.show_queued(&mut answer, queued, thread)?;
             continue;
         }
         if let Event::ThreadMoved { moved, .. } = &event {
@@ -804,7 +825,13 @@ fn watch(
                     "crowbar-agent: The Agent gave no answer: {}",
                     no_answer(failure.as_ref(), Some(&message))
                 );
-                activity.offer_retry(thread, failure.as_ref(), Some(&message), retry.is_some());
+                activity.unanswered(
+                    thread,
+                    &TurnState::Failed,
+                    failure.as_ref(),
+                    Some(&message),
+                    retry.as_ref(),
+                );
                 Ended::Failed
             }
             Event::Interrupted {
@@ -818,7 +845,7 @@ fn watch(
                     Some(reason) => eprintln!("Interrupted. {}", plain(&reason)),
                     None => eprintln!("Interrupted."),
                 }
-                activity.offer_retry(thread, failure.as_ref(), None, retry.is_some());
+                activity.unanswered(thread, &TurnState::Interrupted, failure.as_ref(), None, retry.as_ref());
                 Ended::Failed
             }
             _ => continue,
@@ -1050,7 +1077,7 @@ fn resume(lever: &mut Connection, thread: &str, activity: &mut ThreadActivity) -
                     answer.end()?;
                 }
                 for queued in &turn.queued {
-                    show_queued(&mut answer, queued, thread)?;
+                    activity.show_queued(&mut answer, queued, thread)?;
                 }
                 match &turn.state {
                     TurnState::Working => break,
@@ -1076,11 +1103,12 @@ fn resume(lever: &mut Connection, thread: &str, activity: &mut ThreadActivity) -
         }
     }
     if let Some(turn) = resumed.turns.last() {
-        activity.offer_retry(
+        activity.unanswered(
             thread,
+            &turn.state,
             turn.failure.as_ref(),
             turn.error.as_deref(),
-            turn.retry.is_some(),
+            turn.retry.as_ref(),
         );
     }
     let newest = resumed.turns.last().map(|turn| &turn.state);
@@ -1163,9 +1191,11 @@ pub(crate) fn retry(lever: &mut Connection, thread: &str, activity: &mut ThreadA
         .last()
         .and_then(|turn| Some((turn.turn, turn.retry.clone()?)))
     else {
-        eprintln!("There is no unanswered message to send again in this thread.");
-        return Ok(Ended::Refused);
+        return Ok(nothing_to_retry());
     };
+    if let Some(says) = offer.leaves_out() {
+        eprintln!("{says}");
+    }
     let repeat = offer.ask.is_some();
     if let Some(ask) = &offer.ask {
         eprintln!("{}", plain(ask));
@@ -1179,6 +1209,11 @@ pub(crate) fn retry(lever: &mut Connection, thread: &str, activity: &mut ThreadA
         *retry = Some(SendRetry { turn, repeat });
     }
     send(lever, &mut Some(thread.to_string()), &request, activity).map(|outcome| outcome.ended)
+}
+
+fn nothing_to_retry() -> Ended {
+    eprintln!("There is no unanswered message to send again in this thread.");
+    Ended::Refused
 }
 
 fn left(last: Ended) -> Ended {
@@ -1208,7 +1243,7 @@ pub(crate) fn repl(
         project: None,
     };
     let mut last = Ended::Done;
-    let mut activity = ThreadActivity::for_lines();
+    let mut activity = ThreadActivity::for_lines(prompted);
     if let Some(resumed) = resumed {
         let Some(stood) = resume(lever, resumed, &mut activity)? else {
             return Ok(Ended::Failed);
@@ -1390,11 +1425,11 @@ pub(crate) fn repl(
         if line.trim().is_empty() {
             continue;
         }
-        if line.trim() == "/retry"
-            && activity.offers_retry()
-            && let Some(thread) = &thread
-        {
-            last = retry(lever, thread, &mut activity)?;
+        if line.trim() == "/retry" {
+            last = match &thread {
+                Some(thread) => retry(lever, thread, &mut activity)?,
+                None => nothing_to_retry(),
+            };
             continue;
         }
         if refresh_project && let Some(ended) = onboarding::ensure_model_choice(lever, &mut selection, prompted, false)?

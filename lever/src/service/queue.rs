@@ -617,7 +617,10 @@ impl Service {
             );
         }
         queued.state = to;
-        let mut effects = self.announce_queued(peer_id, &thread_id, turn, &queued);
+        if queued.state == QueuedState::Queued {
+            self.want_queued(&thread_id, false);
+        }
+        let mut effects = Self::announce_queued(peer_id, &thread_id, turn, &queued);
         if action {
             for reply in &mut effects.replies {
                 reply.subscribe = None;
@@ -738,15 +741,19 @@ impl Service {
         {
             self.turns.shares_mut().keep_queued_share(queued.id.clone(), attached);
         }
-        self.announce_queued(peer_id, thread_id, turn, &queued)
+        self.want_queued(thread_id, from_person);
+        Self::announce_queued(peer_id, thread_id, turn, &queued)
+    }
+
+    fn want_queued(&mut self, thread_id: &str, person_goes_on: bool) {
+        if !self.turns.has_working_turn(thread_id) && (person_goes_on || !self.queue_waits_for_retry(thread_id)) {
+            self.turns.want_drain(thread_id.to_string());
+        }
     }
 
     /// Tells who watches a thread of a message that now waits behind `turn`,
     /// or was dropped there, and answers `peer_id` with `queued`.
-    fn announce_queued(&mut self, peer_id: Option<u64>, thread_id: &str, turn: u64, queued: &QueuedRecord) -> Effects {
-        if queued.state == QueuedState::Queued && !self.turns.has_working_turn(thread_id) {
-            self.turns.want_drain(thread_id.to_string());
-        }
+    fn announce_queued(peer_id: Option<u64>, thread_id: &str, turn: u64, queued: &QueuedRecord) -> Effects {
         Effects {
             broadcasts: vec![Broadcast {
                 thread_id: thread_id.to_string(),

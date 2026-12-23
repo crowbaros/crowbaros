@@ -1182,7 +1182,8 @@ impl AgentController {
                 effects.push(AgentEffect::Focus(FocusTarget::Composer));
             }
             ThreadAction::AskRetry(turn) => {
-                if self.state.retry_offer(turn).is_none_or(|offer| offer.ask.is_none()) {
+                let asks = self.state.retry_offer(turn).is_some_and(|offer| offer.ask.is_some());
+                if !asks || !self.render_snapshot().can_retry(turn) {
                     return false;
                 }
                 self.unfolded.asking_retry = Some(turn);
@@ -1934,19 +1935,11 @@ impl AgentController {
     }
 
     fn retry(&mut self, turn: u64, repeat: bool, effects: &mut Vec<AgentEffect>) -> bool {
-        let Some(offer) = self.state.retry_offer(turn) else {
-            return false;
-        };
-        if offer.ask.is_some() && !repeat {
+        let asks = self.state.retry_offer(turn).is_some_and(|offer| offer.ask.is_some());
+        if asks && !repeat {
             return self.apply_action(ThreadAction::AskRetry(turn), effects);
         }
-        if self.state.sending()
-            || !self.state.can_send()
-            || !self.state.configured()
-            || self.composer.pending_key().is_some()
-            || self.state.stopping(self.stopping_threads())
-            || self.asks.question_prompt(&self.state).is_some()
-        {
+        if self.composer.pending_key().is_some() || !self.render_snapshot().can_retry(turn) {
             return false;
         }
         let (Some(thread), Some(newest)) = (self.state.thread().map(str::to_owned), self.state.turns().last()) else {

@@ -76,7 +76,7 @@ pub(crate) use dock::run_dock;
 use dock::{DOCK_SCENES, dock_apps, dock_options, dock_snapshot};
 pub(crate) use record::run_record;
 
-pub(crate) const SCENES: [&str; 105] = [
+pub(crate) const SCENES: [&str; 106] = [
     "thread",
     "thread-more",
     "generated-image",
@@ -170,6 +170,7 @@ pub(crate) const SCENES: [&str; 105] = [
     "subagents-open",
     "failed",
     "failed-ask",
+    "failed-queued",
     "failed-sign-in",
     "signed-out",
     "offline",
@@ -821,6 +822,7 @@ mod tests {
                     assert_eq!(controller.current_draft(), "Find the largest folders", "{name}");
                 }
                 "failed-ask" => assert!(controller.confirming_retry(), "{name}"),
+                "failed-queued" => assert!(state.queue_waits_for_person(), "{name}"),
                 "first-run-no-harness" => assert!(state.needs_first_run_card() && state.no_harness(), "{name}"),
                 "viewed-image"
                 | "viewed-images"

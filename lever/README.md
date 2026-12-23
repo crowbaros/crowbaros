@@ -881,8 +881,9 @@ ACP today:
   notice that it waits for the network. That takes 5 to 12 seconds when the
   connection is refused, and longer when each try waits for a name lookup.
   Lever ends a turn in the same way at the fifth try with a sign-in Claude Code's
-  provider refuses. Other trouble, such as a busy server, stays the harness's
-  to wait out. Antigravity says nothing for about two minutes and then reports
+  provider refuses. The count starts over when the Model answers. What a
+  command prints meanwhile does not count as an answer. Other trouble, such as
+  a busy server, stays the harness's to wait out. Antigravity says nothing for about two minutes and then reports
   the network trouble as a reply, which Lever records as the failure it is.
   See [what each harness reported](../docs/development/lever-unanswered-turns-2026-12-23.md).
 - **The Model stays the person's choice.** Lever starts Claude Code with
@@ -5425,9 +5426,9 @@ Request:
   for a chosen project or a single matching project. Pass explicit
   choices separately.
 - `text`: message text (may be empty when `images` is non-empty).
-- `retry`: `{"turn":3}` in place of `text`, `images`, `documents` and
-  `delegate` sends [the message of an unanswered turn](#sending-a-message-again)
-  again.
+- `retry`: `{"turn":3}` sends [the message of an unanswered
+  turn](#sending-a-message-again) again. `thread` goes with it and `text` is
+  empty. Any other field gets `invalid-request`, and the message names it.
 - `images`: optional array of up to 6 attached PNG images (`{"mime_type":"image/png","data_base64":"...","label":"..."}`, each ≤ 2 MiB raw PNG). Lever validates, downscales to ≤ 1920 px, persists full PNGs under `<store_dir>/attachments/<thread>/<id>.png` (`0700`/`0600`, removed on unqueue or thread deletion), stores compact ≤ 240 px PNG thumbnails in SQLite and broadcasts them on `message`/`steered`/`queued` and `resume`, and forwards images to vision harnesses (or file paths to non-vision harnesses).
 - `{"op":"read-attachment","thread":"...","id":"..."}` reads a persisted attachment back as `{"reply":"attachment","id":"...","mime_type":"image/png","width":...,"height":...,"data_base64":"..."}`.
 - `{"op":"read-viewed-image","thread":"...","id":"viewed-..."}`, on the surface socket alone, reads the larger copy of a picture the Agent looked at. The reply is `{"reply":"viewed-image","thread":"...","id":"...","copy":{...},"original":true}`. `copy` has `"state":"kept"` with `width`, `height` and `data_base64` (a PNG of at most 1920 px and 2 MiB), `"state":"removed"` when only the thumbnail is left, or `"state":"unavailable"` when Lever has no such picture or cannot answer. `original` says that a file the picture came from is still there and unchanged.
@@ -5515,7 +5516,7 @@ with Lever's ID for the message and the turn it waits behind, and a
 
 Messages that wait go one at a time, in the order sent, each as its own
 turn, in the thread's mode, Model, and effort as they are when it goes. One goes when the turn before it ends
-`done` or `failed`, and nothing of the thread works, asks, or waits on the
+`done` or `failed`, unless [Retry goes first](#sending-a-message-again), and nothing of the thread works, asks, or waits on the
 harness to say whether it took a message: one it had yet to answer keeps its
 place ahead of those sent after it. Stop drops the messages waiting
 on the thread and keeps them in the record as `dropped`. A message
@@ -5555,21 +5556,35 @@ stays that Agent's. It runs on the thread's harness, Model, effort and
 mode as they are now. The earlier turn keeps its place in the record with what
 it ran. Shares, desktop context and allowances for one use are not repeated.
 
-`"retry":{"ask":"..."}` says that work may happen twice: the turn ran
-something, had begun its reply, took later messages or was cut off, or Lever
-could not save all of it. `ask` is a question for the person that names the
-first act it has. Without `"repeat":true`,
-Lever refuses the request with `may-repeat` and the same question.
+`"retry":{"ask":"..."}` says that work may happen twice. Lever asks unless the
+record shows that nothing ran. It asks after any act, subagent, assignment,
+changed file, partial reply or later message the turn took, and after a request
+the person answered. It also asks when the turn was cut off, when something of
+it is missing from the record, and for a turn that failed before Lever kept
+track of that. `ask` is a question for the person that names the first act it
+has. Without `"repeat":true`, Lever refuses the request with `may-repeat` and
+the question as it then stands. That can be a new one, such as while Lever
+still compares the files of the turn.
+
+`"retry":{"leaves_out_shares":true}` says that the message had Shares, which
+the person must share again.
 
 Lever checks the turn again as it begins the new one, so a second request, from
-the same surface or another, is `refused`. So is a turn the person stopped, an
+the same surface or another, is `refused`. It gets `working` while a turn or a
+subagent of the thread works. Also refused are a turn the person stopped, an
 assignment's own turn, a turn a wait or the harness began, and one a fork
 copied. [Recovery](#recover-tasks) is for assignments.
 
-Messages that wait behind the turn keep their order. After a `failed` turn the
-next one goes at once, and that turn is then the newest. When they still wait,
-as after an interruption, the message sent again goes before them, and they
-follow once its turn ends.
+Messages that wait behind the turn keep their order. They wait for the person
+after an interruption. They also wait after a turn that can be sent again and
+failed as `unreachable`, `not-signed-in`, `usage-limit` or `harness-missing`,
+since the next message would meet the same trouble. The message sent again goes
+before them, and they follow as its turn and theirs end. The person can instead
+send another message, which goes last and lets them all go, or take them back.
+[Waits](#the-harness) and results of assignments come after them. After any
+other failure the next message goes at once, and its turn is then the newest.
+So does what waits behind a failed turn that has no `retry`, such as an
+assignment's own.
 
 A message that would change the thread's mode, Model, or effort while it
 works is refused with `working`: a turn runs in what it began with, and one

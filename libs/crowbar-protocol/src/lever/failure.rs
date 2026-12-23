@@ -39,6 +39,18 @@ impl TurnFailure {
         })
     }
 
+    /// Whether the next message would meet the same trouble. Lever then keeps
+    /// the messages queued behind the turn until the person goes on.
+    pub fn stops_queue(&self) -> bool {
+        matches!(
+            self.cause,
+            FailureCause::Unreachable
+                | FailureCause::NotSignedIn
+                | FailureCause::UsageLimit
+                | FailureCause::HarnessMissing
+        )
+    }
+
     /// The instance to sign in to, when that is what the turn waits for.
     pub fn sign_in(&self) -> Option<&str> {
         self.instance.as_deref().filter(|_| self.offers_sign_in)
@@ -53,6 +65,17 @@ pub struct RetryOffer {
     /// Absent when the turn ran nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ask: Option<String>,
+    /// The message had Shares, which are never sent again.
+    #[serde(default, skip_serializing_if = "super::serde_helpers::is_false")]
+    pub leaves_out_shares: bool,
+}
+
+impl RetryOffer {
+    /// What the person should know the message sent again will lack.
+    pub fn leaves_out(&self) -> Option<&'static str> {
+        self.leaves_out_shares
+            .then_some("Retry leaves out what you shared with this message.")
+    }
 }
 
 /// Asks for a turn's message to be sent again, in place of a `send`

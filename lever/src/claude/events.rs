@@ -701,6 +701,9 @@ impl ClaudeHarness {
         let Some(ev_type) = ev.get("type").and_then(Value::as_str) else {
             return;
         };
+        if parent_id.is_none() && ev_type.starts_with("content_block") {
+            self.api_failure.heard_from_model();
+        }
         match ev_type {
             "message_start" => {
                 if let Some(pid) = parent_id {
@@ -792,9 +795,12 @@ impl ClaudeHarness {
         if parent_id.is_none() && self.active_turn.is_none() {
             return;
         }
-        if parent_id.is_none() && value["is_api_error_message"] == true {
-            self.api_failure.reported(value);
-            return;
+        if parent_id.is_none() {
+            if value["is_api_error_message"] == true {
+                self.api_failure.reported(value);
+                return;
+            }
+            self.api_failure.heard_from_model();
         }
         if let Some(pid) = parent_id
             && !self.launcher_to_task.contains_key(pid)
@@ -1432,10 +1438,8 @@ impl ClaudeHarness {
                     .unwrap_or("Claude Code did not finish the turn.")
                     .to_string()
             };
-            {
-                let message = self.redact_for_thread(Some(&thread_id), &raw_msg);
-                TurnOutcome::Failed(self.api_failure.end(value, message))
-            }
+            let message = self.redact_for_thread(Some(&thread_id), &raw_msg);
+            TurnOutcome::Failed(self.api_failure.end(value, message))
         } else {
             TurnOutcome::Done
         };

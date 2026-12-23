@@ -6,11 +6,13 @@ use crowbar_protocol::lever::FailureCause;
 use serde_json::Value;
 
 const TRIES_BEFORE_GIVING_UP: u64 = 5;
+const RESUMED_TOO_LATE: &str = "Lever ended this turn after Claude Code tried too many times to reach its Model.";
 
 #[derive(Default)]
 pub(super) struct ApiFailure {
     cause: Option<FailureCause>,
     gave_up: Option<Failure>,
+    ended_turn: bool,
 }
 
 impl ApiFailure {
@@ -29,7 +31,13 @@ impl ApiFailure {
             )),
             _ => None,
         };
+        self.ended_turn |= self.gave_up.is_some();
         self.gave_up.is_some()
+    }
+
+    pub(super) fn heard_from_model(&mut self) {
+        self.cause = None;
+        self.gave_up = None;
     }
 
     pub(super) fn reported(&mut self, message: &Value) {
@@ -38,9 +46,13 @@ impl ApiFailure {
 
     pub(super) fn end(&mut self, result: &Value, message: String) -> Failure {
         let reported = self.cause.take();
-        self.gave_up
-            .take()
-            .unwrap_or_else(|| Failure::new(message, reported.or_else(|| cause(result))))
+        if let Some(failure) = self.gave_up.take() {
+            return failure;
+        }
+        if self.ended_turn && result["subtype"] == "error_during_execution" {
+            return RESUMED_TOO_LATE.into();
+        }
+        Failure::new(message, reported.or_else(|| cause(result)))
     }
 }
 

@@ -987,7 +987,10 @@ fn execute_steps(ctx: &StubCtx<'_>, steps: &[Step], parent_tool_use_id: Option<&
                     guard = g;
                 }
             }
-            Step::Emit { message: raw } => message(raw),
+            Step::Emit { message: raw } => match raw {
+                Value::Array(all) => all.iter().for_each(message),
+                raw => message(raw),
+            },
             Step::EndWith { result } => lock.lock().unwrap().result = Some(result.clone()),
             Step::ExitMidTurn { code } => {
                 #[expect(clippy::disallowed_methods, reason = "test stub simulates immediate harness exit")]

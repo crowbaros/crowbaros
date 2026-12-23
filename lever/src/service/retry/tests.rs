@@ -1,6 +1,6 @@
 use super::*;
-use crate::store::{ActRecord, SteerRecord};
-use crowbar_protocol::lever::ActState;
+use crate::store::{ActRecord, RequestRecord, SteerRecord, SubagentRecord};
+use crowbar_protocol::lever::{ActState, ChangeSummary, RequestState, SubagentState};
 use proptest::prelude::*;
 
 fn turn(state: TurnState, answer: &str, titles: &[String], steers: usize) -> TurnRecord {
@@ -61,27 +61,106 @@ fn turn(state: TurnState, answer: &str, titles: &[String], steers: usize) -> Tur
     }
 }
 
-proptest! {
-    #[test]
-    fn retry_asks_first_exactly_when_the_turn_did_something_or_may_have(
-        interrupted in any::<bool>(),
-        answer in "[ \n]{0,3}|[a-z ]{1,20}",
-        titles in prop::collection::vec(any::<String>(), 0..4),
-        steers in 0..3usize,
-        incomplete in any::<bool>(),
-    ) {
+fn request(state: RequestState) -> RequestRecord {
+    RequestRecord {
+        id: "r-1".into(),
+        act: None,
+        subagent: None,
+        kind: "other".into(),
+        title: "Move to a project".into(),
+        detail: None,
+        path: None,
+        answers: Vec::new(),
+        questions: Vec::new(),
+        secret: None,
+        state,
+        answer: None,
+    }
+}
+
+fn subagent(title: &str) -> SubagentRecord {
+    SubagentRecord {
+        id: "sub-1".into(),
+        title: title.into(),
+        state: SubagentState::Done,
+        error: None,
+        started: 1,
+        ended: Some(2),
+        at: None,
+        seq: None,
+        messages: Vec::new(),
+        acts: Vec::new(),
+    }
+}
+
+fn task(title: &str) -> crowbar_protocol::lever::TaskSummary {
+    serde_json::from_value(serde_json::json!({
+        "id":"task-1","group":"g-1","purpose":title,"turn":1,"position":0,"state":"done",
+        "instance":"work","model":"m","started":1
+    }))
+    .unwrap()
+}
+
+fn seldom<T: std::fmt::Debug + Default + Clone + 'static>(
+    part: impl Strategy<Value = T> + 'static,
+) -> impl Strategy<Value = T> {
+    prop_oneof![6 => Just(T::default()), 1 => part]
+}
+
+prop_compose! {
+    fn ended_turn()(
+        interrupted in seldom(any::<bool>()),
+        answer in seldom("[ \n]{0,3}|[a-z ]{1,20}"),
+        titles in seldom(prop::collection::vec(any::<String>(), 1..4)),
+        steers in seldom(1..3usize),
+        incomplete in seldom(any::<bool>()),
+        requests in seldom(prop::collection::vec(
+            prop::sample::select(vec!["waiting", "withdrawn", "answered", "a-later-state"]),
+            1..3,
+        )),
+        changes in seldom(prop::option::of((0..3u32, any::<bool>()))),
+        helper in seldom(any::<bool>()),
+        assigned in seldom(any::<bool>()),
+    ) -> TurnRecord {
         let state = if interrupted { TurnState::Interrupted } else { TurnState::Failed };
         let mut ended = turn(state, &answer, &titles, steers);
         ended.incomplete = incomplete;
-        let asked = ask_first(&ended);
-        let did_something = !titles.is_empty() || !answer.trim().is_empty() || steers > 0;
-        prop_assert_eq!(asked.is_some(), interrupted || incomplete || did_something);
+        ended.requests = requests.into_iter().map(|state| request(RequestState::from(state))).collect();
+        ended.changes = changes.map(|(files, incomplete)| ChangeSummary { files, incomplete });
+        ended.subagents.extend(helper.then(|| subagent("Search")));
+        ended.tasks.extend(assigned.then(|| task("Check it")));
+        ended
+    }
+}
+
+proptest! {
+    #[test]
+    fn retry_goes_without_a_question_exactly_when_the_record_shows_that_nothing_ran(ended in ended_turn()) {
+        let nothing_ran = ended.state == TurnState::Failed
+            && !ended.incomplete
+            && ended.acts.is_empty()
+            && ended.subagents.is_empty()
+            && ended.tasks.is_empty()
+            && ended.steered.is_empty()
+            && ended.answer.trim().is_empty()
+            && ended
+                .requests
+                .iter()
+                .all(|request| matches!(request.state, RequestState::Waiting | RequestState::Withdrawn));
+        let changes = ended.changes.unwrap_or(ChangeSummary { files: 0, incomplete: false });
+        let unchanged = changes.files == 0 && !changes.incomplete;
+        let asked = ask_first(&ended, false);
+        prop_assert_eq!(asked.is_none(), nothing_ran && unchanged);
+        prop_assert_eq!(ask_first(&ended, true).is_none(), nothing_ran, "a comparison under way is not in the record");
         if let Some(question) = asked {
             prop_assert_eq!(question.lines().count(), 1);
             prop_assert!(question.chars().count() <= 220, "{}", question);
-            prop_assert_eq!(incomplete, question.contains("Lever could not save"));
-            if let Some(first) = titles.first() {
-                prop_assert!(question.contains(&named(first)));
+            if let Some(first) = ended.acts.first() {
+                prop_assert!(question.contains(&named(&first.title)));
+                prop_assert_eq!(
+                    ended.incomplete || changes.incomplete,
+                    question.contains("missing from its record")
+                );
             }
         }
     }

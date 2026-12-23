@@ -58,6 +58,35 @@ fn claude_stops_trying_after_a_few_seconds_without_a_network() {
 }
 
 #[test]
+fn an_answer_after_claude_gave_up_forgets_the_network_as_the_cause() {
+    let answered_late = |last: Option<Value>, result: Value| {
+        let mut sent: Vec<Value> = (1..=5)
+            .map(|n| api_retry(n, Value::Null, "unknown")["message"].clone())
+            .collect();
+        sent.push(
+            json!({"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Back again"}]}}),
+        );
+        sent.extend(last);
+        ended(&json!([{"step":"end_with","result":result},{"step":"emit","message":sent}]))
+    };
+    let limit = json!({"error":"rate_limit","api_error_status":429,"api_error_type":"rate_limit_error"});
+    let [said, result] = api_error("API Error: Request rejected (429)", &limit);
+    let (end, turn) = answered_late(Some(said["message"].clone()), result["result"].clone());
+    assert_eq!(turn["answer"], "Back again", "{turn}");
+    assert_eq!(end["failure"]["cause"], "usage-limit", "{end}");
+    assert_eq!(end["message"], "API Error: Request rejected (429)");
+
+    let cut = json!({"subtype":"error_during_execution","is_error":true,"errors":["[ede_diagnostic] aborted"]});
+    let (end, _) = answered_late(None, cut);
+    assert_eq!(end["event"], "failed", "{end}");
+    assert!(end.get("failure").is_none(), "{end}");
+    assert_eq!(
+        end["message"],
+        "Lever ended this turn after Claude Code tried too many times to reach its Model."
+    );
+}
+
+#[test]
 fn what_claude_code_reports_becomes_the_cause_and_is_never_taken_for_the_reply() {
     for (text, fields, cause) in [
         (

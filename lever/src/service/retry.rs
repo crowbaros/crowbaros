@@ -6,10 +6,13 @@ use super::wire::{Broadcast, RequestOutcome, error_outcome};
 use crate::log::Log;
 use crate::store::{ThreadRecord, TurnRecord};
 use crowbar_protocol::lever::{
-    ErrorCode, Event as WireEvent, FailureCause, RetryOffer, SendRetry, TurnFailure, TurnOrigin, TurnState,
+    ErrorCode, Event as WireEvent, FailureCause, RequestState, RetryOffer, SendRetry, TurnFailure, TurnOrigin,
+    TurnState,
 };
 
 const NAMED_CHARS: usize = 60;
+const STILL_CHECKING: &str =
+    "Lever is still checking which files this turn changed, so some of its work may have run. Retry may repeat it.";
 
 impl Service {
     pub(super) fn note_failure(&mut self, thread: &str, turn: u64, cause: FailureCause, log: &mut Log) {
@@ -37,7 +40,7 @@ impl Service {
         let retry = recorded
             .as_ref()
             .filter(|_| self.newest_turn(thread, turn))
-            .and_then(retry_offer);
+            .and_then(|record| self.offered_retry(record));
         let failure = recorded.and_then(|mut record| record.turns.pop()?.failure);
         let thread_id = thread.to_string();
         let thread = thread_id.clone();
@@ -62,6 +65,24 @@ impl Service {
         }
     }
 
+    pub(super) fn queue_waits_for_retry(&self, thread: &str) -> bool {
+        let record = self.recorded();
+        let newest = record.latest_turn(thread).ok().flatten().map(|(turn, ..)| turn);
+        newest
+            .and_then(|turn| record.thread_turns(thread, turn, turn).ok().flatten())
+            .is_some_and(|record| {
+                let stopped = |turn: &TurnRecord| {
+                    turn.state == TurnState::Failed && turn.failure.as_ref().is_some_and(TurnFailure::stops_queue)
+                };
+                record.turns.last().is_some_and(stopped) && self.offered_retry(&record).is_some()
+            })
+    }
+
+    pub(super) fn offered_retry(&self, thread: &ThreadRecord) -> Option<RetryOffer> {
+        let turn = thread.turns.last()?;
+        retry_offer(thread, self.turns.comparing_turn(&thread.id, turn.turn))
+    }
+
     fn newest_turn(&self, thread: &str, turn: u64) -> bool {
         matches!(self.recorded().latest_turn(thread), Ok(Some((latest, ..))) if latest == turn)
     }
@@ -81,16 +102,24 @@ impl Service {
             }
             Err(err) => return Err(error_outcome(ErrorCode::StorageError, &err)),
         };
-        let offer = retry_offer(&record).filter(|_| self.newest_turn(thread, retry.turn));
-        match offer {
-            Some(RetryOffer { ask: Some(ask) }) if !retry.repeat => Err(error_outcome(ErrorCode::MayRepeat, &ask)),
-            Some(_) if let Some(turn) = record.turns.pop() => Ok(turn),
-            _ => refused("This message was already sent again, or the thread has moved on."),
+        if !self.newest_turn(thread, retry.turn) {
+            return refused("The thread has gone on since this message. Retry is for its newest message.");
+        }
+        let Some((offer, turn)) = self.offered_retry(&record).zip(record.turns.pop()) else {
+            return refused("The thread's newest message cannot be sent again.");
+        };
+        let checking = self
+            .turns
+            .comparing_turn(thread, retry.turn)
+            .then(|| STILL_CHECKING.into());
+        match offer.ask.or(checking) {
+            Some(ask) if !retry.repeat => Err(error_outcome(ErrorCode::MayRepeat, &ask)),
+            _ => Ok(turn),
         }
     }
 }
 
-pub(super) fn retry_offer(thread: &ThreadRecord) -> Option<RetryOffer> {
+fn retry_offer(thread: &ThreadRecord, comparing: bool) -> Option<RetryOffer> {
     let turn = thread.turns.last()?;
     let ended = matches!(turn.state, TurnState::Failed | TurnState::Interrupted);
     let personal = matches!(turn.origin, None | Some(TurnOrigin::Launch));
@@ -100,24 +129,61 @@ pub(super) fn retry_offer(thread: &ThreadRecord) -> Option<RetryOffer> {
         .fork
         .as_ref()
         .is_some_and(|fork| turn.turn <= fork.inherited_turns());
-    (ended && personal && sent && !assigned && !inherited).then(|| RetryOffer { ask: ask_first(turn) })
+    (ended && personal && sent && !assigned && !inherited).then(|| RetryOffer {
+        ask: ask_first(turn, comparing),
+        leaves_out_shares: !turn.shares.is_empty(),
+    })
 }
 
-fn ask_first(turn: &TurnRecord) -> Option<String> {
-    let mut ran = turn
-        .acts
+fn ask_first(turn: &TurnRecord, comparing: bool) -> Option<String> {
+    let TurnRecord {
+        acts,
+        subagents,
+        tasks,
+        requests,
+        changes,
+        answer,
+        steered,
+        incomplete,
+        state,
+        turn: _,
+        message: _,
+        context: _,
+        shares: _,
+        images: _,
+        documents: _,
+        delegate: _,
+        videos: _,
+        error: _,
+        failure: _,
+        mode: _,
+        origin: _,
+        started: _,
+        ended: _,
+        thoughts: _,
+        compactions: _,
+        share_requests: _,
+        notes: _,
+        queued: _,
+    } = turn;
+    let mut ran = acts
         .iter()
         .map(|act| act.title.as_str())
-        .chain(turn.subagents.iter().map(|subagent| subagent.title.as_str()))
-        .chain(turn.tasks.iter().map(|task| task.kind.label()));
+        .chain(subagents.iter().map(|subagent| subagent.title.as_str()))
+        .chain(tasks.iter().map(|task| task.kind.label()));
+    let answered = requests
+        .iter()
+        .find(|request| !matches!(request.state, RequestState::Waiting | RequestState::Withdrawn));
+    let compared = changes.as_ref().filter(|_| !comparing);
+    let incomplete = *incomplete || compared.is_some_and(|changes| changes.incomplete);
     let mut question = if let Some(first) = ran.next() {
         let more = match ran.count() {
             0 => String::new(),
             1 => " and 1 more act".into(),
             n => format!(" and {n} more acts"),
         };
-        let missing = if turn.incomplete {
-            ", and maybe others that Lever could not save"
+        let missing = if incomplete {
+            ", and maybe others missing from its record"
         } else {
             ""
         };
@@ -125,18 +191,25 @@ fn ask_first(turn: &TurnRecord) -> Option<String> {
             "This turn ran “{}”{more}{missing}. Retry may repeat that work.",
             named(first)
         )
-    } else if turn.incomplete {
-        "Lever could not save all of this turn, so some of its work may have run. Retry may repeat it.".into()
-    } else if !turn.answer.trim().is_empty() {
+    } else if let Some(request) = answered {
+        format!(
+            "You answered “{}” in this turn, so some of its work may have run. Retry may repeat it.",
+            named(&request.title)
+        )
+    } else if compared.is_some_and(|changes| changes.files > 0) {
+        "Files changed during this turn, so some of its work may have run. Retry may repeat it.".into()
+    } else if incomplete {
+        "The record of this turn may be incomplete, so some of its work may have run. Retry may repeat it.".into()
+    } else if !answer.trim().is_empty() {
         "This turn had begun its reply. Retry starts it over.".into()
-    } else if turn.state == TurnState::Interrupted {
+    } else if *state == TurnState::Interrupted {
         "This turn was cut off, so some of its work may have run. Retry may repeat it.".into()
-    } else if !turn.steered.is_empty() {
+    } else if !steered.is_empty() {
         "This turn had taken your later messages.".into()
     } else {
         return None;
     };
-    if !turn.steered.is_empty() {
+    if !steered.is_empty() {
         question.push_str(" Only its first message is sent again.");
     }
     Some(question)

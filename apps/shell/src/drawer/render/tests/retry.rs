@@ -278,7 +278,7 @@ fn a_turn_refused_for_want_of_a_sign_in_offers_that_instance_even_after_a_move(c
     drawer.type_draft("Keep this");
     assert!(drawer.shows("Not answered. Claude Code needs you to sign in."));
     assert!(drawer.offers("Retry"));
-    drawer.click("sign-in:claude");
+    drawer.click("sign-in:1:claude");
     drawer
         .model
         .read_with(drawer.win, |m, _| assert!(m.agent.state().sign_in_launched()));
@@ -341,4 +341,96 @@ fn a_harness_that_is_not_installed_does_not_hide_the_one_to_sign_in_to(cx: &mut 
     ]));
     assert!(!drawer.shows("No harness is signed in"));
     assert!(!drawer.offers("Sign in to Codex"));
+}
+
+#[gpui::test]
+fn work_heard_of_only_when_retry_is_pressed_still_asks_first(cx: &mut TestAppContext) {
+    let mut drawer = Drawer::open(cx, 440.);
+    drawer.turn(&failed(1, cause("unreachable"), json!({})));
+    drawer.click("retry:1");
+    assert_eq!(drawer.retries().len(), 1);
+    drawer.hear(&json!({"reply":"error","code":"may-repeat","message":RAN}));
+    assert!(drawer.shows(RAN), "{:?}", drawer.labels());
+    drawer.click("confirm-retry:1");
+    let retry = SendRetry { turn: 1, repeat: true };
+    assert_eq!(drawer.retries(), [("parent".to_owned(), retry)]);
+}
+
+#[gpui::test]
+fn retry_waits_for_the_failed_turns_own_helper(cx: &mut TestAppContext) {
+    let mut drawer = Drawer::open(cx, 440.);
+    let mut turn = failed(1, cause("unreachable"), json!({"ask":RAN}));
+    turn["subagents"] = json!([{"id":"sub-1","title":"Search","state":"working","started":1}]);
+    drawer.hear(&json!({"reply":"resumed","thread":"parent","instance":"work","working":true,"turns":[turn]}));
+    assert!(!drawer.offers("Retry"));
+    for repeat in [false, true] {
+        let press = crate::agent::ThreadAction::RetryTurn { turn: 1, repeat };
+        drawer.model.update(drawer.win, |m, _| {
+            let _ = m.agent.handle_intent(AgentIntent::Action(press));
+        });
+    }
+    assert!(drawer.retries().is_empty());
+    turn["subagents"][0]["state"] = json!("interrupted");
+    drawer.turn(&turn);
+    assert!(drawer.offers("Retry"));
+}
+
+#[gpui::test]
+fn shares_left_out_and_messages_that_wait_are_told(cx: &mut TestAppContext) {
+    let mut drawer = Drawer::open(cx, 360.);
+    let mut turn = failed(1, cause("unreachable"), json!({"leaves_out_shares":true}));
+    turn["queued"] = json!([{"queued":"q-1","text":"Then list it","state":"queued"}]);
+    drawer.turn(&turn);
+    let held = "Waiting, because the last turn did not finish. Retry it or send another message.";
+    assert!(drawer.shows("Retry leaves out what you shared with this message."));
+    assert!(drawer.shows(held), "{:?}", drawer.labels());
+    turn["failure"] = cause("model-unavailable");
+    turn["retry"] = json!({});
+    drawer.turn(&turn);
+    assert!(!drawer.shows(held));
+    assert!(drawer.shows("Queued for a later turn"));
+    assert!(!drawer.shows("Retry leaves out what you shared with this message."));
+    turn["state"] = json!("interrupted");
+    turn["retry"] = Value::Null;
+    drawer.turn(&turn);
+    assert!(drawer.shows("Waiting, because the last turn did not finish. Send another message to go on."));
+}
+
+#[gpui::test]
+fn two_turns_that_need_the_same_sign_in_have_a_control_each(cx: &mut TestAppContext) {
+    let mut drawer = Drawer::open(cx, 440.);
+    drawer.hear(&instances(&[("work", "codex", "Codex", "signed-in")]));
+    let mut turns = [1, 2].map(|turn| failed(turn, cause("not-signed-in"), Value::Null));
+    for turn in &mut turns {
+        turn["failure"]["offers_sign_in"] = json!(true);
+    }
+    drawer.hear(&json!({"reply":"resumed","thread":"parent","instance":"work","turns":turns}));
+    for turn in [1, 2] {
+        drawer.click(&format!("sign-in:{turn}:work"));
+    }
+    let shown = drawer.labels();
+    assert_eq!(shown.iter().filter(|label| *label == "Sign in").count(), 2, "{shown:?}");
+}
+
+#[gpui::test]
+fn a_long_harness_name_never_pushes_sign_in_out_of_a_narrow_drawer(cx: &mut TestAppContext) {
+    let mut drawer = Drawer::open(cx, 360.);
+    let name = "Codex for the garden and the greenhouse";
+    drawer.hear(&instances(&[
+        ("work", "claude-code", "Claude Code at the workshop", "not-installed"),
+        ("codex", "codex", name, "not-signed-in"),
+    ]));
+    drawer.model.update(drawer.win, |m, _| {
+        let _ = m
+            .agent
+            .handle_intent(AgentIntent::Action(crate::agent::ThreadAction::New));
+    });
+    drawer.win.run_until_parked();
+    assert!(drawer.offers(&format!("Sign in to {name}")), "{:?}", drawer.labels());
+    let bounds = drawer.view.read_with(drawer.win, |v, _| {
+        let frame = v.frame.borrow();
+        frame.controls.iter().find(|(id, ..)| id == "sign-in").unwrap().1
+    });
+    assert!(bounds.right() <= px(344.), "{bounds:?}");
+    assert!(bounds.size.width >= px(60.), "{bounds:?}");
 }

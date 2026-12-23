@@ -1818,13 +1818,15 @@ pub(super) fn scene(name: &str) -> Scene {
             events: with(subagents_thread()),
             then: vec![action(ThreadAction::Subagent("sub-1".into()))],
         },
-        "failed" | "failed-ask" | "failed-sign-in" => Scene {
+        "failed" | "failed-ask" | "failed-queued" | "failed-sign-in" => Scene {
             events: {
                 let mut thread = trouble_thread();
                 thread.turns.truncate(1);
                 thread.working = false;
                 if name == "failed-sign-in" {
                     needs_sign_in(&mut thread.turns[0]);
+                } else if name == "failed-queued" {
+                    holds_messages(&mut thread.turns[0]);
                 }
                 with(thread)
             },

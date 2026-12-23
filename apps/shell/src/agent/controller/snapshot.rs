@@ -118,6 +118,15 @@ impl AgentRenderSnapshot {
         })
     }
 
+    pub(crate) fn can_retry(&self, turn: u64) -> bool {
+        self.state.retry_offer(turn).is_some()
+            && !self.state.working()
+            && self.send_blocker().is_none()
+            && !self.confirm_promotion
+            && self.pending_question.is_none()
+            && self.pending_ask.is_none()
+    }
+
     pub(crate) fn send_blocker(&self) -> Option<&'static str> {
         let state = &self.state;
         if !state.configured() || !state.connected() {

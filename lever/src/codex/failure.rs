@@ -7,6 +7,7 @@ use serde_json::Value;
 
 const WAITING_FOR_NETWORK: &str = "Reconnecting... waiting for network";
 const LOST_STREAM: &str = "stream disconnected before completion: Transport error: network error";
+const RESUMED_TOO_LATE: &str = "Lever ended this turn after Codex waited too long for the network.";
 const UNEXPLAINED: &str = "Codex could not complete the turn. Check sign-in, usage limits and connectivity.";
 
 const NOTICES_BEFORE_GIVING_UP: u8 = 2;
@@ -15,6 +16,7 @@ const NOTICES_BEFORE_GIVING_UP: u8 = 2;
 pub(super) struct Offline {
     notices: u8,
     gave_up: bool,
+    ended_turn: bool,
 }
 
 impl Offline {
@@ -24,22 +26,55 @@ impl Offline {
         }
         self.notices += 1;
         self.gave_up = self.notices >= NOTICES_BEFORE_GIVING_UP;
+        self.ended_turn |= self.gave_up;
         self.gave_up
     }
 
-    pub(super) fn heard_from_model(&mut self) {
-        self.notices = 0;
+    pub(super) fn heard(&mut self, method: &str, params: &Value) {
+        if from_model(method, params) {
+            self.notices = 0;
+            self.gave_up = false;
+        }
     }
 
     pub(super) fn interrupted(&self, stopping: bool) -> TurnOutcome {
-        if self.gave_up && !stopping {
+        if stopping || !self.ended_turn {
+            TurnOutcome::Stopped
+        } else if self.gave_up {
             TurnOutcome::Failed(Failure::new(
                 "Codex could not reach its Model and was still waiting for the network.",
                 Some(FailureCause::Unreachable),
             ))
         } else {
-            TurnOutcome::Stopped
+            TurnOutcome::Failed(RESUMED_TOO_LATE.into())
         }
+    }
+}
+
+fn from_model(method: &str, params: &Value) -> bool {
+    match method {
+        "item/agentMessage/delta"
+        | "item/plan/delta"
+        | "item/reasoning/summaryTextDelta"
+        | "item/reasoning/textDelta" => params["delta"].as_str().is_some_and(|delta| !delta.is_empty()),
+        "turn/plan/updated" => true,
+        "item/started" => matches!(
+            params["item"]["type"].as_str(),
+            Some(
+                "agentMessage"
+                    | "plan"
+                    | "reasoning"
+                    | "commandExecution"
+                    | "fileChange"
+                    | "mcpToolCall"
+                    | "dynamicToolCall"
+                    | "collabAgentToolCall"
+                    | "webSearch"
+                    | "imageView"
+                    | "imageGeneration"
+            )
+        ),
+        _ => false,
     }
 }
 

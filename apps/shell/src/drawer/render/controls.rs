@@ -704,8 +704,8 @@ impl AgentSurface {
             .hover(move |s| s.bg(rgb(style::hover_fill(p))).text_color(rgb(p.text)))
             .text_size(p.interface.px(style::SMALL))
             .text_color(rgb(p.muted))
-            .child(icon(glyph, p.muted, 12.))
-            .child(label)
+            .child(div().flex_none().child(icon(glyph, p.muted, 12.)))
+            .child(div().min_w_0().text_ellipsis().child(label))
             .child(tracked(&self.frame, id.into(), false))
             .map(|button| {
                 activate_button(

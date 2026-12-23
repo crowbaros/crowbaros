@@ -510,6 +510,7 @@ pub(super) fn trouble_thread() -> ResumedThread {
     });
     first.retry = Some(RetryOffer {
         ask: Some("This turn ran “sv status backup”. Retry may repeat that work.".into()),
+        leaves_out_shares: false,
     });
     first.acts = vec![act(
         "a1",
@@ -1137,6 +1138,22 @@ pub(super) fn on(mut thread: ThreadSummary, instance: &str, harness: &str, model
     thread.harness_name = Some(harness.into());
     thread.model = Some(model.into());
     thread
+}
+
+pub(super) fn holds_messages(turn: &mut Turn) {
+    turn.acts.clear();
+    turn.retry = Some(RetryOffer {
+        ask: None,
+        leaves_out_shares: true,
+    });
+    turn.queued = vec![Queued {
+        id: "q1".into(),
+        text: "Then tell me how much room the backups take.".into(),
+        state: "queued".into(),
+        images: Vec::new(),
+        documents: Vec::new(),
+        delegate: None,
+    }];
 }
 
 pub(super) fn needs_sign_in(turn: &mut Turn) {

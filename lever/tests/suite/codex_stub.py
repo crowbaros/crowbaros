@@ -786,6 +786,16 @@ for line in sys.stdin:
             emit("error", turnId=str(turn), error=waiting, willRetry=True)
             if text == "network returns":
                 done("")
+        elif text in ("noisy command", "late answer"):
+            waiting = {"message": "Reconnecting... waiting for network", "additionalDetails": None,
+                       "codexErrorInfo": {"responseStreamDisconnected": {"httpStatusCode": None}}, "misalignment": None}
+            emit("item/started", turnId=str(turn), item={"type": "commandExecution", "id": "server", "command": "serve"})
+            for line in range(2):
+                emit("item/commandExecution/outputDelta", turnId=str(turn), itemId="server", delta=f"tick {line}\n")
+                emit("error", turnId=str(turn), error=waiting, willRetry=True)
+            emit("item/commandExecution/outputDelta", turnId=str(turn), itemId="server", delta="tick\n")
+            if text == "late answer":
+                emit("item/agentMessage/delta", turnId=str(turn), itemId="a", delta="Here again")
         elif text == "refused by the Model":
             emit("turn/completed", turn={"id": str(turn), "status": "failed", "error": json.loads((home / "turn-error").read_text())})
         elif text == "broken":

@@ -410,6 +410,16 @@ impl Store {
         Ok(())
     }
 
+    pub(crate) fn mark_turn_incomplete(&self, thread_id: &str, turn_number: u64) -> Result<(), String> {
+        self.conn
+            .execute(
+                "UPDATE turns SET incomplete = 1 WHERE thread_id = ?1 AND turn_number = ?2",
+                params![thread_id, turn_number as i64],
+            )
+            .map_err(|e| format!("could not mark the turn's record incomplete: {e}"))?;
+        Ok(())
+    }
+
     pub fn set_turn_images(&self, thread_id: &str, turn_number: u64, images: &str) -> Result<(), String> {
         self.conn
             .execute(
@@ -506,30 +516,17 @@ impl Store {
         error: Option<&str>,
         now: i64,
     ) -> Result<(), String> {
-        self.end_turn(thread_id, turn_number, state, error, false, now)
-    }
-
-    pub(crate) fn end_turn(
-        &self,
-        thread_id: &str,
-        turn_number: u64,
-        state: &TurnState,
-        error: Option<&str>,
-        incomplete: bool,
-        now: i64,
-    ) -> Result<(), String> {
         let safe_error = error.map(|e| super::strip_base64_png_payloads(e).into_owned());
         self.conn
             .execute(
-                "UPDATE turns SET state = ?1, error = ?2, ended_at = ?3, incomplete = ?6 \
+                "UPDATE turns SET state = ?1, error = ?2, ended_at = ?3 \
                  WHERE thread_id = ?4 AND turn_number = ?5",
                 params![
                     state.as_str(),
                     safe_error.as_deref(),
                     now,
                     thread_id,
-                    turn_number as i64,
-                    incomplete
+                    turn_number as i64
                 ],
             )
             .map_err(|e| format!("could not finish turn: {e}"))?;

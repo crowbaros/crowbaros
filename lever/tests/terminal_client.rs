@@ -1031,7 +1031,12 @@ fn a_message_without_an_answer_says_why_and_retry_sends_it_again() {
         assert!(failed.err.contains(&line), "{line}: {failed:?}");
     }
     let resumed = lab.run(&["--resume", &thread], "");
-    assert!(resumed.err.contains("Send it again with /retry."), "{resumed:?}");
+    assert!(
+        resumed
+            .err
+            .contains(&format!("Send it again with `crowbar-agent retry {thread}`.")),
+        "{resumed:?}"
+    );
     let again = lab.run(&["retry", &thread], "");
     assert_eq!((again.status, again.out.as_str()), (0, "Found it.\n"), "{again:?}");
     let twice = lab.run(&["retry", &thread], "");
@@ -1092,17 +1097,73 @@ fn retry_names_what_ran_and_repeats_it_only_after_a_yes() {
 }
 
 #[test]
-fn a_line_at_a_time_takes_retry_only_while_a_message_is_unanswered() {
+fn a_line_at_a_time_always_takes_retry_as_the_command() {
     let lab = unanswered_then(
         &json!({"steps":[],"error":{"code":-32603,"message":"It broke"}}),
         "Found it.",
     );
-    let talk = lab.run(&[], "Find the backup\n/retry\n/retry\n");
-    assert!(talk.err.contains("Send it again with /retry."), "{talk:?}");
-    let record = lab.run(&["--resume", &only_thread(&lab)], "");
+    let talk = lab.run(&[], "/retry\nFind the backup\n/retry\n/retry\n");
+    let thread = only_thread(&lab);
+    assert!(
+        talk.err
+            .contains(&format!("Send it again with `crowbar-agent retry {thread}`.")),
+        "{talk:?}"
+    );
+    assert_eq!(
+        talk.err.matches("There is no unanswered message").count(),
+        2,
+        "{talk:?}"
+    );
+    let record = lab.run(&["--resume", &thread], "");
     let sent = |text: &str| record.out.matches(text).count() + record.err.matches(text).count();
     assert_eq!(sent("Find the backup"), 2, "{record:?}");
-    assert_eq!(sent("> /retry"), 1, "the second is an ordinary message: {record:?}");
+    assert_eq!(sent("/retry"), 0, "{record:?}");
+}
+
+#[test]
+fn a_person_at_a_terminal_is_told_the_short_command() {
+    let lab = unanswered_then(
+        &json!({"steps":[],"error":{"code":-32603,"message":"It broke"}}),
+        "Found it.",
+    );
+    let failed = lab.run(&["Find the backup"], "");
+    assert_eq!(failed.status, 1, "{failed:?}");
+    let (mut keys, screen) = terminal();
+    let mut command = lab.agent(&["--resume", &only_thread(&lab)]);
+    command.stdin(screen);
+    let mut client = Running::start(command);
+    client.wait_for_err("Send it again with /retry.");
+    keys.write_all(b"/retry\n").unwrap();
+    client.wait_for_out("Found it.");
+    keys.write_all(&[4]).unwrap();
+    assert_eq!(client.ended(), 0);
+}
+
+#[test]
+fn a_message_that_waits_behind_a_dead_connection_says_why_and_follows_the_retried_one() {
+    let lab = Lab::with_script(json!({"turns":[
+        {"steps":[{"kind":"text","text":"Working. "},{"kind":"pause_ms","ms":800}],
+         "error":{"code":-32000,"message":"Authentication required"}},
+        {"steps":[{"kind":"text","text":"Found it."}]},
+        {"steps":[{"kind":"text","text":"Listed it."}]}
+    ]}));
+    let mut first = Running::start(lab.agent(&["Find the backup"]));
+    first.wait_for_out("Working.");
+    let thread = only_thread(&lab);
+    let mut second = Running::start(lab.agent(&["--resume", &thread, "Then list it"]));
+    first.wait_for_err("[waiting] Then list it");
+    first.wait_for_err("What waits behind it goes after that, or once you send another message.");
+    assert_eq!(first.ended(), 1);
+    second.wait_for_err("Your message still waits.");
+    second.wait_for_err("needs you to sign in. (Authentication required)");
+    second.wait_for_err(&format!("`crowbar-agent retry {thread}`"));
+    let read = lab.run(&["--resume", &thread], "");
+    assert!(read.err.contains("[waiting] Then list it"), "{read:?}");
+    assert!(read.err.contains("What waits behind it goes after that"), "{read:?}");
+    let again = lab.run(&["retry", &thread], "yes\n");
+    assert_eq!((again.status, again.out.as_str()), (0, "Found it.\n"), "{again:?}");
+    second.wait_for_out("Listed it.");
+    assert_eq!(second.ended(), 0);
 }
 
 #[test]

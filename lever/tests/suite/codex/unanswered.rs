@@ -53,6 +53,28 @@ fn codex_keeps_the_half_it_said_when_the_network_goes_and_goes_on_when_it_return
 }
 
 #[test]
+fn what_a_command_prints_is_not_the_model_answering_and_an_answer_after_the_end_clears_the_cause() {
+    let dir = TempDir::new();
+    let lever = start_with_instances(&dir.0, vec![]);
+    let mut peer = handshake(&lever.person);
+    let (thread, turn) = send(&mut peer, None, "noisy command");
+    let events = turn_events(&mut peer, &thread, turn);
+    let failed = events.last().unwrap();
+    assert_eq!(failed["failure"]["cause"], "unreachable", "{events:?}");
+    let ask = failed["retry"]["ask"].as_str().unwrap();
+    assert!(ask.contains("“serve”"), "{ask}");
+    let (thread, turn) = send(&mut peer, None, "late answer");
+    let events = turn_events(&mut peer, &thread, turn);
+    let failed = events.last().unwrap();
+    assert_eq!(failed["event"], "failed", "{events:?}");
+    assert!(failed.get("failure").is_none(), "{failed}");
+    assert_eq!(
+        failed["message"],
+        "Lever ended this turn after Codex waited too long for the network."
+    );
+}
+
+#[test]
 fn what_codex_reports_about_a_failed_turn_becomes_its_cause_and_its_words_are_kept() {
     let dir = TempDir::new();
     let lever = start_with_instances(&dir.0, vec![]);

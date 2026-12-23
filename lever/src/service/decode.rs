@@ -1423,18 +1423,21 @@ fn send_retry(value: &Value) -> Decoded<Option<SendRetry>> {
     let Ok(retry) = serde_json::from_value(raw.clone()) else {
         return refused("Name the turn whose message to send again.");
     };
-    let own = |name: &str| {
-        value
-            .get(name)
-            .is_some_and(|field| !matches!(field, Value::Null) && field.as_array().is_none_or(|list| !list.is_empty()))
+    let says_nothing = |field: &Value| match field {
+        Value::Null => true,
+        Value::String(text) => text.is_empty(),
+        Value::Array(list) => list.is_empty(),
+        _ => false,
     };
-    if value
-        .get("text")
-        .and_then(Value::as_str)
-        .is_some_and(|text| !text.is_empty())
-        || ["images", "documents", "delegate"].into_iter().any(own)
-    {
-        return refused("Send a message again without new text or attachments.");
+    let changed = value
+        .as_object()
+        .into_iter()
+        .flatten()
+        .find(|(name, field)| !matches!(name.as_str(), "op" | "thread" | "retry") && !says_nothing(field));
+    if let Some((name, _)) = changed {
+        return refused(&format!(
+            "Retry sends the message as it was, so it cannot carry `{name}`."
+        ));
     }
     Ok(Some(retry))
 }

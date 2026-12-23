@@ -2490,7 +2490,7 @@ impl Service {
             .record()
             .confirm_change_project(&thread, &target.project, ancestors)
             .unwrap_or_else(|error| {
-                store_failed(log, error.message());
+                self.record().lost_part(&thread, turn, error.message(), log);
                 false
             })
         {
@@ -2501,7 +2501,7 @@ impl Service {
             .and_then(|comparison| {
                 self.record()
                     .save_changes(&target, &comparison)
-                    .map_err(|err| store_failed(log, err.message()))
+                    .map_err(|err| self.record().lost_part(&thread, turn, err.message(), log))
                     .ok()
             });
         Some(changes_event(&thread, turn, summary))
@@ -2862,7 +2862,11 @@ impl Service {
             self.waits.drop_thread(thread_id);
         }
         self.end_turn_in_fulcrum(thread_id);
+        let goes_on = matches!(state, TurnState::Done | TurnState::Failed);
         broadcasts.extend(self.record().turn_ended(thread_id, turn, state, error, log));
+        if goes_on && self.recorded().has_queued(thread_id) && !self.queue_waits_for_retry(thread_id) {
+            self.turns.want_drain(thread_id.to_string());
+        }
         broadcasts.extend(self.show_settled_videos(thread_id));
         self.flush_retired_allowances();
         broadcasts
@@ -3353,13 +3357,9 @@ mod tests {
         service.turns.begin_working_turn("thread".into(), active);
         assert!(stopped(&service));
         service.turns.take_working_turn("thread");
-        service
-            .journal
-            .push_turn_ending("thread", 1, TurnState::Stopped, None, false);
+        service.journal.push_turn_ending("thread", 1, TurnState::Stopped, None);
         assert!(stopped(&service));
-        service
-            .journal
-            .push_turn_ending("thread", 1, TurnState::Done, None, false);
+        service.journal.push_turn_ending("thread", 1, TurnState::Done, None);
         assert!(!stopped(&service));
         db.execute("UPDATE subagents SET state='stopped'", []).unwrap();
         assert!(stopped(&service));

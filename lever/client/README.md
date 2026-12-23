@@ -404,9 +404,12 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   sign-in that Lever offers, it gives the `login` command for that instance. `crowbar-agent
   retry THREAD` then [sends the same message
   again](../README.md#sending-a-message-again). `--resume ID` shows the
-  command too. In the line-at-a-time mode, type `/retry`. If the turn did
-  something, the client names it and goes on only after you type `yes`. It also
-  suggests a message that continues instead.
+  command too. In the line-at-a-time mode, `/retry` is always this command and
+  is never sent as a message. If the turn did something, the client names it
+  and goes on only after you type `yes`. It also suggests a message that
+  continues instead. It says when Shares are left out. A message that waits
+  behind such a turn may [wait for you](../README.md#sending-a-message-again).
+  The client then says why, and what lets it go.
 - **A thread starts with its first message**, in the terminal's current working
   directory. `crowbar-agent` with no argument asks for a line, sends it, writes
   the answer, and asks again. Ctrl-D leaves, and stops nothing: a turn another

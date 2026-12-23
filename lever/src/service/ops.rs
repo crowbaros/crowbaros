@@ -12,7 +12,6 @@ use super::instances::{
 };
 use super::journal::UNSAVED_RETRY;
 use super::record_parts::{PART_BYTES, Part, TURNS_READ_AT_ONCE, can_change, slice_from};
-use super::retry::retry_offer;
 use super::shares::AttachedSharePayload;
 use super::thread_access::ThreadPermit;
 use super::turns::{
@@ -2399,7 +2398,7 @@ impl Service {
         };
         let mut snapshot = resumed_thread(&record, name, pending_move, part);
         if let Some(newest) = snapshot.turns.last_mut() {
-            newest.retry = retry_offer(&record);
+            newest.retry = self.offered_retry(&record);
         }
         snapshot.suggestion = self.current_suggestion(thread_id);
         Ok(Some(snapshot))
@@ -2863,7 +2862,9 @@ impl Service {
             model: parsed.requested_model,
             effort: parsed.requested_effort,
         };
-        if request.retry.is_some() && (busy || steer_pending || self.recorded().task_pending(tid)) {
+        if request.retry.is_some()
+            && (busy || steer_pending || self.turns.has_working_subagent(tid) || self.recorded().task_pending(tid))
+        {
             return Err(error_outcome(
                 ErrorCode::Working,
                 "Wait for this thread's work to finish, then try again.",

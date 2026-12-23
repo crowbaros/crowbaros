@@ -262,14 +262,6 @@ fn messages_waiting_behind_an_interrupted_turn_follow_the_retried_one_in_order()
     }
     drop(rig);
     let mut rig = Rig::reopen(&dir, &thread);
-    let waiting = |turns: &[Value]| -> Vec<String> {
-        let queued = turns.iter().filter_map(|turn| turn["queued"].as_array().cloned());
-        queued
-            .flatten()
-            .filter(|message| message["state"] == "queued")
-            .map(|message| message["text"].as_str().unwrap().to_owned())
-            .collect()
-    };
     let held = waiting(&rig.turns());
     assert!(!held.is_empty());
     let sent = rig.retry(DRAWER, 1, true);
@@ -391,8 +383,8 @@ fn browsing_reading_searching_and_drafting_wait_on_no_harness() {
 #[test]
 fn presses_that_wait_on_the_same_folder_check_still_send_the_message_once() {
     let dir = TempDir::new();
-    let folder = dir.0.join("Books");
-    std::fs::create_dir(&folder).unwrap();
+    let books = TempDir::new();
+    let folder = &books.0;
     let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
     let open = json!({"op":"open-project","path":folder});
     assert!(svc.handle_request(PERSON, true, false, &open, &mut log).reply.is_none());
@@ -411,7 +403,25 @@ fn presses_that_wait_on_the_same_folder_check_still_send_the_message_once() {
         log,
         thread,
     };
-    rig.fail(1, unreachable());
+    assert_eq!(rig.fail(1, unreachable())["retry"], json!({}));
+    assert_eq!(
+        rig.retry(DRAWER, 1, false)["code"],
+        "may-repeat",
+        "what the turn changed is not known yet"
+    );
+    let compared = |rig: &mut Rig| {
+        let effects = rig.svc.on_wake(&mut rig.log);
+        effects
+            .broadcasts
+            .iter()
+            .any(|sent| sent.message["event"] == "turn-changes")
+    };
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    while !compared(&mut rig) {
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(rig.turns()[0]["retry"], json!({}), "{}", rig.turns()[0]);
     let retry = json!({"op":"send","thread":rig.thread,"text":"","retry":{"turn":1}});
     for peer in [PERSON, DRAWER] {
         let outcome = rig
@@ -442,7 +452,7 @@ fn refuse_acts(dir: &TempDir) -> rusqlite::Connection {
 
 #[test]
 fn a_turn_lever_could_not_save_asks_before_it_repeats_even_after_a_restart() {
-    let missing = "Lever could not save all of this turn, so some of its work may have run. Retry may repeat it.";
+    let missing = "The record of this turn may be incomplete, so some of its work may have run. Retry may repeat it.";
     for (outcome, lost_end) in [
         (TurnOutcome::Done, false),
         (TurnOutcome::Failed(unreachable()), false),
@@ -521,4 +531,291 @@ fn only_a_program_that_cannot_be_executed_counts_as_missing() {
         assert_eq!(failed["failure"]["cause"], cause, "{failed}");
         assert_eq!(failed["retry"], json!({}));
     }
+}
+
+fn waiting(turns: &[Value]) -> Vec<String> {
+    let queued = turns.iter().filter_map(|turn| turn["queued"].as_array().cloned());
+    queued
+        .flatten()
+        .filter(|message| message["state"] == "queued")
+        .map(|message| message["text"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+fn queue_two(rig: &mut Rig) {
+    rig.handle.set_decline_steer(true);
+    for text in ["then list it", "then check it"] {
+        let send = json!({"op":"send","thread":rig.thread,"text":text});
+        rig.svc.handle_request(PERSON, true, false, &send, &mut rig.log);
+        rig.svc.on_harness_readable(&mut rig.log);
+    }
+    assert_eq!(waiting(&rig.turns()), ["then list it", "then check it"]);
+}
+
+fn messages(rig: &mut Rig) -> Vec<String> {
+    let turns = rig.turns();
+    turns
+        .iter()
+        .map(|turn| turn["message"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+fn what_waits_behind_a_dead_connection_lets_retry_go_first_and_follows_in_order() {
+    for cause in [
+        FailureCause::Unreachable,
+        FailureCause::NotSignedIn,
+        FailureCause::UsageLimit,
+        FailureCause::HarnessMissing,
+    ] {
+        let dir = TempDir::new();
+        let mut rig = Rig::new(&dir);
+        queue_two(&mut rig);
+        rig.fail(1, Failure::new("ECONNREFUSED", Some(cause.clone())));
+        rig.svc.on_wake(&mut rig.log);
+        assert_eq!(messages(&mut rig), ["Find the backup"], "{cause:?}");
+        let thread = rig.thread.clone();
+        drop(rig);
+        let mut rig = Rig::reopen(&dir, &thread);
+        rig.svc.on_wake(&mut rig.log);
+        assert_eq!(waiting(&rig.turns()), ["then list it", "then check it"], "{cause:?}");
+        assert_eq!(rig.retry(DRAWER, 1, false)["turn"], 2, "{cause:?}");
+        drive_init_and_session(&mut rig.svc, &rig.handle, &mut rig.log, &thread, "s-2", "full-access");
+        rig.fail(2, unreachable());
+        rig.svc.on_wake(&mut rig.log);
+        assert_eq!(messages(&mut rig).len(), 2, "they wait again after the same trouble");
+        assert_eq!(rig.retry(DRAWER, 2, false)["turn"], 3);
+        for turn in 3..=5 {
+            finish_turn(&mut rig.svc, &rig.handle, &mut rig.log, &thread, turn);
+        }
+        assert_eq!(
+            messages(&mut rig)[2..],
+            ["Find the backup", "then list it", "then check it"]
+        );
+    }
+}
+
+#[test]
+fn a_new_message_lets_the_waiting_ones_go_and_any_other_failure_never_holds_them() {
+    let dir = TempDir::new();
+    let mut rig = Rig::new(&dir);
+    queue_two(&mut rig);
+    rig.fail(1, unreachable());
+    let next = json!({"op":"send","thread":rig.thread,"text":"then stop"});
+    let queued = rig.svc.handle_request(PERSON, true, false, &next, &mut rig.log);
+    assert_eq!(queued.reply.unwrap()["reply"], "queued");
+    assert_eq!(messages(&mut rig), ["Find the backup", "then list it"]);
+
+    for failure in [
+        "It broke".into(),
+        Failure::new("No such Model", Some(FailureCause::ModelUnavailable)),
+    ] {
+        let dir = TempDir::new();
+        let mut rig = Rig::new(&dir);
+        queue_two(&mut rig);
+        rig.fail(1, failure);
+        assert_eq!(messages(&mut rig), ["Find the backup", "then list it"]);
+    }
+}
+
+#[test]
+fn a_message_the_harness_had_yet_to_take_waits_with_the_rest() {
+    let dir = TempDir::new();
+    let mut rig = Rig::new(&dir);
+    let send = json!({"op":"send","thread":rig.thread,"text":"then list it"});
+    let outcome = rig.svc.handle_request(PERSON, true, false, &send, &mut rig.log);
+    assert!(outcome.reply.is_none(), "{:?}", outcome.reply);
+    rig.fail(1, unreachable());
+    let steer = rig
+        .handle
+        .take_calls()
+        .into_iter()
+        .find_map(|call| match call {
+            RecordedCall::Steer { steer, .. } => Some(steer),
+            _ => None,
+        })
+        .unwrap();
+    rig.events([HarnessEvent::SteerAnswered {
+        steer,
+        taken: Err("The turn is over.".into()),
+    }]);
+    rig.svc.on_wake(&mut rig.log);
+    let turns = rig.turns();
+    assert_eq!(turns.len(), 1, "{turns:?}");
+    assert_eq!(waiting(&turns), ["then list it"]);
+}
+
+#[test]
+fn an_assignment_without_a_retry_never_holds_what_waits_behind_it() {
+    let dir = TempDir::new();
+    let mut rig = Rig::new(&dir);
+    let db = rusqlite::Connection::open(dir.0.join("lever.db")).unwrap();
+    db.execute("UPDATE turns SET origin='wait'", []).unwrap();
+    queue_two(&mut rig);
+    rig.fail(1, unreachable());
+    assert_eq!(messages(&mut rig).len(), 2);
+    let failed = rig.fail(2, unreachable());
+    assert_eq!(failed["retry"], json!({}));
+    rig.svc.on_wake(&mut rig.log);
+    assert_eq!(
+        waiting(&rig.turns()),
+        ["then check it"],
+        "the person's own turn holds them"
+    );
+}
+
+#[test]
+fn a_retry_carries_nothing_but_the_thread_and_the_turn() {
+    let dir = TempDir::new();
+    let mut rig = Rig::new(&dir);
+    rig.fail(1, unreachable());
+    let start = json!({"instance":null});
+    for (field, value) in [
+        ("text", json!("New words")),
+        ("images", json!([{"mime_type":"image/png","data_base64":"AA=="}])),
+        ("documents", json!([{"path":"/tmp/a","name":"a"}])),
+        ("delegate", json!({"name":"other"})),
+        ("shares", json!([{"kind":"clipboard"}])),
+        ("instance", json!("fake")),
+        ("model", json!("another")),
+        ("effort", json!("high")),
+        ("mode", json!("plan")),
+        ("cwd", json!("/tmp")),
+        ("project", json!("p-1")),
+        ("draft_key", json!("0123456789abcdef0123456789abcdef")),
+        ("expected_start", start),
+        ("a_later_field", json!(true)),
+    ] {
+        let mut request = json!({"op":"send","thread":rig.thread,"text":"","retry":{"turn":1,"repeat":true}});
+        request[field] = value;
+        let refused = rig.ask(PERSON, &request);
+        assert_eq!(refused["code"], "invalid-request", "{field}: {refused}");
+        assert!(
+            refused["message"].as_str().unwrap().contains(&format!("`{field}`")),
+            "{refused}"
+        );
+    }
+    assert_eq!(rig.turns().len(), 1);
+    let empty =
+        json!({"op":"send","thread":rig.thread,"text":"","images":[],"shares":[],"model":null,"retry":{"turn":1}});
+    assert_eq!(rig.ask(PERSON, &empty)["reply"], "sent");
+}
+
+#[test]
+fn a_turn_an_earlier_lever_saved_asks_before_it_repeats() {
+    for state in ["failed", "interrupted"] {
+        let dir = TempDir::new();
+        let mut rig = Rig::new(&dir);
+        rig.fail(1, unreachable());
+        let thread = rig.thread.clone();
+        drop(rig);
+        let db = rusqlite::Connection::open(dir.0.join("lever.db")).unwrap();
+        db.execute_batch(&format!(
+            "ALTER TABLE turns DROP COLUMN incomplete; ALTER TABLE turns DROP COLUMN failure;
+             UPDATE turns SET state='{state}'; UPDATE meta SET value='56' WHERE key='schema_version';"
+        ))
+        .unwrap();
+        drop(db);
+        let mut rig = Rig::reopen(&dir, &thread);
+        assert!(rig.turns()[0]["retry"]["ask"].is_string(), "{state}");
+        assert_eq!(rig.retry(DRAWER, 1, false)["code"], "may-repeat");
+        assert_eq!(rig.retry(DRAWER, 1, true)["turn"], 2);
+        drive_init_and_session(&mut rig.svc, &rig.handle, &mut rig.log, &thread, "s-2", "full-access");
+        rig.fail(2, unreachable());
+        drop(rig);
+        let mut rig = Rig::reopen(&dir, &thread);
+        assert_eq!(
+            rig.turns()[1]["retry"],
+            json!({}),
+            "a turn of this version is judged by its record"
+        );
+    }
+}
+
+#[test]
+fn a_turn_with_shares_says_that_retry_leaves_them_out() {
+    let dir = TempDir::new();
+    let mut rig = Rig::new(&dir);
+    let db = rusqlite::Connection::open(dir.0.join("lever.db")).unwrap();
+    db.execute(
+        "UPDATE turns SET shares=?1",
+        [json!([{"kind":"clipboard","mime":"text/plain"}]).to_string()],
+    )
+    .unwrap();
+    let failed = rig.fail(1, unreachable());
+    assert_eq!(failed["retry"], json!({"leaves_out_shares":true}), "{failed}");
+    assert_eq!(rig.retry(DRAWER, 1, false)["reply"], "sent");
+    let turns = rig.turns();
+    assert!(turns[1].get("shares").is_none(), "{}", turns[1]);
+}
+
+#[test]
+fn files_that_changed_during_the_turn_are_asked_about() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+    let books = TempDir::new();
+    let folder = &books.0;
+    let open = json!({"op":"open-project","path":folder});
+    assert!(svc.handle_request(PERSON, true, false, &open, &mut log).reply.is_none());
+    let project = project_reply(&mut svc, &mut log, PERSON)["project"].clone();
+    let send = json!({"op":"send","text":"Write it","cwd":folder,"project":project});
+    assert!(svc.handle_request(PERSON, true, false, &send, &mut log).reply.is_none());
+    let sent = project_reply(&mut svc, &mut log, PERSON);
+    let thread = sent["thread"].as_str().unwrap().to_owned();
+    drive_init_and_session(&mut svc, &handle, &mut log, &thread, "s-1", "ask-first");
+    wait_for_project_prompt(&mut svc, &handle, &mut log, &thread, 1);
+    std::fs::write(folder.join("chapter.txt"), "One").unwrap();
+    let mut rig = Rig {
+        svc,
+        handle,
+        log,
+        thread,
+    };
+    rig.fail(1, unreachable());
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    while rig.turns()[0]["changes"]["files"] != 1 {
+        rig.svc.on_wake(&mut rig.log);
+        assert!(std::time::Instant::now() < deadline, "{}", rig.turns()[0]);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let ask = rig.turns()[0]["retry"]["ask"].clone();
+    assert!(
+        ask.as_str().unwrap().starts_with("Files changed during this turn"),
+        "{ask}"
+    );
+    assert_eq!(rig.retry(DRAWER, 1, false)["message"], ask);
+}
+
+#[test]
+fn a_request_the_person_answered_is_asked_about_though_no_act_followed() {
+    let dir = TempDir::new();
+    let mut rig = Rig::new(&dir);
+    let request = |handle, call: &str, title: &str| HarnessEvent::PermissionRequested {
+        thread_id: rig.thread.clone(),
+        harness_subagent_id: None,
+        subagent_title: None,
+        handle,
+        harness_call_id: call.into(),
+        kind: Some("command".into()),
+        title: title.into(),
+        detail: None,
+        path: None,
+        answers: vec![("once".into(), "Allow once".into())],
+        questions: Vec::new(),
+    };
+    let asked = [request(1, "call-1", "Deploy it")];
+    let events = rig.events(asked);
+    let id = events
+        .iter()
+        .find(|event| event["event"] == "request")
+        .unwrap_or_else(|| panic!("{events:?}"))["request"]
+        .clone();
+    let answer = json!({"op":"answer","thread":rig.thread,"request":id,"answer":"once"});
+    let answered = rig.ask(PERSON, &answer);
+    assert_eq!(answered["reply"], "ok", "{answered}");
+    let db = rusqlite::Connection::open(dir.0.join("lever.db")).unwrap();
+    db.execute("DELETE FROM acts", []).unwrap();
+    let failed = rig.fail(1, unreachable());
+    let ask = failed["retry"]["ask"].as_str().unwrap_or_else(|| panic!("{failed}"));
+    assert!(ask.starts_with("You answered “Deploy it” in this turn"), "{ask}");
 }

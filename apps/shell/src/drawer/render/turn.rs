@@ -6,7 +6,7 @@ use super::viewed_images::ViewedRun;
 use super::*;
 use crate::agent::types::pictures_of_run;
 use crowbar_actions::time_format::TimeFormat;
-use crowbar_protocol::lever::{CompactionState, ForkMessage, ForkPoint, TurnFailure, message_link};
+use crowbar_protocol::lever::{CompactionState, ForkMessage, ForkPoint, RetryOffer, TurnFailure, message_link};
 
 pub(crate) fn format_message_time(at: i64, now: i64, format: TimeFormat) -> Option<String> {
     agent::types::format_local_time(at, now, format)
@@ -20,20 +20,6 @@ pub(crate) fn yolo_amber(p: Palette) -> u32 {
 }
 
 pub(super) use crate::tokens::field_fill;
-
-fn retry_available(controller: &AgentRenderSnapshot, turn: &agent::Turn) -> bool {
-    let newest = controller
-        .state
-        .turns()
-        .last()
-        .is_some_and(|last| last.turn == turn.turn);
-    newest
-        && turn.retry.is_some()
-        && controller.send_blocker().is_none()
-        && !controller.confirm_promotion
-        && controller.pending_question.is_none()
-        && controller.pending_ask.is_none()
-}
 
 fn unanswered_summary(turn: &agent::Turn) -> String {
     let reason = turn.failure.as_ref().and_then(TurnFailure::reason);
@@ -475,7 +461,7 @@ impl AgentSurface {
         let scope = format!("turn-err-{number}");
         let summary = unanswered_summary(turn);
         let details = !error.is_empty() && summary != error;
-        let again = retry_available(controller, turn);
+        let again = controller.can_retry(number);
         let question = turn
             .retry
             .as_ref()
@@ -510,6 +496,16 @@ impl AgentSurface {
                     .line_height(p.mono.line(17.))
                     .text_color(rgb(p.text))
                     .child(sel.selectable_plain(&key, error.into(), "")),
+            );
+        }
+        if again && let Some(says) = turn.retry.as_ref().and_then(RetryOffer::leaves_out) {
+            content = content.child(
+                div()
+                    .id("retry-leaves-out")
+                    .role(Role::Label)
+                    .aria_label(says)
+                    .text_color(rgb(p.muted))
+                    .child(says),
             );
         }
         let mut actions = div()
@@ -549,7 +545,15 @@ impl AgentSurface {
             .map(str::to_owned);
         let any = sign_in.is_some() || again || details;
         if let Some(id) = sign_in {
-            actions = actions.child(self.failure_action(ThreadAction::SignIn(Some(id)), "Sign in", p, cx));
+            let control = format!("sign-in:{number}:{id}");
+            let action = ThreadAction::SignIn(Some(id));
+            actions = actions.child(self.failure_button(
+                control,
+                "Sign in",
+                move |this, w, cx| this.action(action.clone(), w, cx),
+                p,
+                cx,
+            ));
         }
         if again {
             let retry = ThreadAction::RetryTurn {
@@ -2325,6 +2329,19 @@ impl AgentSurface {
         for queued in &turn.queued {
             use crowbar_protocol::lever::QueuedState;
             let (status, ink) = match queued.state {
+                QueuedState::Queued if controller.state.queue_waits_for_person() => (
+                    if controller
+                        .state
+                        .turns()
+                        .last()
+                        .is_some_and(|newest| newest.retry.is_some())
+                    {
+                        "Waiting, because the last turn did not finish. Retry it or send another message."
+                    } else {
+                        "Waiting, because the last turn did not finish. Send another message to go on."
+                    },
+                    p.muted,
+                ),
                 QueuedState::Queued => ("Queued for a later turn", p.muted),
                 QueuedState::Steering => ("Sending to this turn…", p.muted),
                 QueuedState::Confirming => ("Waiting for delivery confirmation…", p.muted),

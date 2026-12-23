@@ -18,7 +18,6 @@ struct Ending {
     turn: u64,
     state: TurnState,
     error: Option<String>,
-    incomplete: bool,
 }
 
 /// How a subagent ended, kept until the database has it.
@@ -100,6 +99,7 @@ impl WriteBehindJournal {
         (!self.unsaved_endings.is_empty()
             || !self.unsaved_subagent_endings.is_empty()
             || !self.unsaved_request_ends.is_empty()
+            || !self.incomplete_turns.is_empty()
             || !self.stops.is_empty()
             || !self.withdrawals.is_empty()
             || !self.recorded_recoveries.is_empty()
@@ -246,24 +246,17 @@ impl WriteBehindJournal {
         self.incomplete_turns.insert((thread_id.to_string(), turn));
     }
 
-    pub(super) fn take_incomplete(&mut self, thread_id: &str, turn: u64) -> bool {
-        self.incomplete_turns.remove(&(thread_id.to_string(), turn))
+    pub(super) fn save_incomplete(&mut self, store: &Store) {
+        self.incomplete_turns
+            .retain(|(thread, turn)| store.mark_turn_incomplete(thread, *turn).is_err());
     }
 
-    pub(super) fn push_turn_ending(
-        &mut self,
-        thread_id: &str,
-        turn: u64,
-        state: TurnState,
-        error: Option<&str>,
-        incomplete: bool,
-    ) {
+    pub(super) fn push_turn_ending(&mut self, thread_id: &str, turn: u64, state: TurnState, error: Option<&str>) {
         self.unsaved_endings.push(Ending {
             thread_id: thread_id.to_string(),
             turn,
             state,
             error: error.map(str::to_string),
-            incomplete,
         });
     }
 
@@ -315,17 +308,17 @@ impl WriteBehindJournal {
                 )
                 .is_err()
         });
+        self.save_incomplete(store);
         if self.unsaved_endings.is_empty() {
             return;
         }
         self.unsaved_endings.retain(|ending| {
             store
-                .end_turn(
+                .finish_turn(
                     &ending.thread_id,
                     ending.turn,
                     &ending.state,
                     ending.error.as_deref(),
-                    ending.incomplete,
                     now,
                 )
                 .is_err()
@@ -366,8 +359,10 @@ impl WriteBehindJournal {
             if let Some(turn) = record.turns.iter_mut().find(|turn| turn.turn == ending.turn) {
                 turn.state = ending.state.clone();
                 turn.error.clone_from(&ending.error);
-                turn.incomplete = ending.incomplete;
             }
+        }
+        for turn in &mut record.turns {
+            turn.incomplete |= self.incomplete_turns.contains(&(thread_id.to_string(), turn.turn));
         }
         for end in self.unsaved_request_ends.iter().filter(|e| e.thread_id == thread_id) {
             for turn in &mut record.turns {

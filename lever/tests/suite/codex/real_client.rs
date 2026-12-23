@@ -267,3 +267,27 @@ fn real_codex_that_cannot_reach_its_model_ends_the_turn_with_the_cause() {
     assert_eq!(failed["failure"]["cause"], "unreachable", "{failed}");
     assert_eq!(failed["retry"], json!({}), "{failed}");
 }
+
+#[test]
+#[ignore = "needs CROWBAR_CODEX, the Codex release the install recipe names"]
+fn real_codex_that_loses_its_model_ends_the_turn_though_a_command_keeps_printing() {
+    let dir = TempDir::new();
+    let command = "for i in $(seq 60); do echo tick $i; sleep 1; done";
+    let calls = json!([{"native":true,"name":"exec_command","arguments":{"cmd":command,"yield_time_ms":1000}}]);
+    let (model, instance) = real_codex(&dir.0, PLAIN_CALLS, &calls);
+    let lever = start_with_instances(&dir.0, vec![instance]);
+    let mut peer = handshake(&lever.person);
+    ready(&mut peer, &dir.0);
+    let sent = call(
+        &mut peer,
+        json!({"op":"send","cwd":dir.0,"instance":"real","model":PLAIN_CALLS,"text":"Serve it"}),
+    );
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    read_until(&mut peer, |event| event["event"] == "act-output");
+    drop(model);
+    let events = turn_events(&mut peer, sent["thread"].as_str().unwrap(), 1);
+    let failed = events.last().unwrap();
+    assert_eq!(failed["event"], "failed", "{events:?}");
+    assert_eq!(failed["failure"]["cause"], "unreachable", "{failed}");
+    assert!(failed["retry"]["ask"].as_str().unwrap().contains("tick $i"), "{failed}");
+}

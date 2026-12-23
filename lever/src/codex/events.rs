@@ -537,9 +537,7 @@ impl Codex {
         if !child && (p.turn.is_none() || p.turn_id.is_none() || p.turn_id.as_deref() != turn_id) {
             return;
         }
-        if method.starts_with("item/") {
-            p.offline.heard_from_model();
-        }
+        p.offline.heard(method, params);
         match method {
             "error" if p.offline.gives_up_on(params) => self.interrupt(),
             "turn/completed" => {

@@ -42,7 +42,7 @@ cargo run --release --locked --features gallery -- --drawer-gallery thread \
 ```
 
 Its scenes are `thread`, `thread-more`, `generated-image`, `generated-image-missing`, `viewed-image`, `viewed-images`, `viewed-image-removed`, `viewed-image-full`, `viewed-image-side`, `viewed-images-subagent`, `video`, `video-no-still`, `video-long-name`, `video-failed`, `quotes-one`, `quotes-mixed`, `quotes-many`, `quotes-all`, `quotes-clear`, `quotes-undo`, `quote-edit`, `quote-edit-words`, `quote-edit-pictures`, `quote-comment`, `quote-structure`, `quotes-sent`, `quotes-sent-details`, `request`, `request-act`, `request-warning`, `request-question`, `request-question-multi`, `request-plan`, `share`, `share-menu`, `share-clipboard-menu`, `share-both`, `share-use`, `share-use-menu`, `mark-using`, `list`, `project-list`, `project-activity`, `list-menu`, `list-menu-copy`, `list-rename`, `list-delete`, `empty`, `first-run`, `first-run-signed-out`, `first-run-no-harness`, `commands`,
-`models`, `picker`, `picker-instances`, `picker-claude`, `picker-move`, `thread-moved`, `thread-instance-off`, `thread-instance-removed`, `thread-no-harness`, `trouble`, `subagents`, `subagents-open`, `failed`, `failed-ask`, `failed-sign-in`, `signed-out`, `offline`, `project`, `project-name`, `project-folder`, `delete`, `long`,
+`models`, `picker`, `picker-instances`, `picker-claude`, `picker-move`, `thread-moved`, `thread-instance-off`, `thread-instance-removed`, `thread-no-harness`, `trouble`, `subagents`, `subagents-open`, `failed`, `failed-ask`, `failed-queued`, `failed-sign-in`, `signed-out`, `offline`, `project`, `project-name`, `project-folder`, `delete`, `long`,
 `reviews`, `reviews-done`, `reviews-failed`, the [assignment recovery scenes](#assignment-recovery-scenes),
 `review-child`, `review-question`,
 `review-finding`, `review-stale`, `review-proof`, `review-recheck`,
@@ -1556,7 +1556,7 @@ exercise the choices and verify which prompts reach the harness.
   `tail-live:<key>`, `waits`, `end-wait:<id>`, `stop-wait-child:<thread>`, `stop-wait-turn`, `thread-more`,
   `context:<turn>`, `newest`, `send`, `stop`,
   `close`, `minimize`, `maximize`, `pop-out` or `dock`, `resize`, the drawer's edge, `back` out of a form, and
-  `retry:<turn>`, `confirm-retry:<turn>`, `continue-turn:<turn>`, `cancel-retry`, `sign-in`, `sign-in:<instance>`,
+  `retry:<turn>`, `confirm-retry:<turn>`, `continue-turn:<turn>`, `cancel-retry`, `sign-in`, `sign-in:<turn>:<instance>`,
   `filter`, the list's filter field, `copy:<block>` and
   `wrap:<block>` of a block of code, `picker` and `mode`, which bring up the
   picker, and in it `picker-harness:<instance>`, `picker-provider:<id>`,
@@ -1935,13 +1935,17 @@ exercise the choices and verify which prompts reach the harness.
   harness said. **Show technical details** reveals the harness's own words
   when the drawer says something shorter. **Retry** is on the thread's newest
   turn where [Lever offers it](../../lever/README.md#sending-a-message-again),
-  while the thread is idle and can send. It sends the same message with its
-  attachments and delegate as a new turn. What is in the composer stays there,
-  staged shares included. If the turn did something, Retry first names it and
+  while the thread and its subagents are idle and it can send. It sends the
+  same message with its attachments and delegate as a new turn, and says when
+  the message had Shares that it leaves out. What is in the composer stays
+  there, staged shares included. If the turn did something, Retry first names it and
   asks. **Retry anyway** goes on, **Continue instead** puts a message to edit
   in an empty composer, and **Cancel** or Escape takes the question back. The
   question takes no Enter until you move to a button, so a second press sends
-  nothing. **Choose model** opens the picker when the choice is available and
+  nothing. If Lever learned of more work since, the press brings up its
+  question. A message that waits for
+  [Retry or another message](../../lever/README.md#sending-a-message-again)
+  says so in place of **Queued for a later turn**. **Choose model** opens the picker when the choice is available and
   applies to the retry.
   While Lever cannot be reached, work pauses on screen and a waiting
   request's answers cannot be picked.

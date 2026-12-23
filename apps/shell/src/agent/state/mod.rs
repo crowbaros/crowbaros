@@ -2,7 +2,7 @@
 //! Core Agent state machine updated by Lever surface events.
 
 use crowbar_protocol::lever::{
-    HarnessInstanceStatus, InstanceState, ProjectSummary, RetryOffer, TaskParent, TaskSummary,
+    HarnessInstanceStatus, InstanceState, ProjectSummary, RetryOffer, TaskParent, TaskSummary, TurnFailure,
 };
 use serde::Serialize;
 mod events;
@@ -769,6 +769,13 @@ impl AgentState {
 
     pub(crate) fn retry_offer(&self, turn: u64) -> Option<&RetryOffer> {
         self.turns.last().filter(|newest| newest.turn == turn)?.retry.as_ref()
+    }
+
+    pub(crate) fn queue_waits_for_person(&self) -> bool {
+        self.turns.last().is_some_and(|newest| {
+            newest.state == TurnState::Interrupted
+                || newest.retry.is_some() && newest.failure.as_ref().is_some_and(TurnFailure::stops_queue)
+        })
     }
 
     fn unusable(&self, instance: &HarnessInstanceStatus) -> Option<InstanceUnusable> {

@@ -1820,6 +1820,12 @@ impl AgentState {
                         self.working_before_disconnect = None;
                         self.error = None;
                     }
+                    ErrorCode::MayRepeat => {
+                        if let Some(offer) = self.turns.last_mut().and_then(|newest| newest.retry.as_mut()) {
+                            offer.ask = Some(message);
+                        }
+                        self.error = None;
+                    }
                     ErrorCode::NoQueued => self.error = Some("That message no longer waits.".into()),
                     ErrorCode::NoRequest => {
                         self.error = Some("That request no longer waits for an answer.".into());

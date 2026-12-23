@@ -7,11 +7,11 @@ use crate::connection::plain;
 use crate::links::AnswerLinks;
 use crowbar_protocol::lever::{
     ActWire, ErrorCode, Event, NoteWire, PendingMoveWire, QueuedState, QueuedWire, RecoveryState, Reply, RequestState,
-    RequestWire, SubagentEventWire, SubagentState, SubagentWire, TaskDiscussion, TaskParent, TaskState, TaskSummary,
-    ThreadMoveWire, TurnDelegate, TurnFailure, TurnOrigin, TurnWire, canonical_mode_name, is_instance_sign_in_hint,
-    steer_offset,
+    RequestWire, RetryOffer, SubagentEventWire, SubagentState, SubagentWire, TaskDiscussion, TaskParent, TaskState,
+    TaskSummary, ThreadMoveWire, TurnDelegate, TurnFailure, TurnOrigin, TurnState, TurnWire, canonical_mode_name,
+    is_instance_sign_in_hint, steer_offset,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{IsTerminal, Result, Write, stderr};
 
 /// The answer as it is written out, which knows whether its last line has ended.
@@ -277,8 +277,8 @@ pub(crate) struct ThreadActivity {
     pub(crate) working: HashMap<String, String>,
     /// Answers written so far, shown when the subagent ends, by Lever ID.
     answers: HashMap<String, SubagentAnswer>,
-    line_at_a_time: bool,
-    offers_retry: bool,
+    prompted: bool,
+    queued: HashSet<String>,
 }
 
 #[derive(Default)]
@@ -300,38 +300,48 @@ pub(crate) fn no_answer(failure: Option<&TurnFailure>, message: Option<&str>) ->
 }
 
 impl ThreadActivity {
-    pub(crate) fn for_lines() -> Self {
+    pub(crate) fn for_lines(prompted: bool) -> Self {
         Self {
-            line_at_a_time: true,
+            prompted,
             ..Self::default()
         }
     }
 
-    pub(crate) fn forget_retry(&mut self) {
-        self.offers_retry = false;
+    pub(crate) fn show_queued(&mut self, answer: &mut Answer, queued: &QueuedWire, thread: &str) -> Result<()> {
+        if queued.state == QueuedState::Queued {
+            self.queued.insert(queued.id.clone());
+        } else {
+            self.queued.remove(&queued.id);
+        }
+        show_queued(answer, queued, thread)
     }
 
-    pub(crate) fn offers_retry(&self) -> bool {
-        self.offers_retry
-    }
-
-    pub(crate) fn offer_retry(
-        &mut self,
+    pub(crate) fn unanswered(
+        &self,
         thread: &str,
+        state: &TurnState,
         failure: Option<&TurnFailure>,
         message: Option<&str>,
-        offered: bool,
+        offer: Option<&RetryOffer>,
     ) {
-        self.offers_retry = offered;
         if let Some(instance) = failure.and_then(TurnFailure::sign_in)
             && !message.is_some_and(is_instance_sign_in_hint)
         {
             eprintln!("Sign in with `crowbar-agent login --harness {}`.", plain(instance));
         }
-        if offered && self.line_at_a_time {
+        let Some(offer) = offer else { return };
+        if self.prompted {
             eprintln!("Send it again with /retry.");
-        } else if offered {
+        } else {
             eprintln!("Send it again with `crowbar-agent retry {}`.", plain(thread));
+        }
+        if let Some(says) = offer.leaves_out() {
+            eprintln!("{says}");
+        }
+        if !self.queued.is_empty()
+            && (*state == TurnState::Interrupted || failure.is_some_and(TurnFailure::stops_queue))
+        {
+            eprintln!("What waits behind it goes after that, or once you send another message.");
         }
     }
 
@@ -715,7 +725,7 @@ fn delegate_label(delegate: &TurnDelegate) -> String {
 }
 
 /// Prints a queued message's state change to standard error.
-pub(crate) fn show_queued(answer: &mut Answer, queued: &QueuedWire, thread: &str) -> Result<()> {
+fn show_queued(answer: &mut Answer, queued: &QueuedWire, thread: &str) -> Result<()> {
     let target = queued
         .delegate
         .as_ref()
