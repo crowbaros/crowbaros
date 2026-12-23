@@ -711,10 +711,12 @@ are several adapters, the actions use the one BlueZ numbers first.
   device that is not paired about 30 seconds after the last scan.
 - **`pair`** also trusts the device, so it can connect by itself, and
   connects to it. A device can pair and not connect. That is a success with
-  `connected` false. While the device pairs, the action answers BlueZ's
-  questions for that device alone. It has no screen or keys, so a device
-  that needs a PIN typed cannot be paired this way. If BlueZ does not accept
-  its answers, nothing is paired.
+  `connected` false. Some devices show another address once they are paired,
+  so take the address for the next action from the answer. While the device
+  pairs, the action answers BlueZ's questions for that device alone. It has
+  no screen or keys, so a device that needs a PIN typed cannot be paired this
+  way. If BlueZ refuses the action's offer to answer, or says nothing to it
+  for five seconds, nothing is paired.
 - **`connect`** needs a paired device.
 - **`remove`** forgets the pairing.
 

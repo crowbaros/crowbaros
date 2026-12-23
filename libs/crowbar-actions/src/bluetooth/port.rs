@@ -108,6 +108,13 @@ impl Radio {
         self.devices.iter().find(|object| object.device.address == address)
     }
 
+    pub(super) fn device_at(&self, path: &str) -> Option<&BluetoothDevice> {
+        self.devices
+            .iter()
+            .find(|object| object.path == path)
+            .map(|object| &object.device)
+    }
+
     pub(super) fn adapter_at(&self, path: &str) -> Option<&BluetoothAdapter> {
         self.adapter
             .as_ref()

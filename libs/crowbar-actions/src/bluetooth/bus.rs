@@ -28,6 +28,7 @@ pub struct Bus {
     quick: Option<Connection>,
     slow: Option<Connection>,
     answer: Option<Receiver<Result<(), Fault>>>,
+    agent_limit: Duration,
 }
 
 fn system(limit: Duration) -> zbus::Result<Connection> {
@@ -45,6 +46,32 @@ fn call(
     Ok(())
 }
 
+/// Makes the call on another thread, so whoever asked can stop waiting for it.
+fn call_apart(
+    connection: Connection,
+    path: String,
+    interface: &'static str,
+    method: &'static str,
+    body: impl Serialize + DynamicType + Send + 'static,
+) -> Result<Receiver<Result<(), Fault>>, Fault> {
+    let (answered, answer) = mpsc::channel();
+    thread::Builder::new()
+        .name("crowbar-bluetooth-call".into())
+        .spawn(move || {
+            let _ = answered.send(call(&connection, &path, interface, method, &body));
+        })
+        .map_err(|_| Fault::Other)?;
+    Ok(answer)
+}
+
+fn wait_for(answer: &Receiver<Result<(), Fault>>, wait: Duration) -> Option<Result<(), Fault>> {
+    match answer.recv_timeout(wait) {
+        Ok(answer) => Some(answer),
+        Err(RecvTimeoutError::Timeout) => None,
+        Err(RecvTimeoutError::Disconnected) => Some(Err(Fault::Other)),
+    }
+}
+
 fn object(path: &str) -> Result<ObjectPath<'_>, Fault> {
     ObjectPath::try_from(path).map_err(|_| Fault::Gone)
 }
@@ -60,6 +87,7 @@ impl Bus {
             quick: None,
             slow: None,
             answer: None,
+            agent_limit: QUICK_LIMIT,
         }
     }
 
@@ -121,13 +149,14 @@ impl BluezPort for Bus {
             device: device.to_owned(),
         };
         slow.object_server().at(AGENT_PATH, agent)?;
-        call(
-            &slow,
-            bluez::AGENT_MANAGER_PATH,
+        let answer = call_apart(
+            slow,
+            bluez::AGENT_MANAGER_PATH.to_owned(),
             bluez::AGENT_MANAGER_INTERFACE,
             bluez::AGENT_MANAGER_REGISTER_AGENT,
-            &(object(AGENT_PATH)?, bluez::AGENT_CAPABILITY_NO_INPUT_NO_OUTPUT),
-        )
+            (object(AGENT_PATH)?, bluez::AGENT_CAPABILITY_NO_INPUT_NO_OUTPUT),
+        )?;
+        wait_for(&answer, self.agent_limit).unwrap_or(Err(Fault::TimedOut))
     }
 
     fn unregister_agent(&mut self) {
@@ -156,24 +185,18 @@ impl BluezPort for Bus {
             DeviceCall::Disconnect => bluez::DEVICE_DISCONNECT,
         };
         let slow = self.slow()?;
-        let device = device.to_owned();
-        let (answered, answer) = mpsc::channel();
-        thread::Builder::new()
-            .name("crowbar-bluetooth-call".into())
-            .spawn(move || {
-                let _ = answered.send(call(&slow, &device, bluez::DEVICE_INTERFACE, method, &()));
-            })
-            .map_err(|_| Fault::Other)?;
-        self.answer = Some(answer);
+        self.answer = Some(call_apart(
+            slow,
+            device.to_owned(),
+            bluez::DEVICE_INTERFACE,
+            method,
+            (),
+        )?);
         Ok(())
     }
 
     fn answer(&mut self, wait: Duration) -> Option<Result<(), Fault>> {
-        match self.answer.as_ref()?.recv_timeout(wait) {
-            Ok(answer) => Some(answer),
-            Err(RecvTimeoutError::Timeout) => None,
-            Err(RecvTimeoutError::Disconnected) => Some(Err(Fault::Other)),
-        }
+        wait_for(self.answer.as_ref()?, wait)
     }
 
     fn give_up(&mut self, device: &str, asked: DeviceCall) {

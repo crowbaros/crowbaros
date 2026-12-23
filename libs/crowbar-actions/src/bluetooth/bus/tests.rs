@@ -6,6 +6,7 @@ use crate::bluetooth::{BluetoothDeviceArgs, BluetoothScanArgs, BluetoothSetArgs,
 use crate::bluetooth::{remove_with, scan_with, set_with};
 use std::os::unix::net::UnixStream;
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 use zbus::fdo::ObjectManager;
 use zbus::object_server::Interface;
 use zbus::zvariant::OwnedObjectPath;
@@ -22,6 +23,7 @@ struct Peer {
     trusted: bool,
     connected: bool,
     agent: Option<(usize, OwnedObjectPath)>,
+    silent: bool,
     said: Vec<String>,
 }
 
@@ -134,9 +136,16 @@ struct Agents(usize, Shared);
 
 #[zbus::interface(name = "org.bluez.AgentManager1")]
 impl Agents {
-    fn register_agent(&self, agent: OwnedObjectPath, capability: String) {
+    async fn register_agent(&self, agent: OwnedObjectPath, capability: String) {
         assert_eq!(capability, "NoInputNoOutput");
-        self.1.lock().unwrap().agent = Some((self.0, agent));
+        let silent = {
+            let mut peer = self.1.lock().unwrap();
+            peer.agent = Some((self.0, agent));
+            peer.silent
+        };
+        if silent {
+            std::future::pending::<()>().await;
+        }
     }
 
     fn unregister_agent(&self, agent: OwnedObjectPath) {
@@ -172,6 +181,16 @@ fn bus(peer: &Shared) -> Bus {
     }))
 }
 
+fn hears(peer: &Shared, expected: &[&str]) {
+    for _ in 0..200 {
+        if peer.lock().unwrap().said.len() == expected.len() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(peer.lock().unwrap().said, expected);
+}
+
 #[test]
 fn the_agent_serves_the_interface_bluez_calls() {
     assert_eq!(Agent::name().as_str(), bluez::AGENT_INTERFACE);
@@ -199,16 +218,30 @@ fn each_call_reaches_bluez_and_the_agent_answers_for_the_chosen_device_alone() {
     let removed = remove_with(&args, &mut port).unwrap();
     assert!(!removed.devices[0].paired);
     drop(port);
-    for _ in 0..200 {
-        if peer.lock().unwrap().said.len() == 3 {
-            break;
-        }
-        thread::sleep(Duration::from_millis(10));
+    hears(&peer, &["yes", "org.bluez.Error.Rejected", "no agent"]);
+}
+
+#[test]
+fn a_bluez_that_never_answers_for_the_agent_is_given_up_long_before_a_pairing_is() {
+    let peer = Shared::default();
+    {
+        let mut peer = peer.lock().unwrap();
+        peer.powered = true;
+        peer.silent = true;
     }
-    assert_eq!(
-        peer.lock().unwrap().said,
-        ["yes", "org.bluez.Error.Rejected", "no agent"]
-    );
+    let mut port = bus(&peer);
+    get_with(&mut port).unwrap();
+    port.agent_limit = Duration::from_millis(50);
+    let args = BluetoothDeviceArgs {
+        address: ADDRESS.into(),
+        name: None,
+    };
+    let start = Instant::now();
+    let error = pair_with(&args, &mut port).unwrap_err();
+    assert!(start.elapsed() < SLOW_LIMIT / 3, "{:?}", start.elapsed());
+    assert_eq!(error, Fault::TimedOut.into());
+    hears(&peer, &["no agent"]);
+    assert!(!peer.lock().unwrap().paired);
 }
 
 #[test]

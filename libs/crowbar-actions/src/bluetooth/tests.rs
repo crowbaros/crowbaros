@@ -350,6 +350,31 @@ proptest! {
     }
 
     #[test]
+    fn a_device_that_takes_another_address_as_it_pairs_is_followed_to_the_end(
+        changes_ms in 1..20_000u64,
+        pairs_ms in 1..10_000u64,
+        connects_ms in 1..10_000u64,
+    ) {
+        const IDENTITY: &str = "02:00:00:00:00:2B";
+        let mut fake = bluez(false, false);
+        let changes = Duration::from_millis(changes_ms);
+        fake.after(changes, |radio| radio.devices[0].device.address = IDENTITY.into());
+        fake.answer_after(DeviceCall::Pair, Duration::from_millis(pairs_ms));
+        fake.answer_after(DeviceCall::Connect, Duration::from_millis(connects_ms));
+        let after = pair_with(&args(), &mut fake).unwrap();
+        let found = &after.devices[0];
+        prop_assert!(found.paired && found.trusted && found.connected);
+        prop_assert_eq!(&found.address, if fake.waited() >= changes { IDENTITY } else { DEVICE });
+        prop_assert_eq!(fake.take_asked(), [
+            Asked::RegisterAgent(DEVICE.into()),
+            asked(DeviceCall::Pair),
+            Asked::Trust(DEVICE.into()),
+            asked(DeviceCall::Connect),
+            Asked::UnregisterAgent,
+        ]);
+    }
+
+    #[test]
     fn losing_the_adapter_the_device_or_the_service_ends_a_pairing_soon_and_leaves_nothing_behind(
         loss in prop::sample::select(vec![Loss::Adapter, Loss::Device, Loss::Service]),
         during in prop::sample::select(vec![DeviceCall::Pair, DeviceCall::Connect]),

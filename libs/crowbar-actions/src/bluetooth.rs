@@ -120,7 +120,8 @@ struct Target {
     name: Option<String>,
 }
 
-/// Where a call began, to tell whether it is still there.
+/// Where a call began, to tell whether it is still there. The device is
+/// followed by its path, since it can take another address as it pairs.
 struct Place {
     adapter_path: String,
     adapter_address: String,
@@ -170,10 +171,14 @@ impl Place {
             .is_some_and(|now| now.path == self.adapter_path && now.adapter.address == self.adapter_address)
     }
 
+    fn device<'a>(&self, radio: &'a Radio) -> Option<&'a BluetoothDevice> {
+        radio.device_at(&self.device.path)
+    }
+
     fn check(&self, radio: &Radio) -> Result<(), ActionError> {
         if !self.adapter_is_there(radio) {
             Err(adapter_removed())
-        } else if radio.device(&self.device.device.address).is_none() {
+        } else if self.device(radio).is_none() {
             Err(ActionError::unavailable(
                 "The Bluetooth device went out of range or was removed.",
             ))
@@ -457,7 +462,7 @@ pub fn scan_with(args: &BluetoothScanArgs, port: impl BluezPort) -> Result<Bluet
 
 /// Pairs with a device, trusts it to connect by itself and connects to it. A
 /// device that pairs and does not connect is a success with `connected`
-/// false.
+/// false. The address in the answer can differ from the one given.
 pub fn pair(args: &BluetoothDeviceArgs) -> Result<BluetoothSnapshot, ActionError> {
     pair_with(args, &mut Bus::new())
 }
@@ -483,12 +488,12 @@ pub fn pair_with(args: &BluetoothDeviceArgs, port: &mut impl BluezPort) -> Resul
     let paired = pair_and_connect(port, &place);
     port.unregister_agent();
     paired?;
-    let address = &place.device.device.address;
+    let is_paired = |radio: &Radio| place.device(radio).is_some_and(|now| now.paired);
     let radio = settle(port, SETTLE_LIMIT, |radio| {
-        !place.adapter_is_there(radio) || radio.device(address).is_some_and(|d| d.device.paired)
+        !place.adapter_is_there(radio) || is_paired(radio)
     })?;
     place.check(&radio)?;
-    if radio.device(address).is_some_and(|d| d.device.paired) {
+    if is_paired(&radio) {
         Ok(radio.snapshot())
     } else {
         Err(ActionError::io("The Bluetooth device did not stay paired. Try again."))
@@ -552,11 +557,7 @@ fn link(
         (DeviceCall::Disconnect, DISCONNECT_LIMIT)
     };
     device_call(port, &place, call, limit)?;
-    let is_done = |radio: &Radio| {
-        radio
-            .device(&device.address)
-            .map_or(!connect, |now| now.device.connected == connect)
-    };
+    let is_done = |radio: &Radio| place.device(radio).map_or(!connect, |now| now.connected == connect);
     let radio = settle(port, SETTLE_LIMIT, |radio| {
         !place.adapter_is_there(radio) || is_done(radio)
     })?;
@@ -592,11 +593,7 @@ pub fn remove_with(args: &BluetoothDeviceArgs, port: &mut impl BluezPort) -> Res
     {
         return Err(place.explain(port, fault));
     }
-    let is_paired = |radio: &Radio| {
-        radio
-            .device(&place.device.device.address)
-            .is_some_and(|d| d.device.paired)
-    };
+    let is_paired = |radio: &Radio| place.device(radio).is_some_and(|now| now.paired);
     let radio = settle(port, SETTLE_LIMIT, |radio| {
         !place.adapter_is_there(radio) || !is_paired(radio)
     })?;

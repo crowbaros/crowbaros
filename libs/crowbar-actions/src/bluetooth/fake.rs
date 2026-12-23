@@ -7,7 +7,7 @@ use super::{BluetoothAdapter, BluetoothDevice, BluetoothSnapshot};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-/// One thing the actions asked for. A device is named by its address.
+/// One thing the actions asked for. A device is named by its path.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Asked {
     Power(bool),
@@ -31,6 +31,7 @@ struct World {
     faults: Vec<(Asked, Fault)>,
     ignored: Vec<Asked>,
     silent: Vec<DeviceCall>,
+    slow: Vec<(DeviceCall, Duration)>,
     waiting: Option<Result<(), Fault>>,
     later: Vec<(Duration, Event)>,
     now: Duration,
@@ -69,17 +70,34 @@ impl World {
         }
     }
 
-    fn device(&mut self, address: &str) -> Result<&mut BluetoothDevice, Fault> {
+    fn device(&mut self, path: &str) -> Result<&mut BluetoothDevice, Fault> {
         self.radio
             .devices
             .iter_mut()
+            .find(|object| object.path == path)
             .map(|object| &mut object.device)
-            .find(|device| device.address == address)
             .ok_or(Fault::Gone)
+    }
+
+    fn carry_out(&mut self, path: &str, call: DeviceCall, asked: Result<bool, Fault>) -> Result<(), Fault> {
+        let takes_effect = asked?;
+        let device = self.device(path)?;
+        match call {
+            _ if !takes_effect => {}
+            DeviceCall::Pair => device.paired = true,
+            DeviceCall::Connect => device.connected = true,
+            DeviceCall::Disconnect => device.connected = false,
+        }
+        Ok(())
+    }
+
+    fn at(&mut self, time: Duration, event: Event) {
+        self.later.push((self.now + time, event));
     }
 }
 
-/// A shared handle on the BlueZ in memory. Its paths are the addresses.
+/// A shared handle on the BlueZ in memory. A path is the address its object was
+/// shown with, and stays the same when that address changes.
 #[derive(Clone, Default)]
 pub struct FakeBluez(Arc<Mutex<World>>);
 
@@ -163,21 +181,21 @@ impl FakeBluez {
         self.world().silent.push(call);
     }
 
+    /// Answers the next `call` once the actions have waited for `time`.
+    pub fn answer_after(&self, call: DeviceCall, time: Duration) {
+        self.world().slow.push((call, time));
+    }
+
     /// Changes the objects once the actions have waited for `time` from now.
     pub fn after(&self, time: Duration, event: impl FnOnce(&mut Radio) + Send + 'static) {
-        self.later(time, Box::new(|world| event(&mut world.radio)));
+        self.world().at(time, Box::new(|world| event(&mut world.radio)));
     }
 
     /// Answers everything with `fault` once the actions have waited for
     /// `time` from now.
     pub fn stop_after(&self, time: Duration, fault: Fault) {
-        self.later(time, Box::new(move |world| world.stopped = Some(fault)));
-    }
-
-    fn later(&self, time: Duration, event: Event) {
-        let mut world = self.world();
-        let at = world.now + time;
-        world.later.push((at, event));
+        self.world()
+            .at(time, Box::new(move |world| world.stopped = Some(fault)));
     }
 
     /// What was asked for since the last time this was read.
@@ -249,16 +267,16 @@ impl BluezPort for FakeBluez {
             world.silent.remove(at);
             return Ok(());
         }
-        world.waiting = Some(answer.and_then(|takes_effect| {
-            let device = world.device(device)?;
-            match call {
-                _ if !takes_effect => {}
-                DeviceCall::Pair => device.paired = true,
-                DeviceCall::Connect => device.connected = true,
-                DeviceCall::Disconnect => device.connected = false,
-            }
-            Ok(())
-        }));
+        if let Some(at) = world.slow.iter().position(|(slow, _)| *slow == call) {
+            let (_, time) = world.slow.remove(at);
+            let device = device.to_owned();
+            world.at(
+                time,
+                Box::new(move |world| world.waiting = Some(world.carry_out(&device, call, answer))),
+            );
+            return Ok(());
+        }
+        world.waiting = Some(world.carry_out(device, call, answer));
         Ok(())
     }
 
