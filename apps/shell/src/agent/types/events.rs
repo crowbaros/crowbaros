@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-pub(crate) use crate::launcher_client::git::CloneJob;
+pub(crate) use crate::launcher_client::git::{CloneJob, ClonePlan};
 use crowbar_protocol::lever::{
     DirectoryIdentity, ProjectSummary, RequestLink, RetryOffer, SendRetry, TaskParent, TaskSummary, TurnFailure,
     TurnOrigin,
@@ -360,7 +360,8 @@ pub(crate) enum AgentEvent {
         moved: ThreadMoveWire,
     },
     Projects(Vec<ProjectSummary>, Vec<ProjectSummary>, Option<String>),
-    CloneFinished(CloneJob, Result<DirectoryIdentity, crowbar_actions::ActionError>),
+    CloneChecked(u64, Result<ClonePlan, crowbar_actions::git::CloneRefusal>),
+    CloneFinished(CloneJob, Result<DirectoryIdentity, crowbar_actions::git::CloneRefusal>),
     ProjectSaved(Option<String>),
     ProjectMade {
         thread: String,

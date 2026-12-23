@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 #[test]
 fn a_live_retitled_history_call_stays_in_the_persons_view_across_a_project_move() {
     let dir = TempDir::new();
+    std::fs::create_dir_all(dir.0.join("lever-home")).unwrap();
     let script = write_script(
         &dir.0,
         &json!({"turns":[

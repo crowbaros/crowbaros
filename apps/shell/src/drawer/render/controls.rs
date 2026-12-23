@@ -222,6 +222,7 @@ pub(super) fn control_id(action: &ThreadAction) -> String {
         ThreadAction::CancelMakeProject => "cancel-make-project".into(),
         ThreadAction::ConfirmMakeProject => "confirm-make-project".into(),
         ThreadAction::PickProjectPlace(place) => format!("project-place:{place}"),
+        ThreadAction::BrowseProjectParent => "project-parent-browse".into(),
         ThreadAction::ToggleProjectBrowse => "project-browse".into(),
         ThreadAction::BrowseProjectDir(dir) => format!("project-dir:{dir}"),
         ThreadAction::UseProjectFolder(path) => format!("project-use:{path}"),
@@ -852,6 +853,7 @@ impl AgentSurface {
                     | ThreadAction::AskMove(_)
                     | ThreadAction::AskChooseProject
                     | ThreadAction::ConfirmMakeProject
+                    | ThreadAction::BrowseProjectParent
             )
             && !matches!(
                 action,

@@ -312,16 +312,21 @@ def exercise_projects(stub, first):
     listing = frame(session, '01f-projects', previous=destination, min_canvas=0.32)
     target = stub.home + '/Projects/Reading'
 
-    def review(remote, destination=None):
+    def review(remote, destination=None, outcome='project-clone-confirm'):
         click('project-clone-remote')
         session.key('ctrl', 'a')
         session.type(remote)
         if destination:
+            parent, name = destination.rsplit('/', 1)
             session.key('tab')
             session.key('ctrl', 'a')
-            session.type(destination)
+            session.type(parent)
+            session.key('tab')
+            session.key('tab')
+            session.key('ctrl', 'a')
+            session.type(name)
         session.key('ret')
-        wait_control('project-clone-confirm')
+        wait_control(outcome)
 
     def unchanged(reason, control='project-clone-error'):
         view = wait_control(control)
@@ -342,8 +347,7 @@ def exercise_projects(stub, first):
     click('project-clone-cancel')
     unchanged('cancelling the running clone leaves no folder or project', 'project-clone-status')
     cancelled = frame(session, '01f1-cancelled', previous=listing, min_canvas=0.32)
-    review(repo, root + '/Occupied')
-    click('project-clone-confirm')
+    review(repo, root + '/Occupied', outcome='project-clone-error')
     unchanged('an occupied destination creates no project')
     occupied = frame(session, '01f2-occupied', previous=cancelled, min_canvas=0.32)
     review(root + '/Missing', target)

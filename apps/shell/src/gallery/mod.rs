@@ -76,7 +76,7 @@ pub(crate) use dock::run_dock;
 use dock::{DOCK_SCENES, dock_apps, dock_options, dock_snapshot};
 pub(crate) use record::run_record;
 
-pub(crate) const SCENES: [&str; 106] = [
+pub(crate) const SCENES: [&str; 108] = [
     "thread",
     "thread-more",
     "generated-image",
@@ -177,6 +177,8 @@ pub(crate) const SCENES: [&str; 106] = [
     "project",
     "project-name",
     "project-folder",
+    "project-clone",
+    "project-clone-parent",
     "delete",
     "long",
     "waits",
@@ -213,6 +215,8 @@ pub(super) enum Then {
     /// Take one of the project popup's ways.
     ProjectSource(&'static str),
     ProjectName(&'static str),
+    CloneRemote(&'static str),
+    BrowseParent,
     /// Open one of the staged quotes, by its place in the tray, to edit it.
     EditQuote(usize),
     CommentQuote(&'static str),
@@ -581,6 +585,14 @@ pub(crate) fn run(args: Vec<String>) -> anyhow::Result<()> {
                 Then::ProjectSource(source) => {
                     let _ = window.update(cx, |view, window, cx| view.project_pick(source, window, cx));
                 }
+                Then::CloneRemote(text) => {
+                    let _ = window.update(cx, |view, _, cx| view.set_clone_remote(text, cx));
+                }
+                Then::BrowseParent => {
+                    let _ = window.update(cx, |view, window, cx| {
+                        view.action(crate::agent::ThreadAction::BrowseProjectParent, window, cx);
+                    });
+                }
                 Then::ProjectName(text) => {
                     let _ = window.update(cx, |view, _, cx| {
                         view.project_name_input.update(cx, |input, cx| input.set_text(text, cx));
@@ -748,11 +760,13 @@ mod tests {
                         );
                         continue;
                     }
-                    Then::ProjectSource("new") => {
-                        AgentIntent::Action(ThreadAction::PickProjectPlace("~/Projects".into()))
-                    }
+                    Then::ProjectSource("new") => AgentIntent::Action(ThreadAction::PickProjectPlace(
+                        crowbar_fs::new_folder::PROJECTS_PLACE.into(),
+                    )),
                     Then::ProjectSource(_) => AgentIntent::Action(ThreadAction::ToggleProjectBrowse),
                     Then::ProjectName(text) => AgentIntent::ProjectNameChanged(text.into()),
+                    Then::CloneRemote(text) => AgentIntent::ProjectRemoteChanged(text.into()),
+                    Then::BrowseParent => AgentIntent::Action(ThreadAction::BrowseProjectParent),
                     // ThreadMenu and Rename are view-local; verify the target thread exists without controller dispatch.
                     Then::ThreadMenu { thread, .. } | Then::Rename(thread) => {
                         assert!(
@@ -1127,7 +1141,7 @@ mod tests {
                         assert!(label.contains("rest of this session"));
                     }
                 }
-                "project" | "project-name" | "project-folder" => {
+                "project" | "project-name" | "project-folder" | "project-clone" | "project-clone-parent" => {
                     assert!(controller.project_form_open(), "{name}");
                 }
                 "delete" => assert!(controller.confirm_delete(), "{name}"),
