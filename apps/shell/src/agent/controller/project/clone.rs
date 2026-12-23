@@ -141,6 +141,11 @@ impl ProjectFormState {
         effects.push(AgentEffect::Focus(focus_target(refusal.field)));
     }
 
+    pub(super) fn clear_refusal(&mut self) {
+        self.error = None;
+        self.refused = None;
+    }
+
     pub(crate) fn refusal(&self, field: CloneField) -> Option<&str> {
         let editing = matches!(self.panel, ProjectPanel::Clone(CloneStep::Edit(_)));
         self.error.as_deref().filter(|_| editing && self.refused == Some(field))

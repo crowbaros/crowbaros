@@ -437,11 +437,6 @@ impl ProjectFormState {
         matches!(&self.panel, ProjectPanel::Clone(step) if !matches!(step, CloneStep::Edit(_)))
     }
 
-    fn clear_refusal(&mut self) {
-        self.error = None;
-        self.refused = None;
-    }
-
     fn new_folder_changed(&mut self, state: &mut AgentState) {
         self.follow_place();
         self.checking = None;
