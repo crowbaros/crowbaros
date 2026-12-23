@@ -1097,6 +1097,50 @@ fn retry_names_what_ran_and_repeats_it_only_after_a_yes() {
 }
 
 #[test]
+fn work_lever_hears_of_only_once_asked_to_send_again_still_needs_a_yes() {
+    let turns = json!([{"turn":1,"message":"Find the backup","state":"failed","error":"It broke","retry":{}}]);
+    let changes = "Lever is still checking which files this turn changed.";
+    let retry = |stream: &mut UnixStream| {
+        let sent = read_framed(stream);
+        assert_eq!((&sent["op"], &sent["text"]), (&json!("send"), &json!("")), "{sent}");
+        assert_eq!(sent["retry"]["turn"], 1, "{sent}");
+        sent["retry"]["repeat"] == true
+    };
+    for (typed, goes) in [("yes", true), ("no", false)] {
+        let lab = Lab::empty();
+        let (mut client, mut lever) = resume_for_links(&lab, turns.clone());
+        let mut input = client.child.stdin.take().unwrap();
+        write!(input, "/retry\n{typed}\n").unwrap();
+        assert_eq!(read_framed(&mut lever), json!({"op":"resume","thread":"t-1"}));
+        write_framed(&mut lever, &json!({"reply":"resumed","thread":"t-1","turns":turns}));
+        assert!(!retry(&mut lever));
+        write_framed(
+            &mut lever,
+            &json!({"reply":"error","code":"may-repeat","message":changes}),
+        );
+        client.wait_for_err(&format!("{changes}\nTo go on instead, send a message such as: "));
+        client.wait_for_err("Send the message again? Type yes to confirm: ");
+        if goes {
+            assert!(retry(&mut lever));
+            write_framed(&mut lever, &json!({"reply":"sent","thread":"t-1","turn":2}));
+            write_framed(
+                &mut lever,
+                &json!({"event":"text","thread":"t-1","turn":2,"text":"Found it."}),
+            );
+            write_framed(&mut lever, &json!({"event":"done","thread":"t-1","turn":2}));
+            client.wait_for_out("Found it.");
+        } else {
+            client.wait_for_err("Cancelled.");
+        }
+        drop(input);
+        assert_eq!(client.ended(), 0);
+        let mut rest = Vec::new();
+        lever.read_to_end(&mut rest).unwrap();
+        assert!(rest.is_empty(), "{}", String::from_utf8_lossy(&rest));
+    }
+}
+
+#[test]
 fn a_line_at_a_time_always_takes_retry_as_the_command() {
     let lab = unanswered_then(
         &json!({"steps":[],"error":{"code":-32603,"message":"It broke"}}),

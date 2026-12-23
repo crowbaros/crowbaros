@@ -184,13 +184,26 @@ fn send(
     req: &ClientRequest,
     activity: &mut ThreadActivity,
 ) -> Result<TurnOutcome> {
-    let reply = lever.request(req).inspect_err(|error| {
+    let reply = deliver(lever, req)?;
+    after_delivery(lever, thread, reply, activity)
+}
+
+fn deliver(lever: &mut Connection, req: &ClientRequest) -> Result<Reply> {
+    lever.request(req).inspect_err(|error| {
         if error.kind() == ErrorKind::Interrupted {
             eprintln!(
                 "crowbar-agent: Left before Lever answered. The message was sent, and the Agent may still answer it: `crowbar-agent --list` shows the thread if it began one, and `--resume` what became of it."
             );
         }
-    })?;
+    })
+}
+
+fn after_delivery(
+    lever: &mut Connection,
+    thread: &mut Option<String>,
+    reply: Reply,
+    activity: &mut ThreadActivity,
+) -> Result<TurnOutcome> {
     if let Some(code) = refused(&reply) {
         return Ok(TurnOutcome {
             ended: if *code == ErrorCode::Working {
@@ -1222,19 +1235,32 @@ pub(crate) fn retry(lever: &mut Connection, thread: &str, activity: &mut ThreadA
     if let Some(says) = offer.leaves_out() {
         eprintln!("{says}");
     }
-    let repeat = offer.ask.is_some();
-    if let Some(ask) = &offer.ask {
-        eprintln!("{}", plain(ask));
-        eprintln!("To go on instead, send a message such as: {CONTINUE_MESSAGE}");
-        if let Some(ended) = crate::commands::confirm(lever, "Send the message again?", None)? {
-            return Ok(ended);
+    let mut ask = offer.ask;
+    loop {
+        let repeat = ask.is_some();
+        if let Some(ask) = ask.take() {
+            eprintln!("{}", plain(&ask));
+            eprintln!("To go on instead, send a message such as: {CONTINUE_MESSAGE}");
+            if let Some(ended) = crate::commands::confirm(lever, "Send the message again?", None)? {
+                return Ok(ended);
+            }
+        }
+        let mut request = build_send_request(Some(thread), None, &Selection::default(), None, "");
+        if let ClientRequest::Send { retry, .. } = &mut request {
+            *retry = Some(SendRetry { turn, repeat });
+        }
+        match deliver(lever, &request)? {
+            Reply::Error {
+                code: ErrorCode::MayRepeat,
+                message,
+                ..
+            } if !repeat => ask = Some(message),
+            reply => {
+                return after_delivery(lever, &mut Some(thread.to_string()), reply, activity)
+                    .map(|outcome| outcome.ended);
+            }
         }
     }
-    let mut request = build_send_request(Some(thread), None, &Selection::default(), None, "");
-    if let ClientRequest::Send { retry, .. } = &mut request {
-        *retry = Some(SendRetry { turn, repeat });
-    }
-    send(lever, &mut Some(thread.to_string()), &request, activity).map(|outcome| outcome.ended)
 }
 
 fn nothing_to_retry() -> Ended {
