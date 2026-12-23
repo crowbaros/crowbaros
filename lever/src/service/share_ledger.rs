@@ -4,6 +4,7 @@
 
 use super::coords::CaptureCoords;
 use super::share_audit_state::{PendingShareAudit, ShareActState, ShareAuditMatch};
+use super::shared_pictures::SharedPictures;
 use super::shares::{AttachedSharePayload, ShareActFields, ShareActTarget, WaitingShare, normalize_window_id};
 use crate::fulcrum::{self, CapturePayload};
 use crowbar_protocol::lever::{
@@ -68,6 +69,7 @@ pub(super) struct ShareLedger {
     /// because `handle_mcp_input_tool` already records the canonical `input` act.
     suppressed_input_act_calls: HashSet<(String, String)>,
     suppressed_image_acts: HashMap<(String, String, String), u64>,
+    pictures: SharedPictures,
 }
 
 impl ShareLedger {
@@ -310,6 +312,9 @@ impl ShareLedger {
             .filter(|s| !s.is_empty())
             .map(bounded_share_fingerprint);
         let normalized_image = extra_payload.map(normalize_base64_str).filter(|s| !s.is_empty());
+        if let Some(image) = extra_payload {
+            self.pictures.shown(thread_id, image);
+        }
         let image_digest = normalized_image.as_deref().map(|s| sha256_bytes(s.as_bytes()));
         let image_prefix = normalized_image.as_deref().map(bounded_share_fingerprint);
         if let Some(fp) = fingerprint.as_ref() {
@@ -486,7 +491,20 @@ impl ShareLedger {
         best.map(|(_, kind)| kind)
     }
 
-    pub(super) fn record_turn_share_fingerprint(&mut self, thread_id: &str, kind: &str, text: &str) {
+    pub(super) fn pictures(&self) -> &SharedPictures {
+        &self.pictures
+    }
+
+    pub(super) fn pictures_mut(&mut self) -> &mut SharedPictures {
+        &mut self.pictures
+    }
+
+    pub(super) fn image_attached(&mut self, thread_id: &str, kind: &str, data_base64: &str) {
+        self.pictures.shown(thread_id, data_base64);
+        self.record_turn_share_fingerprint(thread_id, kind, data_base64);
+    }
+
+    fn record_turn_share_fingerprint(&mut self, thread_id: &str, kind: &str, text: &str) {
         let trimmed = text.trim();
         if trimmed.is_empty() {
             return;
@@ -536,7 +554,9 @@ impl ShareLedger {
         Some(pending.audit)
     }
 
-    pub(super) fn clear_pending_share_audits_for_thread(&mut self, thread_id: &str) {
+    /// Forgets what a turn that ended was shown, but for the pictures.
+    pub(super) fn turn_ended(&mut self, thread_id: &str, turn: u64) {
+        self.pictures.turn_ended(thread_id, turn);
         self.share_audits.retain(|(tid, _), _| tid != thread_id);
         self.known_non_share_acts.retain(|(tid, _, _), _| tid != thread_id);
         self.turn_share_fingerprints.remove(thread_id);
@@ -546,6 +566,7 @@ impl ShareLedger {
         self.share_audits.retain(|(tid, _), _| tid != thread_id);
         self.share_act_calls.retain(|(tid, _, _), _| tid != thread_id);
         self.suppressed_image_acts.retain(|(tid, _, _), _| tid != thread_id);
+        self.pictures.forget_thread(thread_id);
         self.known_non_share_acts.retain(|(tid, _, _), _| tid != thread_id);
         self.turn_share_fingerprints.remove(thread_id);
     }

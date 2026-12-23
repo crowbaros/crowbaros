@@ -329,6 +329,8 @@ pub(super) fn agent_event_of_reply(reply: WireReply) -> Option<AgentEvent> {
         | WireReply::ThreadImageStatus(_)
         | WireReply::GeneratedImage(_)
         | WireReply::GeneratedImageLaunch { .. }
+        | WireReply::ViewedImage(_)
+        | WireReply::ViewedImageLaunch(_)
         | WireReply::ProjectCapabilityStatus(_)
         | WireReply::ProjectList(_)
         | WireReply::ProjectScript(_)
@@ -599,8 +601,14 @@ fn act_from_wire(a: ActWire, cut_bytes: Option<u64>) -> Act {
             image: image.into(),
             launch: super::types::ImageLaunch::Ready,
         });
+    let viewed_images = if state == ActState::Done && a.kind != crowbar_protocol::lever::TOOL_GENERATE_IMAGE {
+        a.viewed_images.into_iter().map(Into::into).collect()
+    } else {
+        Vec::new()
+    };
     Act {
         generated_image,
+        viewed_images,
         id: a.id,
         kind: a.kind,
         title: a.title,

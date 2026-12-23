@@ -73,6 +73,8 @@ enum Step {
         #[serde(default = "default_ok")]
         output: String,
         #[serde(default)]
+        content: Option<Value>,
+        #[serde(default)]
         is_error: bool,
     },
     #[serde(rename = "ask_user_question")]
@@ -658,6 +660,7 @@ fn execute_steps(ctx: &StubCtx<'_>, steps: &[Step], parent_tool_use_id: Option<&
                 suggestions,
                 blocked_path,
                 output,
+                content,
                 is_error,
             } => {
                 let mut tool_msg = json!({
@@ -679,7 +682,7 @@ fn execute_steps(ctx: &StubCtx<'_>, steps: &[Step], parent_tool_use_id: Option<&
                         && (ask_modes.is_empty() || ask_modes.iter().any(|m| m == &guard.permission_mode))
                 };
 
-                let mut result_text = output.clone();
+                let mut result = content.clone().unwrap_or_else(|| json!(output));
                 let mut result_err = *is_error;
                 if needs_ask {
                     let Some(resp) = send_can_use_tool(ctx, tool, id, input, suggestions, blocked_path.as_deref())
@@ -691,11 +694,7 @@ fn execute_steps(ctx: &StubCtx<'_>, steps: &[Step], parent_tool_use_id: Option<&
                         apply_permission_updates(&mut guard, &resp, tool);
                     } else {
                         result_err = true;
-                        result_text = resp
-                            .get("message")
-                            .and_then(Value::as_str)
-                            .unwrap_or("Refused")
-                            .to_string();
+                        result = json!(resp.get("message").and_then(Value::as_str).unwrap_or("Refused"));
                     }
                 }
 
@@ -706,7 +705,7 @@ fn execute_steps(ctx: &StubCtx<'_>, steps: &[Step], parent_tool_use_id: Option<&
                         "content": [{
                             "type": "tool_result",
                             "tool_use_id": id,
-                            "content": result_text,
+                            "content": result,
                             "is_error": result_err,
                         }]
                     }

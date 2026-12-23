@@ -239,6 +239,7 @@ mod tests {
     fn act(id: &str, state: ActState, detail: &str) -> ActRecord {
         ActRecord {
             generated_image: None,
+            viewed_images: Vec::new(),
             id: id.into(),
             kind: "command".into(),
             title: "Run".into(),

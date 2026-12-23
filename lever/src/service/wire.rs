@@ -712,6 +712,7 @@ pub(super) fn subagent_act_event(thread_id: &str, turn: u64, subagent_id: &str, 
 fn act_wire(a: &ActRecord) -> ActWire {
     ActWire {
         generated_image: a.generated_image.clone(),
+        viewed_images: a.viewed_images.clone(),
         id: a.id.clone(),
         kind: a.kind.clone(),
         title: a.title.clone(),

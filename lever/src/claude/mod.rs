@@ -32,9 +32,9 @@ use crowbar_protocol::lever::{
 pub(crate) use discovery::discoverer;
 use format::{
     crowbar_mcp_tool_name, format_exit_plan_mode, format_permission_request, format_tool_call,
-    format_tool_result_detail, from_claude_mode, parse_account_auth, parse_ask_user_question, parse_initialize_catalog,
-    parse_initialize_commands, should_auto_allow_crowbar_mcp, single_choice_answers_map,
-    structured_question_answers_map, to_claude_mode,
+    format_tool_result_detail, from_claude_mode, opened_file, parse_account_auth, parse_ask_user_question,
+    parse_initialize_catalog, parse_initialize_commands, should_auto_allow_crowbar_mcp, single_choice_answers_map,
+    structured_question_answers_map, to_claude_mode, tool_result_images,
 };
 use protocol::{
     CanUseToolRequest, allow_control_response, apply_flag_settings_request, cancel_async_message_request,
@@ -339,6 +339,7 @@ pub(crate) struct ClaudeHarness {
 
     emitted_tool_ids: HashSet<String>,
     tool_titles: HashMap<String, String>,
+    picture_calls: HashMap<String, Option<PathBuf>>,
     pending_plan_writes: HashMap<String, (PathBuf, String)>,
     tracked_plan_files: HashMap<String, String>,
     thread_tool_ids: HashMap<String, HashSet<String>>,
@@ -430,6 +431,7 @@ impl ClaudeHarness {
             next_permission: 1,
             emitted_tool_ids: HashSet::new(),
             tool_titles: HashMap::new(),
+            picture_calls: HashMap::new(),
             pending_plan_writes: HashMap::new(),
             tracked_plan_files: HashMap::new(),
             thread_tool_ids: HashMap::new(),

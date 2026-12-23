@@ -7,7 +7,8 @@ use crate::harness::{PromptDocument, PromptImage};
 use crate::sys;
 use crowbar_protocol::lever::{
     DocumentAttachmentWire, GeneratedImageResult, GeneratedImageSource, ImageAttachmentWire, MAX_DOCUMENT_BYTES,
-    MAX_SEND_DOCUMENTS, MAX_SEND_IMAGES, MAX_THUMBNAIL_PNG_BYTES, SendDocument, SendImage, THUMBNAIL_MAX_EDGE,
+    MAX_SEND_DOCUMENTS, MAX_SEND_IMAGES, MAX_THUMBNAIL_PNG_BYTES, MAX_VIEWED_COPY_PNG_BYTES,
+    MAX_VIEWED_THUMBNAIL_PNG_BYTES, SendDocument, SendImage, THUMBNAIL_MAX_EDGE, VIEWED_COPY_MAX_EDGE,
 };
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Cursor, Read, Write};
@@ -129,7 +130,78 @@ pub(crate) struct GeneratedImage {
     pub(crate) thumbnail: Vec<u8>,
 }
 
-fn sanitize_label(label: Option<&str>) -> Option<String> {
+/// A picture's file as Lever last read it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PictureFile {
+    pub(crate) path: String,
+    pub(crate) sha256: String,
+    pub(crate) bytes: u64,
+}
+
+/// A picture the Agent looked at, as Lever keeps it.
+#[derive(Clone)]
+pub(crate) struct ViewedPicture {
+    pub(crate) sha256: String,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) thumbnail: Vec<u8>,
+    pub(crate) copy: Vec<u8>,
+    pub(crate) name: Option<String>,
+    pub(crate) original: Option<PictureFile>,
+}
+
+/// The thumbnail and the larger copy Lever keeps of a picture, upright.
+pub(crate) fn viewed_pngs(
+    image: image::DynamicImage,
+    orientation: image::metadata::Orientation,
+) -> Result<(Vec<u8>, Vec<u8>), String> {
+    let (width, height) = fit_edge(image.width(), image.height(), VIEWED_COPY_MAX_EDGE);
+    let mut upright = if (width, height) == (image.width(), image.height()) {
+        image
+    } else {
+        image.thumbnail_exact(width, height)
+    };
+    upright.apply_orientation(orientation);
+    Ok((
+        png_within(&upright, THUMBNAIL_MAX_EDGE, MAX_VIEWED_THUMBNAIL_PNG_BYTES)?,
+        png_within(&upright, VIEWED_COPY_MAX_EDGE, MAX_VIEWED_COPY_PNG_BYTES)?,
+    ))
+}
+
+fn png_within(image: &image::DynamicImage, max_edge: u32, max_bytes: usize) -> Result<Vec<u8>, String> {
+    let mut edge = max_edge.min(image.width().max(image.height()));
+    loop {
+        let (width, height) = fit_edge(image.width(), image.height(), edge);
+        let scaled;
+        let picture = if (width, height) == (image.width(), image.height()) {
+            image
+        } else {
+            scaled = image.thumbnail_exact(width, height);
+            &scaled
+        };
+        let rgba = picture.to_rgba8();
+        let (color, pixels) = if rgba.pixels().all(|pixel| pixel.0[3] == u8::MAX) {
+            (png::ColorType::Rgb, picture.to_rgb8().into_raw())
+        } else {
+            (png::ColorType::Rgba, rgba.into_raw())
+        };
+        let mut smallest = usize::MAX;
+        for compression in [png::Compression::Fast, png::Compression::High] {
+            let png = encode_png_with(width, height, &pixels, color, compression, None)?;
+            if png.len() <= max_bytes {
+                return Ok(png);
+            }
+            smallest = smallest.min(png.len());
+        }
+        if edge <= 1 {
+            return Err("The picture does not fit its size limit.".into());
+        }
+        let share = (max_bytes as f64 / smallest as f64).sqrt() * 0.95;
+        edge = ((f64::from(edge) * share) as u32).clamp(1, edge - 1);
+    }
+}
+
+pub(crate) fn sanitize_label(label: Option<&str>) -> Option<String> {
     let raw = label?.trim();
     if raw.is_empty() {
         return None;
@@ -889,5 +961,47 @@ mod tests {
             .collect();
         assert!(prepare_send_documents(&too_many).is_err());
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_viewed_picture_fits_its_limits_and_stands_upright_whatever_it_holds() {
+        use image::metadata::Orientation;
+        let mut state = 23u64;
+        let mut noise = |width: u32, height: u32, opaque: bool| {
+            let mut pixels = vec![0u8; (width * height * 4) as usize];
+            for pixel in pixels.as_chunks_mut::<4>().0 {
+                state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+                pixel.copy_from_slice(&((state >> 24) as u32).to_le_bytes());
+                if opaque {
+                    pixel[3] = u8::MAX;
+                }
+            }
+            image::DynamicImage::ImageRgba8(image::RgbaImage::from_raw(width, height, pixels).unwrap())
+        };
+        for (width, height, opaque) in [
+            (1, 1, true),
+            (240, 240, false),
+            (240, 239, true),
+            (1300, 700, true),
+            (2100, 900, false),
+            (4000, 3, true),
+        ] {
+            for orientation in [Orientation::NoTransforms, Orientation::Rotate90] {
+                let (thumbnail, copy) = viewed_pngs(noise(width, height, opaque), orientation).unwrap();
+                for (png, max_bytes, max_edge) in [
+                    (&thumbnail, MAX_VIEWED_THUMBNAIL_PNG_BYTES, THUMBNAIL_MAX_EDGE),
+                    (&copy, MAX_VIEWED_COPY_PNG_BYTES, VIEWED_COPY_MAX_EDGE),
+                ] {
+                    assert!(png.len() <= max_bytes);
+                    let kept = image::load_from_memory_with_format(png, image::ImageFormat::Png).unwrap();
+                    assert!(kept.width().max(kept.height()) <= max_edge);
+                    assert_eq!(kept.color().has_alpha(), !opaque);
+                    let turned = orientation == Orientation::Rotate90;
+                    let (across, along) = if turned { (height, width) } else { (width, height) };
+                    assert_eq!(kept.width() > kept.height(), across > along);
+                }
+                assert!(copy.len() >= thumbnail.len());
+            }
+        }
     }
 }

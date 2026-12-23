@@ -205,6 +205,40 @@ def generated_images(*args):
         capture(3, 'missing')
 
 
+def viewed_images(*args):
+    def back(run, times, *then):
+        run('wtype', '-M', 'shift', *(['-s', '80', '-k', 'Tab'] * times), '-m', 'shift', *then)
+
+    with gallery_scene('viewed-image', *args) as (run, capture, _, _):
+        capture(0, 'one')
+        back(run, 3)
+        capture(1, 'thumbnail', channels=300)
+        run('wtype', '-s', '100', '-k', 'Return', '-s', '800')
+        capture(2, 'full-size')
+        run('wtype', '-s', '100', '-k', 'Tab')
+        capture(3, 'viewer', channels=100)
+        run('wtype', '-s', '100', '-k', 'Return')
+        capture(4, 'changed', channels=300)
+    with gallery_scene('viewed-images', *args) as (run, capture, _, _):
+        capture(5, 'many')
+        back(run, 3, '-s', '100', '-k', 'Return', '-s', '800')
+        capture(6, 'last')
+        run('wtype', *(['-s', '80', '-k', 'Left'] * 13), '-s', '800')
+        capture(7, 'third')
+        run('wtype', '-s', '100', '-k', 'Escape')
+        capture(8, 'back')
+        back(run, 16, '-s', '100', '-k', 'Return')
+        capture(9, 'unfolded')
+    with gallery_scene('viewed-image-removed', *args) as (run, capture, _, _):
+        capture(10, 'icon')
+        back(run, 4, '-s', '100', '-k', 'Return')
+        capture(11, 'removed')
+        run('wtype', '-s', '100', '-k', 'Right')
+        capture(12, 'unavailable', channels=300)
+    with gallery_scene('viewed-images-subagent', *args) as (_, capture, _, _):
+        capture(13, 'subagent')
+
+
 def reviews(*args):
     with gallery_scene('reviews-failed', *args) as (run, capture, _, _):
         capture(0, 'failed')
@@ -239,6 +273,8 @@ def main():
     group = parser.add_mutually_exclusive_group()
     group.add_argument('--reviews', action='store_true', help='Check review outcomes, keyboard focus and evidence')
     group.add_argument('--generated-images', action='store_true', help='Check inline image cards and keyboard focus')
+    group.add_argument('--viewed-images', action='store_true',
+                       help='Check the pictures the Agent looked at, their full-size view and keyboard focus')
     options = parser.parse_args()
     layouts = LAYOUTS
     if options.reviews:
@@ -246,6 +282,8 @@ def main():
         layouts = (LAYOUTS[0], ('drawer', 360, 'large'), *LAYOUTS[1:])
     elif options.generated_images:
         prefix, check, steps = 'generated-images', generated_images, 4
+    elif options.viewed_images:
+        prefix, check, steps = 'viewed-images', viewed_images, 14
     else:
         prefix, check, steps = 'project', exercise, 10
 

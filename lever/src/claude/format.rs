@@ -2,7 +2,7 @@
 //! and Lever's harness-agnostic domain model.
 
 use crate::actions::ActionPermission;
-use crate::harness::{EffortOption, HarnessCommand, ModelCatalog, ModelOption};
+use crate::harness::{EffortOption, HarnessCommand, MAX_IMAGES_IN_ACT, ModelCatalog, ModelOption, ViewedImage};
 use crate::mcp;
 use aho_corasick::{AhoCorasick, AhoCorasickKind, MatchKind};
 use crowbar_protocol::lever::{
@@ -10,7 +10,7 @@ use crowbar_protocol::lever::{
 };
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Canonical Lever modes offered by Claude Code, in UI order.
 pub(crate) const CLAUDE_MODES: [&str; 5] = ["ask-first", "accept-edits", "auto", "plan", "full-access"];
@@ -535,6 +535,27 @@ pub(crate) fn format_tool_result_detail(title: &str, content: Option<&Value>, is
         trimmed.to_string()
     };
     Some(crate::format::truncate_detail_lines(&bounded))
+}
+
+pub(crate) fn opened_file(path: &str, home: &Path) -> PathBuf {
+    path.strip_prefix("~/")
+        .map_or_else(|| PathBuf::from(path), |rest| home.join(rest))
+}
+
+pub(crate) fn tool_result_images(content: Option<&Value>, file: Option<&Path>) -> Vec<ViewedImage> {
+    content
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|block| block["type"] == "image" && block["source"]["type"] == "base64")
+        .filter_map(|block| block["source"]["data"].as_str())
+        .filter(|data| !data.is_empty())
+        .take(MAX_IMAGES_IN_ACT)
+        .map(|data| ViewedImage {
+            path: file.map(Path::to_path_buf),
+            data_base64: Some(data.to_owned()),
+        })
+        .collect()
 }
 
 /// Parsed structure for an inbound Claude Code `AskUserQuestion` request.

@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT
 use super::markdown_view::{answer_blocks_at, message_bubble, said_blocks};
 use super::turn::{ActRowScope, SubagentStands, selectable_failure_card, turn_harness_mark};
+use super::viewed_images::ViewedRun;
 use super::*;
+use crate::agent::types::pictures_of_run;
 
 pub(crate) fn subagent_owns_ask(turn: &agent::Turn, sub_id: &str, ask: &agent::PendingAskSnapshot) -> bool {
     match &ask.kind {
@@ -131,6 +133,7 @@ impl AgentSurface {
         let mut fence = None;
         if !parts.work.is_empty() {
             let mut acts_col = div().w_full().flex().flex_col().gap(px(4.));
+            let mut run = Vec::new();
             for (part_ix, part) in parts.work.iter().enumerate() {
                 acts_col = acts_col.child(match part {
                     agent::WorkPart::Said(text) => said_blocks(
@@ -166,6 +169,18 @@ impl AgentSurface {
                         &sel,
                     ),
                 });
+                if let agent::WorkPart::Act(act) = part {
+                    run.push(*act);
+                    if matches!(parts.work.get(part_ix + 1), Some(agent::WorkPart::Act(_))) {
+                        continue;
+                    }
+                    let run = ViewedRun {
+                        thread: controller.state.thread(),
+                        place: format!("{}-{}", turn.turn, sub.id),
+                        pictures: pictures_of_run(run.drain(..)),
+                    };
+                    acts_col = acts_col.children(self.viewed_images_row(&run, scroll, p, window, cx));
+                }
             }
             inner = inner.child(acts_col);
         }

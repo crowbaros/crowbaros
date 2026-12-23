@@ -271,6 +271,7 @@ fn client_request_and_reply_roundtrip() {
             state: "done".into(),
             detail: Some("ok".into()),
             generated_image: None,
+            viewed_images: Vec::new(),
             at: Some(12),
             seq: None,
         },
@@ -2330,6 +2331,41 @@ fn generated_previews_belong_to_the_act_and_launch_by_id_only() {
         let typed: Reply = serde_json::from_value(reply.clone()).unwrap();
         assert_eq!(serde_json::to_value(typed).unwrap(), reply);
     }
+}
+
+#[test]
+fn viewed_pictures_belong_to_the_act_and_are_read_and_opened_by_id_only() {
+    let mut act = json!({
+        "event":"subagent-act", "thread":"t-1", "turn":2, "subagent":"sub-1", "act":"act-3", "kind":"read",
+        "title":"View image", "state":"done", "order":3
+    });
+    let ordinary: Event = serde_json::from_value(act.clone()).unwrap();
+    assert_eq!(serde_json::to_value(ordinary).unwrap(), act);
+    act["viewed_images"] = json!([
+        {"id":"viewed-1", "name":"shot.png", "width":1200, "height":600, "thumbnail_base64":"cG5n"},
+        {"id":"viewed-2", "width":12, "height":6, "thumbnail_base64":""}
+    ]);
+    let with_pictures: Event = serde_json::from_value(act.clone()).unwrap();
+    assert_eq!(serde_json::to_value(with_pictures).unwrap(), act);
+    for op in ["read-viewed-image", "open-viewed-image"] {
+        let mut request = json!({"op":op,"thread":"t-1","id":"viewed-1"});
+        let typed: ClientRequest = serde_json::from_value(request.clone()).unwrap();
+        assert_eq!(serde_json::to_value(typed).unwrap(), request);
+        request["path"] = json!("/arbitrary.png");
+        assert!(serde_json::from_value::<ClientRequest>(request).is_err());
+    }
+    for copy in [
+        json!({"state":"kept","width":1200,"height":600,"data_base64":"cG5n"}),
+        json!({"state":"removed"}),
+        json!({"state":"unavailable"}),
+    ] {
+        let reply = json!({"reply":"viewed-image","thread":"t-1","id":"viewed-1","copy":copy,"original":true});
+        let typed: Reply = serde_json::from_value(reply.clone()).unwrap();
+        assert_eq!(serde_json::to_value(typed).unwrap(), reply);
+    }
+    let reply = json!({"reply":"viewed-image-launch","thread":"t-1","id":"viewed-1","status":"changed"});
+    let typed: Reply = serde_json::from_value(reply.clone()).unwrap();
+    assert_eq!(serde_json::to_value(typed).unwrap(), reply);
 }
 
 fn held_assignment() -> TaskSummary {

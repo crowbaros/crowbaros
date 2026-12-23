@@ -54,6 +54,7 @@ mod controls;
 mod evidence;
 mod forks;
 mod generated_image;
+mod lightbox;
 mod markdown_view;
 mod picker;
 mod quotes;
@@ -66,6 +67,7 @@ mod subagent_pane;
 mod tests;
 mod tray;
 mod turn;
+mod viewed_images;
 mod viewer;
 
 use super::{
@@ -234,14 +236,19 @@ impl AgentSurface {
         self.scroll.header_menu.clone()
     }
 
-    /// Tab or Shift+Tab: to the request chooser first, then an open menu or
-    /// quote, then the header menu, and otherwise along the drawer.
+    /// Tab or Shift+Tab: to the request chooser first, then an open menu, the
+    /// full-size view or a quote, then the header menu, and otherwise along
+    /// the drawer.
     fn tab_step(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.navigation().search_open() {
             self.switch_search_scope(window, cx);
             return;
         }
         if self.request_key(if forward { "down" } else { "up" }, window, cx) || self.thread_menu_open() {
+            return;
+        }
+        if self.has_lightbox() {
+            self.step_lightbox_focus(forward, window, cx);
             return;
         }
         if self.has_quote_popover() {
@@ -285,6 +292,7 @@ impl Render for AgentSurface {
         self.scroll.stops.retain_visible(window);
         self.restore_search_focus_after_draw(window, cx);
         self.clear_selection_frame_for_render();
+        self.let_go_of_previews(window, cx);
         let mut previous = self.frame.take();
         if let Some(ready) = previous.after_draw.take() {
             cx.defer(ready);
@@ -1926,7 +1934,7 @@ impl Render for AgentSurface {
                 self.header_menu_layer(&controller, &header_keys, p, window, cx)
                     .filter(|_| !inline_actions),
             )
-            .children(self.lightbox_layer(p, cx))
+            .children(self.lightbox_layer(p, window, cx))
             .children(self.thread_menu_layer(&controller, p, window, cx))
             .children(self.request_layer(&controller, p, window, cx))
             .when(composing, |root| {

@@ -4,8 +4,11 @@ mod capabilities;
 mod definitions;
 mod images;
 mod scripts;
+mod viewed;
 
 pub(super) use capabilities::CapabilityJob;
+pub(super) use images::viewed_reply;
+pub(super) use viewed::{Sight, ViewedCall, ViewedJob, is_own_tool, runs_code};
 
 use super::slots::HarnessSlots;
 use super::wire::{PeerReply, mcp_result};
@@ -52,6 +55,7 @@ pub(super) struct PendingActions {
     capabilities: capabilities::CapabilityWorkers,
     image_launches: images::Launches,
     definitions: definitions::Definitions,
+    viewed: viewed::Viewed,
 }
 
 impl Default for PendingActions {
@@ -66,6 +70,7 @@ impl Default for PendingActions {
         };
         let (tx, rx) = std::sync::mpsc::channel();
         Self {
+            viewed: viewed::Viewed::waking(wake_tx.as_ref().and_then(|wake| wake.try_clone().ok())),
             wake_rx,
             wake_tx,
             next_req_id: 0,
@@ -214,11 +219,39 @@ impl PendingActions {
         &mut self,
         peer: u64,
         request: &crowbar_protocol::lever::OpenGeneratedImage,
-        file: crate::store::GeneratedImageFile,
+        file: crate::attachments::PictureFile,
     ) -> bool {
         self.wake_tx
             .as_ref()
-            .is_some_and(|wake| self.image_launches.start(peer, request, file, wake))
+            .is_some_and(|wake| self.image_launches.open_generated(peer, request, file, wake))
+    }
+
+    /// The pictures the Agent looked at, on their way to the record.
+    pub(super) fn viewed(&mut self) -> &mut viewed::Viewed {
+        &mut self.viewed
+    }
+
+    pub(super) fn open_viewed_image(
+        &mut self,
+        peer: u64,
+        request: &crowbar_protocol::lever::ViewedImageRequest,
+        files: Vec<crate::attachments::PictureFile>,
+    ) -> bool {
+        self.wake_tx
+            .as_ref()
+            .is_some_and(|wake| self.image_launches.open_viewed(peer, request, files, wake))
+    }
+
+    pub(super) fn read_viewed_image(
+        &mut self,
+        peer: u64,
+        request: &crowbar_protocol::lever::ViewedImageRequest,
+        state: PathBuf,
+        files: crate::store::ViewedFiles,
+    ) -> bool {
+        self.wake_tx
+            .as_ref()
+            .is_some_and(|wake| self.image_launches.read_viewed(peer, request, state, files, wake))
     }
 
     pub(super) fn drain_replies(&mut self) -> (Vec<PeerReply>, Vec<ViewerOffer>) {

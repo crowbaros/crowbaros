@@ -3147,6 +3147,7 @@ impl Store {
                     r.get::<_, i64>(0)? as u64,
                     ActRecord {
                         generated_image: super::generated_image(self, r, 8)?,
+                        viewed_images: Vec::new(),
                         id: r.get(1)?,
                         kind: r.get(2)?,
                         title: r.get(3)?,
@@ -3164,6 +3165,7 @@ impl Store {
                 turn.acts.push(act);
             }
         }
+        self.attach_viewed_images(thread_id, first, last, &mut turns)?;
 
         let mut thought_stmt = self
             .conn

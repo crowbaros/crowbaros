@@ -1,8 +1,10 @@
 use super::*;
-use crate::acp::testing::{HistoryBuilder, extract_model_catalog, extract_modes};
+use crate::acp::testing::{HistoryBuilder, extract_model_catalog, extract_modes, handle_message};
 use crate::acp::{AcpDialect, AcpHarness, ChildUpdateBody, GenericAcpDialect};
 use crate::discovery::{Classified, DiscoveryRunner, KnownSessions, Listing, SessionDiscoverer};
-use crate::harness::{ExternalSession, Harness, HarnessConfig, HarnessLaunchOptions, ModelOption};
+use crate::harness::{
+    ExternalSession, Harness, HarnessConfig, HarnessEvent, HarnessLaunchOptions, ModelOption, ViewedImage,
+};
 use crate::mcp::McpServerSpec;
 use crate::sys;
 use agent_client_protocol_schema::v1::{SessionConfigOption, ToolKind};
@@ -3113,5 +3115,124 @@ fn opencode_dialect_streams_thoughts_and_compaction_updates() {
         ),
         "{matched:?}"
     );
+    Box::new(harness).kill_tree(&[]);
+}
+
+#[test]
+fn pictures_opencode_returns_reach_the_act_that_asked_for_them() {
+    let cfg = HarnessConfig {
+        id: "cat-test".into(),
+        name: "cat-test".into(),
+        program: "/bin/cat".into(),
+        args: Vec::new(),
+        env: Vec::new(),
+        watch_paths: Vec::new(),
+        kind: HarnessKind::OpenCode,
+    };
+    let mut harness = AcpHarness::spawn_with_dialect(
+        &cfg,
+        HarnessLaunchOptions::default(),
+        Box::new(OpenCodeAcpDialect::default()),
+    )
+    .unwrap();
+    assert!(harness.bind_session("t1", "root"));
+    let image = json!({"type":"content","content":{"type":"image","mimeType":"image/png","data":"bytes"}});
+    let text = json!({"type":"content","content":{"type":"text","text":"Image read successfully"}});
+    let shot = json!([{"path":"/work/a.png"}]);
+    let steps = |tool: &str, kind: &str, input: Value, locations: &Value| {
+        [
+            json!({"sessionUpdate":"tool_call","toolCallId":"c","name":tool,"title":tool,"kind":kind,"status":"pending",
+                "locations":[],"rawInput":{}}),
+            json!({"sessionUpdate":"tool_call_update","toolCallId":"c","status":"in_progress","kind":kind,"title":tool,
+                "locations":locations,"rawInput":input}),
+            json!({"sessionUpdate":"tool_call_update","toolCallId":"c","status":"completed","locations":locations,
+                "content":[text,image],"rawOutput":{"metadata":{"truncated":false}}}),
+        ]
+    };
+    let mut run = |child: bool, steps: [Value; 3]| {
+        let mut events = Vec::new();
+        for mut update in steps {
+            if !child {
+                handle_message(
+                    &mut harness,
+                    json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"root","update":update}}),
+                    &mut events,
+                );
+                continue;
+            }
+            update["toolCallId"] = json!("kid:c");
+            if let Some(title) = update["title"].as_str() {
+                update["title"] = json!(format!("Look: {title}"));
+            }
+            update["_meta"] = json!({"opencode/child-session":{"id":"kid","parentID":"root","depth":1,"title":"Look"}});
+            harness.handle_child_update_notification(
+                Some(
+                    &json!({"rootSessionId":"root","childSessionId":"kid","parentSessionId":"root","depth":1,
+                    "title":"Look","type":"update","update":update}),
+                ),
+                &mut events,
+            );
+        }
+        let mut last = None;
+        let mut said = Vec::new();
+        for event in events {
+            match event {
+                HarnessEvent::Act { harness_call_id, .. } => last = Some((None, harness_call_id)),
+                HarnessEvent::SubagentAct {
+                    harness_subagent_id,
+                    harness_call_id,
+                    ..
+                } => last = Some((Some(harness_subagent_id), harness_call_id)),
+                HarnessEvent::ActImages {
+                    thread_id,
+                    harness_subagent_id,
+                    harness_call_id,
+                    images,
+                } => {
+                    assert_eq!(thread_id, "t1");
+                    assert_eq!(last, Some((harness_subagent_id, harness_call_id)));
+                    said.extend(images);
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(
+            last,
+            Some(if child {
+                (Some("kid".to_owned()), "kid:c".to_owned())
+            } else {
+                (None, "c".to_owned())
+            })
+        );
+        said
+    };
+    let seen = |path: Option<&str>, data: Option<&str>| ViewedImage {
+        path: path.map(PathBuf::from),
+        data_base64: data.map(str::to_owned),
+    };
+    for child in [false, true] {
+        assert_eq!(
+            run(child, steps("read", "read", json!({"path":"a.png"}), &shot)),
+            [
+                seen(Some("/work/a.png"), None),
+                seen(Some("/work/a.png"), Some("bytes"))
+            ]
+        );
+        assert_eq!(
+            run(child, steps("pics_snap", "other", json!({}), &json!([]))),
+            [seen(None, Some("bytes"))]
+        );
+        assert_eq!(
+            run(child, steps("write", "edit", json!({"path":"a.png"}), &shot)),
+            [seen(None, Some("bytes"))]
+        );
+        for tool in ["capture_window", "read_clipboard", "click", "zoom", "generate_image"] {
+            assert_eq!(
+                run(child, steps(&format!("crowbar_{tool}"), "other", json!({}), &json!([]))),
+                [],
+                "{tool}"
+            );
+        }
+    }
     Box::new(harness).kill_tree(&[]);
 }
