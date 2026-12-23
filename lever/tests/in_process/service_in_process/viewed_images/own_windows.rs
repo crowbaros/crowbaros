@@ -477,6 +477,7 @@ fn a_capture_left_over_takes_no_act_from_another() {
     paint(&fulcrum, OWN, 1);
     let kept = viewing.capture("capture_window", &json!({"id":OWN}));
     viewing.report("kept", "crowbar_capture_window", said(&kept));
+    viewing.report("echo", "Read the log", said(&kept));
     paint(&fulcrum, OWN, 2);
     viewing.capture("capture_window", &json!({"id":OWN}));
     let failed = [viewing.act("lost", "other", "crowbar_capture_window", "failed")];
@@ -609,8 +610,6 @@ fn an_act_that_failed_to_capture_costs_no_other_agents_act_its_picture() {
     viewing.report("main", "crowbar_capture_window", None);
     assert_eq!(viewing.svc.waiting_captures_for_test(), 2);
     viewing.helper_report("helper", None);
-    let done = [helper(&viewing, "done")];
-    viewing.tell(done);
     let act = viewing.next_with_pictures();
     assert_eq!(act["event"], "subagent-act");
     viewing.shows(&act, &[&helpers]);

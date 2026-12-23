@@ -412,14 +412,6 @@ impl ShareLedger {
         Some((id, named))
     }
 
-    /// Forgets that an act took a capture only by the order of things, which
-    /// then could not be its own.
-    pub(super) fn act_has_unknown_capture(&mut self, call: &(String, String, String)) {
-        if let Some(state) = self.share_act_calls.get_mut(call) {
-            state.capture = ActCapture::Unknown;
-        }
-    }
-
     pub(super) fn act_shows_capture(&mut self, call: &(String, String, String)) {
         if let Some(state) = self.share_act_calls.get_mut(call) {
             state.capture = ActCapture::Shown;
@@ -642,12 +634,12 @@ impl ShareLedger {
         let key = (thread_id.to_string(), kind.to_string());
         let queue = self.share_audits.get_mut(&key)?;
         let subagent = Some(scope).filter(|scope| !scope.is_empty());
-        let oldest = |its_own: bool| {
-            queue.iter().position(|pending| {
-                !pending.waits.of_input && (!its_own || pending.waits.subagent.as_deref() == subagent)
-            })
+        let oldest = |agent: Option<&str>| {
+            queue
+                .iter()
+                .position(|pending| !pending.waits.of_input && pending.waits.subagent.as_deref() == agent)
         };
-        let at = oldest(true).or_else(|| oldest(false))?;
+        let at = oldest(subagent).or_else(|| oldest(None))?;
         let pending = queue.remove(at)?;
         if self.share_audits.get(&key).is_some_and(VecDeque::is_empty) {
             self.share_audits.remove(&key);
@@ -804,6 +796,7 @@ impl ShareLedger {
         let mut matched_audit = None;
         let mut ambiguous_audit = false;
         let mut fingerprint_only_redaction = false;
+        let mut capture = ActCapture::default();
         let detected = if let Some(kind) = title_or_prior_kind {
             let needs_audit = self
                 .share_act_call(&call_key)
@@ -831,6 +824,7 @@ impl ShareLedger {
                     if let Some(kind) = self.matches_turn_share_fingerprint(thread_id, d) {
                         // Redact echoed payload via turn-wide fingerprint without consuming another read's queued audit.
                         fingerprint_only_redaction = true;
+                        capture = ActCapture::NoPicture;
                         Some(kind)
                     } else if crate::store::contains_base64_png_payload(d) {
                         if let Some((kind, audit)) = self.take_pending_image_share_audit(thread_id) {
@@ -880,7 +874,7 @@ impl ShareLedger {
                 pending_audit: None,
                 ambiguous_audit,
                 audit_consumed: fingerprint_only_redaction,
-                capture: ActCapture::default(),
+                capture,
             },
         );
         entry.kind = kind;

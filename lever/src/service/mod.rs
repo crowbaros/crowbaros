@@ -1586,8 +1586,6 @@ impl Service {
         if let Some(image) = self.pending_actions.viewed().take_capture(id, &act, named) {
             self.turns.shares_mut().act_shows_capture(&call);
             self.show_captures(thread, act, vec![image]);
-        } else if !named {
-            self.turns.shares_mut().act_has_unknown_capture(&call);
         }
     }
 
