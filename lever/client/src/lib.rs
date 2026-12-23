@@ -140,6 +140,8 @@ pub fn run() -> ExitCode {
         Command::Promote { thread } => commands::promote(&mut lever, thread),
         Command::Assign(request, task) => commands::assign(&mut lever, request.clone(), task),
         Command::Reviewers { thread, instance } => commands::reviewers(&mut lever, thread, instance.as_deref()),
+        Command::SetSwitch { thread, switch, on } => commands::set_switch(&mut lever, thread, switch, *on),
+        Command::Switches { instance, model } => commands::switches(&mut lever, instance.as_deref(), model),
         Command::Efforts { instance, model } => commands::efforts(&mut lever, instance.as_deref(), model),
         Command::Commands { instance, thread } => {
             commands::commands(&mut lever, instance.as_deref(), thread.as_deref())

@@ -37,6 +37,7 @@ fn catalog(level: Option<&str>) -> ModelCatalog {
                 .collect(),
         )]
         .into(),
+        switches: Default::default(),
     }
 }
 

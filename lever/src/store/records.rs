@@ -4,8 +4,8 @@ use crate::attachments::PictureFile;
 use crowbar_protocol::lever::{
     ActState, CompactionState, DocumentAttachmentWire, HarnessKind, ImageAttachmentWire, PendingMoveWire, QueuedState,
     RequestQuestion, RequestState, ResearchRequest, ReviewAssignment, ReviewRequest, ShareAudit, ShareRequestWire,
-    SubagentState, TaskChild, TaskKind, TaskParent, TaskSummary, ThreadMoveWire, ThreadState, TurnDelegate, TurnOrigin,
-    TurnState,
+    SubagentState, Switches, TaskChild, TaskKind, TaskParent, TaskSummary, ThreadMoveWire, ThreadState, TurnDelegate,
+    TurnOrigin, TurnState,
 };
 
 #[derive(serde::Serialize, PartialEq, Eq)]
@@ -693,6 +693,8 @@ pub struct ThreadMeta {
     pub model: Option<String>,
     /// The effort chosen for this thread, one of its Model's levels, if any.
     pub effort: Option<String>,
+    /// The switches chosen for this thread, each on or off.
+    pub switches: Switches,
     pub mode: String,
     pub latest_turn: Option<u64>,
     pub working_turn: Option<u64>,
@@ -737,6 +739,7 @@ pub struct ThreadRecord {
     pub harness_name: Option<String>,
     pub model: Option<String>,
     pub effort: Option<String>,
+    pub switches: Switches,
     pub mode: String,
     pub started: i64,
     pub updated: i64,
@@ -1135,6 +1138,7 @@ pub(crate) struct LaunchRecord<'a> {
     pub(crate) configured_access: bool,
     pub(crate) request: &'a crowbar_protocol::lever::LaunchThread,
     pub(crate) source: Option<(&'a str, u64)>,
+    pub(crate) switches: &'a Switches,
     pub(crate) folders: &'a [crate::project::Folder],
     pub(crate) receipt: &'a crowbar_protocol::lever::ThreadLaunch,
 }

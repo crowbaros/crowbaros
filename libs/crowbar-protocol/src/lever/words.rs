@@ -120,6 +120,7 @@ wire_word! {
         InvalidMode => "invalid-mode",
         InvalidModel => "invalid-model",
         InvalidRequest => "invalid-request",
+        InvalidSwitch => "invalid-switch",
         KeyringError => "keyring-error",
         Locked => "locked",
         NeedsHistory => "needs-history",

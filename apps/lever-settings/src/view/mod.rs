@@ -26,8 +26,8 @@ use crowbar_ui::{
     window_controls,
 };
 use gpui::{
-    Context, Entity, FocusHandle, Focusable, FontWeight, IntoElement, Role, Subscription, Window, actions, div,
-    prelude::*, px, rgb,
+    Context, Entity, FocusHandle, Focusable, FontWeight, IntoElement, Role, SharedString, Subscription, Window,
+    actions, div, prelude::*, px, rgb,
 };
 use inputs::{Editing, Editor, make_input, make_masked_input};
 use std::cell::{Cell, RefCell};
@@ -41,6 +41,7 @@ actions!(lever_settings, [Next, Previous, Escape, Quit]);
 pub(crate) enum Dropdown {
     Project,
     ProjectStart(Field),
+    ProjectSwitch(usize),
     ImageFolder,
     ImageLimit,
     ThreadsHarness,
@@ -55,8 +56,9 @@ pub(crate) enum Dropdown {
 }
 
 impl Dropdown {
-    fn trigger(self) -> &'static str {
-        match self {
+    fn trigger(self) -> SharedString {
+        let key = match self {
+            Self::ProjectSwitch(index) => return format!("project-switch-{index}-select").into(),
             Self::Project => "project-select",
             Self::ImageFolder => "image-folder-select",
             Self::ImageLimit => "image-limit-select",
@@ -73,7 +75,8 @@ impl Dropdown {
             Self::TitlesModel => "titles-model-select",
             Self::GeneralSurface => "general-surface-select",
             Self::GeneralWidth => "general-width-select",
-        }
+        };
+        key.into()
     }
 }
 
@@ -504,7 +507,7 @@ impl LeverSettingsView {
                 self.before_confirm = Some(match (confirm, self.open_dropdown.take()) {
                     (_, Some(menu)) => self.focus_for(menu.trigger(), cx),
                     (PendingConfirm::Install { expected, .. }, None) => {
-                        self.focus_for(&format!("harness-install-{}", expected.id), cx)
+                        self.focus_for(format!("harness-install-{}", expected.id), cx)
                     }
                     _ => window.focused(cx).unwrap_or_else(|| self.root_focus.clone()),
                 });
@@ -523,7 +526,7 @@ impl LeverSettingsView {
             return;
         };
         let focus = match wizard.step {
-            AddStep::Kind => self.focus_for(&format!("add-kind-{}", wizard.kind.as_str()), cx),
+            AddStep::Kind => self.focus_for(format!("add-kind-{}", wizard.kind.as_str()), cx),
             AddStep::Identity => self.wiz_name_input.focus_handle(cx),
             AddStep::Settings => self.wiz_program_input.focus_handle(cx),
         };
@@ -532,7 +535,7 @@ impl LeverSettingsView {
 
     fn focus_harness(&self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(id) = self.state.selected_id.as_deref() {
-            window.focus(&self.focus_for(&format!("harness-row-{id}"), cx), cx);
+            window.focus(&self.focus_for(format!("harness-row-{id}"), cx), cx);
         } else {
             window.focus(&self.focus_for("harnesses-add-top", cx), cx);
         }

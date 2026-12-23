@@ -15,7 +15,9 @@ use super::super::types::{
 use crate::agent::slash::Run;
 use crate::compositor::{ActiveCaptureStream, ActiveWindowUse, ShareAllowance, Snapshot};
 pub(crate) use crate::compositor::{ShareKind, ShareScope, YoloDuration};
-use crowbar_protocol::lever::{SHARE_KIND_DISPLAY, SHARE_KIND_USE_DISPLAY, SHARE_KIND_USE_WINDOW, SHARE_KIND_WINDOW};
+use crowbar_protocol::lever::{
+    SHARE_KIND_DISPLAY, SHARE_KIND_USE_DISPLAY, SHARE_KIND_USE_WINDOW, SHARE_KIND_WINDOW, Switches,
+};
 use crowbar_protocol::quote::{MAX_PATH_CHARS, MAX_TITLE_CHARS, MAX_URL_CHARS};
 
 #[derive(Debug)]
@@ -860,6 +862,8 @@ pub(crate) struct UnsentThreadDraft {
     pub(crate) side: Option<Box<crowbar_protocol::lever::SideSource>>,
     pub(crate) project: Option<crowbar_protocol::lever::ProjectSummary>,
     pub(crate) effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Switches::is_empty")]
+    pub(crate) switches: Switches,
     pub(crate) mode: Option<String>,
     pub(crate) id: String,
     pub(crate) text: String,

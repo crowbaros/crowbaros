@@ -123,8 +123,8 @@ impl LeverSettingsView {
         window.focus(&input.focus_handle(cx), cx);
     }
 
-    pub(crate) fn focus_for(&self, key: &str, cx: &mut Context<Self>) -> FocusHandle {
-        self.focus_pool.borrow_mut().handle(key.to_string(), cx)
+    pub(crate) fn focus_for(&self, key: impl AsRef<str>, cx: &mut Context<Self>) -> FocusHandle {
+        self.focus_pool.borrow_mut().handle(key.as_ref().to_string(), cx)
     }
 
     pub(super) fn focus_provider(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -136,7 +136,7 @@ impl LeverSettingsView {
     }
 
     pub(super) fn focus_detail(&self, window: &mut Window, cx: &mut Context<Self>) {
-        window.focus(&self.focus_for(&self.detail.tab_key(), cx), cx);
+        window.focus(&self.focus_for(self.detail.tab_key(), cx), cx);
     }
 
     pub(super) fn reconcile_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {

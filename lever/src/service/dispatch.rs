@@ -264,6 +264,7 @@ impl Service {
             | ClientRequest::Seen { .. }
             | ClientRequest::SetModel { .. }
             | ClientRequest::SetEffort { .. }
+            | ClientRequest::SetSwitch { .. }
             | ClientRequest::Stop { .. }
             | ClientRequest::StopGroup { .. }
             | ClientRequest::StopAll => Some(error_outcome(ErrorCode::Refused, crate::thread_read::UNAVAILABLE)),
@@ -342,6 +343,15 @@ impl Service {
                 ErrorCode::Unauthorized,
                 "Only the person can choose project preferences.",
             );
+        }
+        if from_thread
+            && match &request {
+                ClientRequest::SetSwitch { .. } => true,
+                ClientRequest::Send { switches, .. } => switches.as_ref().is_some_and(|asked| !asked.is_empty()),
+                _ => false,
+            }
+        {
+            return error_outcome(ErrorCode::Unauthorized, super::catalog::PERSON_SWITCHES);
         }
         if from_thread && matches!(request, ClientRequest::Send { delegate: Some(_), .. }) {
             return error_outcome(
@@ -576,7 +586,8 @@ impl Service {
             | ClientRequest::Efforts { .. }
             | ClientRequest::SetModel { .. }
             | ClientRequest::SetMode { .. }
-            | ClientRequest::SetEffort { .. } => {
+            | ClientRequest::SetEffort { .. }
+            | ClientRequest::SetSwitch { .. } => {
                 let client = SendClient {
                     peer_id,
                     caller: if from_thread {

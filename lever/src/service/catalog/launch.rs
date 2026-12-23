@@ -1,5 +1,6 @@
 use super::{
-    CONFIGURED_ACCESS, CatalogChoice, ErrorCode, Folder, Log, RequestOutcome, Service, StartRequest, error_outcome,
+    CONFIGURED_ACCESS, CatalogChoice, ErrorCode, Folder, Log, RequestOutcome, Service, StartRequest, Switches,
+    error_outcome,
 };
 use crowbar_protocol::lever::{LaunchThread, ProjectStart};
 use std::task::Poll;
@@ -11,6 +12,7 @@ pub(in super::super) struct LaunchChoice {
     pub(in super::super) model: String,
     pub(in super::super) effort: Option<String>,
     effort_required: bool,
+    pub(in super::super) switches: Switches,
     pub(in super::super) mode: String,
     pub(in super::super) configured_access: bool,
     pub(in super::super) project_baseline: Option<String>,
@@ -176,6 +178,7 @@ impl LaunchSelection {
             model,
             effort: choices.effort,
             effort_required: choices.effort_required,
+            switches: choices.switches,
             mode,
             configured_access,
             project_baseline: choices.project_baseline,

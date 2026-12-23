@@ -1023,12 +1023,12 @@ exercise the choices and verify which prompts reach the harness.
   share a name, their instance IDs distinguish them in the picker and
   move history. You can search for the ID shown. Point to a result
   or focus it with Tab to see where a move goes and how access will change.
-  During search, **Current settings** keeps effort and mode in reach.
+  During search, **Current settings** keeps effort, switches and mode in reach.
   On an idle thread, picking a harness lets
   the person browse its Models without moving the thread. A note
   names the destination and says when to choose access or how the mode
   will change. When browsing a destination, expand **Current settings**
-  to adjust effort and mode. This row reads **Current** in short windows
+  to adjust effort, switches and mode. This row reads **Current** in short windows
   with a setting to show and **Next message** during a pending move.
   Picking a Model on the original harness during a pending move restores
   the mode the thread had there. The picker shows any change in access.
@@ -1059,8 +1059,14 @@ exercise the choices and verify which prompts reach the harness.
   harness chip (`Claude Work (Off)`, `Gemini CLI (Removed)`) with a subtle
   **Lever Settings** link when fixable there, or replaces the picker with a
   compact **Open Lever Settings** button when no harness is on. The picker
-  includes the effort levels of the thread's Model, the modes and **Lever
-  Settings**. With the free hosted Models switch present, narrower windows
+  includes the effort levels of the thread's Model, its switches, the modes
+  and **Lever Settings**. A switch, such as **Fast** or **Ultracode**, is a
+  row with what it costs, and shows only when the harness reports it for this
+  Model. One that is on also shows while no list has it, as when its Model is
+  hidden or Lever has not read what the Model offers, so it can always be
+  turned off. The control in the message box
+  names each one that is on. A typed `/fast` changes the same switch. Picking
+  another Model turns them off. With the free hosted Models switch present, narrower windows
   show **Lever Settings** as a gear. The switch names the OpenCode instance
   it affects. This applies across threads. Requests for these Models go
   to OpenCode’s makers. A harness's icon is the mark of its kind in the mark's own colour,
@@ -1070,7 +1076,7 @@ exercise the choices and verify which prompts reach the harness.
   and leaves what the message box holds. Escape, the control again, or a
   click anywhere else puts the picker away. The picker reserves space for
   the list so the harnesses stay under the pointer as Models arrive.
-  Tab moves through its harnesses, providers, Models, current settings,
+  Tab moves through its harnesses, providers, Models, current settings, switches,
   the free hosted Models switch when available, and Lever Settings. The focused item
   scrolls into view. Enter picks it. The picker shows over a list a slash in the
   message box would bring up. A thread in full access, which
@@ -1096,7 +1102,8 @@ exercise the choices and verify which prompts reach the harness.
   after a shortcut become the question.
   A selection appears as a quote. Check the draft and press Enter to
   send. The parent keeps its own draft, reading position and focus.
-- Side uses the parent’s folder, harness, Model and effort. The drawer
+- Side uses the parent’s folder, harness, Model and effort, with every switch
+  off. The drawer
   describes the [context Lever could verify](../../lever/README.md#ask-side).
   A native copy includes the completed conversation through the named
   reply. A handoff includes excerpts of recent text, including an answer
@@ -1548,7 +1555,7 @@ exercise the choices and verify which prompts reach the harness.
   `snapshot`: whether the drawer is up and on which display, the mark, the
   bounds of the mark's Stop control when shown (`mark_stop`, in display logical
   pixels), and of YOLO mode's state on the mark (`mark_yolo`), the
-  thread with its turns, requests, Model, effort, and mode, the starting
+  thread with its turns, requests, Model, effort, switches, and mode, the starting
   mode, what the message box holds (`draft`), the list open above it
   (`list`: what it is a list of, its rows in order, and the row the keys are
   on), and `controls`, the bounds of each control the drawer shows, in the
@@ -1563,8 +1570,8 @@ exercise the choices and verify which prompts reach the harness.
   `wrap:<block>` of a block of code, `picker` and `mode`, which bring up the
   picker, and in it `picker-harness:<instance>`, `picker-provider:<id>`,
   `picker-model:<id>` (in a search, `picker-model:<instance>:<id>` for a
-  Model on a different harness), `picker-current-settings`, `picker-effort:<id>`, and
-  `picker-mode:<id>`, and, of an open list, `command:<name>`, `choice:<value>`, and
+  Model on a different harness), `picker-current-settings`, `picker-effort:<id>`,
+  `picker-switch:<id>`, and `picker-mode:<id>`, and, of an open list, `command:<name>`, `choice:<value>`, and
   `provider:<id>`. A thread adds `root-allowance`. Model setup controls add
   `open-lever-settings`, `picker-settings` and, on OpenCode, `toggle-free-models`.
   Thread navigation adds `new-thread`, `threads`, `thread:<id>`,
@@ -1864,7 +1871,7 @@ exercise the choices and verify which prompts reach the harness.
   Use `/launch` alone to create an empty thread.
   Only the message after the command goes to the new thread. Quotes,
   attachments, delegation targets, Shares and allowances stay behind.
-  Explicit harness, Model, effort and mode picks on a draft take precedence
+  Explicit harness, Model, effort, switch and mode picks on a draft take precedence
   over the destination's preferences, then Lever Settings. From an existing
   thread the new one takes its choices from the destination.
 - [Lever](../../lever/README.md#launch-thread) returns a link above the
@@ -1887,7 +1894,7 @@ exercise the choices and verify which prompts reach the harness.
   for you to send it. A queued message already belongs to a thread.
 - After the shell or Lever restarts, the drawer restores the list or
   draft you left open. Each draft keeps its destination, text, quotes,
-  attachments and the harness, Model, effort and mode you picked for it.
+  attachments and the harness, Model, effort, switches and mode you picked for it.
   Choices you leave to the project follow its current preferences. Resetting
   a project preference lets the draft use Lever Settings for that choice.
   If a choice is unavailable, choose another or return when it is available.
