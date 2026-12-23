@@ -1147,12 +1147,6 @@ impl TurnTracker {
         }
     }
 
-    pub(super) fn attached_sides(&self) -> impl Iterator<Item = (&str, &str)> {
-        self.side_parents
-            .iter()
-            .map(|(side, parent)| (side.as_str(), parent.as_str()))
-    }
-
     pub(super) fn remember_parent(&mut self, child: &str, assignment: Option<&(String, TaskSummary)>) {
         if let Some((parent, task)) = assignment.filter(|(_, task)| !task.independent) {
             self.task_parents.insert(
@@ -1634,6 +1628,31 @@ impl Service {
     /// by the next message.
     pub(super) fn thread_busy(&self, thread_id: &str) -> bool {
         self.turns.has_working_turn(thread_id) || self.session_change_pending(thread_id)
+    }
+
+    pub(super) fn sides_at_work(&self) -> Vec<(String, String, Vec<String>)> {
+        self.turns
+            .side_parents
+            .iter()
+            .map(|(side, parent)| (side.clone(), parent.clone(), self.modes_in_use(side)))
+            .filter(|(_, _, modes)| !modes.is_empty())
+            .collect()
+    }
+
+    fn modes_in_use(&self, thread_id: &str) -> Vec<String> {
+        let active = self.turns.working_turn(thread_id);
+        if active.is_some_and(|active| active.stop_asked.is_some()) {
+            return Vec::new();
+        }
+        let live = self
+            .thread_harness(thread_id)
+            .filter(|_| !self.settling(thread_id))
+            .and_then(|harness| harness.session_current_mode(harness.session_for_thread(thread_id)?));
+        active
+            .map(|active| active.mode.clone())
+            .into_iter()
+            .chain(live.map(str::to_owned))
+            .collect()
     }
 
     /// Whether the harness has yet to answer a change Lever asked of a

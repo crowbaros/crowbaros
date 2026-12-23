@@ -235,9 +235,12 @@ impl Service {
 
     pub(super) fn stop_sides_over_parent(&mut self, log: &mut Log) -> Vec<Broadcast> {
         let mut broadcasts = Vec::new();
-        for side in self.sides_over_parent() {
+        for (side, parent, modes) in self.sides_at_work() {
+            if !self.over_parent(&side, &parent, &modes) {
+                continue;
+            }
             let key = super::HarnessKey::Thread(side.clone());
-            let turn_works = self.turns.has_working_turn(&side);
+            let turn_works = self.recorded().working_turn_number(&side).is_some();
             let works = self.has_work_to_stop(&side);
             if works && !self.recorded().stop_stands(&side) {
                 let why = "Stopped because Side can’t have more access than its parent or work in another folder. Send a message to go on with the parent’s access.";

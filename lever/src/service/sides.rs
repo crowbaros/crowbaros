@@ -240,27 +240,7 @@ impl Service {
         }
     }
 
-    pub(super) fn sides_over_parent(&self) -> Vec<String> {
-        self.turns
-            .attached_sides()
-            .filter(|(side, parent)| self.over_parent(side, parent))
-            .map(|(side, _)| side.to_owned())
-            .collect()
-    }
-
-    fn over_parent(&self, side: &str, parent: &str) -> bool {
-        let active = self.turns.working_turn(side);
-        if active.is_some_and(|active| active.stop_asked.is_some()) {
-            return false;
-        }
-        let live = self
-            .thread_harness(side)
-            .filter(|_| !self.settling(side))
-            .and_then(|harness| harness.session_current_mode(harness.session_for_thread(side)?));
-        let modes = [active.map(|active| active.mode.as_str()), live];
-        if modes == [None, None] {
-            return false;
-        }
+    pub(super) fn over_parent(&self, side: &str, parent: &str, modes: &[String]) -> bool {
         let record = self.recorded();
         let (Ok(Some(own)), Ok(Some(meta))) = (record.meta(side), record.meta(parent)) else {
             return false;
@@ -269,11 +249,7 @@ impl Service {
             return false;
         }
         let ceiling = self.access_now(parent, &meta);
-        own.cwd != meta.cwd
-            || modes
-                .into_iter()
-                .flatten()
-                .any(|mode| known(mode) && !covered(mode, &ceiling))
+        own.cwd != meta.cwd || modes.iter().any(|mode| known(mode) && !covered(mode, &ceiling))
     }
 
     pub(super) fn side_guide(&self, side: &str) -> Option<String> {
