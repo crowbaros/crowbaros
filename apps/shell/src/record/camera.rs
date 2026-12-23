@@ -418,12 +418,12 @@ pub(super) fn window_moved(model: &Entity<Model>, window: WindowBounds, cx: &mut
 pub(super) fn arrange(model: &Entity<Model>, change: impl FnOnce(&mut Spot, Size<Pixels>), cx: &mut App) {
     let m = model.read(cx);
     let Some(area) = recorded(m) else { return };
-    let before = spot(m, area.size);
-    let mut spot = before;
+    let mut spot = spot(m, area.size);
+    let before = spot.bounds(area.size);
     change(&mut spot, area.size);
     model.update(cx, |m, _| {
         m.recording.camera.spot = Some(spot);
-        m.recording.camera.arranged |= spot != before;
+        m.recording.camera.arranged |= spot.bounds(area.size) != before;
     });
     place(model, cx);
 }
@@ -504,13 +504,12 @@ pub(super) fn place(model: &Entity<Model>, cx: &mut App) {
 
 /// Shows the bubble, unless its display is still looked up.
 fn open(model: &Entity<Model>, cx: &mut App) -> Result<()> {
-    let m = model.read(cx);
-    let display = match display(m, cx) {
+    settle(model, cx);
+    let display = match display(model.read(cx), cx) {
         On::Display(display) => display,
         On::LookedUp => return Ok(()),
         On::Nowhere => bail!("It is not known which display it goes on"),
     };
-    settle(model, cx);
     let bounds = bounds(model.read(cx)).context("It is not known what is recorded")?;
     let side = f32::from(bounds.size.width);
     let mut options = with_margin(

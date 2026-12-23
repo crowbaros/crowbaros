@@ -1174,7 +1174,7 @@ fn a_drawer_that_goes_before_the_camera_gives_a_picture_leaves_it_the_usual_corn
 }
 
 #[gpui::test]
-fn a_camera_whose_display_is_found_late_is_beside_the_drawer_on_the_desktop_and_in_the_video(cx: &mut TestAppContext) {
+fn a_camera_whose_display_is_found_late_has_one_place_on_the_desktop_and_in_the_video(cx: &mut TestAppContext) {
     let (model, _sent) = seen(ONE, cx);
     beside_the_drawer(&model, None, false, cx);
     let [first, _] = second_display(&model, 2, cx);
@@ -1302,6 +1302,51 @@ fn the_camera_in_a_region_or_a_window_starts_clear_of_the_drawer_where_there_is_
                 "{x},{y} {width}x{height}, a window: {is_window}"
             );
         }
+    }
+}
+
+#[gpui::test]
+fn a_window_across_two_displays_has_the_camera_clear_of_a_drawer_on_the_one_it_starts_on(cx: &mut TestAppContext) {
+    for (window, corner, wanted) in [
+        ([200, 100, 620, 400], (200, 100), (236, 376, 133)),
+        ([600, 100, 600, 400], (-200, 100), (576, 376, 133)),
+    ] {
+        let (model, _sent) = seen(ONE, cx);
+        beside_the_drawer(&model, None, false, cx);
+        let [first, _] = second_display(&model, 2, cx);
+        let place = Bounds::new(point(px(1760.), px(0.)), size(px(800.), px(600.)));
+        cx.simulate_display_geometry_change(first, place, None);
+        records_with_the_camera(&model, Recorded::Window { id: "0x1".into() }, cx);
+        let mut displays = two_displays(cx);
+        displays[0].bounds = [1760, 0, 800, 600];
+        let across = WindowBounds {
+            id: "0x1".into(),
+            output: OUTPUT.into(),
+            bounds: Some(window),
+            displays,
+        };
+        cx.update(|cx| crate::record::window_moved(&model, across, cx));
+        cx.run_until_parked();
+        assert_eq!(starts(&model, corner, cx), wanted, "{window:?}");
+    }
+}
+
+#[gpui::test]
+fn a_click_on_the_camera_in_a_window_of_another_size_does_not_move_it(cx: &mut TestAppContext) {
+    let (model, _sent) = seen(ONE, cx);
+    records_with_the_camera(&model, Recorded::Window { id: "0x1".into() }, cx);
+    for width in 400..440 {
+        let there = WindowBounds {
+            id: "0x1".into(),
+            output: OUTPUT.into(),
+            bounds: Some([0, 0, width, 300]),
+            displays: Vec::new(),
+        };
+        cx.update(|cx| {
+            crate::record::window_moved(&model, there, cx);
+            crate::record::camera::arrange(&model, |spot, area| spot.move_to(spot.bounds(area).origin, area), cx);
+        });
+        assert!(!model.read_with(cx, |m, _| m.recording.camera.arranged), "{width}");
     }
 }
 
