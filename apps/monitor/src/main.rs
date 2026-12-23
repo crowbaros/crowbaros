@@ -6,9 +6,9 @@ use crowbar_ui::{
 use crowbaros_monitor::services::{self as service_actions, ServiceAct, ServiceState};
 use crowbaros_monitor::{metrics::*, system::*};
 use gpui::{
-    App, Bounds, Context, Entity, FocusHandle, Focusable, KeyBinding, PathBuilder, ScrollStrategy, Subscription, Task,
-    UniformListScrollHandle, Window, WindowBounds, WindowOptions, actions, canvas, div, point, prelude::*, px, rgb,
-    size, uniform_list,
+    App, Bounds, Context, Entity, FocusHandle, Focusable, KeyBinding, PathBuilder, Role, ScrollStrategy, Subscription,
+    Task, UniformListScrollHandle, Window, WindowBounds, WindowOptions, actions, canvas, div, point, prelude::*, px,
+    rgb, size, uniform_list,
 };
 use gpui_component::{
     Root,
@@ -61,22 +61,11 @@ struct Monitor {
     window_controls_focus: WindowControlFocus,
     controls: FocusPool<Control>,
     _search: Subscription,
+    _restore_focus: Subscription,
     _poll: Task<()>,
 }
 impl Monitor {
     fn new(w: &mut Window, cx: &mut Context<Self>) -> Self {
-        w.set_window_title("Monitor");
-        let (_, palette) = watch_component_theme(cx, |this, _, palette, cx| {
-            this.palette = palette;
-            cx.notify();
-        });
-        let query = cx.new(|cx| InputState::new(w, cx).placeholder("Search by name, PID, or user"));
-        let search = cx.subscribe(&query, |this, _, event, cx| {
-            if matches!(event, InputEvent::Change) {
-                this.refilter(cx);
-                cx.notify();
-            }
-        });
         let poll = cx.spawn_in(w, async move |this, cx| {
             let mut collector = Collector::new();
             loop {
@@ -108,6 +97,21 @@ impl Monitor {
                     .await;
             }
         });
+        Self::with_poll(w, cx, poll)
+    }
+    fn with_poll(w: &mut Window, cx: &mut Context<Self>, poll: Task<()>) -> Self {
+        w.set_window_title("Monitor");
+        let (_, palette) = watch_component_theme(cx, |this, _, palette, cx| {
+            this.palette = palette;
+            cx.notify();
+        });
+        let query = cx.new(|cx| InputState::new(w, cx).placeholder("Search by name, PID, or user"));
+        let search = cx.subscribe(&query, |this, _, event, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.refilter(cx);
+                cx.notify();
+            }
+        });
         let focus = cx.focus_handle();
         focus.focus(w, cx);
         Self {
@@ -130,6 +134,7 @@ impl Monitor {
             window_controls_focus: WindowControlFocus::new(cx),
             controls: FocusPool::new(),
             _search: search,
+            _restore_focus: cx.on_focus_lost(w, |app, w, cx| w.focus(&app.focus, cx)),
             _poll: poll,
         }
     }
@@ -233,6 +238,7 @@ impl Monitor {
             }
             Control::Force => {
                 if !self.busy
+                    && self.error.is_none()
                     && let Some(p) = self
                         .selection()
                         .filter(|p| can_signal(p, person_uid(), std::process::id()))
@@ -244,7 +250,10 @@ impl Monitor {
                 }
             }
             Control::Confirm => {
-                if let Some(p) = self.confirmation.take() {
+                if self.error.is_none()
+                    && !self.busy
+                    && let Some(p) = self.confirmation.take()
+                {
                     self.signal(p, Signal::Kill, cx);
                     self.focus.focus(w, cx);
                 }
@@ -357,11 +366,11 @@ impl Monitor {
     ) -> gpui::Stateful<gpui::Div> {
         let enabled = enabled
             && (self.confirmation.is_none() || matches!(action, Control::Confirm | Control::Cancel | Control::Close));
-        let focus = self.controls.handle(action, cx);
+        let focus = enabled.then(|| self.controls.handle(action, cx));
         let entity = cx.entity().downgrade();
         action_button(
             id,
-            &focus,
+            focus.as_ref(),
             label,
             self.palette,
             w,
@@ -375,14 +384,25 @@ impl Monitor {
                 let _ = entity.update(cx, |m, cx| m.execute(action, w, cx));
             },
         )
+        .when_some(
+            match action {
+                Control::Page(page) => Some(page == self.page),
+                Control::Sort(sort) => Some(sort == self.sort),
+                _ => None,
+            },
+            gpui::StatefulInteractiveElement::aria_selected,
+        )
     }
-    fn chart(&self, label: &str, key: &str, value: String, maximum: Option<f64>) -> gpui::Div {
+    fn chart(&self, label: &str, key: &str, value: String, maximum: Option<f64>) -> gpui::Stateful<gpui::Div> {
         let p = self.palette;
         let values = self.histories.get(key).map_or_default(History::values);
         let scale = maximum
             .unwrap_or_else(|| values.iter().flatten().copied().fold(1., f64::max))
             .max(1.);
         div()
+            .id(gpui::SharedString::from(format!("chart-{key}")))
+            .role(Role::Image)
+            .aria_label(format!("{label} {value}"))
             .flex()
             .flex_col()
             .gap(px(8.))
@@ -446,7 +466,9 @@ impl Monitor {
             .flex_col()
             .gap(px(8.));
         let Some(s) = &self.snapshot else {
-            return body.child("Reading system metrics…").into_any_element();
+            return body
+                .child(status("loading", "Reading system metrics…"))
+                .into_any_element();
         };
         body = body
             .child(div().text_size(self.palette.interface.px(28.)).child("Overview"))
@@ -511,7 +533,7 @@ impl Monitor {
             ));
         }
         if s.gpus.is_empty() {
-            body = body.child("GPU metrics are not exposed by this system.");
+            body = body.child(status("gpu-unavailable", "GPU metrics are not exposed by this system."));
         }
         for gpu in &s.gpus {
             let vram = match (gpu.used, gpu.total) {
@@ -552,9 +574,9 @@ impl Monitor {
         let mut header = div().flex().gap(px(4.));
         for (i, (name, sort)) in headers.into_iter().enumerate() {
             let (arrow, direction) = if self.descending {
-                (Icon::ArrowDown, "Descending")
+                (Icon::ArrowDown, "descending")
             } else {
-                (Icon::ArrowUp, "Ascending")
+                (Icon::ArrowUp, "ascending")
             };
             header = header.child(
                 div()
@@ -566,7 +588,7 @@ impl Monitor {
                             .px(px(4.))
                             .when(self.sort == sort, |button| {
                                 button
-                                    .aria_description(direction)
+                                    .aria_label(format!("{name} {direction}"))
                                     .gap(px(4.))
                                     .child(p.icon(arrow, p.text, 14.).flex_none())
                             }),
@@ -581,9 +603,18 @@ impl Monitor {
                         let process = m.snapshot.as_ref()?.processes.get(*m.rows.get(row)?)?;
                         let id = (process.pid, process.start);
                         let selected = m.selected == Some(id);
+                        let cpu = percent(process.cpu);
+                        let memory = bytes(process.rss as f64);
                         Some(
                             div()
                                 .id(("pid", process.pid as usize))
+                                .role(Role::ListBoxOption)
+                                .aria_label(format!(
+                                    "{} ({}) · {} · CPU {cpu} · Memory {memory} · State {}",
+                                    process.name, process.pid, process.user, process.state
+                                ))
+                                .aria_selected(selected)
+                                .aria_disabled(m.confirmation.is_some())
                                 .w_full()
                                 .h(p.grow(36.))
                                 .flex()
@@ -608,8 +639,8 @@ impl Monitor {
                                     [
                                         process.pid.to_string(),
                                         process.user.clone(),
-                                        percent(process.cpu),
-                                        bytes(process.rss as f64),
+                                        cpu,
+                                        memory,
                                         process.state.clone(),
                                     ]
                                     .into_iter()
@@ -647,14 +678,36 @@ impl Monitor {
             .flex_col()
             .gap(px(12.))
             .child(div().text_size(p.interface.px(28.)).child("Processes"))
-            .child(crowbar_ui::component_input(&self.query, w, cx))
-            .child(div().text_color(rgb(p.muted)).child(format!(
-                "{} processes · CPU uses 100% per core · ↑/↓ select · Ctrl+E end · Ctrl+K force quit",
-                self.rows.len()
-            )))
+            .child(
+                crowbar_ui::component_input(&self.query, w, cx)
+                    .aria_label("Search processes")
+                    .disabled(self.confirmation.is_some()),
+            )
+            .child(
+                status(
+                    "process-count",
+                    format!(
+                        "{} processes · CPU uses 100% per core · ↑/↓ select · Ctrl+E end · Ctrl+K force quit",
+                        self.rows.len()
+                    ),
+                )
+                .text_color(rgb(p.muted)),
+            )
             .child(header)
-            .when(self.rows.is_empty(), |d| d.child("No processes match your search."))
-            .child(list)
+            .when(self.rows.is_empty(), |d| {
+                d.child(status("no-processes", "No processes match your search."))
+            })
+            .child(
+                div()
+                    .id("processes")
+                    .role(Role::ListBox)
+                    .aria_label("Processes")
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .child(list),
+            )
             .child(
                 div()
                     .flex()
@@ -662,35 +715,39 @@ impl Monitor {
                     .gap(px(12.))
                     .child(end_btn)
                     .child(force_btn)
-                    .child(
-                        div()
-                            .text_color(rgb(p.muted))
-                            .child("Only your own processes can be ended."),
-                    ),
+                    .child(status("process-owner", "Only your own processes can be ended.").text_color(rgb(p.muted))),
             )
             .into_any_element()
     }
     fn services(&mut self, w: &Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         let p = self.palette;
         let d = self.snapshot.as_ref().map(|s| s.details.clone());
-        let listed = d.as_ref().map(|d| d.services.clone());
         let mut list = div().flex().flex_col();
-        match listed {
-            None => list = list.child("Reading services…"),
-            Some(Ok(services)) if services.is_empty() => list = list.child("Reading services…"),
+        match d.as_ref().map(|d| d.services.as_deref()) {
+            None | Some(Ok([])) => list = list.child(status("loading-services", "Reading services…")),
             Some(Err(e)) => {
+                let error = format!("Service status unavailable: {e}");
                 list = list.child(
                     div()
+                        .id("service-error")
+                        .role(Role::Alert)
+                        .aria_label(error.clone())
                         .text_color(rgb(p.warning))
-                        .child(format!("Service status unavailable: {e}")),
+                        .child(error),
                 );
             }
             Some(Ok(services)) => {
-                for service in &services {
+                for service in services {
                     list = list.child(self.service_row(service, w, cx));
                 }
             }
         }
+        let storage = d
+            .as_ref()
+            .map(|d| d.storage.as_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Reading storage…")
+            .to_owned();
         div()
             .id("services")
             .flex_1()
@@ -709,18 +766,12 @@ impl Monitor {
             .child(div().text_size(p.interface.px(16.)).child("Root filesystem"))
             .child(
                 div()
+                    .id("storage")
+                    .role(Role::Status)
+                    .aria_label(format!("Root filesystem · {storage}"))
                     .font(p.mono.font())
                     .text_size(p.mono.px(13.))
-                    .child(d.as_ref().map_or_else(
-                        || "Reading storage…".into(),
-                        |d| {
-                            if d.storage.is_empty() {
-                                "Reading storage…".into()
-                            } else {
-                                d.storage.clone()
-                            }
-                        },
-                    )),
+                    .child(storage),
             )
             .child(div().text_size(p.interface.px(16.)).child("Runit services"))
             .child(list)
@@ -739,7 +790,12 @@ impl Monitor {
             )
             .into_any_element()
     }
-    fn service_row(&mut self, service: &service_actions::Service, w: &Window, cx: &mut Context<Self>) -> gpui::Div {
+    fn service_row(
+        &mut self,
+        service: &service_actions::Service,
+        w: &Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
         let p = self.palette;
         let running = service.state == ServiceState::Run;
         let changeable = service_actions::can_change(&service.name);
@@ -749,15 +805,19 @@ impl Monitor {
             .filter(|_| changeable)
         {
             let enabled = !self.service_busy && service_actions::offered(service, act);
-            buttons = buttons.child(self.control(
-                gpui::ElementId::named_usize(format!("service-{}", service.name), act as usize),
-                service_actions::label(act),
-                Control::Service(service_actions::key(&service.name), act),
-                enabled,
-                w,
-                cx,
-            ));
+            buttons = buttons.child(
+                self.control(
+                    gpui::ElementId::named_usize(format!("service-{}", service.name), act as usize),
+                    service_actions::label(act),
+                    Control::Service(service_actions::key(&service.name), act),
+                    enabled,
+                    w,
+                    cx,
+                )
+                .aria_label(format!("{} {}", service_actions::label(act), service.name)),
+            );
         }
+        let state = service_actions::describe_state(service);
         let line = div()
             .flex()
             .items_center()
@@ -788,10 +848,13 @@ impl Monitor {
                     .min_w_0()
                     .truncate()
                     .text_color(rgb(if running { p.text } else { p.muted }))
-                    .child(service_actions::describe_state(service)),
+                    .child(state.clone()),
             )
             .child(buttons);
         div()
+            .id(gpui::SharedString::from(format!("service-{}", service.name)))
+            .role(Role::Group)
+            .aria_label(format!("{} · {state}", service.name))
             .flex()
             .flex_col()
             .gap(px(4.))
@@ -907,18 +970,24 @@ impl Render for Monitor {
             .child(content);
         if let Some(process) = self.confirmation.clone() {
             let cancel_btn = self.control("confirm-cancel", "Cancel", Control::Cancel, true, w, cx);
-            let confirm_btn = self.control("confirm-kill", "Force Quit", Control::Confirm, !self.busy, w, cx);
+            let confirm_btn = self.control(
+                "confirm-kill",
+                "Force Quit",
+                Control::Confirm,
+                !self.busy && self.error.is_none(),
+                w,
+                cx,
+            );
+            let question = format!(
+                "Force quit {} ({})? Unsaved work may be lost.",
+                process.name, process.pid
+            );
             root = root.child(
-                confirm_bar(
-                    format!(
-                        "Force quit {} ({})? Unsaved work may be lost.",
-                        process.name, process.pid
-                    ),
-                    p,
-                    cancel_btn,
-                    confirm_btn,
-                )
-                .border_color(rgb(p.danger)),
+                confirm_bar(question.clone(), p, cancel_btn, confirm_btn)
+                    .id("force-question")
+                    .role(Role::AlertDialog)
+                    .aria_label(question)
+                    .border_color(rgb(p.danger)),
             );
         }
         let status = footer_text(
@@ -927,7 +996,16 @@ impl Render for Monitor {
             &self.message,
             self.snapshot.as_ref().map_or_default(|s| s.warnings.as_slice()),
         );
-        root.child(crowbar_ui::status_footer(status, p))
+        root.child(
+            crowbar_ui::status_footer(status.clone(), p)
+                .id("monitor-status")
+                .role(if self.error.is_some() {
+                    Role::Alert
+                } else {
+                    Role::Status
+                })
+                .aria_label(status),
+        )
     }
 }
 const MIN_WIDTH: f32 = 840.;
@@ -961,11 +1039,34 @@ fn footer_text(error: Option<&str>, confirmation: bool, message: &str, warnings:
     status
 }
 
+fn status(id: &'static str, text: impl Into<gpui::SharedString>) -> gpui::Stateful<gpui::Div> {
+    let text = text.into();
+    div().id(id).role(Role::Status).aria_label(text.clone()).child(text)
+}
+
 fn percent(value: Option<f64>) -> String {
     value.map_or_else(|| "Unavailable".into(), |v| format!("{v:.1}%"))
 }
 fn throughput(value: Option<f64>) -> String {
     value.map_or_else(|| "Waiting for samples".into(), |v| format!("{}/s", bytes(v)))
+}
+fn init(cx: &mut App) {
+    bootstrap_component_app(cx);
+    cx.bind_keys([
+        KeyBinding::new("alt-1", Overview, Some("Monitor")),
+        KeyBinding::new("alt-2", Processes, Some("Monitor")),
+        KeyBinding::new("alt-3", Services, Some("Monitor")),
+        KeyBinding::new("ctrl-f", Search, Some("Monitor")),
+        KeyBinding::new("ctrl-e", End, Some("Monitor")),
+        KeyBinding::new("ctrl-k", Force, Some("Monitor")),
+        KeyBinding::new("ctrl-enter", Confirm, Some("Monitor")),
+        KeyBinding::new("escape", Dismiss, Some("Monitor")),
+        KeyBinding::new("down", Next, Some("Monitor && !Input")),
+        KeyBinding::new("up", Previous, Some("Monitor && !Input")),
+        KeyBinding::new("ctrl-q", Quit, Some("Monitor")),
+        KeyBinding::new("tab", Tab, Some("Monitor")),
+        KeyBinding::new("shift-tab", BackTab, Some("Monitor")),
+    ]);
 }
 fn main() -> std::process::ExitCode {
     if std::env::args().any(|a| a == "--sample") {
@@ -990,22 +1091,7 @@ fn main() -> std::process::ExitCode {
     gpui_platform::application()
         .with_assets(gpui_kit_assets::Assets)
         .run(crowbar_ui::with_user_theme(|cx| {
-            bootstrap_component_app(cx);
-            cx.bind_keys([
-                KeyBinding::new("alt-1", Overview, Some("Monitor")),
-                KeyBinding::new("alt-2", Processes, Some("Monitor")),
-                KeyBinding::new("alt-3", Services, Some("Monitor")),
-                KeyBinding::new("ctrl-f", Search, Some("Monitor")),
-                KeyBinding::new("ctrl-e", End, Some("Monitor")),
-                KeyBinding::new("ctrl-k", Force, Some("Monitor")),
-                KeyBinding::new("ctrl-enter", Confirm, Some("Monitor")),
-                KeyBinding::new("escape", Dismiss, Some("Monitor")),
-                KeyBinding::new("down", Next, Some("Monitor && !Input")),
-                KeyBinding::new("up", Previous, Some("Monitor && !Input")),
-                KeyBinding::new("ctrl-q", Quit, Some("Monitor")),
-                KeyBinding::new("tab", Tab, Some("Monitor")),
-                KeyBinding::new("shift-tab", BackTab, Some("Monitor")),
-            ]);
+            init(cx);
             let bounds = Bounds::centered(None, size(px(1000.), px(760.)), cx);
             #[expect(clippy::expect_used, reason = "startup window creation cannot recover on failure")]
             cx.open_window(
@@ -1070,3 +1156,6 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod tree_tests;

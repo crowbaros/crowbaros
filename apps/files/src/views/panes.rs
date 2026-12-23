@@ -63,6 +63,9 @@ fn render_list_pane(
 
     if let Some(err) = &pane.error {
         return div()
+            .id(("pane-error", pane_idx))
+            .role(Role::Alert)
+            .aria_label(err.clone())
             .flex_1()
             .p(px(24.))
             .text_size(p.interface.px(TEXT_BODY))
@@ -85,6 +88,9 @@ fn render_list_pane(
             }
         };
         return div()
+            .id(("pane-empty", pane_idx))
+            .role(Role::Status)
+            .aria_label(msg)
             .flex_1()
             .flex()
             .items_center()
@@ -332,6 +338,9 @@ fn render_columns_pane(
                 col = col.child(
                     div()
                         .id(("anc-row", pane_idx * 1_000_000 + col_i * 10_000 + i))
+                        .role(Role::Button)
+                        .aria_label(format!("Parent column · {}", entry.name))
+                        .aria_selected(is_on_path)
                         .when(entry.is_dir && !pane.location.is_trash(), |d| {
                             drop_target(d, &entry.path, pane_idx, p, cx)
                         })
@@ -396,6 +405,9 @@ fn render_columns_pane(
     if let Some(err) = &pane.error {
         active_col = active_col.child(
             div()
+                .id(("column-error", pane_idx))
+                .role(Role::Alert)
+                .aria_label(err.clone())
                 .p(px(12.))
                 .text_size(p.interface.px(TEXT_BODY))
                 .text_color(rgb(p.muted))
@@ -404,6 +416,9 @@ fn render_columns_pane(
     } else if pane.entries.is_empty() && pane.loading {
         active_col = active_col.child(
             div()
+                .id(("column-loading", pane_idx))
+                .role(Role::Status)
+                .aria_label("Loading…")
                 .p(px(12.))
                 .text_size(p.interface.px(TEXT_BODY))
                 .text_color(rgb(p.muted))
@@ -497,6 +512,8 @@ fn render_columns_pane(
                     next_col = next_col.child(
                         div()
                             .id(("next-row", pane_idx * 100_000 + i))
+                            .role(Role::Button)
+                            .aria_label(format!("Select {} in {}", entry.name, sel.name))
                             .when(entry.is_dir && !pane.location.is_trash(), |d| {
                                 drop_target(d, &entry.path, pane_idx, p, cx)
                             })
@@ -568,6 +585,13 @@ pub(crate) fn render_pane(
         wrap = wrap.child(
             div()
                 .id(("split-hdr", pane_idx))
+                .role(Role::Button)
+                .aria_label(format!(
+                    "{} pane · {label}",
+                    if pane_idx == 0 { "Left" } else { "Right" }
+                ))
+                .aria_selected(is_active)
+                .aria_keyshortcuts("Tab")
                 .h(p.grow(28.))
                 .px(px(12.))
                 .flex()
@@ -596,7 +620,11 @@ pub(crate) fn render_pane(
     wrap.child(content)
 }
 
-pub(crate) fn render_center_bars(app: &FilesApp, p: UiPalette, cx: &mut Context<FilesApp>) -> Option<Div> {
+pub(crate) fn render_center_bars(
+    app: &FilesApp,
+    p: UiPalette,
+    cx: &mut Context<FilesApp>,
+) -> Option<gpui::Stateful<Div>> {
     if let Some(mode) = &app.controller.prompt
         && matches!(mode, PromptMode::Rename(_) | PromptMode::NewFolder(_))
     {
@@ -607,6 +635,9 @@ pub(crate) fn render_center_bars(app: &FilesApp, p: UiPalette, cx: &mut Context<
         };
         return Some(
             div()
+                .id("file-prompt")
+                .role(Role::Dialog)
+                .aria_label(label)
                 .px(px(14.))
                 .py(px(8.))
                 .bg(rgb(p.surface))
@@ -640,6 +671,9 @@ pub(crate) fn render_center_bars(app: &FilesApp, p: UiPalette, cx: &mut Context<
                 .child(
                     div()
                         .id("prompt-ok")
+                        .role(Role::Button)
+                        .aria_label("Apply")
+                        .aria_keyshortcuts("Enter")
                         .px(px(10.))
                         .py(px(4.))
                         .rounded(px(4.))
@@ -654,6 +688,9 @@ pub(crate) fn render_center_bars(app: &FilesApp, p: UiPalette, cx: &mut Context<
                 .child(
                     div()
                         .id("prompt-cancel")
+                        .role(Role::Button)
+                        .aria_label("Cancel")
+                        .aria_keyshortcuts("Escape")
                         .px(px(10.))
                         .py(px(4.))
                         .rounded(px(4.))
@@ -705,11 +742,30 @@ pub(crate) fn render_footer_notice(app: &FilesApp, p: UiPalette, cx: &mut Contex
             .border_color(rgb(p.line))
             .text_size(p.interface.px(TEXT_SUPPORTING))
             .text_color(rgb(p.muted))
-            .when_some(ctrl.active_operation, gpui::ParentElement::child)
+            .when_some(ctrl.active_operation, |bar, operation| {
+                bar.child(
+                    div()
+                        .id("file-operation")
+                        .role(Role::Status)
+                        .aria_label(operation)
+                        .child(operation),
+                )
+            })
             .when_some(ctrl.archive_progress.as_ref(), |bar, progress| {
-                bar.child(crowbar_ui::file_size(progress.bytes())).child(
+                let size = crowbar_ui::file_size(progress.bytes());
+                bar.child(
+                    div()
+                        .id("archive-progress")
+                        .role(Role::Status)
+                        .aria_label(size.clone())
+                        .child(size),
+                )
+                .child(
                     div()
                         .id("cancel-archive")
+                        .role(Role::Button)
+                        .aria_label("Cancel archive")
+                        .aria_keyshortcuts("Control+Escape")
                         .cursor_pointer()
                         .text_color(rgb(p.signal_fg()))
                         .child("Cancel")
@@ -717,7 +773,20 @@ pub(crate) fn render_footer_notice(app: &FilesApp, p: UiPalette, cx: &mut Contex
                 )
             })
             .when_some(notice, |bar, (msg, color)| {
-                bar.child(div().flex_1().text_color(rgb(color)).child(msg)).child(
+                bar.child(
+                    div()
+                        .id("file-notice")
+                        .role(if ctrl.error.is_some() {
+                            Role::Alert
+                        } else {
+                            Role::Status
+                        })
+                        .aria_label(msg.clone())
+                        .flex_1()
+                        .text_color(rgb(color))
+                        .child(msg),
+                )
+                .child(
                     icon_button(
                         "dismiss-notice",
                         "Dismiss notice",

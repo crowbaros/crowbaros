@@ -83,13 +83,17 @@ fn search_with(xbps_query: &Path, query: &str) -> Result<Vec<SearchHit>, String>
         .map_err(|e| e.message)
 }
 
+fn exact_version(hit: &SearchHit) -> String {
+    format!("{}-{}", hit.name, hit.version)
+}
+
 pub fn details(hit: &SearchHit) -> Result<SoftwarePackage, String> {
-    software::show(&hit.name).map_err(|e| e.message)
+    software::show(&exact_version(hit)).map_err(|e| e.message)
 }
 
 #[cfg(test)]
 fn details_with(xbps_query: &Path, hit: &SearchHit) -> Result<SoftwarePackage, String> {
-    software::show_with(xbps_query, &hit.name).map_err(|e| e.message)
+    software::show_with(xbps_query, &exact_version(hit)).map_err(|e| e.message)
 }
 
 pub fn format_details(pkg: &SoftwarePackage) -> String {
@@ -262,6 +266,7 @@ case "${1:-}" in
       a-lib)
         echo "[-] a-lib-2_1    My library"
         echo "[*] bin-1_1      Tool"
+        echo "[-] a-lib-3_1    New library"
         ;;
       unp)
         echo "[-] unp-2.0~pre9_1 Unpack almost anything"
@@ -280,21 +285,26 @@ case "${1:-}" in
   -R)
     [ "${2:-}" = "--" ] || exit 1
     case "${3:-}" in
-      a-lib)
+      a-lib|a-lib-2_1)
         echo "pkgname: a-lib"
         echo "pkgver: a-lib-2_1"
         echo "short_desc: My library"
         echo "installed_size: 200KB"
         echo "license: MIT"
         ;;
-      unp)
+      a-lib-3_1)
+        echo "pkgname: a-lib"
+        echo "pkgver: a-lib-3_1"
+        echo "short_desc: New library"
+        ;;
+      unp-2.0~pre9_1)
         echo "pkgname: unp"
         echo "pkgver: unp-2.0~pre9_1"
         echo "short_desc: Unpack almost anything"
         echo "installed_size: 44KB"
         echo "license: GPL-2.0-only"
         ;;
-      halfrem)
+      halfrem-1_1)
         echo "pkgname: halfrem"
         echo "pkgver: halfrem-1_1"
         echo "short_desc: Half-removed tool"
@@ -329,7 +339,7 @@ esac
         fs::set_permissions(&script, perms).unwrap();
 
         let rows = search_with(&script, "a-lib").unwrap();
-        assert_eq!(rows.len(), 2);
+        assert_eq!(rows.len(), 3);
         assert_eq!(rows[0].name, "a-lib");
         assert_eq!(rows[0].installed_version.as_deref(), Some("1_1"));
         assert_eq!(rows[1].description, "Tool");
@@ -337,8 +347,14 @@ esac
         assert!(search_with(&script, "nothing").unwrap().is_empty());
 
         let pkg = details_with(&script, &rows[0]).unwrap();
+        assert_eq!(pkg.version, "2_1");
         assert_eq!(pkg.installed_version.as_deref(), Some("1_1"));
         assert_eq!(format_details(&pkg), "Installed size 200KB   ·   License MIT");
+
+        let newer = details_with(&script, &rows[2]).unwrap();
+        assert_eq!(newer.version, "3_1");
+        assert_eq!(newer.description, "New library");
+        assert_eq!(newer.installed_version.as_deref(), Some("1_1"));
 
         let unp_rows = search_with(&script, "unp").unwrap();
         assert_eq!(unp_rows.len(), 1);

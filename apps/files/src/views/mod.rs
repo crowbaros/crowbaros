@@ -31,25 +31,34 @@ impl Render for FilesApp {
         let compact = self.picker.is_some() && window.viewport_size().width < px(540.);
         let center_bar = panes::render_center_bars(self, p, cx);
         let footer_notice = panes::render_footer_notice(self, p, cx);
-        let overlay = overlays::render_overlay(self, p, cx);
+        let overlay = overlays::render_overlay(self, window, p, cx);
 
         let mut panes_row = div().flex_1().min_h(px(0.)).flex();
         for idx in 0..self.controller.panes.len() {
             panes_row = panes_row.child(panes::render_pane(self, idx, p, window, cx));
         }
 
-        self.root_element(p, window, cx)
-            .id("file-browser")
-            .role(gpui::Role::Group)
-            .aria_label("Files")
+        self.navigation.begin();
+        let header = (!compact).then(|| header::render_header(self, window, p, cx));
+        let sidebar = (!compact).then(|| sidebar::render_sidebar(self, p, cx));
+        let browser = div()
+            .id("files-content")
+            .size_full()
+            .flex()
+            .flex_col()
+            .when(overlay.is_some(), |d| {
+                d.role(gpui::Role::Group)
+                    .aria_label("File browser")
+                    .a11y_synthetic_children(|builder| builder.parent_node().set_hidden())
+            })
             .when(compact, |d| d.child(header::picker_location(self, p, cx)))
-            .when(!compact, |d| d.child(header::render_header(self, window, p, cx)))
+            .when_some(header, gpui::ParentElement::child)
             .child(
                 div()
                     .flex_1()
                     .min_h(px(0.))
                     .flex()
-                    .when(!compact, |d| d.child(sidebar::render_sidebar(self, p, cx)))
+                    .when_some(sidebar, gpui::ParentElement::child)
                     .child(
                         div()
                             .flex_1()
@@ -67,7 +76,12 @@ impl Render for FilesApp {
             )
             .when_some(self.picker.as_ref(), |d, spec| {
                 d.child(self.picker_bar(spec, window, p, cx))
-            })
+            });
+        self.root_element(p, window, cx)
+            .id("file-browser")
+            .role(gpui::Role::Group)
+            .aria_label("Files")
+            .child(browser)
             .when_some(overlay, gpui::ParentElement::child)
     }
 }

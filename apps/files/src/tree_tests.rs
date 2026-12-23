@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 
+mod named;
+
 use crate::{FilesApp, SavedState, bootstrap_app, key_bindings, state::Location};
 use crowbar_protocol::picker::Picker;
 use gpui::Role;

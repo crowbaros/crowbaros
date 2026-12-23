@@ -183,9 +183,10 @@ impl Viewer {
             )
     }
 
-    fn markup_footer(&self, m: &Markup, w: &Window, cx: &mut Context<Self>) -> Div {
+    fn markup_footer(&self, m: &Markup, w: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let p = self.palette;
         let row = div()
+            .id("markup-footer")
             .flex_none()
             .flex()
             .items_center()
@@ -195,6 +196,8 @@ impl Viewer {
             .bg(rgb(p.surface));
         if m.discard.is_some() {
             return row
+                .role(Role::AlertDialog)
+                .aria_label("Discard these edits?")
                 .justify_center()
                 .child("Discard these edits?")
                 .child(
@@ -225,6 +228,8 @@ impl Viewer {
                     .id(("ink", i))
                     .role(Role::Button)
                     .aria_label(format!("Color {} · #{color:06X}", i + 1))
+                    .aria_selected(m.editor.current_color() == color)
+                    .aria_disabled(self.busy)
                     .aria_keyshortcuts((i + 1).to_string())
                     .size(px(22.))
                     .flex_none()
@@ -249,6 +254,9 @@ impl Viewer {
         })
         .child(
             div()
+                .id("markup-status")
+                .role(Role::Status)
+                .aria_label(status.clone())
                 .flex_1()
                 .min_w_0()
                 .truncate()
@@ -311,6 +319,7 @@ impl Viewer {
             .id("markup-picture")
             .role(Role::Image)
             .aria_label("Markup preview")
+            .aria_disabled(self.busy || m.discard.is_some() || m.editor.label.is_some())
             .child(img(m.preview.clone()).size_full().object_fit(ObjectFit::Contain));
         let surface = div()
             .relative()
