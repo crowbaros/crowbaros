@@ -1969,7 +1969,10 @@ today from the deliveries that establish these guarantees.
   again. It records the project archive and its member threads, holds
   waits and suppresses queued work and returns in one transaction, then
   uses Stop to end live work. Attached work stops even outside the
-  project. Restore needs the same archive ID and shows only its members.
+  project. Before an archive or a delete ends a thread's processes, Lever
+  has Fulcrum ask the windows they have on the person's workspaces to
+  close, and changes nothing while one is open. Only the person ends
+  such a window anyway. Restore needs the same archive ID and shows only its members.
   A removed project has no archive ID and its threads keep working.
   The shell keeps one immediate Undo for organization or draft discard.
   Neither Undo nor restore can supply consent, restart work or replay

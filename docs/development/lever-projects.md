@@ -60,8 +60,10 @@ mark’s unread result only tells you that a turn ended.
 
 **Archive project…** opens a review of the work that will stop. Check
 the folder, requests, queued messages, reports, waits and schedules.
-Cancel leaves them alone. Confirming puts the project, threads and
-drafts away together. Files, copies, notes and settings stay in place.
+Cancel leaves them alone. Confirming first asks the windows these threads
+have on your workspaces to close, and archives nothing while one stays
+open. It then puts the project, threads and drafts away together. Files,
+copies, notes and settings stay in place.
 Choose **Archived** in `Ctrl+P` to inspect saved messages or restore a
 project or thread. Threads you archived separately stay archived.
 [Restore and Undo](../../lever/README.md#archive-and-delete) leave work
