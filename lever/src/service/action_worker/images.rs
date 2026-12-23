@@ -1,14 +1,19 @@
 use super::PeerReply;
-use crate::store::GeneratedImageFile;
+use crate::attachments::PictureFile;
+use crate::attachments::previews::{self, Kept};
+use crate::fulcrum::encode_base64;
+use crate::store::ViewedFiles;
 use crowbar_fs::{ReadError, open_regular_beneath_nofollow};
 use crowbar_ipc::line::line_exchange_with_timeouts;
 use crowbar_protocol::launcher::{self, Done, PersonRequest};
 use crowbar_protocol::lever::{
     GeneratedImageLaunchStatus as Status, GeneratedImageTarget, MAX_OUTPUT_IMAGE_BYTES, OpenGeneratedImage, Reply,
+    ViewedImageCopy, ViewedImageLaunch, ViewedImageReply, ViewedImageRequest,
 };
 use sha2::{Digest, Sha256};
-use std::io::{Read, Write};
+use std::io::{Cursor, Read, Write};
 use std::os::unix::fs::MetadataExt;
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
@@ -18,8 +23,8 @@ const MAX_LAUNCHES: usize = 8;
 
 struct Pending {
     peer: u64,
-    request: OpenGeneratedImage,
-    result: mpsc::Receiver<Status>,
+    result: mpsc::Receiver<Reply>,
+    if_lost: Reply,
     cancelled: Arc<AtomicBool>,
 }
 
@@ -29,6 +34,8 @@ impl Drop for Pending {
     }
 }
 
+/// The kept pictures that peers wait to see or to have opened, each on a
+/// thread of its own.
 pub(super) struct Launches {
     socket: PathBuf,
     pending: Vec<Pending>,
@@ -57,9 +64,9 @@ impl Launches {
     pub(super) fn drain_replies(&mut self) -> Vec<PeerReply> {
         let mut replies = Vec::new();
         self.pending.retain(|entry| {
-            let status = match entry.result.try_recv() {
-                Ok(status) => status,
-                Err(mpsc::TryRecvError::Disconnected) => Status::Unavailable,
+            let reply = match entry.result.try_recv() {
+                Ok(reply) => reply,
+                Err(mpsc::TryRecvError::Disconnected) => entry.if_lost.clone(),
                 Err(mpsc::TryRecvError::Empty) => return true,
             };
             if entry.cancelled.load(Ordering::Acquire) {
@@ -67,12 +74,7 @@ impl Launches {
             }
             replies.push(PeerReply {
                 peer_id: entry.peer,
-                message: Reply::GeneratedImageLaunch {
-                    thread: entry.request.thread.clone(),
-                    id: entry.request.id.clone(),
-                    status,
-                }
-                .into(),
+                message: reply.into(),
                 subscribe: None,
             });
             false
@@ -85,12 +87,83 @@ impl Launches {
         self.socket = socket;
     }
 
-    pub(super) fn start(
+    pub(super) fn open_generated(
         &mut self,
         peer: u64,
         request: &OpenGeneratedImage,
-        file: GeneratedImageFile,
-        wake: &std::os::unix::net::UnixStream,
+        file: PictureFile,
+        wake: &UnixStream,
+    ) -> bool {
+        let (thread, id, target) = (request.thread.clone(), request.id.clone(), request.target);
+        let reply = move |status| Reply::GeneratedImageLaunch { thread, id, status };
+        let socket = self.socket.clone();
+        self.start(peer, reply.clone()(Status::Unavailable), wake, move |cancelled| {
+            reply(launch(&socket, target, file, cancelled).map_or_else(|error| error, |()| Status::Opened))
+        })
+    }
+
+    /// Opens a viewed picture's original in Viewer: the newest of `files`
+    /// that is still there and unchanged.
+    pub(super) fn open_viewed(
+        &mut self,
+        peer: u64,
+        request: &ViewedImageRequest,
+        files: Vec<PictureFile>,
+        wake: &UnixStream,
+    ) -> bool {
+        let ViewedImageRequest { thread, id } = request.clone();
+        let reply = move |status| Reply::ViewedImageLaunch(ViewedImageLaunch { thread, id, status });
+        let socket = self.socket.clone();
+        self.start(peer, reply.clone()(Status::Unavailable), wake, move |cancelled| {
+            let mut refused = None;
+            for file in files {
+                match launch(&socket, GeneratedImageTarget::Viewer, file, cancelled) {
+                    Ok(()) => return reply(Status::Opened),
+                    Err(Status::Unavailable) => return reply(Status::Unavailable),
+                    Err(status) => refused = refused.or(Some(status)),
+                }
+            }
+            reply(refused.unwrap_or(Status::Missing))
+        })
+    }
+
+    pub(super) fn read_viewed(
+        &mut self,
+        peer: u64,
+        request: &ViewedImageRequest,
+        state: PathBuf,
+        files: ViewedFiles,
+        wake: &UnixStream,
+    ) -> bool {
+        let ViewedImageRequest { thread, id } = request.clone();
+        self.start(
+            peer,
+            viewed_reply(request, ViewedImageCopy::Unavailable, false),
+            wake,
+            {
+                let request = request.clone();
+                move |cancelled| {
+                    let copy = files
+                        .copy_sha256
+                        .and_then(|digest| previews::read(&state, &thread, Kept::ViewedCopy, &id, &digest))
+                        .and_then(|png| kept_copy(&png))
+                        .unwrap_or(ViewedImageCopy::Removed);
+                    let original = files
+                        .originals
+                        .iter()
+                        .any(|file| !cancelled.load(Ordering::Acquire) && unchanged(file).is_ok());
+                    viewed_reply(&request, copy, original)
+                }
+            },
+        )
+    }
+
+    fn start(
+        &mut self,
+        peer: u64,
+        if_lost: Reply,
+        wake: &UnixStream,
+        work: impl FnOnce(&AtomicBool) -> Reply + Send + 'static,
     ) -> bool {
         if self.pending.len() >= MAX_LAUNCHES {
             return false;
@@ -98,21 +171,18 @@ impl Launches {
         let Ok(mut wake) = wake.try_clone() else {
             return false;
         };
-        let socket = self.socket.clone();
-        let target = request.target;
         let (send, result) = mpsc::sync_channel(1);
         let cancelled = Arc::new(AtomicBool::new(false));
         let entry = Pending {
             peer,
-            request: request.clone(),
             result,
+            if_lost,
             cancelled: cancelled.clone(),
         };
         if std::thread::Builder::new()
-            .name("generated-image-launch".into())
+            .name("kept-picture".into())
             .spawn(move || {
-                let status = launch(&socket, target, file, &cancelled).map_or_else(|error| error, |()| Status::Opened);
-                let _ = send.send(status);
+                let _ = send.send(work(&cancelled));
                 let _ = wake.write_all(&[1]);
             })
             .is_err()
@@ -124,15 +194,26 @@ impl Launches {
     }
 }
 
-fn launch(
-    socket: &Path,
-    target: GeneratedImageTarget,
-    image: GeneratedImageFile,
-    cancelled: &AtomicBool,
-) -> Result<(), Status> {
-    if cancelled.load(Ordering::Acquire) {
-        return Err(Status::Unavailable);
-    }
+/// The answer to a request for a viewed picture's larger copy.
+pub(in crate::service) fn viewed_reply(request: &ViewedImageRequest, copy: ViewedImageCopy, original: bool) -> Reply {
+    Reply::ViewedImage(ViewedImageReply {
+        thread: request.thread.clone(),
+        id: request.id.clone(),
+        copy,
+        original,
+    })
+}
+
+fn kept_copy(png: &[u8]) -> Option<ViewedImageCopy> {
+    let reader = png::Decoder::new(Cursor::new(png)).read_info().ok()?;
+    Some(ViewedImageCopy::Kept {
+        width: reader.info().width,
+        height: reader.info().height,
+        data_base64: encode_base64(png),
+    })
+}
+
+fn unchanged(image: &PictureFile) -> Result<(), Status> {
     if !(1..=MAX_OUTPUT_IMAGE_BYTES as u64).contains(&image.bytes) || image.path.len() > launcher::MAX_LAUNCH_ARG_BYTES
     {
         return Err(Status::Changed);
@@ -160,6 +241,19 @@ fn launch(
     if identity(&original) != identity(&current) {
         return Err(Status::Changed);
     }
+    Ok(())
+}
+
+fn launch(
+    socket: &Path,
+    target: GeneratedImageTarget,
+    image: PictureFile,
+    cancelled: &AtomicBool,
+) -> Result<(), Status> {
+    if cancelled.load(Ordering::Acquire) {
+        return Err(Status::Unavailable);
+    }
+    unchanged(&image)?;
     if cancelled.load(Ordering::Acquire) {
         return Err(Status::Unavailable);
     }
@@ -195,19 +289,15 @@ mod tests {
         let cancelled = Arc::new(AtomicBool::new(false));
         launches.pending.push(Pending {
             peer: 5,
-            request: OpenGeneratedImage {
-                thread: "thread".into(),
-                id: "image-1".into(),
-                target: GeneratedImageTarget::Files,
-            },
             result,
+            if_lost: Reply::Ok,
             cancelled: cancelled.clone(),
         });
         launches.cancel_peer(5);
         assert!(cancelled.load(Ordering::Acquire));
         assert!(launches.drain_replies().is_empty());
         assert_eq!(launches.pending.len(), 1);
-        send.send(Status::Unavailable).unwrap();
+        send.send(Reply::Ok).unwrap();
         assert!(launches.drain_replies().is_empty());
         assert!(launches.pending.is_empty());
     }

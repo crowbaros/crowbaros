@@ -256,6 +256,14 @@ pub(crate) enum AgentEvent {
         turn: u64,
         act: Act,
     },
+    /// What Lever keeps of a picture the full-size view asked for.
+    ViewedImage(crowbar_protocol::lever::ViewedImageReply),
+    ViewedImageLaunch {
+        thread: String,
+        id: String,
+        started: std::time::Instant,
+        status: crowbar_protocol::lever::GeneratedImageLaunchStatus,
+    },
     GeneratedImageLaunch {
         thread: String,
         id: String,
@@ -472,6 +480,11 @@ impl ThreadSource {
 pub(crate) enum AgentCommand {
     OpenGeneratedImage {
         request: crowbar_protocol::lever::OpenGeneratedImage,
+        started: std::time::Instant,
+    },
+    ReadViewedImage(crowbar_protocol::lever::ViewedImageRequest),
+    OpenViewedImage {
+        request: crowbar_protocol::lever::ViewedImageRequest,
         started: std::time::Instant,
     },
     AskSide(Box<crowbar_protocol::lever::AskSide>),

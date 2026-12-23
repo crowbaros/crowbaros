@@ -1435,6 +1435,7 @@ mod tests {
                     title: "cargo test".into(),
                     state: ActState::Done,
                     generated_image: None,
+                    viewed_images: Vec::new(),
                     detail: None,
                     at: Some(0),
                     seq: Some(5),

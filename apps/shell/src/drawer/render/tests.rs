@@ -23,6 +23,7 @@ mod side;
 mod text_size;
 mod thread_links;
 mod thread_quotes;
+mod viewed_images;
 mod visible_turns;
 
 #[test]
@@ -113,6 +114,7 @@ fn an_answered_request_is_told_in_its_acts_row_and_a_waiting_one_is_not() {
         delegate: None,
         acts: vec![Act {
             generated_image: None,
+            viewed_images: Vec::new(),
             id: "a1".into(),
             kind: "command".into(),
             title: "ls".into(),
@@ -376,6 +378,7 @@ fn desktop_context_mcp_act_renders_readable_kind_title_and_formatted_detail() {
 
     let done_act = Act {
         generated_image: None,
+        viewed_images: Vec::new(),
         id: "a-ctx".into(),
         kind: "other".into(),
         title: "crowbar_desktop_context".into(),
@@ -396,6 +399,7 @@ fn desktop_context_mcp_act_renders_readable_kind_title_and_formatted_detail() {
 
     let working_act = Act {
         generated_image: None,
+        viewed_images: Vec::new(),
         id: "a-ctx-2".into(),
         kind: "other".into(),
         title: "desktop_context".into(),
@@ -410,6 +414,7 @@ fn desktop_context_mcp_act_renders_readable_kind_title_and_formatted_detail() {
 
     let file_read = Act {
         generated_image: None,
+        viewed_images: Vec::new(),
         id: "a-read".into(),
         kind: "read".into(),
         title: "/home/crowbar/docs/desktop_context".into(),
@@ -425,6 +430,7 @@ fn desktop_context_mcp_act_renders_readable_kind_title_and_formatted_detail() {
 
     let shell_cmd = Act {
         generated_image: None,
+        viewed_images: Vec::new(),
         id: "a-cmd".into(),
         kind: "command".into(),
         title: "cat /tmp/desktop_context".into(),
@@ -439,6 +445,7 @@ fn desktop_context_mcp_act_renders_readable_kind_title_and_formatted_detail() {
 
     let read_mcp = Act {
         generated_image: None,
+        viewed_images: Vec::new(),
         id: "a-mcp-read".into(),
         kind: "read".into(),
         title: "crowbar_desktop_context".into(),
@@ -454,6 +461,7 @@ fn desktop_context_mcp_act_renders_readable_kind_title_and_formatted_detail() {
 
     let plain_read = Act {
         generated_image: None,
+        viewed_images: Vec::new(),
         id: "a-plain-read".into(),
         kind: "read".into(),
         title: "desktop_context".into(),
@@ -467,6 +475,7 @@ fn desktop_context_mcp_act_renders_readable_kind_title_and_formatted_detail() {
 
     let repo_path_read = Act {
         generated_image: None,
+        viewed_images: Vec::new(),
         id: "a-repo-read".into(),
         kind: "read".into(),
         title: "crowbaros/notes/desktop_context".into(),
@@ -500,6 +509,7 @@ fn terminal_and_window_reads_name_the_request_without_showing_the_contents() {
     ] {
         let mut act = Act {
             generated_image: None,
+            viewed_images: Vec::new(),
             id: "read".into(),
             kind: "other".into(),
             title: tool.into(),
@@ -558,6 +568,7 @@ fn terminal_and_window_reads_name_the_request_without_showing_the_contents() {
 fn clipboard_and_selection_acts_format_audit_without_leaking_raw_text() {
     let clip_act = Act {
         generated_image: None,
+        viewed_images: Vec::new(),
         id: "a-clip".into(),
         kind: "read".into(),
         title: "crowbar_read_clipboard".into(),
@@ -580,6 +591,7 @@ fn clipboard_and_selection_acts_format_audit_without_leaking_raw_text() {
 
     let sel_act = Act {
         generated_image: None,
+        viewed_images: Vec::new(),
         id: "a-sel".into(),
         kind: "other".into(),
         title: "read_selection".into(),
@@ -610,6 +622,7 @@ fn clipboard_and_selection_acts_format_audit_without_leaking_raw_text() {
 
     let win_act = crate::agent::Act {
         generated_image: None,
+        viewed_images: Vec::new(),
         id: "cap-w1".into(),
         kind: "read".into(),
         title: "crowbar_capture_window".into(),
@@ -633,6 +646,7 @@ fn clipboard_and_selection_acts_format_audit_without_leaking_raw_text() {
 
     let disp_act = crate::agent::Act {
         generated_image: None,
+        viewed_images: Vec::new(),
         id: "cap-d1".into(),
         kind: "read".into(),
         title: "crowbar_capture_display".into(),

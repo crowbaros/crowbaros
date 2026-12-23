@@ -1390,7 +1390,7 @@ impl Service {
     /// Finishes what waited on the captures that came: tool calls, inline
     /// Shares, and `send` requests, each of which goes with its captures.
     pub(super) fn capture_ready(&mut self, log: &mut Log) -> Effects {
-        self.finish_captures(|service, id, mut send, effects| {
+        let effects = self.finish_captures(|service, id, mut send, effects| {
             if send.refused.is_none() {
                 match service.check_capture_folder(id, &send.request) {
                     Ok(true) => {
@@ -1402,7 +1402,9 @@ impl Service {
                 }
             }
             service.send_captured(*send, effects, log);
-        })
+        });
+        self.save_shared_pictures();
+        effects
     }
 
     fn check_capture_folder(&mut self, id: u64, request: &SendRequest) -> Result<bool, RequestOutcome> {
@@ -2314,7 +2316,7 @@ impl Service {
     fn resume_snapshot(&self, thread_id: &str) -> Result<Option<ResumedWire>, String> {
         let recorded = self.recorded();
         let (recent, first) = recorded.resume_starts(thread_id, TURNS_READ_AT_ONCE)?;
-        let Some(record) = self.thread_as_it_stands(thread_id, first, u64::MAX)? else {
+        let Some(mut record) = self.thread_as_it_stands(thread_id, first, u64::MAX)? else {
             return Ok(None);
         };
         let name = self.resolve_thread_harness_name(record.harness_instance.as_deref(), record.harness_name.as_deref());
@@ -2336,12 +2338,12 @@ impl Service {
             .map(|turn| turn.turn);
         let mut part = Part::new(PART_BYTES, keep_from, newest);
         let from = keep_from.map_or(recent, |live| live.min(recent));
-        let more = !record
-            .turns
-            .iter()
-            .rev()
-            .all(|turn| turn.turn >= from && part.take(turn))
-            || recorded.turn_before(thread_id, first)?.is_some();
+        let more = !record.turns.iter_mut().rev().all(|turn| {
+            turn.turn >= from && {
+                recorded.fill_viewed_thumbnails(thread_id, turn);
+                part.take(turn)
+            }
+        }) || recorded.turn_before(thread_id, first)?.is_some();
         let turns = part.into_turns();
         let earlier_tasks = match turns.first() {
             Some(turn) if more => recorded.earlier_tasks(thread_id, turn.turn)?,
@@ -2411,12 +2413,15 @@ impl Service {
                 Err(err) => return error_outcome(ErrorCode::StorageError, &err),
             };
             let first = last.saturating_sub(TURNS_READ_AT_ONCE - 1);
-            let record = match self.thread_as_it_stands(thread_id, first, last) {
+            let mut record = match self.thread_as_it_stands(thread_id, first, last) {
                 Ok(Some(record)) => record,
                 Ok(None) => return error_outcome(ErrorCode::NoThread, &format!("There is no thread {thread_id}.")),
                 Err(err) => return error_outcome(ErrorCode::StorageError, &err),
             };
-            more = !record.turns.iter().rev().all(|turn| part.take(turn));
+            more = !record.turns.iter_mut().rev().all(|turn| {
+                self.recorded().fill_viewed_thumbnails(thread_id, turn);
+                part.take(turn)
+            });
             below = first;
         }
         RequestOutcome {

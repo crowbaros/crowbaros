@@ -2038,3 +2038,210 @@ fn listing_a_project_again_rejects_a_link_swapped_in_after_enumeration() {
     assert!(projects(&linked).is_err());
     fs::remove_dir_all(home).unwrap();
 }
+
+struct Pictured {
+    harness: super::ClaudeHarness,
+    events: Vec<crate::harness::HarnessEvent>,
+}
+
+type Pictures = Vec<(Option<String>, String, Vec<(Option<String>, Option<String>)>)>;
+
+impl Pictured {
+    fn new() -> Self {
+        let mut config = claude_thread_config();
+        config.env.push(("HOME".into(), "/home/person".into()));
+        let options = crate::harness::HarnessLaunchOptions {
+            thread_id: Some("t".into()),
+            ..Default::default()
+        };
+        let mut harness = super::ClaudeHarness::spawn_with_options(&config, options).unwrap();
+        harness.active_turn = Some((1, "t".into()));
+        harness.thread_to_session.insert("t".into(), "session".into());
+        Self {
+            harness,
+            events: Vec::new(),
+        }
+    }
+
+    fn call(&mut self, id: &str, tool: &str, input: &serde_json::Value, parent: Option<&str>) {
+        self.harness.handle_message(
+            json!({"type":"assistant","parent_tool_use_id":parent,
+                "message":{"content":[{"type":"tool_use","id":id,"name":tool,"input":input}]}}),
+            &mut self.events,
+        );
+    }
+
+    fn result(&mut self, id: &str, content: &serde_json::Value, is_error: bool, parent: Option<&str>) {
+        self.harness.handle_message(
+            json!({"type":"user","parent_tool_use_id":parent,"message":{"role":"user","content":[
+                {"type":"tool_result","tool_use_id":id,"content":content,"is_error":is_error}]}}),
+            &mut self.events,
+        );
+    }
+
+    fn pictures(&mut self) -> Pictures {
+        use crate::harness::HarnessEvent;
+        let events = std::mem::take(&mut self.events);
+        for (before, event) in events.iter().zip(events.iter().skip(1)) {
+            if let HarnessEvent::ActImages { harness_call_id, .. } = event {
+                assert!(
+                    matches!(before, HarnessEvent::Act { harness_call_id: act, state: Some(state), .. }
+                        | HarnessEvent::SubagentAct { harness_call_id: act, state: Some(state), .. }
+                        if act == harness_call_id && state == "done"),
+                    "{before:?}"
+                );
+            }
+        }
+        events
+            .into_iter()
+            .filter_map(|event| match event {
+                HarnessEvent::ActImages {
+                    thread_id,
+                    harness_subagent_id,
+                    harness_call_id,
+                    images,
+                } => {
+                    assert_eq!(thread_id, "t");
+                    let images = images
+                        .into_iter()
+                        .map(|image| (image.path.map(|path| path.display().to_string()), image.data_base64))
+                        .collect();
+                    Some((harness_subagent_id, harness_call_id, images))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn once(&mut self, id: &str, tool: &str, input: &serde_json::Value, content: &serde_json::Value) -> Pictures {
+        self.call(id, tool, input, None);
+        self.result(id, content, false, None);
+        self.pictures()
+    }
+}
+
+fn picture(data: &str) -> serde_json::Value {
+    json!({"type":"image","source":{"type":"base64","data":data,"media_type":"image/png"}})
+}
+
+fn said(agent: Option<&str>, call: &str, images: &[(Option<&str>, &str)]) -> Pictures {
+    let images = images
+        .iter()
+        .map(|(path, data)| (path.map(str::to_owned), Some((*data).to_owned())))
+        .collect();
+    vec![(agent.map(str::to_owned), call.to_owned(), images)]
+}
+
+#[test]
+fn an_image_claude_reads_is_reported_as_it_saw_it_with_the_file() {
+    let mut p = Pictured::new();
+    for (path, file) in [
+        ("/shots/a.png", "/shots/a.png"),
+        ("/shots/link", "/shots/link"),
+        ("~/a.png", "/home/person/a.png"),
+        ("a.png", "a.png"),
+        ("../work/a.png", "../work/a.png"),
+        ("~other/a.png", "~other/a.png"),
+    ] {
+        let wanted = said(None, path, &[(Some(file), "bytes")]);
+        assert_eq!(
+            p.once(path, "Read", &json!({"file_path":path}), &json!([picture("bytes")])),
+            wanted,
+            "{path}"
+        );
+    }
+    assert_eq!(
+        p.once(
+            "text",
+            "Read",
+            &json!({"file_path":"/shots/a.png"}),
+            &json!("1\tfn main() {}")
+        ),
+        []
+    );
+}
+
+#[test]
+fn another_servers_pictures_are_reported_and_crowbars_never_are() {
+    let mut p = Pictured::new();
+    let content = json!([
+        {"type":"text","text":"here"},
+        picture("first"),
+        {"type":"image","source":{"type":"url","url":"https://example.org/a.png"}},
+        {"type":"image","source":{"type":"file","file_id":"f","data":"no"}},
+        picture(""),
+        picture("second"),
+        {"type":"text","text":"[Image: source: /home/person/.claude/a.png]"}
+    ]);
+    for tool in [
+        "snap",
+        "click",
+        "zoom",
+        "capture_window",
+        "read_clipboard",
+        "generate_image",
+    ] {
+        let other = format!("mcp__pics__{tool}");
+        assert_eq!(
+            p.once(&other, &other, &json!({"file_path":"/work/a.png"}), &content),
+            said(None, &other, &[(None, "first"), (None, "second")])
+        );
+        let ours = format!("mcp__crowbar__{tool}");
+        assert_eq!(p.once(&ours, &ours, &json!({}), &content), []);
+        p.call(&other, &other, &json!({}), None);
+        assert_eq!(p.once(&other, &ours, &json!({}), &content), [], "a reused call id");
+    }
+}
+
+#[test]
+fn a_failed_or_unknown_claude_call_reports_no_picture() {
+    let mut p = Pictured::new();
+    let content = json!([picture("bytes")]);
+    p.call("failed", "mcp__pics__snap", &json!({}), None);
+    p.result("failed", &content, true, None);
+    p.result("failed", &content, false, None);
+    p.result("never-started", &content, false, None);
+    assert_eq!(p.pictures(), []);
+    p.call("left", "mcp__pics__snap", &json!({}), None);
+    assert_eq!(p.harness.picture_calls.len(), 1);
+    p.harness.reset_thread_ephemeral();
+    assert!(p.harness.picture_calls.is_empty());
+}
+
+#[test]
+fn a_claude_call_reports_at_most_the_pictures_an_act_can_hold() {
+    use crate::harness::MAX_IMAGES_IN_ACT;
+    let mut p = Pictured::new();
+    for count in [0, 1, MAX_IMAGES_IN_ACT, MAX_IMAGES_IN_ACT + 1] {
+        let content = (0..count).map(|n| picture(&format!("p{n}"))).collect();
+        let reported = p.once(&count.to_string(), "mcp__pics__snap", &json!({}), &content);
+        assert_eq!(
+            reported.first().map_or(0, |(_, _, images)| images.len()),
+            count.min(MAX_IMAGES_IN_ACT)
+        );
+    }
+}
+
+#[test]
+fn a_subagents_pictures_keep_its_name_even_when_they_came_before_it_was_known() {
+    for early in [false, true] {
+        let mut p = Pictured::new();
+        p.call("launch", "Agent", &json!({"description":"Look","prompt":"Look"}), None);
+        let started = json!({"type":"system","subtype":"task_started","task_id":"task","tool_use_id":"launch",
+            "description":"Look","prompt":"Look"});
+        if !early {
+            p.harness.handle_message(started.clone(), &mut p.events);
+        }
+        p.call("read", "Read", &json!({"file_path":"/shots/a.png"}), Some("launch"));
+        p.result("read", &json!([picture("bytes")]), false, Some("launch"));
+        if early {
+            assert_eq!(p.pictures(), []);
+            p.harness.handle_message(started, &mut p.events);
+        }
+        assert_eq!(
+            p.pictures(),
+            said(Some("task"), "read", &[(Some("/shots/a.png"), "bytes")]),
+            "{early}"
+        );
+    }
+}

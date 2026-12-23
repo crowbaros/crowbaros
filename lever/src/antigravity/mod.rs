@@ -308,6 +308,7 @@ pub(crate) fn discoverer(
 mod tests {
     use super::*;
     use crate::acp::testing::{extract_effort, extract_model_catalog, extract_modes};
+    use crate::harness::{HarnessEvent, ViewedImage};
     use agent_client_protocol_schema::v1::NewSessionResponse;
     use serde_json::json;
 
@@ -390,6 +391,71 @@ mod tests {
         assert_eq!((HARNESS_SPEC.version_args)(&instance), None);
         instance.enabled = true;
         assert_eq!((HARNESS_SPEC.version_args)(&instance), Some([].as_slice()));
+    }
+
+    #[test]
+    fn antigravity_reports_the_file_of_an_image_it_reads_and_nothing_from_a_server() {
+        let config = HarnessConfig {
+            id: ANTIGRAVITY_INSTANCE_ID.into(),
+            name: KIND.label().into(),
+            program: "/bin/cat".into(),
+            args: Vec::new(),
+            env: Vec::new(),
+            watch_paths: Vec::new(),
+            kind: KIND,
+        };
+        let mut harness = AcpHarness::spawn_with_dialect(
+            &config,
+            HarnessLaunchOptions::default(),
+            Box::<AntigravityDialect>::default(),
+        )
+        .unwrap();
+        assert!(harness.bind_session("t", "s"));
+        let mut run = |call: Value, output: &str| {
+            let mut events = Vec::new();
+            for (update, status) in [("tool_call", "in_progress"), ("tool_call_update", "completed")] {
+                let mut call = call.clone();
+                call["sessionUpdate"] = json!(update);
+                call["status"] = json!(status);
+                if status == "completed" {
+                    call["rawOutput"] = json!(output);
+                    call["content"] = json!([{"type":"content","content":{"type":"text","text":output}}]);
+                }
+                acp::testing::handle_message(
+                    &mut harness,
+                    json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":call}}),
+                    &mut events,
+                );
+            }
+            events
+                .into_iter()
+                .filter_map(|event| match event {
+                    HarnessEvent::ActImages { images, .. } => Some(images),
+                    _ => None,
+                })
+                .flatten()
+                .collect::<Vec<_>>()
+        };
+        let shown = "Showing binary file of type image/png (MediaResolution=high)";
+        let read = json!({"toolCallId":"read","name":"read_file","args":{"Path":"/work/a.png"},"kind":"read",
+            "title":"File a.png","locations":[{"path":"/work/a.png"}],"rawInput":{"Path":"/work/a.png"}});
+        assert_eq!(
+            run(read, shown),
+            [ViewedImage {
+                path: Some("/work/a.png".into()),
+                data_base64: None
+            }]
+        );
+        for server in ["pics", "crowbar"] {
+            let input = json!({"Arguments":{},"ServerName":server,"ToolName":"snap"});
+            let call = json!({"toolCallId":server,"name":"call_mcp_tool","args":input,"kind":"execute",
+                "title":"MCP Tool snap","rawInput":input});
+            assert_eq!(
+                run(call, "here\n[Resource offloaded to file:///home/person/media_0.png]"),
+                []
+            );
+        }
+        Box::new(harness).kill_tree(&[]);
     }
 
     #[test]

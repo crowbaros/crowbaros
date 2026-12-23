@@ -288,6 +288,8 @@ pub enum ClientRequest {
         delegate: Option<SendDelegate>,
     },
     OpenGeneratedImage(super::OpenGeneratedImage),
+    ReadViewedImage(super::ViewedImageRequest),
+    OpenViewedImage(super::ViewedImageRequest),
     ReadAttachment {
         thread: String,
         id: String,
@@ -878,6 +880,8 @@ pub enum Reply {
         id: String,
         status: super::GeneratedImageLaunchStatus,
     },
+    ViewedImage(super::ViewedImageReply),
+    ViewedImageLaunch(super::ViewedImageLaunch),
     Attachment {
         id: String,
         mime_type: String,

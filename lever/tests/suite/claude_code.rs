@@ -3011,3 +3011,112 @@ fn claude_promotion_keeps_the_verified_session_and_checks_a_followup_after_the_p
             .contains("Withheld")
     );
 }
+
+#[test]
+fn claude_pictures_reach_the_drawer_and_a_crowbar_capture_does_not() {
+    let dir = TempDir::new();
+    let workdir = dir.0.join("work");
+    std::fs::create_dir_all(&workdir).unwrap();
+    let cfg_dir = dir.0.join("claude-cfg");
+    write_stub_account(&cfg_dir, "person@example.org");
+    let log_path = dir.0.join("stub.log");
+    let file = workdir.join("shot.png");
+    let picture = |width, color| {
+        let (png, data) = common::plain_png(width, 48, color);
+        let block = json!({"type":"image","source":{"type":"base64","media_type":"image/png","data":data}});
+        (png, block)
+    };
+    let (png, opened) = picture(320, [40, 90, 160]);
+    std::fs::write(&file, png).unwrap();
+    let (_, returned) = picture(64, [200, 10, 10]);
+    let (_, captured) = picture(96, [10, 200, 10]);
+    let script_path = common::write_script(
+        &dir.0,
+        &json!({"rules":[{"contains":"look","steps":[
+            {"step":"tool_call","id":"tu_1","tool":"Read","input":{"file_path":file},"ask":false,
+                "content":[opened]},
+            {"step":"tool_call","id":"tu_2","tool":"mcp__pics__snap","ask":false,
+                "content":[{"type":"text","text":"here"},returned]},
+            {"step":"tool_call","id":"tu_3","tool":"mcp__crowbar__click","ask":false,"content":[captured]},
+            {"step":"text","text":"Seen."}
+        ]}]}),
+    );
+    let instance = claude_instance_json(
+        "claude-code",
+        "Claude Code",
+        &script_path,
+        Some(&log_path),
+        Some(&cfg_dir),
+    );
+    let settings = write_claude_settings(&dir.0, json!([instance]));
+    let lever = RunningLever::start_raw(
+        &dir.0,
+        my_uid(),
+        my_uid(),
+        &["--settings".into(), settings.to_str().unwrap().into()],
+        &[],
+    );
+    let mut person = handshake(&lever.person);
+    wait_for_instance_state(&mut person, "claude-code", "signed-in");
+    let (thread, turn) = send_to(&mut person, None, Some("claude-code"), "look", &workdir);
+    let events = turn_events(&mut person, &thread, turn);
+    assert_eq!(text_of(&events), "Seen.");
+    common::assert_pictures(&lever, &thread, &[(Some("shot.png"), 320, 48), (None, 64, 48)]);
+}
+
+#[test]
+fn a_claude_picture_lever_cannot_read_leaves_the_row_and_the_turn_alone() {
+    let dir = TempDir::new();
+    let workdir = dir.0.join("work");
+    std::fs::create_dir_all(&workdir).unwrap();
+    let cfg_dir = dir.0.join("claude-cfg");
+    write_stub_account(&cfg_dir, "person@example.org");
+    let log_path = dir.0.join("stub.log");
+    let picture =
+        json!({"type":"image","source":{"type":"base64","media_type":"image/png","data":"UNREADABLE-PICTURE"}});
+    let script_path = common::write_script(
+        &dir.0,
+        &json!({"rules":[{"contains":"look","steps":[
+            {"step":"tool_call","id":"tu_1","tool":"Read","input":{"file_path":"/tmp/gone.png"},"ask":false,
+                "content":[picture]},
+            {"step":"tool_call","id":"tu_2","tool":"mcp__pics__snap","ask":false,
+                "content":[{"type":"text","text":"here"},picture]},
+            {"step":"text","text":"Seen."}
+        ]}]}),
+    );
+    let instance = claude_instance_json(
+        "claude-code",
+        "Claude Code",
+        &script_path,
+        Some(&log_path),
+        Some(&cfg_dir),
+    );
+    let settings = write_claude_settings(&dir.0, json!([instance]));
+    let lever = RunningLever::start_raw(
+        &dir.0,
+        my_uid(),
+        my_uid(),
+        &["--settings".into(), settings.to_str().unwrap().into()],
+        &[],
+    );
+    let mut person = handshake(&lever.person);
+    wait_for_instance_state(&mut person, "claude-code", "signed-in");
+    let (thread, turn) = send_to(&mut person, None, Some("claude-code"), "look", &workdir);
+    let events = turn_events(&mut person, &thread, turn);
+    assert_eq!(text_of(&events), "Seen.");
+    let record = resume(&mut person, &thread);
+    let acts = record["turns"][0]["acts"].as_array().unwrap();
+    let rows: Vec<_> = acts
+        .iter()
+        .map(|act| [&act["title"], &act["state"], &act["detail"]])
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            [&json!("/tmp/gone.png"), &json!("done"), &Value::Null],
+            [&json!("mcp_pics_snap"), &json!("done"), &json!("here")]
+        ],
+        "{record}"
+    );
+    assert!(!json!([events, record]).to_string().contains("UNREADABLE-PICTURE"));
+}

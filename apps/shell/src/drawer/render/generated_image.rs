@@ -22,7 +22,7 @@ fn image_description(image: &GeneratedImageWire) -> String {
     )
 }
 
-fn image_notice(launch: ImageLaunch) -> Option<&'static str> {
+pub(super) fn image_notice(launch: ImageLaunch) -> Option<&'static str> {
     match launch {
         ImageLaunch::Ready => None,
         ImageLaunch::Opening(_) => Some("Opening…"),
@@ -44,7 +44,7 @@ impl AgentSurface {
     ) -> Div {
         let image = &card.image;
         let key = format!("generated:{}", image.id);
-        let thumbnail = self.cached_preview(&key, || selection::generated_thumbnail(&image.thumbnail_base64), cx);
+        let thumbnail = self.cached_preview(&key, || selection::generated_thumbnail(&image.thumbnail_base64));
         let edge = THUMBNAIL_MAX_EDGE as f32;
         let scale = edge / image.width.max(image.height).max(1) as f32;
         let width = (image.width as f32 * scale).clamp(style::CONTROL, edge);

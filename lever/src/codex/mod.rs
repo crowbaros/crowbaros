@@ -9,8 +9,8 @@ mod setup;
 
 use crate::harness::{
     Departing, EffortOption, EffortSelector, EffortTarget, Harness, HarnessCapabilities, HarnessConfig,
-    HarnessEvent as Event, HarnessLaunchOptions, HarnessSpawnError, LaunchSession, ModelCatalog, ModelOption,
-    PromptAttachments, PromptCheck, SessionHistory, TurnOutcome,
+    HarnessEvent as Event, HarnessLaunchOptions, HarnessSpawnError, LaunchSession, MAX_IMAGES_IN_ACT, ModelCatalog,
+    ModelOption, PromptAttachments, PromptCheck, SessionHistory, TurnOutcome, ViewedImage,
 };
 use crate::harness_process::HarnessProcess;
 use crate::mcp::{self, McpServerSpec};
@@ -24,6 +24,7 @@ use serde_json::{Value, json};
 pub(crate) use setup::{HARNESS_SPEC, builtin_instance, configured_store, plausible_account_key};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::os::fd::RawFd;
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 const FORK_ARCHIVE_TIMEOUT: Duration = Duration::from_secs(2);

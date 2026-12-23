@@ -1395,3 +1395,44 @@ fn acp_suggestions_replace_the_list_and_only_offer_plain_text_from_a_live_prompt
     assert!(events.is_empty());
     Box::new(h).kill_tree(&[]);
 }
+
+#[test]
+fn an_acp_picture_follows_its_act_and_its_tool_is_forgotten_with_the_session() {
+    let mut harness = compaction_harness();
+    assert!(harness.bind_session("t", "s"));
+    let send = |harness: &mut AcpHarness, update: Value| {
+        let mut events = Vec::new();
+        harness.handle_message(
+            json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":update}}),
+            &mut events,
+        );
+        events
+    };
+    let named = |title: &str| json!({"sessionUpdate":"tool_call","toolCallId":"c","title":title,"status":"pending"});
+    let done = json!({"sessionUpdate":"tool_call_update","toolCallId":"c","status":"completed",
+        "content":[{"type":"content","content":{"type":"image","mimeType":"image/png","data":"bytes"}}]});
+    for (title, shown) in [
+        ("crowbar_capture_window", false),
+        ("snap", true),
+        ("crowbar_click", false),
+        ("snap", true),
+    ] {
+        assert_eq!(send(&mut harness, named(title)).len(), 1);
+        let events = send(&mut harness, done.clone());
+        assert_eq!(events.len(), 1 + usize::from(shown), "{title}: {events:?}");
+        assert!(
+            matches!(&events[0], HarnessEvent::Act { harness_call_id, detail: None, .. } if harness_call_id == "c")
+        );
+        if shown {
+            assert!(matches!(&events[1], HarnessEvent::ActImages {
+                thread_id, harness_subagent_id: None, harness_call_id, images,
+            } if thread_id == "t" && harness_call_id == "c" && images.len() == 1));
+        }
+    }
+    send(&mut harness, named("crowbar_capture_window"));
+    harness.forget_session("t");
+    assert!(harness.share_tool_calls.is_empty());
+    assert!(harness.bind_session("t", "s"));
+    assert_eq!(send(&mut harness, done).len(), 1);
+    Box::new(harness).kill_tree(&[]);
+}

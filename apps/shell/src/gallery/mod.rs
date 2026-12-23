@@ -23,6 +23,7 @@
 //! ```
 
 use anyhow::{Context as _, bail};
+use crowbar_protocol::lever::GeneratedImageLaunchStatus;
 use gpui::{layer_shell::Anchor, layer_shell::*, *};
 use std::{
     sync::{Arc, Mutex},
@@ -30,7 +31,10 @@ use std::{
 };
 
 use crate::{
-    agent::{AgentController, AgentEffect, AgentEvent, AgentIntent, AgentViewSnapshot, types::ResumedThread},
+    agent::{
+        AgentController, AgentEffect, AgentEvent, AgentIntent, AgentViewSnapshot, CommandSender,
+        types::{AgentCommand, ResumedThread},
+    },
     catalog::AppEntry,
     chrome, composer,
     compositor::{Client, CompositorClient, Snapshot, Summon, Workspace},
@@ -51,6 +55,7 @@ mod dock;
 mod fixtures;
 mod record;
 mod scenes;
+mod viewed;
 
 /// A view that draws nothing.
 struct Nothing;
@@ -70,11 +75,15 @@ pub(crate) use dock::run_dock;
 use dock::{DOCK_SCENES, dock_apps, dock_options, dock_snapshot};
 pub(crate) use record::run_record;
 
-pub(crate) const SCENES: [&str; 91] = [
+pub(crate) const SCENES: [&str; 95] = [
     "thread",
     "thread-more",
     "generated-image",
     "generated-image-missing",
+    "viewed-image",
+    "viewed-images",
+    "viewed-image-removed",
+    "viewed-images-subagent",
     "timeline",
     "timeline-expanded",
     "live-reasoning",
@@ -172,6 +181,9 @@ pub(super) enum Then {
         child: Box<ResumedThread>,
     },
     Intent(AgentIntent),
+    /// Answer what the full-size view asks about the pictures the Agent
+    /// looked at, as Lever does.
+    AnswerViewedImages,
     Draft(&'static str),
     /// Bring up the picker of Model, effort, and mode.
     Picker,
@@ -303,6 +315,36 @@ fn comment_quote(words: &str, view: &mut AgentSurface, window: &mut Window, cx: 
         });
     view.quotes.selection = selection;
     view.open_quote_popover_from_selection(window, cx);
+}
+
+fn answer_viewed_images(model: &Entity<Model>, cx: &mut App) {
+    let (lever, asked) = CommandSender::capture_commands();
+    let (answers, answered) = crate::channel::channel();
+    model.update(cx, |m, _| m.agent_tx = Some(lever));
+    std::thread::spawn(move || {
+        for command in asked {
+            let answer = match command {
+                AgentCommand::ReadViewedImage(request) => AgentEvent::ViewedImage(viewed::answer(request)),
+                AgentCommand::OpenViewedImage { request, started } => AgentEvent::ViewedImageLaunch {
+                    thread: request.thread,
+                    id: request.id,
+                    started,
+                    status: GeneratedImageLaunchStatus::Changed,
+                },
+                _ => continue,
+            };
+            if answers.send(answer).is_err() {
+                break;
+            }
+        }
+    });
+    let model = model.clone();
+    cx.spawn(async move |cx| {
+        while let Ok(answer) = answered.recv().await {
+            cx.update(|cx| handle_agent_event(&model, answer, cx));
+        }
+    })
+    .detach();
 }
 
 pub(crate) fn run(args: Vec<String>) -> anyhow::Result<()> {
@@ -501,6 +543,7 @@ pub(crate) fn run(args: Vec<String>) -> anyhow::Result<()> {
                     let effects = model.update(cx, |m, _| m.agent.handle_intent(intent));
                     apply_effects_from_app(&model, effects, cx);
                 }
+                Then::AnswerViewedImages => answer_viewed_images(&model, cx),
                 Then::Draft(text) => {
                     let _ = window.update(cx, |view, _, cx| {
                         view.input.update(cx, |input, cx| input.set_text(text, cx));
@@ -597,9 +640,10 @@ mod tests {
         dock_snapshot, options,
     };
     use crate::{
-        agent::{AgentController, AgentIntent, ThreadAction},
+        agent::{AgentController, AgentIntent, ThreadAction, TimelineItem, types::pictures_of_run},
         theme::Theme,
     };
+    use crowbar_protocol::lever::{ViewedImageCopy, ViewedImageRequest};
 
     #[test]
     fn completed_reviews_account_for_the_work_already_shown() {
@@ -666,6 +710,20 @@ mod tests {
                         continue;
                     }
                     Then::Intent(intent) => intent,
+                    Then::AnswerViewedImages => {
+                        let thread = controller.state().thread().unwrap().to_owned();
+                        let turn = &controller.state().turns()[0];
+                        let subagents = turn.subagents.iter().flat_map(|sub| &sub.acts);
+                        for picture in pictures_of_run(turn.acts.iter().chain(subagents)) {
+                            let answer = super::viewed::answer(ViewedImageRequest {
+                                thread: thread.clone(),
+                                id: picture.image.id.clone(),
+                            });
+                            let kept = matches!(answer.copy, ViewedImageCopy::Kept { .. });
+                            assert_eq!(kept, name != "viewed-image-removed", "{name} {}", picture.image.id);
+                        }
+                        continue;
+                    }
                     Then::Draft(text) => AgentIntent::DraftChanged(text.into()),
                     Then::Picker => AgentIntent::PickerOpened,
                     Then::PickHarness(id) => {
@@ -739,6 +797,24 @@ mod tests {
             match name {
                 "first-run" => assert!(state.needs_first_run_card() && state.needs_model_choice(), "{name}"),
                 "first-run-no-harness" => assert!(state.needs_first_run_card() && state.no_harness(), "{name}"),
+                "viewed-image" | "viewed-images" | "viewed-image-removed" => {
+                    let turn = &state.turns()[0];
+                    let shown = pictures_of_run(&turn.acts).len();
+                    let looks = turn.acts.iter().flat_map(|act| &act.viewed_images).count();
+                    let expected = match name {
+                        "viewed-image" => (1, 1),
+                        "viewed-images" => (16, 17),
+                        _ => (2, 2),
+                    };
+                    assert_eq!((shown, looks), expected, "{name}");
+                    assert!(matches!(turn.timeline()[0], TimelineItem::WorkBurst { .. }), "{name}");
+                }
+                "viewed-images-subagent" => {
+                    let turn = &state.turns()[0];
+                    assert!(controller.open_subagent_showing().is_some(), "{name}");
+                    assert!(pictures_of_run(&turn.acts).is_empty(), "{name}");
+                    assert_eq!(pictures_of_run(&turn.subagents[0].acts).len(), 5, "{name}");
+                }
                 "list" | "list-menu" | "list-menu-copy" | "list-rename" => assert!(state.list_view(), "{name}"),
                 "project-list" | "project-activity" => {
                     assert!(state.list_view());

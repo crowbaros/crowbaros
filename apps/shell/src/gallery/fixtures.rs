@@ -162,6 +162,7 @@ pub(super) fn desktop_context_tool_detail() -> String {
 pub(super) fn act(id: &str, kind: &str, title: &str, state: ActState, detail: Option<&str>) -> Act {
     Act {
         generated_image: None,
+        viewed_images: Vec::new(),
         id: id.into(),
         kind: kind.into(),
         title: title.into(),
@@ -1477,6 +1478,22 @@ pub(super) fn picture(kind: &str) -> StagedImage {
 
 fn picture_sized(kind: &str, width: u32, height: u32) -> StagedImage {
     use base64::Engine as _;
+    StagedImage {
+        id: 0,
+        mime_type: "image/png".into(),
+        width,
+        height,
+        label: None,
+        data_base64: base64::engine::general_purpose::STANDARD
+            .encode(drawing(kind, 0, width, height))
+            .into(),
+        source_path: None,
+    }
+}
+
+/// The PNG of a picture, with its colors turned by `tint`. The same kind has
+/// the same content at every size.
+pub(super) fn drawing(kind: &str, tint: u32, width: u32, height: u32) -> Vec<u8> {
     const BARS: [u32; 6] = [62, 94, 80, 128, 108, 155];
     let mix = |a: [f32; 3], b: [f32; 3], t: f32| {
         let t = t.clamp(0., 1.);
@@ -1488,6 +1505,7 @@ fn picture_sized(kind: &str, width: u32, height: u32) -> StagedImage {
     };
     let frame = image::RgbaImage::from_fn(width, height, |x, y| {
         let (u, v) = (x as f32 / width as f32, y as f32 / height as f32);
+        let (x, y) = (x * 320 / width, y * 240 / height);
         let rgb = match kind {
             "dusk" => {
                 let sky = mix([250., 176., 92.], [92., 62., 138.], 1. - v * 1.25);
@@ -1529,7 +1547,8 @@ fn picture_sized(kind: &str, width: u32, height: u32) -> StagedImage {
                 }
             }
         };
-        image::Rgba([rgb[0] as u8, rgb[1] as u8, rgb[2] as u8, 255])
+        let ink = |place: u32| rgb[((place + tint) % 3) as usize] as u8;
+        image::Rgba([ink(0), ink(1), ink(2), 255])
     });
     let mut png = Vec::new();
     if image::DynamicImage::ImageRgba8(frame)
@@ -1538,15 +1557,7 @@ fn picture_sized(kind: &str, width: u32, height: u32) -> StagedImage {
     {
         png.clear();
     }
-    StagedImage {
-        id: 0,
-        mime_type: "image/png".into(),
-        width,
-        height,
-        label: None,
-        data_base64: base64::engine::general_purpose::STANDARD.encode(png).into(),
-        source_path: None,
-    }
+    png
 }
 
 /// A picture as Lever keeps it on a sent message.

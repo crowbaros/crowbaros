@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 use crowbar_protocol::lever::{
-    CompactionState, TOOL_CAPTURE, TOOL_CAPTURE_DISPLAY, TOOL_CAPTURE_WINDOW, TOOL_DESKTOP_CONTEXT,
-    TOOL_READ_CLIPBOARD, TOOL_READ_SELECTION, TOOL_READ_TERMINAL, TOOL_READ_TREE, TOOL_START_RECORDING,
-    TOOL_STOP_RECORDING, TOOL_ZOOM, TaskSummary, names_tool,
+    CompactionState, GeneratedImageLaunchStatus, TOOL_CAPTURE, TOOL_CAPTURE_DISPLAY, TOOL_CAPTURE_WINDOW,
+    TOOL_DESKTOP_CONTEXT, TOOL_READ_CLIPBOARD, TOOL_READ_SELECTION, TOOL_READ_TERMINAL, TOOL_READ_TREE,
+    TOOL_START_RECORDING, TOOL_STOP_RECORDING, TOOL_ZOOM, TaskSummary, ViewedImageWire, names_tool,
 };
 use serde::Serialize;
 use std::fmt::Write as _;
@@ -42,6 +42,17 @@ pub(crate) enum ImageLaunch {
     Unavailable,
 }
 
+impl From<GeneratedImageLaunchStatus> for ImageLaunch {
+    fn from(status: GeneratedImageLaunchStatus) -> Self {
+        match status {
+            GeneratedImageLaunchStatus::Opened => Self::Ready,
+            GeneratedImageLaunchStatus::Missing => Self::Missing,
+            GeneratedImageLaunchStatus::Changed => Self::Changed,
+            GeneratedImageLaunchStatus::Unavailable => Self::Unavailable,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct GeneratedImageCard {
     pub(crate) image: std::sync::Arc<crowbar_protocol::lever::GeneratedImageWire>,
@@ -52,6 +63,9 @@ pub(crate) struct GeneratedImageCard {
 pub(crate) struct Act {
     #[serde(skip)]
     pub(crate) generated_image: Option<GeneratedImageCard>,
+    /// The pictures the act looked at, in the order it saw them.
+    #[serde(skip)]
+    pub(crate) viewed_images: Vec<std::sync::Arc<ViewedImageWire>>,
     pub(crate) id: String,
     pub(crate) kind: String,
     pub(crate) title: String,
@@ -854,6 +868,23 @@ pub(crate) enum WorkEntry<'a> {
     Act(&'a Act),
 }
 
+/// A picture as a run of acts shows it, with the act that saw it first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct RunPicture<'a> {
+    pub(crate) act: &'a str,
+    pub(crate) image: &'a std::sync::Arc<ViewedImageWire>,
+}
+
+/// The pictures a run of acts looked at, in the order they were first seen.
+/// Identical pictures share an id and show once.
+pub(crate) fn pictures_of_run<'a>(acts: impl IntoIterator<Item = &'a Act>) -> Vec<RunPicture<'a>> {
+    let mut seen = std::collections::HashSet::new();
+    acts.into_iter()
+        .flat_map(|act| act.viewed_images.iter().map(|image| RunPicture { act: &act.id, image }))
+        .filter(|picture| seen.insert(picture.image.id.as_str()))
+        .collect()
+}
+
 /// Representative icon asset for a collapsed work-burst summary row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum WorkBurstIcon {
@@ -864,6 +895,15 @@ pub(crate) enum WorkBurstIcon {
     Clipboard,
     Display,
     Wrench,
+}
+
+impl<'a> WorkEntry<'a> {
+    pub(crate) fn act(self) -> Option<&'a Act> {
+        match self {
+            Self::Act(act) => Some(act),
+            Self::Thought(_) => None,
+        }
+    }
 }
 
 impl WorkBurstIcon {

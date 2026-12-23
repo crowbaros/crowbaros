@@ -200,7 +200,11 @@ impl AgentState {
                 finished,
             } => self.update_threads(threads, Some(removed), finished, drawer_up),
             // The controller puts it on the clipboard: nothing on screen changes.
-            AgentEvent::Transcript { .. } | AgentEvent::Attachment { .. } | AgentEvent::ReviewParent { .. } => false,
+            AgentEvent::Transcript { .. }
+            | AgentEvent::Attachment { .. }
+            | AgentEvent::ViewedImage(_)
+            | AgentEvent::ViewedImageLaunch { .. }
+            | AgentEvent::ReviewParent { .. } => false,
             AgentEvent::History(_)
             | AgentEvent::RequestSource { .. }
             | AgentEvent::Changes { .. }
@@ -680,7 +684,6 @@ impl AgentState {
                 started,
                 status,
             } => {
-                use crowbar_protocol::lever::GeneratedImageLaunchStatus;
                 if self.thread() != Some(&thread) {
                     return false;
                 }
@@ -690,12 +693,7 @@ impl AgentState {
                 else {
                     return false;
                 };
-                card.launch = match status {
-                    GeneratedImageLaunchStatus::Opened => ImageLaunch::Ready,
-                    GeneratedImageLaunchStatus::Missing => ImageLaunch::Missing,
-                    GeneratedImageLaunchStatus::Changed => ImageLaunch::Changed,
-                    GeneratedImageLaunchStatus::Unavailable => ImageLaunch::Unavailable,
-                };
+                card.launch = status.into();
                 true
             }
             AgentEvent::Act { thread, turn, mut act } => {

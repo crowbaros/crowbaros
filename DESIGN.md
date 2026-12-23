@@ -363,6 +363,12 @@ Group related controls with space, aligned labels and a quiet fill for the curre
 
 Give the main action the strongest fill. Use short text actions for secondary choices and familiar icons for repeated actions. Keep hover and focus visible across the full target. Put a warning or a lock beside the reason a choice is limited. The switch shows the person's own choice.
 
+### Pictures in a thread
+
+Show the pictures the Agent looked at as 96 × 68px tiles, 8px apart, in a wrapping row in line with the icon of the run above it. Fill a tile from the middle of the picture. Show a small icon or a long strip whole, never enlarged. Give a tile its size before the picture is decoded and keep it when the picture can't be read. Keep the focus ring clear of the picture.
+
+Open a picture full size over the drawer on a dimmed ground. Put its name, **Open in Viewer**, the arrows with a count such as `3 / 16` and Close in one row above it, and its size or what went wrong in one line below. Size the frame for the largest picture of the row, so the arrows and Close hold their place. Show the thumbnail while the larger picture loads. Keep Tab inside the view, and return the keyboard to the thumbnail that opened it.
+
 ### Screenshot controls
 
 Keep capture mode, **Edit first**, **Ask Agent**, Shortcuts and Cancel in a fixed order along one edge of the frozen display. Give **Edit first** its own checkbox. Show the effect of a quick capture and reserve the filled button for confirming a selection. Space moves the controls to the opposite edge. Hide the controls during a drag. Holding Space during a drag moves the whole region.

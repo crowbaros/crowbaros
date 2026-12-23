@@ -1,0 +1,186 @@
+use super::*;
+use crate::attachments::previews::attachments_root;
+use crate::attachments::{PictureFile, ViewedPicture};
+use std::fs;
+use std::os::unix::fs::symlink;
+
+fn act(store: &Store, turn: u64, call: &str) -> ActPlace {
+    store
+        .upsert_act(
+            &ActPatch {
+                thread_id: "thread",
+                turn_number: turn,
+                harness_call_id: call,
+                is_new: true,
+                kind: Some("read"),
+                title: Some("Read"),
+                state: Some(&ActState::Done),
+                detail: Some("shot.png"),
+                replace_detail: false,
+            },
+            12,
+        )
+        .unwrap();
+    store.act_of_call("thread", None, call).unwrap().unwrap()
+}
+
+fn picture(content: &str) -> ViewedPicture {
+    ViewedPicture {
+        sha256: content.into(),
+        width: 1200,
+        height: 600,
+        thumbnail: format!("{content} small").into_bytes(),
+        copy: format!("{content} large").into_bytes(),
+        name: Some("shot.png".into()),
+        original: Some(PictureFile {
+            path: format!("/example/{content}.png"),
+            sha256: "of the file".into(),
+            bytes: 9,
+        }),
+    }
+}
+
+#[test]
+fn pictures_seen_no_more_go_with_their_files_when_an_act_reports_others() {
+    let store = store_in_temp("viewed-replaced");
+    let turn = begin_thread(&store, "thread", "Look");
+    let (first, second) = (act(&store, turn, "first"), act(&store, turn, "second"));
+    let ids = |record: &ActRecord| -> Vec<String> { record.viewed_images.iter().map(|v| v.id.clone()).collect() };
+    let before = store
+        .record_viewed_images("thread", &first, vec![(0, picture("a")), (2, picture("b"))])
+        .unwrap();
+    store
+        .record_viewed_images("thread", &second, vec![(0, picture("b"))])
+        .unwrap();
+    let after = store
+        .record_viewed_images("thread", &first, vec![(0, picture("c"))])
+        .unwrap();
+    assert_eq!(after.detail.as_deref(), Some("shot.png"));
+    let (before, after) = (ids(&before), ids(&after));
+    let folder = attachments_root(store.path().parent().unwrap()).join("thread/viewed");
+    for (id, kept) in [(&before[0], false), (&before[1], true), (&after[0], true)] {
+        for file in [format!("{id}.png"), format!("{id}.full.png")] {
+            assert_eq!(folder.join(file).exists(), kept);
+        }
+        assert_eq!(store.viewed_files("thread", id).unwrap().is_some(), kept);
+        assert!(store.viewed_files("other", id).unwrap().is_none());
+    }
+    store.delete_thread("thread", 14).unwrap();
+    let rows: i64 = store
+        .conn
+        .query_row(
+            "SELECT (SELECT count(*) FROM viewed_images) + (SELECT count(*) FROM act_images)",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(rows, 0);
+    let refused = store.record_viewed_images("thread", &first, vec![(0, picture("d"))]);
+    assert!(refused.is_err());
+    assert_eq!(fs::read_dir(&folder).unwrap().count(), 4);
+}
+
+#[test]
+fn a_threads_record_is_read_without_thumbnails_until_they_are_asked_for() {
+    let store = store_in_temp("viewed-lazily");
+    let turn = begin_thread(&store, "thread", "Look");
+    let place = act(&store, turn, "view");
+    let live = store
+        .record_viewed_images("thread", &place, vec![(0, picture("a"))])
+        .unwrap();
+    assert!(!live.viewed_images[0].thumbnail_base64.is_empty());
+    let mut record = store.get_thread("thread").unwrap().unwrap();
+    let read = &record.turns[0].acts[0].viewed_images;
+    assert!(read[0].thumbnail_base64.is_empty());
+    assert_eq!(
+        (&read[0].id, &read[0].name),
+        (&live.viewed_images[0].id, &live.viewed_images[0].name)
+    );
+    store.fill_viewed_thumbnails("thread", &mut record.turns[0]);
+    assert_eq!(record.turns[0].acts[0].viewed_images, live.viewed_images);
+}
+
+#[test]
+fn a_turn_carries_the_newest_thumbnails_that_fit_its_limit() {
+    let store = store_in_temp("viewed-within");
+    let turn = begin_thread(&store, "thread", "Look");
+    for call in ["one", "two", "three"] {
+        let place = act(&store, turn, call);
+        store
+            .record_viewed_images("thread", &place, vec![(0, picture(call))])
+            .unwrap();
+    }
+    let unread = store.get_thread("thread").unwrap().unwrap().turns.remove(0);
+    let mut whole = unread.clone();
+    store.fill_viewed_thumbnails("thread", &mut whole);
+    let sizes: Vec<_> = whole
+        .acts
+        .iter()
+        .map(|act| act.viewed_images[0].thumbnail_base64.len())
+        .collect();
+    assert!(sizes.iter().all(|size| *size > 0));
+    let total: usize = sizes.iter().sum();
+    for limit in 0..=total {
+        let mut turn = unread.clone();
+        store.fill_thumbnails_within("thread", &mut turn, limit);
+        let carried: Vec<_> = turn
+            .acts
+            .iter()
+            .map(|act| act.viewed_images[0].thumbnail_base64.len())
+            .collect();
+        let without = carried.iter().take_while(|size| **size == 0).count();
+        assert_eq!(carried[without..], sizes[without..], "{limit}");
+        assert!(carried.iter().sum::<usize>() <= limit);
+        assert!(
+            without == 0 || sizes[without - 1..].iter().sum::<usize>() > limit,
+            "{limit}"
+        );
+    }
+}
+
+#[test]
+fn a_linked_folder_is_neither_written_nor_read() {
+    let store = store_in_temp("viewed-linked");
+    let turn = begin_thread(&store, "thread", "Look");
+    let place = act(&store, turn, "view");
+    let state = store.path().parent().unwrap().to_path_buf();
+    let folder = attachments_root(&state).join("thread/viewed");
+    let elsewhere = state.join("elsewhere");
+    fs::create_dir_all(folder.parent().unwrap()).unwrap();
+    fs::create_dir(&elsewhere).unwrap();
+    symlink(&elsewhere, &folder).unwrap();
+    assert!(
+        store
+            .record_viewed_images("thread", &place, vec![(0, picture("a"))])
+            .is_err()
+    );
+    assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 0);
+    let record = store.get_thread("thread").unwrap().unwrap();
+    assert!(record.turns[0].acts[0].viewed_images.is_empty());
+}
+
+#[test]
+fn threads_from_before_viewed_images_are_unchanged() {
+    let store = store_in_temp("before-viewed-images");
+    let path = store.path().to_path_buf();
+    let turn = begin_thread(&store, "thread", "Look");
+    act(&store, turn, "view");
+    store.finish_turn("thread", turn, &TurnState::Done, None, 13).unwrap();
+    let before = store.get_thread("thread").unwrap().unwrap();
+    store
+        .conn
+        .execute_batch(
+            "DROP TABLE act_images; DROP TABLE viewed_images; DROP TABLE shared_pictures; UPDATE meta SET value='53' WHERE key='schema_version';",
+        )
+        .unwrap();
+    store.close().unwrap();
+    let store = Store::open(&path, 14).unwrap();
+    let after = store.get_thread("thread").unwrap().unwrap();
+    assert_eq!(format!("{:?}", after.turns), format!("{:?}", before.turns));
+    assert!(store.shared_pictures().unwrap().is_empty());
+    let place = act(&store, turn, "view");
+    let live = store
+        .record_viewed_images("thread", &place, vec![(0, picture("a"))])
+        .unwrap();
+    assert_eq!(live.viewed_images.len(), 1);
+}

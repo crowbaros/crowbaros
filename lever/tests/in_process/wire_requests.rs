@@ -129,6 +129,8 @@ fn sockets_that_take(request: &ClientRequest) -> &'static [Socket] {
         | ClientRequest::CancelCapability(_)
         | ClientRequest::TerminalText { .. } => PERSON,
         ClientRequest::OpenGeneratedImage(_)
+        | ClientRequest::ReadViewedImage(_)
+        | ClientRequest::OpenViewedImage(_)
         | ClientRequest::ResolveDraft { .. }
         | ClientRequest::Notified { .. }
         | ClientRequest::SearchHistory(_)
@@ -289,6 +291,14 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
             thread: thread(),
             id: "image-1".into(),
             target: crowbar_protocol::lever::GeneratedImageTarget::Viewer,
+        }),
+        ClientRequest::ReadViewedImage(crowbar_protocol::lever::ViewedImageRequest {
+            thread: thread(),
+            id: "viewed-1".into(),
+        }),
+        ClientRequest::OpenViewedImage(crowbar_protocol::lever::ViewedImageRequest {
+            thread: thread(),
+            id: "viewed-1".into(),
         }),
         ClientRequest::ReadAttachment {
             thread: thread(),

@@ -288,6 +288,26 @@ pub struct PromptImage {
     pub data_base64: String,
 }
 
+/// How many pictures one act can hold.
+pub const MAX_IMAGES_IN_ACT: usize = 16;
+
+/// A picture the harness says the Agent looked at: the bytes it got, the file
+/// it opened, or both. Nothing here is checked or decoded.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ViewedImage {
+    pub path: Option<PathBuf>,
+    pub data_base64: Option<String>,
+}
+
+impl std::fmt::Debug for ViewedImage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ViewedImage")
+            .field("has_path", &self.path.is_some())
+            .field("data_bytes", &self.data_base64.as_ref().map(String::len))
+            .finish()
+    }
+}
+
 /// Persisted document attachment delivered with a prompt or steer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PromptDocument {
@@ -699,6 +719,16 @@ pub enum HarnessEvent {
         title: Option<String>,
         state: Option<String>,
         detail: Option<String>,
+    },
+    /// The pictures of an act already reported, sent after its `Act` or
+    /// `SubagentAct`. It can come before the act is done, and a later one
+    /// takes its place. A picture with a path alone counts only on an act
+    /// whose kind is `read`.
+    ActImages {
+        thread_id: String,
+        harness_subagent_id: Option<String>,
+        harness_call_id: String,
+        images: Vec<ViewedImage>,
     },
     ActOutput {
         thread_id: String,

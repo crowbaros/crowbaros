@@ -302,8 +302,9 @@ impl Service {
         // Record image fingerprints so any later act echoing the base64 payload is redacted before SQLite.
         for img in &images {
             self.share_cards()
-                .record_turn_share_fingerprint(thread_id, &img.kind, &img.image.data_base64);
+                .image_attached(thread_id, &img.kind, &img.image.data_base64);
         }
+        self.save_shared_pictures();
         let supports_images = self
             .thread_harness(thread_id)
             .is_some_and(|h| h.capabilities().supports_prompt_images);
