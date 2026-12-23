@@ -1139,3 +1139,126 @@ exec sleep 30
         std::thread::sleep(Duration::from_millis(25));
     }
 }
+
+const NETWORK_DESCRIBE: &str = r#"{
+  "schema_version": 1,
+  "actions": [
+    {
+      "thing": "network",
+      "act": "connect",
+      "summary": "Join a Wi-Fi network in range.",
+      "description": "Join a network with the private file request_secret returns.",
+      "mutates": true,
+      "needs_root": false,
+      "input_schema": {
+        "type": "object",
+        "properties": { "ssid": { "type": "string" }, "passphrase_file": { "type": "string" } },
+        "required": ["ssid"],
+        "additionalProperties": false
+      },
+      "output_schema": { "type": "object", "properties": {} }
+    }
+  ]
+}"#;
+
+fn files_holding(folder: &Path, text: &str) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    for entry in fs::read_dir(folder).unwrap().flatten() {
+        let path = entry.path();
+        let kind = entry.file_type().unwrap();
+        if kind.is_dir() {
+            found.extend(files_holding(&path, text));
+        } else if kind.is_file()
+            && fs::read(&path)
+                .unwrap()
+                .windows(text.len())
+                .any(|part| part == text.as_bytes())
+        {
+            found.push(path);
+        }
+    }
+    found
+}
+
+#[test]
+fn the_record_of_joining_a_network_holds_the_passphrase_files_path_and_not_the_passphrase() {
+    const PASSPHRASE: &str = "test-only-passphrase";
+    let dir = TempDir::new();
+    let crowbar_bin = dir.0.join("crowbar");
+    let used = dir.0.join("used");
+    let private = dir.0.join("private");
+    fs::create_dir(&private).unwrap();
+    let secret = private.join("secret-0123");
+    fs::write(&secret, PASSPHRASE).unwrap();
+    fs::set_permissions(&secret, fs::Permissions::from_mode(0o600)).unwrap();
+    let path = secret.to_str().unwrap();
+    fs::write(
+        &crowbar_bin,
+        format!(
+            r#"#!/bin/sh
+if [ "$1" = "describe" ]; then
+  cat <<'EOF'
+{NETWORK_DESCRIBE}
+EOF
+  exit 0
+fi
+input=$(cat)
+case "$1 $2 $input" in
+  "network connect "*'"passphrase_file":"{path}"'*) cat '{path}' > '{used}' ;;
+  *) exit 2 ;;
+esac
+printf '{{"ethernet":[],"wifi":{{"status":"available","connected_ssid":"Home"}}}}\n'
+"#,
+            used = used.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&crowbar_bin, fs::Permissions::from_mode(0o755)).unwrap();
+    let script = write_script(
+        &dir.0,
+        &json!({
+            "modes": true,
+            "turns": [{
+                "match": "join home",
+                "steps": [{
+                    "kind": "mcp_call",
+                    "id": "call_join",
+                    "tool": "network_connect",
+                    "arguments": { "ssid": "Home", "passphrase_file": path },
+                    "reply": "JOINED={mcp_result}"
+                }]
+            }]
+        }),
+    );
+
+    let uid = unsafe { libc::geteuid() };
+    let stub = Stub::new(&script);
+    let mut lever = stub.start_with_env(&dir.0, uid, &[("CROWBAR_BIN", crowbar_bin.to_str().unwrap())]);
+    let mut client = handshake(&lever.person);
+    client.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    write_frame(&mut client, &json!({ "op": "send", "text": "join home" })).unwrap();
+    let thread = read_frame(&mut client).unwrap()["thread"].as_str().unwrap().to_owned();
+    let mut told = String::new();
+    loop {
+        let frame = read_frame(&mut client).unwrap();
+        told.push_str(&frame.to_string());
+        if frame["event"] == "request" && frame["state"] == "waiting" {
+            let answer = json!({ "op": "answer", "thread": thread, "request": frame["request"], "answer": "once" });
+            write_frame(&mut client, &answer).unwrap();
+        }
+        if frame["event"] == "done" {
+            break;
+        }
+    }
+    assert_eq!(fs::read_to_string(&used).unwrap(), PASSPHRASE, "the call read the file");
+    assert!(told.contains("Home"), "{told}");
+    assert!(!told.contains(PASSPHRASE), "{told}");
+
+    lever.signal(libc::SIGTERM);
+    assert_eq!(lever.wait().code(), Some(0));
+    assert!(
+        !files_holding(&lever.state, path).is_empty(),
+        "Lever keeps the path it was given"
+    );
+    assert_eq!(files_holding(&lever.state, PASSPHRASE), Vec::<PathBuf>::new());
+}
