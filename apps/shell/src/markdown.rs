@@ -28,6 +28,13 @@ pub(crate) enum Block {
     /// A table's rows, each as it was written.
     Table(Vec<String>),
     Rule,
+    /// A video in place of its embed.
+    Video {
+        /// Which of the videos given to [`answer_with_videos`].
+        index: usize,
+        /// The embed as it was written.
+        embed: String,
+    },
 }
 
 /// One item of a list: how deep it is, what marks it, and what it says.
@@ -644,6 +651,34 @@ pub(crate) fn answer_part(source: &str, continuation: &mut Option<String>) -> Ve
     out
 }
 
+/// Reads an answer into its blocks, with a [`Block::Video`] in place of each
+/// of `videos`, the embeds in `source` that have one, in order. An embed that
+/// falls within a fence here stays with its code.
+pub(crate) fn answer_with_videos(
+    source: &str,
+    continuation: &mut Option<String>,
+    videos: &[Range<usize>],
+) -> Vec<Block> {
+    let mut out = Vec::new();
+    let mut from = 0;
+    for (index, embed) in videos.iter().enumerate() {
+        let mut fence = continuation.clone();
+        let before = answer_part(&source[from..embed.start], &mut fence);
+        if fence.is_some() {
+            continue;
+        }
+        out.extend(before);
+        out.push(Block::Video {
+            index,
+            embed: source[embed.clone()].to_owned(),
+        });
+        *continuation = None;
+        from = embed.end;
+    }
+    out.extend(answer_part(&source[from..], continuation));
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -685,6 +720,134 @@ mod tests {
 
     fn pair(text: &str, marks: &str) -> (String, String) {
         (text.to_string(), marks.to_string())
+    }
+
+    fn plain_lines(block: Block) -> Vec<Line> {
+        match block {
+            Block::Paragraph(line) | Block::Heading { line, .. } | Block::Quote(line) => vec![line],
+            Block::List(items) => items.into_iter().map(|item| item.line).collect(),
+            Block::Table(rows) => rows.iter().map(|row| line(row)).collect(),
+            Block::Code { .. } | Block::Rule | Block::Video { .. } => Vec::new(),
+        }
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn a_video_embed_is_never_within_what_the_drawer_shows_as_code(
+            pieces in proptest::collection::vec(
+                proptest::prop_oneof![
+                    3 => proptest::strategy::Just("![a](/v.mp4)\n"),
+                    3 => proptest::sample::select(vec!["`", "a ` b\n", "```\n", "    ```\n", "\n"]),
+                    2 => proptest::sample::select(vec![
+                        "![a](/v.mp4)", "``", "````", "~~~\n", "\\", "word", " ", "  ", "    ", "\t", "- ", "* ", "2. ",
+                        "> ", "# ", "|", "é", "\r\n", "[", "](",
+                    ]),
+                ],
+                0..24,
+            ),
+        ) {
+            const PLACE: &str = "PLACE";
+            let source = pieces.concat();
+            let embeds = crowbar_protocol::video_embed::video_embeds(&source);
+            let mut marked = source.clone();
+            for embed in embeds.iter().rev() {
+                marked.replace_range(embed.range.clone(), PLACE);
+            }
+            let plain: usize = blocks(&marked)
+                .into_iter()
+                .flat_map(plain_lines)
+                .map(|line| {
+                    line.text
+                        .match_indices(PLACE)
+                        .filter(|(at, _)| !line.spans.iter().any(|span| span.look.code && span.range.contains(at)))
+                        .count()
+                })
+                .sum();
+            proptest::prop_assert_eq!(plain, embeds.len(), "{:?}", source);
+        }
+    }
+
+    fn embedding_text() -> impl proptest::strategy::Strategy<Value = String> {
+        use proptest::prelude::*;
+        proptest::collection::vec(
+            prop_oneof![
+                3 => Just("![a](/v.mp4)\n"),
+                2 => Just("  ![a](</a b.webm>)\n"),
+                4 => proptest::sample::select(vec![
+                    "words\n", "\n", "- item\n", "  more\n", "```\n", "`", "> said\n", "# Head\n", "| a | b |\n", "é",
+                    "[a](/v.mp4)\n", "---\n", "1. one\n",
+                ]),
+            ],
+            0..16,
+        )
+        .prop_map(|pieces| pieces.concat())
+    }
+
+    /// Blocks with the lists beside each other as one.
+    fn joined(blocks: Vec<Block>) -> Vec<Block> {
+        blocks.into_iter().fold(Vec::new(), |mut out, block| {
+            match (out.last_mut(), block) {
+                (Some(Block::List(items)), Block::List(more)) => items.extend(more),
+                (_, block) => out.push(block),
+            }
+            out
+        })
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn a_video_takes_the_place_of_its_embed_and_changes_nothing_else(source in embedding_text()) {
+            let embeds: Vec<_> = crowbar_protocol::video_embed::video_embeds(&source)
+                .into_iter()
+                .map(|embed| embed.range)
+                .collect();
+            let mut without = source.clone();
+            for embed in embeds.iter().rev() {
+                without.replace_range(embed.clone(), "\n");
+            }
+            let (mut fence, mut other) = (None, None);
+            let read = answer_with_videos(&source, &mut fence, &embeds);
+            let (videos, rest): (Vec<_>, Vec<_>) =
+                read.into_iter().partition(|block| matches!(block, Block::Video { .. }));
+            let expected: Vec<_> = embeds
+                .iter()
+                .enumerate()
+                .map(|(index, embed)| Block::Video { index, embed: source[embed.clone()].to_owned() })
+                .collect();
+            proptest::prop_assert_eq!(videos, expected);
+            proptest::prop_assert_eq!(joined(rest), joined(answer_part(&without, &mut other)));
+            proptest::prop_assert_eq!(fence, other);
+        }
+    }
+
+    #[test]
+    fn a_video_stands_between_what_comes_before_and_after_it() {
+        let source = "Here:\n![a](/v.mp4)\nand after.\n\n1. One\n   ![b](/w.mp4)\n2. Two";
+        let embeds: Vec<_> = crowbar_protocol::video_embed::video_embeds(source)
+            .into_iter()
+            .map(|embed| embed.range)
+            .collect();
+        let read = answer_with_videos(source, &mut None, &embeds);
+        assert!(
+            matches!(&read[..], [
+                Block::Paragraph(before), Block::Video { index: 0, .. }, Block::Paragraph(after),
+                Block::List(first), Block::Video { index: 1, embed }, Block::List(second),
+            ] if before.text == "Here:" && after.text == "and after." && first[0].marker == "1."
+                && second[0].marker == "2." && embed == "![b](/w.mp4)"),
+            "{read:?}"
+        );
+    }
+
+    #[test]
+    fn an_embed_within_a_fence_an_earlier_part_opened_stays_with_its_code() {
+        let source = "one\n![a](/v.mp4)\ntwo";
+        let mut fence = Some("```sh".to_owned());
+        let read = answer_with_videos(source, &mut fence, std::slice::from_ref(&(4..16)));
+        assert!(
+            matches!(&read[..], [Block::Code { text, .. }] if text == source),
+            "{read:?}"
+        );
+        assert_eq!(fence.as_deref(), Some("```sh"));
     }
 
     #[test]
@@ -778,6 +941,7 @@ mod tests {
                 Block::Quote(l) => format!("q:{}", l.text),
                 Block::Table(rows) => format!("table:{}", rows.len()),
                 Block::Rule => "rule".into(),
+                Block::Video { index, .. } => format!("video {index}"),
             })
             .collect();
         assert_eq!(

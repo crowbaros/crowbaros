@@ -7,12 +7,13 @@ use crate::harness::{PromptDocument, PromptImage};
 use crate::sys;
 use crowbar_protocol::lever::{
     DocumentAttachmentWire, GeneratedImageResult, GeneratedImageSource, ImageAttachmentWire, MAX_DOCUMENT_BYTES,
-    MAX_SEND_DOCUMENTS, MAX_SEND_IMAGES, MAX_THUMBNAIL_PNG_BYTES, MAX_VIEWED_COPY_PNG_BYTES,
-    MAX_VIEWED_THUMBNAIL_PNG_BYTES, SendDocument, SendImage, THUMBNAIL_MAX_EDGE, VIEWED_COPY_MAX_EDGE,
+    MAX_SEND_DOCUMENTS, MAX_SEND_IMAGES, MAX_THUMBNAIL_PNG_BYTES, MAX_VIDEO_STILL_PNG_BYTES, MAX_VIEWED_COPY_PNG_BYTES,
+    MAX_VIEWED_THUMBNAIL_PNG_BYTES, SendDocument, SendImage, THUMBNAIL_MAX_EDGE, VIDEO_STILL_MAX_EDGE,
+    VIEWED_COPY_MAX_EDGE,
 };
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Cursor, Read, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 const MIME_SNIFF_BYTES: usize = 8192;
@@ -136,6 +137,47 @@ pub(crate) struct PictureFile {
     pub(crate) path: String,
     pub(crate) sha256: String,
     pub(crate) bytes: u64,
+}
+
+/// A video's file as Lever found it, by what tells it from one that takes its
+/// place. A video is never read to tell.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct VideoFile {
+    pub(crate) path: String,
+    pub(crate) identity: String,
+}
+
+impl VideoFile {
+    /// What stays the same for as long as a file is neither replaced nor
+    /// written to. The number of its device is left out: on Btrfs it can change
+    /// each time the volume is mounted.
+    pub(crate) fn identity_of(stat: &fs::Metadata) -> String {
+        format!(
+            "{}:{}:{}.{:09}",
+            stat.ino(),
+            stat.len(),
+            stat.mtime(),
+            stat.mtime_nsec()
+        )
+    }
+}
+
+/// A picture from a video, as Lever keeps it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct StillPicture {
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) png: Vec<u8>,
+}
+
+/// The still Lever keeps of a picture from a video.
+pub(crate) fn still_picture(image: &image::DynamicImage) -> Result<StillPicture, String> {
+    let png = png_within(image, VIDEO_STILL_MAX_EDGE, MAX_VIDEO_STILL_PNG_BYTES)?;
+    let reader = png::Decoder::new(Cursor::new(&png))
+        .read_info()
+        .map_err(|e| e.to_string())?;
+    let (width, height) = (reader.info().width, reader.info().height);
+    Ok(StillPicture { width, height, png })
 }
 
 /// A picture the Agent looked at, as Lever keeps it.

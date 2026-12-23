@@ -2,7 +2,7 @@
 use crowbar_protocol::lever::{
     CompactionState, GeneratedImageLaunchStatus, TOOL_CAPTURE, TOOL_CAPTURE_DISPLAY, TOOL_CAPTURE_WINDOW,
     TOOL_DESKTOP_CONTEXT, TOOL_READ_CLIPBOARD, TOOL_READ_SELECTION, TOOL_READ_TERMINAL, TOOL_READ_TREE,
-    TOOL_START_RECORDING, TOOL_STOP_RECORDING, TOOL_ZOOM, TaskSummary, ViewedImageWire, names_tool,
+    TOOL_START_RECORDING, TOOL_STOP_RECORDING, TOOL_ZOOM, TaskSummary, VideoWire, ViewedImageWire, names_tool,
 };
 use serde::Serialize;
 use std::fmt::Write as _;
@@ -57,6 +57,30 @@ impl From<GeneratedImageLaunchStatus> for ImageLaunch {
 pub(crate) struct GeneratedImageCard {
     pub(crate) image: std::sync::Arc<crowbar_protocol::lever::GeneratedImageWire>,
     pub(crate) launch: ImageLaunch,
+}
+
+/// A video Lever has a row for, and how its last opening went.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct VideoCard {
+    pub(crate) video: std::sync::Arc<VideoWire>,
+    pub(crate) launch: ImageLaunch,
+}
+
+impl From<VideoWire> for VideoCard {
+    fn from(video: VideoWire) -> Self {
+        Self {
+            video: video.into(),
+            launch: ImageLaunch::Ready,
+        }
+    }
+}
+
+/// A video a subagent's message embeds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SubagentVideo {
+    /// Which of the subagent's messages, its prompts included.
+    pub(crate) message: usize,
+    pub(crate) card: VideoCard,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -641,6 +665,9 @@ pub(crate) struct Subagent {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) seq: Option<u64>,
     pub(crate) messages: Vec<SubagentMessage>,
+    /// The local videos its messages embed.
+    #[serde(skip)]
+    pub(crate) videos: Vec<SubagentVideo>,
     pub(crate) acts: Vec<Act>,
 }
 
@@ -791,6 +818,9 @@ pub(crate) struct Turn {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) mode: Option<String>,
     pub(crate) answer: String,
+    /// The local videos the answer embeds.
+    #[serde(skip)]
+    pub(crate) videos: Vec<VideoCard>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) changes: Option<crowbar_protocol::lever::ChangeSummary>,
     #[serde(skip_serializing_if = "Option::is_none")]

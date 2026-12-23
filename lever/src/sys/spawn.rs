@@ -418,7 +418,20 @@ pub fn bounded_output(cmd: Command, timeout: Duration, max_stdout: usize) -> Res
 }
 
 pub(crate) fn bounded_output_until(
+    cmd: Command,
+    timeout: Duration,
+    max_stdout: usize,
+    cancel: Option<std::os::fd::BorrowedFd<'_>>,
+) -> Result<BoundedOutput, String> {
+    bounded_exchange_until(cmd, None, timeout, max_stdout, cancel)
+}
+
+/// As [`bounded_output_until`], for a command told `input` on its stdin, which
+/// is then closed. The input must fit in a pipe, so that writing it never
+/// waits on the command.
+pub(crate) fn bounded_exchange_until(
     mut cmd: Command,
+    input: Option<&[u8]>,
     timeout: Duration,
     max_stdout: usize,
     cancel: Option<std::os::fd::BorrowedFd<'_>>,
@@ -433,8 +446,14 @@ pub(crate) fn bounded_output_until(
     {
         return Err("cancelled".into());
     }
-    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    let stdin = if input.is_some() { Stdio::piped() } else { Stdio::null() };
+    cmd.stdin(stdin).stdout(Stdio::piped()).stderr(Stdio::null());
     let mut child = WorkerChild::spawn(cmd).map_err(|e| format!("could not start: {e}"))?;
+    if let Some((mut stdin, input)) = child.child().stdin.take().zip(input) {
+        set_nonblocking(stdin.as_raw_fd())
+            .and_then(|()| io::Write::write_all(&mut stdin, input))
+            .map_err(|e| format!("could not write: {e}"))?;
+    }
     let mut stdout = child.child().stdout.take().ok_or("no stdout pipe")?;
     set_nonblocking(stdout.as_raw_fd()).map_err(|e| format!("could not set stdout nonblocking: {e}"))?;
     let deadline = Instant::now() + timeout;

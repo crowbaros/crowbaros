@@ -3,6 +3,7 @@
 mod changes;
 mod generated_images;
 mod shared_pictures;
+mod videos;
 mod viewed_images;
 
 pub(crate) use shared_pictures::{MAX_SHARED_PICTURES, PictureDigest};

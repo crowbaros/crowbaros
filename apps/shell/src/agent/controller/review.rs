@@ -166,7 +166,7 @@ impl Review {
         self.parent.as_ref().filter(|p| p.thread() == Some(thread)).cloned()
     }
 
-    pub(super) fn begin_image_launch(
+    pub(super) fn begin_launch(
         &mut self,
         state: &AgentState,
         thread: &str,
@@ -178,7 +178,7 @@ impl Review {
         }
         self.parent
             .as_mut()
-            .is_some_and(|parent| Arc::make_mut(parent).begin_image_launch(id, started))
+            .is_some_and(|parent| Arc::make_mut(parent).begin_launch(id, started))
     }
 
     pub(super) fn clear(&mut self) {

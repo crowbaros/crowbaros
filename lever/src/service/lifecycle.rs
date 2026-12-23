@@ -480,6 +480,13 @@ impl Service {
         self.pending_actions.set_image_launcher(socket);
     }
 
+    /// Has stills made by the program named as Viewer in `folder`, which is
+    /// stopped after `wait`.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_viewer_for_test(&mut self, folder: PathBuf, wait: std::time::Duration) {
+        self.pending_actions.videos().set_viewer(folder, wait);
+    }
+
     pub(super) fn handle_read_attachment(&self, thread: &str, id: &str) -> RequestOutcome {
         match self.recorded().meta(thread) {
             Ok(Some(_)) => {}

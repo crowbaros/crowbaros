@@ -22,6 +22,8 @@
 //!   and per-user single-instance navigation control socket contract.
 //! - [`settings_bridge`]: the requests for display, input and power settings
 //!   and the read-only frame capabilities query, held to Fulcrum's contract files.
+//! - [`video_embed`]: the local videos an Agent's reply embeds, as Lever and the
+//!   shell both read them.
 //!
 //! The transport these travel over, and the root helper's own contract, are
 //! `crowbar-ipc`. The root helper links that crate and never this one.
@@ -40,4 +42,5 @@ pub mod service_report;
 pub mod settings;
 pub mod settings_bridge;
 pub mod transfer;
+pub mod video_embed;
 pub mod viewer;

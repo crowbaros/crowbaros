@@ -1,16 +1,18 @@
-use super::PeerReply;
-use crate::attachments::PictureFile;
+use super::videos::locate_again;
+use super::{PeerReply, Sight};
 use crate::attachments::previews::{self, Kept};
+use crate::attachments::{PictureFile, VideoFile};
 use crate::fulcrum::encode_base64;
-use crate::store::ViewedFiles;
+use crate::store::{VideoSource, ViewedFiles};
 use crowbar_fs::{ReadError, open_regular_beneath_nofollow};
 use crowbar_ipc::line::line_exchange_with_timeouts;
 use crowbar_protocol::launcher::{self, Done, PersonRequest};
 use crowbar_protocol::lever::{
     GeneratedImageLaunchStatus as Status, GeneratedImageTarget, MAX_OUTPUT_IMAGE_BYTES, OpenGeneratedImage, Reply,
-    ViewedImageCopy, ViewedImageLaunch, ViewedImageReply, ViewedImageRequest,
+    VideoLaunch, VideoRequest, ViewedImageCopy, ViewedImageLaunch, ViewedImageReply, ViewedImageRequest,
 };
 use sha2::{Digest, Sha256};
+use std::fs::{File, Metadata};
 use std::io::{Cursor, Read, Write};
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixStream;
@@ -127,6 +129,30 @@ impl Launches {
         })
     }
 
+    /// Opens the file behind an embedded video in Viewer. One that was found
+    /// when the reply came must still be the same file.
+    pub(super) fn open_video(
+        &mut self,
+        peer: u64,
+        request: &VideoRequest,
+        source: VideoSource,
+        sight: Sight,
+        wake: &UnixStream,
+    ) -> bool {
+        let VideoRequest { thread, id } = request.clone();
+        let reply = move |status| Reply::VideoLaunch(VideoLaunch { thread, id, status });
+        let socket = self.socket.clone();
+        self.start(peer, reply.clone()(Status::Unavailable), wake, move |cancelled| {
+            let file = match source {
+                VideoSource::Found(file) => same_video(&file).map(|()| file),
+                VideoSource::Named(path) => locate_again(&path, &sight.resolved()),
+            };
+            let opened =
+                file.and_then(|file| ask_launcher(&socket, GeneratedImageTarget::Viewer, file.path, cancelled));
+            reply(opened.map_or_else(|error| error, |()| Status::Opened))
+        })
+    }
+
     pub(super) fn read_viewed(
         &mut self,
         peer: u64,
@@ -213,20 +239,31 @@ fn kept_copy(png: &[u8]) -> Option<ViewedImageCopy> {
     })
 }
 
+fn open_kept(path: &str, max_bytes: Option<u64>) -> Result<(File, Metadata), Status> {
+    let root = Path::new("/");
+    let relative = Path::new(path).strip_prefix(root).map_err(|_| Status::Changed)?;
+    open_regular_beneath_nofollow(root, relative, max_bytes).map_err(|err| match err {
+        ReadError::NotFound(_) => Status::Missing,
+        ReadError::PermissionDenied(_) => Status::Unavailable,
+        ReadError::NotRegularFile | ReadError::TooLarge { .. } | ReadError::Io(_) => Status::Changed,
+    })
+}
+
+fn same_video(video: &VideoFile) -> Result<(), Status> {
+    let (_, stat) = open_kept(&video.path, None)?;
+    if VideoFile::identity_of(&stat) == video.identity {
+        Ok(())
+    } else {
+        Err(Status::Changed)
+    }
+}
+
 fn unchanged(image: &PictureFile) -> Result<(), Status> {
     if !(1..=MAX_OUTPUT_IMAGE_BYTES as u64).contains(&image.bytes) || image.path.len() > launcher::MAX_LAUNCH_ARG_BYTES
     {
         return Err(Status::Changed);
     }
-    let root = Path::new("/");
-    let relative = Path::new(&image.path).strip_prefix(root).map_err(|_| Status::Changed)?;
-    let read = || {
-        open_regular_beneath_nofollow(root, relative, Some(image.bytes)).map_err(|err| match err {
-            ReadError::NotFound(_) => Status::Missing,
-            ReadError::PermissionDenied(_) => Status::Unavailable,
-            ReadError::NotRegularFile | ReadError::TooLarge { .. } | ReadError::Io(_) => Status::Changed,
-        })
-    };
+    let read = || open_kept(&image.path, Some(image.bytes));
     let (file, original) = read()?;
     if original.len() != image.bytes {
         return Err(Status::Changed);
@@ -237,7 +274,7 @@ fn unchanged(image: &PictureFile) -> Result<(), Status> {
         return Err(Status::Changed);
     }
     let (_, current) = read()?;
-    let identity = |stat: &std::fs::Metadata| (stat.dev(), stat.ino(), stat.len(), stat.ctime(), stat.ctime_nsec());
+    let identity = |stat: &Metadata| (stat.dev(), stat.ino(), stat.len(), stat.ctime(), stat.ctime_nsec());
     if identity(&original) != identity(&current) {
         return Err(Status::Changed);
     }
@@ -254,7 +291,16 @@ fn launch(
         return Err(Status::Unavailable);
     }
     unchanged(&image)?;
-    if cancelled.load(Ordering::Acquire) {
+    ask_launcher(socket, target, image.path, cancelled)
+}
+
+fn ask_launcher(
+    socket: &Path,
+    target: GeneratedImageTarget,
+    path: String,
+    cancelled: &AtomicBool,
+) -> Result<(), Status> {
+    if cancelled.load(Ordering::Acquire) || path.len() > launcher::MAX_LAUNCH_ARG_BYTES {
         return Err(Status::Unavailable);
     }
     let desktop = match target {
@@ -263,7 +309,7 @@ fn launch(
     };
     let request = PersonRequest::Launch {
         desktop: desktop.to_owned(),
-        args: vec![image.path],
+        args: vec![path],
     };
     let timeout = Duration::from_secs(2);
     match line_exchange_with_timeouts::<_, launcher::Reply<Done>>(

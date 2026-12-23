@@ -131,6 +131,7 @@ fn sockets_that_take(request: &ClientRequest) -> &'static [Socket] {
         ClientRequest::OpenGeneratedImage(_)
         | ClientRequest::ReadViewedImage(_)
         | ClientRequest::OpenViewedImage(_)
+        | ClientRequest::OpenVideo(_)
         | ClientRequest::ResolveDraft { .. }
         | ClientRequest::Notified { .. }
         | ClientRequest::SearchHistory(_)
@@ -299,6 +300,10 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
         ClientRequest::OpenViewedImage(crowbar_protocol::lever::ViewedImageRequest {
             thread: thread(),
             id: "viewed-1".into(),
+        }),
+        ClientRequest::OpenVideo(crowbar_protocol::lever::VideoRequest {
+            thread: thread(),
+            id: "video-1".into(),
         }),
         ClientRequest::ReadAttachment {
             thread: thread(),

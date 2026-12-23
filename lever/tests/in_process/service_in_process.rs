@@ -14,6 +14,7 @@ mod recordings;
 mod review_returns;
 mod secrets;
 mod thread_actions;
+mod videos;
 mod viewed_images;
 mod wait_thread;
 

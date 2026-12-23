@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 use super::markdown_view::{answer_blocks_at, message_bubble, said_blocks};
 use super::turn::{ActRowScope, SubagentStands, selectable_failure_card, turn_harness_mark};
+use super::videos::VideoView;
 use super::viewed_images::ViewedRun;
 use super::*;
 use crate::agent::types::pictures_of_run;
@@ -131,6 +132,11 @@ impl AgentSurface {
 
         let parts = sub.parts();
         let mut fence = None;
+        let videos = VideoView {
+            videos: sub.reply_videos(),
+            thread: self.connected_thread(&controller.state),
+            scroll,
+        };
         if !parts.work.is_empty() {
             let mut acts_col = div().w_full().flex().flex_col().gap(px(4.));
             let mut run = Vec::new();
@@ -138,7 +144,7 @@ impl AgentSurface {
                 acts_col = acts_col.child(match part {
                     agent::WorkPart::Said(text) => said_blocks(
                         &format!("sub-said-{}-{part_ix}", sub.id),
-                        markdown::answer_part(text, &mut fence),
+                        self.reply_part(text, &mut fence, &videos, p, window, cx),
                         p,
                         &self.code_view(cx),
                         &sel,
@@ -205,7 +211,7 @@ impl AgentSurface {
             if let agent::AnswerPart::Text(text) = part {
                 inner = inner.child(answer_blocks_at(
                     &format!("sub-{}-{idx}", sub.id),
-                    markdown::answer_part(text, &mut fence),
+                    self.reply_part(text, &mut fence, &videos, p, window, cx),
                     p,
                     style::UI,
                     20.,

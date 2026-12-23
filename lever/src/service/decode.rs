@@ -259,6 +259,7 @@ pub(super) fn writes_settings(request: &ClientRequest) -> bool {
         | ClientRequest::OpenGeneratedImage(_)
         | ClientRequest::ReadViewedImage(_)
         | ClientRequest::OpenViewedImage(_)
+        | ClientRequest::OpenVideo(_)
         | ClientRequest::Stop { .. }
         | ClientRequest::StopGroup { .. }
         | ClientRequest::StopAll
@@ -944,6 +945,17 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
                 return refused("Invalid thread or picture ID.");
             }
             request
+        }
+        "open-video" => {
+            let Ok(ClientRequest::OpenVideo(request)) = serde_json::from_value(value.clone()) else {
+                return refused("Choose a video from a reply.");
+            };
+            if !crate::attachments::is_plain_thread_id(&request.thread)
+                || !crate::attachments::is_plain_attachment_id(&request.id)
+            {
+                return refused("Invalid thread or video ID.");
+            }
+            ClientRequest::OpenVideo(request)
         }
         "read-attachment" => {
             let Some(thread) = non_empty(value, "thread") else {
@@ -1850,6 +1862,10 @@ mod tests {
             ClientRequest::OpenViewedImage(crowbar_protocol::lever::ViewedImageRequest {
                 thread: thread(),
                 id: "viewed-1".into(),
+            }),
+            ClientRequest::OpenVideo(crowbar_protocol::lever::VideoRequest {
+                thread: thread(),
+                id: "video-1".into(),
             }),
             ClientRequest::ReadAttachment {
                 thread: thread(),

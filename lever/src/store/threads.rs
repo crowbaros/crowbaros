@@ -3105,6 +3105,7 @@ impl Store {
                     documents,
                     delegate,
                     answer: r.get(4)?,
+                    videos: Vec::new(),
                     state: TurnState::from(r.get::<_, String>(5)?),
                     error: r.get(6)?,
                     mode: r.get(7)?,
@@ -3288,6 +3289,7 @@ impl Store {
                 turn.subagents.push(sub);
             }
         }
+        self.attach_videos(thread_id, first, last, &mut turns)?;
 
         let mut steer_stmt = self
             .conn

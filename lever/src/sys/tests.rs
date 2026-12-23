@@ -308,3 +308,26 @@ fn a_cancelled_check_starts_no_further_command() {
     let err = bounded_output_until(cmd, Duration::from_secs(1), 1024, Some(cancel.as_fd())).unwrap_err();
     assert_eq!(err, "cancelled");
 }
+
+#[test]
+fn a_bounded_command_reads_its_input_to_the_end_and_is_held_to_its_limits() {
+    let sh = |script: &str| {
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", script]);
+        cmd
+    };
+    let long = Duration::from_secs(20);
+    let input = vec![b'x'; 32 * 1024];
+    let exchange = |script, input, wait, most| bounded_exchange_until(sh(script), input, wait, most, None);
+    let heard = exchange("cat", Some(input.as_slice()), long, input.len()).unwrap();
+    assert!(heard.success && heard.stdout == input);
+    assert!(exchange("cat", None, long, 0).unwrap().stdout.is_empty());
+    assert!(exchange("cat", Some(input.as_slice()), long, input.len() - 1).is_err());
+    let late = exchange(
+        "cat > /dev/null; sleep 60",
+        Some(b"x".as_slice()),
+        Duration::from_millis(50),
+        8,
+    );
+    assert_eq!(late.unwrap_err(), TIMED_OUT);
+}

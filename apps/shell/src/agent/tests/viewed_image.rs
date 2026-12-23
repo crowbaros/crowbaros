@@ -106,16 +106,16 @@ proptest! {
     }
 }
 
-struct Lever {
+pub(super) struct Lever {
     listener: UnixListener,
     main: UnixStream,
-    sender: super::super::CommandSender,
-    rx: events::Receiver,
-    tx: events::Sender,
-    dir: PathBuf,
+    pub(super) sender: super::super::CommandSender,
+    pub(super) rx: events::Receiver,
+    pub(super) tx: events::Sender,
+    pub(super) dir: PathBuf,
 }
 
-fn connected_lever(prefix: &str) -> Lever {
+pub(super) fn connected_lever(prefix: &str) -> Lever {
     let dir = short_temp_dir(prefix);
     let sock = dir.join("surface");
     let listener = UnixListener::bind(&sock).unwrap();
@@ -146,7 +146,7 @@ fn connected_lever(prefix: &str) -> Lever {
 }
 
 impl Lever {
-    fn accept(&self) -> UnixStream {
+    pub(super) fn accept(&self) -> UnixStream {
         let (mut peer, _) = self.listener.accept().unwrap();
         peer.set_read_timeout(Some(INIT_DEADLINE)).unwrap();
         assert_eq!(read_frame(&mut peer).unwrap(), json!({"version":1}));

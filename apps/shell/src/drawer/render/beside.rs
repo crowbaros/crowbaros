@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+use super::videos::VideoView;
 use super::viewed_images::ViewedRun;
 use super::*;
 use crate::agent::types::pictures_of_run;
@@ -144,6 +145,11 @@ impl AgentSurface {
                         ));
                     }
                     let mut fence = None;
+                    let videos = VideoView {
+                        videos: turn.reply_videos(),
+                        thread: surface.connected_thread(&parent),
+                        scroll: &reading.handle,
+                    };
                     for (index, item) in timeline.into_iter().enumerate() {
                         match item {
                             agent::TimelineItem::Compaction(c) => {
@@ -165,9 +171,10 @@ impl AgentSurface {
                                         message: ForkMessage::Reply,
                                     },
                                 );
+                                let part = surface.reply_part(text, &mut fence, &videos, p, w, cx);
                                 record = record.child(markdown_view::answer_blocks(
                                     &scope,
-                                    markdown::answer_part(text, &mut fence),
+                                    part,
                                     p,
                                     &surface.code_view(cx),
                                     &sel,

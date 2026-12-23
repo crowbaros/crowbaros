@@ -2368,6 +2368,56 @@ fn viewed_pictures_belong_to_the_act_and_are_read_and_opened_by_id_only() {
     assert_eq!(serde_json::to_value(typed).unwrap(), reply);
 }
 
+#[test]
+fn videos_belong_to_the_text_that_embeds_them_and_open_by_id_only() {
+    let bare = json!({"id":"video-1", "at":14, "name":"demo.webm"});
+    let mut with_still = bare.clone();
+    with_still["still"] = json!({"width":640, "height":360, "png_base64":"cG5n"});
+    for video in [bare.clone(), with_still.clone()] {
+        for event in [
+            json!({"event":"video","thread":"t-1","turn":2,"video":video}),
+            json!({"event":"video","thread":"t-1","turn":2,"subagent":"sub-1","index":1,"video":video}),
+        ] {
+            let typed: Event = serde_json::from_value(event.clone()).unwrap();
+            assert!(matches!(typed, Event::Video { .. }));
+            assert_eq!(serde_json::to_value(typed).unwrap(), event);
+        }
+        let mut with_path = video.clone();
+        with_path["path"] = json!("/home/alex/demo.webm");
+        assert!(serde_json::from_value::<VideoWire>(with_path).is_err());
+    }
+
+    let message = json!({"role":"answer", "text":"Here it is.\n\n![Demo](/a/demo.webm)", "videos":[with_still, bare]});
+    let typed: SubagentMessage = serde_json::from_value(message.clone()).unwrap();
+    assert_eq!(serde_json::to_value(typed).unwrap(), message);
+    let plain = json!({"role":"answer", "text":"Nothing to show."});
+    let typed: SubagentMessage = serde_json::from_value(plain.clone()).unwrap();
+    assert_eq!(serde_json::to_value(typed).unwrap(), plain);
+
+    let turn: TurnWire =
+        serde_json::from_value(json!({"turn":1, "message":"Record it", "answer":"Done.", "videos":[with_still]}))
+            .unwrap();
+    assert_eq!(turn.videos[0].still.as_ref().unwrap().width, 640);
+    let encoded = serde_json::to_value(&turn).unwrap();
+    assert_eq!(encoded["videos"], json!([with_still]));
+    assert_eq!(serde_json::from_value::<TurnWire>(encoded).unwrap(), turn);
+    let older: TurnWire = serde_json::from_value(json!({"turn":1, "message":"Hello", "answer":"Hi."})).unwrap();
+    assert!(older.videos.is_empty());
+    assert!(serde_json::to_value(older).unwrap().get("videos").is_none());
+
+    let mut request = json!({"op":"open-video","thread":"t-1","id":"video-1"});
+    let typed: ClientRequest = serde_json::from_value(request.clone()).unwrap();
+    assert_eq!(serde_json::to_value(typed).unwrap(), request);
+    request["path"] = json!("/arbitrary.mp4");
+    assert!(serde_json::from_value::<ClientRequest>(request).is_err());
+    for status in ["opened", "missing", "changed", "unavailable"] {
+        let reply = json!({"reply":"video-launch","thread":"t-1","id":"video-1","status":status});
+        let typed: Reply = serde_json::from_value(reply.clone()).unwrap();
+        assert!(matches!(typed, Reply::VideoLaunch(_)));
+        assert_eq!(serde_json::to_value(typed).unwrap(), reply);
+    }
+}
+
 fn held_assignment() -> TaskSummary {
     serde_json::from_value(json!({
         "id":"check","group":"review","turn":3,"position":0,"state":"interrupted","ended":2,

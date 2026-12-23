@@ -688,3 +688,42 @@ fn stopping_archiving_and_clean_shutdown_zero_the_unlinked_file_even_for_open_re
         assert_erased(&path, reader);
     }
 }
+
+#[test]
+fn a_video_whose_real_path_holds_a_private_answer_is_kept_by_the_path_the_reply_gave() {
+    let mut s = Session::new("ask-first");
+    s.supply();
+    s.service
+        .set_viewer_for_test(s.dir.0.join("no-viewer"), Duration::from_secs(1));
+    let folder = s.dir.0.join("films");
+    fs::create_dir(&folder).unwrap();
+    for (link, real) in [("public.mp4", SAMPLE), ("later.mp4", "plain")] {
+        let real = folder.join(format!("{real}.mp4"));
+        fs::write(&real, "film").unwrap();
+        std::os::unix::fs::symlink(&real, s.dir.0.join(link)).unwrap();
+    }
+    s.handle.push_event(HarnessEvent::TextChunk {
+        thread_id: s.thread.clone(),
+        text: "![Public](public.mp4)\n\n![Later](later.mp4)\n\n".into(),
+    });
+    s.finish();
+    let db = rusqlite::Connection::open(s.dir.0.join("lever.db")).unwrap();
+    let kept = |name: &str| -> (String, bool) {
+        db.query_row(
+            "SELECT path, identity IS NOT NULL FROM videos WHERE name=?1",
+            [name],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap()
+    };
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !kept("later.mp4").1 {
+        assert!(std::time::Instant::now() < deadline, "the files were never looked for");
+        s.service.on_wake(&mut s.log);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(kept("later.mp4").0.ends_with("films/plain.mp4"));
+    let public = s.dir.0.join("public.mp4").display().to_string();
+    assert_eq!(kept("public.mp4"), (public, false));
+    s.check_storage();
+}

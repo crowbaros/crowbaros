@@ -731,6 +731,7 @@ impl AgentController {
                 | AgentEvent::Steered { .. }
                 | AgentEvent::Queued { .. }
                 | AgentEvent::Act { .. }
+                | AgentEvent::Video { .. }
                 | AgentEvent::ActOutput { .. }
                 | AgentEvent::Thought { .. }
                 | AgentEvent::Compaction { .. }

@@ -1051,6 +1051,7 @@ fn lever_speaks_every_message_documented_in_readme() {
                 "text",
                 "thought",
                 "thread-updated",
+                "video",
                 "wait"
             ]
             .map(str::to_string)
@@ -1097,7 +1098,7 @@ fn lever_speaks_every_message_documented_in_readme() {
                         { "kind": "subagent_end", "subagent": "ses_readme_sub", "status": "completed" },
                         { "kind": "unknown", "update": { "sessionUpdate": "extra", "summary": "Cache warm" } },
                         { "kind": "title", "title": "Inspect workspace" },
-                        { "kind": "text", "text": "Here are the files." },
+                        { "kind": "text", "text": "Here are the files.\n\n![Demo](/nonexistent/demo.mp4)" },
                         { "kind": "unknown", "update": {
                             "sessionUpdate": "prompt_suggestions_update",
                             "suggestions": [{ "prompt": [{ "type": "text", "text": "Run the tests" }] }]

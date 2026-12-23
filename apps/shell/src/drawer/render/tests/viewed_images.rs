@@ -26,7 +26,7 @@ use std::sync::mpsc::Receiver;
 const FAILED: &str = "Couldn’t load the larger picture.";
 const REMOVED: &str = "The larger picture is no longer kept.";
 
-fn png(width: u32, height: u32) -> Vec<u8> {
+pub(super) fn png(width: u32, height: u32) -> Vec<u8> {
     let mut bytes = Vec::new();
     image::RgbaImage::from_pixel(width, height, image::Rgba([40, 90, 140, 255]))
         .write_to(&mut std::io::Cursor::new(&mut bytes), image::ImageFormat::Png)
@@ -34,7 +34,7 @@ fn png(width: u32, height: u32) -> Vec<u8> {
     bytes
 }
 
-fn encoded(bytes: &[u8]) -> String {
+pub(super) fn encoded(bytes: &[u8]) -> String {
     base64::engine::general_purpose::STANDARD.encode(bytes)
 }
 
@@ -43,14 +43,14 @@ fn look(act: usize, picture: &str, name: Option<&str>) -> Value {
         "viewed_images":[{"id":picture,"name":name,"width":640,"height":400,"thumbnail_base64":encoded(&png(240, 150))}]})
 }
 
-struct Drawer<'a> {
-    model: Entity<Model>,
-    view: Entity<AgentSurface>,
-    win: &'a mut VisualTestContext,
-    asked: Receiver<AgentCommand>,
+pub(super) struct Drawer<'a> {
+    pub(super) model: Entity<Model>,
+    pub(super) view: Entity<AgentSurface>,
+    pub(super) win: &'a mut VisualTestContext,
+    pub(super) asked: Receiver<AgentCommand>,
 }
 
-fn open<'a>(cx: &'a mut TestAppContext, width: f32, turn: &Value) -> Drawer<'a> {
+pub(super) fn open<'a>(cx: &'a mut TestAppContext, width: f32, turn: &Value) -> Drawer<'a> {
     cx.update(crate::ui::bind_keys);
     cx.update(crate::composer::bind);
     let model = drawer_test_model(cx);
@@ -84,7 +84,7 @@ fn open<'a>(cx: &'a mut TestAppContext, width: f32, turn: &Value) -> Drawer<'a> 
 }
 
 impl Drawer<'_> {
-    fn focused(&mut self) -> Option<String> {
+    pub(super) fn focused(&mut self) -> Option<String> {
         self.win.update(gpui::Window::simulate_next_frame);
         self.win.run_until_parked();
         let tree = crowbar_ui::capture_window_tree(self.win).unwrap();
@@ -94,13 +94,13 @@ impl Drawer<'_> {
             .and_then(|(_, node)| node.label().map(str::to_owned))
     }
 
-    fn keys(&mut self, keys: &str) -> Option<String> {
+    pub(super) fn keys(&mut self, keys: &str) -> Option<String> {
         self.win.simulate_keystrokes(keys);
         self.win.run_until_parked();
         self.focused()
     }
 
-    fn event(&mut self, event: AgentEvent) {
+    pub(super) fn event(&mut self, event: AgentEvent) {
         let model = self.model.clone();
         TestAppContext::update(self.win, |cx| handle_agent_event(&model, event, cx));
         self.win.run_until_parked();
@@ -128,7 +128,7 @@ impl Drawer<'_> {
             .collect()
     }
 
-    fn has(&mut self, role: Role, name: &str) -> bool {
+    pub(super) fn has(&mut self, role: Role, name: &str) -> bool {
         has(self.win, role, name)
     }
 

@@ -526,6 +526,8 @@ impl Service {
             .broadcasts
             .extend(self.compact_idle_threads(std::time::Instant::now(), log));
         self.finish_tool_lists(&mut effects.replies);
+        effects.broadcasts.extend(self.show_videos_of_the_ended());
+        effects.broadcasts.extend(self.take_video_broadcasts());
         self.take_fulcrum_input_on_wake();
         self.cancel_expired_desktop_work();
         effects.extend(self.process_waits());

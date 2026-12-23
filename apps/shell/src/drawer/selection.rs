@@ -12,8 +12,8 @@ use std::{
 
 use base64::Engine as _;
 use crowbar_protocol::lever::{
-    ForkPoint, MAX_THUMBNAIL_PNG_BYTES, MAX_VIEWED_COPY_PNG_BYTES, MAX_VIEWED_THUMBNAIL_PNG_BYTES, THUMBNAIL_MAX_EDGE,
-    VIEWED_COPY_MAX_EDGE,
+    ForkPoint, MAX_THUMBNAIL_PNG_BYTES, MAX_VIDEO_STILL_PNG_BYTES, MAX_VIEWED_COPY_PNG_BYTES,
+    MAX_VIEWED_THUMBNAIL_PNG_BYTES, THUMBNAIL_MAX_EDGE, VIDEO_STILL_MAX_EDGE, VIEWED_COPY_MAX_EDGE,
 };
 use gpui::{prelude::*, *};
 
@@ -163,6 +163,11 @@ pub(super) fn generated_thumbnail(data_base64: &str) -> Option<Arc<RenderImage>>
 /// `shape` when one is given.
 pub(super) fn viewed_thumbnail(data_base64: &str, shape: Option<f32>) -> Option<Arc<RenderImage>> {
     decode_kept_png(data_base64, MAX_VIEWED_THUMBNAIL_PNG_BYTES, THUMBNAIL_MAX_EDGE, shape)
+}
+
+/// The still of a video a reply embeds.
+pub(crate) fn video_still(data_base64: &str) -> Option<Arc<RenderImage>> {
+    decode_kept_png(data_base64, MAX_VIDEO_STILL_PNG_BYTES, VIDEO_STILL_MAX_EDGE, None)
 }
 
 /// The larger copy of a picture the Agent looked at.

@@ -52,6 +52,7 @@ mod thread_recordings;
 mod titles;
 mod trees;
 mod turns;
+mod videos;
 mod waits;
 mod wake;
 mod wire;
@@ -1540,7 +1541,7 @@ impl Service {
             if images.is_empty() {
                 continue;
             }
-            let sight = self.sight_of(&act, thread);
+            let sight = self.sight(thread, act.turn);
             self.pending_actions.viewed().look_at(ViewedJob {
                 thread: thread.to_owned(),
                 reported: Some(call),
@@ -1647,7 +1648,8 @@ impl Service {
             && !(runs_code(&act.kind, &act.title) && shares.pictures().shown_by(&call.thread, act.turn))
     }
 
-    fn sight_of(&self, act: &ActPlace, thread: &str) -> Sight {
+    /// What Lever may look at for a turn of a thread's.
+    fn sight(&self, thread: &str, turn: u64) -> Sight {
         let mut refused = self.captures.capture_folders();
         refused.extend(
             self.recorded()
@@ -1667,7 +1669,7 @@ impl Service {
                         .is_some_and(|instance| crate::factory::review_sees_only_its_folder(instance.kind))
                 })
                 .map(|(_, folder)| folder.into()),
-            shown_a_share: self.turns.shares().pictures().shown_by(thread, act.turn),
+            shown_a_share: self.turns.shares().pictures().shown_by(thread, turn),
         }
     }
 
@@ -1684,6 +1686,10 @@ impl Service {
             let act = self.record().viewed_images(&call.thread, act, Vec::new());
             self.defer_broadcasts(act);
         }
+    }
+
+    fn pending_actions(&mut self) -> &mut PendingActions {
+        &mut self.pending_actions
     }
 
     fn take_viewed_broadcasts(&mut self) -> Vec<wire::Broadcast> {
