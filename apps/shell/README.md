@@ -1110,7 +1110,8 @@ exercise the choices and verify which prompts reach the harness.
   thread or move to another folder or harness. Choose a mode, Model or
   effort for it in the message box. A mode with more access than the
   parent’s is refused. If the parent’s access tightens while Side works,
-  the Side turn stops and says so. Both work in one folder and nothing is
+  the Side turn stops and says so. Side gets its own mode back once the
+  parent allows it. Both work in one folder and nothing is
   locked. When files changed while both were working, the changes row under
   the Side turn says how many may not be its own:
   **3 files changed · 2 may be the parent’s**.

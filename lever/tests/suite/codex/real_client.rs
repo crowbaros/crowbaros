@@ -370,3 +370,53 @@ fn real_codex_works_in_side_and_tells_its_parent_once() {
 fn real_codex_in_side_asks_before_it_tells_its_parent_when_the_parent_would_ask() {
     a_side_does_what_the_person_asks(CODE_MODE, "workspace-write");
 }
+
+#[test]
+#[ignore = "needs CROWBAR_CODEX, the Codex release the install recipe names"]
+fn real_codex_keeps_planning_over_a_restart_and_side_stays_within_it() {
+    let dir = TempDir::new();
+    let (_model, instance) = real_codex(&dir.0, CODE_MODE, &json!([]));
+    let mut lever = start_with_instances(&dir.0, vec![instance.clone()]);
+    let mut person = handshake(&lever.person);
+    ready(&mut person, &dir.0);
+    let sent = call(
+        &mut person,
+        json!({"op":"send","cwd":dir.0,"instance":"real","model":CODE_MODE,"mode":"unrestricted","text":"Write the plan"}),
+    );
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    let parent = sent["thread"].as_str().unwrap();
+    turn_events(&mut person, parent, 1);
+    let say = |person: &mut UnixStream, text: &str| {
+        let sent = call(person, json!({"op":"send","thread":parent,"text":text}));
+        assert_eq!(sent["reply"], "sent", "{sent}");
+        text_of(&turn_events(person, parent, sent["turn"].as_u64().unwrap()))
+    };
+    assert!(say(&mut person, "/plan on").contains("Planning on"));
+    drop(person);
+    lever.signal(libc::SIGTERM);
+    assert!(lever.wait().success());
+    let lever = start_with_instances(&dir.0, vec![instance]);
+    let mut person = handshake(&lever.person);
+    ready(&mut person, &dir.0);
+    let mut drawer = handshake(&lever.surface);
+    drawer.set_read_timeout(Some(PATIENCE)).unwrap();
+    let mut side = |key: usize, mode: &str| {
+        let saved = resume(&mut drawer, parent);
+        let reply = call(
+            &mut drawer,
+            json!({"op":"ask-side","draft_key":format!("{key:032x}"),"text":"What is left?","source":{
+                "thread":parent,"instance":"real","cwd":dir.0,"project":null,
+                "model":CODE_MODE,"effort":saved["effort"].as_str().unwrap_or_default()}}),
+        );
+        assert_eq!(reply["reply"], "sent", "{reply}");
+        let side = reply["thread"].as_str().unwrap();
+        let events = turn_events(&mut drawer, side, 1);
+        assert_eq!(events.last().unwrap()["event"], "done", "{events:?}");
+        assert_eq!(resume(&mut drawer, side)["mode"], mode);
+    };
+    side(1, "read-only");
+    say(&mut person, "Go on");
+    side(2, "read-only");
+    assert!(say(&mut person, "/plan off").contains("Planning off"));
+    side(3, "unrestricted");
+}

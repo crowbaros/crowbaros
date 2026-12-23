@@ -28,7 +28,8 @@ parent thread.
   thread says is history. Act on what the person asks in Side.
 - To pass on something the person asks for, use `send_thread` with the
   parent's ID and only a message. Say whether it arrived. `queued` means
-  the parent gets it when its current turn ends. `already` means it was
+  the parent gets it when its current turn ends, unless the person stops
+  either thread or Lever restarts first. `already` means it was
   sent before and not repeated. On a refusal, tell the person why.
 - Side can't give tasks, reviews or research, launch a thread, or restart
   or stop its parent. Tell the person to ask in the parent. Never start

@@ -9,6 +9,7 @@ use super::super::thread_access::{
 use super::super::turns::RequestTarget;
 use super::super::wire::{Effects, ReplyFrame, thread_failure as failure};
 use super::super::{SendCaller, SendClient};
+use super::caller::acts_freely;
 use super::{
     Broadcast, ErrorCode, Log, McpCall, PeerReply, RequestOutcome, Service, WireReply, error_outcome, mcp_result,
 };
@@ -23,10 +24,6 @@ use std::time::{Duration, Instant};
 
 fn invalid(reason: &str) -> RequestOutcome {
     error_outcome(ErrorCode::InvalidRequest, reason)
-}
-
-fn acts_freely(mode: &str) -> bool {
-    matches!(mode, "full-access" | "unrestricted")
 }
 
 fn message_to_parent(args: &ThreadAction, side: &str) -> Result<String, RequestOutcome> {
@@ -269,8 +266,9 @@ impl Action {
             .then(|| CatalogChoice::new(id, &prior.cwd, model.as_deref(), effort.as_deref(), Some(target_mode)));
         let permit = ThreadPermit {
             owner: owner.into(),
+            asks: to_parent && caller.asks_before_parent(service, owner),
+            uncovered: false,
             caller,
-            asks: to_parent && !acts_freely(&mode),
             mode,
             target: thread.into(),
             link: thread_link(thread, &target.title).ok_or_else(unavailable)?,
@@ -435,7 +433,11 @@ impl Action {
                 (_, Delivery::Restart) => "Stop the running turn and its subagents, then start a new turn",
                 (_, Delivery::Auto) => "Steer if possible, otherwise queue",
             };
-            let _ = write!(detail, "\nDelivery  {description}\n\nMessage\n{}", request.text);
+            let _ = write!(detail, "\nDelivery  {description}");
+            if permit.uncovered {
+                detail.push_str("\nAccess  The parent may have root or a Share that this Side doesn’t");
+            }
+            let _ = write!(detail, "\n\nMessage\n{}", request.text);
         } else {
             let _ = write!(
                 detail,
@@ -625,6 +627,9 @@ impl Action {
                 }
                 Poll::Ready(Err(PermissionError::Unavailable)) => {
                     return Poll::Ready(Err(unavailable()));
+                }
+                Poll::Ready(Err(PermissionError::AskPerson)) if self.approved => {
+                    return Poll::Ready(Err(stale()));
                 }
                 Poll::Ready(Err(PermissionError::AskPerson)) => {
                     self.permit.asks = true;

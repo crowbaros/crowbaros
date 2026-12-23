@@ -143,6 +143,7 @@ pub(super) struct ThreadPermit {
     pub(super) link: String,
     pub(super) scope: ProjectScope,
     pub(super) asks: bool,
+    pub(super) uncovered: bool,
     pub(super) instance: HarnessInstanceConfig,
     pub(super) alias: Option<String>,
     pub(super) send: bool,
@@ -201,11 +202,33 @@ impl ThreadPermit {
         self.scope.project.is_none()
     }
 
+    pub(super) fn waits_for_parent(&self) -> bool {
+        self.to_parent() && self.caller.queued()
+    }
+
+    pub(super) fn side_to_tell(&self, service: &Service) -> Option<(String, u64)> {
+        let (side, turn) = (&self.owner, self.caller.turn);
+        let told = self.waits_for_parent()
+            && !service.recorded().stop_stands(side)
+            && !service.recorded().being_deleted(side)
+            && matches!(service.recorded().turn_state(side, turn), Ok(Some(_)));
+        told.then(|| (side.clone(), turn))
+    }
+
     fn caller_current(&self, service: &Service) -> bool {
         if self.to_parent() {
             self.caller.reaches_parent(service, &self.owner, &self.target)
         } else {
             self.caller.action_mode(service, &self.owner).as_ref() == Some(&self.mode)
+        }
+    }
+
+    fn not_covered(&mut self) -> PermissionError {
+        if self.to_parent() {
+            self.uncovered = true;
+            PermissionError::AskPerson
+        } else {
+            PermissionError::Other(uncovered())
         }
     }
 
@@ -226,7 +249,7 @@ impl ThreadPermit {
 
     pub(super) fn receipt(&self, reply: &ReplyFrame) -> ReplyFrame {
         let queued = if self.to_parent() {
-            "It reaches the parent when its current turn ends, unless this Side is stopped or Lever restarts first."
+            "It reaches the parent when its current turn ends. It is dropped if the person stops this Side or the parent, or Lever restarts first. If it can’t be delivered for another reason, a note in this Side says so."
         } else {
             "Lever drops this message if the calling turn ends before delivery."
         };
@@ -235,7 +258,8 @@ impl ThreadPermit {
 
     pub(super) fn can_report(&self, service: &Service) -> bool {
         self.caller_current(service)
-            && service.project_scope(&self.owner, &self.target).as_ref() == Some(&self.scope)
+            && (self.waits_for_parent()
+                || service.project_scope(&self.owner, &self.target).as_ref() == Some(&self.scope))
             && self
                 .verified
                 .as_ref()
@@ -245,7 +269,7 @@ impl ThreadPermit {
     pub(super) fn base_current(&self, service: &Service) -> bool {
         let record = service.recorded();
         self.can_report(service)
-            && service.review_settings_current(self.scope.revision)
+            && (self.waits_for_parent() || service.review_settings_current(self.scope.revision))
             && service.instance_config(&self.instance.id) == Some(&self.instance)
             && !record.being_deleted(&self.target)
             && !record.stop_pending(Some(&self.target))
@@ -522,8 +546,7 @@ impl PermissionCheck {
         if !permit.base_current(service) {
             return Poll::Ready(Err(PermissionError::Other(stale())));
         }
-        let denied = || PermissionError::Other(uncovered());
-        if permit.asks {
+        if permit.asks && (!permit.to_parent() || permit.uncovered || permit.caller.queued()) {
             return self.finish(service, permit);
         }
         let Some(check) = &self.allowances else {
@@ -533,8 +556,7 @@ impl PermissionCheck {
                 Poll::Ready(Err(err)) => return Poll::Ready(Err(PermissionError::Other(err))),
             }
             self.allowances = match service.check_thread_allowances(&permit.owner, &permit.target) {
-                None if permit.to_parent() => return Poll::Ready(Err(PermissionError::AskPerson)),
-                None => return Poll::Ready(Err(denied())),
+                None => return Poll::Ready(Err(permit.not_covered())),
                 check => check,
             };
             return Poll::Pending;
@@ -542,11 +564,7 @@ impl PermissionCheck {
         let allowed = std::task::ready!(service.poll_thread_allowances(check));
         self.allowances = None;
         if !allowed {
-            return Poll::Ready(Err(if permit.to_parent() {
-                PermissionError::AskPerson
-            } else {
-                denied()
-            }));
+            return Poll::Ready(Err(permit.not_covered()));
         }
         self.finish(service, permit)
     }
@@ -554,6 +572,9 @@ impl PermissionCheck {
     fn finish(&mut self, service: &mut Service, permit: &ThreadPermit) -> Poll<Result<(), PermissionError>> {
         if !permit.base_current(service) {
             return Poll::Ready(Err(PermissionError::Other(stale())));
+        }
+        if permit.to_parent() && !permit.asks && permit.caller.asks_before_parent(service, &permit.owner) {
+            return Poll::Ready(Err(PermissionError::AskPerson));
         }
         match self.check_readiness(service, permit) {
             Poll::Pending => return Poll::Pending,

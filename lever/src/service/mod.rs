@@ -854,6 +854,9 @@ impl Service {
         };
         service.capabilities().remember_initial_status();
         service.restore_shared_pictures();
+        for (side, parent) in service.store.attached_sides().unwrap_or_default() {
+            service.turns.remember_side(&side, Some(&parent));
+        }
         service
     }
 

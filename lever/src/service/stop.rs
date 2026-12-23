@@ -235,11 +235,27 @@ impl Service {
 
     pub(super) fn stop_sides_over_parent(&mut self, log: &mut Log) -> Vec<Broadcast> {
         let mut broadcasts = Vec::new();
-        for (side, turn) in self.sides_over_parent() {
-            let why = "Stopped because Side can’t have more access than its parent or work in another folder. Send a message to go on with the parent’s access.";
-            broadcasts.extend(self.record().note(&side, turn, why, why, false, log));
-            broadcasts.extend(self.handle_stop(&side, None, log).broadcasts);
-            self.tighten_now(&side);
+        for side in self.sides_over_parent() {
+            let key = super::HarnessKey::Thread(side.clone());
+            let turn_works = self.turns.has_working_turn(&side);
+            let works = self.has_work_to_stop(&side);
+            if works && !self.recorded().stop_stands(&side) {
+                let why = "Stopped because Side can’t have more access than its parent or work in another folder. Send a message to go on with the parent’s access.";
+                broadcasts.extend(self.record_note(&side, why, why, !turn_works, log));
+                broadcasts.extend(self.handle_stop(&side, None, log).broadcasts);
+            }
+            if !turn_works {
+                let why = "to keep Side within its parent’s access";
+                if works {
+                    let ended = self.kill_harness_slot(&key, why, log);
+                    self.reply_later_all(ended.replies);
+                    broadcasts.extend(ended.broadcasts);
+                } else {
+                    self.stop_harness_slot(&key, why, log);
+                    broadcasts.extend(self.recover_recorded_thread(&side, log));
+                }
+            }
+            self.hold_now(&side);
         }
         broadcasts
     }

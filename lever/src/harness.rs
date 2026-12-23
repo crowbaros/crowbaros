@@ -550,6 +550,10 @@ pub enum HarnessEvent {
         turn: u64,
         reference: String,
     },
+    PlanningChanged {
+        thread_id: String,
+        on: bool,
+    },
     AccessChanged {
         thread_id: String,
         session_id: Option<String>,
@@ -936,8 +940,12 @@ pub trait Harness {
         true
     }
 
+    fn planning(&self) -> Option<bool> {
+        None
+    }
+
     fn is_planning(&self) -> bool {
-        false
+        self.planning() == Some(true)
     }
 
     fn bridge_requires_confirmation(&self) -> Option<bool> {

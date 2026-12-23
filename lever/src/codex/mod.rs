@@ -373,6 +373,15 @@ impl Protocol {
         );
     }
 
+    fn note_planning(&mut self, before: Option<bool>) {
+        if let Some(on) = self.extras.planning().filter(|_| self.extras.planning() != before) {
+            self.events.push(Event::PlanningChanged {
+                thread_id: self.thread.clone(),
+                on,
+            });
+        }
+    }
+
     fn push_unflushed_fork_archive(&mut self, session_id: String) {
         if !self
             .unflushed_fork_archives
@@ -720,7 +729,7 @@ impl Harness for Codex {
         self.config();
         std::task::Poll::Pending
     }
-    fn is_planning(&self) -> bool {
+    fn planning(&self) -> Option<bool> {
         self.protocol.extras.planning()
     }
     fn bridge_requires_confirmation(&self) -> Option<bool> {

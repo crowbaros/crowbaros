@@ -1147,12 +1147,10 @@ impl TurnTracker {
         }
     }
 
-    pub(super) fn working_sides(&self) -> impl Iterator<Item = (&str, &str, &WorkingTurn)> {
-        self.side_parents.iter().filter_map(|(side, parent)| {
-            self.working_turns
-                .get(side)
-                .map(|active| (side.as_str(), parent.as_str(), active))
-        })
+    pub(super) fn attached_sides(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.side_parents
+            .iter()
+            .map(|(side, parent)| (side.as_str(), parent.as_str()))
     }
 
     pub(super) fn remember_parent(&mut self, child: &str, assignment: Option<&(String, TaskSummary)>) {
@@ -1636,16 +1634,6 @@ impl Service {
     /// by the next message.
     pub(super) fn thread_busy(&self, thread_id: &str) -> bool {
         self.turns.has_working_turn(thread_id) || self.session_change_pending(thread_id)
-    }
-
-    pub(super) fn sides_over_parent(&self) -> Vec<(String, u64)> {
-        self.turns
-            .working_sides()
-            .filter(|(side, parent, active)| {
-                active.stop_asked.is_none() && self.over_parent(side, parent, &active.mode)
-            })
-            .map(|(side, _, active)| (side.to_owned(), active.turn))
-            .collect()
     }
 
     /// Whether the harness has yet to answer a change Lever asked of a

@@ -104,11 +104,19 @@ impl Service {
     }
 
     pub(super) fn access_now(&self, thread: &str, meta: &ThreadMeta) -> String {
-        let planning = self.thread_harness(thread).is_some_and(Harness::is_planning);
-        match AccessMode::parse(&meta.mode) {
-            Some(mode) if planning => capped(&mode.id(), "read-only").unwrap_or_else(|| meta.mode.clone()),
-            _ => meta.mode.clone(),
-        }
+        let planning = || {
+            self.thread_harness(thread)
+                .and_then(Harness::planning)
+                .unwrap_or_else(|| self.recorded().planning(thread).unwrap_or(true))
+        };
+        let ceiling = if AccessMode::parse(&meta.mode).is_some() {
+            "read-only"
+        } else {
+            "plan"
+        };
+        capped(&meta.mode, ceiling)
+            .filter(|_| planning())
+            .unwrap_or_else(|| meta.mode.clone())
     }
 
     fn side_ceiling(&self, side: &ThreadMeta, parent: &str) -> Result<String, RequestOutcome> {
@@ -184,63 +192,88 @@ impl Service {
         meta: &mut ThreadMeta,
         requested: Option<&str>,
     ) -> Result<(), RequestOutcome> {
-        let Some(parent) = self.recorded().side_parent(thread).map_err(storage)? else {
+        let link = self.recorded().side_link(thread).map_err(storage)?;
+        let Some(link) = link.filter(SideLink::works_beside) else {
             return Ok(());
         };
-        let ceiling = self.side_ceiling(meta, &parent)?;
+        let ceiling = self.side_ceiling(meta, &link.parent)?;
         if let Some(mode) = requested {
-            return if covered(mode, &ceiling) {
-                Ok(())
-            } else {
-                Err(error_outcome(ErrorCode::InvalidMode, OVER_PARENT))
-            };
+            if !covered(mode, &ceiling) {
+                return Err(error_outcome(ErrorCode::InvalidMode, OVER_PARENT));
+            }
+            return self.record().forget_side_choice(thread).map_err(storage);
         }
-        if !known(&meta.mode) || covered(&meta.mode, &ceiling) {
+        let chosen = link.chosen.unwrap_or_else(|| meta.mode.clone());
+        if !known(&chosen) || self.thread_busy(thread) && covered(&meta.mode, &ceiling) {
             return Ok(());
         }
-        let Some(mode) = capped(&meta.mode, &ceiling) else {
+        let Some(mode) = capped(&chosen, &ceiling) else {
             return Err(refused(
                 "Lever can’t compare this Side’s access with its parent’s now. Choose the parent’s access again or make this Side independent.",
             ));
         };
-        self.tighten_side(thread, &mode).map_err(storage)?;
-        meta.mode = mode;
-        Ok(())
-    }
-
-    fn tighten_side(&mut self, side: &str, mode: &str) -> Result<(), String> {
-        self.record().tighten_side(side, mode)?;
+        if mode == meta.mode {
+            return Ok(());
+        }
+        self.record().hold_side(thread, &mode, &chosen).map_err(storage)?;
         self.defer_broadcast(thread_updated(
-            side,
+            thread,
             ThreadChange {
-                mode: Some(mode.to_owned()),
+                mode: Some(mode.clone()),
                 ..ThreadChange::default()
             },
         ));
+        meta.mode = mode;
         Ok(())
     }
 
     pub(super) fn hold_sides_of(&mut self, parent: &str) -> Vec<Broadcast> {
         for side in self.recorded().sides_beside(parent).unwrap_or_default() {
-            self.tighten_now(&side);
+            self.hold_now(&side);
         }
         self.take_deferred_broadcasts()
     }
 
-    pub(super) fn tighten_now(&mut self, side: &str) {
+    pub(super) fn hold_now(&mut self, side: &str) {
         if let Ok(Some(mut meta)) = self.recorded().meta(side) {
             let _ = self.hold_side(side, &mut meta, None);
         }
     }
 
-    pub(super) fn over_parent(&self, side: &str, parent: &str, mode: &str) -> bool {
+    pub(super) fn sides_over_parent(&self) -> Vec<String> {
+        self.turns
+            .attached_sides()
+            .filter(|(side, parent)| self.over_parent(side, parent))
+            .map(|(side, _)| side.to_owned())
+            .collect()
+    }
+
+    fn over_parent(&self, side: &str, parent: &str) -> bool {
+        let active = self.turns.working_turn(side);
+        if active.is_some_and(|active| active.stop_asked.is_some()) {
+            return false;
+        }
+        let live = self
+            .thread_harness(side)
+            .filter(|_| !self.settling(side))
+            .and_then(|harness| harness.session_current_mode(harness.session_for_thread(side)?));
+        let modes = [active.map(|active| active.mode.as_str()), live];
+        if modes == [None, None] {
+            return false;
+        }
         let record = self.recorded();
         let (Ok(Some(own)), Ok(Some(meta))) = (record.meta(side), record.meta(parent)) else {
             return false;
         };
-        known(mode)
-            && matches!(record.side_parent(side), Ok(Some(_)))
-            && (own.cwd != meta.cwd || !covered(mode, &self.access_now(parent, &meta)))
+        if !matches!(record.side_parent(side), Ok(Some(_))) {
+            return false;
+        }
+        let ceiling = self.access_now(parent, &meta);
+        own.cwd != meta.cwd
+            || modes
+                .into_iter()
+                .flatten()
+                .any(|mode| known(mode) && !covered(mode, &ceiling))
     }
 
     pub(super) fn side_guide(&self, side: &str) -> Option<String> {

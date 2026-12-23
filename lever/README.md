@@ -2911,9 +2911,14 @@ and what it can’t do. Lever enforces those limits.
   compares the two at each turn, when the person picks a mode and whenever
   either session reports a change. A wider mode is refused. If the parent
   tightens, switches to Plan or its session reports less access, a Side
-  turn that exceeds it stops with a note, and the next one starts with the
-  parent’s access. Side stays in the parent’s folder and harness. If the
-  parent is archived or gone, make Side independent to continue.
+  turn or subagent that exceeds it stops with a note. Lever also ends an
+  idle Side session that is still open with more access. The next turn
+  starts with the parent’s access. Side keeps the mode it had and goes
+  back to it once the parent allows it, unless the person picks a mode in
+  Side or makes it independent first. Lever saves whether a Codex parent is
+  planning, so the limit holds after a restart. Side stays in the parent’s
+  folder and harness. If the parent is archived or gone, make Side
+  independent to continue.
 - **Other threads.** Side can [read](#who-can-read-a-thread) and
   [message](#sending-and-stopping-another-thread) its parent. In a project
   it can list, read and message the other threads as an ordinary thread
@@ -2941,7 +2946,7 @@ the Side’s own conversation as history.
 
 The [Side checks](tests/suite/codex/side.rs) use a scripted Codex app
 server, and the [service checks](tests/in_process/service_in_process/thread_actions/sides.rs)
-a harness in the test. Two more run the [real Codex CLI](tests/suite/codex/real_client.rs)
+a harness in the test. Three more run the [real Codex CLI](tests/suite/codex/real_client.rs)
 with a scripted Model.
 
 The drawer’s `side-parent` request names the parent directly, including
@@ -2950,8 +2955,9 @@ reply names the requested parent in `thread` and subscribes to its events.
 A missing or archived parent leaves `parent` absent. Reading this page
 starts no harness and marks no thread seen.
 
-The first message takes text only. Only the person can send follow-ups,
-which take what an ordinary message takes. Stop on the parent reaches each
+The first message takes text only. Follow-ups take what an ordinary
+message takes. Other threads can’t send to an attached Side. Its own
+terminal and waits can start a turn, as in any thread. Stop on the parent reaches each
 attached Side, even after the parent finishes. Stop on Side ends its own
 commands and leaves the parent and siblings alone. After confirmation,
 `promote-side` takes the Side’s `thread` and expected `parent` IDs. It
@@ -3818,11 +3824,14 @@ can neither restart nor stop it. The message starts with a link to the
 Side, so the parent can tell it from the person's own.
 
 - It takes the same approval as any other action. A Side with Full access
-  sends without one, unless the parent holds a share or root allowance that
-  Side doesn't. Then the person approves the message instead of Lever
-  refusing it.
-- A queued message stays when the Side turn ends. It is dropped if the
-  person stops Side or the parent, or Lever restarts. The `note` says so.
+  sends without one, unless Side is planning or the parent holds a share or
+  root allowance that Side doesn't. Then the person approves the message
+  instead of Lever refusing it. The Request says when the parent may have
+  such an allowance.
+- A queued message stays when the Side turn ends, and when Side is made
+  independent or archived. It is dropped if the person stops Side or the
+  parent, or Lever restarts. The `note` says so. If Lever can't deliver it
+  for another reason, such as a changed parent, it leaves a note in Side.
 - The same text isn't sent twice while the person's request in Side is
   unfinished, even after a lost reply or a restart. `delivered` is then
   `already`, with the `turn` or `queued_id` of the first one and its `state`.

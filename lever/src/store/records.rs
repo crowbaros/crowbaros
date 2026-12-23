@@ -69,6 +69,7 @@ pub(crate) struct SideLink {
     pub instance: String,
     pub independent: bool,
     pub read_only: bool,
+    pub chosen: Option<String>,
 }
 
 pub(crate) struct PriorMessage {

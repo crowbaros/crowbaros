@@ -6,6 +6,10 @@ use crowbar_protocol::lever::{AccessMode, TurnState, WriteScope};
 
 pub(super) const STALE: &str = "This action requires the live main session and its current access.";
 
+pub(super) fn acts_freely(mode: &str) -> bool {
+    matches!(mode, "full-access" | "unrestricted")
+}
+
 impl MainCaller {
     pub(super) fn live_main_mode(&self, service: &Service, thread: &str) -> Option<String> {
         if !self.valid(service, thread)
@@ -53,20 +57,28 @@ impl MainCaller {
         Some(mode)
     }
 
+    pub(in super::super) fn queued(&self) -> bool {
+        matches!(self.proof, MainProof::Queued(_))
+    }
+
+    pub(in super::super) fn asks_before_parent(&self, service: &Service, side: &str) -> bool {
+        !self.queued()
+            && !matches!(service.recorded().meta(side), Ok(Some(meta)) if acts_freely(&service.access_now(side, &meta)))
+    }
+
     pub(in super::super) fn reaches_parent(&self, service: &Service, side: &str, parent: &str) -> bool {
         let record = service.recorded();
-        if !record
-            .side_parent(side)
-            .is_ok_and(|current| current.as_deref() == Some(parent))
-        {
+        let Ok(Some(link)) = record.side_link(side) else {
+            return false;
+        };
+        if link.parent != parent || link.read_only {
             return false;
         }
-        if matches!(self.proof, MainProof::Call { .. }) {
-            return self.verified_mode(service, side).is_some();
+        if !self.queued() {
+            return !link.independent && self.verified_mode(service, side).is_some();
         }
         !record.being_deleted(side)
-            && record.archived(side) == Ok(false)
-            && !service.machine_turns_stopped(side)
+            && !record.stop_stands(side)
             && matches!(record.turn_state(side, self.turn), Ok(Some(state)) if state != TurnState::Stopped)
     }
 

@@ -204,6 +204,8 @@ def done(text, status="completed"):
     emit("turn/completed", turn={"id": str(turn), "status": status})
 
 
+planning = home / f"planning-{owner}"
+
 for line in sys.stdin:
     frame = json.loads(line)
     method = frame.get("method")
@@ -281,7 +283,11 @@ for line in sys.stdin:
     elif method == "thread/settings/update":
         assert params["threadId"] == sid
         assert "sandboxPolicy" not in params and "approvalPolicy" not in params
-        assert params.get("serviceTier") == "priority" or params["collaborationMode"]["mode"] == "plan"
+        if mode := params.get("collaborationMode"):
+            assert mode["mode"] in ("plan", "default")
+            planning.write_text(mode["mode"])
+        else:
+            assert params["serviceTier"] == "priority"
     elif method == "thread/compact/start":
         assert params["threadId"] == sid
         turn += 1
@@ -538,6 +544,8 @@ for line in sys.stdin:
                   "activePermissionProfile": None, "model": "fixture", "reasoningEffort": "high",
                   "approvalPolicy": params["approvalPolicy"], "approvalsReviewer": "user",
                   "sandbox": sandbox}
+        if method == "thread/resume" and planning.exists():
+            result["collaborationMode"] = {"mode": planning.read_text()}
         if method == "thread/fork":
             assert forks and not params["attachToSource"] and params["deferGoalContinuation"]
             assert not params["ephemeral"] and not params["excludeTurns"]
@@ -578,14 +586,6 @@ for line in sys.stdin:
                 result["thread"]["turns"] = saved
             if (home / "bad-fork-turn").exists():
                 result["thread"]["turns"] = [{**turns[0], "id": "wrong"}]
-            if review and (home / "changed-before-fork-reply").exists():
-                emit("thread/settings/updated", threadSettings={"model": "other", "reasoningEffort": "high"})
-            if review and (home / "helper-before-fork-reply").exists():
-                emit("thread/started", thread={"id": "unexpected", "parentThreadId": sid})
-                time.sleep(.02)
-            if review and (home / "changed-before-fork-hang").exists():
-                emit("thread/settings/updated", threadSettings={"model": "other", "reasoningEffort": "high"})
-                continue
         if review and (home / "different-model").exists():
             result["model"] = "other"
         if review and (home / "different-effort").exists():

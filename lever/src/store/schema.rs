@@ -786,6 +786,9 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
         )
         .map_err(|e| format!("could not prepare Side threads: {e}"))?;
     ensure_column(&migration, "thread_sides", "read_only", "INTEGER NOT NULL DEFAULT 1")?;
+    ensure_column(&migration, "thread_sides", "chosen", "TEXT")?;
+    ensure_column(&migration, "thread_sides", "held", "TEXT")?;
+    ensure_column(&migration, "threads", "planning_session", "TEXT")?;
     ensure_column(&migration, "projects", "icon", "TEXT NOT NULL DEFAULT 'folder'")?;
     if prev_schema_version.is_some_and(|v| v < 40) && table_has_column(&migration, "thread_forks", "copy_id")? {
         migration

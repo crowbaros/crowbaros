@@ -109,6 +109,7 @@ struct Inner {
     capabilities: HarnessCapabilities,
     decline_steer: bool,
     confirm_bridge: bool,
+    planning: HashMap<String, bool>,
     initialized: bool,
     probing_models: bool,
     listing_sessions: bool,
@@ -274,6 +275,10 @@ impl FakeHarnessHandle {
 
     pub(crate) fn set_decline_steer(&self, decline: bool) {
         self.inner.lock().unwrap().decline_steer = decline;
+    }
+
+    pub(crate) fn set_planning(&self, thread: &str, on: bool) {
+        self.inner.lock().unwrap().planning.insert(thread.into(), on);
     }
 
     pub(crate) fn require_bridge_confirmation(&self) {
@@ -502,6 +507,7 @@ impl FakeHarness {
             HarnessEvent::PermissionWithdrawn { handle } => self.active_permissions.contains(handle),
             HarnessEvent::SessionReady { thread_id, .. }
             | HarnessEvent::AccessChanged { thread_id, .. }
+            | HarnessEvent::PlanningChanged { thread_id, .. }
             | HarnessEvent::PromptAccessReady { thread_id, .. }
             | HarnessEvent::CheckForkDiscard { thread_id, .. }
             | HarnessEvent::TurnBound { thread_id, .. }
@@ -533,6 +539,11 @@ impl FakeHarness {
 }
 
 impl Harness for FakeHarness {
+    fn planning(&self) -> Option<bool> {
+        let owner = self.owner.as_deref()?;
+        self.handle.inner.lock().unwrap().planning.get(owner).copied()
+    }
+
     fn bridge_requires_confirmation(&self) -> Option<bool> {
         self.handle.inner.lock().unwrap().confirm_bridge.then_some(true)
     }

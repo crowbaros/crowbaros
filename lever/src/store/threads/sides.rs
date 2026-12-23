@@ -49,7 +49,11 @@ impl Store {
 
     pub(crate) fn side_link(&self, child: &str) -> Result<Option<SideLink>, String> {
         self.conn
-            .prepare_cached("SELECT parent,instance,independent,read_only FROM thread_sides WHERE child=?1")
+            .prepare_cached(
+                "SELECT parent,instance,independent,read_only,
+                        (SELECT s.chosen FROM threads t WHERE t.id=s.child AND t.mode=s.held)
+                 FROM thread_sides s WHERE child=?1",
+            )
             .and_then(|mut q| {
                 q.query_row([child], |r| {
                     Ok(SideLink {
@@ -57,6 +61,7 @@ impl Store {
                         instance: r.get(1)?,
                         independent: r.get(2)?,
                         read_only: r.get(3)?,
+                        chosen: r.get(4)?,
                     })
                 })
             })
@@ -74,14 +79,61 @@ impl Store {
             .map_err(failed)
     }
 
-    pub(crate) fn tighten_side(&self, child: &str, mode: &str, now: i64) -> Result<(), String> {
+    pub(crate) fn attached_sides(&self) -> Result<Vec<(String, String)>, String> {
         self.conn
-            .execute(
-                "UPDATE threads SET mode=?1,updated_at=?2 WHERE id=?3",
-                params![mode, now, child],
-            )
+            .prepare("SELECT child,parent FROM thread_sides WHERE independent=0")
+            .and_then(|mut q| {
+                q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                    .collect::<rusqlite::Result<_>>()
+            })
+            .map_err(failed)
+    }
+
+    pub(crate) fn hold_side(&self, child: &str, mode: &str, chosen: &str, now: i64) -> Result<(), String> {
+        self.all_or_none("limit Side access", || {
+            self.conn
+                .execute(
+                    "UPDATE threads SET mode=?1,updated_at=?2 WHERE id=?3",
+                    params![mode, now, child],
+                )
+                .and_then(|_| {
+                    self.conn.execute(
+                        "UPDATE thread_sides SET chosen=nullif(?1,?2),held=?2 WHERE child=?3",
+                        params![chosen, mode, child],
+                    )
+                })
+                .map(|_| ())
+                .map_err(failed)
+        })
+    }
+
+    pub(crate) fn forget_side_choice(&self, child: &str) -> Result<(), String> {
+        self.conn
+            .execute("UPDATE thread_sides SET chosen=NULL WHERE child=?1", [child])
             .map(|_| ())
             .map_err(failed)
+    }
+
+    pub(crate) fn set_planning(&self, thread: &str, on: bool) -> Result<(), String> {
+        self.conn
+            .execute(
+                "UPDATE threads SET planning_session=CASE WHEN ?1 THEN harness_session_id END WHERE id=?2",
+                params![on, thread],
+            )
+            .map(|_| ())
+            .map_err(|e| format!("could not record planning: {e}"))
+    }
+
+    pub(crate) fn planning(&self, thread: &str) -> Result<bool, String> {
+        self.conn
+            .query_row(
+                "SELECT planning_session IS NOT NULL AND planning_session=harness_session_id FROM threads WHERE id=?1",
+                [thread],
+                |r| r.get::<_, Option<bool>>(0),
+            )
+            .optional()
+            .map(|planning| planning.flatten().unwrap_or_default())
+            .map_err(|e| format!("could not read planning: {e}"))
     }
 
     pub(crate) fn release_side(&self, child: &str, mode: &str, keep_session: bool, now: i64) -> Result<bool, String> {

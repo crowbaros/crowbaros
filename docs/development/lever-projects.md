@@ -302,10 +302,11 @@ stops all Agent work.
 - **P27. The parent's access.** Start with the parent's harness, Model,
   folder, relevant context and current access, with the same approvals.
   Never let an attached Side have more access than its parent, even when
-  the parent's access tightens during a Side turn. Side can read and
-  message its parent and threads in its project when the person asks. It
-  can't delegate or launch a thread. Never transfer shares or protected
-  allowances. Independence keeps the access Side has.
+  the parent's access tightens during a Side turn or while its subagents
+  work. Side gets its own mode back when the parent allows it. Side can
+  read and message its parent and threads in its project when the person
+  asks. It can't delegate or launch a thread. Never transfer shares or
+  protected allowances. Independence keeps the access Side has.
 - **P28. Harness support.** Prefer native Side and fork support where the
   protocol supports the required behavior. Otherwise use a separate
   session with a bounded handoff and history on demand. Disclose missing

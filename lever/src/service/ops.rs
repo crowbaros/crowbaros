@@ -780,6 +780,7 @@ impl Service {
         thread_id: &str,
         behind: u64,
         mut queued: QueuedRecord,
+        sender: Option<(String, u64)>,
         broadcasts: &mut Vec<Broadcast>,
         log: &mut Log,
     ) {
@@ -790,6 +791,10 @@ impl Service {
                     thread_id: thread_id.to_string(),
                     message: queued_event(thread_id, behind, &queued),
                 });
+                if let Some((side, turn)) = sender {
+                    let why = "The message to the parent wasn’t delivered because the parent or its access changed first. Ask again if it’s still needed.";
+                    broadcasts.extend(self.record().note(&side, turn, why, why, true, log));
+                }
             }
             Ok(false) => {}
             Err(err) => {
@@ -860,8 +865,10 @@ impl Service {
             }
         }
         let mut permission = None;
+        let mut sender = None;
         if queued.requires_caller {
             if let Some(mut delivery) = self.turns.take_delivery(&queued.id) {
+                sender = delivery.permit.side_to_tell(self);
                 if let Ok(Some(meta)) = self.recorded().meta(thread_id)
                     && delivery.permit.accepts_queue(self, &meta, &queued)
                 {
@@ -878,7 +885,7 @@ impl Service {
                 }
             }
             if permission.is_none() {
-                self.drop_thread_send(thread_id, behind, queued, broadcasts, log);
+                self.drop_thread_send(thread_id, behind, queued, sender, broadcasts, log);
                 return;
             }
         }
@@ -977,7 +984,7 @@ impl Service {
                                 .and_then(ReplyFrame::refusal_message)
                                 .unwrap_or("The requested delegate is no longer available.")
                                 .to_owned();
-                            self.drop_thread_send(thread_id, behind, queued, broadcasts, log);
+                            self.drop_thread_send(thread_id, behind, queued, None, broadcasts, log);
                             let note = format!("Queued message dropped: {reason}");
                             broadcasts.extend(self.record().note(thread_id, behind, &note, &note, true, log));
                             return;
@@ -1034,7 +1041,7 @@ impl Service {
                         .and_then(ReplyFrame::refusal_message)
                         .unwrap_or("The requested delegate is no longer available.")
                         .to_owned();
-                    self.drop_thread_send(thread_id, behind, queued, broadcasts, log);
+                    self.drop_thread_send(thread_id, behind, queued, None, broadcasts, log);
                     let note = format!("Queued message dropped: {reason}");
                     broadcasts.extend(self.record().note(thread_id, behind, &note, &note, true, log));
                     return;
@@ -1114,7 +1121,7 @@ impl Service {
                 Some(ErrorCode::StorageError)
             );
             if queued.requires_caller && !retry {
-                self.drop_thread_send(thread_id, behind, queued, broadcasts, log);
+                self.drop_thread_send(thread_id, behind, queued, sender, broadcasts, log);
                 return;
             }
             if let Some(share) = queued_share {

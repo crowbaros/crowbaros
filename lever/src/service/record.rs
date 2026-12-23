@@ -1026,6 +1026,10 @@ impl<'a> Recorded<'a> {
             .map(|side| side.parent))
     }
 
+    pub(super) fn planning(&self, thread: &str) -> Result<bool, String> {
+        self.store.planning(thread)
+    }
+
     pub(super) fn sides_beside(&self, parent: &str) -> Result<Vec<String>, String> {
         self.store.sides_beside(parent)
     }
@@ -1715,8 +1719,16 @@ impl<'a> Recorder<'a> {
         Ok(turn)
     }
 
-    pub(super) fn tighten_side(&mut self, side: &str, mode: &str) -> Result<(), String> {
-        self.store.tighten_side(side, mode, unix_now())
+    pub(super) fn hold_side(&mut self, side: &str, mode: &str, chosen: &str) -> Result<(), String> {
+        self.store.hold_side(side, mode, chosen, unix_now())
+    }
+
+    pub(super) fn forget_side_choice(&mut self, side: &str) -> Result<(), String> {
+        self.store.forget_side_choice(side)
+    }
+
+    pub(super) fn set_planning(&mut self, thread: &str, on: bool) -> Result<(), String> {
+        self.store.set_planning(thread, on)
     }
 
     pub(super) fn release_side(&mut self, side: &str, mode: &str, keep_session: bool) -> Result<bool, String> {
@@ -1870,9 +1882,6 @@ impl<'a> Recorder<'a> {
         now: i64,
     ) -> Result<u64, String> {
         if new_thread.is_none() {
-            if let Some(side) = self.store.side_origin(thread_id)?.filter(|s| !s.independent) {
-                self.turns.remember_side(thread_id, Some(&side.thread));
-            }
             self.turns
                 .remember_parent(thread_id, self.store.task_for_child(thread_id)?.as_ref());
         }

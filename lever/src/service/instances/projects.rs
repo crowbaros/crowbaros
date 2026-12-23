@@ -88,9 +88,7 @@ impl VerifiedScope {
     ) -> bool {
         let record = service.recorded();
         let Some((project, _)) = &scope.project else {
-            return record
-                .side_parent(caller)
-                .is_ok_and(|parent| parent.as_deref() == Some(target));
+            return matches!(record.side_link(caller), Ok(Some(link)) if link.parent == target);
         };
         [
             (caller, &scope.source, &self.source),

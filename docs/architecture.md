@@ -2297,9 +2297,11 @@ today from the deliveries that establish these guarantees.
   takes the ordinary turn, approval, queue and recovery paths.
   [One module](../lever/src/service/sides.rs) holds what an attached link
   adds. It caps Side's access at the parent's on each turn and whenever
-  either changes, stops a turn that would exceed it, and refuses every
-  request that would start other Agent work, from the bridge or a
-  terminal in the thread. A message to the parent takes the ordinary
+  either changes, and compares the mode of the live session, not only the
+  saved one. Work that would exceed the cap stops, whether a turn or a
+  subagent. The Side's own mode is saved for when the parent allows it
+  again. The module also refuses every request that would start other
+  Agent work, from the bridge or a terminal in the thread. A message to the parent takes the ordinary
   thread message path and names the Side. Record whether the session got
   verified native history or a text handoff, then discard the temporary
   text. Keep Side out of task groups and returns. The recursive Stop query

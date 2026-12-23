@@ -149,8 +149,8 @@ pub(super) struct Extras {
 }
 
 impl Extras {
-    pub(super) fn planning(&self) -> bool {
-        self.planning == Some(true)
+    pub(super) fn planning(&self) -> Option<bool> {
+        self.planning
     }
 
     pub(super) fn reset_models(&mut self) {

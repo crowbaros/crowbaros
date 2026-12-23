@@ -2266,6 +2266,9 @@ impl Service {
             store_failed(log, &err);
             return error_outcome(ErrorCode::StorageError, &err);
         }
+        if let Err(err) = self.record().forget_side_choice(thread_id) {
+            store_failed(log, &err);
+        }
         let mut outcome = mode_set(thread_id, mode);
         outcome.broadcasts.extend(self.hold_sides_of(thread_id));
         outcome
