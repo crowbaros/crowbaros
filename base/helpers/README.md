@@ -444,7 +444,7 @@ It neither goes on nor takes anything back. The caller gets no answer then, so
 `crowbar` points to `system-copy applied`. If the record could not be saved
 when the act stopped, `system-copy applied` and `system-copy undo` compare the
 files themselves, with no restart. A record is compared whatever the rules say of
-its files now, but an undo is held to them.
+its files now, but an undo is held to them for each file it changes.
 
 **Records.** They are in `/var/lib/crowbar-root-helper/applied`, which only root
 opens, one file for each act with both sides of every file and who asked. The

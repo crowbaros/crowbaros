@@ -89,19 +89,20 @@ fn edit(change: SystemCopyEdit) -> Result<Edit, Refusal> {
 }
 
 /// The change a record holds, whatever today's rules say of it. It is for
-/// comparing and never for an ask.
-pub(super) fn recorded(change: &SystemCopyEdit) -> Option<Edit> {
-    let side = |file: &Option<SystemCopyFile>| match file {
-        None => Some(None),
-        Some(file) => Some(Some(Held {
-            mode: octal(&file.mode)?,
-            text: file.text.clone(),
-        })),
+/// comparing, and has to pass [`checked`] before an ask.
+pub(super) fn recorded(change: &SystemCopyEdit) -> Result<Edit, Refusal> {
+    let side = |file: &SystemCopyFile| {
+        let mode = octal(&file.mode).ok_or_else(|| {
+            let message = format!("The record of {} cannot be read.", change.path.escape_debug());
+            (RootErrorCode::IoError, message)
+        })?;
+        let text = file.text.clone();
+        Ok(Held { mode, text })
     };
-    Some(Edit {
+    Ok(Edit {
         path: change.path.clone(),
-        before: side(&change.before)?,
-        after: side(&change.after)?,
+        before: change.before.as_ref().map(side).transpose()?,
+        after: change.after.as_ref().map(side).transpose()?,
     })
 }
 

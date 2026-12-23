@@ -21,7 +21,7 @@ use crowbar_ipc::root_helper::{
     ARG_CHANGES, ARG_RECORD, AppliedChanges, AppliedFileState, AppliedRecords, AppliedState, AskAct, CallerIdentity,
     RootErrorCode, SystemCopyEdit,
 };
-use edits::{Edit, checked};
+use edits::{Edit, checked, recorded};
 use records::{Kept, Records};
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -179,7 +179,8 @@ impl Files {
             ));
         }
         let (mut back, mut left, mut again) = (Vec::new(), Vec::new(), Vec::new());
-        for (file, edit) in kept.files.iter().zip(kept.edits()?) {
+        for file in &kept.files {
+            let edit = recorded(&file.change)?;
             let took_effect = matches!(file.state, AppliedFileState::Applied | AppliedFileState::ChangedSince);
             if file.state == AppliedFileState::Undone && self.tree.holds(&edit.path, edit.after.as_ref()) {
                 again.push(edit.path);

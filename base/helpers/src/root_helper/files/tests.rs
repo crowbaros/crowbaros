@@ -1045,6 +1045,22 @@ fn a_record_of_a_file_that_is_protected_since_is_still_settled() {
 }
 
 #[test]
+fn a_file_that_is_protected_since_does_not_stop_an_undo_that_leaves_it_alone() {
+    let machine = Machine::new();
+    let both = ["/etc/new", "/etc/other"].map(|path| to(path, None, file("new\n")));
+    let applied = machine.change(&both).record;
+    let named = machine.dir.path().join(format!("state/records/{applied}.json"));
+    let text = fs::read_to_string(&named).unwrap();
+    fs::write(&named, text.replace("/etc/new", "/etc/passwd")).unwrap();
+    machine.put("/etc/passwd", "changed since\n", 0o644);
+    let undone = machine.files.run(&machine.undo(&applied).unwrap()).unwrap();
+    assert_eq!(
+        (undone.changed, undone.left),
+        (vec!["/etc/other".into()], vec!["/etc/passwd".into()])
+    );
+}
+
+#[test]
 fn an_undo_keeps_the_record_it_takes_back_when_the_store_is_full() {
     let machine = Machine::new();
     machine.put("/etc/one", "1\n", 0o644);

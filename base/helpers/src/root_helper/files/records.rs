@@ -4,7 +4,7 @@
 //! A record is written before the first file is touched and again after each
 //! one, so a restart finds in it all it needs to say what took effect.
 
-use super::edits::{Edit, checked, recorded};
+use super::edits::recorded;
 use super::tree::Tree;
 use super::{FilesAct, Refusal};
 use crowbar_ipc::root_helper::{
@@ -53,10 +53,6 @@ impl Kept {
         format!(".crowbar-{}-{index}", self.record)
     }
 
-    pub(super) fn edits(&self) -> Result<Vec<Edit>, Refusal> {
-        checked(self.files.iter().map(|file| file.change.clone()).collect())
-    }
-
     /// The record without the text of its files.
     pub(super) fn told(&self) -> AppliedRecord {
         AppliedRecord {
@@ -79,7 +75,7 @@ impl Kept {
     /// Says of each file what `tree` holds there now.
     pub(super) fn compare(&mut self, tree: &Tree) -> Result<(), Refusal> {
         for file in &mut self.files {
-            let edit = recorded(&file.change).ok_or_else(|| failed("The record could not be read", "a wrong mode"))?;
+            let edit = recorded(&file.change)?;
             file.state = if tree.holds(&edit.path, edit.after.as_ref()) {
                 match file.state {
                     AppliedFileState::NotApplied | AppliedFileState::Undone => file.state,
