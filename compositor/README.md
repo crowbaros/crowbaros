@@ -361,7 +361,13 @@ terminal, and Void's own `foot` and `wayland-info` run on it. What is built:
   name, so each keeps a place of its own.
   Once the person has set the place of one kept by its connector, each
   keeps its place whichever connects first. Until then, whichever connects
-  first takes the place kept under the identity. A saved mode wins when
+  first takes the place kept under the identity. A display's top-left
+  corner is at most 1,000,000 logical pixels from the desktop's origin on
+  each axis. `configure_output` refuses a place past that and changes
+  nothing. A saved one is left out when the file is read, so the monitor
+  sits to the right of the others and keeps its saved mode and scale. The
+  next save writes the file without it. A display that Fulcrum places or
+  moves along itself stops at the same limit. A saved mode wins when
   the monitor offers it. Without one, Fulcrum checks the preferred mode
   against the panel's physical aspect ratio. If those disagree, it tries
   the matching mode with the most pixels at its highest refresh rate.
@@ -699,7 +705,7 @@ request below is answered `{"reply":"ok"}` unless the table gives its reply.
 | `{"op":"lock"}` | Locks the desktop. It is answered once every display shows it locked, or after a second where one shows nothing, and the connection is sent nothing in between |
 | `{"op":"unlock"}` | Unlocks the desktop. Refused where an unlock authority listens |
 | `{"op":"outputs"}` | Lists each display with its modes. Its reply: `{"reply":"outputs","outputs":[{"name":"HDMI-A-1","identity":"DEL DELL U2723QE ABC1234","width":3840,"height":2160,"refresh":60000,"x":0,"y":0,"scale":150,"modes":[{"width":3840,"height":2160,"refresh":60000}]}]}`. `refresh` is in millihertz and `scale` in 120ths, as fractional scale counts |
-| `{"op":"configure_output","name":"HDMI-A-1","width":2560,"height":1440,"refresh":59951,"x":0,"y":0,"scale":120}` | Sets and saves the requested mode, place and scale immediately (`src/layout.rs`). A new mode recalculates an automatic scale unless the request supplies one |
+| `{"op":"configure_output","name":"HDMI-A-1","width":2560,"height":1440,"refresh":59951,"x":0,"y":0,"scale":120}` | Sets and saves the requested mode, place and scale immediately (`src/layout.rs`). A new mode recalculates an automatic scale unless the request supplies one. A place more than 1,000,000 logical pixels from the desktop's origin on either axis is refused, and nothing in the request is applied |
 | `{"op":"trial_output","name":"HDMI-A-1","width":2560,"height":1440,"refresh":59951}` | Tries an exact mode without saving it. The reply carries `{"reply":"output_trial","name":"HDMI-A-1","deadline_ns":15000000000}` with the actual deadline on `CLOCK_MONOTONIC` in nanoseconds |
 | `{"op":"confirm_output","name":"HDMI-A-1","deadline_ns":15000000000}` | Saves the placement for this trial if it is still active and the display has switched |
 | `{"op":"revert_output","name":"HDMI-A-1","deadline_ns":15000000000}` | Restores this trial's previous mode. A request for a trial that has ended leaves the display alone |

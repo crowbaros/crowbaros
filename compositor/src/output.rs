@@ -26,7 +26,7 @@ use crate::{
     model::{
         globals::GlobalKind,
         ids::ClientId,
-        output::{Output, SCALE_ONE, TrialPhase, valid_scale_120},
+        output::{Output, PLACE_LIMIT, SCALE_ONE, TrialPhase, valid_scale_120},
     },
 };
 
@@ -37,8 +37,8 @@ pub(crate) const LAYOUT_SAVE_DEBOUNCE: Duration = Duration::from_millis(350);
 pub(crate) const OUTPUT_VERSION: u32 = 4;
 
 impl State {
-    /// Adds an output to the right of the others, and its global. `refresh`
-    /// is in millihertz.
+    /// Adds an output to the right of the others, or at the farthest place a
+    /// display may have, and its global. `refresh` is in millihertz.
     pub fn add_output(&mut self, name: &str, size: (i32, i32), refresh: i32) -> u64 {
         self.next_output += 1;
         let number = self.next_output;
@@ -48,7 +48,8 @@ impl State {
             .map(Output::rect)
             .map(|rect| rect.x + rect.width)
             .max()
-            .unwrap_or(0);
+            .unwrap_or(0)
+            .min(PLACE_LIMIT);
         let global = self.add_global(&wl_output::INFO, OUTPUT_VERSION, GlobalKind::Output(number));
         self.outputs.push(Output {
             number,
@@ -542,7 +543,8 @@ impl State {
     }
 
     /// An output's size or scale changes: the outputs to its right move
-    /// along, each client is told, and what is on it is placed again.
+    /// along, no farther than a display may be placed, each client is told,
+    /// and what is on it is placed again.
     fn reshape_output(&mut self, number: u64, change: impl FnOnce(&mut Output)) {
         let Some(index) = self.outputs.iter().position(|output| output.number == number) else {
             return;
@@ -557,9 +559,10 @@ impl State {
         }
         let mut changed = vec![number];
         let shift = new.width - old.width;
+        let shifted = |x: i32| (x + shift).clamp(-PLACE_LIMIT, PLACE_LIMIT);
         for output in &mut self.outputs {
             if output.number != number && output.position.0 >= old.x + old.width {
-                output.position.0 += shift;
+                output.position.0 = shifted(output.position.0);
                 changed.push(output.number);
             }
         }
@@ -572,7 +575,7 @@ impl State {
         {
             for (other, position) in &mut trial.positions {
                 if changed[1..].contains(other) {
-                    position.0 += shift;
+                    position.0 = shifted(position.0);
                 }
             }
         }

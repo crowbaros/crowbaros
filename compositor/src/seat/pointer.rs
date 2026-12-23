@@ -291,10 +291,7 @@ impl State {
         let Some(bounds) = self.outputs().iter().map(Output::rect).reduce(|a, b| a.union(&b)) else {
             return (x, y);
         };
-        (
-            x.clamp(f64::from(bounds.x), f64::from(bounds.x + bounds.width - 1)),
-            y.clamp(f64::from(bounds.y), f64::from(bounds.y + bounds.height - 1)),
-        )
+        bounds.nearest_point(x, y)
     }
 
     pub(crate) fn update_pointer_focus(&mut self, time: u32) {
