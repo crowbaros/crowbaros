@@ -256,8 +256,9 @@ def quoted_images(*args):
         capture(1, 'staged')
     with gallery_scene('viewed-image-full', *args) as (run, capture, _, _):
         reach_quote(run, capture, 5, 2)
-        run('wtype', '-s', '100', '-k', 'Return')
-        capture(2, 'limit')
+        capture(None, 'loaded')
+        run('wtype', '-s', '800', '-k', 'Return')
+        capture(2, 'limit', channels=300)
         run('wtype', '-s', '100', '-k', 'Escape')
         capture(3, 'unchanged')
     with gallery_scene('viewed-image-removed', *args) as (run, capture, _, _):
