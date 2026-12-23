@@ -6700,6 +6700,21 @@ fn an_action_card_shows_its_fields_and_never_a_secret_one() {
         card.fields,
         vec![field("Theme", &["light"]), field("Reduced motion", &["No"])]
     );
+
+    let card = action_request(
+        "crowbar_theme_edit",
+        r##"{"id":"night","expected_revision":3,"color":{"action":"set","role":"accent","value":"#336699"}}"##,
+        |_| None,
+    )
+    .unwrap();
+    let shown: Vec<_> = card.fields.iter().flat_map(|field| &field.lines).collect();
+    assert!(shown.iter().any(|line| *line == "night"), "{shown:?}");
+    assert!(
+        shown
+            .iter()
+            .any(|line| line.contains("accent") && line.contains("#336699")),
+        "{shown:?}"
+    );
 }
 
 #[test]

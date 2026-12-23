@@ -1914,8 +1914,15 @@ state kept inside its part.
   runs with a private home and agent, inherited customizations disabled
   and only `read_file` enabled. Before sharing each review message,
   Lever matches a fresh check to the [CLI's local session record](development/lever-council-isolation-2026-12-14.md).
-  Antigravity enforces its own permissions. Lever scopes continuation
-  to the instance and folder.
+  Antigravity enforces its own permissions. It has no Full access mode, so
+  Lever provides one: while the session's confirmed mode is Full access,
+  Lever's service answers each request with the one-time choice after the
+  same checks as a request the person would see. It answers requests for its
+  own guarded tools the same way in the other modes that can change things.
+  The adapter identifies its tools by the CLI's structured call and a server
+  name for that thread, never by the title. Full access that Lever provides
+  does not qualify a parent for tasks or Side.
+  Lever scopes continuation to the instance and folder.
   Neither identifies an account. Separate settings folders can use the
   same sign-in through the desktop keyring.
   Codex runs one private app-server per active thread. Its process group,
