@@ -1752,6 +1752,7 @@ fn a_threads_details_say_what_its_session_was_given_without_claiming_it_was_used
             Role::Button,
             "Edit this project’s instructions in Lever Settings"
         ));
+        super::focus_button(win, opener);
         for (sources, said) in [
             (
                 json!([source(own, "applies")]),
@@ -1769,7 +1770,6 @@ fn a_threads_details_say_what_its_session_was_given_without_claiming_it_was_used
             );
             assert!(has(win, Role::Label, &said), "{width}: {said}");
         }
-        super::focus_button(win, opener);
         win.simulate_keystrokes("enter");
         assert!(!has(win, Role::Button, "Show fewer skills and tools"));
         assert!(has(win, Role::Label, "/work/Books") || has(win, Role::Button, "Inspect project Books, /work/Books"));
