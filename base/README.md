@@ -428,11 +428,17 @@ program crash in it with no core kept, has every process in it end when
 `crowbar` is stopped or killed, has nothing run where there are no user
 namespaces, and discards it with the real files as they were and nothing left
 behind
-(`checks/system_copy_check.sh`), and that the kernel
+(`checks/system_copy_check.sh`), that a yes over SSH
+applies to two real files exactly the lines it showed, while a no, a file that
+changed before or during the ask and a second send change nothing, that an undo
+gives the files back, that the root helper killed between two files says after it
+restarts which of them changed (`checks/system_copy_apply_check.sh`, with
+`strace` ending it at a chosen system call), and that the kernel
 logged nothing critical. Then it forces a kernel panic (`echo c >
 /proc/sysrq-trigger`), waits for the guest to restart and come back to a login
 prompt, and checks that the boot after it kept the panic's records and freed
-the firmware's room for them, and that the person reads the panic's message.
+the firmware's room for them, that the person reads the panic's message, and that
+the records of what was applied are still there.
 
 The lab's two graphical checks boot a copy of this image under UEFI as well.
 The desktop check runs all of these Base boot checks but the forced panic and
@@ -722,11 +728,13 @@ Three accounts run the desktop. Nothing in the desktop runs as root to start an 
   `root:<person_group>` directory, accepts only the person's UID (`1003`) via
   `SO_PEERCRED` (refusing `crowbar-shell`, root, and every other account),
   attributes callers to a Lever thread or the person via their control group,
-  and serves read-only root queries (`snapshots list`, `status`) with no ask.
+  and serves read-only root queries (`snapshots list`, `system-copy applied`,
+  `status`) with no ask.
   Software, power (`power restart`, `power off`, `power sleep`), snapshot
   (`snapshots create`, `snapshots restore`), and service (`services start`,
   `services stop`, `services restart`) acts, `diagnostics core`, which
-  copies a core to the person, and a thread's explicit commands, run only on
+  copies a core to the person, `system-copy apply` and `system-copy undo`, which
+  change files under `/etc`, and a thread's explicit commands, run only on
   the person's yes at Fulcrum's ask, as `time-zone set` does for a thread.
   The person's own `time-zone set` on the desktop needs none. Its `services stop`
   and `services restart` refuse a service Base keeps up: the desktop's own and

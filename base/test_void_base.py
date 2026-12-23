@@ -5168,6 +5168,51 @@ class SystemCopyChecks(unittest.TestCase):
             self.assertFalse(boot_checks.a_system_copy_leaves_the_system_alone(self.sample(**bad)), bad)
 
 
+class SystemCopyApplyChecks(unittest.TestCase):
+    NAME = 'a yes applies what a system copy showed, and a stop partway is on record and undone'
+    RECORDED = 'what was applied from a system copy is still on record after a kernel panic'
+
+    def setUp(self):
+        self.good = ''.join(f'{name} {value}\n' for name, value in boot_checks.SYSTEM_COPY_APPLY_LINES.items())
+        self.good += 'shown This act as root takes your password:\n'
+        self.good += ''.join(f'shown {line}\n' for line in boot_checks.SYSTEM_COPY_APPLY_SHOWN)
+        self.good += f'shown Password for {image.LAB_ACCOUNT["name"]}:\n'
+
+    def test_the_check_runs_as_the_person_with_their_password(self):
+        [(command, ok, as_person)] = [(command, ok, as_person) for name, command, ok, *as_person
+                                      in boot_checks.CHECKS if name == self.NAME]
+        script = (rootfs.HERE / 'checks/system_copy_apply_check.sh').read_text()
+        self.assertEqual(command, f"PASSWORD={shlex.quote(image.LAB_ACCOUNT['password'])}\n{script}")
+        self.assertEqual(as_person, ['person'])
+        self.assertTrue(ok(self.good))
+
+    def test_every_line_the_script_prints_is_held(self):
+        script = (rootfs.HERE / 'checks/system_copy_apply_check.sh').read_text()
+        printed = set(re.findall(r'^ *echo "([a-z-]+) ', script, re.M))
+        labels = set(re.findall(r'^ *(?:apply|asked) ([a-z]+) (?:yes|no) ', script, re.M))
+        printed |= {f'{label}-{end}' for label in labels for end in ('asked', 'rc')} | {'shown'}
+        self.assertEqual(printed, {line.split(' ', 1)[0] for line in self.good.splitlines()})
+
+    def test_it_fails_when_any_line_is_wrong_missing_or_said_twice(self):
+        ok = boot_checks.a_yes_applies_what_was_shown
+        self.assertFalse(ok(''))
+        for line in self.good.splitlines(keepends=True):
+            name, _, value = line.rstrip('\n').partition(' ')
+            if name == 'shown' and value not in boot_checks.SYSTEM_COPY_APPLY_SHOWN:
+                continue
+            for bad in (self.good.replace(line, '', 1), self.good.replace(line, f'{name} wrong\n', 1),
+                        self.good.replace(line, line + line, 1)):
+                self.assertFalse(ok(bad), bad)
+
+    def test_the_records_are_read_again_after_the_panic(self):
+        [(ok, as_person)] = [(ok, as_person) for name, _, ok, *as_person
+                             in boot_checks.AFTER_A_PANIC if name == self.RECORDED]
+        self.assertEqual(as_person, ['person'])
+        self.assertTrue(ok('applied undone applied undone\n'))
+        for bad in ('', 'applied undone applied applying\n', 'applied undone\n'):
+            self.assertFalse(ok(bad))
+
+
 class RootHelperPasswordChecks(unittest.TestCase):
     """Over SSH the person's own act as root takes their password at the
     terminal: the boot check drives `crowbar` as the person over
@@ -5543,6 +5588,30 @@ class CrowbarActionsChecks(unittest.TestCase):
     GOOD_CATALOG = {
         'schema_version': 1,
         'actions': [
+            {
+                'thing': 'system-copy',
+                'act': 'apply',
+                'mutates': True,
+                'needs_root': True,
+                'input_schema': {'type': 'object'},
+                'output_schema': {'type': 'object'},
+            },
+            {
+                'thing': 'system-copy',
+                'act': 'undo',
+                'mutates': True,
+                'needs_root': True,
+                'input_schema': {'type': 'object'},
+                'output_schema': {'type': 'object'},
+            },
+            {
+                'thing': 'system-copy',
+                'act': 'applied',
+                'mutates': False,
+                'needs_root': True,
+                'input_schema': {'type': 'object'},
+                'output_schema': {'type': 'object'},
+            },
             {
                 'thing': 'system-copy',
                 'act': 'create',
