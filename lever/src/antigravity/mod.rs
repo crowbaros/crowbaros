@@ -147,8 +147,9 @@ fn named(action: &str, value: &Value) -> String {
 }
 
 impl AcpDialect for AntigravityDialect {
-    fn review_read(&self, update: &Value) -> bool {
-        native_metadata(update)
+    fn review_tool(&self, update: &Value, name: &str) -> bool {
+        name == "read_file"
+            && native_metadata(update)
             && update["toolCallId"].as_str().is_some_and(|id| !id.contains(':'))
             && update["kind"] == "read"
             && update["name"] == "read_file"

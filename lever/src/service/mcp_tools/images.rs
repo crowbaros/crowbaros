@@ -17,7 +17,8 @@ use serde_json::Value;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-const RESTRICTED: &str = "Image generation requires a live, writable turn outside plan, review and Side threads.";
+pub(super) const RESTRICTED: &str =
+    "Image generation requires a live, writable turn outside plan, review and Side threads.";
 const CHANGED: &str = "The session, access, project, Provider or Model changed. Request image generation again.";
 const UNVERIFIED: &str =
     "Lever could not verify the image generation limits for this project. Check Projects in Lever Settings.";

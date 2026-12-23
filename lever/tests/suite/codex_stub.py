@@ -104,6 +104,69 @@ def call_tools(bridge, calls):
         return {"tools": listed, "replies": replies}
 
 
+def task_call(name, **arguments):
+    result = call_tools(bridge, [{"name": name, "arguments": arguments}])
+    if review:
+        assert sorted(result["tools"]) == ["task_message", "task_messages"]
+    reply = result["replies"][0]
+    assert "error" not in reply, reply
+    return reply
+
+
+def discuss_draft():
+    receipt = task_call("delegate", **json.loads((home / "discussion").read_text()))
+    group = receipt["group"]
+    page = task_call("task_messages", group=group, wait_ms=10000)
+    question = page["messages"][0]
+    assert question["kind"] == "question"
+    answer = task_call("task_message", group=group, key="answer", to=question["sender"]["thread"],
+                       reply_to=question["id"], kind="answer", text="Check the recovery section.")
+    page = task_call("task_messages", group=group, after=answer["id"], wait_ms=10000)
+    assert page["messages"][0]["text"] == "How many recovery examples are there?"
+    done("The collaborators are checking the draft.")
+
+
+def ask_parent():
+    isolated = call_tools(bridge, [
+        {"name":"task_messages", "caller":"helper", "arguments":{}},
+        {"name":"task_messages", "arguments":{"group":"other"}},
+        {"name":"task_message", "arguments":{"to":"group","text":"unavailable","key":"other","group":"other"}},
+        {"name":"read_thread", "arguments":{"thread":owner}},
+        {"name":"list_threads", "arguments":{}},
+        {"name":"delegate", "arguments":{}},
+        {"name":"request_secret", "arguments":{}},
+        {"name":"task_result", "arguments":{"task":"another"}},
+        {"name":"send_thread", "arguments":{}},
+        {"name":"start_recording", "arguments":{}},
+        {"name":"stop_recording", "arguments":{}},
+        {"name":"apps_start", "arguments":{"id":"sample.desktop"}},
+    ])
+    assert all("error" in reply for reply in isolated["replies"])
+    question = task_call("task_message", key="question", kind="question", to="parent",
+                         text="Which section needs a check?")
+    page = task_call("task_messages", after=question["id"], wait_ms=10000)
+    answer = page["messages"][0]
+    assert answer["kind"] == "answer" and answer["reply_to"] == question["id"]
+    assert answer["text"] == "Check the recovery section."
+    other, = [m["thread"] for m in page["members"] if m["thread"] != owner]
+    direct = task_call("task_message", key="relay", to=other, reply_to=answer["id"],
+                       text="How many recovery examples are there?")
+    page = task_call("task_messages", after=direct["id"], wait_ms=10000)
+    assert page["messages"][0]["text"] == "Both examples are covered."
+    send(id="draft", method="item/tool/requestUserInput", params={
+        "threadId": sid, "turnId": str(turn), "itemId": "draft",
+        "questions": [{"id": "draft", "question": "Which draft may I quote?",
+                       "options": [{"label": "Published draft"}, {"label": "Neither"}]}]})
+
+
+def count_examples():
+    page = task_call("task_messages", wait_ms=10000)
+    direct, = page["messages"]
+    assert direct["text"] == "How many recovery examples are there?"
+    task_call("task_message", key="count", to="group", reply_to=direct["id"], text="Both examples are covered.")
+    done("Two recovery examples checked.")
+
+
 def run_council(bridge):
     request = json.loads((home / "council").read_text())
     targets = call_tools(bridge, [{"name": "review_targets", "arguments": {}}])["replies"][0]["targets"]
@@ -156,7 +219,10 @@ for line in sys.stdin:
             assert response == {"decision":"accept"}
             emit("turn/completed",threadId="worker",turn={"id":"work","status":"completed"})
             continue
-        if frame["id"] == "pick-part":
+        if frame["id"] == "draft":
+            assert response == {"answers": {"draft": {"answers": ["Published draft"]}}}
+            done("Checked the published draft.")
+        elif frame["id"] == "pick-part":
             assert response == {"answers": {"part": {"answers": ["Recovery"]}}}
             done("Checked recovery")
         elif "answers" in response:
@@ -274,6 +340,13 @@ for line in sys.stdin:
             result["data"].append({"name": "crowbar", "runtimeStatus": "connected",
                                    "tools": {name: {"name": name} for name in names},
                                    "resources": [], "resourceTemplates": []})
+        elif bridge:
+            listed = call_tools(bridge, [])["tools"]
+            assert sorted(listed) == ["task_message", "task_messages"]
+            if (home / "extra-discussion-tool").exists():
+                listed.append("read_thread")
+            result["data"].append({"name":"crowbar", "runtimeStatus":"connected", "tools":{n:{"name":n} for n in listed},
+                                   "resources":[], "resourceTemplates":[]})
         if (home / "changed-during-check").exists():
             emit("thread/settings/updated", threadSettings={"model":"other", "reasoningEffort":"high"})
         if (home / "helper-during-check").exists():
@@ -400,15 +473,17 @@ for line in sys.stdin:
         if review:
             assert params["model"] == "fixture" and params["config"]["model_reasoning_effort"] == "high"
             assert params["config"]["mcp_servers"]["example"]["enabled"] is False
-            if desktop:
-                assert "WAYLAND_DISPLAY" not in os.environ
-                bridge = params["config"]["mcp_servers"]["crowbar"]
-                assert bridge["env"]["CROWBAR_MCP_SESSION"]
-                assert bridge["args"] == ["mcp-bridge"]
-                assert bridge["default_tools_approval_mode"] == "approve"
-            else:
-                assert "crowbar" not in params["config"]["mcp_servers"]
             assert not any(key.startswith("mcp_servers.") for key in params["config"])
+            bridge = params["config"]["mcp_servers"].get("crowbar")
+            assert bridge or not desktop
+            if bridge:
+                assert bridge["args"] == ["mcp-bridge"] and bridge["env"]["CROWBAR_MCP_SESSION"]
+                assert bridge["enabled"] is True
+                assert bridge["default_tools_approval_mode"] == "approve"
+                if desktop:
+                    assert "WAYLAND_DISPLAY" not in os.environ and "enabled_tools" not in bridge
+                else:
+                    assert bridge["enabled_tools"] == ["task_message", "task_messages"]
             assert params["sandbox"] == "read-only" and params["approvalPolicy"] == "never"
             with (home / "review-sessions").open("a") as output:
                 print(method, file=output)
@@ -541,6 +616,12 @@ for line in sys.stdin:
         emit("unknown/future", secret="never-persist")
         if desktop:
             done(json.dumps(call_tools(bridge, json.loads((home / "desktop-calls").read_text()))))
+        elif text == "Discuss the draft":
+            discuss_draft()
+        elif review and bridge and text.startswith("Check the draft."):
+            ask_parent()
+        elif review and bridge and text.startswith("Count the examples."):
+            count_examples()
         elif text == "Use the review tools":
             done(json.dumps(call_tools(bridge, json.loads((home / "tool-calls").read_text()))))
         elif forks and not review and Path(__file__).with_name("visual_turn.py").is_file():

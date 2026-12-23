@@ -328,6 +328,7 @@ mod tests {
             cwd: "/work".into(),
             model: "sonnet".into(),
             effort: "high".into(),
+            collaborate: false,
         };
         Review::new(
             session,

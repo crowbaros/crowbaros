@@ -24,6 +24,10 @@ fn request_hash(request: &ReviewGroup) -> String {
     }
     if let Some(research) = request.research() {
         hash.update(b"research");
+        if research.collaborate {
+            hash.update(b"collaboration");
+            hash.update([u8::from(research.inherit)]);
+        }
         let context = research.context.as_deref().unwrap_or_default();
         hash.update((context.len() as u64).to_le_bytes());
         hash.update(context);
@@ -121,6 +125,7 @@ fn review_result(row: &rusqlite::Row<'_>, offset: u32) -> rusqlite::Result<Revie
         });
     task.activity = None;
     task.recovery = None;
+    task.discussion = None;
     task.excerpt = None;
     task.at = None;
     task.seq = None;
@@ -301,6 +306,12 @@ impl Store {
                 params![thread, identity, task],
                 |row| row.get(0),
             ),
+            TaskEvidence::Discussion(group) => self.conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM task_groups g JOIN task_discussions d ON d.group_id=g.id
+                 WHERE g.parent_thread=?1 AND g.folder_id=?2 AND g.id=?3 AND g.kind='research')",
+                params![thread, identity, group],
+                |row| row.get(0),
+            ),
         }
         .map_err(|e| format!("could not check the task folder: {e}"))
     }
@@ -461,14 +472,15 @@ impl Store {
             .query_row(
                 &format!(
                     "{REVIEW_THREADS} SELECT instance,model,effort,cwd,access,
-                      (SELECT review_tools FROM threads WHERE id=?1) FROM reviews WHERE child_thread=?1
-                      UNION ALL SELECT instance,model,effort,cwd,access,NULL FROM thread_sides WHERE child=?1"
+                      (SELECT review_tools FROM threads WHERE id=?1),discussion_profile FROM reviews WHERE child_thread=?1
+                      UNION ALL SELECT instance,model,effort,cwd,access,NULL,0 FROM thread_sides WHERE child=?1"
                 ),
                 [thread],
                 |row| {
                     Ok((
                         row.get::<_, String>(0)?,
                         ReviewSession {
+                            collaborate: row.get(6)?,
                             tools: None,
                             model: row.get(1)?,
                             effort: row.get(2)?,
@@ -507,6 +519,7 @@ impl Store {
              JOIN tasks t ON t.child_thread=c.id AND t.child_turn=(SELECT max(child_turn) FROM tasks WHERE child_thread=c.id)
              JOIN task_groups g ON g.id=t.group_id
              WHERE c.id=?1 AND g.parent_thread=?2 AND t.ended_at IS NOT NULL AND g.kind<>'desktop'
+               AND EXISTS(SELECT 1 FROM task_discussions d WHERE d.group_id=g.id)=?10
                AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=c.id)
                AND c.archived=0 AND c.waits_stopped=0 AND c.needs_history=0 AND c.needs_handoff=0
                AND (g.folder_id IS NULL OR g.folder_id=?9)
@@ -518,7 +531,7 @@ impl Store {
                AND NOT EXISTS (SELECT 1 FROM queued WHERE thread_id=c.id AND state IN ('queued','steering','confirming'))
                AND NOT EXISTS (SELECT 1 FROM requests WHERE thread_id=c.id AND state='waiting')
                AND NOT EXISTS (SELECT 1 FROM subagents WHERE thread_id=c.id AND state='working')",
-            params![child,request.thread,folder.cwd,choice.instance,continuation_key,choice.model,choice.effort,REVIEW_ACCESS.id(),folder.identity],
+            params![child,request.thread,folder.cwd,choice.instance,continuation_key,choice.model,choice.effort,REVIEW_ACCESS.id(),folder.identity,request.collaborating()],
             |row| row.get(0)
         ).optional().map_err(|e| format!("could not check the child's session: {e}"))
     }
@@ -563,6 +576,11 @@ impl Store {
                     ],
                 )
                 .map_err(|e| format!("could not save the review group: {e}"))?;
+            if request.collaborating() {
+                self.conn
+                    .execute("INSERT INTO task_discussions (group_id) VALUES (?1)", [&group])
+                    .map_err(|e| format!("could not start the task discussion: {e}"))?;
+            }
             let mode = REVIEW_ACCESS.id();
             for (index, (choice, plan)) in request.assignments.iter().zip(plans).enumerate() {
                 let id = format!("task-{}", sys::random_hex(12));

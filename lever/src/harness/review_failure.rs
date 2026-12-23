@@ -14,6 +14,8 @@ pub(crate) const HOOKS: &str =
     "The harness could not confirm that hooks are off. Choose an instance without required hooks.";
 pub(crate) const SERVERS: &str =
     "The harness could not confirm that tool servers are off. Check the instance configuration.";
+pub(crate) const DISCUSSION: &str =
+    "The harness could not verify the task message tools. Check the instance’s tool servers.";
 pub(crate) const DESKTOP: &str =
     "The harness could not verify the desktop tools for this task. Check the instance’s tool servers.";
 pub(crate) const WORKSPACE: &str = "The desktop task lost its workspace or access. No message was sent.";
@@ -30,6 +32,7 @@ pub(crate) fn explanation(error: Option<&str>, checked_folder: bool) -> &'static
         Some(START) => START,
         Some(HOOKS) => HOOKS,
         Some(SERVERS) => SERVERS,
+        Some(DISCUSSION) => DISCUSSION,
         Some(DESKTOP) => DESKTOP,
         Some(WORKSPACE) => WORKSPACE,
         Some("The harness exited unexpectedly.") => {
@@ -61,7 +64,7 @@ mod tests {
     #[test]
     fn a_reason_is_always_ours_and_an_unknown_cause_says_so() {
         for reason in [
-            TOOLS, ACCESS, MODEL, SANDBOX, START, SETTINGS, HOOKS, SERVERS, DESKTOP, WORKSPACE, CHANGED,
+            TOOLS, ACCESS, MODEL, SANDBOX, START, SETTINGS, HOOKS, SERVERS, DISCUSSION, DESKTOP, WORKSPACE, CHANGED,
         ] {
             assert_eq!(explanation(Some(reason), true), reason);
         }

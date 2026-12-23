@@ -4,7 +4,7 @@
 
 use crate::connection::{Connection, Happening, Typing, plain};
 use crate::ended::Ended;
-use crate::render::{mode_name, refused, task_line, task_origin};
+use crate::render::{discussion_lines, mode_name, refused, task_line, task_origin};
 use crowbar_protocol::lever::{
     CancelCapabilityRequest, CapabilityAvailability, CapabilityBackend, CapabilityResolvedTarget, CapabilityTarget,
     ClientRequest, ErrorCode, Event, GenerateImageRequest, HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind,
@@ -991,6 +991,9 @@ pub(crate) fn tasks(lever: &mut Connection, thread: &str) -> Result<Ended> {
                     };
                     println!("    crowbar-agent recover {} {flag} {}", plain(thread), plain(&task.id));
                 }
+            }
+            for line in discussion_lines(thread, first, None, tasks.iter()) {
+                println!("  {line}");
             }
             let remaining = RecoveryAction::ResumeRemaining {};
             if tasks.iter().filter(|t| remaining.selects(t)).count() > 1 && remaining.request(thread, tasks).is_some() {

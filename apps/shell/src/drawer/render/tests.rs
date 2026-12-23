@@ -14,6 +14,7 @@ use crowbar_actions::time_format::TimeFormat;
 mod asks;
 mod attachments;
 mod changes;
+mod discussion;
 mod forks;
 mod generated_image;
 mod placement;

@@ -1,5 +1,6 @@
 mod catalogs;
 mod desktop;
+mod discussion;
 mod forks;
 mod generated_images;
 mod launches;

@@ -4,6 +4,7 @@
 mod actions;
 mod caller;
 mod desktop;
+mod discussion;
 mod harnesses;
 mod images;
 mod launch;
@@ -47,6 +48,7 @@ struct ConfirmedAction {
 }
 
 pub(super) struct McpTools {
+    discussions: HashMap<u64, Box<super::decode::DiscussionCall>>,
     waiting_lists: HashMap<u64, String>,
     image_checks: HashMap<u64, images::ImageCheck>,
     lookups: HashMap<u64, harnesses::Lookup>,
@@ -72,6 +74,7 @@ impl McpTools {
     pub(super) fn new(tool_socket: PathBuf) -> Self {
         let self_exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("/usr/local/bin/crowbar-lever"));
         Self {
+            discussions: HashMap::new(),
             self_exe,
             tool_socket,
             waiting_lists: HashMap::new(),
@@ -89,6 +92,7 @@ impl McpTools {
     }
 
     pub(super) fn disconnect(&mut self, peer: u64) -> Option<crate::wayland::AllowanceCheck> {
+        self.discussions.remove(&peer);
         self.waiting_lists.remove(&peer);
         self.image_checks.remove(&peer);
         self.lookups.remove(&peer);
@@ -226,6 +230,25 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 }
 
 impl Service {
+    fn restricted_bridge(&self, thread: &str) -> bool {
+        self.review_slot(thread).is_some() || !matches!(self.recorded().read_only_thread(thread), Ok(None))
+    }
+
+    fn discussion_bridge(&self, thread: &str) -> bool {
+        self.review_slot(thread).is_some_and(|(id, session, stale)| {
+            session.collaborate
+                && !stale
+                && self
+                    .instance_config(id)
+                    .is_some_and(|instance| instance.enabled && crate::factory::can_collaborate(instance.kind))
+        })
+    }
+
+    fn collaborator(&self, thread: &str) -> bool {
+        self.discussion_bridge(thread)
+            && matches!(self.recorded().read_only_thread(thread), Ok(Some((source, _))) if !source.independent && source.task.is_some())
+    }
+
     pub(super) fn offers_main_tools(&self, thread: &str) -> bool {
         self.review_parent_slot(thread)
             .and_then(|instance| self.instance_config(instance))
@@ -244,9 +267,22 @@ impl Service {
             return error_outcome(ErrorCode::Unauthorized, "MCP bridge authentication failed.");
         };
         if let HarnessKey::Thread(thread) = &owner
-            && self.review_slot(thread).is_some()
+            && self.desktop_slot(thread).is_some()
         {
             return self.desktop_tool_list(thread);
+        }
+        if let HarnessKey::Thread(thread) = &owner
+            && self.restricted_bridge(thread)
+        {
+            let tools = if self.discussion_bridge(thread) {
+                mcp::discussion_tool_definitions()
+            } else {
+                Vec::new()
+            };
+            return RequestOutcome {
+                reply: Some(WireReply::McpTools { tools, complete: true }.into()),
+                ..Default::default()
+            };
         }
         if let HarnessKey::Thread(thread) = &owner
             && (self
@@ -283,6 +319,7 @@ impl Service {
         if let HarnessKey::Thread(thread) = owner {
             if self.offers_main_tools(&thread) {
                 tools.extend(mcp::review_tool_definitions());
+                tools.extend(mcp::discussion_tool_definitions());
                 tools.push(mcp::launch_tool_definition());
                 tools.extend(mcp::thread_action_definitions());
                 tools.push(mcp::update_project_tool());
@@ -393,12 +430,25 @@ impl Service {
         let Some(HarnessKey::Thread(owner_tid)) = self.mcp.authenticate(auth) else {
             return mcp_error("MCP bridge authentication failed.");
         };
-        let desktop = self.review_slot(&owner_tid).is_some();
+        let desktop = self.desktop_slot(&owner_tid).is_some();
         if desktop && let Err(message) = self.check_desktop_call(&owner_tid, &call) {
             return mcp_error(message);
         }
         if tool.is_empty() {
             return mcp_error("Missing tool name.");
+        }
+
+        if mcp::DISCUSSION_TOOLS.contains(&tool) {
+            return self.start_discussion(peer_id, &owner_tid, &call);
+        }
+        if !desktop && self.restricted_bridge(&owner_tid) {
+            return mcp_error(match tool {
+                mcp::TOOL_READ_THREAD | mcp::TOOL_LIST_THREADS | mcp::TOOL_WAIT_THREAD => {
+                    crate::thread_read::UNAVAILABLE
+                }
+                mcp::TOOL_GENERATE_IMAGE => images::RESTRICTED,
+                _ => "This tool is unavailable to a read-only assignment.",
+            });
         }
 
         if tool == mcp::TOOL_REQUEST_SECRET {

@@ -594,7 +594,6 @@ use crate::fulcrum;
 use crate::harness::{Harness, HarnessFactory};
 use crate::keyring::Keyring;
 use crate::log::{Event, Log};
-use crate::mcp::McpServerSpec;
 use crate::probe::InstanceProber;
 use crate::settings::SettingsManager;
 use crate::store::Store;
@@ -857,12 +856,6 @@ impl Service {
     /// The `seq` the next event Lever sends carries.
     pub fn next_event_seq(&self) -> u64 {
         self.peers.next_event_seq()
-    }
-
-    /// The tool servers Lever hands a thread's harness.
-    fn mcp_servers_for_thread(&mut self, thread_id: &str) -> Vec<McpServerSpec> {
-        let perms = self.actions.permission_specs();
-        self.mcp.servers_for_thread(thread_id, perms)
     }
 
     /// Whether Lever has seen this instance offer a provider's Models.

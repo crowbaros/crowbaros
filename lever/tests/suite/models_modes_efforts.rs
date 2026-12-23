@@ -934,6 +934,8 @@ fn lever_adds_ask_first_for_its_own_harness_and_leaves_the_persons_opencode_file
         "crowbar_list_threads",
         "crowbar_review_targets",
         "crowbar_task_result",
+        "crowbar_task_message",
+        "crowbar_task_messages",
     ] {
         expected[tool] = json!({ "*": "allow" });
     }

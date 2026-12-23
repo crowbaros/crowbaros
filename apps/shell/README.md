@@ -1279,7 +1279,14 @@ exercise the choices and verify which prompts reach the harness.
   wide or more) or full-width on narrow screens. **Back** (`review-back`)
   or Escape returns to the parent. When you open a review by keyboard,
   focus returns to its row if still visible. A refusal or deleted child
-  has no thread to open. A partial review group notes
+  has no thread to open.
+  A [collaborating group](../../lever/README.md#task-messages) shows
+  messages below its rows. **Question for parent** and the parent's answer
+  belong to that discussion. Only **Waiting for you** calls for a decision.
+  Press Ctrl+Shift+L to visit the waiting child, choose the request if
+  several are waiting and use Alt+Left to return to the parent.
+  [Check the keyboard route](../../lab/void/README.md#review-task-messages).
+  A partial review group notes
   how many results are available and links straight to a single available result. **Waiting for
   you** above the parent conversation opens the asking child, even if the review is on an
   earlier page. Lever brings results back automatically when the parent is free; if the parent

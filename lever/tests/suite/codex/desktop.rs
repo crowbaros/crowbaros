@@ -149,7 +149,9 @@ fn a_desktop_child_has_only_its_own_bridge_and_cannot_borrow_the_parent_or_a_sha
             {"name":"click","arguments":{"id":"0x2","x":1,"y":2}},
             {"name":"apps_start","arguments":{"id":"sample.desktop","for":"person"}},
             {"name":"wait","arguments":{"on":"file_changed","path":"example"}},
-            {"name":"delegate","arguments":{}}
+            {"name":"delegate","arguments":{}},
+            {"name":"task_messages","arguments":{}},
+            {"name":"task_message","arguments":{"key":"a","to":"parent","text":"Hello"}}
         ]),
         false,
     );
@@ -183,16 +185,18 @@ fn a_desktop_child_has_only_its_own_bridge_and_cannot_borrow_the_parent_or_a_sha
     }
     let result: Value = serde_json::from_str(record["turns"][0]["answer"].as_str().unwrap()).unwrap();
     assert!(
-        result["tools"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|name| name != "delegate" && name != "run_as_root")
+        result["tools"].as_array().unwrap().iter().all(|name| ![
+            "delegate",
+            "run_as_root",
+            "task_message",
+            "task_messages"
+        ]
+        .contains(&name.as_str().unwrap()))
     );
     let replies = result["replies"].as_array().unwrap();
     assert_eq!(replies[0]["locked"], false, "{replies:?}");
     assert_eq!(replies[0]["windows"], json!([]));
-    assert_eq!(replies.len(), 10);
+    assert_eq!(replies.len(), 12);
     for reply in &replies[5..7] {
         assert!(
             reply["error"].as_str().unwrap().contains("outside the assignment"),

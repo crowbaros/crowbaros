@@ -84,10 +84,25 @@ impl MainCaller {
     }
 
     pub(in super::super) fn valid(&self, service: &Service, thread: &str) -> bool {
+        service.offers_main_tools(thread) && self.current(service, thread)
+    }
+
+    pub(super) fn discussion_valid(&self, service: &Service, thread: &str) -> bool {
+        matches!(self.proof, MainProof::Call { .. })
+            && (service.offers_main_tools(thread)
+                || service.collaborator(thread)
+                    && !self.token.is_empty()
+                    && service
+                        .thread_harness(thread)
+                        .is_some_and(|h| h.review_calls_ready() == std::task::Poll::Ready(true)))
+            && self.current(service, thread)
+    }
+
+    fn current(&self, service: &Service, thread: &str) -> bool {
         let Some(HarnessKey::Thread(owner)) = service.mcp.authenticate(&self.auth) else {
             return false;
         };
-        if owner != thread || !service.offers_main_tools(thread) {
+        if owner != thread {
             return false;
         }
         let Some(harness) = service.thread_harness(thread) else {
@@ -161,7 +176,12 @@ impl Service {
             auth: call.auth.into(),
             token: call.session.into(),
         });
-        if confirmed.is_some_and(|number| number != turn) || !caller.valid(self, thread) {
+        let valid = if crate::mcp::DISCUSSION_TOOLS.contains(&call.tool) {
+            confirmed.is_none() && caller.discussion_valid(self, thread)
+        } else {
+            caller.valid(self, thread)
+        };
+        if confirmed.is_some_and(|number| number != turn) || !valid {
             return None;
         }
         Some(caller)

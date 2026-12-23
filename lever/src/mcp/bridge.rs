@@ -177,7 +177,7 @@ fn dispatch(pending: &mut Vec<Pending>, path: &Path, auth: &str, session: &str, 
             id,
             Operation::Call {
                 timeout: call_timeout(tool),
-                wait: tool == TOOL_WAIT_THREAD,
+                wait: matches!(tool, TOOL_WAIT_THREAD | super::TOOL_TASK_MESSAGES),
                 image: tool == TOOL_GENERATE_IMAGE,
             },
             ClientRequest::McpCall {

@@ -46,6 +46,7 @@ fn only_an_attached_live_desktop_assignment_owns_a_workspace() {
     research.assignment = AssignmentKind::Research(Research {
         context: None,
         reuse_child: None,
+        ..Research::default()
     });
     assert!(!store.prior_review(&research).unwrap().unwrap().1);
     for change in [
@@ -86,6 +87,7 @@ fn a_store_takes_desktop_tasks_after_an_upgrade(from: u32) {
             request.assignment = AssignmentKind::Research(Research {
                 context: None,
                 reuse_child: None,
+                ..Research::default()
             });
         }
         launch(&store, &request, kind);

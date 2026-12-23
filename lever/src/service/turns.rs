@@ -2189,13 +2189,7 @@ impl Service {
                 self.continue_turn(thread_id, log)
             }
         } else {
-            let mcp_servers = if self.desktop_slot(thread_id).is_some() {
-                self.mcp.servers_for_thread(thread_id, Vec::new())
-            } else if self.review_slot(thread_id).is_some() {
-                Vec::new()
-            } else {
-                self.mcp_servers_for_thread(thread_id)
-            };
+            let mcp_servers = self.mcp_servers_for_thread(thread_id);
             let (turn, cwd, existing_session_id) = {
                 let Some(active) = self.turns.working_turn(thread_id) else {
                     return Vec::new();

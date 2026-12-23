@@ -27,6 +27,7 @@ requirements](../../base/README.md#what-the-host-needs). The build replaces
 | [Independent threads by project name](#review-a-project-launch) | `lab/void/desktop_check.py --only project-launch` | Six `drawer-launch-*.png` frames, destination choices, the new thread link and Back |
 | [Project preferences](#review-project-preferences) | `lab/void/desktop_check.py --only project-preferences` | 13 frames of the drawer and Lever Settings, choice sources, reset, refusal and retry |
 | [Stop a task group](#review-stopping-a-task-group) | `lab/void/desktop_check.py --only group-stop` | Seven `drawer-group-*.png` frames, sibling groups, a restart and an independent reviewer |
+| [Task messages](#review-task-messages) | `lab/void/desktop_check.py --only task-messages` | Four `drawer-messages-*.png` frames, a group discussion, a decision in the child and Back to the parent |
 | [Ask in Side](#review-side) | `lab/void/desktop_check.py --only side` | Ten `drawer-side-*.png` frames, quoted text, parent and Side, Stop, promotion, search and a refused start |
 | [Project organization](#review-project-organization) | `lab/void/desktop_check.py --only project-organization` | 12 `organize-*.png` frames, project menus, ordering, search, paging, restart and a request elsewhere |
 | [Project archives](#review-project-archives) | `lab/void/desktop_check.py --only project-archive` | Ten `archive-*.png` frames, Finish, Undo, Cancel, a request, a wait, a schedule and restore |
@@ -580,6 +581,22 @@ Check `desktop.log` for the ownership and locked input results. The
 [scripted Lever tests](../../lever/tests/suite/codex/desktop.rs) also
 exercise the person taking input, Stop, loss of the workspace and
 withdrawal of pending requests.
+
+### Review task messages
+
+Run `lab/void/desktop_check.py --only task-messages` on its own. The
+[scenario](scenarios/task_messages.py) uses a scripted Codex parent and two
+scripted Codex children in the disposable guest. It needs no account or
+live Model. It checks `crowbar-agent tasks PARENT` before and after the
+decision and opens the question with `crowbar-agent --resume CHILD`.
+Open `drawer-messages-*.png` in order.
+
+| Input | Frame | What to look for |
+| --- | --- | --- |
+| Ask the parent to discuss the draft | 01 | Draft’s question and the parent’s answer appear together. The direct message names Examples. The group reply names Examples and credits Draft. Only Draft shows **Waiting for you**. |
+| Ctrl+Shift+L | 02 | Draft asks which text it may quote. The parent has made no choice. |
+| Alt+1 | 03 | **Published draft** answers the request in Draft. Check that the answer is readable. |
+| Alt+Left | 04 | The parent opens again with the discussion, both completed tasks and no pending decision. |
 
 ### Review stopping a task group
 

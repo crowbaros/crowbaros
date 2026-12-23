@@ -73,7 +73,7 @@ pub(crate) type SpawnEnvResult = Result<(Vec<(String, String)>, Vec<&'static str
 
 /// Per-harness ACP dialect hooks, handed to the ACP adapter by whoever starts it.
 pub(crate) trait AcpDialect: Send + Sync {
-    fn review_read(&self, _update: &Value) -> bool {
+    fn review_tool(&self, _update: &Value, _name: &str) -> bool {
         false
     }
 

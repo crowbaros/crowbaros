@@ -1,6 +1,7 @@
 #!/usr/bin/python3
 import json
 import os
+import subprocess
 from pathlib import Path
 import sys
 import time
@@ -18,6 +19,40 @@ rules = [{"action": "*", "resource": "*", "effect": "deny"},
 def note(text):
     with (root / "calls").open("a") as f:
         print(text, file=f)
+
+
+def count_examples(server):
+    env = {v["name"]:v["value"] for v in server["env"]}
+    assert env["CROWBAR_MCP_SESSION"]
+    proc = subprocess.Popen([server["command"], *server["args"]], env={**os.environ, **env},
+                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+
+    def rpc(method, **params):
+        print(json.dumps({"jsonrpc":"2.0","id":1,"method":method,"params":params}), file=proc.stdin, flush=True)
+        return json.loads(proc.stdout.readline())["result"]
+
+    def call(name, **arguments):
+        tool = "crowbar_" + name
+        send(method="session/update", params={"sessionId": sid, "update": {
+            "sessionUpdate":"tool_call", "kind":"other", "name":tool, "title":tool,
+            "toolCallId":name, "status":"pending", "_meta":{"opencode/toolName":tool}}})
+        reply = rpc("tools/call", name=name, arguments=arguments, _meta={"ai.opencode/sessionID":sid})
+        assert not reply.get("isError"), reply
+        send(method="session/update", params={"sessionId":sid,"update":{
+            "sessionUpdate":"tool_call_update", "toolCallId":name, "status":"completed"}})
+        return json.loads(reply["content"][0]["text"])
+
+    try:
+        rpc("initialize")
+        assert sorted(t["name"] for t in rpc("tools/list")["tools"]) == ["task_message","task_messages"]
+        assert rpc("tools/call", name="read_thread", arguments={}, _meta={"ai.opencode/sessionID":sid})["isError"]
+        page = call("task_messages", wait_ms=10000)
+        direct, = page["messages"]
+        assert direct["text"] == "How many recovery examples are there?"
+        call("task_message", key="count", to="group", reply_to=direct["id"], text="Both examples are covered.")
+    finally:
+        proc.stdin.close()
+        proc.wait(timeout=3)
 
 
 def publish_pid(name):
@@ -96,7 +131,11 @@ if review:
     assert os.getcwd() == "/tmp"
     assert "OPENCODE_CONFIG_DIR" not in os.environ and "EXTRA" not in os.environ
     config = json.loads(os.environ["OPENCODE_CONFIG_CONTENT"])
-    assert config["permission"] == config["agent"][agent]["permission"] == {"*": "deny", "read": "allow"}
+    permissions = {"*":"deny", "read":"allow"}
+    if case == "discussion":
+        permissions.update({"crowbar_task_message":"allow", "crowbar_task_messages":"allow"})
+        rules = [{"action":name,"resource":"*","effect":value} for name,value in config["permission"].items()]
+    assert config["permission"] == config["agent"][agent]["permission"] == permissions
     assert "mcp" not in config and config["enabled_providers"] == ["opencode"]
 if sys.argv[1] == "api":
     assert review
@@ -128,7 +167,12 @@ for line in sys.stdin:
         result = {"configOptions": opts}
     elif method == "session/resume":
         assert review and params["sessionId"] == sid and params["cwd"] == os.getcwd()
-        assert not params.get("mcpServers") and not params.get("additionalDirectories")
+        assert not params.get("additionalDirectories")
+        if case == "discussion":
+            server, = params["mcpServers"]
+            assert server["name"] == "crowbar" and server["args"] == ["mcp-bridge"]
+        else:
+            assert not params.get("mcpServers")
         note("resume " + sid)
         send(method="session/update", params={"sessionId": sid, "update": {
             "sessionUpdate": "available_commands_update", "availableCommands": []}})
@@ -151,6 +195,12 @@ for line in sys.stdin:
         assert not params["prompt"][0]["text"].lstrip().startswith("/")
         note(json.dumps(params["prompt"]))
         prompt = req["id"]
+        if case == "discussion":
+            count_examples(server)
+            send(method="session/update", params={"sessionId":sid,"update":{
+                "sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Two recovery examples checked."}}})
+            send(id=prompt, result={"stopReason":"end_turn"})
+            continue
         read = {"sessionUpdate": "tool_call", "kind": "read", "name": "read", "title": "read",
                 "toolCallId": "file", "status": "pending"}
         if case == "nested":

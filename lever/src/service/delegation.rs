@@ -882,6 +882,13 @@ impl Service {
         let mut refusals = Vec::new();
         let mut missing_tools = Vec::new();
         for (index, choice) in request.assignments.iter().enumerate() {
+            if request.collaborating()
+                && !self
+                    .instance_config(&choice.instance)
+                    .is_some_and(|config| factory::can_collaborate(config.kind))
+            {
+                return Err(requester.unavailable("Choose a harness that supports task messages."));
+            }
             if matches!(request.assignment, AssignmentKind::Desktop)
                 && !self.desktop_eligible(&request.thread, parent, &choice.instance)
             {

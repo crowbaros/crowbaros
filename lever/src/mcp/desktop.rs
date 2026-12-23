@@ -162,6 +162,8 @@ mod tests {
             "request_secret",
             "start_recording",
             "stop_recording",
+            "task_message",
+            "task_messages",
             "unknown",
         ] {
             assert!(window(denied, &json!({"id":"0x1"})).is_err(), "{denied}");

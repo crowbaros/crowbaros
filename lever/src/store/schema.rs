@@ -6,7 +6,7 @@ use std::path::Path;
 
 /// The version of the schema this Lever writes. A database whose stored
 /// version is newer was written by a newer Lever and is not opened.
-pub(super) const SCHEMA_VERSION: u32 = 52;
+pub(super) const SCHEMA_VERSION: u32 = 53;
 
 fn stored_text(conn: &Connection) -> Option<String> {
     conn.query_row("SELECT value FROM meta WHERE key = 'schema_version'", [], |r| {
@@ -456,6 +456,29 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
          );
          CREATE INDEX IF NOT EXISTS task_groups_history ON task_groups(parent_thread, seq);
          CREATE INDEX IF NOT EXISTS held_task_groups ON task_groups(parent_thread, parent_turn, seq) WHERE delivery='held';
+         CREATE TABLE IF NOT EXISTS task_discussions (
+             group_id TEXT PRIMARY KEY NOT NULL REFERENCES task_groups(id) ON DELETE CASCADE,
+             revision INTEGER NOT NULL DEFAULT 0,
+             sent INTEGER NOT NULL DEFAULT 0,
+             limited INTEGER NOT NULL DEFAULT 0
+         );
+         CREATE TABLE IF NOT EXISTS task_messages (
+             group_id TEXT NOT NULL REFERENCES task_discussions(group_id) ON DELETE CASCADE,
+             number INTEGER NOT NULL,
+             caller_key TEXT NOT NULL,
+             depth INTEGER NOT NULL,
+             entry TEXT NOT NULL,
+             sender TEXT GENERATED ALWAYS AS (json_extract(entry,'$.sender.thread')) NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+             origin TEXT GENERATED ALWAYS AS (json_extract(entry,'$.origin.thread')) NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+             recipient TEXT GENERATED ALWAYS AS (json_extract(entry,'$.to')) REFERENCES threads(id) ON DELETE CASCADE,
+             reply_to INTEGER GENERATED ALWAYS AS (json_extract(entry,'$.reply_to')),
+             PRIMARY KEY(group_id,number),
+             FOREIGN KEY(group_id,reply_to) REFERENCES task_messages(group_id,number) ON DELETE CASCADE,
+             UNIQUE(group_id,sender,caller_key)
+         );
+         CREATE TRIGGER IF NOT EXISTS forget_task_message AFTER DELETE ON task_messages BEGIN
+             UPDATE task_discussions SET revision=revision+1 WHERE group_id=OLD.group_id;
+         END;
          CREATE TABLE IF NOT EXISTS tasks (
              id TEXT PRIMARY KEY NOT NULL,
              group_id TEXT NOT NULL REFERENCES task_groups(id) ON DELETE CASCADE,
@@ -526,6 +549,12 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
             .execute_batch("ALTER TABLE task_groups RENAME COLUMN kind TO previous_kind;")
             .map_err(|e| format!("could not prepare the assignment kinds: {e}"))?;
     }
+    ensure_column(
+        &migration,
+        "promotions",
+        "discussion_profile",
+        "INTEGER NOT NULL DEFAULT 0",
+    )?;
     ensure_column(
         &migration,
         "task_groups",

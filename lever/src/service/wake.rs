@@ -108,6 +108,7 @@ impl Service {
             self.next_project_check(),
             self.next_copy_deadline(),
             self.next_thread_action(),
+            self.next_discussion_wait(),
             self.next_authorized_prompt(),
             self.next_steer_check(),
             self.next_catalog_search(),
@@ -365,6 +366,10 @@ impl Service {
                 ProjectCheck::Result {
                     caller, thread, page, ..
                 } => self.checked_task_result(&caller, &thread, &page, result.folder()),
+                ProjectCheck::Discussion { call, folders } => {
+                    let Some(peer) = peer_id else { continue };
+                    self.checked_discussion(peer, call, &folders, &result)
+                }
                 ProjectCheck::Parent {
                     thread, turn, session, ..
                 } => {
@@ -525,6 +530,7 @@ impl Service {
         self.cancel_expired_desktop_work();
         effects.extend(self.process_waits());
         self.finish_thread_waits(&mut effects.replies);
+        self.finish_discussions(&mut effects);
         self.cancel_expired_desktop_work();
         effects.broadcasts.extend(self.take_deferred_broadcasts());
         effects.broadcasts.extend(self.activity_changed());

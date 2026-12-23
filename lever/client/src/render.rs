@@ -7,8 +7,8 @@ use crate::connection::plain;
 use crate::links::AnswerLinks;
 use crowbar_protocol::lever::{
     ActWire, ErrorCode, Event, NoteWire, PendingMoveWire, QueuedState, QueuedWire, RecoveryState, Reply, RequestState,
-    RequestWire, SubagentEventWire, SubagentState, SubagentWire, TaskParent, TaskState, TaskSummary, ThreadMoveWire,
-    TurnDelegate, TurnOrigin, TurnWire, canonical_mode_name, steer_offset,
+    RequestWire, SubagentEventWire, SubagentState, SubagentWire, TaskDiscussion, TaskParent, TaskState, TaskSummary,
+    ThreadMoveWire, TurnDelegate, TurnOrigin, TurnWire, canonical_mode_name, steer_offset,
 };
 use std::collections::HashMap;
 use std::io::{IsTerminal, Result, Write, stderr};
@@ -244,6 +244,29 @@ fn task_update(task: &TaskSummary) -> String {
     )
 }
 
+pub(crate) fn discussion_lines<'a>(
+    parent: &str,
+    task: &TaskSummary,
+    previous: Option<&TaskSummary>,
+    tasks: impl Iterator<Item = &'a TaskSummary> + Clone,
+) -> Vec<String> {
+    let Some(discussion) = task.discussion.as_deref() else {
+        return Vec::new();
+    };
+    let before = previous.and_then(|t| t.discussion.as_deref());
+    let after = before.and_then(|d| d.messages.last()).map_or(0, |m| m.id);
+    let mut lines = Vec::new();
+    for message in discussion.messages.iter().filter(|m| m.id > after) {
+        let title = message.heading(parent, tasks.clone());
+        let text = plain(&message.text).replace('\n', "\n    ");
+        lines.push(format!("{}\n    {text}", plain(&title)));
+    }
+    if discussion.limited && !before.is_some_and(|d| d.limited) {
+        lines.push(TaskDiscussion::LIMIT_NOTICE.into());
+    }
+    lines
+}
+
 #[derive(Default)]
 pub(crate) struct ThreadActivity {
     tasks: HashMap<String, TaskSummary>,
@@ -269,19 +292,39 @@ impl ThreadActivity {
         }
     }
 
-    pub(crate) fn show_task(&mut self, answer: &mut Answer, task: &TaskSummary) -> Result<()> {
-        if let Some(old) = self.tasks.get(&task.id)
-            && !task.supersedes(old)
-        {
-            return Ok(());
+    fn show_task(&mut self, answer: &mut Answer, parent: &str, task: &TaskSummary) -> Result<()> {
+        self.show_tasks(answer, parent, std::slice::from_ref(task))
+    }
+
+    pub(crate) fn show_tasks(&mut self, answer: &mut Answer, parent: &str, tasks: &[TaskSummary]) -> Result<()> {
+        for task in tasks {
+            if let Some(old) = self.tasks.get(&task.id)
+                && !task.supersedes(old)
+            {
+                continue;
+            }
+            let print = self.should_print_task(task);
+            let previous = self.tasks.insert(task.id.clone(), task.clone());
+            let messages = discussion_lines(
+                parent,
+                task,
+                previous.as_ref(),
+                tasks
+                    .iter()
+                    .chain(self.tasks.values())
+                    .filter(|t| t.group == task.group),
+            );
+            if !print && messages.is_empty() {
+                continue;
+            }
+            answer.make_way()?;
+            if print {
+                eprintln!("{}", task_update(task));
+            }
+            for line in messages {
+                eprintln!("[message] {} · {line}", plain(&task.group));
+            }
         }
-        let print = self.should_print_task(task);
-        self.tasks.insert(task.id.clone(), task.clone());
-        if !print {
-            return Ok(());
-        }
-        answer.make_way()?;
-        eprintln!("{}", task_update(task));
         Ok(())
     }
 
@@ -348,8 +391,8 @@ impl ThreadActivity {
     /// Returns `Ok(true)` if the event was handled here.
     pub(crate) fn handle_shared_event(&mut self, answer: &mut Answer, event: &Event) -> Result<bool> {
         match event {
-            Event::Task { task, .. } => {
-                self.show_task(answer, task)?;
+            Event::Task { thread, task, .. } => {
+                self.show_task(answer, thread, task)?;
                 Ok(true)
             }
             Event::Subagent { thread, subagent, .. } => {
@@ -978,7 +1021,7 @@ mod tests {
             "recovery":{"state":"suppressed","revision":4}
         }))
         .unwrap();
-        activity.show_task(&mut answer, &task).unwrap();
+        activity.show_task(&mut answer, "parent", &task).unwrap();
         let original = task.clone();
         let line = task_update(&task);
         assert!(
@@ -989,7 +1032,7 @@ mod tests {
         task.progress_turn = None;
         task.activity = None;
         assert!(activity.should_print_task(&task));
-        activity.show_task(&mut answer, &task).unwrap();
+        activity.show_task(&mut answer, "parent", &task).unwrap();
         assert!(!activity.should_print_task(&original));
         let deleted = task_update(&task);
         assert!(
@@ -1002,11 +1045,56 @@ mod tests {
     }
 
     #[test]
+    fn messages_after_a_finished_task_are_shown_once_and_cannot_print_terminal_controls() {
+        use super::{Answer, TaskDiscussion, TaskSummary, ThreadActivity, discussion_lines};
+        use serde_json::json;
+        let original: TaskSummary = serde_json::from_value(json!({
+            "id":"draft","group":"work","turn":1,"position":0,"state":"done","kind":"research",
+            "purpose":"Draft","instance":"work","model":"example","started":1,"ended":5,
+            "child":{"thread":"child","turn":1},
+            "discussion":{"revision":1,"limited":false,"messages":[
+                {"id":1,"sender":{"thread":"child","turn":1},"origin":{"thread":"child","turn":1},
+                 "to":"parent","kind":"question","text":"Which part?"}
+            ]}
+        }))
+        .unwrap();
+        let mut later = original.clone();
+        let discussion = later.discussion.as_mut().unwrap();
+        discussion.revision = 3;
+        discussion.limited = true;
+        discussion.messages.push(
+            serde_json::from_value(json!({
+                "id":2,"sender":{"thread":"other","turn":1},"origin":{"thread":"child","turn":1},
+                "kind":"message","text":"Ready.\n[task] \u{1b}[2J"
+            }))
+            .unwrap(),
+        );
+        let lines = |before| discussion_lines("parent", &later, before, [&later].into_iter());
+        let shown = lines(Some(&original));
+        assert_eq!(
+            shown,
+            [
+                "Group · other · Relayed from Draft\n    Ready.\n    [task] ␛[2J",
+                TaskDiscussion::LIMIT_NOTICE
+            ]
+        );
+        assert!(lines(Some(&later)).is_empty());
+        assert_eq!(lines(None).len(), 3);
+        let mut activity = ThreadActivity::default();
+        let mut answer = Answer::new();
+        for task in [&original, &later, &original] {
+            activity.show_task(&mut answer, "parent", task).unwrap();
+        }
+        assert_eq!(activity.tasks["draft"], later);
+    }
+
+    #[test]
     fn show_task_skips_reprinting_when_only_activity_changes() {
         use super::{Answer, TaskState, TaskSummary, ThreadActivity};
         let mut activity = ThreadActivity::default();
         let mut answer = Answer::new();
         let base = TaskSummary {
+            discussion: None,
             tools: Some(crowbar_protocol::lever::ReviewTools::Commands),
             recovery: None,
             waiting: false,
@@ -1039,7 +1127,7 @@ mod tests {
             seq: None,
         };
         assert!(super::task_line(&base, None).contains("Read-only commands"));
-        assert!(activity.show_task(&mut answer, &base).is_ok());
+        assert!(activity.show_task(&mut answer, "parent", &base).is_ok());
         assert_eq!(
             activity.tasks.get("t-1").and_then(|t| t.activity.as_deref()),
             Some("Reading files")
@@ -1049,7 +1137,7 @@ mod tests {
         updated.activity = Some("Running tests".into());
         assert!(updated.supersedes(&base));
         assert!(!activity.should_print_task(&updated));
-        assert!(activity.show_task(&mut answer, &updated).is_ok());
+        assert!(activity.show_task(&mut answer, "parent", &updated).is_ok());
         assert_eq!(
             activity.tasks.get("t-1").and_then(|t| t.activity.as_deref()),
             Some("Running tests")
@@ -1059,10 +1147,10 @@ mod tests {
         waiting.waiting = true;
         assert!(activity.should_print_task(&waiting));
         assert!(super::task_line(&waiting, None).contains("Waiting for you"));
-        activity.show_task(&mut answer, &waiting).unwrap();
+        activity.show_task(&mut answer, "parent", &waiting).unwrap();
         assert!(activity.should_print_task(&updated));
         assert!(!super::task_line(&updated, None).contains("Waiting for you"));
-        activity.show_task(&mut answer, &updated).unwrap();
+        activity.show_task(&mut answer, "parent", &updated).unwrap();
 
         let mut finished = updated.clone();
         finished.state = TaskState::Done;

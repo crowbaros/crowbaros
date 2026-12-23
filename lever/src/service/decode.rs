@@ -59,6 +59,17 @@ pub(super) struct MainCaller {
     pub(super) session: String,
 }
 
+pub(super) struct DiscussionCall {
+    pub(super) caller: Box<MainCaller>,
+    pub(super) scope: crate::store::DiscussionScope,
+    pub(super) action: DiscussionAction,
+}
+
+pub(super) enum DiscussionAction {
+    Post(crate::store::NewTaskMessage),
+    Read { after: u64, until: std::time::Instant },
+}
+
 /// A message for a thread, or one that begins a thread, that passed the
 /// checks Lever makes of a `send` request.
 #[derive(Clone)]
@@ -461,7 +472,8 @@ pub(super) fn validate_review(review: &crate::store::ReviewGroup) -> Result<(), 
         ));
     }
     if let Some(research) = review.research() {
-        if review.assignments.len() != 1
+        if (review.assignments.len() != 1 && (!research.collaborate || research.reuse_child.is_some()))
+            || (research.inherit && (!research.collaborate || research.context.is_some()))
             || research
                 .context
                 .as_ref()
@@ -469,7 +481,7 @@ pub(super) fn validate_review(review: &crate::store::ReviewGroup) -> Result<(), 
         {
             return Err(error_outcome(
                 ErrorCode::InvalidRequest,
-                "Give one research assignment. Keep its brief and any selected text within 64 KiB including formatting.",
+                "Give one research assignment or opt into collaboration for a group. Reuse one child at a time. Choose selected text or earlier turns for context.",
             ));
         }
         if research.reuse_child.as_deref().is_some_and(|child| !valid(child, 128)) {

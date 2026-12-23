@@ -1139,6 +1139,7 @@ fn review_harness() -> AcpHarness {
     harness.session_modes.review = Some(AcpReview::new(
         "t".into(),
         crate::harness::ReviewSession {
+            collaborate: false,
             tools: None,
             cwd: "/tmp".into(),
             model: "example".into(),
@@ -1163,7 +1164,7 @@ fn stop_treats_a_bound_probe_as_opening_until_the_review_prompt_is_dispatched() 
         effort_id: "effort",
         read_tool: "read",
     });
-    assert!(review.begin("t", 1, "/tmp", None));
+    assert!(review.begin("t", 1, "/tmp", None, Vec::new()));
     assert!(harness.bind_session("t", "s"));
     let opening = harness.opening_session();
     harness.session_modes.review.as_mut().unwrap().prompt_sent();

@@ -147,6 +147,7 @@ mod proofs {
             && !return_pending
             && matches!(state, TaskState::Interrupted);
         let task = TaskSummary {
+            discussion: None,
             tools: None,
             group_stopped,
             return_pending,

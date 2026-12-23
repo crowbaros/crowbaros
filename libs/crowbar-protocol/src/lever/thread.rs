@@ -119,6 +119,77 @@ pub struct TaskChild {
     pub turn: u64,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TaskMessageKind {
+    #[default]
+    Message,
+    Question,
+    Answer,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskMessage {
+    pub id: u64,
+    pub sender: TaskChild,
+    pub origin: TaskChild,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_to: Option<u64>,
+    pub kind: TaskMessageKind,
+    pub text: String,
+}
+
+impl TaskMessage {
+    pub fn heading<'a>(&self, parent: &str, tasks: impl Iterator<Item = &'a TaskSummary> + Clone) -> String {
+        let name = |id: &str| {
+            if id == parent {
+                return "Parent".to_owned();
+            }
+            let Some(task) = tasks.clone().find(|t| t.child.as_ref().is_some_and(|c| c.thread == id)) else {
+                return id.to_owned();
+            };
+            match task.purpose.as_deref() {
+                Some(label)
+                    if label != "Parent" && !tasks.clone().any(|t| t.id != task.id && t.purpose == task.purpose) =>
+                {
+                    label.to_owned()
+                }
+                _ => format!("{} {}", task.kind.label(), task.position + 1),
+            }
+        };
+        let from = name(&self.sender.thread);
+        match (self.kind, self.to.as_deref()) {
+            (TaskMessageKind::Question, _) => format!("Question for parent · {from}"),
+            (TaskMessageKind::Answer, Some(to)) => format!("Parent’s answer to {}", name(to)),
+            _ => {
+                let mut title = match self.to.as_deref() {
+                    Some(to) => format!("Direct · {from} to {}", name(to)),
+                    None => format!("Group · {from}"),
+                };
+                if self.origin != self.sender {
+                    title.push_str(" · Relayed from ");
+                    title.push_str(&name(&self.origin.thread));
+                }
+                title
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskDiscussion {
+    pub revision: u64,
+    pub messages: Vec<TaskMessage>,
+    pub limited: bool,
+}
+
+impl TaskDiscussion {
+    pub const LIMIT_NOTICE: &'static str =
+        "Too many messages or a reply loop. Lever stopped new messages in this group.";
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskRecovery {
     pub revision: u64,
@@ -162,6 +233,8 @@ impl RecoveryState {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskSummary {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discussion: Option<Box<TaskDiscussion>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tools: Option<super::harness::ReviewTools>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -284,6 +357,8 @@ impl TaskSummary {
     }
 
     pub fn supersedes(&self, previous: &Self) -> bool {
+        let messages = self.discussion.as_ref().map(|d| d.revision);
+        let prior_messages = previous.discussion.as_ref().map(|d| d.revision);
         let revision = self.recovery.map_or(0, |r| r.revision);
         let before = previous.recovery.map_or(0, |r| r.revision);
         let resumed = revision > before
@@ -301,6 +376,7 @@ impl TaskSummary {
                 .is_some_and(|(old, new)| old.thread == new.thread && old.turn < new.turn);
         self.id == previous.id
             && revision >= before
+            && messages >= prior_messages
             && self.group == previous.group
             && self.turn == previous.turn
             && self.position == previous.position
@@ -315,6 +391,7 @@ impl TaskSummary {
                 resumed
                     || self.state == previous.state
                         && (revision > before
+                            || messages > prior_messages
                             || self.group_stopped != previous.group_stopped
                             || self.return_pending != previous.return_pending
                             || previous.child.is_some()
@@ -1441,4 +1518,78 @@ pub struct TextSliceWire {
     pub offset: u64,
     pub bytes: u64,
     pub slice: String,
+}
+
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    fn member(outcome: u8, revision: u64, stopped: bool) -> TaskSummary {
+        let state = match outcome {
+            0 => TaskState::Starting,
+            1 => TaskState::Working,
+            2 => TaskState::Done,
+            3 => TaskState::Failed,
+            4 => TaskState::Stopped,
+            5 => TaskState::Interrupted,
+            6 => TaskState::Refused,
+            _ => TaskState::Other(String::new()),
+        };
+        TaskSummary {
+            discussion: Some(Box::new(TaskDiscussion {
+                revision,
+                ..TaskDiscussion::default()
+            })),
+            recovery: None,
+            tools: None,
+            waiting: false,
+            independent: false,
+            kind: TaskKind::Research,
+            id: String::new(),
+            group: String::new(),
+            group_stopped: stopped,
+            return_pending: false,
+            group_purpose: None,
+            purpose: None,
+            turn: 1,
+            position: 0,
+            ended: (!state.is_active()).then_some(2),
+            state,
+            instance: String::new(),
+            model: String::new(),
+            effort: None,
+            child: None,
+            started: 1,
+            error: None,
+            activity: None,
+            progress_turn: None,
+            prompt_may_have_been_sent: None,
+            excerpt: None,
+            at: None,
+            seq: None,
+        }
+    }
+
+    /// For the same task and outcome, an update advances the discussion or
+    /// sets Stop, never reversing either. Covers every pair of u64 revisions
+    /// and Stop flags, all task states and one unknown state. Message lists
+    /// and strings are empty and other metadata is fixed. Unwind 3 covers
+    /// comparisons of these empty collections. No assumptions or stubs.
+    #[kani::proof]
+    #[kani::unwind(3)]
+    fn discussion_updates_never_undo_stop_or_restore_an_older_record() {
+        let state = kani::any();
+        let before: u64 = kani::any();
+        let after: u64 = kani::any();
+        let stopped: bool = kani::any();
+        let stop: bool = kani::any();
+        let old = member(state, before, stopped);
+        let update = member(state, after, stop);
+        let expected = match (stopped, stop) {
+            (true, false) => false,
+            (false, true) => after >= before,
+            _ => after > before,
+        };
+        assert!(update.supersedes(&old) == expected);
+    }
 }

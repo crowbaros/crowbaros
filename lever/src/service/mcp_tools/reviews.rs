@@ -17,6 +17,13 @@ struct Discovery {
     desktop: bool,
 }
 
+#[derive(Serialize)]
+struct DiscoveryReply<'a> {
+    #[serde(flatten)]
+    choices: &'a WireReply,
+    collaborators: Vec<&'a str>,
+}
+
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Submission {
@@ -66,7 +73,7 @@ pub(in super::super) fn stale_review_caller() -> RequestOutcome {
     )
 }
 
-fn tool_json(value: &impl Serialize) -> ReplyFrame {
+pub(super) fn tool_json(value: &impl Serialize) -> ReplyFrame {
     match serde_json::to_string(value) {
         Ok(text) => mcp_result(true, text, None),
         Err(_) => mcp_result(false, "Could not encode the review reply.".into(), None),
@@ -113,7 +120,19 @@ impl Service {
             return outcome;
         }
         outcome.reply = Some(if capacity.is_some() {
-            tool_json(choices)
+            tool_json(&DiscoveryReply {
+                choices,
+                collaborators: targets
+                    .iter()
+                    .filter(|t| {
+                        t.status == ReviewStatus::Available
+                            && self
+                                .instance_config(&t.instance)
+                                .is_some_and(|config| crate::factory::can_collaborate(config.kind))
+                    })
+                    .map(|t| t.instance.as_str())
+                    .collect(),
+            })
         } else {
             mcp_result(false, "Could not check this thread’s task capacity.".into(), None)
         });
@@ -148,9 +167,15 @@ impl Service {
                         "Give desktop as an empty object for one fresh desktop task. Omit research.",
                     ));
                 }
-                if !args.is_object() || !args.get("research").is_none_or(super::super::decode::research_fields) {
+                if !args.is_object()
+                    || !args.get("research").is_none_or(|value| {
+                        super::super::decode::research_fields(value)
+                            && value.get("collaborate").is_none_or(Value::is_boolean)
+                            && value.get("inherit").is_none_or(Value::is_boolean)
+                    })
+                {
                     return Err(bad_request(
-                        "Use a research object with optional context and reuse_child, or omit it for independent reviews.",
+                        "Omit research for independent reviews. In research, use text for context and reuse_child and booleans for collaborate and inherit.",
                     ));
                 }
                 if !args
@@ -171,7 +196,7 @@ impl Service {
                         "Give a key and one to three assignments, each with an instance, Model, effort and brief.",
                     )
                 })?;
-                let request = ReviewGroup {
+                let mut request = ReviewGroup {
                     thread: thread.into(),
                     turn,
                     key,
@@ -186,6 +211,22 @@ impl Service {
                 };
                 super::super::decode::validate_review(&request)?;
                 self.admit_review(&request)?;
+                if !super::super::requests::task_scope(self.secret_files(), thread, call.arguments) {
+                    return Err(bad_request("Keep private input and shares out of assignments."));
+                }
+                if let crate::store::AssignmentKind::Research(research) = &mut request.assignment
+                    && research.inherit
+                {
+                    let history = self
+                        .recorded()
+                        .research_history(thread, turn)
+                        .map_err(|_| bad_request("Could not read the parent’s earlier turns."))?;
+                    if !super::super::requests::task_scope(self.secret_files(), thread, &history) {
+                        return Err(bad_request("Choose text without private input instead."));
+                    }
+                    research.history = Some(crate::format::escape_prompt_json(&history.to_string()));
+                    super::super::decode::validate_review(&request)?;
+                }
                 ReviewTool::Give(request)
             }
             mcp::TOOL_TASK_RESULT => {

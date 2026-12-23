@@ -3771,7 +3771,7 @@ impl Service {
         }
     }
 
-    fn verified_review_session(
+    pub(super) fn verified_review_session(
         &self,
         child: &str,
         active: &WorkingTurn,
