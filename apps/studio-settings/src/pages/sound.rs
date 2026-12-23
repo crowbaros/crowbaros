@@ -75,6 +75,9 @@ fn endpoints(snapshot: &SoundSnapshot) -> impl Iterator<Item = (EndpointKind, &A
 pub(crate) struct SoundState {
     pub(crate) async_state: AsyncState<SoundSnapshot>,
     pub(crate) watcher_started: bool,
+    /// Whether the watcher reported a change while the page made one, so
+    /// which came last is not known.
+    overtaken: bool,
 }
 
 impl SoundState {
@@ -82,6 +85,7 @@ impl SoundState {
         Self {
             async_state: AsyncState::new(),
             watcher_started: false,
+            overtaken: false,
         }
     }
 
@@ -106,11 +110,13 @@ impl SoundState {
         if !self.async_state.is_in_flight() && self.async_state.error().is_none() {
             self.async_state.status.clear();
         }
+        self.overtaken |= self.async_state.is_in_flight();
         self.async_state.sync_value(snapshot);
         true
     }
 
     pub(crate) fn begin_mutation(&mut self) -> bool {
+        self.overtaken = false;
         self.async_state.begin_mutation("Updating audio…")
     }
 
@@ -300,8 +306,22 @@ impl SoundPage {
                 if this.page == PageId::Sound {
                     this.navigation.reveal = true;
                 }
+                if std::mem::take(&mut this.pages.sound.state.overtaken) {
+                    this.pages.sound.read_again(cx);
+                }
                 cx.notify();
             });
+        })
+        .detach();
+    }
+
+    fn read_again(&self, cx: &mut Context<Settings>) {
+        let backend = Arc::clone(&self.backend);
+        let task = cx.background_executor().spawn(async move { backend.fetch() });
+        cx.spawn(async move |this, cx| {
+            if let Ok(snapshot) = task.await {
+                let _ = this.update(cx, |this, cx| this.sync_sound(snapshot, cx));
+            }
         })
         .detach();
     }

@@ -22,6 +22,7 @@ struct Devices {
     changes: Mutex<Vec<Change>>,
     failure: Mutex<Option<ActionError>>,
     read_failure: Mutex<Option<ActionError>>,
+    late: Mutex<Option<SoundSnapshot>>,
 }
 
 impl Devices {
@@ -59,6 +60,9 @@ impl AudioBackend for Devices {
     }
 
     fn set(&self, args: &SoundSetArgs) -> Result<SoundSnapshot, ActionError> {
+        if let Some(late) = self.late.lock().unwrap().take() {
+            return Ok(late);
+        }
         sound::set_with(
             args,
             || self.fetch(),
@@ -110,6 +114,7 @@ fn open_with<'a>(
         changes: Mutex::default(),
         failure: Mutex::default(),
         read_failure: Mutex::new(read_failure),
+        late: Mutex::default(),
     });
     backends.audio = devices.clone();
     app.update(crate::bind_settings_keys);
@@ -302,6 +307,29 @@ fn a_failed_mute_can_be_retried_and_a_watch_update_does_not_discard_the_error(cx
             .is_none()
     );
     assert_eq!(devices.changes(), vec![Change::Mute(3, true), Change::Mute(3, true)]);
+}
+
+#[gpui::test]
+fn a_change_made_elsewhere_during_the_pages_own_is_not_lost_to_its_late_answer(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (devices, view, cx) = open(cx, &dir);
+    click_control(cx, Role::Switch, "Mute USB Mic");
+    let mut late = devices.fetch().unwrap();
+    late.inputs[0].muted = false;
+    devices.update(3, |ep| {
+        ep.muted = false;
+        ep.volume_percent = 70;
+    });
+    assert_ne!(late.inputs[0].volume_percent, 70);
+    *devices.late.lock().unwrap() = Some(late);
+    let changed = devices.fetch().unwrap();
+    cx.update(|window, cx| {
+        window.dispatch_keystroke(gpui::Keystroke::parse("space").unwrap(), cx);
+        view.update(cx, |settings, cx| settings.sync_sound(changed, cx));
+    });
+    cx.run_until_parked();
+    assert!(devices.late.lock().unwrap().is_none(), "the page made its change");
+    assert_eq!(volume(cx, "USB Mic"), 70.);
 }
 
 #[gpui::test]
