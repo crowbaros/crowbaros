@@ -20,7 +20,8 @@ use gpui::{Context, Div, Entity, FocusHandle, Subscription, Window, div, prelude
 use std::sync::Arc;
 use std::time::Instant;
 
-/// What the page says of the connection, which a status may speak of too.
+/// What the page says of the connection, which a status may speak of too. A
+/// scan is told apart from it.
 #[derive(PartialEq)]
 struct Outline<'a> {
     wired: bool,
@@ -30,7 +31,6 @@ struct Outline<'a> {
 #[derive(PartialEq)]
 struct Wifi<'a> {
     powered: bool,
-    scanning: bool,
     connected: Option<&'a str>,
     joining: Option<&'a str>,
 }
@@ -40,7 +40,6 @@ fn outline(net: &NetworkSnapshot) -> Outline<'_> {
     let wifi = match &net.wifi {
         WifiState::Available(st) => Some(Wifi {
             powered: st.powered,
-            scanning: st.scanning,
             connected: st.connected_ssid.as_deref(),
             joining: st.joining().map(|net| net.ssid.as_str()),
         }),
@@ -49,17 +48,37 @@ fn outline(net: &NetworkSnapshot) -> Outline<'_> {
     Outline { wired, wifi }
 }
 
+fn scanning(net: &NetworkSnapshot) -> bool {
+    matches!(&net.wifi, WifiState::Available(st) if st.scanning)
+}
+
 /// Why the page closed a passphrase form that nobody canceled.
 #[derive(Debug, PartialEq, Eq)]
 struct Closed {
+    prompt: WifiNetwork,
+    adapter: Option<String>,
     status: String,
     notice: &'static str,
+}
+
+impl Closed {
+    /// Whether this is still why the form could not be submitted.
+    fn holds(&self, now: &WifiState) -> bool {
+        why_closed(&self.prompt, self.adapter.as_deref(), now).as_ref() == Some(self)
+    }
 }
 
 /// Why a form for `prompt`, opened on `adapter`, can no longer be submitted,
 /// or none while it can.
 fn why_closed(prompt: &WifiNetwork, adapter: Option<&str>, now: &WifiState) -> Option<Closed> {
-    let because = |status: String, notice| Some(Closed { status, notice });
+    let because = |status: String, notice| {
+        Some(Closed {
+            prompt: prompt.clone(),
+            adapter: adapter.map(str::to_owned),
+            status,
+            notice,
+        })
+    };
     let ssid = &prompt.ssid;
     let station = match now {
         WifiState::Available(station) => station,
@@ -101,6 +120,8 @@ pub(crate) struct NetworkState {
     /// Why a form closed while the page read or changed Wi-Fi, to be said once
     /// that is over.
     closed: Option<Closed>,
+    /// Why a form closed, while the status says it.
+    told: Option<Closed>,
     /// Whether a reading the page did not ask for came while it read or made
     /// a change, or came late, so the page has to read again.
     overtaken: bool,
@@ -114,6 +135,7 @@ impl NetworkState {
             wifi_prompt: None,
             completed: None,
             closed: None,
+            told: None,
             overtaken: false,
             latest: Latest::default(),
         }
@@ -126,8 +148,9 @@ impl NetworkState {
 
     /// Takes a reading the page did not ask for. It leaves an open prompt, an
     /// error and a change under way as they are, and ends a status only when
-    /// what it said of the connection may no longer hold. A reading older than
-    /// what the page shows is dropped, and the page reads again.
+    /// what it said of the connection may no longer hold. Why a form closed
+    /// outlasts a scan. A reading older than what the page shows is dropped,
+    /// and the page reads again.
     pub(crate) fn apply_synced(&mut self, reading: Begun<NetworkSnapshot>) -> bool {
         let in_flight = self.async_state.is_in_flight();
         let newest = self.latest.take(reading.at);
@@ -140,8 +163,16 @@ impl NetworkState {
         if before == Some(&snapshot) {
             return false;
         }
-        if !in_flight && self.async_state.error().is_none() && before.map(outline) != Some(outline(&snapshot)) {
+        let stands = before.is_some_and(|before| {
+            outline(before) == outline(&snapshot)
+                && match &self.told {
+                    Some(why) => why.holds(&snapshot.wifi),
+                    None => scanning(before) == scanning(&snapshot),
+                }
+        });
+        if !in_flight && self.async_state.error().is_none() && !stands {
             self.async_state.status.clear();
+            self.told = None;
         }
         self.async_state.sync_value(snapshot);
         true
@@ -155,6 +186,7 @@ impl NetworkState {
         self.async_state.error = None;
         self.async_state.status.clear();
         self.completed = None;
+        self.told = None;
         true
     }
 
@@ -178,9 +210,10 @@ impl NetworkState {
     }
 
     fn say_closed(&mut self) {
-        if let Some(Closed { status, notice }) = self.closed.take() {
-            self.async_state.status = status;
-            self.completed = Some(notice);
+        if let Some(why) = self.closed.take() {
+            self.async_state.status.clone_from(&why.status);
+            self.completed = Some(why.notice);
+            self.told = Some(why);
         }
     }
 
@@ -190,7 +223,10 @@ impl NetworkState {
 
     pub(crate) fn begin_refresh(&mut self) -> bool {
         let begun = self.async_state.begin_refresh();
-        self.overtaken &= !begun;
+        if begun {
+            self.overtaken = false;
+            self.told = None;
+        }
         begun
     }
 
@@ -206,7 +242,10 @@ impl NetworkState {
 
     pub(crate) fn begin_mutation(&mut self, pending_status: impl Into<String>) -> bool {
         let begun = self.async_state.begin_mutation(pending_status);
-        self.overtaken &= !begun;
+        if begun {
+            self.overtaken = false;
+            self.told = None;
+        }
         begun
     }
 
@@ -839,6 +878,60 @@ mod tests {
             assert_eq!(state.footer_status(), "CoffeeShop is no longer available.");
             assert_eq!(state.compact_notice(), Some("Not in range"));
             assert_eq!(state.prompt_closed(Some("wlan0")), None);
+        }
+    }
+
+    #[test]
+    fn why_a_form_closed_outlasts_a_scan_but_not_the_reason_itself() {
+        type Change = fn(&mut WifiStation);
+        let coffee = || WifiNetwork {
+            ssid: "CoffeeShop".into(),
+            ..sample_network(false)
+        };
+        let gone = "CoffeeShop is no longer available.";
+        let ready = "Ethernet connected · Wi-Fi ready";
+        for (change, status) in [
+            ((|_| {}) as Change, gone),
+            (|st| st.networks[0].signal_dbm = None, gone),
+            (
+                |st| {
+                    st.networks.push(WifiNetwork {
+                        ssid: "CoffeeShop".into(),
+                        ..st.networks[0].clone()
+                    });
+                },
+                ready,
+            ),
+            (|st| st.networks[0].joining = true, "Connecting to StudioNet…"),
+            (|st| st.powered = false, "Ethernet connected · Wi-Fi off"),
+        ] {
+            let mut state = NetworkState::new();
+            let mut snapshot = sample_snapshot(false);
+            station(&mut snapshot).networks.push(coffee());
+            assert!(state.begin_refresh());
+            state.finish_refresh(now(snapshot.clone()));
+            assert!(state.open_prompt(coffee()));
+            station(&mut snapshot).scanning = true;
+            station(&mut snapshot).networks.pop();
+            assert!(state.apply_synced(now(snapshot.clone())));
+            let why = state.prompt_closed(Some("wlan0")).unwrap();
+            state.close_prompt(why);
+            assert_eq!(state.footer_status(), gone);
+
+            station(&mut snapshot).scanning = false;
+            change(station(&mut snapshot));
+            assert!(state.apply_synced(now(snapshot.clone())));
+            assert_eq!(state.footer_status(), status);
+            assert_eq!(state.compact_notice() == Some("Not in range"), status == gone);
+
+            assert!(state.begin_mutation("Scanning…"));
+            station(&mut snapshot).scanning = true;
+            state
+                .finish_mutation(Ok(snapshot.clone()), "Scanning…", "Scanning…", "")
+                .unwrap();
+            station(&mut snapshot).scanning = false;
+            assert!(state.apply_synced(now(snapshot)));
+            assert_ne!(state.footer_status(), "Scanning…");
         }
     }
 

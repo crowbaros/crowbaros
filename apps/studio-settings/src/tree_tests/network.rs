@@ -837,6 +837,19 @@ fn a_form_closed_by_a_change_elsewhere_says_why_and_keeps_nothing_typed(cx: &mut
 }
 
 #[gpui::test]
+fn why_a_form_closed_during_a_scan_stays_when_the_scan_ends(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, interfaces, cx) = open(cx, &dir, |_| {});
+    click_control(cx, Role::Button, "CoffeeShop");
+    click_control(cx, Role::Button, "Connect to CoffeeShop");
+    interfaces.change(cx, |station| station.scanning = true);
+    interfaces.change(cx, |station| drop(station.networks.remove(1)));
+    visible(cx, Role::Status, "CoffeeShop is no longer available.");
+    interfaces.change(cx, |station| station.scanning = false);
+    visible(cx, Role::Status, "CoffeeShop is no longer available.");
+}
+
+#[gpui::test]
 fn a_late_reading_is_not_shown_and_the_page_reads_again(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (view, interfaces, cx) = open(cx, &dir, saved_and_open);

@@ -800,7 +800,7 @@ signal strength or list order keeps the same network open. If the network
 disappears or its security changes, choose the network again.
 
 While Wi-Fi joins a network, the page says **Connecting to** and its name.
-Choosing **Connect** on that network waits for it.
+That network then offers **Disconnect**, which stops the join.
 
 A passphrase field closes, and what you typed is wiped, when the network can
 no longer be joined with it. The status says why. The network may have gone
