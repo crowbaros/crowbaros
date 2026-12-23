@@ -52,9 +52,11 @@ pub(super) fn prepare_run(
     if (matches!(caller, Caller::Person) || request.expected_revision.is_some())
         && request.expected_revision.as_ref() != Some(&revision)
     {
-        return Err(invalid(
-            "Check the current command and folder with list_projects and give its revision as expected_revision.",
-        ));
+        return Err(invalid(if matches!(caller, Caller::Person) {
+            "The project changed after this action was reviewed. Review its command and folder, then run it again."
+        } else {
+            "Check the current command and folder with list_projects and give its revision as expected_revision."
+        }));
     }
     let script = project.script(&request.script_id).map_err(project_error)?.clone();
     let source = project.root(&script).map_err(project_error)?.clone();

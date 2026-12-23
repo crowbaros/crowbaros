@@ -13,6 +13,8 @@ pub(crate) use dock_apps::{
     reconcile_dock, unpin_app,
 };
 
+pub(crate) use scripts::{ActionRun, Scripts, run_action, stop_action};
+
 use crowbar_actions::time_format::TimeFormat;
 use gpui::*;
 use std::{

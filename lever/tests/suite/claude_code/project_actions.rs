@@ -616,6 +616,11 @@ fn a_stale_revision_an_unknown_action_and_a_missing_control_group_start_nothing(
         run.as_object_mut().unwrap().extend(bad.as_object().unwrap().clone());
         let result = call(&mut peer, run);
         assert_eq!(result["reply"], "error", "{result}");
+        if bad["expected_revision"] == "old" {
+            let message = result["message"].as_str().unwrap();
+            assert!(message.contains("Review its command and folder"), "{message}");
+            assert!(!message.contains("list_projects"), "{message}");
+        }
     }
     fs::remove_file(
         dir.0

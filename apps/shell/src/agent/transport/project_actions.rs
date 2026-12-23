@@ -4,9 +4,10 @@ use super::{
     AgentEvent, ClientRequest, FramedStream, INIT_DEADLINE, MAX_FRAME, Reply, SURFACE_VERSION, Sender,
     read_message_before, read_reply,
 };
-use crate::agent::types::LaunchOutcome;
+use crate::agent::types::{LaunchOutcome, RunFailure, SavedAction};
 use crowbar_protocol::lever::{
-    LaunchThread, ListProjects, ProjectScriptStatus, RunProjectScript, ThreadState, UpdateProject, thread_link,
+    CancelProjectScript, LaunchThread, ListProjects, MAX_PROJECT_ACTION_COMMAND_BYTES, MAX_PROJECT_ACTIONS,
+    ProjectScriptRun, RunProjectScript, ThreadState, UpdateProject, thread_link,
 };
 use std::{
     collections::HashSet,
@@ -77,17 +78,6 @@ impl LaunchControl {
 
 #[derive(Clone)]
 pub(crate) struct ProjectActions(Arc<Path>);
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct SavedAction {
-    pub(crate) project: String,
-    pub(crate) project_name: String,
-    pub(crate) script_id: String,
-    pub(crate) name: String,
-    pub(crate) folder: String,
-    pub(crate) command: String,
-    revision: String,
-}
 
 impl ProjectActions {
     pub(super) fn new(path: &Path) -> Self {
@@ -174,19 +164,27 @@ impl ProjectActions {
                 return None;
             }
             for project in page.projects {
-                if !seen.insert(project.id.clone()) || project.scripts.len() > 16 {
+                if !seen.insert(project.id.clone()) || project.scripts.len() > MAX_PROJECT_ACTIONS {
                     return None;
                 }
                 for script in project.scripts {
                     let folder = script.folder.unwrap_or_else(|| project.path.clone());
                     if (folder != project.path && !project.folders.contains(&folder))
                         || !UpdateProject::valid_name(&script.name)
-                        || [&folder, &script.command]
-                            .iter()
-                            .any(|s| s.is_empty() || s.len() > 4096 || s.chars().any(UpdateProject::unsafe_character))
+                        || [&folder, &script.command].iter().any(|s| {
+                            s.is_empty()
+                                || s.len() > MAX_PROJECT_ACTION_COMMAND_BYTES
+                                || s.chars().any(UpdateProject::unsafe_character)
+                        })
                     {
                         continue;
                     }
+                    let copies = project
+                        .copies
+                        .iter()
+                        .filter(|copy| copy.folder == folder && !copy.path.chars().any(UpdateProject::unsafe_character))
+                        .cloned()
+                        .collect();
                     actions.push(Arc::new(SavedAction {
                         project: project.id.clone(),
                         project_name: project.name.clone(),
@@ -194,6 +192,7 @@ impl ProjectActions {
                         name: script.name,
                         folder,
                         command: script.command,
+                        copies,
                         revision: project.revision.clone(),
                     }));
                 }
@@ -206,31 +205,48 @@ impl ProjectActions {
         }
     }
 
-    pub(crate) fn run(&self, action: &SavedAction) -> Result<ProjectScriptStatus, String> {
+    pub(crate) fn run(&self, action: &SavedAction, copy: Option<&str>) -> Result<ProjectScriptRun, RunFailure> {
         let start = Instant::now() + INIT_DEADLINE;
         let Some(mut stream) = self.connect(start) else {
-            return Err("Lever is offline. Try again when it reconnects.".into());
+            return Err(RunFailure::Refused(
+                "Lever is offline. Try again when it reconnects.".into(),
+            ));
         };
         let request = ClientRequest::RunProjectScript(RunProjectScript {
             project: action.project.clone(),
             script_id: action.script_id.clone(),
             expected_revision: Some(action.revision.clone()),
             thread_id: None,
-            copy_path: None,
+            copy_path: copy.map(str::to_owned),
             setup: false,
         });
         match exchange(&mut stream, &request, start + Duration::from_secs(180)) {
             Some(Reply::ProjectScript(run))
                 if run.project == action.project
                     && run.script_id == action.script_id
-                    && run.cwd == action.folder
+                    && run.cwd == action.destination(copy)
                     && run.command == action.command
                     && run.status.finished() =>
             {
-                Ok(run.status)
+                Ok(*run)
             }
+            Some(Reply::Error { message, .. }) => Err(RunFailure::Refused(message)),
+            _ => Err(RunFailure::Lost(
+                "Lost the result. Check the project before running the action again.".into(),
+            )),
+        }
+    }
+
+    pub(crate) fn stop(&self, run_id: &str) -> Result<(), String> {
+        let deadline = Instant::now() + INIT_DEADLINE;
+        let request = ClientRequest::CancelProjectScript(CancelProjectScript { run_id: run_id.into() });
+        let reply = self
+            .connect(deadline)
+            .and_then(|mut stream| exchange(&mut stream, &request, deadline));
+        match reply {
+            Some(Reply::Ok) => Ok(()),
             Some(Reply::Error { message, .. }) => Err(message),
-            _ => Err("Lost the result. Check the project before running the action again.".into()),
+            _ => Err("Could not confirm Stop. Try again.".into()),
         }
     }
 }
@@ -248,7 +264,7 @@ fn reply_before(stream: &mut FramedStream, deadline: Instant) -> Option<Reply> {
 pub(crate) mod tests {
     use super::*;
     use crowbar_ipc::frames::{encode_frame, state_version};
-    use crowbar_protocol::lever::{ProjectInfo, ProjectPage, ProjectScript, ProjectScriptRun};
+    use crowbar_protocol::lever::{ProjectInfo, ProjectPage, ProjectScript, ProjectScriptStatus};
     use std::{
         io::{Read, Write},
         os::unix::net::UnixListener,
@@ -323,6 +339,28 @@ pub(crate) mod tests {
         assert!(control.stopped());
     }
 
+    pub(crate) fn serve_actions(
+        path: &Path,
+        answers: Vec<Reply>,
+    ) -> (crate::agent::CommandSender, std::thread::JoinHandle<Vec<ClientRequest>>) {
+        let listener = UnixListener::bind(path).unwrap();
+        let service = std::thread::spawn(move || {
+            let ask = |answer: Reply| {
+                let mut peer = connect(&listener);
+                let asked = request(&mut peer);
+                peer.write_all(&encode_frame(&answer)).unwrap();
+                asked
+            };
+            answers.into_iter().map(ask).collect()
+        });
+        let sender = crate::agent::CommandSender {
+            projects: ProjectActions::new(path),
+            tx: std::sync::mpsc::channel().0,
+            drafts: None,
+        };
+        (sender, service)
+    }
+
     pub(crate) fn project_service(path: &Path) -> (crate::agent::CommandSender, std::thread::JoinHandle<()>) {
         let listener = UnixListener::bind(path).unwrap();
         let service = std::thread::spawn(move || {
@@ -382,7 +420,10 @@ pub(crate) mod tests {
         let action = &actions[1];
         assert_eq!(action.name, "Build PDF");
         assert_eq!(action.folder, "/work/art");
-        assert_eq!(projects.run(action).unwrap(), ProjectScriptStatus::Succeeded);
+        assert_eq!(
+            projects.run(action, None).unwrap().status,
+            ProjectScriptStatus::Succeeded
+        );
         service.join().unwrap();
     }
 
@@ -414,8 +455,8 @@ pub(crate) mod tests {
         let client = ProjectActions::new(&path);
         let actions = client.list(1).unwrap();
         assert_eq!(
-            client.run(&actions[0]).unwrap_err(),
-            "Project changed. Review the saved command."
+            client.run(&actions[0], None).unwrap_err(),
+            RunFailure::Refused("Project changed. Review the saved command.".into())
         );
         let listener = service.join().unwrap();
         listener.set_nonblocking(true).unwrap();

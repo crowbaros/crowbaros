@@ -768,6 +768,10 @@ that takes no other program's word for who is asking.
   socket in the background. After review, `RunProjectScript` names the
   project, action and expected revision. Lever checks the caller and
   owns execution. The shell grants no thread access or setup trust.
+  The launcher and the drawer share one review and one list of runs in
+  [`model/scripts.rs`](../apps/shell/src/model/scripts.rs). It follows
+  `project-script` events, so a run the Agent starts appears there too
+  and a run outlives the drawer's window. The list stays in memory.
   Asking the Agent starts a separate draft with the person's defaults
   and no attachments or shares. Only a send gesture submits the text.
   Neither prompts nor thread visits enter launcher history.

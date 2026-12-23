@@ -1,0 +1,310 @@
+// SPDX-License-Identifier: MIT
+use crate::backend::LiveEvent;
+use crate::gallery::{GalleryBackend, sample_project, state_for_scene};
+use crate::tree_tests::{click, focus_name, tab_to};
+use crate::view::LeverSettingsView;
+use crowbar_protocol::lever::{ProjectInfo, ProjectScript};
+use crowbar_ui::assert_window_tree;
+use crowbar_ui::crowbar_theme::typography::TextSize;
+use gpui::{ClipboardItem, Entity, Role, TestAppContext, VisualTestContext, px, size};
+use std::sync::{Arc, MutexGuard};
+
+struct Page<'a> {
+    view: Entity<LeverSettingsView>,
+    window: &'a mut VisualTestContext,
+    backend: Arc<GalleryBackend>,
+    live: async_channel::Sender<LiveEvent>,
+}
+
+fn page<'a>(scene: &str, cx: &'a mut TestAppContext) -> Page<'a> {
+    cx.update(crate::bind_settings_keys);
+    let state = state_for_scene(scene).unwrap_or_else(|error| panic!("scene {scene} failed: {error}"));
+    let (backend, providers) = GalleryBackend::for_scene(scene);
+    let backend = Arc::new(backend);
+    let (live, events) = async_channel::unbounded();
+    let service = backend.clone();
+    let (view, window) = cx.add_window_view(|w, cx| {
+        let view = LeverSettingsView::new(state, providers, service, Some(events), None, w, cx);
+        crate::gallery_view(view, w, cx)
+    });
+    window.simulate_resize(size(px(800.), px(640.)));
+    let mut page = Page {
+        view,
+        window,
+        backend,
+        live,
+    };
+    page.settle();
+    page
+}
+
+impl Page<'_> {
+    fn settle(&mut self) {
+        for _ in 0..3 {
+            self.window.run_until_parked();
+            self.window.update(gpui::Window::simulate_next_frame);
+        }
+        self.window.run_until_parked();
+    }
+
+    fn saved(&self) -> MutexGuard<'_, ProjectInfo> {
+        self.backend
+            .actions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn names(&self) -> Vec<String> {
+        self.saved().scripts.iter().map(|script| script.name.clone()).collect()
+    }
+
+    fn click(&mut self, label: &str) {
+        self.reveal(label);
+        click(self.window, Role::Button, label);
+        self.settle();
+    }
+
+    fn reveal(&mut self, label: &str) {
+        for _ in 0..80 {
+            let tree = assert_window_tree(self.window);
+            if tree.controls.iter().any(|c| c.name == label && !c.hidden) {
+                return;
+            }
+            self.window.simulate_keystrokes("tab");
+            self.settle();
+        }
+        panic!("Tab did not reach {label}");
+    }
+
+    fn keys(&mut self, keys: &str) {
+        self.window.simulate_keystrokes(keys);
+        self.settle();
+    }
+
+    fn says(&mut self, words: &str) -> bool {
+        assert_window_tree(self.window)
+            .controls
+            .iter()
+            .any(|control| control.name.contains(words))
+    }
+
+    fn another_window_saves(&mut self, change: impl FnOnce(&mut Vec<ProjectScript>)) {
+        let mut info = self.saved();
+        change(&mut info.scripts);
+        info.revision.push('*');
+        drop(info);
+    }
+
+    fn announce(&mut self) {
+        self.live
+            .try_send(LiveEvent::Projects(Ok(vec![sample_project()])))
+            .unwrap_or_else(|error| panic!("the page stopped listening: {error}"));
+        self.settle();
+    }
+}
+
+#[gpui::test]
+fn the_keyboard_adds_a_named_action_and_returns_to_add_without_running_or_trusting_it(cx: &mut TestAppContext) {
+    let mut page = page("project-actions-empty", cx);
+    assert!(page.says("Name a command such as Build PDF"));
+    tab_to(page.window, "Add action");
+    page.keys("enter");
+    assert_eq!(focus_name(page.window), "Action name");
+    page.window.simulate_input("  Build PDF ");
+    page.keys("tab");
+    assert_eq!(focus_name(page.window), "Command");
+    page.window.simulate_input("make pdf");
+    tab_to(page.window, "Folder");
+    page.keys("enter tab tab enter");
+    assert_eq!(focus_name(page.window), "Folder");
+    tab_to(page.window, "Run this action after creating a copy");
+    page.keys("space");
+    assert!(page.says("The switch trusts nothing."));
+    tab_to(page.window, "Save action");
+    page.keys("enter");
+    assert_eq!(
+        page.saved().scripts,
+        [ProjectScript {
+            id: "action-1".into(),
+            name: "Build PDF".into(),
+            command: "make pdf".into(),
+            icon: None,
+            folder: Some("/projects/manual".into()),
+            run_on_copy_create: true,
+        }]
+    );
+    assert_eq!(page.saved().trusted_setup.as_deref(), Some(&[][..]));
+    assert_eq!(focus_name(page.window), "Add action");
+    assert!(!page.says("action-1"));
+}
+
+#[gpui::test]
+fn actions_move_switch_and_come_back_after_removal_and_an_edit_revokes_their_trust(cx: &mut TestAppContext) {
+    let mut page = page("project-actions", cx);
+    assert!(page.says("Revoke Build PDF in /copies/c-release/release"));
+    page.click("Move Build PDF down");
+    assert_eq!(page.names(), ["Run tests", "Build PDF"]);
+    assert_eq!(focus_name(page.window), "Move Build PDF up");
+    page.reveal("Run Run tests after creating a copy");
+    click(page.window, Role::Switch, "Run Run tests after creating a copy");
+    page.settle();
+    assert!(page.saved().scripts[0].run_on_copy_create);
+    assert_eq!(page.saved().trusted_setup.as_ref().unwrap().len(), 1);
+    page.click("Remove Build PDF");
+    assert_eq!(page.names(), ["Run tests"]);
+    assert_eq!(focus_name(page.window), "Undo");
+    assert!(!page.says("Revoke"));
+    page.keys("enter");
+    assert_eq!(page.names(), ["Run tests", "Build PDF"]);
+    assert_eq!(page.saved().scripts[1].id, "pdf");
+    assert_eq!(page.saved().trusted_setup.as_deref(), Some(&[][..]));
+}
+
+#[gpui::test]
+fn revoking_a_trusted_copy_keeps_the_action(cx: &mut TestAppContext) {
+    let mut page = page("project-actions", cx);
+    page.click("Revoke Build PDF in /copies/c-release/release");
+    assert_eq!(page.saved().trusted_setup.as_deref(), Some(&[][..]));
+    assert_eq!(page.names(), ["Build PDF", "Run tests"]);
+    assert!(!page.says("Trusted copies"));
+}
+
+#[gpui::test]
+fn a_change_elsewhere_keeps_the_typed_text_and_waits_for_another_save(cx: &mut TestAppContext) {
+    for announced in [true, false] {
+        let mut page = page("project-actions", cx);
+        page.click("Edit Build PDF");
+        page.keys("tab end");
+        page.window.simulate_input(" --fast");
+        page.another_window_saves(|scripts| {
+            scripts[0].command = "make pdf --slow".into();
+            scripts[1].name = "Check everything".into();
+        });
+        if announced {
+            page.announce();
+        } else {
+            page.click("Save action");
+        }
+        let typed = "make pdf && cp build/manual.pdf ~/Documents/ --fast";
+        assert_eq!(
+            page.saved().scripts[0].command,
+            "make pdf --slow",
+            "announced: {announced}"
+        );
+        assert!(page.says("Your text is kept."));
+        assert!(page.says("Saved now: Build PDF: make pdf --slow in /projects/tide/release"));
+        page.view.read_with(page.window, |view, _| {
+            assert_eq!(view.projects.actions.form.as_ref().unwrap().script.command, typed);
+        });
+        page.click("Save again");
+        assert_eq!(page.saved().scripts[0].command, typed);
+        assert_eq!(page.names(), ["Build PDF", "Check everything"]);
+        page.window.update(|w, _| w.remove_window());
+    }
+}
+
+#[gpui::test]
+fn an_action_removed_elsewhere_is_added_again_only_by_another_save(cx: &mut TestAppContext) {
+    let mut page = page("project-actions", cx);
+    page.click("Edit Build PDF");
+    page.window.simulate_input(" draft");
+    page.another_window_saves(|scripts| {
+        scripts.remove(0);
+    });
+    page.announce();
+    assert!(page.says("This action was removed. Saving adds it again."));
+    assert_eq!(page.names(), ["Run tests"]);
+    page.click("Save again");
+    assert_eq!(page.names(), ["Run tests", "Build PDF draft"]);
+}
+
+#[gpui::test]
+fn a_change_elsewhere_stops_a_move_or_a_removal_from_overwriting_it(cx: &mut TestAppContext) {
+    for control in ["Move Build PDF down", "Remove Build PDF"] {
+        let mut page = page("project-actions", cx);
+        page.another_window_saves(|scripts| scripts[1].command = "make check".into());
+        page.click(control);
+        assert!(page.says("nothing was saved"), "{control}");
+        assert_eq!(page.names(), ["Build PDF", "Run tests"]);
+        assert_eq!(page.saved().scripts[1].command, "make check");
+        page.window.update(|w, _| w.remove_window());
+    }
+}
+
+#[gpui::test]
+fn unsaved_text_survives_escape_another_page_and_a_close_request(cx: &mut TestAppContext) {
+    let mut page = page("project-actions", cx);
+    page.click("Edit Build PDF");
+    page.keys("escape");
+    assert_eq!(focus_name(page.window), "Edit Build PDF");
+    page.keys("enter");
+    page.window.simulate_input(" for print");
+    page.keys("escape");
+    assert!(page.says("Save or cancel the open action first."));
+    click(page.window, Role::Tab, "General");
+    click(page.window, Role::Tab, "Projects");
+    page.settle();
+    let closes = page.view.update(page.window, |view, cx| {
+        cx.notify();
+        view.request_close()
+    });
+    assert!(!closes);
+    page.settle();
+    assert!(page.says("You have unsaved project action edits."));
+    page.keys("escape");
+    page.view.read_with(page.window, |view, _| {
+        assert_eq!(
+            view.projects.actions.form.as_ref().unwrap().script.name,
+            "Build PDF for print"
+        );
+    });
+    page.click("Cancel");
+    assert_eq!(page.names(), ["Build PDF", "Run tests"]);
+    assert!(page.view.update(page.window, |view, _| view.request_close()));
+}
+
+#[gpui::test]
+fn a_long_command_is_shown_whole_and_too_long_a_one_is_explained(cx: &mut TestAppContext) {
+    let mut page = page("project-actions-empty", cx);
+    page.click("Add action");
+    page.window.simulate_input("Build PDF");
+    page.keys("tab");
+    let long = "make chapter ".repeat(12);
+    page.window.write_to_clipboard(ClipboardItem::new_string(long.clone()));
+    page.keys("ctrl-v");
+    assert!(page.says(&format!("Whole command: {}", long.trim())));
+    page.window
+        .write_to_clipboard(ClipboardItem::new_string("x".repeat(4097)));
+    page.keys("ctrl-a ctrl-v");
+    assert!(page.says("Shorten the command to 4 KB"));
+    let tree = assert_window_tree(page.window);
+    assert!(tree.find(Role::Button, "Save action").unwrap().disabled);
+}
+
+#[gpui::test]
+fn sixteen_actions_leave_nothing_to_add_and_every_control_fits_with_large_text(cx: &mut TestAppContext) {
+    let mut page = page("project-actions-empty", cx);
+    page.another_window_saves(|scripts| {
+        scripts.extend((0..16).map(|n| ProjectScript {
+            id: format!("a{n}"),
+            name: format!("Prepare the illustrated edition {n}"),
+            command: "make print-edition ".repeat(8).trim().into(),
+            icon: None,
+            folder: None,
+            run_on_copy_create: false,
+        }));
+    });
+    page.announce();
+    for text in [11, 20] {
+        page.view.update(page.window, |view, cx| {
+            view.palette = view.palette.with_text_size(TextSize::new(text).unwrap());
+            view.sync_input_palettes(cx);
+            cx.notify();
+        });
+        page.settle();
+        let tree = assert_window_tree(page.window);
+        assert!(tree.find(Role::Button, "Add action").unwrap().disabled);
+        assert!(tree.crossings().is_empty());
+    }
+    assert!(page.says("A project can have 16 actions."));
+}

@@ -6,15 +6,20 @@ use crate::drawer::ProjectCursor;
 use crowbar_protocol::lever::{ProjectSummary, ThreadSummary};
 use std::collections::HashMap;
 
+mod actions;
 mod archive;
 mod clone;
 mod moves;
+
+pub(in crate::drawer::render) use actions::action_notice;
 
 const OPEN_TERMINAL: &str = "Open terminal here";
 
 enum Pick {
     Source(&'static str),
     Action(ThreadAction),
+    Run,
+    Stop(u64),
 }
 
 pub(in crate::drawer::render) struct ProjectItem {
@@ -78,7 +83,7 @@ impl ProjectItem {
     fn action(&self) -> Option<&ThreadAction> {
         match &self.pick {
             Pick::Action(action) => Some(action),
-            Pick::Source(_) => None,
+            Pick::Source(_) | Pick::Run | Pick::Stop(_) => None,
         }
     }
 
@@ -95,6 +100,9 @@ impl ProjectItem {
                     ..
                 },
             ) => (project, app, path) == (id, what, folder),
+            (Some(ThreadAction::ReviewAction { action, .. }), ThreadAction::ReviewAction { action: other, .. }) => {
+                (&action.project, &action.script_id) == (&other.project, &other.script_id)
+            }
             (action, _) => action == Some(target),
         }
     }
@@ -102,6 +110,8 @@ impl ProjectItem {
     fn id(&self) -> String {
         match &self.pick {
             Pick::Source(key) => format!("project-source:{key}"),
+            Pick::Run => "run-action".into(),
+            Pick::Stop(key) => format!("stop-action:{key}"),
             Pick::Action(ThreadAction::NewInProject(id)) => format!("project-new-thread:{id}"),
             Pick::Action(action) => control_id(action),
         }
@@ -114,6 +124,10 @@ impl ProjectItem {
         cx: &mut Context<AgentSurface>,
     ) {
         let agent = &surface.model.read(cx).agent;
+        if let Pick::Stop(key) = self.pick {
+            surface.stop_run(key, cx);
+            return;
+        }
         if agent.project().saving
             || agent.project().opening_folder
             || agent.state().is_busy()
@@ -124,6 +138,8 @@ impl ProjectItem {
         match &self.pick {
             Pick::Source(key) => surface.project_pick(key, w, cx),
             Pick::Action(action) => surface.action(action.clone(), w, cx),
+            Pick::Run => surface.run_reviewed(w, cx),
+            Pick::Stop(_) => {}
         }
     }
 }
@@ -181,11 +197,14 @@ impl ProjectCursor {
     }
 }
 
-pub(in crate::drawer::render) fn project_items(
+fn project_items(
     proj: &ProjectFormState,
-    threads: &[ThreadSummary],
+    state: &agent::AgentState,
+    scripts: &crate::model::Scripts,
+    unread: bool,
     query: &str,
 ) -> Vec<ProjectItem> {
+    let threads = state.threads();
     let source = |key, glyph, name: &str, detail: &str| ProjectItem {
         glyph,
         name: name.into(),
@@ -237,6 +256,7 @@ pub(in crate::drawer::render) fn project_items(
             items
         }
         ProjectPanel::ReviewMove { .. } | ProjectPanel::Moved(_) | ProjectPanel::Recover { .. } => moves::items(proj),
+        ProjectPanel::Action { .. } | ProjectPanel::Run(_) => actions::items(proj, scripts, unread),
         ProjectPanel::ReviewArchive { .. }
         | ProjectPanel::Archived
         | ProjectPanel::ArchivedProject(_)
@@ -325,6 +345,9 @@ pub(in crate::drawer::render) fn project_items(
                     },
                 ]
             };
+            if !hidden {
+                items.extend(actions::in_project(id, state, scripts, proj.browse_home.as_deref()));
+            }
             for (index, path) in std::iter::once(&project.primary).chain(&project.folders).enumerate() {
                 let key = folder_key(project, path);
                 let apps = [
@@ -459,6 +482,17 @@ fn project_field(
 }
 
 impl AgentSurface {
+    pub(in crate::drawer::render) fn project_rows(&self, query: &str, cx: &App) -> Vec<ProjectItem> {
+        let m = self.model.read(cx);
+        project_items(
+            m.agent.project(),
+            m.agent.state(),
+            &m.scripts,
+            self.action_unread(),
+            query,
+        )
+    }
+
     pub(in crate::drawer::render) fn project_bar(
         &mut self,
         controller: &AgentRenderSnapshot,
@@ -752,7 +786,8 @@ impl AgentSurface {
             (ProjectStep::Sources, ProjectPanel::Inspect(id)) => proj
                 .recoverable(id)
                 .map_or_else(|| "Project".into(), |p| p.name.clone()),
-            (ProjectStep::Sources, panel) => moves::title(panel).unwrap_or("Projects").into(),
+            (ProjectStep::Sources, panel) => actions::title(panel, &self.model.read(cx).scripts)
+                .unwrap_or_else(|| moves::title(panel).unwrap_or("Projects").into()),
             (ProjectStep::Name, _) => "New project".into(),
             (ProjectStep::Clone, _) => "Clone a Git repository".into(),
             (ProjectStep::Folder, ProjectPanel::Recover { locate, .. }) => {
@@ -778,11 +813,13 @@ impl AgentSurface {
             )
             || matches!(
                 proj.panel,
-                ProjectPanel::ReviewMove { .. } | ProjectPanel::Recover { .. }
+                ProjectPanel::ReviewMove { .. } | ProjectPanel::Recover { .. } | ProjectPanel::Action { .. }
             );
+        let acting = matches!(proj.panel, ProjectPanel::Action { .. } | ProjectPanel::Run(_));
         let mut bar = div()
             .w_full()
             .h(p.grow(44.))
+            .when(acting, Styled::flex_none)
             .pl(px(if back { 6. } else { 14. }))
             .pr(px(6.))
             .flex()
@@ -850,7 +887,17 @@ impl AgentSurface {
                 let mut multiple_folders = false;
                 let room = window.viewport_size().height;
                 let mut folder_names = HashMap::new();
-                if let Some(info) = moves::summary(proj, room, p).or_else(|| archive::summary(proj, room, p)) {
+                if matches!(proj.panel, ProjectPanel::Run(_)) {
+                    self.follow_output();
+                }
+                let scripts = &self.model.read(cx).scripts;
+                card = card.children(actions::progress(proj, scripts, p));
+                let can_stop = matches!(proj.panel, ProjectPanel::Run(key)
+                    if state.connected() && scripts.run(key).is_some_and(crate::model::ActionRun::can_stop));
+                let info = moves::summary(proj, room, p)
+                    .or_else(|| archive::summary(proj, room, p))
+                    .or_else(|| actions::summary(proj, state, scripts, room, p));
+                if let Some(info) = info {
                     let ready = matches!(
                         proj.panel,
                         ProjectPanel::ArchivedThread {
@@ -948,7 +995,7 @@ impl AgentSurface {
                     };
                     card = card.child(div().px(px(14.)).py(px(4.)).text_color(rgb(p.muted)).child(hint));
                 }
-                let items = project_items(proj, state.threads(), &query);
+                let items = self.project_rows(&query, cx);
                 let on = self.project_row.highlighted(&items, &query);
                 if (proj.picking_destination() || matches!(proj.panel, ProjectPanel::Choose { .. })) && on.is_none() {
                     let notice = if items.is_empty() {
@@ -987,6 +1034,7 @@ impl AgentSurface {
                     .w_full()
                     .min_h_0()
                     .max_h(px(520.))
+                    .when(acting, |rows| rows.flex_none().max_h(room * 0.45))
                     .overflow_y_scroll()
                     .track_scroll(&self.project_row.scroll)
                     .p(px(6.))
@@ -995,6 +1043,11 @@ impl AgentSurface {
                     .gap(px(2.));
                 for (at, item) in items.into_iter().enumerate() {
                     let id = item.id();
+                    let enabled = if matches!(item.pick, Pick::Stop(_)) {
+                        can_stop
+                    } else {
+                        enabled
+                    };
                     let key = gpui::hash(&(&id, item.folder_key, enabled));
                     let title = format!("{}, {}", item.name, item.detail);
                     let selected = Some(at) == on;
@@ -1006,7 +1059,8 @@ impl AgentSurface {
                                 | ThreadAction::SetDestination(_)
                                 | ThreadAction::NewInProject(_)
                                 | ThreadAction::OpenProjectFolder { .. }
-                        )
+                        ) | Pick::Run
+                            | Pick::Stop(_)
                     );
                     let open_saved = matches!(item.pick, Pick::Action(ThreadAction::InspectProject(_)));
                     let start_folder = multiple_folders
@@ -1399,13 +1453,16 @@ impl AgentSurface {
             ProjectStep::Sources
                 if matches!(
                     proj.panel,
-                    ProjectPanel::ReviewMove { .. } | ProjectPanel::Recover { .. }
+                    ProjectPanel::ReviewMove { .. } | ProjectPanel::Recover { .. } | ProjectPanel::Action { .. }
                 ) =>
             {
                 &["↑↓ move", "Enter pick", "PgUp/Dn review", "Esc back"]
             }
             ProjectStep::Sources if matches!(proj.panel, ProjectPanel::ReviewArchive { .. }) => {
                 &["↑↓ move", "Enter pick", "PgUp/Dn review", "Esc cancel"]
+            }
+            ProjectStep::Sources if matches!(proj.panel, ProjectPanel::Run(_)) => {
+                &["↑↓ move", "Enter pick", "PgUp/Dn output", "Esc close"]
             }
             ProjectStep::Sources if matches!(proj.panel, ProjectPanel::ArchivedThread { .. }) => {
                 &["PgUp/Dn read", "Enter restore", "Esc back"]

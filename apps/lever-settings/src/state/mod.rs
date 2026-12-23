@@ -6,6 +6,7 @@ mod install;
 mod models;
 #[cfg(any(test, feature = "gallery"))]
 mod preload;
+pub(crate) mod project_actions;
 pub(crate) mod projects;
 pub(crate) mod providers;
 #[cfg(test)]

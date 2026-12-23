@@ -76,7 +76,7 @@ pub(crate) use dock::run_dock;
 use dock::{DOCK_SCENES, dock_apps, dock_options, dock_snapshot};
 pub(crate) use record::run_record;
 
-pub(crate) const SCENES: [&str; 101] = [
+pub(crate) const SCENES: [&str; 106] = [
     "thread",
     "thread-more",
     "generated-image",
@@ -172,6 +172,11 @@ pub(crate) const SCENES: [&str; 101] = [
     "project",
     "project-name",
     "project-folder",
+    "project-actions",
+    "action-review",
+    "action-running",
+    "action-failed",
+    "action-notice",
     "delete",
     "long",
     "waits",
@@ -208,6 +213,7 @@ pub(super) enum Then {
     /// Take one of the project popup's ways.
     ProjectSource(&'static str),
     ProjectName(&'static str),
+    SavedActions(Vec<std::sync::Arc<crate::agent::types::SavedAction>>),
     /// Open one of the staged quotes, by its place in the tray, to edit it.
     EditQuote(usize),
     CommentQuote(&'static str),
@@ -576,6 +582,9 @@ pub(crate) fn run(args: Vec<String>) -> anyhow::Result<()> {
                 Then::ProjectSource(source) => {
                     let _ = window.update(cx, |view, window, cx| view.project_pick(source, window, cx));
                 }
+                Then::SavedActions(actions) => {
+                    model.update(cx, |m, _| m.scripts.receive(Some(actions)));
+                }
                 Then::ProjectName(text) => {
                     let _ = window.update(cx, |view, _, cx| {
                         view.project_name_input.update(cx, |input, cx| input.set_text(text, cx));
@@ -747,6 +756,7 @@ mod tests {
                         AgentIntent::Action(ThreadAction::PickProjectPlace("~/Projects".into()))
                     }
                     Then::ProjectSource(_) => AgentIntent::Action(ThreadAction::ToggleProjectBrowse),
+                    Then::SavedActions(_) => continue,
                     Then::ProjectName(text) => AgentIntent::ProjectNameChanged(text.into()),
                     // ThreadMenu and Rename are view-local; verify the target thread exists without controller dispatch.
                     Then::ThreadMenu { thread, .. } | Then::Rename(thread) => {
@@ -1110,7 +1120,9 @@ mod tests {
                         assert!(label.contains("rest of this session"));
                     }
                 }
-                "project" | "project-name" | "project-folder" => {
+                "action-notice" => assert!(controller.state().list_view(), "{name}"),
+                "project" | "project-name" | "project-folder" | "project-actions" | "action-review"
+                | "action-running" | "action-failed" => {
                     assert!(controller.project_form_open(), "{name}");
                 }
                 "delete" => assert!(controller.confirm_delete(), "{name}"),

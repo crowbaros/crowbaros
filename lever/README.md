@@ -4723,8 +4723,10 @@ For an explicit setup run, the person supplies `"setup":true`, the exact
 and revision. The thread must be in that copy and have no turns. Each
 destination needs its own [grant](#list-projects-and-update-project).
 A setup failure keeps the copy and reports how to retry. Copy creation
-alone never invokes this operation. The action controls in the drawer
-and Settings remain separate work.
+alone never invokes this operation.
+
+Define actions in [Lever Settings](../apps/lever-settings/README.md) and
+run them from the [project menu in the drawer](../apps/shell/README.md#how-it-behaves-on-the-desktop).
 
 #### Folder identity
 

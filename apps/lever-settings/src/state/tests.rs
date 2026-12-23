@@ -228,6 +228,14 @@ impl FakeBackend {
 }
 
 impl LeverBackend for FakeBackend {
+    fn project_info(&self, _: &str) -> Result<crowbar_protocol::lever::ProjectInfo, BackendError> {
+        unreachable!()
+    }
+
+    fn update_project(&self, _: crowbar_protocol::lever::UpdateProject) -> Result<String, BackendError> {
+        unreachable!()
+    }
+
     fn project_capability_status(
         &self,
         _: &str,

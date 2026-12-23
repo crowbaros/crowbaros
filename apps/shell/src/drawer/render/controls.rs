@@ -196,6 +196,13 @@ pub(super) fn control_id(action: &ThreadAction) -> String {
         ThreadAction::CancelClone => "project-clone-cancel".into(),
         ThreadAction::OpenClone => "project-clone-open".into(),
         ThreadAction::InspectProject(id) => format!("project:{id}"),
+        ThreadAction::ReviewAction { action, copy } => format!(
+            "project-action:{}:{}:{}",
+            action.project,
+            action.script_id,
+            copy.as_deref().unwrap_or_default()
+        ),
+        ThreadAction::ViewRun(key) => format!("action-run:{key}"),
         ThreadAction::OpenProjectFolder {
             project, index, app, ..
         } => {
@@ -842,6 +849,7 @@ impl AgentSurface {
                     | ThreadAction::OpenClone
                     | ThreadAction::FindDestination { .. }
                     | ThreadAction::InspectProject(_)
+                    | ThreadAction::ViewRun(_)
                     | ThreadAction::RecoverDraft(_)
                     | ThreadAction::AskMove(_)
                     | ThreadAction::AskChooseProject

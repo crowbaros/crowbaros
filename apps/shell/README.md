@@ -42,7 +42,7 @@ cargo run --release --locked --features gallery -- --drawer-gallery thread \
 ```
 
 Its scenes are `thread`, `thread-more`, `generated-image`, `generated-image-missing`, `viewed-image`, `viewed-images`, `viewed-image-removed`, `viewed-image-full`, `viewed-image-side`, `viewed-images-subagent`, `video`, `video-no-still`, `video-long-name`, `video-failed`, `quotes-one`, `quotes-mixed`, `quotes-many`, `quotes-all`, `quotes-clear`, `quotes-undo`, `quote-edit`, `quote-edit-words`, `quote-edit-pictures`, `quote-comment`, `quote-structure`, `quotes-sent`, `quotes-sent-details`, `request`, `request-act`, `request-warning`, `request-question`, `request-question-multi`, `request-plan`, `share`, `share-menu`, `share-clipboard-menu`, `share-both`, `share-use`, `share-use-menu`, `mark-using`, `list`, `project-list`, `project-activity`, `list-menu`, `list-menu-copy`, `list-rename`, `list-delete`, `empty`, `first-run`, `first-run-no-harness`, `commands`,
-`models`, `picker`, `picker-instances`, `picker-claude`, `picker-move`, `thread-moved`, `thread-instance-off`, `thread-instance-removed`, `thread-no-harness`, `trouble`, `subagents`, `subagents-open`, `failed`, `offline`, `project`, `project-name`, `project-folder`, `delete`, `long`,
+`models`, `picker`, `picker-instances`, `picker-claude`, `picker-move`, `thread-moved`, `thread-instance-off`, `thread-instance-removed`, `thread-no-harness`, `trouble`, `subagents`, `subagents-open`, `failed`, `offline`, `project`, `project-name`, `project-folder`, `project-actions`, `action-review`, `action-running`, `action-failed`, `action-notice`, `delete`, `long`,
 `reviews`, `reviews-done`, `reviews-failed`, the [assignment recovery scenes](#assignment-recovery-scenes),
 `review-child`, `review-question`,
 `review-finding`, `review-stale`, `review-proof`, `review-recheck`,
@@ -1571,8 +1571,12 @@ exercise the choices and verify which prompts reach the harness.
   known project and `choose-project` for an uncertain thread. A project
   heading has `project-heading:<id>`, `new-thread-in:<id>` and
   `project-options:<id>`, with `project-details:<id>` when expanded.
-  The project menu has `thread-menu:project-settings` and
-  `thread-menu:archive-project`. The review offers `confirm-project-archive:<id>`.
+  The project menu has `thread-menu:project-actions`,
+  `thread-menu:project-settings` and `thread-menu:archive-project`. An
+  action has `project-action:<project>:<action>:<copy>`, with the last part
+  empty for the project folder. Its review has `run-action`. A run has
+  `action-run:<number>` and `stop-action:<number>`. The line above the
+  message box has `stop-action` and `dismiss-action`. The review offers `confirm-project-archive:<id>`.
   The picker’s `archived` row leads to `archived-project:<id>`,
   `archived-thread:<id>`, `archived-transcript`, `restore-project:<id>` and
   `restore-thread:<id>`. The thread menu adds `thread-menu:finish`.
@@ -1946,6 +1950,24 @@ exercise the choices and verify which prompts reach the harness.
   additional folder, the result names it. Press Tab to open that folder
   in Files or choose the primary folder. If several folders match,
   the result gives the count and Tab shows their paths.
+- A project's menu lists its named actions, such as **Build PDF**. Choose
+  **Actions…** from the menu on a project heading to go straight to
+  them. **Set up actions** opens Lever Settings when there are none.
+  Opening a project runs nothing. Choosing an action shows the project,
+  folder and whole command. If the command is longer than the card, read
+  to the end before **Run action** appears. Page Up and Page Down move
+  through it. In a thread that works in a separate copy the action starts
+  there. Choose a different copy or the project folder below **Run action**.
+  If the action or its project changes, review it again.
+  While it runs, the drawer shows the elapsed time, the output so far
+  and **Stop action**. Afterwards it shows the exit code or signal, what
+  went wrong and **Run again**, which opens the review. Nothing starts
+  again on its own or moves to another folder. The first 32 KB of each
+  stream is kept in memory. It isn't saved as a log.
+  Closing the drawer leaves the action running. A line above the message
+  box, or at the top of the thread list, names it and offers **Details**
+  and Stop. An action the Agent runs appears the same way in its thread and in the
+  project's menu. See [what Lever allows](../../lever/README.md#run-project-script-and-cancel-project-script).
 - **Open folder** starts at home. Type part of a folder name to narrow the
   list, or a full path from `/` or `~` to reach a hidden or unlisted folder.
   Inside a repository, the picker also offers the repository root. Up and

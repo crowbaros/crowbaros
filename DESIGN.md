@@ -369,6 +369,8 @@ On hover, show how many requests wait and how many other threads work in a card 
 
 Group related controls with space, aligned labels and a quiet fill for the current choice. Let more space separate groups. Keep the Model picker, menus and lists free of rules between rows or columns. Reserve visible edges for a field, a floating panel, a resize handle or a focus indicator. Keep keyboard focus distinct from selection.
 
+For a named project action, show the project, folder and whole command before **Run action**. Keep the state and elapsed time above the output and the actions below it, both in view while the output scrolls. Follow new output until the person scrolls back. Say that the output isn't saved. When no panel is open, one line above the message box names the run and offers **Details** and Stop.
+
 Give the main action the strongest fill. Use short text actions for secondary choices and familiar icons for repeated actions. Keep hover and focus visible across the full target. Put a warning or a lock beside the reason a choice is limited. The switch shows the person's own choice.
 
 ### The thread and the message box

@@ -32,9 +32,9 @@ pub(crate) use mark::{activity_mark, activity_summary, bar_mark_asset, render_ma
 pub(crate) use render::TRAY_ROWS;
 pub(crate) use selection::decode_png_thumbnail_base64;
 pub(crate) use window::{
-    handle_agent_event, open_activity_from_launcher, open_from_launcher, open_to_target, preload_drawer,
-    put_agent_surface_away, put_drawer_away, reconcile_drawer_window, room_beside, spawn_sync_external_drawer_place,
-    summoned, toggle_from_bar, trigger_in_drawer_quote,
+    action_run_changed, handle_agent_event, open_activity_from_launcher, open_from_launcher, open_to_target,
+    preload_drawer, put_agent_surface_away, put_drawer_away, reconcile_drawer_window, room_beside,
+    spawn_sync_external_drawer_place, summoned, toggle_from_bar, trigger_in_drawer_quote,
 };
 
 use crowbar_protocol::lever::{
@@ -1598,7 +1598,19 @@ impl AgentSurface {
             _ => None,
         };
         let loading_history = matches!(action, ThreadAction::LoadHistory(_));
+        let opened = action.clone();
         self.dispatch_intent(AgentIntent::Action(action), window, cx);
+        match opened {
+            ThreadAction::InspectProject(_) => {
+                let _ = self.model.read(cx).tx.send(crate::events::Event::ProjectActionsOpened);
+            }
+            ThreadAction::ReviewAction { .. } => cx.on_next_frame(window, |_, _, cx| cx.notify()),
+            ThreadAction::ViewRun(key) => {
+                self.project_review_scroll().scroll_to_bottom();
+                self.model.update(cx, |m, _| m.scripts.see(key));
+            }
+            _ => {}
+        }
         if loading_history && self.model.read(cx).agent.state().loading() {
             self.navigation_mut().cancel_return();
         }
@@ -1693,6 +1705,26 @@ impl AgentSurface {
         self.action(ThreadAction::UseProjectFolder(folder), window, cx);
     }
 
+    fn open_project_actions(&mut self, project: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.action(ThreadAction::InspectProject(project.clone()), window, cx);
+        let scripts = &self.model.read(cx).scripts;
+        let first = scripts
+            .saved
+            .iter()
+            .find(|action| action.project == project)
+            .map_or_else(
+                || ThreadAction::project_settings(&project),
+                |action| ThreadAction::ReviewAction {
+                    action: action.clone(),
+                    copy: None,
+                },
+            );
+        cx.defer_in(window, move |this, _, cx| {
+            this.project_row.action = Some(Box::new(first));
+            cx.notify();
+        });
+    }
+
     /// Back a step in the project popup, and out of it from its first.
     pub(crate) fn project_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         use agent::controller::{CloneStep, ProjectPanel};
@@ -1709,6 +1741,10 @@ impl AgentSurface {
                 }
                 ProjectPanel::Archived => {
                     self.action(ThreadAction::AddProject, window, cx);
+                    return;
+                }
+                ProjectPanel::Action { action, .. } => {
+                    self.action(ThreadAction::InspectProject(action.project.clone()), window, cx);
                     return;
                 }
                 ProjectPanel::ReviewMove { excerpt, .. } => {

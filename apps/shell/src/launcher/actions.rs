@@ -323,7 +323,7 @@ impl Sheet {
         }
     }
 
-    pub(super) fn review(&self) -> Option<&crate::agent::transport::SavedAction> {
+    pub(super) fn review(&self) -> Option<&crate::agent::types::SavedAction> {
         match &self.kind {
             ItemKind::ProjectAction(action) => Some(action),
             _ => None,

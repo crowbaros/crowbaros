@@ -70,6 +70,15 @@ fn on_surface(
     }
 }
 
+pub(crate) fn action_run_changed(model: &Entity<Model>, cx: &mut App) {
+    model.update(cx, |m, _| {
+        if let agent::controller::ProjectPanel::Run(key) = m.agent.project().panel {
+            m.scripts.see(key);
+        }
+    });
+    on_surface(model, cx, |_, _, cx| cx.notify());
+}
+
 /// Reconciles external drawer closure (if any) and processes one Lever
 /// `AgentEvent`, applying its emitted effects. Returns `true` when windows
 /// should be refreshed.
@@ -80,6 +89,11 @@ pub(crate) fn handle_agent_event(model: &Entity<Model>, agent_event: agent::Agen
                 surface.deliver_lightbox_attachment(&id, data_base64, window, cx);
             });
             return false;
+        }
+        agent::AgentEvent::ProjectScript(run) => {
+            let changed = model.update(cx, |m, _| m.scripts.observe(*run));
+            action_run_changed(model, cx);
+            return changed;
         }
         agent::AgentEvent::ViewedImage(reply) => {
             on_surface(model, cx, |surface, window, cx| {

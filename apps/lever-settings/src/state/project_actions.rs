@@ -1,0 +1,501 @@
+// SPDX-License-Identifier: MIT
+use crate::backend::{BackendError, LeverBackend};
+use crowbar_protocol::lever::{
+    MAX_PROJECT_ACTION_COMMAND_BYTES, MAX_PROJECT_ACTION_NAME_BYTES, MAX_PROJECT_ACTIONS, ProjectInfo, ProjectScript,
+    ProjectSetupTrust, UpdateProject,
+};
+
+const CHANGED: &str = "The project changed, so nothing was saved. Check its actions and try again.";
+
+#[derive(Default)]
+pub(crate) struct ProjectActions {
+    info: Option<ProjectInfo>,
+    loading: Option<String>,
+    stale: bool,
+    failed: Option<String>,
+    generation: u64,
+    pub(crate) form: Option<ActionForm>,
+    pub(crate) saving: bool,
+    pub(crate) error: Option<String>,
+    removed: Option<(String, usize, ProjectScript)>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ActionForm {
+    pub(crate) project: String,
+    pub(crate) script: ProjectScript,
+    base: Option<ProjectScript>,
+    revision: String,
+    pub(crate) changed: bool,
+}
+
+pub(crate) struct Load {
+    generation: u64,
+    project: String,
+}
+
+pub(crate) struct Change {
+    generation: u64,
+    request: UpdateProject,
+    removed: Option<(String, usize, ProjectScript)>,
+    from_form: bool,
+}
+
+pub(crate) struct Saved {
+    revision: Result<String, BackendError>,
+    current: Result<ProjectInfo, BackendError>,
+}
+
+impl ActionForm {
+    pub(crate) fn adding(&self) -> bool {
+        self.base.is_none()
+    }
+
+    pub(crate) fn dirty(&self) -> bool {
+        match &self.base {
+            Some(base) => *base != self.script,
+            None => !self.script.name.trim().is_empty() || !self.script.command.trim().is_empty(),
+        }
+    }
+
+    fn trimmed(&self) -> ProjectScript {
+        ProjectScript {
+            name: self.script.name.trim().into(),
+            command: self.script.command.trim().into(),
+            ..self.script.clone()
+        }
+    }
+
+    pub(crate) fn name_problem(&self) -> Option<&'static str> {
+        let name = self.script.name.trim();
+        if name.len() > MAX_PROJECT_ACTION_NAME_BYTES {
+            Some("Shorten the name. It can take up to 128 bytes.")
+        } else if name.chars().any(UpdateProject::unsafe_character) {
+            Some("Remove the hidden characters from the name.")
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn command_problem(&self) -> Option<&'static str> {
+        let command = self.script.command.trim();
+        if command.len() > MAX_PROJECT_ACTION_COMMAND_BYTES {
+            Some("Shorten the command to 4 KB or put it in a script file and run that.")
+        } else if command.chars().any(UpdateProject::unsafe_character) {
+            Some("Remove the hidden characters from the command.")
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn complete(&self) -> bool {
+        !self.script.name.trim().is_empty()
+            && !self.script.command.trim().is_empty()
+            && self.name_problem().is_none()
+            && self.command_problem().is_none()
+    }
+}
+
+fn next_id(scripts: &[ProjectScript]) -> String {
+    let last = scripts
+        .iter()
+        .filter_map(|script| script.id.strip_prefix("action-")?.parse::<u32>().ok())
+        .max()
+        .unwrap_or_default();
+    (last.saturating_add(1)..=u32::MAX)
+        .chain(1..)
+        .map(|n| format!("action-{n}"))
+        .find(|id| !scripts.iter().any(|script| script.id == *id))
+        .unwrap_or_default()
+}
+
+impl ProjectActions {
+    pub(crate) fn info(&self, project: &str) -> Option<&ProjectInfo> {
+        self.info.as_ref().filter(|info| info.id == project)
+    }
+
+    pub(crate) fn full(&self, project: &str) -> bool {
+        self.info(project)
+            .is_some_and(|info| info.scripts.len() >= MAX_PROJECT_ACTIONS)
+    }
+
+    pub(crate) fn dirty(&self) -> bool {
+        self.form.as_ref().is_some_and(ActionForm::dirty)
+    }
+
+    pub(crate) fn removed(&self, project: &str) -> Option<&ProjectScript> {
+        self.removed
+            .as_ref()
+            .filter(|(id, ..)| id == project)
+            .map(|(_, _, script)| script)
+    }
+
+    pub(crate) fn refresh(&mut self) {
+        self.stale = true;
+        self.failed = None;
+    }
+
+    pub(crate) fn disconnected(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        self.loading = None;
+        if std::mem::take(&mut self.saving) {
+            self.error = Some("Lever disconnected before confirming. Check the actions when it reconnects.".into());
+        }
+        self.refresh();
+    }
+
+    pub(crate) fn load(&mut self, project: &str) -> Option<Load> {
+        let known = self.info(project).is_some();
+        if self.saving
+            || self.loading.as_deref() == Some(project)
+            || known && !self.stale
+            || self.failed.as_deref() == Some(project)
+        {
+            return None;
+        }
+        if !known {
+            self.info = None;
+            self.error = None;
+        }
+        self.failed = None;
+        self.stale = false;
+        self.generation = self.generation.wrapping_add(1);
+        self.loading = Some(project.into());
+        Some(Load {
+            generation: self.generation,
+            project: project.into(),
+        })
+    }
+
+    pub(crate) fn loaded(&mut self, load: &Load, result: Result<ProjectInfo, BackendError>) {
+        if self.generation != load.generation {
+            return;
+        }
+        self.loading = None;
+        match result {
+            Ok(info) => self.receive(info),
+            Err(error) => {
+                self.failed = Some(load.project.clone());
+                self.error = Some(error.to_string());
+            }
+        }
+    }
+
+    fn receive(&mut self, info: ProjectInfo) {
+        if let Some(form) = self.form.as_mut().filter(|form| form.project == info.id) {
+            form.changed |= form.revision != info.revision;
+        }
+        self.info = Some(info);
+    }
+
+    pub(crate) fn add(&mut self, project: &str) -> bool {
+        let Some(info) = self.info(project).filter(|_| !self.full(project)) else {
+            return false;
+        };
+        let script = ProjectScript {
+            id: next_id(&info.scripts),
+            name: String::new(),
+            command: String::new(),
+            icon: None,
+            folder: None,
+            run_on_copy_create: false,
+        };
+        self.open(script, None)
+    }
+
+    pub(crate) fn edit(&mut self, project: &str, id: &str) -> bool {
+        let Some(script) = self
+            .info(project)
+            .and_then(|info| info.scripts.iter().find(|script| script.id == id).cloned())
+        else {
+            return false;
+        };
+        self.open(script.clone(), Some(script))
+    }
+
+    fn open(&mut self, script: ProjectScript, base: Option<ProjectScript>) -> bool {
+        let Some(info) = self.info.as_ref().filter(|_| !self.saving && self.form.is_none()) else {
+            return false;
+        };
+        self.form = Some(ActionForm {
+            project: info.id.clone(),
+            script,
+            base,
+            revision: info.revision.clone(),
+            changed: false,
+        });
+        self.error = None;
+        self.removed = None;
+        true
+    }
+
+    fn saved_version(&self) -> Option<&ProjectScript> {
+        let form = self.form.as_ref()?;
+        self.info(&form.project)?
+            .scripts
+            .iter()
+            .find(|script| form.base.is_some() && script.id == form.script.id)
+    }
+
+    pub(crate) fn conflict(&self) -> Option<(&'static str, Option<&ProjectScript>)> {
+        let form = self.form.as_ref().filter(|form| form.changed)?;
+        Some(match (self.saved_version(), &form.base) {
+            (None, Some(_)) => (
+                "The project changed while you were editing. Your text is kept. This action was removed. Saving adds it again.",
+                None,
+            ),
+            (Some(now), Some(base)) if now != base => (
+                "The project changed while you were editing. Your text is kept. Saving again replaces the version saved now.",
+                Some(now),
+            ),
+            _ => (
+                "The project changed while you were editing. Your text is kept. Check the other actions, then save again.",
+                None,
+            ),
+        })
+    }
+
+    pub(crate) fn save_form(&mut self) -> Option<Change> {
+        let form = self.form.as_ref().filter(|form| form.complete())?;
+        let info = self.info(&form.project)?;
+        let mut script = form.trimmed();
+        if script
+            .folder
+            .as_ref()
+            .is_some_and(|path| *path != info.path && !info.folders.contains(path))
+        {
+            self.error = Some("The chosen folder is no longer in this project. Choose another folder.".into());
+            return None;
+        }
+        let mut scripts = info.scripts.clone();
+        match scripts.iter_mut().find(|saved| saved.id == script.id) {
+            Some(saved) if form.base.is_some() => *saved = script,
+            _ => {
+                script.id = next_id(&scripts);
+                scripts.push(script);
+            }
+        }
+        let project = form.project.clone();
+        self.replace(&project, scripts, None, true)
+    }
+
+    pub(crate) fn remove(&mut self, project: &str, id: &str) -> Option<Change> {
+        let mut scripts = self.info(project)?.scripts.clone();
+        let index = scripts.iter().position(|script| script.id == id)?;
+        let script = scripts.remove(index);
+        self.replace(project, scripts, Some((project.into(), index, script)), false)
+    }
+
+    pub(crate) fn restore(&mut self, project: &str) -> Option<Change> {
+        let (_, index, script) = self.removed.clone().filter(|(id, ..)| id == project)?;
+        let mut scripts = self.info(project)?.scripts.clone();
+        let mut script = script;
+        if scripts.iter().any(|saved| saved.id == script.id) {
+            script.id = next_id(&scripts);
+        }
+        scripts.insert(index.min(scripts.len()), script);
+        self.replace(project, scripts, None, false)
+    }
+
+    pub(crate) fn shift(&mut self, project: &str, id: &str, up: bool) -> Option<Change> {
+        let mut scripts = self.info(project)?.scripts.clone();
+        let index = scripts.iter().position(|script| script.id == id)?;
+        let other = index.checked_add_signed(if up { -1 } else { 1 })?;
+        if other >= scripts.len() {
+            return None;
+        }
+        scripts.swap(index, other);
+        self.replace(project, scripts, None, false)
+    }
+
+    pub(crate) fn run_after_copy(&mut self, project: &str, id: &str, on: bool) -> Option<Change> {
+        let mut scripts = self.info(project)?.scripts.clone();
+        scripts.iter_mut().find(|script| script.id == id)?.run_on_copy_create = on;
+        self.replace(project, scripts, None, false)
+    }
+
+    pub(crate) fn revoke(&mut self, project: &str, trust: &ProjectSetupTrust) -> Option<Change> {
+        let trusted = self.info(project)?.trusted_setup.as_ref()?;
+        let kept: Vec<_> = trusted.iter().filter(|other| *other != trust).cloned().collect();
+        self.begin(
+            project,
+            UpdateProject {
+                trusted_setup: Some(kept),
+                ..Default::default()
+            },
+            None,
+            false,
+        )
+    }
+
+    fn replace(
+        &mut self,
+        project: &str,
+        scripts: Vec<ProjectScript>,
+        removed: Option<(String, usize, ProjectScript)>,
+        from_form: bool,
+    ) -> Option<Change> {
+        if scripts.len() > MAX_PROJECT_ACTIONS {
+            self.error = Some("A project can have 16 actions. Remove one before adding another.".into());
+            return None;
+        }
+        if !ProjectScript::fit(&scripts) {
+            self.error =
+                Some("This project’s actions take more than 12 KB together. Shorten a command or remove one.".into());
+            return None;
+        }
+        self.begin(
+            project,
+            UpdateProject {
+                scripts: Some(scripts),
+                ..Default::default()
+            },
+            removed,
+            from_form,
+        )
+    }
+
+    fn begin(
+        &mut self,
+        project: &str,
+        change: UpdateProject,
+        removed: Option<(String, usize, ProjectScript)>,
+        from_form: bool,
+    ) -> Option<Change> {
+        if self.saving || self.form.is_some() && !from_form {
+            return None;
+        }
+        let revision = self.info(project)?.revision.clone();
+        self.saving = true;
+        self.error = None;
+        self.loading = None;
+        self.generation = self.generation.wrapping_add(1);
+        Some(Change {
+            generation: self.generation,
+            request: UpdateProject {
+                project: project.into(),
+                expected_revision: Some(revision),
+                ..change
+            },
+            removed,
+            from_form,
+        })
+    }
+
+    pub(crate) fn saved(&mut self, change: Change, result: Saved) -> bool {
+        if self.generation != change.generation {
+            return false;
+        }
+        self.saving = false;
+        let Saved { revision, current } = result;
+        let done = revision.is_ok();
+        let mut unchanged = true;
+        if done {
+            self.removed = change.removed;
+            if change.from_form {
+                self.form = None;
+            }
+        }
+        match current {
+            Ok(info) => {
+                unchanged = change.request.expected_revision.as_deref() == Some(info.revision.as_str());
+                self.receive(info);
+            }
+            Err(_) => self.refresh(),
+        }
+        if let Err(error) = revision {
+            self.error = if unchanged {
+                Some(error.to_string())
+            } else if change.from_form {
+                None
+            } else {
+                Some(CHANGED.into())
+            };
+        }
+        done
+    }
+}
+
+impl Load {
+    pub(crate) fn run(&self, backend: &dyn LeverBackend) -> Result<ProjectInfo, BackendError> {
+        backend.project_info(&self.project)
+    }
+}
+
+impl Change {
+    pub(crate) fn run(&self, backend: &dyn LeverBackend) -> Saved {
+        Saved {
+            revision: backend.update_project(self.request.clone()),
+            current: backend.project_info(&self.request.project),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn script(id: &str, name: &str, command: &str) -> ProjectScript {
+        ProjectScript {
+            id: id.into(),
+            name: name.into(),
+            command: command.into(),
+            icon: None,
+            folder: None,
+            run_on_copy_create: false,
+        }
+    }
+
+    #[test]
+    fn a_new_id_is_never_one_the_project_already_uses() {
+        for ids in [
+            &[][..],
+            &["action-1"],
+            &["action-3", "pdf"],
+            &["action-4294967295", "action-1"],
+            &["action-x", "action--2", "action-007"],
+        ] {
+            let scripts: Vec<_> = ids.iter().map(|id| script(id, "Build", "make")).collect();
+            let id = next_id(&scripts);
+            assert!(
+                id.starts_with("action-") && !ids.contains(&id.as_str()),
+                "{ids:?} gave {id}"
+            );
+        }
+    }
+
+    #[test]
+    fn limits_are_named_beside_the_field_before_anything_is_sent() {
+        let form = |name: &str, command: &str| ActionForm {
+            project: "book".into(),
+            script: script("pdf", name, command),
+            base: None,
+            revision: "one".into(),
+            changed: false,
+        };
+        assert!(form(" Build PDF ", " make pdf ").complete());
+        assert!(form(&"é".repeat(64), &"a".repeat(4096)).complete());
+        for blank in [form("", "make"), form("Build", "  ")] {
+            assert!(!blank.complete());
+            assert!(blank.name_problem().is_none() && blank.command_problem().is_none());
+        }
+        assert!(
+            form(&"é".repeat(65), "make")
+                .name_problem()
+                .unwrap()
+                .contains("128 bytes")
+        );
+        assert!(
+            form("Build", &"a".repeat(4097))
+                .command_problem()
+                .unwrap()
+                .contains("4 KB")
+        );
+        assert!(
+            form("Build", "make \u{202e}fdp")
+                .command_problem()
+                .unwrap()
+                .contains("hidden")
+        );
+    }
+}

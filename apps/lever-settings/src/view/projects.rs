@@ -29,6 +29,10 @@ fn project_picker(view: &LeverSettingsView, window: &mut Window, cx: &mut Contex
                 WidgetCtx::new(&focus, focus.is_focused(window), view.palette),
                 view.action_cb(cx, move |this, window, cx| {
                     this.close_dropdown(window, cx);
+                    if this.keeps_action_draft() {
+                        cx.notify();
+                        return;
+                    }
                     this.projects.select(id.clone());
                     cx.notify();
                 }),
@@ -319,7 +323,9 @@ fn project_settings(view: &LeverSettingsView, window: &mut Window, cx: &mut Cont
         body = body.child(message("project-priority", note.into(), palette.muted, palette));
     }
     let note = limits(snapshot, project);
+    let id = project.id.clone();
     body.when(!note.is_empty(), |d| {
         d.child(message("project-limits-note", note, palette.muted, palette))
     })
+    .child(super::project_actions::render(view, &id, window, cx))
 }

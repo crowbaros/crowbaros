@@ -76,14 +76,12 @@ impl AgentSurface {
                 return;
             }
             MenuItem::ProjectSettings => {
-                self.action(
-                    ThreadAction::OpenSettings {
-                        page: Some(crowbar_protocol::lever::project_settings_page(&id)),
-                    },
-                    w,
-                    cx,
-                );
+                self.action(ThreadAction::project_settings(&id), w, cx);
                 self.navigation_mut().settings_return = Some(source);
+                return;
+            }
+            MenuItem::ProjectActions => {
+                self.open_project_actions(id, w, cx);
                 return;
             }
             MenuItem::SetIcon(icon) => ThreadAction::UpdateProject(Box::new(UpdateProject {
@@ -394,6 +392,7 @@ impl AgentSurface {
             MenuItem::ConfirmRemoval
             | MenuItem::ArchiveProject
             | MenuItem::FocusProject
+            | MenuItem::ProjectActions
             | MenuItem::ProjectSettings
             | MenuItem::PinProject
             | MenuItem::RenameProject
