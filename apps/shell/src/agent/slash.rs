@@ -9,7 +9,9 @@
 //! for words.
 
 use crate::agent::{self, AgentState, Provider};
-use crowbar_protocol::lever::{CommandKind, HarnessInstanceStatus, ReviewCapabilities, ReviewStatus, TurnDelegate};
+use crowbar_protocol::lever::{
+    CommandKind, HarnessInstanceStatus, ReviewCapabilities, ReviewStatus, ReviewTarget, TurnDelegate,
+};
 
 const WORKING: &str = "The Agent is working on this thread. /stop ends the turn.";
 
@@ -92,7 +94,7 @@ impl Own {
             Own::Stop => "Stop this turn",
             Own::Archive => "Stop work and put this thread in Archived",
             Own::Delete => "Delete this thread for good",
-            Own::Side | Own::Btw => "Ask a read-only question alongside this conversation",
+            Own::Side | Own::Btw => "Ask or get something done alongside this conversation",
         }
     }
 
@@ -115,7 +117,8 @@ impl Own {
             Own::FreeModels => state.active_free_models_instance().is_some(),
             Own::SignIn => state.sign_in_instance().is_some(),
             Own::Stop => state.can_stop(),
-            Own::Launch => !state.in_side() && state.task_parent().is_none(),
+            Own::Project if state.in_side() => false,
+            Own::Launch => !state.beside_a_parent() && state.task_parent().is_none(),
             Own::Side | Own::Btw => state.side_source().is_some(),
             Own::Project | Own::Archive | Own::Delete => state.thread().is_some(),
             _ => true,
@@ -137,9 +140,10 @@ impl Own {
             }
             Own::Side | Own::Btw if state.side_source().is_none() => Some(state.side_refusal().into()),
             Own::Launch if !self.offered(state) => Some("Start independent work from a main thread.".into()),
-            Own::Model | Own::Effort | Own::Mode | Own::Project if state.in_side() => {
-                Some("Side keeps the parent’s harness, Model, effort and folder with read-only access.".into())
+            Own::Model | Own::Effort | Own::Mode if state.side_draft().is_some() => {
+                Some("Send the question first. Side starts with the parent’s Model, effort and access.".into())
             }
+            Own::Project if state.in_side() => Some("Side stays in its parent’s folder.".into()),
             Own::Model | Own::Effort | Own::Mode | Own::Project if state.task_parent().is_some() => {
                 Some("The assignment sets this thread’s Model, effort, access and project.".into())
             }
@@ -418,7 +422,7 @@ pub(super) fn menu_for_draft(
         return None;
     }
     if let Some((prefix, query)) = mention(text)
-        && !state.in_side()
+        && !state.beside_a_parent()
         && state.task_parent().is_none()
     {
         return Some(targets(prefix, query, state));
@@ -440,7 +444,8 @@ pub(super) fn menu_for_draft(
     }
 }
 
-fn target_status_refusal(name: &str, status: ReviewStatus) -> (&'static str, String) {
+fn target_status_refusal(name: &str, target: &ReviewTarget) -> (&'static str, String) {
+    let status = target.status;
     match status {
         ReviewStatus::Off => ("Switched off", format!("{name} is turned off in Lever Settings.")),
         ReviewStatus::DelegationOff => (
@@ -467,10 +472,18 @@ fn target_status_refusal(name: &str, status: ReviewStatus) -> (&'static str, Str
                 ReviewStatus::SettingsError => "Check Lever Settings",
                 ReviewStatus::CatalogUnknown => "Models not checked",
                 ReviewStatus::NoModelSelection => "Cannot list Models",
+                ReviewStatus::UnsupportedVersion => "Check its version",
+                ReviewStatus::UnsupportedSettings => "Check its settings",
                 ReviewStatus::Unverified => "Access unverified",
                 _ => status.label(),
             };
-            (short, format!("{name} is unavailable ({}).", status.label()))
+            (
+                short,
+                match &target.detail {
+                    Some(detail) => format!("{name} is unavailable. {detail}"),
+                    None => format!("{name} is unavailable ({}).", status.label()),
+                },
+            )
         }
     }
 }
@@ -573,13 +586,13 @@ fn targets(prefix: &str, query: &str, state: &AgentState) -> Menu {
                 }
             }
         } else {
-            let (hint, reason) = target_status_refusal(&display, target.status);
-            let search = format!("{display} {} {}", target.instance, target.status.label());
+            let (hint, reason) = target_status_refusal(&display, target);
+            let search = format!("{display} {} {}", target.instance, target.reason());
             unavailable.push((
                 Item {
                     id: format!("target-unavailable:{}", target.instance),
                     label: display,
-                    detail: target.status.label().to_owned(),
+                    detail: target.reason().to_owned(),
                     tag: Some("Unavailable".into()),
                     current: false,
                     refusal: Some(hint.into()),
@@ -807,7 +820,10 @@ fn models(query: &str, state: &AgentState, provider: Option<&str>) -> Menu {
         return menu;
     }
     menu.wants = Some(Wants::Offer);
-    let enabled = state.enabled_instances();
+    let mut enabled = state.enabled_instances();
+    if state.beside_a_parent() {
+        enabled.retain(|instance| state.active_instance() == Some(instance.config.id.as_str()));
+    }
     if enabled.is_empty() {
         return models_single_legacy(query, state, provider, menu);
     }

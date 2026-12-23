@@ -374,11 +374,15 @@ a goal. What we can offer a person depends on what the experiments show.
 
 ## When threads work together
 
-The person can ask a question on the side while a thread keeps working.
+The person can ask for something on the side while a thread keeps working.
 **Side** opens beside the parent when there is room. It starts with the
-parent's context and read-only access. The person can bring an answer
-back, keep it on the side or make the thread independent. The Agent
-doesn't find Side threads in a general search of the project.
+parent's context and access, and never has more access than the parent.
+It can do what the person asks there, including reading and messaging the
+parent and the other threads in its project. It can't give work to another
+thread or start one. Nothing goes back to the parent unless the person
+asks. The person can bring an answer back, keep it on the side or make the
+thread independent. The Agent doesn't find Side threads in a general
+search of the project.
 **Fork** starts an independent thread from the latest completed reply.
 **Branch from here** lets the person choose a particular message
 instead. Both leave the original thread and its draft in place.

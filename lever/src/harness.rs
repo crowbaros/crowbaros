@@ -194,10 +194,10 @@ pub struct NativeImageGeneratorSpec {
     /// Product-facing capability label (for example `"image-generator"`).
     pub capability_label: &'static str,
     /// Single native tool name permitted inside the ephemeral session (for
-    /// example `"generate_image"` on Antigravity `1.6.1`).
+    /// example `"generate_image"` on Antigravity).
     pub native_tool: &'static str,
     /// Verified underlying Model ID passed explicitly to the ephemeral session
-    /// (for example `"gemini-4-neon"` on Antigravity `1.6.1`).
+    /// (for example `"gemini-4-neon"` on Antigravity).
     pub model: &'static str,
     /// Whether this configured instance and detected CLI version satisfy the
     /// adapter's safety and isolation preconditions for ephemeral image runs.
@@ -607,6 +607,11 @@ pub enum HarnessEvent {
         thread_id: String,
         turn: u64,
         reference: String,
+    },
+    PlanningChanged {
+        thread_id: String,
+        session_id: String,
+        on: bool,
     },
     AccessChanged {
         thread_id: String,
@@ -1025,8 +1030,12 @@ pub trait Harness {
         true
     }
 
+    fn planning(&self) -> Option<bool> {
+        None
+    }
+
     fn is_planning(&self) -> bool {
-        false
+        self.planning() == Some(true)
     }
 
     fn bridge_requires_confirmation(&self) -> Option<bool> {

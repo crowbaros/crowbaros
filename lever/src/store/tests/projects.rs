@@ -57,6 +57,7 @@ fn a_message_during_automatic_work_reopens_finished_work_only_when_accepted() {
                 from_surface: true,
                 from_person: true,
                 requires_caller: false,
+                sent_by: None,
                 had_shares: false,
                 images: None,
                 documents: None,

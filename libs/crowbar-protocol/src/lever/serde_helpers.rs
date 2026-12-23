@@ -8,6 +8,10 @@ pub(super) fn default_true() -> bool {
     true
 }
 
+pub(super) fn is_zero(n: &u32) -> bool {
+    *n == 0
+}
+
 pub(super) fn is_false(b: &bool) -> bool {
     !*b
 }

@@ -124,7 +124,7 @@ Providers.
   thread record and creates no child row in the drawer. On completion, error,
   timeout or Stop, Lever ends the temporary session, asks for deletion
   where the Harness supports it and removes the staging folder.
-  [Antigravity 1.6.1](lever-antigravity-images-2026-12-19.md) exposes the
+  [Antigravity 1.6.1 or later](lever-antigravity-images-2026-12-19.md) exposes the
   native `generate_image` tool to an isolated agent. Its named
   `image-generator` subagent and `session/delete` are unavailable in this
   mode. Lever ends the process and removes its temporary home.
@@ -184,7 +184,7 @@ Providers.
     **Model**, **prompt**, every **`reference_images`** path and the
     **output path**.
   - In `full-access` mode, the call runs without prompting.
-  - In read-only, review, Side and `plan` threads, Lever refuses
+  - In read-only, review and `plan` threads, Lever refuses
     `generate_image` unconditionally before reading files or making network
     calls.
 - **C14. Explicit disclosure for direct person calls.** When the person

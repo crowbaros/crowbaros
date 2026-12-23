@@ -229,7 +229,7 @@ fn an_ordinary_thread_never_blames_a_missing_request_on_read_only_checks() {
 }
 
 #[test]
-fn a_helper_that_starts_while_an_unused_fork_is_put_away_ends_a_side_session() {
+fn a_side_answers_though_a_helper_starts_while_its_unused_fork_is_put_away() {
     for helper in [false, true] {
         let dir = TempDir::new();
         let (_lever, mut peer, parent) = side::setup(&dir.0);
@@ -239,7 +239,6 @@ fn a_helper_that_starts_while_an_unused_fork_is_put_away_ends_a_side_session() {
         }
         let asked = side::ask(&mut peer, &parent, 1, "What is left?");
         let events = turn_events(&mut peer, &asked, 1);
-        let wanted = if helper { "failed" } else { "done" };
-        assert_eq!(events.last().unwrap()["event"], wanted, "{events:?}");
+        assert_eq!(events.last().unwrap()["event"], "done", "{helper} {events:?}");
     }
 }

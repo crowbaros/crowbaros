@@ -1847,7 +1847,7 @@ fn explicit_override_bypasses_same_harness_deferral_and_unverified_version_fails
         assert_eq!(rig.harness.spawns(), 0);
     }
 
-    for version in ["1.5.28", "1.6.0", "1.6.2"] {
+    for version in ["1.5.28", "1.6.0", "unknown"] {
         let mut rig = Rig::new(
             default_antigravity_settings(),
             VersionProber {

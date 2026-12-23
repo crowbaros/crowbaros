@@ -10,7 +10,8 @@ use std::fmt::Write as _;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Component, Path, PathBuf};
 
-pub(crate) const VERIFIED_VERSION: &str = "1.6.1";
+/// The oldest CLI known to make an image as the only tool of a main agent.
+const MIN_VERSION: (u64, u64, u64) = (1, 6, 1);
 pub(crate) const CAPABILITY_LABEL: &str = "image-generator";
 pub(crate) const NATIVE_TOOL: &str = "generate_image";
 pub(crate) const MODEL: &str = "gemini-4-neon";
@@ -59,7 +60,9 @@ fn allowed_args(args: &[String]) -> bool {
 
 pub(crate) fn supported(instance: &HarnessInstanceConfig, version: Option<&str>) -> bool {
     instance.enabled
-        && version.map(str::trim) == Some(VERIFIED_VERSION)
+        && version
+            .and_then(crate::version::parse_semver)
+            .is_some_and(|version| version >= MIN_VERSION)
         && instance.validate_launch().is_ok()
         && allowed_args(&instance.effective_args())
         && instance.env.is_empty()
@@ -312,13 +315,14 @@ mod tests {
     }
 
     #[test]
-    fn supports_ephemeral_checks_exact_version_args_and_env_fail_closed() {
+    fn supports_ephemeral_needs_a_known_recent_version_and_plain_args_and_env() {
         let mut inst = base_instance();
         assert!(supported(&inst, Some("1.6.1")));
         assert!(!supported(&inst, None));
         assert!(!supported(&inst, Some("1.5.28")));
         assert!(!supported(&inst, Some("1.6.0")));
-        assert!(!supported(&inst, Some("1.6.2")));
+        assert!(supported(&inst, Some("1.6.3")));
+        assert!(supported(&inst, Some("2.0.0")));
         assert!(!supported(&inst, Some("unknown")));
 
         inst.enabled = false;

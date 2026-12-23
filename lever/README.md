@@ -336,7 +336,7 @@ Harness instances are never passed on Lever's command line.
   A completed launch means the CLI finished starting the worker.
   The worker can still be busy.
 
-  During a live turn with Antigravity 1.5.x, Lever matches each launch
+  During a live turn with Antigravity 1.5 or later, Lever matches each launch
   against the CLI's local records in that instance's config folder.
   Open the subagent in the thread to see the assignment, acts, requests
   and report. You can answer a worker's questions and see the exact
@@ -988,7 +988,7 @@ ACP today:
   - OpenCode advertises `_meta.steering.supported` at `initialize`. It
     replies to `_session/steering` with `injected` when it takes the message
     at the next step, or `promptRequired` when no prompt runs.
-  - When `initialize` identifies Antigravity ACP Server 1.5.x, Lever sends
+  - When `initialize` identifies Antigravity ACP Server 1.5 or later, Lever sends
     another `session/prompt` on the same session. The CLI ends the earlier
     prompt with `end_turn` and continues work under the latest prompt.
     Lever keeps the answer, acts and questions together on one turn.
@@ -1172,11 +1172,12 @@ ACP today:
   `CROWBAR_MCP_SESSION` (requiring an active in-flight turn on that thread).
   A supported main session can also
   [send to or stop another thread in its project](#sending-and-stopping-another-thread).
+  A Side can also send to its parent.
   Eligible parents also have [review tools](#reviews-through-the-crowbar-bridge).
   The `generate_image` tool takes a prompt and up to four reference images.
   Ask first and Accept edits show the destination, Model, prompt, references
-  and output for confirmation. Full access runs directly. Plan, read-only,
-  review and Side threads cannot use it. The complete confirmation must fit
+  and output for confirmation. Full access runs directly. Plan, read-only
+  and review threads cannot use it. The complete confirmation must fit
   in 16 KiB. The bridge allows 210 seconds including time waiting for approval.
   Stop, a lost Harness or a disconnected caller cancels work until publication
   starts. Without an explicit output path, Lever saves the image privately in
@@ -2312,7 +2313,10 @@ calling thread's current project. The one exception is
   each request, even with a saved ID, cursor or text offset. Archiving or
   starting deletion removes a thread from Agent history. A session being
   retired on a move cannot use the destination's history.
-- An attached [Side](#ask-side) stays out of the Agent’s history lists,
+- An attached [Side](#ask-side) can read its parent, with or without a
+  project, and `list_threads` marks that row with `parent`. In a project
+  it can read the other threads an ordinary thread there could.
+- An attached Side stays out of the Agent’s history lists,
   counts, excerpts and direct reads, even for the parent. The person can
   find it through search and parent details. Adding a selection to the
   parent’s draft shares only the chosen text when the person sends it.
@@ -2607,7 +2611,7 @@ Then select it for image generation.
   `backend` and `model` explicitly.
 - **Harness-backed ephemeral image runs.** A harness kind that declares
   `native_image_generator` on `HarnessKindSpec` (currently Antigravity's
-  `image-generator` capability on verified CLI version `1.6.1` only, explicitly
+  `image-generator` capability on CLI version `1.6.1` or later, explicitly
   selecting model `gemini-4-neon` and invoking only the native `generate_image`
   tool) runs in an unsaved headless ACP session in a private `0700` staging
   directory with no Crowbar MCP bridge and no thread or child rows. Reference
@@ -2625,7 +2629,7 @@ Then select it for image generation.
   the run's runtime and output directories. Staged references stay read-only.
   The Harness retains network access and receives the desktop D-Bus address
   and runtime directory for Secret Service sign-in. The Antigravity adapter
-  refuses unverified versions, extra CLI flags, unverified Model overrides
+  refuses older versions, extra CLI flags, unverified Model overrides
   and environment overrides. Only the built-in instance with no custom
   Config folder has a verified sign-in for this flow. A Config folder
   selects another profile with `--gemini-dir`, which the isolated session
@@ -3026,19 +3030,20 @@ message.
 #### `ask-side`
 
 In the drawer, choose [Side](../apps/shell/README.md#how-it-behaves-on-the-desktop)
-to ask a read-only question while the parent continues. The surface sends
+to ask a question or get something done while the parent continues. The surface sends
 `ask-side` on the first message, with `text`, a [draft key](#resolve-draft)
 in `draft_key`, and a `source` containing the parent’s `thread`, `cwd`,
 `project` (or null), `instance`, `model` and `effort`. Lever checks these
 against the current ordinary thread and the latest folder and Model
 checks. A stale selection, ambiguous project, pending move or missing
-confirmation of access prevents the start. Codex must confirm access for
-this session in this folder. The parent’s mode must allow a read-only
-session without sandbox requests. For OpenCode and Claude Code,
-Lever can verify this only when the parent has Full access. Antigravity's
-own rules and sandbox can limit its Full access, so it does not qualify. A refusal
-explains which check failed. You can ask in the parent instead and keep
-its current access.
+confirmation of access prevents the start. So does a harness that can’t take
+an ordinary message, such as one that is off, locked or not installed.
+Codex must confirm access for this session in this folder. A refusal
+explains which check failed.
+
+Any harness that runs the parent can run its Side. Side is an ordinary
+session in the parent’s current mode, with the same approvals. A Side of
+a parent in Plan or with read-only access starts with that limit.
 
 Side isn’t offered yet in a managed copy. Lever refuses `ask-side` when
 the parent owns a copy or its folder is inside one, before recording
@@ -3049,38 +3054,78 @@ Lever saves the first turn, draft receipt and relationship together.
 A `sent` reply identifies the saved question. Both `list` and `resumed`
 include `side` with the parent’s `thread`, its `turn` at the start,
 `independent` and `context`. The context starts as `checking`. It stays
-there if verification stops before dispatch. Lever verifies the
-[read-only policy](#review-targets), session identity, tools, Model,
-effort, project limits and real folder before handing over the question.
-A failed check leaves a record of the attempt and withholds the prompt.
+there if verification stops before dispatch. A session that reports other
+access than it was given leaves a record of the attempt and never
+receives the question.
 
 - **Native** (`native`). Only the Codex app-server adapter
   attempts `thread/fork`. It requires the same account and folder, a
   complete prefix of at most 32 finished plain-text turns and 64 KiB of
   messages and answers. Every turn ID and both texts must match. The
   returned session must have a distinct ID, the right source and exact
-  history, no attachment and no goal. It must also pass the restricted
-  session checks. An unexpected fork result ends the attempt. When a
+  history, no attachment and no goal. An unexpected fork result ends the
+  attempt. When a
   native Codex fork fails verification, Lever archives the unused Codex
   thread.
 - **Recent text** (`handoff`). For a live turn, unavailable native history
-  or an unsupported fork operation, Lever starts a separate restricted
+  or an unsupported fork operation, Lever starts a separate
   session. It quotes up to the latest 32 turns, including text already
   received in a live turn and up to eight recent follow-ups per turn.
   The entire handoff fits in 64 KiB. It omits desktop context, Shares,
-  attachments, tools and machine-generated prompts. The person can quote
-  additional passages. Later parent replies stay in the parent.
+  attachments, tools and machine-generated prompts. The text is framed as
+  history that asks for nothing. Side can read the rest with `read_thread`.
 
-The same [review eligibility checks](#review-targets) apply on the
-parent’s own instance. Codex can also use recent text. Claude Code
-2.1.345 or newer with default arguments, OpenCode 2.4.5 with the
-supported ACP command and a free hosted `opencode/*-free` Model, and
-Antigravity 1.5.30 with its supported launch and `gemini-4-neon` at
-high effort are candidates for recent text only. Every candidate needs
-a verified compatible parent policy and a supported effort on the same
-Model. Generic ACP has no verified read-only start. The
-[Side checks](tests/suite/codex/side.rs) use a scripted Codex app server.
-They establish protocol behavior only.
+With the first prompt Lever says what Side is, which thread is its parent
+and what it can’t do. Lever enforces those limits.
+
+- **Access.** An attached Side never has more access than its parent and
+  can never ask for what its parent can’t. While a parent whose mode makes
+  no requests is planning, Side is read-only and makes none either. Lever
+  compares the two after every request and every harness event, and again
+  before a message goes to the parent. A wider mode is refused. If the parent
+  tightens, switches to Plan or its session reports less access, a Side
+  turn or subagent that exceeds it stops with a note. Lever also ends an
+  idle Side session that is still open with more access. Side goes back to
+  its own mode as far as the parent allows, at once or when its turn and
+  subagents are done. Lever then closes a session still open in the earlier
+  mode, and the next message resumes it. A mode the person picks in Side or
+  one its session reports becomes its own mode and ends the way back. A
+  reported mode beyond the parent’s stops the work and is not kept. Lever
+  saves which Codex session reported planning. After a restart the limit
+  holds until that session says otherwise or a new one takes its place. Side
+  stays in the parent’s folder and harness. If the parent is archived or
+  gone, make Side independent to continue.
+- **Other threads.** Side can [read](#who-can-read-a-thread) and
+  [message](#sending-and-stopping-another-thread) its parent. In a project
+  it can list, read and message the other threads as an ordinary thread
+  can. Without one, it reaches nothing but its parent.
+- **No delegation.** Lever leaves the task, review, research and launch
+  tools out of what Side is offered, and refuses them if called. It refuses
+  the same requests from a terminal in the thread. The person asks for that
+  work in the parent. A native helper of the harness still runs inside
+  Side’s own session and access.
+- **Its own grants.** Side doesn’t inherit the parent’s Shares, attachments
+  or root allowances. It asks for its own.
+- **The same folder.** Lever locks nothing. Its [comparison](#read-changes)
+  can't tell who wrote a file, so when a Side turn and a parent turn
+  overlapped, `changes` on the Side turn counts the files in both
+  comparisons as `with_parent`. Until the parent turn has ended there is
+  nothing to compare, so the count is missing and arrives with a later
+  `changes` event.
+
+A harness that [can’t prove which session calls](#reviews-through-the-crowbar-bridge)
+can’t send a message. Its first prompt tells Side to say so.
+
+A Side saved before Side could work has `read_only` set. It keeps the
+[verified read-only session](#review-targets) it started with, takes text
+only and has no Crowbar bridge, across restarts and after independence,
+until the person chooses a mode. Then Lever starts an ordinary session with
+the Side’s own conversation as history.
+
+The [Side checks](tests/suite/codex/side.rs) use a scripted Codex app
+server, and the [service checks](tests/in_process/service_in_process/thread_actions/sides.rs)
+a harness in the test. Three more run the [real Codex CLI](tests/suite/codex/real_client.rs)
+with a scripted Model.
 
 The drawer’s `side-parent` request names the parent directly, including
 before a Side has a thread ID. The [parent snapshot](#review-parent)
@@ -3088,12 +3133,17 @@ reply names the requested parent in `thread` and subscribes to its events.
 A missing or archived parent leaves `parent` absent. Reading this page
 starts no harness and marks no thread seen.
 
-Only the person can send follow-ups. They take text only and keep the
-same restrictions. Stop on the parent reaches each attached Side, even
-after the parent finishes. Stop on Side leaves the parent and siblings
-alone. After confirmation, `promote-side` takes the Side’s `thread` and
-expected `parent` IDs. It keeps the origin, access and running session,
-removes the Stop link and restores [ordinary visibility](#who-can-read-a-thread).
+The first message takes text only. Follow-ups take what an ordinary
+message takes. Other threads can’t send to an attached Side. Its own
+terminal and waits can start a turn, as in any thread. Stop on the parent reaches each
+attached Side, even after the parent finishes. Stop on Side ends its own
+commands and leaves the parent and siblings alone. After confirmation,
+`promote-side` takes the Side’s `thread` and expected `parent` IDs. It
+keeps the origin and running session, removes the Stop link and restores
+[ordinary visibility](#who-can-read-a-thread). The thread keeps the access
+the parent allows at that moment and is no longer limited by it. A Side
+made independent while its parent plans stays limited until the person picks
+another mode.
 The parent receives neither the history nor an automatic answer.
 
 #### `promote`
@@ -3350,8 +3400,7 @@ The saved choice follows the child through follow-ups, reuse, promotion
 and restart. A follow-up checks the original tools again. An unavailable
 choice leaves the message unsent. A file-only Claude Code session keeps
 that limit even if commands become available. Older records without
-`tools` keep their original adapter restrictions. A Side keeps its own
-read-only checks. When retrying with the same key, repeat the exact
+`tools` keep their original adapter restrictions. When retrying with the same key, repeat the exact
 request, including any explicit tool requirement.
 
 #### `review`
@@ -3493,10 +3542,12 @@ If the first check ends before Lever saves the session, start a new review.
 Deleting the child removes its private home, including the session and
 CLI logs, even after a restart. Lever warns if it cannot remove the files.
 
-Antigravity reviews require the official CLI **1.5.30**, the default
+Antigravity reviews need the official CLI **1.5.30 or later**, the default
 desktop sign-in and `gemini-4-neon` at `high` effort. Leave **Config folder**
-and the instance environment empty. Lever creates a private home per
-child and refuses workspace customization folders such as `.agents`.
+and the instance environment empty. When the version or a setting is the
+reason a reviewer is unavailable, the reviewer list says what to change.
+Lever creates a private home per child and refuses workspace customization
+folders such as `.agents`.
 Only `read_file` is available. There is no Swarm, command tool or MCP
 server. Reads can include files in the system temporary directory.
 Keep sensitive material out of the review.
@@ -3506,8 +3557,10 @@ session with a private agent that ignores project hooks and rules. It
 sends a check with a fresh marker and no review text. Once the CLI saves
 the marker, Lever cancels the check and verifies the [session record](../docs/development/lever-council-isolation-2026-12-14.md).
 The folder, Model, effort, agent, tools and permissions must all match.
-The check may reach the provider. A different CLI version or missing
-evidence leaves the review message unsent. Follow-ups queue and resume
+The check may reach the provider. If the record does not confirm every one
+of them, Lever leaves the review message unsent and says so. An update to
+the CLI can cause that. [1.5.30, 1.6.1 and 1.6.3](../docs/development/lever-antigravity-versions-2026-12-23.md)
+passed. Follow-ups queue and resume
 the same session. Deleting the child removes its private home.
 
 If Codex cannot verify the requested access or needs more
@@ -3837,8 +3890,12 @@ folder.
 ```
 
 ```json
-{"reply":"review-targets","thread":"t-01a2b3c4d5e6","parent_mode":"full-access","delegation":"whenever-useful","required_access":"read-only+never","capacity":{"limit":3,"active":1,"available":2},"targets":[{"instance":"work","name":"Work","status":"available","capabilities":{"tools":"commands-with-scratch","file_reads":true,"project_writes":false,"command_network":false,"provider_network":true,"integrations":[]},"models":[{"id":"work/one","efforts":["low","high"]}]},{"instance":"other","name":"Other","status":"unverified","models":[]}]}
+{"reply":"review-targets","thread":"t-01a2b3c4d5e6","parent_mode":"full-access","delegation":"whenever-useful","required_access":"read-only+never","capacity":{"limit":3,"active":1,"available":2},"targets":[{"instance":"work","name":"Work","status":"available","capabilities":{"tools":"commands-with-scratch","file_reads":true,"project_writes":false,"command_network":false,"provider_network":true,"integrations":[]},"models":[{"id":"work/one","efforts":["low","high"]}]},{"instance":"other","name":"Other","status":"unsupported-version","detail":"Reviews need Antigravity 1.5.30 or newer.","models":[]}]}
 ```
+
+When a harness is unavailable for its version or its settings, `status` is
+`unsupported-version` or `unsupported-settings` and `detail` says what to
+change. `unverified` means Lever has no read-only check for that harness.
 
 For an available target, `capabilities` describes [review tools](#review-tools),
 file reads, changes to the project, networking for commands and for the
@@ -3944,12 +4001,39 @@ Both tools require a live main turn in OpenCode, Codex or Claude Code
 with caller verification. A subagent, an attached reviewer, a Plan or
 read-only caller and a harness without proof of the main session cannot
 use them. Both independent threads must belong to the same known project.
-A reviewer's thread and a Side, attached or promoted, are never destinations.
+A reviewer’s thread and an attached or read-only Side are never destinations.
 A thread ID, a link or two threads without a project give no authority.
 An independent launch gives its caller no extra control or history access.
 The first send to an idle launch still checks the original folder and the
 live session's settings. Repeating the launch mode cannot override a later
 restriction in the folder's configuration.
+
+An attached Side can also use `send_thread` with its parent, without a
+project and from Plan or read-only access. It takes a message alone. The
+parent keeps its harness, Model, effort, mode and running turn, and Side
+can neither restart nor stop it. The message starts with a link to the
+Side, so the parent can tell it from the person's own.
+
+- It takes the same approval as any other action. A Side with Full access
+  sends without one, unless Side is planning or the parent holds a share or
+  root allowance that Side doesn't. Then the person approves the message
+  instead of Lever refusing it. The Request says when the parent may have
+  such an allowance.
+- A queued message stays when the Side turn ends, and when Side is made
+  independent or archived. Stop in Side drops every message it still has
+  queued, whichever turn sent it. If the parent has begun a turn for one but
+  its harness doesn't have the message yet, that turn ends as stopped and the
+  parent goes on with what else is queued. Stop on the parent or a restart
+  drops them too. The `note` says so. If the parent gets less access than
+  Side had when it wrote the message, or changes in another way before its
+  harness has the message, Lever drops it and leaves a note in Side.
+- The same text isn't sent twice while the person's request in Side is
+  unfinished, even after a lost reply or a restart. `delivered` is then
+  `already`, with the `turn` or `queued_id` of the first one and its `state`.
+  A message the parent got counts as sent also when its turn failed there.
+  The `note` then says that the person can send it again in the parent.
+- After a Stop on the parent, it takes nothing until the person writes
+  there.
 
 In Ask first, Accept edits and Auto, the person must approve each action
 once. The Request names the thread, project, folder, harness, Model,

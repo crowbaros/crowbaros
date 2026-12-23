@@ -12,9 +12,9 @@ use crate::store::{
     AssignmentKind, GroupStop, ReviewFolder, ReviewGroup, ReviewPlan, ReviewReturn, TaskEvidence, ThreadMeta,
 };
 use crowbar_protocol::lever::{
-    AccessMode, ErrorCode, HarnessInstanceConfig, HarnessKind, InstanceState, MAX_ACTIVE_REVIEWS, ProjectDelegation,
-    Reply, ReviewCapacity, ReviewModel, ReviewStatus, ReviewTarget, ReviewTools, SendDelegate, TaskSummary,
-    TurnDelegate, resolve_delegate_target,
+    AccessMode, AskSide, ErrorCode, HarnessInstanceConfig, HarnessKind, InstanceState, MAX_ACTIVE_REVIEWS,
+    ProjectDelegation, Reply, ReviewCapacity, ReviewModel, ReviewStatus, ReviewTarget, ReviewTools, SendDelegate,
+    TaskSummary, TurnDelegate, resolve_delegate_target,
 };
 
 pub(super) struct ReviewTargetsQuery<'a> {
@@ -53,6 +53,14 @@ impl ReviewRequester {
     }
 }
 
+pub(super) struct SidePlan {
+    pub(super) parent_turn: u64,
+    pub(super) harness_name: String,
+    pub(super) catalog_folder: Option<FolderFingerprint>,
+    pub(super) mode: String,
+    pub(super) access: Option<String>,
+}
+
 pub(super) enum ReviewPlans {
     CheckBindings,
     Ready(Vec<ReviewPlan>, Option<FolderFingerprint>),
@@ -76,56 +84,8 @@ fn interruption_guidance<'a>(mut tasks: impl Iterator<Item = &'a TaskSummary>) -
 
 #[derive(Clone, Copy)]
 enum ReviewUse {
-    Side,
     Assignment,
     Continuation,
-}
-
-enum ReviewAccessProblem {
-    ChangingSession,
-    UnavailableSession,
-    Archived,
-    NeedsFullAccess,
-    UnconfirmedFullAccess,
-    SandboxRequests,
-    UnknownMode,
-    UnconfirmedFolder,
-}
-
-impl ReviewAccessProblem {
-    fn task_message(self) -> &'static str {
-        match self {
-            Self::UnconfirmedFullAccess => {
-                "Do this work in the parent thread. Lever cannot confirm that this harness’s access covers a task."
-            }
-            _ => ReviewStatus::IncompatibleAccess.label(),
-        }
-    }
-
-    fn side_message(self) -> &'static str {
-        match self {
-            Self::ChangingSession => "The parent is changing sessions. Finish the change before asking in Side.",
-            Self::UnavailableSession => {
-                "The parent session is unavailable. Reopen the parent thread before asking in Side."
-            }
-            Self::Archived => "Restore the parent thread before asking in Side.",
-            Self::NeedsFullAccess => {
-                "Ask in the parent thread to keep its current access. This harness can verify Side only when the parent has Full access."
-            }
-            Self::UnconfirmedFullAccess => {
-                "Ask in the parent thread. Lever cannot confirm that this harness’s access covers Side."
-            }
-            Self::SandboxRequests => {
-                "The parent thread allows sandbox requests. Side runs read-only without them. Ask in the parent to keep its current access."
-            }
-            Self::UnknownMode => {
-                "The parent has no verified access mode. Choose and confirm one in the parent thread, then try Side again."
-            }
-            Self::UnconfirmedFolder => {
-                "The parent session has no confirmed access in this folder. Confirm access in the parent thread and try Side again."
-            }
-        }
-    }
 }
 
 enum ReviewChoice {
@@ -312,22 +272,28 @@ impl Service {
 
     fn make_independent(&mut self, child: &str, task: Option<&str>, parent: Option<&str>) -> RequestOutcome {
         let record = self.recorded();
-        let (source, instance) = match record.read_only_thread(child) {
-            Ok(Some(review)) => review,
-            Ok(None) => return refused("Choose a child thread that is still attached."),
+        let read_only = match record.read_only_thread(child) {
+            Ok(review) => review,
             Err(err) => return storage(err),
         };
-        if source.task.as_deref() != task || parent.is_some_and(|id| id != source.thread) || source.independent {
+        let link = record.side_link(child);
+        let (source, held_task, instance) = match (read_only, &link) {
+            (Some((source, instance)), _) if !source.independent => (source.thread, source.task, Some(instance)),
+            (None, Ok(Some(link))) if link.works_beside() => (link.parent.clone(), None, None),
+            (None, Err(err)) => return storage(err.clone()),
+            _ => return refused("This thread changed or is already independent."),
+        };
+        if held_task.as_deref() != task || parent.is_some_and(|id| id != source) {
             return refused("This thread changed or is already independent.");
         }
-        if [child, &source.thread]
+        if [child, &source]
             .into_iter()
             .any(|id| record.stop_pending(Some(id)) || record.being_deleted(id))
             || record.working_turn_number(child).is_some() && record.stop_stands(child)
         {
             return refused("Wait for Stop or deletion to finish before making this thread independent.");
         }
-        if let Some(harness) = self.thread_harness(child) {
+        if let Some((instance, harness)) = instance.zip(self.thread_harness(child)) {
             let Some((id, session, false)) = self.review_slot(child) else {
                 return refused("The child’s harness changed. Check its access before making it independent.");
             };
@@ -344,9 +310,13 @@ impl Service {
                 return refused("The child’s session no longer matches its read-only access.");
             }
         }
+        let mode = match link {
+            Ok(Some(link)) => self.side_mode(&link).unwrap_or(link.mode),
+            _ => String::new(),
+        };
         let promoted = match task {
             Some(expected) => self.record().promote(child, expected),
-            None => self.record().promote_side(child, &source.thread).map(|changed| {
+            None => self.record().promote_side(child, &source, &mode).map(|changed| {
                 if changed {
                     vec![thread_updated(child, ThreadChange::default())]
                 } else {
@@ -377,7 +347,15 @@ impl Service {
     ) -> Result<(), (ErrorCode, String)> {
         let record = self.recorded();
         let storage = |err| (ErrorCode::StorageError, err);
-        check_review_change(self.recorded(), thread, None)?;
+        self.check_side_choice(thread, instance, mode)?;
+        if self.read_only_side(thread).map_err(storage)?.is_none() {
+            check_review_change(self.recorded(), thread, None)?;
+        } else if !person || mode.is_none() {
+            return Err((
+                ErrorCode::Refused,
+                "Choose a mode for this Side first. It still has the read-only access it was saved with.".into(),
+            ));
+        }
         if (person && instance.is_none() && mode.is_none() && cwd.is_none())
             || !record.needs_task_handoff(thread).map_err(storage)?
         {
@@ -407,7 +385,7 @@ impl Service {
         Ok(())
     }
 
-    pub(super) fn handle_side(&mut self, peer: u64, request: crowbar_protocol::lever::AskSide) -> RequestOutcome {
+    pub(super) fn handle_side(&mut self, peer: u64, request: AskSide) -> RequestOutcome {
         if let Err(outcome) = self.side_source(&request) {
             return outcome;
         }
@@ -420,7 +398,7 @@ impl Service {
         )
     }
 
-    fn side_source(&self, request: &crowbar_protocol::lever::AskSide) -> Result<ThreadMeta, RequestOutcome> {
+    fn side_source(&self, request: &AskSide) -> Result<ThreadMeta, RequestOutcome> {
         let source = &request.source;
         let record = self.recorded();
         if record.draft_settled(&request.draft_key).map_err(storage)? {
@@ -439,25 +417,39 @@ impl Service {
                 "Check the parent’s folder, harness, Model and effort before asking in Side.",
             ));
         }
-        let parent = self.review_parent(&source.thread)?;
-        let Some(instance) = self.instance_config(&source.instance) else {
-            return Err(refused("The parent’s harness is unavailable."));
-        };
-        let status = self.instance_status(instance);
-        if factory::review_efforts(instance, status.version.as_deref()).is_empty() {
+        let parent = record
+            .meta(&source.thread)
+            .map_err(storage)?
+            .ok_or_else(|| error_outcome(ErrorCode::NoThread, "There is no such parent thread."))?;
+        let instance = self.resolve_send_instance(&source.instance, true, parent.harness_name.as_deref())?;
+        if parent.has_pending_move() || self.session_change_pending(&source.thread) {
             return Err(refused(
-                "This harness cannot verify read-only access for Side. Nothing was sent.",
+                "The parent is changing sessions. Finish the change before asking in Side.",
+            ));
+        }
+        if !super::sides::known(&parent.mode) {
+            return Err(refused(
+                "The parent has no verified access mode. Choose and confirm one in the parent thread, then try Side again.",
+            ));
+        }
+        if instance.kind.configured_access() && !record.source_access(&source.thread, &parent.cwd).map_err(storage)? {
+            return Err(refused(
+                "The parent session has no confirmed access in this folder. Confirm access in the parent thread and try Side again.",
             ));
         }
         if let Some(harness) = self.thread_harness(&source.thread) {
             let sid = parent.harness_session_id.as_deref().unwrap_or_default();
+            let chosen = |value: &str| (!value.is_empty()).then(|| value.to_owned());
             if self.review_parent_slot(&source.thread) != Some(source.instance.as_str())
                 || harness.session_for_thread(&source.thread) != Some(sid)
                 || harness.thread_for_session(sid) != Some(source.thread.as_str())
                 || harness.is_subagent_session(sid)
-                || harness.session_current_model(sid) != Some(&source.model)
-                || harness.session_current_mode(sid) != Some(&parent.mode)
-                || !harness.session_effort(sid).is_some_and(|e| e.current == source.effort)
+                || chosen(&source.model).is_some_and(|model| harness.session_current_model(sid) != Some(&model))
+                || harness
+                    .session_current_mode(sid)
+                    .is_some_and(|mode| mode != parent.mode)
+                || chosen(&source.effort)
+                    .is_some_and(|effort| harness.session_effort(sid).is_none_or(|e| e.current != effort))
             {
                 return Err(refused(
                     "Side needs the parent’s current session, Model, effort and access. Check the parent and try again.",
@@ -469,40 +461,37 @@ impl Service {
 
     pub(super) fn plan_side(
         &self,
-        request: &crowbar_protocol::lever::AskSide,
+        request: &AskSide,
         folders: &ReviewFolders,
         result: &ProjectResult,
-    ) -> Result<(u64, String, Option<FolderFingerprint>), RequestOutcome> {
+    ) -> Result<(SidePlan, ReviewFolder), RequestOutcome> {
         let source = &request.source;
         let parent = self.side_source(request)?;
-        let turn = parent
+        let parent_turn = parent
             .latest_turn
             .ok_or_else(|| refused("Send the parent a message before asking in Side."))?;
-        let limits = self.review_limits(
-            &source.thread,
-            &parent,
-            &source.cwd,
-            ReviewUse::Side,
-            folders,
-            result.matches(),
-        )?;
+        let folder = result
+            .folder()
+            .filter(|folder| folder.cwd == source.cwd && folders.cwd == source.cwd)
+            .ok_or_else(|| refused("Side needs a verified parent folder."))?;
         let directory = self.review_directory(Some(&source.thread), &source.cwd, result)?;
-        match self
-            .review_choice(
-                &source.instance,
-                &source.model,
-                &source.effort,
-                None,
-                directory,
-                &limits,
-            )
-            .map_err(|status| refused(status.label()))?
-        {
-            ReviewChoice::Available(name, _) => Ok((turn, name, directory.folders.map(FolderFingerprint::checked))),
-            ReviewChoice::Unavailable(reason) | ReviewChoice::MissingTools(reason) => {
-                Err(refused(&format!("Side needs a verified read-only session. {reason}")))
-            }
-        }
+        let mode = self.access_now(&source.thread, &parent.mode);
+        let access = self
+            .recorded()
+            .access_config(&source.thread)
+            .map_err(storage)?
+            .filter(|_| AccessMode::parse(&mode).is_some())
+            .map(|(baseline, _)| format!("{baseline}/{mode}"));
+        let plan = SidePlan {
+            parent_turn,
+            harness_name: self
+                .instance_config(&source.instance)
+                .map_or_default(|instance| instance.name.clone()),
+            catalog_folder: directory.folders.map(FolderFingerprint::checked),
+            mode,
+            access,
+        };
+        Ok((plan, folder.clone()))
     }
 
     pub(super) fn handle_review(
@@ -651,11 +640,8 @@ impl Service {
         if parent.cwd != cwd {
             return Err(refused("The parent is no longer in the task’s folder."));
         }
-        if let Some(reason) = self.review_access_problem(thread, parent, usage).map_err(storage)? {
-            return Err(refused(match usage {
-                ReviewUse::Side => reason.side_message(),
-                _ => reason.task_message(),
-            }));
+        if let Some(reason) = self.review_access_refusal(thread, parent, usage).map_err(storage)? {
+            return Err(refused(reason));
         }
         self.review_project_limits(cwd, folders, resolved)
     }
@@ -761,7 +747,11 @@ impl Service {
         };
         let target = self.review_target(inst, directory, true, Some(limits));
         if target.status != ReviewStatus::Available {
-            return Ok(ReviewChoice::Unavailable(target.status.label()));
+            let version = self.instance_status(inst).version;
+            let reason = factory::review_block(inst, version.as_deref())
+                .filter(|(status, _)| *status == target.status)
+                .map_or_else(|| target.status.label(), |(_, reason)| reason);
+            return Ok(ReviewChoice::Unavailable(reason));
         }
         let Some(offered) = target.models.iter().find(|m| m.id == model) else {
             return Ok(ReviewChoice::Unavailable(
@@ -1488,6 +1478,9 @@ impl Service {
         if self.recorded().read_only_thread(thread).map_err(storage)?.is_some() {
             return Err(refused("A read-only child cannot delegate another task."));
         }
+        if !self.may_delegate(thread) {
+            return Err(refused(super::sides::CANNOT_DELEGATE));
+        }
         match self.recorded().meta(thread) {
             Ok(Some(parent)) => Ok(parent),
             Ok(None) => Err(error_outcome(ErrorCode::NoThread, "There is no such parent thread.")),
@@ -1646,50 +1639,43 @@ impl Service {
 
     fn review_access_fits(&self, thread: &str, parent: &ThreadMeta) -> Result<bool, String> {
         Ok(self
-            .review_access_problem(thread, parent, ReviewUse::Assignment)?
+            .review_access_refusal(thread, parent, ReviewUse::Assignment)?
             .is_none())
     }
 
-    fn review_access_problem(
+    fn review_access_refusal(
         &self,
         thread: &str,
         parent: &ThreadMeta,
         usage: ReviewUse,
-    ) -> Result<Option<ReviewAccessProblem>, String> {
+    ) -> Result<Option<&'static str>, String> {
+        let refusal = ReviewStatus::IncompatibleAccess.label();
         if !matches!(usage, ReviewUse::Continuation)
             && (parent.has_pending_move() || self.session_change_pending(thread))
+            || self.recorded().archived(thread)?
         {
-            return Ok(Some(ReviewAccessProblem::ChangingSession));
+            return Ok(Some(refusal));
         }
         let Some(inst) = self
             .resolve_session_instance(parent)
             .as_deref()
             .and_then(|id| self.instance_config(id))
         else {
-            return Ok(Some(ReviewAccessProblem::UnavailableSession));
+            return Ok(Some(refusal));
         };
-        if self.recorded().archived(thread)? {
-            return Ok(Some(ReviewAccessProblem::Archived));
-        }
         let mode = match &parent.pending_move {
             Some(source) => source.mode.as_deref().unwrap_or_default(),
             None => &parent.mode,
         };
         if !access_covers_review(inst.kind, mode) {
-            return Ok(Some(if !inst.kind.owns_full_access() {
-                ReviewAccessProblem::UnconfirmedFullAccess
-            } else if !inst.kind.configured_access() {
-                ReviewAccessProblem::NeedsFullAccess
-            } else if AccessMode::parse(mode).is_some() {
-                ReviewAccessProblem::SandboxRequests
+            return Ok(Some(if inst.kind.owns_full_access() {
+                refusal
             } else {
-                ReviewAccessProblem::UnknownMode
+                "Do this work in the parent thread. Lever cannot confirm that this harness’s access covers a task."
             }));
         }
-        if inst.kind.configured_access() && !self.recorded().source_access(thread, &parent.cwd)? {
-            return Ok(Some(ReviewAccessProblem::UnconfirmedFolder));
-        }
-        Ok(None)
+        let confirmed = !inst.kind.configured_access() || self.recorded().source_access(thread, &parent.cwd)?;
+        Ok((!confirmed).then_some(refusal))
     }
 
     fn review_target(
@@ -1701,11 +1687,22 @@ impl Service {
     ) -> ReviewTarget {
         let instance = self.instance_status(inst);
         let supported = factory::review_efforts(inst, instance.version.as_deref());
+        let block = factory::review_block(inst, instance.version.as_deref());
         let (status, models) = match self.review_models(inst, directory, limits, instance.state, supported) {
+            Err(
+                ReviewStatus::NotSignedIn
+                | ReviewStatus::CatalogUnknown
+                | ReviewStatus::NoModelSelection
+                | ReviewStatus::NoModels,
+            ) if let Some((status, _)) = block
+                && (status != ReviewStatus::Unverified || instance.version.is_some()) =>
+            {
+                (status, Vec::new())
+            }
             Err(status) => (status, Vec::new()),
             Ok(models) if !compatible => (ReviewStatus::IncompatibleAccess, models),
             Ok(models) if !supported.is_empty() => (ReviewStatus::Available, models),
-            Ok(models) => (ReviewStatus::Unverified, models),
+            Ok(models) => (block.map_or(ReviewStatus::Unverified, |(status, _)| status), models),
         };
         ReviewTarget {
             capabilities: (status == ReviewStatus::Available).then(|| {
@@ -1713,6 +1710,9 @@ impl Service {
             }),
             instance: inst.id.clone(),
             name: inst.name.clone(),
+            detail: block
+                .filter(|(blocked, _)| *blocked == status)
+                .map(|(_, reason)| reason.to_owned()),
             status,
             models,
         }
@@ -1891,19 +1891,18 @@ mod tests {
     }
 
     #[test]
-    fn full_access_that_lever_provides_cannot_start_side_or_a_task() {
-        use super::{ReviewAccessProblem, ReviewUse};
+    fn full_access_that_lever_provides_cannot_start_a_task() {
+        use super::ReviewUse;
         use crate::factory::ProductionHarnessFactory;
         use crate::harness::HarnessConfig;
         use crate::service::Service;
         use crate::store::{NewThread, Store};
         use std::time::Duration;
 
-        for (kind, side, task) in [
-            (HarnessKind::OpenCode, None, None),
+        for (kind, task) in [
+            (HarnessKind::OpenCode, None),
             (
                 HarnessKind::Antigravity,
-                Some("Ask in the parent thread. Lever cannot confirm that this harness’s access covers Side."),
                 Some(
                     "Do this work in the parent thread. Lever cannot confirm that this harness’s access covers a task.",
                 ),
@@ -1945,17 +1944,8 @@ mod tests {
                 Duration::ZERO,
             );
             let parent = service.recorded().meta("parent").unwrap().unwrap();
-            let problem = |usage| service.review_access_problem("parent", &parent, usage).unwrap();
-            assert_eq!(
-                problem(ReviewUse::Side).map(ReviewAccessProblem::side_message),
-                side,
-                "{kind:?}"
-            );
-            assert_eq!(
-                problem(ReviewUse::Assignment).map(ReviewAccessProblem::task_message),
-                task,
-                "{kind:?}"
-            );
+            let refusal = service.review_access_refusal("parent", &parent, ReviewUse::Assignment);
+            assert_eq!(refusal.unwrap(), task, "{kind:?}");
             drop(service);
             std::fs::remove_dir_all(&dir).unwrap();
         }

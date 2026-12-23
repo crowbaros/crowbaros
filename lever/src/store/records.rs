@@ -61,6 +61,33 @@ pub(crate) struct SideStart<'a> {
     pub parent_turn: u64,
     pub title: &'a str,
     pub folder: &'a ReviewFolder,
+    pub mode: &'a str,
+}
+
+pub(crate) struct SideLink {
+    pub side: String,
+    pub parent: String,
+    pub instance: String,
+    pub independent: bool,
+    pub read_only: bool,
+    pub mode: String,
+    pub own_mode: String,
+    pub parent_mode: Option<String>,
+    pub parent_archived: bool,
+    pub same_folder: bool,
+    pub archived: bool,
+}
+
+pub(crate) struct PriorMessage {
+    pub turn: Option<u64>,
+    pub queued: Option<String>,
+    pub state: String,
+}
+
+impl SideLink {
+    pub(crate) fn works_beside(&self) -> bool {
+        !self.independent && !self.read_only
+    }
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -365,6 +392,7 @@ pub(crate) struct TaskProgress {
 #[derive(PartialEq, Eq)]
 pub(crate) enum HistoryAccess {
     OwnThread,
+    Parent,
     Project(String),
 }
 
@@ -464,6 +492,7 @@ pub enum HandoffKind {
     Project,
     Harness,
     ProjectAndHarness,
+    Side,
     Tasks,
 }
 
@@ -474,6 +503,7 @@ impl HandoffKind {
             Self::Project => "project",
             Self::Harness => "harness",
             Self::ProjectAndHarness => "project-and-harness",
+            Self::Side => "side",
             Self::Tasks => "tasks",
         }
     }
@@ -484,6 +514,7 @@ impl HandoffKind {
             Some("project") => Some(Self::Project),
             Some("harness") => Some(Self::Harness),
             Some("project-and-harness") => Some(Self::ProjectAndHarness),
+            Some("side") => Some(Self::Side),
             Some("tasks") => Some(Self::Tasks),
             _ => None,
         }
@@ -492,6 +523,7 @@ impl HandoffKind {
     pub const fn combine(self, other: Self) -> Self {
         match (self, other) {
             (Self::Fork, _) | (_, Self::Fork) => Self::Fork,
+            (Self::Side, _) | (_, Self::Side) => Self::Side,
             (Self::Tasks, kind) | (kind, Self::Tasks) => kind,
             (Self::Project, Self::Project) => Self::Project,
             (Self::Harness, Self::Harness) => Self::Harness,

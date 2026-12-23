@@ -9,6 +9,8 @@ mod reviews;
 mod search;
 mod sides;
 
+pub(super) use sides::WITH_PARENT;
+
 use super::Store;
 use super::records::*;
 use crate::harness::{ImportedAct, STARTING_MODE, SessionHistory, Switches};
@@ -1035,6 +1037,7 @@ impl Store {
                 "UPDATE threads SET needs_handoff = 0, handoff_kind = NULL, handoff_from_harness = NULL WHERE id = ?1",
                 params![thread_id],
             )
+            .and_then(|_| self.settle_side(thread_id, false))
             .map_err(|e| format!("could not clear thread handoff flag: {e}"))?;
         Ok(())
     }
@@ -2559,7 +2562,13 @@ impl Store {
             .conn
             .unchecked_transaction()
             .map_err(|e| format!("could not store harness session id: {e}"))?;
-        if native_fork {
+        if native_fork
+            && self
+                .settle_side(thread_id, true)
+                .map_err(|e| format!("could not record the Side session: {e}"))?
+        {
+            self.clear_needs_handoff(thread_id)?;
+        } else if native_fork {
             let saved = both
                 .execute(
                     "UPDATE thread_forks SET native=1 WHERE thread_id=?1 AND native=0
@@ -2772,7 +2781,7 @@ impl Store {
                         EXISTS (SELECT 1 FROM queued WHERE thread_id = t.id AND state = 'queued') AS has_queued,
                         {last_reply} AS last_reply, f.source, f.boundary, f.message, f.before, f.native,
                         t.copy_id, c.branch AS copy_branch, json_extract(c.details,'$.source.path') AS copy_source,
-                        s.parent AS side_parent,s.parent_turn AS side_turn,s.independent AS side_independent,s.context AS side_context,
+                        s.parent AS side_parent,s.parent_turn AS side_turn,s.independent AS side_independent,s.context AS side_context,s.read_only AS side_read_only,
                         t.finished
                  FROM threads t
                  LEFT JOIN thread_sides s ON s.child=t.id
@@ -3099,14 +3108,14 @@ impl Store {
 
         let mut turn_stmt = self
             .conn
-            .prepare(
+            .prepare(&format!(
                 "SELECT turn_number, message, context, shares, answer, state, error, mode, created_at, ended_at, origin, images, documents, delegate,
-                        c.file_count, c.incomplete
+                        c.file_count, c.incomplete, {WITH_PARENT}
                  FROM turns LEFT JOIN turn_changes c ON c.turn_id=turns.id AND c.project=(
                      SELECT project_id FROM threads WHERE id=?1 AND archived=0 AND project_choices IS NULL
                      AND project_state IN ('matched','chosen')
-                 ) WHERE thread_id = ?1 AND turn_number BETWEEN ?2 AND ?3 ORDER BY turn_number ASC",
-            )
+                 ) WHERE thread_id = ?1 AND turn_number BETWEEN ?2 AND ?3 ORDER BY turn_number ASC"
+            ))
             .map_err(|e| format!("could not prepare turns query: {e}"))?;
         let turn_rows = turn_stmt
             .query_map(params![thread_id, first, last], |r| {
@@ -3132,6 +3141,7 @@ impl Store {
                         Some(files) => Some(crowbar_protocol::lever::ChangeSummary {
                             files,
                             incomplete: r.get(15)?,
+                            with_parent: r.get(16)?,
                         }),
                         None => None,
                     },
