@@ -66,7 +66,7 @@ directly to Lever over the person socket (`$XDG_RUNTIME_DIR/crowbar-lever/person
   instance is on but Lever could not find its program. **Signed in** and
   **Not signed in** give the harness's own sign-in. **Installed** means Lever
   found the program and the harness could not say whether it is signed in.
-  It can still take work. **No Models listed** means Lever returned an
+  **No Models listed** means Lever returned an
   empty list, and **Models didn’t load** means asking for the list failed.
   Either comes before the sign-in status in the detail and the accessible
   name. Choose **Refresh** under Models to ask again. Settings loads an
@@ -130,6 +130,8 @@ directly to Lever over the person socket (`$XDG_RUNTIME_DIR/crowbar-lever/person
   `~/.local/bin/agy` for that instance and switches it on. Choose **Sign in**
   to open the CLI's login in a terminal. The status is the CLI's own answer,
   without the account's name, since instances can share one sign-in.
+  Antigravity can still be given work while it shows **Not signed in** or
+  **Installed**, and the CLI's own answer appears in the thread.
   **Installed** means the CLI could not say, for example while the keyring
   is locked, for a signed-out instance with its own **Config folder**, or
   when launch arguments can pick another sign-in.

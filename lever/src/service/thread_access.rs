@@ -215,7 +215,11 @@ impl ThreadPermit {
         if service.checking_instances() {
             return InstanceReadiness::Checking;
         }
-        match service.instance_status(&self.instance).state {
+        match service
+            .instance_status(&self.instance)
+            .state
+            .for_work(self.instance.kind)
+        {
             InstanceState::Ready | InstanceState::SignedIn => InstanceReadiness::Ready,
             InstanceState::NotSignedIn => InstanceReadiness::Unavailable(error_outcome(
                 ErrorCode::Refused,

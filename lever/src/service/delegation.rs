@@ -1728,7 +1728,7 @@ impl Service {
         let catalog = self
             .matching_model_catalog(instance, &dir, directory.folders)
             .filter(|_| !self.any_free_models_stale_for(instance) && !self.models_refresh_pending(instance));
-        match state {
+        match state.for_work(inst.kind) {
             InstanceState::Off => return Err(ReviewStatus::Off),
             InstanceState::Locked => return Err(ReviewStatus::Locked),
             InstanceState::NotInstalled => return Err(ReviewStatus::NotInstalled),

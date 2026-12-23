@@ -373,7 +373,7 @@ impl Service {
             .instances
             .iter()
             .filter(|inst| inst.enabled && factory::native_image_generator(inst.kind).is_some())
-            .map(|inst| (inst.id.clone(), self.instance_status(inst).state))
+            .map(|inst| (inst.id.clone(), self.instance_status(inst).state.for_work(inst.kind)))
             .collect();
         Capabilities::new(&mut self.instances, &self.store, states)
     }
@@ -486,7 +486,7 @@ impl Service {
         self.instances.checking() || self.instances.probed.values().any(|p| p.keyring_locked)
     }
 
-    fn ask_sign_ins(&mut self, ids: &[String]) -> bool {
+    fn ask_sign_ins(&mut self, ids: &[String]) -> Option<u64> {
         let asked: Vec<HarnessInstanceConfig> = self
             .instances
             .settings()
@@ -494,13 +494,10 @@ impl Service {
             .filter(|inst| ids.contains(&inst.id) && factory::describe(inst.kind).signin_in_keyring)
             .cloned()
             .collect();
-        if !asked.is_empty()
-            && let Some(runner) = self.instances.probe_runner.as_mut()
-        {
-            self.instances.requested_gen = runner.request_probe(asked);
-            return true;
+        if asked.is_empty() {
+            return None;
         }
-        false
+        Some(self.instances.probe_runner.as_mut()?.request_probe(asked))
     }
 
     pub(super) fn recheck_sign_in(&mut self, id: String) {
@@ -739,7 +736,9 @@ impl Service {
         if changed || had_unlocked {
             self.rearm_threads_for_runnable_instances();
         }
-        if !self.ask_sign_ins(&unasked_signins) && batch.finished {
+        if let Some(generation) = self.ask_sign_ins(&unasked_signins) {
+            self.instances.requested_gen = generation;
+        } else if batch.finished {
             self.instances.completed_gen = self.instances.completed_gen.max(batch.generation);
         }
         let mut replies = Vec::new();

@@ -7356,6 +7356,31 @@ fn instance_unusable_covers_all_seven_states_and_precedence() {
 }
 
 #[test]
+fn antigravity_shown_as_not_signed_in_can_still_be_sent_to() {
+    use crowbar_protocol::lever::{HarnessKind, InstanceState};
+
+    for (kind, sends) in [(HarnessKind::Antigravity, true), (HarnessKind::ClaudeCode, false)] {
+        let mut state = connected_state(true);
+        state.set_thread_for_test(Some("t-1".into()));
+        state.set_thread_instance_for_test(Some("work".into()));
+        state.apply(
+            AgentEvent::Instances(instances_snapshot(vec![instance_status(
+                "work",
+                kind,
+                "Work",
+                "#8B7CF6",
+                true,
+                InstanceState::NotSignedIn,
+                false,
+            )])),
+            true,
+        );
+        assert_eq!(state.instance_unusable().is_none(), sends, "{kind:?}");
+        assert_eq!(state.can_send(), sends, "{kind:?}");
+    }
+}
+
+#[test]
 fn redirecting_a_pending_move_respects_an_explicit_mode_choice_but_cancelling_restores_the_original() {
     use crowbar_protocol::lever::{HarnessKind, InstanceState, PendingMoveWire};
 

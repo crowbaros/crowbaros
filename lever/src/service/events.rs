@@ -27,9 +27,7 @@ impl Service {
     pub(super) fn apply_harness_event(&mut self, key: &HarnessKey, event: HarnessEvent, log: &mut Log) -> Effects {
         if matches!(
             event,
-            HarnessEvent::ModelsProbed { result: Ok(_), .. }
-                | HarnessEvent::SessionReady { .. }
-                | HarnessEvent::PromptFinished { .. }
+            HarnessEvent::ModelsProbed { result: Ok(_), .. } | HarnessEvent::SessionReady { .. }
         ) && let Some(instance) = self.slot_instance_id(key)
         {
             self.recheck_sign_in(instance);

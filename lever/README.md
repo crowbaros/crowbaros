@@ -221,12 +221,14 @@ Harness instances are never passed on Lever's command line.
   folder as a turn. Lever can use an existing CLI sign-in. Starting a new
   sign-in through Lever has been checked up to the browser link.
   Lever asks `agy login --status` and reports `signed-in` or
-  `not-signed-in`, without the account's name. The CLI also says it is not
-  signed in when it cannot read the keyring. So Lever asks only while the
+  `not-signed-in`, without the account's name. This status is for you to
+  see and never holds work back. Lever still starts threads, delegated tasks
+  and images, and a thread shows the CLI's own refusal. The CLI also says it
+  is not signed in when it cannot read the keyring. So Lever asks only while the
   keyring is unlocked, and takes the answer only when the CLI reports no
   other trouble. An older CLI without `--status`, a check longer than three
   seconds or a failed one leaves the instance `ready`, shown as
-  **Installed**, and threads and delegation still start. The command reads
+  **Installed**. The command reads
   the CLI's usual folder, which can hold a different sign-in file or
   settings from the instance's own. So an instance with its own folder is
   never `not-signed-in`, and is `signed-in` only when neither folder holds a
@@ -234,8 +236,8 @@ Harness instances are never passed on Lever's command line.
   Lever also leaves an instance `ready` when its `args` hold anything but
   `acp`, `--stdio`, `--sandbox` and `--disable-telemetry`, since others can
   pick another folder or sign-in. When an instance marked `not-signed-in`
-  opens a session, lists its Models or ends a turn, Lever asks the CLI
-  again, so a sign-in from a terminal shows after its first use.
+  opens a session or lists its Models, Lever asks the CLI again to correct
+  the status.
   If a session asks for authentication, run the login
   command Lever shows for that instance or choose **Sign in** in Lever
   Settings. Refresh Models and retry the message in the same thread.

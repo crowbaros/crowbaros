@@ -45,7 +45,11 @@ other complaint. For an instance with its own folder it never reports
 `not-signed-in`, and reports `signed-in` only when neither folder holds a
 sign-in file or a `modelProvider` or `gateway` setting. When the keyring
 unlocks, Lever asks again. It also asks again when an instance it holds as
-`not-signed-in` opens a session, lists its Models or ends a turn.
+`not-signed-in` opens a session or lists its Models.
+
+The answer can be out of date, since a sign-in from a terminal tells Lever
+nothing. So `not-signed-in` is only shown for Antigravity and never refuses
+a thread, a delegated task or an image. The CLI answers for itself.
 
 `agy acp --help` lists more ways to pick a folder or sign-in than
 `--gemini-dir`, among them `--app-data-dir`, `--cli_dir_name` and

@@ -299,6 +299,17 @@ pub enum InstanceState {
 }
 
 impl InstanceState {
+    /// The state that decides whether an instance of `kind` may be given work.
+    /// Where only the harness itself can say who is signed in, its last answer
+    /// may be out of date, so `NotSignedIn` is for the person to see and counts
+    /// as `Ready` here.
+    pub const fn for_work(self, kind: HarnessKind) -> Self {
+        match self {
+            Self::NotSignedIn if !kind.tracks_signin() => Self::Ready,
+            _ => self,
+        }
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Off => "off",

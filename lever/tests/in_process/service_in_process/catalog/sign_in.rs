@@ -39,22 +39,28 @@ impl Rig {
         let program = dir.0.join("agy");
         std::fs::write(
             &program,
-            "#!/bin/sh\ncase \"$*\" in\n--version) [ ! -e \"$0.wait\" ] || { touch \"$0.waiting\"; while [ -e \"$0.wait\" ]; do sleep 0.01; done; }; echo 1.5.30 ;;\n'login --status') echo asked >> \"$0.calls\"; . \"$0.answer\" ;;\nesac\n",
+            "#!/bin/sh\ncase \"$*\" in\n--version) [ ! -e \"$0.wait\" ] || { touch \"$0.waiting\"; while [ -e \"$0.wait\" ]; do sleep 0.01; done; }; cat \"$0.version\" ;;\n'login --status') echo asked >> \"$0.calls\"; . \"$0.answer\" ;;\nesac\n",
         )
         .unwrap();
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
         std::fs::write(dir.0.join("agy.answer"), answer).unwrap();
+        std::fs::write(dir.0.join("agy.version"), "1.5.30").unwrap();
         let mut instance: HarnessInstanceConfig = serde_json::from_value(json!({
             "id": ID, "kind": "antigravity", "name": "Antigravity", "program": program,
         }))
         .unwrap();
         change(&mut instance, &dir);
+        let settings = LeverSettings {
+            instances: vec![instance],
+            ..Default::default()
+        };
+        Self::start(dir, settings, keyring, fulcrum)
+    }
+
+    fn start(dir: TempDir, settings: LeverSettings, keyring: Arc<MemoryKeyring>, fulcrum: Option<PathBuf>) -> Self {
         let (svc, handle, log) = with_prober_and_fulcrum(
             &dir,
-            SettingsManager::in_memory(LeverSettings {
-                instances: vec![instance],
-                ..Default::default()
-            }),
+            SettingsManager::in_memory(settings),
             Box::new(SystemInstanceProber::new(Arc::clone(&keyring) as Arc<dyn Keyring>)),
             Arc::clone(&keyring) as Arc<dyn Keyring>,
             fulcrum,
@@ -66,6 +72,13 @@ impl Rig {
             log,
             keyring,
         }
+    }
+
+    fn restarted(self) -> Self {
+        let settings = self.svc.settings_snapshot().clone();
+        let Self { dir, svc, keyring, .. } = self;
+        drop(svc);
+        Self::start(dir, settings, keyring, None)
     }
 
     fn answer(&self, answer: &str) {
@@ -80,12 +93,28 @@ impl Rig {
     }
 
     fn ask(&mut self, request: &Value) -> Value {
-        if let Some(reply) = self.svc.handle_request(5, true, false, request, &mut self.log).reply {
+        self.request(true, request)
+    }
+
+    fn call(&mut self, thread: &str, tool: &str, arguments: &Value) -> Value {
+        let (auth, _) = mcp_credentials(&self.handle, thread);
+        self.request(
+            false,
+            &json!({
+                "op": "mcp-call", "auth": auth, "meta_session": "main", "tool": tool, "arguments": arguments,
+            }),
+        )
+    }
+
+    fn request(&mut self, person: bool, request: &Value) -> Value {
+        let outcome = self.svc.handle_request(5, person, !person, request, &mut self.log);
+        if let Some(reply) = outcome.reply {
             return reply;
         }
         let deadline = Instant::now() + Duration::from_secs(20);
         loop {
-            let replies = self.svc.on_probe_ready(&mut self.log).replies;
+            let mut replies = self.svc.on_probe_ready(&mut self.log).replies;
+            replies.extend(self.svc.on_wake(&mut self.log).replies);
             if let Some(reply) = replies.into_iter().find(|reply| reply.peer_id == 5) {
                 return reply.message;
             }
@@ -107,7 +136,7 @@ impl Rig {
     fn load_models(&mut self) {
         let cwd = self.dir.0.to_str().unwrap().to_owned();
         self.settled();
-        let models = json!({"op": "models", "instance": ID, "cwd": cwd});
+        let models = json!({"op": "models", "instance": ID, "cwd": cwd, "refresh": true});
         assert!(
             self.svc
                 .handle_request(6, true, false, &models, &mut self.log)
@@ -149,6 +178,50 @@ impl Rig {
             "parent_instance": ID, "parent_mode": "full-access",
         }));
         targets["targets"][0]["status"].clone()
+    }
+
+    fn signs_out(&mut self) {
+        self.answer(SIGNED_OUT);
+        assert_eq!(self.check()["state"], "not-signed-in");
+    }
+
+    fn wait_until(&mut self, what: &str, done: impl Fn(&mut Self) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !done(self) {
+            self.svc.on_probe_ready(&mut self.log);
+            self.svc.on_wake(&mut self.log);
+            assert!(Instant::now() < deadline, "{what}");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    fn main_thread(&mut self) -> String {
+        let main = self.dir.0.join("main");
+        std::fs::write(&main, "#!/bin/sh\necho 2.4.1\n").unwrap();
+        std::fs::set_permissions(&main, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let instance = json!({"id": "main", "kind": "opencode", "name": "Main", "program": main});
+        let added = self.ask(&json!({"op": "add-instance", "instance": instance}));
+        assert_eq!(added["reply"], "instance", "{added}");
+        self.settled();
+        let sent = self.ask(&json!({
+            "op": "send", "instance": "main", "text": "Hello", "cwd": self.dir.0, "mode": "full-access",
+        }));
+        assert_eq!(sent["reply"], "sent", "{sent}");
+        let thread = sent["thread"].as_str().unwrap().to_owned();
+        drive_init_and_session(
+            &mut self.svc,
+            &self.handle,
+            &mut self.log,
+            &thread,
+            "main",
+            "full-access",
+        );
+        thread
+    }
+
+    fn turns(&mut self, thread: &str) -> Vec<Value> {
+        let record = self.ask(&json!({"op": "resume", "thread": thread}));
+        record["turns"].as_array().unwrap().clone()
     }
 
     fn starts_a_thread(&mut self) -> String {
@@ -194,9 +267,6 @@ fn a_sign_in_check_without_an_answer_leaves_antigravity_threads_and_delegation_w
     let mut rig = Rig::new(SIGNED_IN, |_, _| {});
     rig.load_models();
     assert_eq!(rig.delegation(), "available");
-    rig.answer(SIGNED_OUT);
-    rig.check();
-    assert_eq!(rig.delegation(), "not-signed-in");
     for answer in [NO_KEYRING, OLDER_CLI, KILLED, HANGS] {
         rig.answer(answer);
         assert_eq!(rig.check()["state"], "ready", "{answer}");
@@ -313,35 +383,104 @@ fn a_harness_that_answers_is_shown_before_a_slower_one_does() {
 }
 
 #[test]
-fn antigravity_that_works_after_a_terminal_sign_in_is_asked_again() {
+fn a_terminal_sign_in_to_antigravity_shows_after_its_next_use() {
     let mut rig = Rig::new(SIGNED_OUT, |_, _| {});
-    let mut open = String::new();
-    let uses: [fn(&mut Rig, &mut String); 3] = [
-        |rig, _| rig.load_models(),
-        |rig, open| *open = rig.opens_a_session(),
-        |rig, open| finish_turn(&mut rig.svc, &rig.handle, &mut rig.log, open, 1),
-    ];
+    let uses: [fn(&mut Rig); 2] = [Rig::load_models, |rig| {
+        rig.opens_a_session();
+    }];
     for used in uses {
-        rig.answer(SIGNED_OUT);
-        assert_eq!(rig.check()["state"], "not-signed-in");
-        assert_eq!(rig.delegation(), "not-signed-in");
+        rig.signs_out();
         rig.answer(SIGNED_IN);
-        used(&mut rig, &mut open);
-        assert_eq!(rig.settled()["state"], "signed-in");
-        assert_eq!(rig.delegation(), "available");
+        used(&mut rig);
+        rig.wait_until("the sign-in was never shown", |rig| {
+            rig.settled()["state"] == "signed-in"
+        });
     }
+    rig.signs_out();
+    let asked = rig.times_asked();
+    rig.load_models();
+    assert_eq!(rig.check()["state"], "not-signed-in");
+    assert_eq!(rig.times_asked(), asked + 2);
 }
 
 #[test]
-fn antigravity_that_is_still_signed_out_stays_so_when_a_running_session_answers() {
-    let mut rig = Rig::new(SIGNED_OUT, |_, _| {});
-    assert_eq!(rig.check()["state"], "not-signed-in");
-    let asked = rig.times_asked();
+fn antigravity_shown_as_not_signed_in_still_takes_every_kind_of_work() {
+    let mut rig = Rig::new(SIGNED_IN, |_, _| {});
     rig.load_models();
+    let thread = rig.main_thread();
+    rig.signs_out();
+    let asked = rig.times_asked();
+    assert_eq!(rig.delegation(), "available");
+    let targets = rig.ask(&json!({"op": "review-targets", "thread": thread, "instance": ID}));
+    assert_eq!(targets["targets"][0]["status"], "available", "{targets}");
+
+    let target = json!({"instance": ID, "model": "gemini-4-neon", "effort": "high"});
+    let mut exact = target.clone();
+    exact["kind"] = "exact".into();
+    let queued = rig.ask(&json!({"op": "send", "thread": thread, "text": "Review this", "delegate": exact}));
+    assert_eq!(queued["reply"], "queued", "{queued}");
+
+    let mut assignment = target;
+    assignment["brief"] = "Review the chapter.".into();
+    let delegated = rig.call(
+        &thread,
+        "delegate",
+        &json!({"key": "chapter", "assignments": [assignment]}),
+    );
+    assert_eq!(delegated["ok"], true, "{delegated}");
+
+    finish_turn(&mut rig.svc, &rig.handle, &mut rig.log, &thread, 1);
+    rig.wait_until("the queued message was not sent", |rig| rig.turns(&thread).len() == 2);
+
+    assert_eq!(rig.times_asked(), asked);
     assert_eq!(rig.settled()["state"], "not-signed-in");
-    assert_eq!(rig.times_asked(), asked + 1);
+
+    let mut rig = rig.restarted();
     assert_eq!(rig.settled()["state"], "not-signed-in");
-    assert_eq!(rig.times_asked(), asked + 1);
+    let task = rig.ask(&json!({"op": "tasks", "thread": thread}))["tasks"][0].clone();
+    assert_eq!(task["recovery"]["state"], "unsent", "{task}");
+    let resumed = rig.ask(&json!({
+        "op": "recover-tasks", "thread": thread, "group": task["group"],
+        "revision": task["recovery"]["revision"], "action": {"kind": "resume", "task": task["id"]},
+    }));
+    assert_eq!(resumed["reply"], "ok", "{resumed}");
+}
+
+#[test]
+fn antigravity_shown_as_not_signed_in_still_makes_images() {
+    let mut rig = Rig::new(SIGNED_OUT, |_, dir| {
+        std::fs::write(dir.0.join("agy.version"), "1.6.1").unwrap();
+    });
+    rig.signs_out();
+    let image = json!({"op": "generate-image", "prompt": "A paper kite"});
+    let started = rig.svc.handle_request(7, true, false, &image, &mut rig.log);
+    assert!(started.reply.is_none(), "{:?}", started.reply);
+    rig.wait_until("the image was not started", |rig| {
+        let launched = rig.handle.launch_options();
+        launched.iter().any(|(_, options)| options.image_generation.is_some())
+    });
+}
+
+#[test]
+fn the_clis_own_refusal_reaches_the_thread_of_a_signed_out_antigravity() {
+    let mut rig = Rig::new(SIGNED_OUT, |_, _| {});
+    rig.signs_out();
+    let thread = rig.starts_a_thread();
+    drive_harness_start(&mut rig.svc, &mut rig.log, &thread);
+    let message = "Authentication required. Sign in with `crowbar-agent login`, then try again.";
+    rig.handle.push_events([
+        HarnessEvent::Initialized,
+        HarnessEvent::SessionFailed {
+            thread_id: thread.clone(),
+            turn: 1,
+            message: message.into(),
+            no_models: false,
+        },
+    ]);
+    rig.svc.on_harness_readable(&mut rig.log);
+    let turns = rig.turns(&thread);
+    assert_eq!(turns[0]["state"], "failed", "{turns:?}");
+    assert_eq!(turns[0]["error"], message, "{turns:?}");
 }
 
 #[test]
