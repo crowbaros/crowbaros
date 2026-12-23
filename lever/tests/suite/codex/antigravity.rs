@@ -586,6 +586,7 @@ impl Caller {
         let instance = crate::harness_instances::antigravity_stub_instance(&dir, &script);
         let lever = start_with_instances(&dir.0, vec![instance]);
         let mut peer = handshake(&lever.person);
+        call(&mut peer, json!({"op":"instances"}));
         call(&mut peer, json!({"op":"models","instance":"fixture","cwd":"/tmp"}));
         let sent = call(
             &mut peer,
