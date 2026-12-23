@@ -157,6 +157,10 @@ pub(crate) trait AcpDialect: Send + Sync {
         false
     }
 
+    fn generates_image(&self, _update: &Value) -> bool {
+        false
+    }
+
     fn tool_description(&self, _update: &Value) -> Option<(String, Option<String>)> {
         None
     }

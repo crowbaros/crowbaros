@@ -3,6 +3,7 @@
 
 use super::format::{ModeSelector, extract_effort, extract_modes, model_option, to_acp_mcp_servers};
 use super::{AcpHarness, PendingRpc};
+use crate::harness::{FULL_ACCESS, STARTING_MODE};
 use crate::mcp::McpServerSpec;
 use agent_client_protocol_schema::v1::{
     AGENT_METHOD_NAMES, CloseSessionRequest, NewSessionRequest, SessionConfigOption, SessionId,
@@ -60,18 +61,20 @@ impl AcpHarness {
     }
 
     pub(super) fn reported_mode(&mut self, session_id: &str, value: &str) -> Option<&'static str> {
-        const FULL: &str = "full-access";
-        if self.dialect.harness_mode(FULL) != Some(value) {
-            let choosing = self.pending.values().any(|pending| {
-                matches!(pending, PendingRpc::SetMode { session_id: session, mode, .. } if session == session_id && mode == FULL)
-            });
-            if !choosing {
-                self.session_modes.full_access.remove(session_id);
-            }
+        if self.dialect.harness_mode(FULL_ACCESS) != Some(value) {
+            self.session_modes.full_access.remove(session_id);
         } else if self.session_modes.full_access.contains(session_id) {
-            return Some(FULL);
+            return Some(FULL_ACCESS);
         }
         self.dialect.lever_mode(value)
+    }
+
+    pub(super) fn mode_to_save(&self, reported: Option<&str>, had_full_access: bool) -> Option<String> {
+        match reported {
+            Some(FULL_ACCESS) if self.dialect.answers_in_full_access() => None,
+            None if had_full_access && self.dialect.answers_in_full_access() => Some(STARTING_MODE.to_string()),
+            reported => reported.map(str::to_string),
+        }
     }
 
     pub(super) fn take_modes(

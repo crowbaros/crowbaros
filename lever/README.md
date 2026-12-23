@@ -254,16 +254,21 @@ Harness instances are never passed on Lever's command line.
 - **Antigravity Full access.** The CLI reports no such mode, so Lever
   provides it. The session runs in `accept-edits`, and Lever answers each of
   the thread's requests with the CLI's one-time choice. It never picks an
-  "always" choice. A request with no one-time choice and a question from the
-  Agent still wait for the person. Acts as root still ask, and Shares are still
-  required.
-  Each thread keeps its own mode, and a new one follows the default. A
+  "always" choice. A request with no one-time choice, a question from the
+  Agent and the CLI's own image generator still wait for the person. Lever's
+  `generate_image` runs directly, as Full access does elsewhere, and keeps its
+  own checks. Acts as root still ask, and Shares are still required.
+  Each thread keeps its own mode, and a new one follows the default. Lever
+  answers only while the saved mode and the mode the CLI confirmed are both
+  Full access and no change of mode or move is pending. A
   change of mode decides the next request. It never answers one that is
   already waiting for the person. If the CLI leaves `accept-edits` by itself,
-  the thread leaves Full access until the person chooses it again.
-  A `deny` rule in the CLI's own settings still applies, except one for
-  `mcp(crowbar/...)`, which no longer matches Lever's server. See
-  Crowbar tools in Antigravity below. Commands run outside
+  the thread takes the mode the CLI reports, or Ask first when Lever does not
+  recognize it, until the person chooses Full access again.
+  Full access also answers a request that an `ask` rule for a command or a file
+  in the CLI's own settings raises. A `deny` rule there still applies and makes
+  no request, except one for `mcp(crowbar/...)`, which does not match Lever's
+  server. See Crowbar tools in Antigravity below. Commands run outside
   the terminal sandbox unless `--sandbox` is in the launch arguments or the
   CLI's settings turn it on. With the sandbox on, Lever still allows a command
   that asks to run outside it. See the

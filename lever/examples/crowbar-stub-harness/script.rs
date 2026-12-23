@@ -347,6 +347,10 @@ pub(super) enum Step {
     PauseMs {
         ms: u64,
     },
+    /// Waits until this file exists, or a cancel.
+    AwaitFile {
+        path: String,
+    },
     Act {
         id: String,
         #[serde(default = "default_tool_kind")]

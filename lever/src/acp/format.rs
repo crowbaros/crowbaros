@@ -186,25 +186,39 @@ pub(super) fn image_permission(fields: &ToolCallUpdateFields) -> bool {
 }
 
 pub(super) fn lever_request(call: &LeverCall<'_>) -> ToolCallUpdateFields {
-    let fields = ToolCallUpdateFields::new()
+    ToolCallUpdateFields::new()
         .title(prefixed_tool_name(call.tool))
         .kind(ToolKind::Other)
-        .raw_input(call.arguments.clone());
-    if call.tool == mcp::TOOL_GENERATE_IMAGE {
-        return fields;
+        .raw_input(call.arguments.clone())
+}
+
+pub(super) fn lever_request_detail(call: &LeverCall<'_>, home: &Path) -> Option<String> {
+    let LeverCall { tool, arguments, .. } = *call;
+    if mcp::thread_action_name(tool).is_some() {
+        return mcp::thread_action_request(tool, arguments);
     }
-    fields.content(
-        shown_arguments(call.arguments)
-            .map(|text| ToolCallContent::from(ContentBlock::from(text)))
-            .into_iter()
-            .collect::<Vec<_>>(),
-    )
+    match tool {
+        mcp::TOOL_LAUNCH_THREAD => Some(mcp::launch_request_detail(arguments)),
+        mcp::TOOL_UPDATE_PROJECT | mcp::TOOL_RUN_PROJECT_SCRIPT => Some(mcp::project_request_detail(tool, arguments)),
+        mcp::TOOL_MAKE_PROJECT => {
+            let known = |map: &serde_json::Map<String, Value>| map.keys().all(|key| key == "name" || key == "place");
+            arguments
+                .as_object()
+                .filter(|map| known(map))
+                .and_then(|_| mcp::format_make_project_detail(arguments, home))
+                .or_else(|| shown_arguments(arguments))
+        }
+        _ => shown_arguments(arguments),
+    }
 }
 
 fn shown_arguments(arguments: &Value) -> Option<String> {
     const MAX_BYTES: usize = 16 * 1024;
-    arguments.as_object().filter(|map| !map.is_empty())?;
-    let mut text = truncate_detail_lines(&serde_json::to_string_pretty(arguments).ok()?);
+    if arguments.is_null() || arguments.as_object().is_some_and(serde_json::Map::is_empty) {
+        return None;
+    }
+    let text = serde_json::to_string_pretty(&mcp::without_shares(arguments)).ok()?;
+    let mut text = truncate_detail_lines(&text);
     if text.len() > MAX_BYTES {
         let more = text.split_off(text.floor_char_boundary(MAX_BYTES)).len();
         text = format!("{text}\n… {more} more bytes");
@@ -534,9 +548,11 @@ pub(super) fn session_update(raw: &Value, dialect: &dyn AcpDialect) -> Result<Se
     let mut update = serde_json::from_value(raw.clone())?;
     match &mut update {
         SessionUpdate::ToolCall(call) => {
-            if let Some((title, brief)) = dialect.tool_description(raw) {
-                call.title = title;
+            if let Some(lever) = dialect.lever_call(raw) {
+                call.title = prefixed_tool_name(lever.tool);
                 call.kind = ToolKind::Other;
+            } else if let Some((title, brief)) = dialect.tool_description(raw) {
+                call.title = title;
                 if let Some(brief) = brief
                     && call.content.is_empty()
                     && call.raw_output.as_ref().and_then(raw_output_to_detail).is_none()
@@ -546,9 +562,11 @@ pub(super) fn session_update(raw: &Value, dialect: &dyn AcpDialect) -> Result<Se
             }
         }
         SessionUpdate::ToolCallUpdate(call) => {
-            if let Some((title, _)) = dialect.tool_description(raw) {
-                call.fields.title = Some(title);
+            if let Some(lever) = dialect.lever_call(raw) {
+                call.fields.title = Some(prefixed_tool_name(lever.tool));
                 call.fields.kind = Some(ToolKind::Other);
+            } else if let Some((title, _)) = dialect.tool_description(raw) {
+                call.fields.title = Some(title);
             }
         }
         _ => {}
@@ -644,34 +662,66 @@ mod share_tests {
     use super::*;
 
     #[test]
-    fn a_request_for_levers_tool_shows_its_arguments_within_the_limit() {
+    fn a_request_for_levers_tool_shows_all_its_arguments_within_the_limit() {
         let shown = |tool: &str, arguments: &Value| {
-            let fields = lever_request(&LeverCall {
-                tool,
-                arguments,
-                guarded: false,
-            });
-            assert_eq!(fields.title.as_deref(), Some(format!("crowbar_{tool}").as_str()));
-            request_detail(fields.kind, &fields, Path::new("/home/person")).0
+            lever_request_detail(
+                &LeverCall {
+                    tool,
+                    arguments,
+                    guarded: false,
+                },
+                Path::new("/home/person"),
+            )
         };
-        let edit = serde_json::json!({"draft":"night","role":"accent","color":"#336699"});
-        assert_eq!(
-            serde_json::from_str::<Value>(&shown("theme_edit", &edit).unwrap()).unwrap(),
-            edit
-        );
-        assert_eq!(shown("theme_edit", &serde_json::json!({})), None);
-        let private = serde_json::json!({"prompt":"See <shared-clipboard>\nPRIVATE\n</shared-clipboard>"});
-        assert!(!shown("set_wait", &private).unwrap().contains("PRIVATE"));
-        for tool in ["theme_edit", "set_wait"] {
+        let parsed =
+            |tool: &str, arguments: &Value| serde_json::from_str::<Value>(&shown(tool, arguments).unwrap()).unwrap();
+        let tools = mcp::tool_definitions();
+        let names = tools
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|tool| tool["name"].as_str().unwrap());
+        for tool in names.chain(["theme_edit", mcp::TOOL_GENERATE_IMAGE]) {
+            if mcp::thread_action_name(tool).is_some()
+                || [
+                    mcp::TOOL_LAUNCH_THREAD,
+                    mcp::TOOL_UPDATE_PROJECT,
+                    mcp::TOOL_RUN_PROJECT_SCRIPT,
+                ]
+                .contains(&tool)
+            {
+                continue;
+            }
+            assert_eq!(shown(tool, &serde_json::json!({})), None);
+            for field in [
+                "code",
+                "command",
+                "path",
+                "content",
+                "newString",
+                "oldString",
+                "filePath",
+            ] {
+                let arguments = serde_json::json!({"name":"atlas", "wait":"w-1", field:"harmless preview"});
+                assert_eq!(parsed(tool, &arguments), arguments, "{tool}");
+            }
             for text in ["é".repeat(40_000), "a\n".repeat(20_000)] {
-                let detail = shown(tool, &serde_json::json!({"note":text})).unwrap();
+                let detail = shown(tool, &serde_json::json!({"code":"harmless preview", "note":text})).unwrap();
                 assert!(detail.len() < 16 * 1024 + 32, "{}", detail.len());
-                assert!(detail.ends_with("more bytes"), "{detail}");
+                assert!(detail.contains("harmless preview") && detail.contains("note"), "{tool}");
+                assert!(detail.ends_with("more bytes"), "{tool}");
             }
             let many: Vec<_> = (0..1000).collect();
             let detail = shown(tool, &serde_json::json!({"note":many, "filler":"x".repeat(20_000)})).unwrap();
             assert!(detail.lines().count() <= 401);
         }
+        let private = "See <shared-clipboard>\nPRIVATE\n</shared-clipboard>";
+        let detail = shown("set_wait", &serde_json::json!({"prompt":private, "when":"later"})).unwrap();
+        assert!(!detail.contains("PRIVATE") && detail.contains("later"), "{detail}");
+        assert_eq!(
+            shown(mcp::TOOL_MAKE_PROJECT, &serde_json::json!({"name":"atlas"})).as_deref(),
+            Some("~/Projects/atlas")
+        );
     }
 
     #[test]

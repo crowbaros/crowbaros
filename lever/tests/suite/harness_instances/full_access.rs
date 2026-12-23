@@ -13,21 +13,30 @@ struct Lab {
 
 impl Lab {
     fn start(turns: &Value) -> Self {
+        Self::scripted(|_| json!({"turns":turns}))
+    }
+
+    fn scripted(script: impl FnOnce(&Path) -> Value) -> Self {
         let dir = TempDir::new();
         let crowbar = dir.0.join("crowbar");
         write_four_kind_crowbar(&crowbar, &dir.0.join("describe.log"), &dir.0.join("calls.log"));
         let root = FakeRootHelper::always_yes(&dir.0.join("root.sock"));
-        let script = write_script(
-            &dir.0,
-            &json!({
-                "modes":true, "mode_values":MODES, "turns":turns,
-                "models":[{"id":"one","name":"One","efforts":["low","high"]}]
-            }),
-        );
+        let mut scripted = json!({
+            "modes":true, "mode_values":MODES,
+            "models":[{"id":"one","name":"One","efforts":["low","high"]}]
+        });
+        scripted
+            .as_object_mut()
+            .unwrap()
+            .extend(script(&dir.0).as_object().unwrap().clone());
+        let work = antigravity_stub_instance(&dir, &write_script(&dir.0, &scripted));
+        let mut other = work.clone();
+        other["id"] = json!("other");
+        other["name"] = json!("Other");
         let settings = dir.0.join("lever.json");
         write_atomic(
             &settings,
-            &serde_json::to_vec(&json!({"version":1,"instances":[antigravity_stub_instance(&dir, &script)]})).unwrap(),
+            &serde_json::to_vec(&json!({"version":1,"instances":[work, other]})).unwrap(),
         );
         let lever = RunningLever::start_raw(
             &dir.0,
@@ -209,10 +218,19 @@ fn a_request_waiting_as_full_access_ends_goes_to_the_person() {
 #[test]
 fn full_access_the_cli_leaves_returns_only_when_the_person_picks_it() {
     let change = |mode: &str| json!({"kind":"mode_change","mode":mode});
-    for (left, shown) in [("default", "ask-first"), ("plan", "plan")] {
+    let mention =
+        |mode: &str| json!({"kind":"unknown","update":{"sessionUpdate":"current_mode_update","currentModeId":mode}});
+    for (left, shown) in [
+        (change("default"), "ask-first"),
+        (change("plan"), "plan"),
+        (change("custom"), "ask-first"),
+        (mention("default"), "ask-first"),
+        (mention("plan"), "plan"),
+        (mention("custom"), "ask-first"),
+    ] {
         for picked in [None, Some(shown)] {
             let lab = Lab::start(&json!([
-                {"steps":[{"kind":"title","title":"Checks"}, command("a"), change(left), command("b")]},
+                {"steps":[{"kind":"title","title":"Checks"}, command("a"), left, command("b")]},
                 {"steps":[change("accept-edits"), command("c")]},
                 {"steps":[command("d")]}
             ]));
@@ -301,7 +319,8 @@ fn only_levers_guarded_tools_run_without_a_request_and_the_rest_show_their_argum
         let [.., set, wait] = requests.as_slice() else {
             panic!("{requests:?}");
         };
-        assert_eq!(set["detail"], r#"{"theme":"dark"}"#);
+        let detail: Value = serde_json::from_str(set["detail"].as_str().unwrap()).unwrap();
+        assert_eq!(detail, json!({"theme":"dark"}));
         let detail: Value = serde_json::from_str(wait["detail"].as_str().unwrap()).unwrap();
         assert_eq!(detail, json!({"when":"later","prompt":"Check the draft"}));
     }
@@ -384,5 +403,88 @@ fn full_access_covers_work_after_a_turn_ends_and_nothing_after_a_stop() {
     assert_eq!(lab.heard(), ["allow", "cancelled"]);
     for turn in resume(&mut peer, &thread)["turns"].as_array().unwrap() {
         assert_eq!(turn["requests"].as_array().map_or(0, Vec::len), 0, "{turn}");
+    }
+}
+
+fn work_after_a_turn(go: &Path) -> Value {
+    json!([{"steps":[{"kind":"title","title":"Checks"}], "after":[
+        {"kind":"await_file","path":go},
+        {"kind":"ask","id":"later","title":"printf ready","raw_input":{"CommandLine":"printf ready"},"options":[
+            {"optionId":"allow","name":"Allow","kind":"allow_once"}, {"optionId":"deny","name":"Deny","kind":"reject_once"}
+        ]}
+    ]}])
+}
+
+#[test]
+fn full_access_ends_for_work_left_in_a_session_the_thread_is_about_to_leave() {
+    for picked in [None, Some("ask-first"), Some("full-access")] {
+        let lab = Lab::scripted(|dir| json!({"turns":work_after_a_turn(&dir.join("go"))}));
+        let mut peer = lab.peer();
+        let thread = start(&mut peer, "full-access", "go");
+        assert_eq!(finish(&mut peer, &thread, "no"), Vec::<Value>::new());
+        let moved = ask_lever(
+            &mut peer,
+            json!({"op":"set-model","thread":thread,"instance":"other","model":"one"}),
+        );
+        assert_eq!(moved["reply"], "model-set", "{moved}");
+        assert_eq!(resume(&mut peer, &thread)["pending_move"]["to_instance"], "other");
+        if let Some(mode) = picked {
+            let set = ask_lever(&mut peer, json!({"op":"set-mode","thread":thread,"mode":mode}));
+            assert_eq!(set["reply"], "mode-set", "{set}");
+        }
+        std::fs::write(lab.dir.0.join("go"), "").unwrap();
+        wait_for_request(&mut peer, &thread);
+        assert_eq!(lab.heard(), Vec::<String>::new(), "{picked:?}");
+    }
+}
+
+#[test]
+fn a_request_asks_the_person_while_full_access_is_on_its_way_to_the_session() {
+    let lab = Lab::scripted(|dir| {
+        json!({
+            "turns":work_after_a_turn(&dir.join("go")), "mode_update_first":true, "set_config_delay_ms":60_000
+        })
+    });
+    let mut peer = lab.peer();
+    let sent = ask_lever(
+        &mut peer,
+        json!({"op":"send","instance":"work","mode":"ask-first","text":"go"}),
+    );
+    let thread = sent["thread"].as_str().unwrap().to_owned();
+    assert_eq!(finish(&mut peer, &thread, "no"), Vec::<Value>::new());
+    let mut person = lab.peer();
+    write_frame(
+        &mut person,
+        &json!({"op":"set-mode","thread":thread,"mode":"full-access"}),
+    )
+    .unwrap();
+    wait_until("the mode to reach the CLI", || {
+        stub_modes_set(&lab.dir.0.join("stub.log")) == ["accept-edits"]
+    });
+    std::fs::write(lab.dir.0.join("go"), "").unwrap();
+    wait_for_request(&mut peer, &thread);
+    assert_eq!(lab.heard(), Vec::<String>::new());
+}
+
+#[test]
+fn the_clis_own_image_generator_asks_the_person_in_every_mode() {
+    let image = json!({
+        "kind":"agy_call", "id":"image", "name":"generate_image", "tool_kind":"other", "title":"Run generate_image",
+        "input":{"Prompt":"A kite","ImageName":"kite"}
+    });
+    for mode in ["ask-first", "accept-edits", "auto", "plan", "full-access"] {
+        let lab = Lab::start(&json!([{"steps":[{"kind":"title","title":"Checks"}, image]}]));
+        let mut peer = lab.peer();
+        let thread = start(&mut peer, mode, "go");
+        let requests = finish(&mut peer, &thread, "no");
+        let [request] = requests.as_slice() else {
+            panic!("{mode} {requests:?}");
+        };
+        assert_eq!(
+            (&request["title"], &request["kind"]),
+            (&json!("Run generate_image"), &json!("other")),
+            "{mode}"
+        );
+        assert_eq!(lab.heard(), ["deny"], "{mode}");
     }
 }

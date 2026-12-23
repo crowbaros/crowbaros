@@ -301,12 +301,17 @@ struct Permission {
 
 enum PendingRequest {
     Tool {
-        thread: String,
-        guarded: bool,
-        restricted: bool,
+        covered: Covered,
         options: Vec<(String, String)>,
     },
     Questions(Vec<RequestQuestion>),
+}
+
+#[derive(Clone, Copy)]
+enum Covered {
+    Never,
+    InFullAccess,
+    WhenWritable,
 }
 
 impl Permission {
@@ -1307,27 +1312,20 @@ impl Harness for AcpHarness {
         true
     }
 
-    fn allows_request(&self, handle: u64) -> bool {
+    fn mode_covers_request(&self, handle: u64, mode: &str) -> bool {
         let Some(Permission {
-            request:
-                PendingRequest::Tool {
-                    thread,
-                    guarded,
-                    restricted: false,
-                    options,
-                },
+            request: PendingRequest::Tool { covered, options },
             ..
         }) = self.permissions.get(&handle)
         else {
             return false;
         };
-        let mode = self
-            .session_for_thread(thread)
-            .and_then(|session| self.session_current_mode(session));
         options.iter().any(|(answer, _)| answer == "once")
-            && match mode {
-                Some("full-access") => self.dialect.answers_in_full_access(),
-                Some("ask-first" | "accept-edits" | "auto") => *guarded,
+            && match (covered, mode) {
+                (Covered::InFullAccess | Covered::WhenWritable, crate::harness::FULL_ACCESS) => {
+                    self.dialect.answers_in_full_access()
+                }
+                (Covered::WhenWritable, "ask-first" | "accept-edits" | "auto") => true,
                 _ => false,
             }
     }
@@ -1431,11 +1429,7 @@ impl Harness for AcpHarness {
             value,
         );
         self.invalidate_mode(session_id);
-        if mode == "full-access" {
-            self.session_modes.full_access.insert(session_id.to_string());
-        } else {
-            self.session_modes.full_access.remove(session_id);
-        }
+        self.session_modes.full_access.remove(session_id);
         let id = self
             .transport
             .send_request(AGENT_METHOD_NAMES.session_set_config_option, &req);

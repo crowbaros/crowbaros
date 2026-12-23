@@ -1915,10 +1915,12 @@ state kept inside its part.
   and only `read_file` enabled. Before sharing each review message,
   Lever matches a fresh check to the [CLI's local session record](development/lever-council-isolation-2026-12-14.md).
   Antigravity enforces its own permissions. It has no Full access mode, so
-  Lever provides one: while the session's confirmed mode is Full access,
-  Lever's service answers each request with the one-time choice after the
-  same checks as a request the person would see. It answers requests for its
-  own guarded tools the same way in the other modes that can change things.
+  Lever provides one. `Service::mode_allows_request` alone decides whether
+  Lever answers a request with the one-time choice. The saved mode and the
+  session's confirmed mode must agree, no change or move may be pending, and
+  the adapter must say that the mode covers the request. Full access covers
+  all but the CLI's own image generator. The other modes that can change things
+  cover Lever's own guarded tools. Any other request goes to the person.
   The adapter identifies its tools by the CLI's structured call and a server
   name for that thread, never by the title. A tool that the CLI's own `deny` or
   `ask` rules name still waits for the person. A mode the CLI changes itself

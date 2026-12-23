@@ -248,11 +248,9 @@ fn a_tool_on_levers_server_never_reports_a_picture() {
                 "{title}"
             );
         }
-        for server in ["crowbar", "crowbar_0123456789ab"] {
-            let named = json!({"title":format!("MCP Tool {tool}"),"kind":"execute",
-                "rawInput":{"ServerName":server,"ToolName":tool,"Arguments":{}}});
-            assert_eq!(told(&[named, picture.clone()]), [[], []], "{server} {tool}");
-        }
+        let named = json!({"title":format!("MCP Tool {tool}"),"kind":"execute",
+            "rawInput":{"ServerName":"crowbar","ToolName":tool,"Arguments":{}}});
+        assert_eq!(told(&[named, picture.clone()]), [[], []], "{tool}");
     }
     for title in [
         "other_snap",

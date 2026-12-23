@@ -3,11 +3,13 @@
 
 use super::dialect::ChildUpdateBody;
 use super::format::{
-    content_block_text, extract_model_catalog, harness_commands, lever_request, map_tool_kind, map_tool_status,
-    request_detail, session_update, tool_detail,
+    content_block_text, extract_model_catalog, harness_commands, lever_request, lever_request_detail, map_tool_kind,
+    map_tool_status, request_detail, session_update, tool_detail,
 };
 use super::pictures::{CallFacts, act_images};
-use super::{AcpHarness, PendingRequest, PendingRpc, PendingSubagentCall, Permission, PromptFrom, QuestionCall};
+use super::{
+    AcpHarness, Covered, PendingRequest, PendingRpc, PendingSubagentCall, Permission, PromptFrom, QuestionCall,
+};
 use crate::format::redact_ids;
 use crate::harness::HarnessEvent;
 use agent_client_protocol_schema::MaybeUndefined;
@@ -372,23 +374,28 @@ impl AcpHarness {
         }
         let call_id = request.tool_call.tool_call_id.0.as_ref().to_string();
         let lever = params.and_then(|params| self.dialect.lever_call(&params["toolCall"]));
-        let guarded = lever.as_ref().is_some_and(|call| call.guarded);
-        let restricted = lever
-            .as_ref()
-            .is_some_and(|call| self.dialect.rule_restricts(call.tool));
         let fields = lever.as_ref().map_or(request.tool_call.fields, lever_request);
+        let image = super::format::image_permission(&fields);
+        let covered = match &lever {
+            Some(call) if self.dialect.rule_restricts(call.tool) => Covered::Never,
+            Some(call) if call.guarded => Covered::WhenWritable,
+            Some(_) => Covered::InFullAccess,
+            None if image || params.is_some_and(|params| self.dialect.generates_image(&params["toolCall"])) => {
+                Covered::Never
+            }
+            None => Covered::InFullAccess,
+        };
         self.thread_tool_ids
             .entry(thread_id.clone())
             .or_default()
             .insert(call_id.clone());
         let kind = fields.kind.map(|k| map_tool_kind(k).to_string());
         // Do not redact request details so the person sees the exact command or diff to approve.
-        let (kind, detail, path) = match self.dialect.permission_command(&fields) {
-            Some(command) => (kind, Some(command), None),
-            None if super::format::image_permission(&fields) => {
-                (Some(crate::mcp::TOOL_GENERATE_IMAGE.to_owned()), None, None)
-            }
-            None => {
+        let (kind, detail, path) = match (&lever, self.dialect.permission_command(&fields)) {
+            _ if image => (Some(crate::mcp::TOOL_GENERATE_IMAGE.to_owned()), None, None),
+            (Some(call), _) => (kind, lever_request_detail(call, &self.home), None),
+            (None, Some(command)) => (kind, Some(command), None),
+            (None, None) => {
                 let (detail, path) = request_detail(fields.kind, &fields, &self.home);
                 (kind, detail, path)
             }
@@ -413,12 +420,7 @@ impl AcpHarness {
             handle,
             Permission {
                 rpc_id,
-                request: PendingRequest::Tool {
-                    thread: thread_id.clone(),
-                    guarded,
-                    restricted,
-                    options,
-                },
+                request: PendingRequest::Tool { covered, options },
             },
         );
         if self.dialect.worker_caller(&call_id).is_some()
@@ -1361,6 +1363,7 @@ impl AcpHarness {
             }
             Ok(SessionUpdate::ConfigOptionUpdate(cfg)) => {
                 let before = self.session_modes.confirmed.get(session_id).cloned();
+                let full_access = self.session_modes.full_access.contains(session_id);
                 let effort_before = self.session_efforts.get(session_id).cloned();
                 self.take_effort(session_id, &cfg.config_options);
                 let effort_changed = effort_before.as_ref() != self.session_efforts.get(session_id);
@@ -1383,7 +1386,9 @@ impl AcpHarness {
                         cat.modes.clone_from(&selector.modes);
                     }
                 }
-                let current_mode = modes.and_then(|m| m.current).filter(|now| before.as_ref() != Some(now));
+                let current_mode = modes
+                    .and_then(|m| self.mode_to_save(m.current.as_deref(), full_access))
+                    .filter(|now| before.as_ref() != Some(now));
                 if catalog.is_some() || current_mode.is_some() || effort_changed {
                     events.push(HarnessEvent::CatalogUpdated {
                         thread_id,
@@ -1395,9 +1400,23 @@ impl AcpHarness {
                 }
             }
             Ok(SessionUpdate::CurrentModeUpdate(update)) => {
+                let before = self.session_modes.confirmed.get(session_id).cloned();
+                let full_access = self.session_modes.full_access.contains(session_id);
                 let mode = self.reported_mode(session_id, &update.current_mode_id.0);
-                if self.session_modes.confirmed.get(session_id).map(String::as_str) != mode {
+                if before.as_deref() != mode {
                     self.invalidate_mode(session_id);
+                }
+                if self.dialect.requires_mode_confirmation()
+                    && let Some(mode) = self.mode_to_save(mode, full_access)
+                    && before.as_ref() != Some(&mode)
+                {
+                    events.push(HarnessEvent::CatalogUpdated {
+                        thread_id,
+                        catalog: None,
+                        current_model: None,
+                        current_mode: Some(mode),
+                        effort_changed: false,
+                    });
                 }
             }
             Ok(SessionUpdate::UsageUpdate(update)) => {

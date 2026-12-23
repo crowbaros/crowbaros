@@ -14587,6 +14587,85 @@ fn a_switch_the_harness_reports_before_answering_is_still_taken_back() {
 }
 
 #[test]
+fn lever_answers_a_request_only_when_the_saved_confirmed_and_chosen_modes_agree() {
+    const FULL: &str = "full-access";
+    for saved in ["ask-first", FULL] {
+        for confirmed in ["ask-first", "accept-edits", FULL] {
+            for covered in ["ask-first", FULL] {
+                for change in [None, Some("mode"), Some("model"), Some("refused")] {
+                    let case = format!("{saved} {confirmed} {covered} {change:?}");
+                    let dir = TempDir::new();
+                    let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+                    handle.cover_requests_in(covered);
+                    let send = json!({"op":"send","text":"go","mode":saved});
+                    let sent = svc.handle_request(1, true, false, &send, &mut log).reply.unwrap();
+                    let thread = sent["thread"].as_str().unwrap().to_owned();
+                    drive_init_and_session(&mut svc, &handle, &mut log, &thread, "main", saved);
+                    handle.push_event(HarnessEvent::PromptFinished {
+                        thread_id: thread.clone(),
+                        turn: 1,
+                        outcome: TurnOutcome::Done,
+                    });
+                    svc.on_harness_readable(&mut log);
+                    let set =
+                        |field: &str, value: &str| json!({"op":format!("set-{field}"),"thread":thread,field:value});
+                    match change {
+                        Some("model") => {
+                            let asked = svc.handle_request(2, true, false, &set("model", "m/two"), &mut log);
+                            assert!(asked.reply.is_none(), "{case} {:?}", asked.reply);
+                        }
+                        Some(change) => {
+                            let asked = svc.handle_request(2, true, false, &set("mode", "plan"), &mut log);
+                            assert!(asked.reply.is_none(), "{case} {:?}", asked.reply);
+                            if change == "refused" {
+                                handle.push_event(HarnessEvent::ModeSetFailed {
+                                    thread_id: thread.clone(),
+                                    turn: None,
+                                    message: "refused".into(),
+                                });
+                                svc.on_harness_readable(&mut log);
+                            }
+                        }
+                        None => {}
+                    }
+                    handle.set_session_mode("main", confirmed);
+                    handle.take_calls();
+                    handle.push_event(HarnessEvent::PermissionRequested {
+                        thread_id: thread.clone(),
+                        harness_subagent_id: None,
+                        subagent_title: None,
+                        handle: 5,
+                        harness_call_id: "later".into(),
+                        kind: Some("command".into()),
+                        title: "printf ready".into(),
+                        detail: None,
+                        path: None,
+                        answers: vec![("once".into(), "Allow".into()), ("no".into(), "Deny".into())],
+                        questions: Vec::new(),
+                    });
+                    let asked = svc
+                        .on_harness_readable(&mut log)
+                        .broadcasts
+                        .iter()
+                        .any(|event| event.message["event"] == "request");
+                    let answers: Vec<_> = handle
+                        .calls()
+                        .into_iter()
+                        .filter_map(|call| match call {
+                            RecordedCall::AnswerPermission { answer, .. } => Some(answer),
+                            _ => None,
+                        })
+                        .collect();
+                    let allowed = saved == confirmed && saved == covered && matches!(change, None | Some("refused"));
+                    assert_eq!(asked, !allowed, "{case}");
+                    assert_eq!(answers, vec![Some("once".to_owned()); usize::from(allowed)], "{case}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn a_set_model_while_a_new_threads_session_opens_is_answered_and_holds_nothing() {
     let dir = TempDir::new();
     let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);

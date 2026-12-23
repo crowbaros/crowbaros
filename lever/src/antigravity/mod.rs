@@ -18,7 +18,7 @@ use agent_client_protocol_schema::v1::{
 };
 use crowbar_protocol::lever::{
     ANTIGRAVITY_INHERITED_ENV, ANTIGRAVITY_INSTANCE_ID, DEFAULT_ANTIGRAVITY_PROGRAM, HarnessInstanceConfig,
-    HarnessKind, expand_tilde_from, instance_sign_in_hint, prefixed_tool_name,
+    HarnessKind, expand_tilde_from, instance_sign_in_hint,
 };
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -263,10 +263,11 @@ impl AcpDialect for AntigravityDialect {
             .is_none_or(|folder| rules::restricts(folder, tool))
     }
 
+    fn generates_image(&self, update: &Value) -> bool {
+        update["name"] == image_gen::NATIVE_TOOL
+    }
+
     fn tool_description(&self, update: &Value) -> Option<(String, Option<String>)> {
-        if let Some(call) = self.lever_call(update) {
-            return Some((prefixed_tool_name(call.tool), None));
-        }
         let name = native_tool(update)?;
         let input = &update["rawInput"];
         let description = match name {

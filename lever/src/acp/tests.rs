@@ -536,6 +536,7 @@ fn full_access_lasts_until_the_harness_reports_another_mode_or_the_person_picks_
         Pick(&'static str),
         Report(&'static str),
         Mention(&'static str),
+        Forget,
     }
     struct SharedMode;
     impl AcpDialect for SharedMode {
@@ -547,11 +548,15 @@ fn full_access_lasts_until_the_harness_reports_another_mode_or_the_person_picks_
             GenericAcpDialect.prepare_spawn_env(config, options)
         }
 
+        fn answers_in_full_access(&self) -> bool {
+            true
+        }
+
         fn mode_pairs(&self) -> &'static [(&'static str, &'static str)] {
             &[("ask-first", "default"), ("edits", "edits"), ("full-access", "edits")]
         }
     }
-    const STEPS: [Step; 9] = [
+    const STEPS: [Step; 10] = [
         Step::Pick("full-access"),
         Step::Pick("edits"),
         Step::Pick("ask-first"),
@@ -561,22 +566,35 @@ fn full_access_lasts_until_the_harness_reports_another_mode_or_the_person_picks_
         Step::Mention("default"),
         Step::Mention("edits"),
         Step::Mention("unknown"),
+        Step::Forget,
     ];
     let options = |value: &str| {
         json!([{"id":"mode","name":"Mode","type":"select","category":"mode","currentValue":value,
             "options":[{"value":"default","name":"Default"},{"value":"edits","name":"Edits"},{"value":"unknown","name":"Unknown"}]}])
     };
     let update = |harness: &mut AcpHarness, update: Value| {
+        let mut events = Vec::new();
         harness.handle_message(
             json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":update}}),
-            &mut Vec::new(),
+            &mut events,
         );
+        let [HarnessEvent::CatalogUpdated { current_mode, .. }] = events.as_slice() else {
+            assert!(events.is_empty(), "{events:?}");
+            return None;
+        };
+        assert_ne!(current_mode.as_deref(), Some("full-access"));
+        current_mode.clone()
     };
     let report = |harness: &mut AcpHarness, value: &str| {
         update(
             harness,
             json!({"sessionUpdate":"config_option_update","configOptions":options(value)}),
-        );
+        )
+    };
+    let named = |value: &str| match value {
+        "default" => Some("ask-first"),
+        "edits" => Some("edits"),
+        _ => None,
     };
     let config = HarnessConfig {
         id: "shared".into(),
@@ -596,11 +614,16 @@ fn full_access_lasts_until_the_harness_reports_another_mode_or_the_person_picks_
             .collect();
         harness.session_modes.forget("s1");
         let mut full = false;
+        let mut saved = "ask-first".to_string();
         for step in &steps {
+            let was_full = full;
             match *step {
                 Step::Pick(mode) => {
                     harness.set_session_mode("t1", None, "s1", mode);
-                    report(&mut harness, "default");
+                    for value in ["edits", "default", "edits"] {
+                        report(&mut harness, value);
+                        assert_ne!(harness.session_current_mode("s1"), Some("full-access"), "{steps:?}");
+                    }
                     let id = harness
                         .pending
                         .iter()
@@ -612,26 +635,39 @@ fn full_access_lasts_until_the_harness_reports_another_mode_or_the_person_picks_
                         &mut Vec::new(),
                     );
                     full = mode == "full-access";
+                    saved = mode.to_string();
                     assert_eq!(harness.session_current_mode("s1"), Some(mode), "{steps:?}");
                 }
                 Step::Report(value) => {
-                    report(&mut harness, value);
+                    let told = report(&mut harness, value);
                     full &= value == "edits";
-                    let shown = match value {
-                        "default" => Some("ask-first"),
-                        "edits" => Some(if full { "full-access" } else { "edits" }),
-                        _ => None,
-                    };
+                    let shown = if full { Some("full-access") } else { named(value) };
                     assert_eq!(harness.session_current_mode("s1"), shown, "{steps:?}");
+                    let expected = shown.unwrap_or(if was_full { "ask-first" } else { &saved }).to_string();
+                    saved = told.unwrap_or(saved);
+                    assert_eq!(saved, expected, "{steps:?}");
+                }
+                Step::Forget => {
+                    harness.take_modes("s1", None);
+                    assert_eq!(harness.session_current_mode("s1"), None, "{steps:?}");
                 }
                 Step::Mention(value) => {
-                    update(
+                    let told = update(
                         &mut harness,
                         json!({"sessionUpdate":"current_mode_update","currentModeId":value}),
                     );
                     full &= value == "edits";
                     let shown = harness.session_current_mode("s1");
                     assert!(shown != Some("full-access") || full, "{steps:?}");
+                    let kept = if was_full { "ask-first" } else { &saved };
+                    let expected = if full {
+                        "full-access"
+                    } else {
+                        named(value).unwrap_or(kept)
+                    }
+                    .to_string();
+                    saved = told.unwrap_or(saved);
+                    assert_eq!(saved, expected, "{steps:?}");
                 }
             }
         }

@@ -8,7 +8,7 @@ use agent_client_protocol_schema::v1::{
 };
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::thread;
 use std::time::Duration;
@@ -227,6 +227,16 @@ pub(super) fn emit_step(
                 return flag.sleep_or_cancel(dur);
             }
             thread::sleep(dur);
+        }
+        Step::AwaitFile { path } => {
+            let poll = Duration::from_millis(10);
+            while !Path::new(path).exists() {
+                match cancel {
+                    Some(flag) if flag.sleep_or_cancel(poll) => return true,
+                    Some(_) => {}
+                    None => thread::sleep(poll),
+                }
+            }
         }
         Step::UserText { text } => {
             writer.send_update(
