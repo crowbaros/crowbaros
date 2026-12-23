@@ -945,7 +945,7 @@ pub trait Harness {
         None
     }
 
-    fn secret_call_session<'a>(
+    fn request_call_session<'a>(
         &'a self,
         thread: &str,
         evidence: Option<&'a str>,

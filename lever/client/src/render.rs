@@ -7,8 +7,9 @@ use crate::connection::plain;
 use crate::links::AnswerLinks;
 use crowbar_protocol::lever::{
     ActWire, ErrorCode, Event, NoteWire, PendingMoveWire, QueuedState, QueuedWire, RecoveryState, Reply, RequestState,
-    RequestWire, SubagentEventWire, SubagentState, SubagentWire, TaskDiscussion, TaskParent, TaskState, TaskSummary,
-    ThreadMoveWire, TurnDelegate, TurnOrigin, TurnWire, canonical_mode_name, steer_offset,
+    RequestWire, SubagentEventWire, SubagentState, SubagentWire, TAKE_BACK, TOOL_REQUEST_THREAD, TaskDiscussion,
+    TaskParent, TaskState, TaskSummary, ThreadMoveWire, TurnDelegate, TurnOrigin, TurnWire, canonical_mode_name,
+    steer_offset,
 };
 use std::collections::HashMap;
 use std::io::{IsTerminal, Result, Write, stderr};
@@ -550,6 +551,10 @@ pub(crate) fn show_request(
         }
         return Ok(());
     }
+    if request.kind == TOOL_REQUEST_THREAD {
+        show_thread_request(&tag, request, thread, asking);
+        return Ok(());
+    }
     let detail = request.detail.as_deref().map_or_default(plain);
     match &request.state {
         RequestState::Waiting => {
@@ -653,6 +658,36 @@ pub(crate) fn show_request(
         RequestState::Withdrawn | RequestState::Other(_) => eprintln!("{tag} withdrawn"),
     }
     Ok(())
+}
+
+fn show_thread_request(tag: &str, request: &RequestWire, thread: &str, asking: bool) {
+    let reason = plain(&request.title);
+    let command = format!("crowbar-agent --resume {}", plain(thread));
+    if request.state == RequestState::Waiting {
+        eprintln!("{tag} Let the Agent read one of your threads? {reason}");
+        if !asking {
+            eprintln!("  Choose a thread in the drawer or run {command} in a terminal.");
+        }
+        return;
+    }
+    let receipt = request.thread_receipt(true);
+    let choice = request.choice.as_deref();
+    let Some(chosen) = choice.and_then(|choice| choice.chosen.as_ref()) else {
+        eprintln!("{tag} {reason} · {receipt}");
+        return;
+    };
+    let project = chosen.project.as_deref().map_or("No project".into(), plain);
+    eprintln!(
+        "{tag} {} ({}) · {project} · {receipt}",
+        plain(&chosen.title),
+        plain(&chosen.thread)
+    );
+    if choice.is_some_and(|choice| choice.readable) {
+        eprintln!(
+            "  End access with: {command} --answer {} {TAKE_BACK}",
+            plain(&request.id)
+        );
+    }
 }
 
 fn delegate_label(delegate: &TurnDelegate) -> String {

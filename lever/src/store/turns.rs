@@ -13,7 +13,8 @@ use super::records::*;
 use crate::project::SavedFingerprint;
 use crate::sys;
 use crowbar_protocol::lever::{
-    ActState, CompactionState, QueuedState, RequestState, SubagentState, TurnDelegate, TurnOrigin, TurnState,
+    ActState, CompactionState, QueuedState, RequestState, SubagentState, ThreadChoice, ThreadRequest, TurnDelegate,
+    TurnOrigin, TurnState,
 };
 use rusqlite::{OptionalExtension, params};
 
@@ -1655,6 +1656,7 @@ impl Store {
             answers: request.answers.to_vec(),
             questions: sanitized_questions,
             secret: None,
+            choice: None,
             state: RequestState::Waiting,
             answer: None,
         })
@@ -1697,6 +1699,17 @@ impl Store {
         Ok(found)
     }
 
+    pub(crate) fn set_thread_choice(&self, request_id: &str, choice: &ThreadChoice) -> Result<(), String> {
+        let choice = serde_json::to_string(choice).map_err(|e| e.to_string())?;
+        self.conn
+            .execute(
+                "UPDATE requests SET choice = ?1 WHERE id = ?2 AND state = 'waiting'",
+                params![choice, request_id],
+            )
+            .map(drop)
+            .map_err(|e| format!("could not record the chosen thread: {e}"))
+    }
+
     /// A thread's requests, oldest first, each with its turn: all of them, or
     /// the one with `request_id`.
     pub fn requests_of(&self, thread_id: &str, request_id: Option<&str>) -> Result<Vec<(u64, RequestRecord)>, String> {
@@ -1713,7 +1726,7 @@ impl Store {
         let mut stmt = self
             .conn
             .prepare(
-                "SELECT turn_number, id, act_id, subagent_id, kind, title, detail, path, answers, questions, state, answer \
+                "SELECT turn_number, id, act_id, subagent_id, kind, title, detail, path, answers, questions, state, answer, choice \
                  FROM requests WHERE thread_id = ?1 AND turn_number BETWEEN ?3 AND ?4 AND (?2 IS NULL OR id = ?2) ORDER BY seq ASC",
             )
             .map_err(|e| format!("could not prepare requests query: {e}"))?;
@@ -1721,6 +1734,7 @@ impl Store {
             .query_map(params![thread_id, request_id, first, last], |r| {
                 let answers: String = r.get(8)?;
                 let questions: Option<String> = r.get(9)?;
+                let choice: Option<String> = r.get(12)?;
                 Ok((
                     r.get::<_, i64>(0)? as u64,
                     RequestRecord {
@@ -1733,6 +1747,12 @@ impl Store {
                         path: r.get(7)?,
                         answers: serde_json::from_str(&answers).unwrap_or_default(),
                         secret: None,
+                        choice: choice.and_then(|s| {
+                            Some(ThreadRequest {
+                                chosen: Some(serde_json::from_str(&s).ok()?),
+                                ..ThreadRequest::default()
+                            })
+                        }),
                         questions: questions
                             .and_then(|s| serde_json::from_str(&s).ok())
                             .unwrap_or_default(),

@@ -1,4 +1,5 @@
 mod archive;
+mod chosen;
 mod moves;
 mod search;
 
@@ -147,6 +148,8 @@ fn a_thread_cannot_obtain_history_or_control_from_a_link_on_either_client_socket
     svc.shutdown(&mut log).unwrap();
 }
 
+const CANNOT_READ: &str = "This thread is unavailable. If the person wants you to read a thread outside this project, the main session can ask them with request_thread.";
+
 struct History {
     svc: Service,
     handle: FakeHarnessHandle,
@@ -274,11 +277,10 @@ impl History {
         assert!(!list.to_string().contains("Private"));
         let missing = self.call("read_thread", json!({"thread_id":"t-absent"}));
         assert_eq!(missing["ok"], false);
-        assert_eq!(missing["text"], "This thread is unavailable.");
-        assert_eq!(
-            self.call("wait_thread", json!({"thread_id":self.target, "timeout_ms":0})),
-            missing
-        );
+        assert_eq!(missing["text"], CANNOT_READ);
+        let waited = self.call("wait_thread", json!({"thread_id":self.target, "timeout_ms":0}));
+        assert_eq!(waited["ok"], false);
+        assert_eq!(waited["text"], "This thread is unavailable.");
         for args in [
             json!({"thread_id":self.target}),
             json!({"thread_id":self.target,"view":"activity","turn":1,"text_offset":4,"max_chars":5}),

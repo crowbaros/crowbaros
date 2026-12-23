@@ -412,9 +412,13 @@ fn a_launch_receipt_does_not_grant_history_or_wait_access_outside_the_callers_pr
     assert_eq!(replies[2]["thread_id"], notes);
     assert_eq!(replies[2]["state"], "done");
     assert_eq!(replies[2]["link"], receipts["replies"][0]["link"]);
-    assert_eq!(replies[5]["error"], "This thread is unavailable.");
+    let refusal = replies[5]["error"].as_str().unwrap();
+    assert!(
+        refusal.starts_with("This thread is unavailable. If the person wants"),
+        "{refusal}"
+    );
     assert_eq!(replies[3], replies[5]);
-    assert_eq!(replies[4], replies[5]);
+    assert_eq!(replies[4]["error"], "This thread is unavailable.");
     assert_eq!(replies[6]["thread_id"], notes);
     assert_eq!(replies[6]["state"], "done");
     assert_eq!(replies[7], receipts["replies"][1]);
@@ -439,7 +443,7 @@ fn a_launch_receipt_does_not_grant_history_or_wait_access_outside_the_callers_pr
     let hidden = tool_results(&mut peer, &parent, n);
     assert_eq!(hidden["replies"][0]["total"], 1);
     assert_eq!(hidden["replies"][1], replies[5]);
-    assert_eq!(hidden["replies"][2], replies[5]);
+    assert_eq!(hidden["replies"][2], replies[4]);
     assert!(hidden["replies"][3]["error"].is_string(), "{hidden}");
     assert_eq!(hidden["replies"][4], replies[10]);
     assert_eq!(hidden["replies"][5], replies[11]);

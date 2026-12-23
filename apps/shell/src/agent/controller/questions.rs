@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 use super::super::types::AgentCommand;
 use super::*;
-use crowbar_protocol::lever::RequestLink;
+use crowbar_protocol::lever::{RequestLink, TAKE_BACK, THREAD_CHOICE};
 
 impl AgentController {
     pub(super) fn answer_request(&mut self, request: String, answer: String, effects: &mut Vec<AgentEffect>) {
@@ -35,6 +35,48 @@ impl AgentController {
                 thread,
                 request,
                 values,
+            }));
+            effects.push(AgentEffect::SyncAgentView);
+            effects.push(AgentEffect::NotifyDrawer);
+        }
+    }
+
+    pub(super) fn answer_thread(&mut self, request: String, chosen: Option<String>, effects: &mut Vec<AgentEffect>) {
+        if !self.state.configured()
+            || !self
+                .pending_ask()
+                .is_some_and(|ask| !ask.collapsed && ask.link.request == request)
+        {
+            return;
+        }
+        let answer = if chosen.is_some() { "once" } else { "no" };
+        let Some(thread) = self.state.begin_thread_answer(&request, answer) else {
+            return;
+        };
+        effects.push(AgentEffect::SendLeverCommand(match chosen {
+            Some(id) => AgentCommand::AnswerQuestion {
+                thread,
+                request,
+                responses: BTreeMap::from([(THREAD_CHOICE.to_owned(), id)]),
+            },
+            None => AgentCommand::Answer {
+                thread,
+                request,
+                answer: answer.into(),
+            },
+        }));
+        effects.push(AgentEffect::SyncAgentView);
+        effects.push(AgentEffect::NotifyDrawer);
+    }
+
+    pub(super) fn take_back_thread(&mut self, request: String, effects: &mut Vec<AgentEffect>) {
+        if self.state.configured()
+            && let Some(thread) = self.state.begin_thread_answer(&request, TAKE_BACK)
+        {
+            effects.push(AgentEffect::SendLeverCommand(AgentCommand::Answer {
+                thread,
+                request,
+                answer: TAKE_BACK.into(),
             }));
             effects.push(AgentEffect::SyncAgentView);
             effects.push(AgentEffect::NotifyDrawer);

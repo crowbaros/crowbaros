@@ -2,6 +2,8 @@
 //! ends the store has yet to take, and the turns at work, written together
 //! so that each thing recorded is written the same way wherever it happens.
 
+mod reads;
+
 use super::HarnessKey;
 use super::journal::{PendingStop, WriteBehindJournal};
 use super::own_act::{ImageRecord, OwnAct};
@@ -19,10 +21,10 @@ use crate::project::{Folder, ForkChoice, PreparedProject, ProjectError, ProjectP
 use crate::store::{
     ActPatch, ActPlace, ActRecord, ArchiveScope, CommitThreadMove, CopyLaunch, DiscussionPage, DiscussionScope,
     GroupStop, LeftAct, NewQueuedTurn, NewRequest, NewTaskMessage, NewThread, NewThreadMove, NewVideo,
-    PendingMoveUpdate, PostResult, ProjectStop, QueuedRecord, ReviewFolder, ReviewGroup, ReviewPlan, ReviewResult,
-    ReviewReturn, Said, SameSessionTarget, Speaker, Store, SubagentActPatch, SubagentPatch, SubagentRecord,
-    TaskEvidence, TaskResultPage, ThreadMeta, ThreadMoveRecord, ThreadRecord, ThreadSummary, TitleBy, TurnRecord,
-    VideoSource, ViewedFiles, WaitRecord,
+    PendingMoveUpdate, PostResult, ProjectStop, QueuedRecord, RequestRecord, ReviewFolder, ReviewGroup, ReviewPlan,
+    ReviewResult, ReviewReturn, Said, SameSessionTarget, Speaker, Store, SubagentActPatch, SubagentPatch,
+    SubagentRecord, TaskEvidence, TaskResultPage, ThreadMeta, ThreadMoveRecord, ThreadRecord, ThreadSummary, TitleBy,
+    TurnRecord, VideoSource, ViewedFiles, WaitRecord,
 };
 use crowbar_protocol::lever::{ActState, ErrorCode, RECORDING_ACT, TOOL_GENERATE_IMAGE};
 use crowbar_protocol::lever::{
@@ -1241,16 +1243,6 @@ impl<'a> Recorded<'a> {
                 .shares()
                 .waiting_shares()
                 .any(|w| w.thread_id == thread && !w.resolving)
-    }
-
-    pub(super) fn read_thread_mcp(&self, caller: &str, arguments: &serde_json::Value) -> Result<String, String> {
-        crate::thread_read::read_thread(
-            self.store,
-            caller,
-            arguments,
-            crate::thread_read::MAX_THREAD_READ_BYTES,
-            |from, to| self.agent_history_access(from, to),
-        )
     }
 
     pub(super) fn list_threads_mcp(&self, caller: &str, arguments: &serde_json::Value) -> Result<String, String> {
@@ -3013,7 +3005,7 @@ impl<'a> Recorder<'a> {
         {
             return Err((ErrorCode::Refused, "The action cannot be shown for confirmation."));
         }
-        self.hold_request(request, target, None, log)
+        self.hold_request(request, target, |_| {}, log)
             .map(|(_, event)| event)
             .ok_or((ErrorCode::StorageError, "Could not record the request."))
     }
@@ -3022,12 +3014,12 @@ impl<'a> Recorder<'a> {
         &mut self,
         request: &NewRequest<'_>,
         target: super::turns::RequestTarget,
-        secret: Option<crowbar_protocol::lever::SecretRequest>,
+        show: impl FnOnce(&mut RequestRecord),
         log: &mut Log,
     ) -> Option<(String, Broadcast)> {
         match self.store.insert_request(request, unix_now()) {
             Ok(mut record) => {
-                record.secret = secret;
+                show(&mut record);
                 let id = record.id.clone();
                 let event = Broadcast {
                     thread_id: request.thread_id.to_string(),
@@ -3065,7 +3057,7 @@ impl<'a> Recorder<'a> {
             return Vec::new();
         };
         self.turns.heard_from(&waiting.thread_id);
-        let (thread_id, turn, record) = match self.store.end_request(request_id, &state, answer, unix_now()) {
+        let (thread_id, turn, mut record) = match self.store.end_request(request_id, &state, answer, unix_now()) {
             Ok(Some(ended)) => ended,
             Ok(None) => return Vec::new(),
             Err(err) => {
@@ -3074,6 +3066,7 @@ impl<'a> Recorder<'a> {
                     .push_request_end(request_id, &waiting.thread_id, state.clone(), answer);
                 let mut record = waiting.record;
                 record.secret = None;
+                record.choice.take_if(|choice| choice.chosen.is_none());
                 if crate::mcp::private_tool_detail(&record.kind, &record.title) {
                     record.detail = None;
                 }
@@ -3082,6 +3075,7 @@ impl<'a> Recorder<'a> {
                 (waiting.thread_id, waiting.turn, record)
             }
         };
+        self.mark_readable(&thread_id, turn, &mut record);
         let mut events = vec![Broadcast {
             thread_id: thread_id.clone(),
             message: request_event(&thread_id, turn, &record),

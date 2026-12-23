@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 mod secret;
+mod thread_choice;
 
 use super::shares::{requested_window, trusted_share_request_label};
 use super::*;
@@ -42,7 +43,12 @@ pub(super) fn needs_room(ask: &agent::PendingAskSnapshot, available: Pixels, p: 
             ask.kind,
             agent::PendingAskKind::Request { .. } | agent::PendingAskKind::Share { .. }
         )
-        && available < p.grow(300.)
+        && available < p.grow(if ask.thread_request().is_some() { 408. } else { 300. })
+}
+
+pub(super) fn is_tight(ask: &agent::PendingAskSnapshot, available: Pixels, p: Palette) -> bool {
+    let list = ask.thread_request().is_some();
+    available < p.grow(if list { 600. } else { 448. })
 }
 
 fn brief_choice<'a>(key: &str, label: &'a str) -> &'a str {
@@ -1074,7 +1080,7 @@ impl AgentSurface {
         let small = window.viewport_size().width < px(320.);
         let narrow = minimal && small;
         let compact = available < p.grow(620.);
-        let tight = available < p.grow(448.);
+        let tight = is_tight(ask, available, p);
         let (choice_gap, tray_bottom, detail_gap) = if tight {
             (4., 4., 2.)
         } else if compact {
@@ -1223,6 +1229,25 @@ impl AgentSurface {
                 }
                 let waiting = sending.is_none();
                 let interactive = self.reachable && waiting;
+                if request.chooses_thread() {
+                    let ink = if interactive { p.warning() } else { p.muted };
+                    let header = DockedAskHeader {
+                        toggle_id: format!("pending-ask-toggle:{}", request.id),
+                        lead: icon("clock", ink, 15.).into_any_element(),
+                        label: "Read a thread?".into(),
+                        topic: None,
+                        collapsed: ask.collapsed,
+                        collapsed_summary: (!small).then(|| request.title.clone()),
+                        badges,
+                        dismiss: None,
+                    };
+                    let header = self
+                        .docked_ask_header(header, p, cx)
+                        .when(tight, |d| d.py(px(3.)))
+                        .when(chrome::tiny_display(window, p), gpui::Styled::py_0);
+                    let panel = decision(interactive).child(header);
+                    return self.thread_choice_panel(panel, available, scroll, p, window, cx);
+                }
                 let glyph = if request.kind == "command" { "terminal" } else { "clock" };
                 let lead = icon(glyph, if interactive { p.warning() } else { p.muted }, 15.).into_any_element();
                 let question = match request.kind.as_str() {
