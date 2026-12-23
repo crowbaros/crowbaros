@@ -617,7 +617,7 @@ impl AgentSurface {
             .aria_label(label)
             .aria_disabled(!live)
             .aria_expanded(open)
-            .when(!live, |d| d.opacity(0.5))
+            .when(!live, |d| style::keep_focus(d.opacity(0.5)))
             .when(live, |d| {
                 d.tab_index(0)
                     .cursor_pointer()

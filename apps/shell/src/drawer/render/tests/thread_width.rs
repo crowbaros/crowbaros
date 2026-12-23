@@ -4,7 +4,7 @@ use super::{
     projects::{control_bounds, deliver},
     text_size,
 };
-use crate::agent::{AgentEvent, AgentIntent, ThreadAction, wire::parse_agent_event};
+use crate::agent::{AgentEvent, AgentIntent, DraftIntake, ThreadAction, slash::Run, wire::parse_agent_event};
 use crate::drawer::{AgentSurface, style};
 use gpui::{Bounds, Entity, Focusable, Modifiers, Pixels, TestAppContext, VisualTestContext, point, px, size};
 use serde_json::json;
@@ -23,6 +23,8 @@ fn drawer(cx: &mut TestAppContext, text: u8) -> (Entity<AgentSurface>, &mut Visu
         catalog.active.text_size = text_size(text);
         m.themes = Some(catalog);
         m.drawer_columns.threads = NonZeroU16::new(442);
+        m.agent
+            .handle_intent(AgentIntent::Pick(Run::PickMode("ask-first".into())));
     });
     let (view, win) = cx.add_window_view(|_, cx| AgentSurface::new(model, "Virtual-1".into(), 0., 1890., false, cx));
     win.simulate_resize(size(px(1890.), px(HEIGHT)));
@@ -319,6 +321,79 @@ fn menus_and_the_start_rows_keep_their_width_in_a_wide_thread(cx: &mut TestAppCo
     assert_eq!(panel.size.width, px(style::CARD_MAX));
     let control = control_bounds(&view, win, "picker").unwrap();
     assert!(control.size.width <= px(360.), "{control:?}");
+}
+
+#[gpui::test]
+fn the_picker_opens_and_stays_over_the_control_that_opened_it(cx: &mut TestAppContext) {
+    let (view, win) = drawer(cx, DEFAULT_TEXT);
+    for (id, at_end) in [("mode", true), ("picker", false), ("empty-mode", false), ("mode", true)] {
+        let control = control_bounds(&view, win, id).unwrap();
+        super::click_drawer_control(&view, win, id);
+        for switched in [false, true] {
+            if switched {
+                send(&view, win, |v, cx| v.pick_harness("opencode".into(), cx));
+            }
+            let panel = win.debug_bounds("picker-panel").unwrap();
+            let field = message_box(win);
+            assert!(
+                panel.left() < control.right() && control.left() < panel.right(),
+                "{id} {switched}: {panel:?} {control:?}"
+            );
+            if at_end {
+                near(id, panel.right(), field.right());
+            } else {
+                near(id, panel.left(), field.left());
+            }
+            assert_eq!(panel.size.width, px(style::CARD_MAX), "{id} {switched}");
+        }
+        win.update(|w, cx| view.update(cx, |v, cx| v.close_picker(false, w, cx)));
+        win.run_until_parked();
+    }
+}
+
+#[gpui::test]
+fn a_press_on_a_control_that_is_off_leaves_the_caret_alone(cx: &mut TestAppContext) {
+    let (view, win) = drawer(cx, DEFAULT_TEXT);
+    let expect = |view: &Entity<AgentSurface>, win: &mut VisualTestContext, ids: &[&str]| {
+        for id in ids {
+            let control = control_bounds(view, win, id).unwrap_or_else(|| panic!("missing {id}"));
+            assert!(message_box(win).contains(&control.center()), "{id}");
+            view.update(win, |v, cx| {
+                v.input.update(cx, |input, cx| input.restore_selection((0, 5), cx));
+            });
+            win.simulate_click(control.center(), Modifiers::default());
+            win.run_until_parked();
+            win.update(|w, cx| {
+                let input = view.read(cx).input.read(cx);
+                assert_eq!(input.selection(), (0, 5), "{id}");
+                assert!(input.focus_handle(cx).is_focused(w), "{id}");
+            });
+        }
+    };
+    send(&view, win, |v, cx| {
+        v.input.update(cx, |input, cx| input.set_text("first\nlast", cx));
+    });
+    let intake = view.update(win, |v, cx| {
+        v.popped = true;
+        let intake = v.model.update(cx, |m, _| {
+            let key = m.agent.attachment_intake_context().0;
+            m.agent.track_intake(&key, DraftIntake::Reference)
+        });
+        cx.notify();
+        intake
+    });
+    win.run_until_parked();
+    expect(&view, win, &["send", "reference-files"]);
+    drop(intake);
+    send(&view, win, |v, cx| {
+        v.model
+            .update(cx, |m, _| m.agent.handle_event(AgentEvent::Disconnected));
+    });
+    expect(
+        &view,
+        win,
+        &["send", "picker", "mode", "share-clipboard", "share-window", "share-use"],
+    );
 }
 
 #[gpui::test]

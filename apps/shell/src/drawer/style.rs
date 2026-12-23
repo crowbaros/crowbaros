@@ -294,6 +294,10 @@ pub(crate) fn icon_button(
     })
 }
 
+pub(super) fn keep_focus(control: Stateful<Div>) -> Stateful<Div> {
+    control.on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
+}
+
 /// An icon button with no tip of its own.
 pub(crate) fn untipped_icon_button(
     id: impl Into<ElementId>,

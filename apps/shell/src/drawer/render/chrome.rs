@@ -2593,15 +2593,17 @@ impl AgentSurface {
                         })
                 })
                 .when(!can_send, |btn| {
-                    btn.bg(rgb(style::mix(field_fill(p), p.line, 0.28))).child(icon(
-                        if controller.intake_progress.is_some() {
-                            "clock"
-                        } else {
-                            "arrow-up"
-                        },
-                        p.muted,
-                        16.,
-                    ))
+                    style::keep_focus(btn)
+                        .bg(rgb(style::mix(field_fill(p), p.line, 0.28)))
+                        .child(icon(
+                            if controller.intake_progress.is_some() {
+                                "clock"
+                            } else {
+                                "arrow-up"
+                            },
+                            p.muted,
+                            16.,
+                        ))
                 })
                 .child(tracked(&self.frame, "send".into(), false));
             let send_btn = if let Some(shown) = ask.filter(|_| review_draft) {
@@ -3170,7 +3172,7 @@ impl AgentSurface {
                                     )
                                 })
                         })
-                        .when(!enabled, |b| b.opacity(0.45))
+                        .when(!enabled, |b| style::keep_focus(b.opacity(0.45)))
                         .when(enabled && self.attachment_tips_ready(), |b| {
                             b.tooltip(move |_, cx| cx.new(|_| style::Tip::new(tip, p)).into())
                         })

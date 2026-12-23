@@ -741,8 +741,9 @@ impl AgentSurface {
                         .focus(style::button_focus(p))
                         .map(|button| activate_button(button, toggle, cx))
                 })
+                .when(!live, style::keep_focus)
         };
-        let mode_open = self.picker_open && self.picker_harness.mode_focus.is_some();
+        let mode_open = self.picker_open && (self.picker_harness.at_end || self.picker_harness.mode_focus.is_some());
         let model_open = self.picker_open && !mode_open;
         div()
             .flex_1()
@@ -797,7 +798,7 @@ impl AgentSurface {
                 let name = agent::mode_name(&mode, state.modes());
                 let detail = mode_detail(&mode);
                 let tip = detail.as_ref().map_or_else(|| name.clone(), |d| mode_tip(&name, d));
-                let access = chip("agent-picker-mode", "mode", Self::toggle_mode_picker)
+                let access = chip("agent-picker-mode", "mode", Self::toggle_mode_picker_at_end)
                     .aria_label(name.clone())
                     .when_some(detail, StatefulInteractiveElement::aria_description)
                     .aria_expanded(mode_open)
@@ -832,6 +833,11 @@ impl AgentSurface {
                         )
                 })
             })
+    }
+
+    fn toggle_mode_picker_at_end(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.toggle_mode_picker(window, cx);
+        self.picker_harness.at_end = self.picker_open;
     }
 
     fn current_settings(
@@ -1756,6 +1762,7 @@ impl AgentSurface {
             .relative()
             .min_h_0()
             .w_full()
+            .when(self.picker_harness.at_end, Styled::self_end)
             .flex()
             .flex_col()
             .child(panel)
