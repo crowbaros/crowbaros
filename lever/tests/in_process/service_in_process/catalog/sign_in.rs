@@ -90,6 +90,10 @@ impl Rig {
         snapshot["instances"][0].clone()
     }
 
+    fn settled(&mut self) -> Value {
+        self.ask(&json!({"op": "instances"}))["instances"][0].clone()
+    }
+
     fn load_models(&mut self) {
         let cwd = self.dir.0.to_str().unwrap().to_owned();
         self.check();
@@ -187,18 +191,99 @@ fn a_locked_keyring_keeps_lever_from_asking_antigravity_who_is_signed_in() {
     assert_eq!(rig.times_asked(), asked);
 }
 
+fn own_folder(answer: &str) -> Rig {
+    Rig::new(answer, |instance, dir| {
+        let folder = |name: &str| dir.0.join(name).to_string_lossy().into_owned();
+        instance.config_dir = Some(folder("own"));
+        instance.env.insert("HOME".into(), folder("home"));
+    })
+}
+
 #[test]
-fn a_sign_in_saved_in_one_antigravity_folder_is_not_reported_for_another() {
-    for (holder, answer) in [("own", SIGNED_OUT), ("home/.gemini", SIGNED_IN)] {
-        let mut rig = Rig::new(answer, |instance, dir| {
-            let folder = |name: &str| dir.0.join(name).to_string_lossy().into_owned();
-            instance.config_dir = Some(folder("own"));
-            instance.env.insert("HOME".into(), folder("home"));
-        });
-        assert_ne!(rig.check()["state"], "ready");
-        let folder = rig.dir.0.join(holder).join("antigravity-cli");
-        std::fs::create_dir_all(&folder).unwrap();
-        std::fs::write(folder.join("antigravity-oauth-token"), "{}").unwrap();
-        assert_eq!(rig.check()["state"], "ready", "{holder}");
+fn an_antigravity_folder_that_picks_its_own_credentials_is_not_judged_by_another() {
+    for holder in ["own", "home/.gemini"] {
+        for (file, text) in [
+            ("antigravity-oauth-token", "{}"),
+            ("settings.json", r#"{"modelProvider": "gemini"}"#),
+            ("settings.json", r#"{"gateway": {}}"#),
+        ] {
+            let mut rig = own_folder(SIGNED_IN);
+            let folder = rig.dir.0.join(holder).join("antigravity-cli");
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join("settings.json"), r#"{"trustedWorkspaces": ["/gateway"]}"#).unwrap();
+            assert_eq!(rig.check()["state"], "signed-in", "{holder}");
+            std::fs::write(folder.join(file), text).unwrap();
+            assert_eq!(rig.check()["state"], "ready", "{holder}: {text}");
+        }
     }
+}
+
+#[test]
+fn an_antigravity_folder_the_cli_did_not_check_is_never_reported_signed_out() {
+    let mut rig = own_folder(SIGNED_OUT);
+    rig.load_models();
+    assert_eq!(rig.check()["state"], "ready");
+    assert_ne!(rig.delegation(), "not-signed-in");
+    rig.starts_a_thread();
+}
+
+#[test]
+fn antigravity_is_asked_who_is_signed_in_once_the_keyring_unlocks() {
+    let mut rig = Rig::new(SIGNED_IN, |_, _| {});
+    rig.check();
+    let asked = rig.times_asked();
+    rig.keyring.set_locked(true);
+    let shown = rig.check();
+    assert_eq!(shown["state"], "ready");
+    assert!(
+        shown.get("keyring_locked").is_none_or(|locked| locked == false),
+        "{shown}"
+    );
+    rig.svc.on_keyring_changed(&mut rig.log);
+    assert_eq!(rig.settled()["state"], "ready");
+    assert_eq!(rig.times_asked(), asked);
+    rig.keyring.set_locked(false);
+    rig.svc.on_keyring_changed(&mut rig.log);
+    assert_eq!(rig.settled()["state"], "signed-in");
+    assert_eq!(rig.times_asked(), asked + 1);
+    rig.svc.on_keyring_changed(&mut rig.log);
+    rig.settled();
+    assert_eq!(rig.times_asked(), asked + 1);
+}
+
+#[test]
+fn a_harness_that_answers_is_shown_before_a_slower_one_does() {
+    let mut rig = Rig::new(SIGNED_IN, |_, _| {});
+    rig.check();
+    rig.answer("while [ ! -e \"$0.go\" ]; do sleep 0.01; done");
+    let quick = rig.dir.0.join("quick");
+    std::fs::write(&quick, "#!/bin/sh\necho 1.2.3\n").unwrap();
+    std::fs::set_permissions(&quick, std::fs::Permissions::from_mode(0o755)).unwrap();
+    rig.ask(&json!({"op": "add-instance", "instance": {
+        "id": "quick", "kind": "acp", "name": "Quick", "program": quick,
+    }}));
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let shows_quick = |event: &Value| {
+        let instances = event["instances"].as_array().map_or(&[][..], Vec::as_slice);
+        instances.iter().any(|instance| instance["version"] == "1.2.3")
+    };
+    while !rig
+        .svc
+        .on_probe_ready(&mut rig.log)
+        .broadcasts
+        .iter()
+        .any(|event| shows_quick(&event.message))
+    {
+        assert!(Instant::now() < deadline, "the quick harness was never shown");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let list = json!({"op": "instances"});
+    assert!(
+        rig.svc
+            .handle_request(5, true, false, &list, &mut rig.log)
+            .reply
+            .is_none()
+    );
+    std::fs::write(rig.dir.0.join("agy.go"), "").unwrap();
+    assert_eq!(rig.settled()["state"], "signed-in");
 }

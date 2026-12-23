@@ -227,8 +227,10 @@ Harness instances are never passed on Lever's command line.
   other trouble. An older CLI without `--status`, a check longer than three
   seconds or a failed one leaves the instance `ready`, shown as
   **Installed**, and threads and delegation still start. The command reads
-  the CLI's usual folder. When that folder or the instance's own holds a
-  sign-in file, an instance with its own folder is `ready` too.
+  the CLI's usual folder, which can hold a different sign-in file or
+  settings from the instance's own. So an instance with its own folder is
+  never `not-signed-in`, and is `signed-in` only when neither folder holds a
+  sign-in file or picks a credential in `antigravity-cli/settings.json`.
   If a session asks for authentication, run the login
   command Lever shows for that instance or choose **Sign in** in Lever
   Settings. Refresh Models and retry the message in the same thread.
@@ -349,14 +351,15 @@ Harness instances are never passed on Lever's command line.
   and on `check-instances`, reporting `off`, `not-installed`, `not-signed-in`,
   `signed-in`, `ready` (for generic ACP commands, and Antigravity while its
   sign-in is not known), `locked`, or `unsupported-version` (with the
-  observed version). It probes the instances side by side, so a slow one does
-  not put off the others. Each instance also says
-  whether its program was found (`installed`), an instance that is `off`
-  included, so Lever Settings can offer to install it. A program installed
-  at a terminal shows at the next look and switches nothing on. A Claude
-  Code instance whose `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, or
-  `CLAUDE_CODE_OAUTH_TOKEN` is set in the keyring is `signed-in`, though
-  Lever's probe runs without the value.
+  observed version). It probes the instances side by side and sends each
+  result to subscribers as it arrives, so a slow one does not put off the
+  others. The reply to `instances` or `check-instances` waits for them all.
+  Each instance also says whether its program was found (`installed`), an
+  instance that is `off` included, so Lever Settings can offer to install
+  it. A program installed at a terminal shows at the next look and switches
+  nothing on. A Claude Code instance whose `ANTHROPIC_API_KEY`,
+  `ANTHROPIC_AUTH_TOKEN`, or `CLAUDE_CODE_OAUTH_TOKEN` is set in the keyring
+  is `signed-in`, though Lever's probe runs without the value.
 - **Sensitive environment variables in the keyring.** An instance's
   `sensitive_env` array in `lever.json` lists variable names alone; their
   values live in the person's keyring through the Freedesktop Secret Service
@@ -370,6 +373,8 @@ Harness instances are never passed on Lever's command line.
   with `locked`. Lever watches the session bus for `org.freedesktop.secrets`
   ownership and collection lock changes (and Fulcrum desktop unlocks) so a
   locked instance recovers automatically at unlock without restarting Lever.
+  At that unlock Lever also asks Antigravity for its sign-in, which it had
+  left alone while the keyring was locked.
   Removing a sensitive variable, removing an instance, or resetting a built-in
   instance removes its values from the keyring.
 - **Per-thread instance, moves, and refusals.** Each thread records its target

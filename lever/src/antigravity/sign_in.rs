@@ -2,7 +2,7 @@ use super::KIND;
 use crate::harness::{AccountProbe, HarnessConfig};
 use crate::sys::{self, WorkerChild};
 use crowbar_protocol::lever::{ANTIGRAVITY_INHERITED_ENV, HarnessInstanceConfig};
-use std::io::Read;
+use std::io::{ErrorKind, Read};
 use std::os::fd::AsRawFd;
 use std::path::Path;
 use std::process::Stdio;
@@ -13,6 +13,8 @@ const MAX_ERROR_BYTES: u64 = 4096;
 const SIGNED_OUT: &str = "Error: not signed in";
 const NO_KEYRING_ENTRY: &str = "secret not found in keyring";
 const SAVED_SIGN_IN: &str = "antigravity-cli/antigravity-oauth-token";
+const SETTINGS: &str = "antigravity-cli/settings.json";
+const CREDENTIAL_SETTINGS: [&str; 2] = ["\"modelProvider\"", "\"gateway\""];
 
 pub(super) fn probe(
     program: &Path,
@@ -29,7 +31,10 @@ pub(super) fn probe(
         env: env.to_vec(),
         watch_paths: Vec::new(),
     };
-    if own_folder_may_differ(&config) {
+    let home = config.home_dir();
+    let (own, usual) = (super::session_folder(&config, &home), home.join(".gemini"));
+    let own_folder = own != usual;
+    if own_folder && [own, usual].iter().any(|folder| picks_credentials(folder)) {
         return None;
     }
     let args = ["login".into(), "--status".into()];
@@ -46,19 +51,24 @@ pub(super) fn probe(
     }
     let mut said = Vec::new();
     let _ = stderr.take(MAX_ERROR_BYTES).read_to_end(&mut said);
+    let authenticated = signed_in(status.code()?, &String::from_utf8_lossy(&said))?;
+    if own_folder && !authenticated {
+        return None;
+    }
     Some(AccountProbe {
         identity: None,
-        authenticated: signed_in(status.code()?, &String::from_utf8_lossy(&said))?,
+        authenticated,
         signed_in_as: None,
         version: None,
     })
 }
 
-fn own_folder_may_differ(config: &HarnessConfig) -> bool {
-    let home = config.home_dir();
-    let own = super::session_folder(config, &home);
-    let usual = home.join(".gemini");
-    own != usual && [own, usual].iter().any(|folder| folder.join(SAVED_SIGN_IN).exists())
+fn picks_credentials(folder: &Path) -> bool {
+    folder.join(SAVED_SIGN_IN).exists()
+        || match std::fs::read_to_string(folder.join(SETTINGS)) {
+            Ok(settings) => CREDENTIAL_SETTINGS.iter().any(|name| settings.contains(name)),
+            Err(err) => err.kind() != ErrorKind::NotFound,
+        }
 }
 
 fn signed_in(code: i32, stderr: &str) -> Option<bool> {

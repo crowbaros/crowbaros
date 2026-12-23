@@ -22,16 +22,30 @@ long to answer, after which it falls back to the file.
 `agy login` takes no `--gemini-dir`. Watching a sign-in file in two folders
 showed that `agy login --status` read the one in
 `~/.gemini/antigravity-cli`, while `agy acp --gemini-dir <folder>` read the
-one in `<folder>/antigravity-cli`. The keyring entry is shared. When either
-folder holds that file, the command cannot answer for an instance with its
-own folder.
+one in `<folder>/antigravity-cli`. The keyring entry is shared.
+
+`settings.json` in the same place can choose a Gemini API key with
+`"modelProvider": "gemini"`, and is read from the same two places. This was
+tried with a made-up key in `GEMINI_API_KEY`, no network and no session bus:
+
+| Folder with the setting | `agy login --status` | `agy acp --gemini-dir <folder>` |
+| --- | --- | --- |
+| The instance's own | Exit 1, not signed in | Opens a session and lists Models |
+| The usual one | Exit 0, `Signed in via Gemini API key` | Asks for authentication |
+
+So the command cannot answer for an instance with its own folder when either
+folder holds a sign-in file or picks a credential. The CLI's messages also
+name a `gateway` entry in its settings, which was not tried successfully.
 
 ## What Lever does with it
 
 Lever asks only while the keyring is unlocked. It reports `signed-in` for
 exit 0, and `not-signed-in` for exit 1 with the CLI's own message and no
-other complaint. Everything else leaves the instance `ready`, which Settings
-shows as **Installed**.
+other complaint. For an instance with its own folder it never reports
+`not-signed-in`, and reports `signed-in` only when neither folder holds a
+sign-in file or a `modelProvider` or `gateway` setting. When the keyring
+unlocks, Lever asks again. Everything else leaves the instance `ready`,
+which Settings shows as **Installed**.
 
 ## Limits
 

@@ -488,7 +488,7 @@ impl Service {
     }
 
     /// Queues a keyring-only background probe (never starting harness
-    /// programs) for every instance that declares `sensitive_env`.
+    /// programs) for every instance that keeps something in the keyring.
     pub(super) fn request_keyring_probe(&mut self) {
         let affected: Vec<HarnessInstanceConfig> = self
             .instances
@@ -496,7 +496,9 @@ impl Service {
             .settings()
             .instances
             .iter()
-            .filter(|inst| !inst.sensitive_env.is_empty())
+            .filter(|inst| {
+                !inst.sensitive_env.is_empty() || (inst.enabled && factory::describe(inst.kind).signin_in_keyring)
+            })
             .cloned()
             .collect();
         if !affected.is_empty()
@@ -587,9 +589,9 @@ impl Service {
         }
     }
 
-    /// Collects completed background probe results, updates instance states,
-    /// answers any waiting `instances` / `check-instances` peers, and
-    /// broadcasts the updated snapshot.
+    /// Collects background probe results as they arrive, updates instance
+    /// states and broadcasts the updated snapshot. Peers waiting for
+    /// `instances` / `check-instances` are answered once the probe finishes.
     pub(super) fn collect_instance_probes(&mut self, log: &mut Log) -> Effects {
         let Some(batch) = self.instances.probe_runner.as_mut().and_then(ProbeRunner::take_result) else {
             return Effects::default();
@@ -597,6 +599,7 @@ impl Service {
         let mut changed = false;
         let mut unlocked_ids = Vec::new();
         let mut merged_home = Vec::new();
+        let mut unasked_signins = Vec::new();
         if batch.generation >= self.instances.settings_probe_gen {
             match batch.results {
                 ProbeBatchResults::Full(results) => {
@@ -697,6 +700,9 @@ impl Service {
                         }
                         if was_locked && !kr.keyring_locked {
                             unlocked_ids.push(id);
+                            if inst.enabled && factory::describe(inst.kind).signin_in_keyring {
+                                unasked_signins.push(inst);
+                            }
                         }
                     }
                 }
@@ -709,7 +715,13 @@ impl Service {
         if changed || had_unlocked {
             self.rearm_threads_for_runnable_instances();
         }
-        self.instances.completed_gen = self.instances.completed_gen.max(batch.generation);
+        if !unasked_signins.is_empty()
+            && let Some(runner) = self.instances.probe_runner.as_mut()
+        {
+            self.instances.requested_gen = runner.request_probe(unasked_signins);
+        } else if batch.finished {
+            self.instances.completed_gen = self.instances.completed_gen.max(batch.generation);
+        }
         let mut replies = Vec::new();
         let mut remaining = Vec::new();
         let snapshot = self.instances_snapshot();
