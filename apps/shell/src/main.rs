@@ -439,6 +439,9 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
                 refresh = true;
             }
             Event::ProjectActionFinished(key, result) => {
+                if matches!(result, Err(agent::types::RunFailure::Changed(_))) {
+                    launcher::refresh_scripts(model, true, cx);
+                }
                 model.update(cx, |m, _| m.scripts.finish(key, result));
                 drawer::project_actions_changed(model, cx);
                 launcher::refresh_entries(model, cx);

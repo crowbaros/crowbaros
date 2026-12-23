@@ -1967,11 +1967,15 @@ exercise the choices and verify which prompts reach the harness.
   Opening a project runs nothing. Choosing an action shows the project,
   folder and whole command. If the command is longer than the card, read
   to the end before **Run action** appears. Page Up and Page Down move
-  through it. In a thread that works in a separate copy the action starts
+  through it. A new window or text size asks you to read to the end
+  again. Only a press that begins once the review has been on screen for
+  half a second counts, so a double-click or a repeated Enter on the
+  action never runs it. In a thread that works in a separate copy the action starts
   there. Choose a different copy or the project folder below **Run action**.
   If the copy is missing or changed, the review stays on it and offers
   **Check again**. The project folder is a separate choice.
-  If the action or its project changes, review it again.
+  If the action or its project changes, review it again. A run refused
+  for that reason checks the actions again by itself.
   While it runs, the drawer shows the elapsed time, the output so far
   and **Stop action**. Afterwards it shows the exit code or signal, what
   went wrong and **Run again**, which opens the review. Nothing starts
@@ -1980,7 +1984,8 @@ exercise the choices and verify which prompts reach the harness.
   Closing the drawer leaves the action running. A line above the message
   box, or at the top of the thread list, names it and offers **Details**
   and Stop. An action the Agent runs appears the same way in its thread and in the
-  project's menu. See [what Lever allows](../../lever/README.md#run-project-script-and-cancel-project-script).
+  project's menu. Setup for a new copy appears in the project's threads
+  while it runs. The menu lists what is running and the latest result. See [what Lever allows](../../lever/README.md#run-project-script-and-cancel-project-script).
 - **Open folder** starts at home. Type part of a folder name to narrow the
   list, or a full path from `/` or `~` to reach a hidden or unlisted folder.
   Inside a repository, the picker also offers the repository root. Up and

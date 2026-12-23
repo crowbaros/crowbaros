@@ -1,14 +1,13 @@
 // SPDX-License-Identifier: MIT
 use super::icons::Icon;
 use super::widgets::{
-    DISABLED_TEXT, PAGE_WIDTH, WidgetCtx, dropdown_box, dropdown_wrap, ghost_icon_action, input_field, message,
-    mono_value, named_action, section_title, select_option, select_trigger, settings_group, settings_row,
-    subtle_button, switch,
+    DISABLED_TEXT, WidgetCtx, dropdown_box, dropdown_wrap, ghost_icon_action, input_field, message, mono_value,
+    named_action, section_title, select_option, select_trigger, settings_group, settings_row, subtle_button, switch,
 };
 use super::{Dropdown, LeverSettingsView};
 use crate::state::project_actions::{ActionForm, Change};
 use crowbar_protocol::lever::{ProjectInfo, ProjectScript, ProjectSetupTrust};
-use crowbar_ui::{FONT_MONO, SIDEBAR_WIDTH, TEXT_BODY, TEXT_SUPPORTING};
+use crowbar_ui::{TEXT_BODY, TEXT_SUPPORTING};
 use gpui::{Context, Div, Focusable, FontWeight, Role, Window, div, prelude::*, px, rgb};
 use std::sync::Arc;
 
@@ -44,6 +43,8 @@ fn row(
     let script = &info.scripts[index];
     let (project, id, name) = (info.id.as_str(), script.id.as_str(), script.name.as_str());
     let enabled = editable(view);
+    let folder = names_folder(info, script).then(|| script.folder.as_ref().unwrap_or(&info.path));
+    let place = folder.map_or_else(String::new, |folder| format!(" in {folder}"));
     let arrow = |key: &str, icon: Icon, label: String, enabled: bool, pressed: Pressed, cx: &mut Context<_>| {
         let key = format!("{key}-{id}");
         let focus = view.focus_for(&key, cx);
@@ -146,7 +147,7 @@ fn row(
                     div()
                         .id(format!("action-name-{id}"))
                         .role(Role::Label)
-                        .aria_label(format!("{name}: {}", script.command))
+                        .aria_label(format!("{name}: {}{place}", script.command))
                         .flex_1()
                         .min_w(palette.grow(120.))
                         .text_size(palette.interface.px(TEXT_BODY))
@@ -168,10 +169,7 @@ fn row(
                         .w_full()
                         .text_color(rgb(palette.text)),
                 )
-                .when(!info.folders.is_empty(), |details| {
-                    let folder = script.folder.as_ref().unwrap_or(&info.path);
-                    details.child(mono_value(folder.clone(), palette).w_full())
-                }),
+                .children(folder.map(|folder| mono_value(folder.clone(), palette).w_full())),
         )
         .child(settings_row(
             div()
@@ -185,19 +183,8 @@ fn row(
         ))
 }
 
-fn fits_field(command: &str, view: &LeverSettingsView, window: &Window) -> bool {
-    let palette = view.palette;
-    let face = palette.mono;
-    let run = gpui::TextRun {
-        len: command.len(),
-        font: gpui::font(FONT_MONO),
-        ..Default::default()
-    };
-    let line = window
-        .text_system()
-        .shape_line(command.to_owned().into(), face.px(TEXT_SUPPORTING), &[run], None);
-    let page = (window.viewport_size().width - palette.grow(SIDEBAR_WIDTH) - px(40.)).min(px(PAGE_WIDTH));
-    line.width() <= page - px(56.)
+fn names_folder(info: &ProjectInfo, script: &ProjectScript) -> bool {
+    !info.folders.is_empty() || script.folder.as_ref().is_some_and(|folder| *folder != info.path)
 }
 
 fn labelled(label: &'static str, field: impl IntoElement, view: &LeverSettingsView) -> Div {
@@ -325,24 +312,21 @@ fn form(
         )
         .child(
             labelled("Command", input_field(view.action_command_input.clone()), view)
-                .when(
-                    !fits_field(command, view, window) && form.command_problem().is_none(),
-                    |field| {
-                        field.child(
-                            div()
-                                .id("action-whole-command")
-                                .role(Role::Label)
-                                .aria_label(format!("Whole command: {command}"))
-                                .max_h(palette.grow(120.))
-                                .overflow_y_scroll()
-                                .child(
-                                    mono_value(command.to_owned(), palette)
-                                        .w_full()
-                                        .text_color(rgb(palette.text)),
-                                ),
-                        )
-                    },
-                )
+                .when(!command.is_empty() && form.command_problem().is_none(), |field| {
+                    field.child(
+                        div()
+                            .id("action-whole-command")
+                            .role(Role::Label)
+                            .aria_label(format!("Whole command: {command}"))
+                            .max_h(palette.grow(120.))
+                            .overflow_y_scroll()
+                            .child(
+                                mono_value(command.to_owned(), palette)
+                                    .w_full()
+                                    .text_color(rgb(palette.text)),
+                            ),
+                    )
+                })
                 .child(match form.command_problem() {
                     Some(says) => message("action-command-problem", says.into(), palette.danger, palette),
                     None => message(
@@ -353,7 +337,7 @@ fn form(
                     ),
                 }),
         )
-        .when(!info.folders.is_empty() && !gone, |fields| {
+        .when(names_folder(info, &form.script) && !gone, |fields| {
             fields.child(folder_choice(view, info, form, window, cx))
         })
         .child(
@@ -380,7 +364,7 @@ fn form(
                             mono_value(format!("{} · {}", now.name, now.command), palette)
                                 .text_color(rgb(palette.text)),
                         )
-                        .when(!info.folders.is_empty(), |saved| {
+                        .when(names_folder(info, now), |saved| {
                             saved.child(mono_value(folder.clone(), palette))
                         })
                 }))
@@ -626,7 +610,7 @@ fn removed(
         ))
 }
 
-pub(super) fn load_actions(view: &mut LeverSettingsView, cx: &mut Context<LeverSettingsView>) {
+pub(super) fn load_actions(view: &mut LeverSettingsView, window: &Window, cx: &mut Context<LeverSettingsView>) {
     if !view.state.connected || view.state.page != crate::state::PageId::Projects {
         return;
     }
@@ -637,7 +621,7 @@ pub(super) fn load_actions(view: &mut LeverSettingsView, cx: &mut Context<LeverS
         return;
     };
     let backend = Arc::clone(&view.backend);
-    cx.spawn(async move |this, cx| {
+    cx.spawn_in(window, async move |this, cx| {
         let (load, result) = cx
             .background_executor()
             .spawn(async move {
@@ -645,8 +629,12 @@ pub(super) fn load_actions(view: &mut LeverSettingsView, cx: &mut Context<LeverS
                 (load, result)
             })
             .await;
-        let _ = this.update(cx, |this, cx| {
+        let _ = this.update_in(cx, |this, window, cx| {
+            let editing = this.projects.actions.form.is_some();
             this.projects.actions.loaded(&load, result);
+            if editing && this.projects.actions.form.is_none() {
+                window.focus(&this.focus_for("action-add", cx), cx);
+            }
             cx.notify();
         });
     })

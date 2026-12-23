@@ -1,6 +1,7 @@
 use super::{
-    ActionFolders, Caller, CheckedActions, Operation, PendingProjectAction, Plan, ProjectRow, RequestOutcome, Service,
-    UNAVAILABLE, WireReply, invalid, label, mcp, project_error, refused, selected_project,
+    ActionFolders, Caller, CheckedActions, Operation, PendingProjectAction, Plan, ProjectError, ProjectRow,
+    RequestOutcome, Service, UNAVAILABLE, WireReply, invalid, label, mcp, project_error, refused, selected_project,
+    stale,
 };
 use crowbar_protocol::lever::{
     ListProjects, MAX_PROJECT_ACTION_COMMAND_BYTES as MAX_COMMAND, MAX_PROJECT_ACTION_NAME_BYTES as MAX_NAME,
@@ -107,7 +108,14 @@ impl Operation {
                             .recorded()
                             .action_copy(&current.id, path, service.pending_copy_key(&current.id))
                     })
-                    .map_err(project_error)?;
+                    .map_err(|error| match error {
+                        ProjectError::Changed(agent) => stale(
+                            caller,
+                            "The project changed, so nothing was saved. Check its actions and try again.",
+                            agent,
+                        ),
+                        error => project_error(error),
+                    })?;
                 Ok(Plan::Edit {
                     current: Box::new(current),
                     next: Box::new(next),

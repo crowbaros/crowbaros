@@ -2,7 +2,7 @@
 use super::super::controls::{FolderRowSpec, control_id};
 use super::*;
 use crate::agent::controller::{CloneStep, ProjectFormState, ProjectPanel};
-use crate::drawer::ProjectCursor;
+use crate::drawer::{ProjectCursor, review_gate::Reading};
 use crowbar_protocol::lever::{ProjectSummary, ThreadSummary};
 use std::collections::HashMap;
 
@@ -111,6 +111,10 @@ impl ProjectItem {
         }
     }
 
+    pub(in crate::drawer::render) fn press(&self, surface: &mut AgentSurface, w: &Window, cx: &Context<AgentSurface>) {
+        actions::press(surface, w, cx);
+    }
+
     fn id(&self) -> String {
         match &self.pick {
             Pick::Source(key) => format!("project-source:{key}"),
@@ -130,7 +134,7 @@ impl ProjectItem {
     ) {
         let agent = &surface.model.read(cx).agent;
         if let Pick::Stop(key) = self.pick {
-            actions::stop(surface, key, cx);
+            actions::stop(surface, key, w, cx);
             return;
         }
         if agent.project().saving
@@ -493,13 +497,13 @@ fn project_field(
 }
 
 impl AgentSurface {
-    pub(in crate::drawer::render) fn project_rows(&self, query: &str, cx: &App) -> Vec<ProjectItem> {
+    pub(in crate::drawer::render) fn project_rows(&self, query: &str, w: &Window, cx: &App) -> Vec<ProjectItem> {
         let m = self.model.read(cx);
         project_items(
             m.agent.project(),
             m.agent.state(),
             &m.scripts,
-            actions::unread(self),
+            actions::reading(self, w, cx) == Reading::Partial,
             query,
         )
     }
@@ -931,6 +935,7 @@ impl AgentSurface {
                     });
                     card = card.child(
                         info.children(transcript)
+                            .children(acting.then(|| actions::end_mark(self, window, cx)))
                             .track_scroll(self.project_review_scroll())
                             .when(ready, |info| {
                                 info.child(tracked(&self.frame, "archived-transcript".into(), false))
@@ -1007,7 +1012,7 @@ impl AgentSurface {
                     };
                     card = card.child(div().px(px(14.)).py(px(4.)).text_color(rgb(p.muted)).child(hint));
                 }
-                let items = self.project_rows(&query, cx);
+                let items = self.project_rows(&query, window, cx);
                 let on = self.project_row.highlighted(&items, &query);
                 if (proj.picking_destination() || matches!(proj.panel, ProjectPanel::Choose { .. })) && on.is_none() {
                     let notice = if items.is_empty() {
@@ -1166,10 +1171,21 @@ impl AgentSurface {
                             .when(inspecting, |row| {
                                 row.tooltip(move |_, cx| cx.new(|_| style::Tip::new(title.clone(), p)).into())
                             })
-                            .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, w, cx| {
+                                    w.prevent_default();
+                                    actions::press(this, w, cx);
+                                }),
+                            )
                             .when(enabled, |r| {
                                 r.cursor_pointer()
-                                    .on_click(cx.listener(move |this, _, w, cx| item.activate(this, w, cx)))
+                                    .on_click(cx.listener(move |this, event: &ClickEvent, w, cx| {
+                                        if !matches!(event, ClickEvent::Mouse(_)) {
+                                            actions::press(this, w, cx);
+                                        }
+                                        item.activate(this, w, cx);
+                                    }))
                             }),
                     );
                 }

@@ -209,6 +209,8 @@ directly to Lever over the person socket (`$XDG_RUNTIME_DIR/crowbar-lever/person
   If the project changes while you edit, your text stays in the form. The
   form shows the version saved now and waits for **Save again**. A move,
   switch or removal that meets a change saves nothing and shows the new list.
+  If Lever disconnects during a save, the page checks the list when it
+  reconnects and closes the form if the action was saved.
   **Run after creating a copy** proposes the action when the Agent starts
   a thread in a new copy. It trusts nothing. You approve the exact command
   before it runs. That approval covers one launch and saves no trust. A

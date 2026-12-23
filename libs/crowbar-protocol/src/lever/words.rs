@@ -132,6 +132,8 @@ wire_word! {
         NoWait => "no-wait",
         NotInstalled => "not-installed",
         NotShared => "not-shared",
+        /// The project changed after the caller read it. Read it again.
+        ProjectChanged => "project-changed",
         ProjectError => "project-error",
         Refused => "refused",
         SettingsError => "settings-error",

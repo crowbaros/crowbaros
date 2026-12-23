@@ -367,9 +367,8 @@ impl LeverBackend for GalleryBackend {
         let mut info = self.actions.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if change.expected_revision.as_deref() != Some(&info.revision) {
             return Err(BackendError::Refused {
-                code: "project-error".into(),
-                message: "Read the latest project with list_projects and give its revision as expected_revision."
-                    .into(),
+                code: "project-changed".into(),
+                message: "The project changed, so nothing was saved. Check its actions and try again.".into(),
             });
         }
         if let Some(scripts) = change.scripts {

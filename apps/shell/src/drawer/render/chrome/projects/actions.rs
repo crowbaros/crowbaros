@@ -1,11 +1,12 @@
 use super::*;
 use crate::agent::types::{SavedAction, plain_output};
 use crate::agent::{AgentEffect, AgentState, FocusTarget};
+use crate::drawer::review_gate::{Reading, Sheet};
 use crate::model::{ActionRun, Scripts, run_action, stop_action};
 use crowbar_protocol::lever::ProjectScriptStatus;
 use std::sync::Arc;
 
-const RUNS_LISTED: usize = 4;
+const LINE_SPARE: Pixels = px(3.);
 
 fn review(action: &Arc<SavedAction>, copy: Option<&str>) -> ThreadAction {
     ThreadAction::ReviewAction {
@@ -50,20 +51,14 @@ pub(super) fn in_project(
     home: Option<&str>,
 ) -> Vec<ProjectItem> {
     let id = project.id.as_str();
-    let runs = scripts
-        .runs
-        .iter()
-        .rev()
-        .filter(|entry| entry.run.project == id)
-        .take(RUNS_LISTED)
-        .map(|entry| {
-            action(
-                "terminal",
-                &format!("{} · {}", entry.run.name, entry.state()),
-                &display_folder_path(&entry.run.cwd, home),
-                ThreadAction::ViewRun(entry.key),
-            )
-        });
+    let runs = scripts.in_project(id).map(|entry| {
+        action(
+            "terminal",
+            &format!("{} · {}", entry.run.name, entry.state()),
+            &display_folder_path(&entry.run.cwd, home),
+            ThreadAction::ViewRun(entry.key),
+        )
+    });
     let mut items: Vec<_> = runs
         .chain(scripts.saved.iter().filter(|saved| saved.project == id).map(|saved| {
             action(
@@ -172,14 +167,10 @@ fn run_items(entry: &ActionRun, scripts: &Scripts) -> Vec<ProjectItem> {
         });
     }
     let newer = scripts.newer(entry.key);
-    if let Some(newer) = newer {
-        let (name, detail) = if newer.active() {
-            ("Show the running action", "It started again in the same folder")
-        } else {
-            ("Show the newer result", newer.state())
-        };
-        items.push(action("terminal", name, detail, ThreadAction::ViewRun(newer.key)));
-    }
+    items.extend(newer.map(|newer| {
+        let latest = ThreadAction::ViewRun(newer.key);
+        action("terminal", "Show the latest run", newer.state(), latest)
+    }));
     if !entry.active()
         && !newer.is_some_and(ActionRun::active)
         && !run.setup
@@ -311,13 +302,11 @@ pub(super) fn summary(
         }
         ProjectPanel::Run(key) => {
             let run = &scripts.run(*key)?.run;
-            let thread = run.thread_id.as_deref().map(|id| {
-                let title = state.threads().iter().find(|row| row.thread == id);
-                format!(
-                    "Thread · {}",
-                    title.map_or_else(|| "Untitled".into(), |row| rows::row_title_or_untitled(&row.title))
-                )
-            });
+            let thread = run
+                .thread_id
+                .as_deref()
+                .and_then(|id| state.threads().iter().find(|row| row.thread == id))
+                .map(|row| format!("Thread · {}", rows::row_title_or_untitled(&row.title)));
             let lines = [
                 thread,
                 Some(format!("Folder · {}", run.cwd)),
@@ -340,12 +329,15 @@ pub(super) fn summary(
                 ),
             ];
             let quiet = streams.iter().all(Option::is_none).then(|| {
-                let says = if run.status.finished() {
-                    "No output."
-                } else {
-                    "Waiting for output…"
+                let says = match (run.status.finished(), run.stdout.is_empty() && run.stderr.is_empty()) {
+                    (_, false) => "No readable output.",
+                    (true, true) => "No output.",
+                    (false, true) => "Waiting for output…",
                 };
                 note(says.into(), p.muted, p)
+                    .id("action-quiet")
+                    .role(Role::Label)
+                    .aria_label(says)
             });
             Some(
                 summary_card("project-action-output", Vec::new(), room, p)
@@ -410,7 +402,7 @@ pub(super) fn progress(proj: &ProjectFormState, scripts: &Scripts, p: Palette) -
                 div()
                     .id("action-status")
                     .role(Role::Status)
-                    .aria_label(entry.state())
+                    .aria_label(outcome(entry))
                     .flex()
                     .items_center()
                     .gap(px(8.))
@@ -433,14 +425,53 @@ pub(super) fn progress(proj: &ProjectFormState, scripts: &Scripts, p: Palette) -
     )
 }
 
-pub(super) fn unread(surface: &AgentSurface) -> bool {
-    let scroll = surface.project_review_scroll();
-    scroll.max_offset().y + scroll.offset().y > px(8.)
+fn sheet(surface: &AgentSurface, w: &Window, cx: &App) -> Sheet {
+    let p = surface.palette(cx);
+    Sheet {
+        panel: surface.model.read(cx).agent.project().panel.clone(),
+        room: w.viewport_size(),
+        faces: [p.mono, p.interface],
+    }
+}
+
+pub(super) fn reading(surface: &AgentSurface, w: &Window, cx: &App) -> Reading {
+    surface.project_row.gate.reading(&sheet(surface, w, cx))
+}
+
+pub(super) fn press(surface: &mut AgentSurface, w: &Window, cx: &Context<AgentSurface>) {
+    let sheet = sheet(surface, w, cx);
+    surface.project_row.gate.press(&sheet, cx.background_executor().now());
+}
+
+pub(super) fn end_mark(surface: &AgentSurface, w: &Window, cx: &Context<AgentSurface>) -> Canvas<()> {
+    let sheet = sheet(surface, w, cx);
+    let view = cx.weak_entity();
+    canvas(
+        move |bounds, w, cx| {
+            let screen = Bounds::new(Point::default(), w.viewport_size());
+            let end = screen.intersect(&w.content_mask().bounds).bottom() + LINE_SPARE;
+            let now = cx.background_executor().now();
+            let changed = view.update(cx, |this, _| {
+                this.project_row.gate.laid_out(sheet, bounds.bottom() <= end, now)
+            });
+            if changed.is_ok_and(|changed| changed) {
+                cx.defer(move |cx| {
+                    let _ = view.update(cx, |_, cx| cx.notify());
+                });
+            }
+        },
+        |_, (), _, _| {},
+    )
+    .flex_none()
+    .w_full()
+    .h_0()
+    .mt(px(-6.))
 }
 
 pub(super) fn follow_output(surface: &AgentSurface) {
-    if !unread(surface) {
-        surface.project_review_scroll().scroll_to_bottom();
+    let scroll = surface.project_review_scroll();
+    if scroll.max_offset().y + scroll.offset().y <= px(8.) {
+        scroll.scroll_to_bottom();
     }
 }
 
@@ -448,10 +479,17 @@ pub(super) fn run_reviewed(surface: &mut AgentSurface, w: &mut Window, cx: &mut 
     let ProjectPanel::Action { action, copy } = surface.model.read(cx).agent.project().panel.clone() else {
         return;
     };
-    if unread(surface) {
-        surface.scroll_project_review("pagedown", cx);
-    } else if let Ok(key) = run_action(&surface.model, &action, copy.as_deref(), cx) {
-        surface.action(ThreadAction::ViewRun(key), w, cx);
+    let sheet = sheet(surface, w, cx);
+    match surface.project_row.gate.release(&sheet) {
+        Reading::Unmeasured => {}
+        Reading::Partial => {
+            surface.scroll_project_review("pagedown", cx);
+        }
+        Reading::Whole => {
+            if let Ok(key) = run_action(&surface.model, &action, copy.as_deref(), cx) {
+                surface.action(ThreadAction::ViewRun(key), w, cx);
+            }
+        }
     }
     cx.notify();
 }
@@ -464,9 +502,12 @@ pub(super) fn check(surface: &AgentSurface, cx: &App) {
         .send(crate::events::Event::CheckProjectActions);
 }
 
-pub(super) fn stop(surface: &AgentSurface, key: u64, cx: &mut Context<AgentSurface>) {
-    stop_action(&surface.model, key, cx);
-    cx.notify();
+pub(super) fn stop(surface: &mut AgentSurface, key: u64, w: &Window, cx: &mut Context<AgentSurface>) {
+    let sheet = sheet(surface, w, cx);
+    if surface.project_row.gate.release(&sheet) != Reading::Unmeasured {
+        stop_action(&surface.model, key, cx);
+        cx.notify();
+    }
 }
 
 pub(in crate::drawer::render) fn action_notice(
@@ -505,7 +546,8 @@ pub(in crate::drawer::render) fn action_notice(
         )),
         move |this, w, cx| {
             if active {
-                stop(this, key, cx);
+                stop_action(&this.model, key, cx);
+                cx.notify();
                 return;
             }
             this.model.update(cx, |m, _| m.scripts.see(key));

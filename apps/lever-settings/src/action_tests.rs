@@ -269,6 +269,53 @@ fn unsaved_text_survives_escape_another_page_and_a_close_request(cx: &mut TestAp
 }
 
 #[gpui::test]
+fn closing_and_leaving_wait_for_an_action_that_is_still_saving(cx: &mut TestAppContext) {
+    use crowbar_protocol::settings::{ControlReply, ControlRequest, NavigateOutcome};
+    let page = page("project-actions", cx);
+    let mut saving = |on: bool| {
+        page.view.update_in(page.window, |view, window, cx| {
+            view.projects.actions.saving = on;
+            let closes = view.request_close();
+            let request = ControlRequest::Navigate {
+                target: Some("general".into()),
+                trial_invitation: None,
+            };
+            (closes, view.handle_external_navigation(request, window, cx))
+        })
+    };
+    let went = |outcome| ControlReply::Ok { outcome };
+    assert_eq!(saving(true), (false, went(NavigateOutcome::BlockedByDraft)));
+    assert_eq!(saving(false), (true, went(NavigateOutcome::Navigated)));
+}
+
+#[gpui::test]
+fn an_action_whose_folder_left_the_project_can_be_given_another_and_saved(cx: &mut TestAppContext) {
+    let mut page = page("project-actions-empty", cx);
+    page.another_window_saves(|scripts| {
+        scripts.push(ProjectScript {
+            id: "pdf".into(),
+            name: "Build PDF".into(),
+            command: "make pdf".into(),
+            icon: None,
+            folder: Some("/projects/before".into()),
+            run_on_copy_create: false,
+        });
+    });
+    page.saved().folders.clear();
+    page.announce();
+    assert!(page.says("/projects/before"));
+    page.click("Edit Build PDF");
+    page.window.simulate_input(" again");
+    page.click("Save action");
+    assert!(page.says("The chosen folder is no longer in this project."));
+    tab_to(page.window, "Folder");
+    page.keys("enter tab enter");
+    page.click("Save action");
+    assert_eq!(page.names(), ["Build PDF again"]);
+    assert_eq!(page.saved().scripts[0].folder, None);
+}
+
+#[gpui::test]
 fn a_long_command_is_shown_whole_and_too_long_a_one_is_explained(cx: &mut TestAppContext) {
     let mut page = page("project-actions-empty", cx);
     page.click("Add action");

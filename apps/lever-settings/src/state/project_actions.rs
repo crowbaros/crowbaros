@@ -19,6 +19,7 @@ pub(crate) struct ProjectActions {
     pub(crate) saving: bool,
     pub(crate) error: Option<String>,
     removed: Option<(String, usize, ProjectScript)>,
+    sent: Vec<Change>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -35,11 +36,12 @@ pub(crate) struct Load {
     project: String,
 }
 
+#[derive(Clone)]
 pub(crate) struct Change {
     generation: u64,
     request: UpdateProject,
     removed: Option<(String, usize, ProjectScript)>,
-    from_form: bool,
+    from_form: Option<ProjectScript>,
 }
 
 pub(crate) struct Saved {
@@ -182,7 +184,37 @@ impl ProjectActions {
         }
     }
 
+    fn settle(&mut self, change: Change, info: &ProjectInfo) {
+        self.removed = change.removed;
+        self.error = None;
+        let (Some(saved), Some(form)) = (change.from_form, &mut self.form) else {
+            return;
+        };
+        let typed = ProjectScript {
+            id: saved.id.clone(),
+            ..form.trimmed()
+        };
+        if typed == saved {
+            self.form = None;
+        } else {
+            form.script.id.clone_from(&saved.id);
+            form.base = Some(saved);
+            form.revision.clone_from(&info.revision);
+            form.changed = true;
+        }
+    }
+
     fn receive(&mut self, info: ProjectInfo) {
+        for change in std::mem::take(&mut self.sent) {
+            if change.request.project != info.id {
+                continue;
+            }
+            if change.holds(&info) {
+                self.settle(change, &info);
+            } else if change.request.expected_revision.as_ref() == Some(&info.revision) {
+                self.sent.push(change);
+            }
+        }
         if let Some(form) = self.form.as_mut().filter(|form| form.project == info.id) {
             form.changed |= form.revision != info.revision;
         }
@@ -270,21 +302,21 @@ impl ProjectActions {
         }
         let mut scripts = info.scripts.clone();
         match scripts.iter_mut().find(|saved| saved.id == script.id) {
-            Some(saved) if form.base.is_some() => *saved = script,
+            Some(saved) if form.base.is_some() => saved.clone_from(&script),
             _ => {
                 script.id = next_id(&scripts);
-                scripts.push(script);
+                scripts.push(script.clone());
             }
         }
         let project = form.project.clone();
-        self.replace(&project, scripts, None, true)
+        self.replace(&project, scripts, None, Some(script))
     }
 
     pub(crate) fn remove(&mut self, project: &str, id: &str) -> Option<Change> {
         let mut scripts = self.info(project)?.scripts.clone();
         let index = scripts.iter().position(|script| script.id == id)?;
         let script = scripts.remove(index);
-        self.replace(project, scripts, Some((project.into(), index, script)), false)
+        self.replace(project, scripts, Some((project.into(), index, script)), None)
     }
 
     pub(crate) fn restore(&mut self, project: &str) -> Option<Change> {
@@ -295,7 +327,7 @@ impl ProjectActions {
             script.id = next_id(&scripts);
         }
         scripts.insert(index.min(scripts.len()), script);
-        self.replace(project, scripts, None, false)
+        self.replace(project, scripts, None, None)
     }
 
     pub(crate) fn shift(&mut self, project: &str, id: &str, up: bool) -> Option<Change> {
@@ -306,13 +338,13 @@ impl ProjectActions {
             return None;
         }
         scripts.swap(index, other);
-        self.replace(project, scripts, None, false)
+        self.replace(project, scripts, None, None)
     }
 
     pub(crate) fn run_after_copy(&mut self, project: &str, id: &str, on: bool) -> Option<Change> {
         let mut scripts = self.info(project)?.scripts.clone();
         scripts.iter_mut().find(|script| script.id == id)?.run_on_copy_create = on;
-        self.replace(project, scripts, None, false)
+        self.replace(project, scripts, None, None)
     }
 
     pub(crate) fn revoke(&mut self, project: &str, trust: &ProjectSetupTrust) -> Option<Change> {
@@ -325,7 +357,7 @@ impl ProjectActions {
                 ..Default::default()
             },
             None,
-            false,
+            None,
         )
     }
 
@@ -334,7 +366,7 @@ impl ProjectActions {
         project: &str,
         scripts: Vec<ProjectScript>,
         removed: Option<(String, usize, ProjectScript)>,
-        from_form: bool,
+        from_form: Option<ProjectScript>,
     ) -> Option<Change> {
         if scripts.len() > MAX_PROJECT_ACTIONS {
             self.error = Some("A project can have 16 actions. Remove one before adding another.".into());
@@ -361,9 +393,9 @@ impl ProjectActions {
         project: &str,
         change: UpdateProject,
         removed: Option<(String, usize, ProjectScript)>,
-        from_form: bool,
+        from_form: Option<ProjectScript>,
     ) -> Option<Change> {
-        if self.saving || self.form.is_some() && !from_form {
+        if self.saving || self.form.is_some() && from_form.is_none() {
             return None;
         }
         let revision = self.info(project)?.revision.clone();
@@ -371,7 +403,7 @@ impl ProjectActions {
         self.error = None;
         self.loading = None;
         self.generation = self.generation.wrapping_add(1);
-        Some(Change {
+        let change = Change {
             generation: self.generation,
             request: UpdateProject {
                 project: project.into(),
@@ -380,7 +412,9 @@ impl ProjectActions {
             },
             removed,
             from_form,
-        })
+        };
+        self.sent.push(change.clone());
+        Some(change)
     }
 
     pub(crate) fn saved(&mut self, change: Change, result: Saved) -> bool {
@@ -390,13 +424,17 @@ impl ProjectActions {
         self.saving = false;
         let Saved { revision, current } = result;
         let refused = matches!(revision, Err(BackendError::Refused { .. }));
-        let done = revision.is_ok() || !refused && current.as_ref().is_ok_and(|info| change.holds(info));
+        let from_form = change.from_form.is_some();
+        let done = revision.is_ok() || (!refused || from_form) && current.as_ref().is_ok_and(|info| change.holds(info));
         let mut unchanged = true;
         if done {
+            self.sent.clear();
             self.removed = change.removed;
-            if change.from_form {
+            if from_form {
                 self.form = None;
             }
+        } else if refused {
+            self.sent.pop();
         }
         match current {
             Ok(info) => {
@@ -412,7 +450,7 @@ impl ProjectActions {
                 Some(error.to_string())
             } else if !refused {
                 Some(UNCONFIRMED.into())
-            } else if change.from_form {
+            } else if from_form {
                 None
             } else {
                 Some(CHANGED.into())
@@ -430,6 +468,9 @@ impl Load {
 
 impl Change {
     fn holds(&self, info: &ProjectInfo) -> bool {
+        if let Some(script) = &self.from_form {
+            return info.scripts.contains(script);
+        }
         let UpdateProject {
             scripts, trusted_setup, ..
         } = &self.request;
@@ -478,9 +519,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_lost_reply_is_checked_against_the_actions_lever_saved() {
-        let info = |revision: &str, scripts: &[ProjectScript]| ProjectInfo {
+    fn info(revision: &str, scripts: &[ProjectScript]) -> ProjectInfo {
+        ProjectInfo {
             id: "book".into(),
             revision: revision.into(),
             name: "Book".into(),
@@ -496,10 +536,86 @@ mod tests {
             is_git_repo: false,
             copies: Vec::new(),
             copies_before: None,
-        };
+        }
+    }
+
+    fn read(actions: &mut ProjectActions, info: ProjectInfo) {
+        actions.refresh();
+        let load = actions.load("book").unwrap();
+        actions.loaded(&load, Ok(info));
+    }
+
+    #[test]
+    fn a_new_action_saved_as_lever_disconnects_is_never_saved_twice() {
+        let saved = script("action-1", "Build PDF", "make");
+        for seen_before_it_was_saved in [false, true] {
+            for typed_on in [false, true] {
+                for save_before_the_read in [false, true] {
+                    let mut actions = ProjectActions::default();
+                    read(&mut actions, info("one", &[]));
+                    assert!(actions.add("book"));
+                    let form = actions.form.as_mut().unwrap();
+                    (form.script.name, form.script.command) = ("Build PDF".into(), " make".into());
+                    let change = actions.save_form().unwrap();
+                    actions.disconnected();
+                    assert!(!actions.saved(
+                        change,
+                        Saved {
+                            revision: Ok("two".into()),
+                            current: Ok(info("two", std::slice::from_ref(&saved))),
+                        },
+                    ));
+                    if seen_before_it_was_saved {
+                        read(&mut actions, info("one", &[]));
+                    }
+                    if typed_on {
+                        actions.form.as_mut().unwrap().script.command = "make all".into();
+                    }
+                    let now = info("two", std::slice::from_ref(&saved));
+                    if save_before_the_read {
+                        let again = actions.save_form().unwrap();
+                        let refused = Saved {
+                            revision: Err(BackendError::Refused {
+                                code: "project-changed".into(),
+                                message: "The project changed.".into(),
+                            }),
+                            current: Ok(now),
+                        };
+                        assert_eq!(actions.saved(again, refused), !typed_on);
+                    } else {
+                        read(&mut actions, now);
+                    }
+                    if typed_on {
+                        let next = actions.save_form().unwrap().request.scripts.unwrap();
+                        assert_eq!(next, [script("action-1", "Build PDF", "make all")]);
+                    } else {
+                        assert!(actions.form.is_none() && actions.error.is_none());
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_save_lever_never_received_keeps_the_form_for_another_try() {
+        let mut actions = ProjectActions::default();
+        read(&mut actions, info("one", &[]));
+        assert!(actions.add("book"));
+        let form = actions.form.as_mut().unwrap();
+        (form.script.name, form.script.command) = ("Build PDF".into(), "make".into());
+        assert!(actions.save_form().is_some());
+        actions.disconnected();
+        read(&mut actions, info("one", &[]));
+        assert!(actions.form.is_some() && actions.error.is_some());
+        let again = actions.save_form().unwrap().request.scripts.unwrap();
+        assert_eq!(again, [script("action-1", "Build PDF", "make")]);
+    }
+
+    #[test]
+    fn a_lost_reply_is_checked_against_the_actions_lever_saved() {
         let lost = || BackendError::Transport("The reply did not arrive.".into());
         let refused = || BackendError::Refused {
-            code: "project-error".into(),
+            code: "project-changed".into(),
             message: "Read the latest project.".into(),
         };
         let (pdf, tests) = (

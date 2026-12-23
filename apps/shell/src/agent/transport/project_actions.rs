@@ -6,7 +6,7 @@ use super::{
 };
 use crate::agent::types::{LaunchOutcome, RunFailure, SavedAction};
 use crowbar_protocol::lever::{
-    CancelProjectScript, LaunchThread, ListProjects, MAX_PROJECT_ACTION_COMMAND_BYTES, MAX_PROJECT_ACTIONS,
+    CancelProjectScript, ErrorCode, LaunchThread, ListProjects, MAX_PROJECT_ACTION_COMMAND_BYTES, MAX_PROJECT_ACTIONS,
     ProjectScriptRun, RunProjectScript, ThreadState, UpdateProject, thread_link,
 };
 use std::{
@@ -230,6 +230,11 @@ impl ProjectActions {
             {
                 Ok(*run)
             }
+            Some(Reply::Error {
+                code: ErrorCode::ProjectChanged,
+                message,
+                ..
+            }) => Err(RunFailure::Changed(message)),
             Some(Reply::Error { message, .. }) => Err(RunFailure::Refused(message)),
             _ => Err(RunFailure::Lost(
                 "Lost the result. Check the project before running the action again.".into(),

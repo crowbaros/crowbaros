@@ -15,6 +15,7 @@ mod previews;
 mod project_folder;
 mod reading;
 mod render;
+mod review_gate;
 pub(crate) mod rows;
 mod secret;
 pub(crate) mod selection;
@@ -390,10 +391,12 @@ struct ProjectCursor {
     navigated: bool,
     pointer_moved: bool,
     scroll: ScrollHandle,
+    gate: review_gate::ReviewGate,
 }
 
 impl ProjectCursor {
     fn reset(&mut self) {
+        self.gate = review_gate::ReviewGate::default();
         self.index = 0;
         self.action = None;
         self.navigated = false;
@@ -1628,7 +1631,6 @@ impl AgentSurface {
             ThreadAction::InspectProject(_) => {
                 let _ = self.model.read(cx).tx.send(crate::events::Event::CheckProjectActions);
             }
-            ThreadAction::ReviewAction { .. } => cx.on_next_frame(window, |_, _, cx| cx.notify()),
             ThreadAction::ViewRun(key) => {
                 self.project_review_scroll().scroll_to_bottom();
                 self.model.update(cx, |m, _| m.scripts.see(key));

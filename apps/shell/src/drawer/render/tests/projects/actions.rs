@@ -8,7 +8,7 @@ use crowbar_protocol::lever::{
     ProjectScriptStatus as Status, Reply, RunProjectScript,
 };
 use crowbar_ui::crowbar_theme::typography::TextSize;
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 const COPY: &str = "/copies/c-one/Books";
 
@@ -105,19 +105,69 @@ impl Drawer<'_> {
     }
 
     fn report(&mut self, run: ProjectScriptRun) {
+        self.report_now(run);
+        self.settle();
+    }
+
+    fn report_now(&mut self, run: ProjectScriptRun) {
         let event = AgentEvent::ProjectScript(Box::new(run));
         self.view.update(self.win, |v, cx| {
             let AgentEvent::ProjectScript(run) = event else { return };
             v.model.update(cx, |m, _| m.scripts.observe(*run));
             cx.notify();
         });
-        self.settle();
+        self.frame();
     }
 
-    fn settle(&mut self) {
+    fn frame(&mut self) {
         self.win.run_until_parked();
         self.win.update(gpui::Window::simulate_next_frame);
         self.win.run_until_parked();
+    }
+
+    fn wait(&mut self, millis: u64) {
+        self.win.executor().advance_clock(Duration::from_millis(millis));
+        self.frame();
+    }
+
+    fn settle(&mut self) {
+        self.frame();
+        self.wait(500);
+    }
+
+    fn enter(&mut self, is_held: bool) {
+        self.win.simulate_event(gpui::KeyDownEvent {
+            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+            is_held,
+            prefer_character_input: false,
+        });
+    }
+
+    fn click(&mut self, control: &str, click_count: usize) {
+        let position = control_bounds(&self.view, self.win, control)
+            .unwrap_or_else(|| panic!("Missing {control}"))
+            .center();
+        let (button, modifiers) = (gpui::MouseButton::Left, gpui::Modifiers::none());
+        self.win.simulate_event(gpui::MouseDownEvent {
+            position,
+            modifiers,
+            button,
+            click_count,
+            first_mouse: false,
+        });
+        self.win.simulate_event(gpui::MouseUpEvent {
+            position,
+            modifiers,
+            button,
+            click_count,
+        });
+    }
+
+    fn view_run(&mut self, key: u64) {
+        self.view.update_in(self.win, |v, w, cx| {
+            v.action(crate::agent::ThreadAction::ViewRun(key), w, cx);
+        });
+        self.settle();
     }
 
     fn resize(&mut self, width: f32, height: f32, text: u8) {
@@ -172,6 +222,12 @@ impl Drawer<'_> {
         );
     }
 
+    fn latest(&mut self) -> u64 {
+        self.view.read_with(self.win, |v, cx| {
+            v.model.read(cx).scripts.runs.last().map_or(0, |entry| entry.key)
+        })
+    }
+
     fn runs(&mut self) -> usize {
         self.view
             .read_with(self.win, |v, cx| v.model.read(cx).scripts.runs.len())
@@ -206,11 +262,11 @@ fn the_keyboard_reviews_and_runs_an_action_from_the_project_menu_and_reads_why_i
     assert!(has(d.win, Role::Status, "Starting"));
     assert_eq!(service.join().unwrap(), [request(None)]);
     d.report(run(Status::Running));
-    assert!(has(d.win, Role::Status, "Running"));
+    assert!(has(d.win, Role::Status, "Running · 1m 05s"));
     assert!(d.says("Output · Not saved\nReading chapter one"));
     d.in_view("stop-action:1");
     d.finish();
-    assert!(has(d.win, Role::Status, "Failed"));
+    assert!(has(d.win, Role::Status, "Failed · 1m 05s · Exit code 2"));
     assert!(d.says("Error output · Not saved\nMissing map.png"));
     assert!(has(
         d.win,
@@ -270,13 +326,13 @@ fn a_run_the_agent_started_stays_in_its_thread_after_the_drawer_reopens_and_stop
             run_id: "a-one".into()
         })]
     );
-    assert!(has(d.win, Role::Status, "Stopping"));
+    assert!(has(d.win, Role::Status, "Stopping · 1m 05s"));
     d.report(ProjectScriptRun {
         status: Status::Stopped,
         diagnostic: Some("The action was stopped. Check any files it wrote.".into()),
         ..mine
     });
-    assert!(has(d.win, Role::Status, "Stopped"));
+    assert!(has(d.win, Role::Status, "Stopped · 1m 05s"));
     assert!(has(
         d.win,
         Role::Alert,
@@ -377,7 +433,8 @@ fn a_run_whose_copy_disappeared_never_moves_to_the_project_folder(cx: &mut TestA
             thread: None,
         }],
     );
-    d.keys("ctrl-l shift-f10 down enter enter down enter enter");
+    d.keys("ctrl-l shift-f10 down enter enter down enter");
+    d.keys("enter");
     d.finish();
     assert_eq!(service.join().unwrap(), [request(Some(COPY))]);
     let gone = SavedAction {
@@ -462,9 +519,9 @@ fn a_result_stays_open_while_the_agent_runs_the_same_action_again(cx: &mut TestA
     };
     d.report(again);
     assert!(d.says("Missing map.png"));
-    assert!(has(d.win, Role::Status, "Failed"));
+    assert!(has(d.win, Role::Status, "Failed · 1m 05s · Exit code 2"));
     d.keys("enter");
-    assert!(has(d.win, Role::Status, "Running"));
+    assert!(has(d.win, Role::Status, "Running · 1m 05s"));
     d.in_view("stop-action:2");
 }
 
@@ -509,4 +566,228 @@ fn a_failed_check_is_never_shown_as_a_project_without_actions(cx: &mut TestAppCo
     while d.events.try_recv().is_ok() {}
     click_drawer_control(&d.view, d.win, "check-actions");
     assert!(matches!(d.events.recv_blocking(), Ok(Event::CheckProjectActions)));
+}
+
+#[gpui::test]
+fn only_a_press_that_began_on_a_review_shown_to_its_end_runs_it(cx: &mut TestAppContext) {
+    for from in ["menu", "result", "changed"] {
+        for gesture in ["key", "held", "double key", "one frame", "click", "double click"] {
+            for words in [1, 5, 60] {
+                let case = format!("{from}, {gesture}, {words}");
+                let action = SavedAction {
+                    command: "make chapter-with-a-long-name.md ".repeat(words).trim().into(),
+                    ..saved()
+                };
+                let (mut d, _service) = drawer(cx, action.clone(), vec![Reply::Ok]);
+                let opener = match from {
+                    "menu" => {
+                        d.keys("ctrl-l shift-f10 down enter");
+                        "project-action:one:pdf:"
+                    }
+                    "result" => {
+                        d.report(failed());
+                        d.view_run(1);
+                        "project-action:one:pdf:"
+                    }
+                    _ => {
+                        d.save(SavedAction {
+                            command: "make book".into(),
+                            ..action.clone()
+                        });
+                        d.keys("ctrl-l shift-f10 down enter enter");
+                        d.save(SavedAction {
+                            revision: "later".into(),
+                            ..action
+                        });
+                        d.settle();
+                        "project-action:one:pdf:"
+                    }
+                };
+                let before = d.latest();
+                match gesture {
+                    "click" | "double click" => d.click(opener, 1),
+                    "one frame" => d.win.update(|w, cx| {
+                        for _ in 0..2 {
+                            w.dispatch_keystroke(gpui::Keystroke::parse("enter").unwrap(), cx);
+                        }
+                    }),
+                    _ => d.enter(false),
+                }
+                d.frame();
+                assert!(has(d.win, Role::Dialog, "Run Build PDF?"), "{case}");
+                match gesture {
+                    "held" => (0..30).for_each(|_| {
+                        d.enter(true);
+                        d.wait(40);
+                    }),
+                    "double key" => (0..6).for_each(|_| {
+                        d.wait(150);
+                        d.enter(false);
+                    }),
+                    "double click" => (2..8).for_each(|count| {
+                        d.wait(150);
+                        d.click("run-action", count);
+                    }),
+                    _ => {}
+                }
+                d.frame();
+                assert_eq!(d.latest(), before, "{case}");
+                d.settle();
+                let mut pages = 0;
+                while d.says("Read the rest first") {
+                    d.keys("enter");
+                    assert_eq!(d.latest(), before, "{case}");
+                    pages += 1;
+                }
+                assert_eq!(pages > 0, words == 60, "{case}");
+                if gesture.contains("click") {
+                    d.click("run-action", 1);
+                } else {
+                    d.enter(false);
+                }
+                d.frame();
+                assert_eq!(d.latest(), before + 1, "{case}");
+                d.win.update(|w, _| w.remove_window());
+            }
+        }
+    }
+}
+
+#[gpui::test]
+fn a_review_must_be_read_again_when_the_window_or_the_text_changes_size(cx: &mut TestAppContext) {
+    let action = SavedAction {
+        command: "make chapter-with-a-long-name.md ".repeat(12).trim().into(),
+        ..saved()
+    };
+    let (mut d, _service) = drawer(cx, action, vec![Reply::Ok]);
+    d.keys("ctrl-l shift-f10 down enter enter");
+    d.resize(360., 700., 11);
+    assert!(d.says("Run action"));
+    for (width, height, text) in [(240., 320., 11), (360., 320., 20)] {
+        d.resize(width, height, text);
+        assert!(d.says("Read the rest first"), "{width}x{height} at {text}");
+        d.keys("enter");
+        assert_eq!(d.runs(), 0);
+    }
+    d.keys("end");
+    assert!(d.says("Run action"));
+    d.keys("home");
+    d.keys("enter");
+    assert_eq!(d.runs(), 1);
+}
+
+#[gpui::test]
+fn a_pointer_press_that_began_on_another_review_runs_nothing(cx: &mut TestAppContext) {
+    let (mut d, _service) = drawer(cx, saved(), vec![Reply::Ok]);
+    d.keys("ctrl-l shift-f10 down enter enter");
+    let position = control_bounds(&d.view, d.win, "run-action").unwrap().center();
+    let (button, modifiers) = (gpui::MouseButton::Left, gpui::Modifiers::none());
+    d.win.simulate_event(gpui::MouseDownEvent {
+        position,
+        modifiers,
+        button,
+        click_count: 1,
+        first_mouse: false,
+    });
+    d.view.update_in(d.win, |v, w, cx| {
+        let action = crate::agent::ThreadAction::ReviewAction {
+            action: Arc::new(saved()),
+            copy: Some(COPY.into()),
+        };
+        v.action(action, w, cx);
+    });
+    d.settle();
+    assert!(d.says(&format!("Copy · {COPY}")));
+    d.win.simulate_event(gpui::MouseUpEvent {
+        position,
+        modifiers,
+        button,
+        click_count: 1,
+    });
+    d.settle();
+    assert_eq!(d.runs(), 0);
+}
+
+#[gpui::test]
+fn a_second_press_of_run_never_stops_what_the_first_one_started(cx: &mut TestAppContext) {
+    let (mut d, service) = drawer(cx, saved(), vec![Reply::ProjectScript(Box::new(failed()))]);
+    d.keys("ctrl-l shift-f10 down enter enter");
+    d.enter(false);
+    assert_eq!(service.join().unwrap(), [request(None)]);
+    d.report_now(run(Status::Running));
+    d.enter(false);
+    d.frame();
+    assert!(has(d.win, Role::Status, "Running · 1m 05s"));
+    d.settle();
+    d.keys("enter");
+    assert!(has(d.win, Role::Status, "Stopping · 1m 05s"));
+}
+
+#[gpui::test]
+fn a_run_refused_for_an_old_view_reads_the_actions_again_before_another_review(cx: &mut TestAppContext) {
+    let refusal =
+        "The project changed after this action was reviewed. Review its command and folder, then run it again.";
+    let project = serde_json::from_value(json!({
+        "id":"one","revision":"later","name":"Book","path":"/work/Books","folders":[],"pinned":false,
+        "defaults":{},"default_workspace":"","thread_count":0,"exists_on_disk":true,"is_git_repo":false,
+        "copies":[],"scripts":[{"id":"pdf","name":"Build PDF","command":"make everything","run_on_copy_create":false}]
+    }))
+    .unwrap();
+    let answers = vec![
+        Reply::Error {
+            code: ErrorCode::ProjectChanged,
+            message: refusal.into(),
+            request: None,
+            thread: None,
+        },
+        Reply::ProjectList(ProjectPage {
+            cursor: None,
+            projects: vec![project],
+        }),
+    ];
+    let (mut d, service) = drawer(cx, saved(), answers);
+    d.keys("ctrl-l shift-f10 down enter enter");
+    d.keys("enter");
+    let event = loop {
+        let event = d.events.recv_blocking().unwrap();
+        if matches!(event, Event::ProjectActionFinished(..)) {
+            break event;
+        }
+    };
+    let model = d.view.read_with(d.win, |v, _| v.model.clone());
+    d.win.update(|_, cx| {
+        cx.defer(move |cx| {
+            crate::handle_events(&model, vec![event], cx);
+        });
+    });
+    d.settle();
+    assert!(matches!(
+        service.join().unwrap()[..],
+        [_, ClientRequest::ListProjects(_)]
+    ));
+    d.settle();
+    assert!(has(d.win, Role::Alert, refusal));
+    d.keys("enter");
+    assert!(d.says("Command · make everything"));
+    assert!(control_bounds(&d.view, d.win, "run-action").is_some());
+    assert_eq!(d.runs(), 1);
+}
+
+#[gpui::test]
+fn output_of_control_codes_alone_is_not_called_empty(cx: &mut TestAppContext) {
+    let (mut d, _service) = drawer(cx, saved(), vec![Reply::Ok]);
+    for (key, (stdout, status, says)) in (1..).zip([
+        ("\u{1b}[0m\u{7}", Status::Succeeded, "No readable output."),
+        ("", Status::Succeeded, "No output."),
+        ("", Status::Running, "Waiting for output…"),
+    ]) {
+        d.report(ProjectScriptRun {
+            run_id: format!("a-{key}"),
+            script_id: format!("script-{key}"),
+            stdout: stdout.into(),
+            ..run(status)
+        });
+        d.view_run(key);
+        assert!(d.says(says), "{says}");
+    }
 }

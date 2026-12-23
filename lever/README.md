@@ -4642,7 +4642,7 @@ Each entry in the `project-list` reply's `projects` has an `id`, a
 and `is_git_repo`. The Git flag checks for a local Git marker. The
 `copies` field lists verified destinations on the newest page of managed
 copies. Use `copies_before` as `before` with [`project-copies`](#create-project-copy-project-copies-cancel-project-copy)
-for earlier pages. Only the person sees `trusted_setup`.
+for earlier pages. Only the person socket includes `trusted_setup`.
 
 ```json
 {"op":"update-project","project":"p-book","name":"Book","pinned":true,"scripts":[{"id":"pdf","name":"Build PDF","command":"make pdf","run_on_copy_create":true}]}
@@ -4654,6 +4654,11 @@ The reply includes the project's ID and its new revision.
 ```json
 {"reply":"project-updated","project":"p-book","revision":"<revision>"}
 ```
+
+On the surface socket only `name`, `pinned` and `icon` can change. A
+request there with `scripts`, `trusted_setup` or `defaults` changes
+nothing and gives `unauthorized`. The person sets those in Lever
+Settings or on the person socket.
 
 A name is a single line of up to 128 bytes. The person can also set
 `icon` to `folder`, `pencil`, `image`, `terminal` or `file`. A label
@@ -4668,7 +4673,9 @@ A [project watcher](#projects-open-project-add-project-folder-choose-project)
 receives the latest summaries and can read the details again. Give
 the revision from discovery as
 `expected_revision` to guard an edit. Lever requires it to replace
-existing actions, set `defaults` or change setup trust. The person's
+existing actions, set `defaults` or change setup trust. An edit from an
+older revision saves nothing and gives `project-changed`. Read the
+project again before another try. The person's
 `defaults` field follows [`set-project-start`](#set-project-start),
 including its checks on advertised choices and access.
 
@@ -4707,7 +4714,8 @@ running an action. Saving trust runs nothing. See
 
 To run **Build PDF**, check the saved command and folder with
 [`list-projects`](#list-projects-and-update-project). The person and
-the drawer send the revision they inspected.
+the drawer send the revision they inspected. If the project changed
+since, nothing runs and the code is `project-changed`.
 
 ```json
 {"op":"run-project-script","project":"p-book","script_id":"pdf","expected_revision":"<revision>","thread_id":"t-new"}
@@ -4768,6 +4776,9 @@ Stop, Stop All and caller disconnect also cancel the relevant work.
 Lever runs up to four commands concurrently and one at a time per
 thread. Each command has a 170-second execution limit. A stopped or
 failed action can leave files behind. Inspect them before retrying.
+
+The surface socket runs a saved action apart from any thread. With
+`thread_id` or `"setup":true` it gives `unauthorized` and runs nothing.
 
 For an explicit setup run, the person supplies `"setup":true`, the exact
 `copy_path` and the new `thread_id` in addition to the reviewed action

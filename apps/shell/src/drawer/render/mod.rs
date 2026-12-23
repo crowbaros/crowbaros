@@ -1612,7 +1612,7 @@ impl Render for AgentSurface {
                         (_, "escape") => this.project_back(w, cx),
                         (ProjectStep::Sources, "up" | "down") => {
                             let query = this.project_search.read(cx).text();
-                            let items = this.project_rows(query, cx);
+                            let items = this.project_rows(query, w, cx);
                             if !items.is_empty() {
                                 this.project_row.step_project(&items, query, key == "up");
                                 cx.notify();
@@ -1646,8 +1646,9 @@ impl Render for AgentSurface {
                         }
                         (ProjectStep::Sources, "enter") if plain => {
                             let query = this.project_search.read(cx).text();
-                            let items = this.project_rows(query, cx);
+                            let items = this.project_rows(query, w, cx);
                             if let Some(index) = this.project_row.highlighted(&items, query) {
+                                items[index].press(this, w, cx);
                                 items[index].activate(this, w, cx);
                             }
                         }

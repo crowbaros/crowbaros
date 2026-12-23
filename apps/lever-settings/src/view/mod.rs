@@ -56,6 +56,8 @@ pub(crate) enum Dropdown {
     GeneralWidth,
 }
 
+const ACTION_SAVING: &str = "Wait for the action to finish saving.";
+
 impl Dropdown {
     fn trigger(self) -> &'static str {
         match self {
@@ -667,7 +669,11 @@ impl LeverSettingsView {
                     outcome: NavigateOutcome::BlockedByDraft,
                 };
             }
-            if self.providers.saving || self.projects.saving || self.state.install.busy() {
+            if self.providers.saving
+                || self.projects.saving
+                || self.projects.actions.saving
+                || self.state.install.busy()
+            {
                 return self.navigation_blocked("Wait for the current operation to finish.", cx);
             }
             if self.providers.draft_is_dirty() {
@@ -748,6 +754,10 @@ impl LeverSettingsView {
         if self.providers.saving {
             return false;
         }
+        if self.projects.actions.saving {
+            self.state.notice = Some(ACTION_SAVING.into());
+            return false;
+        }
         if self.providers.draft_is_dirty() || self.projects.actions.dirty() {
             self.state.confirm = Some(PendingConfirm::DiscardUnsavedClose);
             return false;
@@ -765,7 +775,7 @@ impl LeverSettingsView {
 
     fn keeps_action_draft(&mut self) -> bool {
         if self.projects.actions.saving {
-            self.state.notice = Some("Wait for the action to finish saving.".into());
+            self.state.notice = Some(ACTION_SAVING.into());
             return true;
         }
         if self.projects.actions.dirty() {
@@ -1260,7 +1270,7 @@ impl Render for LeverSettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.palette;
         self.reconcile_editor(window, cx);
-        project_actions::load_actions(self, cx);
+        project_actions::load_actions(self, window, cx);
         browse::leave(self);
         self.focus_confirmation(window, cx);
         if self.state.page == PageId::Projects

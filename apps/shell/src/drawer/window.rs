@@ -71,11 +71,7 @@ fn on_surface(
 }
 
 pub(crate) fn project_actions_changed(model: &Entity<Model>, cx: &mut App) {
-    model.update(cx, |m, _| {
-        if let agent::controller::ProjectPanel::Run(key) = m.agent.project().panel {
-            m.scripts.see(key);
-        }
-    });
+    model.update(cx, |m, _| m.tidy_action_runs());
     on_surface(model, cx, |_, _, cx| cx.notify());
 }
 
