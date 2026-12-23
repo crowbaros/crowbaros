@@ -12,7 +12,8 @@ last one, its answer is a JSON list of what each tool said. Codex lists no
 tools in the request of a Model that calls them through code mode. The answer
 says so when Codex and the wanted style differ. "Which speed?" is answered with
 the service tier the request asks for. A helper told to `Keep looking` runs one
-short command after another.
+short command after another. `HELPER` in an argument is the helper that the
+first call started.
 """
 import http.server
 import json
@@ -63,6 +64,8 @@ def reply(request):
     call = calls[turn]
     parent = {"thread_id": beside[1]} if call.get("side") and not call.get("native") else {}
     arguments = json.dumps({**call["arguments"], **parent})
+    if '"HELPER"' in arguments:
+        arguments = arguments.replace("HELPER", json.loads(said(outputs[0]))["agent_id"])
     native = call.get("native", False)
     if not CODE_MODE:
         return {"type": "function_call", "id": f"item-{turn}", "call_id": f"call-{turn}",

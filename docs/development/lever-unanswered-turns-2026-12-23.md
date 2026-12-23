@@ -113,7 +113,14 @@ could be sent again. In
 comes back while the parent runs a command. The helper had failed alone, and
 the parent answered. Codex sometimes reports that a helper's turn began before
 it names the helper to its parent. Lever missed such a turn in 2 of 72 runs,
-and in none of 150 once it kept the turn until the helper was named. The
+and in none of 150 once it kept the turn until the helper was named.
+
+A parent may wait for its helper again after it failed. Codex then names the
+helper with no state, both when the wait starts and when it times out, and it
+calls the helper interrupted when the parent closes it. Neither is news of the
+helper's work, so Lever goes by the helper's own turns once one has ended. In
+`real_codex_that_waits_again_for_a_helper_that_lost_the_network_leaves_it_failed`
+the helper keeps its state and its reason through both. The
 [scripted](../../lever/tests/suite/codex/unanswered.rs)
 [harnesses](../../lever/tests/suite/claude_code/unanswered.rs) send the frames
 seen here.

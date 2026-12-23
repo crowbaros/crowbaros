@@ -460,11 +460,14 @@ fn real_codex_that_loses_its_model_ends_the_turn_though_a_command_keeps_printing
     assert!(failed["retry"]["ask"].as_str().unwrap().contains("tick $i"), "{failed}");
 }
 
-fn real_codex_with_a_helper(command: &Value, comes_back: bool) {
-    let calls = json!([
-        {"native":true,"namespace":"multi_agent_v1","name":"spawn_agent","arguments":{"message":"Keep looking"}},
-        {"native":true,"name":"exec_command","arguments":command}
-    ]);
+fn with_helpers(name: &str, arguments: &Value) -> Value {
+    json!({"native":true,"namespace":"multi_agent_v1","name":name,"arguments":arguments})
+}
+
+fn real_codex_with_a_helper(then: &[Value], comes_back: bool) {
+    let mut calls = vec![with_helpers("spawn_agent", &json!({"message":"Keep looking"}))];
+    calls.extend_from_slice(then);
+    let calls = json!(calls);
     let dir = TempDir::new();
     let (model, instance) = real_codex(&dir.0, PLAIN_CALLS, &calls);
     let config = fs::read_to_string(dir.0.join("real/config.toml")).unwrap();
@@ -479,9 +482,9 @@ fn real_codex_with_a_helper(command: &Value, comes_back: bool) {
     assert_eq!(sent["reply"], "sent", "{sent}");
     let thread = sent["thread"].as_str().unwrap();
     let mut watcher = handshake(&lever.person);
-    wait_within(PATIENCE, "the helper and the command to start", || {
+    wait_within(PATIENCE, "the helper and the next act to start", || {
         let turn = resume(&mut watcher, thread)["turns"][0].clone();
-        turn["subagents"][0]["state"] == "working" && turn["acts"].to_string().contains("sleep")
+        turn["subagents"][0]["state"] == "working" && turn["acts"].as_array().is_some_and(|acts| acts.len() > 1)
     });
     drop(model);
     let mut helper = Value::Null;
@@ -501,6 +504,7 @@ fn real_codex_with_a_helper(command: &Value, comes_back: bool) {
             helper["error"].as_str().unwrap().contains("waiting for the network"),
             "{helper}"
         );
+        assert_eq!(resume(&mut watcher, thread)["turns"][0]["subagents"][0], helper);
     } else {
         assert_eq!(ended["failure"]["cause"], "unreachable", "{events:?}");
         let again = json!({"op":"send","thread":thread,"text":"","retry":{"turn":1,"repeat":true}});
@@ -511,13 +515,30 @@ fn real_codex_with_a_helper(command: &Value, comes_back: bool) {
 #[test]
 #[ignore = "needs CROWBAR_CODEX, a Codex release Lever accepts"]
 fn real_codex_that_loses_its_model_ends_its_helper_too_and_can_try_again() {
-    real_codex_with_a_helper(&json!({"cmd":"sleep 60","yield_time_ms":3000}), false);
+    let command = json!({"cmd":"sleep 60","yield_time_ms":3000});
+    real_codex_with_a_helper(
+        &[json!({"native":true,"name":"exec_command","arguments":command})],
+        false,
+    );
 }
 
 #[test]
 #[ignore = "needs CROWBAR_CODEX, a Codex release Lever accepts"]
 fn real_codex_answers_though_its_helper_lost_the_network_meanwhile() {
-    real_codex_with_a_helper(&json!({"cmd":"sleep 28","yield_time_ms":30000}), true);
+    let command = json!({"cmd":"sleep 28","yield_time_ms":30000});
+    real_codex_with_a_helper(
+        &[json!({"native":true,"name":"exec_command","arguments":command})],
+        true,
+    );
+}
+
+#[test]
+#[ignore = "needs CROWBAR_CODEX, a Codex release Lever accepts"]
+fn real_codex_that_waits_again_for_a_helper_that_lost_the_network_leaves_it_failed() {
+    let wait = |time: u64| with_helpers("wait_agent", &json!({"targets":["HELPER"],"timeout_ms":time}));
+    let close = with_helpers("close_agent", &json!({"target":"HELPER"}));
+    real_codex_with_a_helper(&[wait(20000), wait(10000)], true);
+    real_codex_with_a_helper(&[wait(20000), close], true);
 }
 
 #[test]

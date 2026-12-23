@@ -130,6 +130,35 @@ fn a_helper_that_outlives_its_parent_and_loses_the_network_leaves_the_next_turn_
 }
 
 #[test]
+fn a_helper_that_lost_the_network_stays_failed_when_its_parent_waits_for_it_or_closes_it() {
+    let (_dir, _lever, mut peer, thread) = helped(&["helper starts, parent ends, helper offline, helper offline"]);
+    let failed = helper_ends(&mut peer, &thread);
+    assert_eq!(failed["state"], "failed", "{failed}");
+    let text = "network: helper closed, helper waited, parent offline, parent offline";
+    let (_, turn) = send(&mut peer, Some(&thread), text);
+    let events = turn_events(&mut peer, &thread, turn);
+    assert_eq!(events.last().unwrap()["failure"]["cause"], "unreachable", "{events:?}");
+    assert_eq!(resume(&mut peer, &thread)["turns"][0]["subagents"][0], failed);
+    let again = json!({"op":"send","thread":thread,"text":"","retry":{"turn":turn,"repeat":true}});
+    let again = call(&mut peer, again);
+    assert_eq!(again["turn"], turn + 1, "{again}");
+}
+
+#[test]
+fn a_failed_helper_that_gets_more_to_do_works_again_until_it_ends() {
+    let (_dir, _lever, mut peer, thread) = helped(&["helper starts, parent ends, helper offline, helper offline"]);
+    assert_eq!(helper_ends(&mut peer, &thread)["state"], "failed");
+    let (_, turn) = send(&mut peer, Some(&thread), "network: helper continues, parent ends");
+    turn_events(&mut peer, &thread, turn);
+    let helper = resume(&mut peer, &thread)["turns"][0]["subagents"][0].clone();
+    assert_eq!(helper["state"], "working", "{helper}");
+    assert!(helper.get("error").is_none(), "{helper}");
+    let (_, turn) = send(&mut peer, Some(&thread), "network: helper ends, parent ends");
+    turn_events(&mut peer, &thread, turn);
+    assert_eq!(helper_ends(&mut peer, &thread)["state"], "done");
+}
+
+#[test]
 fn what_a_helper_says_is_not_the_parents_model_answering_and_retry_does_not_wait_for_it() {
     let (dir, _lever, mut peer, thread) = helped(&["helper starts, parent offline, helper says, parent offline"]);
     assert_eq!(helper_ends(&mut peer, &thread)["state"], "stopped");

@@ -163,6 +163,7 @@ struct Protocol {
     cursors: HashSet<String>,
     child_turns: HashMap<String, HelperTurn>,
     unclaimed_turns: HashMap<String, HelperTurn>,
+    ended_helpers: HashSet<String>,
 }
 
 struct HelperTurn {
@@ -1094,6 +1095,7 @@ impl Harness for Codex {
         self.protocol.children.clear();
         self.protocol.child_turns.clear();
         self.protocol.unclaimed_turns.clear();
+        self.protocol.ended_helpers.clear();
         self.protocol.withdraw(None);
         self.protocol.work = None;
         self.protocol.launch = None;

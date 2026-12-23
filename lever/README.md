@@ -895,9 +895,11 @@ ACP today:
   command prints meanwhile does not count as an answer. Other trouble, such as
   a busy server, stays the harness's to wait out. In Codex, each helper has a
   count of its own. A helper that cannot reach its Model fails alone, and its
-  parent goes on. When Lever ends the parent's turn, it also stops the helpers
-  that turn started. Antigravity says nothing for about two minutes and then reports
-  the network trouble as a reply, which Lever records as the failure it is.
+  parent goes on. It stays failed when the parent waits for it again or closes
+  it, and works again only once Codex starts another turn for it. When Lever
+  ends the parent's turn, it also stops the helpers that turn started.
+  Antigravity says nothing for about two minutes and then reports the network
+  trouble as a reply, which Lever records as the failure it is.
   See [what each harness reported](../docs/development/lever-unanswered-turns-2026-12-23.md).
 - **The Model stays the person's choice.** Lever starts Claude Code with
   `CLAUDE_CODE_DISABLE_MODEL_ACCESS_FALLBACK=1`. Without it, Claude Code moves

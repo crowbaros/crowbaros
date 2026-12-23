@@ -556,7 +556,8 @@ impl Codex {
             if let (Some(parent), Some(id)) = (parent, t["id"].as_str())
                 && (p.session.as_deref() == Some(parent) || p.children.contains_key(parent))
             {
-                p.child(id, parent, t["agentNickname"].as_str(), Some("working"), None);
+                let state = p.helper_state(id, None);
+                p.child(id, parent, t["agentNickname"].as_str(), state, None);
             }
             return;
         }
@@ -573,12 +574,14 @@ impl Codex {
             && p.session.as_deref() != Some(sid)
             && let Some(id) = params["turn"]["id"].as_str()
         {
-            let turns = if child {
-                &mut p.child_turns
+            let turn = super::HelperTurn::new(id, p.turn);
+            if child {
+                p.child_turns.insert(sid.into(), turn);
+                p.ended_helpers.remove(sid);
+                p.child(sid, "", None, Some("working"), None);
             } else {
-                &mut p.unclaimed_turns
-            };
-            turns.insert(sid.into(), super::HelperTurn::new(id, p.turn));
+                p.unclaimed_turns.insert(sid.into(), turn);
+            }
             return;
         }
         if !child && p.session.as_deref() != Some(sid) && !(checking_review && method == "thread/settings/updated") {
@@ -672,6 +675,7 @@ impl Codex {
                         TurnOutcome::Failed(failure) => ("failed", Some(failure.message)),
                     };
                     p.child_turns.remove(sid);
+                    p.ended_helpers.insert(sid.into());
                     p.withdraw_child(sid);
                     p.child(sid, "", None, Some(state), error);
                 } else {
@@ -791,6 +795,18 @@ impl Protocol {
         });
     }
 
+    fn helper_state(&self, sid: &str, status: Option<&str>) -> Option<&'static str> {
+        if self.ended_helpers.contains(sid) {
+            return None;
+        }
+        match status {
+            Some("completed") => Some("done"),
+            Some("errored" | "notFound") => Some("failed"),
+            Some("interrupted" | "shutdown") => Some("stopped"),
+            _ => self.unclaimed_turns.contains_key(sid).then_some("working"),
+        }
+    }
+
     fn child(&mut self, sid: &str, parent: &str, title: Option<&str>, state: Option<&str>, error: Option<String>) {
         if sid.is_empty() || self.session.as_deref() == Some(sid) {
             return;
@@ -867,14 +883,8 @@ impl Protocol {
                     .flatten()
                     .filter_map(Value::as_str)
                 {
-                    let agent = &item["agentsStates"][receiver];
-                    let state = match agent["status"].as_str() {
-                        Some("completed") => "done",
-                        Some("errored" | "notFound") => "failed",
-                        Some("interrupted" | "shutdown") => "stopped",
-                        _ => "working",
-                    };
-                    self.child(receiver, sid, None, Some(state), None);
+                    let state = self.helper_state(receiver, item["agentsStates"][receiver]["status"].as_str());
+                    self.child(receiver, sid, None, state, None);
                 }
                 ("other", "Work with subagents".into(), None)
             }

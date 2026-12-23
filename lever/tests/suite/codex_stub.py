@@ -856,6 +856,15 @@ for line in sys.stdin:
                     emit("item/completed", turnId=str(turn), item={
                         "type": "collabAgentToolCall", "id": "spawn", "receiverThreadIds": ["worker"],
                         "agentsStates": {"worker": {"status": "pendingInit"}}})
+                elif step == "helper continues":
+                    helper_turn = f"more-{turn}"
+                    emit("turn/started", threadId="worker", turn={"id": helper_turn})
+                elif what in ("waited", "closed"):
+                    act = {"type": "collabAgentToolCall", "id": f"{what}-{turn}", "receiverThreadIds": ["worker"], "agentsStates": {}}
+                    emit("item/started", turnId=str(turn), item=act)
+                    if what == "closed":
+                        act["agentsStates"] = {"worker": {"status": "interrupted", "message": None}}
+                    emit("item/completed", turnId=str(turn), item=act)
                 elif what == "offline":
                     emit("error", **where, willRetry=True, error=offline)
                 elif what == "says":
