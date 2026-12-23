@@ -293,6 +293,10 @@ impl FakeHarnessHandle {
             .insert(session_id.to_string(), mode.to_string());
     }
 
+    pub(crate) fn forget_session_mode(&self, session_id: &str) {
+        self.inner.lock().unwrap().session_modes.remove(session_id);
+    }
+
     pub(crate) fn set_session_model(&self, session_id: &str, model: &str) {
         self.inner
             .lock()

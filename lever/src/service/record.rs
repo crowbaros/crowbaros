@@ -1161,6 +1161,14 @@ impl<'a> Recorded<'a> {
         self.store.turn_state(thread_id, turn)
     }
 
+    pub(super) fn turn_id(&self, thread_id: &str, turn: u64) -> Result<Option<i64>, String> {
+        self.store.turn_id(thread_id, turn)
+    }
+
+    pub(super) fn last_turn_mode(&self, thread_id: &str) -> Option<String> {
+        self.store.last_turn_mode(thread_id).ok().flatten()
+    }
+
     /// A thread's title, and who gave it when someone did.
     pub(super) fn title(&self, thread_id: &str) -> Result<Option<(String, Option<TitleBy>)>, String> {
         self.store.thread_title(thread_id)
@@ -1734,8 +1742,8 @@ impl<'a> Recorder<'a> {
         self.store.forget_side_choice(side)
     }
 
-    pub(super) fn set_planning(&mut self, thread: &str, on: bool) -> Result<(), String> {
-        self.store.set_planning(thread, on)
+    pub(super) fn set_planning(&mut self, thread: &str, session: Option<&str>) -> Result<(), String> {
+        self.store.set_planning(thread, session)
     }
 
     pub(super) fn release_side(&mut self, side: &str, mode: &str, keep_session: bool) -> Result<bool, String> {
@@ -2710,7 +2718,6 @@ impl<'a> Recorder<'a> {
         error: Option<&str>,
         log: &mut Log,
     ) -> Vec<Broadcast> {
-        let stopped = state == TurnState::Stopped;
         // Drain queued messages only after done/failed turns; stopped/interrupted turns wait for the user.
         if matches!(state, TurnState::Done | TurnState::Failed)
             && self.store.queued_of(thread_id, false).is_ok_and(|q| !q.is_empty())
@@ -2731,7 +2738,16 @@ impl<'a> Recorder<'a> {
         }
         self.turns.secrets_mut().end_turn(thread_id, turn);
         self.turns.forget_stopped_secrets();
-        let released = self.turns.release_caller_queue(thread_id, turn, stopped);
+        let released = self
+            .turns
+            .release_caller_queue(thread_id, |permit| permit.caller.turn == turn && !permit.to_parent());
+        self.withdraw_queued(released, log)
+    }
+
+    pub(super) fn withdraw_sent(&mut self, owner: &str, turn: Option<u64>, log: &mut Log) -> Vec<Broadcast> {
+        let released = self
+            .turns
+            .release_caller_queue(owner, |permit| turn.is_none_or(|turn| permit.caller.turn == turn));
         self.withdraw_queued(released, log)
     }
 

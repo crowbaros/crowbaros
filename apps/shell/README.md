@@ -1103,7 +1103,8 @@ exercise the choices and verify which prompts reach the harness.
   reply. A handoff includes excerpts of recent text, including an answer
   in progress. The first message takes text and text quotes. After that,
   attach files, share a window or allow root there as in any thread.
-  Attachments, Shares and root allowances stay with the parent.
+  Side doesn’t inherit the parent’s Shares, attachments or root allowances.
+  It asks for its own.
   If Side can’t start, it explains why. The unsent question and quote
   stay in a draft you can reopen and retry.
   The Side list counts drafts separately from threads.
@@ -1115,12 +1116,13 @@ exercise the choices and verify which prompts reach the harness.
   sends one message with a link back to Side. It can’t delegate, start a
   thread or move to another folder or harness. Choose a mode, Model or
   effort for it in the message box. A mode with more access than the
-  parent’s is refused. If the parent’s access tightens while Side works,
+  parent’s, or one that can ask for more, is refused. If the parent’s access tightens while Side works,
   the Side turn stops and says so. Side gets its own mode back once the
   parent allows it. Both work in one folder and nothing is
   locked. When files changed while both were working, the changes row under
   the Side turn says how many may not be its own:
-  **3 files changed · 2 may be the parent’s**.
+  **3 files changed · 2 may be the parent’s**. The count appears once the
+  parent’s turn has ended too.
 - A Side you asked before Side could work keeps its read-only access and
   takes text only. Choose a mode for it to let it work.
 - **Back** returns to the parent. At 760 pixels the parent stays beside

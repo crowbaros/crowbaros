@@ -159,9 +159,31 @@ impl Beside {
         self.pair.harness.set_planning(&self.parent, on);
         self.pair.harness.push_event(HarnessEvent::PlanningChanged {
             thread_id: self.parent.clone(),
+            session_id: "main".into(),
             on,
         });
         self.pair.service.on_harness_readable(&mut self.pair.log);
+    }
+
+    fn queue_states(&self) -> Vec<String> {
+        let mut query = self.pair.db.prepare("SELECT state FROM queued ORDER BY seq").unwrap();
+        query
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    }
+
+    fn saved_read_only(mode: &str) -> Self {
+        let mut beside = Self::new(mode);
+        let side = beside.pair.caller.clone();
+        beside.end(&side, 1);
+        beside
+            .pair
+            .db
+            .execute_batch("UPDATE thread_sides SET read_only=1; UPDATE threads SET mode='read-only' WHERE id=(SELECT child FROM thread_sides)")
+            .unwrap();
+        beside
     }
 
     fn turns(&self, thread: &str) -> i64 {
@@ -491,11 +513,17 @@ fn every_way_to_start_other_agent_work_from_side_is_refused() {
         assert!(names.contains(&tool), "{tool}");
     }
     let side = beside.pair.caller.clone();
+    let parent = beside.parent.clone();
     for request in [
         json!({"op":"launch-thread","plain_talk":true,"message":"Go","request_id":"one"}),
         json!({"op":"review","thread":side,"turn":1,"key":"k","instance":"fake","model":"m","effort":"high","brief":"b"}),
         json!({"op":"research","thread":side,"turn":1,"key":"k","instance":"fake","model":"m","effort":"high","brief":"b"}),
+        json!({"op":"desktop","thread":side,"turn":1,"key":"k","instance":"fake","model":"m","effort":"high","brief":"b"}),
+        json!({"op":"recheck","thread":side,"task":"task-a","text":"Again"}),
+        json!({"op":"recover-tasks","thread":parent,"group":"group","revision":1,"action":{"kind":"return-results"}}),
+        json!({"op":"fork-thread","thread":side,"key":"k"}),
         json!({"op":"send","text":"New thread"}),
+        json!({"op":"send","thread":side,"text":"Ask it","delegate":{"instance":"fake","model":"m","effort":"high"}}),
         json!({"op":"review-targets","thread":side}),
     ] {
         let reply = beside
@@ -504,7 +532,7 @@ fn every_way_to_start_other_agent_work_from_side_is_refused() {
             .handle_request_from(8, true, false, Some(beside.pair.peer), &request, &mut beside.pair.log)
             .reply
             .unwrap();
-        assert_eq!(reply["message"], REFUSED, "{request} {reply}");
+        assert_eq!(reply["reply"], "error", "{request} {reply}");
     }
     let by_person = beside.person(json!({"op":"review-targets","thread":side}));
     assert_eq!(by_person["message"], REFUSED, "{by_person}");
@@ -866,4 +894,221 @@ fn a_planning_side_with_full_access_asks_before_it_messages_its_parent() {
         assert!(Instant::now() < deadline, "missing Request");
         std::thread::sleep(Duration::from_millis(1));
     }
+}
+
+#[test]
+fn stop_in_side_withdraws_every_message_it_still_has_queued() {
+    for running in [false, true] {
+        let mut beside = Beside::new("full-access");
+        let (side, parent) = (beside.pair.caller.clone(), beside.parent.clone());
+        beside.queue_message();
+        beside.end(&side, 1);
+        if running {
+            beside.run_side(2, "full-access");
+        }
+        assert_eq!(beside.queue_states(), ["queued"]);
+        assert_eq!(beside.person(json!({"op":"stop","thread":side}))["reply"], "ok");
+        assert_eq!(beside.queue_states(), ["dropped"]);
+        if running {
+            beside.pair.harness.push_event(HarnessEvent::PromptFinished {
+                thread_id: side.clone(),
+                turn: 2,
+                outcome: TurnOutcome::Stopped,
+            });
+            beside.pair.service.on_harness_readable(&mut beside.pair.log);
+        }
+        let sent = beside.person(json!({"op":"send","thread":side,"text":"Never mind, just read it"}));
+        assert_eq!(sent["reply"], "sent", "{sent}");
+        beside.pair.harness.take_calls();
+        beside.end(&parent, 2);
+        assert!(beside.prompts(&parent).is_empty(), "{running}");
+        assert_eq!(beside.turns(&parent), 2);
+        assert!(beside.notes(&side).is_empty());
+    }
+}
+
+#[test]
+fn a_message_written_with_wider_access_is_dropped_with_a_note_when_the_parent_gets_less() {
+    for work in ["turn", "subagent", "open session"] {
+        for planning in [false, true] {
+            let mut beside = Beside::new("full-access");
+            let (side, parent) = (beside.pair.caller.clone(), beside.parent.clone());
+            beside.queue_message();
+            if work == "subagent" {
+                beside.pair.harness.register_subagent("helper", Some("aside"));
+                beside.pair.harness.push_event(task_helper(&side, "working"));
+                beside.pair.service.on_harness_readable(&mut beside.pair.log);
+            }
+            if work != "turn" {
+                beside.end(&side, 1);
+            }
+            let limit = |beside: &mut Beside, on: bool| {
+                if planning {
+                    beside.plan_parent(on);
+                } else {
+                    beside.change_parent(if on { "plan" } else { "full-access" });
+                }
+            };
+            limit(&mut beside, true);
+            beside.wake();
+            assert_eq!(beside.queue_states(), ["dropped"], "{work} {planning}");
+            limit(&mut beside, false);
+            beside.pair.harness.take_calls();
+            beside.end(&parent, 2);
+            assert!(beside.prompts(&parent).is_empty(), "{work} {planning}");
+            let undelivered = beside
+                .notes(&side)
+                .iter()
+                .filter(|note| note.contains("wasn’t delivered"))
+                .count();
+            assert_eq!(undelivered, 1, "{work} {planning} {:?}", beside.notes(&side));
+        }
+    }
+}
+
+#[test]
+fn the_same_words_in_a_new_side_turn_are_a_new_message() {
+    for steers in [false, true] {
+        let mut beside = Beside::new("full-access");
+        let (side, parent) = (beside.pair.caller.clone(), beside.parent.clone());
+        beside.pair.harness.set_decline_steer(!steers);
+        beside.run_parent(2);
+        let tell = |beside: &mut Beside| {
+            let call = beside.say("Ping");
+            if !steers {
+                return result(&beside.pair.response(&call));
+            }
+            if let Some(reply) = beside.pair.begin(&call) {
+                return result(&reply);
+            }
+            let RecordedCall::Steer { steer, .. } = beside.pair.wait_for(|c| matches!(c, RecordedCall::Steer { .. }))
+            else {
+                unreachable!()
+            };
+            beside
+                .pair
+                .harness
+                .push_event(HarnessEvent::SteerAnswered { steer, taken: Ok(()) });
+            let effects = beside.pair.service.on_harness_readable(&mut beside.pair.log);
+            let reply = effects
+                .replies
+                .into_iter()
+                .find(|r| r.peer_id == TOOL)
+                .map_or_else(|| beside.pair.next(), |r| r.message);
+            result(&reply)
+        };
+        let delivered = if steers { "steered" } else { "queued" };
+        assert_eq!(tell(&mut beside)["delivered"], delivered);
+        assert_eq!(tell(&mut beside)["delivered"], "already");
+        beside.end(&side, 1);
+        beside.run_side(2, "full-access");
+        beside
+            .pair
+            .db
+            .execute_batch("UPDATE turns SET created_at=100; UPDATE steers SET created_at=100; UPDATE queued SET created_at=100")
+            .unwrap();
+        assert_eq!(tell(&mut beside)["delivered"], delivered, "{steers}");
+        assert_eq!(tell(&mut beside)["delivered"], "already");
+        if !steers {
+            beside.end(&side, 2);
+            beside.run_side(3, "full-access");
+            beside.end(&parent, 2);
+            assert_eq!(beside.prompts(&parent), [beside.attributed("Ping")]);
+            assert_eq!(tell(&mut beside)["delivered"], delivered);
+        }
+    }
+}
+
+#[test]
+fn a_parent_that_waits_to_move_still_limits_its_idle_side() {
+    let mut beside = Beside::new("full-access");
+    let (side, parent) = (beside.pair.caller.clone(), beside.parent.clone());
+    beside.end(&side, 1);
+    beside
+        .pair
+        .db
+        .execute(
+            "UPDATE threads SET session_instance='elsewhere',pre_move_harness_name='Elsewhere',pre_move_mode='full-access' WHERE id=?1",
+            [&parent],
+        )
+        .unwrap();
+    let set = beside.person(json!({"op":"set-mode","thread":parent,"mode":"plan"}));
+    assert_eq!(set["reply"], "mode-set", "{set}");
+    assert_eq!(beside.mode(), "plan");
+}
+
+#[test]
+fn side_work_lever_cannot_compare_stops_when_the_parent_gets_less_access() {
+    for unknown in [false, true] {
+        let mut beside = Beside::new("full-access");
+        let side = beside.pair.caller.clone();
+        if unknown {
+            beside.pair.harness.set_session_mode("aside", "custom");
+        } else {
+            beside.pair.harness.register_subagent("helper", Some("aside"));
+            beside.pair.harness.push_event(task_helper(&side, "working"));
+            beside.pair.service.on_harness_readable(&mut beside.pair.log);
+            beside.end(&side, 1);
+            beside.pair.harness.forget_session_mode("aside");
+        }
+        beside.pair.harness.take_calls();
+        if unknown {
+            beside.wake();
+        } else {
+            beside.change_parent("ask-first");
+        }
+        let stopped = if unknown { "aside" } else { "helper" };
+        assert!(
+            beside
+                .pair
+                .harness
+                .take_calls()
+                .iter()
+                .any(|c| matches!(c, RecordedCall::CancelSession { session_id } if session_id == stopped)),
+            "{unknown}"
+        );
+    }
+}
+
+#[test]
+fn a_message_lever_refuses_leaves_a_saved_read_only_side_as_it_was() {
+    let mut beside = Beside::saved_read_only("full-access");
+    let (side, parent) = (beside.pair.caller.clone(), beside.parent.clone());
+    let send = |more: Value| {
+        let mut send = json!({"op":"send","thread":side,"mode":"ask-first","text":"Go on"});
+        send.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        send
+    };
+    let read_only = |beside: &Beside| -> bool {
+        beside
+            .pair
+            .db
+            .query_row("SELECT read_only FROM thread_sides", [], |r| r.get(0))
+            .unwrap()
+    };
+    let bad_image = send(json!({"images":[{"mime_type":"image/png","data_base64":"bm90IGFuIGltYWdl"}]}));
+    let archive = |beside: &Beside, on: bool| {
+        beside
+            .pair
+            .db
+            .execute("UPDATE threads SET archived=?1 WHERE id=?2", rusqlite::params![on, side])
+            .unwrap();
+    };
+    for (request, archived) in [
+        (bad_image, false),
+        (send(json!({"instance":"elsewhere"})), false),
+        (send(json!({})), true),
+    ] {
+        archive(&beside, archived);
+        let refused = beside.person(request.clone());
+        assert_eq!(refused["reply"], "error", "{request} {refused}");
+        assert!(read_only(&beside), "{request} {refused}");
+        assert_eq!(beside.mode(), "read-only");
+        archive(&beside, false);
+    }
+    let sent = beside.person(send(json!({})));
+    assert_eq!(sent["turn"], 2, "{sent}");
+    assert!(!read_only(&beside));
+    assert_eq!(beside.mode(), "ask-first");
+    assert_ne!(side, parent);
 }

@@ -209,7 +209,6 @@ impl ThreadPermit {
     pub(super) fn side_to_tell(&self, service: &Service) -> Option<(String, u64)> {
         let (side, turn) = (&self.owner, self.caller.turn);
         let told = self.waits_for_parent()
-            && !service.recorded().stop_stands(side)
             && !service.recorded().being_deleted(side)
             && matches!(service.recorded().turn_state(side, turn), Ok(Some(_)));
         told.then(|| (side.clone(), turn))
@@ -334,7 +333,9 @@ impl ThreadPermit {
         meta: &ThreadMeta,
         queued: &crate::store::QueuedRecord,
     ) -> bool {
-        if self.verified.is_none() {
+        if self.verified.is_none()
+            || self.to_parent() && service.over_parent(&self.owner, &self.target, std::slice::from_ref(&self.mode))
+        {
             return false;
         }
         let folder = self.folder(service);

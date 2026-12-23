@@ -792,7 +792,7 @@ impl Service {
                     message: queued_event(thread_id, behind, &queued),
                 });
                 if let Some((side, turn)) = sender {
-                    let why = "The message to the parent wasn’t delivered because the parent or its access changed first. Ask again if it’s still needed.";
+                    let why = super::sides::NOT_DELIVERED;
                     broadcasts.extend(self.record().note(&side, turn, why, why, true, log));
                 }
             }
@@ -1892,6 +1892,7 @@ impl Service {
                     None
                 };
                 let request = SendRequest {
+                    sent_by: None,
                     queued_id: None,
                     catalog_folder: folders.map(FolderFingerprint::checked),
                     retry_folders: folders.filter(|_| thread.is_some()).map(<[Folder]>::to_vec),
@@ -1953,21 +1954,8 @@ impl Service {
         }
         let mut client = client;
         if let Some(thread) = request.thread.as_deref() {
-            if client.caller == SendCaller::Person
-                && let Some(mode) = request.mode.as_deref()
-                && matches!(self.read_only_side(thread), Ok(Some(_)))
-            {
-                if let Err((code, message)) = self.check_side_choice(thread, request.instance.as_deref(), Some(mode)) {
-                    return error_outcome(code, &message);
-                }
-                let mut released = self.handle_set_mode(client.peer_id, thread, mode, log);
-                if released.reply.as_ref().is_none_or(ReplyFrame::is_error) {
-                    return released;
-                }
-                self.defer_broadcasts(std::mem::take(&mut released.broadcasts));
-            }
             let assignment = match self.recorded().read_only_thread(thread) {
-                Ok(assignment) => assignment,
+                Ok(assignment) => assignment.filter(|_| self.side_to_release(client, request).is_none()),
                 Err(err) => return error_outcome(ErrorCode::StorageError, &err),
             };
             if let Some(expected) = &request.recheck {
@@ -2060,6 +2048,11 @@ impl Service {
             }
         }
         self.send_client_message(client, request, attached, pre_thread_id, log)
+    }
+
+    fn side_to_release<'a>(&self, client: SendClient, request: &'a SendRequest) -> Option<(&'a str, &'a str)> {
+        let (side, mode) = request.thread.as_deref().zip(request.mode.as_deref())?;
+        (client.caller == SendCaller::Person && matches!(self.read_only_side(side), Ok(Some(_)))).then_some((side, mode))
     }
 
     fn send_client_message(
@@ -3431,6 +3424,18 @@ impl Service {
             None
         };
 
+        let plan = if let SendOrigin::Client(client) = origin
+            && let Some((side, mode)) = self.side_to_release(client, request)
+        {
+            let mut released = self.release_side(side, mode, log);
+            if released.reply.as_ref().is_none_or(ReplyFrame::is_error) {
+                return Err(released);
+            }
+            self.defer_broadcasts(std::mem::take(&mut released.broadcasts));
+            self.plan_send_target(origin, request, &parsed, Some(attached.clone()), None, log)?
+        } else {
+            plan
+        };
         if let SendOrigin::Action { permit, .. } = origin
             && !permit.accepts_model(plan.desired_model())
         {
@@ -3562,6 +3567,7 @@ impl Service {
                 request.mode.as_deref().filter(|_| !target.new_thread),
                 crate::store::TurnAttachments {
                     queued_id: request.queued_id.as_deref(),
+                    sent_by: request.sent_by,
                     draft_key: request.draft_key.as_deref(),
                     images: images_json.as_deref(),
                     documents: documents_json.as_deref(),

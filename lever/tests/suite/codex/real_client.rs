@@ -414,9 +414,9 @@ fn real_codex_keeps_planning_over_a_restart_and_side_stays_within_it() {
         assert_eq!(events.last().unwrap()["event"], "done", "{events:?}");
         assert_eq!(resume(&mut drawer, side)["mode"], mode);
     };
-    side(1, "read-only");
+    side(1, "read-only+never");
     say(&mut person, "Go on");
-    side(2, "read-only");
+    side(2, "read-only+never");
     assert!(say(&mut person, "/plan off").contains("Planning off"));
     side(3, "unrestricted");
 }

@@ -263,50 +263,32 @@ impl Service {
     }
 
     pub(super) fn promote_side(&mut self, child: &str, parent: &str) -> RequestOutcome {
-        match self.recorded().side_link(child) {
-            Ok(Some(link)) if link.works_beside() && link.parent == parent => {}
-            Ok(Some(link)) if link.works_beside() => {
-                return refused("This thread changed or is already independent.");
-            }
-            Ok(_) => return self.make_independent(child, None, Some(parent)),
-            Err(err) => return storage(err),
-        }
-        if self.stopping_or_deleting(child, parent) {
-            return refused("Wait for Stop or deletion to finish before making this thread independent.");
-        }
-        match self.record().promote_side(child, parent) {
-            Ok(true) => RequestOutcome {
-                reply: Some(super::wire::ok_reply()),
-                subscribe: None,
-                broadcasts: vec![thread_updated(child, ThreadChange::default())],
-            },
-            Ok(false) => refused("Check the thread’s access and Stop status before making it independent."),
-            Err(err) => storage(err),
-        }
-    }
-
-    fn stopping_or_deleting(&self, child: &str, parent: &str) -> bool {
-        let record = self.recorded();
-        [child, parent]
-            .into_iter()
-            .any(|id| record.stop_pending(Some(id)) || record.being_deleted(id))
-            || record.working_turn_number(child).is_some() && record.stop_stands(child)
+        self.make_independent(child, None, Some(parent))
     }
 
     fn make_independent(&mut self, child: &str, task: Option<&str>, parent: Option<&str>) -> RequestOutcome {
         let record = self.recorded();
-        let (source, instance) = match record.read_only_thread(child) {
-            Ok(Some(review)) => review,
-            Ok(None) => return refused("Choose a child thread that is still attached."),
+        let read_only = match record.read_only_thread(child) {
+            Ok(review) => review,
             Err(err) => return storage(err),
         };
-        if source.task.as_deref() != task || parent.is_some_and(|id| id != source.thread) || source.independent {
+        let (source, held_task, instance) = match (read_only, record.side_parent(child)) {
+            (Some((source, instance)), _) if !source.independent => (source.thread, source.task, Some(instance)),
+            (None, Ok(Some(source))) => (source, None, None),
+            (None, Err(err)) => return storage(err),
+            _ => return refused("This thread changed or is already independent."),
+        };
+        if held_task.as_deref() != task || parent.is_some_and(|id| id != source) {
             return refused("This thread changed or is already independent.");
         }
-        if self.stopping_or_deleting(child, &source.thread) {
+        if [child, &source]
+            .into_iter()
+            .any(|id| record.stop_pending(Some(id)) || record.being_deleted(id))
+            || record.working_turn_number(child).is_some() && record.stop_stands(child)
+        {
             return refused("Wait for Stop or deletion to finish before making this thread independent.");
         }
-        if let Some(harness) = self.thread_harness(child) {
+        if let Some((instance, harness)) = instance.zip(self.thread_harness(child)) {
             let Some((id, session, false)) = self.review_slot(child) else {
                 return refused("The child’s harness changed. Check its access before making it independent.");
             };
@@ -325,7 +307,7 @@ impl Service {
         }
         let promoted = match task {
             Some(expected) => self.record().promote(child, expected),
-            None => self.record().promote_side(child, &source.thread).map(|changed| {
+            None => self.record().promote_side(child, &source).map(|changed| {
                 if changed {
                     vec![thread_updated(child, ThreadChange::default())]
                 } else {

@@ -1,5 +1,5 @@
 use super::*;
-use crowbar_protocol::lever::{AskSide, SideContext, SideSource};
+use crowbar_protocol::lever::{AskSide, QueuedState, SideContext, SideSource};
 use std::collections::HashSet;
 
 pub(super) fn open_side(store: &Store, turn: u64) {
@@ -279,6 +279,9 @@ fn a_side_saved_before_side_could_work_stays_read_only_until_the_person_changes_
              ALTER TABLE thread_sides DROP COLUMN chosen;
              ALTER TABLE thread_sides DROP COLUMN held;
              ALTER TABLE threads DROP COLUMN planning_session;
+             ALTER TABLE turns DROP COLUMN sent_by;
+             ALTER TABLE steers DROP COLUMN sent_by;
+             ALTER TABLE queued DROP COLUMN sent_by;
              UPDATE thread_sides SET access='read-only+never';
              UPDATE threads SET mode='read-only+never',harness_session_id='restricted',needs_handoff=0,handoff_kind=NULL
                  WHERE id='aside';
@@ -317,40 +320,69 @@ fn a_message_counts_as_sent_until_the_side_turn_that_sent_it_is_done() {
     store.finish_turn("parent", 1, &TurnState::Done, None, 12).unwrap();
     open_side(&store, 1);
     let prior = |turn| store.prior_side_message("aside", turn, "parent", "Wait.").unwrap();
+    let send = |turn: u64, queued_id| {
+        let attachments = TurnAttachments {
+            queued_id,
+            sent_by: queued_id.is_none().then(|| store.turn_id("aside", turn).unwrap().unwrap()),
+            ..TurnAttachments::default()
+        };
+        store
+            .begin_turn_with_attachments("parent", None, "Wait.", None, attachments, 20)
+            .unwrap()
+    };
     assert!(prior(1).is_none());
-    let sent = store.begin_turn("parent", None, "Wait.", None, None, 20).unwrap();
+    let sent = send(1, None);
     assert_eq!(prior(1).unwrap().turn, Some(sent));
     store
-        .finish_turn("aside", 1, &TurnState::Interrupted, None, 21)
+        .finish_turn("aside", 1, &TurnState::Interrupted, None, 20)
         .unwrap();
-    store.begin_turn("aside", None, "Go on", None, None, 22).unwrap();
+    store.begin_turn("aside", None, "Go on", None, None, 20).unwrap();
     assert_eq!(prior(2).unwrap().turn, Some(sent));
     store
-        .finish_turn("parent", sent, &TurnState::Failed, Some("No session"), 23)
+        .finish_turn("parent", sent, &TurnState::Failed, Some("No session"), 20)
         .unwrap();
     assert!(prior(2).is_none());
-    store.finish_turn("aside", 2, &TurnState::Done, None, 24).unwrap();
+    let queue = |turn: u64| {
+        store
+            .insert_queued(NewQueuedTurn {
+                thread_id: "parent",
+                catalog_folder: None,
+                turn_number: sent,
+                text: "Wait.",
+                from_surface: false,
+                from_person: false,
+                requires_caller: true,
+                sent_by: store.turn_id("aside", turn).unwrap(),
+                had_shares: false,
+                images: None,
+                documents: None,
+                delegate: None,
+                state: QueuedState::Queued,
+                now: 20,
+            })
+            .unwrap()
+    };
+    let queued = queue(2);
+    assert_eq!(prior(2).unwrap().queued, Some(queued.id.clone()));
+    store.finish_turn("aside", 2, &TurnState::Done, None, 20).unwrap();
     store
-        .begin_turn("aside", None, "Tell it again", None, None, 25)
+        .begin_turn("aside", None, "Tell it again", None, None, 20)
         .unwrap();
-    let queue = |text, state: &str, at: i64| {
+    assert!(prior(3).is_none());
+    let began = send(3, Some(&queued.id));
+    assert_eq!(prior(2).unwrap().turn, Some(began));
+    assert!(prior(3).is_none());
+    let again = queue(3);
+    for (state, counts) in [
+        (QueuedState::Uncertain, true),
+        (QueuedState::Dropped, false),
+        (QueuedState::Removed, false),
+    ] {
         store
             .conn
-            .execute(
-                "INSERT INTO queued(id,thread_id,turn_number,text,state,created_at) VALUES(?1,'parent',2,?2,?3,?4)",
-                params![format!("q-{at}"), text, state, at],
-            )
+            .execute("UPDATE queued SET state=?1 WHERE id=?2", params![state.as_str(), again.id])
             .unwrap();
-    };
-    queue("Wait.", "queued", 21);
-    assert!(prior(3).is_none());
-    for (state, counts) in [("dropped", false), ("removed", false), ("uncertain", true)] {
-        queue(
-            "Wait.",
-            state,
-            if counts { 40 } else { 30 + i64::from(state == "removed") },
-        );
-        assert_eq!(prior(3).is_some(), counts, "{state}");
+        assert_eq!(prior(3).is_some(), counts, "{}", state.as_str());
     }
 }
 

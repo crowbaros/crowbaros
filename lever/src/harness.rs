@@ -552,6 +552,7 @@ pub enum HarnessEvent {
     },
     PlanningChanged {
         thread_id: String,
+        session_id: String,
         on: bool,
     },
     AccessChanged {

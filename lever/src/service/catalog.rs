@@ -2167,24 +2167,17 @@ impl Service {
                     self.pending_move_wire(snap, &target_id, m.harness_name.as_deref(), m.model.as_deref(), mode)
                 })
             });
-            return RequestOutcome {
-                reply: Some(
-                    WireReply::ModeSet {
-                        thread: thread_id.to_string(),
-                        mode: mode.to_string(),
-                    }
-                    .into(),
-                ),
-                subscribe: None,
-                broadcasts: vec![thread_updated(
-                    thread_id,
-                    ThreadChange {
-                        mode: Some(mode.to_string()),
-                        pending_move: pending_wire.map(Some),
-                        ..ThreadChange::default()
-                    },
-                )],
-            };
+            let mut outcome = mode_set(thread_id, mode);
+            outcome.broadcasts = vec![thread_updated(
+                thread_id,
+                ThreadChange {
+                    mode: Some(mode.to_string()),
+                    pending_move: pending_wire.map(Some),
+                    ..ThreadChange::default()
+                },
+            )];
+            outcome.broadcasts.extend(self.hold_sides_of(thread_id));
+            return outcome;
         }
         let previous = meta.mode;
         self.flush_pending_session_reset(thread_id);

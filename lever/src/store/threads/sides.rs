@@ -114,11 +114,11 @@ impl Store {
             .map_err(failed)
     }
 
-    pub(crate) fn set_planning(&self, thread: &str, on: bool) -> Result<(), String> {
+    pub(crate) fn set_planning(&self, thread: &str, session: Option<&str>) -> Result<(), String> {
         self.conn
             .execute(
-                "UPDATE threads SET planning_session=CASE WHEN ?1 THEN harness_session_id END WHERE id=?2",
-                params![on, thread],
+                "UPDATE threads SET planning_session=?1 WHERE id=?2",
+                params![session, thread],
             )
             .map(|_| ())
             .map_err(|e| format!("could not record planning: {e}"))
@@ -127,13 +127,27 @@ impl Store {
     pub(crate) fn planning(&self, thread: &str) -> Result<bool, String> {
         self.conn
             .query_row(
-                "SELECT planning_session IS NOT NULL AND planning_session=harness_session_id FROM threads WHERE id=?1",
+                "SELECT planning_session IS NOT NULL
+                        AND planning_session=coalesce(nullif(harness_session_id,''),planning_session)
+                 FROM threads WHERE id=?1",
                 [thread],
-                |r| r.get::<_, Option<bool>>(0),
+                |r| r.get(0),
             )
             .optional()
-            .map(|planning| planning.flatten().unwrap_or_default())
+            .map(Option::unwrap_or_default)
             .map_err(|e| format!("could not read planning: {e}"))
+    }
+
+    pub(crate) fn last_turn_mode(&self, thread: &str) -> Result<Option<String>, String> {
+        self.conn
+            .query_row(
+                "SELECT mode FROM turns WHERE thread_id=?1 ORDER BY turn_number DESC LIMIT 1",
+                [thread],
+                |r| r.get(0),
+            )
+            .optional()
+            .map(Option::flatten)
+            .map_err(|e| format!("could not read the mode of the last turn: {e}"))
     }
 
     pub(crate) fn release_side(&self, child: &str, mode: &str, keep_session: bool, now: i64) -> Result<bool, String> {
@@ -180,20 +194,18 @@ impl Store {
     ) -> Result<Option<PriorMessage>, String> {
         self.conn
             .query_row(
-                "WITH since AS (
-                   SELECT id,created_at FROM turns WHERE thread_id=?1 AND turn_number<=?2
+                "WITH request AS (
+                   SELECT id FROM turns WHERE thread_id=?1 AND turn_number<=?2
                      AND turn_number>coalesce((SELECT max(turn_number) FROM turns
-                         WHERE thread_id=?1 AND turn_number<?2 AND state='done'),0)
-                   ORDER BY turn_number LIMIT 1)
-                 SELECT t.turn_number,NULL,t.state FROM turns t,since
-                  WHERE t.thread_id=?3 AND t.message=?4 AND t.id>since.id AND (t.state<>'failed' OR t.answer<>'')
+                         WHERE thread_id=?1 AND turn_number<?2 AND state='done'),0))
+                 SELECT turn_number,NULL,state FROM turns
+                  WHERE thread_id=?3 AND message=?4 AND sent_by IN request AND (state<>'failed' OR answer<>'')
                  UNION ALL
-                 SELECT s.turn_number,NULL,'steered' FROM steers s,since
-                  WHERE s.thread_id=?3 AND s.text=?4 AND s.created_at>=since.created_at
+                 SELECT turn_number,NULL,'steered' FROM steers
+                  WHERE thread_id=?3 AND text=?4 AND sent_by IN request
                  UNION ALL
-                 SELECT NULL,q.id,q.state FROM queued q,since
-                  WHERE q.thread_id=?3 AND q.text=?4 AND q.created_at>=since.created_at
-                    AND q.state NOT IN ('dropped','removed')
+                 SELECT NULL,id,state FROM queued
+                  WHERE thread_id=?3 AND text=?4 AND sent_by IN request AND state NOT IN ('dropped','removed')
                  LIMIT 1",
                 params![side, turn as i64, parent, text],
                 |r| {
@@ -206,6 +218,17 @@ impl Store {
             )
             .optional()
             .map_err(failed)
+    }
+
+    pub(crate) fn turn_id(&self, thread: &str, turn: u64) -> Result<Option<i64>, String> {
+        self.conn
+            .query_row(
+                "SELECT id FROM turns WHERE thread_id=?1 AND turn_number=?2",
+                params![thread, turn as i64],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| format!("could not find the turn: {e}"))
     }
 
     pub(crate) fn has_attached_side(&self, parent: &str) -> Result<bool, String> {

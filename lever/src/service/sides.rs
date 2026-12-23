@@ -6,13 +6,14 @@ use crate::handoff::{self, HandoffReason};
 use crate::harness::Harness;
 use crate::log::Log;
 use crate::store::{SideLink, ThreadMeta};
-use crowbar_protocol::lever::{AccessMode, ClientRequest, ErrorCode, Review, WriteScope, canonical_mode_name};
+use crowbar_protocol::lever::{AccessMode, ErrorCode, canonical_mode_name};
 
 pub(super) const CANNOT_DELEGATE: &str =
     "Side can’t give tasks, reviews or research to other threads or launch one. Ask for that in the parent thread.";
 
 const OVER_PARENT: &str =
     "Side can’t have more access than its parent. Change the parent’s access first or make this Side independent.";
+pub(super) const NOT_DELIVERED: &str = "The message to the parent wasn’t delivered because the parent or its access changed first. Ask again if it’s still needed.";
 const STAYS_WITH_PARENT: &str = "Side stays in its parent’s folder and harness. Make it independent to change them.";
 
 fn storage(err: String) -> RequestOutcome {
@@ -23,57 +24,17 @@ fn refused(message: &str) -> RequestOutcome {
     error_outcome(ErrorCode::Refused, message)
 }
 
-fn full_access(mode: &str) -> bool {
-    mode == "full-access"
-        || AccessMode::parse(mode)
-            .is_some_and(|mode| mode.writes == WriteScope::Unrestricted && mode.review == Review::Never)
-}
-
 pub(super) fn known(mode: &str) -> bool {
     canonical_mode_name(mode).is_some() || AccessMode::parse(mode).is_some()
 }
 
-fn asks_when_boxed(mut mode: AccessMode) -> AccessMode {
-    if mode.writes != WriteScope::Unrestricted && mode.review == Review::Never {
-        mode.review = Review::OnRequest;
-    }
-    mode
-}
-
-fn covered(mode: &str, ceiling: &str) -> bool {
-    match (AccessMode::parse(mode), AccessMode::parse(ceiling)) {
-        (Some(mode), Some(ceiling)) => asks_when_boxed(mode).within(asks_when_boxed(ceiling)),
-        _ => within(mode, ceiling) || full_access(ceiling) && known(mode),
-    }
-}
-
-fn capped(mode: &str, ceiling: &str) -> Option<String> {
-    if covered(mode, ceiling) {
+fn limited(mode: &str, ceiling: &str) -> Option<String> {
+    if within(mode, ceiling) {
         return Some(mode.to_owned());
     }
-    if AccessMode::parse(mode).is_some() == AccessMode::parse(ceiling).is_some() && covered(ceiling, mode) {
-        return Some(ceiling.to_owned());
-    }
     match (AccessMode::parse(mode), AccessMode::parse(ceiling)) {
-        (Some(mode), Some(ceiling)) => {
-            let writes = mode.writes.min(ceiling.writes);
-            let workspace = writes == WriteScope::Workspace;
-            let review = [Review::Untrusted, Review::OnRequest]
-                .into_iter()
-                .find(|review| [mode.review, ceiling.review].contains(review))
-                .unwrap_or(Review::Never);
-            Some(
-                AccessMode {
-                    writes,
-                    review,
-                    automatic: mode.automatic && ceiling.automatic,
-                    network: writes == WriteScope::Unrestricted || workspace && mode.network && ceiling.network,
-                    exclude_tmp: workspace && (mode.exclude_tmp || ceiling.exclude_tmp),
-                    exclude_tmpdir: workspace && (mode.exclude_tmpdir || ceiling.exclude_tmpdir),
-                }
-                .id(),
-            )
-        }
+        (Some(mode), Some(ceiling)) => Some(mode.limited_to(ceiling).id()),
+        (None, None) if within(ceiling, mode) => Some(ceiling.to_owned()),
         (None, None) if canonical_mode_name(mode).is_some() && canonical_mode_name(ceiling).is_some() => {
             Some("ask-first".into())
         }
@@ -81,42 +42,25 @@ fn capped(mode: &str, ceiling: &str) -> Option<String> {
     }
 }
 
+fn while_planning(mode: &str) -> String {
+    AccessMode::parse(mode).map_or_else(|| "plan".to_owned(), |mode| mode.while_planning().id())
+}
+
 impl Service {
     pub(super) fn may_delegate(&self, thread: &str) -> bool {
         matches!(self.recorded().side_parent(thread), Ok(None))
     }
 
-    pub(super) fn refuse_side_work(&self, thread: &str, request: &ClientRequest) -> Option<RequestOutcome> {
-        let starts_work = matches!(
-            request,
-            ClientRequest::LaunchThread(_)
-                | ClientRequest::Review(_)
-                | ClientRequest::Research(_)
-                | ClientRequest::Desktop(_)
-                | ClientRequest::Recheck { .. }
-                | ClientRequest::RecoverTasks(_)
-                | ClientRequest::ReviewTargets { .. }
-                | ClientRequest::ForkThread(_)
-                | ClientRequest::Send { thread: None, .. }
-                | ClientRequest::Send { delegate: Some(_), .. }
-        );
-        (starts_work && !self.may_delegate(thread)).then(|| error_outcome(ErrorCode::Unauthorized, CANNOT_DELEGATE))
-    }
-
     pub(super) fn access_now(&self, thread: &str, meta: &ThreadMeta) -> String {
-        let planning = || {
-            self.thread_harness(thread)
-                .and_then(Harness::planning)
-                .unwrap_or_else(|| self.recorded().planning(thread).unwrap_or(true))
-        };
-        let ceiling = if AccessMode::parse(&meta.mode).is_some() {
-            "read-only"
+        let planning = self
+            .thread_harness(thread)
+            .and_then(Harness::planning)
+            .unwrap_or_else(|| self.recorded().planning(thread).unwrap_or(true));
+        if planning && known(&meta.mode) {
+            while_planning(&meta.mode)
         } else {
-            "plan"
-        };
-        capped(&meta.mode, ceiling)
-            .filter(|_| planning())
-            .unwrap_or_else(|| meta.mode.clone())
+            meta.mode.clone()
+        }
     }
 
     fn side_ceiling(&self, side: &ThreadMeta, parent: &str) -> Result<String, RequestOutcome> {
@@ -167,7 +111,7 @@ impl Service {
             let reason = outcome.reply.as_ref().and_then(|reply| reply.refusal_message());
             (ErrorCode::Refused, reason.unwrap_or(OVER_PARENT).to_owned())
         })?;
-        if covered(mode, &ceiling) {
+        if within(mode, &ceiling) {
             Ok(())
         } else {
             Err((ErrorCode::InvalidMode, OVER_PARENT.into()))
@@ -198,16 +142,16 @@ impl Service {
         };
         let ceiling = self.side_ceiling(meta, &link.parent)?;
         if let Some(mode) = requested {
-            if !covered(mode, &ceiling) {
+            if !within(mode, &ceiling) {
                 return Err(error_outcome(ErrorCode::InvalidMode, OVER_PARENT));
             }
             return self.record().forget_side_choice(thread).map_err(storage);
         }
         let chosen = link.chosen.unwrap_or_else(|| meta.mode.clone());
-        if !known(&chosen) || self.thread_busy(thread) && covered(&meta.mode, &ceiling) {
+        if !known(&chosen) || self.thread_busy(thread) && within(&meta.mode, &ceiling) {
             return Ok(());
         }
-        let Some(mode) = capped(&chosen, &ceiling) else {
+        let Some(mode) = limited(&chosen, &ceiling) else {
             return Err(refused(
                 "Lever can’t compare this Side’s access with its parent’s now. Choose the parent’s access again or make this Side independent.",
             ));
@@ -249,7 +193,7 @@ impl Service {
             return false;
         }
         let ceiling = self.access_now(parent, &meta);
-        own.cwd != meta.cwd || modes.iter().any(|mode| known(mode) && !covered(mode, &ceiling))
+        own.cwd != meta.cwd || modes.iter().any(|mode| !within(mode, &ceiling))
     }
 
     pub(super) fn side_guide(&self, side: &str) -> Option<String> {
@@ -305,7 +249,8 @@ impl Service {
 
 #[cfg(test)]
 mod tests {
-    use super::{capped, covered, full_access};
+    use super::super::thread_access::within;
+    use super::{known, limited, while_planning};
     use crowbar_protocol::lever::{AccessMode, CHOOSE_ACCESS, CONFIGURED_ACCESS, Review, WriteScope};
 
     fn modes() -> Vec<String> {
@@ -333,34 +278,24 @@ mod tests {
     }
 
     #[test]
-    fn a_capped_mode_never_exceeds_the_side_or_its_parent() {
+    fn side_never_gets_access_outside_its_parents_even_while_the_parent_plans() {
         let modes = modes();
-        for ceiling in &modes {
-            assert!(covered(ceiling, ceiling), "{ceiling}");
-            for mode in &modes {
-                let same_kind = AccessMode::parse(mode).is_some() == AccessMode::parse(ceiling).is_some();
-                match capped(mode, ceiling) {
-                    Some(held) => {
-                        assert!(
-                            covered(&held, mode) && covered(&held, ceiling),
-                            "{mode} {ceiling} {held}"
-                        );
-                        assert_eq!(held == *mode, covered(mode, ceiling), "{mode} {ceiling} {held}");
+        for parent in &modes {
+            assert!(within(&while_planning(parent), parent), "{parent}");
+            for ceiling in [parent.clone(), while_planning(parent)] {
+                for mode in &modes {
+                    let same_kind = AccessMode::parse(mode).is_some() == AccessMode::parse(&ceiling).is_some();
+                    let held = limited(mode, &ceiling);
+                    assert_eq!(held.is_some(), same_kind, "{mode} {ceiling}");
+                    assert_eq!(held.as_ref() == Some(mode), within(mode, &ceiling), "{mode} {ceiling}");
+                    if let Some(held) = held {
+                        assert!(known(&held) && within(&held, &ceiling), "{mode} {ceiling} {held}");
                     }
-                    None => assert!(!same_kind, "{mode} {ceiling}"),
                 }
-                if covered(mode, ceiling)
-                    && let (Some(next), Some(prior)) = (AccessMode::parse(mode), AccessMode::parse(ceiling))
-                {
-                    assert!(next.writes <= prior.writes && (prior.network || !next.network));
-                    assert!(prior.review != Review::Untrusted || next.review == Review::Untrusted);
-                    assert!(next.writes != WriteScope::Unrestricted || full_access(ceiling) || !full_access(mode));
+                for unknown in [CHOOSE_ACCESS, CONFIGURED_ACCESS, "unknown"] {
+                    assert!(!within(unknown, &ceiling) && !within(&ceiling, unknown), "{unknown} {ceiling}");
+                    assert!(limited(unknown, &ceiling).is_none() && limited(&ceiling, unknown).is_none());
                 }
-            }
-            for unknown in [CHOOSE_ACCESS, CONFIGURED_ACCESS, "unknown"] {
-                assert!(!covered(unknown, ceiling), "{unknown} {ceiling}");
-                assert!(!covered(ceiling, unknown), "{ceiling} {unknown}");
-                assert!(capped(unknown, ceiling).is_none() && capped(ceiling, unknown).is_none());
             }
         }
     }

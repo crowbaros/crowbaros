@@ -953,16 +953,12 @@ impl TurnTracker {
     pub(super) fn release_caller_queue(
         &mut self,
         owner: &str,
-        turn: u64,
-        stopped: bool,
+        ends: impl Fn(&super::thread_access::ThreadPermit) -> bool,
     ) -> HashMap<String, HashSet<String>> {
         let mut released = HashMap::<String, HashSet<String>>::new();
         for (id, mut delivery) in self.queued_deliveries.extract_if(|_, delivery| {
             let permit = &delivery.permit;
-            permit.owner == owner
-                && permit.caller.turn == turn
-                && matches!(permit.caller.proof, super::decode::MainProof::Queued(_))
-                && (stopped || !permit.to_parent())
+            permit.owner == owner && permit.caller.queued() && ends(permit)
         }) {
             if let Some(check) = delivery.check.take_allowances() {
                 self.retired_allowances.push(check);
@@ -1650,6 +1646,10 @@ impl Service {
             .and_then(|harness| harness.session_current_mode(harness.session_for_thread(thread_id)?));
         active
             .map(|active| active.mode.clone())
+            .or_else(|| {
+                self.has_work_to_stop(thread_id)
+                    .then(|| self.recorded().last_turn_mode(thread_id).unwrap_or_default())
+            })
             .into_iter()
             .chain(live.map(str::to_owned))
             .collect()

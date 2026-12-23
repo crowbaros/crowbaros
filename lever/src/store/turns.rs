@@ -48,6 +48,7 @@ pub(crate) struct InterruptedThreadWork {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct TurnAttachments<'a> {
     pub queued_id: Option<&'a str>,
+    pub sent_by: Option<i64>,
     pub draft_key: Option<&'a str>,
     pub images: Option<&'a str>,
     pub documents: Option<&'a str>,
@@ -79,6 +80,7 @@ pub(crate) struct NewQueuedTurn<'a> {
     pub(crate) from_surface: bool,
     pub(crate) from_person: bool,
     pub(crate) requires_caller: bool,
+    pub(crate) sent_by: Option<i64>,
     pub(crate) had_shares: bool,
     pub(crate) images: Option<&'a str>,
     pub(crate) documents: Option<&'a str>,
@@ -206,6 +208,15 @@ impl Store {
             self.choose_turn_mode(thread_id, mode)?;
         }
         let turn = self.create_turn(thread_id, message, None, None, now)?;
+        if attachments.sent_by.is_some() || attachments.queued_id.is_some() {
+            self.conn
+                .execute(
+                    "UPDATE turns SET sent_by=coalesce(?1,(SELECT sent_by FROM queued WHERE id=?2))
+                     WHERE thread_id=?3 AND turn_number=?4",
+                    params![attachments.sent_by, attachments.queued_id, thread_id, turn as i64],
+                )
+                .map_err(|e| format!("could not save who sent the message: {e}"))?;
+        }
         if let Some(key) = attachments.draft_key {
             self.conn
                 .execute(
@@ -517,7 +528,14 @@ impl Store {
     /// the steer and its attachments.
     pub(crate) fn accept_queued_steer(&self, queued_id: &str, steer: NewSteer<'_>) -> Result<u64, String> {
         self.all_or_none("record accepted steer", || {
+            let thread_id = steer.thread_id;
             let seq = self.insert_steer(steer)?;
+            self.conn
+                .execute(
+                    "UPDATE steers SET sent_by=(SELECT sent_by FROM queued WHERE id=?1) WHERE thread_id=?2 AND seq=?3",
+                    params![queued_id, thread_id, seq as i64],
+                )
+                .map_err(|e| format!("could not save who sent the message: {e}"))?;
             self.delete_queued(queued_id, None)?;
             Ok(seq)
         })
@@ -1308,6 +1326,7 @@ impl Store {
             from_surface,
             from_person,
             requires_caller,
+            sent_by,
             had_shares,
             images,
             documents,
@@ -1320,8 +1339,8 @@ impl Store {
         self.all_or_none("queue the message", || {
             self.conn
                 .execute(
-                    "INSERT INTO queued (id, thread_id, turn_number, text, context, from_surface, had_shares, images, documents, delegate, state, created_at, from_person, requires_caller) \
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                    "INSERT INTO queued (id, thread_id, turn_number, text, context, from_surface, had_shares, images, documents, delegate, state, created_at, from_person, requires_caller, sent_by) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
                     params![
                         id,
                         thread_id,
@@ -1336,7 +1355,8 @@ impl Store {
                         state.as_str(),
                         now,
                         from_person,
-                        requires_caller
+                        requires_caller,
+                        sent_by
                     ],
                 )
                 .map_err(|e| format!("could not queue the message: {e}"))?;

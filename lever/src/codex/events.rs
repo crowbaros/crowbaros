@@ -320,9 +320,8 @@ impl Codex {
                 }
             }
             Pending::Settings(_, change) => {
-                let before = self.protocol.extras.planning();
                 let text = self.protocol.extras.applied(change);
-                self.protocol.note_planning(before);
+                self.protocol.note_planning();
                 self.finish_control(text);
             }
             Pending::Open => {
@@ -946,9 +945,8 @@ impl Codex {
             return;
         }
         let thread = (!p.thread.is_empty()).then_some(p.thread.as_str());
-        let before = p.extras.planning();
         p.events.extend(p.extras.observe(method, result, thread));
-        p.note_planning(before);
+        p.note_planning();
     }
 
     fn extras(&mut self) {

@@ -318,6 +318,8 @@ for line in sys.stdin:
                     time.sleep(.01)
         result = {"config": {"sandbox_mode": "danger-full-access" if full else "read-only",
                              "approval_policy": "never" if full else "on-request"}}
+        if (home / "never-asks").exists():
+            result["config"].update({"sandbox_mode": "workspace-write", "approval_policy": "never"})
         if review:
             result["config"].update({"agents": {"enabled": False},
                 "features": {a[9:-6]:False for a in sys.argv if a.startswith("features.") and a.endswith("=false")},
@@ -544,7 +546,9 @@ for line in sys.stdin:
                   "activePermissionProfile": None, "model": "fixture", "reasoningEffort": "high",
                   "approvalPolicy": params["approvalPolicy"], "approvalsReviewer": "user",
                   "sandbox": sandbox}
-        if method == "thread/resume" and planning.exists():
+        if method != "thread/resume" and (home / "opens-planning").exists():
+            planning.write_text("plan")
+        if planning.exists() and (method == "thread/resume" or (home / "opens-planning").exists()):
             result["collaborationMode"] = {"mode": planning.read_text()}
         if method == "thread/fork":
             assert forks and not params["attachToSource"] and params["deferGoalContinuation"]

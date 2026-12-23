@@ -154,6 +154,39 @@ impl AccessMode {
                 || ((!prior.exclude_tmp || self.exclude_tmp) && (!prior.exclude_tmpdir || self.exclude_tmpdir)))
             && review_ok
     }
+
+    /// The access left for this mode under `ceiling`. The result is always
+    /// within `ceiling`. A mode already within it stays as it is. Where the two
+    /// ask in ways that can't be compared, the ceiling's way applies.
+    pub fn limited_to(self, ceiling: Self) -> Self {
+        if self.within(ceiling) {
+            return self;
+        }
+        let writes = self.writes.min(ceiling.writes);
+        let workspace = writes == WriteScope::Workspace;
+        let keeps_review = ceiling.writes == WriteScope::Unrestricted && ceiling.review == Review::Never
+            || self.review == Review::Untrusted && ceiling.review == Review::OnRequest;
+        Self {
+            writes,
+            review: if keeps_review { self.review } else { ceiling.review },
+            automatic: self.automatic && ceiling.automatic,
+            network: self.network && ceiling.network && writes != WriteScope::ReadOnly,
+            exclude_tmp: workspace && (self.exclude_tmp || ceiling.exclude_tmp),
+            exclude_tmpdir: workspace && (self.exclude_tmpdir || ceiling.exclude_tmpdir),
+        }
+    }
+
+    /// The access left while the harness only plans in this mode. It asks for
+    /// no more than the mode itself.
+    pub fn while_planning(self) -> Self {
+        Self {
+            writes: WriteScope::ReadOnly,
+            network: false,
+            exclude_tmp: false,
+            exclude_tmpdir: false,
+            ..self
+        }
+    }
 }
 
 pub fn access_label(id: &str) -> Option<&'static str> {
@@ -508,6 +541,33 @@ mod proofs {
                 _ => {}
             }
         }
+    }
+
+    /// Contract: `limited_to` gives canonical access within the ceiling, equal to
+    /// the mode exactly when the mode already fits, and never wider than the mode
+    /// in write scope, network access or automatic review. `while_planning` gives
+    /// canonical read-only access within its mode.
+    /// Domain: All 60^2 canonical `AccessMode` pairs.
+    /// Assumptions / bounds: None; full domain.
+    #[kani::proof]
+    fn limited_and_planning_access_stay_within_their_ceiling() {
+        let mode = any_canonical_mode();
+        let ceiling = any_canonical_mode();
+        for (held, ceiling) in [
+            (mode.limited_to(ceiling), ceiling),
+            (mode.limited_to(ceiling.while_planning()), ceiling.while_planning()),
+        ] {
+            assert!(held.within(ceiling));
+            assert_eq!(held == mode, mode.within(ceiling));
+            assert!(held.writes <= mode.writes);
+            assert!(mode.network || !held.network);
+            assert!(mode.automatic || !held.automatic);
+            assert!(held.writes != WriteScope::ReadOnly || !held.network);
+            assert!(held.writes != WriteScope::Unrestricted || held.network);
+            assert!(held.writes == WriteScope::Workspace || !held.exclude_tmp && !held.exclude_tmpdir);
+        }
+        assert_eq!(ceiling.while_planning().writes, WriteScope::ReadOnly);
+        assert!(ceiling.while_planning().within(ceiling));
     }
 
     /// Contract: Every single-step canonical tightening strictly fits within `prior`

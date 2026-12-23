@@ -2,7 +2,7 @@ use super::super::RequestSender;
 use super::super::decode::{MainCaller, MainProof};
 use super::super::turns::TurnDispatch;
 use super::{ErrorCode, HarnessKey, McpCall, RequestOutcome, Service, error_outcome};
-use crowbar_protocol::lever::{AccessMode, TurnState, WriteScope};
+use crowbar_protocol::lever::{AccessMode, WriteScope};
 
 pub(super) const STALE: &str = "This action requires the live main session and its current access.";
 
@@ -77,9 +77,7 @@ impl MainCaller {
         if !self.queued() {
             return !link.independent && self.verified_mode(service, side).is_some();
         }
-        !record.being_deleted(side)
-            && !record.stop_stands(side)
-            && matches!(record.turn_state(side, self.turn), Ok(Some(state)) if state != TurnState::Stopped)
+        !record.being_deleted(side) && matches!(record.turn_state(side, self.turn), Ok(Some(_)))
     }
 
     pub(in super::super) fn action_mode(&self, service: &Service, thread: &str) -> Option<String> {

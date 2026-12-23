@@ -62,11 +62,15 @@ impl Service {
                 }
                 Effects::default()
             }
-            HarnessEvent::PlanningChanged { thread_id, on } => {
+            HarnessEvent::PlanningChanged {
+                thread_id,
+                session_id,
+                on,
+            } => {
                 if key.thread_id() != Some(thread_id.as_str()) {
                     return Effects::default();
                 }
-                if let Err(err) = self.record().set_planning(&thread_id, on) {
+                if let Err(err) = self.record().set_planning(&thread_id, on.then_some(session_id.as_str())) {
                     store_failed(log, &err);
                 }
                 Effects {

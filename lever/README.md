@@ -2907,7 +2907,9 @@ receives the question.
 With the first prompt Lever says what Side is, which thread is its parent
 and what it can’t do. Lever enforces those limits.
 
-- **Access.** An attached Side never has more access than its parent. Lever
+- **Access.** An attached Side never has more access than its parent and
+  can never ask for what its parent can’t. While a parent whose mode makes
+  no requests is planning, Side is read-only and makes none either. Lever
   compares the two at each turn, when the person picks a mode and whenever
   either session reports a change. A wider mode is refused. If the parent
   tightens, switches to Plan or its session reports less access, a Side
@@ -2915,8 +2917,9 @@ and what it can’t do. Lever enforces those limits.
   idle Side session that is still open with more access. The next turn
   starts with the parent’s access. Side keeps the mode it had and goes
   back to it once the parent allows it, unless the person picks a mode in
-  Side or makes it independent first. Lever saves whether a Codex parent is
-  planning, so the limit holds after a restart. Side stays in the parent’s
+  Side or makes it independent first. Lever saves which Codex session
+  reported planning. After a restart the limit holds until that session
+  says otherwise or a new one takes its place. Side stays in the parent’s
   folder and harness. If the parent is archived or gone, make Side
   independent to continue.
 - **Other threads.** Side can [read](#who-can-read-a-thread) and
@@ -2928,12 +2931,14 @@ and what it can’t do. Lever enforces those limits.
   the same requests from a terminal in the thread. The person asks for that
   work in the parent. A native helper of the harness still runs inside
   Side’s own session and access.
-- **Its own grants.** Shares, attachments and root allowances stay with the
-  parent. Side asks for what it needs.
+- **Its own grants.** Side doesn’t inherit the parent’s Shares, attachments
+  or root allowances. It asks for its own.
 - **The same folder.** Lever locks nothing. Its [comparison](#read-changes)
   can't tell who wrote a file, so when a Side turn and a parent turn
   overlapped, `changes` on the Side turn counts the files in both
-  comparisons as `with_parent`.
+  comparisons as `with_parent`. Until the parent turn has ended there is
+  nothing to compare, so the count is missing and arrives with a later
+  `changes` event.
 
 A harness that [can’t prove which session calls](#reviews-through-the-crowbar-bridge)
 can’t send a message. Its first prompt tells Side to say so.
@@ -3829,9 +3834,11 @@ Side, so the parent can tell it from the person's own.
   instead of Lever refusing it. The Request says when the parent may have
   such an allowance.
 - A queued message stays when the Side turn ends, and when Side is made
-  independent or archived. It is dropped if the person stops Side or the
-  parent, or Lever restarts. The `note` says so. If Lever can't deliver it
-  for another reason, such as a changed parent, it leaves a note in Side.
+  independent or archived. Stop in Side drops every message it still has
+  queued, whichever turn sent it. Stop on the parent or a restart drops them
+  too. The `note` says so. If the parent gets less access than Side had when
+  it wrote the message, or changes in another way, Lever drops it and leaves
+  a note in Side.
 - The same text isn't sent twice while the person's request in Side is
   unfinished, even after a lost reply or a restart. `delivered` is then
   `already`, with the `turn` or `queued_id` of the first one and its `state`.

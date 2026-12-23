@@ -125,6 +125,7 @@ struct Protocol {
     events: Vec<Event>,
     models: Vec<Model>,
     extras: Extras,
+    noted_planning: Option<(String, bool)>,
     thread: String,
     cwd: String,
     session: Option<String>,
@@ -373,12 +374,17 @@ impl Protocol {
         );
     }
 
-    fn note_planning(&mut self, before: Option<bool>) {
-        if let Some(on) = self.extras.planning().filter(|_| self.extras.planning() != before) {
+    fn note_planning(&mut self) {
+        let planning = self.session.clone().zip(self.extras.planning());
+        if planning != self.noted_planning
+            && let Some((session_id, on)) = planning.clone()
+        {
             self.events.push(Event::PlanningChanged {
                 thread_id: self.thread.clone(),
+                session_id,
                 on,
             });
+            self.noted_planning = planning;
         }
     }
 

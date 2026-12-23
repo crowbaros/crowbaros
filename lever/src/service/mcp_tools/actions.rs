@@ -14,7 +14,7 @@ use super::{
     Broadcast, ErrorCode, Log, McpCall, PeerReply, RequestOutcome, Service, WireReply, error_outcome, mcp_result,
 };
 use crate::mcp::{Delivery, SEND_APPROVAL_TITLE, STOP_APPROVAL_TITLE, ThreadAction, unsafe_launch_character};
-use crate::project::{FolderFingerprint, SavedFolder};
+use crate::project::SavedFolder;
 use crate::store::{NewRequest, ThreadMeta};
 use crowbar_protocol::lever::{AccessMode, TurnState, thread_link};
 use serde_json::json;
@@ -134,6 +134,10 @@ impl Target {
             stopped: service.machine_turns_stopped(id),
             children,
         })
+    }
+
+    fn unchanged(&self, service: &Service, permit: &ThreadPermit) -> bool {
+        Self::read(service, &permit.target, permit.to_parent()).as_ref() == Some(self)
     }
 }
 
@@ -258,6 +262,10 @@ impl Action {
             request.model.clone_from(&args.model);
             request.mode = (args.mode.is_some() || current != id).then(|| target_mode.to_owned());
             request.effort = args.effort;
+            request.sent_by = service
+                .recorded()
+                .turn_id(owner, caller.turn)
+                .map_err(|err| error_outcome(ErrorCode::StorageError, &err))?;
             Some(request)
         } else {
             None
@@ -498,7 +506,7 @@ impl Action {
         {
             if folders.is_none() {
                 if !self.permit.base_current(service)
-                    || Target::read(service, thread, self.permit.to_parent()).as_ref() != Some(&self.target)
+                    || !self.target.unchanged(service, &self.permit)
                     || Instant::now() >= *expires
                 {
                     return Poll::Ready(Err(stale()));
@@ -521,7 +529,7 @@ impl Action {
             }
             let Some(result) = folders.as_ref().and_then(|check| check.get()) else {
                 if !self.permit.base_current(service)
-                    || Target::read(service, thread, self.permit.to_parent()).as_ref() != Some(&self.target)
+                    || !self.target.unchanged(service, &self.permit)
                     || Instant::now() >= *expires
                 {
                     return Poll::Ready(Err(stale()));
@@ -543,7 +551,7 @@ impl Action {
                 return Poll::Ready(Err(unavailable()));
             }
             if !self.permit.base_current(service)
-                || Target::read(service, thread, self.permit.to_parent()).as_ref() != Some(&self.target)
+                || !self.target.unchanged(service, &self.permit)
             {
                 return Poll::Ready(Err(stale()));
             }
@@ -556,7 +564,7 @@ impl Action {
         if Instant::now() >= self.deadline {
             if self.waiting_for_instances(service)
                 && self.permit.base_current(service)
-                && Target::read(service, thread, self.permit.to_parent()).as_ref() == Some(&self.target)
+                && self.target.unchanged(service, &self.permit)
             {
                 let expires = Instant::now() + Duration::from_secs(5);
                 match service.check_scope(&self.permit.scope, &self.permit.owner, thread) {
@@ -649,8 +657,7 @@ impl Action {
                         return Poll::Ready(Err(unavailable()));
                     }
                     if !self.permit.base_current(service)
-                        || Target::read(service, &self.permit.target, self.permit.to_parent()).as_ref()
-                            != Some(&self.target)
+                        || !self.target.unchanged(service, &self.permit)
                     {
                         return Poll::Ready(Err(stale()));
                     }
@@ -659,7 +666,7 @@ impl Action {
             }
         } else {
             if !self.permit.base_current(service)
-                || Target::read(service, &self.permit.target, self.permit.to_parent()).as_ref() != Some(&self.target)
+                || !self.target.unchanged(service, &self.permit)
             {
                 return Poll::Ready(Err(stale()));
             }
@@ -673,11 +680,10 @@ impl Action {
             }
         }
         let thread = &self.permit.target;
-        if Target::read(service, thread, self.permit.to_parent()).as_ref() != Some(&self.target) {
+        if !self.target.unchanged(service, &self.permit) {
             return Poll::Ready(Err(stale()));
         }
         let verified = self.permit.verified.as_ref().ok_or_else(unavailable)?;
-        let folder = FolderFingerprint::checked(&verified.destination);
         if self
             .target
             .launch_folder

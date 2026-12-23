@@ -281,11 +281,6 @@ impl Service {
         log: &mut Log,
     ) -> wire::RequestOutcome {
         let from_thread = self.request_from_thread();
-        if let Some(RequestSender::Thread(owner)) = self.peers.request_sender()
-            && let Some(refusal) = self.refuse_side_work(owner, &request)
-        {
-            return refusal;
-        }
         if matches!(
             request,
             ClientRequest::AskSide(_) | ClientRequest::SideParent { .. } | ClientRequest::PromoteSide { .. }

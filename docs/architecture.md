@@ -2313,9 +2313,10 @@ today from the deliveries that establish these guarantees.
   either changes, and compares the mode of the live session, not only the
   saved one. Work that would exceed the cap stops, whether a turn or a
   subagent. The Side's own mode is saved for when the parent allows it
-  again. The module also refuses every request that would start other
-  Agent work, from the bridge or a terminal in the thread. A message to the parent takes the ordinary
-  thread message path and names the Side. Record whether the session got
+  again. Its bridge refuses every tool that would start other Agent work,
+  and a terminal in the thread is refused as in any thread. A message to
+  the parent takes the ordinary thread message path, names the Side and
+  records the Side turn that sent it. Record whether the session got
   verified native history or a text handoff, then discard the temporary
   text. Keep Side out of task groups and returns. The recursive Stop query
   and its live fallback follow attached links. Promotion preserves the
