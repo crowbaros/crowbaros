@@ -1750,6 +1750,7 @@ impl Service {
             self.record()
                 .settle_thread_compactions(tid, &CompactionState::Cancelled, log),
         );
+        self.settle_captures(tid, None);
         broadcasts
     }
 

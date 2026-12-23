@@ -310,21 +310,45 @@ impl ShareLedger {
         if let Some(image) = extra_payload {
             self.pictures.shown(thread_id, image);
         }
-        self.await_act(thread_id, kind, audit, payload_text, extra_payload, None);
+        self.await_act(thread_id, kind, audit, payload_text, extra_payload, None, false);
+    }
+
+    /// As [`Self::shown`], for the window an input tool captured. `own` says
+    /// that the thread opened it, and then it is no share.
+    pub(super) fn shown_by_input(
+        &mut self,
+        thread_id: &str,
+        own: bool,
+        audit: ShareAudit,
+        text: &str,
+        image: Option<&str>,
+    ) {
+        if let Some(image) = image.filter(|_| !own) {
+            self.pictures.shown(thread_id, image);
+        }
+        self.await_act(thread_id, SHARE_KIND_WINDOW, audit, Some(text), image, None, true);
     }
 
     /// As [`Self::shown`], for a picture of a window the thread opened,
-    /// which is no share. `capture` is the picture when it waits for the
-    /// act the harness reports.
+    /// which is no share. `capture` is the picture, which waits for the act the
+    /// harness reports.
     pub(super) fn own_window_shown(
         &mut self,
         thread_id: &str,
         audit: ShareAudit,
         text: &str,
         image: &str,
-        capture: Option<CaptureId>,
+        capture: CaptureId,
     ) {
-        self.await_act(thread_id, SHARE_KIND_WINDOW, audit, Some(text), Some(image), capture);
+        self.await_act(
+            thread_id,
+            SHARE_KIND_WINDOW,
+            audit,
+            Some(text),
+            Some(image),
+            Some(capture),
+            false,
+        );
     }
 
     fn await_act(
@@ -335,6 +359,7 @@ impl ShareLedger {
         payload_text: Option<&str>,
         extra_payload: Option<&str>,
         capture: Option<CaptureId>,
+        of_input: bool,
     ) {
         let fingerprint = payload_text
             .map(str::trim)
@@ -372,6 +397,7 @@ impl ShareLedger {
             image_digest,
             image_prefix,
             capture,
+            of_input,
         });
     }
 
@@ -400,19 +426,12 @@ impl ShareLedger {
             .is_some_and(|state| state.capture == ActCapture::Shown)
     }
 
-    /// Whether an act's own output tells of a share with no picture to show.
-    pub(super) fn said_no_capture(&self, call: &(String, String, String)) -> bool {
-        self.share_act_calls
-            .get(call)
-            .is_some_and(|state| state.capture == ActCapture::SaidNone)
-    }
-
-    /// Whether an act of `turn` that captured a window, or may have, shows no
-    /// picture, and then whether another capture is known to be its own.
-    pub(super) fn act_without_capture(&self, call: &(String, String, String), turn: u64) -> Option<bool> {
-        let state = self.share_act_calls.get(call)?;
-        (state.turn == turn && state.kind == SHARE_KIND_WINDOW && state.capture != ActCapture::Shown)
-            .then_some(state.capture != ActCapture::Unknown)
+    /// Whether an act of `turn` captured a window, or may have, and nothing is
+    /// known of which capture is its own.
+    pub(super) fn may_have_captured(&self, call: &(String, String, String), turn: u64) -> bool {
+        self.share_act_calls.get(call).is_some_and(|state| {
+            state.turn == turn && state.kind == SHARE_KIND_WINDOW && state.capture == ActCapture::Unknown
+        })
     }
 
     pub(super) fn has_pending_share_audit(&self, thread_id: &str) -> bool {
@@ -614,7 +633,9 @@ impl ShareLedger {
 
     pub(super) fn take_share_audit(&mut self, thread_id: &str, kind: &str) -> Option<TakenAudit> {
         let key = (thread_id.to_string(), kind.to_string());
-        let pending = self.share_audits.get_mut(&key)?.pop_front()?;
+        let queue = self.share_audits.get_mut(&key)?;
+        let at = queue.iter().position(|pending| !pending.of_input)?;
+        let pending = queue.remove(at)?;
         if self.share_audits.get(&key).is_some_and(VecDeque::is_empty) {
             self.share_audits.remove(&key);
         }
@@ -871,11 +892,9 @@ impl ShareLedger {
             if let Some(taken) = &audit
                 && let Some(state) = self.share_act_calls.get_mut(&call_key)
             {
-                state.capture = match taken.capture {
-                    Some(id) => ActCapture::Held { id, named: taken.named },
-                    None if taken.named => ActCapture::SaidNone,
-                    None => ActCapture::NoPicture,
-                };
+                state.capture = taken
+                    .capture
+                    .map_or(ActCapture::NoPicture, |id| ActCapture::Held { id, named: taken.named });
             }
             let detail = audit.and_then(|taken| serde_json::to_string(&taken.audit).ok());
             (detail, true)
@@ -1074,7 +1093,8 @@ mod tests {
         let mut ledger = ShareLedger::default();
         let texts = ["Captured the first window.", "Captured the second window."];
         for (id, text) in (1..).zip(texts) {
-            ledger.own_window_shown("thread", audit(text), text, "cG5n", Some(CaptureId(id)));
+            ledger.shown_by_input("thread", true, audit("0x2"), "Clicked. Captured it.", Some("cG5m"));
+            ledger.own_window_shown("thread", audit(text), text, "cG5n", CaptureId(id));
         }
         ledger.shown(
             "thread",
@@ -1091,11 +1111,11 @@ mod tests {
         reported(&mut ledger, "first", 1, &ActState::Done, None);
         reported(&mut ledger, "share", 1, &ActState::Done, None);
         reported(&mut ledger, "none", 1, &ActState::Done, None);
-        assert_eq!(ledger.act_without_capture(&key("first"), 1), Some(true));
-        assert_eq!(ledger.act_without_capture(&key("share"), 1), Some(true));
-        assert_eq!(ledger.act_without_capture(&key("none"), 1), Some(false));
-        assert_eq!(ledger.act_without_capture(&key("none"), 2), None);
-        assert_eq!(ledger.act_without_capture(&key("unknown"), 1), None);
+        assert!(!ledger.may_have_captured(&key("first"), 1));
+        assert!(!ledger.may_have_captured(&key("share"), 1));
+        assert!(ledger.may_have_captured(&key("none"), 1));
+        assert!(!ledger.may_have_captured(&key("none"), 2));
+        assert!(!ledger.may_have_captured(&key("unknown"), 1));
         for (call, taken) in [
             ("second", Some((CaptureId(2), true))),
             ("first", Some((CaptureId(1), false))),
@@ -1105,7 +1125,7 @@ mod tests {
             assert_eq!(ledger.take_capture_of_act(&key(call)), taken, "{call}");
             assert_eq!(ledger.take_capture_of_act(&key(call)), None, "{call}");
             ledger.act_shows_capture(&key(call));
-            assert_eq!(ledger.act_without_capture(&key(call), 1), None, "{call}");
+            assert!(!ledger.may_have_captured(&key(call), 1), "{call}");
         }
     }
 

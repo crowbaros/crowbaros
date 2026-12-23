@@ -21,8 +21,6 @@ pub(super) enum ActCapture {
     Unknown,
     /// The act's share has no picture to show.
     NoPicture,
-    /// The act's own output tells of a share with no picture to show.
-    SaidNone,
     Held {
         id: CaptureId,
         named: bool,
@@ -71,6 +69,9 @@ pub(super) struct PendingShareAudit {
     pub(super) image_prefix: Option<String>,
     /// The picture held for the act this audit goes to.
     pub(super) capture: Option<CaptureId>,
+    /// From an input tool, which Lever has an act of its own for. Only an act
+    /// whose output tells of it takes it.
+    pub(super) of_input: bool,
 }
 
 impl PendingShareAudit {

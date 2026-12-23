@@ -1589,10 +1589,10 @@ impl Service {
     }
 
     /// Gives the captures no act took to the acts of their turn, and agent,
-    /// that may have made them, once those no longer work. A capture tool makes
-    /// one capture, so an act of one whose output tells of another gets none. A
-    /// run of code can make several. `ended` is a turn
-    /// that ends now. Without it, a capture no act can show is dropped.
+    /// that may have made them, once those no longer work. An act known to have
+    /// captured something else gets none. `ended` is a turn that ends now. A
+    /// capture no act can show is dropped, though not before the end of what
+    /// the harness said at once.
     fn settle_captures(&mut self, thread: &str, ended: Option<u64>) {
         for place in self.pending_actions.viewed().capture_places(thread) {
             let works = match &place.subagent {
@@ -1614,16 +1614,11 @@ impl Service {
                 .into_iter()
                 .filter_map(|(call, act)| {
                     let call = (thread.to_owned(), place.subagent.clone().unwrap_or_default(), call);
-                    let has_own = self.turns.shares().act_without_capture(&call, place.turn)?;
-                    let captured_another = self.turns.shares().said_no_capture(&call)
-                        && crate::fulcrum::share_tool_kind(&act.title).is_some();
-                    if captured_another {
-                        return None;
-                    }
-                    Some((has_own, (call, act)))
+                    let may = self.turns.shares().may_have_captured(&call, place.turn);
+                    may.then_some((call, act))
                 })
                 .collect();
-            if acts.is_empty() && ended.is_some() {
+            if acts.is_empty() && self.in_harness_batch {
                 continue;
             }
             let captures = self.pending_actions.viewed().take_captures(&place);

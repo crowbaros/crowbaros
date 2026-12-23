@@ -283,6 +283,11 @@ impl Viewed {
             .collect()
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub(in crate::service) fn waiting_captures(&self) -> usize {
+        self.captures.len()
+    }
+
     /// Forgets the pictures of a thread that no act has.
     pub(in crate::service) fn forget_thread(&mut self, thread: &str) {
         self.drop_held(thread);
@@ -409,24 +414,20 @@ enum NotSeen {
     Unreadable,
 }
 
-/// Gives captures that no act took, the oldest first, to acts of the same
-/// place, the newest first, each with whether another capture is known to be
-/// its own. The newest acts not known to have their own come before any that
-/// are, and the captures keep their order over the acts chosen. With more
-/// captures than acts the oldest act has the rest, less what is over the most
-/// an act may show.
+/// Gives captures that no act took, the oldest first, to the newest acts of
+/// the same place, given the newest first. The captures keep their order over
+/// the acts. With more captures than acts the oldest act has the rest, less
+/// what is over the most an act may show.
 pub(in crate::service) fn share_out<A>(
-    acts: Vec<(bool, A)>,
+    mut newest_first: Vec<A>,
     mut captures: Vec<ViewedImage>,
 ) -> Vec<(A, Vec<ViewedImage>)> {
-    let mut chosen: Vec<_> = acts.into_iter().enumerate().collect();
-    chosen.sort_by_key(|(age, (has_own, _))| (*has_own, *age));
-    chosen.truncate(captures.len());
-    chosen.sort_by_key(|(age, _)| std::cmp::Reverse(*age));
-    let one_each = captures.split_off((captures.len() + 1).saturating_sub(chosen.len()).min(captures.len()));
+    newest_first.truncate(captures.len());
+    let acts = newest_first.into_iter().rev();
+    let one_each = captures.split_off((captures.len() + 1).saturating_sub(acts.len()).min(captures.len()));
     captures.drain(..captures.len().saturating_sub(MAX_IMAGES_IN_ACT));
-    let images = std::iter::once(captures).chain(one_each.into_iter().map(|image| vec![image]));
-    chosen.into_iter().map(|(_, (_, act))| act).zip(images).collect()
+    acts.zip(std::iter::once(captures).chain(one_each.into_iter().map(|image| vec![image])))
+        .collect()
 }
 
 enum FileSeen {
@@ -754,42 +755,28 @@ mod tests {
             path: None,
             data_base64: Some(at.to_string()),
         };
-        let mut state = 7u64;
         for captures in 0..24 {
             for acts in 0..6 {
-                for _ in 0..8 {
-                    state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
-                    let newest_first: Vec<(bool, usize)> =
-                        (0..acts).rev().map(|act| (state >> (33 + act) & 1 == 1, act)).collect();
-                    let shared = share_out(newest_first.clone(), (0..captures).map(image).collect());
+                let newest_first: Vec<usize> = (0..acts).rev().collect();
+                let shared = share_out(newest_first, (0..captures).map(image).collect());
 
-                    let chosen: Vec<usize> = shared.iter().map(|(act, _)| *act).collect();
-                    assert_eq!(chosen.len(), acts.min(captures));
-                    assert!(chosen.is_sorted());
-                    let own = |known: bool| newest_first.iter().filter(move |(has, _)| *has == known);
-                    let mut expected: Vec<usize> = own(false)
-                        .chain(own(true))
-                        .map(|(_, act)| *act)
-                        .take(captures)
-                        .collect();
-                    expected.sort_unstable();
-                    assert_eq!(chosen, expected);
+                let chosen: Vec<usize> = shared.iter().map(|(act, _)| *act).collect();
+                assert_eq!(chosen, (acts.saturating_sub(captures)..acts).collect::<Vec<_>>());
 
-                    assert!(
-                        shared
-                            .iter()
-                            .all(|(_, images)| (1..=MAX_IMAGES_IN_ACT).contains(&images.len()))
-                    );
-                    assert!(shared.iter().skip(1).all(|(_, images)| images.len() == 1));
-                    let given: Vec<_> = shared.into_iter().flat_map(|(_, images)| images).collect();
-                    let most = chosen.len().saturating_sub(1) + MAX_IMAGES_IN_ACT;
-                    let first = if acts == 0 {
-                        captures
-                    } else {
-                        captures.saturating_sub(most)
-                    };
-                    assert_eq!(given, (first..captures).map(image).collect::<Vec<_>>());
-                }
+                assert!(
+                    shared
+                        .iter()
+                        .all(|(_, images)| (1..=MAX_IMAGES_IN_ACT).contains(&images.len()))
+                );
+                assert!(shared.iter().skip(1).all(|(_, images)| images.len() == 1));
+                let given: Vec<_> = shared.into_iter().flat_map(|(_, images)| images).collect();
+                let most = chosen.len().saturating_sub(1) + MAX_IMAGES_IN_ACT;
+                let first = if acts == 0 {
+                    captures
+                } else {
+                    captures.saturating_sub(most)
+                };
+                assert_eq!(given, (first..captures).map(image).collect::<Vec<_>>());
             }
         }
     }

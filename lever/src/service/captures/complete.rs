@@ -402,7 +402,7 @@ impl Service {
         if own && let Some(image) = image {
             let capture = self.hold_capture(site, image.data.clone());
             self.share_cards()
-                .own_window_shown(site.thread_id, audit, text, &image.data, Some(capture));
+                .own_window_shown(site.thread_id, audit, text, &image.data, capture);
         } else {
             let payload = image.map(|image| image.data.as_str());
             self.share_cards()

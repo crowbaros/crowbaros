@@ -509,30 +509,20 @@ impl Service {
                 let owned = cap.owned;
                 let (cap_text, image, audit) = format_mcp_capture(cap, unix_now());
                 let full_text = format!("{summary} {cap_text}");
-                if owned && let Some(image) = &image {
-                    self.share_cards()
-                        .own_window_shown(thread_id, audit, &full_text, &image.data, None);
-                    own_picture = Some(ViewedImage {
-                        path: None,
-                        data_base64: Some(image.data.clone()),
-                    });
-                } else {
-                    let extra_payload = image.as_ref().map(|img| img.data.as_str());
-                    self.share_cards().shown(
-                        thread_id,
-                        SHARE_KIND_WINDOW,
-                        audit,
-                        Some(full_text.as_str()),
-                        extra_payload,
-                    );
-                }
+                let data = image.as_ref().map(|image| image.data.as_str());
+                self.share_cards()
+                    .shown_by_input(thread_id, owned, audit, &full_text, data);
+                own_picture = image.as_ref().filter(|_| owned).map(|image| ViewedImage {
+                    path: None,
+                    data_base64: Some(image.data.clone()),
+                });
                 (true, full_text, image)
             }
             Ok(CaptureOutcome::Unchanged(unchanged)) => {
                 let (cap_text, image, audit) = format_mcp_unchanged(unchanged, unix_now());
                 let full_text = format!("{summary} {cap_text}");
                 self.share_cards()
-                    .shown(thread_id, SHARE_KIND_WINDOW, audit, Some(full_text.as_str()), None);
+                    .shown_by_input(thread_id, false, audit, &full_text, None);
                 (true, full_text, image)
             }
             Err(FulcrumError::Locked) => (

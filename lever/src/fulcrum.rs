@@ -153,7 +153,7 @@ pub(crate) fn window_of_thread<'a>(desktop: &'a DesktopContext, id: &str, thread
         .windows
         .iter()
         .find(|window| normalize_window_id(&window.id) == id)
-        .filter(|window| window.thread.as_deref() == Some(thread))
+        .filter(|window| !thread.is_empty() && window.thread.as_deref() == Some(thread))
 }
 
 /// Result returned by Fulcrum's Agent input ops (`input_click`, `input_text`, etc.).

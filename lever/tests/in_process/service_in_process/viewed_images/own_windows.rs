@@ -520,6 +520,48 @@ fn a_capture_left_over_is_not_shown_on_an_act_that_captured_something_else() {
 }
 
 #[test]
+fn a_capture_after_an_inputs_own_shows_at_once_though_its_act_says_nothing() {
+    let (fulcrum, mut viewing) = at_work();
+    for seed in [1, 2] {
+        paint(&fulcrum, OWN, seed);
+        let clicked = viewing.capture("click", &json!({"id":OWN,"x":30,"y":40,"capture":true}));
+        let act = viewing.next_with_pictures();
+        viewing.shows(&act, &[&clicked]);
+        paint(&fulcrum, OWN, seed + 10);
+        let capture = viewing.capture("capture_window", &json!({"id":OWN}));
+        viewing.report(&format!("silent-{seed}"), "crowbar_capture_window", None);
+        let act = viewing.next_with_pictures();
+        assert_eq!(act["kind"], "other");
+        viewing.shows(&act, &[&capture]);
+    }
+}
+
+#[test]
+fn archiving_a_thread_at_work_drops_the_capture_that_waits_for_its_act() {
+    let (_fulcrum, mut viewing) = at_work();
+    viewing.capture("capture_window", &json!({"id":OWN}));
+    let working = [viewing.act("look", "other", "crowbar_capture_window", "working")];
+    viewing.tell(working);
+    assert_eq!(viewing.svc.waiting_captures_for_test(), 1);
+    let thread = viewing.thread.clone();
+    let reply = viewing.ask(&json!({"op":"archive","thread":thread,"archived":true}));
+    assert_ne!(reply["reply"], "error", "{reply}");
+    assert_eq!(viewing.svc.waiting_captures_for_test(), 0);
+    assert_eq!(viewing.count("viewed_images"), 0);
+}
+
+#[test]
+fn a_turn_ended_by_the_next_message_leaves_no_capture_waiting() {
+    let (_fulcrum, mut viewing) = at_work();
+    viewing.capture("capture_window", &json!({"id":OWN}));
+    let thread = viewing.thread.clone();
+    let stopped = viewing.ask(&json!({"op":"stop","thread":thread}));
+    assert_ne!(stopped["reply"], "error", "{stopped}");
+    viewing.finish(1, TurnOutcome::Stopped);
+    assert_eq!(viewing.svc.waiting_captures_for_test(), 0);
+}
+
+#[test]
 fn a_harness_cannot_take_back_or_replace_a_capture_lever_made_itself() {
     let (_fulcrum, mut viewing) = at_work();
     let capture = viewing.capture("capture_window", &json!({"id":OWN}));
