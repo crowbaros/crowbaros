@@ -45,7 +45,7 @@ impl Home {
             .filter(|home| home.is_absolute())
             .ok_or_else(|| ActionError::unavailable("HOME is not set to a folder's full path"))?;
         let home = Home { home };
-        crowbar_actions::visible_settings(home.recipes())?;
+        crowbar_actions::visible_settings(crowbar_fs::person_config_dir(&home.home))?;
         Ok(home)
     }
 

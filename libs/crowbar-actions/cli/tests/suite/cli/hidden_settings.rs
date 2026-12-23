@@ -37,12 +37,12 @@ impl Account {
         let home = TempHome::new(label);
         let empty = home.root.join("empty");
         fs::create_dir(&empty).unwrap();
-        fs::create_dir(home.root.join("person")).unwrap();
+        fs::create_dir_all(home.root.join("home/person")).unwrap();
         Self { home, empty }
     }
 
     fn person(&self) -> PathBuf {
-        self.home.root.join("person")
+        self.home.root.join("home/person")
     }
 
     fn at(&self, place: &str) -> String {
@@ -118,6 +118,10 @@ fn refusal(tool: &str) -> String {
     format!("This command cannot see the person's settings here, so use the Crowbar tool {tool} instead.")
 }
 
+fn read_only(folder: &str) -> Vec<String> {
+    words(&["--ro-bind", folder, folder])
+}
+
 fn assert_refused(output: &Output, tool: &str, about: &str) {
     let said = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(4), "{about}: {said}");
@@ -133,11 +137,12 @@ fn settings_actions() -> Vec<(ActionId, Value)> {
         .copied()
         .filter(|id| match id.thing() {
             "appearance" | "default-apps" | "idle-art" | "input" | "profile" | "spelling" | "time-format"
-            | "vendor-apps" | "wallpaper" | "windows placement" | "zone-suggestions" => true,
+            | "vendor-apps" | "wallpaper" | "zone-suggestions" => true,
             "theme" => *id != ActionId::ThemeValidate,
             "power" => matches!(id, ActionId::PowerGet | ActionId::PowerSet),
+            "windows" => id.act().starts_with("placement-"),
             "apps" | "bluetooth" | "clock" | "diagnostics" | "displays" | "git" | "network" | "record" | "services"
-            | "snapshots" | "software" | "sound" | "system-copy" | "time-zone" | "transfer" | "viewer" | "windows"
+            | "snapshots" | "software" | "sound" | "system-copy" | "time-zone" | "transfer" | "viewer"
             | "workspaces" => false,
             thing => panic!("say here whether the actions on {thing} keep settings"),
         })
@@ -273,6 +278,146 @@ fn a_cover_is_found_through_a_link_and_through_xdg_config_home() {
 }
 
 #[test]
+fn a_cover_with_other_folders_mounted_back_into_it_is_found_through_any_link() {
+    if !namespaces() {
+        return;
+    }
+    let account = Account::new("mounted-back");
+    let config = account.at("dotfiles/config");
+    fs::create_dir_all(&config).unwrap();
+    symlink("dotfiles/config", account.at(".config")).unwrap();
+    let linked_home = account.home.root.join("linked");
+    symlink(account.person(), &linked_home).unwrap();
+
+    let cover = account.home.root.join("cover");
+    let mut mounts = words(&["--ro-bind", cover.to_str().unwrap(), &config]);
+    for folder in ["containers", "fontconfig", "go/telemetry", "matplotlib"] {
+        let other = cover.join(folder);
+        fs::create_dir_all(&other).unwrap();
+        mounts.extend(words(&[
+            "--ro-bind",
+            other.to_str().unwrap(),
+            &format!("{config}/{folder}"),
+        ]));
+    }
+    fs::create_dir(cover.join("git")).unwrap();
+    let git = cover.join("git/config");
+    fs::write(&git, "[user]\n").unwrap();
+    mounts.extend(words(&[
+        "--ro-bind",
+        git.to_str().unwrap(),
+        &format!("{config}/git/config"),
+    ]));
+
+    for (home, xdg, about) in [
+        (account.person(), None, "a linked ~/.config"),
+        (linked_home.clone(), None, "a linked home"),
+        (account.person(), Some(linked_home.join(".config")), "XDG_CONFIG_HOME"),
+        (account.person(), Some(PathBuf::from(&config)), "no link"),
+    ] {
+        let mut command = account.sandbox(&mounts);
+        command.args([env!("CARGO_BIN_EXE_crowbar"), "spelling", "get", "--json"]);
+        command.env("HOME", home);
+        if let Some(xdg) = xdg {
+            command.env("XDG_CONFIG_HOME", xdg);
+        }
+        assert_refused(&command.output().unwrap(), "spelling_get", about);
+    }
+}
+
+#[test]
+fn a_temporary_filesystem_without_the_settings_is_a_cover_where_they_belong_or_when_read_only() {
+    if !namespaces() {
+        return;
+    }
+    let account = Account::new("temporary");
+    let home = account.at("");
+    let elsewhere = account.home.root.join("elsewhere");
+    fs::create_dir(&elsewhere).unwrap();
+    let place = elsewhere.to_str().unwrap();
+    let run = |mounts: &[String], xdg: Option<&Path>, args: &[&str]| {
+        let mut command = account.sandbox(mounts);
+        command.arg(env!("CARGO_BIN_EXE_crowbar")).args(args);
+        if let Some(xdg) = xdg {
+            command.env("XDG_CONFIG_HOME", xdg);
+        }
+        command.output().unwrap()
+    };
+    let drafts = ["theme", "drafts", "--json"];
+    let set = ["spelling", "set", "--enabled", "false", "--json"];
+
+    let whole_home = words(&["--tmpfs", &home, "--dir", &account.at(".config"), "--remount-ro", &home]);
+    assert_refused(&run(&whole_home, None, &drafts), "theme_drafts", "a read-only home");
+    let writable = words(&["--tmpfs", place]);
+    assert_refused(&run(&writable, Some(&elsewhere), &drafts), "theme_drafts", "drafts");
+    assert_refused(&run(&writable, Some(&elsewhere), &set), "spelling_set", "a lost change");
+    let read_only = words(&["--tmpfs", place, "--remount-ro", place]);
+    let inside = elsewhere.join("program/config");
+    assert_refused(&run(&read_only, Some(&inside), &drafts), "theme_drafts", "read-only");
+
+    for xdg in [elsewhere.join("config"), inside] {
+        assert_eq!(answer(&run(&writable, Some(&xdg), &drafts))["drafts"], json!([]));
+        assert_eq!(answer(&run(&writable, Some(&xdg), &set))["enabled"], false);
+    }
+}
+
+#[test]
+fn settings_kept_on_a_temporary_filesystem_are_seen_once_each_has_its_place() {
+    if !namespaces() {
+        return;
+    }
+    let account = Account::new("kept-temporary");
+    let config = account.at(".config");
+    fs::create_dir(&config).unwrap();
+    let make = r#"cd "$1" && mkdir crowbaros murmuration && touch mimeapps.list && shift && exec "$@""#;
+    for thing in ["spelling", "default-apps", "idle-art"] {
+        let mounts = words(&["--tmpfs", &config]);
+        let get = [thing, "get", "--json"];
+        let tool = action_tool_name(thing, "get");
+        assert_refused(&account.sandboxed(&mounts, &get), &tool, thing);
+        let mut made = account.sandbox(&mounts);
+        made.args(["sh", "-c", make, "sh", &config, env!("CARGO_BIN_EXE_crowbar")]);
+        assert!(answer(&made.args(get).output().unwrap()).is_object(), "{thing}");
+    }
+}
+
+#[test]
+fn everything_read_only_but_a_project_hides_nothing() {
+    if !namespaces() {
+        return;
+    }
+    let account = Account::new("read-only");
+    let project = account.at("project");
+    fs::create_dir(&project).unwrap();
+    fs::create_dir(account.at(".config")).unwrap();
+    let mut mounts = read_only(account.home.root.join("home").to_str().unwrap());
+    mounts.extend(words(&["--bind", &project, &project]));
+    let get = ["spelling", "get", "--json"];
+    let assert_defaults = || {
+        let drafts = account.sandboxed(&mounts, &["theme", "drafts", "--json"]);
+        assert_eq!(answer(&drafts)["drafts"], json!([]));
+        assert_eq!(answer(&account.sandboxed(&mounts, &get))["enabled"], true);
+    };
+    assert_defaults();
+    symlink("/nowhere", account.at(".config/npm")).unwrap();
+    assert_defaults();
+
+    fs::create_dir(account.at("dotfiles")).unwrap();
+    fs::write(
+        account.at("dotfiles/spelling.json"),
+        r#"{"schema_version":1,"enabled":false,"words":[]}"#,
+    )
+    .unwrap();
+    fs::create_dir(account.at(".config/crowbaros")).unwrap();
+    symlink(
+        "../../dotfiles/spelling.json",
+        account.at(".config/crowbaros/spelling.json"),
+    )
+    .unwrap();
+    assert_eq!(answer(&account.sandboxed(&mounts, &get))["enabled"], false);
+}
+
+#[test]
 fn every_action_on_hidden_settings_names_its_tool_and_changes_nothing() {
     if !namespaces() {
         return;
@@ -281,6 +426,15 @@ fn every_action_on_hidden_settings_names_its_tool_and_changes_nothing() {
     fs::create_dir(account.at(".config")).unwrap();
     let before = account.files();
     let actions = settings_actions();
+    for id in [
+        ActionId::ThemeDrafts,
+        ActionId::WindowsPlacementGet,
+        ActionId::WindowsPlacementSet,
+        ActionId::WindowsPlacementCapture,
+        ActionId::WindowsPlacementReset,
+    ] {
+        assert!(actions.iter().any(|(kept, _)| *kept == id), "{id:?}");
+    }
     for mounts in [account.cover(".config"), words(&["--tmpfs", &account.at(".config")])] {
         for (id, args) in &actions {
             let mut command: Vec<&str> = id.thing().split(' ').collect();

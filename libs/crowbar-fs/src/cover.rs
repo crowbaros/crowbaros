@@ -16,37 +16,34 @@ const MOUNTS: &str = "/proc/self/mountinfo";
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Mount {
     id: u64,
-    whole_filesystem: bool,
     point: PathBuf,
     read_only: bool,
-    kind: Vec<u8>,
+    temporary: bool,
 }
 
-/// Whether a sandbox hides `path` from this process behind a mount, so that
-/// finding nothing there says nothing about what the person has.
+/// Whether a sandbox hides `path`, the person's settings folder or file, from
+/// this process behind a mount, so that finding nothing there says nothing
+/// about what the person has.
 ///
-/// A temporary filesystem of its own below `home` is a cover when it has
-/// nothing on the way to `path`, whatever else it holds. It is one too, as is
-/// any read-only mount, when it holds nothing but links and the places of other
-/// mounts, or does not let this process list it. A folder that is only missing,
-/// a read-only mount that holds files, a home on a mount of its own and an
-/// empty folder mounted so that it keeps what is written to it are no cover.
-/// Neither is a mount this process cannot read about.
-pub fn is_covered(path: &Path, home: Option<&Path>) -> bool {
+/// A whole temporary filesystem without `path` is a cover when it is read-only,
+/// or mounted on the folder `path` belongs in. So is a read-only mount, or a
+/// temporary filesystem mounted on `path` or that folder, that cannot be listed
+/// or holds nothing but links, the places of other mounts and the folders
+/// leading to those places. Nothing else is, nor is a mount this process cannot
+/// read about.
+pub fn is_covered(path: &Path) -> bool {
     let Some((nearest, id)) = nearest_place(path) else {
         return false;
     };
-    let Ok(table) = fs::read(MOUNTS) else {
+    let (Ok(folder), Ok(table)) = (nearest.canonicalize(), fs::read(MOUNTS)) else {
         return false;
     };
     let mounts = read_mounts(&table);
-    let home = home.and_then(|home| home.canonicalize().ok());
     mounts.iter().rfind(|mount| mount.id == id).is_some_and(|mount| {
-        let temporary = is_temporary_below(mount, home.as_deref());
-        let holds_no_way_there =
-            || nearest != path && nearest.canonicalize().is_ok_and(|nearest| nearest == mount.point);
-        let shows_nothing = || shows_only_mounts(&mount.point, &mounts) && shows_only_mounts(nearest, &mounts);
-        (temporary && holds_no_way_there()) || ((temporary || mount.read_only) && shows_nothing())
+        let made_for_settings = folder == mount.point && path.ancestors().take(2).any(|place| place == nearest);
+        let temporary = mount.temporary && (mount.read_only || made_for_settings);
+        let shows_nothing = || shows_only_mounts(&mount.point, &mounts) && shows_only_mounts(&folder, &mounts);
+        (temporary && nearest != path) || ((temporary || mount.read_only) && shows_nothing())
     })
 }
 
@@ -65,17 +62,15 @@ fn nearest_place(path: &Path) -> Option<(&Path, u64)> {
     None
 }
 
-fn is_temporary_below(mount: &Mount, home: Option<&Path>) -> bool {
-    let below_home = home.is_some_and(|home| mount.point != home && mount.point.starts_with(home));
-    mount.kind == b"tmpfs" && mount.whole_filesystem && below_home
-}
-
 fn shows_only_mounts(folder: &Path, mounts: &[Mount]) -> bool {
     match fs::read_dir(folder) {
         Ok(mut entries) => entries.all(|entry| {
             entry.is_ok_and(|entry| {
+                let place = entry.path();
+                let leads_to_a_mount = || mounts.iter().any(|mount| mount.point.starts_with(&place));
                 entry.file_type().is_ok_and(|kind| kind.is_symlink())
-                    || mounts.iter().any(|mount| mount.point.starts_with(entry.path()))
+                    || mounts.iter().any(|mount| mount.point == place)
+                    || (leads_to_a_mount() && shows_only_mounts(&place, mounts))
             })
         }),
         Err(error) => error.kind() == ErrorKind::PermissionDenied,
@@ -94,14 +89,13 @@ fn read_mount(line: &[u8]) -> Option<Mount> {
     let point = unescape(words.next()?);
     let options = words.next()?;
     let mut filesystem = words.skip_while(|word| *word != b"-").skip(1);
-    let kind = filesystem.next()?.to_vec();
+    let kind = filesystem.next()?;
     let shared = filesystem.nth(1).unwrap_or_default();
     Some(Mount {
         id,
-        whole_filesystem: root == b"/",
         point: OsString::from_vec(point).into(),
         read_only: read_only(options) || read_only(shared),
-        kind,
+        temporary: kind == b"tmpfs" && root == b"/",
     })
 }
 
@@ -134,8 +128,6 @@ mod tests {
     use std::fmt::Write as _;
     use std::os::unix::{ffi::OsStrExt, fs::symlink};
 
-    const HOME: &str = "/home/alex";
-
     const DESKTOP: &str = "\
 24 1 0:22 / / rw,relatime shared:1 - btrfs /dev/nvme0n1p2 rw,ssd,subvol=/@
 25 24 0:5 / /proc rw,nosuid,nodev,noexec,relatime shared:12 - proc proc rw
@@ -143,56 +135,32 @@ mod tests {
 40 24 0:22 /@home /home rw,relatime shared:20 - btrfs /dev/nvme0n1p2 rw,ssd,subvol=/@home
 ";
 
-    fn read(table: &str, id: u64) -> (bool, bool) {
-        let mounts = read_mounts(table.as_bytes());
-        let mount = mounts.iter().find(|mount| mount.id == id).unwrap();
-        (mount.read_only, is_temporary_below(mount, Some(Path::new(HOME))))
-    }
-
     #[test]
-    fn a_mount_is_read_only_or_a_temporary_filesystem_of_its_own_below_the_home() {
+    fn a_mount_is_read_only_or_a_whole_temporary_filesystem() {
         for (line, expected) in [
+            ("90 40 0:71 / /srv/a ro,nosuid - tmpfs tmpfs rw,mode=755", (true, true)),
+            ("90 40 0:71 / /srv/a rw,nosuid - tmpfs tmpfs ro,size=0k", (true, true)),
+            ("90 40 0:71 / /srv/a rw - tmpfs tmpfs rw", (false, true)),
             (
-                "90 40 0:71 / /home/alex/.config ro,nosuid - tmpfs tmpfs rw,mode=755",
-                (true, true),
+                "90 40 0:26 /setup/deny2 /home/alex/.config ro - tmpfs tmpfs rw",
+                (true, false),
             ),
+            ("90 40 0:26 /empty /srv/a rw - tmpfs tmpfs rw", (false, false)),
             (
-                "90 40 0:71 / /home/alex/.config rw,nosuid - tmpfs tmpfs ro,size=0k",
-                (true, true),
-            ),
-            (
-                "90 40 0:26 /.sandbox1/deny0 /home/alex/.config ro - tmpfs tmpfs rw",
+                "90 40 0:22 /empty /srv/a ro master:3 propagate_from:2 - btrfs /dev/sda rw",
                 (true, false),
             ),
             (
-                "90 40 0:22 /empty /home/alex/.config ro master:3 propagate_from:2 - btrfs /dev/sda rw",
-                (true, false),
-            ),
-            ("90 40 0:71 / /home/alex/.config rw - tmpfs tmpfs rw", (false, true)),
-            (
-                "90 40 0:26 /empty /home/alex/.config rw - tmpfs tmpfs rw",
-                (false, false),
-            ),
-            (
-                "90 40 8:2 / /home/alex/.config rw,relatime - ext4 /dev/sdb1 rw",
-                (false, false),
-            ),
-            ("90 40 0:71 / /home/alex rw - tmpfs tmpfs rw", (false, false)),
-            (
-                "90 40 0:71 / /home/alexandra/.config rw - tmpfs tmpfs rw",
-                (false, false),
-            ),
-            ("90 40 0:71 / /srv/settings rw - tmpfs tmpfs rw", (false, false)),
-            ("90 40 0:71 / /srv/settings ro - tmpfs tmpfs rw", (true, false)),
-            (
-                "90 40 0:71 / /home/alex/.config rw,errors=ro-later - ext4 /dev/sdb1 rw",
+                "90 40 8:2 / /srv/a rw,errors=ro-later - ext4 /dev/sdb1 rw",
                 (false, false),
             ),
         ] {
-            assert_eq!(read(&format!("{DESKTOP}{line}\n"), 90), expected, "{line}");
+            let mount = read_mount(line.as_bytes()).unwrap();
+            assert_eq!((mount.read_only, mount.temporary), expected, "{line}");
         }
-        for id in [24, 25, 31, 40] {
-            assert_eq!(read(DESKTOP, id), (false, false), "{id}");
+        for mount in read_mounts(DESKTOP.as_bytes()) {
+            assert!(!mount.read_only, "{mount:?}");
+            assert_eq!(mount.temporary, mount.point == Path::new("/tmp"), "{mount:?}");
         }
     }
 
@@ -210,15 +178,14 @@ mod tests {
     }
 
     #[test]
-    fn a_cover_may_hold_links_and_the_places_of_mounts_and_nothing_else() {
+    fn a_cover_may_hold_links_and_the_places_of_mounts_and_the_way_to_them() {
         let root = tempfile::tempdir().unwrap();
         let folder = root.path();
         let mount = |point: &str| Mount {
             id: 1,
-            whole_filesystem: true,
             point: folder.join(point),
             read_only: true,
-            kind: b"tmpfs".to_vec(),
+            temporary: true,
         };
         let mounts = [mount(""), mount("git"), mount("tools/pip/pip.conf")];
         assert!(shows_only_mounts(folder, &mounts));
@@ -226,8 +193,13 @@ mod tests {
         fs::create_dir_all(folder.join("tools/pip")).unwrap();
         symlink("/nowhere", folder.join("npmrc")).unwrap();
         assert!(shows_only_mounts(folder, &mounts));
-        fs::create_dir(folder.join("git-lfs")).unwrap();
-        assert!(!shows_only_mounts(folder, &mounts));
+        fs::write(folder.join("git/config"), "").unwrap();
+        assert!(shows_only_mounts(folder, &mounts));
+        for other in ["git-lfs", "tools/npm", "tools/pip/cache"] {
+            fs::create_dir(folder.join(other)).unwrap();
+            assert!(!shows_only_mounts(folder, &mounts), "{other}");
+            fs::remove_dir(folder.join(other)).unwrap();
+        }
         assert!(!shows_only_mounts(&folder.join("missing"), &mounts));
     }
 
@@ -235,11 +207,9 @@ mod tests {
     fn a_folder_that_is_only_missing_is_not_covered() {
         let root = tempfile::tempdir().unwrap();
         let settings = root.path().join(crate::PERSON_CONFIG_DIR);
-        for home in [Some(root.path()), None] {
-            assert!(!is_covered(&settings, home));
-        }
+        assert!(!is_covered(&settings));
         fs::create_dir_all(&settings).unwrap();
-        assert!(!is_covered(&settings, Some(root.path())));
+        assert!(!is_covered(&settings));
     }
 
     proptest! {
@@ -272,7 +242,7 @@ mod tests {
             prop_assert_eq!(read.id, id);
             prop_assert_eq!(read.point.as_os_str().as_bytes(), point.as_slice());
             prop_assert_eq!(read.read_only, per_mount || shared);
-            prop_assert_eq!(read.kind, b"tmpfs");
+            prop_assert!(read.temporary);
         }
     }
 }

@@ -430,42 +430,43 @@ changed. The error is `unavailable` (exit `4`) and names the tool to use:
 Lever runs the tool outside the harness's sandbox, so it reaches the real
 settings.
 
-`crowbar_fs::is_covered` looks at the mount that holds the settings, or would
-hold them. Either of these is a cover:
+`crowbar_fs::is_covered` looks at the mount that holds the settings folder,
+`~/.config/crowbaros`, or would hold it. A whole temporary filesystem without
+that folder hides the settings if it is read-only, or is mounted on the
+folder's own place or on `~/.config`. A read-only mount, or a temporary
+filesystem mounted on either place, also hides them if it cannot be listed or
+holds only links, the places of other mounts and the folders leading to those.
 
-- a temporary filesystem below the home folder that has no folder for the
-  settings, whatever other programs keep there
-- a read-only mount, or such a temporary filesystem, that is empty or cannot
-  be listed
+A sandbox can leave Git's settings readable this way in a folder it covers. An
+`XDG_CONFIG_HOME` takes the place of `~/.config`, and links are followed. No
+service is asked and no environment variable of Lever's is read. An account
+with no settings yet, or one whose home is read-only, still gets empty lists
+and defaults.
 
-The places of other mounts and links do not count as contents, since a sandbox
-can leave Git's settings readable in a folder it covers. No service is asked
-and no environment variable of Lever's is read.
+If you keep `~/.config` on a temporary filesystem of its own, create
+`~/.config/crowbaros` there, since `crowbar` refuses until it exists.
+`default-apps` looks for `~/.config/mimeapps.list` and `idle-art` for
+`~/.config/murmuration`, each checked by itself.
 
-These keep working as before:
+Limits:
 
-- an account with no settings yet, which gets empty lists and defaults
-- a namespace that hides nothing
-- a home folder on a mount of its own
-- `~/.config` as a link, or on a disk or a mounted folder that holds files or
-  keeps what is written to it
-- `~/.config` on a temporary filesystem that has the settings in it
-
-`crowbar` cannot tell these from a new account, and treats them as one:
-
-- a whole new home folder on a writable filesystem
-- a folder from elsewhere, mounted over `~/.config`, that holds other files or
-  can be written to
-- a temporary filesystem in which a program has made its own
-  `~/.config/crowbaros`
+- These look like a new account, and are treated as one: a new writable home
+  folder, a folder from elsewhere over `~/.config` that holds other files or
+  can be written to, and a temporary filesystem where a program has made its
+  own `~/.config/crowbaros`.
+- A cover over only part of the settings, such as
+  `~/.config/crowbaros/theme-drafts`, still reads as empty.
+- Where a sandbox hides `~/.config` but mounts `~/.config/crowbaros` back,
+  `appearance set` also reports the GTK and foot files it writes beside it.
+  Those reach only the sandbox.
 
 These actions keep settings: all of `appearance`, `wallpaper`, `profile`,
 `spelling`, `time-format`, `zone-suggestions`, `input`, `idle-art`,
 `default-apps`, `vendor-apps` and `windows placement`, all of `theme` except
 `theme validate`, and `power get` and `power set`. `apps open-folder` reads
 the default terminal when a thread opens one for its Agent. A new action takes
-its settings path from `settings_store`, or passes it to
-`visible_settings` from another crate, before it uses the path.
+its settings folder or file from `settings_store`, or passes it to
+`visible_settings` from another crate, before it uses anything in it.
 
 ## Acts as root off the desktop
 

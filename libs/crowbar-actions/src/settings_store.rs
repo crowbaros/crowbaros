@@ -53,13 +53,12 @@ pub(crate) fn home_settings(place: &str) -> Result<PathBuf, ActionError> {
         .and_then(visible)
 }
 
-/// `settings`, a file or folder of the person's settings, or
+/// `settings`, the folder or file a program keeps in the person's settings, or
 /// [`ActionError::settings_hidden`] where a sandbox hides it from this process.
 /// Take every such path through here before it is read or written, so that
 /// hidden settings never pass for a new account's.
 pub fn visible(settings: PathBuf) -> Result<PathBuf, ActionError> {
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    if crowbar_fs::is_covered(&settings, home.as_deref()) {
+    if crowbar_fs::is_covered(&settings) {
         Err(ActionError::settings_hidden())
     } else {
         Ok(settings)
