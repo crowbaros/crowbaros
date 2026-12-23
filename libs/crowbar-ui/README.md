@@ -23,7 +23,7 @@ Shared GPUI UI library for native CrowbarOS apps following `DESIGN.md`. It build
   makes Fulcrum's masks, colors and click points from the same catalog.
 - **`DESIGN.md` primitives** (`src/components.rs`): `titlebar` (app toolbar when Fulcrum draws the frame, 48px fallback titlebar on desktops using client decorations), `window_controls` & `WindowControlFocus` (quiet Minimize, Maximize/Restore, and Close icon buttons with dashed focus rings), `sidebar`, `button` (`Primary`, `Secondary`, `Ghost`, `Danger` with dashed focus rings), `action_button` & `bind_activate` (pointer + `Enter`/`Space` keyboard activation), `action_chip`, `card`, `section_header`, `badge`, `divider`, `status_footer`, `confirm_bar`, and `prompt_bar`. `window_controls`, `button`, `action_chip`, and `TextInput` set AccessKit roles, labels, and states (with sensitive `TextInput` fields staying `Role::PasswordInput` and keeping secret text out of the tree even when visually unmasked).
 - **Harness marks** (`src/harness_marks.rs`, `assets/harness-marks/`): each harness's mark and the colour it is drawn in, `for_kind` for the kinds Lever runs, and `HarnessMarkAssets` to serve them. The shell and Lever Settings draw a harness as its mark from here.
-- **Window tree audit** (`src/tree_check/`, #542): `audit_tree` (always available) and, under `test-support`, `capture_window_tree`, `check_window_tree`, and `assert_window_tree` fail any app window that emits no tree, emits no controls, or leaves a control unnamed, and return each control's role, name, state, value, and logical center for tree-driven click tests. Because GPUI only emits AccessKit nodes for elements with `.role(...)`, custom interactive elements must declare a role and app tests should assert their expected controls in the returned `TreeReport`.
+- **[Window tree checks](#window-tree-checks)** (`src/tree_check/`, under `test-support`). Capture the tree GPUI publishes, check the controls a window should have and click where the tree places them.
 
 GPUI sends a toplevel's tree, its controls' acts and its available
 commands with the frame it draws on Fulcrum. Without `crowbar_app_tree_v1`
@@ -52,6 +52,38 @@ Settings, Theme Studio and the shell's switcher scale the same 16∶9 scene to t
 space without reading any window content. In history, include artwork only
 for verified bundled pictures outside Studio Mode. For installed themes, `artwork_title` turns simple filenames
 like `blue-vent.webp` into **Blue Vent**. Keep personal filenames intact.
+
+## Window tree checks
+
+In a GPUI test, call `assert_window_tree` on the app's window. It fails if
+there is no tree, no control or an unnamed control. A custom control with
+no role can disappear from a tree that passes all three checks. Give it
+an ID, role and name, then use `TreeReport::assert_visible` for each
+expected role and name. This requires one visible match with a nonempty
+box. Use `find` to check a control that should be absent or scrolled away.
+
+Check the returned control's state and text, then use `click` to press
+its center at the window's scale. Capture again after pointer and keyboard
+input to check the effect and focus. Use `assert_window_omits` to check for a
+sensitive string on raw nodes, including hidden controls and text runs.
+
+Interface runs these checks on GPUI test windows with synthetic data.
+The [compositor check](../../lab/void/README.md#the-compositor-check)
+checks the tree sent with the app’s frame and the fallback through the
+accessibility bus and Lever’s bridge.
+
+| Window | States exercised |
+| --- | --- |
+| [Calculator](../../apps/calc/src/tree_tests.rs) | Every mode and keypad, word width, expression, result, bases, history and an invalid calculation |
+| [Monitor](../../apps/monitor/src/tree_tests.rs) | Overview charts, process search, sort, selection, stale samples, Force Quit confirmation, service actions, storage and errors |
+| [Packages](../../apps/software/src/workflow/tree_tests.rs) | Installed filters, repository and vendor search, details, update and removal previews, transaction progress, errors and retry |
+| [Files and the file picker](../../apps/files/src/tree_tests/named.rs) | Lists, grid and columns, navigation and split panes, search, file menus, name prompts, archive progress, preview, shortcuts, permanent deletion and unavailable folders |
+| [Editor](../../apps/editor/src/tree_tests.rs) | Tabs, unsaved edits, overflow, file picker and open error, line and replacement prompts, Find controls and match count, Markdown preview and discard |
+| [Viewer](../../apps/viewer/src/tree_tests.rs) | Empty window and open error, shortcuts, PDF pages, outline, search, page text and scroll bar, Fill & Sign, image tools, markup, comparison, media previews and chapters, and [Trim](../../apps/viewer/src/trim/tests/window.rs) with its kept length, save progress, questions and errors |
+| [Theme Studio](../../apps/theme-studio/src/ui/tests.rs) | Library sections, empty drafts, study and accent selection, name errors, Save theme and discard, including a narrow window |
+| [Transfer](../../apps/transfer/src/tests.rs) | Send, incoming review, simultaneous transfers, receipts, failure and offline states, Settings and [Browser Drop](../../apps/transfer/src/browser/tests.rs) with a private link |
+| [Studio Settings](../../apps/studio-settings/src/tree_tests.rs) | All twelve page tabs, appearance changes and discard, device and display controls, Wi-Fi prompts with the passphrase masked and revealed, application defaults and snapshots |
+| [Lever Settings](../../apps/lever-settings/src/tree_tests.rs) | Page and harness tabs, Add harness, installation and discard prompts, masked environment values and Provider keys, locked Providers and disconnected states |
 
 ## Settings navigation
 

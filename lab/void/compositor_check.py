@@ -816,6 +816,27 @@ def tablet_point(context, rect, node_rect):
     return (x - left) / span_w, (y - top) / span_h
 
 
+def calculator_key(reply, rect, expression):
+    if not reply.get("ok") or not rect:
+        return None
+    nodes = {(node["role"], node["name"]): node for node in reply["nodes"]}
+    mode = nodes.get(("button", "Standard"))
+    entry = nodes.get(("text_input", "Expression"))
+    key = nodes.get(("button", "7"))
+    result = nodes.get(("status", f"Result {expression or '0'}"))
+    copy = nodes.get(("button", "Copy result"))
+    for node in (mode, entry, key, result, copy):
+        if not node:
+            return None
+        x, y, width, height = node["rect"]
+        if not (0 <= x < x + width <= rect["width"] and 0 <= y < y + height <= rect["height"]):
+            return None
+    if ("selected" in mode["states"] and "editable" in entry["states"] and entry["value"] == expression
+            and "disabled" not in key["states"] and ("disabled" in copy["states"]) == (not expression)):
+        return key
+    return None
+
+
 def check_calculator_frames(ev, tree, window):
     ev.log()
     ev.log("== Calculator gives Fulcrum the tree for the frame it draws (#544)")
@@ -1045,6 +1066,31 @@ def run_tree_checks(ev, qmp):
         ev.check("once its share ends, a window's tree is refused as not shared",
                  revoked.get("reason") == "not_shared", json.dumps(revoked))
         check_calculator_frames(ev, tree, calculator)
+        ask_shell_control({"op": "focus_window", "id": calc})
+        ctx = context()
+        rect = next((w.get("rect") for w in ctx["windows"] if w["id"] == calc), None)
+
+        def calculator_result(expression):
+            reply = {}
+
+            def read():
+                nonlocal reply
+                reply = tree(f"read {TREE_THREAD} {calc}")
+                return calculator_key(reply, rect, expression)
+
+            key = wait_for(ev, f"Calculator result {expression or '0'}", read, timeout=15)
+            ev.check(f"the thread reads Calculator's mode, expression, keys and result {expression or '0'}",
+                     bool(key), brief(reply))
+            return key
+
+        key = calculator_result("")
+        if key:
+            qmp.pointer(*tablet_point(ctx, rect, key["rect"]))
+            qmp.click()
+            if calculator_result("7"):
+                qmp.key("2", True)
+                qmp.key("2", False)
+                calculator_result("72")
 
         lock = ask_shell_control({"op": "lock"})
         locked = tree(f"read {TREE_THREAD} {qt}")

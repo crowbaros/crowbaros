@@ -172,7 +172,7 @@ impl Editor {
                         let new_format = document::prose(tab.path()) != document::prose(Some(target.path()));
                         tab.target = Some(target);
                         s.message.clear();
-                        s.saved_notice = Some(if tab.dirty(cx) {
+                        s.notice = Some(if tab.dirty(cx) {
                             "Earlier edits saved. Further changes are unsaved.".into()
                         } else {
                             format!("Saved {}", tab.name())

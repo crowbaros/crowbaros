@@ -506,16 +506,29 @@ pub(crate) fn render(view: &mut Viewer, w: &mut Window, cx: &mut Context<Viewer>
         .justify_between()
         .gap(px(12.))
         .child(mono(format!("Start {}", precise(trim.range.time(Edge::Start)))))
-        .child(mono(format!("Keeps {}", precise(kept))).text_color(rgb(p.muted)))
+        .child(
+            mono(format!("Keeps {}", precise(kept)))
+                .id("trim-kept")
+                .role(Role::Label)
+                .aria_label(format!("Keeps {}", precise(kept)))
+                .text_color(rgb(p.muted)),
+        )
         .child(mono(format!("End {}", precise(trim.range.time(Edge::End)))));
-    let mut row = div().flex().items_center().gap(px(8.)).h(p.grow(40.)).flex_shrink_0();
+    let mut row = div()
+        .id("trim-actions")
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .h(p.grow(40.))
+        .flex_shrink_0();
     let mut words = None;
     let mut line = None;
     let mut buttons = Vec::new();
     let saving = trim.saving.is_some();
     if let Some(to) = trim.asking {
         let (asks, stays, goes) = question(to, saving);
-        words = Some((Role::Status, asks.to_owned(), p.text));
+        row = row.role(Role::AlertDialog).aria_label(asks);
+        words = Some((None, asks.to_owned(), p.text));
         buttons.push(Button {
             variant: ButtonVariant::Primary,
             ..quiet(KEEP, stays, |view, w, cx| answer(view, false, w, cx))
@@ -541,7 +554,7 @@ pub(crate) fn render(view: &mut Viewer, w: &mut Window, cx: &mut Context<Viewer>
                 .bg(rgb(p.line))
                 .child(div().h_full().w(relative(share)).bg(rgb(p.accent))),
         );
-        words = Some((Role::Label, says, p.text));
+        words = Some((Some(Role::Label), says, p.text));
         if !saving.course.goes_through() {
             buttons.push(Button {
                 enabled: !saving.course.was_stopped(),
@@ -560,9 +573,9 @@ pub(crate) fn render(view: &mut Viewer, w: &mut Window, cx: &mut Context<Viewer>
             .child(button(&mut trim.focus, play, p, w, cx))
             .child(mono(precise(position * 1000)));
         if let Some(error) = &trim.error {
-            line = Some((error.clone(), p.danger));
+            line = Some((Role::Alert, error.clone(), p.danger));
         } else if let Some(note) = &trim.left_out {
-            line = Some((note.clone(), p.muted));
+            line = Some((Role::Status, note.clone(), p.muted));
         }
         let ready = trim.may_save();
         buttons.push(Button {
@@ -580,7 +593,7 @@ pub(crate) fn render(view: &mut Viewer, w: &mut Window, cx: &mut Context<Viewer>
             ..quiet(SAVE, SAVE, |view, w, cx| save(view, false, w, cx))
         });
     }
-    let (role, text, ink) = words.unwrap_or((Role::Label, String::new(), p.muted));
+    let (role, text, ink) = words.unwrap_or((None, String::new(), p.muted));
     row = row.child(
         div()
             .id("trim-doing")
@@ -589,17 +602,17 @@ pub(crate) fn render(view: &mut Viewer, w: &mut Window, cx: &mut Context<Viewer>
             .text_ellipsis()
             .whitespace_nowrap()
             .text_color(rgb(ink))
-            .when(!text.is_empty(), |d| d.role(role).aria_label(text.clone()))
+            .when_some(role, |d, role| d.role(role).aria_label(text.clone()))
             .child(text),
     );
     for b in buttons {
         row = row.child(button(&mut trim.focus, b, p, w, cx));
     }
-    let line = line.map(|(text, ink)| {
+    let line = line.map(|(role, text, ink)| {
         div()
             .id("trim-status")
             .debug_selector(|| "Trim status".into())
-            .role(Role::Status)
+            .role(role)
             .aria_label(text.clone())
             .w_full()
             .text_color(rgb(ink))

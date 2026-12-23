@@ -340,7 +340,11 @@ impl Lightbox {
                 .flex_none()
                 .whitespace_nowrap()
                 .aria_keyshortcuts(shortcut)
-                .when(active, |d| d.aria_selected(true).border_color(rgb(p.focus)))
+                .when(matches!(cmd, Command::Mode(_)), |d| d.aria_selected(active))
+                .when(matches!(cmd, Command::Blink), |d| {
+                    d.aria_toggled(self.blink.is_some().into())
+                })
+                .when(active, |d| d.border_color(rgb(p.focus)))
                 .when(enabled, |d| {
                     d.on_click(cx.listener(move |v, _, w, cx| Self::run(v, cmd, w, cx)))
                 })

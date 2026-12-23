@@ -1096,7 +1096,10 @@ Standard tree with a clickable Scientific button and the named Calculator
 commands, with no bus watch. It sends Alt+2 and Alt+1 through a thread's
 input ops. Each op must report a draw. The first read after each draw
 must show the change in the `sin(` button, first present and then absent,
-without retrying. The check also tries a read before sharing, while locked,
+without retrying. It clicks the reported center of **7**, types **2** and checks
+the expression and result for **7** and then **72**. It checks the selected
+mode and verifies that **Copy result** becomes available.
+The check also tries a read before sharing, while locked,
 after unlocking and after revoking the use share.
 
 For a thread's Chromium (#545), the check verifies that a start

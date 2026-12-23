@@ -55,7 +55,8 @@ pub use theme::{
 pub use theme::{sync_component_theme, watch_component_theme};
 #[cfg(any(test, feature = "test-support"))]
 pub use tree_check::{
-    TreeControl, TreeIssue, TreeReport, assert_window_tree, audit_tree, capture_window_tree, check_window_tree,
+    TreeControl, TreeIssue, TreeReport, assert_window_omits, assert_window_tree, audit_tree, capture_window_tree,
+    check_window_tree,
 };
 
 use std::{borrow::Cow, path::PathBuf};

@@ -65,6 +65,172 @@ fn click(cx: &mut VisualTestContext, role: Role, name: &str) {
 }
 
 #[gpui::test]
+fn the_send_form_explains_unavailable_actions_and_exposes_each_choice(cx: &mut TestAppContext) {
+    let (app, cx) = window(cx);
+    cx.simulate_resize(size(px(900.), px(820.)));
+    let send = assert_window_tree(cx);
+    send.assert_visible(Role::TabList, "Transfer pages");
+    for name in ["Send", "Recent", "Settings", "Browser Drop"] {
+        assert_eq!(send.assert_visible(Role::Tab, name).selected, Some(name == "Send"));
+    }
+    assert!(!send.assert_visible(Role::Button, "Refresh").disabled);
+    assert!(send.assert_visible(Role::Button, "Send").disabled);
+    send.assert_visible(Role::Status, "Choose a device first.");
+    assert_eq!(
+        send.assert_visible(Role::Status, "Looking for devices")
+            .value
+            .as_deref(),
+        Some("Open LocalSend or Transfer on another device connected to the same network.")
+    );
+    send.assert_visible(Role::Button, "Choose files").click(cx);
+    cx.simulate_path_prompt_response(|options| {
+        assert!(options.files && !options.directories);
+        Some(vec!["/example/notes.txt".into()])
+    });
+    let picked = assert_window_tree(cx);
+    picked
+        .assert_visible(Role::Button, "Remove /example/notes.txt")
+        .click(cx);
+    let removed = assert_window_tree(cx);
+    assert!(removed.find(Role::Button, "Remove /example/notes.txt").is_none());
+    assert!(!removed.assert_visible(Role::Button, "Choose folders").disabled);
+    cx.simulate_keystrokes("ctrl-shift-o");
+    cx.simulate_path_prompt_response(|options| {
+        assert!(options.directories && !options.files);
+        None
+    });
+    removed.assert_visible(Role::TextInput, "Text or URL to send").click(cx);
+    cx.simulate_input("Hello");
+    let form = assert_window_tree(cx);
+    let field = form.assert_visible(Role::TextInput, "Text or URL to send");
+    assert!(field.focused);
+    assert_eq!(field.value.as_deref(), Some("Hello"));
+    form.assert_visible(Role::Tab, "Recent").click(cx);
+    let recent = assert_window_tree(cx);
+    assert_eq!(recent.assert_visible(Role::Tab, "Recent").selected, Some(true));
+    recent.assert_visible(Role::Status, "No recent transfers");
+    cx.simulate_keystrokes("ctrl-3");
+    let settings = assert_window_tree(cx);
+    assert!(settings.assert_visible(Role::Tab, "Settings").focused);
+    settings.assert_visible(Role::Status, "No trusted devices");
+    for name in ["Device display name", "Download folder"] {
+        assert!(!settings.assert_visible(Role::TextInput, name).disabled);
+    }
+    assert!(!settings.assert_visible(Role::Button, "Save settings").disabled);
+    cx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            app.session.connected = false;
+            cx.notify();
+        });
+    });
+    let offline = assert_window_tree(cx);
+    assert!(offline.assert_visible(Role::Switch, "Discoverable").disabled);
+    assert!(offline.assert_visible(Role::Button, "Save settings").disabled);
+    offline.assert_visible(Role::Status, "Transfer service unavailable. Reconnecting…");
+    cx.simulate_keystrokes("ctrl-1");
+    let waiting = assert_window_tree(cx);
+    waiting.assert_visible(Role::Status, "Waiting for the transfer service.");
+    waiting.assert_visible(Role::Status, "Connecting to Transfer…");
+    cx.simulate_keystrokes("ctrl-4");
+    let browser = assert_window_tree(cx);
+    assert_eq!(browser.assert_visible(Role::Tab, "Browser Drop").selected, Some(true));
+    assert!(browser.assert_visible(Role::Button, "Start sharing").disabled);
+    browser.assert_visible(Role::Status, "Connect to a local network, then refresh.");
+}
+
+#[gpui::test]
+fn repeated_actions_identify_the_receipt_and_the_transfer_they_affect(cx: &mut TestAppContext) {
+    let (app, cx) = window(cx);
+    cx.simulate_resize(size(px(900.), px(1280.)));
+    cx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            for (id, text) in [("a", "First note"), ("b", "Second note")] {
+                app.model.recent.push(TransferRecord {
+                    id: id.into(),
+                    ..receipt(Some(text))
+                });
+                app.model.active.push(transfer::Progress {
+                    id: id.into(),
+                    sending: true,
+                    received: 5,
+                    total: Some(15),
+                });
+            }
+            app.model.outgoing.push(transfer::SendRecord {
+                id: "failed".into(),
+                alias: "Tablet".into(),
+                fingerprint: "a".repeat(64),
+                timestamp: 1_760_000_000,
+                outcome: transfer::SendOutcome::Failed {
+                    message: "Connection lost".into(),
+                },
+            });
+            cx.notify();
+        });
+    });
+    cx.simulate_keystrokes("ctrl-2");
+    let tree = assert_window_tree(cx);
+    for (index, text) in [(1, "First note"), (2, "Second note")] {
+        let heading = format!("Received from Studio · {index} of 2");
+        let group = tree.assert_visible(Role::Group, &heading);
+        assert!(group.value.as_ref().unwrap().ends_with(text));
+        tree.assert_visible(Role::Button, &format!("Ask Agent · {heading}"));
+        let sending = format!("Sending · {index} of 2");
+        let job = tree.assert_visible(Role::ProgressIndicator, &sending);
+        assert_eq!(job.numeric_value, Some(5.));
+        assert_eq!(job.value.as_deref(), Some("5 B of 15 B"));
+        assert!(
+            !tree
+                .assert_visible(Role::Button, &format!("Cancel · {sending}"))
+                .disabled
+        );
+        tree.assert_visible(Role::Button, &format!("Copy · {heading}"))
+            .click(cx);
+        assert_eq!(cx.read_from_clipboard().unwrap().text().as_deref(), Some(text));
+    }
+    tree.assert_visible(Role::Status, "Could not send to Tablet · Connection lost");
+}
+
+#[gpui::test]
+fn devices_with_matching_or_blank_names_keep_distinct_targets(cx: &mut TestAppContext) {
+    let (app, cx) = window(cx);
+    cx.simulate_resize(size(px(840.), px(920.)));
+    cx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            for (index, name, digit) in [(1, "Tablet", "a"), (2, "Tablet", "b"), (3, " ", "c")] {
+                app.model.peers.push(transfer::Peer {
+                    fingerprint: digit.repeat(64),
+                    alias: name.into(),
+                    model: "Mobile".into(),
+                    device_type: "mobile".into(),
+                    address: format!("192.0.2.{index}"),
+                    port: 53317,
+                    protocol: "https".into(),
+                    expires_at: 0,
+                    trusted: false,
+                });
+            }
+            cx.notify();
+        });
+    });
+    let peers = [
+        "Tablet · aaaaaaaa…aaaaaaaa",
+        "Tablet · bbbbbbbb…bbbbbbbb",
+        "Unnamed device · cccccccc…cccccccc",
+    ];
+    for peer in peers {
+        assert_window_tree(cx).assert_visible(Role::RadioButton, peer).click(cx);
+        let after = assert_window_tree(cx);
+        for name in peers {
+            let radio = after.assert_visible(Role::RadioButton, name);
+            assert_eq!(radio.toggled, Some((peer == name).into()));
+            assert!(radio.value.as_ref().unwrap().starts_with("Mobile · mobile"));
+        }
+        after.assert_visible(Role::Status, "Choose files, folders, or text to send.");
+    }
+}
+
+#[gpui::test]
 fn the_keyboard_visits_and_activates_tabs_fields_and_peer_selection(cx: &mut TestAppContext) {
     let (app, cx) = window(cx);
     cx.simulate_keystrokes("tab tab enter");

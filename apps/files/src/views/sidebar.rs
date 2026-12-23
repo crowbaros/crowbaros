@@ -8,9 +8,9 @@ use crate::{
     state::{Location, Overlay},
 };
 use crowbar_ui::{Icon, TEXT_BODY, TEXT_SUPPORTING, UiPalette};
-use gpui::{Context, Div, div, prelude::*, px, rgb};
+use gpui::{Context, Div, Role, div, prelude::*, px, rgb};
 
-pub(crate) fn render_sidebar(app: &FilesApp, p: UiPalette, cx: &mut Context<FilesApp>) -> Div {
+pub(crate) fn render_sidebar(app: &mut FilesApp, p: UiPalette, cx: &mut Context<FilesApp>) -> Div {
     let ctrl = &app.controller;
     let highlight = if app.picker.is_some() { p.canvas } else { p.surface };
     let active_loc = ctrl.pane().location.clone();
@@ -28,12 +28,14 @@ pub(crate) fn render_sidebar(app: &FilesApp, p: UiPalette, cx: &mut Context<File
 
     let mut list = div()
         .id("sidebar-scroll")
+        .track_scroll(app.navigation.scroll())
         .flex_1()
         .min_h(px(0.))
         .overflow_y_scroll()
         .pb(px(12.));
 
     if !ctrl.saved.pinned.is_empty() {
+        app.navigation.skip_label();
         list = list.child(section_header("Pinned", true));
         for (idx, pin_path) in ctrl.saved.pinned.iter().enumerate() {
             let label = pin_path
@@ -45,6 +47,10 @@ pub(crate) fn render_sidebar(app: &FilesApp, p: UiPalette, cx: &mut Context<File
             list = list.child(
                 div()
                     .id(("pin-item", idx))
+                    .map(|d| app.navigation.track(("pin-item", idx), d, p, cx))
+                    .role(Role::Button)
+                    .aria_label(format!("Pinned · {label}"))
+                    .aria_selected(is_active)
                     .mx(px(6.))
                     .px(px(8.))
                     .h(p.grow(28.))
@@ -77,6 +83,10 @@ pub(crate) fn render_sidebar(app: &FilesApp, p: UiPalette, cx: &mut Context<File
     list = list.child(
         div()
             .id("sidebar-home-header")
+            .map(|d| app.navigation.track("sidebar-home-header", d, p, cx))
+            .role(Role::Button)
+            .aria_label("Home")
+            .aria_selected(matches!(&active_loc, Location::Directory(path) if path == &ctrl.home))
             .px(px(12.))
             .pt(px(14.))
             .pb(px(6.))
@@ -94,9 +104,18 @@ pub(crate) fn render_sidebar(app: &FilesApp, p: UiPalette, cx: &mut Context<File
     for (idx, item) in ctrl.home_dirs.iter().enumerate() {
         let is_active = active_loc == Location::Directory(item.path.clone());
         let target = item.path.clone();
+        let label = if item.label.trim().is_empty() {
+            "Folder with a blank name"
+        } else {
+            &item.label
+        };
         list = list.child(
             div()
                 .id(("home-dir", idx))
+                .map(|d| app.navigation.track(("home-dir", idx), d, p, cx))
+                .role(Role::Button)
+                .aria_label(label.to_owned())
+                .aria_selected(is_active)
                 .mx(px(6.))
                 .px(px(8.))
                 .h(p.grow(28.))
@@ -116,7 +135,7 @@ pub(crate) fn render_sidebar(app: &FilesApp, p: UiPalette, cx: &mut Context<File
                         .text_size(p.interface.px(TEXT_BODY))
                         .when(is_active, |d| d.font_weight(p.interface.emphasis()))
                         .text_color(rgb(if is_active { p.text } else { p.muted }))
-                        .child(elide_end(&item.label, 17)),
+                        .child(elide_end(label, 17)),
                 )
                 .on_click(cx.listener(move |this, _, w, cx| {
                     this.navigate_active(Location::Directory(target.clone()), None, w, cx);
@@ -124,6 +143,7 @@ pub(crate) fn render_sidebar(app: &FilesApp, p: UiPalette, cx: &mut Context<File
         );
     }
 
+    app.navigation.skip_label();
     list = list.child(section_header("Views", false));
     let views = [
         ("Recents", Icon::Clock, Location::Recents),
@@ -137,6 +157,10 @@ pub(crate) fn render_sidebar(app: &FilesApp, p: UiPalette, cx: &mut Context<File
         list = list.child(
             div()
                 .id(("view-item", idx))
+                .map(|d| app.navigation.track(("view-item", idx), d, p, cx))
+                .role(Role::Button)
+                .aria_label(label)
+                .aria_selected(is_active)
                 .mx(px(6.))
                 .px(px(8.))
                 .h(p.grow(28.))
@@ -162,6 +186,7 @@ pub(crate) fn render_sidebar(app: &FilesApp, p: UiPalette, cx: &mut Context<File
         );
     }
 
+    app.navigation.skip_label();
     list = list.child(section_header("Drives", false));
     for (idx, drive) in ctrl.drives.iter().enumerate() {
         let is_active = active_loc == Location::Directory(drive.path.clone());
@@ -169,6 +194,10 @@ pub(crate) fn render_sidebar(app: &FilesApp, p: UiPalette, cx: &mut Context<File
         list = list.child(
             div()
                 .id(("drive-item", idx))
+                .map(|d| app.navigation.track(("drive-item", idx), d, p, cx))
+                .role(Role::Button)
+                .aria_label(format!("Drive · {}", drive.label))
+                .aria_selected(is_active)
                 .mx(px(6.))
                 .px(px(8.))
                 .h(p.grow(28.))
@@ -235,20 +264,22 @@ pub(crate) fn render_sidebar(app: &FilesApp, p: UiPalette, cx: &mut Context<File
                             this.toggle_simple_overlay(Overlay::Help, cx);
                         })),
                     )
-                    .child(
-                        icon_button(
-                            "btn-new-folder",
-                            "New folder",
-                            24.,
-                            p.icon(Icon::FolderPlus, p.muted, 14.5),
+                    .when(active_loc.directory().is_some(), |d| {
+                        d.child(
+                            icon_button(
+                                "btn-new-folder",
+                                "New folder",
+                                24.,
+                                p.icon(Icon::FolderPlus, p.muted, 14.5),
+                            )
+                            .aria_keyshortcuts("Control+Shift+N")
+                            .rounded(px(4.))
+                            .hover(move |s| s.bg(rgb(p.surface)))
+                            .on_click(cx.listener(|this, _, w, cx| {
+                                this.on_new_folder(&NewFolder, w, cx);
+                            })),
                         )
-                        .aria_keyshortcuts("Control+Shift+N")
-                        .rounded(px(4.))
-                        .hover(move |s| s.bg(rgb(p.surface)))
-                        .on_click(cx.listener(|this, _, w, cx| {
-                            this.on_new_folder(&NewFolder, w, cx);
-                        })),
-                    ),
+                    }),
             )
         })
 }

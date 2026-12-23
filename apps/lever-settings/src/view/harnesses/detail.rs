@@ -142,6 +142,9 @@ pub(super) fn render_instance_detail(
             )
         });
     let mut tabs = div()
+        .id("harness-settings")
+        .role(Role::TabList)
+        .aria_label("Harness settings")
         .flex_none()
         .mx(px(16.))
         .mt(px(8.))
@@ -774,15 +777,17 @@ fn render_environment(
         let rm_sec_focused = rm_sec_focus.is_focused(window);
         let key_for_edit = key.clone();
         let key_for_remove = key.clone();
-        let edit = ghost_action(
+        let (label, name) = if is_editing {
+            ("Cancel", format!("Cancel editing {key}"))
+        } else if var_state == SensitiveVarState::Set {
+            ("Replace", format!("Replace {key}"))
+        } else {
+            ("Set", format!("Set {key}"))
+        };
+        let edit = crate::view::widgets::named_action(
             edit_btn_id,
-            if is_editing {
-                "Cancel"
-            } else if var_state == SensitiveVarState::Set {
-                "Replace"
-            } else {
-                "Set"
-            },
+            label,
+            name,
             false,
             connected,
             WidgetCtx::new(&edit_btn_focus, edit_btn_focused, palette),
