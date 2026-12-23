@@ -8,6 +8,7 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use crowbar_actions::apps::{PERSONAL_BIN, PERSONAL_ICONS};
+use crowbar_actions::error::ActionError;
 use serde::{Deserialize, Serialize};
 
 use crate::beneath;
@@ -38,11 +39,14 @@ pub(crate) struct Home {
 }
 
 impl Home {
-    pub(crate) fn from_env() -> Result<Home, String> {
-        match std::env::var_os("HOME").map(PathBuf::from) {
-            Some(home) if home.is_absolute() => Ok(Home { home }),
-            _ => Err("HOME is not set to a folder's full path".into()),
-        }
+    pub(crate) fn from_env() -> Result<Home, ActionError> {
+        let home = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .filter(|home| home.is_absolute())
+            .ok_or_else(|| ActionError::unavailable("HOME is not set to a folder's full path"))?;
+        let home = Home { home };
+        crowbar_actions::visible_settings(home.recipes())?;
+        Ok(home)
     }
 
     #[cfg(test)]

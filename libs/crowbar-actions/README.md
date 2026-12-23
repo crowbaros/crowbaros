@@ -415,6 +415,47 @@ conventions:
    verifies changed choices in the background before updating a draft.
    Idle windows do no polling.
 
+## Settings a sandbox hides
+
+A harness can run its terminal commands in a sandbox that covers
+`~/.config`. Antigravity does. The person's settings then look like those of
+a new account, which has none. `crowbar` tells the two apart and refuses any
+action that would read or write the hidden settings. Nothing is read or
+changed. The error is `unavailable` (exit `4`) and names the tool to use:
+
+```json
+{"error":{"kind":"unavailable","message":"This command cannot see the person's settings here, so use the Crowbar tool theme_drafts instead."}}
+```
+
+Lever runs the tool outside the harness's sandbox, so it reaches the real
+settings.
+
+`crowbar_fs::is_covered` looks at the mount that holds the settings, or would
+hold them. It is a cover when it has nothing of its own in it and either is
+read-only or is a temporary filesystem below the home folder. The places
+of other mounts and links do not count as contents, since a sandbox can leave
+Git's settings readable in a folder it covers. No service is asked and no
+environment variable of Lever's is read.
+
+These keep working as before:
+
+- an account with no settings yet, which gets empty lists and defaults
+- a namespace that hides nothing
+- a home folder on a mount of its own
+- `~/.config` as a link, or as a mount that holds files or keeps what is
+  written to it
+
+A sandbox that builds a whole new home folder on a writable filesystem looks
+like a new account, and `crowbar` treats it as one.
+
+These actions keep settings: all of `appearance`, `wallpaper`, `profile`,
+`spelling`, `time-format`, `zone-suggestions`, `input`, `idle-art`,
+`default-apps`, `vendor-apps` and `windows placement`, all of `theme` except
+`theme validate`, and `power get` and `power set`. `apps open-folder` reads
+the default terminal when a thread opens one for its Agent. A new action takes
+its settings path from `settings_store`, or passes it to
+`visible_settings` from another crate, before it uses the path.
+
 ## Acts as root off the desktop
 
 An act as root raises Fulcrum's ask on the desktop. At a text console or

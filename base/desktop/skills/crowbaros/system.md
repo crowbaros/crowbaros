@@ -11,6 +11,15 @@ Prefer the named action so the OS can apply its permissions and record
 the act. Acts as root go through the root helper and Fulcrum's ask
 unless an allowance or YOLO mode applies.
 
+Use the Crowbar tool, not the command, for anything kept in the person's
+settings, such as themes, drafts, wallpaper, spelling, default apps, input,
+power and vendor apps. `crowbar theme drafts` is the tool `theme_drafts`, and
+every command in these guides has its tool in the same way. Some harnesses,
+such as Antigravity, run terminal commands in a sandbox that hides those
+settings. The tools run outside it. There the command fails with `unavailable`
+and names the tool to call. The settings are still there, so do not report them
+as empty, edit their files or ask to leave the sandbox.
+
 - The person's settings and recipes live in `~/.config/crowbaros/`,
   including `lever.json`. Personal skills live in `~/.agents/skills/`.
 - `/usr/share/crowbaros/` holds read-only recipes, skills, spelling data and themes.

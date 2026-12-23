@@ -5,6 +5,7 @@ mod applications;
 mod artwork;
 mod bluetooth;
 mod git;
+mod hidden_settings;
 mod history;
 mod imports;
 mod network;
