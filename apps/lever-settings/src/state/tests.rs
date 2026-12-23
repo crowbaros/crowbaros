@@ -2903,8 +2903,14 @@ fn a_projects_switches_go_before_lever_settings_and_leave_with_their_model() {
         });
         model.switches = Some(offered.into());
     }
+    snapshot.new_thread.switches = [("deep".to_owned(), false), ("fast".to_owned(), true)].into();
+    let unread = page.switches(&snapshot);
+    assert_eq!(unread.len(), 1);
+    assert_eq!(
+        (unread[0].0.id.as_str(), unread[0].1, unread[0].2),
+        ("fast", true, StartSource::Settings)
+    );
     page.inspected(query, Ok(choices));
-    snapshot.new_thread.switches = [("fast".to_owned(), true)].into();
     let shown = |page: &Projects| {
         page.switches(&snapshot)
             .into_iter()

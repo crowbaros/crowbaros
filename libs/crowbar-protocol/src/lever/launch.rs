@@ -87,6 +87,8 @@ pub struct ThreadLaunch {
     pub model: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Switches::is_empty")]
+    pub switches: Switches,
     pub mode: String,
     pub state: ThreadState,
     #[serde(default, skip_serializing_if = "Option::is_none")]

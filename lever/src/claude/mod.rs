@@ -248,7 +248,9 @@ enum PendingControl {
     },
     SwitchesSent {
         thread_id: String,
+        asked: Switches,
         before: Switches,
+        typed: bool,
     },
     SetSwitches {
         thread_id: String,

@@ -244,7 +244,7 @@ pub(super) fn agent_event_of_reply(reply: WireReply) -> Option<AgentEvent> {
             turns: page.turns.into_iter().map(turn_from_wire).collect(),
             more: page.more,
         }),
-        WireReply::Sent { thread, turn } => Some(AgentEvent::Sent { thread, turn }),
+        WireReply::Sent { thread, turn, .. } => Some(AgentEvent::Sent { thread, turn }),
         WireReply::Steered { thread, turn } => Some(AgentEvent::SteerTaken { thread, turn }),
         WireReply::Queued { thread, turn, .. } => Some(AgentEvent::QueueTaken { thread, turn }),
         WireReply::ThreadFinished {

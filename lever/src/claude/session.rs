@@ -347,14 +347,17 @@ impl ClaudeHarness {
             .map_or_default(|offers| self.switches.now(offers))
     }
 
-    pub(super) fn send_switches(&mut self, thread_id: &str, switches: &Switches) {
-        if !switches.is_empty() {
-            let before = self.switches.change(switches);
+    pub(super) fn send_switches(&mut self, thread_id: &str, asked: Switches, typed: bool) {
+        if !asked.is_empty() {
+            let before = self.switches.change(&asked);
+            let change = settings(&asked);
             self.control(
-                |id| flag_settings_request(id, settings(switches)),
+                |id| flag_settings_request(id, change),
                 PendingControl::SwitchesSent {
                     thread_id: thread_id.to_owned(),
+                    asked,
                     before,
+                    typed,
                 },
             );
         }
@@ -388,7 +391,7 @@ impl ClaudeHarness {
         self.switches.said(text);
         let typed = typed_switch(text)?;
         let on = typed.state(*self.switches_in(session_id).get(typed.id)?)?;
-        self.send_switches(thread_id, &Switches::from([(typed.id.to_owned(), on)]));
+        self.send_switches(thread_id, Switches::from([(typed.id.to_owned(), on)]), true);
         self.pending_events.push_back(HarnessEvent::SwitchesChanged {
             thread_id: thread_id.to_owned(),
             typed: true,

@@ -610,6 +610,7 @@ mod tests {
             Reply::Sent {
                 thread: "t-1".into(),
                 turn: 2,
+                switches: Default::default(),
             }
         );
         assert!(matches!(
@@ -651,6 +652,7 @@ mod tests {
             Reply::Sent {
                 thread: "t-1".into(),
                 turn: 2,
+                switches: Default::default(),
             }
         );
     }
@@ -862,6 +864,7 @@ mod tests {
             Reply::Sent {
                 thread: "t-1".into(),
                 turn: 2,
+                switches: Default::default(),
             }
         );
         assert_eq!(given(&mut lever), [A_MESSAGE, A_TURNS_END]);
@@ -970,6 +973,7 @@ mod tests {
             Reply::Sent {
                 thread: "t-1".into(),
                 turn: 3,
+                switches: Default::default(),
             }
         );
         assert_eq!(lever.owed, 0);

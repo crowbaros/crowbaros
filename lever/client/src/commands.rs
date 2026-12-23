@@ -4,7 +4,7 @@
 
 use crate::connection::{Connection, Happening, Typing, plain};
 use crate::ended::Ended;
-use crate::render::{discussion_lines, mode_name, refused, task_line, task_origin};
+use crate::render::{discussion_lines, mode_name, refused, switched_on, task_line, task_origin};
 use crowbar_protocol::lever::{
     CancelCapabilityRequest, CapabilityAvailability, CapabilityBackend, CapabilityResolvedTarget, CapabilityTarget,
     ClientRequest, ErrorCode, Event, GenerateImageRequest, HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind,
@@ -1066,7 +1066,7 @@ pub(crate) fn launch(lever: &mut Connection, mut request: LaunchThread) -> Resul
     };
     println!("{}", plain(&receipt.link));
     eprintln!(
-        "{} · {} · {}{} · {}",
+        "{} · {} · {}{}{} · {}",
         plain(&receipt.cwd),
         plain(&receipt.harness_name),
         plain(&receipt.model),
@@ -1074,6 +1074,7 @@ pub(crate) fn launch(lever: &mut Connection, mut request: LaunchThread) -> Resul
             .effort
             .as_deref()
             .map_or_else(String::new, |effort| format!(" · {}", plain(effort))),
+        switched_on(&receipt.switches).map_or_else(String::new, |names| format!(" · {names} on")),
         mode_name(&receipt.mode),
     );
     eprintln!(

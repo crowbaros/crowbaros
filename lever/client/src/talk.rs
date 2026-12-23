@@ -6,7 +6,8 @@ use crate::ended::Ended;
 use crate::onboarding::{self, Selection};
 use crate::render::{
     Answer, ThreadActivity, answers_of, message_line, refused, show_act, show_delegate, show_move, show_note,
-    show_pending_move, show_queued, show_request, show_subagent, show_subagent_act, task_origin, write_answer,
+    show_pending_move, show_queued, show_request, show_subagent, show_subagent_act, switched_on, task_origin,
+    write_answer,
 };
 use crowbar_protocol::lever::{
     ClientRequest, ErrorCode, Event, PendingMoveWire, QueuedState, Reply, RequestQuestion, RequestState, RequestWire,
@@ -198,7 +199,10 @@ fn turn(
         });
     }
     let (begun, active_turn) = match reply {
-        Reply::Sent { thread, turn } => (thread, Some(turn)),
+        Reply::Sent { thread, turn, switches } => {
+            show_switched_on(&switches);
+            (thread, Some(turn))
+        }
         Reply::Steered { thread, turn } => {
             eprintln!("crowbar-agent: The Agent took your message into the turn it is working on.");
             (thread, Some(turn))
@@ -919,6 +923,12 @@ fn read_cut_texts(lever: &mut Connection, thread: &str, turn: &mut TurnWire) -> 
     Ok(())
 }
 
+fn show_switched_on(switches: &Switches) {
+    if let Some(names) = switched_on(switches) {
+        eprintln!("Switched on: {names}");
+    }
+}
+
 /// Follows a thread that is already there, and shows it as it stands.
 /// Nothing when there is no such thread.
 fn resume(lever: &mut Connection, thread: &str, activity: &mut ThreadActivity) -> Result<Option<Resumed>> {
@@ -934,11 +944,7 @@ fn resume(lever: &mut Connection, thread: &str, activity: &mut ThreadActivity) -
     if let Some(id) = resumed.mode.as_deref() {
         onboarding::show_access(id);
     }
-    let on: Vec<_> = resumed.switches.iter().filter(|(_, on)| **on).collect();
-    if !on.is_empty() {
-        let names: Vec<_> = on.into_iter().map(|(id, _)| plain(id)).collect();
-        eprintln!("Switched on: {}", names.join(", "));
-    }
+    show_switched_on(&resumed.switches);
     let mut more = resumed.more;
     while more {
         let Some(before) = resumed.turns.first().map(|turn| turn.turn) else {

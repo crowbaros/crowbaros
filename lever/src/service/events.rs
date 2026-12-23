@@ -1028,8 +1028,11 @@ impl Service {
             }
             return effects;
         }
+        let keeps_choices = turn.is_none() && changes.is_none() && self.catalog.has_pending_effort(thread_id);
         effects.broadcasts.extend(changes);
-        self.catalog.forget_pending_effort(thread_id);
+        if !keeps_choices {
+            self.catalog.forget_pending_effort(thread_id);
+        }
         if let Some(t) = turn {
             if self
                 .turns
@@ -1041,7 +1044,9 @@ impl Service {
             }
         } else if let Some(item) = self.catalog.take_set_model_on_session(thread_id) {
             self.update_last_pick(Some(&item.instance_id), Some(model), Some(None), log);
-            effects.broadcasts.extend(self.mirror_choices(thread_id, log));
+            if !keeps_choices {
+                effects.broadcasts.extend(self.mirror_choices(thread_id, log));
+            }
             if let Some(peer_id) = item.peer_id {
                 let harness_name = item
                     .requested_instance

@@ -4306,6 +4306,11 @@ impl Service {
                 .or(request.catalog_folder);
             self.note_starting_session_folder(&target.thread_id, folder);
         }
+        let starts_with = if target.new_thread {
+            target.switches.clone()
+        } else {
+            Default::default()
+        };
         self.turns.begin_working_turn(
             target.thread_id.clone(),
             WorkingTurn {
@@ -4368,6 +4373,7 @@ impl Service {
                 WireReply::Sent {
                     thread: target.thread_id.clone(),
                     turn,
+                    switches: starts_with,
                 }
                 .into(),
             ),

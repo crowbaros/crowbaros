@@ -291,7 +291,8 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
 - **Switches.** `crowbar-agent switches M` lists what a Model has to turn on
   or off apart from its effort, such as `fast`, with what each costs.
   `--resume ID --switch NAME=on` sets one for a thread from its next turn.
-  Opening a thread with `--resume ID` names those that are on.
+  Starting a thread, or opening one with `--resume ID`, names those that are
+  on. `crowbar-agent launch` names them in its summary.
 - **Commands and skills.** `crowbar-agent commands --resume ID` lists the
   commands a thread offers. The list shows tokens used and remaining
   beside `/context` or `/compact` when the harness reports them.

@@ -567,7 +567,6 @@ impl Service {
         let source = launch.source.as_ref().map(|s| (s.thread.as_str(), s.caller.turn));
         let configured_access = choice.configured_access;
         let project_baseline = choice.project_baseline.clone();
-        let switches = choice.switches.clone();
         let thread = launch.setup.map(|s| s.thread);
         let receipt = launch
             .destination
@@ -577,7 +576,7 @@ impl Service {
             project_baseline: project_baseline.as_deref(),
             request: &launch.args,
             source,
-            switches: &switches,
+            switches: &receipt.switches,
             folders: checked,
             receipt: &receipt,
         };

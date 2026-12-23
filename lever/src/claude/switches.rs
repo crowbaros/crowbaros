@@ -139,12 +139,12 @@ impl SwitchState {
         before
     }
 
-    pub(super) fn refused(&mut self, before: Switches) -> String {
-        let changes: Vec<_> = before
-            .keys()
-            .map(|id| {
+    pub(super) fn refused(&mut self, asked: &Switches, before: Switches) -> String {
+        let changes: Vec<_> = asked
+            .iter()
+            .map(|(id, on)| {
                 let name = if id == FAST { "Fast" } else { "Ultracode" };
-                format!("{name} {}", if self.is_on(id) { "on" } else { "off" })
+                format!("{name} {}", if *on { "on" } else { "off" })
             })
             .collect();
         self.set.extend(before);

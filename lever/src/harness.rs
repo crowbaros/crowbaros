@@ -706,8 +706,8 @@ pub enum HarnessEvent {
     },
     /// A session's switches changed outside
     /// [`Harness::set_session_switches`]. One can come on only when the person
-    /// typed a command for it. `note` says why the harness turned one off or
-    /// refused one.
+    /// typed a command for it, also one the harness refuses to turn off.
+    /// `note` says why the harness turned one off or refused one.
     SwitchesChanged {
         thread_id: String,
         typed: bool,

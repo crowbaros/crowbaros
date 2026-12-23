@@ -171,6 +171,8 @@ struct Script {
     #[serde(default)]
     switch_error: Option<String>,
     #[serde(default)]
+    late_switch_off_error: Option<String>,
+    #[serde(default)]
     context_usage: Option<Value>,
     #[serde(default)]
     version: Option<String>,
@@ -446,7 +448,20 @@ impl SharedState {
         }
     }
 
+    fn switch_refusal(&self, settings: &Value) -> Option<&String> {
+        let asked = ["ultracode", "fastMode"].map(|id| settings[id].as_bool());
+        let mut asked = asked.into_iter().flatten().peekable();
+        asked.peek()?;
+        let off = asked
+            .all(|on| !on)
+            .then_some(self.script.late_switch_off_error.as_ref());
+        self.script.switch_error.as_ref().or(off.flatten())
+    }
+
     fn typed(&mut self, prompt: &str) {
+        if self.script.late_switch_off_error.is_some() {
+            return;
+        }
         let (command, argument) = prompt.split_once(char::is_whitespace).unwrap_or((prompt, ""));
         match (command, argument.trim().to_lowercase().as_str()) {
             ("/effort", "ultracode" | "ultracode on") => self.ultracode = self.has_ultracode(),
@@ -1511,16 +1526,18 @@ fn main() -> ExitCode {
                         let mut logged = req["settings"].clone();
                         logged["event"] = json!("apply_flag_settings");
                         append_log(guard.log_path.as_deref(), &logged);
-                        if ["ultracode", "fastMode"]
-                            .iter()
-                            .any(|id| req["settings"].get(id).is_some())
-                            && let Some(error) = &guard.script.switch_error
-                        {
-                            emit(
-                                &out,
-                                &json!({"type":"control_response","response":{"subtype":"error",
-                                    "request_id":req_id,"error":error}}),
-                            );
+                        if let Some(error) = guard.switch_refusal(&req["settings"]) {
+                            let refusal = json!({"type":"control_response","response":{"subtype":"error",
+                                "request_id":req_id,"error":error}});
+                            if guard.script.switch_error.is_some() {
+                                emit(&out, &refusal);
+                                continue;
+                            }
+                            let out = Arc::clone(&out);
+                            thread::spawn(move || {
+                                thread::sleep(Duration::from_millis(150));
+                                emit(&out, &refusal);
+                            });
                             continue;
                         }
                         guard.set_flags(&req["settings"]);

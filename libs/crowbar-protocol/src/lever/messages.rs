@@ -745,9 +745,12 @@ pub enum Reply {
         key: String,
         thread: Option<String>,
     },
+    /// `switches` is what a thread this message began starts with.
     Sent {
         thread: String,
         turn: u64,
+        #[serde(default, skip_serializing_if = "Switches::is_empty")]
+        switches: Switches,
     },
     Steered {
         thread: String,

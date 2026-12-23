@@ -22,6 +22,18 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 #[test]
+fn a_late_refusal_names_what_was_asked_whatever_changed_since() {
+    let mut state = super::switches::SwitchState::default();
+    for (asked, since, words) in [(true, false, "Fast on"), (false, true, "Fast off")] {
+        let change = |on| [("fast".to_owned(), on)].into();
+        let before = state.change(&change(asked));
+        state.change(&change(since));
+        let refused = state.refused(&change(asked), before);
+        assert_eq!(refused, format!("Claude Code did not turn {words}."));
+    }
+}
+
+#[test]
 fn ignores_shell_scripts_as_subagent_titles() {
     assert_eq!(
         usable_task_title(Some("Check the wallpaper")),

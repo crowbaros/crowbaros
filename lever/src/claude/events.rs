@@ -200,7 +200,7 @@ impl ClaudeHarness {
 
     fn read_fast_state(&mut self, thread_id: &str, turn: &Value, events: &mut Vec<HarnessEvent>) {
         if let Some((off, note)) = self.switches.refused_fast(turn) {
-            self.send_switches(thread_id, &off);
+            self.send_switches(thread_id, off, false);
             events.push(HarnessEvent::SwitchesChanged {
                 thread_id: thread_id.to_owned(),
                 typed: false,
@@ -291,12 +291,17 @@ impl ClaudeHarness {
                     catalog: self.cached_catalog.clone(),
                 });
             }
-            PendingControl::SwitchesSent { thread_id, before } if !ok => {
-                let refused = self.switches.refused(before);
+            PendingControl::SwitchesSent {
+                thread_id,
+                asked,
+                before,
+                typed,
+            } if !ok => {
+                let refused = self.switches.refused(&asked, before);
                 let reason = self.redact_for_thread(Some(&thread_id), err_msg);
                 events.push(HarnessEvent::SwitchesChanged {
                     thread_id,
-                    typed: false,
+                    typed,
                     note: Some(format!("{refused} Its reason: {reason}")),
                 });
             }
@@ -424,7 +429,7 @@ impl ClaudeHarness {
                 if ok {
                     self.name_model(&model, body["model"].as_str());
                     if self.session_models.insert(session_id.clone(), model.clone()).as_ref() != Some(&model) {
-                        self.send_switches(&thread_id, &self.switches.all_off());
+                        self.send_switches(&thread_id, self.switches.all_off(), false);
                     }
                     self.sync_session_effort(&session_id, &model);
                     self.read_settings(PendingControl::CheckModel { thread_id, turn, model });

@@ -535,6 +535,7 @@ impl Action {
                 let reply = WireReply::Sent {
                     thread: thread.clone(),
                     turn,
+                    switches: Default::default(),
                 }
                 .into();
                 Ok(Some(receipt(&reply, &self.permit.link)))

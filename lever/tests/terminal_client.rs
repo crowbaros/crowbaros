@@ -1429,7 +1429,9 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
                 }
                 (3, "stop") => write_framed(&mut stream, &reply_ok),
                 (4, "send") => {
-                    write_framed(&mut stream, &reply_sent);
+                    let mut started = reply_sent.clone();
+                    started["switches"] = json!({"deep":false,"fast":true,"ultracode":true});
+                    write_framed(&mut stream, &started);
                     write_framed(&mut stream, &ev_script);
                     for ev in [
                         &ev_message,
@@ -1537,7 +1539,9 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
                         req,
                         json!({"op":"launch-thread","project":"Book","title":"Proof","switches":{},"request_id":"proof-1"})
                     );
-                    write_framed(&mut stream, &reply_launched);
+                    let mut launched = reply_launched.clone();
+                    launched["switches"] = json!({"deep":false,"fast":true});
+                    write_framed(&mut stream, &launched);
                 }
                 (31, "research") => {
                     assert_eq!(
@@ -1620,6 +1624,7 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
     let done = lab.run(&["List the files"], "");
     assert_eq!(done.status, 0, "{done:?}");
     assert_eq!(done.out, "Here are the files.\n");
+    assert!(done.err.starts_with("Switched on: fast, ultracode\n"), "{done:?}");
     assert!(!done.err.contains("Build PDF"), "{done:?}");
     assert!(done.err.contains("[act] Run ls (done): Cargo.toml"), "{done:?}");
     assert!(done.err.contains("[request] Run: echo hi"), "{done:?}");
@@ -1864,6 +1869,7 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
     assert_eq!(launch.status, 0, "{launch:?}");
     assert_eq!(launch.out, "[Proof](crowbar-thread://t-abc)\n");
     assert!(launch.err.contains("--resume t-abc"), "{launch:?}");
+    assert!(launch.err.contains(" · high · fast on · "), "{launch:?}");
     let returned = lab.run(&["recover", "t-01a2b3c4d5e6", "--return", "group-a"], "");
     assert_eq!(returned.status, 0, "{returned:?}");
     assert!(returned.out.contains("Report requested."), "{returned:?}");

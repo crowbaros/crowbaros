@@ -302,7 +302,10 @@ impl Projects {
         let offer = self.choices.as_ref().map(|c| &c.offer);
         let model = start.model_in(instance, offer).map(|(id, _)| id);
         let saved = start.switches(instance, model);
-        switches_to_show(offer, model, &project.start.switches)
+        let mut listed = project.start.switches.clone();
+        let on = saved.iter().filter(|(_, (on, _))| *on);
+        listed.extend(on.map(|(id, _)| ((*id).to_owned(), true)));
+        switches_to_show(offer, model, &listed)
             .into_iter()
             .map(|offered| {
                 let (on, source) = saved

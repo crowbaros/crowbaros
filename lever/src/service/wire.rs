@@ -320,7 +320,7 @@ pub(super) fn subagent_text_event(
 
 pub(super) fn thread_receipt(reply: &ReplyFrame, link: &str) -> ReplyFrame {
     let value = match reply.as_reply() {
-        Some(wire::Reply::Sent { thread, turn }) => {
+        Some(wire::Reply::Sent { thread, turn, .. }) => {
             serde_json::json!({"thread_id":thread,"link":link,"delivered":"started","turn":turn,"state":"working"})
         }
         Some(wire::Reply::Steered { thread, turn }) => {

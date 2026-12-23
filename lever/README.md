@@ -954,14 +954,17 @@ ACP today:
   effort, Lever sets the session to it, so what the thread shows is what
   its next turn runs with. A turn whose switch the harness refuses fails
   unsent with the reason. A switch that did not come on goes back to off.
-  One that did not go off is asked again before the next turn. Whatever a
-  session reports, only the person turns a switch on, with a request or a
-  typed command, in any letter case. Such a command waits behind the working
-  turn, as the other thread controls do. Setting an effort leaves the
-  switches alone, and the reverse. A change of Model or harness turns each
-  off, and returning to the first Model does not bring it back. A Fork takes
-  its source's switches with its Model and effort. Side, delegated work,
-  titles, image generation and a thread an Agent launches start with none,
+  One that did not go off is asked again before the next turn. When the
+  harness refuses a typed command, the switch goes back to what it was, and a
+  note says what was asked and why it was refused. Whatever a session reports,
+  only the person turns a switch on, with a request or a typed command, in any
+  letter case. Such a command waits behind the working turn, as the other
+  thread controls do. Setting an effort leaves the switches alone, and the
+  reverse. A change of Model or harness turns each off, and returning to the
+  first Model does not bring it back. Picking the Model a thread already has
+  keeps the choices that wait for its next turn. A Fork takes its source's
+  switches with its Model and effort. Side, delegated work, titles, image
+  generation and a thread an Agent launches start with none,
   and so does a thread from a client that does not send `switches`.
   A switch nobody chose is off, so what the harness's own settings say, such
   as `service_tier` in Codex's, does not turn one on. Text a thread sends
@@ -5263,8 +5266,9 @@ falls back to the original.
 `Reply::ThreadLaunched` uses `"reply":"thread-launched"`. The bridge
 returns the receipt directly. It includes `thread_id`, `title`, the
 Markdown `link`, `project_id` when applicable, `cwd`, `instance`,
-`harness_name`, `model`, optional `effort`, `mode`, `state` and, for a
-first message, `turn`. A working receipt records acceptance. Lever
+`harness_name`, `model`, optional `effort` and `switches`, `mode`,
+`state` and, for a first message, `turn`. A working receipt records
+acceptance. Lever
 checks the actual session before delivering the first message, even
 for a thread created idle. Replacing the working folder or one of its
 ancestors blocks delivery and retries, including after a restart.
@@ -5488,7 +5492,9 @@ Request:
   preferences the client saw, including `{}` when it saw none. Lever
   compares them again before accepting the turn. For a project with
   choices but no saved harness, the snapshot must name the default
-  harness in `instance` as returned by `models`. A different harness
+  harness in `instance` as returned by `models`. For a message without
+  `switches`, Lever compares everything but the switches and the thread
+  starts with each off. A different harness
   chosen for this message belongs in the send's own `instance`.
   A mismatch with the checked preferences gives
   `project-error` so the person can check the choices and retry. If
@@ -5550,6 +5556,9 @@ Reply:
 ```json
 {"reply":"sent","thread":"t-01a2b3c4d5e6","turn":1}
 ```
+
+`switches` has each [switch](#set-switch) a new thread starts with, on or off.
+It is left out when there is none, or when the thread was already there.
 
 A `sent` reply means Lever has saved the turn. If it cannot save the turn,
 it sends no prompt and tries to remove the snapshots made for that
