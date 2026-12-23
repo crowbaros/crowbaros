@@ -39,6 +39,8 @@ pub(crate) struct NetworkState {
     /// Whether Wi-Fi changed while the page read it or changed it itself, so
     /// which came last is not known.
     overtaken: bool,
+    /// How many times the page has begun to read or change Wi-Fi.
+    round: u64,
 }
 
 impl NetworkState {
@@ -48,7 +50,19 @@ impl NetworkState {
             wifi_prompt: None,
             completed: None,
             overtaken: false,
+            round: 0,
         }
+    }
+
+    /// The round to read again in, when a change overtook the page.
+    fn take_overtaken(&mut self) -> Option<u64> {
+        std::mem::take(&mut self.overtaken).then_some(self.round)
+    }
+
+    /// Takes a reading begun in `round`, unless the page has begun something
+    /// newer since.
+    fn apply_read_again(&mut self, round: u64, snapshot: NetworkSnapshot) -> bool {
+        round == self.round && self.apply_synced_snapshot(snapshot)
     }
 
     /// Takes a change made elsewhere. It leaves an open prompt, an error and
@@ -88,10 +102,16 @@ impl NetworkState {
     }
 
     pub(crate) fn begin_refresh(&mut self) -> bool {
-        if self.async_state.can_refresh() {
+        let begun = self.async_state.begin_refresh();
+        self.start_round(begun)
+    }
+
+    fn start_round(&mut self, begun: bool) -> bool {
+        if begun {
             self.overtaken = false;
+            self.round += 1;
         }
-        self.async_state.begin_refresh()
+        begun
     }
 
     pub(crate) fn finish_refresh(&mut self, snapshot: NetworkSnapshot) {
@@ -100,10 +120,8 @@ impl NetworkState {
     }
 
     pub(crate) fn begin_mutation(&mut self, pending_status: impl Into<String>) -> bool {
-        if self.async_state.can_refresh() {
-            self.overtaken = false;
-        }
-        self.async_state.begin_mutation(pending_status)
+        let begun = self.async_state.begin_mutation(pending_status);
+        self.start_round(begun)
     }
 
     pub(crate) fn finish_mutation(
@@ -262,7 +280,12 @@ impl NetworkPage {
 
 impl Settings {
     pub(crate) fn sync_network(&mut self, snapshot: NetworkSnapshot, cx: &mut Context<Self>) {
-        if self.pages.network.state.apply_synced_snapshot(snapshot) {
+        let shown = self.pages.network.state.apply_synced_snapshot(snapshot);
+        self.network_synced(shown, cx);
+    }
+
+    fn network_synced(&mut self, shown: bool, cx: &mut Context<Self>) {
+        if shown {
             if self.page == PageId::Network && !self.navigation.browsing {
                 self.navigation.reveal = true;
             }
@@ -286,14 +309,17 @@ impl NetworkPage {
     }
 
     fn read_if_overtaken(&mut self, cx: &mut Context<Settings>) {
-        if !std::mem::take(&mut self.state.overtaken) {
+        let Some(round) = self.state.take_overtaken() else {
             return;
-        }
+        };
         let backend = Arc::clone(&self.backend);
         let task = cx.background_executor().spawn(async move { backend.fetch() });
         cx.spawn(async move |this, cx| {
             let snapshot = task.await;
-            let _ = this.update(cx, |this, cx| this.sync_network(snapshot, cx));
+            let _ = this.update(cx, |this, cx| {
+                let shown = this.pages.network.state.apply_read_again(round, snapshot);
+                this.network_synced(shown, cx);
+            });
         })
         .detach();
     }
@@ -542,6 +568,26 @@ mod tests {
         assert!(state.apply_synced_snapshot(sample_snapshot(true)));
         assert_eq!(state.async_state.error(), Some("No"));
         assert_eq!(state.footer_status(), "Wi-Fi scan failed.");
+    }
+
+    #[test]
+    fn a_read_again_is_dropped_once_the_page_has_begun_something_newer() {
+        let mut state = NetworkState::new();
+        assert!(state.begin_refresh());
+        state.apply_synced_snapshot(sample_snapshot(false));
+        state.finish_refresh(sample_snapshot(false));
+        let round = state.take_overtaken().unwrap();
+        assert_eq!(state.take_overtaken(), None);
+
+        assert!(state.begin_mutation("Connecting to StudioNet…"));
+        assert!(!state.begin_refresh());
+        assert!(!state.apply_read_again(round, sample_snapshot(false)));
+        state
+            .finish_mutation(Ok(sample_snapshot(true)), "Connected to StudioNet.", "Connected", "")
+            .unwrap();
+        assert!(!state.apply_read_again(round, sample_snapshot(false)));
+        assert_eq!(state.async_state.value(), Some(&sample_snapshot(true)));
+        assert!(state.apply_read_again(state.round, sample_snapshot(false)));
     }
 
     #[test]

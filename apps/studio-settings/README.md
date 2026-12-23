@@ -772,8 +772,8 @@ and a Wi-Fi adapter is available, Wi-Fi comes first. Each connection
 shows its interface and IP addresses. **MAC** identifies the Ethernet
 adapter’s hardware address.
 
-Choose **Scan** to look for nearby networks. If **Scanning…** stays
-on screen, choose **Refresh** to check the results.
+Choose **Scan** to look for nearby networks. They appear in the list as
+Wi-Fi finds them.
 
 **Current** marks the network in use. **Connecting** marks one Wi-Fi is
 still joining. **Saved** marks networks the

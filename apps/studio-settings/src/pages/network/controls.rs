@@ -200,7 +200,7 @@ impl Controls<'_> {
     }
 
     fn scan(&self, focus: &FocusHandle, scanning: bool) -> impl IntoElement {
-        let scan = self.button(
+        self.button(
             focus,
             if scanning { "Scanning…" } else { "Scan" },
             false,
@@ -208,29 +208,7 @@ impl Controls<'_> {
             move |this, _, cx| {
                 this.pages.network.mutate_network(Action::Scan, cx);
             },
-        );
-        if !scanning {
-            return scan.into_any_element();
-        }
-        let message = "Choose Refresh to see results.";
-        let guidance = div()
-            .debug_selector(|| "Scan guidance".into())
-            .flex()
-            .flex_col()
-            .items_start()
-            .gap_1()
-            .min_w_0()
-            .child(scan)
-            .child(
-                div()
-                    .id("scan-guidance")
-                    .role(Role::Status)
-                    .aria_label(message)
-                    .text_size(self.p.interface.px(TEXT_SUPPORTING))
-                    .text_color(rgb(self.p.muted))
-                    .child(message),
-            );
-        reveal_group(guidance, focus.is_focused(self.w), self.cx).into_any_element()
+        )
     }
 
     fn network(&self, row: &Row, open: bool) -> Div {
