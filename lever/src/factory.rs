@@ -17,7 +17,7 @@ use crate::keyring::Keyring;
 use crate::opencode;
 #[cfg(test)]
 use crate::opencode::OpenCodeAcpDialect;
-use crowbar_protocol::lever::{HarnessInstanceConfig, HarnessKind, ReviewCapabilities, ReviewTools};
+use crowbar_protocol::lever::{HarnessInstanceConfig, HarnessKind, ReviewCapabilities, ReviewStatus, ReviewTools};
 use std::sync::Arc;
 
 type DiscovererBuilder =
@@ -257,22 +257,57 @@ pub(crate) fn check_review_program(instance: &HarnessInstanceConfig) -> Result<(
     Ok(())
 }
 
+/// Why this instance cannot take read-only work, before a session is opened.
+/// A session still has to pass its own checks.
+pub(crate) fn review_block(
+    instance: &HarnessInstanceConfig,
+    version: Option<&str>,
+) -> Option<(ReviewStatus, &'static str)> {
+    let too_old = |reason| Some((ReviewStatus::UnsupportedVersion, reason));
+    let settings = |reason| Some((ReviewStatus::UnsupportedSettings, reason));
+    let parsed = version.and_then(crate::version::parse_semver);
+    match instance.kind {
+        HarnessKind::Codex | HarnessKind::Acp => None,
+        _ if parsed.is_none() => Some((
+            ReviewStatus::Unverified,
+            "Lever could not read the version of this harness. Check the program in Lever Settings.",
+        )),
+        HarnessKind::ClaudeCode if !claude::supports_review(version) => {
+            too_old("Reviews need Claude Code 2.1.345 or newer.")
+        }
+        HarnessKind::ClaudeCode if !instance.args.is_empty() => {
+            settings("Claude Code reviews need an instance without extra arguments.")
+        }
+        HarnessKind::ClaudeCode => None,
+        HarnessKind::Antigravity if parsed.is_some_and(|v| v < antigravity::review::MIN_VERSION) => {
+            too_old("Reviews need Antigravity 1.5.30 or newer.")
+        }
+        HarnessKind::Antigravity if !antigravity::review::supported(instance) => settings(
+            "Antigravity reviews need the default config folder and sign-in. Clear the instance’s Config folder and environment.",
+        ),
+        HarnessKind::Antigravity => None,
+        HarnessKind::OpenCode if version != Some(opencode::review::VERSION) => {
+            too_old("Reviews need OpenCode 2.4.5, which Base includes.")
+        }
+        HarnessKind::OpenCode if !instance.free_hosted_models => {
+            settings("Turn on Free hosted Models to use OpenCode for reviews.")
+        }
+        HarnessKind::OpenCode
+            if check_review_program(instance).is_err()
+                || !opencode::review::supported_launch(
+                    &crowbar_protocol::lever::expand_tilde(&instance.program).to_string_lossy(),
+                    &instance.effective_args(),
+                    true,
+                ) =>
+        {
+            settings("OpenCode reviews need an absolute program path and acp as the only argument.")
+        }
+        HarnessKind::OpenCode => None,
+    }
+}
+
 pub(crate) fn review_efforts(instance: &HarnessInstanceConfig, version: Option<&str>) -> &'static [&'static str] {
-    if instance.kind == HarnessKind::OpenCode
-        && (version != Some(opencode::review::VERSION)
-            || check_review_program(instance).is_err()
-            || !opencode::review::supported_launch(
-                &crowbar_protocol::lever::expand_tilde(&instance.program).to_string_lossy(),
-                &instance.effective_args(),
-                instance.free_hosted_models,
-            ))
-    {
-        return &[];
-    }
-    if instance.kind == HarnessKind::ClaudeCode && (!instance.args.is_empty() || !claude::supports_review(version)) {
-        return &[];
-    }
-    if instance.kind == HarnessKind::Antigravity && !antigravity::review::supported(instance, version) {
+    if review_block(instance, version).is_some() {
         return &[];
     }
     describe(instance.kind).review_efforts
@@ -501,10 +536,20 @@ mod tests {
     fn antigravity_reviews_require_the_checked_cli_model_effort_and_default_sign_in() {
         let mut instance = (antigravity::HARNESS_SPEC.builtin_instance.unwrap())();
         instance.enabled = true;
-        for version in [None, Some("1.5.28"), Some("1.5.31")] {
+        for version in [None, Some("unknown"), Some("1.5.28")] {
             assert!(review_efforts(&instance, version).is_empty());
         }
-        assert_eq!(review_efforts(&instance, Some("1.5.30")), &["high"]);
+        for version in ["1.5.30", "1.6.3", "2.0.0"] {
+            assert_eq!(review_efforts(&instance, Some(version)), &["high"]);
+        }
+        let (major, minor, patch) = antigravity::review::MIN_VERSION;
+        for version in [None, Some("unknown")] {
+            let (status, reason) = review_block(&instance, version).unwrap();
+            assert_eq!(status, ReviewStatus::Unverified);
+            assert!(reason.contains("could not read the version"), "{reason}");
+        }
+        let (_, reason) = review_block(&instance, Some("1.0.0")).unwrap();
+        assert!(reason.contains(&format!("{major}.{minor}.{patch}")), "{reason}");
         assert!(review_model(instance.kind, "gemini-4-neon"));
         assert!(!review_model(instance.kind, "other"));
         instance.config_dir = Some("/tmp/other".into());

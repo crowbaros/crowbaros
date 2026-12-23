@@ -11612,6 +11612,7 @@ fn reference_files_stays_by_the_composer_while_delegates_arrive(cx: &mut gpui::T
                     }),
                     instance: "other".into(),
                     name: "Other".into(),
+                    detail: None,
                     status: ReviewStatus::Available,
                     models: (0..count)
                         .map(|i| ReviewModel {

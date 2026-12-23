@@ -121,6 +121,8 @@ pub(crate) struct AntigravityDialect {
     server: Option<tools::LeverServer>,
 }
 
+/// Whether this is the CLI's own server, in a version that takes a follow-up
+/// during a turn and records its workers.
 fn supported_server(agent: Option<&Implementation>) -> bool {
     let Some(info) = agent.filter(|info| info.name == "Antigravity ACP Server") else {
         return false;
@@ -128,9 +130,7 @@ fn supported_server(agent: Option<&Implementation>) -> bool {
     let version = info.version.trim();
     let version = version.strip_prefix("agy_acp_server_").unwrap_or(version);
     let version = version.strip_prefix('v').unwrap_or(version);
-    version
-        .strip_prefix("1.5.")
-        .is_some_and(|patch| !patch.is_empty() && patch.bytes().all(|b| b.is_ascii_digit()))
+    crate::version::parse_semver(version).is_some_and(|version| version >= (1, 5, 0))
 }
 
 fn native_metadata(update: &Value) -> bool {
@@ -506,15 +506,22 @@ mod tests {
     }
 
     #[test]
-    fn only_the_recognized_server_and_stable_1_5_versions_steer_with_prompts() {
+    fn only_the_recognized_server_from_1_5_on_steers_with_prompts() {
         let dialect = AntigravityDialect::default();
         assert!(!dialect.steers_with_prompt(None));
         assert!(!dialect.steers_with_prompt(Some(&Implementation::new("Other", "1.5.29"))));
-        for version in ["1.5.0", "1.5.29", "v1.5.28", "agy_acp_server_1.5.28"] {
+        for version in [
+            "1.5.0",
+            "1.5.29",
+            "v1.5.28",
+            "agy_acp_server_1.5.28",
+            "1.6.3",
+            "11.5.29",
+        ] {
             let server = Implementation::new("Antigravity ACP Server", version);
             assert!(dialect.steers_with_prompt(Some(&server)), "{version}");
         }
-        for version in ["", "1.4.99", "1.5", "1.5.", "1.5.1-dev", "1.5.0.0", "1.6.0", "11.5.29"] {
+        for version in ["", "1.4.99", "unknown", "agy_acp_server_"] {
             let server = Implementation::new("Antigravity ACP Server", version);
             assert!(!dialect.steers_with_prompt(Some(&server)), "{version}");
         }

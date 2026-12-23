@@ -368,7 +368,7 @@ fn an_antigravity_folder_the_cli_did_not_check_is_never_reported_signed_out() {
     rig.load_models();
     assert_eq!(rig.check()["state"], "ready");
     rig.add_main();
-    assert_eq!(rig.delegation(), "unverified");
+    assert_eq!(rig.delegation(), "unsupported-settings");
     rig.starts_a_thread();
 }
 

@@ -385,7 +385,7 @@ impl AcpHarness {
             .is_some_and(|r| !r.supported(&result))
         {
             events.push(HarnessEvent::InitializeFailed {
-                message: "The harness cannot confirm read-only support.".into(),
+                message: crate::harness::review_failure::SUPPORT.into(),
             });
             return;
         }

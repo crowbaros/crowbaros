@@ -747,7 +747,11 @@ impl Service {
         };
         let target = self.review_target(inst, directory, true, Some(limits));
         if target.status != ReviewStatus::Available {
-            return Ok(ReviewChoice::Unavailable(target.status.label()));
+            let version = self.instance_status(inst).version;
+            let reason = factory::review_block(inst, version.as_deref())
+                .filter(|(status, _)| *status == target.status)
+                .map_or_else(|| target.status.label(), |(_, reason)| reason);
+            return Ok(ReviewChoice::Unavailable(reason));
         }
         let Some(offered) = target.models.iter().find(|m| m.id == model) else {
             return Ok(ReviewChoice::Unavailable(
@@ -1683,11 +1687,22 @@ impl Service {
     ) -> ReviewTarget {
         let instance = self.instance_status(inst);
         let supported = factory::review_efforts(inst, instance.version.as_deref());
+        let block = factory::review_block(inst, instance.version.as_deref());
         let (status, models) = match self.review_models(inst, directory, limits, instance.state, supported) {
+            Err(
+                ReviewStatus::NotSignedIn
+                | ReviewStatus::CatalogUnknown
+                | ReviewStatus::NoModelSelection
+                | ReviewStatus::NoModels,
+            ) if let Some((status, _)) = block
+                && (status != ReviewStatus::Unverified || instance.version.is_some()) =>
+            {
+                (status, Vec::new())
+            }
             Err(status) => (status, Vec::new()),
             Ok(models) if !compatible => (ReviewStatus::IncompatibleAccess, models),
             Ok(models) if !supported.is_empty() => (ReviewStatus::Available, models),
-            Ok(models) => (ReviewStatus::Unverified, models),
+            Ok(models) => (block.map_or(ReviewStatus::Unverified, |(status, _)| status), models),
         };
         ReviewTarget {
             capabilities: (status == ReviewStatus::Available).then(|| {
@@ -1695,6 +1710,9 @@ impl Service {
             }),
             instance: inst.id.clone(),
             name: inst.name.clone(),
+            detail: block
+                .filter(|(blocked, _)| *blocked == status)
+                .map(|(_, reason)| reason.to_owned()),
             status,
             models,
         }

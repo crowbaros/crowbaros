@@ -1,5 +1,5 @@
 use super::{AcpDialect, AcpTransport, PendingRpc};
-use crate::harness::{HarnessEvent, ReviewSession};
+use crate::harness::{HarnessEvent, ReviewSession, review_failure};
 use agent_client_protocol_schema::v1::{AGENT_METHOD_NAMES, McpServer, ResumeSessionRequest, SessionId};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -11,6 +11,9 @@ use std::task::Poll;
 use std::thread::JoinHandle;
 
 type Prepare = Box<dyn FnOnce(Option<String>, &UnixStream) -> Option<String> + Send>;
+
+/// Whether a review may use the version the server gives in a session.
+type Accepts = fn((u64, u64, u64)) -> bool;
 
 type Recorded = Arc<dyn Fn(&str, &UnixStream) -> bool + Send + Sync>;
 
@@ -55,13 +58,14 @@ struct Check {
     turn: u64,
     wake: UnixStream,
     worker: JoinHandle<Option<Next>>,
+    failure: &'static str,
 }
 
 pub(crate) struct AcpReview {
     thread: String,
     pub(super) target: ReviewSession,
     agent: &'static str,
-    version: &'static str,
+    accepts: Accepts,
     mode: &'static str,
     prepare: Option<Prepare>,
     check: Option<Check>,
@@ -72,10 +76,14 @@ pub(crate) struct AcpReview {
 }
 
 pub(super) fn failed(thread: &str, turn: u64) -> HarnessEvent {
+    failed_for(thread, turn, review_failure::TOOLS)
+}
+
+fn failed_for(thread: &str, turn: u64, reason: &str) -> HarnessEvent {
     HarnessEvent::SessionFailed {
         thread_id: thread.to_owned(),
         turn,
-        failure: crate::harness::review_failure::TOOLS.into(),
+        failure: reason.into(),
         no_models: false,
     }
 }
@@ -96,7 +104,7 @@ impl AcpReview {
         thread: String,
         target: ReviewSession,
         agent: &'static str,
-        version: &'static str,
+        accepts: Accepts,
         mode: &'static str,
         prepare: Prepare,
     ) -> Box<Self> {
@@ -104,7 +112,7 @@ impl AcpReview {
             thread,
             target,
             agent,
-            version,
+            accepts,
             mode,
             prepare: Some(prepare),
             check: None,
@@ -171,7 +179,10 @@ impl AcpReview {
 
     pub(super) fn supported(&self, init: &Value) -> bool {
         init["agentInfo"]["name"] == self.agent
-            && init["agentInfo"]["version"] == self.version
+            && init["agentInfo"]["version"]
+                .as_str()
+                .and_then(crate::version::parse_semver)
+                .is_some_and(self.accepts)
             && init["agentCapabilities"]["sessionCapabilities"]["resume"].is_object()
     }
 
@@ -196,7 +207,7 @@ impl AcpReview {
             self.state.pending_turn = Some(turn);
             let workspace = probe.workspace;
             let cwd = self.target.cwd.clone();
-            self.start_check(turn, move |_| {
+            self.start_check(turn, review_failure::CUSTOMIZED, move |_| {
                 workspace(Path::new(&cwd)).then_some(Next::Open(existing))
             })
         } else {
@@ -236,10 +247,22 @@ impl AcpReview {
         let Some(prepare) = self.prepare.take() else {
             return false;
         };
-        self.start_check(turn, move |cancel| prepare(existing, cancel).map(Next::Prepared))
+        let failure = if self.probe.is_some() {
+            review_failure::RECORD
+        } else {
+            review_failure::TOOLS
+        };
+        self.start_check(turn, failure, move |cancel| {
+            prepare(existing, cancel).map(Next::Prepared)
+        })
     }
 
-    fn start_check(&mut self, turn: u64, run: impl FnOnce(&UnixStream) -> Option<Next> + Send + 'static) -> bool {
+    fn start_check(
+        &mut self,
+        turn: u64,
+        failure: &'static str,
+        run: impl FnOnce(&UnixStream) -> Option<Next> + Send + 'static,
+    ) -> bool {
         let Ok((wake, cancel)) = UnixStream::pair() else {
             return false;
         };
@@ -249,7 +272,12 @@ impl AcpReview {
         else {
             return false;
         };
-        self.check = Some(Check { turn, wake, worker });
+        self.check = Some(Check {
+            turn,
+            wake,
+            worker,
+            failure,
+        });
         true
     }
 
@@ -333,7 +361,7 @@ impl AcpReview {
                 );
                 let recorded = probe.recorded.clone();
                 let session = session.to_owned();
-                if !self.start_check(turn, move |cancel| {
+                if !self.start_check(turn, review_failure::RECORD, move |cancel| {
                     recorded(&session, cancel).then_some(Next::Cancel(session))
                 }) {
                     return None;
@@ -369,12 +397,15 @@ impl AcpReview {
         if !check.worker.is_finished() {
             return Poll::Pending;
         }
-        let Some(Check { turn, worker, .. }) = self.check.take() else {
+        let Some(Check {
+            turn, worker, failure, ..
+        }) = self.check.take()
+        else {
             return Poll::Pending;
         };
         let thread_id = self.thread.clone();
         let Ok(Some(next)) = worker.join() else {
-            events.push(failed(&thread_id, turn));
+            events.push(failed_for(&thread_id, turn, failure));
             return Poll::Pending;
         };
         match next {
