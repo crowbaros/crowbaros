@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: MIT
 //! Bluetooth adapter and device management via BlueZ D-Bus (`org.bluez`).
 
-pub(crate) use crate::dbus_props::ManagedObjects;
-use crate::dbus_props::{
+use crowbar_actions::bluez;
+pub(crate) use crowbar_actions::dbus_props::ManagedObjects;
+use crowbar_actions::dbus_props::{
     PropMap, fetch_managed_objects, get_bool, get_i16, get_object_path, get_string, get_u8, is_service_missing,
 };
-use crowbar_actions::bluez;
 use zbus::blocking::{Connection, Proxy};
 use zvariant::{ObjectPath, Value};
 

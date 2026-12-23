@@ -1084,7 +1084,7 @@ polling or restart. `src/fulcrum.rs`
 provides the `FulcrumControl` port for the Displays page, which calls the
 functions the [`displays` actions](../../libs/crowbar-actions/README.md#displays)
 share, `src/displays.rs` holds the page's layout
-arithmetic, `src/dbus_props.rs` shares D-Bus `ObjectManager` property
+arithmetic, `crowbar_actions::dbus_props` shares D-Bus `ObjectManager` property
 helpers between `src/network.rs` (Ethernet via `ip -j` and Wi-Fi via `iwd` D-Bus,
 passing passphrases only in memory through an `iwd` Agent callback and never
 logging them) and `src/bluetooth.rs` (BlueZ D-Bus `org.bluez`), `src/sound.rs`
