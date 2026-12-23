@@ -71,7 +71,7 @@ impl Backends {
             fulcrum: Arc::new(SocketFulcrumControl::from_env()),
             windows: Arc::new(crowbar_actions::windows::SocketWindows::from_env()),
             settings_bridge: Arc::new(SocketFulcrumBridge::from_env()),
-            network: Arc::new(SystemNetworkBackend),
+            network: Arc::new(SystemNetworkBackend::default()),
             bluetooth: Arc::new(SystemBluetoothBackend),
             audio: Arc::new(SystemAudioBackend),
             clock: Arc::new(SystemClockBackend::default()),

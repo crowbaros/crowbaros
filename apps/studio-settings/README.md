@@ -789,9 +789,14 @@ Use **Show** and **Hide** to check what you typed. Press Enter in the
 field or choose **Connect** to submit. **Cancel** or Escape clears the
 field. Submitting or cancelling returns focus to **Scan**.
 
-**Refresh** reads the current list again. A change in signal strength
-or list order keeps the same network open. If the network disappears
-or its security changes, choose the network again.
+Network follows changes to Wi-Fi made with `crowbar`, by the Agent or by
+another program. They use the same
+[network actions](../../libs/crowbar-actions/README.md#network). Try
+`crowbar network get` to see the same networks. A change elsewhere keeps
+the open network, your place and what you typed. **Refresh** reads the
+current list again, with any new address or wired connection. A change in
+signal strength or list order keeps the same network open. If the network
+disappears or its security changes, choose the network again.
 
 ![One Light showing example Ethernet and Wi-Fi addresses and a list of five Wi-Fi networks](docs/assets/network-overview.webp)
 
@@ -1084,10 +1089,11 @@ polling or restart. `src/fulcrum.rs`
 provides the `FulcrumControl` port for the Displays page, which calls the
 functions the [`displays` actions](../../libs/crowbar-actions/README.md#displays)
 share, `src/displays.rs` holds the page's layout
-arithmetic, `crowbar_actions::dbus_props` shares D-Bus `ObjectManager` property
-helpers between `src/network.rs` (Ethernet via `ip -j` and Wi-Fi via `iwd` D-Bus,
-passing passphrases only in memory through an `iwd` Agent callback and never
-logging them) and `src/bluetooth.rs` (BlueZ D-Bus `org.bluez`), `src/sound.rs`
+arithmetic, `src/network.rs` calls `crowbar_actions::network` for every read and
+change, hands it a typed passphrase in a buffer that is wiped, and reads again
+when `crowbar_actions::dbus_props::watch` reports a change to iwd's objects.
+`src/bluetooth.rs` speaks to BlueZ (`org.bluez`) with the property helpers of
+`crowbar_actions::dbus_props`, `src/sound.rs`
 calls `crowbar_actions::sound::get` and `set` and listens to `pw-mon` to
 read the devices again after an external change. `src/system_info.rs` reads live
 host, OS, kernel, CPU, memory, GPU, and root disk summaries for the About page,

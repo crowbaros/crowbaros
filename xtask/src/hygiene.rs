@@ -421,7 +421,7 @@ const OUTSIDE_INTERFACE_OWNERS: &[OutsideInterface] = &[
     OutsideInterface {
         name: "ip",
         spelled_by: &[],
-        started_by: &["apps/studio-settings"],
+        started_by: &["libs/crowbar-actions"],
     },
     OutsideInterface {
         name: "mv",
@@ -610,11 +610,6 @@ const OUTSIDE_NAMES_KEPT: &[(&str, &str, &str)] = &[
         "apps/studio-settings/src/bluetooth.rs",
         "org.bluez.Agent1",
         "the name in `#[zbus::interface(name = ...)]`, which takes a literal alone; a test in the file holds it to `crowbar_actions::bluez::AGENT_INTERFACE`",
-    ),
-    (
-        "apps/studio-settings/src/network.rs",
-        "net.connman.iwd.Agent",
-        "the name in `#[zbus::interface(name = ...)]`, which takes a literal alone; a test in the file holds it to `crowbar_actions::iwd::AGENT_INTERFACE`",
     ),
 ];
 

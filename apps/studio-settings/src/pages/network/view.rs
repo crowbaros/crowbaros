@@ -1,6 +1,7 @@
 use crate::layout::Layout;
-use crate::network::{EthernetInterface, LinkState, WifiStation};
+use crate::network::link_label;
 use crate::theme::Palette;
+use crowbar_actions::network::{EthernetInterface, LinkState, WifiStation};
 use crowbar_ui::{TEXT_BODY, TEXT_SECTION, TEXT_SUPPORTING, card};
 use gpui::{Div, Role, Window, div, prelude::*, px, rgb};
 
@@ -64,7 +65,7 @@ pub(super) fn ethernet(links: &[EthernetInterface], p: Palette, window: &Window)
     let mut ordered = links.iter().collect::<Vec<_>>();
     ordered.sort_by_key(|link| link.state != LinkState::Up);
     section.children(ordered.into_iter().map(|link| {
-        let title = format!("Ethernet {}", link.state.label().to_lowercase());
+        let title = format!("Ethernet {}", link_label(link.state).to_lowercase());
         let connected = link.state == LinkState::Up;
         let mut details = vec![link.name.as_str()];
         details.extend(link.addresses.iter().map(String::as_str));
@@ -109,8 +110,8 @@ pub(super) fn wireless(station: &WifiStation, p: Palette) -> impl IntoElement {
         "Wi-Fi disconnected"
     };
     let summary = ssid.map_or_else(
-        || station.device_name.clone(),
-        |name| format!("{name} · {}", station.device_name),
+        || station.adapter.clone(),
+        |name| format!("{name} · {}", station.adapter),
     );
     let mut details = vec![summary.as_str()];
     if ssid.is_some() {

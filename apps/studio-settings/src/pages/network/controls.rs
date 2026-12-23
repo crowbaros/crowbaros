@@ -1,14 +1,15 @@
 use super::{
     NetworkPage,
-    action::{Action, Adapter, same_network, same_target},
+    action::{Action, same_target},
     view,
 };
 use crate::Settings;
 use crate::layout;
-use crate::network::{WifiNetwork, WifiState, WifiStation, signal_quality};
+use crate::network::{security_label, signal_label, signal_quality};
 use crate::pages::choices;
 use crate::pages::common::{PageAction, device_button, reveal_group, tab_focus, toggled};
 use crate::theme::Palette;
+use crowbar_actions::network::{WifiNetwork, WifiState, WifiStation};
 use crowbar_ui::{TEXT_BODY, TEXT_SUPPORTING, compact::search_field};
 use gpui::{Context, Div, FocusHandle, Focusable, Role, Stateful, Window, div, prelude::*, px, rgb};
 
@@ -44,12 +45,12 @@ impl NetworkPage {
                 WifiState::Available(st) if st.powered => Some(st),
                 _ => None,
             });
-        let adapter = station.map(Adapter::from);
+        let adapter = station.map(|station| station.adapter.clone());
         let changed = adapter != self.adapter;
         let mut old = std::mem::take(&mut self.rows);
         if let Some(st) = station {
             for net in &st.networks {
-                let row = if !changed && let Some(index) = old.iter().position(|r| same_network(&r.network, net)) {
+                let row = if !changed && let Some(index) = old.iter().position(|r| r.network.name() == net.name()) {
                     let mut row = old.swap_remove(index);
                     if !same_target(&row.network, net) {
                         if row.focused(window) {
@@ -242,8 +243,8 @@ impl Controls<'_> {
         } else {
             "Available"
         };
-        let security = net.security.label();
-        let signal = net.signal_label();
+        let security = security_label(&net.security);
+        let signal = signal_label(net);
         let details = format!("{state} · {security} · {signal}");
         let short = layout::Layout::short(self.w);
         let paired = self.paired();
@@ -332,7 +333,7 @@ impl Controls<'_> {
             );
         } else {
             let network = net.clone();
-            let needs_pass = net.security.needs_passphrase() && !net.known;
+            let needs_pass = net.needs_passphrase();
             actions = actions.child(
                 self.button(&row.primary, "Connect", true, true, move |this, w, cx| {
                     let page = &mut this.pages.network;
@@ -346,7 +347,7 @@ impl Controls<'_> {
                 .aria_label(format!("Connect to {}", net.ssid)),
             );
         }
-        if net.known_network_path.is_some() {
+        if net.known {
             let network = net.clone();
             actions = actions.child(
                 self.button(&row.forget, "Forget", false, true, move |this, _, cx| {
