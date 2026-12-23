@@ -2633,6 +2633,7 @@ impl AgentSurface {
         let tight = available < p.grow(448.) && ask.is_some_and(|a| !a.collapsed);
         let compact = tight || short_display(window, p);
         let limit_input = (short && ask.is_some_and(|a| !a.collapsed))
+            || (controller.share_menu.is_some() && !self.picker_open && available < p.grow(640.))
             || (compact && !state.turns().is_empty() && attachments::has_material(controller));
         let stacked = check_folder || column < 580. + stop_room + quote_room || controller.pending_question.is_some();
         let inline_actions = single_line || (tight && stacked && !review && !state.in_side());
@@ -2791,15 +2792,19 @@ impl AgentSurface {
                 })
                 .when(
                     controller.share_menu == Some(ShareMenuKind::Clipboard) && !self.picker_open,
-                    |d| d.child(share_menu(self.share_menu_panel(controller, p, cx))),
+                    |d| d.child(share_menu(self.share_menu_panel(controller, short, p, cx))),
                 )
                 .when(
                     controller.share_menu == Some(ShareMenuKind::Visual) && !self.picker_open,
-                    |d| d.child(share_menu(self.visual_share_menu_panel(controller, false, p, cx))),
+                    |d| {
+                        d.child(share_menu(
+                            self.visual_share_menu_panel(controller, false, short, p, cx),
+                        ))
+                    },
                 )
                 .when(
                     controller.share_menu == Some(ShareMenuKind::Use) && !self.picker_open,
-                    |d| d.child(share_menu(self.visual_share_menu_panel(controller, true, p, cx))),
+                    |d| d.child(share_menu(self.visual_share_menu_panel(controller, true, short, p, cx))),
                 )
                 .when_some(
                     waiting
@@ -2857,7 +2862,7 @@ impl AgentSurface {
                                 .flex_none()
                                 .debug_selector(|| "composer-surround".into())
                                 .when(roomy, |d| {
-                                    d.min_h(room.height)
+                                    d.min_h(if limit_input { px(0.) } else { room.height })
                                         .on_mouse_down(MouseButton::Left, cx.listener(Self::write_from))
                                 })
                                 .rounded_b(px(style::RADIUS_L))

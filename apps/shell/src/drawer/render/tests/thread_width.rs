@@ -510,17 +510,30 @@ fn an_open_share_menu_gives_way_to_the_message_box_and_shows_the_focused_row(cx:
     let rows: Vec<_> = targets
         .map(|t| control_id(&ThreadAction::SelectVisualTarget(t)))
         .collect();
-    for text in [DEFAULT_TEXT, 20] {
+    for (text, lines) in [(DEFAULT_TEXT, 0), (20, 0), (DEFAULT_TEXT, 5), (20, 5), (20, 8)] {
         let (view, win) = drawer(cx, text);
+        let (heights, least) = if lines == 0 {
+            (560u16..=760, 2.)
+        } else {
+            open_fork(&view, win);
+            send(&view, win, |v, cx| {
+                v.input
+                    .update(cx, |input, cx| input.set_text(vec!["words"; lines].join("\n"), cx));
+            });
+            (480u16..=1000, 1.8)
+        };
         share_windows(&view, win);
         for menu in [
             ThreadAction::ToggleVisualShareMenu,
             ThreadAction::ToggleUseShareMenu,
             ThreadAction::ToggleShareMenu,
         ] {
-            for width in [640., 1890.] {
-                for height in (560u16..=760).step_by(20) {
-                    let at = format!("{menu:?} with {text} px text at {width} by {height}");
+            for width in [360., 480., 640., 1890.] {
+                if lines == 0 && width < 640. {
+                    continue;
+                }
+                for height in heights.clone().step_by(20) {
+                    let at = format!("{menu:?} with {lines} lines of {text} px text at {width} by {height}");
                     resize(win, width, height.into());
                     toggle(&view, win, &menu);
                     let field = message_box(win);
@@ -534,7 +547,7 @@ fn an_open_share_menu_gives_way_to_the_message_box_and_shows_the_focused_row(cx:
                     if menu != ThreadAction::ToggleShareMenu {
                         for row in rows.iter().chain(rows.first()) {
                             let row = control_bounds(&view, win, row).unwrap();
-                            assert!(list.size.height >= 2. * row.size.height, "{at}: {row:?} in {list:?}");
+                            assert!(list.size.height >= least * row.size.height, "{at}: {row:?} in {list:?}");
                             assert!(
                                 row.top() >= list.top() - px(1.) && row.bottom() <= list.bottom() + px(1.),
                                 "{at}: {row:?} in {list:?}"
@@ -545,6 +558,27 @@ fn an_open_share_menu_gives_way_to_the_message_box_and_shows_the_focused_row(cx:
                     }
                     toggle(&view, win, &menu);
                 }
+            }
+        }
+    }
+}
+
+#[gpui::test]
+fn a_share_menu_names_its_keys_unless_the_display_is_short(cx: &mut TestAppContext) {
+    for (text, short, tall) in [(DEFAULT_TEXT, 559., 560.), (20, 840., 880.)] {
+        let (view, win) = drawer(cx, text);
+        share_windows(&view, win);
+        for menu in [
+            ThreadAction::ToggleVisualShareMenu,
+            ThreadAction::ToggleUseShareMenu,
+            ThreadAction::ToggleShareMenu,
+        ] {
+            for (height, shown) in [(short, false), (tall, true)] {
+                resize(win, 640., height);
+                toggle(&view, win, &menu);
+                let keys = win.debug_bounds("share-menu-keys");
+                assert_eq!(keys.is_some(), shown, "{menu:?} with {text} px text at {height}");
+                toggle(&view, win, &menu);
             }
         }
     }
