@@ -4,13 +4,14 @@
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
-use zbus::blocking::{Connection, MessageIterator, fdo::DBusProxy};
+use zbus::blocking::{Connection, MessageIterator, connection::Builder, fdo::DBusProxy};
 use zbus::message::Type;
 use zbus::{MatchRule, Message};
 
 const DBUS: &str = "org.freedesktop.DBus";
 const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
 const OBJECT_MANAGER: &str = "org.freedesktop.DBus.ObjectManager";
+const CALL_LIMIT: Duration = Duration::from_secs(5);
 const SETTLE: Duration = Duration::from_millis(100);
 const MAX_WAIT: Duration = Duration::from_millis(500);
 
@@ -26,12 +27,9 @@ impl ObjectWatcher {
     /// false. A change made after this returns is never missed, so start it
     /// before the first read.
     pub fn spawn(service: &str, changed: impl FnMut() -> bool + Send + 'static) -> zbus::Result<Self> {
-        let connection = Connection::system()?;
+        let connection = Builder::system()?.method_timeout(CALL_LIMIT).build()?;
         let messages = MessageIterator::from(&connection);
-        let bus = DBusProxy::new(&connection)?;
-        for rule in rules(service)? {
-            bus.add_match_rule(rule)?;
-        }
+        let watcher = Self { connection };
         let (ping, pings) = mpsc::channel();
         thread::Builder::new()
             .name("crowbar-object-watch".into())
@@ -46,7 +44,11 @@ impl ObjectWatcher {
         thread::Builder::new()
             .name("crowbar-object-settle".into())
             .spawn(move || coalesce(&pings, SETTLE, MAX_WAIT, changed))?;
-        Ok(Self { connection })
+        let bus = DBusProxy::new(&watcher.connection)?;
+        for rule in rules(service)? {
+            bus.add_match_rule(rule)?;
+        }
+        Ok(watcher)
     }
 }
 
