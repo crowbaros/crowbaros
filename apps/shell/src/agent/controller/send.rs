@@ -180,6 +180,26 @@ impl AgentController {
                 }
                 self.composer.refresh_active_unsent_meta(&self.state);
             }
+            Run::PickSwitch { id, on } => {
+                let pick = self.state.pick_switch(&id, on);
+                if pick == SettingPick::Refused {
+                    return self.refuse(
+                        "The Agent is working on this thread. /stop ends the turn.".into(),
+                        effects,
+                    );
+                }
+                self.state.clear_error();
+                if self.state.configured()
+                    && let SettingPick::SetThread { thread, value, .. } = pick
+                {
+                    effects.push(AgentEffect::SendLeverCommand(AgentCommand::SetSwitch {
+                        thread,
+                        switch: value,
+                        on,
+                    }));
+                }
+                self.composer.refresh_active_unsent_meta(&self.state);
+            }
             Run::PickMode(mode) => {
                 let pick = self.state.pick_mode(&mode);
                 if pick == ModePick::Refused {
@@ -468,6 +488,7 @@ impl AgentController {
                     mode: None,
                     model: None,
                     effort: None,
+                    switches: Default::default(),
                     shares: Vec::new(),
                     images: Vec::new(),
                     documents: Vec::new(),
@@ -597,6 +618,7 @@ impl AgentController {
         } else {
             (None, None, None)
         };
+        let switches = thread.is_none().then(|| self.state.switches_to_send());
         let images = collect_send_images(&staged_quotes, &staged_images);
         let documents = collect_send_documents(&staged_documents);
         let key = self.composer.active_key(&self.state);
@@ -647,6 +669,7 @@ impl AgentController {
                 mode,
                 model,
                 effort,
+                switches,
                 shares,
                 images,
                 documents,

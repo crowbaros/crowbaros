@@ -4,13 +4,13 @@
 
 use crate::connection::{Connection, Happening, Typing, plain};
 use crate::ended::Ended;
-use crate::render::{discussion_lines, mode_name, refused, task_line, task_origin};
+use crate::render::{discussion_lines, mode_name, refused, switched_on, task_line, task_origin};
 use crowbar_protocol::lever::{
     CancelCapabilityRequest, CapabilityAvailability, CapabilityBackend, CapabilityResolvedTarget, CapabilityTarget,
     ClientRequest, ErrorCode, Event, GenerateImageRequest, HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind,
-    InstanceModelsConfig, InstancesSnapshot, LaunchThread, NewThreadStart, ProviderKeyStatus, REPEAT_WARNING,
-    RecoverTasks, RecoveryAction, RecoveryState, Reply, ReviewMembers, ReviewRequest, TaskHistory, TaskSummary,
-    ThreadState, WindowsClosing,
+    InstanceModelsConfig, InstancesSnapshot, LaunchThread, ModelInfo, NewThreadStart, ProviderKeyStatus,
+    REPEAT_WARNING, RecoverTasks, RecoveryAction, RecoveryState, Reply, ReviewMembers, ReviewRequest, TaskHistory,
+    TaskSummary, ThreadState, WindowsClosing,
 };
 use std::collections::BTreeMap;
 use std::io::{Read, Result};
@@ -1066,7 +1066,7 @@ pub(crate) fn launch(lever: &mut Connection, mut request: LaunchThread) -> Resul
     };
     println!("{}", plain(&receipt.link));
     eprintln!(
-        "{} · {} · {}{} · {}",
+        "{} · {} · {}{}{} · {}",
         plain(&receipt.cwd),
         plain(&receipt.harness_name),
         plain(&receipt.model),
@@ -1074,6 +1074,7 @@ pub(crate) fn launch(lever: &mut Connection, mut request: LaunchThread) -> Resul
             .effort
             .as_deref()
             .map_or_else(String::new, |effort| format!(" · {}", plain(effort))),
+        switched_on(&receipt.switches).map_or_else(String::new, |names| format!(" · {names} on")),
         mode_name(&receipt.mode),
     );
     eprintln!(
@@ -1224,6 +1225,68 @@ pub(crate) fn efforts(lever: &mut Connection, instance: Option<&str>, model: &st
             println!("{id}  {name}");
         }
     }
+    Ok(Ended::Done)
+}
+
+fn no_switches(model: &ModelInfo) -> Option<String> {
+    let id = plain(&model.id);
+    match &model.switches {
+        None => Some(format!(
+            "Lever has not read which switches {id} has. It reads them when it lists the harness's Models or runs a turn on this one."
+        )),
+        Some(switches) => switches.is_empty().then(|| format!("{id} has no switches.")),
+    }
+}
+
+pub(crate) fn switches(lever: &mut Connection, instance: Option<&str>, model: &str) -> Result<Ended> {
+    let reply = lever.request(&ClientRequest::Models {
+        instance: instance.map(str::to_string),
+        cwd: Some(crate::connection::current_cwd()?),
+        refresh: false,
+        include_hidden: true,
+    })?;
+    if refused(&reply).is_some() {
+        return Ok(Ended::Failed);
+    }
+    let Reply::Models { offer, .. } = reply else {
+        return Ok(Ended::Failed);
+    };
+    let Some(found) = offer.models.iter().find(|offered| offered.id == model) else {
+        eprintln!("crowbar-agent: The harness does not offer the Model {}.", plain(model));
+        return Ok(Ended::Failed);
+    };
+    if let Some(none) = no_switches(found) {
+        eprintln!("{none}");
+    }
+    for switch in found.switches.iter().flatten() {
+        println!(
+            "{}  {}  {}",
+            plain(&switch.id),
+            plain(switch.label()),
+            plain(&switch.description)
+        );
+    }
+    Ok(Ended::Done)
+}
+
+pub(crate) fn set_switch(lever: &mut Connection, thread: &str, switch: &str, on: bool) -> Result<Ended> {
+    let reply = lever.request(&ClientRequest::SetSwitch {
+        thread: thread.to_string(),
+        switch: switch.to_string(),
+        on,
+    })?;
+    if refused(&reply).is_some() {
+        return Ok(Ended::Failed);
+    }
+    let Reply::SwitchesSet { switches, .. } = reply else {
+        return Ok(Ended::Failed);
+    };
+    let state = if switches.get(switch) == Some(&true) {
+        "on"
+    } else {
+        "off"
+    };
+    eprintln!("{thread} has {} {state} from its next turn.", plain(switch));
     Ok(Ended::Done)
 }
 
@@ -1774,6 +1837,9 @@ pub(crate) fn default_start(lever: &mut Connection, update: Option<NewThreadStar
     if let Some(ref effort) = nt.effort {
         parts.push(format!("effort={}", plain(effort)));
     }
+    for (switch, on) in &nt.switches {
+        parts.push(format!("{}={}", plain(switch), if *on { "on" } else { "off" }));
+    }
     if let Some(ref mode) = nt.mode {
         parts.push(format!("mode={}", mode_name(mode)));
     }
@@ -1838,6 +1904,19 @@ mod tests {
         let [waits, unasked] = waits_for_windows("delete", &closing);
         assert!(waits.starts_with("Not deleted yet."));
         assert!(unasked.contains("couldn't ask"));
+    }
+
+    #[test]
+    fn a_model_whose_switches_are_unread_is_not_said_to_have_none() {
+        let mut model = ModelInfo {
+            id: "extra".into(),
+            ..Default::default()
+        };
+        assert!(no_switches(&model).unwrap().contains("has not read"));
+        model.switches = Some(Vec::new());
+        assert_eq!(no_switches(&model).as_deref(), Some("extra has no switches."));
+        model.switches = Some(vec![Default::default()]);
+        assert_eq!(no_switches(&model), None);
     }
 
     #[test]

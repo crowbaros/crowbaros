@@ -127,9 +127,17 @@ impl LeverSettingsView {
     }
 
     pub(super) fn save_project(&mut self, field: Field, value: Option<String>, cx: &mut Context<Self>) {
-        let Some(save) = self.projects.edit(self.state.snapshot(), field, value) else {
-            return;
-        };
+        let save = self.projects.edit(self.state.snapshot(), field, value);
+        self.run_project_save(save, cx);
+    }
+
+    pub(super) fn save_project_switch(&mut self, id: String, on: Option<bool>, cx: &mut Context<Self>) {
+        let save = self.projects.set_switch(self.state.snapshot(), id, on);
+        self.run_project_save(save, cx);
+    }
+
+    fn run_project_save(&mut self, save: Option<crate::state::projects::Save>, cx: &mut Context<Self>) {
+        let Some(save) = save else { return };
         let backend = Arc::clone(&self.backend);
         cx.spawn(async move |this, cx| {
             let (save, result) = cx

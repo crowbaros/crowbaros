@@ -1,6 +1,7 @@
 use super::shares::short_app_label;
 use super::wire::include_name;
 use crate::fulcrum::DesktopWindow;
+use crate::sys::random_hex;
 use crowbar_protocol::lever::{Reply, ThreadEnding, WindowsClosing};
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -41,6 +42,7 @@ impl End {
 }
 
 pub(super) struct Closing {
+    id: String,
     pub(super) end: End,
     pub(super) ends: Option<BTreeSet<String>>,
     pub(super) peer: u64,
@@ -178,7 +180,7 @@ impl Closing {
             End::Delete(thread) => ("delete", thread),
             End::Project { project, .. } => ("project", project),
         };
-        let judged = json!([how, what, self.window_ids()]);
+        let judged = json!([self.id, how, what, self.window_ids()]);
         format!("{:x}", Sha256::digest(judged.to_string()))
     }
 
@@ -366,10 +368,14 @@ impl Closings {
         ask: impl FnOnce(&[DesktopWindow]) -> bool,
     ) -> Begun {
         let mut begun = Begun::default();
+        let mut id = None;
         let (mut lost, mut prompts, mut told) = (BTreeSet::new(), BTreeSet::new(), BTreeMap::new());
         for replaced in self.take(&threads) {
             if replaced.peer != peer || replaced.end != end {
                 begun.kept.push((replaced.peer, replaced.kept()));
+            }
+            if replaced.end == end {
+                id = Some(replaced.id.clone());
             }
             prompts.extend(ids(open.waited.iter().filter(|window| replaced.is_prompt(window))));
             lost.extend(replaced.ends.into_iter().flatten());
@@ -386,6 +392,7 @@ impl Closings {
             return begun;
         }
         let mut closing = Closing {
+            id: id.unwrap_or_else(|| random_hex(8)),
             end,
             ends: None,
             peer,
@@ -459,6 +466,7 @@ mod tests {
 
     fn waiting(now: Instant, left: &[&str], pause_after: Duration) -> Closings {
         let closing = Closing {
+            id: "one".into(),
             end: End::Archive("a".into()),
             ends: None,
             peer: 1,
@@ -597,7 +605,7 @@ mod tests {
     }
 
     #[test]
-    fn a_revision_is_the_same_only_for_the_same_end_of_the_same_thing_with_the_same_windows() {
+    fn a_revision_is_the_same_only_for_one_wait_with_the_same_end_and_windows() {
         let ends = [
             End::Archive("a".into()),
             End::Delete("a".into()),
@@ -610,9 +618,13 @@ mod tests {
         ];
         let sets: [&[&str]; 5] = [&[], &["1"], &["2"], &["1", "2"], &["12"]];
         let mut revisions = BTreeSet::new();
-        for end in &ends {
+        for (id, end) in ["one", "two"]
+            .iter()
+            .flat_map(|id| ends.iter().map(move |end| (id, end)))
+        {
             for set in sets {
                 let mut closing = waiting(Instant::now(), &[], STEP).waiting.remove(0);
+                closing.id = (*id).into();
                 closing.end = end.clone();
                 closing.windows = set.iter().map(|id| window(id, 1)).collect();
                 let revision = closing.revision();
@@ -625,7 +637,7 @@ mod tests {
                 revisions.insert(revision);
             }
         }
-        assert_eq!(revisions.len(), ends.len() * sets.len());
+        assert_eq!(revisions.len(), 2 * ends.len() * sets.len());
     }
 
     #[derive(Clone, Copy, Debug)]

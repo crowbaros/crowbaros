@@ -237,6 +237,7 @@ impl Composer {
             draft.model.as_deref(),
             draft.mode.clone(),
             draft.effort.clone(),
+            draft.switches.clone(),
         );
     }
 

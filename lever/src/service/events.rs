@@ -7,9 +7,9 @@ use super::compaction::shows_usage;
 use super::slots::Held;
 use super::turns::TurnDispatch;
 use super::wire::{
-    ACTIVITY, Broadcast, Effects, NEW_SESSION_NOTE, NEW_SESSION_SOURCE, PeerReply, ThreadChange, TurnEnd,
-    UNSAVED_MESSAGE, UNSAVED_SESSION_MESSAGE, commands_wire, default_cwd, efforts_reply, error_reply, models_reply,
-    store_failed, thread_moved, thread_updated, turn_ended, turn_failed,
+    ACTIVITY, Broadcast, Effects, NEW_SESSION_NOTE, NEW_SESSION_SOURCE, PeerReply, SWITCH_OFF_SOURCE, ThreadChange,
+    TurnEnd, UNSAVED_MESSAGE, UNSAVED_SESSION_MESSAGE, commands_wire, default_cwd, efforts_reply, error_reply,
+    models_reply, store_failed, thread_moved, thread_updated, turn_ended, turn_failed,
 };
 use super::{HarnessKey, Service};
 use crate::handoff;
@@ -182,12 +182,22 @@ impl Service {
                 turn,
                 message,
             } => self.on_mode_set_failed(&thread_id, turn, &message, log),
-            HarnessEvent::EffortSet { thread_id, turn } => self.on_effort_set(&thread_id, turn, log),
+            HarnessEvent::EffortSet { thread_id, turn } | HarnessEvent::SwitchesSet { thread_id, turn } => {
+                self.on_choice_set(&thread_id, turn, log)
+            }
             HarnessEvent::EffortSetFailed {
                 thread_id,
                 turn,
                 message,
-            } => self.on_effort_set_failed(&thread_id, turn, &message, log),
+            }
+            | HarnessEvent::SwitchesSetFailed {
+                thread_id,
+                turn,
+                message,
+            } => self.on_choice_set_failed(&thread_id, turn, &message, log),
+            HarnessEvent::SwitchesChanged { thread_id, typed, note } => {
+                self.on_switches_changed(&thread_id, typed, note.as_deref(), log)
+            }
             HarnessEvent::EffortsProbed { target, result } => {
                 self.on_probe_answer(key, ProbeAnswer::Efforts(target, result), log)
             }
@@ -849,7 +859,7 @@ impl Service {
                         (_, Err(err)) => store_failed(log, &err),
                     }
                 }
-                effects.broadcasts.extend(self.mirror_effort(thread_id, log));
+                effects.broadcasts.extend(self.mirror_choices(thread_id, log));
                 effects.broadcasts.extend(self.continue_turn(thread_id, log));
             }
         }
@@ -928,6 +938,7 @@ impl Service {
         let display = if no_models {
             let empty = ModelCatalog {
                 efforts: Default::default(),
+                switches: Default::default(),
                 supported: true,
                 models: Vec::new(),
                 default_model: None,
@@ -1029,20 +1040,29 @@ impl Service {
             }
             return effects;
         }
+        let keeps_choices = turn.is_none() && changes.is_none() && self.catalog.has_pending_effort(thread_id);
+        let turns_off = turn.is_none() && changes.is_some();
         effects.broadcasts.extend(changes);
-        self.catalog.forget_pending_effort(thread_id);
+        if turns_off {
+            effects.broadcasts.extend(self.turn_switches_off(thread_id, log));
+        }
+        if !keeps_choices {
+            self.catalog.forget_pending_effort(thread_id);
+        }
         if let Some(t) = turn {
             if self
                 .turns
                 .working_turn(thread_id)
                 .is_some_and(|active| active.turn == t && matches!(active.dispatch, TurnDispatch::WaitingForModel))
             {
-                effects.broadcasts.extend(self.mirror_effort(thread_id, log));
+                effects.broadcasts.extend(self.mirror_choices(thread_id, log));
                 effects.broadcasts.extend(self.continue_turn(thread_id, log));
             }
         } else if let Some(item) = self.catalog.take_set_model_on_session(thread_id) {
             self.update_last_pick(Some(&item.instance_id), Some(model), Some(None), log);
-            effects.broadcasts.extend(self.mirror_effort(thread_id, log));
+            if !keeps_choices {
+                effects.broadcasts.extend(self.mirror_choices(thread_id, log));
+            }
             if let Some(peer_id) = item.peer_id {
                 let harness_name = item
                     .requested_instance
@@ -1197,7 +1217,7 @@ impl Service {
             if model_changed {
                 effects.extend(self.context_model_changed(thread_id));
                 self.catalog.forget_pending_effort(thread_id);
-                effects.broadcasts.extend(self.mirror_effort(thread_id, log));
+                effects.broadcasts.extend(self.mirror_choices(thread_id, log));
             } else if effort_changed && !self.catalog.has_pending_effort(thread_id) {
                 effects.broadcasts.extend(self.mirror_effort(thread_id, log));
             }
@@ -1302,13 +1322,15 @@ impl Service {
         }
     }
 
-    fn on_effort_set(&mut self, thread_id: &str, turn: u64, log: &mut Log) -> Effects {
+    fn on_choice_set(&mut self, thread_id: &str, turn: u64, log: &mut Log) -> Effects {
         self.catalog.forget_pending_effort(thread_id);
-        if self
-            .turns
-            .working_turn(thread_id)
-            .is_some_and(|a| a.turn == turn && matches!(a.dispatch, TurnDispatch::WaitingForEffort))
-        {
+        if self.turns.working_turn(thread_id).is_some_and(|a| {
+            a.turn == turn
+                && matches!(
+                    a.dispatch,
+                    TurnDispatch::WaitingForEffort | TurnDispatch::WaitingForSwitches
+                )
+        }) {
             return Effects {
                 broadcasts: self.continue_turn(thread_id, log),
                 replies: Vec::new(),
@@ -1318,12 +1340,27 @@ impl Service {
         Effects::default()
     }
 
-    fn on_effort_set_failed(&mut self, thread_id: &str, turn: u64, message: &str, log: &mut Log) -> Effects {
+    fn on_switches_changed(&mut self, thread_id: &str, typed: bool, note: Option<&str>, log: &mut Log) -> Effects {
+        let mut broadcasts = Vec::new();
+        if !self.catalog.has_pending_effort(thread_id) {
+            broadcasts.extend(self.mirror_switches(thread_id, typed, log));
+        }
+        if let Some(note) = note {
+            let after_turn = !self.turns.has_working_turn(thread_id);
+            broadcasts.extend(self.record_note(thread_id, SWITCH_OFF_SOURCE, note, after_turn, log));
+        }
+        Effects {
+            broadcasts,
+            replies: Vec::new(),
+        }
+    }
+
+    fn on_choice_set_failed(&mut self, thread_id: &str, turn: u64, message: &str, log: &mut Log) -> Effects {
         self.catalog.forget_pending_effort(thread_id);
         self.catalog.mode_settled(thread_id);
         let mut broadcasts = self.fail_turn(thread_id, turn, message, log);
-        // Mirror the harness's actual effort so the next turn does not retry the rejected one.
-        broadcasts.extend(self.mirror_effort(thread_id, log));
+        // Mirror what the harness is actually set to so the next turn does not retry the rejected choice.
+        broadcasts.extend(self.mirror_choices(thread_id, log));
         Effects {
             broadcasts,
             replies: Vec::new(),

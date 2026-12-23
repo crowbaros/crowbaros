@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: MIT
 //! Core Agent state machine updated by Lever surface events.
 
-use crowbar_protocol::lever::{HarnessInstanceStatus, InstanceState, ProjectSummary, TaskParent, TaskSummary};
+use crowbar_protocol::lever::{
+    HarnessInstanceStatus, InstanceState, ProjectSummary, Switches, TaskParent, TaskSummary,
+};
 use serde::Serialize;
 mod events;
 mod models;
+pub(crate) use models::ShownSwitch;
 mod shares;
 pub(crate) use shares::YoloMode;
 #[cfg(test)]
@@ -282,6 +285,8 @@ struct ThreadInstanceState {
     pending_move: Option<PendingMoveWire>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     moves: Vec<ThreadMoveWire>,
+    #[serde(default, skip_serializing_if = "Switches::is_empty")]
+    switches: Switches,
 }
 
 impl ThreadInstanceState {
@@ -324,6 +329,8 @@ struct NewThreadChoices {
     project: Option<ProjectSummary>,
     #[serde(skip)]
     checked_hidden: Option<(String, String)>,
+    #[serde(skip)]
+    switches: Switches,
 }
 
 /// The shell's held state for the Agent drawer and mark.
@@ -964,6 +971,7 @@ impl AgentState {
         model: Option<&str>,
         mode: Option<String>,
         effort: Option<String>,
+        switches: Switches,
     ) {
         if self.thread.is_some() {
             return;
@@ -976,6 +984,7 @@ impl AgentState {
         self.pending_model = model.map(str::to_owned);
         self.pending_mode = mode;
         self.pending_effort = effort;
+        self.new_thread.switches = switches;
     }
 
     /// The person picked a Model from a specific enabled harness instance.
@@ -1269,6 +1278,7 @@ impl AgentState {
             session: resumed.session_instance,
             pending_move: resumed.pending_move,
             moves: resumed.moves,
+            switches: resumed.switches,
         };
         self.thread_harness_name = resumed.harness_name;
         self.reset_catalog_for_instance_switch(prev_active);
@@ -1278,6 +1288,7 @@ impl AgentState {
         self.pending_mode = None;
         self.pending_model = None;
         self.pending_effort = None;
+        self.new_thread.switches.clear();
         self.active_turn = resumed
             .turns
             .last()
@@ -1334,6 +1345,7 @@ impl AgentState {
         self.pending_mode = None;
         self.pending_model = None;
         self.pending_effort = None;
+        self.new_thread.switches.clear();
         self.working_before_disconnect = None;
         if self.thread.is_none() {
             self.reset_catalog_for_instance_switch(prev_active);
@@ -1721,6 +1733,7 @@ impl AgentState {
             Some(&source.model),
             Some("read-only+never".into()),
             Some(source.effort.clone()),
+            Switches::new(),
         );
         self.thread_instance.side_draft = Some(Box::new(source.clone()));
     }

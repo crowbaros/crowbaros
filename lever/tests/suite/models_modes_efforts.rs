@@ -1928,9 +1928,9 @@ fn models_say_each_models_provider_apart_from_its_name() {
     assert_eq!(
         models["models"],
         json!([
-            { "id": "stub/stub-1", "name": "Stub One", "provider": "stub", "provider_name": "stub" },
-            { "id": "stub/stub-2", "name": "Stub Two", "provider": "stub", "provider_name": "stub" },
-            { "id": "other/stub-3", "name": "Stub Three", "provider": "other", "provider_name": "other" }
+            { "id": "stub/stub-1", "name": "Stub One", "provider": "stub", "provider_name": "stub", "switches": [] },
+            { "id": "stub/stub-2", "name": "Stub Two", "provider": "stub", "provider_name": "stub", "switches": [] },
+            { "id": "other/stub-3", "name": "Stub Three", "provider": "other", "provider_name": "other", "switches": [] }
         ])
     );
     lever.signal(libc::SIGTERM);

@@ -33,6 +33,7 @@ mod os_seams;
 mod projects;
 mod steering_and_queue;
 mod subagents;
+mod switches;
 mod thread_moves;
 #[expect(
     unsafe_code,

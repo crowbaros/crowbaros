@@ -2136,11 +2136,14 @@ today from the deliveries that establish these guarantees.
   even when the launch began idle. Preserve whether access
   came from the folder's configuration so that a cached default cannot
   override a later restriction.
-- **A catalog records offers.** Lever saves Models, modes and known efforts
+- **A catalog records offers.** Lever saves Models, modes, switches and known efforts
   per harness instance and working directory. Check the launch settings
   and detected version before using saved offers. When Lever checks a
   working folder, reuse offers only if the canonical paths and identities
   of the folder and its ancestors match the ones checked for those offers.
+  A switch is a setting of one Model that is on or off, apart from effort.
+  The adapter reports it with a name and its cost, so clients draw it with
+  no code for one harness. Only the person changes one.
   Keep credentials out of the catalog. A live session or a probe can
   update its own folder's offers. Search a snapshot off the service loop,
   then recheck the caller, folder and offers before returning results.

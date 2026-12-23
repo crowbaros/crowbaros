@@ -360,6 +360,25 @@ fn an_answer_to_one_wish_never_carries_out_another() {
 }
 
 #[test]
+fn a_late_end_from_a_kept_wait_never_ends_an_equal_wait_that_followed() {
+    for op in ["archive", "delete"] {
+        let mut desk = Desk::with(NOW, &[NOTES]);
+        desk.waits(op);
+        let old = desk.shows(&[NAMED], false);
+        assert_eq!(desk.answer_to(DRAWER, &old, false)["reply"], "kept");
+        desk.waits(op);
+        let late = desk.answer_to(ELSEWHERE, &old, true);
+        assert_eq!(late["reply"], "closing", "{op}: {late}");
+        assert_ne!(late["revision"], old["revision"]);
+        let ended = desk.answer_to(ELSEWHERE, &late, true);
+        assert!(
+            ["archived", "deleted"].contains(&ended["reply"].as_str().unwrap()),
+            "{ended}"
+        );
+    }
+}
+
+#[test]
 fn an_answer_counts_also_when_the_windows_closed_as_the_person_gave_it() {
     for (op, end, says) in [
         ("archive", true, "archived"),

@@ -204,6 +204,7 @@ impl Destination {
             harness_name: choice.name,
             model: choice.model,
             effort: choice.effort,
+            switches: choice.switches,
             mode: choice.mode,
             state: if turn.is_some() {
                 ThreadState::Working

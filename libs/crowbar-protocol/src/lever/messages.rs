@@ -13,7 +13,7 @@ use super::directory::DirectoryIdentity;
 use super::harness::{
     CommandInfo, DelegationSettings, DelegationWhen, EffortInfo, HarnessInstanceConfig, HarnessInstanceStatus,
     InstancesSnapshot, LastPick, NewThreadStart, Offer, ProjectDelegation, ReviewCapacity, ReviewTarget, ReviewTools,
-    SecretValue, StatusInfo, TitleModel,
+    SecretValue, StatusInfo, Switches, TitleModel,
 };
 use super::serde_helpers::{
     default_answer_role, default_error_code, default_error_message, default_failed_message, default_true,
@@ -291,6 +291,11 @@ pub enum ClientRequest {
         model: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         effort: Option<String>,
+        /// Switches to turn on or off. Those left out keep the thread's
+        /// choice, or a new thread's default. A new thread from a client that
+        /// leaves out the field starts with every switch off.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        switches: Option<Switches>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         shares: Vec<SendShare>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -499,6 +504,12 @@ pub enum ClientRequest {
     SetEffort {
         thread: String,
         effort: Option<String>,
+    },
+    /// Turns one switch of a thread's Model on or off from its next turn.
+    SetSwitch {
+        thread: String,
+        switch: String,
+        on: bool,
     },
     Commands {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -745,9 +756,12 @@ pub enum Reply {
         key: String,
         thread: Option<String>,
     },
+    /// `switches` is what a thread this message began starts with.
     Sent {
         thread: String,
         turn: u64,
+        #[serde(default, skip_serializing_if = "Switches::is_empty")]
+        switches: Switches,
     },
     Steered {
         thread: String,
@@ -847,7 +861,7 @@ pub enum Reply {
     Models {
         #[serde(flatten)]
         offer: Offer,
-        #[serde(default, skip_serializing_if = "ProjectStart::is_empty")]
+        #[serde(flatten, with = "super::starts::offer_start")]
         project_start: ProjectStart,
     },
     FreeModels {
@@ -888,6 +902,11 @@ pub enum Reply {
         thread: String,
         #[serde(default)]
         effort: Option<String>,
+    },
+    SwitchesSet {
+        thread: String,
+        #[serde(default)]
+        switches: Switches,
     },
     ModeSet {
         thread: String,
@@ -1103,6 +1122,9 @@ pub enum Event {
             deserialize_with = "deserialize_double_option"
         )]
         effort: Option<Option<String>>,
+        /// Every switch of the thread, when one changed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        switches: Option<Switches>,
         #[serde(
             default,
             skip_serializing_if = "Option::is_none",
