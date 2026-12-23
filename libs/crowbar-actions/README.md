@@ -431,22 +431,33 @@ Lever runs the tool outside the harness's sandbox, so it reaches the real
 settings.
 
 `crowbar_fs::is_covered` looks at the mount that holds the settings, or would
-hold them. It is a cover when it has nothing of its own in it and either is
-read-only or is a temporary filesystem below the home folder. The places
-of other mounts and links do not count as contents, since a sandbox can leave
-Git's settings readable in a folder it covers. No service is asked and no
-environment variable of Lever's is read.
+hold them. Either of these is a cover:
+
+- a temporary filesystem below the home folder that has no folder for the
+  settings, whatever other programs keep there
+- a read-only mount, or such a temporary filesystem, that is empty or cannot
+  be listed
+
+The places of other mounts and links do not count as contents, since a sandbox
+can leave Git's settings readable in a folder it covers. No service is asked
+and no environment variable of Lever's is read.
 
 These keep working as before:
 
 - an account with no settings yet, which gets empty lists and defaults
 - a namespace that hides nothing
 - a home folder on a mount of its own
-- `~/.config` as a link, or as a mount that holds files or keeps what is
-  written to it
+- `~/.config` as a link, or on a disk or a mounted folder that holds files or
+  keeps what is written to it
+- `~/.config` on a temporary filesystem that has the settings in it
 
-A sandbox that builds a whole new home folder on a writable filesystem looks
-like a new account, and `crowbar` treats it as one.
+`crowbar` cannot tell these from a new account, and treats them as one:
+
+- a whole new home folder on a writable filesystem
+- a folder from elsewhere, mounted over `~/.config`, that holds other files or
+  can be written to
+- a temporary filesystem in which a program has made its own
+  `~/.config/crowbaros`
 
 These actions keep settings: all of `appearance`, `wallpaper`, `profile`,
 `spelling`, `time-format`, `zone-suggestions`, `input`, `idle-art`,

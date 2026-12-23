@@ -6,7 +6,7 @@
 //! - A non-blocking Linux `inotify` instance, with every call into the kernel interface behind it.
 //! - A watcher of directories that may not exist yet, on that instance.
 //! - A new file that has no name in its folder until it is whole.
-//! - Telling a place that is not there from one an empty mount hides.
+//! - Telling a place that is not there from one a sandbox's mount hides.
 //! - The folders and names of the person's captures, and saving one without replacing another.
 
 pub mod capture;

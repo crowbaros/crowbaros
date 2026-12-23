@@ -45,7 +45,6 @@ pub(crate) fn home_crowbar_config_dir() -> Result<PathBuf, ActionError> {
     home_settings(crowbar_fs::PERSON_CONFIG_DIR)
 }
 
-/// The person's settings at `place` below their home.
 pub(crate) fn home_settings(place: &str) -> Result<PathBuf, ActionError> {
     std::env::var_os("HOME")
         .filter(|home| Path::new(home).is_absolute())

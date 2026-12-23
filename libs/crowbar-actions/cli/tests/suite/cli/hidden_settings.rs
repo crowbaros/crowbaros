@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
-use std::os::unix::fs::symlink;
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -186,6 +186,19 @@ fn drafts_a_sandbox_hides_are_refused_and_never_listed_as_none() {
             read_only(&["--symlink", "/nowhere", &account.at(".config/npm")]),
         ),
         ("a writable filesystem", words(&["--tmpfs", &config])),
+        ("one with a folder of its own", read_only(&["--dir", &git])),
+        (
+            "a writable one with a folder of its own",
+            words(&["--tmpfs", &config, "--dir", &git]),
+        ),
+        (
+            "one that cannot be listed",
+            words(&["--perms", "0111", "--tmpfs", &config, "--remount-ro", &config]),
+        ),
+        (
+            "one that cannot be entered",
+            words(&["--perms", "0000", "--tmpfs", &config, "--remount-ro", &config]),
+        ),
         ("the whole home", account.cover("")),
     ] {
         let hidden = account.sandboxed(&mounts, &["theme", "drafts", "--json"]);
@@ -198,7 +211,39 @@ fn drafts_a_sandbox_hides_are_refused_and_never_listed_as_none() {
         String::from_utf8(told.stderr).unwrap(),
         format!("crowbar: unavailable: {}\n", refusal("theme_drafts"))
     );
-    assert_eq!(answer(&account.sandboxed(&[], &["theme", "drafts", "--json"])), drafts);
+    let settings = account.at(".config/crowbaros");
+    let copied = account.at("copied");
+    let copy = Command::new("cp").args(["-r", &settings, &copied]).status().unwrap();
+    assert!(copy.success());
+    let on_the_filesystem = r#"cp -r "$1" "$2" && shift 2 && exec "$@""#;
+    let crowbar = env!("CARGO_BIN_EXE_crowbar");
+    let mut kept = account.sandbox(&words(&["--tmpfs", &config]));
+    kept.args(["sh", "-c", on_the_filesystem, "sh", &copied, &settings]);
+    kept.args([crowbar, "theme", "drafts", "--json"]);
+    for (seen, about) in [
+        (account.sandboxed(&[], &["theme", "drafts", "--json"]), "no cover"),
+        (kept.output().unwrap(), "settings on the filesystem itself"),
+        (
+            account.sandboxed(
+                &words(&["--perms", "0111", "--tmpfs", &config, "--bind", &settings, &settings]),
+                &["theme", "drafts", "--json"],
+            ),
+            "settings left readable in a folder that cannot be listed",
+        ),
+    ] {
+        assert_eq!(answer(&seen), drafts, "{about}");
+    }
+}
+
+#[test]
+fn a_folder_of_the_persons_own_that_refuses_them_is_not_called_hidden() {
+    let account = Account::new("refused");
+    let config = account.at(".config");
+    fs::create_dir(&config).unwrap();
+    fs::set_permissions(&config, fs::Permissions::from_mode(0o000)).unwrap();
+    let refused = account.run(&["spelling", "get", "--json"]);
+    fs::set_permissions(&config, fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(!String::from_utf8_lossy(&refused.stderr).contains("Crowbar tool"));
 }
 
 #[test]
