@@ -77,7 +77,9 @@ impl Service {
             instance: target.instance_id.clone(),
             cwd: target.cwd.clone(),
             session,
-            fingerprint: catalog_folder.or_else(|| saved.current()),
+            fingerprint: catalog_folder
+                .or_else(|| saved.current())
+                .or_else(|| self.session_catalog_folder(&target.thread_id)),
             revision,
         })))
     }

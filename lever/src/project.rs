@@ -9,7 +9,7 @@ pub(crate) use folders::{
     CheckedFolders, CheckedMove, CopyReturn, FolderJob, ForkChoice, PreparedProject, ProjectPaths, ProjectTarget,
     RecoveredFolder,
 };
-pub(crate) use identity::{Folder, FolderFingerprint, SavedFingerprint, SavedFolder};
+pub(crate) use identity::{Folder, FolderFingerprint, SavedFingerprint, SavedFolder, open_unfollowed};
 
 use crowbar_protocol::lever::ErrorCode;
 use std::collections::BTreeSet;

@@ -67,6 +67,17 @@ pub fn folder_part(identity: &str) -> &str {
     identity.split_once(':').map_or(identity, |(_, folder)| folder)
 }
 
+/// The part of a [`DirectoryIdentity`] text that stays the same for a folder
+/// that encloses another when a system snapshot is restored, which gives the
+/// same folders another filesystem ID. The whole text where it names a device,
+/// has no creation time or is in a form this version doesn't know.
+pub fn enclosing_part(identity: &str) -> &str {
+    match identity.split_once(':') {
+        Some((place, folder)) if names_filesystem(place) && has_creation_time(folder) => &identity[place.len()..],
+        _ => identity,
+    }
+}
+
 /// Whether two [`DirectoryIdentity`] texts name one folder.
 ///
 /// Equal texts do. A text that names an anonymous device, which the kernel
@@ -84,13 +95,25 @@ pub fn same_folder(saved: &str, current: &str) -> bool {
 }
 
 fn renamed(device: &str, filesystem: &str) -> bool {
-    filesystem.starts_with(NAMED) && device.parse().is_ok_and(anonymous)
+    names_filesystem(filesystem) && number(device).is_some_and(|device| u64::try_from(device).is_ok_and(anonymous))
+}
+
+fn names_filesystem(place: &str) -> bool {
+    place.strip_prefix(NAMED).is_some_and(|id| {
+        u64::from_str_radix(id, 16).is_ok_and(|filesystem| filesystem != 0 && format!("{filesystem:016x}") == id)
+    })
 }
 
 fn has_creation_time(folder: &str) -> bool {
     folder
         .split_once(':')
-        .is_some_and(|(_, created)| created.parse::<u128>().is_ok_and(|nanos| nanos != 0))
+        .is_some_and(|(inode, created)| number(inode).is_some() && number(created).is_some())
+}
+
+fn number(text: &str) -> Option<u128> {
+    text.parse()
+        .ok()
+        .filter(|number: &u128| *number != 0 && number.to_string() == text)
 }
 
 fn anonymous(device: u64) -> bool {
@@ -211,6 +234,44 @@ mod tests {
             let unknown = format!("v9-{}", place.text());
             prop_assert!(!same_folder(&unknown, &place.text()));
         }
+
+        #[test]
+        fn a_malformed_text_matches_only_itself(
+            place in prop_oneof![
+                "fs-[0-9a-f]{0,15}", "fs-[0-9a-f]{17,20}", "fs-0{16}", "fs-[0-9a-f]{15}[A-F]", "fs-[+][0-9a-f]{15}",
+                "fs-v2-[0-9a-f]{0,16}", "[+-][1-9]{1,3}", "0[0-9]{0,3}", "[1-9]{1,2} ", "[1-9]{40}", "",
+            ],
+            number in prop_oneof!["[+-][1-9]{1,3}", "0[0-9]{0,3}", "[1-9]{1,2}[ :x][0-9]{0,2}", "[1-9]{40}", ""],
+        ) {
+            let malformed = format!("{place}:8:9");
+            prop_assert_eq!(enclosing_part(&malformed), &malformed);
+            for known in ["45:8:9", "2050:8:9", "fs-0000000000000007:8:9"] {
+                prop_assert!(!same_folder(&malformed, known));
+            }
+            for folder in [format!("8:{number}"), format!("{number}:9")] {
+                let named = format!("fs-0000000000000007:{folder}");
+                let device = format!("45:{folder}");
+                prop_assert!(!same_folder(&device, &named));
+                prop_assert_eq!(enclosing_part(&named), &named);
+            }
+        }
+
+        #[test]
+        fn an_enclosing_folder_keeps_its_part_exactly_when_only_its_filesystem_id_changes(
+            a in place(), b in place(),
+        ) {
+            let alike = a.inode == b.inode && a.created == b.created;
+            let restored = a.named() && b.named() && a.created.is_some_and(|n| n != 0);
+            prop_assert_eq!(
+                enclosing_part(&a.text()) == enclosing_part(&b.text()),
+                a.text() == b.text() || restored && alike
+            );
+        }
+    }
+
+    #[test]
+    fn an_enclosing_folder_with_a_creation_time_never_shares_its_part_with_one_without() {
+        assert_ne!(enclosing_part("fs-0000000000000001:2:2"), enclosing_part("2:2"));
     }
 
     #[test]

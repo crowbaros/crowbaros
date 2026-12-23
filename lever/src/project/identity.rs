@@ -1,6 +1,10 @@
-use crowbar_protocol::lever::{folder_part, same_folder};
+use crowbar_protocol::lever::{enclosing_part, folder_part, same_folder};
+use rustix::fs::{Mode, OFlags, open};
 use sha2::{Digest, Sha256};
 use std::borrow::Cow;
+use std::fs::File;
+use std::io;
+use std::path::Path;
 
 const CURRENT_FORM: u8 = 1;
 
@@ -25,12 +29,17 @@ impl Folder {
     }
 }
 
-fn digest<'a>(folders: &'a [Folder], identity: impl Fn(&'a Folder) -> Cow<'a, str>) -> [u8; 32] {
+pub(crate) fn open_unfollowed(path: &Path) -> io::Result<File> {
+    let flags = OFlags::PATH | OFlags::NOFOLLOW | OFlags::DIRECTORY | OFlags::CLOEXEC;
+    Ok(open(path, flags, Mode::empty())?.into())
+}
+
+fn digest<'a>(folders: &'a [Folder], identity: impl Fn(usize, &'a Folder) -> Cow<'a, str>) -> [u8; 32] {
     let mut hash = Sha256::new();
-    for folder in folders {
+    for (index, folder) in folders.iter().enumerate() {
         hash.update(&folder.path);
         hash.update([0]);
-        hash.update(identity(folder).as_bytes());
+        hash.update(identity(index, folder).as_bytes());
         hash.update([0]);
     }
     hash.finalize().into()
@@ -53,8 +62,13 @@ impl Eq for FolderFingerprint {}
 impl FolderFingerprint {
     pub(crate) fn checked(folders: &[Folder]) -> Self {
         Self {
-            current: digest(folders, |folder| Cow::Borrowed(&folder.identity)),
-            earlier: digest(folders, |folder| match folder.device {
+            current: digest(folders, |index, folder| {
+                Cow::Borrowed(match index {
+                    0 => &folder.identity,
+                    _ => enclosing_part(&folder.identity),
+                })
+            }),
+            earlier: digest(folders, |_, folder| match folder.device {
                 Some(device) => Cow::Owned(format!("{device}:{}", folder_part(&folder.identity))),
                 None => Cow::Borrowed(&folder.identity),
             }),
@@ -137,34 +151,35 @@ mod tests {
 
     #[derive(Clone, Copy, PartialEq)]
     struct Place {
-        mounted: bool,
+        mounted: Option<u64>,
         inode: u64,
     }
 
     impl Place {
         fn folder(self, path: &str, mount: u64) -> Folder {
-            let device = if self.mounted { mount } else { 2050 };
-            let filesystem = if self.mounted {
-                "fs-00000000000000a1".to_owned()
-            } else {
-                device.to_string()
-            };
+            let device = self.mounted.map_or(2050, |filesystem| mount + filesystem);
+            let filesystem = self
+                .mounted
+                .map_or_else(|| device.to_string(), |filesystem| format!("fs-{filesystem:016x}"));
             Folder {
                 path: path.into(),
                 identity: format!("{filesystem}:{}:9", self.inode),
                 device: Some(device),
             }
         }
+
+        fn restored(self, now: Self) -> bool {
+            self.inode == now.inode && self.mounted.is_some() == now.mounted.is_some()
+        }
     }
 
     fn chains() -> Vec<[Place; 2]> {
         let mut chains = Vec::new();
-        for bits in 0..16_u64 {
-            let place = |bits: u64| Place {
-                mounted: bits & 1 == 1,
-                inode: 5 + (bits >> 1 & 1),
-            };
-            chains.push([place(bits), place(bits >> 2)]);
+        let places = [None, Some(10), Some(20)]
+            .into_iter()
+            .flat_map(|mounted| [5, 6].map(|inode| Place { mounted, inode }));
+        for working in places.clone() {
+            chains.extend(places.clone().map(|enclosing| [working, enclosing]));
         }
         chains
     }
@@ -178,14 +193,14 @@ mod tests {
         SavedFolder {
             identity: form(&folders[0]),
             fingerprint: SavedFingerprint {
-                digest: digest(folders, |folder| Cow::Owned(form(folder))),
+                digest: digest(folders, |_, folder| Cow::Owned(form(folder))),
                 earlier: true,
             },
         }
     }
 
     #[test]
-    fn a_current_fingerprint_holds_exactly_the_same_folders_after_any_mount() {
+    fn a_current_fingerprint_holds_the_same_folders_after_any_mount_and_inside_a_restored_snapshot() {
         for saved in chains() {
             let before = folders(saved, 41);
             let kept = SavedFolder {
@@ -194,8 +209,8 @@ mod tests {
             };
             for now in chains() {
                 for mount in [41, 42] {
-                    assert_eq!(kept.holds(&folders(now, mount)), saved == now);
-                    assert_eq!(folders(now, mount) == before, saved == now);
+                    let expected = saved[0] == now[0] && saved[1].restored(now[1]);
+                    assert_eq!(kept.holds(&folders(now, mount)), expected);
                 }
             }
         }
@@ -207,8 +222,12 @@ mod tests {
             let kept = earlier(&folders(saved, 41));
             for now in chains() {
                 for mount in [41, 42] {
-                    let changed_form = now.iter().any(|place| place.mounted);
-                    let expected = if changed_form { saved[0] == now[0] } else { saved == now };
+                    let changed_form = now.iter().any(|place| place.mounted.is_some());
+                    let expected = if changed_form {
+                        saved[0].restored(now[0])
+                    } else {
+                        saved == now
+                    };
                     assert_eq!(kept.holds(&folders(now, mount)), expected);
                     let alone = kept
                         .fingerprint
@@ -221,8 +240,8 @@ mod tests {
 
     #[test]
     fn a_saved_fingerprint_keeps_its_form_and_an_unknown_one_is_refused() {
-        let checked = FolderFingerprint::checked(&folders(chains()[3], 41));
-        for saved in [checked.saved(), earlier(&folders(chains()[3], 41)).fingerprint] {
+        let checked = FolderFingerprint::checked(&folders(chains()[8], 41));
+        for saved in [checked.saved(), earlier(&folders(chains()[8], 41)).fingerprint] {
             assert_eq!(SavedFingerprint::try_from(Vec::from(saved)), Ok(saved));
         }
         for unknown in [vec![], vec![1; 31], vec![2; 33], vec![1; 34]] {

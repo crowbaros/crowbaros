@@ -204,17 +204,7 @@ impl Store {
             }
             return Ok(CopyPlan::Existing(copy));
         }
-        if let Some(branch) = &request.branch
-            && self.conn.query_row(
-                "SELECT EXISTS(SELECT 1 FROM project_copies WHERE same_folder(source_identity,?1) AND branch=?2)",
-                params![source.identity, branch],
-                |row| row.get::<_, bool>(0),
-            )?
-        {
-            return Err(invalid(
-                "Another copy already uses this branch. Choose a different name.",
-            ));
-        }
+        self.check_copy_branch(&source, request.branch.as_deref())?;
         let state = self
             .path()
             .parent()
@@ -225,6 +215,19 @@ impl Store {
         })
     }
 
+    fn check_copy_branch(&self, source: &CopyFolder, branch: Option<&str>) -> Result<(), ProjectError> {
+        if self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM project_copies WHERE branch=?2 AND same_folder(source_identity,?1))",
+            params![source.identity, branch],
+            |row| row.get::<_, bool>(0),
+        )? {
+            return Err(invalid(
+                "Another copy already uses this branch. Choose a different name.",
+            ));
+        }
+        Ok(())
+    }
+
     pub(crate) fn save_copy(&self, request: &CreateProjectCopy, copy: &ProjectCopy) -> Result<(), ProjectError> {
         let source = self.copy_source(&request.project, request.folder.as_deref())?;
         if !source.same_folder(&copy.source) {
@@ -232,6 +235,8 @@ impl Store {
                 "The project's folders changed. Check the source before trying again.",
             ));
         }
+        let branch = copy.git.as_ref().map(|git| git.branch.as_str());
+        self.check_copy_branch(&source, branch)?;
         self.conn.execute(
             "INSERT INTO project_copies(id,project,request_key,request,source_identity,branch,details)
              VALUES (?1,?2,?3,?4,?5,?6,?7)",
@@ -241,7 +246,7 @@ impl Store {
                 request.key,
                 encode(request)?,
                 copy.source.identity,
-                copy.git.as_ref().map(|git| &git.branch),
+                branch,
                 encode(copy)?
             ],
         )?;

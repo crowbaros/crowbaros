@@ -1,6 +1,9 @@
 use super::*;
-use crate::project::{CheckedFolders, CheckedMove, Folder, FolderFingerprint, FolderJob, ProjectMaker, ProjectTarget};
-use crowbar_protocol::lever::MoveToProject;
+use crate::project::{
+    CheckedFolders, CheckedMove, Folder, FolderFingerprint, FolderJob, ProjectMaker, ProjectTarget, RecoveredFolder,
+};
+use crowbar_protocol::lever::{CreateProjectCopy, MoveToProject, ProjectCopy, RecoverProjectFolder};
+use std::collections::BTreeMap;
 use std::fs;
 
 fn index(store: &Store, home: &Path) -> usize {
@@ -1185,6 +1188,84 @@ fn an_update_keeps_the_folder_checks_saved_with_queued_messages() {
     assert!(matches("2050:5:9"));
     assert!(!matches("2050:5:10"));
     assert!(store.queued_folder("unchecked").unwrap() == Some(crate::store::QueuedFolder::Unchecked));
+    store.close().unwrap();
+    fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn a_restored_folder_is_not_missing_when_the_project_already_lists_its_current_identity() {
+    let store = store_in_temp("restored-twice");
+    let path = store.path().to_owned();
+    let named = "fs-00000000000000a1:5:9";
+    let book = location("/work/Book", "41:5:9", None);
+    let project = store.open_project(&book, None).unwrap();
+    store
+        .conn
+        .execute(
+            "INSERT INTO project_folders(project,path,identity,main) VALUES (?1,'/work/Other',?2,0)",
+            [&project, named],
+        )
+        .unwrap();
+    store
+        .conn
+        .execute("UPDATE project_folders SET missing=1 WHERE path=?1", [&book.path])
+        .unwrap();
+    let request: RecoverProjectFolder = serde_json::from_value(serde_json::json!({
+        "project":project,"path":book.path,"identity":book.identity,"action":{"kind":"try-again"},
+    }))
+    .unwrap();
+    let recovered = RecoveredFolder {
+        folder: location(&book.path, named, Some(42)),
+        enclosing: Vec::new(),
+        working: BTreeMap::new(),
+    };
+    store.recover_project_folder(&request, &recovered, &[], 2).unwrap();
+    let missing: bool = store
+        .conn
+        .query_row(
+            "SELECT missing FROM project_folders WHERE path=?1",
+            [&book.path],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(!missing);
+    store.close().unwrap();
+    fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn a_branch_is_reserved_once_while_its_source_folder_takes_its_current_identity() {
+    let store = store_in_temp("branch-reserved");
+    let path = store.path().to_owned();
+    let project = store
+        .open_project(&location("/work/Book", "41:5:9", None), None)
+        .unwrap();
+    let copy = |key: &str, identity: &str| {
+        let copy: ProjectCopy = serde_json::from_value(serde_json::json!({
+            "id":format!("copy-{key}"),"project":project,"key":key,"start":"current",
+            "source":{"path":"/work/Book","identity":identity},
+            "working":{"path":format!("/copies/{key}"),"identity":format!("1:2:{key}")},
+            "git":{"branch":"edition","revision":"a1"},
+            "created_at":4,"files":0,"bytes":0,"exclusions":[],
+        }))
+        .unwrap();
+        let request = CreateProjectCopy {
+            project: project.clone(),
+            key: key.into(),
+            folder: None,
+            start: copy.start.clone(),
+            branch: Some("edition".into()),
+            exclude: Vec::new(),
+        };
+        store.save_copy(&request, &copy)
+    };
+    copy("3", "41:5:9").unwrap();
+    store
+        .conn
+        .execute("UPDATE project_folders SET identity='fs-00000000000000a1:5:9'", [])
+        .unwrap();
+    let refused = copy("4", "fs-00000000000000a1:5:9").unwrap_err();
+    assert!(refused.message().contains("already uses this branch"), "{refused:?}");
     store.close().unwrap();
     fs::remove_dir_all(path.parent().unwrap()).unwrap();
 }

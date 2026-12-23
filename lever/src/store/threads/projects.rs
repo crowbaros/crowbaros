@@ -345,8 +345,15 @@ impl Store {
         ))
     }
 
-    pub(crate) fn project_folder_matches(&self, thread: &str, folders: &[Folder]) -> Result<bool, ProjectError> {
-        Ok(Membership::read(&self.conn, thread)?.owner.is_some() && self.catalog_folder_matches(thread, folders)?)
+    pub(crate) fn working_folder_matches(&self, thread: &str, folders: &[Folder]) -> Result<bool, ProjectError> {
+        let current = Membership::read(&self.conn, thread)?;
+        if current.owner.is_none() {
+            return Ok(false);
+        }
+        if let Some(matches) = self.copy_folder_matches(thread, folders)? {
+            return Ok(matches);
+        }
+        current.matches_folders(&self.conn, &folders[..folders.len().min(1)])
     }
 
     pub(crate) fn catalog_folder_matches(&self, thread: &str, folders: &[Folder]) -> Result<bool, ProjectError> {

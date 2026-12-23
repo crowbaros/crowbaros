@@ -964,3 +964,33 @@ fn a_folder_that_replaced_the_original_or_is_on_another_filesystem_is_still_refu
         restarted.kill_and_wait();
     }
 }
+
+#[test]
+fn a_thread_cannot_move_to_the_folder_it_is_already_in_under_an_earlier_identity() {
+    let dir = TempDir::new();
+    let drive = TempDir::mounted();
+    let book = drive.0.join("Book");
+    fs::create_dir(&book).unwrap();
+    let script = write_script(&dir.0, &json!({"turns":[{"steps":[{"kind":"text","text":"Read"}]}]}));
+    let lever = RunningLever::start_with_stub(&dir.0, my_uid(), &script, None, None);
+    let mut person = handshake(&lever.person);
+    let project = open(&mut person, &book);
+    let sent = ask_lever(
+        &mut person,
+        json!({"op":"send","project":project,"cwd":book,"text":"Read the chapter"}),
+    );
+    let thread = sent["thread"].as_str().unwrap();
+    turn_events(&mut person, thread, 1);
+    let (device, inode, created) = parts(&book);
+    let current = DirectoryIdentity::at(&book).unwrap();
+    let place = |identity: &str| json!({"project":project,"cwd":book,"folder_identity":identity});
+    let earlier = format!("{}:{inode}:{created}", other_mount(device));
+    for (from, to) in [(&earlier, &current.0), (&current.0, &earlier), (&current.0, &current.0)] {
+        let refused = ask_lever(
+            &mut person,
+            json!({"op":"move-to-project","thread":thread,"turns":1,"from":place(from),"to":place(to)}),
+        );
+        assert_eq!(refused["code"], "project-error", "{refused}");
+        assert_eq!(refused["message"], "Choose a different destination for this thread.");
+    }
+}

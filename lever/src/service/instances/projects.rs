@@ -14,14 +14,13 @@ use super::super::{SendClient, Service};
 use crate::observation::Observation;
 use crate::project::{
     CheckedFolders, Folder, FolderFingerprint, FolderJob, PreparedProject, ProjectError, ProjectMaker, ProjectTarget,
+    open_unfollowed,
 };
 use crate::store::{ReviewFolder, ReviewGroup, TaskResultPage};
 use crowbar_protocol::lever::{
     ClientRequest, DirectoryIdentity, ErrorCode, ProjectCapabilityPolicy, ProjectCopy, ProjectDelegation,
 };
-use rustix::fs::{Mode, OFlags, open};
 use std::collections::BTreeSet;
-use std::fs::File;
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixStream;
@@ -597,13 +596,7 @@ fn resolve(
     }
     let folder = if require_real || process_cwd.is_some() {
         let path = if require_real { cwd } else { real };
-        let project = open(
-            &path,
-            OFlags::PATH | OFlags::NOFOLLOW | OFlags::DIRECTORY | OFlags::CLOEXEC,
-            Mode::empty(),
-        )
-        .map(File::from)
-        .ok()?;
+        let project = open_unfollowed(&path).ok()?;
         if let Some(process_cwd) = process_cwd {
             let running = process_cwd.metadata().ok()?;
             let project = project.metadata().ok()?;

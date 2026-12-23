@@ -617,37 +617,44 @@ fn a_task_result_checks_the_folder_before_claiming_a_return_and_uses_the_parents
     }
 }
 
+fn save_earlier_checks(dir: &TempDir, queued: &str) {
+    let earlier = serde_json::to_string(&[7_u8; 32]).unwrap();
+    let db = rusqlite::Connection::open(dir.0.join("lever.db")).unwrap();
+    let checks = db
+        .execute(
+            "UPDATE meta SET value=?1 WHERE key='queued_folder:' || ?2",
+            [&earlier, queued],
+        )
+        .unwrap();
+    let catalogs = db
+        .execute(
+            "UPDATE harness_catalogs SET offers=CAST(json_set(CAST(offers AS TEXT),'$.folder',json(?1)) AS BLOB)
+             WHERE json_type(CAST(offers AS TEXT),'$.folder')='array'",
+            [&earlier],
+        )
+        .unwrap();
+    assert_eq!((checks, catalogs), (1, 1));
+    db.execute("UPDATE meta SET value='55' WHERE key='schema_version'", [])
+        .unwrap();
+}
+
 #[test]
-fn a_queue_saved_before_folder_identities_changed_form_runs_unless_its_project_was_replaced() {
-    for replaced in [false, true] {
+fn a_queue_saved_before_folder_identities_changed_form_runs_only_in_a_working_folder_known_to_be_the_same() {
+    for (subfolder, replaced) in [(false, false), (false, true), (true, false), (true, true)] {
         let dir = TempDir::mounted();
         let book = TempDir::mounted();
-        let (thread, queued) = saved_queue(&dir, &book, &book);
-        let earlier = serde_json::to_string(&[7_u8; 32]).unwrap();
-        let db = rusqlite::Connection::open(dir.0.join("lever.db")).unwrap();
-        let checks = db
-            .execute(
-                "UPDATE meta SET value=?1 WHERE key='queued_folder:' || ?2",
-                [&earlier, &queued],
-            )
-            .unwrap();
-        let catalogs = db
-            .execute(
-                "UPDATE harness_catalogs SET offers=CAST(json_set(CAST(offers AS TEXT),'$.folder',json(?1)) AS BLOB)
-                 WHERE json_type(CAST(offers AS TEXT),'$.folder')='array'",
-                [&earlier],
-            )
-            .unwrap();
-        assert_eq!((checks, catalogs), (1, 1));
-        db.execute("UPDATE meta SET value='55' WHERE key='schema_version'", [])
-            .unwrap();
+        let chapter = TempDir(book.0.join("Chapter"));
+        std::fs::create_dir(&chapter.0).unwrap();
+        let cwd = if subfolder { &chapter } else { &book };
+        let (thread, queued) = saved_queue(&dir, &book, cwd);
+        save_earlier_checks(&dir, &queued);
         if replaced {
-            replace_project(&dir, &book);
+            replace_project(&dir, cwd);
         }
         let (mut svc, handle, mut log, idle) = restart(&dir);
-        if replaced {
+        if subfolder || replaced {
             finish_checks(&mut svc, &mut log, idle);
-            assert_eq!(handle.spawns(), 0);
+            assert_eq!(handle.spawns(), 0, "{subfolder} {replaced}");
             let record = send_reply(&mut svc, &mut log, &json!({"op":"resume","thread":thread}));
             assert_eq!(record["turns"][0]["queued"][0]["state"], "queued", "{record}");
         } else {

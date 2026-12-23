@@ -4655,6 +4655,7 @@ destination needs its own [grant](#list-projects-and-update-project).
 A setup failure keeps the copy and reports how to retry. Copy creation
 alone never invokes this operation. The action controls in the drawer
 and Settings remain separate work.
+
 #### Folder identity
 
 Each saved folder has an identity, a text that clients keep and send back
@@ -4678,12 +4679,25 @@ project's folder saves the current form. An identity with no creation time,
 or in a form Lever doesn't know, matches only the same text.
 
 Queued messages, launches, forks, cached model catalogs and moves out of
-**No project** also keep a fingerprint of the folder and every folder that
-encloses it. One saved before version 56 still matches while each device
-number is unchanged. If one of those folders now has a filesystem ID and the
-fingerprint differs, Lever checks the saved identity of the project or working
-folder instead. Work with no such identity is refused, as is any mismatch on
-disk filesystems alone.
+**No project** also keep a fingerprint of the working folder and every folder
+that encloses it. The working folder counts by its full identity. An enclosing
+folder with a filesystem ID and a creation time counts by its path, inode and
+creation time alone.
+
+Restoring a system snapshot gives the system's folders another filesystem ID
+with the same inodes and creation times. Threads, copies and queued messages in
+a folder the snapshot didn't cover, such as one in a separate home subvolume,
+carry on. A project stored inside the restored subvolume is a different folder
+now, since its contents may have changed. It leaves the list until the person
+chooses **Change folder** and picks it again.
+
+A fingerprint saved before version 56 still matches while each device number is
+unchanged. If one of those folders now has a filesystem ID and the fingerprint
+differs, Lever checks the working folder's own saved identity instead. That is
+the project folder's, or the one saved with the launch, fork or copy. Work with
+no such identity is refused. A message queued in a folder below the project
+folder is one case: it stays queued until the person takes it back and sends it
+again. Any mismatch on disk filesystems alone is refused too.
 
 #### `move-to-project`
 

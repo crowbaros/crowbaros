@@ -1,7 +1,7 @@
 use super::copies::{self, CopyPage};
 use super::{
     DEFAULT_PROJECTS_DIR, Folder, FolderFingerprint, ProjectError, ProjectMaker, SavedFolder, expand_tilde_candidate,
-    list_subdirectories,
+    list_subdirectories, open_unfollowed,
 };
 use crowbar_protocol::lever::{
     ChooseForkCopy, DirEntry, DirListing, DirectoryIdentity, FolderRecovery, MoveToProject, ProjectCopy,
@@ -198,8 +198,8 @@ impl Folder {
 
     fn inspect(path: &Path) -> Result<Self, ProjectError> {
         let name = checked_text(path)?;
-        let (identity, device) = DirectoryIdentity::at(path)
-            .and_then(|identity| Ok((identity, path.symlink_metadata()?.dev())))
+        let (identity, device) = open_unfollowed(path)
+            .and_then(|folder| Ok((DirectoryIdentity::of(&folder)?, folder.metadata()?.dev())))
             .map_err(|err| match err.kind() {
                 std::io::ErrorKind::NotADirectory => ProjectError::Filesystem(format!("{name} is not a folder.")),
                 _ => folder_access_error(path, &err),

@@ -1330,3 +1330,41 @@ fn threads_saved_before_an_update_keep_their_folders_when_the_drive_has_another_
     let refused = call(&mut peer, json!({"op":"send","thread":thread,"text":"Continue"}));
     assert_eq!(refused["code"], "project-error", "{refused}");
 }
+
+#[test]
+fn a_first_message_stopped_after_an_update_can_be_sent_again() {
+    for project in [false, true] {
+        let dir = TempDir::mounted();
+        let root = dir.0.join("lever-home/Book");
+        fs::create_dir_all(&root).unwrap();
+        let mut lever = start(&dir.0);
+        let mut peer = handshake(&lever.person);
+        let destination = if project {
+            json!({"project":open(&mut peer, &root),"instance":"fixture"})
+        } else {
+            json!({"plain_talk":true,"instance":"fixture"})
+        };
+        let receipt = call(&mut peer, request(destination));
+        assert_eq!(receipt["reply"], "thread-launched", "{receipt}");
+        let thread = receipt["thread_id"].as_str().unwrap();
+        lever.kill_and_wait();
+        let device = other_mount(parts(&dir.0).0);
+        save_earlier_identities(&lever.state.join("lever.sqlite"), &dir.0, device);
+
+        let lever = start(&dir.0);
+        let mut peer = handshake(&lever.person);
+        let mut watcher = handshake(&lever.person);
+        let sent = call(&mut peer, json!({"op":"send","thread":thread,"text":"wait"}));
+        assert_eq!(sent["turn"], 1, "{sent}");
+        read_until(&mut peer, |event| event["turn"] == 1 && event["text"] == "waiting");
+        assert_eq!(call(&mut watcher, json!({"op":"stop","thread":thread}))["reply"], "ok");
+        wait_until("the first turn to stop", || {
+            resume(&mut watcher, thread)["turns"][0]["state"] == "stopped"
+        });
+        let mut again = handshake(&lever.person);
+        let sent = call(&mut again, json!({"op":"send","thread":thread,"text":"Continue"}));
+        assert_eq!(sent["turn"], 2, "{sent}");
+        let events = turn_events(&mut again, thread, 2);
+        assert_eq!(events.last().unwrap()["event"], "done", "{project} {events:?}");
+    }
+}

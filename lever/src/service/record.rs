@@ -442,7 +442,7 @@ impl<'a> Recorded<'a> {
         folders: &[Folder],
     ) -> bool {
         saved.matches(&crate::project::FolderFingerprint::checked(folders), || {
-            self.store.project_folder_matches(thread, folders).unwrap_or(false)
+            self.store.working_folder_matches(thread, folders).unwrap_or(false)
         })
     }
 

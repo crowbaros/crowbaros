@@ -346,10 +346,15 @@ impl Store {
             "UPDATE threads SET project_state='pending' WHERE project_state='unavailable'",
             [],
         )?;
-        tx.execute(
-            "UPDATE OR IGNORE project_folders SET missing=0,identity=?2 WHERE path=?1 AND same_folder(identity,?2)",
-            params![folder.path, folder.identity],
-        )?;
+        for found in [
+            "UPDATE project_folders SET missing=0",
+            "UPDATE OR IGNORE project_folders SET identity=?2",
+        ] {
+            tx.execute(
+                &format!("{found} WHERE path=?1 AND same_folder(identity,?2)"),
+                params![folder.path, folder.identity],
+            )?;
+        }
         tx.execute(
             "UPDATE projects SET visibility='visible' WHERE (visibility='missing' OR id=?3)
              AND id IN (SELECT project FROM project_folders WHERE path=?1 AND same_folder(identity,?2))",
