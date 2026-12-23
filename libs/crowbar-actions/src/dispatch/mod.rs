@@ -51,6 +51,10 @@ use crate::software::{
 };
 use crate::sound::{self, SoundGetArgs, SoundSetArgs};
 use crate::spelling::{self, SpellingGetArgs, SpellingPaths, SpellingSetArgs, SpellingWordArgs};
+use crate::system_copy::{
+    SystemCopies, SystemCopyChangesArgs, SystemCopyCreateArgs, SystemCopyDiscardArgs, SystemCopyListArgs,
+    SystemCopyRunArgs,
+};
 use crate::theme::{self, ThemeValidateArgs};
 use crate::time_format::{self, TimeFormatChoice, TimeFormatGetArgs, TimeFormatPaths};
 use crate::time_zone::{self, ClockStatusArgs, TimeZoneGetArgs, TimeZoneListArgs, TimeZonePaths, TimeZoneSetArgs};
@@ -88,6 +92,7 @@ pub struct DispatchContext<'a> {
     pub power_paths: Option<&'a PowerPaths>,
     pub windows_paths: Option<&'a WindowsPaths>,
     pub idle_art_paths: Option<&'a IdleArtPaths>,
+    pub system_copies: Option<&'a SystemCopies>,
     pub fulcrum: &'a dyn FulcrumBridge,
     pub windows: &'a dyn WindowsPort,
     pub theme_packages: Option<&'a dyn install::ThemePackagesPort>,
@@ -149,6 +154,7 @@ pub(crate) fn run_json(
             power_paths: Some(&power_paths),
             windows_paths: Some(&windows_paths),
             idle_art_paths: Some(&idle_art_paths),
+            system_copies: None,
             fulcrum: &fulcrum,
             windows: &windows,
             theme_packages: None,
@@ -254,6 +260,11 @@ pub fn run_json_streaming_in(
             | ActionId::RecordResume
             | ActionId::RecordDiscard
             | ActionId::ZoneSuggestionsSet
+            | ActionId::SystemCopyCreate
+            | ActionId::SystemCopyList
+            | ActionId::SystemCopyRun
+            | ActionId::SystemCopyChanges
+            | ActionId::SystemCopyDiscard
     );
     let args = match args {
         Value::Null if !requires_object => Value::Object(serde_json::Map::new()),
@@ -289,6 +300,10 @@ pub fn run_json_streaming_in(
     let idle_art_paths = || {
         ctx.idle_art_paths
             .ok_or_else(|| ActionError::unavailable("Idle-art settings paths are unavailable."))
+    };
+    let system_copies = || {
+        ctx.system_copies
+            .ok_or_else(|| ActionError::unavailable("System copies are unavailable."))
     };
     let value = match id {
         ActionId::ViewerInfo => {
@@ -850,6 +865,31 @@ pub fn run_json_streaming_in(
                 .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for power {}: {e}", act.name())))?;
             let result = power::run_act_at(ctx.root_helper_socket, act)?;
             serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
+        }
+        ActionId::SystemCopyCreate => {
+            let _: SystemCopyCreateArgs = serde_json::from_value(args)
+                .map_err(|_| ActionError::invalid_input("System-copy create takes no arguments."))?;
+            serde_json::json!(system_copies()?.create(ctx.cancelled)?)
+        }
+        ActionId::SystemCopyList => {
+            let _: SystemCopyListArgs = serde_json::from_value(args)
+                .map_err(|_| ActionError::invalid_input("System-copy list takes no arguments."))?;
+            serde_json::json!(system_copies()?.list()?)
+        }
+        ActionId::SystemCopyRun => {
+            let parsed: SystemCopyRunArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for system-copy run: {e}")))?;
+            serde_json::json!(system_copies()?.run(&parsed, ctx.cancelled, &mut on_output)?)
+        }
+        ActionId::SystemCopyChanges => {
+            let parsed: SystemCopyChangesArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for system-copy changes: {e}")))?;
+            serde_json::json!(system_copies()?.changes(&parsed, ctx.cancelled)?)
+        }
+        ActionId::SystemCopyDiscard => {
+            let parsed: SystemCopyDiscardArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for system-copy discard: {e}")))?;
+            serde_json::json!(system_copies()?.discard(&parsed, ctx.cancelled)?)
         }
         ActionId::SnapshotsCreate | ActionId::SnapshotsRestore => {
             let parsed: SnapshotLabelArgs = serde_json::from_value(args).map_err(|e| {

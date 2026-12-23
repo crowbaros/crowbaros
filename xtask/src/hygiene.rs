@@ -294,6 +294,11 @@ const OUTSIDE_INTERFACE_OWNERS: &[OutsideInterface] = &[
         started_by: &["base/helpers"],
     },
     OutsideInterface {
+        name: "bwrap",
+        spelled_by: &[],
+        started_by: &["libs/crowbar-actions"],
+    },
+    OutsideInterface {
         name: "chronyc",
         spelled_by: &["libs/crowbar-actions"],
         started_by: &["libs/crowbar-actions"],

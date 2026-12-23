@@ -83,6 +83,9 @@ conventions:
      changes settings and `transfer send` starts a transfer.
    - [`git clone`](#clone-a-git-repository) (`mutates: true`,
      `needs_root: false`) checks out a repository into a new folder.
+   - [Copies of the system](#copies-of-the-system) need no root.
+     `system-copy create`, `system-copy run` and `system-copy discard`
+     change only a copy. `system-copy list` and `system-copy changes` read.
    - Input actions:
      - `input get` (`mutates: false`, `needs_root: false`) — reads keyboard
        layout, key repeat rate/delay, pointer speed, and natural scrolling live
@@ -534,6 +537,109 @@ runs this action as the person. The staging folder and the published
 checkout both have mode `0700`. The library gives the launcher the
 identity of the private folder so Lever can verify the checkout before
 opening it. The command and the Agent receive only the destination.
+
+## Copies of the system
+
+A thread or the person can try a change as root in a disposable copy of the
+system. No ask is needed, because nothing in it runs with more authority than
+the person's account
+([an act as root](../../docs/architecture.md#an-act-as-root)).
+
+```sh
+crowbar system-copy create
+crowbar system-copy run c-1a2B3c4D -- sh -c 'echo hello > /etc/motd'
+crowbar system-copy changes c-1a2B3c4D --json
+crowbar system-copy discard c-1a2B3c4D
+```
+
+`system-copy create` answers with the copy's ID, how much it holds and how
+many files it left out. The copy shares its disk blocks with the system
+through `FICLONE`, so it takes seconds. A disk that cannot share blocks is
+`unavailable`, and no copy is made. It leaves out:
+
+- `/home`, `/root`, `/run`, `/tmp`, `/var/tmp`, `/boot`, `/var/log` and
+  `/var/cache/xbps`, which are empty folders in it;
+- what the account cannot read, what another file system is mounted on,
+  sockets, pipes and devices, each counted in `left_out`;
+- owners other than root, access lists and file capabilities.
+
+Links are copied and never followed. Copies are in
+`$XDG_STATE_HOME/crowbaros/system-copies/<id>/`, or
+`~/.local/state/crowbaros/system-copies/<id>/`, which only the account may
+open. A thread may have 2 and use only its own. There may be 16 in all, and
+the person may use any of them. A copy lasts until it is discarded, even after
+its thread is deleted.
+
+`create`, `changes` and `discard` stop when they are told to, or after 150
+seconds. A stopped `create` clears its copy for 3 seconds at most. What it, a
+stopped `discard` or a killed `crowbar` leaves cannot be used. `system-copy
+list` gives its ID under `unfinished`, and the next `create` or `discard`
+clears it, for 3 seconds at most each time. What is left after that does not
+keep others from their copies. Discard its ID to learn why it stays.
+
+`system-copy run` runs one program with its arguments. There is no shell
+unless you name one. The command is root of the copy alone, has no network and
+starts with empty `/home`, `/root`, `/run` and `/tmp` each time. Other changes
+stay for the next command. It cannot reach the keys of the person's session,
+make a Btrfs subvolume or snapshot, or open a socket that is not a Unix, TCP,
+UDP, ICMP or route netlink one. Nor can it ask for a bridge, a VLAN, another
+line discipline for a terminal, or TLS or authentication keys on a TCP socket,
+for which the kernel could load a module
+([everything it is refused](src/system_copy/filter.rs)). It ends after 120 seconds, or after
+`--timeout-seconds`, 150 at most. Stop, the deadline and the command's own end
+each end every process it started. A program that crashes in the copy leaves
+no core, and nothing in the copy can change its core limit. If `crowbar`
+itself is killed in the few milliseconds while the command starts, the command
+can go on in the copy until the next action on that copy ends it.
+
+| What happened | Answer |
+| --- | --- |
+| The command ended | `ending: "exited"` with its own `exit_status`, whatever it is. `crowbar` exits with 0. |
+| It took too long | `ending: "timed_out"` and no `exit_status` |
+| The program or `--cwd` is not in the copy | `invalid-input`, and nothing ran |
+| Isolation could not be set up and checked | `unavailable`, and nothing ran |
+| It ended with no word of how, as when its isolation was killed | `io-error`, and it may have run |
+| It was stopped | `unavailable`, and it says so. Stopped by a signal, `crowbar` ends by that signal and prints no answer. |
+| Another action is using the copy | `conflict` |
+
+Up to the last 64 KiB of `stdout` and of `stderr` is given.
+`stdout_left_out` and `stderr_left_out` count the bytes before that. The
+command would inherit a file that the program which started `crowbar` left
+open, so such a file is refused as `unavailable`. Close it and run again.
+
+`system-copy changes` compares the copy with the system as it was when the
+copy was made. It applies nothing. A plain text file under `/etc` that could
+be applied has its whole text and permissions in `before` and `after`. Either
+is absent when there was no file. Everything else has a `reason`:
+
+- it is outside `/etc`, or is a folder, a link or a special file;
+- it is a file for accounts, sign-in, SSH or startup, one root runs or loads,
+  or CrowbarOS's own;
+- it is larger than 32 KiB, or is not plain text;
+- its name or text has invisible characters or unusual spaces, so it would not
+  look like what it is;
+- not everyone may read it, or others than root may write it;
+- it has an access list or attributes, in the system or in the copy;
+- the system's file belongs to another account or group than root, or has more
+  than one name;
+- the copy left the system's own file out, so the two cannot be compared;
+- the changes before it already hold 8 MiB of text.
+
+The files root runs or loads are those a mistake in which could run a program
+as root or keep the machine from starting: `sv`, `rc.*`, `fstab`, `crypttab`,
+`udev`, `modprobe.d`, `dracut.conf`, `default`, `cron*`, `profile`,
+`environment`, `ld.so.*`, `sysctl.*` and
+[the others by name](src/system_copy/eligible.rs). `sysctl` is among them
+because `kernel.core_pattern` names a program the kernel runs as root. The
+settings of a program can be applied, such as `hosts`, `hostname`,
+`resolv.conf`, `locale.conf`, `chrony.conf` and `dhcpcd.conf`. A few of those
+can also name a program, as `dhcpcd.conf` can with `script`, so read the text
+before you apply it.
+
+A folder that was added or removed stands for all it `holds`. The answer comes
+in pages. Pass `next` as `--from` for the following one. `digest` is the
+SHA-256 of every change that could be applied, on any page, so it changes when
+one of them does.
 
 ## Spelling
 

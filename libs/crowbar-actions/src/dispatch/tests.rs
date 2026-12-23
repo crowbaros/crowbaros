@@ -471,6 +471,7 @@ fn vendor_app_actions_dispatch_through_the_port_with_the_socket_and_the_output_a
         power_paths: None,
         windows_paths: None,
         idle_art_paths: None,
+        system_copies: None,
         fulcrum: &fulcrum,
         windows: &windows,
         theme_packages: None,
@@ -578,6 +579,7 @@ fn actions_on_windows_dispatch_through_the_port_and_refuse_bad_input_before_send
         power_paths: None,
         windows_paths: None,
         idle_art_paths: None,
+        system_copies: None,
         fulcrum: &fulcrum,
         windows: &port,
         theme_packages: None,
@@ -815,4 +817,14 @@ fn a_paired_device_that_did_not_connect_reads_as_not_connected_and_its_name_cann
         format_human(ActionId::BluetoothGet, &none),
         "No Bluetooth adapter was found."
     );
+}
+
+#[test]
+fn a_system_copy_that_is_not_whole_is_shown_with_the_way_to_its_cause() {
+    let shown = |list| format_human(ActionId::SystemCopyList, &list);
+    let list = shown(json!({"copies": [], "unfinished": ["c-00000000"]}));
+    assert!(list.contains("crowbar system-copy discard c-00000000"), "{list}");
+    let whole = json!({"id": "c-11111111", "in_use": false});
+    let list = shown(json!({"copies": [whole], "unfinished": []}));
+    assert!(!list.contains("not whole"), "{list}");
 }

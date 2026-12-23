@@ -8,7 +8,7 @@ description: When creating or changing a UI, image, document or video, check the
 Open the guide that fits the request. Installing a Void package needs
 the software guide. Editing a project's dependency list needs no OS guide.
 
-- [System](system.md) — check visible work, discover actions, inspect files in Viewer, generate or edit images, request artwork, find settings, logs and installed tools.
+- [System](system.md) — check visible work, discover actions, try a system change in a copy, inspect files in Viewer, generate or edit images, request artwork, find settings, logs and installed tools.
 - [Software](software.md) — find, install or remove packages and vendor apps.
 - [GitHub](github.md) — check sign-in, keyring state and Git credentials.
 - [Delegation](delegation.md) — find a project, start or follow an independent thread, or give read-only research and reviews.

@@ -23,6 +23,7 @@ use crowbar_actions::input::InputPaths;
 use crowbar_actions::power::PowerPaths;
 use crowbar_actions::root_helper;
 use crowbar_actions::spelling::SpellingPaths;
+use crowbar_actions::system_copy::SystemCopies;
 use crowbar_actions::time_format::TimeFormatPaths;
 use crowbar_actions::windows::SocketWindows;
 use crowbar_actions::windows::placement::WindowsPaths;
@@ -295,6 +296,14 @@ fn run(raw_args: &[String]) -> Result<(String, bool), (ActionError, bool)> {
         }
         _ => None,
     };
+    let system_copies = match id {
+        ActionId::SystemCopyCreate
+        | ActionId::SystemCopyList
+        | ActionId::SystemCopyRun
+        | ActionId::SystemCopyChanges
+        | ActionId::SystemCopyDiscard => Some(SystemCopies::for_caller().map_err(|e| (e, json_requested))?),
+        _ => None,
+    };
     let fulcrum = SocketFulcrumBridge::from_env();
     let windows = SocketWindows::from_env();
     let socket = root_helper::default_socket_path();
@@ -306,6 +315,10 @@ fn run(raw_args: &[String]) -> Result<(String, bool), (ActionError, bool)> {
             | ActionId::ThemeDownload
             | ActionId::ThemeUpdate
             | ActionId::ThemeArtwork
+            | ActionId::SystemCopyCreate
+            | ActionId::SystemCopyRun
+            | ActionId::SystemCopyChanges
+            | ActionId::SystemCopyDiscard
     ) {
         Some(terminal::CaughtSignals::catch().ok_or_else(|| {
             (
@@ -327,6 +340,7 @@ fn run(raw_args: &[String]) -> Result<(String, bool), (ActionError, bool)> {
         power_paths: power_paths.as_ref(),
         windows_paths: windows_paths.as_ref(),
         idle_art_paths: idle_art_paths.as_ref(),
+        system_copies: system_copies.as_ref(),
         fulcrum: &fulcrum,
         windows: &windows,
         theme_packages: Some(&crowbar_vendor_apps::Engine),
@@ -382,6 +396,8 @@ fn run(raw_args: &[String]) -> Result<(String, bool), (ActionError, bool)> {
                     | ActionId::TransferStatus
                     | ActionId::TransferDevices
                     | ActionId::TransferSet
+                    | ActionId::SystemCopyRun
+                    | ActionId::SystemCopyChanges
             )
         {
             encoded = output.to_string();

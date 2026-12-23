@@ -15,6 +15,7 @@ mod releases;
 mod sound;
 mod spelling;
 mod suggestions;
+mod system_copy;
 mod theme;
 mod time_format;
 mod transfer;

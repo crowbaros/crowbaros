@@ -1,6 +1,7 @@
 mod history;
 mod profiles;
 mod record;
+mod system_copy;
 mod time_zone;
 mod transfer;
 
@@ -549,6 +550,11 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
         ActionId::RecordStop => record::saved(output),
         ActionId::RecordStatus | ActionId::RecordPause | ActionId::RecordResume => record::status(output),
         ActionId::RecordDiscard => "Moved the recording to the Trash.".into(),
+        ActionId::SystemCopyCreate => system_copy::created(output),
+        ActionId::SystemCopyList => system_copy::list(output),
+        ActionId::SystemCopyRun => system_copy::ran(output),
+        ActionId::SystemCopyChanges => system_copy::changes(output),
+        ActionId::SystemCopyDiscard => format!("Discarded system copy {}.", output["id"].as_str().unwrap_or_default()),
         ActionId::TimeZoneGet => time_zone::current(output),
         ActionId::TimeZoneSet => time_zone::changed(output),
         ActionId::TimeZoneList => time_zone::list(output),

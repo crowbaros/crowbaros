@@ -20,6 +20,7 @@ mod settings;
 mod sound;
 mod spelling;
 mod system;
+mod system_copy;
 #[cfg(test)]
 mod tests;
 mod theme;
@@ -179,11 +180,16 @@ pub enum ActionId {
     NetworkConnect,
     NetworkDisconnect,
     NetworkForget,
+    SystemCopyCreate,
+    SystemCopyList,
+    SystemCopyRun,
+    SystemCopyChanges,
+    SystemCopyDiscard,
 }
 
 impl ActionId {
     /// Number of actions in [`ActionId`]; kept equal to the highest [`Self::index`] + 1.
-    pub const COUNT: usize = 129;
+    pub const COUNT: usize = 134;
 
     /// Every action offered by this crate, in canonical display order.
     pub const ALL: &'static [Self] = &[
@@ -316,6 +322,11 @@ impl ActionId {
         Self::NetworkConnect,
         Self::NetworkDisconnect,
         Self::NetworkForget,
+        Self::SystemCopyCreate,
+        Self::SystemCopyList,
+        Self::SystemCopyRun,
+        Self::SystemCopyChanges,
+        Self::SystemCopyDiscard,
     ];
 
     /// Exhaustive 0-based index for compile-time coverage checks against [`Self::ALL`].
@@ -450,6 +461,11 @@ impl ActionId {
             Self::NetworkConnect => 126,
             Self::NetworkDisconnect => 127,
             Self::NetworkForget => 128,
+            Self::SystemCopyCreate => 129,
+            Self::SystemCopyList => 130,
+            Self::SystemCopyRun => 131,
+            Self::SystemCopyChanges => 132,
+            Self::SystemCopyDiscard => 133,
         }
     }
 
@@ -486,6 +502,11 @@ impl ActionId {
             | Self::ViewerCompare
             | Self::ViewerJump => "viewer",
             Self::GitClone => "git",
+            Self::SystemCopyCreate
+            | Self::SystemCopyList
+            | Self::SystemCopyRun
+            | Self::SystemCopyChanges
+            | Self::SystemCopyDiscard => "system-copy",
             Self::InputGet | Self::InputSet => "input",
             Self::SoundGet | Self::SoundSet => "sound",
             Self::BluetoothGet
@@ -579,14 +600,15 @@ impl ActionId {
             | Self::VendorAppsList
             | Self::DisplaysList
             | Self::ThemeList
-            | Self::ProfileList => "list",
+            | Self::ProfileList
+            | Self::SystemCopyList => "list",
             Self::AppsStart | Self::ServicesStart | Self::RecordStart => "start",
             Self::AppsOpenFolder => "open-folder",
             Self::ServicesStop | Self::RecordStop => "stop",
             Self::PowerRestart | Self::ServicesRestart => "restart",
             Self::PowerOff => "off",
             Self::PowerSleep => "sleep",
-            Self::SnapshotsCreate | Self::ThemeCreate => "create",
+            Self::SnapshotsCreate | Self::ThemeCreate | Self::SystemCopyCreate => "create",
             Self::ThemeDrafts => "drafts",
             Self::ThemeExport => "export",
             Self::ThemeSuggest => "suggest",
@@ -637,7 +659,9 @@ impl ActionId {
             Self::TransferStatus | Self::RecordStatus | Self::ClockStatus => "status",
             Self::RecordPause => "pause",
             Self::RecordResume => "resume",
-            Self::RecordDiscard => "discard",
+            Self::RecordDiscard | Self::SystemCopyDiscard => "discard",
+            Self::SystemCopyRun => "run",
+            Self::SystemCopyChanges => "changes",
             Self::TransferSet | Self::TimeZoneSet | Self::ZoneSuggestionsSet => "set",
             Self::TimeZoneGet | Self::ZoneSuggestionsGet | Self::SoundGet | Self::BluetoothGet | Self::NetworkGet => {
                 "get"
@@ -765,6 +789,11 @@ pub fn descriptor_for(id: ActionId) -> ActionDescriptor {
         ActionId::RecordPause => record::describe(id, record::Action::Pause),
         ActionId::RecordResume => record::describe(id, record::Action::Resume),
         ActionId::RecordDiscard => record::describe(id, record::Action::Discard),
+        ActionId::SystemCopyCreate => system_copy::describe(id, system_copy::Action::Create),
+        ActionId::SystemCopyList => system_copy::describe(id, system_copy::Action::List),
+        ActionId::SystemCopyRun => system_copy::describe(id, system_copy::Action::Run),
+        ActionId::SystemCopyChanges => system_copy::describe(id, system_copy::Action::Changes),
+        ActionId::SystemCopyDiscard => system_copy::describe(id, system_copy::Action::Discard),
         ActionId::TimeZoneGet => time_zone::describe(id, time_zone::Action::Get),
         ActionId::TimeZoneList => time_zone::describe(id, time_zone::Action::List),
         ActionId::TimeZoneSet => time_zone::describe(id, time_zone::Action::Set),

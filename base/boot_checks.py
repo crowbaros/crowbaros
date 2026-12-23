@@ -1407,6 +1407,11 @@ def crowbar_describes_its_actions(out):
         (("snapshots", "list"), False, True),
         (("snapshots", "create"), True, True),
         (("snapshots", "restore"), True, True),
+        (("system-copy", "create"), True, False),
+        (("system-copy", "list"), False, False),
+        (("system-copy", "run"), True, False),
+        (("system-copy", "changes"), False, False),
+        (("system-copy", "discard"), True, False),
         (("software", "search"), False, False),
         (("software", "show"), False, False),
         (("software", "install"), True, True),
@@ -1990,6 +1995,57 @@ def person_copies_a_core(out):
             and shown is not None and only(lines, "bytes") == shown.group(1)
             and only(lines, "parts") == "0"
             and only(lines, "is") == "ELF")
+
+
+SYSTEM_COPY_CHECK = (rootfs.HERE / "checks/system_copy_check.sh").read_text()
+SYSTEM_COPY_LINES = {
+    "uid": str(image.PERSON_UID),
+    "read": "2",
+    "create-rc": "0",
+    "shadow": "left-out",
+    "run-rc": "0",
+    "run-status": "0",
+    "run-said": "0 account",
+    "fail-rc": "0",
+    "fail-status": "9",
+    "fail-said": "tried 3 1",
+    "package": "0 gone kept",
+    "changes-rc": "0",
+    "hosts": "True",
+    "hostname": "removed True",
+    "account": "True True",
+    "cores-seen": "yes",
+    "crashed": "139 139",
+    "cores-added": "0",
+    "stopped-TERM": "yes",
+    "stopped-KILL": "yes",
+    "unisolated-rc": "4",
+    "unisolated-said": "1",
+    "unisolated-ran": "0",
+    "listed": "1",
+    "discard-rc": "0",
+    "left": "0",
+    "processes": "0",
+    "same": "yes",
+}
+
+
+def a_system_copy_leaves_the_system_alone(out):
+    """Whether the person, with no ask and no password, made a copy of the
+    system without what they cannot read, acted as root in it, was given a
+    failure's own exit status and both sides of what changed under one digest,
+    removed a package from the copy alone, had a program crash in it with no
+    core kept by the real system, had every process in it end when
+    `crowbar` was stopped or killed, had nothing run where there are no user
+    namespaces, and discarded it. The real files are what they were and
+    nothing is left, a copy cut short among it."""
+    lines = labelled(out)
+    digests = (only(lines, "digest") or "").split()
+    counts = [only(lines, name) or "" for name in ("holds", "unreadable")]
+    return (all(only(lines, name) == value for name, value in SYSTEM_COPY_LINES.items())
+            and all(count.isdigit() and int(count) > 0 for count in counts)
+            and len(digests) == 2 and digests[0] == digests[1]
+            and re.fullmatch(r"[0-9a-f]{64}", digests[0]) is not None)
 
 
 PANIC_RECORDS = "/var/log/crowbar-pstore"
@@ -2733,6 +2789,9 @@ CHECKS = [
     ("over SSH, the person takes a core with their password at the terminal",
      CORE_COPY_CHECK,
      lambda out: person_copies_a_core(out), "person"),
+    ("the person acts as root in a copy of the system and the real one stays as it was",
+     SYSTEM_COPY_CHECK,
+     lambda out: a_system_copy_leaves_the_system_alone(out), "person"),
     ("no failed kernel messages", "dmesg --level=emerg,alert,crit",
      lambda out: out.strip() == ""),
 ]

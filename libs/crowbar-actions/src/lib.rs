@@ -41,6 +41,7 @@ pub mod snapshots;
 pub mod software;
 pub mod sound;
 pub mod spelling;
+pub mod system_copy;
 #[cfg(test)]
 mod test_scripts;
 pub mod text;
@@ -48,6 +49,7 @@ pub mod theme;
 pub mod time_format;
 pub mod time_zone;
 pub mod transfer;
+mod unseen;
 pub mod vendor_apps;
 pub mod viewer;
 pub mod watch;

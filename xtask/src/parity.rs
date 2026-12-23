@@ -210,6 +210,23 @@ const COVERED_SURFACES: &[ParityRule] = &[
         only_options: &[],
     },
     ParityRule {
+        surface: "Disposable system copies",
+        actions: &[
+            "SystemCopyCreate",
+            "SystemCopyList",
+            "SystemCopyRun",
+            "SystemCopyChanges",
+            "SystemCopyDiscard",
+        ],
+        required_calls: &[],
+        forbidden_writes: &[(
+            Scan::EveryDesktopSurface,
+            &["crowbaros/system-copies", "\"system-copies\"", "bwrap"],
+        )],
+        forbidden_files: &[],
+        only_options: &[],
+    },
+    ParityRule {
         surface: "Time zone and clock",
         actions: &["TimeZoneGet", "TimeZoneList", "TimeZoneSet", "ClockStatus"],
         required_calls: &[(
