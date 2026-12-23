@@ -73,11 +73,12 @@ fn projects(conn: &Connection, visible: Option<bool>) -> Result<Vec<ProjectSumma
 }
 
 fn register(conn: &Connection, folder: &Folder, add_to: Option<&str>) -> Result<String, ProjectError> {
-    let mut query = conn.prepare("SELECT project,identity,path FROM project_folders WHERE identity=?1 OR path=?2")?;
+    let mut query =
+        conn.prepare("SELECT project,identity,path FROM project_folders WHERE same_folder(identity,?1) OR path=?2")?;
     let mut rows = query.query(params![folder.identity, folder.path])?;
     let mut owners = Vec::new();
     while let Some(row) = rows.next()? {
-        if row.get::<_, String>(1)? != folder.identity || row.get::<_, String>(2)? != folder.path {
+        if !folder.is(&row.get::<_, String>(2)?, &row.get::<_, String>(1)?) {
             return Err(ProjectError::Filesystem(
                 "This project folder moved or was replaced. Check its location.".into(),
             ));
@@ -127,7 +128,8 @@ fn candidates<'a>(
     folders: impl IntoIterator<Item = &'a Folder>,
 ) -> Result<Vec<String>, ProjectError> {
     let mut matches = BTreeSet::new();
-    let mut query = conn.prepare_cached("SELECT project FROM project_folders WHERE identity=?1 AND path=?2")?;
+    let mut query =
+        conn.prepare_cached("SELECT project FROM project_folders WHERE path=?2 AND same_folder(identity,?1)")?;
     for folder in folders {
         let rows = query.query_map(params![folder.identity, folder.path], |r| r.get::<_, String>(0))?;
         for row in rows {
@@ -351,7 +353,7 @@ impl Store {
         if let Some(root) = folder
             && self.conn.query_row(
                 "SELECT EXISTS(SELECT 1 FROM project_folders
-                 WHERE project=?1 AND path=?2 AND identity=?3 AND (main OR NOT ?4)
+                 WHERE project=?1 AND path=?2 AND same_folder(identity,?3) AND (main OR NOT ?4)
                  AND project IN (SELECT id FROM projects WHERE visibility='visible'))",
                 params![id, root.path, root.identity, primary],
                 |row| row.get::<_, bool>(0),
@@ -407,6 +409,7 @@ impl Store {
             Ok(Folder {
                 path: row.get(0)?,
                 identity: row.get(1)?,
+                device: None,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -443,6 +446,7 @@ impl Store {
             project.folders.push(Folder {
                 path: row.get(1)?,
                 identity: row.get(2)?,
+                device: None,
             });
             project.missing = row.get(3)?;
             if row.get::<_, bool>(4)? {
@@ -450,6 +454,16 @@ impl Store {
             }
         }
         Ok(paths)
+    }
+
+    pub(crate) fn refresh_folders(&self, folders: &[Folder]) -> Result<(), ProjectError> {
+        for folder in folders {
+            self.conn.execute(
+                "UPDATE OR IGNORE project_folders SET identity=?2 WHERE path=?1 AND same_folder(identity,?2)",
+                params![folder.path, folder.identity],
+            )?;
+        }
+        Ok(())
     }
 
     pub(crate) fn update_missing_projects(
@@ -471,6 +485,12 @@ impl Store {
                     params![id, path, missing],
                 )?;
                 restored |= !missing;
+            }
+            for (path, identity) in &project.identities {
+                changed |= tx.execute(
+                    "UPDATE OR IGNORE project_folders SET identity=?3 WHERE project=?1 AND path=?2",
+                    params![id, path, identity],
+                )? != 0;
             }
             let visibility = if project.missing { "missing" } else { "visible" };
             if tx.execute(
@@ -529,6 +549,7 @@ impl Store {
             folder: Folder {
                 path: row.get(2)?,
                 identity: row.get(3)?,
+                device: None,
             },
             defaults: read_start(row)?,
             workspace: row.get(8)?,
@@ -590,7 +611,7 @@ impl Store {
         let restore = if project.is_none() {
             tx.query_row(
                 "SELECT project FROM project_folders JOIN projects ON id=project
-                 WHERE main AND path=?1 AND identity=?2 AND visibility!='visible'",
+                 WHERE main AND path=?1 AND same_folder(identity,?2) AND visibility!='visible'",
                 params![folder.path, folder.identity],
                 |row| row.get::<_, String>(0),
             )

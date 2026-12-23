@@ -13,10 +13,9 @@ impl Drop for Fixture {
 }
 
 fn folder(path: &Path) -> CopyFolder {
-    let meta = path.metadata().unwrap();
     CopyFolder {
         path: path.to_str().unwrap().into(),
-        identity: DirectoryIdentity::from(&meta).0,
+        identity: DirectoryIdentity::at(path).unwrap().0,
     }
 }
 

@@ -1673,7 +1673,7 @@ mod tests {
         )
         .unwrap();
         let folder = home.path().canonicalize().unwrap();
-        let identity = crowbar_protocol::lever::DirectoryIdentity::from(&folder.metadata().unwrap());
+        let identity = crowbar_protocol::lever::DirectoryIdentity::at(&folder).unwrap();
         for mut request in [
             json!({"op":"launch","desktop":entry}),
             json!({"op":"launch_action","desktop":entry,"action":"new"}),
@@ -1748,7 +1748,7 @@ mod tests {
             "[Default Applications]\nx-scheme-handler/terminal=my-terminal.desktop\n",
         )
         .unwrap();
-        let identity = crowbar_protocol::lever::DirectoryIdentity::from(&folder.metadata().unwrap());
+        let identity = crowbar_protocol::lever::DirectoryIdentity::at(&folder).unwrap();
         let line = format!(
             "{}\n",
             json!({"op":"open_folder","folder":{"path":folder,"identity":identity,"app":"terminal"}})
@@ -1788,6 +1788,44 @@ mod tests {
         std::fs::remove_file(&folder).unwrap();
         std::fs::create_dir(&folder).unwrap();
         refused();
+    }
+
+    #[test]
+    fn a_folder_opens_after_its_drive_returns_with_another_device_number_unless_it_was_replaced() {
+        use std::os::unix::fs::MetadataExt;
+
+        let home = Home::new();
+        let alex = person(home.path());
+        let entry = home.path().join(".local/share/applications/my-terminal.desktop");
+        std::fs::create_dir_all(entry.parent().unwrap()).unwrap();
+        std::fs::write(
+            &entry,
+            "[Desktop Entry]\nType=Application\nName=My terminal\nExec=my-terminal\n",
+        )
+        .unwrap();
+        std::fs::write(
+            home.path().join(".config/mimeapps.list"),
+            "[Default Applications]\nx-scheme-handler/terminal=my-terminal.desktop\n",
+        )
+        .unwrap();
+        let drive = tempfile::tempdir_in("/dev/shm").unwrap();
+        let folder = drive.path().canonicalize().unwrap();
+        let info = folder.metadata().unwrap();
+        let created = info.created().unwrap().duration_since(std::time::UNIX_EPOCH).unwrap();
+        let (device, inode, created) = (info.dev() ^ 1, info.ino(), created.as_nanos());
+        for (identity, opens) in [
+            (format!("{device}:{inode}:{created}"), true),
+            (format!("{device}:{inode}:{}", created - 1), false),
+            (format!("{device}:{inode}"), false),
+        ] {
+            let line = format!(
+                "{}\n",
+                json!({"op":"open_folder","folder":{"path":folder,"identity":identity,"app":"terminal"}})
+            );
+            let (reply, ran) = ask(line.as_bytes(), SHELL_UID, &alex);
+            assert_eq!(reply["ok"], opens, "{identity}: {reply}");
+            assert_eq!(ran.len(), usize::from(opens));
+        }
     }
 
     #[test]

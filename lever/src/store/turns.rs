@@ -10,7 +10,7 @@ pub(crate) use shared_pictures::{MAX_SHARED_PICTURES, PictureDigest};
 
 use super::Store;
 use super::records::*;
-use crate::project::FolderFingerprint;
+use crate::project::SavedFingerprint;
 use crate::sys;
 use crowbar_protocol::lever::{
     ActState, CompactionState, QueuedState, RequestState, SubagentState, ThreadChoice, ThreadRequest, TurnDelegate,
@@ -68,7 +68,7 @@ pub(crate) struct NewSteer<'a> {
 #[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(untagged)]
 pub(crate) enum QueuedFolder {
-    Checked(FolderFingerprint),
+    Checked(SavedFingerprint),
     Unchecked,
 }
 

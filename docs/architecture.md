@@ -1968,6 +1968,13 @@ today from the deliveries that establish these guarantees.
   A project the person removed stays hidden until they reopen or recover it.
   Recovery of a shared folder requires review of all owners, including hidden
   projects.
+- **Folder identity has one comparison.** `same_folder` in `crowbar-protocol`
+  decides whether a saved identity still names a folder, for Lever, its
+  database queries, the shell, Lever Settings and the launcher. An identity
+  holds the filesystem, the inode and, where the filesystem keeps one, the
+  creation time. Btrfs gets a new device number at each mount, so an identity
+  there holds the filesystem ID instead. Never compare saved identities as
+  text. A check within one operation may, since both sides were just read.
 - **Lever owns the archive.** A finished thread remains listed. Only the
   person can mark it finished and a new message reopens it. The shell
   presents Lever’s review of project work and returns its revision on
@@ -2420,11 +2427,11 @@ from what [Lever supports today](../lever/README.md#review).
 - **A handoff preserves the owner.** When a parent changes harness, keep
   the task origins and the authority to stop attached work with the
   thread. Verify the destination session, folder and access before
-  disclosing results. Save the directory’s device, inode and, where
-  available, creation time with each group. Keep that identity and the
-  assigned turn with a promoted child even after source deletion. Refuse
-  task evidence when the identity differs. Bind an access confirmation to
-  the session that gave it. A failed move cannot transfer a confirmation.
+  disclosing results. Save the directory’s identity with each group. Keep that
+  identity and the assigned turn with a promoted child even after source
+  deletion. Refuse task evidence when the identity differs. Bind an access
+  confirmation to the session that gave it. A failed move cannot transfer a
+  confirmation.
   Record the need for the person’s decision with the pending move so a
   restart cannot release queued messages when it holds a report.
   A request relayed by another thread keeps its origin. The thread that

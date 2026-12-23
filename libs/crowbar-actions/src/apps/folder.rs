@@ -159,7 +159,7 @@ impl FolderApps {
             }
         };
         let current = location(&folder.path, folder.app).map_err(|error| error.message)?;
-        if &current != folder {
+        if current.path != folder.path || !folder.identity.same_folder(&current.identity) {
             return Err("This folder moved or was replaced. Check its location.".into());
         }
         Ok(command)
@@ -172,20 +172,14 @@ fn location(path: &str, app: FolderApp) -> Result<FolderLaunch, ActionError> {
     }
     let unavailable = || ActionError::unavailable("Could not open this folder. Check its location and permissions.");
     let real = Path::new(path).canonicalize().map_err(|_| unavailable())?;
-    let info = real.symlink_metadata().map_err(|_| unavailable())?;
-    if !info.is_dir() || std::fs::read_dir(&real).is_err() {
-        return Err(unavailable());
-    }
+    let identity = DirectoryIdentity::at(&real).map_err(|_| unavailable())?;
+    std::fs::read_dir(&real).map_err(|_| unavailable())?;
     let path = real
         .to_str()
         .filter(|s| !s.chars().any(char::is_control))
         .ok_or_else(unavailable)?
         .to_string();
-    Ok(FolderLaunch {
-        app,
-        path,
-        identity: DirectoryIdentity::from(&info),
-    })
+    Ok(FolderLaunch { app, path, identity })
 }
 
 /// Asks Base's launcher service at `socket` to open a folder. Only the shell's

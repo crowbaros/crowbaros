@@ -257,3 +257,29 @@ fn a_long_unicode_answer_and_steers_fit_in_the_shared_handoff_budget() {
     assert!(history.len() <= crate::excerpts::MAX_HANDOFF_BYTES);
     assert!(history.contains("Start") && history.contains("Last"));
 }
+
+#[test]
+fn a_side_keeps_its_folder_when_its_drive_gets_another_device_number() {
+    let store = store_in_temp("side-folder");
+    project(&store);
+    store.finish_turn("parent", 1, &TurnState::Done, None, 12).unwrap();
+    open_side(&store, 1);
+    store
+        .conn
+        .execute_batch(
+            "UPDATE thread_sides SET folder_id='41:257:9';
+             UPDATE threads SET session_instance=harness_instance WHERE id='aside';",
+        )
+        .unwrap();
+    for (identity, same) in [
+        ("41:257:9", true),
+        ("fs-00000000000000a1:257:9", true),
+        ("fs-00000000000000a1:257:8", false),
+    ] {
+        let folder = ReviewFolder {
+            cwd: "/tmp".into(),
+            identity: identity.into(),
+        };
+        assert_eq!(store.side_folder_matches("aside", &folder).unwrap(), same, "{identity}");
+    }
+}

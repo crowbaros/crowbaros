@@ -3416,13 +3416,13 @@ An unsuccessful check sends no assignment text to the new session.
 
 Lever checks the receiving harness’s main session, the actual project
 folder and access that covers the children. Lever compares the folder’s
-device and inode, plus its creation time when the file system supplies
-one. A mismatch withholds assignments and results. Without a distinct
-creation time, Lever cannot detect a deleted directory whose replacement
-gets the same inode on the same device. An independent child keeps its
-assignment’s folder check after its former parent is deleted. The parent
-keeps its folder until the last report is settled, even when only an
-independent child still owes a result.
+[identity](#folder-identity). A mismatch withholds assignments and
+results. Without a distinct creation time, Lever cannot detect a deleted
+directory whose replacement gets the same inode on the same filesystem.
+An independent child keeps its assignment’s folder check after its
+former parent is deleted. The parent keeps its folder until the last
+report is settled, even when only an independent child still owes a
+result.
 
 Each session confirms its own access. After upgrading an older store,
 send the parent a message so its session can confirm access before you
@@ -4703,6 +4703,58 @@ destination needs its own [grant](#list-projects-and-update-project).
 A setup failure keeps the copy and reports how to retry. Copy creation
 alone never invokes this operation. The action controls in the drawer
 and Settings remain separate work.
+
+#### Folder identity
+
+Each saved folder has an identity, a text that clients keep and send back
+as it is. It joins the filesystem, the inode and, where the filesystem
+keeps one, the creation time in nanoseconds with colons. Compare two with
+`same_folder` in [`crowbar-protocol`](../libs/crowbar-protocol/README.md),
+never as text.
+
+A disk filesystem such as ext4 is named by its device number. A filesystem
+without a device of its own, such as Btrfs, gets a new number at each
+mount, so `fs-` and its filesystem ID name it. A Btrfs project keeps its
+place in the list when a restart changes that number. A snapshot has
+another filesystem ID and is a different folder. Where such a filesystem
+reports no ID, as many network filesystems do, the device number stays in
+use and a new mount can still need **Change folder**.
+
+Lever saved the device number for every folder before schema version 56.
+Such an identity still names its folder when the inode and creation time
+match and neither filesystem has a device of its own. The first check of a
+listed project's folder saves the current form. A removed project keeps the
+earlier form, which also matches a snapshot of its folder. When the person
+opens such a snapshot, Lever first checks the removed project's own folder. If
+that is still in place, Lever saves its current form and the snapshot becomes a
+project of its own. If it is gone, Lever refuses the snapshot, since it can't
+tell a snapshot from the folder moved there. An identity with no creation time,
+or in a form Lever doesn't know, matches only the same text.
+
+Queued messages, launches, forks, cached model catalogs and moves out of
+**No project** also keep a fingerprint of the working folder and every folder
+that encloses it. The working folder counts by its full identity. An enclosing
+folder with a filesystem ID and a creation time counts by its path, inode and
+creation time alone.
+
+Restoring a system snapshot gives the system's folders another filesystem ID
+with the same inodes and creation times. Threads, copies and queued messages in
+a folder the snapshot didn't cover, such as one in a separate home subvolume,
+carry on. A project stored inside the restored subvolume is a different folder
+now, since its contents may have changed. It leaves the list until the person
+chooses **Change folder** and picks it again.
+
+A fingerprint saved before version 56 still matches while each device number is
+unchanged. If one of those folders now has a filesystem ID and the fingerprint
+differs, Lever checks the working folder's identity saved with the same launch,
+fork or copy instead. Lever never checks the project's current folder in its
+place, since the project may have changed folder after the fingerprint was
+saved. A queued message has no identity of its own, so it stays queued until
+the person takes it back and sends it again. A cached model catalog has none
+either. Until the catalog loads again, a wait keeps its event and a task result
+is held for the person to [return](#recover-tasks). Other work with no such
+identity is refused, as is any mismatch on disk filesystems alone.
+
 #### `move-to-project`
 
 The person or drawer can move an idle thread. Review the old and new
