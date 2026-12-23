@@ -548,7 +548,7 @@ on Base. `<uid>` is the person's user ID.
 | `/run/crowbar-trusted/agent/wayland` | Fulcrum, for the person's account, one connection at a time | Lever | The Agent's Wayland wire, `crowbar_agent_v1`: `fulcrum-wire`, generated from [`compositor/protocols/`](../compositor/protocols/README.md) |
 | A socket for each thread, under `/run/crowbar-trusted/agent/threads/` | Fulcrum, at Lever's request, for the person's account | That thread's harness and what it starts | Wayland with the Agent's globals: `fulcrum-wire`, whose client side is `fulcrum_wire::client` |
 | `/run/crowbar-trusted/recorder/wayland` | Fulcrum, for the person's account, one connection at a time, in a folder open to the recorder's group alone. It refuses a process in Lever's control group | The recorder | Wayland with the capture globals and `crowbar_recorder_source_manager_v1`: `fulcrum-wire`. `policy.rs` lists what it is offered |
-| `/run/crowbar-apps/actions` | Fulcrum, for the person's account | The `crowbar` command, Transfer, Viewer, Studio Settings and Lever Settings through `crowbar_actions::windows` | `crowbar_windows_v1`: `fulcrum-wire` |
+| `/run/crowbar-apps/actions` | Fulcrum, for the person's account. It holds a caller in Lever's control group to a thread's rules | The `crowbar` command, Transfer, Viewer, Studio Settings and Lever Settings through `crowbar_actions::windows` | `crowbar_windows_v1`: `fulcrum-wire` |
 | `/run/crowbar-trusted/root-helper/compositor` | Fulcrum, for root alone | The root helper | The ask channel: `crowbar_ipc::root_helper` on the helper's side, held by the fixtures [`root-helper-ask/`](../compositor/tests/fixtures/root-helper-ask/README.md) |
 | `/run/crowbar-trusted/unlock/compositor` | Fulcrum, for root alone | The unlock helper | `lock` and `unlock`, held by the fixtures [`unlock-authority/`](../compositor/tests/fixtures/unlock-authority/README.md) |
 | `/run/crowbar-ctrl-alt-del/socket` | `crowbar-ctrl-alt-del`, for Fulcrum's account | Fulcrum | One line, held by the fixture [`ctrl-alt-del/`](../compositor/tests/fixtures/ctrl-alt-del/README.md) |
@@ -819,8 +819,14 @@ that takes no other program's word for who is asking.
 - **The root helper and Fulcrum read a caller's control group** to learn which
   thread it belongs to: the root helper to mark an ask as that thread's, and
   Fulcrum to hold a caller on the person's actions socket to that thread's
-  rules. Each reads it with code of its own, and both are held to the
-  fixtures [`thread-cgroup/`](../compositor/tests/fixtures/thread-cgroup/README.md).
+  rules. Fulcrum holds a caller elsewhere in Lever's control group, or whose
+  group it cannot read, to a thread's rules too, as `(unattributed)`, since
+  Lever's groups belong to the person's account and a thread's process can
+  move between them. That account cannot move a process out of Lever's
+  control group, but a thread can have a program outside it act for it, so
+  this is no wall ([what is not separated](#what-is-not-separated)). Each
+  reads it with code of its own, and both are held to the fixtures
+  [`thread-cgroup/`](../compositor/tests/fixtures/thread-cgroup/README.md).
   The root helper's reader is `crowbar_ipc::cgroup`.
 - **A thread's ask is drawn over the Agent's surface alone** and names its
   thread. Fulcrum keeps room for the person's own ask however many of the
@@ -1039,11 +1045,13 @@ Apps, Lever, and every harness run as the person's account, so file
 permissions separate none of them from the person's files or from each other.
 That includes the temporary files used for external credentials.
 A thread is told from another by its control group and its socket, and by no
-account of its own. The apps' socket takes any program of the person's
-account, so the shares bound what a thread is given on its own socket and
-are no wall around a program that runs as the person. The vision keeps it
-so: the Agent acts with the person's permissions, and compartments are not
-part of the plan. See [the trade-offs](#trade-offs).
+account of its own. A thread's process can move to another group of Lever's,
+or have Base's launcher service start a program outside them, which then counts
+as the person's. The apps' socket takes any program of the person's account,
+so the shares bound what a thread is given on its own socket and are no wall
+around a program that runs as the person. The vision keeps it so: the Agent
+acts with the person's permissions, and compartments are not part of the
+plan. See [the trade-offs](#trade-offs).
 
 PipeWire is one such place. It serves every program of the person's account, so
 a harness whose own sandbox leaves it open can listen to the microphone or to

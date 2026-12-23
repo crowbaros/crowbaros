@@ -11,12 +11,13 @@ use crate::{
         Entry, SortField,
         archive::{Action, Format},
     },
-    state::{Overlay, QuickPreviewContent, ViewMode},
+    layout::{MENU_MARGIN, beside_menu},
+    state::{MenuAnchor, Overlay, QuickPreviewContent, ViewMode},
 };
 use crowbar_ui::{Icon, TEXT_BODY, TEXT_LABEL, TEXT_SECTION, TEXT_SUPPORTING, TEXT_TECHNICAL, UiPalette};
 use gpui::{
-    AnyElement, Context, Div, FontWeight, MouseButton, ObjectFit, Role, Stateful, Window, div, img, prelude::*, px,
-    rgb, rgba,
+    Anchor, AnyElement, Context, Div, FontWeight, MouseButton, MouseDownEvent, ObjectFit, Pixels, Role, Stateful,
+    Window, anchored, div, img, point, prelude::*, px, rgb, rgba, size,
 };
 
 pub(crate) fn render_overlay(
@@ -31,7 +32,10 @@ pub(crate) fn render_overlay(
     let overlay = match ctrl.overlay.as_ref()? {
         Overlay::ViewMenu => render_view_menu(ctrl, app.save_form.is_none(), focus, p, cx),
         Overlay::SortMenu => render_sort_menu(ctrl, focus, p, cx),
-        Overlay::ContextMenu(entry) => render_context_menu(ctrl, app.picker.is_some(), entry, focus, p, cx),
+        Overlay::ContextMenu(entry, anchor) => {
+            let menu = render_context_menu(ctrl, app.picker.is_some(), entry, focus, p, cx);
+            open_menu(menu, p.grow(256.), *anchor, w, p, cx)
+        }
         Overlay::Compress(items) => compression_menu(items.len(), focus, p, cx),
         Overlay::ConfirmDelete(entry) => render_confirm_delete(entry, focus, p, cx),
         Overlay::QuickPreview(entry, content) => render_quick_preview(ctrl, entry, content, focus, p, cx),
@@ -281,12 +285,10 @@ fn render_context_menu(
     let is_pinned = ctrl.saved.pinned.iter().any(|x| x == &entry.path);
     let mut menu = div()
         .id("entry-actions")
-        .max_h_full()
         .overflow_y_scroll()
         .track_scroll(focus.scroll())
         .role(Role::Group)
         .aria_label(format!("Actions for {}", entry.name))
-        .w(p.grow(256.))
         .p(px(6.))
         .rounded(px(6.))
         .bg(rgb(p.surface))
@@ -297,6 +299,7 @@ fn render_context_menu(
         .gap(px(2.))
         .child(
             div()
+                .flex_shrink_0()
                 .px(px(10.))
                 .py(px(6.))
                 .border_b_1()
@@ -515,22 +518,42 @@ fn render_context_menu(
             );
     }
 
+    menu
+}
+
+fn open_menu(
+    menu: Stateful<Div>,
+    width: Pixels,
+    anchor: MenuAnchor,
+    window: &Window,
+    p: UiPalette,
+    cx: &mut Context<FilesApp>,
+) -> Stateful<Div> {
+    let room = window.viewport_size() - size(px(2. * MENU_MARGIN), px(2. * MENU_MARGIN));
+    let place = anchored().snap_to_window_with_margin(px(MENU_MARGIN));
+    let place = match anchor {
+        MenuAnchor::Pointer(at) => place.position(at),
+        MenuAnchor::Beside(item) => place
+            .attach(
+                beside_menu(item, width, window.viewport_size().width, p),
+                Anchor::TopRight,
+            )
+            .offset(point(px(MENU_MARGIN), px(0.))),
+    };
     div()
         .id("ctx-backdrop")
         .occlude()
         .absolute()
         .inset_0()
-        .bg(rgba(0x00000055))
-        .flex()
-        .items_center()
-        .justify_center()
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(|this, _, _, cx| this.dismiss_overlay(cx)),
         )
-        .child(menu.on_mouse_down(MouseButton::Left, |_, _, cx| {
-            cx.stop_propagation();
-        }))
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(|this, event: &MouseDownEvent, w, cx| this.move_context_menu(event.position, w, cx)),
+        )
+        .child(place.child(menu.occlude().w(width).max_w(room.width).max_h(room.height)))
 }
 
 fn compression_menu(count: usize, focus: &mut ControlFocus, p: UiPalette, cx: &mut Context<FilesApp>) -> Stateful<Div> {
@@ -872,7 +895,7 @@ fn render_help(focus: &mut ControlFocus, p: UiPalette, cx: &mut Context<FilesApp
         ("Ctrl+Shift+W", "Pin selected picture as wallpaper"),
         ("Ctrl+Alt+W", "Follow theme wallpaper"),
         ("Ctrl+Alt+N / Tab", "Split pane / Switch pane"),
-        ("Alt+Enter", "Context menu"),
+        ("Alt+Enter", "Menu beside the selected item"),
         ("Ctrl+Shift+S", "Send selection to a device"),
         ("Ctrl+Shift+A", "Ask Agent about selected paths"),
         ("Ctrl+Shift+T / Ctrl+Q", "Open terminal / Quit"),

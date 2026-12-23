@@ -340,8 +340,7 @@ fn the_person_goes_to_an_agents_workspace_works_there_and_leaves() {
         edge.contains(&0xff49_d7e8),
         "the outline stands on the window's edge: {edge:x?}"
     );
-    let near_pointer = (window_rect.x + 80..window_rect.x + 130)
-        .any(|x| (window_rect.y + 80..window_rect.y + 130).any(|y| screen.pixel(x, y) == Some(0xff49_d7e8)));
+    let near_pointer = crate::agent_input::shows_agent_pointer(&screen, (window_rect.x + 100, window_rect.y + 100));
     assert!(near_pointer, "the Agent's pointer is drawn where it is");
 
     keys_heard(&mut person);

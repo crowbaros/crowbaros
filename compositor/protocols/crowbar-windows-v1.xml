@@ -29,9 +29,11 @@
     `windows list`, `workspaces show`, `windows move`, `windows focus`, and
     `windows close`. It is offered on each thread's Wayland socket, where a
     call is that thread's, and on the person's actions socket, where a call is
-    the person's own unless the caller's control group is a thread's. It is
-    never offered to the shell, to the person's apps, or to Lever's manager
-    connection.
+    the person's own unless the caller is in Lever's control group. There, a
+    caller in a thread's group is held to that thread's rules, and a caller in
+    any other, or whose group cannot be read, to a thread's rules under no
+    thread's name. The protocol is never offered to the shell, to the person's
+    apps, or to Lever's manager connection.
 
     Arranging needs no share. No request reaches the bar, the Agent's surface,
     an ask, or the lock screen: the shell's windows are never listed, and a

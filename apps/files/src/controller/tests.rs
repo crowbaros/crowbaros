@@ -2,6 +2,11 @@
 use super::*;
 use std::{fs, sync::Mutex};
 
+const AT: MenuAnchor = MenuAnchor::Pointer(gpui::Point {
+    x: gpui::px(40.),
+    y: gpui::px(40.),
+});
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum LaunchCall {
     File(PathBuf),
@@ -592,7 +597,7 @@ fn context_menu_actions_target_captured_entry_across_in_flight_reload() {
     ctrl.pane_mut().selected = Some(idx_a);
 
     let reload = ctrl.reload_all(None);
-    ctrl.open_context_menu_for(0, idx_b, entry_b.clone());
+    ctrl.open_context_menu_for(0, idx_b, entry_b.clone(), AT);
     drain_reload(&mut ctrl, reload);
 
     assert_eq!(ctrl.pane().selected_entry().map(|e| e.name.as_str()), Some("b.txt"));
@@ -1064,7 +1069,7 @@ fn inspector_revalidates_over_budget_grid_image_on_context_menu_and_pane_switch(
     fs::write(&second, make_vp8x(true, 64, 64)).unwrap();
     let second_idx = ctrl.pane().entries.iter().position(|e| e.path == second).unwrap();
     let second_entry = ctrl.pane().entries[second_idx].clone();
-    ctrl.open_context_menu_for(0, second_idx, second_entry);
+    ctrl.open_context_menu_for(0, second_idx, second_entry, AT);
     let reprobe = ctrl
         .sync_image_probe_job()
         .expect("right-clicking over-budget Grid tile must trigger re-probe for Inspector");
@@ -1371,7 +1376,7 @@ fn creating_a_theme_rechecks_the_picture_from_the_menu_before_launch() {
     for replace in [true, false] {
         let (dir, mut ctrl, _) = picture_browser();
         let original = ctrl.pane().selected_entry().unwrap().clone();
-        ctrl.show_context_menu(original.clone());
+        ctrl.show_context_menu(original.clone(), AT);
         let menu = ctrl.theme_picture(false).unwrap();
         if replace {
             fs::rename(&original.path, dir.path().join("old.png")).unwrap();
@@ -1387,7 +1392,7 @@ fn the_theme_job_uses_the_launcher_and_reports_a_refusal_without_changing_the_se
     let selected = ctrl.pane().single_selection().unwrap().clone();
     let mock = MockLauncher::failing("Could not open Theme Studio.");
     ctrl.launcher = mock.clone();
-    ctrl.show_context_menu(selected.clone());
+    ctrl.show_context_menu(selected.clone(), AT);
     let picture = ctrl.theme_picture(false).unwrap();
     let job = ctrl.create_theme(picture);
     assert!(ctrl.overlay.is_none() && mock.calls().is_empty());
@@ -1422,7 +1427,7 @@ fn a_files_quote_names_the_selected_paths_without_opening_or_copying_content() {
     assert!(ctrl.quote().is_err());
     assert!(ctrl.apply_initial_open(init.run()).0);
     let entry = ctrl.pane().entries[1].clone();
-    ctrl.open_context_menu_for(0, 1, entry);
+    ctrl.open_context_menu_for(0, 1, entry, AT);
     let QuoteRequest::Submit {
         text, images, metadata, ..
     } = ctrl.quote().unwrap();

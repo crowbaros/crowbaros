@@ -724,6 +724,28 @@ fn a_picture_quoted_after_discarding_the_side_draft_in_view_is_refused_without_a
     assert_eq!(ctrl.total_staged_quotes(), 0);
 }
 
+#[test]
+fn only_a_message_box_that_takes_text_alone_refuses_pictures() {
+    const TEXT_ONLY: Option<&str> = Some("The message box here takes text only.");
+    let mut ctrl = connect(DraftArchive::default());
+    assert_eq!(ctrl.pictures_refused_in_view(), None, "a new draft takes them");
+    list(&mut ctrl, None, &["aside"]);
+    act(&mut ctrl, ThreadAction::Open("source".into()));
+    assert_eq!(ctrl.pictures_refused_in_view(), Some("Wait for the thread to load."));
+    resume(&mut ctrl, parent());
+    assert_eq!(ctrl.pictures_refused_in_view(), None);
+
+    start(&mut ctrl, None);
+    assert_eq!(ctrl.pictures_refused_in_view(), TEXT_ONLY);
+    let draft = ctrl.render_snapshot().active_unsent.unwrap();
+    act(&mut ctrl, ThreadAction::DiscardDraft(draft));
+    assert_eq!(ctrl.pictures_refused_in_view(), TEXT_ONLY);
+
+    act(&mut ctrl, ThreadAction::Open("aside".into()));
+    resume(&mut ctrl, aside("aside"));
+    assert_eq!(ctrl.pictures_refused_in_view(), TEXT_ONLY);
+}
+
 fn placed_quote(thread: &str) -> Box<SideQuote> {
     let text = "Which day? Monday, unless the room is taken.";
     let start = text.find("Monday").unwrap();

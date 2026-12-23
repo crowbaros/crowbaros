@@ -456,7 +456,7 @@ impl AgentController {
         let quotes = self.composer.current_quotes(&self.state);
         let draft_images = self.composer.current_images(&self.state);
         let draft_docs = self.composer.current_documents(&self.state);
-        let existing_image_count = quotes.iter().map(|q| q.images.len()).sum::<usize>() + draft_images.len();
+        let existing_image_count = self.composer.current_image_count(&self.state);
         let existing_image_paths = draft_images.iter().filter_map(|img| img.source_path.clone()).collect();
         let existing_document_paths = draft_docs.iter().map(|doc| doc.canonical_path.clone()).collect();
         let mut existing_image_labels: Vec<String> = quotes
@@ -535,6 +535,35 @@ impl AgentController {
             }
             QuoteTarget::NewThread | QuoteTarget::NewInProject(_) => true,
         }
+    }
+
+    /// Whether a quote for `target` may hold pictures. No target is the new
+    /// draft a quote starts when neither a thread nor a draft is in view.
+    fn takes_pictures(&self, target: Option<&QuoteTarget>) -> bool {
+        target.map_or(!self.state.in_side(), |target| self.accepts_image_quote(target))
+    }
+
+    /// Why the message box in view takes no pictures, when it takes none.
+    pub(crate) fn pictures_refused_in_view(&self) -> Option<&'static str> {
+        let target = self.composer.quote_target_in_view(&self.state);
+        if self.takes_pictures(target.as_ref()) {
+            None
+        } else if self.state.in_side() || self.state.task_parent().is_some() {
+            Some("The message box here takes text only.")
+        } else {
+            Some("Wait for the thread to load.")
+        }
+    }
+
+    /// What to tell a person who adds the picture `name` to the message in
+    /// view when it already holds as many images as one message may.
+    pub(crate) fn image_limit_notice_in_view(&self, name: &str) -> Option<String> {
+        if self.composer.current_image_count(&self.state) < crate::agent::types::MAX_SEND_IMAGES {
+            return None;
+        }
+        let mut skipped = SkippedAtLimit::default();
+        skipped.record(name);
+        skipped.notice("Image", crate::agent::types::MAX_SEND_IMAGES)
     }
 
     pub(crate) fn unsent_drafts(&self) -> &[UnsentThreadDraft] {

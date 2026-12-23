@@ -785,7 +785,7 @@ mod tests {
         control::ok_reply,
         event_loop::TimerKey,
         json::{Value, parse_object},
-        model::{redraw::monotonic_ns, seat::InputConfig},
+        model::{output::PLACE_LIMIT, redraw::monotonic_ns, seat::InputConfig},
     };
 
     macro_rules! fixture {
@@ -1225,6 +1225,22 @@ mod tests {
                 assert!(state.saved_mode(&state.outputs()[0].identity).is_none());
             }
         }
+    }
+
+    #[test]
+    fn reverting_leaves_no_display_past_the_farthest_place() {
+        let mut state = desk_with_two_displays();
+        let side = state.outputs()[1].number;
+        let far = state.add_output("DP-3", (1280, 720), 60_000);
+        state.set_output_position(far, (PLACE_LIMIT, 0));
+        state.control_request(0, fixture!("trial_output.request"));
+        let deadline = state.outputs()[0].trial.as_ref().unwrap().deadline_ns;
+        let wider = (2560, 1080, 60_000);
+        state.set_output_modes(side, vec![wider]);
+        state.retake_output_modes(&mut Headless::default(), side, [wider]);
+        let revert = fixture!("revert_output.request").replace("15000000000", &deadline.to_string());
+        assert_eq!(state.control_request(0, &revert), ok_reply());
+        assert_eq!(state.outputs()[2].position, (PLACE_LIMIT, 0));
     }
 
     #[test]

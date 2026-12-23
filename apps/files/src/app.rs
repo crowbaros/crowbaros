@@ -17,16 +17,17 @@ use crate::{
         archive::{Action as ArchiveAction, Format},
     },
     launcher::SystemLauncher,
-    layout, root_key_context,
-    state::{Location, Overlay, PromptMode, SavedState, ViewMode},
+    layout::{self, PaneScroll},
+    root_key_context,
+    state::{Location, MenuAnchor, Overlay, PromptMode, SavedState, ViewMode},
     transfer,
 };
 use crowbar_ui::{
     TEXT_BODY, TextInput, TextInputEvent, TextInputStyle, UiPalette, WindowControlFocus, watch_user_palette,
 };
 use gpui::{
-    Context, Div, Entity, FocusHandle, Focusable, ImgResourceLoader, Resource, ScrollHandle, Subscription, Window, div,
-    prelude::*, rgb,
+    Context, Div, Entity, FocusHandle, Focusable, ImgResourceLoader, Pixels, Point, Resource, Subscription, Window,
+    div, prelude::*, rgb,
 };
 use std::{
     path::{Path, PathBuf},
@@ -53,7 +54,7 @@ pub(crate) struct FilesApp {
     palette: UiPalette,
     pub(crate) wallpaper: Option<crowbar_theme::wallpaper::Status>,
     pub(crate) controller: FilesController,
-    pub(crate) pane_scrolls: Vec<ScrollHandle>,
+    pub(crate) pane_scrolls: Vec<PaneScroll>,
     pub(crate) prompt_input: Entity<TextInput>,
     _prompt_sub: Subscription,
     last_window_title: String,
@@ -126,7 +127,7 @@ impl FilesApp {
             palette,
             wallpaper,
             controller,
-            pane_scrolls: vec![ScrollHandle::new()],
+            pane_scrolls: vec![PaneScroll::default()],
             prompt_input,
             _prompt_sub: prompt_sub,
             last_window_title: "Files".into(),
@@ -196,7 +197,7 @@ impl FilesApp {
             self.controller.pane().selected,
             self.pane_scrolls.get(self.controller.active_pane),
         ) {
-            handle.scroll_to_item(idx);
+            handle.items.scroll_to_item(idx);
         }
     }
 
@@ -625,13 +626,40 @@ impl FilesApp {
         pane_idx: usize,
         row_idx: usize,
         entry: Entry,
+        pointer: Point<Pixels>,
         cx: &mut Context<Self>,
     ) {
         if self.picker.is_some() {
             return;
         }
-        self.controller.open_context_menu_for(pane_idx, row_idx, entry);
+        self.controller
+            .open_context_menu_for(pane_idx, row_idx, entry, MenuAnchor::Pointer(pointer));
         self.sync_caches(cx);
+        cx.notify();
+    }
+
+    pub(crate) fn move_context_menu(&mut self, pointer: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        self.dismiss_overlay(cx);
+        self.focus_browser(window, cx);
+        let hit = self.pane_scrolls.iter().enumerate().find_map(|(pane_idx, scroll)| {
+            let row_idx = scroll.item_at(self.controller.columns_folder(pane_idx).is_some(), pointer)?;
+            let entry = self.controller.panes[pane_idx].entries.get(row_idx)?;
+            Some((pane_idx, row_idx, entry.clone()))
+        });
+        if let Some((pane_idx, row_idx, entry)) = hit {
+            self.on_entry_context_menu(pane_idx, row_idx, entry, pointer, cx);
+        }
+    }
+
+    fn on_open_context_menu(&mut self, _: &OpenContextMenu, _: &mut Window, cx: &mut Context<Self>) {
+        let pane_idx = self.controller.active_pane;
+        let pane = self.controller.pane();
+        let (Some(row_idx), Some(entry)) = (pane.selected, pane.selected_entry().cloned()) else {
+            return;
+        };
+        let in_columns = self.controller.columns_folder(pane_idx).is_some();
+        let item = self.pane_scrolls[pane_idx].reveal(in_columns, row_idx);
+        self.controller.show_context_menu(entry, MenuAnchor::Beside(item));
         cx.notify();
     }
 
@@ -917,7 +945,7 @@ impl FilesApp {
         }
         let active = self.controller.active_pane;
         if let Some(job) = self.controller.toggle_split() {
-            self.pane_scrolls.push(ScrollHandle::new());
+            self.pane_scrolls.push(PaneScroll::default());
             self.spawn_pane_load(job, cx);
         } else {
             let keep_scroll = self.pane_scrolls.remove(active);
@@ -1028,7 +1056,7 @@ impl FilesApp {
             self.controller.saved.view_mode,
             self.pane_scrolls.get(self.controller.active_pane),
         ) {
-            (ViewMode::Grid, Some(scroll)) => layout::grid_columns(f32::from(scroll.bounds().size.width)),
+            (ViewMode::Grid, Some(scroll)) => layout::grid_columns(f32::from(scroll.items.bounds().size.width)),
             _ => 1,
         }
     }
@@ -1536,12 +1564,7 @@ impl FilesApp {
             .on_action(cx.listener(|this, _: &OpenTerminal, _, cx| this.open_terminal_here(cx)))
             .on_action(cx.listener(|this, _: &SendToDevice, _, cx| this.send_to_device(cx)))
             .on_action(cx.listener(|this, _: &crate::AskAgent, _, cx| this.ask_agent(cx)))
-            .on_action(cx.listener(|this, _: &OpenContextMenu, _, cx| {
-                if let Some(entry) = this.controller.pane().selected_entry().cloned() {
-                    this.controller.show_context_menu(entry);
-                    cx.notify();
-                }
-            }))
+            .on_action(cx.listener(Self::on_open_context_menu))
             .on_action(cx.listener(|this, _: &ToggleHelp, _, cx| {
                 this.toggle_simple_overlay(Overlay::Help, cx);
             }))

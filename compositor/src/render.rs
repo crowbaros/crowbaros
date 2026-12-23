@@ -47,7 +47,6 @@ impl Renderer {
             output_glyphs: HashMap::new(),
             icons: HashMap::new(),
             cursors: HashMap::new(),
-            agent_pointer: None,
             ask_scrim: None,
             ask_card: None,
         }
@@ -94,21 +93,6 @@ impl Renderer {
                     self.cursors.remove(&key);
                     crate::log::warning!("could not upload a cursor: {error}");
                 }
-            }
-        }
-        for element in &scene.elements {
-            let Element::AgentPointer { accent, .. } = element else {
-                continue;
-            };
-            if self.agent_pointer.as_ref().is_some_and(|(cached, _)| cached == accent) {
-                continue;
-            }
-            let sprite = crate::scene::agent_pointer_image(*accent);
-            match self.gles.upload(sprite.width, sprite.height, &sprite.pixels) {
-                Ok(texture) => {
-                    self.agent_pointer = Some((*accent, texture));
-                }
-                Err(error) => crate::log::warning!("could not upload the Agent's pointer: {error}"),
             }
         }
         self.icons
@@ -186,7 +170,7 @@ impl Renderer {
                             Ok(texture) => {
                                 entry.insert(texture);
                             }
-                            Err(error) => crate::log::warning!("could not upload a titlebar glyph: {error}"),
+                            Err(error) => crate::log::warning!("could not upload a glyph: {error}"),
                         }
                     }
                 }
@@ -433,23 +417,6 @@ impl Renderer {
                                 1.,
                             );
                         }
-                    }
-                    Element::AgentPointer { rect, accent } => {
-                        let Some((_, texture)) = self
-                            .agent_pointer
-                            .as_ref()
-                            .filter(|(cached, _)| cached == accent && rect.overlaps(clip))
-                        else {
-                            continue;
-                        };
-                        frame.draw(
-                            texture,
-                            (0.0, 0.0, texture.width as f32, texture.height as f32),
-                            (rect.x, rect.y, rect.width, rect.height),
-                            clip_box,
-                            false,
-                            1.0,
-                        );
                     }
                     Element::Scrim { rect, colour } => {
                         let Some((_, texture)) = self
@@ -759,6 +726,63 @@ mod tests {
         assert_eq!(again.pixel(100, 50), Some(marker));
         renderer.draw_to_image(&state, &state.scene(third).unwrap()).unwrap();
         assert!(renderer.frames.is_empty());
+    }
+
+    #[test]
+    fn the_agents_pointer_blends_the_same_in_both_renderers_and_leaves_no_trail_at_each_scale() {
+        use crate::model::{
+            damage::DamageTracker,
+            scene::{Glyph, agent_pointer},
+        };
+
+        let Some(gles) = fulcrum_sys::skip::surfaceless_gles() else {
+            return;
+        };
+        let mut renderer = Renderer::new(gles);
+        let mut state = State::new().unwrap();
+        let size = (400, 300);
+        let scales = [120, 150, 180, 240, 360];
+        let mut displays = scales.map(|scale| {
+            let output = state.add_output(&format!("TEST-{scale}"), size, 60_000);
+            let target = renderer.gles.offscreen(size.0, size.1).unwrap();
+            (output, scale, target, DamageTracker::default())
+        });
+        for (step, tip) in [(150, 120), (163, 131), (210, 120), (398, 298)].into_iter().enumerate() {
+            for (output, scale, target, tracker) in &mut displays {
+                let mut scene = state.scene(*output).unwrap();
+                scene.elements = vec![Element::Solid {
+                    rect: Rect::new(0, 0, 160, size.1),
+                    colour: 0xffff_ffff,
+                }];
+                let bare = state.draw_scene(&scene);
+                let rect = agent_pointer::placed(tip, *scale);
+                scene.elements.push(Element::Glyph {
+                    rect,
+                    colour: 0xff49_d7e8,
+                    glyph: Glyph::AgentPointer,
+                });
+                let damage = tracker.damage(&state, &scene, step.min(1));
+                renderer.draw(&state, &scene, target, &damage);
+                let gpu = renderer.read(target);
+                let cpu = state.draw_scene(&scene);
+                for (index, (&a, &b)) in gpu.pixels.iter().zip(&cpu.pixels).enumerate() {
+                    let mut channels = a.to_be_bytes().into_iter().zip(b.to_be_bytes());
+                    assert!(
+                        channels.all(|(a, b)| a.abs_diff(b) <= 1),
+                        "{scale} {index}: {a:08x} {b:08x}"
+                    );
+                    let (x, y) = (index as i32 % size.0, index as i32 / size.0);
+                    if !rect.contains(x, y) {
+                        assert_eq!(a, bare.pixels[index], "{scale}: a trail at {x},{y}");
+                    }
+                }
+            }
+            assert_eq!(renderer.glyphs.len(), scales.len(), "one texture for each scale");
+        }
+        for (output, ..) in &displays {
+            renderer.draw_to_image(&state, &state.scene(*output).unwrap()).unwrap();
+        }
+        assert!(renderer.glyphs.is_empty());
     }
 
     #[test]

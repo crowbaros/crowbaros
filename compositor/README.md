@@ -361,7 +361,13 @@ terminal, and Void's own `foot` and `wayland-info` run on it. What is built:
   name, so each keeps a place of its own.
   Once the person has set the place of one kept by its connector, each
   keeps its place whichever connects first. Until then, whichever connects
-  first takes the place kept under the identity. A saved mode wins when
+  first takes the place kept under the identity. A display's top-left
+  corner is at most 1,000,000 logical pixels from the desktop's origin on
+  each axis. `configure_output` refuses a place past that and changes
+  nothing. A saved one is left out when the file is read, so the monitor
+  sits to the right of the others and keeps its saved mode and scale. The
+  next save writes the file without it. A display that Fulcrum places or
+  moves along itself stops at the same limit. A saved mode wins when
   the monitor offers it. Without one, Fulcrum checks the preferred mode
   against the panel's physical aspect ratio. If those disagree, it tries
   the matching mode with the most pixels at its highest refresh rate.
@@ -699,7 +705,7 @@ request below is answered `{"reply":"ok"}` unless the table gives its reply.
 | `{"op":"lock"}` | Locks the desktop. It is answered once every display shows it locked, or after a second where one shows nothing, and the connection is sent nothing in between |
 | `{"op":"unlock"}` | Unlocks the desktop. Refused where an unlock authority listens |
 | `{"op":"outputs"}` | Lists each display with its modes. Its reply: `{"reply":"outputs","outputs":[{"name":"HDMI-A-1","identity":"DEL DELL U2723QE ABC1234","width":3840,"height":2160,"refresh":60000,"x":0,"y":0,"scale":150,"modes":[{"width":3840,"height":2160,"refresh":60000}]}]}`. `refresh` is in millihertz and `scale` in 120ths, as fractional scale counts |
-| `{"op":"configure_output","name":"HDMI-A-1","width":2560,"height":1440,"refresh":59951,"x":0,"y":0,"scale":120}` | Sets and saves the requested mode, place and scale immediately (`src/layout.rs`). A new mode recalculates an automatic scale unless the request supplies one |
+| `{"op":"configure_output","name":"HDMI-A-1","width":2560,"height":1440,"refresh":59951,"x":0,"y":0,"scale":120}` | Sets and saves the requested mode, place and scale immediately (`src/layout.rs`). A new mode recalculates an automatic scale unless the request supplies one. A place more than 1,000,000 logical pixels from the desktop's origin on either axis is refused, and nothing in the request is applied |
 | `{"op":"trial_output","name":"HDMI-A-1","width":2560,"height":1440,"refresh":59951}` | Tries an exact mode without saving it. The reply carries `{"reply":"output_trial","name":"HDMI-A-1","deadline_ns":15000000000}` with the actual deadline on `CLOCK_MONOTONIC` in nanoseconds |
 | `{"op":"confirm_output","name":"HDMI-A-1","deadline_ns":15000000000}` | Saves the placement for this trial if it is still active and the display has switched |
 | `{"op":"revert_output","name":"HDMI-A-1","deadline_ns":15000000000}` | Restores this trial's previous mode. A request for a trial that has ended leaves the display alone |
@@ -1159,12 +1165,16 @@ is offered the first three, without the shares), Fulcrum offers:
     (`in_use` for a second thread), non-empty window area (`not_visible` if
     zero-sized), unlocked desktop (`locked`), and never targets the bar,
     Agent's surface, asks, or lock screen. While the Agent's pointer owns a
-    visible window, Fulcrum draws a distinct 24×24 accent-tinted Agent pointer
-    sprite (with a ringed tail badge, drawn above sibling app windows and below
-    shell overlays, skipped when the window is fully covered, and excluded from
-    captures) at the Agent pointer's current position and keeps a standing
-    double-rail outline (2px outer accent + 1px canvas seam + 2px inner accent)
-    inside the window bounds while keeping the normal outer focus frame intact.
+    visible window, Fulcrum draws the Agent's pointer at its current position:
+    a black arrowhead with a near-white outline and a glow in the theme's focus
+    color, lightened where that is dark
+    (`src/model/scene/agent_pointer.rs`), drawn at each display's own
+    pixels with the outline's tip on the pixel the Agent clicks. It is above
+    sibling app windows and below shell overlays, skipped when the window is
+    fully covered, excluded from thread captures, and takes no input. Fulcrum
+    also keeps a standing double-rail outline (2px outer accent + 1px canvas
+    seam + 2px inner accent) inside the window bounds while keeping the normal
+    outer focus frame intact.
     Ownership survives switching away from the window's workspace (so the mark
     keeps showing `Using` and switching back immediately restores the standing
     outline, drawn pointer, and visible pacing) and clears on `end_turn`, share
@@ -1358,13 +1368,24 @@ the inhibitor. There is no command-line action for this request.
   a console, or over SSH while the desktop runs. Where `--thread-cgroups`
   names the control group of Lever's threads (`/crowbar-lever/threads` in
   Base, as `/proc/<pid>/cgroup` names it), Fulcrum reads the control group of
-  each peer, by the process ID the kernel reports, when it connects, and holds
-  a peer in `<that group>/<thread ID>` to that thread's rules. A peer whose
-  control group cannot be read is held to a thread's rules too. As with the
-  root helper, this tells the Agent's mistakes from the person's acts and is
-  no wall: a thread's process runs as the person and could move itself out of
-  its group, and where Lever could not place a thread in a group of its own,
-  its processes count as the person's here.
+  each peer, by the process ID the kernel reports, when it connects. A peer in
+  `<that group>/<thread ID>` is held to that thread's rules. A peer anywhere
+  else in Lever's control group, the one that holds the threads'
+  (`/crowbar-lever` in Base), is held to a thread's rules as
+  `(unattributed)`, Lever's own group included, and so is one whose group
+  cannot be read or understood. Every other peer is the person. With no
+  `--thread-cgroups`, every peer is.
+
+  As with the root helper, this tells the Agent's mistakes from the person's
+  acts and is no wall. Lever's groups belong to the person's account, so a
+  thread's process can move between them and pass for another thread or for
+  none, but not for the person: the kernel lets that account move no process
+  out of `/crowbar-lever`. It can still have a program outside act for it, as
+  Base's launcher service starts any app it is asked to. And where Base could
+  not give Lever its control group, Lever and its threads run outside it and
+  count as the person here. Where the kernel has version 1 control groups
+  alone, no caller's group can be understood, and every caller is held to a
+  thread's rules.
 
 No app and not the shell is offered the global, and Lever's manager
 connection is not. The shell arranges windows over [its control
@@ -1414,8 +1435,8 @@ answer a close with a window of its own that takes the keyboard. It is never
 launcher, the Agent's surface, or an ask holds the keyboard, the window the
 keys go back to when it lets go counts as having it. A request that leaves
 the keyboard where it is goes ahead. The person's own call, on the person's
-actions socket from outside every thread's control group, is their own hand
-and is never refused for typing.
+actions socket from outside Lever's control group, is their own hand and is
+never refused for typing.
 
 **An app a thread starts.** `crowbar apps start` called by a thread runs the
 app on the thread's own socket, so its windows open in the thread's Agent's
@@ -1542,7 +1563,7 @@ ID (`--apps-uid`).
 come together) adds [the root helper's ask socket](#the-root-helpers-ask-socket).
 `--person-actions-socket PATH` adds the person's actions socket, from the
 person's user ID, and `--thread-cgroups PATH` says where Lever's threads'
-control groups are ([the actions on windows and
+control groups are, inside Lever's own ([the actions on windows and
 workspaces](#the-actions-on-windows-and-workspaces)).
 
 For development, a build with the nested feature runs in a window on the

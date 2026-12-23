@@ -26,9 +26,6 @@ pub struct Renderer {
     /// Each cursor shape and scale's texture, with the image it was uploaded
     /// from.
     pub(crate) cursors: HashMap<(u32, u32), (Rc<CursorImage>, Texture)>,
-    /// Cached GPU texture for the compositor-drawn Agent's pointer, keyed by
-    /// its accent colour.
-    pub(crate) agent_pointer: Option<(u32, Texture)>,
     /// Cached 1x1 premultiplied scrim texture for trusted ask overlays.
     pub(crate) ask_scrim: Option<(u32, Texture)>,
     /// Cached GPU texture for the currently rendered trusted ask card.

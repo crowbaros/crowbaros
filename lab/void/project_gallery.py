@@ -157,6 +157,8 @@ def gallery_scene(scene, binary, theme, place, width, text, env, log, directory,
                 return pixels if ready else None
 
             previous = wait_for(gallery, f'{theme} {width} {name}', settled)
+            if number is None:
+                return
             path = directory / f'{start + number:02}-{theme}-{place}-{width}-{name}.png'
             run(*grab, str(path))
             print(path.name, flush=True)
@@ -239,6 +241,39 @@ def viewed_images(*args):
         capture(13, 'subagent')
 
 
+def quoted_images(*args):
+    dividers = {360: 0, 760: 1, 1024: 2}[args[3]]
+
+    def reach_quote(run, capture, thumbnail, stop):
+        capture(None, 'thread')
+        run('wtype', '-M', 'shift', *(['-s', '80', '-k', 'Tab'] * thumbnail), '-m', 'shift',
+            '-s', '100', '-k', 'Return', '-s', '800', *(['-s', '80', '-k', 'Tab'] * stop))
+
+    with gallery_scene('viewed-images', *args) as (run, capture, _, _):
+        reach_quote(run, capture, 3, 2)
+        capture(0, 'quote')
+        run('wtype', '-s', '100', '-k', 'Return')
+        capture(1, 'staged')
+    with gallery_scene('viewed-image-full', *args) as (run, capture, _, _):
+        reach_quote(run, capture, 5, 2)
+        capture(None, 'loaded')
+        run('wtype', '-s', '800', '-k', 'Return')
+        capture(2, 'limit', channels=300)
+        run('wtype', '-s', '100', '-k', 'Escape')
+        capture(3, 'unchanged')
+    with gallery_scene('viewed-image-removed', *args) as (run, capture, _, _):
+        reach_quote(run, capture, 4, 3)
+        capture(4, 'removed')
+    with gallery_scene('viewed-image-side', *args) as (run, capture, _, _):
+        reach_quote(run, capture, 1, 2)
+        capture(5, 'text-only')
+    with gallery_scene('viewed-images-subagent', *args) as (run, capture, _, _):
+        reach_quote(run, capture, dividers + 1, 3)
+        capture(6, 'pane')
+        run('wtype', '-s', '100', '-k', 'Return')
+        capture(7, 'pane-staged')
+
+
 def reviews(*args):
     with gallery_scene('reviews-failed', *args) as (run, capture, _, _):
         capture(0, 'failed')
@@ -275,6 +310,8 @@ def main():
     group.add_argument('--generated-images', action='store_true', help='Check inline image cards and keyboard focus')
     group.add_argument('--viewed-images', action='store_true',
                        help='Check the pictures the Agent looked at, their full-size view and keyboard focus')
+    group.add_argument('--quoted-images', action='store_true',
+                       help='Check Quote in the full-size view, its limit and the reasons it is off')
     options = parser.parse_args()
     layouts = LAYOUTS
     if options.reviews:
@@ -284,6 +321,8 @@ def main():
         prefix, check, steps = 'generated-images', generated_images, 4
     elif options.viewed_images:
         prefix, check, steps = 'viewed-images', viewed_images, 14
+    elif options.quoted_images:
+        prefix, check, steps = 'quoted-images', quoted_images, 8
     else:
         prefix, check, steps = 'project', exercise, 10
 

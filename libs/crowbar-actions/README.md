@@ -1167,8 +1167,8 @@ the focus-return target behind the Agent's surface, launcher, or an ask.
 `windows unminimize` restores a window in place on its workspace without
 switching workspaces or moving the keyboard, so it is never refused for typing.
 An action that leaves the keyboard where it is goes ahead, and the
-person's own call, on the person's actions socket, is never refused for
-typing. No action reaches the bar, the Agent's
+person's own call, on the person's actions socket from outside Lever's control
+group, is never refused for typing. No action reaches the bar, the Agent's
 surface, an ask, or the lock screen: they are never listed, and an action that
 names one is refused `not_found`.
 

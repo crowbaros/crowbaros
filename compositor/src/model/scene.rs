@@ -1,3 +1,4 @@
+pub(crate) mod agent_pointer;
 mod material;
 
 use crate::{
@@ -76,11 +77,13 @@ pub const FRAME_AGENT: u32 = 0xffe7_81d2;
 /// The Agent's colour on a light desktop until the shell sends the theme's.
 pub const FRAME_AGENT_ON_LIGHT: u32 = 0xff98_1e87;
 
-/// A titlebar shape drawn at the exact size it is shown.
+/// A shape Fulcrum draws at the exact size it is shown.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Glyph {
     Close,
     Agent,
+    /// The Agent's pointer, its glow in the glyph's colour.
+    AgentPointer,
 }
 
 /// One thing an output shows.
@@ -110,17 +113,12 @@ pub enum Element {
         scale_120: u32,
         rect: Rect,
     },
-    /// The compositor-drawn Agent's pointer sprite, tinted with `accent`.
-    AgentPointer {
-        rect: Rect,
-        accent: u32,
-    },
     Icon {
         rect: Rect,
         surface: SurfaceId,
         serial: u64,
     },
-    /// An anti-aliased titlebar glyph tinted with `colour`.
+    /// An anti-aliased glyph tinted with `colour`.
     Glyph {
         rect: Rect,
         colour: u32,
@@ -147,7 +145,6 @@ impl Element {
             | Element::Cursor { rect, .. }
             | Element::Icon { rect, .. }
             | Element::Glyph { rect, .. }
-            | Element::AgentPointer { rect, .. }
             | Element::Scrim { rect, .. }
             | Element::Ask { rect, .. } => rect,
         }
@@ -164,7 +161,6 @@ impl Element {
             | Element::Cursor { rect, .. }
             | Element::Icon { rect, .. }
             | Element::Glyph { rect, .. }
-            | Element::AgentPointer { rect, .. }
             | Element::Scrim { rect, .. }
             | Element::Ask { rect, .. } => *rect,
         }

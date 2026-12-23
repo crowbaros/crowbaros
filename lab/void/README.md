@@ -21,6 +21,7 @@ requirements](../../base/README.md#what-the-host-needs). The build replaces
 | [Delegated reviews](#review-delegated-work) | `lab/void/project_gallery.py --reviews` | Failures, evidence, reviewer access and keyboard selection in both themes |
 | [Generated images](#review-generated-images) | `lab/void/project_gallery.py --generated-images` | 24 frames of inline previews, keyboard focus and a missing original in both themes |
 | [Images the Agent looked at](#review-the-images-the-agent-looked-at) | `lab/void/project_gallery.py --viewed-images` | 84 frames of thumbnail rows, the full-size view, keyboard focus, a missing larger picture and a subagent in both themes |
+| [Quote from the full-size view](#review-quote-in-the-full-size-view) | `lab/void/project_gallery.py --quoted-images` | 48 frames of the Quote button, the staged picture, a full message, the reasons Quote is off and a subagent's picture in both themes |
 | [Draft recovery](#review-draft-recovery) | `lab/void/desktop_check.py --only drafts` | Ten `drawer-drafts-*.png` frames, staged material, first keystrokes, restarts and interrupted sends |
 | [Assignment recovery](#review-assignment-recovery) | `lab/void/desktop_check.py --only assignment-recovery` | Eight `drawer-recovery-*.png` frames, one assignment, the rest of its group, a repeat warning, Stop group and restart |
 | [Desktop assignment](#review-a-desktop-assignment) | `lab/void/desktop_check.py --only desktop-assignment` | Three `drawer-desktop-*.png` frames, an app request, lock and the child's Calculator |
@@ -548,6 +549,33 @@ The two wider layouts use larger interface text.
 The shell's `viewed_image` tests check the accessible names, Tab, Enter,
 Space and the arrow keys, the return of focus, a removed or failed picture
 and the reads themselves against a stand-in socket.
+
+### Review Quote in the full-size view
+
+Run `lab/void/project_gallery.py --quoted-images` with the
+[project gallery prerequisites](#review-the-project-list-in-both-themes).
+Like the check above it needs no Provider, guest or connection to Lever.
+
+Inspect the 48 numbered captures in order, 8 to a group:
+
+1. `quote` outlines **Quote** beside Close. Enter closes the view, puts the
+   picture in the message box and moves the keyboard there (`staged`).
+2. `limit` starts with six images in the message. The view stays open and
+   says that the limit is reached. After Escape the message is
+   `unchanged`.
+3. `removed` and `text-only` show **Quote** off, with the focus outline at
+   full strength and the reason under the picture: the larger picture is no
+   longer kept, or the message box of a Side takes text only.
+4. `pane` opens a subagent's picture. `pane-staged` shows it in the thread's
+   message box. The pane closes at 360 px and stays open when wide.
+
+Check that the name, **Open in Viewer**, the arrows, the count, **Quote** and
+Close fit in one row at 360 px, also with a long name. The widths, themes and
+text sizes are those of the check above.
+
+The shell's `viewed_images::quote` tests check Tab, Enter and Space, a held
+key, the tooltip, the comment and removal of a staged picture, pictures from
+earlier messages, a waiting question and a picture that is still loading.
 
 ### Review the project list in both themes
 

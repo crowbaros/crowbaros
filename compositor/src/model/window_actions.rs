@@ -32,7 +32,8 @@ pub(crate) struct PendingClose {
 pub(crate) struct WindowActionsState {
     /// The control group of Lever's threads, as `/proc/<pid>/cgroup` names
     /// it (on Base, `/crowbar-lever/threads`). A caller on the person's
-    /// actions socket whose control group is under it is that thread.
+    /// actions socket whose control group is under it is that thread, and one
+    /// elsewhere in Lever's control group is held to a thread's rules.
     thread_cgroups: Option<String>,
     /// Keys from the person's own keyboard that went to a window or a shell
     /// layer and are still down.

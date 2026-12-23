@@ -3180,6 +3180,8 @@ impl AgentSurface {
         let old = lightbox.image.take();
         lightbox.decoding = None;
         lightbox.data_base64 = None;
+        lightbox.sendable = None;
+        lightbox.notice = None;
         lightbox.original = false;
         lightbox.launch = agent::types::ImageLaunch::Ready;
         lightbox.larger = LargerPicture::Loading;
@@ -3292,23 +3294,30 @@ impl AgentSurface {
             return;
         };
         let viewed = matches!(lightbox.item(), Some(LightboxSource::Viewed { .. }));
+        let quoted_as = lightbox
+            .item()
+            .filter(|_| lightbox.offers_quote())
+            .map(LightboxSource::title);
         let decoded = cx.background_spawn(async move {
-            if viewed {
+            let image = if viewed {
                 selection::viewed_copy(&data)
             } else {
                 selection::decode_png_base64(&data)
-            }
+            }?;
+            let sendable = quoted_as.map(|name| crate::composer_attachments::stage_png(data, name));
+            Some((image, sendable))
         });
         lightbox.decoding = Some(cx.spawn_in(window, async move |this, cx| {
-            let image = decoded.await;
+            let decoded = decoded.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 let Some(lightbox) = this.quotes.lightbox.as_mut() else {
                     return;
                 };
                 let old = lightbox.image.take();
-                if image.is_some() {
+                if let Some((image, sendable)) = decoded {
                     lightbox.larger = LargerPicture::Shown;
-                    lightbox.image = image;
+                    lightbox.image = Some(image);
+                    lightbox.sendable = sendable.map(|picture| picture.map_err(Into::into));
                 } else {
                     let failed = if viewed {
                         VIEWED_IMAGE_FAILED
@@ -3364,6 +3373,7 @@ impl AgentSurface {
             started,
         });
         lightbox.launch = agent::types::ImageLaunch::Opening(started);
+        lightbox.notice = None;
         cx.notify();
     }
 
@@ -3377,6 +3387,9 @@ impl AgentSurface {
             && lightbox.launch == agent::types::ImageLaunch::Opening(started)
         {
             lightbox.launch = status.into();
+            if lightbox.launch != agent::types::ImageLaunch::Ready {
+                lightbox.notice = None;
+            }
             cx.notify();
         }
     }
@@ -3401,6 +3414,56 @@ impl AgentSurface {
             self.quotes.card.focus_comment(window, cx);
         } else if !self.model.read(cx).agent.state().list_view() {
             window.focus(&self.input.focus_handle(cx), cx);
+        }
+    }
+
+    /// Why the message box in view takes no picture at all.
+    fn pictures_refused_here(&self, cx: &App) -> Option<SharedString> {
+        self.model.read(cx).agent.pictures_refused_in_view().map(Into::into)
+    }
+
+    /// Why the picture in front cannot be quoted in the message box in view.
+    fn lightbox_quote_refusal(&self, cx: &App) -> Option<SharedString> {
+        self.pictures_refused_here(cx)
+            .or_else(|| self.lightbox()?.quote_refusal())
+    }
+
+    /// Stages the picture in front as a quote and goes to the message box,
+    /// where the person can comment on it. A message that holds as many
+    /// images as it may stays as it is, and the view says so.
+    fn quote_lightbox(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.lightbox_quote_refusal(cx).is_some() {
+            return;
+        }
+        let Some(lightbox) = self.quotes.lightbox.as_mut() else {
+            return;
+        };
+        let (Some(name), Some(Ok(picture))) = (lightbox.item().map(LightboxSource::title), &lightbox.sendable) else {
+            return;
+        };
+        if let Some(notice) = self.model.read(cx).agent.image_limit_notice_in_view(&name) {
+            lightbox.notice = Some(notice.into());
+            cx.notify();
+            return;
+        }
+        let quote = QuoteInput {
+            source: Some(agent::QuoteSource {
+                title: Some(name),
+                ..Default::default()
+            }),
+            images: vec![picture.clone()],
+            ..QuoteInput::default()
+        };
+        self.take_lightbox(window, cx);
+        let comment_kept = self.leave_quote_edit(window, cx);
+        self.dispatch_intent(AgentIntent::AddQuote(Box::new(quote)), window, cx);
+        if !self.composer_mounted(window, cx) {
+            self.action(ThreadAction::CloseSubagent, window, cx);
+        }
+        if comment_kept {
+            self.focus_composer(window, cx);
+        } else {
+            self.quotes.card.focus_comment(window, cx);
         }
     }
 
