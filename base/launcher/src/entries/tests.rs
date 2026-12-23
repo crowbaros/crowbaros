@@ -1,7 +1,7 @@
-use super::icon_cache::{DRAWN, Known, PROBES, icon_candidates};
-use super::icon_render::{MAX_ICON_SOURCE_EDGE, MAX_SVG_BYTES, draw};
+use super::icon_cache::{DRAWN, Known, PROBES};
 use super::*;
 use crate::sys;
+use crowbar_actions::apps::{MAX_ICON_SOURCE_EDGE, MAX_SVG_ICON_BYTES};
 use serde_json::json;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::PermissionsExt;
@@ -40,15 +40,18 @@ impl Fixture {
             uid: sys::uid(),
             system_uid: sys::uid(),
             system_applications: vec![self.dir.path().join("system/applications")],
-            system_icons: vec![self.dir.path().join("system/icons")],
-            pixmaps: self.dir.path().join("pixmaps"),
+            icons: IconFolders {
+                home: self.home(),
+                system: vec![self.dir.path().join("system/icons")],
+                pixmaps: self.dir.path().join("pixmaps"),
+            },
             // Long enough that no test but the one about time runs out of it.
             draw_budget: Duration::from_secs(60),
             // Each fixture its own, so one test's late drawings hold up no other's.
             late: Box::leak(Box::new(AtomicUsize::new(0))),
             lstat,
             read: read_owned,
-            draw,
+            draw: draw_icon,
         }
     }
 
@@ -384,7 +387,7 @@ fn an_oversized_entry_or_icon_is_left_out() {
     home.entry("big.desktop", &"#".repeat(MAX_ENTRY_BYTES as usize));
     home.entry("small.desktop", "Icon=big\n");
     let mut svg = RED_SVG.to_string();
-    svg.insert_str(svg.len() - 6, &" ".repeat(MAX_SVG_BYTES as usize));
+    svg.insert_str(svg.len() - 6, &" ".repeat(MAX_SVG_ICON_BYTES as usize));
     home.write("home/.local/share/icons/hicolor/scalable/apps/big.svg", svg);
     let reply = home.reply();
     let ids: Vec<_> = reply["entries"]
@@ -636,7 +639,7 @@ fn a_named_icon_is_looked_for_at_the_drawn_size_and_up_and_then_at_each_smaller_
             expected.push((folder.clone(), format!("x.{extension}").into(), is_system));
         }
     }
-    assert_eq!(icon_candidates(&places, "x"), expected);
+    assert_eq!(places.icons.candidates("x"), expected);
 }
 
 fn probes() -> usize {
@@ -672,7 +675,7 @@ fn at_most_its_number_of_icon_names_are_looked_up_in_one_request() {
     }
     home.write("system/applications/zz.desktop", "[Desktop Entry]\nIcon=zz-present\n");
     home.write("pixmaps/zz-present.svg", RED_SVG);
-    let per_name = icon_candidates(&home.places(), "x").len();
+    let per_name = home.places().icons.candidates("x").len();
     let before = probes();
     let first = home.reply();
     assert!(probes() - before <= MAX_ICON_LOOKUPS * per_name);
@@ -690,7 +693,7 @@ fn slow(bytes: &[u8], svg: bool) -> Option<Vec<u8>> {
         SLOW_DRAWINGS.fetch_add(1, Ordering::AcqRel);
         std::thread::sleep(Duration::from_secs(2));
     }
-    draw(bytes, svg)
+    draw_icon(bytes, svg)
 }
 
 fn quick_reply(places: &Places) -> Value {
@@ -739,7 +742,7 @@ fn timed(bytes: &[u8], svg: bool) -> Option<Vec<u8>> {
     if let Some(ms) = text.split("MS=").nth(1).and_then(|rest| rest.split(' ').next()) {
         std::thread::sleep(Duration::from_millis(ms.parse().unwrap()));
     }
-    draw(bytes, svg)
+    draw_icon(bytes, svg)
 }
 
 #[test]
@@ -786,7 +789,7 @@ fn panics(bytes: &[u8], svg: bool) -> Option<Vec<u8>> {
         !bytes.windows(5).any(|w| w == b"PANIC"),
         "a drawing that panics, for a test"
     );
-    draw(bytes, svg)
+    draw_icon(bytes, svg)
 }
 
 #[test]
@@ -1402,7 +1405,7 @@ static SAME_ICON_DRAWS: AtomicUsize = AtomicUsize::new(0);
 fn count_slow_draw(bytes: &[u8], svg: bool) -> Option<Vec<u8>> {
     SAME_ICON_DRAWS.fetch_add(1, Ordering::AcqRel);
     std::thread::sleep(Duration::from_millis(80));
-    draw(bytes, svg)
+    draw_icon(bytes, svg)
 }
 
 #[test]
@@ -1447,7 +1450,7 @@ fn bounded_slow_draw(bytes: &[u8], svg: bool) -> Option<Vec<u8>> {
     CAP_PEAK.fetch_max(now, Ordering::AcqRel);
     std::thread::sleep(Duration::from_millis(150));
     CAP_ACTIVE.fetch_sub(1, Ordering::AcqRel);
-    draw(bytes, svg)
+    draw_icon(bytes, svg)
 }
 
 #[test]

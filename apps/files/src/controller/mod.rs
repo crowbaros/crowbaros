@@ -6,11 +6,13 @@
 //! thread and applied back with generation checks. `Render::render()` only reads cached snapshots.
 
 mod jobs;
+mod open_with;
 #[cfg(test)]
 pub(crate) mod tests;
 mod wallpaper;
 
 pub(crate) use jobs::*;
+pub(crate) use open_with::OpenWithJob;
 
 use crate::{
     cache::{ColumnsCache, ImageProbeCache, TextPreviewCache},
@@ -65,7 +67,9 @@ pub(crate) struct FilesController {
     pub(crate) photo: PhotoPreview,
     pub(crate) grid_thumbnails: Vec<HashSet<PathBuf>>,
     images_on_screen: HashSet<PathBuf>,
+    app_icons_on_screen: HashSet<String>,
     quick_preview_gen: u64,
+    open_with_gen: u64,
     sidebar_gen: u64,
     path_resolve_gen: u64,
     initial_open_pending: Option<(u64, u64)>,
@@ -135,7 +139,9 @@ impl FilesController {
             photo: PhotoPreview::default(),
             grid_thumbnails: Vec::new(),
             images_on_screen: HashSet::new(),
+            app_icons_on_screen: HashSet::new(),
             quick_preview_gen: 0,
+            open_with_gen: 0,
             sidebar_gen,
             path_resolve_gen: 0,
             initial_open_pending: Some((initial_job.pane_id, initial_job.generation)),

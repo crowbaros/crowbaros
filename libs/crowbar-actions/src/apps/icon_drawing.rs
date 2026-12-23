@@ -1,16 +1,16 @@
+// SPDX-License-Identifier: MIT
+
 use crowbar_protocol::launcher::ICON_EDGE;
 use resvg::{tiny_skia, usvg};
 use std::io;
 
-/// The largest PNG icon file read, in bytes.
-pub(super) const MAX_PNG_BYTES: u64 = 1 << 20;
-/// The largest SVG icon file read, in bytes.
-pub(super) const MAX_SVG_BYTES: u64 = 256 << 10;
-/// The largest PNG icon decoded, on either side.
-pub(super) const MAX_ICON_SOURCE_EDGE: u32 = 1024;
+/// The largest PNG icon decoded, on either side, in pixels.
+pub const MAX_ICON_SOURCE_EDGE: u32 = 1024;
 
-/// Draws a PNG or an SVG into the icon square, centred, keeping its shape.
-pub(super) fn draw(bytes: &[u8], svg: bool) -> Option<Vec<u8>> {
+/// Draws a PNG, or an SVG when the flag says so, into a square
+/// [`ICON_EDGE`] pixels on a side, centred, keeping its shape, as straight
+/// RGBA. A compressed SVG is refused, and nothing an SVG links to is read.
+pub fn draw_icon(bytes: &[u8], svg: bool) -> Option<Vec<u8>> {
     if svg { draw_svg(bytes) } else { draw_png(bytes) }
 }
 

@@ -329,6 +329,7 @@ fn file_actions_prompts_and_their_errors_have_named_targets(cx: &mut TestAppCont
     menu.assert_visible(Role::Group, "Actions for notes.txt");
     for name in [
         "Open",
+        "Open With…",
         "Quick preview",
         "Ask Agent",
         "Send to device…",
@@ -343,7 +344,7 @@ fn file_actions_prompts_and_their_errors_have_named_targets(cx: &mut TestAppCont
         assert!(!menu.assert_visible(Role::Button, name).disabled);
     }
     assert!(menu.assert_visible(Role::Button, "Open").focused);
-    win.simulate_keystrokes("down");
+    win.simulate_keystrokes("down down");
     assert!(
         assert_window_tree(win)
             .assert_visible(Role::Button, "Quick preview")

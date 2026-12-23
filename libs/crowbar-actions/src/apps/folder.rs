@@ -4,7 +4,7 @@ use super::{
     Caller, DesktopEntry, Launch, MAX_DESKTOP_ENTRY_BYTES, MAX_START_ARG_BYTES, PERSONAL_APPLICATIONS,
     PERSONAL_MIMEAPPS, SYSTEM_MIMEAPPS, StartFor, current_locale, default_browser, default_launcher_socket_path,
     default_terminal, discover_system_in, main_group_pairs, merge_entries, read_personal_entries_in,
-    system_application_dirs, try_exec_runs,
+    system_application_dirs, try_exec_runs, valid_id,
 };
 use crate::error::ActionError;
 use crate::windows::SocketWindows;
@@ -107,12 +107,19 @@ impl FolderApps {
 
     /// An installed app by its ID, whether or not the launcher lists it.
     pub(crate) fn installed(&self, id: &str, path: &OsStr, locale: &str) -> Option<DesktopEntry> {
-        let runs = |program: &str| try_exec_runs(program, path, Some(&self.home));
-        super::catalog::entry_texts(&self.home, &self.system_applications, self.uid, id)
-            .find_map(|(file, text)| parse_installed_entry(id.into(), file, &text, locale, runs))
+        self.copies(id, path, locale).flatten().next()
     }
 
-    fn mimeapps(&self) -> [Option<String>; 2] {
+    pub(crate) fn copies(&self, id: &str, path: &OsStr, locale: &str) -> impl Iterator<Item = Option<DesktopEntry>> {
+        let runs = |program: &str| try_exec_runs(program, path, Some(&self.home));
+        valid_id(id)
+            .then(|| super::catalog::entry_texts(&self.home, &self.system_applications, self.uid, id))
+            .into_iter()
+            .flatten()
+            .map(move |(file, text)| parse_installed_entry(id.into(), file, &text, locale, runs))
+    }
+
+    pub(crate) fn mimeapps(&self) -> [Option<String>; 2] {
         [
             self.personal_defaults().ok(),
             std::fs::read_to_string(&self.system_mimeapps).ok(),

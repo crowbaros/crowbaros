@@ -355,13 +355,23 @@ fn accepts_links(text: &str) -> bool {
     if dbus_activatable {
         return true;
     }
+    has_field_code(exec, ['u', 'U'])
+}
+
+fn has_field_code(exec: &str, codes: [char; 2]) -> bool {
     let mut chars = exec.chars();
     while let Some(c) = chars.next() {
-        if c == '%' && matches!(chars.next(), Some('u' | 'U')) {
+        if c == '%' && chars.next().is_some_and(|code| codes.contains(&code)) {
             return true;
         }
     }
     false
+}
+
+fn is_file_type(mime: &str) -> bool {
+    !["x-scheme-handler/", "inode/", "x-content/"]
+        .iter()
+        .any(|other| mime.starts_with(other))
 }
 
 fn is_file_uri(value: &str) -> bool {
@@ -440,7 +450,7 @@ pub(crate) fn parse_installed_entry(
     if name.is_empty() {
         return None;
     }
-    let list = |key| {
+    let list = |key| -> Vec<String> {
         let mut seen = HashSet::new();
         get(key)
             .split(';')
@@ -449,6 +459,7 @@ pub(crate) fn parse_installed_entry(
             .map(str::to_string)
             .collect()
     };
+    let mime_types = list("MimeType");
     Some(DesktopEntry {
         id,
         path,
@@ -457,7 +468,8 @@ pub(crate) fn parse_installed_entry(
         wm_class: unescape(get("StartupWMClass")),
         keywords: localized(&fields, "Keywords", locale),
         icon_name: get("Icon").to_string(),
-        mime_types: list("MimeType"),
+        takes_files: has_field_code(get("Exec"), ['f', 'F']) || mime_types.iter().any(|mime| is_file_type(mime)),
+        mime_types,
         categories: list("Categories"),
         actions: desktop_actions(text, get("Actions"), locale),
     })

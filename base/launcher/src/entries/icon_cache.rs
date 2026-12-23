@@ -1,8 +1,6 @@
-use super::icon_render::{MAX_PNG_BYTES, MAX_SVG_BYTES};
 use super::{Owner, Places};
-use crowbar_actions::apps::HICOLOR_PNG_SIZES;
+use crowbar_actions::apps::{MAX_PNG_ICON_BYTES, MAX_SVG_ICON_BYTES, hicolor_png_sizes};
 use crowbar_fs::{open_regular_beneath_nofollow, open_regular_nonblock};
-use crowbar_protocol::launcher::ICON_EDGE;
 use std::collections::HashMap;
 use std::fs::File;
 use std::hash::{Hash, Hasher};
@@ -19,21 +17,9 @@ pub(super) const DRAW_BUDGET: Duration = Duration::from_millis(300);
 /// How many icons may still be drawing after the replies that asked for them
 /// stopped waiting. Past it, no more are started until one ends.
 const MAX_LATE: usize = 4;
-/// The longest `Icon=` value looked up.
-const MAX_ICON_NAME: usize = 1024;
 /// How many icon files, and how many names in no icon folder, are
 /// remembered before the memory of them is cleared.
 const MAX_REMEMBERED: usize = 1024;
-
-/// The hicolor theme's PNG sizes, in the order they are looked for: the
-/// drawn size and up, then larger, then smaller.
-fn png_sizes() -> impl Iterator<Item = u32> {
-    let sizes = HICOLOR_PNG_SIZES.iter().copied();
-    sizes
-        .clone()
-        .filter(|size| *size >= ICON_EDGE)
-        .chain(sizes.rev().filter(|size| *size < ICON_EDGE))
-}
 
 /// Icons still drawing, on threads of their own, after the replies that
 /// asked for them stopped waiting.
@@ -166,75 +152,19 @@ fn remember<K: Eq + Hash, V>(memory: &Mutex<Option<HashMap<K, V>>>, key: K, valu
     }
 }
 
-/// Where an icon named by `Icon=` may be, in the order it is looked for, as
-/// `(folder, path beneath it, whether only root may change the folder)`. A
-/// full path is the one file it names, if it is in the person's home or one
-/// of the system's icon folders. A name is looked for in the person's
-/// icon folder, then the system's, in the hicolor theme, then as a file of
-/// its own, then among the system's unthemed icons.
-pub(super) fn icon_candidates(places: &Places, value: &str) -> Vec<(PathBuf, PathBuf, bool)> {
-    let image = |name: &str| {
-        Path::new(name)
-            .extension()
-            .and_then(|e| e.to_str())
-            .is_some_and(|e| e.eq_ignore_ascii_case("png") || e.eq_ignore_ascii_case("svg"))
-    };
-    if value.len() > MAX_ICON_NAME || value.contains('\0') {
-        return Vec::new();
-    }
-    if let Some(relative) = value.strip_prefix('/') {
-        // Not from anywhere a full path might lead, as a mount that hangs.
-        if !image(value) || !places.may_hold_icons(Path::new(value)) {
-            return Vec::new();
-        }
-        return vec![("/".into(), relative.into(), false)];
-    }
-    if value.contains('/') || value.is_empty() || value.starts_with('.') {
-        return Vec::new();
-    }
-    let folders = places.icon_folders();
-    let pixmaps = (places.pixmaps.clone(), true);
-    let mut found = Vec::new();
-    if image(value) {
-        for (folder, system) in folders.into_iter().chain([pixmaps]) {
-            found.push((folder, value.into(), system));
-        }
-        return found;
-    }
-    for (folder, system) in &folders {
-        found.push((
-            folder.clone(),
-            format!("hicolor/scalable/apps/{value}.svg").into(),
-            *system,
-        ));
-        for size in png_sizes() {
-            found.push((
-                folder.clone(),
-                format!("hicolor/{size}x{size}/apps/{value}.png").into(),
-                *system,
-            ));
-        }
-    }
-    for (folder, system) in folders.into_iter().chain([pixmaps]) {
-        for extension in ["svg", "png"] {
-            found.push((folder.clone(), format!("{value}.{extension}").into(), system));
-        }
-    }
-    found
-}
-
 /// A version of the icon folders as a whole: it changes whenever a file is
 /// added to or removed from any folder an icon name is looked for in.
 fn folders_version(places: &Places) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     let mut folders: Vec<PathBuf> = Vec::new();
     for (root, _) in places
-        .icon_folders()
+        .icons
+        .themed()
         .into_iter()
-        .chain([(places.pixmaps.clone(), true)])
+        .chain([(places.icons.pixmaps.clone(), true)])
     {
         folders.push(root.join("hicolor/scalable/apps"));
-        folders.extend(png_sizes().map(|size| root.join(format!("hicolor/{size}x{size}/apps"))));
+        folders.extend(hicolor_png_sizes().map(|size| root.join(format!("hicolor/{size}x{size}/apps"))));
         folders.push(root);
     }
     for folder in folders {
@@ -302,7 +232,7 @@ impl<'a> Lookup<'a> {
         }
         self.lookups -= 1;
         let mut found = false;
-        for (folder, relative, system) in icon_candidates(self.places, value) {
+        for (folder, relative, system) in self.places.icons.candidates(value) {
             #[cfg(test)]
             PROBES.with(|probes| probes.set(probes.get() + 1));
             let opened = if system {
@@ -415,7 +345,7 @@ impl<'a> Lookup<'a> {
         let (tx, rx) = mpsc::channel();
         let (read, draw, owners) = (self.places.read, self.places.draw, self.places.owners());
         let budget = self.places.draw_budget;
-        let max = if svg { MAX_SVG_BYTES } else { MAX_PNG_BYTES };
+        let max = if svg { MAX_SVG_ICON_BYTES } else { MAX_PNG_ICON_BYTES };
         let started = std::thread::Builder::new().name("icon".into()).spawn(move || {
             ends.started = true;
             let began = Instant::now();

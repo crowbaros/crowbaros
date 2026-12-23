@@ -11,6 +11,7 @@ name = "crowbar_actions"
 path = "src/lib.rs"
 
 [features]
+icons = ["dep:resvg"]
 test-support = ["zbus/bus-impl"]
 
 [dependencies]
@@ -24,6 +25,7 @@ fulcrum-wire = { path = "../../compositor/wire" }
 image = { workspace = true }
 jiff = { workspace = true }
 libc = { workspace = true }
+resvg = { workspace = true, optional = true }
 rustix = { workspace = true, features = ["event", "fs", "pipe", "process", "time"] }
 serde = { workspace = true }
 serde_json = { workspace = true }

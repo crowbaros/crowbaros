@@ -179,7 +179,7 @@ fn send_launch(socket: &Path, request: &impl serde::Serialize) -> Result<(), Act
 }
 
 impl<'a> Launch<'a> {
-    pub(super) fn at(launcher_socket: &'a Path, windows: &'a dyn windows::WindowsPort) -> Self {
+    pub(crate) fn at(launcher_socket: &'a Path, windows: &'a dyn windows::WindowsPort) -> Self {
         Self {
             launcher_socket,
             windows,
@@ -246,13 +246,23 @@ pub fn start_as(
 ) -> Result<AppStartResult, ActionError> {
     let started_for = start_for(caller, args.start_for)?;
     let (entry, launch_args) = resolve_start(args, personal_dir, system_dirs, locale, cwd)?;
+    start_entry(&entry, &launch_args, caller, started_for, launch)
+}
 
+pub(crate) fn start_entry(
+    entry: &DesktopEntry,
+    launch_args: &[String],
+    caller: &Caller,
+    started_for: StartFor,
+    launch: &Launch<'_>,
+) -> Result<AppStartResult, ActionError> {
+    validate_args_for_desktop_file(&entry.path, launch_args).map_err(ActionError::invalid_input)?;
     notify_start(caller, launch.windows)?;
     match (caller, started_for) {
         (Caller::Thread { id, socket }, StartFor::Agent) => {
-            launch_for_thread(launch, &entry.path, &launch_args, None, id, socket)?;
+            launch_for_thread(launch, &entry.path, launch_args, None, id, socket)?;
         }
-        _ => launch_desktop_at(launch.launcher_socket, &entry.path, &launch_args, None)?,
+        _ => launch_desktop_at(launch.launcher_socket, &entry.path, launch_args, None)?,
     }
     Ok(AppStartResult {
         id: entry.id.clone(),
@@ -262,7 +272,7 @@ pub fn start_as(
     })
 }
 
-pub(super) fn start_for(caller: &Caller, requested: Option<StartFor>) -> Result<StartFor, ActionError> {
+pub(crate) fn start_for(caller: &Caller, requested: Option<StartFor>) -> Result<StartFor, ActionError> {
     let started_for = match (caller, requested) {
         (Caller::Thread { .. }, None) => StartFor::Agent,
         (_, Some(start_for)) => start_for,
@@ -301,6 +311,26 @@ fn resolve_start(
             args.id
         )));
     }
+    let launch_args = launch_args(args, cwd)?;
+
+    let entries = discover_personal_and_system(personal_dir, system_dirs, locale, is_executable);
+    let Some(entry) = entries.iter().find(|e| e.id == args.id) else {
+        let desktop_hint = format!("{}.desktop", args.id);
+        let hint = if !args.id.ends_with(".desktop") && entries.iter().any(|e| e.id == desktop_hint) {
+            format!(" Did you mean '{desktop_hint}'?")
+        } else {
+            String::new()
+        };
+        return Err(ActionError::invalid_input(format!(
+            "Unknown app ID '{}'.{hint} Run 'crowbar apps list' to see available apps.",
+            args.id
+        )));
+    };
+
+    Ok((entry.clone(), launch_args))
+}
+
+pub(crate) fn launch_args(args: &AppsStartArgs, cwd: &Path) -> Result<Vec<String>, ActionError> {
     if !args.files.is_empty() && args.link.is_some() {
         return Err(ActionError::invalid_input("Pass either 'files' or 'link', not both."));
     }
@@ -341,24 +371,7 @@ fn resolve_start(
         }
         launch_args.push(link.clone());
     }
-
-    let entries = discover_personal_and_system(personal_dir, system_dirs, locale, is_executable);
-    let Some(entry) = entries.iter().find(|e| e.id == args.id) else {
-        let desktop_hint = format!("{}.desktop", args.id);
-        let hint = if !args.id.ends_with(".desktop") && entries.iter().any(|e| e.id == desktop_hint) {
-            format!(" Did you mean '{desktop_hint}'?")
-        } else {
-            String::new()
-        };
-        return Err(ActionError::invalid_input(format!(
-            "Unknown app ID '{}'.{hint} Run 'crowbar apps list' to see available apps.",
-            args.id
-        )));
-    };
-
-    validate_args_for_desktop_file(&entry.path, &launch_args).map_err(ActionError::invalid_input)?;
-
-    Ok((entry.clone(), launch_args))
+    Ok(launch_args)
 }
 
 /// Starts a thread's app: `gio launch` for the entry, with the thread's ID and

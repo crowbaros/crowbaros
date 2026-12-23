@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 mod app;
+mod app_icon;
 mod cache;
 mod controller;
 mod focus;
@@ -410,7 +411,7 @@ mod tests {
 
     #[test]
     fn interface_and_technical_data_follow_their_own_font_roles() {
-        let ui_files: [(&str, &str); 9] = [
+        let ui_files: [(&str, &str); 10] = [
             ("app.rs", include_str!("app.rs")),
             ("views/mod.rs", include_str!("views/mod.rs")),
             ("views/header.rs", include_str!("views/header.rs")),
@@ -420,6 +421,7 @@ mod tests {
             ("views/overlays.rs", include_str!("views/overlays.rs")),
             ("views/menu.rs", include_str!("views/menu.rs")),
             ("views/folder_menu.rs", include_str!("views/folder_menu.rs")),
+            ("views/open_with.rs", include_str!("views/open_with.rs")),
         ];
 
         let mut mono_sites = 0usize;
@@ -449,7 +451,7 @@ mod tests {
 
     #[test]
     fn views_and_render_perform_no_disk_io_or_process_spawning() {
-        let view_files: [(&str, &str); 8] = [
+        let view_files: [(&str, &str); 9] = [
             ("views/mod.rs", include_str!("views/mod.rs")),
             ("views/header.rs", include_str!("views/header.rs")),
             ("views/sidebar.rs", include_str!("views/sidebar.rs")),
@@ -458,6 +460,7 @@ mod tests {
             ("views/overlays.rs", include_str!("views/overlays.rs")),
             ("views/menu.rs", include_str!("views/menu.rs")),
             ("views/folder_menu.rs", include_str!("views/folder_menu.rs")),
+            ("views/open_with.rs", include_str!("views/open_with.rs")),
         ];
         let forbidden = [
             "std::fs",

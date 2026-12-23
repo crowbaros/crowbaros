@@ -7,6 +7,7 @@ pub(crate) mod header;
 mod icons;
 pub(crate) mod inspector;
 mod menu;
+pub(crate) mod open_with;
 pub(crate) mod overlays;
 pub(crate) mod panes;
 mod selection;

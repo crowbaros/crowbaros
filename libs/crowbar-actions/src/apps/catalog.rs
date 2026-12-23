@@ -222,6 +222,14 @@ pub fn discover_system_in(
     apps
 }
 
+pub(crate) fn valid_id(id: &str) -> bool {
+    id.ends_with(".desktop")
+        && !id.starts_with('.')
+        && id.trim() == id
+        && !id.contains([';', '/'])
+        && !id.chars().any(char::is_control)
+}
+
 /// The files that can supply an app ID, in the order they are tried: the
 /// person's own, then each system directory's.
 pub(crate) fn entry_texts(

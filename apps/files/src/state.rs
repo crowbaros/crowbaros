@@ -5,6 +5,7 @@
 //! and return a load token for a background worker, and `apply_load` discards stale completions.
 
 use crate::fs_model::{self, Entry, SortField, SortOrder};
+use crowbar_actions::open_with::FileApps;
 use gpui::{Bounds, Pixels, Point};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -184,6 +185,25 @@ pub(crate) enum Overlay {
     FolderMenu(FolderMenu),
     ConfirmDelete(Entry),
     Compress(Vec<PathBuf>),
+    OpenWith(OpenWith),
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct OpenWith {
+    pub(crate) entry: Entry,
+    pub(crate) anchor: MenuAnchor,
+    pub(crate) files: Vec<String>,
+    pub(crate) subject: String,
+    pub(crate) lookup: u64,
+    pub(crate) apps: OpenWithApps,
+    pub(crate) others: bool,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum OpenWithApps {
+    Finding,
+    Found(FileApps),
+    Failed(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

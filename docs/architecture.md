@@ -2721,8 +2721,9 @@ it. Where no check does, a reviewer holds it.
     crate that owns it, and every other crate takes it from there. So is the
     place and the environment of a program from outside, as OpenCode's. What
     CrowbarOS knows of XBPS's tools, `wpctl`, `pw-mon`, `gsettings`, iwd,
-    BlueZ, and reading and trimming media with `ffmpeg` and `ffprobe` is one module of `crowbar-actions` for each: its name and path, its command
-    lines, the names it answers to, and the readers of what it prints. A
+    BlueZ, the type and default app of a file, and reading and trimming media
+    with `ffmpeg` and `ffprobe` is one module of `crowbar-actions` for each:
+    its name and path, its command lines, the names it answers to, and the readers of what it prints. A
     caller runs the program or reaches the bus itself, and takes the rest
     from that module. The names of the Secret Service on the bus are
     `crowbar_ipc::secret_service`, which Base and Lever share. The root
@@ -3184,7 +3185,7 @@ the programs a crate starts is
   apart from who starts it (`started_by`). Entries with `spelled_by` are held
   wherever a string spells them as a whole word: `xbps-query`,
   `xbps-install`, `xbps-remove`, and `/var/db/xbps` (`crowbar-actions` and
-  `base/helpers`); `curl`, `wpctl`, `pw-mon`, `fjord`, `net.connman.iwd`, and `org.bluez`
+  `base/helpers`); `curl`, `wpctl`, `pw-mon`, `fjord`, `mimetype`, `net.connman.iwd`, and `org.bluez`
   (`crowbar-actions`); `ffprobe` (`crowbar-actions`) and `ffmpeg`
   (`crowbar-actions` to read and trim, `base/recorder` to record); `/usr/bin/reboot`, `/usr/bin/poweroff`, and
   `/usr/bin/zzz` (`crowbar-ipc`, through `PowerAct::program`); `/usr/bin/sv`,
@@ -3193,7 +3194,7 @@ the programs a crate starts is
 - **Every program a crate starts has an owner.** Every program a crate starts
   by a string or constant is listed with its starters in `started_by`:
   `xbps-query` (`base/helpers`, `crowbar-actions`, `crowbar-vendor-apps`),
-  `curl` (`crowbar-actions`),
+  `curl`, `mimetype`, and `xdg-mime` (`crowbar-actions`),
   `wpctl` (`crowbar-actions`, `base/launcher`), `pw-mon`
   (`apps/studio-settings`), `pdfinfo`, `pdftoppm`, `pdftocairo`, `pdftotext`, `qpdf`,
   `ffmpeg`, `ffprobe`, `vips`, `vipsheader`, `heif-dec`, `heif-convert`, and `djxl`

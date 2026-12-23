@@ -784,6 +784,23 @@ const COVERED_SURFACES: &[ParityRule] = &[
         only_options: &[],
     },
     ParityRule {
+        surface: "Open With in Files",
+        actions: &["AppsStart"],
+        required_calls: &[(
+            "apps/files/src/launcher.rs",
+            &[
+                "crowbar_actions::open_with::apps_for",
+                "crowbar_actions::open_with::open",
+            ],
+        )],
+        forbidden_writes: &[(
+            Scan::Only(&["apps/files/src"]),
+            &["mimeapps.list", "mimeinfo.cache", "\"applications\""],
+        )],
+        forbidden_files: &[],
+        only_options: &[],
+    },
+    ParityRule {
         surface: "Launcher entries",
         actions: &[],
         required_calls: &[],

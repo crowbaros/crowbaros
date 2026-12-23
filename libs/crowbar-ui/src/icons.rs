@@ -121,6 +121,16 @@ catalog! {
 }
 
 impl Icon {
+    /// The symbol of an app Base has, which it keeps whatever icon its launcher
+    /// entry names: one of CrowbarOS's own ([`Self::native`]), Chromium or foot.
+    pub fn base_app(desktop_id: &str) -> Option<Self> {
+        match desktop_id {
+            "chromium.desktop" => Some(Self::Browser),
+            "foot.desktop" | "footclient.desktop" | "foot-server.desktop" => Some(Self::Terminal),
+            id => Self::native(id),
+        }
+    }
+
     pub fn native(desktop_id: &str) -> Option<Self> {
         Some(match desktop_id {
             "com.crowbaros.StudioSettings.desktop" | "com.crowbaros.LeverSettings.desktop" => Self::Settings,
