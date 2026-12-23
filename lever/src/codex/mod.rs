@@ -112,6 +112,7 @@ struct Codex {
 struct Protocol {
     background_compaction: Option<bool>,
     review: Option<review::Review>,
+    bridge_start: review::BridgeStart,
     checked_prompt: Option<(String, PromptCheck)>,
     launch: Option<LaunchSession>,
     initialized: bool,
@@ -392,6 +393,7 @@ impl Protocol {
     }
 
     fn prune_open_pending(&mut self) {
+        self.bridge_start = review::BridgeStart::default();
         self.pending.retain(|_, task| {
             !matches!(
                 task,
@@ -405,6 +407,7 @@ impl Protocol {
     }
 
     fn prune_session_pending(&mut self) {
+        self.bridge_start = review::BridgeStart::default();
         self.pending.retain(|_, task| {
             !matches!(
                 task,
@@ -441,6 +444,7 @@ impl Protocol {
         self.loading = None;
         self.fork = None;
         self.fork_candidate = None;
+        self.bridge_start = review::BridgeStart::default();
         self.clear_discard();
         let event = match self.work.take() {
             Some(Work::Probe(cwd)) => Event::ModelsProbed {
@@ -578,6 +582,11 @@ impl Harness for Codex {
             self.push_exited();
         } else if self.protocol.discard_timed_out() {
             self.finish_fork_discard(DiscardEnd::TimedOut);
+        } else if self.protocol.bridge_start.timed_out()
+            && let Some(review) = &self.protocol.review
+        {
+            let failure = review.tools_failure();
+            self.protocol.fail(failure);
         }
         if !matches!(self.protocol.events.last(), Some(Event::Exited)) && self.protocol.background_archive_timed_out() {
             self.finish_fork_discard(DiscardEnd::Exited);
@@ -624,11 +633,13 @@ impl Harness for Codex {
         !self.protocol.events.is_empty()
             || self.protocol.discard_timed_out()
             || self.protocol.background_archive_timed_out()
+            || self.protocol.bridge_start.timed_out()
     }
     fn next_timeout(&self) -> Option<Duration> {
         [
             self.protocol.discard_timeout(),
             self.protocol.background_archive_timeout(),
+            self.protocol.bridge_start.timeout(),
         ]
         .into_iter()
         .flatten()

@@ -2,6 +2,10 @@ use super::{Model, Value, json};
 use crate::harness::{ReviewSession, review_failure};
 use crate::mcp::{self, McpServerSpec};
 use std::collections::BTreeSet;
+use std::time::{Duration, Instant};
+
+/// Longer than Codex gives a tool server to start.
+pub(super) const BRIDGE_START_TIMEOUT: Duration = Duration::from_secs(60);
 
 const DISABLED: &[&str] = &[
     "multi_agent",
@@ -29,6 +33,66 @@ pub(super) fn restrict(args: &mut Vec<String>) {
     ]);
     for flag in DISABLED {
         args.extend(["-c".into(), format!("features.{flag}=false")]);
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Tools {
+    Verified,
+    /// The bridge's connection in this session is not up yet.
+    Starting,
+}
+
+/// What Codex has said about the bridge of the session being opened.
+#[derive(Default)]
+pub(super) struct BridgeStart {
+    settled: BTreeSet<String>,
+    asked_again: u8,
+    opened: Option<(Box<Value>, Instant)>,
+}
+
+impl BridgeStart {
+    /// Holds an opened session until its bridge settles. When it already
+    /// has, gives the session back to ask about its tools again, three
+    /// times at most.
+    pub(super) fn hold(&mut self, opened: Box<Value>, failure: &str) -> Result<Option<Box<Value>>, String> {
+        if !opened["thread"]["id"]
+            .as_str()
+            .is_some_and(|id| self.settled.contains(id))
+        {
+            self.opened = Some((opened, Instant::now() + BRIDGE_START_TIMEOUT));
+            return Ok(None);
+        }
+        if self.asked_again == 3 {
+            return Err(failure.into());
+        }
+        self.asked_again += 1;
+        Ok(Some(opened))
+    }
+
+    /// Notes that `thread`'s bridge has settled, and gives back its session
+    /// if that is the one held.
+    pub(super) fn settle(&mut self, thread: &str) -> Option<Box<Value>> {
+        self.settled.insert(thread.into());
+        self.opened
+            .take_if(|(opened, _)| opened["thread"]["id"] == thread)
+            .map(|(opened, _)| opened)
+    }
+
+    pub(super) fn timeout(&self) -> Option<Duration> {
+        let (_, deadline) = self.opened.as_ref()?;
+        Some(deadline.saturating_duration_since(Instant::now()))
+    }
+
+    pub(super) fn timed_out(&self) -> bool {
+        self.timeout().is_some_and(|left| left.is_zero())
+    }
+
+    #[cfg(test)]
+    pub(super) fn expire(&mut self) {
+        if let Some((_, deadline)) = &mut self.opened {
+            *deadline = Instant::now();
+        }
     }
 }
 
@@ -180,23 +244,32 @@ impl Review {
         Ok(())
     }
 
-    pub(super) fn check_tools(&self, result: &Value) -> Result<(), String> {
-        let error = if self.desktop {
+    pub(super) fn tools_failure(&self) -> &'static str {
+        if self.desktop {
             review_failure::DESKTOP
         } else if self.session.collaborate {
             review_failure::DISCUSSION
         } else {
             review_failure::SERVERS
-        };
+        }
+    }
+
+    pub(super) fn check_tools(&self, result: &Value) -> Result<Tools, String> {
+        let error = self.tools_failure();
         let rows = result["data"].as_array().ok_or(error)?;
         let mut expected = self.servers.clone();
         if self.bridged() {
             expected.insert(mcp::MCP_SERVER_NAME.into());
         }
+        let mut tools = Tools::Verified;
         if !result.get("nextCursor").is_some_and(Value::is_null)
             || rows.iter().any(|row| {
                 let permitted = if self.bridged() && row["name"] == mcp::MCP_SERVER_NAME {
-                    row["runtimeStatus"] == "connected" && self.verified_tools(&row["tools"])
+                    if row["runtimeStatus"] == "starting" {
+                        tools = Tools::Starting;
+                    }
+                    tools == Tools::Starting
+                        || row["runtimeStatus"] == "connected" && self.verified_tools(&row["tools"])
                 } else {
                     row["runtimeStatus"] == "disabled" && row["tools"] == json!({})
                 };
@@ -209,7 +282,7 @@ impl Review {
         {
             return Err(error.into());
         }
-        Ok(())
+        Ok(tools)
     }
 
     pub(super) fn matches(&self, model: Option<&str>, effort: Option<&str>) -> bool {
@@ -272,6 +345,23 @@ mod tests {
     }
 
     #[test]
+    fn an_opened_session_waits_for_its_bridge_and_asks_again_a_few_times() {
+        let opened = || Box::new(json!({"thread":{"id":"one"}}));
+        let mut start = BridgeStart::default();
+        assert_eq!(start.settle("one"), None);
+        for _ in 0..3 {
+            assert_eq!(start.hold(opened(), "late"), Ok(Some(opened())));
+        }
+        assert_eq!(start.hold(opened(), "late"), Err("late".into()));
+        let mut start = BridgeStart::default();
+        assert_eq!(start.settle("two"), None);
+        assert_eq!(start.hold(opened(), "late"), Ok(None));
+        assert_eq!(start.settle("two"), None);
+        assert_eq!(start.settle("one"), Some(opened()));
+        assert_eq!(start.settle("one"), None);
+    }
+
+    #[test]
     fn each_kind_of_child_accepts_only_its_own_tools() {
         let named = |names: Vec<String>| -> Value {
             names
@@ -304,7 +394,7 @@ mod tests {
                 let status = json!({"nextCursor":null,"data":[{"name":mcp::MCP_SERVER_NAME,
                     "runtimeStatus":"connected","tools":tools,"resources":[],"resourceTemplates":[]}]});
                 assert_eq!(
-                    child.check_tools(&status).is_ok(),
+                    child.check_tools(&status) == Ok(Tools::Verified),
                     kind != 0 && kind == set,
                     "{kind} {set}"
                 );
@@ -350,7 +440,7 @@ mod tests {
         let mut status = json!({"nextCursor":null,"data":[{
             "name":"example","runtimeStatus":"disabled","tools":{},"resources":[],"resourceTemplates":[]
         }]});
-        assert!(review.check_tools(&status).is_ok());
+        assert_eq!(review.check_tools(&status), Ok(Tools::Verified));
         assert!(desktop.check_tools(&status).is_err());
         let mut tools = json!({});
         for tool in mcp::desktop::definitions(json!({"name":mcp::desktop::start_tool()})) {
@@ -362,13 +452,15 @@ mod tests {
             .unwrap()
             .push(json!({"name":mcp::MCP_SERVER_NAME,"runtimeStatus":"connected",
             "tools":tools,"resources":[],"resourceTemplates":[]}));
-        assert!(desktop.check_tools(&status).is_ok());
+        assert_eq!(desktop.check_tools(&status), Ok(Tools::Verified));
         assert!(review.check_tools(&status).is_err());
         for (path, bad) in [
             ("/nextCursor", json!("next")),
             ("/data/0/runtimeStatus", json!("connected")),
             ("/data/1/runtimeStatus", json!("disabled")),
-            ("/data/1/runtimeStatus", json!("starting")),
+            ("/data/1/runtimeStatus", json!("failed")),
+            ("/data/1/runtimeStatus", json!("cancelled")),
+            ("/data/1/runtimeStatus", json!("ready")),
             ("/data/1/resources", json!([{}])),
             ("/data/1/resourceTemplates", json!([{}])),
             ("/data/1/tools", json!({})),
@@ -377,6 +469,14 @@ mod tests {
             let mut changed = status.clone();
             *changed.pointer_mut(path).unwrap() = bad;
             assert!(desktop.check_tools(&changed).is_err(), "{path}");
+        }
+        for tools in [json!({}), status["data"][1]["tools"].clone()] {
+            let mut starting = status.clone();
+            starting["data"][1]["runtimeStatus"] = json!("starting");
+            starting["data"][1]["tools"] = tools;
+            assert_eq!(desktop.check_tools(&starting), Ok(Tools::Starting));
+            starting["data"][0]["runtimeStatus"] = json!("connected");
+            assert!(desktop.check_tools(&starting).is_err());
         }
         config["mcp_servers"][mcp::MCP_SERVER_NAME] = json!({"enabled":true});
         assert!(desktop.configure(&config).is_err());

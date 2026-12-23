@@ -249,6 +249,36 @@ fn ask_to_start(peer: &mut UnixStream, child: &str) -> Value {
 }
 
 #[test]
+fn a_task_waits_for_its_bridge_to_start_and_fails_if_the_bridge_does() {
+    for order in ["before", "after", "failed"] {
+        let dir = TempDir::new();
+        let calls = json!([{"name":"desktop_context","arguments":{}}]);
+        let (_fulcrum, lever, mut peer, parent) = start_desktop(&dir.0, calls, false);
+        let mut watcher = handshake(&lever.person);
+        resume(&mut watcher, &parent);
+        fs::write(dir.0.join("slow-bridge"), order).unwrap();
+        let receipt = call(&mut peer, assignment(&parent));
+        let child = receipt["child"].as_str().unwrap();
+        if order != "before" {
+            wait_until("the bridge to be starting", || dir.0.join("bridge-starting").exists());
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            let record = resume(&mut peer, child);
+            assert_eq!(record["turns"][0]["state"], "working", "{order} {record}");
+            assert!(!dir.0.join("reviews").exists());
+            fs::write(dir.0.join("start-bridge"), "").unwrap();
+        }
+        let task = review_ended(&mut watcher, &receipt);
+        if order == "failed" {
+            assert_eq!(task["state"], "failed", "{task}");
+            assert!(task["error"].as_str().unwrap().contains("desktop tools"), "{task}");
+            assert!(!dir.0.join("reviews").exists());
+        } else {
+            assert_eq!(task["state"], "done", "{order} {task}");
+        }
+    }
+}
+
+#[test]
 fn the_childs_app_wait_pointer_and_keyboard_stay_on_its_socket_and_yield_to_the_person() {
     let dir = TempDir::new();
     let (fulcrum, lever, mut peer, parent) = start_desktop(
