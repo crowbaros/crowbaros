@@ -62,11 +62,10 @@ enabled = false
 
 [model_providers.scripted]
 name = "Scripted"
-base_url = "http://127.0.0.1:{}/v1"
+base_url = "http://127.0.0.1:{port}/v1"
 wire_api = "responses"
 requires_openai_auth = false
-"#,
-            port
+"#
         ),
     )
     .unwrap();

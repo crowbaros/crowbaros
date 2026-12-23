@@ -1226,7 +1226,7 @@ pub(super) fn holds_messages(turn: &mut Turn) {
         documents: Vec::new(),
         delegate: None,
     }];
-    let mut result = subagents_thread().turns.remove(0).tasks.remove(0);
+    let mut result = timeline_thread().turns.remove(0).tasks.remove(0);
     result.return_pending = true;
     turn.tasks = vec![result];
 }
