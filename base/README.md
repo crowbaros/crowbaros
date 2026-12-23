@@ -1284,8 +1284,11 @@ base/crowbar_dev.py list                   # list programs, projects, and syncab
   copies (`prev/`) under `/var/lib/crowbar-dev`. Restarted runit services are
   monitored for crash loops and automatically rolled back to `prev/` on
   failure. Disruptive or system-wide syncs (`compositor`, `launcher`,
-  `helpers`, `services`, `system`, `packages`) automatically take a Btrfs
-  system snapshot first via `crowbar-root-helper` (`--no-snapshot` skips it).
+  `helpers`, `services`, `system`, `packages`) and `setup` take a Btrfs
+  system snapshot before they change the system, and stop when they cannot.
+  Through `crowbar-root-helper` the snapshot and the sync are one Ask. As root
+  or through `sudo`, `crowbar-snapshots` asks for a `yes` at the terminal, so
+  over SSH connect with `ssh -t`. Only `--no-snapshot` goes on without one.
 
 ## Not yet
 
