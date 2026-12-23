@@ -1171,7 +1171,9 @@ exercise the choices and verify which prompts reach the harness.
   shows it too when a user name comes before the host. Click an `http://` or
   `https://` link to open it in your default browser, or use Tab or Shift+Tab
   and press Enter. The draft, the thread's place and the clipboard stay as
-  they were, and dragging across a link selects its words. Right-click the
+  they were. A link is followed only when you press and release it in place:
+  dragging across it selects its words, and scrolling, another button or a
+  link that changes under the pointer calls the click off. Right-click the
   link, or press Shift+F10 or Menu while it has the keyboard, for **Open
   link** and **Copy link**. **Copied** shows beside the link for a moment.
   If the browser cannot be opened, a notice above the message box says so

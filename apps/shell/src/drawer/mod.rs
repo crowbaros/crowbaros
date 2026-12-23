@@ -2106,16 +2106,14 @@ impl AgentSurface {
                 start.offset..start.offset,
             ),
         };
-        self.quotes.pending_link =
-            (start.click_count == 1)
-                .then_some(start.clicked_link)
-                .flatten()
-                .map(|(id, link)| selection::PressedLink {
-                    id,
-                    link,
-                    at: start.position,
-                    writing,
-                });
+        self.quotes.pending_link = (start.click_count == 1)
+            .then_some(start.clicked_link)
+            .flatten()
+            .map(|(_, link)| selection::PressedLink {
+                link,
+                at: start.position,
+                writing,
+            });
         let mut sel = selection::ThreadSelection {
             scope: start.scope,
             anchor,
@@ -2147,9 +2145,10 @@ impl AgentSurface {
             return;
         }
         if pressed != Some(MouseButton::Left) {
-            self.end_text_selection(position, window, cx);
+            self.end_text_selection(None, window, cx);
             return;
         }
+        self.quotes.pending_link.take_if(|pressed| !pressed.holds(position));
         let Some(sel) = self.quotes.selection.as_mut() else {
             self.quotes.selecting = false;
             return;
@@ -2243,6 +2242,10 @@ impl AgentSurface {
         }
     }
 
+    fn cancel_link_press(&mut self) {
+        self.quotes.pending_link = None;
+    }
+
     fn follow_link(&mut self, id: String, link: selection::Link, window: &mut Window, cx: &mut Context<Self>) {
         match link {
             selection::Link::Thread { id, point, .. } => self.open_thread_link(id, point, window, cx),
@@ -2275,7 +2278,7 @@ impl AgentSurface {
 
     pub(crate) fn end_text_selection(
         &mut self,
-        release_pos: Point<Pixels>,
+        left_release: Option<Point<Pixels>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -2283,23 +2286,25 @@ impl AgentSurface {
             return;
         }
         self.quotes.selecting = false;
+        let pressed = self.quotes.pending_link.take();
         let is_empty = self
             .quotes
             .selection
             .as_ref()
             .is_none_or(selection::ThreadSelection::is_empty);
         if is_empty {
-            if let Some(pressed) = self.quotes.pending_link.take()
-                && (release_pos - pressed.at).magnitude() <= 4.
+            let released =
+                left_release.and_then(|at| self.quotes.last_frame.borrow().link_at(at, window).zip(Some(at)));
+            if let Some((pressed, ((id, link), at))) = pressed.zip(released)
+                && pressed.holds(at)
+                && link.same_destination(&pressed.link)
             {
-                if pressed.writing && !matches!(pressed.link, selection::Link::Thread { .. }) {
+                if pressed.writing && !matches!(link, selection::Link::Thread { .. }) {
                     window.focus(&self.input.focus_handle(cx), cx);
                 }
-                self.follow_link(pressed.id, pressed.link, window, cx);
+                self.follow_link(id, link, window, cx);
             }
             self.quotes.selection = None;
-        } else {
-            self.quotes.pending_link = None;
         }
         self.quotes.drag_origin = None;
         cx.notify();

@@ -289,6 +289,178 @@ fn selecting_a_web_link_by_drag_or_more_clicks_opens_nothing_more(cx: &mut TestA
 }
 
 #[gpui::test]
+fn only_a_left_release_in_place_on_the_link_still_shown_there_follows_it(cx: &mut TestAppContext) {
+    type Step = fn(&Entity<AgentSurface>, &mut VisualTestContext, gpui::Point<gpui::Pixels>);
+    fn up(win: &mut VisualTestContext, at: gpui::Point<gpui::Pixels>, button: MouseButton) {
+        win.simulate_mouse_up(at, button, Modifiers::default());
+    }
+    fn drag(win: &mut VisualTestContext, at: gpui::Point<gpui::Pixels>) {
+        win.simulate_mouse_move(at, MouseButton::Left, Modifiers::default());
+    }
+    fn answer(view: &Entity<AgentSurface>, win: &mut VisualTestContext, answer: &str) {
+        deliver(
+            view,
+            win,
+            json!({"reply":"resumed","thread":"parent","turns":[
+                {"turn":1,"message":"How is the work going?","state":"done","answer":answer}
+            ]}),
+        );
+    }
+    fn wheel(win: &mut VisualTestContext, at: gpui::Point<gpui::Pixels>, by: f32) {
+        win.simulate_event(gpui::ScrollEvent {
+            position: at,
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(by))),
+            ..Default::default()
+        });
+        win.run_until_parked();
+    }
+    let ways: [(&str, bool, Step); 17] = [
+        ("a release in place", true, |_, win, at| up(win, at, MouseButton::Left)),
+        ("a small slip", true, |_, win, at| {
+            let near = at + gpui::point(px(0.), px(3.));
+            drag(win, near);
+            up(win, near, MouseButton::Left);
+        }),
+        ("a redraw with the same link", true, |view, win, at| {
+            answer(
+                view,
+                win,
+                &format!("[Renamed]({ADDRESS})\n\n[Other](crowbar-thread://t-abc)\n\nMore"),
+            );
+            up(win, at, MouseButton::Left);
+        }),
+        ("a lost release", false, |_, win, at| {
+            win.simulate_mouse_move(at + gpui::point(px(1.), px(0.)), None, Modifiers::default());
+        }),
+        ("a lost release, then a late one", false, |_, win, at| {
+            win.simulate_mouse_move(at, None, Modifiers::default());
+            up(win, at, MouseButton::Left);
+        }),
+        ("a drag that comes back", false, |_, win, at| {
+            drag(win, at + gpui::point(px(0.), px(60.)));
+            drag(win, at);
+            up(win, at, MouseButton::Left);
+        }),
+        ("a right click", false, |_, win, at| {
+            win.simulate_mouse_down(at, MouseButton::Right, Modifiers::default());
+            up(win, at, MouseButton::Right);
+            up(win, at, MouseButton::Left);
+        }),
+        ("a middle release", false, |_, win, at| {
+            up(win, at, MouseButton::Middle);
+            up(win, at, MouseButton::Left);
+        }),
+        ("a middle press", false, |_, win, at| {
+            win.simulate_mouse_down(at, MouseButton::Middle, Modifiers::default());
+            up(win, at, MouseButton::Left);
+        }),
+        ("a wheel there and back", false, |_, win, at| {
+            wheel(win, at, -30.);
+            wheel(win, at, 30.);
+            up(win, at, MouseButton::Left);
+        }),
+        ("the link gone", false, |view, win, at| {
+            answer(view, win, "Nothing to follow here");
+            up(win, at, MouseButton::Left);
+        }),
+        ("another destination", false, |view, win, at| {
+            answer(
+                view,
+                win,
+                "[Guide](https://other.example/a)\n\n[Other](crowbar-thread://t-404)",
+            );
+            up(win, at, MouseButton::Left);
+        }),
+        ("another kind of link", false, |view, win, at| {
+            answer(view, win, "[Guide](file:///a)\n\n[Other](https://other.example/a)");
+            up(win, at, MouseButton::Left);
+        }),
+        ("the link moved", false, |view, win, at| {
+            answer(
+                view,
+                win,
+                &format!("New\n\nwords\n\nfirst\n\n[Guide]({ADDRESS})\n\n[Other](crowbar-thread://t-abc)"),
+            );
+            up(win, at, MouseButton::Left);
+        }),
+        ("a menu from the keyboard", false, |_, win, at| {
+            win.simulate_keystrokes("shift-f10");
+            up(win, at, MouseButton::Left);
+        }),
+        ("another thread with the same link there", false, |view, win, at| {
+            deliver(
+                view,
+                win,
+                json!({"event":"threads","threads":[
+                    {"thread":"parent","title":"Research"},
+                    {"thread":"t-abc","title":"Check the tables","working":true},
+                    {"thread":"next","title":"Next"}
+                ]}),
+            );
+            view.update_in(win, |v, w, cx| v.action(ThreadAction::Open("next".into()), w, cx));
+            deliver(
+                view,
+                win,
+                json!({"reply":"resumed","thread":"next","turns":[
+                    {"turn":1,"message":"How is the work going?","state":"done",
+                     "answer":format!("[Guide]({ADDRESS})\n\n[Other](crowbar-thread://t-abc)")}
+                ]}),
+            );
+            up(win, at, MouseButton::Left);
+        }),
+        ("an archived thread's panel", false, |view, win, at| {
+            view.update_in(win, |v, w, cx| {
+                v.action(ThreadAction::ArchivedThread("t-123".into()), w, cx);
+            });
+            win.run_until_parked();
+            up(win, at, MouseButton::Left);
+        }),
+    ];
+    let mut wrong = Vec::new();
+    for (link, thread) in [("link:md-1:0:0", false), ("thread-link:t-abc", true)] {
+        for (way, follows, step) in &ways {
+            let filler = "A longer paragraph.\n\n".repeat(40);
+            let (view, win) = drawer(
+                cx,
+                &format!("[Guide]({ADDRESS})\n\n[Other](crowbar-thread://t-abc)\n\n{filler}"),
+            );
+            let browser = Browser::new(&view, win);
+            view.read_with(win, |v, _| {
+                v.scroll.active.handle.set_offset(gpui::point(px(0.), px(0.)));
+            });
+            win.update(|w, _| w.refresh());
+            win.run_until_parked();
+            let at = control_bounds(&view, win, link).unwrap().center();
+            win.simulate_mouse_down(at, MouseButton::Left, Modifiers::default());
+            step(&view, win, at);
+            win.run_until_parked();
+            let opened = browser.opened().len();
+            let changed = view.read_with(win, |v, cx| v.model.read(cx).agent.state().thread() == Some("t-abc"));
+            if (opened, changed) != (usize::from(*follows && !thread), *follows && thread) {
+                wrong.push(format!("{link} after {way}: opened {opened}, changed thread {changed}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[gpui::test]
+fn a_press_held_while_the_drawer_hides_opens_nothing(cx: &mut TestAppContext) {
+    let (view, win) = drawer(cx, &format!("[Guide]({ADDRESS})"));
+    let browser = Browser::new(&view, win);
+    let at = control_bounds(&view, win, "link:md-1:0:0").unwrap().center();
+    win.simulate_mouse_down(at, MouseButton::Left, Modifiers::default());
+    let model = view.read_with(win, |v, _| v.model.clone());
+    let hidden = view.downgrade();
+    drop(view);
+    win.update(|w, cx| crate::drawer::window::keep_layer(&model, "Virtual-1".into(), w, cx));
+    win.simulate_mouse_up(at, MouseButton::Left, Modifiers::default());
+    win.run_until_parked();
+    assert!(hidden.upgrade().is_none());
+    assert!(browser.opened().is_empty());
+}
+
+#[gpui::test]
 fn the_link_menu_copies_and_opens_from_the_pointer_and_the_keyboard(cx: &mut TestAppContext) {
     let answer = format!("[Guide]({ADDRESS}) and [Guide]({ADDRESS})");
     let (view, win) = drawer(cx, &answer);

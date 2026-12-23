@@ -1364,6 +1364,7 @@ impl Render for AgentSurface {
             }))
             .capture_any_mouse_down(cx.listener(|this, _, w, cx| this.cancel_request_open(w, cx)))
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, w, cx| {
+                this.cancel_link_press();
                 if !event.is_held {
                     this.cancel_request_open(w, cx);
                 }
@@ -1999,6 +2000,7 @@ impl Render for AgentSurface {
                     window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
                         if phase == DispatchPhase::Capture && event.delta.pixel_delta(px(1.)) != Default::default() {
                             let _ = scrolled.update(cx, |this, cx| {
+                                this.cancel_link_press();
                                 this.cancel_request_open(window, cx);
                                 this.save_position(window, cx);
                             });
@@ -2028,7 +2030,8 @@ impl Render for AgentSurface {
                                     }
                                     this.end_resize(cx);
                                 } else if this.is_selecting() {
-                                    this.end_text_selection(event.position, window, cx);
+                                    let released = (event.button == MouseButton::Left).then_some(event.position);
+                                    this.end_text_selection(released, window, cx);
                                 }
                             });
                         }

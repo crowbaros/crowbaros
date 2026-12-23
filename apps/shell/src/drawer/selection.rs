@@ -59,11 +59,32 @@ pub(crate) enum Link {
     },
 }
 
+impl Link {
+    pub(super) fn same_destination(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Copy { url, .. }, Self::Copy { url: other, .. })
+            | (Self::Web { url, .. }, Self::Web { url: other, .. }) => url == other,
+            (
+                Self::Thread { id, point, .. },
+                Self::Thread {
+                    id: other, point: at, ..
+                },
+            ) => id == other && point == at,
+            _ => false,
+        }
+    }
+}
+
 pub(crate) struct PressedLink {
-    pub(super) id: String,
     pub(super) link: Link,
     pub(super) at: Point<Pixels>,
     pub(super) writing: bool,
+}
+
+impl PressedLink {
+    pub(super) fn holds(&self, position: Point<Pixels>) -> bool {
+        (position - self.at).magnitude() <= 4.
+    }
 }
 
 #[derive(Clone, Copy, Eq, PartialEq, Debug)]
@@ -384,6 +405,8 @@ pub(crate) struct SegmentMeta {
     pub(crate) join_markdown: Cow<'static, str>,
     pub(crate) layout: TextLayout,
     pub(crate) bounds: Bounds<Pixels>,
+    links: Vec<(Range<usize>, Link)>,
+    hitbox: Hitbox,
 }
 
 /// What a quote of a selection takes: its words and Markdown, and where in
@@ -443,6 +466,19 @@ impl SelectionFrame {
                     .filter(|area| anchor.is_some_and(|rect| rect.left() >= area.left()))
             })
             .or(self.thread_area)
+    }
+
+    pub(super) fn link_at(&self, position: Point<Pixels>, window: &Window) -> Option<(String, Link)> {
+        let part = self
+            .segments
+            .iter()
+            .find(|part| part.hitbox.is_hovered_at(position, window))?;
+        let at = part.layout.index_for_position(position).ok()?;
+        let index = part.links.iter().position(|(range, _)| range.contains(&at))?;
+        Some((
+            link_id(&part.scope, part.segment_ix, index),
+            part.links[index].1.clone(),
+        ))
     }
 
     pub(crate) fn scope_segments(&self, scope: &str) -> Vec<&SegmentMeta> {
@@ -1131,6 +1167,8 @@ impl Element for SelectableText {
             join_markdown: self.join_markdown.clone(),
             layout: self.text.layout().clone(),
             bounds,
+            links: self.links.clone(),
+            hitbox: hitbox.clone(),
         });
         (hitbox, self.link_controls(window, cx))
     }
@@ -1180,25 +1218,27 @@ impl Element for SelectableText {
         let scope = self.scope.clone();
         let segment_ix = self.segment_ix;
         let display_text = self.display_text.clone();
-        let links = self.links.clone();
         let surface = self.surface.clone();
         window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
             if phase != DispatchPhase::Bubble || !hitbox.is_hovered(window) {
                 return;
             }
-            let clicked_link = layout
-                .index_for_position(event.position)
-                .ok()
-                .and_then(|ix| links.iter().enumerate().find(|(_, (range, _))| range.contains(&ix)))
-                .map(|(index, (_, link))| (link_id(&scope, segment_ix, index), link.clone()));
+            let clicked_link = surface.upgrade().and_then(|view| {
+                let shown = &view.read(cx).quotes.last_frame;
+                shown.borrow().link_at(event.position, window)
+            });
             if event.button == MouseButton::Right
                 && let Some((id, Link::Web { url, .. } | Link::Copy { url, .. })) = clicked_link
             {
-                let _ = surface.update(cx, |this, cx| this.open_link_menu(id, url, event.position, window, cx));
+                let _ = surface.update(cx, |this, cx| {
+                    this.cancel_link_press();
+                    this.open_link_menu(id, url, event.position, window, cx);
+                });
                 cx.stop_propagation();
                 return;
             }
             if event.button != MouseButton::Left {
+                let _ = surface.update(cx, |this, _| this.cancel_link_press());
                 return;
             }
             let raw = match layout.index_for_position(event.position) {

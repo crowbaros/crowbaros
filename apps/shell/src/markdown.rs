@@ -243,17 +243,27 @@ fn destination_end(source: &str) -> Option<usize> {
     None
 }
 
+fn without_angle_brackets(destination: &str) -> &str {
+    destination
+        .strip_prefix('<')
+        .and_then(|rest| rest.strip_suffix('>'))
+        .filter(|inner| !inner.contains(['<', '>']) && LinkTarget::parse(inner) == LinkTarget::Other)
+        .unwrap_or(destination)
+}
+
 fn bare_address(source: &str) -> &str {
-    let open = source.matches('(').count();
-    let mut closed = source.matches(')').count();
+    let count = |mark: char| source.matches(mark).count();
+    let mut extra_round = count(')').saturating_sub(count('('));
+    let mut extra_square = count(']').saturating_sub(count('['));
     let mut address = source;
     while let Some(last) = address.chars().next_back() {
         match last {
-            ')' if closed > open => closed -= 1,
-            '.' | ',' | ';' | ':' | '!' | '?' | '\'' | '"' => {}
+            ')' if extra_round > 0 => extra_round -= 1,
+            ']' if extra_square > 0 => extra_square -= 1,
+            '.' | ',' | ';' | ':' | '!' | '?' | '\'' | '"' | '\u{2019}' | '\u{201d}' => {}
             _ => break,
         }
-        address = &address[..address.len() - 1];
+        address = &address[..address.len() - last.len_utf8()];
     }
     address
 }
@@ -339,7 +349,11 @@ fn inline(source: &str, look: &Look, out: &mut Line) {
                     let end = destination_end(&rest[mid + 2..])?;
                     let destination = &rest[mid + 2..mid + 2 + end];
                     let thread = LinkTarget::parse(destination) != LinkTarget::Other;
-                    let target = if thread { destination } else { destination.trim() };
+                    let target = if thread {
+                        destination
+                    } else {
+                        without_angle_brackets(destination.trim())
+                    };
                     (!label.is_empty()
                         && (!thread || (before != Some('!') && !label.trim().is_empty()))
                         && !target.is_empty()
@@ -953,6 +967,27 @@ mod tests {
             assert_eq!(read.text, source);
             let links = read.spans.iter().filter_map(|span| span.look.link.as_deref());
             assert_eq!(links.collect::<Vec<_>>(), ["https://example.org/a_(b)"]);
+        }
+    }
+
+    #[test]
+    fn an_address_leaves_the_brackets_and_quotes_around_it() {
+        for (source, address) in [
+            ("[https://example.org/a]", "https://example.org/a"),
+            ("([https://example.org/a].)", "https://example.org/a"),
+            ("https://example.org/a[1]", "https://example.org/a[1]"),
+            ("[https://example.org/a[(1)]]", "https://example.org/a[(1)]"),
+            ("http://[::1]", "http://[::1]"),
+            ("\u{201c}https://example.org/a\u{201d}", "https://example.org/a"),
+            ("\u{2018}https://example.org/a.\u{2019}", "https://example.org/a"),
+            ("[Guide](<https://example.org/a>)", "https://example.org/a"),
+            ("[Guide]( <https://example.org/a_(b)> )", "https://example.org/a_(b)"),
+            ("[Guide](<<https://example.org/a>>)", "<<https://example.org/a>>"),
+            ("[Guide](<crowbar-thread://t-abc>)", "<crowbar-thread://t-abc>"),
+        ] {
+            let read = line(source);
+            let links = read.spans.iter().filter_map(|span| span.look.link.as_deref());
+            assert_eq!(links.collect::<Vec<_>>(), [address], "{source}");
         }
     }
 
