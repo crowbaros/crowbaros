@@ -312,10 +312,74 @@ fn only_the_timer_shows_a_row_however_late_it_comes() {
     assert!(rows.follow(std::slice::from_ref(&busy), start));
     assert!(!rows.follow(std::slice::from_ref(&busy), start + NAME_AFTER * 9));
     assert!(rows.holds(&busy, &busy.acts[0]));
-    rows.reveal(start + NAME_AFTER / 2);
+    assert!(!rows.reveal(start + NAME_AFTER / 2));
     assert!(rows.holds(&busy, &busy.acts[0]));
-    rows.reveal(start + NAME_AFTER);
+    assert!(rows.reveal(start + NAME_AFTER));
     assert!(!rows.holds(&busy, &busy.acts[0]));
+    assert!(!rows.reveal(start + NAME_AFTER));
+}
+
+#[test]
+fn a_timer_left_from_another_thread_has_nothing_to_show() {
+    let turn = |acts: Value| {
+        crate::agent::wire::parse_turn(&json!({"turn":1,"state":"working","message":"Check it","acts":acts})).unwrap()
+    };
+    let act = |id: &str| json!([{"act":id,"kind":"command","title":"make all","state":"working"}]);
+    let start = std::time::Instant::now();
+    let mut rows = LiveRows::default();
+    rows.follow(&[turn(json!([]))], start);
+    assert!(rows.follow(&[turn(act("left"))], start));
+    rows.clear();
+    assert!(!rows.follow(&[turn(act("opened"))], start));
+    assert!(!rows.reveal(start + NAME_AFTER));
+}
+
+#[test]
+fn every_held_act_stays_out_of_the_footer_and_the_timeline() {
+    let acts = ["a", "b", "c", "d"].map(|id| json!({"act":id,"kind":"read","title":id,"state":"working","at":0}));
+    let turn = crate::agent::wire::parse_turn(&json!({
+        "turn":1,"state":"working","message":"Check it","answer":"",
+        "acts":acts
+    }))
+    .unwrap();
+    for mask in 0..16_u8 {
+        let hold = |id: &str| mask & (1 << (id.as_bytes()[0] - b'a')) != 0;
+        let footer = turn.live_footer_without(|act| hold(&act.id)).unwrap();
+        let shown: Vec<_> = turn.acts.iter().filter(|act| !hold(&act.id)).collect();
+        assert_eq!(footer.act, shown.last().copied(), "{mask:04b}");
+        assert_eq!(footer.held.len(), mask.count_ones() as usize);
+        let settled: usize = turn
+            .timeline_settled(Some(&footer), None)
+            .iter()
+            .map(|item| match item {
+                crate::agent::TimelineItem::WorkBurst { entries, .. } => entries.len(),
+                _ => 0,
+            })
+            .sum();
+        assert_eq!(settled, shown.len().saturating_sub(1), "{mask:04b}");
+    }
+}
+
+#[gpui::test]
+fn text_from_before_the_rows_does_not_release_their_room(cx: &mut TestAppContext) {
+    let mut drawer = Drawer::open(cx, "full-access", 13);
+    let turn = |state: &str, answer: &str| {
+        json!({"reply":"resumed","thread":"parent","working":true,"turns":[{
+            "turn":1,"state":"working","message":"Check the machine","answer":answer,
+            "acts":[{"act":"first","kind":"command","title":"pwd","state":"done"},
+                {"act":"long","kind":"command","title":"make all","state":state}]
+        }]})
+    };
+    let answer = "Every step of the plan has a note beside it. ".repeat(60);
+    drawer.send(turn("working", &answer));
+    drawer.wait(NAME_AFTER);
+    assert!(drawer.shows("Running make all"));
+    let place = drawer.top(BURST);
+    drawer.send(turn("done", &answer));
+    assert_eq!(drawer.top(BURST), place);
+    assert!(drawer.status_is_a_button());
+    drawer.send(turn("done", &format!("{answer} All of it passed.")));
+    assert!(!drawer.status_is_a_button());
 }
 
 #[gpui::test]

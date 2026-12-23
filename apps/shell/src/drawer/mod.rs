@@ -868,9 +868,10 @@ impl AgentSurface {
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(live_rows::NAME_AFTER).await;
             let _ = this.update(cx, |this, cx| {
-                this.stay_at_end();
-                this.live_rows().borrow_mut().reveal(cx.background_executor().now());
-                cx.notify();
+                if this.live_rows().borrow_mut().reveal(cx.background_executor().now()) {
+                    this.stay_at_end();
+                    cx.notify();
+                }
             });
         })
         .detach();

@@ -2257,7 +2257,7 @@ impl AgentSurface {
                 room: 0,
             };
             let shown = progress.rows();
-            let room = self.live_rows().borrow_mut().room(turn.turn, shown, progress.replying);
+            let room = self.live_rows().borrow_mut().room(turn, shown, progress.replying);
             progress.room = room;
             if ask.is_none() || shown > 0 {
                 turn_col = turn_col.child(self.live_active_turn_footer(controller, turn, progress, view, window, cx));

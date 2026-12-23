@@ -1719,20 +1719,19 @@ impl Turn {
                     .flatten()
             });
 
-        let mut held = Vec::new();
-        let live_act = self.acts.iter().rev().find(|a| {
-            let live = a.unfinished()
-                && (!self.preparing_command(a)
-                    || (self.acts.last().is_some_and(|last| last.id == a.id)
-                        && a.at.unwrap_or(0) >= self.answer_bytes()))
-                && !a.is_legacy_compaction()
-                && !self.command_in_waiting_bar(a);
-            if live && hold(a) {
-                held.push(*a);
-                return false;
-            }
-            live
-        });
+        let (held, shown): (Vec<_>, Vec<_>) = self
+            .acts
+            .iter()
+            .rev()
+            .filter(|a| {
+                a.unfinished()
+                    && (!self.preparing_command(a)
+                        || (self.acts.last().is_some_and(|last| last.id == a.id)
+                            && a.at.unwrap_or(0) >= self.answer_bytes()))
+                    && !a.is_legacy_compaction()
+                    && !self.command_in_waiting_bar(a)
+            })
+            .partition(|a| hold(a));
 
         let waiting_commands = self.waiting_commands();
 
@@ -1775,7 +1774,7 @@ impl Turn {
         Some(LiveFooter {
             compaction: live_compaction,
             thought: live_thought,
-            act: live_act,
+            act: shown.first().copied(),
             held,
             waiting_commands,
         })

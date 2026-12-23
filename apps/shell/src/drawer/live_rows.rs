@@ -19,6 +19,7 @@ pub(super) struct LiveRows {
 struct TurnRows {
     acts: HashMap<String, LiveAct>,
     most: usize,
+    answer: usize,
 }
 
 struct LiveAct {
@@ -39,10 +40,15 @@ impl LiveRows {
         held
     }
 
-    pub(super) fn reveal(&mut self, now: Instant) {
+    pub(super) fn reveal(&mut self, now: Instant) -> bool {
+        let mut revealed = false;
         for act in self.turns.values_mut().flat_map(|turn| turn.acts.values_mut()) {
-            act.held_until = act.held_until.filter(|until| *until > now);
+            if act.held_until.is_some_and(|until| until <= now) {
+                act.held_until = None;
+                revealed = true;
+            }
         }
+        revealed
     }
 
     pub(super) fn holds(&self, turn: &Turn, act: &Act) -> bool {
@@ -53,10 +59,17 @@ impl LiveRows {
             && turn.approval_label(act).is_none()
     }
 
-    pub(super) fn room(&mut self, turn: u64, shown: usize, replying: bool) -> usize {
-        let most = &mut self.turns.entry(turn).or_default().most;
-        *most = if replying { shown } else { shown.max(*most) };
-        *most
+    pub(super) fn room(&mut self, turn: &Turn, shown: usize, replying: bool) -> usize {
+        let rows = self.turns.entry(turn.turn).or_default();
+        let answer = turn.answer_bytes();
+        if replying && answer > rows.answer {
+            rows.most = shown;
+        }
+        rows.most = rows.most.max(shown);
+        if shown > 0 {
+            rows.answer = answer;
+        }
+        rows.most
     }
 
     pub(super) fn clear(&mut self) {
