@@ -1246,7 +1246,7 @@ impl AgentSurface {
                         .when(tight, |d| d.py(px(3.)))
                         .when(chrome::tiny_display(window, p), gpui::Styled::py_0);
                     let panel = decision(interactive).child(header);
-                    return self.thread_choice_panel(panel, available, tight, scroll, p, window, cx);
+                    return self.thread_choice_panel(panel, available, scroll, p, window, cx);
                 }
                 let glyph = if request.kind == "command" { "terminal" } else { "clock" };
                 let lead = icon(glyph, if interactive { p.warning() } else { p.muted }, 15.).into_any_element();

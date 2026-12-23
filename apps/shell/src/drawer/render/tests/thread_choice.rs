@@ -28,7 +28,7 @@ fn request(search: Option<&str>) -> Value {
 }
 
 fn show(view: &Entity<AgentSurface>, win: &mut VisualTestContext, request: &Value, state: &str) {
-    show_all(view, win, &[request.clone()], state);
+    show_all(view, win, std::slice::from_ref(request), state);
 }
 
 fn show_all(view: &Entity<AgentSurface>, win: &mut VisualTestContext, requests: &[Value], state: &str) {

@@ -128,7 +128,6 @@ impl AgentSurface {
         &self,
         panel: Stateful<Div>,
         available: Pixels,
-        tight: bool,
         scroll: ScrollHandle,
         p: Palette,
         window: &mut Window,
@@ -145,6 +144,7 @@ impl AgentSurface {
             return panel;
         }
         let short = chrome::short_display(window, p);
+        let tight = is_tight(ask, available, p);
         let pad = px(if short { 6. } else { 12. });
         let gap = px(if short { 4. } else { 8. });
         let (Some(form), None) = (&focus.threads, sending) else {
