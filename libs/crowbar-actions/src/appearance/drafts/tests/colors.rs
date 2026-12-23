@@ -245,6 +245,33 @@ fn a_saved_draft_says_which_pairs_are_below_target() {
 }
 
 #[test]
+fn a_copy_keeps_its_palette_when_roles_are_set_and_loses_it_to_another_sample_tone_or_study() {
+    let desk = Desk::new();
+    let palette = [(Role::Canvas, 0x2e_34_40), (Role::Keyword, 0x88_c0_d0)];
+    desk.run("create", json!({"name":"Source","colors":rows(&palette)}));
+    desk.run("save", json!({"id":"source","expected_revision":1,"name":"Origin"}));
+    let copy = |name: &str, change: Value| {
+        let mut args = json!({"name":name,"from":"origin"});
+        args.as_object_mut()
+            .unwrap()
+            .extend(change.as_object().unwrap().clone());
+        let id = desk.run("create", args)["id"].as_str().unwrap().to_owned();
+        desk.report(&id)["roles"].clone()
+    };
+    let adapted = copy("Adapted", json!({"colors":[{"role":"accent","value":"#e07030"}]}));
+    assert_eq!(adapted["canvas"]["value"], "#2e3440");
+    assert_eq!(adapted["accent"]["value"], "#e07030");
+    assert_eq!(adapted["keyword"], json!({"value":"#88c0d0","link":"custom"}));
+    for (name, change) in [
+        ("Sampled", json!({"accent":"#e07030"})),
+        ("Toned", json!({"variant":"light"})),
+        ("Studied", json!({"study":"muted"})),
+    ] {
+        assert_ne!(copy(name, change)["canvas"]["value"], "#2e3440", "{name}");
+    }
+}
+
+#[test]
 fn colors_keep_their_form_when_the_arguments_are_written_again() {
     let args =
         json!({"name":"Dune","colors":[{"role":"canvas","value":"#101820"},{"role":"on-accent","value":"#000000"}]});

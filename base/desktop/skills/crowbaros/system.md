@@ -222,9 +222,8 @@ version of a catalog theme. For warmer versions of a theme, use
 colors** or **Installing themes**.
 
 Start a private draft with `theme_create`, either blank, with `image` or
-`from` an ID in `theme_list`, which keeps that theme's wallpapers. `accent`
-is the sample that the palette grows from. `colors` then sets any of the 36
-roles exactly.
+`from` an ID in `theme_list`. `accent` is the sample that the palette grows
+from. `colors` then sets any of the 36 roles exactly.
 
 ```json
 {"name":"Foggy Harbor","variant":"dark","accent":"#5cc8b0","colors":[{"role":"canvas","value":"#0e151b"},{"role":"text","value":"#e6edf3"},{"role":"ansi0","value":"#6b8f94"}]}
@@ -235,6 +234,12 @@ These roles follow no other: `canvas`, `surface`, `elevated`, `text`, `muted`,
 `ansi12` and `ansi13`. Choose the ones the design calls for. The rest follow
 these until you set them. Terminal cyan, `ansi6` and `ansi14`, follows
 `accent`, so set both when the accent is another hue.
+
+A copy made with `from` keeps the theme's palette and wallpapers. Passing
+`accent`, `variant` or `study` replaces that palette with a new one. To
+adapt it, leave them out and set roles in `colors`, including `accent`.
+Roles the theme sets itself show as `custom` in `theme_drafts` and do not
+follow your changes.
 
 Each answer gives the new `revision` and, in `contrast`, the `pairs` below
 target. Send fixes as one `colors` list to `theme_edit` until `failing` is 0.
@@ -249,10 +254,11 @@ Once the palette is settled, draw a wallpaper from it with `theme_edit`:
 ```
 
 It keeps its colors if you edit the palette later. To update it, add its
-index as `replace` and `"recolor":true`. For generated artwork, follow
-**Wallpaper requests**. That picture arrives as a draft of its own. Until
-the person keeps it in Theme Studio you cannot edit it or use it in the
-theme. Then `add` the picture file to your draft.
+index as `replace` and `"recolor":true` in `generate`.
+
+For generated artwork, follow **Wallpaper requests**. That picture arrives
+as a draft of its own. Until the person chooses to keep it you cannot edit
+it or use it in the theme. Then `add` the picture file to your draft.
 
 Look at the result. Start Theme Studio with `apps_start` and the `id`
 `com.crowbaros.ThemeStudio.desktop`, open the draft under **Drafts** and
