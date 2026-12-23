@@ -44,7 +44,9 @@ impl AgentSurface {
             narrow,
             composer_focused,
         } = pane;
-        let column = width.min(style::COLUMN_MAX);
+        let column = style::column_width(width);
+        let inset = style::column_inset(width);
+        let room = style::message_room(width, window.viewport_size().height, p);
         let waits_on_person = turn.requests.iter().any(|r| {
             r.subagent.as_deref() == Some(sub.id.as_str())
                 && matches!(
@@ -288,7 +290,8 @@ impl AgentSurface {
             .w_full()
             .flex_none()
             .h(p.grow(if tiny_request { 32. } else { AGENT_HEADER_HEIGHT }))
-            .px(px(style::GUTTER))
+            .pl(px(inset - if narrow { 8. } else { 0. }))
+            .pr(px(inset - if narrow { 0. } else { 8. }))
             .flex()
             .items_center()
             .gap(px(8.))
@@ -356,6 +359,7 @@ impl AgentSurface {
                     .child(self.subagent_area_tracker())
                     .when(fade_top, |area| area.child(top_fade(p))),
             )
+            .when(narrow, |pane| pane.children(self.link_notice(column, p, cx)))
             .when_some(waiting_ask, |pane, ask| {
                 if matches!(ask.kind, agent::PendingAskKind::Question(_)) {
                     pane.child(self.composer_area(
@@ -363,6 +367,7 @@ impl AgentSurface {
                         chrome::ComposerView {
                             layout: chrome::ComposerLayout::Full,
                             column,
+                            room,
                             focused: composer_focused,
                             waiting: None,
                             palette: p,
@@ -378,9 +383,12 @@ impl AgentSurface {
                             .when_else(
                                 tiny_request,
                                 |area| area.flex().flex_col().min_h_0().px(px(4.)).pb(px(1.)),
-                                |area| area.flex_none().px(px(style::GUTTER)).pb(px(12.)),
+                                |area| area.flex_none().px(px(style::GUTTER)).pb(room.below),
                             )
-                            .child(self.pending_ask_panel(controller, ask, p, window, cx)),
+                            .child(
+                                self.pending_ask_panel(controller, ask, p, window, cx)
+                                    .debug_selector(|| "subagent-request".into()),
+                            ),
                     )
                 }
             })

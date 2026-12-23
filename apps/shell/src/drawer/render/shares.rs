@@ -197,6 +197,7 @@ impl AgentSurface {
                     .flex()
                     .items_center()
                     .gap(px(5.))
+                    .when(open_action.is_none(), style::keep_focus)
                     .when(open_action.is_some(), |d| {
                         d.tab_index(0)
                             .role(Role::Button)
@@ -617,7 +618,7 @@ impl AgentSurface {
             .aria_label(label)
             .aria_disabled(!live)
             .aria_expanded(open)
-            .when(!live, |d| d.opacity(0.5))
+            .when(!live, |d| style::keep_focus(d.opacity(0.5)))
             .when(live, |d| {
                 d.tab_index(0)
                     .cursor_pointer()
@@ -794,6 +795,7 @@ impl AgentSurface {
     /// colour separation between keycaps and actions.
     fn share_menu_footer(hints: &[(&'static str, &'static str)], p: Palette) -> Div {
         let mut bar = div()
+            .debug_selector(|| "share-menu-keys".into())
             .mx(px(2.))
             .mt(px(4.))
             .px(px(6.))
@@ -833,7 +835,13 @@ impl AgentSurface {
     }
 
     /// Compact 2-choice popover opened by the composer's Clipboard Share control.
-    pub(super) fn share_menu_panel(&self, controller: &AgentRenderSnapshot, p: Palette, cx: &mut Context<Self>) -> Div {
+    pub(super) fn share_menu_panel(
+        &self,
+        controller: &AgentRenderSnapshot,
+        short: bool,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let ink = style::accent_ink(p);
         let highlighted = self.share_menu_row.min(1);
         let active_mode = controller.clipboard_share;
@@ -973,7 +981,11 @@ impl AgentSurface {
                         div()
                             .text_size(p.interface.px(style::META))
                             .text_color(rgb(p.muted))
-                            .child("Includes your clipboard and highlighted selection"),
+                            .child(if short {
+                                "Includes highlighted text"
+                            } else {
+                                "Includes your clipboard and highlighted selection"
+                            }),
                     ),
             )
             .child(row(
@@ -992,10 +1004,12 @@ impl AgentSurface {
                 ClipboardShareMode::Allowance,
                 cx,
             ))
-            .child(Self::share_menu_footer(
-                &[("↑↓", "move"), ("Enter", "pick"), ("Esc", "close")],
-                p,
-            ))
+            .when(!short, |panel| {
+                panel.child(Self::share_menu_footer(
+                    &[("↑↓", "move"), ("Enter", "pick"), ("Esc", "close")],
+                    p,
+                ))
+            })
     }
 
     /// Targets currently requested by a waiting inline Share card in this thread.
@@ -1031,6 +1045,7 @@ impl AgentSurface {
         &self,
         controller: &AgentRenderSnapshot,
         use_mode: bool,
+        short: bool,
         p: Palette,
         cx: &mut Context<Self>,
     ) -> Div {
@@ -1079,6 +1094,7 @@ impl AgentSurface {
 
         let mut panel = div()
             .w_full()
+            .min_h_0()
             .p(px(6.))
             .rounded(px(style::RADIUS_L))
             .bg(rgb(p.elevated()))
@@ -1103,12 +1119,14 @@ impl AgentSurface {
                             .text_color(rgb(p.text))
                             .child(title_text),
                     )
-                    .child(
-                        div()
-                            .text_size(p.interface.px(style::META))
-                            .text_color(rgb(p.muted))
-                            .child(subtitle_text),
-                    ),
+                    .when(!short, |heading| {
+                        heading.child(
+                            div()
+                                .text_size(p.interface.px(style::META))
+                                .text_color(rgb(p.muted))
+                                .child(subtitle_text),
+                        )
+                    }),
             );
 
         if active_windows.is_empty() && controller.shareable_displays.is_empty() && other_windows.is_empty() {
@@ -1770,8 +1788,21 @@ impl AgentSurface {
             ]
         };
 
-        panel = panel.child(scroll_rows);
-        panel.child(Self::share_menu_footer(footer_hints, p))
+        panel = panel.child(
+            div()
+                .relative()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .child(scroll_rows)
+                .child(controls::overflow(
+                    self.share_menu_scroll.clone(),
+                    p.elevated(),
+                    p,
+                    false,
+                )),
+        );
+        panel.when(!short, |panel| panel.child(Self::share_menu_footer(footer_hints, p)))
     }
 
     /// The picker over the message box: the person's harnesses on a rail,

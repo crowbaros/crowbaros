@@ -4,6 +4,7 @@ use std::borrow::Cow;
 use super::super::selection::{BlockKind, DisplaySpan, Link, SelectableSegmentSpec, SelectionRenderCtx};
 use super::*;
 use crate::agent::quote_place::{QuotePlace, message_label, message_name};
+use crowbar_protocol::launcher::web_url_host;
 use crowbar_protocol::lever::{LinkTarget, ThreadState, ThreadSummary};
 
 pub(super) fn bubble_fill(p: Palette) -> u32 {
@@ -299,14 +300,67 @@ pub(crate) fn parse_bubble_blocks(text: &str) -> Vec<BubbleBlock> {
     blocks
 }
 
+fn link_host(url: &str) -> &str {
+    let (scheme, rest) = url.split_once("://").unwrap_or(("", url));
+    let web = ["http", "https"].iter().any(|name| scheme.eq_ignore_ascii_case(name));
+    let end = rest
+        .find(|c| matches!(c, '/' | '?' | '#') || (web && c == '\\'))
+        .unwrap_or(rest.len());
+    let authority = &rest[..end];
+    let host = if web {
+        authority.rsplit('@').next().unwrap_or(authority)
+    } else {
+        authority
+    };
+    if host.is_empty() { rest } else { host }
+}
+
 /// Where a link goes, as the words beside it say: its host, and that there
-/// is more when there is. The whole destination is what a click copies.
+/// is more when there is.
 pub(crate) fn link_place(url: &str) -> String {
-    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
-    match rest.split_once(['/', '?', '#']) {
-        Some((host, more)) if !host.is_empty() && !more.is_empty() => format!("{host}/…"),
-        Some((host, _)) if !host.is_empty() => host.to_string(),
-        _ => rest.to_string(),
+    let host = link_host(url);
+    let more = url.substr_range(host).map_or("", |at| &url[at.end..]);
+    if more.len() > 1 {
+        format!("{host}/…")
+    } else {
+        host.to_owned()
+    }
+}
+
+fn address_hides_host(url: &str) -> bool {
+    url.split_once("://")
+        .is_some_and(|(_, rest)| !rest.starts_with(link_host(url)))
+}
+
+fn turns_text(c: char) -> bool {
+    matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
+fn in_reading_order(text: &str) -> Cow<'_, str> {
+    if text.contains(turns_text) {
+        Cow::Owned(text.replace(turns_text, ""))
+    } else {
+        Cow::Borrowed(text)
+    }
+}
+
+pub(super) fn address_link(label: &str, url: &str) -> Link {
+    let label = in_reading_order(label);
+    let label = label.split_whitespace().collect::<Vec<_>>().join(" ");
+    let shown = in_reading_order(url);
+    let titled = !label.is_empty() && label != shown;
+    let host = web_url_host(url);
+    let name = match host {
+        Some(host) if titled => format!("Open {label}, {host}"),
+        Some(_) => format!("Open {shown}"),
+        None if titled => format!("Copy address of {label}, {shown}"),
+        None => format!("Copy {shown}"),
+    };
+    let url = url.to_owned();
+    if host.is_some() {
+        Link::Web { url, name }
+    } else {
+        Link::Copy { url, name }
     }
 }
 
@@ -449,14 +503,23 @@ fn styled_segment(
     let mut display_spans = Vec::new();
     let mut links = Vec::new();
     let mut at = 0;
-    for span in &line.spans {
+    let mut link_start = None;
+    let linked = line.spans.iter().any(|span| span.look.link.is_some());
+    let shown = |text| {
+        if linked {
+            in_reading_order(text)
+        } else {
+            Cow::Borrowed(text)
+        }
+    };
+    for (index, span) in line.spans.iter().enumerate() {
         if span.range.start > at {
-            let chunk = &line.text[at..span.range.start];
-            display.push_str(chunk);
+            let chunk = shown(&line.text[at..span.range.start]);
+            display.push_str(&chunk);
             runs.push(run(chunk.len(), None));
         }
         let start_in_display = display.len();
-        let chunk = &line.text[span.range.clone()];
+        let chunk = &*shown(&line.text[span.range.clone()]);
         if let Some(url) = &span.look.link
             && let target = LinkTarget::parse(url)
             && target != LinkTarget::Other
@@ -465,6 +528,7 @@ fn styled_segment(
             let point = target.point();
             let base_title = row.map(|t| t.title.trim()).filter(|s| !s.is_empty()).unwrap_or(chunk);
             let location = row.and(point);
+            let base_title = &*in_reading_order(base_title);
             let title = message_label(base_title, location, '\u{a0}');
             let (status, dot) = row.map_or(("Unavailable", p.muted), |t| thread_status(t, p));
             let active = row.filter(|row| sel.can_follow(row, point.is_some()));
@@ -513,8 +577,13 @@ fn styled_segment(
         runs.push(run(chunk.len(), Some(&span.look)));
         let label_end = display.len();
         if let Some(url) = &span.look.link {
-            if chunk != url.as_str() {
-                let suffix = format!(" ({})", link_place(url));
+            let start = *link_start.get_or_insert(start_in_display);
+            let continues = line
+                .spans
+                .get(index + 1)
+                .is_some_and(|next| next.range.start == span.range.end && next.look.link == span.look.link);
+            if !continues && (display[start..] != **url || address_hides_host(url)) {
+                let suffix = format!(" ({})", in_reading_order(&link_place(url)));
                 display.push_str(&suffix);
                 runs.push(TextRun {
                     len: suffix.len(),
@@ -525,7 +594,10 @@ fn styled_segment(
                     strikethrough: None,
                 });
             }
-            links.push((start_in_display..display.len(), Link::Copy(url.clone())));
+            if !continues {
+                links.push((start..display.len(), address_link(&display[start..label_end], url)));
+                link_start = None;
+            }
             display_spans.push(DisplaySpan {
                 range: start_in_display..display.len(),
                 look: span.look.clone(),
@@ -543,10 +615,11 @@ fn styled_segment(
         at = span.range.end;
     }
     if at < line.text.len() {
-        let chunk = &line.text[at..];
-        display.push_str(chunk);
+        let chunk = shown(&line.text[at..]);
+        display.push_str(&chunk);
         runs.push(run(chunk.len(), None));
     }
+    runs.retain(|run| run.len > 0);
     let text = StyledText::new(display.clone()).with_runs(runs.clone());
     Some((
         SelectableSegmentSpec {
