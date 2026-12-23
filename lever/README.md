@@ -466,7 +466,10 @@ every process that harness starts — and every process those start — stays in
 that thread's control group and carries its thread ID (unless it deliberately
 moves itself within the person's delegated subtree or clears the variable;
 control groups here are accounting and lifecycle,
-not a boundary against the person's own account). Where the control group
+not a boundary against the person's own account). A program that a harness has
+the person's session bus start is no child of the harness. It runs in the
+buses' control group, `/crowbar-bus`, with no thread's name, and Lever does not
+end it with the thread. Where the control group
 cannot be prepared or entered, Lever logs why and still runs each thread on a
 harness process and POSIX process group of its own. Archiving a thread,
 deleting a thread, forcing a Stop that the harness ignores, or an unexpected
@@ -571,7 +574,10 @@ while the desktop is locked; another thread still needs a share. Lever passes
 the thread on in each `DesktopWindow`, groups a thread's windows under its
 Agent's workspace in the desktop context the harness reads, marks the windows
 the thread opened as its own (`"yours": true` in `desktop_context`), and never
-turns a refusal on one of them into a share card or a `locked` error.
+turns a refusal on one of them into a share card or a `locked` error. The
+captures a thread takes of its own windows
+[stay with its pictures](#pictures-the-agent-looks-at). Captures of any other
+window, and of a display, do not.
 
 A window left there would run on where nobody sees it. Once a thread has been
 idle for 30 minutes, Lever has Fulcrum ask its windows there to close
@@ -1236,7 +1242,9 @@ ACP today:
   pixels of that window's latest capture and mapped by Lever into Fulcrum's
   window-local logical coordinates; every input act (including exact typed text)
   is recorded in the thread's SQLite history and broadcast as an `act` event,
-  while PNG bytes are never stored in SQLite. When a surface turn (or any turn
+  while PNG bytes are never stored in SQLite. With `capture: true` on a window
+  the thread opened, the act [shows the capture](#pictures-the-agent-looks-at).
+  When a surface turn (or any turn
   that interacted with Fulcrum shares/input) finishes, Lever sends `end_turn` to
   Fulcrum so turn-scoped (`once`) use shares and window ownership end immediately.
   When Fulcrum reports `not_shared` and the Agent's surface is attached, Lever pauses
@@ -1366,7 +1374,10 @@ ACP today:
   lightweight `ShareAudit` metadata (`kind`, `target`, `title`, `app_id`,
   `width`, `height`, `scale`, `mime`, `bytes`, `truncated`,
   `timestamp`, with `mime` naming `image/png`, `image/jpeg`, or `unchanged` and
-  `bytes` recording the exact payload size) (individual harnesses may still retain their own session
+  `bytes` recording the exact payload size). A capture of a window the thread
+  opened is also kept as a private file with
+  [the pictures the Agent looks at](#pictures-the-agent-looks-at). Nothing the
+  person shares is kept there (individual harnesses may still retain their own session
   transcripts). Desktop context is never attached to a message automatically. The explicit `desktop_context` tool returns the full enriched snapshot, and explicit shares carry only the item the person shared. Desktop context is not persisted in Lever's SQLite records.
 - **Moving a thread to a project folder.** When a thread becomes a project
   (either through `make-project` or through the `make_project` MCP tool),
@@ -2130,6 +2141,12 @@ What does not:
 
 - A harness that can reach PipeWire can listen with a program of its own. No
   ask comes up, and no mark shows.
+- A harness in full access can still get a program the recorder takes for the
+  person's, and so a recording of the person's kind. The recorder refuses a
+  program the thread has the session bus start, but not one the thread starts
+  with `crowbar apps start --for person`, and there are
+  [other ways](../docs/architecture.md#what-is-not-separated). The mark shows,
+  without the thread's title.
 
 ### Who can read a thread
 
@@ -6414,11 +6431,32 @@ pictures under `docs/` in December 2026, encoded by Lever:
 So a thread keeps about 460 larger copies of the median size, 55 at the 90th
 percentile and 32 of the largest.
 
+**Captures of the thread's own windows.** When `capture_window`, `capture`,
+`zoom` or an input tool with `capture: true` returns a picture of a window the
+thread opened, Lever keeps it in the same way. It has no `name` and no original
+file. Whose window it is comes from the desktop Fulcrum described just before
+the capture, by the window's ID and the thread listed with it. A title, an app
+ID, a share or an allowance never makes a window the thread's. When Fulcrum did
+not list the window, or a new thread's pending share let the capture through,
+Lever keeps nothing. It keeps nothing for an unchanged window or a cancelled
+capture either.
+
+An input tool's picture is on the `input` act that Lever records. For the other
+tools it is on the act whose `ShareAudit` it belongs to. If no act took it by
+the time the turn or the subagent that captured it ends, it goes to the newest
+done act of that turn, or that subagent, that may have been its capture. A
+subagent with no such act yet has until the turn ends. Lever drops a picture
+that no act can show by then, or when the thread is archived first. An act that
+runs code and tells of one capture keeps that one alone. A picture that waits for
+its act is in memory, at most 256 captures and 64 MiB of base64 for all threads.
+
 **Shared pictures are not kept.** A window, display or clipboard picture that the
 person shared reaches the harness, and neither it nor a copy Lever can recognize
-is stored:
+is stored. That holds for the person's windows, another thread's windows and
+every display, also when the person allowed them for the whole thread, and for
+any window attached to a message:
 
-- An act of Lever's own tools shows no picture.
+- What a harness reports as the picture of one of Lever's own tools is dropped.
 - A file in Lever's volatile capture folder or under `attachments/` is refused
   by where the opened file is, whatever path or link led to it. The bytes the
   harness returned for it are refused with it.

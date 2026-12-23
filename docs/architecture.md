@@ -47,9 +47,9 @@ in `PROGRAMS`.
 | Fulcrum, `crowbar-compositor` | runit, on a virtual terminal of its own (`compositor-run`) | `crowbar-compositor` |
 | The shell, `crowbaros-shell` | runit starts `crowbar-shell-connect`, which connects to Fulcrum's two sockets for the shell and becomes the shell (`shell-run`) | `crowbar-shell` |
 | The launcher service, `crowbar-launcher` | runit. It binds the shell's socket as root, then becomes the person (`launcher-run`) | The person's account |
-| The person's session bus and accessibility bus | The launcher service, before it serves, and again whenever one ends | The person's account |
+| The person's session bus and accessibility bus | The launcher service, before it serves, and again whenever one ends, in a control group that root keeps, `/crowbar-bus` | The person's account |
 | Apps | The launcher service, when the shell asks or `crowbar apps start` does | The person's account |
-| The notification service, `crowbar-notify`, and the portal backend, `crowbar-portal` | The session bus, the first time each one's name is asked for | The person's account |
+| The notification service, `crowbar-notify`, and the portal backend, `crowbar-portal` | The session bus, the first time each one's name is asked for, in the bus's control group, as all it starts is | The person's account |
 | Lever, `crowbar-lever` | runit, in the launcher's environment for apps and in a control group of its own (`lever-run`) | The person's account |
 | Transfer, `crowbar-transfer` | runit, in the launcher's environment for apps ([`transfer-run`](../base/desktop/transfer-run)) | The person's account |
 | The recorder, `crowbar-recorder` | runit, in the launcher's environment for apps ([`recorder-run`](../base/desktop/recorder-run)) | The person's account |
@@ -563,7 +563,7 @@ on Base. `<uid>` is the person's user ID.
 | `/run/user/<uid>/crowbar-lever/person` | Lever, for the person's account | `crowbar-agent`, Lever Settings and `crowbar-actions` from Theme Studio or `crowbar theme artwork` | `crowbar_protocol::lever`. [Agent artwork](appearance/architecture.md#agent-artwork) checks the peer UID. Personal requests use `capability-status`, `generate-image` and `cancel-capability` without starting a thread. An Agent checks the destination for its own writable turn with `thread-image-status`. |
 | `/run/user/<uid>/crowbar-transfer/socket` | [Transfer](../base/README.md#nearby-transfers), for the person's account | `crowbar-actions`, the launcher and the [Transfer app](../apps/transfer/README.md) | `crowbar_protocol::transfer`. Both ends verify the peer UID with `SO_PEERCRED`. |
 | `/run/crowbar-recorder/surface` | The recorder, for the shell's account | The shell | `crowbar_protocol::recorder` |
-| `/run/user/<uid>/crowbar-recorder/socket` | The recorder, for the person's account. It refuses a thread's process, and takes from Lever only what a ticket of Fulcrum's stands for | `crowbar record`, through `crowbar-actions`, and Lever | `crowbar_protocol::recorder` |
+| `/run/user/<uid>/crowbar-recorder/socket` | The recorder, for the person's account. It refuses a thread's process and a program one of the person's buses started, and takes from Lever only what a ticket of Fulcrum's stands for | `crowbar record`, through `crowbar-actions`, and Lever | `crowbar_protocol::recorder` |
 | `/run/user/<uid>/crowbar-studio-settings/socket` | [Studio Settings](../apps/studio-settings/README.md), for the person's account | Later invocations of `crowbaros-studio-settings` | `crowbar_protocol::settings` (`crowbar_ipc::line`). Both ends verify the peer UID with `SO_PEERCRED`. The first process locks `socket.lock` before removing a stale socket on `ECONNREFUSED`. |
 | `/run/user/<uid>/crowbar-lever-settings/socket` | [Lever Settings](../apps/lever-settings/README.md), for the person's account | Later invocations of `crowbaros-lever-settings` | `crowbar_protocol::settings` (`crowbar_ipc::line`). Both ends verify the peer UID with `SO_PEERCRED`. The window protects unsaved harness and Provider drafts. |
 | A tool socket in Lever's state folder | Lever, for the person's account | Lever's tool bridge, which a harness starts | `crowbar_protocol::lever`, with the tools' names in `crowbar_protocol::lever::tools` |
@@ -703,6 +703,22 @@ that takes no other program's word for who is asking.
   ([`identity.rs`](../compositor/src/identity.rs)).
   [`policy.rs`](../compositor/src/policy.rs) is the one table that says which
   identity is offered which global.
+- **What a bus starts is not taken for the person.** Anything of the person's
+  account can ask the session bus for a name, and the bus then starts the
+  program behind it, as its own child and without saying who asked. So a
+  thread could have one started outside its control group. The launcher
+  service keeps the session bus and the accessibility bus in a group of their
+  own, `/crowbar-bus`, made while it is still root and handed to nobody, and
+  what they start inherits it
+  ([`bus_group.rs`](../base/launcher/src/bus_group.rs)). The recorder refuses
+  such a program, the launcher service refuses it Viewer offers and theme
+  trials, and the root helper gives it no password prompt and no change of
+  time zone without an ask. Google Chrome's start script refuses it the
+  Agent's sign-ins, and a person's Viewer takes no jump from it. If the group
+  cannot be made, the launcher logs it and starts the buses all the same, and
+  what they start is then taken for the person. This closes one way round
+  those checks and is not a boundary
+  ([what is not separated](#what-is-not-separated)).
 - **A trusted LocalSend device proves its key.** Transfer listens for LocalSend only
   when the person turns on discovery. It starts off. An announcement
   supplies a name and address for discovery. An outgoing transfer checks
@@ -774,14 +790,16 @@ that takes no other program's word for who is asking.
   connection, or a mismatch runs nothing. Lever's word is never enough.
 - **The person's own change of time zone needs no word.** `time-zone set`
   from a program of the person's account on the desktop, outside Lever's
-  control groups, runs with no ask and no password. The root helper decides
+  control groups and the buses', runs with no ask and no password. The root
+  helper decides
   that itself, from the control group and login the kernel reports. The act
   can only point `/etc/localtime` at a zone the system ships, harms nothing
   and is undone the same way, so an ask would guard nothing. It also means any
   program the person runs could change the zone, and so could one a thread has
-  the launcher service start, which runs outside Lever's control groups
+  the launcher service start, which runs outside both
   ([what is not separated](#what-is-not-separated)). A thread's own call raises
-  Fulcrum's ask as every act as root does, and one from a console or over SSH
+  Fulcrum's ask as every act as root does. So does one from a program that a
+  bus started, whoever asked for it. One from a console or over SSH
   takes the password. So is the person asked when Lever runs with no control
   groups to tell a thread by. No other act is exempt, and neither is a list of acts.
 - **Fulcrum draws every ask itself**, with text it shapes from system fonts
@@ -827,7 +845,12 @@ that takes no other program's word for who is asking.
   this is no wall ([what is not separated](#what-is-not-separated)). Each
   reads it with code of its own, and both are held to the fixtures
   [`thread-cgroup/`](../compositor/tests/fixtures/thread-cgroup/README.md).
-  The root helper's reader is `crowbar_ipc::cgroup`.
+  The root helper's reader is `crowbar_ipc::cgroup`. The recorder, the launcher
+  service, Lever and Viewer read a caller with it too.
+- **A program that a bus started names no thread**, and `crowbar_ipc::cgroup`
+  tells it from the person's own (`CgroupCaller::StartedByBus`). Its ask is
+  drawn as the person's. Lever's person socket and Fulcrum's actions socket do
+  not tell it apart, and take it for the person's.
 - **A thread's ask is drawn over the Agent's surface alone** and names its
   thread. Fulcrum keeps room for the person's own ask however many of the
   threads' wait, and the root helper keeps connections free for the person's
@@ -894,8 +917,9 @@ that takes no other program's word for who is asking.
   draws the bar, the dock, the launcher, the wallpaper, and the lock screen.
 - **Recording is the person's, and a thread's through Fulcrum.** Fulcrum's
   recorder socket refuses every process in Lever's control group. The
-  recorder's own refuses a thread's, and takes from Lever's only a ticket that
-  Fulcrum gave. The catalog names the `record` actions in `person_only`, and
+  recorder's own refuses a thread's and what a bus started, and takes from
+  Lever's only a ticket that Fulcrum gave. The catalog names the `record`
+  actions in `person_only`, and
   Lever makes no tool of them: `start_recording` and `stop_recording` are
   Lever's own. The person's recording spends no share and draws no outline. A
   thread's does both, and the shell's mark shows for as long as the recorder
@@ -913,7 +937,8 @@ that takes no other program's word for who is asking.
   program of the person's gains no way to capture a covered window or to
   record with no mark. Such a program can ask the recorder for a recording,
   as `crowbar record` does, and the mark shows. That includes one an app's
-  launcher entry starts, whoever wrote the entry. The recorder still runs as
+  launcher entry starts, whoever wrote the entry, and not one that a bus
+  starts. The recorder still runs as
   the person, so the group stops no program that the kernel lets trace the
   recorder's process ([what is not separated](#what-is-not-separated)).
 - **Lever's tool socket tells one thread from another** by a secret Lever
@@ -1057,11 +1082,37 @@ around a program that runs as the person. The vision keeps it so: the Agent
 acts with the person's permissions, and compartments are not part of the
 plan. See [the trade-offs](#trade-offs).
 
-PipeWire is one such place. It serves every program of the person's account, so
-a harness whose own sandbox leaves it open can listen to the microphone or to
-what the desktop plays without the recorder, and no ask or mark of ours shows
-it. [Lever's README](../lever/README.md#what-a-recording-holds-and-does-not)
-says which harnesses were found to reach it.
+The checks that go by a control group tell a mistake or a simple detour from
+the person's own act. A thread in full access still has ways to a program that
+they take for the person's:
+
+- `crowbar apps start --for person` starts any launcher entry, one the thread
+  wrote included, through the launcher service. It runs outside Lever's
+  control groups and the buses'. That is what the action is for.
+- The person's startup files and `~/.local/bin` are the thread's to write, and
+  run at the person's next terminal.
+- A program of the person's that runs already and starts others when asked, such
+  as a `tmux` server or an editor, starts them in its own group.
+- SSH to the machine itself, once the thread has added a key to the person's
+  `authorized_keys`, gives a login outside both.
+
+The group of the person's buses has a cost for the person. An app of theirs
+that the session bus starts, as it does for a launcher entry with
+`DBusActivatable=true`, or that the portal opens for a link or a file, is not
+taken for the person either, nor is what it starts. In such a terminal `crowbar
+record`, previewing or applying a theme with `crowbar theme`, `crowbar viewer
+jump` to their own windows and a look into a Viewer offer are refused, `crowbar
+time-zone set` asks first, and no act as root takes the password in place of the
+ask. Super+Print, the shell and Foot, the terminal Base ships, are not
+affected. Nor is any app that the launcher service starts by its command, unless
+it hands its windows to a process that a bus started, as GNOME Terminal does.
+
+PipeWire is another place where nothing is separated. It serves every program
+of the person's account, so a harness whose own sandbox leaves it open can
+listen to the microphone or to what the desktop plays without the recorder, and
+no ask or mark of ours shows it.
+[Lever's README](../lever/README.md#what-a-recording-holds-and-does-not) says
+which harnesses were found to reach it.
 
 ## The action layer
 
@@ -1426,7 +1477,8 @@ Thread launches announce the app to Fulcrum and use that thread's
 Wayland socket. A person launching from the CLI or activating **Inspect
 in Viewer** goes through Base's launcher. The launcher checks the peer's
 control group on the person's socket and refuses Viewer requests from
-Lever's subtree or from an unidentified peer. The shell uses its own
+Lever's subtree, from a program a bus started or from an unidentified peer. The
+shell uses its own
 socket when the person activates the card. When a tool targets the person,
 Lever records the offered presentation as a completed act in the calling
 turn. The drawer renders the act without moving focus. Arguments cannot
@@ -1451,8 +1503,10 @@ fails the action. There is no fallback to a new window or another workspace.
 A per-window listener checks the peer UID and control group. A thread
 window listens for both scopes so the person can bring it to a numbered
 workspace. Only the owning thread can jump directly while it is in the
-Agent's workspace. Only a peer outside Lever's subtree can use the person
-socket on workspaces 1 to 9. Viewer verifies the current window and workspace
+Agent's workspace. Only a peer outside Lever's subtree and the buses' group can
+use the person socket on workspaces 1 to 9. A Viewer that the portal opened for
+the person is in the buses' group itself, and serves jumps as any other does.
+Viewer verifies the current window and workspace
 with Fulcrum for each jump and again after a PDF lookup. The listener
 delivers the typed location to the window without requesting focus. Closing
 the window stops the listener and removes its own socket entries.
@@ -2447,7 +2501,10 @@ proposed work from what Lever supports today.
   ([`viewed.rs`](../lever/src/service/action_worker/viewed.rs)) then reads and
   encodes them, and the event loop writes the files and rows and sends the act
   again. The larger copy travels only when the drawer asks for it, by thread
-  and picture ID over the surface socket. Lever keeps neither a picture
+  and picture ID over the surface socket. Lever's captures of windows the
+  thread opened go through the same worker, once the capture worker has found
+  the window listed as the thread's in the desktop Fulcrum described just
+  before. Lever keeps neither a picture
   the person shared nor a copy it can recognize
   ([the rules](../lever/README.md#pictures-the-agent-looks-at)).
 
@@ -2485,8 +2542,8 @@ work from what CrowbarOS ships today.
   minted over HTTP so long-lived tokens never appear in socket URLs.
 - **Agent isolation and desktop trust boundary.** `crowbar-remote`'s local
   Unix control socket checks `SO_PEERCRED` and refuses any caller inside
-  Lever's control group (matching `crowbar-recorder`), and `crowbar remote`
-  actions are marked `person_only` in `crowbar-actions` so Lever never exposes
+  Lever's control group or the buses' (matching `crowbar-recorder`), and
+  `crowbar remote` actions are marked `person_only` in `crowbar-actions` so Lever never exposes
   them as Agent tools. Fulcrum and `crowbar-root-helper` remain unchanged in
   v1: root asks display read-only as *"Waiting on desktop"*, desktop window
   shares stay desktop-only, and remote access continues working while the
@@ -2775,8 +2832,15 @@ record.
   change. `crowbar_protocol::service_report` reads the service report, and
   `crowbar_actions::meminfo` reads `/proc/meminfo`.
   `crowbar_actions::iwd` and `crowbar_actions::bluez` hold each service's
-  names and tell which of its known errors a message names, and each caller
-  keeps its own transport. XBPS's package database is XML, and Packages
+  names and tell which of its known errors a message names.
+  [Bluetooth](../libs/crowbar-actions/README.md#bluetooth) in
+  `crowbar_actions::bluetooth` reads BlueZ's objects and makes every call for
+  Studio Settings or `crowbar`, behind a port that tests replace. BlueZ ties
+  a scan and a pairing agent to the connection that asked for them, so one
+  value holds that connection for as long as either lasts.
+  `crowbar_actions::dbus_props::watch` tells an open page that a service's
+  objects changed. The launcher keeps the shell's own switch and its own
+  transport, and Studio Settings keeps its own for Wi-Fi. XBPS's package database is XML, and Packages
   reads it
   ([`apps/software/src/transactions.rs`](../apps/software/src/transactions.rs)),
   so `crowbar-actions` links no XML reader. The cost: a change in what one of
@@ -3130,8 +3194,8 @@ the programs a crate starts is
   comes from, and no other start may be one. A program named only among
   another program's arguments, as one handed to `timeout` or `sh -c`, is not
   seen.
-- **The strings that stay.** `OUTSIDE_NAMES_KEPT` lists the three strings
-  elsewhere that stay, each with its reason: the two names in
+- **The strings that stay.** `OUTSIDE_NAMES_KEPT` lists the two strings
+  elsewhere that stay, each with its reason: iwd's agent in
   `#[zbus::interface(name = ...)]`, which takes a literal alone and which a
   test holds to the owner's constant, and one line of sample text in the
   shell's design gallery. An entry with no reason, or one its file no longer

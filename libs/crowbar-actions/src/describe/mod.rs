@@ -4,6 +4,7 @@
 mod apps_windows;
 #[cfg(test)]
 mod argument_tests;
+mod bluetooth;
 mod cursor;
 mod default_apps;
 mod displays;
@@ -165,6 +166,13 @@ pub enum ActionId {
     DefaultAppsSet,
     SoundGet,
     SoundSet,
+    BluetoothGet,
+    BluetoothSet,
+    BluetoothScan,
+    BluetoothPair,
+    BluetoothConnect,
+    BluetoothDisconnect,
+    BluetoothRemove,
     NetworkGet,
     NetworkSet,
     NetworkScan,
@@ -175,7 +183,7 @@ pub enum ActionId {
 
 impl ActionId {
     /// Number of actions in [`ActionId`]; kept equal to the highest [`Self::index`] + 1.
-    pub const COUNT: usize = 122;
+    pub const COUNT: usize = 129;
 
     /// Every action offered by this crate, in canonical display order.
     pub const ALL: &'static [Self] = &[
@@ -295,6 +303,13 @@ impl ActionId {
         Self::DefaultAppsSet,
         Self::SoundGet,
         Self::SoundSet,
+        Self::BluetoothGet,
+        Self::BluetoothSet,
+        Self::BluetoothScan,
+        Self::BluetoothPair,
+        Self::BluetoothConnect,
+        Self::BluetoothDisconnect,
+        Self::BluetoothRemove,
         Self::NetworkGet,
         Self::NetworkSet,
         Self::NetworkScan,
@@ -422,12 +437,19 @@ impl ActionId {
             Self::DefaultAppsSet => 113,
             Self::SoundGet => 114,
             Self::SoundSet => 115,
-            Self::NetworkGet => 116,
-            Self::NetworkSet => 117,
-            Self::NetworkScan => 118,
-            Self::NetworkConnect => 119,
-            Self::NetworkDisconnect => 120,
-            Self::NetworkForget => 121,
+            Self::BluetoothGet => 116,
+            Self::BluetoothSet => 117,
+            Self::BluetoothScan => 118,
+            Self::BluetoothPair => 119,
+            Self::BluetoothConnect => 120,
+            Self::BluetoothDisconnect => 121,
+            Self::BluetoothRemove => 122,
+            Self::NetworkGet => 123,
+            Self::NetworkSet => 124,
+            Self::NetworkScan => 125,
+            Self::NetworkConnect => 126,
+            Self::NetworkDisconnect => 127,
+            Self::NetworkForget => 128,
         }
     }
 
@@ -466,6 +488,13 @@ impl ActionId {
             Self::GitClone => "git",
             Self::InputGet | Self::InputSet => "input",
             Self::SoundGet | Self::SoundSet => "sound",
+            Self::BluetoothGet
+            | Self::BluetoothSet
+            | Self::BluetoothScan
+            | Self::BluetoothPair
+            | Self::BluetoothConnect
+            | Self::BluetoothDisconnect
+            | Self::BluetoothRemove => "bluetooth",
             Self::NetworkGet
             | Self::NetworkSet
             | Self::NetworkScan
@@ -580,7 +609,11 @@ impl ActionId {
             Self::ViewerCompare | Self::ProfileCompare => "compare",
             Self::ViewerJump => "jump",
             Self::GitClone => "clone",
-            Self::SpellingRemove | Self::SoftwareRemove | Self::VendorAppsRemove | Self::AppearanceRemove => "remove",
+            Self::SpellingRemove
+            | Self::SoftwareRemove
+            | Self::VendorAppsRemove
+            | Self::AppearanceRemove
+            | Self::BluetoothRemove => "remove",
             Self::SoftwareUpdate | Self::VendorAppsUpdate => "update",
             Self::VendorAppsCheck => "check",
             Self::WindowsMove => "move",
@@ -606,17 +639,25 @@ impl ActionId {
             Self::RecordResume => "resume",
             Self::RecordDiscard => "discard",
             Self::TransferSet | Self::TimeZoneSet | Self::ZoneSuggestionsSet => "set",
-            Self::TimeZoneGet | Self::ZoneSuggestionsGet | Self::SoundGet | Self::NetworkGet => "get",
+            Self::TimeZoneGet | Self::ZoneSuggestionsGet | Self::SoundGet | Self::BluetoothGet | Self::NetworkGet => {
+                "get"
+            }
             Self::TimeZoneList => "list",
             Self::TransferDevices => "devices",
             Self::TransferSend => "send",
             Self::IdleArtGet | Self::TimeFormatGet | Self::DefaultAppsGet => "get",
-            Self::IdleArtSet | Self::TimeFormatSet | Self::DefaultAppsSet | Self::SoundSet | Self::NetworkSet => "set",
-            Self::NetworkScan => "scan",
-            Self::NetworkConnect => "connect",
-            Self::NetworkDisconnect => "disconnect",
-            Self::NetworkForget => "forget",
+            Self::IdleArtSet
+            | Self::TimeFormatSet
+            | Self::DefaultAppsSet
+            | Self::SoundSet
+            | Self::BluetoothSet
+            | Self::NetworkSet => "set",
             Self::IdleArtDisable => "disable",
+            Self::BluetoothScan | Self::NetworkScan => "scan",
+            Self::BluetoothPair => "pair",
+            Self::BluetoothConnect | Self::NetworkConnect => "connect",
+            Self::BluetoothDisconnect | Self::NetworkDisconnect => "disconnect",
+            Self::NetworkForget => "forget",
             Self::DisplaysConfigure => "configure",
             Self::DisplaysKeep => "keep",
             Self::DisplaysRevert => "revert",
@@ -701,6 +742,13 @@ pub fn descriptor_for(id: ActionId) -> ActionDescriptor {
         ActionId::InputGet => settings::describe(id, settings::Action::InputGet),
         ActionId::InputSet => settings::describe(id, settings::Action::InputSet),
         ActionId::SoundGet | ActionId::SoundSet => sound::describe(id),
+        ActionId::BluetoothGet
+        | ActionId::BluetoothSet
+        | ActionId::BluetoothScan
+        | ActionId::BluetoothPair
+        | ActionId::BluetoothConnect
+        | ActionId::BluetoothDisconnect
+        | ActionId::BluetoothRemove => bluetooth::describe(id),
         ActionId::NetworkGet
         | ActionId::NetworkSet
         | ActionId::NetworkScan

@@ -1,3 +1,4 @@
+mod bluetooth;
 mod displays;
 mod network;
 mod record;
@@ -70,6 +71,7 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
         | ActionId::DefaultAppsGet
         | ActionId::InputGet
         | ActionId::SoundGet
+        | ActionId::BluetoothGet
         | ActionId::NetworkGet
         | ActionId::DisplaysList
         | ActionId::PowerGet
@@ -697,6 +699,12 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
         }
         ActionId::RecordStart => record::start_flags(flags),
         ActionId::SoundSet => parse_sound_set_flags(flags),
+        ActionId::BluetoothSet => bluetooth::set_flags(flags),
+        ActionId::BluetoothScan => bluetooth::scan_flags(flags),
+        ActionId::BluetoothPair
+        | ActionId::BluetoothConnect
+        | ActionId::BluetoothDisconnect
+        | ActionId::BluetoothRemove => bluetooth::device_flags(id, flags),
         ActionId::NetworkSet => network::set_flags(flags),
         ActionId::NetworkScan | ActionId::NetworkConnect | ActionId::NetworkDisconnect | ActionId::NetworkForget => {
             network::flags(id, flags)

@@ -1,6 +1,8 @@
 //! The pictures the Agent looked at, through the real service: what is kept,
 //! what is never kept, and how the drawer reads it back.
 
+mod own_windows;
+
 use super::*;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -1188,7 +1190,8 @@ fn a_picture_an_input_tool_returned_is_never_kept_and_code_waits_for_the_next_tu
         Some(&fulcrum),
         &json!({"op":"send","text":"Click it"}),
     );
-    fulcrum.set_owner("0x1", &viewing.thread);
+    fulcrum.grant_use(&viewing.thread, "0x1", "allowance");
+    fulcrum.grant_visual(&viewing.thread, "window", "0x1", "allowance");
     let bytes = viewing.shared("click", &json!({"id":"0x1","x":30,"y":40,"capture":true}));
     for title in ["click", "crowbar_click"] {
         let events = [

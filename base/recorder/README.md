@@ -27,6 +27,15 @@ draws the picture and what is left out of it. The messages are
 | `footage.rs` | What of a file plays, and giving it a name |
 | `desktop.rs` | Notifications for what no card of the shell's shows, held until the desktop is unlocked |
 
+On the person's socket `service.rs` goes by the caller's control group. A
+thread's process is refused, and so is a program one of the person's buses
+started, since the bus does not say whether the person or a thread asked for it.
+Each is refused as it connects, whatever it goes on to ask: start, stop, discard,
+pause, the microphone, status and following. `crowbar record` in a terminal that
+the session bus or the portal opened is refused this way too. A program that the
+launcher service started is taken for the person's, whoever asked, so this is
+[no boundary](../../docs/architecture.md#what-is-not-separated).
+
 For a thread, `service.rs` redeems the ticket through `capture.rs` and records
 what the grant says, whatever the request said. It holds the grant until the
 end, and its other connections to Fulcrum present the grant's key. While it

@@ -11,6 +11,7 @@ use crate::appearance::{
     ThemePreviewArgs, ThemeUndoArgs, WallpaperFollowArgs, WallpaperNextArgs, WallpaperPinArgs, WallpaperSetArgs,
 };
 use crate::apps::{AppsListArgs, AppsStartArgs};
+use crate::bluetooth::{BluetoothDeviceArgs, BluetoothGetArgs, BluetoothScanArgs, BluetoothSetArgs};
 use crate::default_apps::{DefaultAppsGetArgs, DefaultAppsSetArgs};
 use crate::diagnostics::CoreNameArgs;
 use crate::displays::{DisplayTrialArgs, DisplaysConfigureArgs, DisplaysListArgs};
@@ -92,6 +93,13 @@ fn args_type_of(id: ActionId) -> ArgsType {
         ActionId::InputSet => args_type::<InputSetArgs>(),
         ActionId::SoundGet => args_type::<SoundGetArgs>(),
         ActionId::SoundSet => args_type::<SoundSetArgs>(),
+        ActionId::BluetoothGet => args_type::<BluetoothGetArgs>(),
+        ActionId::BluetoothSet => args_type::<BluetoothSetArgs>(),
+        ActionId::BluetoothScan => args_type::<BluetoothScanArgs>(),
+        ActionId::BluetoothPair
+        | ActionId::BluetoothConnect
+        | ActionId::BluetoothDisconnect
+        | ActionId::BluetoothRemove => args_type::<BluetoothDeviceArgs>(),
         ActionId::NetworkGet => args_type::<NetworkGetArgs>(),
         ActionId::NetworkSet => args_type::<NetworkSetArgs>(),
         ActionId::NetworkScan => args_type::<NetworkScanArgs>(),

@@ -310,6 +310,24 @@ pub(crate) fn action_help(id: ActionId) -> String {
             crowbar_actions::sound::MAX_VOLUME_PERCENT,
             desc.description
         ),
+        ActionId::BluetoothGet => format!("Usage: crowbar bluetooth get [--json]\n\n{}\n", desc.description),
+        ActionId::BluetoothSet => format!(
+            "Usage: crowbar bluetooth set --powered <true|false> [--adapter <address>] [--json]\n       crowbar bluetooth set --input <json|-> [--json]\n\n{}\n",
+            desc.description
+        ),
+        ActionId::BluetoothScan => format!(
+            "Usage: crowbar bluetooth scan [--seconds <1..{}>] [--json]\n       crowbar bluetooth scan --input <json|-> [--json]\n\n{}\n",
+            crowbar_actions::bluetooth::MAX_SCAN_SECONDS,
+            desc.description
+        ),
+        ActionId::BluetoothPair
+        | ActionId::BluetoothConnect
+        | ActionId::BluetoothDisconnect
+        | ActionId::BluetoothRemove => format!(
+            "Usage: crowbar bluetooth {act} <address> [<name>] [--json]\n       crowbar bluetooth {act} --input <json|-> [--json]\n\n{}\n",
+            desc.description,
+            act = desc.act
+        ),
         ActionId::NetworkGet => format!("Usage: crowbar network get [--json]\n\n{}\n", desc.description),
         ActionId::NetworkSet => format!(
             "Usage: crowbar network set --powered <true|false> [--json] [--input <json|->]\n\n{}\n",

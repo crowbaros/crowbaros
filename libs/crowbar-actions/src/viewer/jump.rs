@@ -153,21 +153,35 @@ fn accepts(thread: Option<&str>, caller: CgroupCaller) -> bool {
     match caller {
         CgroupCaller::Thread(id) => thread == Some(id.as_str()),
         CgroupCaller::Other => thread.is_none(),
-        CgroupCaller::Lever | CgroupCaller::UnderLever => false,
+        CgroupCaller::Lever | CgroupCaller::UnderLever | CgroupCaller::StartedByBus => false,
+    }
+}
+
+fn serves(thread: Option<&str>, own: CgroupCaller) -> bool {
+    match own {
+        CgroupCaller::StartedByBus => thread.is_none(),
+        own => accepts(thread, own),
     }
 }
 
 fn authenticate(stream: &UnixStream, thread: Option<&str>) -> Reply {
     let peer = peer_cred(stream).map_err(|_| denied())?;
-    if peer.uid != current_euid()
-        || !accepts(
-            thread,
-            caller_for_peer_under(stream, peer.pid, DEFAULT_LEVER_CGROUP_PATH).map_err(|_| denied())?,
-        )
-    {
+    if peer.uid != current_euid() {
         return Err(denied());
     }
-    Ok(())
+    admit(
+        thread,
+        caller_for_peer_under(stream, peer.pid, DEFAULT_LEVER_CGROUP_PATH).map_err(|_| denied())?,
+    )
+}
+
+fn admit(thread: Option<&str>, caller: CgroupCaller) -> Reply {
+    if caller == CgroupCaller::StartedByBus {
+        return Err(ActionError::permission_denied(
+            "The session bus started this program, so it can't move a Viewer window. Run it in Foot.",
+        ));
+    }
+    accepts(thread, caller).then_some(()).ok_or_else(denied)
 }
 
 struct RequestLine<'a>(&'a UnixStream, Instant);
@@ -233,7 +247,7 @@ impl JumpServer {
             .ok()
             .filter(|t| !t.is_empty());
         let cgroup = fs::read("/proc/self/cgroup").map_err(unavailable)?;
-        if !accepts(
+        if !serves(
             thread.as_deref(),
             caller_from_proc_cgroup_bytes_under(&cgroup, DEFAULT_LEVER_CGROUP_PATH),
         ) {
@@ -320,8 +334,28 @@ mod tests {
             assert_eq!(accepts(scope, CgroupCaller::Other), scope.is_none());
             assert!(!accepts(scope, CgroupCaller::UnderLever));
             assert!(!accepts(scope, CgroupCaller::Lever));
+            assert!(!accepts(scope, CgroupCaller::StartedByBus));
+            let refused = admit(scope, CgroupCaller::StartedByBus).unwrap_err();
+            assert_ne!(refused.message, denied().message);
+            assert_eq!(admit(scope, CgroupCaller::Lever).unwrap_err().message, denied().message);
             for id in ["t-one", "t-two", "t-one-extra"] {
                 assert_eq!(accepts(scope, CgroupCaller::Thread(id.into())), scope == Some(id));
+            }
+        }
+    }
+
+    #[test]
+    fn a_viewer_the_bus_started_serves_the_persons_window_alone() {
+        for scope in [None, Some("t-one")] {
+            assert_eq!(serves(scope, CgroupCaller::StartedByBus), scope.is_none());
+            for own in [
+                CgroupCaller::Other,
+                CgroupCaller::Lever,
+                CgroupCaller::UnderLever,
+                CgroupCaller::Thread("t-one".into()),
+                CgroupCaller::Thread("t-two".into()),
+            ] {
+                assert_eq!(serves(scope, own.clone()), accepts(scope, own));
             }
         }
     }

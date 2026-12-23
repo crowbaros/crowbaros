@@ -792,3 +792,27 @@ fn history_labels_the_time_and_next_page_and_escapes_terminal_controls() {
     );
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn a_paired_device_that_did_not_connect_reads_as_not_connected_and_its_name_cannot_redraw_the_terminal() {
+    let output = serde_json::json!({
+        "adapter": {"name":"Desk","address":"02:00:00:00:00:02","powered":true,"scanning":true},
+        "devices": [{
+            "address":"02:00:00:00:00:10", "name":"Mouse\u{1b}[2J", "icon":null, "paired":true, "trusted":true,
+            "connected":false, "signal_dbm":-50, "battery_percent":90
+        }]
+    });
+    let paired = format_human(ActionId::BluetoothPair, &output);
+    assert_eq!(
+        paired,
+        "Bluetooth on · Desk 02:00:00:00:00:02\nA program is scanning for devices.\nDevices:\n  \
+         02:00:00:00:00:10  Mouse\\u{1b}[2J · paired · not connected · -50 dBm · 90% battery"
+    );
+    let scanned = format_human(ActionId::BluetoothScan, &output);
+    assert!(scanned.contains("Another program is still scanning."));
+    let none = serde_json::json!({"adapter":null,"devices":[]});
+    assert_eq!(
+        format_human(ActionId::BluetoothGet, &none),
+        "No Bluetooth adapter was found."
+    );
+}

@@ -18,11 +18,12 @@
 //!
 //! Before it serves, it starts the person's session bus, and it
 //! keeps it running. Beside it, it keeps the person's accessibility bus
-//! running.
+//! running. Both are in a control group of their own ([`bus_group`]).
 
 mod accessibility_bus;
 mod app;
 mod appearance_watch;
+mod bus_group;
 mod entries;
 mod file_picker;
 mod gtk_text;
@@ -32,12 +33,16 @@ mod quick_controls;
 mod recordings;
 mod session_bus;
 mod spelling;
-#[expect(unsafe_code, reason = "POSIX credential, session, and parent-death syscalls")]
+#[expect(
+    unsafe_code,
+    reason = "POSIX credential, session, control group, and parent-death syscalls"
+)]
 mod sys;
 mod terminal;
 mod time_format;
 mod trials;
 
+use bus_group::BusGroup;
 use crowbar_actions::git::{GitCloneArgs, GitEnvironment};
 use crowbar_actions::input::INPUT_FILE_NAME;
 use crowbar_actions::power::{POWER_FILE_NAME, PowerAct};
@@ -891,6 +896,10 @@ struct PersonServer {
 fn authorize_viewer(caller: io::Result<crowbar_ipc::cgroup::CgroupCaller>) -> Result<(), String> {
     match caller {
         Ok(crowbar_ipc::cgroup::CgroupCaller::Other) => Ok(()),
+        Ok(crowbar_ipc::cgroup::CgroupCaller::StartedByBus) => Err(
+            "The session bus started this program, so it can't inspect a Viewer offer. Use the card in the thread."
+                .into(),
+        ),
         _ => Err("Only the person can inspect a Viewer offer. Use the card in the thread.".into()),
     }
 }
@@ -982,12 +991,15 @@ fn run(args: &[String]) -> Result<(), String> {
     // Bind before dropping root so the person's apps cannot replace or unlink the shell's socket.
     let listener = sys::listen_as(Path::new(SHELL_SOCKET), 0, shell.gid).map_err(|e| e.to_string())?;
     let idle = idle::Host::bind();
+    let group = BusGroup::prepare(Path::new(crowbar_ipc::cgroup::BUS_CGROUP_DIR), &mut |line| {
+        eprintln!("crowbar-launcher: {line}");
+    });
     sys::become_account(&person).map_err(|e| format!("The launcher could not become the person: {e}"))?;
     if let Some(host) = idle {
         host.serve(person.clone());
     }
-    start_session_bus(&person);
-    start_accessibility_bus(&person);
+    start_session_bus(&person, group.clone());
+    start_accessibility_bus(&person, group);
     person_state::recover_applications(&person);
     let person_listener = listen_person(&person_socket(person.uid))
         .map_err(|e| format!("The launcher could not bind the person socket: {e}"))?;
@@ -1028,13 +1040,17 @@ fn run(args: &[String]) -> Result<(), String> {
 /// Starts the person's session bus and waits until it answers, so the first
 /// app finds it, and keeps it running from a thread of its own. Without one,
 /// the launcher serves all the same, and the thread goes on trying.
-fn start_session_bus(person: &Account) {
+fn start_session_bus(person: &Account, group: BusGroup) {
     let socket = session_bus::socket(person.uid);
     let locale = app::system_locale(Path::new(app::LOCALE));
     let person = person.clone();
     let mut spawn = {
         let socket = socket.clone();
-        move || session_bus::daemon_command(&socket, &person, &locale).spawn()
+        move || {
+            group
+                .hold(session_bus::daemon_command(&socket, &person, &locale))
+                .spawn()
+        }
     };
     let mut log = |line: &str| eprintln!("crowbar-launcher: {line}");
     let first = session_bus::start(&mut spawn, &socket, BUS_TIMING)
@@ -1052,12 +1068,16 @@ fn start_session_bus(person: &Account) {
 
 /// Keeps the person's accessibility bus running, from a thread of its own,
 /// once the session bus it sits on has been started.
-fn start_accessibility_bus(person: &Account) {
+fn start_accessibility_bus(person: &Account, group: BusGroup) {
     let socket = accessibility_bus::socket(person.uid);
     let locale = app::system_locale(Path::new(app::LOCALE));
     let person = person.clone();
     std::thread::spawn(move || {
-        let mut spawn = || accessibility_bus::launcher_command(&person, &locale).spawn();
+        let mut spawn = || {
+            group
+                .hold(accessibility_bus::launcher_command(&person, &locale))
+                .spawn()
+        };
         let mut enable = || accessibility_bus::enable_status(&person, &locale);
         let mut log = |line: &str| eprintln!("crowbar-launcher: {line}");
         accessibility_bus::keep_running(&mut spawn, &mut enable, &socket, BUS_TIMING, &mut log, None);
@@ -1293,13 +1313,14 @@ mod tests {
     }
 
     #[test]
-    fn viewer_person_socket_refuses_every_lever_peer_even_without_a_thread_environment() {
+    fn viewer_person_socket_refuses_every_lever_peer_and_whatever_a_bus_started() {
         use crowbar_ipc::cgroup::CgroupCaller;
         assert!(authorize_viewer(Ok(CgroupCaller::Other)).is_ok());
         for caller in [
             Ok(CgroupCaller::Thread("t-example".into())),
             Ok(CgroupCaller::Lever),
             Ok(CgroupCaller::UnderLever),
+            Ok(CgroupCaller::StartedByBus),
             Err(io::Error::from(io::ErrorKind::PermissionDenied)),
         ] {
             assert!(authorize_viewer(caller).is_err());

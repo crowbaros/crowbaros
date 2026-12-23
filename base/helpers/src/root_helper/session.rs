@@ -35,7 +35,8 @@ use std::time::{Duration, Instant};
 ///    `<cgroup-dir>/threads` does not exist (thread cgroups unavailable).
 /// 3. **Person's own program:** any caller outside Lever's control groups while
 ///    `<cgroup-dir>/threads` exists, or with no thread cgroup and no tag, is
-///    attributed to the person.
+///    attributed to the person. So is a program one of the person's buses
+///    started, though it may be a thread's: [`CallerLink::persons_own`] says so.
 fn attribute_caller(
     cgroup: &CgroupCaller,
     threads_dir_exists: bool,
@@ -57,7 +58,7 @@ fn attribute_caller(
             },
             None => CallerIdentity::Person,
         }),
-        CgroupCaller::Other | CgroupCaller::UnderLever => {
+        CgroupCaller::Other | CgroupCaller::UnderLever | CgroupCaller::StartedByBus => {
             if !threads_dir_exists && let Some(tid) = parse_tag()? {
                 return Ok(CallerIdentity::Thread {
                     thread_id: tid.to_string(),
@@ -73,11 +74,11 @@ fn attribute_caller(
 struct CallerLink<'a> {
     /// Whether the caller came from a login, a text console or SSH.
     off_desktop: bool,
-    /// Whether the caller is outside Lever's control group subtree
-    /// altogether. Only such a caller is ever asked for the person's
-    /// password: one inside it is the Agent's side, whatever it is
-    /// attributed to.
-    outside_lever: bool,
+    /// Whether the caller is outside Lever's control group subtree and the
+    /// buses' group. Only such a caller is ever asked for the person's
+    /// password: one inside Lever's is the Agent's side, whatever it is
+    /// attributed to, and one a bus started may be.
+    persons_own: bool,
     /// Sends the caller [`RootReply::Password`] for this exact act, saying
     /// whether the last password was wrong, and takes its answer.
     take_password: &'a mut dyn FnMut(&str, bool) -> Taken,
@@ -228,8 +229,8 @@ fn take_password_word(act: &AskAct, backend: &dyn Backend, link: &mut CallerLink
 /// not there to ask. Where it would come from their password,
 /// it comes from YOLO mode instead while its record says it is on. An act
 /// that is `the_persons_to_make` takes no word from their program on the
-/// desktop, outside Lever's control groups, while threads have control groups
-/// to be told by.
+/// desktop, outside Lever's control groups and the buses', while threads have
+/// control groups to be told by.
 fn word_for(
     act: &AskAct,
     the_persons_to_make: bool,
@@ -239,8 +240,8 @@ fn word_for(
     backend: &dyn Backend,
     link: &mut CallerLink,
 ) -> Word {
-    // Never prompt for a password inside Lever's cgroup subtree, even if attributed as Person.
-    let person = matches!(caller, CallerIdentity::Person) && link.outside_lever;
+    // Never prompt for a password inside Lever's cgroup subtree or the buses' group, even if attributed as Person.
+    let person = matches!(caller, CallerIdentity::Person) && link.persons_own;
     if person && link.off_desktop {
         return password_or_yolo(act, backend, link);
     }
@@ -619,7 +620,7 @@ pub(super) fn serve_connection(stream: UnixStream, cred: PeerCred, expected_uid:
     };
     let mut link = CallerLink {
         off_desktop,
-        outside_lever: matches!(cgroup, CgroupCaller::Other),
+        persons_own: matches!(cgroup, CgroupCaller::Other),
         take_password: &mut take_password,
     };
     let (reply, op, outcome) = handle_request(

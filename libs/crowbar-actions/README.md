@@ -95,6 +95,11 @@ conventions:
    - [Sound actions](#sound) run as the person and need no root.
      `sound get` lists outputs and inputs. `sound set` picks a default
      device, changes a volume or mutes or unmutes one device.
+   - [Bluetooth actions](#bluetooth) run as the person and need no root.
+     `bluetooth get` lists the adapter and its devices. `bluetooth set`
+     turns the adapter on or off. `bluetooth scan` looks for devices.
+     `bluetooth pair`, `bluetooth connect`, `bluetooth disconnect` and
+     `bluetooth remove` act on one device.
    - [Network actions](#network) run as the person and need no root.
      `network get` reads the wired interfaces and Wi-Fi. `network set`
      turns the radio on or off. `network scan`, `network connect`,
@@ -232,7 +237,8 @@ conventions:
      - `time-zone set` (`mutates: true`, `needs_root: true`) — points
        `/etc/localtime` at a zone the system has, through Base's root helper
        (`crowbar time-zone set Europe/Paris`). The person's own program on the
-       desktop needs no ask. A thread's change goes behind Fulcrum's ask.
+       desktop needs no ask. A thread's change goes behind Fulcrum's ask, as
+       does one from a program the session bus started.
      - `clock status` (`mutates: false`, `needs_root: false`) — whether the
        clock follows a time server and when one last set or confirmed it, as
        [chrony](src/chrony.rs) says.
@@ -278,6 +284,8 @@ conventions:
      `theme_download`, `theme_install`,
      `wallpaper_set`, `wallpaper_next`, `wallpaper_pin`, `wallpaper_follow`,
      `apps_list`, `apps_start`, `git_clone`, `sound_get`, `sound_set`,
+     `bluetooth_get`, `bluetooth_set`, `bluetooth_scan`, `bluetooth_pair`,
+     `bluetooth_connect`, `bluetooth_disconnect`, `bluetooth_remove`,
      `network_get`, `network_set`, `network_scan`, `network_connect`,
      `network_disconnect`, `network_forget`,
      `displays_list`, `displays_configure`, `displays_keep`, `displays_revert`,
@@ -383,7 +391,9 @@ conventions:
    - **Person's own program:** any caller outside Lever's control groups while
      `<cgroup-dir>/threads` exists — or any caller with no thread control group
      and `CROWBAR_THREAD_ID` unset/empty — is treated as the person's own
-     program (desktop app, terminal, console, or SSH).
+     program (desktop app, terminal, console, or SSH). One that the person's
+     session bus started is attributed so too, but always waits for Fulcrum's
+     ask, since a thread may have asked the bus for it.
 5. **How a program with a setting on screen learns that it changed.**
    `crowbar_actions::watch` provides an event-driven Linux `inotify` watcher
    (`DirFileWatcher`, `AppearanceWatcher`, `DefaultAppsWatcher`,
@@ -680,6 +690,82 @@ default succeeds only once PipeWire reports it. If it does not follow
 within half a second, the result is `io-error`. If the
 audio service is down, `sound get` gives `unavailable`.
 
+## Bluetooth
+
+Run `crowbar bluetooth scan` with the device in pairing mode. Use the
+address it gives. The name after it is optional. With a name, the action
+runs only if the device at that address still has that exact name.
+
+```sh
+crowbar bluetooth get --json
+crowbar bluetooth set --powered true
+crowbar bluetooth scan --seconds 15
+crowbar bluetooth pair 02:00:00:00:00:10 'Studio Headphones'
+crowbar bluetooth disconnect 02:00:00:00:00:10
+crowbar bluetooth connect 02:00:00:00:00:10
+crowbar bluetooth remove 02:00:00:00:00:10
+```
+
+The Agent calls `bluetooth_pair` with this input. The other three actions on
+a device take the same.
+
+```json
+{"address": "02:00:00:00:00:10", "name": "Studio Headphones"}
+```
+
+Every action returns `adapter` and `devices`. The adapter has a `name`, an
+`address`, `powered` and `scanning`. It is `null` when the machine has none.
+Each device has an `address`, `name`, `icon`, `paired`, `trusted`,
+`connected`, `signal_dbm` and `battery_percent`. Connected devices come
+first, then paired ones, then the others from the strongest signal down.
+BlueZ gives a signal only for a device seen in the current scan. When there
+are several adapters, the actions use the one BlueZ numbers first. If one
+with a lower number appears during a call, the action ends as if its own had
+gone.
+
+- **`set`** succeeds once BlueZ reports the new state, which it waits up to
+  three seconds for. Pass `--adapter` with the address you read to leave
+  another adapter alone.
+- **`scan`** runs for 8 seconds, or 1 to 30 with `--seconds`. BlueZ ends a
+  scan when the program that started it leaves the bus, so the action stays
+  connected until it returns. It stops only its own scan. If `scanning` is
+  still true in the answer, another program is scanning. BlueZ forgets a
+  device that is not paired about 30 seconds after the last scan.
+- **`pair`** also trusts the device, so it can connect by itself, and
+  connects to it. A device can pair and not connect. That is a success with
+  `connected` false. `trusted` is false when BlueZ did not take the trust.
+  Some devices show another address once they are paired,
+  so take the address for the next action from the answer. While the device
+  pairs, the action answers BlueZ's questions for that device alone. It has
+  no screen or keys, so a device that needs a PIN typed cannot be paired this
+  way. If BlueZ refuses the action's offer to answer, or says nothing to it
+  for five seconds, nothing is paired.
+- **`connect`** needs a paired device.
+- **`remove`** forgets the pairing.
+
+An action whose result is already so changes nothing and succeeds: pairing a
+paired device, connecting a connected one, disconnecting one that is not
+connected, removing one that is not paired or setting the power it has.
+
+Pairing is cancelled after 60 seconds. A connection is given up after 30
+seconds, so `pair` can take about 90 in all. If the adapter or the device
+goes away or `bluetoothd` stops during a call, the action ends within a
+second with `unavailable`. A pairing that finished before the adapter went is
+kept, and `pair` can then succeed with `connected` false.
+
+| Kind | When |
+| --- | --- |
+| `unavailable` | `bluetoothd` is not running, the radio is off or blocked by rfkill, or BlueZ is busy. Every action but `get` gives it when there is no adapter |
+| `conflict` | BlueZ does not know the address, the name or the adapter has changed, or `connect` is given a device that is not paired. Scan or read the list again |
+| `invalid-input` | The address, the name or the number of seconds is malformed |
+| `permission-denied` | The account may not use BlueZ |
+| `io-error` | The device refused to pair, could not be reached or took too long |
+
+[Studio Settings → Bluetooth](../../apps/studio-settings/README.md#bluetooth)
+calls the same [functions](src/bluetooth.rs). It holds a
+`bluetooth::Discovery` for as long as it scans. The launcher keeps the
+shell's own switch in Quick Settings.
+
 ## Network
 
 `crowbar network get` shows the wired interfaces, the Wi-Fi network in use
@@ -868,7 +954,9 @@ window that is not there is `invalid-input`. A locked desktop, a nearly full
 disk or a missing service is `unavailable`. The catalog has no mark for an
 action only the person may take, so Lever lists these six to the Agent. The
 recorder refuses every one from a thread as `permission-denied`, and their
-summaries say so.
+summaries say so. It refuses a program that the session bus started the same way,
+in a terminal the portal opened for the person too, since the bus does not say
+who asked for it.
 
 ## Services
 

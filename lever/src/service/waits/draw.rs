@@ -35,22 +35,18 @@ impl Service {
         op: PendingInputOp,
         answer_share: Option<AnswerShareCtx>,
     ) -> RequestOutcome {
+        let caller = subagent_id.clone();
         let site = CaptureSite {
             peer_id,
             thread_id,
             turn,
+            subagent_id: caller.as_deref(),
         };
         self.share_cards().turn_reached_fulcrum(thread_id);
         if self.waits.count_for_thread(thread_id) >= MAX_ACTIVE_WAITS_PER_THREAD {
             let msg =
                 format!("Too many waits are already active on this thread (limit {MAX_ACTIVE_WAITS_PER_THREAD}).");
-            return self.finish_draw_wait_outcome(
-                site,
-                subagent_id,
-                op,
-                answer_share,
-                Err(FulcrumError::InvalidRequest(msg)),
-            );
+            return self.finish_draw_wait_outcome(site, op, answer_share, Err(FulcrumError::InvalidRequest(msg)));
         }
         let PendingInputOp::Wait {
             ref id,
@@ -77,18 +73,11 @@ impl Service {
             }
             Some(Err(err)) => {
                 self.sync_fulcrum_wayland_generation();
-                return self.finish_draw_wait_outcome(
-                    site,
-                    subagent_id,
-                    op,
-                    answer_share,
-                    Err(FulcrumError::Unavailable(err)),
-                );
+                return self.finish_draw_wait_outcome(site, op, answer_share, Err(FulcrumError::Unavailable(err)));
             }
             None => {
                 return self.finish_draw_wait_outcome(
                     site,
-                    subagent_id,
                     op,
                     answer_share,
                     Err(FulcrumError::Unavailable("Fulcrum is not configured.".to_string())),
@@ -99,7 +88,7 @@ impl Service {
         let mut pending = match PendingDrawWait::start(&primary_path, &window_id, wait_ms_u32, timeout) {
             Ok(p) => p,
             Err(err) => {
-                return self.finish_draw_wait_outcome(site, subagent_id, op, answer_share, Err(err));
+                return self.finish_draw_wait_outcome(site, op, answer_share, Err(err));
             }
         };
 
@@ -109,7 +98,7 @@ impl Service {
                     Ok((eph, mut alias_pending)) => {
                         if let Some(res) = alias_pending.poll_briefly(DRAW_WAIT_BRIEF_POLL) {
                             self.release_draw_ephemeral_socket(Some(eph));
-                            return self.finish_draw_wait_outcome(site, subagent_id, op, answer_share, res);
+                            return self.finish_draw_wait_outcome(site, op, answer_share, res);
                         }
                         self.waits.active_draws.push(ActiveDrawWait {
                             peer_id,
@@ -129,10 +118,10 @@ impl Service {
                             broadcasts: Vec::new(),
                         }
                     }
-                    Err(err) => self.finish_draw_wait_outcome(site, subagent_id, op, answer_share, Err(err)),
+                    Err(err) => self.finish_draw_wait_outcome(site, op, answer_share, Err(err)),
                 }
             }
-            Some(res) => self.finish_draw_wait_outcome(site, subagent_id, op, answer_share, res),
+            Some(res) => self.finish_draw_wait_outcome(site, op, answer_share, res),
             None => {
                 self.waits.active_draws.push(ActiveDrawWait {
                     peer_id,
@@ -188,7 +177,6 @@ impl Service {
     pub(super) fn finish_draw_wait_outcome(
         &mut self,
         site: CaptureSite<'_>,
-        subagent_id: Option<String>,
         op: PendingInputOp,
         answer_share: Option<AnswerShareCtx>,
         result: Result<InputDonePayload, FulcrumError>,
@@ -197,6 +185,7 @@ impl Service {
             peer_id,
             thread_id,
             turn,
+            subagent_id,
         } = site;
         let Some(ctx) = answer_share else {
             return self.finish_input_op_result(
@@ -204,7 +193,7 @@ impl Service {
                     peer_id,
                     thread_id,
                     turn,
-                    subagent_id,
+                    subagent_id: subagent_id.map(str::to_owned),
                     tool: mcp::TOOL_WAIT,
                 },
                 op,
@@ -215,15 +204,7 @@ impl Service {
         let (ok, text) = match result {
             Ok(done) => {
                 if op.wants_capture() {
-                    return self.start_post_input_capture(
-                        site,
-                        PostInputOutcome {
-                            subagent_id,
-                            op,
-                            drawn: done.drawn,
-                        },
-                        Some(ctx),
-                    );
+                    return self.start_post_input_capture(site, PostInputOutcome { op, drawn: done.drawn }, Some(ctx));
                 }
                 (true, describe_input_done(&op, done.drawn))
             }
@@ -241,7 +222,7 @@ impl Service {
             Err(err) => (false, format_input_refusal(&err, kind, true)),
         };
         let err_ref = (!ok).then_some(text.as_str());
-        let mut broadcasts = self.record_input_act(thread_id, turn, subagent_id.as_deref(), &op, ok, err_ref);
+        let mut broadcasts = self.record_input_act(thread_id, turn, subagent_id, &op, ok, err_ref);
         if let Some(waiting) = self.share_cards().take(&ctx.request_id) {
             self.reply_later(PeerReply {
                 peer_id: waiting.peer_id,

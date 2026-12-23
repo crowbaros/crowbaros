@@ -137,6 +137,62 @@ impl Store {
             .map_err(unread)
     }
 
+    /// Whether an act is still in a thread's record.
+    pub(crate) fn act_stands(&self, thread: &str, act: &ActPlace) -> Result<bool, String> {
+        self.conn
+            .query_row(
+                &format!(
+                    "SELECT EXISTS (SELECT 1 FROM {} WHERE id=?1 AND thread_id=?2)",
+                    ActOwner::of(act).table()
+                ),
+                params![act.id, thread],
+                |row| row.get(0),
+            )
+            .map_err(|e| format!("could not look up an act: {e}"))
+    }
+
+    /// The acts done in a turn, or by a subagent of it, by the harness's ID
+    /// for each call. The newest comes first.
+    pub(crate) fn done_acts(
+        &self,
+        thread: &str,
+        turn: u64,
+        subagent: Option<&str>,
+    ) -> Result<Vec<(String, ActPlace)>, String> {
+        let failed = |e: rusqlite::Error| format!("could not look up acts: {e}");
+        let place = |row: &Row<'_>| {
+            Ok((
+                row.get(0)?,
+                ActPlace {
+                    id: row.get(1)?,
+                    turn,
+                    subagent: subagent.map(str::to_owned),
+                    kind: row.get(2)?,
+                    title: row.get(3)?,
+                    state: ActState::Done,
+                },
+            ))
+        };
+        let mut acts = self
+            .conn
+            .prepare(match subagent {
+                None => {
+                    "SELECT harness_call_id, id, kind, title FROM acts
+                     WHERE thread_id=?1 AND turn_number=?2 AND ?3 IS NULL AND state='done' ORDER BY seq DESC"
+                }
+                Some(_) => {
+                    "SELECT a.harness_call_id, a.id, a.kind, a.title
+                     FROM subagent_acts a JOIN subagents s ON s.id=a.subagent_id
+                     WHERE s.thread_id=?1 AND s.turn_number=?2 AND s.id=?3 AND a.state='done' ORDER BY a.seq DESC"
+                }
+            })
+            .map_err(failed)?;
+        acts.query_map(params![thread, turn as i64, subagent], place)
+            .map_err(failed)?
+            .collect::<Result<_, _>>()
+            .map_err(failed)
+    }
+
     /// Keeps the pictures an act looked at, each with its place in the act,
     /// in place of any the act had. Gives the act as the record now has it.
     pub(crate) fn record_viewed_images(

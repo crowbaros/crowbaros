@@ -3,6 +3,7 @@
 
 mod applications;
 mod artwork;
+mod bluetooth;
 mod git;
 mod history;
 mod imports;

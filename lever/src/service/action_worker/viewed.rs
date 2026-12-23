@@ -7,6 +7,7 @@ use crate::fulcrum::{decode_base64, is_input_tool_title, share_tool_kind};
 use crate::harness::{MAX_IMAGES_IN_ACT, ViewedImage};
 use crate::image_gen::validate::{decode_picture, sniff_image_format};
 use crate::mcp::{image_tool_act, private_tool_detail};
+use crate::service::share_audit_state::CaptureId;
 use crate::store::ActPlace;
 use crowbar_fs::open_regular_nonblock;
 use crowbar_protocol::lever::MAX_OUTPUT_IMAGE_BYTES;
@@ -35,6 +36,30 @@ pub(in crate::service) struct ViewedCall {
     pub(in crate::service) call: String,
 }
 
+/// The turn a window was captured in, and the subagent that asked, by
+/// Lever's ID, when Lever knows it was one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::service) struct CapturePlace {
+    pub(in crate::service) thread: String,
+    pub(in crate::service) turn: u64,
+    pub(in crate::service) subagent: Option<String>,
+}
+
+impl CapturePlace {
+    /// Whether an act may show a capture from here. An act of a subagent may
+    /// also show one Lever took for the turn's own, when the act's output
+    /// names it: not every harness says which of its agents calls a tool.
+    fn may_go_to(&self, act: &ActPlace, named: bool) -> bool {
+        self.turn == act.turn && (self.subagent == act.subagent || (named && self.subagent.is_none()))
+    }
+}
+
+struct Capture {
+    id: CaptureId,
+    place: CapturePlace,
+    image: ViewedImage,
+}
+
 /// What Lever may look at for an act.
 #[derive(Clone, Debug, Default)]
 pub(in crate::service) struct Sight {
@@ -51,7 +76,10 @@ pub(in crate::service) struct Sight {
 }
 
 pub(in crate::service) struct ViewedJob {
-    pub(in crate::service) call: ViewedCall,
+    pub(in crate::service) thread: String,
+    /// The call whose pictures the harness reported, and none for pictures
+    /// Lever captured.
+    pub(in crate::service) reported: Option<ViewedCall>,
     pub(in crate::service) act: ActPlace,
     pub(in crate::service) images: Vec<ViewedImage>,
     pub(in crate::service) sight: Sight,
@@ -66,7 +94,8 @@ pub(in crate::service) struct Seen {
 }
 
 pub(in crate::service) struct Looked {
-    pub(in crate::service) call: ViewedCall,
+    pub(in crate::service) thread: String,
+    pub(in crate::service) reported: Option<ViewedCall>,
     pub(in crate::service) act: ActPlace,
     pub(in crate::service) seen: Vec<Seen>,
     /// A picture was refused, and not only unreadable.
@@ -96,6 +125,12 @@ impl Load {
         }
     }
 
+    fn of_all<'a>(waiting: impl IntoIterator<Item = &'a [ViewedImage]>) -> Self {
+        waiting
+            .into_iter()
+            .fold(Self::default(), |load, images| load.and(Self::of(images)))
+    }
+
     const fn and(self, other: Self) -> Self {
         Self {
             pictures: self.pictures + other.pictures,
@@ -120,16 +155,19 @@ struct Worker {
     looked: mpsc::Receiver<Looked>,
 }
 
-/// The pictures of the acts under way, and the thread that looks at those of
-/// the acts that are done.
+/// The pictures of the acts under way, the captures that wait for the act
+/// that shows them, and the thread that looks at those of the acts that are
+/// done.
 pub(in crate::service) struct Viewed {
     wake: Option<UnixStream>,
     held: Vec<(ViewedCall, Vec<ViewedImage>)>,
+    captures: Vec<Capture>,
+    captured: u64,
     worker: Option<Worker>,
     with_worker: Load,
-    /// The calls the worker still has, in the order it answers, and whether
-    /// each has been taken back since.
-    outstanding: VecDeque<(ViewedCall, bool)>,
+    /// The reported calls the worker still has, in the order it answers, none
+    /// for a capture, and whether each has been taken back since.
+    outstanding: VecDeque<(Option<ViewedCall>, bool)>,
 }
 
 impl Viewed {
@@ -137,6 +175,8 @@ impl Viewed {
         Self {
             wake,
             held: Vec::new(),
+            captures: Vec::new(),
+            captured: 0,
             worker: None,
             with_worker: Load::default(),
             outstanding: VecDeque::new(),
@@ -146,7 +186,7 @@ impl Viewed {
     /// Takes back what a call reported and the worker still looks at.
     pub(in crate::service) fn withdraw(&mut self, call: &ViewedCall) {
         for (outstanding, withdrawn) in &mut self.outstanding {
-            *withdrawn |= outstanding == call;
+            *withdrawn |= outstanding.as_ref() == Some(call);
         }
     }
 
@@ -164,12 +204,7 @@ impl Viewed {
             return;
         }
         self.held.push((call, images));
-        while !self
-            .held
-            .iter()
-            .fold(Load::default(), |load, (_, images)| load.and(Load::of(images)))
-            .fits()
-        {
+        while !Load::of_all(self.held.iter().map(|(_, images)| images.as_slice())).fits() {
             self.held.remove(0);
         }
     }
@@ -198,6 +233,67 @@ impl Viewed {
         self.held.retain(|(call, _)| call.thread != thread);
     }
 
+    /// Holds a picture of a window the thread opened until an act shows it.
+    /// The oldest held make room.
+    pub(in crate::service) fn hold_capture(&mut self, place: CapturePlace, data_base64: String) -> CaptureId {
+        self.captured += 1;
+        let id = CaptureId(self.captured);
+        let image = ViewedImage {
+            path: None,
+            data_base64: Some(data_base64),
+        };
+        self.captures.push(Capture { id, place, image });
+        while !Load::of_all(self.captures.iter().map(|held| std::slice::from_ref(&held.image))).fits() {
+            self.captures.remove(0);
+        }
+        id
+    }
+
+    /// Takes a held capture for an act of the turn, and of the agent, it was
+    /// made for. `named` says that the act's own output tells of it.
+    pub(in crate::service) fn take_capture(
+        &mut self,
+        id: CaptureId,
+        act: &ActPlace,
+        named: bool,
+    ) -> Option<ViewedImage> {
+        let at = self
+            .captures
+            .iter()
+            .position(|held| held.id == id && held.place.may_go_to(act, named))?;
+        Some(self.captures.remove(at).image)
+    }
+
+    /// The places of a thread's held captures, each once.
+    pub(in crate::service) fn capture_places(&self, thread: &str) -> Vec<CapturePlace> {
+        let mut places: Vec<CapturePlace> = Vec::new();
+        for held in &self.captures {
+            if held.place.thread == thread && !places.contains(&held.place) {
+                places.push(held.place.clone());
+            }
+        }
+        places
+    }
+
+    /// Takes every capture held for a place, the oldest first.
+    pub(in crate::service) fn take_captures(&mut self, place: &CapturePlace) -> Vec<ViewedImage> {
+        self.captures
+            .extract_if(.., |held| &held.place == place)
+            .map(|held| held.image)
+            .collect()
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(in crate::service) fn waiting_captures(&self) -> usize {
+        self.captures.len()
+    }
+
+    /// Forgets the pictures of a thread that no act has.
+    pub(in crate::service) fn forget_thread(&mut self, thread: &str) {
+        self.drop_held(thread);
+        self.captures.retain(|held| held.place.thread != thread);
+    }
+
     /// Has the worker look at an act's pictures. When too much waits already
     /// the act keeps its text alone.
     pub(in crate::service) fn look_at(&mut self, job: ViewedJob) {
@@ -215,10 +311,10 @@ impl Viewed {
         let Some(worker) = &self.worker else {
             return;
         };
-        let call = job.call.clone();
+        let reported = job.reported.clone();
         if worker.jobs.send(job).is_ok() {
             self.with_worker = load;
-            self.outstanding.push_back((call, false));
+            self.outstanding.push_back((reported, false));
         } else {
             self.forget_worker();
         }
@@ -271,7 +367,8 @@ impl Worker {
 
 fn look(job: ViewedJob) -> Looked {
     let ViewedJob {
-        call,
+        thread,
+        reported,
         act,
         images,
         sight,
@@ -303,7 +400,8 @@ fn look(job: ViewedJob) -> Looked {
         }
     }
     Looked {
-        call,
+        thread,
+        reported,
         act,
         seen,
         refused,
@@ -314,6 +412,22 @@ fn look(job: ViewedJob) -> Looked {
 enum NotSeen {
     Refused,
     Unreadable,
+}
+
+/// Gives captures that no act took, the oldest first, to the newest acts of
+/// the same place, given the newest first. The captures keep their order over
+/// the acts. With more captures than acts the oldest act has the rest, less
+/// what is over the most an act may show.
+pub(in crate::service) fn share_out<A>(
+    mut newest_first: Vec<A>,
+    mut captures: Vec<ViewedImage>,
+) -> Vec<(A, Vec<ViewedImage>)> {
+    newest_first.truncate(captures.len());
+    let acts = newest_first.into_iter().rev();
+    let one_each = captures.split_off((captures.len() + 1).saturating_sub(acts.len()).min(captures.len()));
+    captures.drain(..captures.len().saturating_sub(MAX_IMAGES_IN_ACT));
+    acts.zip(std::iter::once(captures).chain(one_each.into_iter().map(|image| vec![image])))
+        .collect()
 }
 
 enum FileSeen {
@@ -551,10 +665,7 @@ mod tests {
             let mut viewed = Viewed::waking(None);
             for n in 0..40 {
                 viewed.hold(call(n), vec![data(bytes); MAX_IMAGES_IN_ACT + 4]);
-                let load = viewed
-                    .held
-                    .iter()
-                    .fold(Load::default(), |load, (_, images)| load.and(Load::of(images)));
+                let load = Load::of_all(viewed.held.iter().map(|(_, images)| images.as_slice()));
                 assert!(load.fits(), "{load:?}");
                 assert!(viewed.held.iter().all(|(_, images)| images.len() == MAX_IMAGES_IN_ACT));
                 let held: Vec<_> = viewed.held.iter().map(|(call, _)| call.clone()).collect();
@@ -578,6 +689,96 @@ mod tests {
         assert_eq!(Load::of(&[named(30)]), Load { pictures: 1, bytes: 34 });
         viewed.hold(call(4), vec![named(MAX_PATH_BYTES + 1), named(MAX_PATH_BYTES)]);
         assert_eq!(viewed.take_held(&call(4)), Some(vec![named(MAX_PATH_BYTES)]));
+    }
+
+    fn act_of(turn: u64, subagent: Option<&str>) -> ActPlace {
+        ActPlace {
+            id: "act".into(),
+            turn,
+            subagent: subagent.map(str::to_owned),
+            kind: "other".into(),
+            title: "capture_window".into(),
+            state: crowbar_protocol::lever::ActState::Done,
+        }
+    }
+
+    #[test]
+    fn a_capture_goes_only_to_an_act_of_its_own_turn_and_agent() {
+        let agents = [None, Some("one"), Some("two")];
+        for from in agents {
+            for to in agents {
+                for (turn, named) in [(1, false), (1, true), (2, false), (2, true)] {
+                    let mut viewed = Viewed::waking(None);
+                    let place = CapturePlace {
+                        thread: "thread".into(),
+                        turn: 1,
+                        subagent: from.map(str::to_owned),
+                    };
+                    let id = viewed.hold_capture(place.clone(), "AAAA".into());
+                    let other = viewed.hold_capture(place, "BBBB".into());
+                    let may = turn == 1 && (from == to || (from.is_none() && named));
+                    let taken = viewed.take_capture(id, &act_of(turn, to), named);
+                    assert_eq!(taken.is_some(), may, "{from:?} {to:?} {turn} {named}");
+                    assert_eq!(viewed.captures.len(), 2 - usize::from(may));
+                    assert!(viewed.captures.iter().any(|held| held.id == other));
+                    viewed.forget_thread("another");
+                    assert!(!viewed.captures.is_empty());
+                    viewed.forget_thread("thread");
+                    assert!(viewed.captures.is_empty());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn captures_that_wait_stay_within_the_limits_and_the_oldest_makes_room() {
+        for (bytes, most) in [(1, MAX_WAITING_PICTURES), (5 * 1024 * 1024, 12)] {
+            let mut viewed = Viewed::waking(None);
+            let ids: Vec<_> = (0..MAX_WAITING_PICTURES + 8)
+                .map(|at| {
+                    let place = CapturePlace {
+                        thread: format!("thread-{}", at % 3),
+                        turn: 1,
+                        subagent: None,
+                    };
+                    viewed.hold_capture(place, "A".repeat(bytes))
+                })
+                .collect();
+            let held: Vec<_> = viewed.captures.iter().map(|held| held.id).collect();
+            assert_eq!(held, ids[ids.len() - most..]);
+        }
+    }
+
+    #[test]
+    fn every_capture_left_over_goes_to_one_act_and_every_act_chosen_has_one() {
+        let image = |at: usize| ViewedImage {
+            path: None,
+            data_base64: Some(at.to_string()),
+        };
+        for captures in 0..24 {
+            for acts in 0..6 {
+                let newest_first: Vec<usize> = (0..acts).rev().collect();
+                let shared = share_out(newest_first, (0..captures).map(image).collect());
+
+                let chosen: Vec<usize> = shared.iter().map(|(act, _)| *act).collect();
+                assert_eq!(chosen, (acts.saturating_sub(captures)..acts).collect::<Vec<_>>());
+
+                assert!(
+                    shared
+                        .iter()
+                        .all(|(_, images)| (1..=MAX_IMAGES_IN_ACT).contains(&images.len()))
+                );
+                assert!(shared.iter().skip(1).all(|(_, images)| images.len() == 1));
+                let given: Vec<_> = shared.into_iter().flat_map(|(_, images)| images).collect();
+                let most = chosen.len().saturating_sub(1) + MAX_IMAGES_IN_ACT;
+                let first = if acts == 0 {
+                    captures
+                } else {
+                    captures.saturating_sub(most)
+                };
+                assert_eq!(given, (first..captures).map(image).collect::<Vec<_>>());
+            }
+        }
     }
 
     #[test]
@@ -613,7 +814,8 @@ mod tests {
                 data_base64: returned.map(encode_base64),
             }];
             look(ViewedJob {
-                call: call(1),
+                thread: call(1).thread,
+                reported: Some(call(1)),
                 act,
                 images,
                 sight,

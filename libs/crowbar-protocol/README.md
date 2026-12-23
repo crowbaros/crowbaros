@@ -205,8 +205,9 @@ links none of what is here (`xtask` checks it,
   give its `id`, so that it never reaches the one after. Each message is one
   JSON line of at most 16 KiB. The shell connects at
   `/run/crowbar-recorder/surface` and the person's account at
-  `/run/user/<uid>/crowbar-recorder/socket`, where a thread is refused. Lever
-  has requests of its own there: `prepare`, which says whether the recorder is
+  `/run/user/<uid>/crowbar-recorder/socket`, where a thread is refused, and so
+  is a program one of the person's buses started. Lever has requests of its own
+  there: `prepare`, which says whether the recorder is
   free and which microphone is the default, and `start_for_thread` and
   `stop_for_thread` with a ticket of Fulcrum's. The first of those two answers
   `began` with the path the file is to have, and `made` at the end, with the

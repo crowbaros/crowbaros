@@ -1556,8 +1556,9 @@ impl Service {
             detail: safe_detail.as_deref(),
             replace_detail: is_share,
         };
-        if let Some((_, event)) = self.record().subagent_harness_act(&patch, turn, log) {
+        if let Some((act, event)) = self.record().subagent_harness_act(&patch, turn, log) {
             broadcasts.push(event);
+            self.show_capture_of_act(thread_id, harness_call_id, act);
         }
         Effects {
             broadcasts,
@@ -1700,8 +1701,9 @@ impl Service {
             detail: safe_detail.as_deref(),
             replace_detail: is_share,
         };
-        if let Some((_, event)) = self.record().harness_act(&patch, log) {
+        if let Some((act, event)) = self.record().harness_act(&patch, log) {
             broadcasts.push(event);
+            self.show_capture_of_act(thread_id, harness_call_id, act);
             broadcasts.extend(self.record().child_task_activity(thread_id, log));
         }
         Effects {

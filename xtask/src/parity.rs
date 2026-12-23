@@ -518,6 +518,58 @@ const COVERED_SURFACES: &[ParityRule] = &[
         only_options: &[],
     },
     ParityRule {
+        surface: "Studio Settings — Bluetooth",
+        actions: &[
+            "BluetoothGet",
+            "BluetoothSet",
+            "BluetoothScan",
+            "BluetoothPair",
+            "BluetoothConnect",
+            "BluetoothDisconnect",
+            "BluetoothRemove",
+        ],
+        required_calls: &[(
+            "apps/studio-settings/src/bluetooth.rs",
+            &[
+                "crowbar_actions::bluetooth::get",
+                "crowbar_actions::bluetooth::set",
+                "crowbar_actions::bluetooth::Discovery::start",
+                "crowbar_actions::bluetooth::pair",
+                "crowbar_actions::bluetooth::connect",
+                "crowbar_actions::bluetooth::disconnect",
+                "crowbar_actions::bluetooth::remove",
+                "crowbar_actions::dbus_props::watch::ObjectWatcher::spawn",
+            ],
+        )],
+        forbidden_writes: &[
+            (
+                Scan::Only(&["apps/studio-settings/src"]),
+                &[
+                    "org.bluez",
+                    "ADAPTER_INTERFACE",
+                    "ADAPTER_POWERED",
+                    "ADAPTER_START_DISCOVERY",
+                    "ADAPTER_STOP_DISCOVERY",
+                    "ADAPTER_REMOVE_DEVICE",
+                    "DEVICE_PAIR",
+                    "DEVICE_CONNECT",
+                    "DEVICE_DISCONNECT",
+                    "NoInputNoOutput",
+                ],
+            ),
+            (
+                Scan::Only(&[
+                    "apps/studio-settings/src/bluetooth.rs",
+                    "apps/studio-settings/src/pages/bluetooth.rs",
+                    "apps/studio-settings/src/pages/bluetooth",
+                ]),
+                &["zbus", "fetch_managed_objects"],
+            ),
+        ],
+        forbidden_files: &[],
+        only_options: &[],
+    },
+    ParityRule {
         surface: "Studio Settings — Network",
         actions: &[
             "NetworkGet",
@@ -2880,6 +2932,53 @@ pub fn real_code(given: &str) -> &str {
             r#"fn run() { command.arg("set-default"); }"#,
         ] {
             fake.write("apps/studio-settings/src/pages/sound.rs", bypass);
+            assert_eq!(fake.check(rule).len(), 1, "{bypass}");
+        }
+    }
+
+    #[test]
+    fn bluetooth_delegates_to_the_actions_and_watches_bluez_without_calls_of_its_own() {
+        let rule = rule_for("BluetoothPair");
+        assert_eq!(rule.actions.len(), 7);
+        let mut fake = FakeRepo::new();
+        let file = "apps/studio-settings/src/bluetooth.rs";
+        let source = r#"
+            use crowbar_actions::bluetooth::{self, Discovery};
+            use crowbar_actions::dbus_props::watch::ObjectWatcher;
+            fn bluetooth() {
+                bluetooth::get();
+                bluetooth::set(args);
+                Discovery::start();
+                bluetooth::pair(args);
+                bluetooth::connect(args);
+                bluetooth::disconnect(args);
+                bluetooth::remove(args);
+                ObjectWatcher::spawn(name, changed);
+            }
+        "#;
+        fake.write(file, source);
+        assert_eq!(fake.check(rule), Vec::<String>::new());
+        for (_, calls) in rule.required_calls {
+            for call in *calls {
+                let mut names = call.rsplitn(3, "::");
+                let (function, module) = (names.next().unwrap(), names.next().unwrap());
+                let written = format!("{module}::{function}(");
+                assert!(source.contains(&written), "{written}");
+                fake.write(file, &source.replace(&written, "local("));
+                let violations = fake.check(rule);
+                assert_eq!(violations.len(), 1, "{violations:?}");
+                assert!(violations[0].contains(&written[..written.len() - 1]), "{violations:?}");
+            }
+        }
+        fake.write(file, source);
+        for bypass in [
+            "fn run() { zbus::blocking::Connection::system(); }",
+            "fn run() { fetch_managed_objects(conn, name); }",
+            "fn run() { call(bluez::DEVICE_PAIR); }",
+            "fn run() { call(bluez::ADAPTER_START_DISCOVERY); }",
+            r#"fn run() { call("org.bluez.Adapter1"); }"#,
+        ] {
+            fake.write("apps/studio-settings/src/pages/bluetooth/action.rs", bypass);
             assert_eq!(fake.check(rule).len(), 1, "{bypass}");
         }
     }

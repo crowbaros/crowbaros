@@ -25,6 +25,10 @@ pub const ADAPTER_ALIAS: &str = "Alias";
 pub const ADAPTER_ADDRESS: &str = "Address";
 /// Whether the adapter's radio is on. It can be set.
 pub const ADAPTER_POWERED: &str = "Powered";
+/// What the adapter's radio is doing, where BlueZ is new enough to say.
+pub const ADAPTER_POWER_STATE: &str = "PowerState";
+/// The [`ADAPTER_POWER_STATE`] of a radio that a switch or rfkill holds off.
+pub const POWER_STATE_OFF_BLOCKED: &str = "off-blocked";
 /// Whether the adapter is looking for devices.
 pub const ADAPTER_DISCOVERING: &str = "Discovering";
 /// Starts looking for devices.
@@ -56,6 +60,8 @@ pub const DEVICE_CONNECTED: &str = "Connected";
 pub const DEVICE_RSSI: &str = "RSSI";
 /// Pairs with the device.
 pub const DEVICE_PAIR: &str = "Pair";
+/// Gives up a pairing under way with the device.
+pub const DEVICE_CANCEL_PAIRING: &str = "CancelPairing";
 /// Connects to the device.
 pub const DEVICE_CONNECT: &str = "Connect";
 /// Disconnects from the device.
@@ -93,17 +99,41 @@ pub enum NamedError {
     AuthenticationRejected,
     /// What was asked for failed, with no closer name.
     Failed,
+    /// Pairing was given up.
+    AuthenticationCanceled,
+    /// Pairing had no answer in time.
+    AuthenticationTimeout,
+    /// The device did not answer.
+    ConnectionAttemptFailed,
+    /// The device is connected already.
+    AlreadyConnected,
+    /// The device is not connected.
+    NotConnected,
+    /// The object asked for is not there.
+    DoesNotExist,
+    /// The caller may not do that.
+    NotAuthorized,
+    /// A switch or rfkill holds the radio off.
+    Blocked,
 }
 
 impl NamedError {
     /// Every error, in the order [`NamedError::named_in`] looks for them.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 14] = [
         Self::NotReady,
         Self::InProgress,
         Self::AlreadyExists,
         Self::AuthenticationFailed,
         Self::AuthenticationRejected,
         Self::Failed,
+        Self::AuthenticationCanceled,
+        Self::AuthenticationTimeout,
+        Self::ConnectionAttemptFailed,
+        Self::AlreadyConnected,
+        Self::NotConnected,
+        Self::DoesNotExist,
+        Self::NotAuthorized,
+        Self::Blocked,
     ];
 
     /// The error's name on the bus.
@@ -115,6 +145,14 @@ impl NamedError {
             Self::AuthenticationFailed => "org.bluez.Error.AuthenticationFailed",
             Self::AuthenticationRejected => "org.bluez.Error.AuthenticationRejected",
             Self::Failed => "org.bluez.Error.Failed",
+            Self::AuthenticationCanceled => "org.bluez.Error.AuthenticationCanceled",
+            Self::AuthenticationTimeout => "org.bluez.Error.AuthenticationTimeout",
+            Self::ConnectionAttemptFailed => "org.bluez.Error.ConnectionAttemptFailed",
+            Self::AlreadyConnected => "org.bluez.Error.AlreadyConnected",
+            Self::NotConnected => "org.bluez.Error.NotConnected",
+            Self::DoesNotExist => "org.bluez.Error.DoesNotExist",
+            Self::NotAuthorized => "org.bluez.Error.NotAuthorized",
+            Self::Blocked => "org.bluez.Error.Blocked",
         }
     }
 
@@ -166,6 +204,23 @@ mod tests {
                 "org.bluez.Error.AuthenticationRejected",
             ),
             (NamedError::Failed, "org.bluez.Error.Failed"),
+            (
+                NamedError::AuthenticationCanceled,
+                "org.bluez.Error.AuthenticationCanceled",
+            ),
+            (
+                NamedError::AuthenticationTimeout,
+                "org.bluez.Error.AuthenticationTimeout",
+            ),
+            (
+                NamedError::ConnectionAttemptFailed,
+                "org.bluez.Error.ConnectionAttemptFailed",
+            ),
+            (NamedError::AlreadyConnected, "org.bluez.Error.AlreadyConnected"),
+            (NamedError::NotConnected, "org.bluez.Error.NotConnected"),
+            (NamedError::DoesNotExist, "org.bluez.Error.DoesNotExist"),
+            (NamedError::NotAuthorized, "org.bluez.Error.NotAuthorized"),
+            (NamedError::Blocked, "org.bluez.Error.Blocked"),
         ];
         assert_eq!(NamedError::ALL, named.map(|(error, _)| error));
         for (error, name) in named {

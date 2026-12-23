@@ -66,7 +66,10 @@ The decisions settled here:
      is attributed to that thread (overriding any `thread_id` tag); a peer in
      `/crowbar-lever/lever`, or any peer when `/crowbar-lever/threads` does not
      exist, honors a valid non-empty `thread_id` tag; every other caller is
-     attributed to the person's own program. Every request records its
+     attributed to the person's own program. That includes one that one of the
+     person's buses started, in `/crowbar-bus`, though it may be a thread's, so
+     it gets less than their own does, as said below under who takes which
+     word. Every request records its
      attributed caller in `/var/log/crowbar-root-helper/current`, which only root reads.
    - **Client -> helper (`RootRequest`, tagged by `"op"`, unknown fields rejected):**
      - `{"op":"status","thread_id":"..."}` — read-only liveness and attribution
@@ -166,16 +169,17 @@ The decisions settled here:
      Fulcrum's ask with no password and no terminal: a thread's always, and
      the person's on the desktop. Off the desktop, the person's take their
      password. `time-zone set` alone runs with no ask and no password when it
-     comes from the person's own program on the desktop and Lever's threads
-     have control groups to be told by.
+     comes from the person's own program on the desktop, not started by one of
+     their buses, and Lever's threads have control groups to be told by.
    - **Time zone:** `{"thing":"time-zone","act":"set","args":{"zone":"Europe/Paris"}}`.
      The name is one or more parts joined by `/`, each of letters, digits,
      `_`, `+` and `-` and starting with a letter, and must be a zone file in
      `/usr/share/zoneinfo`; anything else is `invalid-input` before any ask.
      The helper makes the new link beside `/etc/localtime` and renames it into
      place, so a reader finds the old zone or the new one. A caller inside
-     Lever's control groups, whatever it is attributed to, waits for Fulcrum's
-     ask, and a login takes the password. In a list it is asked about with the
+     Lever's control groups or the buses', whatever it is attributed to, waits
+     for Fulcrum's ask, and a login takes the password. In a list it is asked
+     about with the
      rest. The answer is `{"zone":"Europe/Paris"}`, and the log's outcome for
      the person's own is `ok:no-ask`.
    - **Service acts:** `{"thing":"services","act":"start"|"stop"|"restart","args":{"name":"<service>"}}`.
@@ -242,6 +246,12 @@ The decisions settled here:
        as attribution does: where `<cgroup-dir>/threads` does not exist,
        only Lever's tag tells a thread, and a process of a thread that drops
        the tag is taken for the person's own.
+     - A program that one of the person's buses started never takes a password
+       either, and always goes to Fulcrum's ask, which is drawn as the
+       person's: the bus does not say whether the person or a thread asked for
+       it. A thread can still have the launcher service start a program that is
+       taken for the person's own
+       ([what is not separated](../../docs/architecture.md#what-is-not-separated)).
      - The person's act from a login (a text console or SSH) takes their
        password, and raises no ask on the local display, even while the
        desktop runs there or sits locked.

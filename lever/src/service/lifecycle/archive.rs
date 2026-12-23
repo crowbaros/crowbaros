@@ -170,6 +170,7 @@ impl Service {
                 events.extend(self.end_title_runs_for(id, log));
                 self.waits.drop_thread(id);
                 self.cancel_thread_captures(id, "This project was archived.");
+                self.pending_actions.viewed().forget_thread(id);
                 self.cleanup_thread_shares(id);
                 let ended = self.end_thread_processes(id, "on project archive", log);
                 events.extend(ended.broadcasts);

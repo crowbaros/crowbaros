@@ -5,7 +5,7 @@ use super::capture_session::{
     UnchangedCapture, WaylandCaptureError, capture_frame_on_session, capture_frame_on_socket, open_capture_session,
 };
 use super::encode::{MAX_CAPTURE_EDGE, encode_capture_frame};
-use crate::fulcrum::{CapturePayload, DesktopContext, FulcrumError, normalize_window_id};
+use crate::fulcrum::{CapturePayload, DesktopContext, FulcrumError, normalize_window_id, window_of_thread};
 use crowbar_protocol::lever::{SHARE_KIND_DISPLAY, SHARE_KIND_WINDOW};
 use rustix::{
     io::{read, write},
@@ -233,11 +233,7 @@ pub(crate) fn owned_window_refusal(
     let (CaptureTarget::Window { id }, Some(thread)) = (target, thread) else {
         return None;
     };
-    let norm = normalize_window_id(id);
-    let win = ctx.windows.iter().find(|w| normalize_window_id(&w.id) == norm)?;
-    if win.thread.as_deref() != Some(thread) {
-        return None;
-    }
+    let win = window_of_thread(ctx, id, thread)?;
     if win.rect.as_ref().is_some_and(|r| r.width <= 0 || r.height <= 0) {
         return Some(FulcrumError::NotVisible("Window has no visible area.".to_string()));
     }
@@ -331,14 +327,27 @@ fn capture_with_cache(
     }
 }
 
+/// Whether Fulcrum listed the window a capture is of as one the thread it is
+/// for opened. Anything it did not list so is not.
+pub(super) fn shows_own_window(spec: &CaptureSpec) -> bool {
+    match (&spec.target, &spec.snapshot, &spec.thread) {
+        (CaptureTarget::Window { id }, Some(desktop), Some(thread)) => window_of_thread(desktop, id, thread).is_some(),
+        _ => false,
+    }
+}
+
 fn run_capture_spec(spec: &CaptureSpec, cache: &mut CaptureSessionCache) -> Result<CaptureOutcome, FulcrumError> {
+    let mut through_share_key = false;
     let outcome = match capture_with_cache(spec, cache) {
         Ok(outcome) => outcome,
         Err(WaylandCaptureError::NotListed | WaylandCaptureError::SessionStopped)
             if let Some(alias_path) = spec.alias_socket_path.as_ref() =>
         {
             match capture_frame_on_socket(alias_path, &spec.target, spec.timeout) {
-                Ok(frame) => SessionFrameOutcome::Captured(frame),
+                Ok(frame) => {
+                    through_share_key = true;
+                    SessionFrameOutcome::Captured(frame)
+                }
                 Err(WaylandCaptureError::NotListed | WaylandCaptureError::SessionStopped) => {
                     return Err(classify_capture_refusal(
                         &spec.target,
@@ -466,6 +475,7 @@ fn run_capture_spec(spec: &CaptureSpec, cache: &mut CaptureSessionCache) -> Resu
                 mime: encoded.mime,
                 bytes: encoded.bytes,
                 data_base64: encoded.data_base64,
+                owned: !through_share_key && shows_own_window(spec),
             }))
         }
         CaptureTarget::Display { name } => {
@@ -490,6 +500,7 @@ fn run_capture_spec(spec: &CaptureSpec, cache: &mut CaptureSessionCache) -> Resu
                 mime: encoded.mime,
                 bytes: encoded.bytes,
                 data_base64: encoded.data_base64,
+                owned: false,
             }))
         }
     }

@@ -36,7 +36,7 @@ zbus = { workspace = true, features = ["async-io"] }
 crowbar-protocol = { path = "../crowbar-protocol", features = ["test-support"] }
 crowbar-theme = { path = "../crowbar-theme", features = ["test-support"] }
 proptest = { workspace = true }
-zbus = { workspace = true, features = ["bus-impl"] }
+zbus = { workspace = true, features = ["async-io", "bus-impl", "p2p"] }
 
 [lints]
 workspace = true

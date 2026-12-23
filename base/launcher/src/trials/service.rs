@@ -107,14 +107,24 @@ fn unavailable(_: impl std::fmt::Display) -> ActionError {
 
 fn caller(stream: &UnixStream) -> Result<Client, ActionError> {
     let peer = peer_cred(stream).map_err(unavailable)?;
-    match cgroup::caller_for_peer_under(stream, peer.pid, DEFAULT_LEVER_CGROUP_PATH).map_err(unavailable)? {
-        CgroupCaller::Thread(thread) => Ok(Client::Agent(thread)),
-        CgroupCaller::Other => Ok(Client::Person {
+    let group = cgroup::caller_for_peer_under(stream, peer.pid, DEFAULT_LEVER_CGROUP_PATH).map_err(unavailable)?;
+    client_in(group, || {
+        Ok(Client::Person {
             pid: peer.pid,
             invocation: peer_invocation(stream).map_err(unavailable)?,
-        }),
+        })
+    })
+}
+
+fn client_in(group: CgroupCaller, person: impl FnOnce() -> Result<Client, ActionError>) -> Result<Client, ActionError> {
+    match group {
+        CgroupCaller::Thread(thread) => Ok(Client::Agent(thread)),
+        CgroupCaller::Other => person(),
         CgroupCaller::Lever | CgroupCaller::UnderLever => Err(ActionError::permission_denied(
             "A preview needs an identifiable Agent thread.",
+        )),
+        CgroupCaller::StartedByBus => Err(ActionError::permission_denied(
+            "The session bus started this program, so it can't preview or apply a theme. Use Quick Themes or Studio Settings.",
         )),
     }
 }
@@ -558,6 +568,24 @@ impl Trials {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_caller_outside_levers_groups_and_the_buses_previews_as_the_person() {
+        let person = || Ok(Client::Shell);
+        assert!(matches!(client_in(CgroupCaller::Other, person), Ok(Client::Shell)));
+        assert!(matches!(
+            client_in(CgroupCaller::Thread("t-one".into()), || unreachable!()),
+            Ok(Client::Agent(thread)) if thread == "t-one"
+        ));
+        for group in [
+            CgroupCaller::Lever,
+            CgroupCaller::UnderLever,
+            CgroupCaller::StartedByBus,
+        ] {
+            let refused = client_in(group, || unreachable!()).err().unwrap();
+            assert_eq!(refused.kind, ErrorKind::PermissionDenied);
+        }
+    }
 
     #[test]
     fn superseded_and_disconnected_waiters_leave_while_both_slots_are_occupied() {

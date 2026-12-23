@@ -360,7 +360,8 @@ pub enum Refusal {
     /// The display or window is not there to record.
     NoTarget,
     LowDisk,
-    /// A thread asked for what is the person's.
+    /// A thread asked for what is the person's, or a program that may be a
+    /// thread's did.
     Thread,
     /// The ticket is not good, or what it stood for is not allowed any more.
     NotAllowed,

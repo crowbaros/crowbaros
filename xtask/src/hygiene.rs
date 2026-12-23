@@ -38,7 +38,7 @@ const UNSAFE_FILES: &[(&str, &str)] = &[
     ),
     (
         "base/launcher/src/sys.rs",
-        "a command drops root for the person's account, takes a session of its own, and is made to end with its parent, each in its child before it runs",
+        "a command drops root for the person's account, takes a session of its own, enters a control group, and is made to end with its parent, each in its child before it runs",
     ),
     (
         "base/person/src/account.rs",
@@ -600,18 +600,11 @@ const PROGRAMS_NAMED_AS_THEY_RUN: &[(&str, &str, &str)] = &[
 /// of an owner's can stand in its place. No other string may. An entry that
 /// gives no reason, or whose file no longer holds the string, fails the
 /// check.
-const OUTSIDE_NAMES_KEPT: &[(&str, &str, &str)] = &[
-    (
-        "apps/shell/src/gallery/fixtures.rs",
-        "xbps-query -f restic | grep sv",
-        "sample text of a command, shown in a scene of the shell's design gallery; nothing runs it",
-    ),
-    (
-        "apps/studio-settings/src/bluetooth.rs",
-        "org.bluez.Agent1",
-        "the name in `#[zbus::interface(name = ...)]`, which takes a literal alone; a test in the file holds it to `crowbar_actions::bluez::AGENT_INTERFACE`",
-    ),
-];
+const OUTSIDE_NAMES_KEPT: &[(&str, &str, &str)] = &[(
+    "apps/shell/src/gallery/fixtures.rs",
+    "xbps-query -f restic | grep sv",
+    "sample text of a command, shown in a scene of the shell's design gallery; nothing runs it",
+)];
 
 /// Code that some crates alone write, outside tests: the code as it is
 /// spelled, the crates that write it, and what any other crate does
