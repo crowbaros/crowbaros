@@ -293,6 +293,13 @@ fn a_command_that_needs_an_answer_shows_at_once_and_a_run_of_preparing_ones_show
     );
     assert!(drawer.shows("printf OK"));
     assert!(has(drawer.win, Role::Button, "Allow once"));
+
+    drawer.act("second", "printf TWO", "pending");
+    drawer.event(
+        json!({"event":"request","request":"later","act":"second","kind":"command","title":"Run a command",
+        "detail":"printf TWO","answers":[{"answer":"once","name":"Allow once"},{"answer":"no","name":"Reject"}]}),
+    );
+    assert!(drawer.shows("Wants to run printf TWO"));
 }
 
 #[test]
@@ -518,4 +525,33 @@ fn a_quick_command_allowed_after_a_long_look_neither_moves_the_conversation_nor_
     drawer.act("asks", "date", "done");
     assert_eq!(drawer.top(BURST), place);
     assert!(!drawer.status_is_a_button());
+}
+
+#[gpui::test]
+fn a_command_already_running_in_the_thread_opened_next_shows_at_once(cx: &mut TestAppContext) {
+    let mut drawer = Drawer::open(cx, "full-access", 13);
+    let opened = json!({"reply":"resumed","thread":"other","working":true,"turns":[{
+        "turn":1,"state":"working","message":"Build it","started":crate::agent::unix_now() - 20,
+        "acts":[{"act":"other-long","kind":"command","title":"make other","state":"working","at":0,"order":1}]
+    }]});
+    drawer.win.update(|w, cx| {
+        drawer.view.update(cx, |v, cx| {
+            let effects = v.model.update(cx, |m, _| {
+                let mut effects =
+                    m.agent
+                        .handle_intent(crate::agent::AgentIntent::Action(crate::agent::ThreadAction::Open(
+                            "other".into(),
+                        )));
+                effects.extend(
+                    m.agent
+                        .handle_event(crate::agent::wire::parse_agent_event(&opened).unwrap()),
+                );
+                effects
+            });
+            v.apply_effects(effects, Some(w), cx);
+            cx.notify();
+        });
+    });
+    drawer.win.run_until_parked();
+    assert!(drawer.shows("Running make other"));
 }
