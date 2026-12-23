@@ -737,6 +737,13 @@ impl Service {
         }
     }
 
+    pub(in super::super) fn launching_in_project(&self, project: &str) -> bool {
+        self.mcp
+            .launches
+            .values()
+            .any(|launch| launch.destination.project_id() == Some(project))
+    }
+
     pub(in super::super) fn cancel_launches(&mut self, thread: Option<&str>, turn: Option<u64>) {
         let cancelled: Vec<_> = self
             .mcp

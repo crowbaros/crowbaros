@@ -1,16 +1,6 @@
 use super::*;
 use crowbar_protocol::lever::{FolderRecovery, ThreadLocation};
 
-fn action(glyph: &'static str, name: &str, detail: &str, action: ThreadAction) -> ProjectItem {
-    ProjectItem {
-        glyph,
-        name: name.into(),
-        detail: detail.into(),
-        folder_key: None,
-        pick: Pick::Action(action),
-    }
-}
-
 fn location(proj: &ProjectFormState, place: &ThreadLocation) -> String {
     let name = place
         .project
@@ -124,7 +114,7 @@ pub(super) fn title(panel: &ProjectPanel) -> Option<&'static str> {
     }
 }
 
-pub(super) fn summary(proj: &ProjectFormState, p: Palette) -> Option<Stateful<Div>> {
+pub(super) fn summary(proj: &ProjectFormState, room: Pixels, p: Palette) -> Option<Stateful<Div>> {
     let path = |folder: &str| display_folder_path(folder, proj.browse_home.as_deref());
     let mut lines = Vec::new();
     match &proj.panel {
@@ -169,28 +159,5 @@ pub(super) fn summary(proj: &ProjectFormState, p: Palette) -> Option<Stateful<Di
         }
         _ => return None,
     }
-    Some(
-        div()
-            .id("project-move-summary")
-            .role(Role::Group)
-            .aria_label(lines.join("\n"))
-            .w_full()
-            .max_h(px(226.))
-            .min_h_0()
-            .overflow_y_scroll()
-            .px(px(14.))
-            .py(px(6.))
-            .flex()
-            .flex_col()
-            .gap(px(6.))
-            .children(lines.into_iter().enumerate().map(|(i, line)| {
-                div()
-                    .w_full()
-                    .flex_none()
-                    .text_size(p.interface.px(style::UI))
-                    .line_height(p.interface.line(19.))
-                    .text_color(rgb(if i < 2 { p.text } else { p.muted }))
-                    .child(line)
-            })),
-    )
+    Some(summary_card("project-move-summary", lines, room, p))
 }

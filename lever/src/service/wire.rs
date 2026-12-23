@@ -489,6 +489,7 @@ pub(super) fn thread_summary_wire(t: &ThreadSummary, harness_name: Option<String
         parent: t.parent.clone().map(Box::new),
         side: t.side.clone().map(Box::new),
         archived: t.archived,
+        finished: t.finished,
         thread: t.id.clone(),
         title: t.title.clone(),
         cwd: t.cwd.clone(),

@@ -279,6 +279,7 @@ impl Store {
     ) -> Result<Vec<WaitRecord>, ProjectError> {
         let tx = self.conn.unchecked_transaction()?;
         let folder = &recovered.folder;
+        super::require_unarchived(&tx, &request.project)?;
         let owners = tx
             .prepare("SELECT project FROM project_folders WHERE path=?1 AND identity=?2 ORDER BY project")?
             .query_map(params![request.path, request.identity.0], |row| row.get::<_, String>(0))?
@@ -290,6 +291,9 @@ impl Store {
         }
         let mut held = Vec::new();
         if !folder.matches_saved(request) {
+            for id in &owners {
+                super::require_unarchived(&tx, id)?;
+            }
             self.check_direct_folder(std::iter::once(folder).chain(&recovered.enclosing))?;
             let mut reviewed = request.shared.clone();
             reviewed.push(request.project.clone());

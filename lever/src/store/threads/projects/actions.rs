@@ -72,6 +72,7 @@ impl Store {
         next: &ActionProject,
     ) -> Result<Vec<ProjectSummary>, ProjectError> {
         let tx = self.conn.unchecked_transaction()?;
+        super::require_unarchived(&tx, &expected.id)?;
         if next.id != expected.id || project(&tx, &expected.id)? != *expected {
             return Err(ProjectError::Invalid(
                 "The project changed. Review it and try again.".into(),

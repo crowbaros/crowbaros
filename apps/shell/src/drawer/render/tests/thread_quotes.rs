@@ -191,9 +191,18 @@ fn a_sent_thread_quote_shows_the_words_around_it_and_opens_its_message(cx: &mut 
 
     win.update(|w, cx| {
         view.read(cx).model.clone().update(cx, |m, _| {
+            m.agent
+                .handle_intent(AgentIntent::Action(ThreadAction::Open("t-other".into())));
+            m.agent.handle_event(
+                parse_agent_event(&json!({"reply":"resumed","thread":"t-other","turns":[
+                    {"turn":1,"message":sent,"state":"done","answer":"Yes."}
+                ]}))
+                .unwrap(),
+            );
             m.agent.handle_event(
                 parse_agent_event(&json!({"event":"threads","threads":[
                     {"thread":"parent","title":"Review the work"},
+                    {"thread":"t-other","title":"Other plan","state":"done"},
                     {"thread":THREAD,"title":"Release plan","state":"done","archived":true}
                 ]}))
                 .unwrap(),

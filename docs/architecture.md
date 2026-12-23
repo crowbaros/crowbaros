@@ -1786,6 +1786,18 @@ today from the deliveries that establish these guarantees.
   A project the person removed stays hidden until they reopen or recover it.
   Recovery of a shared folder requires review of all owners, including hidden
   projects.
+- **Lever owns the archive.** A finished thread remains listed. Only the
+  person can mark it finished and a new message reopens it. The shell
+  presents Lever’s review of project work and returns its revision on
+  confirmation. Lever checks the membership, work and pending decisions
+  again. It records the project archive and its member threads, holds
+  waits and suppresses queued work and returns in one transaction, then
+  uses Stop to end live work. Attached work stops even outside the
+  project. Restore needs the same archive ID and shows only its members.
+  A removed project has no archive ID and its threads keep working.
+  The shell keeps one immediate Undo for organization or draft discard.
+  Neither Undo nor restore can supply consent, restart work or replay
+  messages.
 - **Opening a project folder is a desktop action.** Lever supplies the
   saved paths and their directory identities with each project. The
   shell checks the selected project and folder against that list.

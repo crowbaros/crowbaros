@@ -32,6 +32,24 @@ impl Running {
 }
 
 impl PendingActions {
+    pub(in crate::service) fn running_script(&self, thread: &str) -> bool {
+        self.scripts.values().any(|entry| entry.matches(thread, None))
+    }
+
+    pub(in crate::service) fn project_scripts(&self, scope: &crate::store::ArchiveScope) -> Vec<String> {
+        let mut ids: Vec<_> = self
+            .scripts
+            .values()
+            .filter(|entry| {
+                entry.current.project == scope.project.id
+                    || scope.threads.iter().any(|thread| entry.matches(&thread.id, None))
+            })
+            .map(|entry| entry.current.run_id.clone())
+            .collect();
+        ids.sort_unstable();
+        ids
+    }
+
     pub(in crate::service) fn has_initial_script(&self, thread: &str) -> bool {
         self.scripts
             .values()

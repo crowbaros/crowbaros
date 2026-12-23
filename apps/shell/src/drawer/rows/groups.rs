@@ -294,7 +294,11 @@ pub(crate) fn thread_hints(controller: &AgentController, format: TimeFormat) -> 
             .threads
             .push(thread);
     }
-    for draft in controller.unsent_drafts().iter().filter(|draft| draft.side.is_none()) {
+    for draft in controller
+        .unsent_drafts()
+        .iter()
+        .filter(|draft| draft.side.is_none() && !controller.project().draft_in_archive(draft))
+    {
         let project = draft
             .project
             .as_ref()

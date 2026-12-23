@@ -491,7 +491,11 @@ impl Service {
         if meta.needs_history {
             return error_outcome(
                 ErrorCode::NeedsHistory,
-                "Open this thread once, so Lever reads it from its harness, before copying it.",
+                if self.recorded().archived(thread).unwrap_or(false) {
+                    "Lever has not read this thread’s messages yet. Restore it, then open it once."
+                } else {
+                    "Open this thread once, so Lever reads it from its harness, before copying it."
+                },
             );
         }
         match self.recorded().thread(thread) {

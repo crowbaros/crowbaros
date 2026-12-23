@@ -28,6 +28,7 @@ requirements](../../base/README.md#what-the-host-needs). The build replaces
 | [Stop a task group](#review-stopping-a-task-group) | `lab/void/desktop_check.py --only group-stop` | Seven `drawer-group-*.png` frames, sibling groups, a restart and an independent reviewer |
 | [Ask in Side](#review-side) | `lab/void/desktop_check.py --only side` | Ten `drawer-side-*.png` frames, quoted text, parent and Side, Stop, promotion, search and a refused start |
 | [Project organization](#review-project-organization) | `lab/void/desktop_check.py --only project-organization` | 12 `organize-*.png` frames, project menus, ordering, search, paging, restart and a request elsewhere |
+| [Project archives](#review-project-archives) | `lab/void/desktop_check.py --only project-archive` | Ten `archive-*.png` frames, Finish, Undo, Cancel, a request, a wait, a schedule and restore |
 | [Project search](#review-project-search) | `lab/void/desktop_check.py --only project-search` | Ten `search-*.png` frames, both scopes, an older reply, reconnect, Back and drafts across project moves |
 | [Fork and Branch from here](#review-a-fork) | `lab/void/desktop_check.py --only forks` | Ten `drawer-forks-*.png` frames, a live source, two pinned histories, a separate copy and both links after restart |
 | [Thread links in answers](#review-a-thread-link) | `lab/void/desktop_check.py --only thread-links` | Four `drawer-links-*.png` frames, the current title, keyboard focus, both jumps and deletion |
@@ -371,6 +372,25 @@ The check matches the saved project IDs and working folders, counts
 requests before and after Send, and checks every scripted Model request
 for the unshared terminal line and unselected file contents. It also
 checks the refusal in the tool result and that no share remains active.
+
+### Review project archives
+
+Run `lab/void/desktop_check.py --only project-archive`. The
+[scenario](scenarios/project_archive.py) uses a scripted Model and two
+synthetic projects. Open the ten `archive-*.png` frames in order.
+
+| Input | Frames | What to look for |
+| --- | --- | --- |
+| Choose **Archive project…** on Routes, Down, Enter | 01–02 | The review starts on **Cancel**. This project has no schedule. After confirmation its heading disappears and **Undo** is available. |
+| Ctrl+Z, focus Routes, Shift+F10 on the thread, **Mark finished**, filter by Riverside | 03 | The original thread returns and stays searchable with the **Finished** label. |
+| Open it, send a second question | 04 | Both replies belong to the same thread. The new message clears Finished. |
+| Start a draft and a scripted request in News. Review the project and press Escape | 05–06 | The review names the folder and counts the request, wait and schedule. Cancel keeps the request and both waits active. |
+| Review again, Down, Enter | 07 | The project and its request disappear. The message explains what Undo can restore. |
+| Ctrl+P, Up, Enter, choose News, then Watch the news | 08–09 | Both saved threads are available. Check the original reply and the restore control. |
+| Escape, Enter, expand News | 10 | The draft and stopped thread return. The request stays withdrawn. |
+
+The check compares the saved IDs, turn counts, file contents, wait
+holds, harness starts and scripted Model calls across restore.
 
 ### Review project organization
 

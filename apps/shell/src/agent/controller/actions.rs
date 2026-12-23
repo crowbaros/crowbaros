@@ -63,6 +63,7 @@ impl AgentController {
                 | ThreadAction::RecentProjects
                 | ThreadAction::RemoveProject(_)
                 | ThreadAction::UpdateProject(_)
+                | ThreadAction::DismissUndo
                 | ThreadAction::RegenerateTitle(_)
                 | ThreadAction::MarkUnread(_)
                 | ThreadAction::Copy { .. }
@@ -142,25 +143,115 @@ impl AgentController {
                 self.in_hand.history.focused = None;
                 return self.apply_action(ThreadAction::List, effects);
             }
-            ThreadAction::MoveProject { project, up } => {
-                self.in_hand.history.move_project(&project, up, &mut self.project.saved);
-            }
-            ThreadAction::RecentProjects => {
-                self.in_hand.history.by_recent_use(&mut self.project.saved);
+            ThreadAction::MoveProject { .. } | ThreadAction::RecentProjects => {
+                let history = &mut self.in_hand.history;
+                let order = history.current_order(&self.project.saved);
+                if let ThreadAction::MoveProject { project, up } = action {
+                    history.move_project(&project, up, &mut self.project.saved);
+                } else {
+                    history.by_recent_use(&mut self.project.saved);
+                }
+                if order.changed(history, &self.project.saved) {
+                    self.in_hand.organization.remember(Undo::Order(Box::new(order)));
+                }
             }
             ThreadAction::RemoveProject(id) => {
-                if !self.state.connected() || self.project.get(&id).is_none() || self.project.saving {
+                let Some(project) = self.project.get(&id) else {
+                    return false;
+                };
+                if !self.state.connected() || self.project.saving {
                     return false;
                 }
+                self.in_hand
+                    .organization
+                    .pending(Undo::RemoveProject(Box::new(project.clone())));
                 self.state.clear_error();
                 effects.push(AgentEffect::SendLeverCommand(AgentCommand::RemoveProject(id)));
             }
             ThreadAction::UpdateProject(change) => {
-                if !self.state.connected() || self.project.get(&change.project).is_none() {
+                let Some(project) = self.project.get(&change.project) else {
                     return false;
+                };
+                if !self.state.connected() {
+                    return false;
+                }
+                if let Some(undo) = Undo::label_change(project, &change) {
+                    self.in_hand.organization.pending(undo);
                 }
                 self.state.clear_error();
                 effects.push(AgentEffect::SendLeverCommand(AgentCommand::UpdateProject(*change)));
+            }
+            ThreadAction::UndoOrganization => self.undo_organization(effects),
+            ThreadAction::DismissUndo => self.in_hand.organization.dismiss(),
+            ThreadAction::FinishThread { thread, finished } => {
+                let Some(row) = self.state.threads().iter().find(|row| row.thread == thread) else {
+                    return false;
+                };
+                if !self.state.connected()
+                    || row.archived
+                    || row.finished == finished
+                    || row.working
+                    || row.waiting
+                    || row.queued
+                {
+                    return false;
+                }
+                let turns = row.turns;
+                self.in_hand.organization.pending(Undo::Finish {
+                    thread: thread.clone(),
+                    turns,
+                    finished,
+                });
+                self.state.clear_error();
+                effects.push(AgentEffect::SendLeverCommand(AgentCommand::FinishThread {
+                    thread,
+                    turns,
+                    finished,
+                }));
+            }
+            ThreadAction::RestoreThread(thread) => {
+                if !self.state.connected()
+                    || self.project.saving
+                    || !self
+                        .state
+                        .threads()
+                        .iter()
+                        .any(|row| row.thread == thread && row.archived && !self.project.thread_in_archive(row))
+                {
+                    return false;
+                }
+                self.state.clear_error();
+                effects.push(AgentEffect::SendLeverCommand(AgentCommand::RestoreThread(thread)));
+            }
+            ThreadAction::ConfirmProjectArchive { project, revision } => {
+                if !self.can_open_project_panel()
+                    || !matches!(&self.project.panel,
+                    ProjectPanel::ReviewArchive { preview: Some(preview), .. }
+                        if preview.project == project && preview.revision == revision)
+                {
+                    return false;
+                }
+                let request = self.project.saving_archive(&project);
+                effects.push(AgentEffect::SendLeverCommand(AgentCommand::ArchiveProject {
+                    project,
+                    revision,
+                    request,
+                }));
+            }
+            ThreadAction::RestoreProject { project, archive } => {
+                if self.project.saving
+                    || !self.state.connected()
+                    || self.project.archived(&project).and_then(|p| p.archive.as_ref()) != Some(&archive)
+                {
+                    return false;
+                }
+                self.state.clear_error();
+                let request = self.project.saving_archive(&project);
+                effects.push(AgentEffect::SendLeverCommand(AgentCommand::RestoreProject {
+                    project,
+                    archive,
+                    request,
+                }));
             }
             ThreadAction::Fork { thread, point } => {
                 if self.in_hand.forks.pending() || !self.state.connected() {
@@ -549,12 +640,20 @@ impl AgentController {
                 let Some(saved) = self.composer.unsent_threads.iter().find(|d| d.id == draft_id).cloned() else {
                     return false;
                 };
+                if self.project.draft_in_archive(&saved) {
+                    return false;
+                }
                 self.open_draft(saved, effects);
             }
             ThreadAction::DiscardDraft(draft_id) => {
                 let was_active = self.composer.active_unsent.as_deref() == Some(draft_id.as_str());
-                if self.composer.discard_unsent(&draft_id) {
+                let saved = self.composer.discard_for_undo(&draft_id);
+                if saved.is_some() || self.composer.discard_unsent(&draft_id) {
+                    if let Some(draft) = saved {
+                        self.in_hand.organization.remember(Undo::Discard(Box::new(draft)));
+                    }
                     if was_active && self.state.thread().is_none() {
+                        self.shares.clear_new_thread_shares();
                         self.composer.set_composer_text_only("", effects);
                     }
                     let discarded = Selection::Draft(draft_id.clone());
@@ -569,6 +668,10 @@ impl AgentController {
             }
             ThreadAction::AddProject
             | ThreadAction::HiddenProjects
+            | ThreadAction::Archived
+            | ThreadAction::ArchivedProject(_)
+            | ThreadAction::ArchivedThread(_)
+            | ThreadAction::PreviewProjectArchive(_)
             | ThreadAction::CloneProject
             | ThreadAction::InspectProject(_)
             | ThreadAction::AskMove(_)
@@ -579,7 +682,49 @@ impl AgentController {
                 }
                 let panel = match action {
                     ThreadAction::AddProject => ProjectPanel::Add,
-                    ThreadAction::HiddenProjects if !self.project.hidden.is_empty() => ProjectPanel::Hidden,
+                    ThreadAction::HiddenProjects if self.project.hidden.iter().any(|p| p.archive.is_none()) => {
+                        ProjectPanel::Hidden
+                    }
+                    ThreadAction::Archived => ProjectPanel::Archived,
+                    ThreadAction::ArchivedProject(id) if self.project.archived(&id).is_some() => {
+                        ProjectPanel::ArchivedProject(id)
+                    }
+                    ThreadAction::ArchivedThread(thread) => {
+                        let Some(row) = self
+                            .state
+                            .threads()
+                            .iter()
+                            .find(|row| row.archived && row.thread == thread)
+                        else {
+                            return false;
+                        };
+                        let project = row.project.clone().filter(|id| self.project.archived(id).is_some());
+                        let transcript = if row.turns == 0 {
+                            Some("No messages are saved in Lever. Restore the thread to open its session.".into())
+                        } else {
+                            effects.push(AgentEffect::SendLeverCommand(AgentCommand::Transcript {
+                                thread: thread.clone(),
+                            }));
+                            None
+                        };
+                        ProjectPanel::ArchivedThread {
+                            thread,
+                            project,
+                            transcript,
+                        }
+                    }
+                    ThreadAction::PreviewProjectArchive(project) if self.project.get(&project).is_some() => {
+                        let request = self.project.next_archive_request();
+                        effects.push(AgentEffect::SendLeverCommand(AgentCommand::PreviewProjectArchive {
+                            project: project.clone(),
+                            request: request.clone(),
+                        }));
+                        ProjectPanel::ReviewArchive {
+                            project,
+                            request,
+                            preview: None,
+                        }
+                    }
                     ThreadAction::CloneProject if self.project.panel == ProjectPanel::Add => {
                         ProjectPanel::Clone(CloneStep::Edit(String::new()))
                     }
@@ -711,16 +856,17 @@ impl AgentController {
             }
             ThreadAction::ConfirmMakeProject => self.project.confirm(&mut self.state, effects),
             ThreadAction::AskDelete => {
+                let Some(thread) = self.state.thread() else {
+                    return false;
+                };
                 self.project.close();
-                self.in_hand.ask_delete(None);
+                self.in_hand.ask_delete(thread.into());
                 effects.push(AgentEffect::Focus(FocusTarget::Surface));
             }
             ThreadAction::AskDeleteThread(thread) => {
                 self.project.close();
                 self.shares.close_share_menu_keeping_its_target();
-                // Use `delete_target: None` when confirming the open thread to match `AskDelete`.
-                self.in_hand
-                    .ask_delete((self.state.thread() != Some(thread.as_str())).then_some(thread));
+                self.in_hand.ask_delete(thread);
                 effects.push(AgentEffect::Focus(FocusTarget::Surface));
             }
             ThreadAction::CancelDelete => {
@@ -733,17 +879,17 @@ impl AgentController {
                     },
                 ));
             }
-            ThreadAction::Archive | ThreadAction::Delete => {
-                let delete = matches!(action, ThreadAction::Delete);
-                let target = self
-                    .in_hand
-                    .take_delete_target()
-                    .filter(|_| delete)
-                    .or_else(|| self.state.thread().map(str::to_string));
-                if let Some(thread) = target {
-                    self.end_thread(thread, delete, effects);
+            ThreadAction::Archive => {
+                self.in_hand.cancel_delete();
+                if let Some(thread) = self.state.thread() {
+                    self.end_thread(thread.into(), false, effects);
                 }
-                self.in_hand.stop_asking_delete();
+            }
+            ThreadAction::Delete => {
+                let Some(thread) = self.in_hand.take_delete_target() else {
+                    return false;
+                };
+                self.end_thread(thread, true, effects);
             }
             ThreadAction::ArchiveThread(thread) => self.end_thread(thread, false, effects),
             ThreadAction::Rename { thread, title } => {
@@ -757,6 +903,13 @@ impl AgentController {
                 if title.is_empty() {
                     self.state.show_error("A thread's title cannot be empty.");
                 } else if named != Some(title.as_str()) && self.state.configured() {
+                    if let Some(previous) = named.filter(|name| !name.is_empty()) {
+                        self.in_hand.organization.pending(Undo::Rename {
+                            thread: thread.clone(),
+                            previous: previous.into(),
+                            title: title.clone(),
+                        });
+                    }
                     self.state.clear_error();
                     effects.push(AgentEffect::SendLeverCommand(AgentCommand::Rename { thread, title }));
                 }
@@ -1606,7 +1759,7 @@ impl AgentController {
                         .composer
                         .unsent_threads
                         .iter()
-                        .any(|d| d.id == *id)
+                        .any(|d| d.id == *id && !self.project.draft_in_archive(d))
                         .then(|| previous.clone());
                 }
             }
@@ -1816,10 +1969,74 @@ impl AgentController {
         } else {
             self.state.clear_error();
         }
+        if delete {
+            self.in_hand.organization.dismiss();
+        } else {
+            self.in_hand.organization.pending(Undo::ArchiveThread(thread.clone()));
+        }
         effects.push(AgentEffect::SendLeverCommand(AgentCommand::Lifecycle {
             thread,
             delete,
         }));
+    }
+
+    fn undo_organization(&mut self, effects: &mut Vec<AgentEffect>) {
+        let Some(undo) = self.in_hand.organization.take(&self.state, &self.project) else {
+            return;
+        };
+        let command = match undo {
+            Undo::Order(order) => {
+                order.restore(&mut self.in_hand.history, &mut self.project.saved);
+                return;
+            }
+            Undo::Discard(draft) => {
+                self.composer.put_back(*draft);
+                return;
+            }
+            undo if !self.state.connected() || self.project.saving => {
+                self.in_hand.organization.remember(undo);
+                return;
+            }
+            Undo::Finish {
+                thread,
+                turns,
+                finished,
+            } => AgentCommand::FinishThread {
+                thread,
+                turns,
+                finished: !finished,
+            },
+            Undo::ArchiveThread(id) => AgentCommand::RestoreThread(id),
+            Undo::ArchiveProject { project, archive } => {
+                let request = self.project.saving_archive(&project);
+                AgentCommand::RestoreProject {
+                    project,
+                    archive,
+                    request,
+                }
+            }
+            Undo::RemoveProject(project) => {
+                let Some(identity) = project.folder_identities.get(&project.primary).cloned() else {
+                    self.state
+                        .show_error("Open Recover projects to check the original folder.");
+                    return;
+                };
+                AgentCommand::RecoverProjectFolder(Box::new(crowbar_protocol::lever::RecoverProjectFolder {
+                    project: project.id,
+                    path: project.primary,
+                    identity,
+                    shared: Vec::new(),
+                    action: crowbar_protocol::lever::FolderRecovery::TryAgain,
+                }))
+            }
+            Undo::Rename { thread, previous, .. } => AgentCommand::Rename {
+                thread,
+                title: previous,
+            },
+            Undo::Label { restore, .. } => AgentCommand::UpdateProject(*restore),
+        };
+        self.state.clear_error();
+        effects.push(AgentEffect::SendLeverCommand(command));
     }
 
     pub(super) fn sync_open_subagent_ask(&mut self) {

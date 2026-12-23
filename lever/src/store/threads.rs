@@ -2716,7 +2716,8 @@ impl Store {
                         EXISTS (SELECT 1 FROM queued WHERE thread_id = t.id AND state = 'queued') AS has_queued,
                         {last_reply} AS last_reply, f.source, f.boundary, f.message, f.before, f.native,
                         t.copy_id, c.branch AS copy_branch, json_extract(c.details,'$.source.path') AS copy_source,
-                        s.parent AS side_parent,s.parent_turn AS side_turn,s.independent AS side_independent,s.context AS side_context
+                        s.parent AS side_parent,s.parent_turn AS side_turn,s.independent AS side_independent,s.context AS side_context,
+                        t.finished
                  FROM threads t
                  LEFT JOIN thread_sides s ON s.child=t.id
                  LEFT JOIN promotions p ON p.child_thread=t.id
@@ -2759,6 +2760,7 @@ impl Store {
                         .map(|_| task_parent(r))
                         .transpose()?,
                     archived: r.get(10)?,
+                    finished: r.get("finished")?,
                     id: r.get(0)?,
                     title: r.get(1)?,
                     cwd: r.get(2)?,
@@ -2785,6 +2787,25 @@ impl Store {
             out.push(row.map_err(|e| format!("could not read thread page row: {e}"))?);
         }
         Ok(out)
+    }
+
+    pub(crate) fn finish_thread(&self, thread: &str, turns: u64, finished: bool) -> Result<bool, String> {
+        let Ok(turns) = i64::try_from(turns) else {
+            return Ok(false);
+        };
+        self.conn
+            .execute(
+                "UPDATE threads SET finished=?3 WHERE id=?1 AND NOT archived AND finished<>?3
+                 AND (SELECT COUNT(*) FROM turns WHERE thread_id=?1)=?2
+                 AND NOT EXISTS(SELECT 1 FROM turns WHERE thread_id=?1 AND state='working')
+                 AND NOT EXISTS(SELECT 1 FROM requests WHERE thread_id=?1 AND state='waiting')
+                 AND NOT EXISTS(SELECT 1 FROM root_asks WHERE thread_id=?1)
+                 AND NOT EXISTS(SELECT 1 FROM subagents WHERE thread_id=?1 AND state='working')
+                 AND NOT EXISTS(SELECT 1 FROM queued WHERE thread_id=?1 AND state IN ('queued','steering','confirming'))",
+                params![thread, turns, finished],
+            )
+            .map(|n| n == 1)
+            .map_err(|e| format!("Could not save the thread’s finished state. {e}"))
     }
 
     /// Returns the parent and group IDs of reports cancelled while independent children still work.

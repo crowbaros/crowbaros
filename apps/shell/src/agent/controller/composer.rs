@@ -6,8 +6,8 @@ use std::sync::{Arc, Weak};
 
 use super::project::same_destination;
 use super::types::{
-    AgentEffect, DraftIntake, NewStagedQuote, QuoteSource, QuoteTarget, RecheckDraft, SkippedAtLimit, StagedDocument,
-    StagedImage, StagedQuote, Submission, UnsentThreadDraft,
+    AgentEffect, DiscardedDraft, DraftIntake, NewStagedQuote, QuoteSource, QuoteTarget, RecheckDraft, SkippedAtLimit,
+    StagedDocument, StagedImage, StagedQuote, Submission, UnsentThreadDraft,
 };
 use crate::agent::slash;
 use crate::agent::state::AgentState;
@@ -885,6 +885,45 @@ impl Composer {
                 self.ignored.remove("");
             }
         }
+    }
+
+    pub(super) fn discard_for_undo(&mut self, id: &str) -> Option<DiscardedDraft> {
+        if self.pending_owner() == Some(id) {
+            return None;
+        }
+        let index = self.unsent_threads.iter().position(|row| row.id == id)?;
+        let draft = DiscardedDraft {
+            index,
+            row: self.unsent_threads[index].clone(),
+            quotes: self.quotes.remove(id).unwrap_or_default(),
+            images: self.attached_images.remove(id).unwrap_or_default(),
+            documents: self.attached_documents.remove(id).unwrap_or_default(),
+            delegate: self.delegates.remove(id),
+        };
+        self.discard_unsent(id);
+        Some(draft)
+    }
+
+    pub(super) fn put_back(&mut self, mut draft: DiscardedDraft) {
+        let key = self.allocate_unsent();
+        if !draft.row.text.is_empty() {
+            self.drafts.insert(key.clone(), draft.row.text.clone());
+        }
+        if !draft.quotes.is_empty() {
+            self.quotes.insert(key.clone(), draft.quotes);
+        }
+        if !draft.images.is_empty() {
+            self.attached_images.insert(key.clone(), draft.images);
+        }
+        if !draft.documents.is_empty() {
+            self.attached_documents.insert(key.clone(), draft.documents);
+        }
+        if let Some(delegate) = draft.delegate {
+            self.delegates.insert(key.clone(), delegate);
+        }
+        draft.row.id = key;
+        self.unsent_threads
+            .insert(draft.index.min(self.unsent_threads.len()), draft.row);
     }
 
     pub(super) fn discard_unsent(&mut self, id: &str) -> bool {

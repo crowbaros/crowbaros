@@ -248,7 +248,13 @@ impl Service {
             ));
         }
         broadcasts.extend(self.drop_stopped_queue(thread_id, log));
-        broadcasts.extend(self.save_stop(PendingStop::NewWaits(Some(thread_id.into())), log));
+        broadcasts.extend(self.hold_archived_waits(thread_id, log));
+        broadcasts
+    }
+
+    /// Holds a thread's waits until the person's next message to it.
+    pub(super) fn hold_archived_waits(&mut self, thread_id: &str, log: &mut Log) -> Vec<Broadcast> {
+        let mut broadcasts = self.save_stop(PendingStop::NewWaits(Some(thread_id.into())), log);
         broadcasts.extend(self.save_stop(PendingStop::Waits(Some(thread_id.into())), log));
         broadcasts
     }

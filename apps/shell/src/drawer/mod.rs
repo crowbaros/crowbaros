@@ -1665,6 +1665,18 @@ impl AgentSurface {
         let project = self.model.read(cx).agent.project();
         if self.project_step == ProjectStep::Sources && !project.saving {
             match &project.panel {
+                ProjectPanel::ArchivedThread { project: Some(id), .. } if project.archived(id).is_some() => {
+                    self.action(ThreadAction::ArchivedProject(id.clone()), window, cx);
+                    return;
+                }
+                ProjectPanel::ArchivedThread { .. } | ProjectPanel::ArchivedProject(_) => {
+                    self.action(ThreadAction::Archived, window, cx);
+                    return;
+                }
+                ProjectPanel::Archived => {
+                    self.action(ThreadAction::AddProject, window, cx);
+                    return;
+                }
                 ProjectPanel::ReviewMove { excerpt, .. } => {
                     self.action(ThreadAction::AskMove(excerpt.clone()), window, cx);
                     return;

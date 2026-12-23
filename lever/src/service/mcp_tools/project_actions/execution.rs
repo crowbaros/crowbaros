@@ -273,6 +273,18 @@ impl Service {
         })
     }
 
+    pub(in crate::service) fn untracked_project_action(&self, thread: &str) -> bool {
+        !self.pending_actions.running_script(thread) && self.cgroups.project_action_running(thread)
+    }
+
+    pub(in crate::service) fn checking_project_action(&self, project: &str) -> bool {
+        self.mcp.project_actions.values().any(|action| match &action.plan {
+            Plan::Run(run) => run.project == project,
+            Plan::Edit { current, .. } => current.id == project,
+            Plan::Page { .. } => false,
+        })
+    }
+
     pub(in crate::service) fn project_action_before_start(&self, thread: &str) -> bool {
         self.pending_actions.has_initial_script(thread)
             || self.mcp.project_actions.values().any(|action| {

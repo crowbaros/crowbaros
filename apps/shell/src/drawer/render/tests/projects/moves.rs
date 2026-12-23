@@ -352,8 +352,13 @@ fn the_move_button_stays_put_when_a_thread_has_no_project(cx: &mut TestAppContex
             !archived
         );
         assert_eq!(control_bounds(&view, win, "move-thread"), (!archived).then_some(target));
-        assert!(has(win, Role::Label, "No project"));
-        assert_eq!(win.debug_bounds("thread-project-name").unwrap().left(), name);
+        if archived {
+            assert!(view.read_with(win, |v, cx| v.model.read(cx).agent.state().list_view()));
+            assert!(win.debug_bounds("thread-project-name").is_none());
+        } else {
+            assert!(has(win, Role::Label, "No project"));
+            assert_eq!(win.debug_bounds("thread-project-name").unwrap().left(), name);
+        }
         for keys in ["ctrl-shift-p", "ctrl-shift-m"] {
             win.simulate_keystrokes(keys);
             assert_eq!(has(win, Role::Dialog, "Move or start fresh in…"), !archived);

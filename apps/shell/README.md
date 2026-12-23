@@ -1494,7 +1494,13 @@ exercise the choices and verify which prompts reach the harness.
   known project and `choose-project` for an uncertain thread. A project
   heading has `project-heading:<id>`, `new-thread-in:<id>` and
   `project-options:<id>`, with `project-details:<id>` when expanded.
-  The project menu has `thread-menu:project-settings`. Each unsent row keeps its
+  The project menu has `thread-menu:project-settings` and
+  `thread-menu:archive-project`. The review offers `confirm-project-archive:<id>`.
+  The picker’s `archived` row leads to `archived-project:<id>`,
+  `archived-thread:<id>`, `archived-transcript`, `restore-project:<id>` and
+  `restore-thread:<id>`. The thread menu adds `thread-menu:finish`.
+  The immediate Undo offers `undo-organization` and `dismiss-undo`.
+  Each unsent row keeps its
   `draft:<number>` control across restarts. An open draft has `draft-destination`.
   The warning for an unavailable folder offers `recover-draft-folder`.
   If the saved destination changes, it offers `choose-draft-destination`.
@@ -1547,6 +1553,26 @@ exercise the choices and verify which prompts reach the harness.
   group. A project you use while the list stays on screen moves up the next
   time the list appears or the drawer opens. Background activity updates the
   rows without reordering projects.
+- To put a project away, choose **Archive project…**. Check the name
+  and folder. The review shows which work will stop, which requests
+  will be withdrawn, how many queued messages and reports will be
+  dropped, and which waits and schedules will be held. It shows up to
+  three names per group and counts every item. Attached work outside
+  the project can also stop. Use Page Up
+  and Page Down to read the review. Enter starts on **Cancel**. Press
+  Down and Enter to archive. If work changes, review it again.
+- Press `Ctrl+P`, choose **Archived**, then open a project or thread.
+  You can read the saved conversation without starting a session.
+  **Restore project** brings back the project, its drafts and the
+  threads archived with it. Files, copies, notes and settings stay
+  intact. **Restore thread** brings back a separately archived thread.
+  Work stays stopped. Waits and schedules stay on hold until you send
+  another message in their thread.
+- **Undo** reverses the last finish, archive, removal, rename, pin,
+  icon or order change, or draft discard. Press `Ctrl+Z` on a list row
+  or Tab to **Undo** and press Enter. Text fields keep their own Undo.
+  Undo leaves Shares and allowances off and can’t recall information
+  already sent. A conversation move has its own **Undo move**.
 - Choose **Remove project…** and check the folder before choosing
   **Remove from Lever**. Escape cancels. The project leaves the drawer,
   launcher and Lever Settings. Files stay in place and work continues.
@@ -1682,15 +1708,22 @@ exercise the choices and verify which prompts reach the harness.
   was. An empty title is refused. **Regenerate title** has Lever ask a Model
   for the title again:
   the title dims while it is written, and the surface says why when none is.
+  **Mark finished** keeps an idle thread in the list and search. Choose
+  **Mark active** or send a message to reopen it. Age and a completed
+  turn alone never mark a thread finished.
   **Mark unread** shows the thread as not looked at since its last turn. The
   thread the drawer is showing is looked at, and Lever is told so, but for
   one the person marked unread while it was in front. **Copy** opens a
   second menu, beside the first as the pointer comes to it where there is
   room, and over it on a press where there is not: **Path** copies the thread's folder, **Thread** the thread as
   Markdown, which Lever gives, and **Thread ID** its ID. **Archive thread**
-  hides the thread, and **Delete** asks first, naming the thread, as
-  `/delete` does. A thread keeps its draft and its Shares until Lever says
-  it is archived or deleted, and when Lever refuses, the surface says why and
+  stops work and puts the thread and its draft away. The command reads
+  **Stop and archive thread** when a thread is working, waiting for
+  a decision or has a queued message. **Delete** and
+  `/delete` ask first. Deleting removes the draft, messages, answers,
+  notes, attachments and record of acts. Lever asks the harness to
+  delete its session. You can’t undo deletion. Both archive and deletion
+  end Shares. When Lever refuses, the surface says why and
   the thread in front stays in front. An item that cannot be taken now stays
   in its place, dimmed. Up, Down, Enter, Right, Left, and Escape work the menu, a press off
   it puts it away, and it opens inside the surface at any width.
