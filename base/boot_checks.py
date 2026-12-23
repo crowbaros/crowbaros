@@ -1025,9 +1025,12 @@ def crowbar_sound_refuses_a_missing_device(out):
     return out.strip().endswith("set-rc 3") and "is gone or has changed" in out
 
 
+NO_WIFI_ADAPTER = "No Wi-Fi adapter detected on this machine."
+
+
 def crowbar_network_ready(out):
-    """Whether `crowbar network get` lists the wired interfaces and says how
-    Wi-Fi is, with an adapter or without one, and iwd let the person ask."""
+    """Whether `crowbar network get` lists the wired interfaces, and iwd
+    answered the person with its adapter or with none."""
     try:
         state = json.loads(out)
     except ValueError:
@@ -1043,18 +1046,17 @@ def crowbar_network_ready(out):
     if not isinstance(wifi, dict):
         return False
     if wifi.get("status") == "unavailable":
-        reason = wifi.get("reason")
-        return isinstance(reason, str) and "Wi-Fi" in reason
+        return wifi.get("reason") == NO_WIFI_ADAPTER
     return (wifi.get("status") == "available" and isinstance(wifi.get("adapter"), str)
             and isinstance(wifi.get("powered"), bool) and isinstance(wifi.get("networks"), list))
 
 
 def crowbar_network_refuses_an_absent_network(out):
-    """Whether joining a network that is not there is a conflict on a machine
-    with Wi-Fi, and unavailable on one without."""
+    """Whether joining a network that is not there is a conflict once iwd
+    sees the networks, and unavailable with its radio off or no adapter."""
     ends = out.strip()
     return (ends.endswith("connect-rc 3") and "is not in range" in out
-            or ends.endswith("connect-rc 4") and "Wi-Fi" in out)
+            or ends.endswith("connect-rc 4") and (NO_WIFI_ADAPTER in out or "Wi-Fi is off." in out))
 
 
 def pipewire_runs_realtime(out):

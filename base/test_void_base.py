@@ -5947,7 +5947,9 @@ class CrowbarActionsChecks(unittest.TestCase):
         for wifi in (absent, present):
             self.assertTrue(ok(json.dumps(dict(ethernet=[link], wifi=wifi))))
         refused = dict(absent, reason='Permission denied by iwd. Your account must belong to the netdev group.')
-        for wifi in (None, {}, refused, dict(present, powered=None), dict(present, networks=None)):
+        stopped = dict(absent, reason='Wi-Fi service (iwd) is not running.')
+        silent = dict(absent, reason='Wi-Fi service (iwd) did not answer in time.')
+        for wifi in (None, {}, refused, stopped, silent, dict(present, powered=None), dict(present, networks=None)):
             self.assertFalse(ok(json.dumps(dict(ethernet=[link], wifi=wifi))), wifi)
         for ethernet in (None, [None], [dict(link, state='on')], [dict(link, name=1)]):
             self.assertFalse(ok(json.dumps(dict(ethernet=ethernet, wifi=absent))), ethernet)
@@ -5959,8 +5961,13 @@ class CrowbarActionsChecks(unittest.TestCase):
         self.assertEqual(as_person, ['person'])
         out_of_range = 'crowbar: conflict: CrowbarOS boot check is not in range.\nconnect-rc 3\n'
         no_adapter = 'crowbar: unavailable: No Wi-Fi adapter detected on this machine.\nconnect-rc 4\n'
-        for out in (out_of_range, no_adapter):
+        off = ("crowbar: unavailable: Wi-Fi is off. Turn it on with 'crowbar network set --powered true'.\n"
+               'connect-rc 4\n')
+        for out in (out_of_range, no_adapter, off):
             self.assertTrue(ok(out), out)
+        for reason in ('Wi-Fi service (iwd) is not running.', 'Wi-Fi service (iwd) did not answer in time.'):
+            out = f'crowbar: unavailable: {reason}\nconnect-rc 4\n'
+            self.assertFalse(ok(out), out)
         for out in ('', 'connect-rc 3', 'connect-rc 4', out_of_range.replace('rc 3', 'rc 4'),
                     no_adapter.replace('rc 4', 'rc 0'), no_adapter.replace('rc 4', 'rc 5')):
             self.assertFalse(ok(out), out)

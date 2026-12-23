@@ -346,8 +346,8 @@ that PipeWire and WirePlumber answer `wpctl status` as the person,
 that `crowbar sound get` reads both device lists as the person even if
 the guest has no audio devices, and that `crowbar sound set` refuses a
 device PipeWire does not have,
-that `crowbar network get` reads the interfaces and Wi-Fi as the person
-with a Wi-Fi adapter or without one, and that `crowbar network connect`
+that `crowbar network get` reads the interfaces as the person and iwd answers
+with a Wi-Fi adapter or with none, and that `crowbar network connect`
 refuses a network that is not there,
 that PipeWire and `pipewire-pulse` each run a thread at realtime priority with no RTKit,
 that restarting PipeWire's service leaves one new `pipewire-pulse` and one WirePlumber,
