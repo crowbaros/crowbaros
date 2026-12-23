@@ -14666,6 +14666,48 @@ fn lever_answers_a_request_only_when_the_saved_confirmed_and_chosen_modes_agree(
 }
 
 #[test]
+fn a_mode_reported_during_a_move_is_saved_for_the_session_it_came_from() {
+    for (session, target, before_move) in [("fake", "other", "plan"), ("other", "fake", "full-access")] {
+        let dir = TempDir::new();
+        let (mut svc, handle, mut log, db_path) = build_service(&dir, full_capabilities(), None);
+        let send = json!({"op":"send","text":"go","mode":"full-access"});
+        let sent = svc.handle_request(1, true, false, &send, &mut log).reply.unwrap();
+        let thread = sent["thread"].as_str().unwrap().to_owned();
+        drive_init_and_session(&mut svc, &handle, &mut log, &thread, "main", "full-access");
+        handle.push_event(HarnessEvent::PromptFinished {
+            thread_id: thread.clone(),
+            turn: 1,
+            outcome: TurnOutcome::Done,
+        });
+        svc.on_harness_readable(&mut log);
+        let db = rusqlite::Connection::open(&db_path).unwrap();
+        db.execute(
+            "UPDATE threads SET session_instance=?1, harness_instance=?2, mode='ask-first',
+             pre_move_harness_name='Source', pre_move_mode='full-access' WHERE id=?3",
+            [session, target, &thread],
+        )
+        .unwrap();
+        handle.push_event(HarnessEvent::CatalogUpdated {
+            thread_id: thread.clone(),
+            catalog: None,
+            current_model: None,
+            current_mode: Some("plan".into()),
+            effort_changed: false,
+        });
+        svc.on_harness_readable(&mut log);
+        let saved: (String, String) = db
+            .query_row(
+                "SELECT mode, pre_move_mode FROM threads WHERE id=?1",
+                [&thread],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(saved, ("ask-first".into(), before_move.into()), "{session} to {target}");
+        svc.shutdown(&mut log).unwrap();
+    }
+}
+
+#[test]
 fn a_set_model_while_a_new_threads_session_opens_is_answered_and_holds_nothing() {
     let dir = TempDir::new();
     let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);

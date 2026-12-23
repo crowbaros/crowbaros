@@ -1145,6 +1145,22 @@ fn run(options: Options) -> Result<(), String> {
                     })
                     .collect();
                 let mut subagent_titles: HashMap<String, String> = HashMap::new();
+                let change_mode = |mode: &String| {
+                    let sid = session_id.0.as_ref().to_string();
+                    session_modes.lock().unwrap().insert(sid, mode.clone());
+                    let opts = build_config_options(
+                        script_models.as_deref(),
+                        model.as_deref(),
+                        &modes,
+                        Some(mode),
+                        effort.as_deref(),
+                    )
+                    .unwrap_or_default();
+                    writer.send_update(
+                        &session_id,
+                        SessionUpdate::ConfigOptionUpdate(ConfigOptionUpdate::new(opts)),
+                    );
+                };
                 for step in &steps {
                     if heard.is_cancelled() {
                         was_cancelled = true;
@@ -1279,22 +1295,7 @@ fn run(options: Options) -> Result<(), String> {
                                 break;
                             }
                         }
-                        Step::ModeChange { mode } => {
-                            let sid = session_id.0.as_ref().to_string();
-                            session_modes.lock().unwrap().insert(sid, mode.clone());
-                            let opts = build_config_options(
-                                script_models.as_deref(),
-                                model.as_deref(),
-                                &modes,
-                                Some(mode),
-                                effort.as_deref(),
-                            )
-                            .unwrap_or_default();
-                            writer.send_update(
-                                &session_id,
-                                SessionUpdate::ConfigOptionUpdate(ConfigOptionUpdate::new(opts)),
-                            );
-                        }
+                        Step::ModeChange { mode } => change_mode(mode),
                         _ => {
                             if emit_step(&writer, &session_id, step, Some(heard), model.as_deref()) {
                                 was_cancelled = true;
@@ -1407,6 +1408,7 @@ fn run(options: Options) -> Result<(), String> {
                                 step,
                             );
                         }
+                        Step::ModeChange { mode } => change_mode(mode),
                         _ => {
                             let _ = emit_step(&writer, &session_id, step, None, model.as_deref());
                         }

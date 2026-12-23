@@ -2571,6 +2571,12 @@ impl<'a> Recorder<'a> {
         }
     }
 
+    pub(super) fn mode_before_move(&mut self, thread_id: &str, mode: &str, log: &mut Log) {
+        if let Err(err) = self.store.set_mode_before_move(thread_id, mode, unix_now()) {
+            self.could_not_save(thread_id, &err, log);
+        }
+    }
+
     /// Writes a thread's title as `by` gave it, and says whether it was
     /// written: a title the person or a Model wrote stands over a
     /// harness's, and a thread that is gone takes none.

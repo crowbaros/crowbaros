@@ -255,6 +255,58 @@ fn full_access_the_cli_leaves_returns_only_when_the_person_picks_it() {
 }
 
 #[test]
+fn full_access_the_cli_leaves_during_a_move_stays_off_when_the_move_is_cancelled() {
+    let change = |mode: &str| json!({"kind":"mode_change","mode":mode});
+    let mention =
+        |mode: &str| json!({"kind":"unknown","update":{"sessionUpdate":"current_mode_update","currentModeId":mode}});
+    for (left, shown) in [
+        (change("default"), "ask-first"),
+        (change("plan"), "plan"),
+        (change("custom"), "ask-first"),
+        (mention("default"), "ask-first"),
+        (mention("plan"), "plan"),
+        (mention("custom"), "ask-first"),
+    ] {
+        for (picked, destination) in [(None, "full-access"), (Some("auto"), "auto")] {
+            let lab = Lab::scripted(|dir| {
+                json!({"turns":[
+                    {"steps":[{"kind":"title","title":"Checks"}], "after":[{"kind":"await_file","path":dir.join("go")}, left]},
+                    {"steps":[command("next")]}
+                ]})
+            });
+            let mut peer = lab.peer();
+            let thread = start(&mut peer, "full-access", "go");
+            assert_eq!(finish(&mut peer, &thread, "no"), Vec::<Value>::new());
+            let mut pick = |request: Value, reply: &str| {
+                let answered = ask_lever(&mut peer, request);
+                assert_eq!(answered["reply"], reply, "{answered}");
+            };
+            let instance = |id: &str| json!({"op":"set-model","thread":thread,"instance":id,"model":"one"});
+            pick(instance("other"), "model-set");
+            if let Some(mode) = picked {
+                pick(json!({"op":"set-mode","thread":thread,"mode":mode}), "mode-set");
+            }
+            std::fs::write(lab.dir.0.join("go"), "").unwrap();
+            let updated = read_until(&mut peer, |f| {
+                f["event"] == "thread-updated" && f["pending_move"]["pre_pending_mode"] == shown
+            });
+            assert_eq!(updated["pending_move"]["to_instance"], "other");
+            let moving = resume(&mut peer, &thread);
+            assert_eq!(moving["mode"], destination, "{left}");
+            assert_eq!(moving["pending_move"]["pre_pending_mode"], shown, "{left}");
+            let back = ask_lever(&mut peer, instance("work"));
+            assert_eq!(back["reply"], "model-set", "{back}");
+            let returned = resume(&mut peer, &thread);
+            assert_eq!(returned["mode"], shown, "{left}");
+            assert!(returned["pending_move"].is_null(), "{returned}");
+            next(&mut peer, &thread, "go on");
+            assert_eq!(finish(&mut peer, &thread, "no").len(), 1, "{left} {picked:?}");
+            assert_eq!(lab.heard(), ["deny"], "{left} {picked:?}");
+        }
+    }
+}
+
+#[test]
 fn full_access_still_asks_when_there_is_no_one_time_choice_or_the_agent_has_a_question() {
     let mut only_always = command("always");
     only_always["options"] = json!([

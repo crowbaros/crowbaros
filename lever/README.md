@@ -264,7 +264,9 @@ Harness instances are never passed on Lever's command line.
   change of mode decides the next request. It never answers one that is
   already waiting for the person. If the CLI leaves `accept-edits` by itself,
   the thread takes the mode the CLI reports, or Ask first when Lever does not
-  recognize it, until the person chooses Full access again.
+  recognize it, until the person chooses Full access again. If that happens
+  while a move is pending, the destination keeps its chosen mode, and
+  cancelling the move returns to the mode the CLI reported.
   Full access also answers a request that an `ask` rule for a command or a file
   in the CLI's own settings raises. A `deny` rule there still applies and makes
   no request, except one for `mcp(crowbar/...)`, which does not match Lever's
