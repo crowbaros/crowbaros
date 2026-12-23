@@ -1161,7 +1161,8 @@ is offered the first three, without the shares), Fulcrum offers:
     Agent's surface, asks, or lock screen. While the Agent's pointer owns a
     visible window, Fulcrum draws the Agent's pointer at its current position:
     a black arrowhead with a near-white outline and a glow in the theme's focus
-    color (`src/model/scene/agent_pointer.rs`), drawn at each display's own
+    color, lightened where that is dark
+    (`src/model/scene/agent_pointer.rs`), drawn at each display's own
     pixels with the outline's tip on the pixel the Agent clicks. It is above
     sibling app windows and below shell overlays, skipped when the window is
     fully covered, excluded from thread captures, and takes no input. Fulcrum
