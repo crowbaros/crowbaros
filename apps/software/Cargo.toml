@@ -9,6 +9,7 @@ publish = false
 [features]
 default = ["ui"]
 ui = ["dep:async-channel", "dep:gpui", "dep:gpui_platform", "dep:gpui-component", "dep:gpui-kit-assets", "dep:crowbar-ui"]
+test-support = ["gpui?/test-support", "crowbar-ui?/test-support"]
 
 [dependencies]
 async-channel = { workspace = true, optional = true }
@@ -23,9 +24,11 @@ gpui-kit-assets = { workspace = true, optional = true }
 crowbar-ui = { path = "../../libs/crowbar-ui", features = ["gpui-component"], optional = true }
 
 [dev-dependencies]
+crowbaros-software = { path = ".", default-features = false, features = ["test-support"] }
 crowbar-ipc = { path = "../../libs/crowbar-ipc" }
 serde_json = { workspace = true }
 tempfile = { workspace = true }
+
 [[bin]]
 name = "crowbaros-software"
 path = "src/main.rs"

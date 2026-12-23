@@ -9,7 +9,7 @@ use crate::view::widgets::{
 };
 use crowbar_protocol::lever::HarnessKind;
 use crowbar_ui::{RADIUS_CONTROL, TEXT_BODY, TEXT_LABEL, TEXT_SUPPORTING, UiPalette};
-use gpui::{Context, Div, Focusable, FontWeight, Role, Window, div, prelude::*, px, rgb};
+use gpui::{Context, Div, Focusable, FontWeight, Role, Stateful, Window, div, prelude::*, px, rgb};
 
 pub(super) fn render_add_wizard(
     view: &LeverSettingsView,
@@ -18,7 +18,7 @@ pub(super) fn render_add_wizard(
     palette: UiPalette,
     window: &mut Window,
     cx: &mut Context<LeverSettingsView>,
-) -> Div {
+) -> Stateful<Div> {
     let (page, instruction) = match wizard.step {
         AddStep::Kind => (
             "kind",
@@ -92,6 +92,10 @@ pub(super) fn render_add_wizard(
     }
 
     let mut panel = div()
+        .id("add-harness")
+        .role(Role::Group)
+        .aria_label("Add harness")
+        .aria_value(instruction.clone())
         .flex_1()
         .min_h_0()
         .w_full()

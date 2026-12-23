@@ -1,0 +1,414 @@
+// SPDX-License-Identifier: MIT
+use super::*;
+use crowbar_ui::{assert_window_omits, assert_window_tree};
+use gpui::{Role, TestAppContext, VisualTestContext};
+
+fn window(cx: &mut TestAppContext) -> (Entity<Packages>, &mut VisualTestContext) {
+    cx.update(init);
+    let mut app = None;
+    let (_, win) = cx.add_window_view(|w, cx| {
+        let view = cx.new(|cx| Packages::empty(w, cx));
+        app = Some(view.clone());
+        Root::new(view, w, cx)
+    });
+    win.simulate_resize(size(px(940.), px(660.)));
+    win.run_until_parked();
+    (app.unwrap(), win)
+}
+
+fn show(view: &Entity<Packages>, win: &mut VisualTestContext, page: Page, set: impl FnOnce(&mut Workflow)) {
+    win.update(|w, cx| {
+        view.update(cx, |app, cx| {
+            app.workflow.start(page);
+            app.workflow.pending = false;
+            set(&mut app.workflow);
+            app.focus_search(w, cx);
+            app.refilter_vendor_apps(cx);
+        });
+    });
+    win.run_until_parked();
+}
+
+#[gpui::test]
+fn a_disabled_action_preserves_the_search_shortcut(cx: &mut TestAppContext) {
+    let (view, win) = window(cx);
+    for (page, action, search) in [
+        (Page::Installed, "Refresh", "Filter installed packages"),
+        (Page::Repository, "Search", "Search repositories"),
+    ] {
+        win.update(|_, cx| {
+            view.update(cx, |app, cx| {
+                app.inventory = Inventory::Ready(vec![]);
+                app.refilter(cx);
+            });
+        });
+        show(&view, win, page, |_| {});
+        win.update(|w, cx| {
+            view.update(cx, |app, cx| {
+                let button = if matches!(app.workflow.page, Page::Installed) {
+                    app.controls.handle(Control::Refresh, cx)
+                } else {
+                    app.workflow.buttons.handle("search".into(), cx)
+                };
+                button.focus(w, cx);
+            });
+        });
+        assert!(assert_window_tree(win).assert_visible(Role::Button, action).focused);
+        win.update(|_, cx| {
+            view.update(cx, |app, cx| {
+                app.inventory = Inventory::Loading;
+                app.workflow.pending = true;
+                cx.notify();
+            });
+        });
+        win.run_until_parked();
+        assert!(assert_window_tree(win).assert_visible(Role::Button, action).disabled);
+        win.simulate_keystrokes("ctrl-l");
+        assert!(
+            assert_window_tree(win).assert_visible(Role::TextInput, search).focused,
+            "{action}"
+        );
+    }
+}
+
+#[gpui::test]
+fn installed_packages_keep_action_targets_and_selection_through_filtering(cx: &mut TestAppContext) {
+    let (view, win) = window(cx);
+    let loading = assert_window_tree(win);
+    assert_eq!(loading.window_title.as_deref(), Some("Packages"));
+    loading.assert_visible(Role::Status, "Reading installed packages…");
+    assert!(loading.assert_visible(Role::Button, "Refresh").disabled);
+    for name in ["Repositories", "Check updates", "Vendor apps"] {
+        assert!(!loading.assert_visible(Role::Button, name).disabled);
+    }
+    let packages = crowbar_actions::software::parse_inventory(
+        "ii example-1_1 Sample editor\nuu sample-lib-2_1 Tools",
+        "example-1_1",
+    )
+    .unwrap()
+    .into_iter()
+    .map(Package::from)
+    .collect();
+    win.update(|_, cx| {
+        view.update(cx, |app, cx| {
+            app.inventory = Inventory::Ready(packages);
+            app.refilter(cx);
+        });
+    });
+    let all = assert_window_tree(win);
+    assert!(all.assert_visible(Role::TextInput, "Filter installed packages").focused);
+    assert!(!all.assert_visible(Role::Button, "Refresh").disabled);
+    all.assert_visible(Role::Status, "Showing 2 of 2 packages");
+    all.assert_visible(Role::Group, "example 1_1 · Sample editor · Manual");
+    all.assert_visible(Role::Group, "sample-lib 2_1 · Tools · Dependency · Unconfigured");
+    for name in ["Remove example…", "Remove sample-lib…"] {
+        assert!(!all.assert_visible(Role::Button, name).disabled);
+    }
+    win.simulate_keystrokes("ctrl-l");
+    win.simulate_input("samp");
+    let matching = assert_window_tree(win);
+    for name in ["Remove example…", "Remove sample-lib…"] {
+        assert!(!matching.assert_visible(Role::Button, name).disabled);
+    }
+    matching.assert_visible(Role::Button, "Manual").click(win);
+    let manual = assert_window_tree(win);
+    for name in ["All", "Manual", "Dependencies"] {
+        assert_eq!(
+            manual.assert_visible(Role::Button, name).selected,
+            Some(name == "Manual")
+        );
+    }
+    assert!(manual.find(Role::Button, "Remove sample-lib…").is_none());
+    win.simulate_keystrokes("ctrl-l ctrl-a");
+    win.simulate_input("Tools");
+    let empty = assert_window_tree(win);
+    assert_eq!(
+        empty
+            .assert_visible(Role::TextInput, "Filter installed packages")
+            .value
+            .as_deref(),
+        Some("Tools")
+    );
+    empty.assert_visible(Role::Status, "No matching packages.");
+    win.simulate_keystrokes("tab space");
+    let filtered = assert_window_tree(win);
+    assert_eq!(filtered.assert_visible(Role::Button, "All").selected, Some(true));
+    filtered.assert_visible(Role::Button, "Remove sample-lib…");
+    win.update(|_, cx| {
+        view.update(cx, |app, cx| {
+            app.inventory = Inventory::Error("Inventory unavailable.".into());
+            app.visible.clear();
+            cx.notify();
+        });
+    });
+    let error = assert_window_tree(win);
+    error.assert_visible(Role::Alert, "Inventory unavailable.");
+    assert!(!error.assert_visible(Role::Button, "Retry").disabled);
+}
+
+fn hit() -> SearchHit {
+    SearchHit {
+        name: "example".into(),
+        version: "2_1".into(),
+        description: "Sample editor".into(),
+        installed: true,
+        installed_version: Some("1_1".into()),
+    }
+}
+
+#[gpui::test]
+fn repository_search_names_each_version_and_shows_pending_failed_and_ready_details(cx: &mut TestAppContext) {
+    let (view, win) = window(cx);
+    win.update(|_, cx| {
+        view.update(cx, |app, _| {
+            app.workflow.searched = true;
+            app.workflow.results = vec![
+                hit(),
+                SearchHit {
+                    version: "3_1".into(),
+                    ..hit()
+                },
+            ];
+        });
+    });
+    assert_window_tree(win)
+        .assert_visible(Role::Button, "Repositories")
+        .click(win);
+    let tree = assert_window_tree(win);
+    assert!(tree.assert_visible(Role::TextInput, "Search repositories").focused);
+    tree.assert_visible(Role::Status, "2 packages");
+    tree.assert_visible(Role::Group, "example-2_1 · Sample editor · Installed 1_1");
+    for version in ["2_1", "3_1"] {
+        tree.assert_visible(Role::Button, &format!("Details for example-{version}"));
+    }
+    show(&view, win, Page::Repository, |flow| {
+        flow.results.clear();
+        flow.pending = true;
+        flow.searched = false;
+    });
+    let pending = assert_window_tree(win);
+    pending.assert_visible(Role::Status, "Searching repositories…");
+    assert!(pending.assert_visible(Role::Button, "Search").disabled);
+    for page in [
+        Page::Repository,
+        Page::Details(hit()),
+        Page::Preview(Operation::Updates),
+    ] {
+        show(&view, win, page, |flow| flow.error = Some("Index unavailable.".into()));
+        let failed = assert_window_tree(win);
+        failed.assert_visible(Role::Alert, "Index unavailable.");
+        assert!(!failed.assert_visible(Role::Button, "Retry").disabled);
+    }
+    show(&view, win, Page::Details(hit()), |flow| {
+        flow.details = Some(SoftwarePackage {
+            name: "example".into(),
+            version: "2_1".into(),
+            description: "Sample editor".into(),
+            installed: true,
+            installed_version: Some("1_1".into()),
+            installed_size: Some("12 KiB".into()),
+            license: Some("MIT".into()),
+            download_size: None,
+            homepage: None,
+            repository: None,
+            architecture: None,
+        });
+    });
+    let ready = assert_window_tree(win);
+    ready.assert_visible(Role::Heading, "example");
+    for name in [
+        "Sample editor",
+        "Version 2_1",
+        "Installed 1_1",
+        "Installed size 12 KiB   ·   License MIT",
+    ] {
+        ready.assert_visible(Role::Label, name);
+    }
+    ready.assert_visible(Role::Button, "Preview update");
+    ready.assert_visible(Role::Button, "Repositories");
+    ready.assert_visible(Role::Button, "Installed").click(win);
+    assert!(
+        assert_window_tree(win)
+            .assert_visible(Role::TextInput, "Filter installed packages")
+            .focused
+    );
+}
+
+#[gpui::test]
+fn preview_names_the_exact_changes_and_leaves_raw_transaction_output_private(cx: &mut TestAppContext) {
+    let (view, win) = window(cx);
+    for (op, action) in [
+        (Operation::Install("example".into()), "Install"),
+        (Operation::Remove("example".into()), "Remove"),
+        (Operation::Updates, "Apply updates"),
+    ] {
+        show(&view, win, Page::Preview(op), |flow| {
+            flow.preview = Some(Preview {
+                rows: vec![format!("{action} example-2_1")],
+                download: 64,
+                disk_change: -10,
+            });
+        });
+        let plan = assert_window_tree(win);
+        plan.assert_visible(Role::Label, &format!("{action} example-2_1"));
+        plan.assert_visible(
+            Role::Label,
+            "Remote archives up to 64 bytes   ·   Installed size change -10 bytes",
+        );
+        assert!(!plan.assert_visible(Role::Button, action).disabled);
+    }
+    show(&view, win, Page::Preview(Operation::Updates), |flow| {
+        flow.preview = Some(Preview {
+            rows: vec![],
+            download: 0,
+            disk_change: 0,
+        });
+    });
+    let empty = assert_window_tree(win);
+    empty.assert_visible(Role::Status, "No package changes available.");
+    assert!(empty.find(Role::Button, "Apply updates").is_none());
+    for page in [Page::Executing, Page::VendorExecuting(VendorOperation::UpdateAll)] {
+        show(&view, win, page, |flow| flow.append_output("private-command-output"));
+        let running = assert_window_tree(win);
+        assert!(running.find(Role::Button, "Installed").is_none());
+        assert!(
+            running
+                .controls
+                .iter()
+                .any(|c| c.role == Role::Status && c.name.contains("Fulcrum"))
+        );
+        assert_window_omits(win, "private-command-output");
+    }
+    show(&view, win, Page::Finished(Operation::Updates), |flow| {
+        flow.error = Some("Update failed.\nprivate-command-output".into());
+    });
+    let failed = assert_window_tree(win);
+    failed.assert_visible(Role::Alert, "Update failed.");
+    failed.assert_visible(Role::Button, "Review again");
+    assert_window_omits(win, "private-command-output");
+}
+
+fn vendor(name: &str, installed: bool) -> VendorAppSummary {
+    VendorAppSummary {
+        name: name.into(),
+        description: "Drawing tool".into(),
+        format: Some("Archive".into()),
+        updates_itself: Some(false),
+        needs_root: false,
+        source: "shipped".into(),
+        replaces_shipped: false,
+        recipe_path: None,
+        origin: None,
+        installed,
+        version: installed.then(|| "1".into()),
+        version_error: None,
+    }
+}
+
+#[gpui::test]
+fn a_vendor_warning_with_an_origin_is_neither_a_public_url_nor_an_operation_failure(cx: &mut TestAppContext) {
+    let (view, win) = window(cx);
+    show(&view, win, Page::VendorApps, |flow| {
+        flow.vendor_warnings = vec!["Skipped source https://example.org/recipe".into()];
+    });
+    assert_window_tree(win).assert_visible(Role::Alert, "Vendor app warning.");
+    assert_window_omits(win, "example.org");
+}
+
+#[gpui::test]
+fn vendor_actions_follow_the_app_and_the_update_decision(cx: &mut TestAppContext) {
+    let (view, win) = window(cx);
+    show(&view, win, Page::VendorApps, |flow| {
+        flow.vendor_apps = vec![vendor("draw", true), vendor("sketch", false)];
+        flow.vendor_checks.insert(
+            "draw".into(),
+            VendorAppCheckItem {
+                name: "draw".into(),
+                status: VendorAppCheckStatus::Available,
+                release: Some("2".into()),
+                version: Some("1".into()),
+                message: None,
+                running: vec![],
+            },
+        );
+    });
+    let tree = assert_window_tree(win);
+    assert!(tree.assert_visible(Role::TextInput, "Filter vendor apps").focused);
+    tree.assert_visible(Role::Group, "draw · Drawing tool · Shipped · 2 available · 1 installed");
+    tree.assert_visible(Role::Group, "sketch · Drawing tool · Shipped · Available");
+    tree.assert_visible(
+        Role::Status,
+        "1 app with an update available (2 vendor apps, 1 installed)",
+    );
+    for name in [
+        "Refresh",
+        "Update all",
+        "Details for draw",
+        "Details for sketch",
+        "Update draw",
+        "Remove draw…",
+        "Install sketch",
+    ] {
+        assert!(!tree.assert_visible(Role::Button, name).disabled);
+    }
+    win.simulate_input("sketch");
+    let filtered = assert_window_tree(win);
+    assert_eq!(
+        filtered
+            .assert_visible(Role::TextInput, "Filter vendor apps")
+            .value
+            .as_deref(),
+        Some("sketch")
+    );
+    assert!(filtered.find(Role::Button, "Update draw").is_none());
+    filtered.assert_visible(Role::Button, "Install sketch");
+    show(&view, win, Page::VendorDetails("draw".into()), |flow| {
+        flow.vendor_details = Some(VendorAppDetails {
+            name: "draw".into(),
+            description: "Drawing tool".into(),
+            format: Some("Archive".into()),
+            updates_itself: Some(false),
+            needs_root: false,
+            source: "shipped".into(),
+            replaces_shipped: false,
+            recipe_path: None,
+            toml: None,
+            origin: Some("https://example.org/download?key=private-origin".into()),
+            installed: true,
+            version: Some("1".into()),
+            version_error: None,
+            installed_path: None,
+            links: BTreeMap::new(),
+            creates: vec![],
+            root_packages: vec![],
+            root_install: vec![],
+            root_remove: vec![],
+        });
+    });
+    let details = assert_window_tree(win);
+    details.assert_visible(Role::Heading, "draw");
+    details.assert_visible(Role::Label, "2 available · 1 installed");
+    for name in ["Vendor apps", "Reinstall", "Update", "Remove"] {
+        details.assert_visible(Role::Button, name);
+    }
+    assert_window_omits(win, "private-origin");
+    show(&view, win, Page::VendorApps, |flow| flow.pending = true);
+    let pending = assert_window_tree(win);
+    pending.assert_visible(Role::Status, "Reading vendor apps…");
+    for name in ["Refresh", "Update all", "Install sketch"] {
+        assert!(pending.assert_visible(Role::Button, name).disabled);
+    }
+    for page in [Page::VendorApps, Page::VendorDetails("draw".into())] {
+        show(&view, win, page, |flow| flow.error = Some("Recipe unavailable.".into()));
+        let failed = assert_window_tree(win);
+        failed.assert_visible(Role::Alert, "Recipe unavailable.");
+        failed.assert_visible(Role::Button, "Retry");
+    }
+    show(&view, win, Page::VendorFinished(VendorOperation::UpdateAll), |flow| {
+        flow.error = Some("Cannot read https://example.org/releases?key=private-origin".into());
+    });
+    assert_window_omits(win, "private-origin");
+    let done = assert_window_tree(win);
+    done.assert_visible(Role::Heading, "Update vendor apps — output");
+    done.assert_visible(Role::Button, "Vendor apps");
+}

@@ -298,9 +298,13 @@ pub(crate) fn render(
     };
     let width = px(320.);
     let secret_control = if state.locked() {
+        let message = "Unlock the keyring to edit this key.";
         div()
+            .id("provider-key-locked")
+            .role(Role::Status)
+            .aria_label(message)
             .text_color(rgb(palette.muted))
-            .child("Unlock the keyring to edit this key.")
+            .child(message)
             .into_any_element()
     } else {
         input_field(view.provider_secret_input.clone())

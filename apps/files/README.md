@@ -173,6 +173,9 @@ Pass an optional path or `file://` URI to open directly at that location:
 | Input | Action |
 | --- | --- |
 | Arrows, Enter | Move selection, open folder or file |
+| F6 | Move between the file list and the toolbar and sidebar |
+| Tab / Shift+Tab, Down / Up | Move through the toolbar, sidebar, menu or confirmation |
+| Enter / Space | Use the focused control |
 | Space | Quick preview |
 | Backspace | Parent folder |
 | Alt+Left / Alt+Right | Back / Forward |

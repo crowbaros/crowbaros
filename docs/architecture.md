@@ -2744,7 +2744,8 @@ record.
   shrink. The cost: the
   list is long, and a change that names one more field must say so there.
 - **The interface is built on a pinned, patched GPUI.** The apps and the
-  shell use `gpui-pre` at one exact version, with patches of ours under
+  shell use exact versions of `gpui-pre`, `gpui-base` and `gpui-component`,
+  with patches of ours under
   [`third_party/gpui/`](../third_party/gpui/). The cost: the patches are ours
   to carry to each new version, and the source is prepared before a build.
 - **Some values are stated in several places and held together by a test.**
@@ -2973,11 +2974,12 @@ check decides it that way.
   `test-support` in every crate of both workspaces, and a feature named for
   tests in any other way fails the test
   ([`xtask/src/manifests.rs`](../xtask/src/manifests.rs)).
-- **The feature is off by default.** `crowbar-compositor`, `crowbar-lever`
-  and `crowbaros-theme-studio` each enable it for tests by taking themselves
-  as a dev-dependency. The layer rules let a crate depend on itself only
-  that way. Theme Studio enables GPUI's test support only when the UI is
-  selected. Interface checks the headless apps' test dependencies for GPUI
+- **The feature is off by default.** `crowbar-compositor`, `crowbar-lever`,
+  Calculator, Monitor, Packages and Theme Studio each enable it for tests
+  by taking themselves as a dev-dependency. The layer rules let a crate
+  depend on itself only that way. The four apps enable GPUI's test support
+  and the [window tree checks](../libs/crowbar-ui/README.md#window-tree-checks)
+  only when the UI is selected. Interface checks the headless apps' test dependencies for GPUI
   before compiling them. `crowbar-compositor` enables it on `fulcrum-sys`, which
   holds two test constructors and `skip`, what a test says when the machine
   cannot run it. `crowbar-ipc` has it for one accessor on

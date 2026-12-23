@@ -394,6 +394,73 @@ fn the_editor_names_selected_controls_and_warns_when_a_private_preview_needs_hel
 }
 
 #[gpui::test]
+fn empty_drafts_explain_the_selected_library_section(cx: &mut TestAppContext) {
+    use crowbar_ui::assert_window_tree;
+    use gpui::{Role, Toggled};
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = ThemeStore::new(dir.path().join("config"), dir.path().join("system"));
+    cx.update(init);
+    let (_, cx) = window(cx, store, None);
+    let themes = assert_window_tree(cx);
+    assert_eq!(
+        themes.assert_visible(Role::Button, "Themes").toggled,
+        Some(Toggled::True)
+    );
+    for button in ["Install theme…", "Refresh library", "Choose image…", "Start blank"] {
+        assert!(!themes.assert_visible(Role::Button, button).disabled);
+    }
+    themes.assert_visible(Role::Button, "Drafts").click(cx);
+    let notice = "Your saved drafts will appear here.";
+    let drafts = assert_window_tree(cx);
+    drafts.assert_visible(Role::Status, notice);
+    assert_eq!(
+        drafts.assert_visible(Role::Button, "Drafts").toggled,
+        Some(Toggled::True)
+    );
+    assert_eq!(
+        drafts.assert_visible(Role::Button, "Themes").toggled,
+        Some(Toggled::False)
+    );
+    cx.simulate_keystrokes("ctrl-shift-b");
+    assert!(assert_window_tree(cx).find(Role::Status, notice).is_none());
+    cx.simulate_keystrokes("ctrl-b");
+    assert_window_tree(cx).assert_visible(Role::Status, notice);
+}
+
+#[gpui::test]
+fn the_close_question_names_its_choices_at_both_footer_widths(cx: &mut TestAppContext) {
+    use crowbar_ui::assert_window_tree;
+    use gpui::{Role, px, size};
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = ThemeStore::new(dir.path().join("config"), dir.path().join("system"));
+    cx.update(init);
+    let (_, cx) = window(cx, store, None);
+    cx.simulate_keystrokes("ctrl-n ctrl-2 ctrl-s");
+    let error = assert_window_tree(cx);
+    error.assert_visible(Role::Status, "Name your draft before saving.");
+    assert!(error.assert_visible(Role::TextInput, "Name your draft").focused);
+    cx.simulate_input("Sand");
+    let question = "Discard unsaved changes?";
+    for width in [960., 440.] {
+        cx.simulate_resize(size(px(width), px(620.)));
+        cx.simulate_keystrokes("ctrl-q");
+        let confirm = assert_window_tree(cx);
+        confirm.assert_visible(Role::AlertDialog, question);
+        assert!(confirm.assert_visible(Role::Button, "Keep editing").focused);
+        assert!(!confirm.assert_visible(Role::Button, "Discard & close").disabled);
+        assert!(confirm.assert_visible(Role::TextInput, "Name your draft").disabled);
+        confirm.assert_visible(Role::Button, "Keep editing").click(cx);
+        let back = assert_window_tree(cx);
+        assert!(back.find(Role::AlertDialog, question).is_none());
+        let name = back.assert_visible(Role::TextInput, "Name your draft");
+        assert_eq!(name.value.as_deref(), Some("Sand"));
+        assert!(!name.disabled);
+    }
+}
+
+#[gpui::test]
 fn a_blank_draft_can_be_saved_reopened_and_added_to_the_catalog_without_applying_it(cx: &mut TestAppContext) {
     use crowbar_actions::appearance::{AppearancePaths, drafts::open_draft};
     use crowbar_theme::{Appearance, extract::Study};
@@ -443,6 +510,13 @@ fn a_blank_draft_can_be_saved_reopened_and_added_to_the_catalog_without_applying
     cx.simulate_keystrokes("ctrl-shift-s");
     cx.run_until_parked();
     assert!(assert_window_tree(cx).find(Role::Button, "Save theme").is_some());
+    let naming = assert_window_tree(cx);
+    naming.assert_visible(Role::Dialog, "New theme name");
+    let field = naming.assert_visible(Role::TextInput, "Name your theme");
+    assert!(field.focused && !field.disabled);
+    assert_eq!(field.value.as_deref(), Some("sail"));
+    assert!(!naming.assert_visible(Role::Button, "Cancel").disabled);
+    assert!(!naming.assert_visible(Role::Button, "Save theme").disabled);
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     assert_eq!(store.get_theme("sail").unwrap().colors, saved.colors());

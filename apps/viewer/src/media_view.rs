@@ -1139,7 +1139,15 @@ pub(crate) fn surface(view: &Viewer, media: &Media, w: &Window, cx: &mut Context
             view.button("ahead-five", "Forward 5 s", Next, true, w)
                 .aria_keyshortcuts("ArrowRight"),
         )
-        .child(div().font(p.mono.font()).text_size(p.mono.px(12.)).child(position))
+        .child(
+            div()
+                .id("playback-time")
+                .role(Role::Status)
+                .aria_label(position.clone())
+                .font(p.mono.font())
+                .text_size(p.mono.px(12.))
+                .child(position),
+        )
         .child(
             view.button(
                 "mute",
@@ -1152,6 +1160,11 @@ pub(crate) fn surface(view: &Viewer, media: &Media, w: &Window, cx: &mut Context
                 true,
                 w,
             )
+            .aria_label(if state.muted {
+                "Unmute".to_string()
+            } else {
+                format!("Mute · {:.0}%", state.volume)
+            })
             .aria_keyshortcuts("M"),
         );
     let stage = div()
@@ -1232,6 +1245,7 @@ pub(crate) fn surface(view: &Viewer, media: &Media, w: &Window, cx: &mut Context
                             crowbar_ui::ButtonVariant::Ghost,
                             true,
                         )
+                        .aria_label(format!("Preview {} · {}", i + 1, clock(time)))
                         .h(px(60.))
                         .flex_shrink_0()
                         .gap(px(8.))
@@ -1306,6 +1320,12 @@ pub(crate) fn surface(view: &Viewer, media: &Media, w: &Window, cx: &mut Context
                                 crowbar_ui::ButtonVariant::Ghost,
                                 true,
                             )
+                            .aria_label(format!(
+                                "Chapter {} · {} · {}",
+                                index + 1,
+                                clock(at),
+                                chapter.tags.title.as_deref().unwrap_or("Untitled")
+                            ))
                             .flex_shrink_0()
                             .on_click(cx.listener(move |view, _, _, cx| control(view, Control::Seek(at), cx))),
                         )

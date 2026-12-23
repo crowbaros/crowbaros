@@ -23,6 +23,9 @@ pub(crate) fn render_inspector(app: &FilesApp, window: &gpui::Window, p: UiPalet
     let Some(entry) = selected else {
         return panel.child(
             div()
+                .id("nothing-selected")
+                .role(gpui::Role::Status)
+                .aria_label("Nothing selected")
                 .flex_1()
                 .flex()
                 .items_center()
@@ -75,6 +78,9 @@ pub(crate) fn render_inspector(app: &FilesApp, window: &gpui::Window, p: UiPalet
 
     let meta_row = |key: &'static str, value: String| {
         div()
+            .id(key)
+            .role(gpui::Role::Label)
+            .aria_label(format!("{key} · {value}"))
             .flex()
             .items_center()
             .justify_between()
@@ -214,6 +220,9 @@ pub(crate) fn render_inspector(app: &FilesApp, window: &gpui::Window, p: UiPalet
             div().p(px(16.)).flex_shrink_0().child(
                 div()
                     .id("inspector-cta")
+                    .role(gpui::Role::Button)
+                    .aria_label(format!("{cta_label} {}", entry.name))
+                    .aria_keyshortcuts("Enter")
                     .h(p.grow(36.))
                     .px(px(14.))
                     .rounded(px(4.))

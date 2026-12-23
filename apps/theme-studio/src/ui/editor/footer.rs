@@ -115,12 +115,14 @@ impl Studio {
         )
     }
 
-    pub(super) fn footer(&mut self, w: &Window, cx: &mut Context<Self>) -> Div {
+    pub(super) fn footer(&mut self, w: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let p = self.palette;
         let width = f32::from(w.viewport_size().width);
         let narrow = width < 550.;
         let small = width < 340.;
         let short = w.viewport_size().height < px(260.);
+        let question = "Discard unsaved changes?";
+        let prompt = "New theme name";
         let footer = if self.draft.confirming_close {
             let keep = self.control(
                 ControlSpec::new(
@@ -144,7 +146,7 @@ impl Studio {
                 w,
                 cx,
             );
-            confirmation("Discard unsaved changes?".to_owned(), p, width, keep, discard)
+            confirmation(question.to_owned(), p, width, keep, discard)
         } else if self.naming_theme {
             let cancel = self.control(
                 ControlSpec::new("cancel-theme", Control::CancelTheme, "Cancel", Action::CancelTheme),
@@ -191,7 +193,7 @@ impl Studio {
                         .gap(px(4.))
                         .when(narrow, Styled::flex_col)
                         .when(!narrow, |d| d.items_center().gap(px(12.)))
-                        .when(!short || !self.error, |d| d.child("New theme name"))
+                        .when(!short || !self.error, |d| d.child(prompt))
                         .child(name)
                         .child(
                             div()
@@ -207,7 +209,7 @@ impl Studio {
         } else {
             let has_draft = self.design.is_some() && !self.library.standalone();
             if !has_draft && (self.message.is_empty() || self.library.standalone() && short && !self.error) {
-                return div();
+                return div().id("theme-footer");
             }
             let clean = !self.draft.is_dirty() && self.design.as_ref().and_then(Draft::id).is_some();
             let suggestion = clean && self.working_request().is_some();
@@ -448,6 +450,11 @@ impl Studio {
                 })
         };
         footer
+            .id("theme-footer")
+            .when(self.draft.confirming_close, |d| {
+                d.role(Role::AlertDialog).aria_label(question)
+            })
+            .when(self.naming_theme, |d| d.role(Role::Dialog).aria_label(prompt))
             .py(px(if short {
                 2.
             } else if narrow {
