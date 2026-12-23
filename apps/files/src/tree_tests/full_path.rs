@@ -177,6 +177,33 @@ fn the_text_replaces_files_copied_or_cut_before(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_confirmation_is_shown_beside_a_running_operation(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("notes.txt"), "Text").unwrap();
+    let (app, win) = browser(cx, dir.path());
+    let offer = "Copied “notes.txt” · Ctrl+V to paste";
+    win.simulate_keystrokes("home ctrl-c");
+    assert_window_tree(win).assert_visible(Role::Status, offer);
+    app.update(win, |app, cx| {
+        app.controller.active_operation = Some("Moving…");
+        cx.notify();
+    });
+    let running = assert_window_tree(win);
+    running.assert_visible(Role::Status, "Moving…");
+    assert!(running.find(Role::Status, offer).is_none());
+    assert!(running.find(Role::Button, "Dismiss notice").is_none());
+    win.simulate_keystrokes("ctrl-alt-c");
+    assert_eq!(copied(win), text(dir.path().join("notes.txt").to_str().unwrap()));
+    let confirmed = assert_window_tree(win);
+    confirmed.assert_visible(Role::Status, "Moving…");
+    confirmed.assert_visible(Role::Status, "Copied the full path of “notes.txt”");
+    win.simulate_keystrokes("escape");
+    let dismissed = assert_window_tree(win);
+    dismissed.assert_visible(Role::Status, "Moving…");
+    assert!(dismissed.find(Role::Button, "Dismiss notice").is_none());
+}
+
+#[gpui::test]
 fn a_name_that_is_not_utf_8_is_refused_and_leaves_the_clipboard_alone(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let odd = dir.path().join(OsStr::from_bytes(b"caf\xe9"));
