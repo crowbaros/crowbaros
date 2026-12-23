@@ -345,19 +345,22 @@ jobs:
       - name: Test Lever on real Codex
         if: matrix.suite == 'Lever'
         env:
-          CODEX_SHA: 385ad23ba6e5c83fecd3dba8e01f03b1aa3f86d183e0828a0e7af8699f0db850
+          # The oldest release Lever accepts, then the newest one it was tested with.
+          CODEX_RELEASES: |
+            0.177.0 7bf8e24fce34ac461b4b4feb99030831ed083ee39c3a326faadf57b75eefae14
+            0.180.0 2cb8bcc392ab7d5a18e767bbd7350fbd88d499ada25d6ba7baaf33dc10b70cb2
         run: |
           set -o pipefail
-          recipe=libs/crowbar-actions/recipes/codex.toml
-          tag=$(sed -n 's/^tag = "\(.*\)"$/\1/p' "$recipe")
-          asset=$(sed -n 's/^x86_64 = "\(.*\)"$/\1/p' "$recipe")
-          codex="$RUNNER_TEMP/codex"
-          mkdir -p "$codex"
-          curl -fsSL --retry 3 "https://github.com/openai/codex/releases/download/$tag/$asset" -o "$codex.tar.gz"
-          echo "$CODEX_SHA  $codex.tar.gz" | sha256sum -c -
-          tar -xzf "$codex.tar.gz" -C "$codex"
-          export CROWBAR_CODEX="$codex/bin/codex"
-          cargo test --locked --all-features -p crowbar-lever --test suite -- --ignored --test-threads=1 real_codex 2>&1 | python3 -u .github/workflows/suite_times.py "Codex"
+          asset=$(sed -n 's/^x86_64 = "\(.*\)"$/\1/p' libs/crowbar-actions/recipes/codex.toml)
+          while read -r version sha; do
+            codex="$RUNNER_TEMP/codex-$version"
+            mkdir -p "$codex"
+            curl -fsSL --retry 3 "https://github.com/openai/codex/releases/download/rust-v$version/$asset" -o "$codex.tar.gz"
+            echo "$sha  $codex.tar.gz" | sha256sum -c -
+            tar -xzf "$codex.tar.gz" -C "$codex"
+            export CROWBAR_CODEX="$codex/bin/codex"
+            cargo test --locked --all-features -p crowbar-lever --test suite -- --ignored --test-threads=1 real_codex < /dev/null 2>&1 | python3 -u .github/workflows/suite_times.py "Codex $version"
+          done <<< "${CODEX_RELEASES%$'\n'}"
 
       - name: Prepare the Rust cache
         if: matrix.suite == 'Crates' && github.event_name != 'pull_request' && steps.selection.outputs.save == 'true'

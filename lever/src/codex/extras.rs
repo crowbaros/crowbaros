@@ -2,7 +2,7 @@ use crate::harness::{HarnessCommand, HarnessEvent};
 use crowbar_protocol::lever::CommandKind;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 pub(super) fn probes(cwd: &str) -> Vec<(&'static str, Value)> {
     vec![
@@ -10,6 +10,58 @@ pub(super) fn probes(cwd: &str) -> Vec<(&'static str, Value)> {
         ("collaborationMode/list", json!({})),
         ("account/rateLimits/read", json!({"excludeResetCreditDetails":true})),
     ]
+}
+
+/// Something a later Codex version can stop offering without affecting the
+/// rest of a thread.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Ability {
+    Skills,
+    Planning,
+    Limits,
+    Fast,
+    Compaction,
+    BackgroundCompaction,
+    Suggestions,
+    Steering,
+    Forks,
+    SavedSessions,
+    ReadOnlyChecks,
+    Requests,
+}
+
+impl Ability {
+    pub(super) fn of(method: &str) -> Option<Self> {
+        match method {
+            "skills/list" => Some(Self::Skills),
+            "collaborationMode/list" => Some(Self::Planning),
+            "account/rateLimits/read" => Some(Self::Limits),
+            _ => None,
+        }
+    }
+
+    /// Whether the person would otherwise see it stop working without a word.
+    pub(super) fn silent(self) -> bool {
+        matches!(self, Self::Skills | Self::BackgroundCompaction | Self::Suggestions)
+    }
+
+    pub(super) fn missing(self) -> String {
+        let what = match self {
+            Self::Skills => "listing skills",
+            Self::Planning => "planning",
+            Self::Limits => "account limits",
+            Self::Fast => "Fast",
+            Self::Compaction => "compacting on request",
+            Self::BackgroundCompaction => "background compaction",
+            Self::Suggestions => "suggested replies",
+            Self::Steering => "steering a working turn",
+            Self::Forks => "independent forks",
+            Self::SavedSessions => "reading saved sessions",
+            Self::ReadOnlyChecks => "the checks a read-only session needs",
+            Self::Requests => "a request this thread needs",
+        };
+        format!("Lever cannot use {what} with this Codex version.")
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -146,9 +198,19 @@ pub(super) struct Extras {
     fast: Option<bool>,
     planning: Option<bool>,
     offers_planning: bool,
+    lost: BTreeSet<Ability>,
 }
 
 impl Extras {
+    /// Returns whether `ability` was still offered until now.
+    pub(super) fn lose(&mut self, ability: Ability) -> bool {
+        self.lost.insert(ability)
+    }
+
+    pub(super) fn lacks(&self, ability: Ability) -> bool {
+        self.lost.contains(&ability)
+    }
+
     pub(super) fn planning(&self) -> bool {
         self.planning == Some(true)
     }
@@ -307,6 +369,9 @@ impl Extras {
     }
 
     fn fast_tier(&self) -> Option<&str> {
+        if self.lacks(Ability::Fast) {
+            return None;
+        }
         self.fast_tiers.get(self.model.as_ref()?).map(String::as_str)
     }
 
@@ -332,12 +397,14 @@ impl Extras {
             });
         };
         if thread_id.is_some() {
-            add(
-                CommandKind::Compact,
-                "compact",
-                "Summarize context and keep the thread's record",
-                None,
-            );
+            if !self.lacks(Ability::Compaction) {
+                add(
+                    CommandKind::Compact,
+                    "compact",
+                    "Summarize context and keep the thread's record",
+                    None,
+                );
+            }
             if let Some(context) = &self.context {
                 add(CommandKind::Context, "context", context, None);
             }
@@ -353,7 +420,7 @@ impl Extras {
                 Some("on | off"),
             );
         }
-        if self.offers_planning {
+        if self.offers_planning && !self.lacks(Ability::Planning) {
             let state = if self.planning == Some(true) { "on" } else { "off" };
             add(
                 CommandKind::Planning,
@@ -402,6 +469,16 @@ impl Extras {
             let (command, arg) = text
                 .split_once(char::is_whitespace)
                 .map_or((text, ""), |(name, arg)| (name, arg.trim()));
+            let needs = match command {
+                "/compact" => Some(Ability::Compaction),
+                "/limits" => Some(Ability::Limits),
+                "/plan" => Some(Ability::Planning),
+                "/fast" => Some(Ability::Fast),
+                _ => None,
+            };
+            if let Some(ability) = needs.filter(|ability| self.lacks(*ability)) {
+                return Err(ability.missing());
+            }
             match command {
                 "/compact" if arg.is_empty() => return Ok(Control::Compact),
                 "/limits" if arg.is_empty() => {

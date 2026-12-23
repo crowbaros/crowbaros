@@ -8,6 +8,7 @@ mod promotion;
 mod real_client;
 mod research;
 mod side;
+mod versions;
 
 use crate::common::{RunningLever, TempDir, handshake, my_uid, read_until, resume, text_of, turn_events, write_frame};
 use serde_json::{Value, json};

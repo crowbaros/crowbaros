@@ -17,7 +17,7 @@ use crate::mcp::{self, McpServerSpec};
 use access::Access;
 use crowbar_protocol::lever::CODEX_HOME_ENV;
 pub(crate) use discovery::discoverer;
-use extras::{Control, Extras};
+use extras::{Ability, Control, Extras};
 use requests::Request;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -175,8 +175,16 @@ enum DiscardPhase {
 struct ForkDiscard {
     phase: DiscardPhase,
     message: String,
-    stop_for_access: bool,
+    after: AfterDiscard,
     deadline: Instant,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AfterDiscard {
+    Fail,
+    StopForAccess,
+    /// Opens a new session with the thread's history.
+    Reopen,
 }
 
 impl ForkDiscard {
@@ -255,14 +263,17 @@ enum Pending {
     Suggestion(u64, String),
     Models,
     Extra(&'static str),
+    Compaction(bool),
     Account,
     Config,
+    Features(Box<Access>),
     Requirements(Box<Access>),
     Scope,
     ForkScope,
     ForkTurns,
     ForkGoal(Box<Value>),
     Open,
+    ReviewFeatures(Box<Value>),
     ReviewTools(Box<Value>),
     History,
     Turn(u64),
@@ -402,6 +413,7 @@ impl Protocol {
                     | Pending::ForkScope
                     | Pending::ForkTurns
                     | Pending::ForkGoal(_)
+                    | Pending::ReviewFeatures(_)
                     | Pending::ReviewTools(_)
             )
         });
@@ -415,6 +427,7 @@ impl Protocol {
                 Pending::Models
                     | Pending::Account
                     | Pending::Config
+                    | Pending::Features(_)
                     | Pending::Requirements(_)
                     | Pending::Scope
                     | Pending::History
@@ -422,6 +435,7 @@ impl Protocol {
                     | Pending::ForkScope
                     | Pending::ForkTurns
                     | Pending::ForkGoal(_)
+                    | Pending::ReviewFeatures(_)
                     | Pending::ReviewTools(_)
             )
         });
@@ -494,6 +508,14 @@ impl Protocol {
             turn,
             outcome,
         });
+    }
+
+    /// Records that this Codex version lacks `ability`, and tells the person
+    /// once when nothing else would.
+    fn lose(&mut self, ability: Ability) {
+        if self.extras.lose(ability) && ability.silent() && !self.thread.is_empty() {
+            self.note(&ability.missing());
+        }
     }
 
     fn note(&mut self, text: &str) {
@@ -867,7 +889,7 @@ impl Harness for Codex {
                     return;
                 };
                 self.protocol.fork = None;
-                if discard.stop_for_access {
+                if discard.after == AfterDiscard::StopForAccess {
                     self.protocol.deferred_archive = Some(session_id.to_string());
                     self.stop_for_access(&discard.message);
                 } else {
@@ -1024,6 +1046,9 @@ impl Harness for Codex {
         let Some((_, expected)) = self.protocol.completed_turn.take().filter(|(n, _)| *n == turn) else {
             return;
         };
+        if self.protocol.extras.lacks(Ability::Suggestions) {
+            return;
+        }
         let Some(session) = self.protocol.session.as_ref() else {
             return;
         };
