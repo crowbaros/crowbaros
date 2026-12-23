@@ -10,11 +10,13 @@ use serde_json::json;
 use std::os::unix::fs::symlink;
 
 const PERSON: &str = "0::/user.slice/user-1003.slice\n";
-const INSIDE_LEVER: [&str; 4] = [
+const NOT_THE_PERSONS: [&str; 6] = [
     "0::/crowbar-lever/threads/t-0123456789ab\n",
     "0::/crowbar-lever/threads/t-0123456789ab/nested\n",
     "0::/crowbar-lever/lever\n",
     "0::/crowbar-lever/made-by-a-thread\n",
+    "0::/crowbar-bus\n",
+    "0::/crowbar-bus (deleted)\n",
 ];
 
 fn set(zone: &str) -> RootRequest {
@@ -43,8 +45,8 @@ fn the_persons_program_on_the_desktop_changes_the_zone_with_no_ask_and_no_passwo
 }
 
 #[test]
-fn any_caller_inside_levers_control_groups_waits_for_fulcrums_ask() {
-    for cgroup in INSIDE_LEVER {
+fn any_caller_inside_levers_control_groups_or_the_buses_waits_for_fulcrums_ask() {
+    for cgroup in NOT_THE_PERSONS {
         for (outcome, ran) in [(AskOutcome::Refused, vec![]), (AskOutcome::Approved, vec![paris()])] {
             let mut backend = FakeBackend::new(cgroup);
             backend.ask_outcome = outcome;
@@ -126,7 +128,7 @@ fn a_zone_the_system_lacks_or_a_name_that_is_no_zones_is_refused_before_anything
         json!("UTC"),
     ];
     for args in bad_args {
-        for cgroup in [PERSON, INSIDE_LEVER[0]] {
+        for cgroup in [PERSON, NOT_THE_PERSONS[0]] {
             let backend = FakeBackend::new(cgroup);
             let request = RootRequest::Act {
                 act: RootAct::Action {

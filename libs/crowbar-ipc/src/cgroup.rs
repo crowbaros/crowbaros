@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
-//! Lever's per-thread Linux control group (cgroup v2) path contract.
+//! The Linux control group (cgroup v2) paths that tell a caller apart: Lever's
+//! per-thread groups, and the group of the person's buses.
 //!
 //! On Base, Lever's runit service (`base/desktop/lever-run`) delegates
 //! `/sys/fs/cgroup/crowbar-lever` to the person's account, places Lever itself
@@ -21,6 +22,12 @@
 //!
 //! Both Lever and the root helper share this module so path layout, directory
 //! naming, and `/proc/<pid>/cgroup` parsing stay in lockstep.
+//!
+//! The launcher service puts the person's session bus and accessibility bus in
+//! [`BUS_CGROUP_DIR`], which root owns and hands to nobody. A program that a bus
+//! starts when its name is asked for is the bus's child and inherits the group,
+//! whoever asked. The bus does not say who that was, so such a program may be
+//! the person's or a thread's: [`CgroupCaller::StartedByBus`].
 
 use crate::peer;
 use std::io;
@@ -41,7 +48,11 @@ pub enum CgroupCaller {
     /// [`CgroupCaller::Other`] is, but it is the Agent's side, never the
     /// person's own program.
     UnderLever,
-    /// Outside Lever's subtree altogether (the person's own program).
+    /// Inside [`BUS_CGROUP_PATH`]: one of the person's buses, a program a bus
+    /// started, or a program that one started. A thread may have asked for it,
+    /// so it is not taken for the person.
+    StartedByBus,
+    /// Outside Lever's subtree and the buses' group (the person's own program).
     Other,
 }
 
@@ -54,6 +65,12 @@ pub const DEFAULT_LEVER_CGROUP_PATH: &str = "/crowbar-lever";
 
 /// Default filesystem path of Lever's delegated cgroup v2 subtree on Base.
 pub const DEFAULT_LEVER_CGROUP_DIR: &str = "/sys/fs/cgroup/crowbar-lever";
+
+/// Cgroup v2 hierarchy path of the group the person's buses run in.
+pub const BUS_CGROUP_PATH: &str = "/crowbar-bus";
+
+/// Filesystem path of the group the person's buses run in.
+pub const BUS_CGROUP_DIR: &str = "/sys/fs/cgroup/crowbar-bus";
 
 /// Leaf directory under Lever's subtree where Lever itself runs (not a thread).
 pub const LEVER_LEAF_NAME: &str = "lever";
@@ -174,23 +191,22 @@ pub fn thread_id_from_proc_cgroup_bytes_under(content: &[u8], lever_subtree: &st
 }
 
 /// Classifies a cgroup v2 hierarchy path (the portion after `0::`) under
-/// `lever_subtree` as a Lever thread, Lever's own `lever` leaf, or another
-/// process (the person's own program).
+/// `lever_subtree` as a Lever thread, Lever's own `lever` leaf, a program one
+/// of the person's buses started, or another process (the person's own program).
 pub fn caller_from_cgroup_path(cgroup_path: &str, lever_subtree: &str) -> CgroupCaller {
     if !is_valid_cgroup_subtree(lever_subtree) {
         return CgroupCaller::Other;
     }
     let path = cgroup_path.strip_suffix(DELETED_SUFFIX).unwrap_or(cgroup_path);
-    let under_lever = path == lever_subtree
-        || path
-            .strip_prefix(lever_subtree)
-            .is_some_and(|rest| rest.starts_with('/'));
-    if cgroup_path.ends_with(DELETED_SUFFIX) {
-        return if under_lever {
-            CgroupCaller::UnderLever
+    if !is_in_group(path.as_bytes(), lever_subtree) {
+        return if is_in_group(path.as_bytes(), BUS_CGROUP_PATH) {
+            CgroupCaller::StartedByBus
         } else {
             CgroupCaller::Other
         };
+    }
+    if cgroup_path.ends_with(DELETED_SUFFIX) {
+        return CgroupCaller::UnderLever;
     }
     if let Some(tid) = thread_id_from_cgroup_path(cgroup_path, lever_subtree) {
         return CgroupCaller::Thread(tid);
@@ -200,11 +216,7 @@ pub fn caller_from_cgroup_path(cgroup_path: &str, lever_subtree: &str) -> Cgroup
         .and_then(|s| s.strip_prefix('/'))
         .and_then(|s| s.strip_prefix(LEVER_LEAF_NAME))
     else {
-        return if under_lever {
-            CgroupCaller::UnderLever
-        } else {
-            CgroupCaller::Other
-        };
+        return CgroupCaller::UnderLever;
     };
     if rest.is_empty() {
         return CgroupCaller::Lever;
@@ -214,14 +226,19 @@ pub fn caller_from_cgroup_path(cgroup_path: &str, lever_subtree: &str) -> Cgroup
     {
         return CgroupCaller::Lever;
     }
-    if under_lever {
-        return CgroupCaller::UnderLever;
-    }
-    CgroupCaller::Other
+    CgroupCaller::UnderLever
+}
+
+/// Whether `path` is the group `subtree` or one below it, and not one whose
+/// name only starts the same.
+fn is_in_group(path: &[u8], subtree: &str) -> bool {
+    path.strip_prefix(subtree.as_bytes())
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with(b"/"))
 }
 
 /// Parses raw bytes from `/proc/<pid>/cgroup` against `lever_subtree` and
-/// classifies the process as a Lever thread, Lever itself, or another process.
+/// classifies the process as a Lever thread, Lever itself, a program one of the
+/// person's buses started, or another process.
 pub fn caller_from_proc_cgroup_bytes_under(content: &[u8], lever_subtree: &str) -> CgroupCaller {
     if !is_valid_cgroup_subtree(lever_subtree) {
         return CgroupCaller::Other;
@@ -232,16 +249,9 @@ pub fn caller_from_proc_cgroup_bytes_under(content: &[u8], lever_subtree: &str) 
     };
     match std::str::from_utf8(raw) {
         Ok(path) => caller_from_cgroup_path(path, lever_subtree),
-        Err(_) => {
-            let under = raw
-                .strip_prefix(lever_subtree.as_bytes())
-                .is_some_and(|rest| rest.is_empty() || rest.starts_with(b"/"));
-            if under {
-                CgroupCaller::UnderLever
-            } else {
-                CgroupCaller::Other
-            }
-        }
+        Err(_) if is_in_group(raw, lever_subtree) => CgroupCaller::UnderLever,
+        Err(_) if is_in_group(raw, BUS_CGROUP_PATH) => CgroupCaller::StartedByBus,
+        Err(_) => CgroupCaller::Other,
     }
 }
 
@@ -405,6 +415,7 @@ fn is_safe_nested_segment(seg: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proptest::prelude::*;
 
     #[test]
     fn default_constants_stay_consistent() {
@@ -412,6 +423,67 @@ mod tests {
             cgroup_path_from_dir(Path::new(DEFAULT_LEVER_CGROUP_DIR)).as_deref(),
             Some(DEFAULT_LEVER_CGROUP_PATH)
         );
+        assert_eq!(
+            cgroup_path_from_dir(Path::new(BUS_CGROUP_DIR)).as_deref(),
+            Some(BUS_CGROUP_PATH)
+        );
+    }
+
+    fn group_below() -> impl Strategy<Value = Vec<u8>> {
+        prop::collection::vec(
+            prop::collection::vec(any::<u8>().prop_filter("a kernel name", |b| !b"/\n".contains(b)), 1..12),
+            0..4,
+        )
+        .prop_map(|names| {
+            names
+                .into_iter()
+                .flat_map(|name| [b"/".to_vec(), name].concat())
+                .collect()
+        })
+    }
+
+    fn proc_cgroup(path: &[u8], deleted: bool, hybrid: bool) -> Vec<u8> {
+        let first: &[u8] = if hybrid { b"1:name=elogind:/1\n" } else { b"" };
+        let last: &[u8] = if deleted { b" (deleted)\n" } else { b"\n" };
+        [first, b"0::", path, last].concat()
+    }
+
+    proptest! {
+        #[test]
+        fn a_caller_in_the_buses_group_or_below_it_is_one_a_bus_started(
+            below in group_below(), deleted: bool, hybrid: bool,
+        ) {
+            let path = [BUS_CGROUP_PATH.as_bytes(), &below].concat();
+            for lever in [DEFAULT_LEVER_CGROUP_PATH, "/user.slice/lever-test"] {
+                let caller = caller_from_proc_cgroup_bytes_under(&proc_cgroup(&path, deleted, hybrid), lever);
+                prop_assert_eq!(caller, CgroupCaller::StartedByBus);
+            }
+        }
+
+        #[test]
+        fn a_group_that_is_not_the_buses_is_never_taken_for_it(
+            name in "[a-z.-]{0,12}", below in group_below(), deleted: bool, hybrid: bool,
+        ) {
+            let beside = format!("{BUS_CGROUP_PATH}x{name}").into_bytes();
+            let inside_another = format!("/{name}x{BUS_CGROUP_PATH}").into_bytes();
+            let before = format!("/x{name}").into_bytes();
+            for group in [beside, inside_another, before, b"/user.slice".to_vec()] {
+                let path = [group, below.clone()].concat();
+                let caller = caller_from_proc_cgroup_bytes_under(
+                    &proc_cgroup(&path, deleted, hybrid), DEFAULT_LEVER_CGROUP_PATH);
+                prop_assert_eq!(caller, CgroupCaller::Other);
+            }
+        }
+
+        #[test]
+        fn a_caller_under_lever_is_never_one_a_bus_started(
+            below in group_below(), deleted: bool, hybrid: bool,
+        ) {
+            let path = [DEFAULT_LEVER_CGROUP_PATH.as_bytes(), &below].concat();
+            let caller = caller_from_proc_cgroup_bytes_under(
+                &proc_cgroup(&path, deleted, hybrid), DEFAULT_LEVER_CGROUP_PATH);
+            prop_assert!(!matches!(caller, CgroupCaller::StartedByBus | CgroupCaller::Other), "{:?}", caller);
+        }
     }
 
     #[test]
@@ -810,6 +882,7 @@ mod tests {
                 Some(thread) => assert_eq!(caller, CgroupCaller::Thread(thread.clone()), "{file}"),
                 None => assert!(!matches!(caller, CgroupCaller::Thread(_)), "{file}: {caller:?}"),
             }
+            assert_eq!(caller == CgroupCaller::StartedByBus, file == "bus.cgroup", "{file}");
         }
 
         let held: std::collections::BTreeSet<String> = std::fs::read_dir(dir)

@@ -297,10 +297,11 @@ fn a_threads_act_never_falls_back_to_a_password() {
 }
 
 #[test]
-fn a_caller_inside_levers_subtree_but_in_no_threads_group_never_takes_a_password() {
+fn a_caller_a_bus_started_or_inside_levers_subtree_but_in_no_threads_group_never_takes_a_password() {
     for cgroup in [
         "0::/crowbar-lever/made-by-a-thread\n",
         "0::/crowbar-lever/threads/not.a.thread\n",
+        "0::/crowbar-bus\n",
     ] {
         let mut backend = FakeBackend::new(cgroup);
         backend.logged_in = true;
@@ -415,7 +416,7 @@ fn while_yolo_mode_is_on_and_fulcrum_is_away_the_persons_act_takes_no_password()
 }
 
 #[test]
-fn yolo_mode_opens_nothing_for_a_thread_or_a_caller_inside_levers_subtree() {
+fn yolo_mode_opens_nothing_for_a_thread_or_a_caller_that_is_not_the_persons_own() {
     let mut backend = FakeBackend::new("0::/crowbar-lever/threads/t-0123456789ab\n");
     backend.logged_in = true;
     backend.yolo_on = true;
@@ -427,12 +428,14 @@ fn yolo_mode_opens_nothing_for_a_thread_or_a_caller_inside_levers_subtree() {
     assert!(backend.executed().is_empty());
     assert_eq!(backend.events()[0].outcome, "refused:person_no");
 
-    let mut backend = FakeBackend::new("0::/crowbar-lever/made-by-a-thread\n");
-    backend.logged_in = true;
-    backend.yolo_on = true;
-    backend.ask_outcome =
-        AskOutcome::FulcrumUnavailable("Fulcrum ask socket unavailable: No such file or directory".into());
-    let frames = at_terminal(&backend, person_cred(), install_request("tree", None), vec![]);
-    assert!(backend.executed().is_empty(), "{frames:?}");
-    assert_eq!(backend.events()[0].outcome, "refused:fulcrum_unavailable");
+    for cgroup in ["0::/crowbar-lever/made-by-a-thread\n", "0::/crowbar-bus\n"] {
+        let mut backend = FakeBackend::new(cgroup);
+        backend.logged_in = true;
+        backend.yolo_on = true;
+        backend.ask_outcome =
+            AskOutcome::FulcrumUnavailable("Fulcrum ask socket unavailable: No such file or directory".into());
+        let frames = at_terminal(&backend, person_cred(), install_request("tree", None), vec![]);
+        assert!(backend.executed().is_empty(), "{cgroup}: {frames:?}");
+        assert_eq!(backend.events()[0].outcome, "refused:fulcrum_unavailable", "{cgroup}");
+    }
 }

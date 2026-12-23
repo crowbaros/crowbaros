@@ -153,7 +153,16 @@ fn accepts(thread: Option<&str>, caller: CgroupCaller) -> bool {
     match caller {
         CgroupCaller::Thread(id) => thread == Some(id.as_str()),
         CgroupCaller::Other => thread.is_none(),
-        CgroupCaller::Lever | CgroupCaller::UnderLever => false,
+        CgroupCaller::Lever | CgroupCaller::UnderLever | CgroupCaller::StartedByBus => false,
+    }
+}
+
+/// Whether a Viewer in the control group `own` serves jumps to the window it
+/// opens for `thread`. The portal's Viewer for the person is one a bus started.
+fn serves(thread: Option<&str>, own: CgroupCaller) -> bool {
+    match own {
+        CgroupCaller::StartedByBus => thread.is_none(),
+        own => accepts(thread, own),
     }
 }
 
@@ -233,7 +242,7 @@ impl JumpServer {
             .ok()
             .filter(|t| !t.is_empty());
         let cgroup = fs::read("/proc/self/cgroup").map_err(unavailable)?;
-        if !accepts(
+        if !serves(
             thread.as_deref(),
             caller_from_proc_cgroup_bytes_under(&cgroup, DEFAULT_LEVER_CGROUP_PATH),
         ) {
@@ -320,8 +329,25 @@ mod tests {
             assert_eq!(accepts(scope, CgroupCaller::Other), scope.is_none());
             assert!(!accepts(scope, CgroupCaller::UnderLever));
             assert!(!accepts(scope, CgroupCaller::Lever));
+            assert!(!accepts(scope, CgroupCaller::StartedByBus));
             for id in ["t-one", "t-two", "t-one-extra"] {
                 assert_eq!(accepts(scope, CgroupCaller::Thread(id.into())), scope == Some(id));
+            }
+        }
+    }
+
+    #[test]
+    fn a_viewer_the_bus_started_serves_the_persons_window_alone() {
+        for scope in [None, Some("t-one")] {
+            assert_eq!(serves(scope, CgroupCaller::StartedByBus), scope.is_none());
+            for own in [
+                CgroupCaller::Other,
+                CgroupCaller::Lever,
+                CgroupCaller::UnderLever,
+                CgroupCaller::Thread("t-one".into()),
+                CgroupCaller::Thread("t-two".into()),
+            ] {
+                assert_eq!(serves(scope, own.clone()), accepts(scope, own));
             }
         }
     }

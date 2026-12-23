@@ -1,13 +1,15 @@
 //! The system calls std does not offer the launcher: dropping root for the
-//! person's account, a session of a command's own, and a command that ends
-//! with its parent. Accounts and the sockets they own are
-//! `crowbar_person::account`'s.
+//! person's account, a session of a command's own, a command in a control group
+//! root keeps, and a command that ends with its parent. Accounts and the
+//! sockets they own are `crowbar_person::account`'s.
 
 use crowbar_person::account::{groups_of, take_account};
+use std::fs::File;
 use std::io;
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::process::CommandExt;
 use std::process::Command;
+use std::sync::Arc;
 
 /// The user ID of the process at the other end of a Unix socket, as the
 /// kernel recorded it when the connection was made.
@@ -49,6 +51,24 @@ pub(crate) fn new_session(command: &mut Command) {
             } else {
                 Ok(())
             }
+        });
+    }
+}
+
+/// Has the command's process move itself, before it runs, into the control group
+/// whose `cgroup.procs` is `procs`. One that cannot says so on its standard
+/// error and runs where it is.
+pub(crate) fn enter_group(command: &mut Command, procs: Arc<File>) {
+    // SAFETY: the hook only calls write, which is async-signal-safe, as pre_exec requires.
+    unsafe {
+        command.pre_exec(move || {
+            if rustix::io::write(&procs, b"0\n").is_err() {
+                let _ = rustix::io::write(
+                    io::stderr(),
+                    b"crowbar-launcher: A bus could not enter its control group\n",
+                );
+            }
+            Ok(())
         });
     }
 }

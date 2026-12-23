@@ -336,6 +336,16 @@ fn thread_refused() -> Reply {
     refused(Refusal::Thread, "Only the person can record the screen.")
 }
 
+/// The refusal of a program one of the person's buses started, for the person
+/// or for a thread.
+fn bus_started_refused() -> Reply {
+    refused(
+        Refusal::Thread,
+        "The session bus started this program, so it can't be told from a thread's. \
+         Use Super+Print, or a terminal opened from the launcher.",
+    )
+}
+
 /// What the person may do to a recording of theirs, and to none that is made
 /// for a thread: Fulcrum allowed that one as it is.
 #[derive(Clone, Copy)]
@@ -369,11 +379,16 @@ fn admit(stream: &UnixStream, door: Door, lever: &str) -> io::Result<Result<Call
     if matches!(door, Door::Shell(_)) {
         return Ok(Ok(Caller::Person));
     }
-    Ok(match caller_for_peer_under(stream, peer.pid, lever)? {
+    Ok(at_the_persons_door(caller_for_peer_under(stream, peer.pid, lever)?))
+}
+
+fn at_the_persons_door(caller: CgroupCaller) -> Result<Caller, Reply> {
+    match caller {
         CgroupCaller::Other => Ok(Caller::Person),
         CgroupCaller::Lever => Ok(Caller::Lever),
         CgroupCaller::Thread(_) | CgroupCaller::UnderLever => Err(thread_refused()),
-    })
+        CgroupCaller::StartedByBus => Err(bus_started_refused()),
+    }
 }
 
 /// The refusal of a camera whose session did not begin.
@@ -1291,6 +1306,28 @@ mod tests {
             Ok(Caller::Person)
         );
     }
+
+    #[test]
+    fn a_program_the_bus_started_is_refused_before_it_asks_for_anything() {
+        let refusal = at_the_persons_door(CgroupCaller::StartedByBus).unwrap_err();
+        assert!(
+            matches!(
+                &refusal,
+                Reply::Refused {
+                    refusal: Refusal::Thread,
+                    ..
+                }
+            ),
+            "{refusal:?}"
+        );
+        assert_ne!(refusal, thread_refused());
+        for thread in [CgroupCaller::Thread("t-0123456789ab".into()), CgroupCaller::UnderLever] {
+            assert_eq!(at_the_persons_door(thread), Err(thread_refused()));
+        }
+        assert_eq!(at_the_persons_door(CgroupCaller::Lever), Ok(Caller::Lever));
+        assert_eq!(at_the_persons_door(CgroupCaller::Other), Ok(Caller::Person));
+    }
+
     /// A service whose threads are in the control group `lever`.
     fn served(folder: &Path, lever: &str, disk: Disk) -> Arc<Service> {
         Service::new(options(folder, disk), sync_channel(1).0, lever.to_owned())
