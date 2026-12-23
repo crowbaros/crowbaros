@@ -6,8 +6,9 @@ Usage: responses_stub.py plain|code-mode CALLS
 Prints its loopback port, then answers each request with the next tool call in
 CALLS, a JSON list of `{"name", "arguments"}` for the Crowbar bridge, or for
 Codex itself with `"native": true`. One with `"side": true` is made only in a
-Side, on the parent its instructions name. After the last one, its answer is a
-JSON list of what each tool said. Codex lists no
+Side, on the parent its instructions name. A call named `offered` lists the
+tools the Model was given instead. After the last one, its answer is a JSON
+list of what each tool said. Codex lists no
 tools in the request of a Model that calls them through code mode. The answer
 says so when Codex and the wanted style differ.
 """
@@ -32,6 +33,11 @@ def said(item):
     return text
 
 
+def names(tools):
+    for tool in tools:
+        yield from names(tool["tools"]) if "tools" in tool else [tool.get("name", tool["type"])]
+
+
 def message(text):
     return {"type": "message", "id": "answer", "role": "assistant",
             "content": [{"type": "output_text", "text": text}]}
@@ -44,8 +50,9 @@ def reply(request):
     beside = re.search(r"alongside thread (t-\w+)", json.dumps(request["input"]))
     calls = [call for call in CALLS if beside or not call.get("side")]
     turn = len(outputs)
+    offered = list(names(request.get("tools", [])))
     if turn == len(calls):
-        return message(json.dumps([said(item) for item in outputs]))
+        return message(json.dumps([said(item) for item in outputs] + ([] if CODE_MODE else [json.dumps(offered)])))
     call = calls[turn]
     parent = {"thread_id": beside[1]} if call.get("side") and not call.get("native") else {}
     arguments = json.dumps({**call["arguments"], **parent})
@@ -55,6 +62,8 @@ def reply(request):
                 **({} if native else {"namespace": "mcp__crowbar"}), "name": call["name"], "arguments": arguments}
     tool = call["name"] if native else f"mcp__crowbar__{call['name']}"
     script = f"text(JSON.stringify(await tools.{tool}({arguments})));"
+    if call["name"] == "offered":
+        script = "text(JSON.stringify(ALL_TOOLS.map(tool => tool.name)));"
     return {"type": "custom_tool_call", "id": f"item-{turn}", "call_id": f"call-{turn}",
             "name": "exec", "input": script}
 

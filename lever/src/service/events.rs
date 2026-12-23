@@ -347,6 +347,18 @@ impl Service {
                     replies: Vec::new(),
                 }
             }
+            HarnessEvent::NoteOnce { thread_id, text } => {
+                let after_turn = !self.turns.has_working_turn(&thread_id);
+                let broadcasts = if self.record().has_note(&thread_id, &text) {
+                    Vec::new()
+                } else {
+                    self.record_note(&thread_id, "{}", &text, after_turn, log)
+                };
+                Effects {
+                    broadcasts,
+                    replies: Vec::new(),
+                }
+            }
             HarnessEvent::PromptFinished {
                 thread_id,
                 turn,
@@ -1226,7 +1238,7 @@ impl Service {
             });
             // Ignore mode reports while a Lever-requested mode change is still settling.
             let settling_mode = self.catalog.has_mode_in_flight(thread_id);
-            if prompt_sent && !settling_mode {
+            if prompt_sent && !settling_mode && !self.side_exceeds_parent(thread_id, &mode) {
                 effects
                     .broadcasts
                     .extend(self.stop_images_on_mode_change(thread_id, &mode, log));

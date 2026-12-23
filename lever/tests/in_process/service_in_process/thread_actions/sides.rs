@@ -1708,6 +1708,23 @@ fn a_mode_the_side_session_reports_ends_the_way_back() {
 }
 
 #[test]
+fn a_mode_beyond_the_parents_that_the_side_session_reports_never_becomes_its_own() {
+    for own in ["plan", "ask-first"] {
+        let mut beside = Beside::new("full-access");
+        let side = beside.pair.caller.clone();
+        beside.end(&side, 1);
+        beside.set_mode(&side, own);
+        beside.change_parent("plan");
+        beside.run_side(2, "plan");
+        beside.side_reports("full-access");
+        beside.side_stopped(2);
+        assert_eq!(beside.mode(), "plan");
+        beside.change_parent("full-access");
+        assert_eq!(beside.mode(), own);
+    }
+}
+
+#[test]
 fn a_side_made_independent_takes_messages_as_soon_as_it_has_its_own_mode_back() {
     for working in [false, true] {
         let mut beside = Beside::new("full-access");
@@ -1914,7 +1931,7 @@ impl Watched {
                 self.beside.run_side(self.turn, &self.working);
             }
             Change::SideReports(mode) if self.works() => {
-                if self.beside.mode() != *mode {
+                if self.beside.mode() != *mode && covers(&self.allowed(), mode) {
                     self.own = mode;
                 }
                 (*mode).clone_into(&mut self.working);

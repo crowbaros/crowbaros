@@ -17,7 +17,7 @@ use crate::mcp::{self, McpServerSpec};
 use access::Access;
 use crowbar_protocol::lever::CODEX_HOME_ENV;
 pub(crate) use discovery::discoverer;
-use extras::{Control, Extras};
+use extras::{Ability, Control, Extras};
 use requests::Request;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -176,8 +176,16 @@ enum DiscardPhase {
 struct ForkDiscard {
     phase: DiscardPhase,
     message: String,
-    stop_for_access: bool,
+    after: AfterDiscard,
     deadline: Instant,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AfterDiscard {
+    Fail,
+    StopForAccess,
+    /// Opens a new session with the thread's history.
+    Reopen,
 }
 
 impl ForkDiscard {
@@ -256,14 +264,17 @@ enum Pending {
     Suggestion(u64, String),
     Models,
     Extra(&'static str),
+    Compaction,
     Account,
     Config,
+    Features(Box<Access>),
     Requirements(Box<Access>),
     Scope,
     ForkScope,
     ForkTurns,
     ForkGoal(Box<Value>),
     Open,
+    ReviewFeatures(Box<Value>),
     ReviewTools(Box<Value>),
     History,
     Turn(u64),
@@ -417,6 +428,7 @@ impl Protocol {
                     | Pending::ForkScope
                     | Pending::ForkTurns
                     | Pending::ForkGoal(_)
+                    | Pending::ReviewFeatures(_)
                     | Pending::ReviewTools(_)
             )
         });
@@ -430,6 +442,7 @@ impl Protocol {
                 Pending::Models
                     | Pending::Account
                     | Pending::Config
+                    | Pending::Features(_)
                     | Pending::Requirements(_)
                     | Pending::Scope
                     | Pending::History
@@ -437,6 +450,7 @@ impl Protocol {
                     | Pending::ForkScope
                     | Pending::ForkTurns
                     | Pending::ForkGoal(_)
+                    | Pending::ReviewFeatures(_)
                     | Pending::ReviewTools(_)
             )
         });
@@ -511,6 +525,23 @@ impl Protocol {
         });
     }
 
+    /// Records that this Codex version lacks `ability` and stops offering it.
+    /// Tells the person once when nothing else would.
+    fn lose(&mut self, ability: Ability) {
+        if !self.extras.lose(ability) || self.thread.is_empty() {
+            return;
+        }
+        if self.review.is_none() {
+            self.events.push(self.extras.commands(Some(&self.thread)));
+        }
+        if ability.silent() {
+            self.events.push(Event::NoteOnce {
+                thread_id: self.thread.clone(),
+                text: ability.missing(),
+            });
+        }
+    }
+
     fn note(&mut self, text: &str) {
         self.events.push(Event::UnknownUpdate {
             thread_id: self.thread.clone(),
@@ -561,6 +592,8 @@ impl Harness for Codex {
         if !self.process.on_writable() {
             if self.protocol.discarding_fork.is_some() {
                 self.finish_fork_discard(DiscardEnd::Exited);
+                self.push_exited();
+            } else if self.protocol.review.is_some() && !self.protocol.initialized {
                 self.push_exited();
             }
             return false;
@@ -882,7 +915,7 @@ impl Harness for Codex {
                     return;
                 };
                 self.protocol.fork = None;
-                if discard.stop_for_access {
+                if discard.after == AfterDiscard::StopForAccess {
                     self.protocol.deferred_archive = Some(session_id.to_string());
                     self.stop_for_access(&discard.message);
                 } else {
@@ -1039,6 +1072,9 @@ impl Harness for Codex {
         let Some((_, expected)) = self.protocol.completed_turn.take().filter(|(n, _)| *n == turn) else {
             return;
         };
+        if self.protocol.extras.lacks(Ability::Suggestions) {
+            return;
+        }
         let Some(session) = self.protocol.session.as_ref() else {
             return;
         };
@@ -1090,7 +1126,10 @@ impl Harness for Codex {
         true
     }
     fn can_steer(&self, sid: &str) -> bool {
-        self.thread_for_session(sid).is_some() && self.protocol.turn_id.is_some() && !self.protocol.stopping
+        self.thread_for_session(sid).is_some()
+            && self.protocol.turn_id.is_some()
+            && !self.protocol.stopping
+            && !self.protocol.extras.lacks(Ability::Steering)
     }
     fn steer(
         &mut self,

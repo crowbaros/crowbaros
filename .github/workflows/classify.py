@@ -128,7 +128,6 @@ TEST_READ_PREFIXES = {
     b"base/desktop/themes/": ("crowbar-actions", "crowbar-theme"),
     b"compositor/assets/cursors/": ("crowbar-ui",),
     b"compositor/assets/icons/": ("crowbar-ui",),
-    b"libs/crowbar-actions/recipes/": ("crowbar-lever",),
 }
 
 # Documents a crate's tests read: a change to one is a change to what those tests check.

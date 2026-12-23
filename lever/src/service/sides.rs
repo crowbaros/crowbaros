@@ -181,6 +181,11 @@ impl Service {
         modes.iter().any(|mode| !link.same_folder || !within(mode, &ceiling))
     }
 
+    pub(super) fn side_exceeds_parent(&self, thread: &str, mode: &str) -> bool {
+        let link = self.recorded().side_link(thread).ok().flatten();
+        link.is_some_and(|link| self.over_parent(&link, &[mode.to_owned()]))
+    }
+
     pub(super) fn side_guide(&self, side: &str) -> Option<String> {
         let link = self.recorded().side_link(side).ok()?.filter(|link| !link.independent)?;
         let messages = self
