@@ -581,7 +581,7 @@ pub(super) fn agent_event_of_event(event: WireEvent) -> Option<AgentEvent> {
 }
 
 #[cfg(test)]
-pub(super) fn parse_turn(value: &serde_json::Value) -> Option<Turn> {
+pub(crate) fn parse_turn(value: &serde_json::Value) -> Option<Turn> {
     serde_json::from_value::<TurnWire>(value.clone())
         .ok()
         .map(turn_from_wire)

@@ -107,7 +107,7 @@ impl Shares {
                         .find(|p| p.id == *id)
                         .and_then(|p| p.folder_identity(&row.cwd));
                     hidden.iter().any(|p| p.id == *id && p.archive.is_some())
-                        || previous.is_some() && previous != current
+                        || previous.is_some_and(|previous| !current.is_some_and(|now| now.same_folder(&previous)))
                 }),
                 _ => false,
             };

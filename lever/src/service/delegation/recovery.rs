@@ -49,7 +49,7 @@ impl Service {
 
     /// Whether a turn of `thread` waits for its session, so its access is not
     /// known yet.
-    pub(super) fn turn_starting(&self, thread: &str) -> bool {
+    pub(in crate::service) fn turn_starting(&self, thread: &str) -> bool {
         self.turns.working_turn(thread).is_some_and(|turn| {
             turn.stop_asked.is_none()
                 && matches!(

@@ -2478,6 +2478,16 @@ impl Store {
         Ok(())
     }
 
+    pub(crate) fn set_mode_before_move(&self, thread_id: &str, mode: &str, now: i64) -> Result<(), String> {
+        self.conn
+            .execute(
+                "UPDATE threads SET pre_move_mode = ?1, updated_at = ?2 WHERE id = ?3",
+                params![mode, now, thread_id],
+            )
+            .map_err(|e| format!("could not update the mode before a move: {e}"))?;
+        Ok(())
+    }
+
     pub fn set_thread_model(&self, thread_id: &str, model: &str, now: i64) -> Result<(), String> {
         self.conn
             .execute(

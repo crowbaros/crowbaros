@@ -80,6 +80,19 @@ pub(crate) const AUTO_ALLOWED_BUILTIN_TOOLS: &[&str] = &[
     TOOL_TASK_MESSAGES,
 ];
 
+pub(crate) fn needs_no_second_ask(tool: &str, actions: &[ActionPermission]) -> bool {
+    if AUTO_ALLOWED_BUILTIN_TOOLS.contains(&tool) {
+        return true;
+    }
+    if is_builtin_tool(tool) {
+        return false;
+    }
+    actions
+        .iter()
+        .find(|action| action.tool_name == tool)
+        .is_some_and(|action| action.needs_root || !action.mutates)
+}
+
 /// Environment variable holding Lever's private tool Unix socket path.
 pub const ENV_MCP_SOCKET: &str = "CROWBAR_MCP_SOCKET";
 /// Environment variable holding the harness-lifetime authentication secret.
@@ -747,19 +760,20 @@ pub(crate) fn generate_image_tool_definition(steer_target: Option<&str>) -> Valu
     })
 }
 
+pub(crate) fn without_shares(value: &Value) -> Value {
+    match value {
+        Value::String(s) => Value::String(crate::fulcrum::strip_share_fences(s)),
+        Value::Array(items) => Value::Array(items.iter().map(without_shares).collect()),
+        Value::Object(map) => Value::Object(map.iter().map(|(k, v)| (k.clone(), without_shares(v))).collect()),
+        other => other.clone(),
+    }
+}
+
 /// What a call to one of the OS actions Lever serves shows the person: its
 /// whole input, as JSON, so the request names every field the act will use.
 /// `tool` is the action's tool name with no server prefix. `None` for one of
 /// Lever's own tools, or a call with no input.
 pub(crate) fn os_action_input_detail(tool: &str, input: &Value) -> Option<String> {
-    fn strip(value: &Value) -> Value {
-        match value {
-            Value::String(s) => Value::String(crate::fulcrum::strip_share_fences(s)),
-            Value::Array(items) => Value::Array(items.iter().map(strip).collect()),
-            Value::Object(map) => Value::Object(map.iter().map(|(k, v)| (k.clone(), strip(v))).collect()),
-            other => other.clone(),
-        }
-    }
     if tool.is_empty() || is_builtin_tool(tool) {
         return None;
     }
@@ -768,7 +782,7 @@ pub(crate) fn os_action_input_detail(tool: &str, input: &Value) -> Option<String
     const MAX_BYTES: usize = 16 * 1024;
     let map = input.as_object().filter(|m| !m.is_empty())?;
     // Strip share fences from action inputs so shared text never enters the record.
-    serde_json::to_string(&strip(&Value::Object(map.clone())))
+    serde_json::to_string(&without_shares(&Value::Object(map.clone())))
         .ok()
         .filter(|json| json.len() <= MAX_BYTES)
 }

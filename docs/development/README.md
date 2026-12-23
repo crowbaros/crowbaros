@@ -17,6 +17,7 @@ and the [desktop check](../../lab/void/README.md#the-desktop-check).
 | [Fast modes and Ultracode](lever-switches-2026-12-23.md) | Codex Fast, Claude Code fast mode and Ultracode through Lever on the installed programs with scripted Models, what each needs, and what only a signed-in turn can show |
 | [Checking review harnesses](lever-review-harnesses-2026-12-12.md) | Main sessions, helper calls, access, Model and effort checks, refusals and Stop across the five adapters |
 | [Antigravity through Lever](antigravity-authenticated-2026-12-12.md) | CLI sign-in, session folders, permission requests, MCP and Stop following the [ACP checks](antigravity-acp-2026-12-11.md) |
+| [Antigravity Full access](antigravity-full-access-2026-12-23.md) | What a tool request says, the reported modes, the terminal sandbox and Full access through Lever |
 | [Installing Antigravity](antigravity-install-2026-12-12.md) | Lever Settings, the official CLI download, restart, existing programs and install conflicts |
 | [Antigravity sign-in recovery](antigravity-sign-in-2026-12-12.md) | Per-instance login guidance and retrying a failed turn after the CLI regains access to a sign-in |
 | [Antigravity questions](antigravity-questions-2026-12-12.md) | Single and multiple choices, custom answers, Skip and Stop through the official CLI |

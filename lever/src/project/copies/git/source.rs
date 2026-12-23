@@ -273,7 +273,7 @@ impl GitSource {
             || self.branch != current.branch
             || self.revision != current.revision
             || self.index.as_ref().map(index_stamp) != current.index.as_ref().map(index_stamp)
-            || super::super::identity(&self.objects.metadata()?) != super::super::identity(&current.objects.metadata()?)
+            || super::super::identity(&self.objects)? != super::super::identity(&current.objects)?
         {
             return Err(failure(
                 "The Git source changed during the copy. Check the revision and try again.",

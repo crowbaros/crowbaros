@@ -1102,7 +1102,7 @@ pub(crate) struct LaunchProject {
 }
 
 pub(crate) struct LaunchFolder {
-    pub(crate) fingerprint: crate::project::FolderFingerprint,
+    pub(crate) saved: crate::project::SavedFolder,
     pub(crate) first: bool,
     pub(crate) project_baseline: Option<String>,
     pub(crate) access_matches: bool,

@@ -63,7 +63,7 @@ fn clone_checks_out_the_default_branch_without_running_its_actions() {
             .flatten()
             .find(|item| item.file_name().as_encoded_bytes().starts_with(b".crowbar-clone-"))
         {
-            staged.set(Some(DirectoryIdentity::from(&folder.metadata().unwrap())));
+            staged.set(Some(DirectoryIdentity::at(&folder.path()).unwrap()));
         }
         false
     };

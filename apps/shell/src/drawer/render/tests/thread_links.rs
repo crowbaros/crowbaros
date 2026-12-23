@@ -1,4 +1,4 @@
-use super::{click_drawer_control, review_drawer};
+use super::{click_drawer_control, review_drawer, web_links::Browser};
 use crate::{
     agent::{AgentEvent, AgentIntent, ThreadAction, wire::parse_agent_event},
     drawer::{AgentSurface, controls_on_display},
@@ -6,14 +6,17 @@ use crate::{
 use gpui::{Entity, Focusable, MouseButton, Role, TestAppContext, VisualTestContext, px, size};
 use serde_json::json;
 
-fn drawer<'a>(cx: &'a mut TestAppContext, answer: &str) -> (Entity<AgentSurface>, &'a mut VisualTestContext) {
+pub(super) fn drawer<'a>(
+    cx: &'a mut TestAppContext,
+    answer: &str,
+) -> (Entity<AgentSurface>, &'a mut VisualTestContext) {
     drawer_with_turn(
         cx,
         json!({"turn":1,"message":"How is the work going?","state":"done","answer":answer}),
     )
 }
 
-fn drawer_with_turn(
+pub(super) fn drawer_with_turn(
     cx: &mut TestAppContext,
     turn: serde_json::Value,
 ) -> (Entity<AgentSurface>, &mut VisualTestContext) {
@@ -198,8 +201,12 @@ fn both_lines_of_a_wrapped_link_label_reach_the_same_destination(cx: &mut TestAp
         cx,
         "[the old\ntitle](crowbar-thread://t-abc)\n\n[Setup\nguide](https://example.org/help)",
     );
-    check_links(win, &["Open thread Check the tables, Working"]);
+    check_links(
+        win,
+        &["Open thread Check the tables, Working", "Open Setup guide, example.org"],
+    );
     assert!(shown(&view, win).contains("Setup\nguide (example.org/…)"));
+    let browser = Browser::new(&view, win);
     let targets = view.read_with(win, |v, _| {
         let frame = v.quotes.last_frame.borrow();
         let link = frame.scope_segments("md-1")[1];
@@ -207,20 +214,14 @@ fn both_lines_of_a_wrapped_link_label_reach_the_same_destination(cx: &mut TestAp
     });
     assert_eq!(targets.len(), 2);
     for row in targets {
-        win.update(|_, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string("Before".into())));
         win.simulate_click(row.center(), Default::default());
         win.run_until_parked();
-        win.update(|_, cx| {
-            assert_eq!(
-                cx.read_from_clipboard().unwrap().text().as_deref(),
-                Some("https://example.org/help")
-            );
-        });
+        assert_eq!(browser.opened(), ["https://example.org/help"]);
     }
 }
 
 #[gpui::test]
-fn dragging_across_a_thread_link_selects_it_and_web_links_still_copy(cx: &mut TestAppContext) {
+fn dragging_across_a_thread_link_selects_it_and_a_web_link_after_it_still_opens(cx: &mut TestAppContext) {
     let (view, win) = drawer(
         cx,
         "[stale](crowbar-thread://t-abc)\n\n[Guide](https://example.org/help)",
@@ -247,14 +248,10 @@ fn dragging_across_a_thread_link_selects_it_and_web_links_still_copy(cx: &mut Te
         assert!(v.has_non_empty_selection());
         assert_eq!(v.model.read(cx).agent.state().thread(), Some("parent"));
     });
+    let browser = Browser::new(&view, win);
     win.simulate_click(web, Default::default());
     win.run_until_parked();
-    win.update(|_, cx| {
-        assert_eq!(
-            cx.read_from_clipboard().unwrap().text().as_deref(),
-            Some("https://example.org/help")
-        );
-    });
+    assert_eq!(browser.opened(), ["https://example.org/help"]);
 }
 
 #[gpui::test]
@@ -272,7 +269,7 @@ fn thread_links_ignore_code_archived_unknown_and_malformed_targets(cx: &mut Test
             "[Guide](https://example.org/help)"
         ),
     );
-    check_links(win, &[]);
+    check_links(win, &["Open Guide, example.org"]);
     let text = shown(&view, win);
     for label in ["Archived", "Missing", "Lookalike", "Path", "Other"] {
         assert!(text.contains(&format!("{label} ● Unavailable")), "{text}");

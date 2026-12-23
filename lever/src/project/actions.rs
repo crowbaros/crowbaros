@@ -73,6 +73,10 @@ impl ActionProject {
         }
     }
 
+    fn runs_in(&self, script: &ProjectScript, folder: &CopyFolder) -> bool {
+        self.root(script).is_ok_and(|root| root.same_folder(folder))
+    }
+
     pub(crate) fn script(&self, id: &str) -> Result<&ProjectScript, ProjectError> {
         self.scripts
             .iter()
@@ -83,13 +87,13 @@ impl ActionProject {
     pub(crate) fn trusted_setup(&self, script: &ProjectScript, copy: &ProjectCopy) -> bool {
         script.run_on_copy_create
             && copy.project == self.id
-            && self.root(script) == Ok(&copy.source)
+            && self.runs_in(script, &copy.source)
             && self.grants.iter().any(|grant| {
                 grant.script == script.id
                     && grant.command == script.command
-                    && grant.source == copy.source
+                    && grant.source.same_folder(&copy.source)
                     && grant.copy == copy.id
-                    && grant.destination == copy.working
+                    && grant.destination.same_folder(&copy.working)
                     && grant.branch.as_ref() == copy.git.as_ref().map(|git| &git.branch)
             })
     }
@@ -148,7 +152,7 @@ impl ActionProject {
                 if !script.run_on_copy_create
                     || script.command != trust.command
                     || copy.project != self.id
-                    || copy.source != *source
+                    || !copy.source.same_folder(source)
                     || copy.working.path != trust.copy_path
                 {
                     return Err(invalid(
@@ -195,7 +199,9 @@ impl ActionProject {
             .into_iter()
             .filter(|copy| {
                 copy.project == self.id
-                    && (copy.source == self.primary || self.folders.contains(&copy.source))
+                    && std::iter::once(&self.primary)
+                        .chain(&self.folders)
+                        .any(|folder| folder.same_folder(&copy.source))
                     && copies::verify_launch(copy).is_ok()
             })
             .map(|copy| ProjectCopyLocation {
@@ -212,7 +218,7 @@ impl ActionProject {
                     self.script(&grant.script).is_ok_and(|script| {
                         script.run_on_copy_create
                             && script.command == grant.command
-                            && self.root(script) == Ok(&grant.source)
+                            && self.runs_in(script, &grant.source)
                             && grant.verified()
                     })
                 })

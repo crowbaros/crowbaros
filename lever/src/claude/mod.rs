@@ -35,8 +35,8 @@ pub(crate) use discovery::discoverer;
 use format::{
     crowbar_mcp_tool_name, format_exit_plan_mode, format_permission_request, format_tool_call,
     format_tool_result_detail, from_claude_mode, opened_file, parse_account_auth, parse_ask_user_question,
-    parse_initialize_catalog, parse_initialize_commands, should_auto_allow_crowbar_mcp, single_choice_answers_map,
-    structured_question_answers_map, to_claude_mode, tool_result_images,
+    parse_initialize_catalog, parse_initialize_commands, single_choice_answers_map, structured_question_answers_map,
+    to_claude_mode, tool_result_images,
 };
 use protocol::{
     CanUseToolRequest, allow_control_response, cancel_async_message_request, deny_control_response,

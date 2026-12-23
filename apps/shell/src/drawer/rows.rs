@@ -624,6 +624,8 @@ pub(crate) enum MenuItem {
     EditMessage,
     CopyMessage,
     CopyMessageLink,
+    OpenLink,
+    CopyLink,
     New,
     Rename,
     RegenerateTitle,
@@ -662,6 +664,8 @@ impl MenuItem {
             MenuItem::EditMessage => "edit-message",
             MenuItem::CopyMessage => "copy-message",
             MenuItem::CopyMessageLink => "copy-message-link",
+            MenuItem::OpenLink => "open-link",
+            MenuItem::CopyLink => "copy-link",
             MenuItem::New => "new",
             MenuItem::Rename => "rename",
             MenuItem::RegenerateTitle => "regenerate-title",
@@ -856,6 +860,15 @@ pub(crate) fn message_menu(enabled: bool, edit: bool, copy: bool, link: bool, is
     }
     primary.push(entry(MenuItem::CopyMessageLink, "Copy link", link));
     vec![primary]
+}
+
+pub(crate) fn link_menu(opens: bool) -> Vec<Vec<MenuEntry>> {
+    let open = opens.then(|| entry(MenuItem::OpenLink, "Open link", true));
+    vec![
+        open.into_iter()
+            .chain([entry(MenuItem::CopyLink, "Copy link", true)])
+            .collect(),
+    ]
 }
 
 pub(crate) fn commands(thread: &ThreadSummary, connected: bool, query: &str) -> Vec<Vec<MenuEntry>> {

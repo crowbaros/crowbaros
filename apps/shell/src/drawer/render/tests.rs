@@ -17,15 +17,18 @@ mod changes;
 mod discussion;
 mod forks;
 mod generated_image;
+mod live_rows;
 mod placement;
 mod secrets;
 mod side;
 mod text_size;
 mod thread_links;
 mod thread_quotes;
+mod thread_width;
 mod videos;
 mod viewed_images;
 mod visible_turns;
+mod web_links;
 
 #[test]
 fn the_list_and_a_thread_offer_a_new_one_from_the_header_unless_the_list_is_beside_it() {
@@ -3559,13 +3562,16 @@ fn the_composer_keeps_the_model_effort_and_auto_review_legible_in_the_desktop_fo
                 assert!(control("mode").left() >= control("picker").right());
                 assert!(control("mode").right() >= right && right <= px(width));
                 if working {
-                    assert_eq!(control("stop").size.width > px(32.), _children || width < 580.);
+                    assert_eq!(
+                        control("stop").size.width > px(32.),
+                        _children || crate::drawer::style::column_width(width) < 580.
+                    );
                 }
                 assert_eq!(control("send").size.width > px(32.), quotes);
                 let separate = control("attach-files").top() >= control("mode").bottom();
                 assert_eq!(
                     separate,
-                    width.min(crate::drawer::style::COLUMN_MAX) < inline_at,
+                    crate::drawer::style::column_width(width) < inline_at,
                     "{width} at {inline_at}"
                 );
                 let mut last = if separate { px(0.) } else { control("mode").right() };
@@ -6957,7 +6963,8 @@ fn review_navigation_keeps_the_child_while_the_drawer_gains_room_for_the_parent_
                 .expect("Reply and Stop all belong to the parent");
             let scale = f64::from(win.update(|w, _| w.scale_factor()));
             let area = actions.1.bounds().unwrap();
-            assert!((area.y1 / scale - 888.).abs() <= 1.);
+            let field = win.debug_bounds("composer-surround").unwrap();
+            assert!((area.y1 / scale - f64::from(f32::from(field.bottom()))).abs() <= 1.);
             let sibling = control(win, "task:other").unwrap();
             let reply = control(win, "review-back").unwrap();
             assert!(reply.top() > sibling.bottom());
@@ -10849,6 +10856,8 @@ fn active_footer_tracks_the_latest_phase_without_repeating_the_action(cx: &mut g
             );
         });
         win.update(|w, _| w.refresh());
+        win.run_until_parked();
+        win.executor().advance_clock(crate::drawer::live_rows::NAME_AFTER);
         win.run_until_parked();
         let tree = crowbar_ui::capture_window_tree(win).unwrap();
         let labels: Vec<_> = tree.nodes.iter().filter_map(|(_, n)| n.label()).collect();

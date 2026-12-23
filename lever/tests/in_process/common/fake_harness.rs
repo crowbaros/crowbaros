@@ -109,6 +109,7 @@ struct Inner {
     capabilities: HarnessCapabilities,
     decline_steer: bool,
     confirm_bridge: bool,
+    covered_mode: Option<String>,
     initialized: bool,
     probing_models: bool,
     listing_sessions: bool,
@@ -274,6 +275,10 @@ impl FakeHarnessHandle {
 
     pub(crate) fn set_decline_steer(&self, decline: bool) {
         self.inner.lock().unwrap().decline_steer = decline;
+    }
+
+    pub(crate) fn cover_requests_in(&self, mode: &str) {
+        self.inner.lock().unwrap().covered_mode = Some(mode.into());
     }
 
     pub(crate) fn require_bridge_confirmation(&self) {
@@ -536,6 +541,10 @@ impl FakeHarness {
 }
 
 impl Harness for FakeHarness {
+    fn mode_covers_request(&self, _handle: u64, mode: &str) -> bool {
+        self.handle.inner.lock().unwrap().covered_mode.as_deref() == Some(mode)
+    }
+
     fn bridge_requires_confirmation(&self) -> Option<bool> {
         self.handle.inner.lock().unwrap().confirm_bridge.then_some(true)
     }

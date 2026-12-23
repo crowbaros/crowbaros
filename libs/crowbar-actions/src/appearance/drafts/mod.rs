@@ -17,14 +17,14 @@ pub(super) use storage::summary;
 mod tests;
 
 pub use actions::{
-    DraftPage, GenerateArgs, SavedTheme, ThemeCreateArgs, ThemeDraftsArgs, ThemeEditArgs, ThemeSaveArgs, create, edit,
-    list, save, save_as_theme,
+    DraftPage, DraftReceipt, GenerateArgs, SavedTheme, ThemeCreateArgs, ThemeDraftsArgs, ThemeEditArgs, ThemeSaveArgs,
+    create, edit, list, save, save_as_theme,
 };
 pub use artwork::{
     ArtworkGeneration, ArtworkOffer, ArtworkResult, ThemeArtworkArgs, artwork_offer, discard_artwork, generate_artwork,
     keep_artwork,
 };
-pub use colors::{ColorChange, ColorReport, RoleColor};
+pub use colors::{ColorChange, ColorReport, ContrastReport, FailingPair, RoleColor, RoleColors};
 pub use imports::{ImportFormat, ImportReport, ImportSource, import_omarchy, import_palette};
 pub use pictures::{PICTURE_LIMIT, Picture, PictureUse, WallpaperStudy};
 pub use storage::{cancel_suggestions, open_draft, save_draft, summaries};

@@ -1,5 +1,5 @@
 use super::{Folder, Membership, ProjectError, Store, candidates};
-use crate::project::{CheckedMove, CopyReturn, FolderFingerprint, RecoveredFolder};
+use crate::project::{CheckedMove, CopyReturn, FolderFingerprint, RecoveredFolder, SavedFingerprint, SavedFolder};
 use crate::store::{RecoveredThread, WaitRecord};
 use crowbar_protocol::lever::{FolderRecovery, MoveToProject, ProjectSummary, RecoverProjectFolder, ThreadLocation};
 use rusqlite::{OptionalExtension, params};
@@ -9,10 +9,10 @@ use std::path::Path;
 fn current(projects: &[ProjectSummary], location: &ThreadLocation) -> bool {
     match (&location.project, &location.folder_identity) {
         (None, None) => true,
-        (Some(project), Some(identity)) => projects
-            .iter()
-            .find(|p| p.id == *project)
-            .is_some_and(|p| p.folder_identity(&location.cwd).as_ref() == Some(identity)),
+        (Some(project), Some(identity)) => projects.iter().find(|p| p.id == *project).is_some_and(|p| {
+            p.folder_identity(&location.cwd)
+                .is_some_and(|saved| saved.same_folder(identity))
+        }),
         _ => false,
     }
 }
@@ -33,7 +33,7 @@ impl Store {
             return Ok(None);
         }
         let unavailable = || ProjectError::Filesystem("The original copy changed or is already in use.".into());
-        let (receipt, identity, fingerprint) = self
+        let (receipt, saved) = self
             .conn
             .query_row(
                 "SELECT receipt,folder_identity,folder_fingerprint FROM thread_launches WHERE thread=?1
@@ -43,8 +43,10 @@ impl Store {
                 |row| {
                     Ok((
                         row.get::<_, Option<String>>(0)?,
-                        row.get::<_, String>(1)?,
-                        FolderFingerprint::from_bytes(row.get(2)?),
+                        SavedFolder {
+                            identity: row.get(1)?,
+                            fingerprint: row.get(2)?,
+                        },
                     ))
                 },
             )
@@ -69,13 +71,13 @@ impl Store {
                 .ok_or_else(unavailable)?;
             self.managed_copy(project, id)?
         };
-        if copy.working.identity != identity || copy.working.path != request.to.cwd {
+        if !copy.working.is(&request.to.cwd, &saved.identity) {
             return Err(unavailable());
         }
         let other_folders = self.other_working_folders(&copy, None)?.ok_or_else(unavailable)?;
         Ok(Some(Box::new(CopyReturn {
             copy,
-            fingerprint,
+            saved,
             other_folders,
         })))
     }
@@ -84,10 +86,10 @@ impl Store {
         let origin = self.conn.query_row(
             "SELECT moved_from_folder FROM threads WHERE id=?1 AND moved_from_cwd=?2",
             params![thread, cwd],
-            |row| row.get::<_, Option<[u8; 32]>>(0),
+            |row| row.get::<_, Option<SavedFingerprint>>(0),
         );
         Ok(match origin.optional()?.flatten() {
-            Some(saved) => FolderFingerprint::from_bytes(saved) == FolderFingerprint::checked(folders),
+            Some(saved) => saved.matches(&FolderFingerprint::checked(folders)),
             None => true,
         })
     }
@@ -162,7 +164,7 @@ impl Store {
             let current = self.copy_for_move(request)?;
             if current.is_none_or(|current| {
                 checked.copy != current.copy
-                    || checked.fingerprint != current.fingerprint
+                    || checked.saved != current.saved
                     || !current.other_folders.is_subset(&checked.other_folders)
             }) {
                 return Err(ProjectError::Filesystem(
@@ -189,7 +191,7 @@ impl Store {
                 request.to.project,
                 copy_id,
                 checked.origin.map(|_| &request.from.cwd),
-                checked.origin.map(FolderFingerprint::bytes)
+                checked.origin.map(FolderFingerprint::saved)
             ],
         )?;
         tx.execute(
@@ -202,7 +204,7 @@ impl Store {
 }
 
 const RECOVERY_THREADS: &str = "SELECT id,cwd,project_id FROM threads WHERE project_id IN
-    (SELECT project FROM project_folders WHERE path=?1 AND identity=?2)
+    (SELECT project FROM project_folders WHERE path=?1 AND same_folder(identity,?2))
     AND copy_id IS NULL
     AND NOT EXISTS (SELECT 1 FROM tasks WHERE child_thread=threads.id)
     AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=threads.id)
@@ -281,7 +283,7 @@ impl Store {
         let folder = &recovered.folder;
         super::require_unarchived(&tx, &request.project)?;
         let owners = tx
-            .prepare("SELECT project FROM project_folders WHERE path=?1 AND identity=?2 ORDER BY project")?
+            .prepare("SELECT project FROM project_folders WHERE path=?1 AND same_folder(identity,?2) ORDER BY project")?
             .query_map(params![request.path, request.identity.0], |row| row.get::<_, String>(0))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         if !owners.contains(&request.project) {
@@ -304,8 +306,8 @@ impl Store {
                 ));
             }
             if tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM project_folders WHERE (path=?3 OR identity=?4)
-                 AND NOT (path=?1 AND identity=?2))",
+                "SELECT EXISTS(SELECT 1 FROM project_folders WHERE (path=?3 OR same_folder(identity,?4))
+                 AND NOT (path=?1 AND same_folder(identity,?2)))",
                 params![request.path, request.identity.0, folder.path, folder.identity],
                 |row| row.get::<_, bool>(0),
             )? {
@@ -314,7 +316,7 @@ impl Store {
                 ));
             }
             tx.execute(
-                "UPDATE project_folders SET path=?3,identity=?4 WHERE path=?1 AND identity=?2",
+                "UPDATE project_folders SET path=?3,identity=?4 WHERE path=?1 AND same_folder(identity,?2)",
                 params![request.path, request.identity.0, folder.path, folder.identity],
             )?;
             for thread in threads {
@@ -331,7 +333,7 @@ impl Store {
                     [&thread.id],
                 )?;
                 tx.execute(
-                    "DELETE FROM thread_launches WHERE thread=?1 AND folder_identity=?2",
+                    "DELETE FROM thread_launches WHERE thread=?1 AND same_folder(folder_identity,?2)",
                     params![thread.id, request.identity.0],
                 )?;
             }
@@ -344,13 +346,18 @@ impl Store {
             "UPDATE threads SET project_state='pending' WHERE project_state='unavailable'",
             [],
         )?;
-        tx.execute(
-            "UPDATE project_folders SET missing=0 WHERE path=?1 AND identity=?2",
-            params![folder.path, folder.identity],
-        )?;
+        for found in [
+            "UPDATE project_folders SET missing=0",
+            "UPDATE OR IGNORE project_folders SET identity=?2",
+        ] {
+            tx.execute(
+                &format!("{found} WHERE path=?1 AND same_folder(identity,?2)"),
+                params![folder.path, folder.identity],
+            )?;
+        }
         tx.execute(
             "UPDATE projects SET visibility='visible' WHERE (visibility='missing' OR id=?3)
-             AND id IN (SELECT project FROM project_folders WHERE path=?1 AND identity=?2)",
+             AND id IN (SELECT project FROM project_folders WHERE path=?1 AND same_folder(identity,?2))",
             params![folder.path, folder.identity, request.project],
         )?;
         tx.commit()?;

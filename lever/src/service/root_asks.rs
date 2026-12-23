@@ -664,7 +664,7 @@ impl Service {
             .resolve_thread_instance(&meta)
             .filter(|_| meta.cwd != default_cwd())
             .and_then(|_| match self.session_catalog_folder(thread_id) {
-                Some(folder) => Some(QueuedFolder::Checked(folder)),
+                Some(folder) => Some(QueuedFolder::Checked(folder.saved())),
                 None if self.thread_harness(thread_id).is_some()
                     || self
                         .recorded()

@@ -1,4 +1,4 @@
-use crate::project::history::{self, Comparison, Snapshot};
+use crate::project::history::{self, Comparison, Snapshot, TIME_LIMITS};
 use crate::store::ChangeTarget;
 use std::collections::HashMap;
 use std::os::fd::{AsRawFd, RawFd};
@@ -115,8 +115,10 @@ impl History {
             && slots < MAX_CAPTURES
         {
             let scope = target.scope.clone();
-            Worker::start(&self.workers, move || history::capture(&scope, &identities))
-                .map_or(Phase::Unavailable, Phase::Starting)
+            Worker::start(&self.workers, move || {
+                history::capture(&scope, &identities, TIME_LIMITS)
+            })
+            .map_or(Phase::Unavailable, Phase::Starting)
         } else {
             Phase::Unavailable
         };
@@ -142,7 +144,8 @@ impl History {
         {
             let scope = capture.target.scope.clone();
             if let Some(worker) = Worker::start(&self.workers, move || {
-                let mut comparison = history::compare(before, history::capture(&scope, &identities));
+                let after = history::capture(&scope, &identities, TIME_LIMITS);
+                let mut comparison = history::compare(before, after, TIME_LIMITS);
                 for (_, patch) in &mut comparison.files {
                     if let Some(text) = patch
                         && let std::borrow::Cow::Owned(redacted) = crate::store::strip_base64_png_payloads(text)

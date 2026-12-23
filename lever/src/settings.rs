@@ -1175,13 +1175,13 @@ mod tests {
     }
 
     #[test]
-    fn antigravity_cannot_be_pinned_with_full_access_in_settings() {
+    fn antigravity_can_be_pinned_with_each_starting_mode_it_offers() {
         let mut settings = LeverSettings::default();
         settings.new_thread.instance = Some(ANTIGRAVITY_INSTANCE_ID.into());
-        settings.new_thread.mode = Some("full-access".into());
-        assert!(validate_settings(&settings).is_err());
-        settings.new_thread.mode = Some("ask-first".into());
-        assert!(validate_settings(&settings).is_ok());
+        for (mode, valid) in [("full-access", true), ("ask-first", true), ("unrestricted", false)] {
+            settings.new_thread.mode = Some(mode.into());
+            assert_eq!(validate_settings(&settings).is_ok(), valid, "{mode}");
+        }
     }
 
     #[test]

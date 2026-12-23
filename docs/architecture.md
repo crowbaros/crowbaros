@@ -1920,8 +1920,20 @@ state kept inside its part.
   runs with a private home and agent, inherited customizations disabled
   and only `read_file` enabled. Before sharing each review message,
   Lever matches a fresh check to the [CLI's local session record](development/lever-council-isolation-2026-12-14.md).
-  Antigravity enforces its own permissions. Lever scopes continuation
-  to the instance and folder.
+  Antigravity enforces its own permissions. It has no Full access mode, so
+  Lever provides one. `Service::mode_allows_request` alone decides whether
+  Lever answers a request with the one-time choice. The saved mode and the
+  session's confirmed mode must agree, no change or move may be pending, the
+  turn must have finished setting up its session, and the adapter must say
+  that the mode covers the request. Full access covers
+  all but the CLI's own image generator. The other modes that can change things
+  cover Lever's own guarded tools. Any other request goes to the person.
+  The adapter identifies its tools by the CLI's structured call and a server
+  name for that thread, never by the title. A tool that the CLI's own `deny` or
+  `ask` rules name still waits for the person. A mode the CLI changes itself
+  ends Full access until the person chooses it again. Full access that Lever provides
+  does not qualify a parent for tasks or Side.
+  Lever scopes continuation to the instance and folder.
   Neither identifies an account. Separate settings folders can use the
   same sign-in through the desktop keyring.
   Codex runs one private app-server per active thread. Its process group,
@@ -1968,6 +1980,13 @@ today from the deliveries that establish these guarantees.
   A project the person removed stays hidden until they reopen or recover it.
   Recovery of a shared folder requires review of all owners, including hidden
   projects.
+- **Folder identity has one comparison.** `same_folder` in `crowbar-protocol`
+  decides whether a saved identity still names a folder, for Lever, its
+  database queries, the shell, Lever Settings and the launcher. An identity
+  holds the filesystem, the inode and, where the filesystem keeps one, the
+  creation time. Btrfs gets a new device number at each mount, so an identity
+  there holds the filesystem ID instead. Never compare saved identities as
+  text. A check within one operation may, since both sides were just read.
 - **Lever owns the archive.** A finished thread remains listed. Only the
   person can mark it finished and a new message reopens it. The shell
   presents Lever’s review of project work and returns its revision on
@@ -2417,11 +2436,11 @@ from what [Lever supports today](../lever/README.md#review).
 - **A handoff preserves the owner.** When a parent changes harness, keep
   the task origins and the authority to stop attached work with the
   thread. Verify the destination session, folder and access before
-  disclosing results. Save the directory’s device, inode and, where
-  available, creation time with each group. Keep that identity and the
-  assigned turn with a promoted child even after source deletion. Refuse
-  task evidence when the identity differs. Bind an access confirmation to
-  the session that gave it. A failed move cannot transfer a confirmation.
+  disclosing results. Save the directory’s identity with each group. Keep that
+  identity and the assigned turn with a promoted child even after source
+  deletion. Refuse task evidence when the identity differs. Bind an access
+  confirmation to the session that gave it. A failed move cannot transfer a
+  confirmation.
   Record the need for the person’s decision with the pending move so a
   restart cannot release queued messages when it holds a report.
   A request relayed by another thread keeps its origin. The thread that

@@ -24,6 +24,7 @@ pub(crate) mod review_failure;
 
 /// The mode a thread starts in when the person has chosen none.
 pub const STARTING_MODE: &str = "ask-first";
+pub(crate) const FULL_ACCESS: &str = "full-access";
 
 /// The person's name for one of Lever's modes.
 pub fn mode_name(lever_id: &str) -> Option<&'static str> {
@@ -1149,6 +1150,12 @@ pub trait Harness {
     fn cancel_session(&mut self, session_id: &str);
     /// Answers (or withdraws with `None`) a waiting permission request.
     fn answer_permission(&mut self, handle: u64, answer: Option<&str>) -> bool;
+    /// Whether `mode` covers this waiting permission request, so that Lever
+    /// may answer it with its one-time allow choice. Lever checks that the
+    /// thread is in `mode`.
+    fn mode_covers_request(&self, _handle: u64, _mode: &str) -> bool {
+        false
+    }
     /// Answers a structured `question` request with keyed responses.
     fn answer_question(&mut self, _handle: u64, _responses: &std::collections::BTreeMap<String, String>) -> bool {
         false

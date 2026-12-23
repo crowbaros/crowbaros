@@ -13,7 +13,7 @@ use super::{
 };
 use crate::project::FolderFingerprint;
 use crate::store::{CopyLaunch, LaunchProject, LaunchRecord, NewRequest};
-use crowbar_protocol::lever::{LaunchThread, ProjectCopy, ThreadCopy};
+use crowbar_protocol::lever::{LaunchThread, ProjectCopy, ThreadCopy, same_folder};
 use std::task::Poll;
 use std::time::{Duration, Instant};
 use workspace::Workspace;
@@ -144,9 +144,9 @@ impl PendingLaunch {
                     self.destination
                         .project
                         .as_ref()
-                        .is_some_and(|p| p.folder.identity != folder.identity)
+                        .is_some_and(|p| !same_folder(&p.folder.identity, &folder.identity))
                 },
-                |copy| copy.working.identity != folder.identity,
+                |copy| !same_folder(&copy.working.identity, &folder.identity),
             )
         {
             return Err(refused(CHANGED));
