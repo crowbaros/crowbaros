@@ -10711,7 +10711,7 @@ fn active_footer_tracks_the_latest_phase_without_repeating_the_action(cx: &mut g
         });
         win.update(|w, _| w.refresh());
         win.run_until_parked();
-        win.executor().advance_clock(super::live_rows::NAME_AFTER);
+        win.executor().advance_clock(crate::drawer::live_rows::NAME_AFTER);
         win.run_until_parked();
         let tree = crowbar_ui::capture_window_tree(win).unwrap();
         let labels: Vec<_> = tree.nodes.iter().filter_map(|(_, n)| n.label()).collect();

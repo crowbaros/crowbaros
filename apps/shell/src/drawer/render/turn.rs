@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: MIT
 use super::super::selection::SelectionRenderCtx;
-use super::live_rows::{LiveRows, live_rows};
 use super::markdown_view::{answer_blocks, message_bubble, message_bubble_with, parse_bubble_blocks, quote_pictures};
 use super::videos::VideoView;
 use super::viewed_images::ViewedRun;
@@ -278,6 +277,26 @@ pub(super) struct TurnView<'a> {
     pub(super) palette: Palette,
     pub(super) sel: &'a SelectionRenderCtx<'a>,
     pub(super) shimmer_phase: Option<f32>,
+}
+
+fn live_rows(room: usize, shown: usize, p: Palette) -> Div {
+    const GAP: f32 = 4.;
+    const TOP: f32 = 6.;
+    let rows = room as f32;
+    let row = p.interface.line(18.) + px(6.);
+    div()
+        .w_full()
+        .min_h(row * rows + px(GAP * (rows - 1.).max(0.) + TOP + 1.))
+        .pt(px(TOP))
+        .border_t_1()
+        .border_color(if shown == 0 {
+            transparent_black()
+        } else {
+            rgb(style::mix(p.canvas, p.line, 0.22)).into()
+        })
+        .flex()
+        .flex_col()
+        .gap(px(GAP))
 }
 
 struct LiveProgress<'a> {
@@ -1898,11 +1917,10 @@ impl AgentSurface {
             turn_col = turn_col.child(lines);
         }
 
-        let live_rows = working.then(|| LiveRows::of(controller.state.thread().unwrap_or_default(), turn, window, cx));
-        let live_footer = live_rows.as_ref().and_then(|rows| {
-            let (rows, at) = (rows.read(cx), cx.background_executor().now());
-            turn.live_footer_without(|act| rows.holds(turn, act, at))
-        });
+        let live_footer = {
+            let rows = self.live_rows().borrow();
+            turn.live_footer_without(|act| rows.holds(turn, act))
+        };
         let ask = live_footer
             .as_ref()
             .and_then(|_| self.expanded_turn_ask(controller, turn));
@@ -2239,9 +2257,8 @@ impl AgentSurface {
                 room: 0,
             };
             let shown = progress.rows();
-            if let Some(rows) = &live_rows {
-                progress.room = rows.update(cx, |rows, _| rows.room(shown, progress.replying));
-            }
+            let room = self.live_rows().borrow_mut().room(turn.turn, shown, progress.replying);
+            progress.room = room;
             if ask.is_none() || shown > 0 {
                 turn_col = turn_col.child(self.live_active_turn_footer(controller, turn, progress, view, window, cx));
             } else if self.reachable
@@ -2256,7 +2273,16 @@ impl AgentSurface {
                     .id(("waiting-for-permission", turn.turn))
                     .role(Role::Status)
                     .aria_label(label);
-                turn_col = turn_col.child(self.progress_row(status, turn, view, window, cx));
+                let open = !controller.collapsed_live_footers.contains(&turn.turn);
+                turn_col = turn_col.child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.))
+                        .child(self.progress_row(status, turn, view, window, cx))
+                        .children((open && room > 0).then(|| live_rows(room, 0, p))),
+                );
             }
         }
         for queued in &turn.queued {

@@ -9,6 +9,7 @@ mod columns;
 mod effects;
 mod focus;
 mod lightbox;
+mod live_rows;
 mod mark;
 mod previews;
 mod project_folder;
@@ -853,6 +854,26 @@ impl AgentSurface {
 
     pub(super) fn clear_live_tails(&self) {
         self.scroll.live_motion.live_tails.borrow_mut().clear();
+    }
+
+    fn live_rows(&self) -> &RefCell<live_rows::LiveRows> {
+        &self.scroll.live_motion.live_rows
+    }
+
+    pub(super) fn follow_live_rows(&self, turns: &[agent::Turn], cx: &mut Context<Self>) {
+        let now = cx.background_executor().now();
+        if !self.live_rows().borrow_mut().follow(turns, now) {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(live_rows::NAME_AFTER).await;
+            let _ = this.update(cx, |this, cx| {
+                this.stay_at_end();
+                this.live_rows().borrow_mut().reveal(cx.background_executor().now());
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub(super) fn retain_live_tails(&self, keep: &std::collections::HashSet<String>) {

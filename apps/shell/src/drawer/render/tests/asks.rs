@@ -1,5 +1,5 @@
 use super::review_drawer;
-use crate::drawer::render::live_rows::NAME_AFTER;
+use crate::drawer::live_rows::NAME_AFTER;
 use crate::{
     agent::{AgentIntent, wire::parse_agent_event},
     drawer::AgentSurface,
@@ -151,7 +151,7 @@ fn an_incoming_command_can_become_a_request_without_flashing_a_duplicate_row(cx:
                 assert!(has(win, "answer:ask:once"));
             }
             "unconfirmed" => {
-                win.executor().advance_clock(NAME_AFTER / 2);
+                win.executor().advance_clock(NAME_AFTER);
                 win.run_until_parked();
                 assert!(labels(win).iter().any(|l| l == "Command · printf HARBOR"));
                 assert!(has(win, "act:a"));
@@ -159,7 +159,7 @@ fn an_incoming_command_can_become_a_request_without_flashing_a_duplicate_row(cx:
             "output" => {
                 deliver(win, command(text, "Live log", "working"));
                 assert!(!has(win, "act:a"));
-                win.executor().advance_clock(NAME_AFTER / 2);
+                win.executor().advance_clock(NAME_AFTER);
                 win.run_until_parked();
                 assert!(has(win, "act:a"));
                 assert!(labels(win).iter().any(|l| l == "Command · printf HARBOR"));
@@ -836,6 +836,8 @@ fn an_approval_keeps_distinct_live_work_visible(cx: &mut TestAppContext) {
             })).unwrap());
         });
         win.update(|w, _| w.refresh());
+        win.run_until_parked();
+        win.executor().advance_clock(NAME_AFTER);
         win.run_until_parked();
         let tree = crowbar_ui::capture_window_tree(win).unwrap();
         let labels: Vec<_> = tree.nodes.iter().filter_map(|(_, n)| n.label()).collect();

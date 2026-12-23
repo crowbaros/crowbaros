@@ -5,7 +5,10 @@ use super::{
     review_drawer, text_size,
     visible_turns::wheel_at,
 };
-use crate::drawer::{AgentSurface, render::live_rows::NAME_AFTER};
+use crate::drawer::{
+    AgentSurface,
+    live_rows::{LiveRows, NAME_AFTER},
+};
 use gpui::{Entity, Pixels, Role, TestAppContext, VisualTestContext, point, px, size};
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -16,6 +19,7 @@ const BURST: &str = "burst:first";
 struct Drawer<'a> {
     view: Entity<AgentSurface>,
     win: &'a mut VisualTestContext,
+    turn: u64,
     order: u64,
 }
 
@@ -33,22 +37,33 @@ impl<'a> Drawer<'a> {
         let (view, win) =
             cx.add_window_view(|_, cx| AgentSurface::new(model, "Virtual-1".into(), 0., 1280., false, cx));
         win.simulate_resize(size(px(420.), px(780.)));
-        let mut drawer = Self { view, win, order: 1 };
+        let mut drawer = Self {
+            view,
+            win,
+            turn: 1,
+            order: 1,
+        };
+        drawer.resume(mode);
+        drawer
+    }
+
+    fn resume(&mut self, mode: &str) {
         let answer = "Every step of the plan has a note beside it. ".repeat(60);
-        drawer.send(json!({
-            "reply":"resumed","thread":"parent","working":true,"turns":[{
-                "turn":1,"state":"working","message":"Check the machine","mode":mode,"answer":answer,
-                "started":crate::agent::unix_now() - 20,
-                "acts":[{"act":"first","kind":"command","title":"pwd","state":"done","at":answer.len(),"order":1}]
-            }]
+        let mut turns: Vec<_> = (1..self.turn)
+            .map(|turn| json!({"turn":turn,"state":"done","message":"Look again","answer":answer}))
+            .collect();
+        turns.push(json!({
+            "turn":self.turn,"state":"working","message":"Check the machine","mode":mode,"answer":answer,
+            "started":crate::agent::unix_now() - 20,
+            "acts":[{"act":"first","kind":"command","title":"pwd","state":"done","at":answer.len(),"order":1}]
         }));
-        drawer.win.update(|w, cx| {
-            drawer.view.update(cx, |v, _| v.scroll_to_bottom = true);
+        self.send(json!({"reply":"resumed","thread":"parent","working":true,"turns":turns}));
+        self.win.update(|w, cx| {
+            self.view.update(cx, |v, _| v.scroll_to_bottom = true);
             w.refresh();
         });
-        drawer.win.run_until_parked();
-        assert!(drawer.at_end());
-        drawer
+        self.win.run_until_parked();
+        assert!(self.at_end());
     }
 
     fn send(&mut self, message: Value) {
@@ -60,7 +75,7 @@ impl<'a> Drawer<'a> {
     fn event(&mut self, mut event: Value) {
         self.order += 1;
         event["thread"] = "parent".into();
-        event["turn"] = 1.into();
+        event["turn"] = self.turn.into();
         event["order"] = self.order.into();
         self.send(event);
     }
@@ -266,6 +281,8 @@ fn a_command_that_needs_an_answer_shows_at_once_and_a_run_of_preparing_ones_show
     drawer.act("empty-4", "shell", "pending");
     assert!(drawer.shows("Preparing a command"));
     drawer.act("empty-4", "rm notes.txt", "pending");
+    assert!(!drawer.shows("Preparing a command") && !drawer.shows("rm notes.txt"));
+    drawer.wait(NAME_AFTER);
     assert!(drawer.shows("rm notes.txt"));
 
     drawer.act("asks", "printf OK", "pending");
@@ -276,4 +293,126 @@ fn a_command_that_needs_an_answer_shows_at_once_and_a_run_of_preparing_ones_show
     );
     assert!(drawer.shows("printf OK"));
     assert!(has(drawer.win, Role::Button, "Allow once"));
+}
+
+#[test]
+fn only_the_timer_shows_a_row_however_late_it_comes() {
+    let turn = |state: &str| {
+        crate::agent::wire::parse_turn(&json!({
+            "turn":1,"state":"working","message":"Check the machine",
+            "acts":[{"act":"long","kind":"command","title":"make all","state":state}]
+        }))
+        .unwrap()
+    };
+    let start = std::time::Instant::now();
+    let mut rows = LiveRows::default();
+    let idle = turn("done");
+    assert!(!rows.follow(std::slice::from_ref(&idle), start));
+    let busy = turn("working");
+    assert!(rows.follow(std::slice::from_ref(&busy), start));
+    assert!(!rows.follow(std::slice::from_ref(&busy), start + NAME_AFTER * 9));
+    assert!(rows.holds(&busy, &busy.acts[0]));
+    rows.reveal(start + NAME_AFTER / 2);
+    assert!(rows.holds(&busy, &busy.acts[0]));
+    rows.reveal(start + NAME_AFTER);
+    assert!(!rows.holds(&busy, &busy.acts[0]));
+}
+
+#[gpui::test]
+fn work_beside_a_waiting_request_leaves_the_conversation_still(cx: &mut TestAppContext) {
+    let mut drawer = Drawer::open(cx, "ask-first", 13);
+    drawer.act("asks", "printf OK", "pending");
+    drawer.event(
+        json!({"event":"request","request":"ask","act":"asks","kind":"command","title":"Run a command",
+        "detail":"printf OK","answers":[{"answer":"once","name":"Allow once"},{"answer":"no","name":"Reject"}]}),
+    );
+    drawer.wait(NAME_AFTER);
+    let read = |drawer: &mut Drawer<'_>, id: &str, state: &str| {
+        drawer.event(json!({"event":"act","act":id,"kind":"read","title":format!("{id}.txt"),"state":state}));
+    };
+    let place = drawer.top(BURST);
+    for id in ["one", "two"] {
+        read(&mut drawer, id, "working");
+        assert!(!drawer.shows(id));
+        assert_eq!(drawer.top(BURST), place);
+        read(&mut drawer, id, "done");
+        assert_eq!(drawer.top(BURST), place);
+    }
+    read(&mut drawer, "three", "working");
+    drawer.wait(NAME_AFTER);
+    assert!(drawer.shows("Reading three.txt"));
+    let named = drawer.top(BURST);
+    assert!(named < place);
+    read(&mut drawer, "three", "done");
+    assert!(drawer.shows("Waiting for permission"));
+    assert_eq!(drawer.top(BURST), named);
+    read(&mut drawer, "four", "working");
+    drawer.wait(NAME_AFTER);
+    assert_eq!(drawer.top(BURST), named);
+}
+
+#[gpui::test]
+fn a_command_named_long_after_it_was_prepared_does_not_flash_its_name(cx: &mut TestAppContext) {
+    for mode in ["full-access", "ask-first"] {
+        let mut drawer = Drawer::open(cx, mode, 13);
+        drawer.act("late", "shell", "pending");
+        drawer.wait(NAME_AFTER * 2);
+        assert!(drawer.shows("Preparing a command"));
+        let place = drawer.top(BURST);
+        drawer.act("late", "date", "working");
+        assert!(!drawer.shows("date"));
+        assert_eq!(drawer.top(BURST), place);
+        drawer.act("late", "date", "done");
+        assert_eq!(drawer.top(BURST), place);
+    }
+}
+
+#[gpui::test]
+fn a_long_thread_keeps_the_room_when_the_keyboard_or_a_scroll_redraws_it(cx: &mut TestAppContext) {
+    let mut drawer = Drawer::open(cx, "full-access", 13);
+    drawer.turn = 21;
+    drawer.resume("full-access");
+    let list = |drawer: &mut Drawer<'_>| drawer.view.read_with(drawer.win, |v, _| v.scroll.active.is_list());
+    assert!(list(&mut drawer));
+    drawer.act("long", "make all", "working");
+    drawer.wait(NAME_AFTER);
+    let place = drawer.top(BURST);
+    drawer.act("long", "make all", "done");
+    assert_eq!(drawer.top(BURST), place);
+
+    let middle = point(px(200.), px(300.));
+    wheel_at(drawer.win, middle, 5000.);
+    assert!(control_bounds(&drawer.view, drawer.win, BURST).is_none());
+    wheel_at(drawer.win, middle, -6000.);
+    drawer.wait(Duration::ZERO);
+    assert_eq!(drawer.top(BURST), place);
+
+    drawer
+        .win
+        .update(|w, cx| w.focus(&drawer.view.read(cx).focus.clone(), cx));
+    drawer.win.simulate_keystrokes("shift-tab");
+    for _ in 0..2 {
+        drawer.win.update(|w, _| w.refresh());
+        drawer.win.run_until_parked();
+    }
+    assert!(!list(&mut drawer));
+    assert_eq!(drawer.top(BURST), place);
+    assert!(control_bounds(&drawer.view, drawer.win, "working-footer:21").is_some());
+}
+
+#[gpui::test]
+fn a_command_that_began_while_the_drawer_was_away_shows_at_once(cx: &mut TestAppContext) {
+    use crate::agent::AgentIntent;
+    let mut drawer = Drawer::open(cx, "full-access", 13);
+    let intent = |drawer: &mut Drawer<'_>, intent| {
+        drawer.view.update(drawer.win, |v, cx| {
+            v.model.update(cx, |m, _| m.agent.handle_intent(intent));
+            cx.notify();
+        });
+        drawer.win.run_until_parked();
+    };
+    intent(&mut drawer, AgentIntent::DrawerClosed);
+    drawer.act("long", "make all", "working");
+    intent(&mut drawer, AgentIntent::DrawerOpened);
+    assert!(drawer.shows("Running make all"));
 }

@@ -1694,8 +1694,6 @@ impl Turn {
         self.live_footer_without(|_| false)
     }
 
-    /// The live footer with the acts `hold` picks left out, so that an
-    /// earlier act that still runs keeps its row.
     pub(crate) fn live_footer_without(&self, hold: impl Fn(&Act) -> bool) -> Option<LiveFooter<'_>> {
         if !matches!(self.state, TurnState::Working) || self.is_background_compaction() {
             return None;
@@ -2365,7 +2363,6 @@ pub(crate) struct LiveFooter<'a> {
     pub(crate) compaction: Option<LiveCompaction<'a>>,
     pub(crate) thought: Option<&'a Thought>,
     pub(crate) act: Option<&'a Act>,
-    /// Acts that run but do not show yet, here or in the timeline.
     pub(crate) held: Vec<&'a Act>,
     pub(crate) waiting_commands: Vec<&'a Act>,
 }

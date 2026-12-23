@@ -55,7 +55,6 @@ mod evidence;
 mod forks;
 mod generated_image;
 mod lightbox;
-mod live_rows;
 mod markdown_view;
 mod picker;
 mod quotes;
@@ -318,6 +317,7 @@ impl Render for AgentSurface {
             }
         }
         if behind_picker || !model.agent.drawer_up() {
+            self.live_rows().borrow_mut().clear();
             self.clear_private_inputs(cx);
             return div().size_full();
         }
@@ -369,8 +369,10 @@ impl Render for AgentSurface {
             self.unwrapped_code.clear();
             self.copied_code = None;
             self.clear_live_tails();
+            self.live_rows().borrow_mut().clear();
             self.reset_selection_for_thread_change(window, cx);
         }
+        self.follow_live_rows(state.turns(), cx);
         if state.list_view() {
             self.reset_selection_for_thread_change(window, cx);
         }
