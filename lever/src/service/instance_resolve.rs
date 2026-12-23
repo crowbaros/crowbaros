@@ -183,7 +183,6 @@ impl Service {
         self.instances.settings().enabled_instances()
     }
 
-    /// The scopes of the Agent's home that a session on `instance` reads.
     pub(super) fn definition_context(
         &self,
         instance: &str,

@@ -1,6 +1,3 @@
-//! Gives a thread's new session the person's instructions, and records which
-//! it was given.
-
 use super::{HarnessKey, Service};
 use crate::agent_home::Instructions;
 use crate::guidance::{digest, no_channel};
@@ -9,7 +6,6 @@ use crate::log::Log;
 use crate::service::wire::{Broadcast, NEW_SESSION_SOURCE, store_failed};
 use std::task::Poll;
 
-/// How far a turn's new session has come with the person's instructions.
 #[derive(Default)]
 pub(in crate::service) enum SessionStart {
     #[default]
@@ -41,8 +37,6 @@ impl From<Result<Instructions, String>> for SessionStart {
 }
 
 impl Service {
-    /// Reads the person's instructions for the session `turn` is about to
-    /// open, and says whether the turn has to wait for them.
     pub(in crate::service) fn awaits_instructions(&mut self, thread: &str, turn: u64) -> bool {
         match self.turns.working_turn(thread).map(|active| &active.instructions) {
             Some(SessionStart::Unread) => {}
@@ -68,8 +62,6 @@ impl Service {
         waits
     }
 
-    /// Hands the harness what it takes of the instructions just before it
-    /// opens a session, or continues `session`.
     pub(in crate::service) fn give_instructions(&mut self, thread: &str, session: Option<&str>) {
         let Some(SessionStart::Read(reading)) = self.turns.working_turn(thread).map(|active| &active.instructions)
         else {
@@ -115,7 +107,6 @@ impl Service {
         }
     }
 
-    /// Records what the session that just opened was given.
     pub(in crate::service) fn record_given_instructions(
         &mut self,
         thread: &str,

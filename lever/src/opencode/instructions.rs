@@ -1,9 +1,6 @@
 use crate::runtime_dir::open_lever_runtime_subdir;
 use std::path::PathBuf;
 
-/// The private file one thread's OpenCode reads the person's instructions
-/// from. It is written before a session opens and stays as it is until the
-/// next one.
 pub(super) struct InstructionFile(PathBuf);
 
 impl InstructionFile {

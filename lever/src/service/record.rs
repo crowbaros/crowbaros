@@ -379,18 +379,14 @@ impl<'a> Recorded<'a> {
         self.store.launch_project(project, path)
     }
 
-    /// Whether `thread` answers a brief: a review, research or a desktop
-    /// task. A Side thread continues the person's own conversation.
     pub(super) fn follows_brief(&self, thread: &str) -> bool {
         !matches!(self.read_only_thread(thread), Ok(None)) && matches!(self.side_origin(thread), Ok(None))
     }
 
-    /// The project whose instructions `thread` follows.
     pub(super) fn guided_project(&self, thread: &str, cwd: &str) -> Option<String> {
         self.stored_project(thread, cwd).ok().flatten()
     }
 
-    /// The folder of `project` that holds `cwd`.
     pub(super) fn project_folder_over(&self, project: &str, cwd: &std::path::Path) -> Option<std::path::PathBuf> {
         let project = self
             .store

@@ -164,7 +164,6 @@ pub struct LeverSettings {
     /// Which harness instance and Model write a thread's title.
     #[serde(default, skip_serializing_if = "TitleModel::is_empty")]
     pub titles: TitleModel,
-    /// The label this machine's own definitions have in the Agent's home.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub machine: Option<String>,
     #[serde(default, skip_serializing_if = "DelegationSettings::is_default")]

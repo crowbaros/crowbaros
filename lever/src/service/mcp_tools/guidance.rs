@@ -1,6 +1,3 @@
-//! Shows the person what applies to a thread or a project's next one, and
-//! what Lever offers it.
-
 use super::super::Service;
 use super::super::wire::{RequestOutcome, error_outcome};
 use crate::guidance::{Harness, Inspection, Started, no_channel};

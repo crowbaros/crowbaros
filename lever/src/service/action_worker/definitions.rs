@@ -17,7 +17,6 @@ pub(super) struct Definitions {
 
 pub(in crate::service) type InstructionsRead = Result<Instructions, String>;
 
-/// The person's instructions as read for one turn's new session.
 pub(in crate::service) struct SessionRead {
     pub(in crate::service) thread: String,
     pub(in crate::service) turn: u64,

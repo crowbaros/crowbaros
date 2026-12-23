@@ -1695,7 +1695,6 @@ pub(super) fn quote_of_thread(text: &str, comment: &str, code_language: Option<&
     }))
 }
 
-/// What a thread that started before its instructions changed is given.
 pub(super) fn guidance(thread: &str) -> AgentEvent {
     use crowbar_protocol::lever::{
         DefinitionPath, Guidance, GuidanceSkill, GuidanceTarget, HarnessGuidance, InstructionSource, InstructionState,

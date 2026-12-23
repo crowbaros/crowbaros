@@ -1440,7 +1440,6 @@ fn run(options: Options) -> Result<(), String> {
     Ok(())
 }
 
-/// What the files OpenCode's `instructions` setting names hold.
 fn configured_instructions() -> Option<String> {
     let config: Value = serde_json::from_str(&std::env::var("OPENCODE_CONFIG_CONTENT").ok()?).ok()?;
     let read: Vec<_> = config["instructions"]

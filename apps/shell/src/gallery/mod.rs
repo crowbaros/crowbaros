@@ -210,7 +210,6 @@ pub(super) enum Then {
         at: (f32, f32),
         copy: bool,
     },
-    /// Open the details of a thread's row.
     Details(&'static str),
     /// Turn a thread's title into the field it is named in.
     Rename(&'static str),

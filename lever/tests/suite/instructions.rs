@@ -1,6 +1,3 @@
-//! The person's instructions on their way from the Agent's home to each
-//! harness, and what Lever says of them.
-
 use crate::common::{
     RunningLever, TempDir, handshake, live_log_entries, my_uid, read_until, resume, stub_claude_bin, turn_events,
     wait_until, write_frame,

@@ -1,6 +1,3 @@
-//! What the person's guidance and a project's own files offer a session,
-//! read without changing either.
-
 use crate::agent_home;
 use crate::skills::SkillsSync;
 use crowbar_protocol::lever::{
@@ -23,14 +20,10 @@ pub(crate) fn no_channel(name: &str) -> String {
     format!("{name} has no way to take instructions from Lever.")
 }
 
-/// Says which text a session was given, without keeping the text.
 pub(crate) fn digest(text: Option<&str>) -> String {
     text.map_or_else(String::new, |text| format!("{:x}", Sha256::digest(text)))
 }
 
-/// Guidance files in `cwd` and the folders above it up to `top`, nearest
-/// first. `reads` holds the files a harness reads by itself, where it reads
-/// the first of each group in a folder.
 fn repository(cwd: &Path, top: &Path, reads: &[&[&str]]) -> Vec<RepositoryGuidance> {
     let top = if cwd.starts_with(top) { top } else { cwd };
     cwd.ancestors()

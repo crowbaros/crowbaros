@@ -657,7 +657,6 @@ pub(crate) fn resume(peer: &mut UnixStream, thread: &str) -> Value {
     read_until(peer, |frame| frame.get("reply").is_some())
 }
 
-/// What the person tells the Agent everywhere in [`check_side_access`].
 pub(crate) const SIDE_INSTRUCTIONS: &str = "Name the day first.";
 
 pub(crate) fn check_side_access(lever: &RunningLever, peer: &mut UnixStream, instance: &str, model: &str, mode: &str) {

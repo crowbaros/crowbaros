@@ -380,7 +380,6 @@ pub(crate) enum ThreadAction {
     LoadHistory(crowbar_protocol::lever::HistoryLink),
     EarlierTurns,
     ReviewDetails(String),
-    /// Show or put away what a thread's sessions are given, in its details.
     Guidance {
         thread: String,
         show: ShowGuidance,

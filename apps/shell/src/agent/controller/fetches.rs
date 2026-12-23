@@ -8,14 +8,12 @@ use crate::agent::state::{AgentState, ReviewTargetsKey};
 use crate::agent::types::{AgentCommand, CatalogScope};
 use crowbar_protocol::lever::{Guidance, GuidanceTarget};
 
-/// What a thread's details show of its guidance.
 #[derive(Clone, Debug, Default)]
 pub(crate) enum GuidanceRead {
     #[default]
     Loading,
     Ready {
         guidance: Arc<Guidance>,
-        /// Every skill and tool is listed.
         all: bool,
     },
     Unavailable,

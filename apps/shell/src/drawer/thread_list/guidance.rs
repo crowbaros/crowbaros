@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: MIT
-//! What a thread's sessions are given and offered, in the thread's details.
 
 use super::{
     AgentSurface, Controls, RowPlace, ThreadAction, activate_button, display_folder_path, icon, style, tracked,
@@ -13,7 +12,6 @@ use gpui::{prelude::FluentBuilder as _, *};
 
 const TOOLS_AT_FIRST: usize = 6;
 
-/// One heading of the details and the lines under it.
 #[derive(Debug, PartialEq, Eq)]
 struct Part {
     title: &'static str,
@@ -22,7 +20,6 @@ struct Part {
 
 #[derive(Debug, PartialEq, Eq)]
 enum Line {
-    /// A path or an ID, set in the literal font.
     Literal(String, &'static str),
     Said(String),
 }
@@ -154,7 +151,6 @@ fn parts(guidance: &Guidance, folder: Option<&str>, home: Option<&str>, all: boo
     parts
 }
 
-/// Whether showing everything adds to what is shown at first.
 fn has_more(guidance: &Guidance) -> bool {
     guidance.capabilities.as_ref().is_some_and(|offered| {
         offered.tools.len() > TOOLS_AT_FIRST || offered.skills.iter().any(|skill| !skill.description.is_empty())
@@ -256,8 +252,6 @@ impl AgentSurface {
         activate_button(button, move |this, w, cx| this.action(action.clone(), w, cx), cx)
     }
 
-    /// The control that opens a thread's guidance, and the guidance once it
-    /// is open.
     pub(super) fn thread_guidance(
         &self,
         place: &RowPlace<'_>,

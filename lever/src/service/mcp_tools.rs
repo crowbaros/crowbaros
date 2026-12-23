@@ -348,7 +348,6 @@ impl Service {
         self.mcp_tool_list(owner, Ok(None))
     }
 
-    /// The tools Lever adds to the bridge's own for a thread's main session.
     pub(super) fn thread_tools(
         &mut self,
         thread: &str,

@@ -508,7 +508,6 @@ pub(crate) enum AgentCommand {
         started: std::time::Instant,
     },
     AskSide(Box<crowbar_protocol::lever::AskSide>),
-    /// What the person's guidance and Lever itself offer a thread.
     Guidance {
         thread: String,
     },

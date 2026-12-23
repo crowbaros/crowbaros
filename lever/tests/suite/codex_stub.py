@@ -498,8 +498,6 @@ for line in sys.stdin:
             turns = []
             turn = 0
         cwd = params["cwd"]
-        # Codex reads developerInstructions into a new thread only. A resumed
-        # or forked one keeps what its history says.
         if method == "thread/start":
             instruct(sid, [text for text in [params.get("developerInstructions")] if text])
         elif method == "thread/fork" and told(params["threadId"]).exists():

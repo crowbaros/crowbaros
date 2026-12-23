@@ -102,8 +102,6 @@ impl SkillsSync {
         warnings
     }
 
-    /// Whether each shipped skill is in place for `instance`, or why Lever
-    /// cannot say.
     pub(crate) fn status(&self, instance: &HarnessInstanceConfig) -> Result<Vec<GuidanceSkill>, String> {
         let Some(folder) =
             (factory::describe(instance.kind).skills_dir)(instance, &self.home_dir, &self.xdg_config_dir)

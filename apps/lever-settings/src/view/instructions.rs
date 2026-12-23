@@ -28,7 +28,6 @@ struct Draft {
     text: String,
 }
 
-/// The person's instructions for the chosen project, and what else applies.
 pub(crate) struct Instructions {
     backend: Arc<dyn LeverBackend>,
     palette: UiPalette,
@@ -107,8 +106,6 @@ impl Instructions {
         self.dirty(cx) || !self.drafts.is_empty()
     }
 
-    /// Follows the project the page shows. Unsaved text for another one is
-    /// kept until the person returns to it.
     pub(super) fn show(&mut self, project: Option<&ProjectSummary>, window: &mut Window, cx: &mut Context<Self>) {
         let same = match (&self.project, project) {
             (Some(shown), Some(next)) => shown.id == next.id && shown.primary == next.primary,
@@ -129,7 +126,6 @@ impl Instructions {
         self.reset(file, window, cx);
     }
 
-    /// Reads the saved file again the next time the page shows it.
     pub(super) fn reload(&mut self) {
         self.stale = true;
     }

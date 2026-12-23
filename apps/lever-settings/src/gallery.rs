@@ -75,7 +75,6 @@ pub(crate) fn sample_project() -> ProjectSummary {
     }
 }
 
-/// The Agent's home as Lever keeps it, one commit for each change.
 #[derive(Default)]
 struct GalleryHome(Vec<(DefinitionPath, Option<String>)>);
 

@@ -8,7 +8,6 @@ use std::collections::BTreeMap;
 pub(crate) const CHANGED_ELSEWHERE: &str = "These instructions changed elsewhere. Your text is still here. Save again to replace the saved version, or discard to load it.";
 const UNEXPECTED: &str = "Lever did not confirm the instructions. Check your Lever version.";
 
-/// Where a project's own instructions are kept.
 pub(crate) fn project_file(project: &str) -> Option<DefinitionPath> {
     DefinitionPath::try_from(format!("project/{project}/instructions/project.md")).ok()
 }
@@ -28,7 +27,6 @@ pub(crate) enum Act {
     Older(String),
 }
 
-/// One request for the file that is open.
 #[derive(Clone, Debug)]
 pub(crate) struct Ask {
     pub(crate) project: String,
@@ -51,7 +49,6 @@ pub(crate) struct Loaded {
 
 pub(crate) enum Answer {
     Loaded(Box<Loaded>),
-    /// The saved file is not the one the person started from.
     Conflict(Box<Loaded>),
     Older(Versions),
 }
@@ -143,7 +140,6 @@ impl Ask {
     }
 }
 
-/// One file or folder that also applies, in the words the page shows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Source {
     pub(crate) title: String,
@@ -176,8 +172,6 @@ pub(crate) fn scope_label(path: &DefinitionPath, guidance: Option<&Guidance>) ->
     }
 }
 
-/// Everything in `guidance` besides `open`, once each, with what each
-/// harness does with it.
 pub(crate) fn sources(guidance: &Guidance, folder: &str, open: &DefinitionPath) -> Vec<Source> {
     let mut definitions: BTreeMap<_, Vec<(&str, InstructionState)>> = BTreeMap::new();
     let mut files: Vec<(&str, Vec<&str>)> = Vec::new();
@@ -250,7 +244,6 @@ pub(crate) fn sources(guidance: &Guidance, folder: &str, open: &DefinitionPath) 
     definitions.chain(files).collect()
 }
 
-/// Why no instructions reach a harness, once for each reason.
 pub(crate) fn withheld(guidance: &Guidance) -> Vec<String> {
     let mut reasons: Vec<String> = Vec::new();
     for reason in guidance
