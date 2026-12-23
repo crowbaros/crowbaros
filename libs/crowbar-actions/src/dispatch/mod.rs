@@ -34,6 +34,10 @@ use crate::fulcrum::SocketFulcrumBridge;
 use crate::git::{self, GitCloneArgs};
 use crate::idle_art::{self, IdleArtDisableArgs, IdleArtGetArgs, IdleArtPaths, IdleArtSetArgs};
 use crate::input::{self, InputGetArgs, InputPaths, InputSetArgs};
+use crate::network::{
+    self, NetworkConnectArgs, NetworkDisconnectArgs, NetworkForgetArgs, NetworkGetArgs, NetworkScanArgs,
+    NetworkSetArgs, PassphrasePort,
+};
 use crate::power::{self, PowerAct, PowerActArgs, PowerGetArgs, PowerPaths, PowerSetArgs};
 use crate::record::{
     self, RecordDiscardArgs, RecordPauseArgs, RecordResumeArgs, RecordStartArgs, RecordStatusArgs, RecordStopArgs,
@@ -88,6 +92,7 @@ pub struct DispatchContext<'a> {
     pub windows: &'a dyn WindowsPort,
     pub theme_packages: Option<&'a dyn install::ThemePackagesPort>,
     pub vendor_apps: &'a dyn VendorAppsPort,
+    pub passphrase: &'a dyn PassphrasePort,
     pub root_helper_socket: &'a Path,
 }
 
@@ -148,6 +153,7 @@ pub(crate) fn run_json(
             windows: &windows,
             theme_packages: None,
             vendor_apps: &tests::NoVendorApps,
+            passphrase: &network::NoPassphrasePrompt,
             root_helper_socket: &socket,
         },
     )
@@ -195,6 +201,12 @@ pub fn run_json_streaming_in(
             | ActionId::BluetoothConnect
             | ActionId::BluetoothDisconnect
             | ActionId::BluetoothRemove
+            | ActionId::NetworkGet
+            | ActionId::NetworkSet
+            | ActionId::NetworkScan
+            | ActionId::NetworkConnect
+            | ActionId::NetworkDisconnect
+            | ActionId::NetworkForget
             | ActionId::ThemeDrafts
             | ActionId::ThemeCreate
             | ActionId::ThemeEdit
@@ -704,6 +716,43 @@ pub fn run_json_streaming_in(
                 _ => bluetooth::remove,
             };
             serde_json::json!(run(&parsed)?)
+        }
+        ActionId::NetworkGet => {
+            let _: NetworkGetArgs = serde_json::from_value(args)
+                .map_err(|_| ActionError::invalid_input("Network get takes no arguments."))?;
+            serde_json::json!(network::get())
+        }
+        ActionId::NetworkSet => {
+            let parsed: NetworkSetArgs = serde_json::from_value(args)
+                .map_err(|_| ActionError::invalid_input("Provide powered as true or false."))?;
+            serde_json::json!(network::set(&parsed)?)
+        }
+        ActionId::NetworkScan => {
+            let parsed: NetworkScanArgs = serde_json::from_value(args)
+                .map_err(|_| ActionError::invalid_input("Network scan takes only an optional adapter."))?;
+            serde_json::json!(network::scan(&parsed)?)
+        }
+        ActionId::NetworkConnect => {
+            let parsed: NetworkConnectArgs = serde_json::from_value(args).map_err(|_| {
+                ActionError::invalid_input(
+                    "Provide the network's ssid, and only if needed its security, adapter and passphrase_file. Never put a passphrase in an argument.",
+                )
+            })?;
+            serde_json::json!(network::connect(&parsed, None, ctx.passphrase)?)
+        }
+        ActionId::NetworkDisconnect => {
+            let parsed: NetworkDisconnectArgs = serde_json::from_value(args).map_err(|_| {
+                ActionError::invalid_input("Network disconnect takes only an optional ssid, security and adapter.")
+            })?;
+            serde_json::json!(network::disconnect(&parsed)?)
+        }
+        ActionId::NetworkForget => {
+            let parsed: NetworkForgetArgs = serde_json::from_value(args).map_err(|_| {
+                ActionError::invalid_input(
+                    "Provide the saved network's ssid, and only if needed its security and adapter.",
+                )
+            })?;
+            serde_json::json!(network::forget(&parsed, None)?)
         }
         ActionId::DisplaysList => {
             let _: DisplaysListArgs = serde_json::from_value(args)

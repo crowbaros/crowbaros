@@ -54,6 +54,10 @@ pub const NETWORK_CONNECT: &str = "Connect";
 
 /// A network iwd remembers.
 pub const KNOWN_NETWORK_INTERFACE: &str = "net.connman.iwd.KnownNetwork";
+/// The network's SSID.
+pub const KNOWN_NETWORK_NAME: &str = "Name";
+/// The network's security, as [`NETWORK_TYPE`] gives it.
+pub const KNOWN_NETWORK_TYPE: &str = "Type";
 /// Forgets the network and its passphrase.
 pub const KNOWN_NETWORK_FORGET: &str = "Forget";
 
@@ -84,11 +88,15 @@ pub enum NamedError {
     Aborted,
     /// What was asked for failed, with no closer name.
     Failed,
+    /// iwd needs a secret and no agent is there to ask for it.
+    NoAgent,
+    /// The station is on no network that it could leave.
+    NotConnected,
 }
 
 impl NamedError {
     /// Every error, in the order [`NamedError::named_in`] looks for them.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 9] = [
         Self::InProgress,
         Self::Busy,
         Self::InvalidArguments,
@@ -96,6 +104,8 @@ impl NamedError {
         Self::Canceled,
         Self::Aborted,
         Self::Failed,
+        Self::NoAgent,
+        Self::NotConnected,
     ];
 
     /// The error's name on the bus.
@@ -108,6 +118,8 @@ impl NamedError {
             Self::Canceled => "net.connman.iwd.Canceled",
             Self::Aborted => "net.connman.iwd.Aborted",
             Self::Failed => "net.connman.iwd.Failed",
+            Self::NoAgent => "net.connman.iwd.NoAgent",
+            Self::NotConnected => "net.connman.iwd.NotConnected",
         }
     }
 
@@ -158,6 +170,8 @@ mod tests {
             (NamedError::Canceled, "net.connman.iwd.Canceled"),
             (NamedError::Aborted, "net.connman.iwd.Aborted"),
             (NamedError::Failed, "net.connman.iwd.Failed"),
+            (NamedError::NoAgent, "net.connman.iwd.NoAgent"),
+            (NamedError::NotConnected, "net.connman.iwd.NotConnected"),
         ];
         assert_eq!(NamedError::ALL, named.map(|(error, _)| error));
         for (error, name) in named {
@@ -193,7 +207,7 @@ mod tests {
             "net.connman.Failed",
             "net.connman.iwdx.Failed",
             "net.connman.iwd.Error.Failed",
-            "net.connman.iwd.NotConnected",
+            "net.connman.iwd.NotFound",
         ] {
             assert_eq!(NamedError::named_in(text), None, "{text:?}");
         }

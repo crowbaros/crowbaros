@@ -76,10 +76,7 @@ pub(crate) mod tests {
     use super::displays::Monitors;
     use crate::Settings;
     use crate::bluetooth::{BluetoothBackend, Reading, Scan};
-    use crate::network::{
-        EthernetInterface, LinkState, NetworkBackend, NetworkError, NetworkSnapshot, WifiNetwork, WifiSecurity,
-        WifiState, WifiStation,
-    };
+    use crate::network::NetworkBackend;
     use crate::pages::{Backends, PageId, SettingsPage};
     use crate::sound::AudioBackend;
     use crate::storage::{StorageReport, Volume};
@@ -89,7 +86,12 @@ pub(crate) mod tests {
         BluetoothAdapter, BluetoothDevice, BluetoothDeviceArgs, BluetoothSetArgs, BluetoothSnapshot, Discovery,
         fake::FakeBluez,
     };
+    use crowbar_actions::network::{
+        EthernetInterface, LinkState, NetworkConnectArgs, NetworkDisconnectArgs, NetworkForgetArgs, NetworkScanArgs,
+        NetworkSnapshot, WifiNetwork, WifiSecurity, WifiState, WifiStation,
+    };
     use crowbar_actions::sound::{AudioEndpoint, SoundSetArgs, SoundSnapshot};
+    use crowbar_ipc::secret::Secret;
 
     #[derive(Default)]
     pub(super) struct FakeSettingsBridge {
@@ -132,7 +134,9 @@ pub(crate) mod tests {
             if self.unavailable.load(Ordering::SeqCst) {
                 return NetworkSnapshot {
                     ethernet: Vec::new(),
-                    wifi: WifiState::Unavailable("No adapter".into()),
+                    wifi: WifiState::Unavailable {
+                        reason: "No adapter".into(),
+                    },
                 };
             }
             NetworkSnapshot {
@@ -143,52 +147,50 @@ pub(crate) mod tests {
                     mac: Some("02:00:00:00:00:01".into()),
                 }],
                 wifi: WifiState::Available(WifiStation {
-                    device_path: "/net/connman/iwd/0/1".into(),
-                    device_name: "wlan0".into(),
+                    adapter: "wlan0".into(),
                     powered: true,
-                    state: "connected".into(),
                     scanning: false,
                     connected_ssid: Some("StudioNet".into()),
                     addresses: vec!["192.0.2.20/24".into()],
                     networks: vec![
                         WifiNetwork {
-                            path: "/net/connman/iwd/0/1/net_1".into(),
                             ssid: "StudioNet".into(),
                             security: WifiSecurity::Psk,
                             signal_dbm: Some(-48),
                             connected: true,
+                            joining: false,
                             known: true,
-                            known_network_path: Some("/net/connman/iwd/known/1".into()),
                         },
                         WifiNetwork {
-                            path: "/net/connman/iwd/0/1/net_2".into(),
                             ssid: "CoffeeShop".into(),
                             security: WifiSecurity::Psk,
                             signal_dbm: Some(-62),
                             connected: false,
+                            joining: false,
                             known: false,
-                            known_network_path: None,
                         },
                     ],
                 }),
             }
         }
 
-        fn scan(&self, _: &str) -> Result<(), NetworkError> {
-            Ok(())
+        fn scan(&self, _: &NetworkScanArgs) -> Result<NetworkSnapshot, ActionError> {
+            Ok(self.fetch())
         }
 
-        fn connect(&self, _: &str, _: Option<String>) -> Result<(), NetworkError> {
-            Ok(())
+        fn connect(&self, _: &NetworkConnectArgs, _: Option<Secret>) -> Result<NetworkSnapshot, ActionError> {
+            Ok(self.fetch())
         }
 
-        fn disconnect(&self, _: &str) -> Result<(), NetworkError> {
-            Ok(())
+        fn disconnect(&self, _: &NetworkDisconnectArgs) -> Result<NetworkSnapshot, ActionError> {
+            Ok(self.fetch())
         }
 
-        fn forget(&self, _: &str) -> Result<(), NetworkError> {
-            Ok(())
+        fn forget(&self, _: &NetworkForgetArgs, _: &WifiNetwork) -> Result<NetworkSnapshot, ActionError> {
+            Ok(self.fetch())
         }
+
+        fn follow(&self, _: &async_channel::Sender<crate::latest::Begun<NetworkSnapshot>>) {}
     }
 
     /// A powered adapter with one paired and one unpaired device.

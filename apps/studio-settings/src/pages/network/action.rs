@@ -1,39 +1,39 @@
 use super::NetworkPage;
 use crate::Settings;
-use crate::network::{NetworkBackend, NetworkError, NetworkSnapshot, WifiNetwork, WifiState, WifiStation};
+use crate::network::NetworkBackend;
 use crate::pages::PageId;
+use crowbar_actions::ErrorKind;
+use crowbar_actions::network::{
+    HOW_TO_CHECK, HOW_TO_TURN_ON, NetworkConnectArgs, NetworkDisconnectArgs, NetworkForgetArgs, NetworkScanArgs,
+    NetworkSnapshot, WifiNetwork, WifiState,
+};
+use crowbar_ipc::secret::{Secret, wipe};
 use gpui::{Context, Focusable, Window};
 use std::sync::Arc;
 
-#[derive(Clone, PartialEq, Eq)]
-pub(super) struct Adapter {
-    path: String,
-    name: String,
-}
-
-impl From<&WifiStation> for Adapter {
-    fn from(station: &WifiStation) -> Self {
-        Self {
-            path: station.device_path.clone(),
-            name: station.device_name.clone(),
-        }
-    }
-}
-
-pub(super) fn same_network(a: &WifiNetwork, b: &WifiNetwork) -> bool {
-    a.path == b.path && a.ssid == b.ssid && a.security == b.security
-}
+const CHANGED: &str = "Wi-Fi changed. Choose Refresh and try again.";
 
 pub(super) fn same_target(a: &WifiNetwork, b: &WifiNetwork) -> bool {
-    same_network(a, b)
-        && a.connected == b.connected
-        && a.known == b.known
-        && a.known_network_path == b.known_network_path
+    a.name() == b.name() && a.in_use() == b.in_use() && a.known == b.known
+}
+
+pub(super) fn typed_secret(text: String) -> Secret {
+    let mut bytes = text.into_bytes();
+    let mut secret = Secret::with_capacity(bytes.len());
+    secret.extend_from_slice(&bytes);
+    wipe_with_room(&mut bytes);
+    secret
+}
+
+/// Zeroes the bytes and the room after them, where longer text may have been.
+pub(super) fn wipe_with_room(bytes: &mut Vec<u8>) {
+    bytes.resize(bytes.capacity(), 0);
+    wipe(bytes);
 }
 
 pub(super) enum Action {
     Scan,
-    Connect(WifiNetwork, Option<String>),
+    Connect(WifiNetwork, Option<Secret>),
     Disconnect(WifiNetwork),
     Forget(WifiNetwork),
 }
@@ -85,33 +85,42 @@ impl Action {
         }
     }
 
-    pub(super) fn run(self, backend: &dyn NetworkBackend, adapter: &Adapter) -> Result<NetworkSnapshot, NetworkError> {
-        let changed = || NetworkError::Failed("Wi-Fi changed. Choose Refresh and try again.".into());
-        let snapshot = backend.fetch();
-        let WifiState::Available(station) = &snapshot.wifi else {
-            return Err(changed());
-        };
-        if !station.powered || Adapter::from(station) != *adapter {
-            return Err(changed());
-        }
-        let matches = |selected: &WifiNetwork| station.networks.iter().any(|n| same_target(n, selected));
+    pub(super) fn run(self, backend: &dyn NetworkBackend, adapter: String) -> Result<NetworkSnapshot, String> {
+        let adapter = Some(adapter);
+        let expects_no_passphrase = matches!(&self, Self::Connect(_, None));
         match self {
-            Self::Scan if station.scanning => return Ok(snapshot),
-            Self::Scan => backend.scan(&station.device_path)?,
-            Self::Connect(network, passphrase) if matches(&network) && !network.connected => {
-                backend.connect(&network.path, passphrase)?;
-            }
-            Self::Disconnect(network)
-                if matches(&network) && network.connected && station.connected_ssid.as_ref() == Some(&network.ssid) =>
-            {
-                backend.disconnect(&station.device_path)?;
-            }
-            Self::Forget(network) if matches(&network) && network.known => {
-                backend.forget(network.known_network_path.as_deref().ok_or_else(changed)?)?;
-            }
-            _ => return Err(changed()),
+            Self::Scan => backend.scan(&NetworkScanArgs { adapter }),
+            Self::Connect(network, passphrase) => backend.connect(
+                &NetworkConnectArgs {
+                    ssid: network.ssid,
+                    security: Some(network.security),
+                    adapter,
+                    passphrase_file: None,
+                },
+                passphrase,
+            ),
+            Self::Disconnect(network) => backend.disconnect(&NetworkDisconnectArgs {
+                ssid: Some(network.ssid),
+                security: Some(network.security),
+                adapter,
+            }),
+            Self::Forget(network) => backend.forget(
+                &NetworkForgetArgs {
+                    ssid: network.ssid.clone(),
+                    security: Some(network.security.clone()),
+                    adapter,
+                },
+                &network,
+            ),
         }
-        Ok(backend.fetch())
+        .map_err(|err| match err.kind {
+            ErrorKind::Conflict => CHANGED.into(),
+            ErrorKind::InvalidInput if expects_no_passphrase => CHANGED.into(),
+            _ => err
+                .message
+                .replace(HOW_TO_TURN_ON, "Turn it on and try again.")
+                .replace(HOW_TO_CHECK, "Choose Refresh to check."),
+        })
     }
 }
 
@@ -149,7 +158,7 @@ impl NetworkPage {
         let Some(prompt) = self.state.wifi_prompt.clone() else {
             return false;
         };
-        let secret = self.passphrase_input.update(cx, crowbar_ui::TextInput::take_text);
+        let secret = typed_secret(self.passphrase_input.update(cx, crowbar_ui::TextInput::take_text));
         self.clear_prompt(window, cx);
         self.mutate_network(Action::Connect(prompt, Some(secret)), cx);
         true
@@ -166,7 +175,7 @@ impl NetworkPage {
         cx.notify();
         let task = cx
             .background_executor()
-            .spawn(async move { action.run(backend.as_ref(), &adapter) });
+            .spawn(async move { action.run(backend.as_ref(), adapter) });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             if scan
@@ -189,8 +198,9 @@ impl NetworkPage {
                         }
                         log::info!("STUDIO event={}", meta.ok_event);
                     }
-                    Err(msg) => log::warn!("STUDIO event={} {msg}", meta.fail_event),
+                    Err(_) => log::warn!("STUDIO event={}", meta.fail_event),
                 }
+                this.pages.network.read_if_overtaken(cx);
                 cx.notify();
             });
         })

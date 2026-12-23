@@ -772,16 +772,17 @@ and a Wi-Fi adapter is available, Wi-Fi comes first. Each connection
 shows its interface and IP addresses. **MAC** identifies the Ethernet
 adapter’s hardware address.
 
-Choose **Scan** to look for nearby networks. If **Scanning…** stays
-on screen, choose **Refresh** to check the results.
+Choose **Scan** to look for nearby networks. They appear in the list as
+Wi-Fi finds them.
 
-**Current** marks the network in use. **Saved** marks networks the
+**Current** marks the network in use. **Connecting** marks one Wi-Fi is
+still joining. **Saved** marks networks the
 system remembers. **Available** marks the other networks in range.
 The list shows the security type and, when known, the signal strength.
 
 Click a network or Tab to it and press Enter or Space. Tab through
 its actions. Choose **Connect** to join a network, **Disconnect** to
-leave the current one or **Forget** to remove a saved network.
+leave the current one or stop joining one, or **Forget** to remove a saved network.
 Escape closes the actions and returns focus to the network.
 
 When the passphrase field opens, check the network name above it.
@@ -789,9 +790,24 @@ Use **Show** and **Hide** to check what you typed. Press Enter in the
 field or choose **Connect** to submit. **Cancel** or Escape clears the
 field. Submitting or cancelling returns focus to **Scan**.
 
-**Refresh** reads the current list again. A change in signal strength
-or list order keeps the same network open. If the network disappears
-or its security changes, choose the network again.
+Network follows changes to Wi-Fi made with `crowbar`, by the Agent or by
+another program. The page, `crowbar` and the Agent use the same
+[network actions](../../libs/crowbar-actions/README.md#network). Try
+`crowbar network get` to see the same networks. A change elsewhere keeps
+the open network, your place and what you typed. **Refresh** reads the
+current list again, with any new address or wired connection. A change in
+signal strength or list order keeps the same network open. If the network
+disappears or its security changes, choose the network again.
+
+While Wi-Fi joins a network, the page says **Connecting to** and its name.
+A join started elsewhere offers **Disconnect**, which stops it. One started
+on this page ends by itself within 45 seconds, and
+`crowbar network disconnect` stops it sooner.
+
+A passphrase field closes, and what you typed is wiped, when the network can
+no longer be joined with it. The status says why. The network may have gone
+out of range or changed its security. It may have been joined or saved
+elsewhere. Wi-Fi may be off, or its adapter may have changed.
 
 ![One Light showing example Ethernet and Wi-Fi addresses and a list of five Wi-Fi networks](docs/assets/network-overview.webp)
 
@@ -1092,10 +1108,12 @@ polling or restart. `src/fulcrum.rs`
 provides the `FulcrumControl` port for the Displays page, which calls the
 functions the [`displays` actions](../../libs/crowbar-actions/README.md#displays)
 share, `src/displays.rs` holds the page's layout
-arithmetic, `src/network.rs` reads Ethernet via `ip -j` and Wi-Fi via `iwd`
-D-Bus with the property helpers of `crowbar_actions::dbus_props`,
-passing passphrases only in memory through an `iwd` Agent callback and never
-logging them, `src/bluetooth.rs` calls the `crowbar_actions::bluetooth`
+arithmetic, `src/network.rs` calls `crowbar_actions::network` for every read and
+change, hands it a typed passphrase in a buffer that is wiped, and reads again
+when `crowbar_actions::dbus_props::watch` reports a change to iwd's objects.
+`src/latest.rs` dates each reading from before it was read, so an older one
+never replaces a newer one on the page.
+`src/bluetooth.rs` calls the `crowbar_actions::bluetooth`
 functions and reads again when an `ObjectWatcher` reports that BlueZ's objects
 changed, `src/sound.rs`
 calls `crowbar_actions::sound::get` and `set` and listens to `pw-mon` to

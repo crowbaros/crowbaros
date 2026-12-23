@@ -7,6 +7,7 @@ mod bluetooth;
 mod git;
 mod history;
 mod imports;
+mod network;
 mod placement;
 mod profiles;
 mod record;

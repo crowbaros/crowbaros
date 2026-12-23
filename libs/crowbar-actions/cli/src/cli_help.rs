@@ -328,6 +328,30 @@ pub(crate) fn action_help(id: ActionId) -> String {
             desc.description,
             act = desc.act
         ),
+        ActionId::NetworkGet => format!("Usage: crowbar network get [--json]\n\n{}\n", desc.description),
+        ActionId::NetworkSet => format!(
+            "Usage: crowbar network set --powered <true|false> [--json] [--input <json|->]\n\n{}\n",
+            desc.description
+        ),
+        ActionId::NetworkScan => format!(
+            "Usage: crowbar network scan [--adapter <name>] [--json] [--input <json|->]\n\n{}\n",
+            desc.description
+        ),
+        ActionId::NetworkConnect => format!(
+            "Usage: crowbar network connect [--security <open|psk|8021x>] [--adapter <name>] \\\n\
+             \x20                              [--passphrase-file <path>] [--json] [--] <ssid>\n\
+             \x20      crowbar network connect --input <json|-> [--json]\n\n\
+             Put -- before a name that starts with a dash.\n\n{}\n",
+            desc.description
+        ),
+        ActionId::NetworkDisconnect => format!(
+            "Usage: crowbar network disconnect [--security <security>] [--adapter <name>] [--json] [--] [<ssid>]\n       crowbar network disconnect --input <json|-> [--json]\n\n{}\n",
+            desc.description
+        ),
+        ActionId::NetworkForget => format!(
+            "Usage: crowbar network forget [--security <security>] [--adapter <name>] [--json] [--] <ssid>\n       crowbar network forget --input <json|-> [--json]\n\n{}\n",
+            desc.description
+        ),
         ActionId::DisplaysList => format!("Usage: crowbar displays list [--json]\n\n{}\n", desc.description),
         ActionId::DisplaysConfigure => format!(
             "Usage: crowbar displays configure <name> [--mode <width>x<height>[@<hz>]] \\\n\

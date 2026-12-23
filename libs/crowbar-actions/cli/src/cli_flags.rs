@@ -1,5 +1,6 @@
 mod bluetooth;
 mod displays;
+mod network;
 mod record;
 
 use super::MAX_INPUT_BYTES;
@@ -71,6 +72,7 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
         | ActionId::InputGet
         | ActionId::SoundGet
         | ActionId::BluetoothGet
+        | ActionId::NetworkGet
         | ActionId::DisplaysList
         | ActionId::PowerGet
         | ActionId::IdleArtGet
@@ -703,6 +705,10 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
         | ActionId::BluetoothConnect
         | ActionId::BluetoothDisconnect
         | ActionId::BluetoothRemove => bluetooth::device_flags(id, flags),
+        ActionId::NetworkSet => network::set_flags(flags),
+        ActionId::NetworkScan | ActionId::NetworkConnect | ActionId::NetworkDisconnect | ActionId::NetworkForget => {
+            network::flags(id, flags)
+        }
         ActionId::DisplaysConfigure => displays::configure_flags(flags),
         ActionId::DisplaysKeep | ActionId::DisplaysRevert => displays::trial_flags(id, flags),
         ActionId::PowerSet => {

@@ -1053,6 +1053,10 @@ comes first. Startup clears stale files. A Fork, Side or delegated thread
 gets no file from its parent. A program can save a credential when the
 person's task calls for it. Lever cannot erase a copy that program keeps.
 
+An action that needs such a value takes the file's path, never the value.
+`network connect` reads a Wi-Fi passphrase from its `passphrase_file` this
+way, so Lever's record of the call holds a path.
+
 Lever holds a wipeable copy of each masked value of six bytes or more
 while its file exists. If Stop, archive, Move or a Model change clears the files
 during a turn, matching continues until the turn and its subagents finish,
@@ -1144,10 +1148,12 @@ model above decides whether it runs. The caller supplies services that
 depend on the host through ports in the dispatch's context (`DispatchContext`, in
 [`dispatch/`](../libs/crowbar-actions/src/dispatch/mod.rs)): Fulcrum's
 settings bridge (`FulcrumBridge`), Fulcrum's actions on windows
-(`WindowsPort`), the vendor-app installer (`VendorAppsPort`) and the
-theme download and archive reader (`ThemePackagesPort`).
-`crowbar-vendor-apps` implements the last two above the actions library.
-The command supplies both. Theme Studio can install and review updates
+(`WindowsPort`), the vendor-app installer (`VendorAppsPort`), the
+theme download and archive reader (`ThemePackagesPort`) and the prompt for a
+Wi-Fi passphrase (`PassphrasePort`).
+`crowbar-vendor-apps` implements the installer and the theme reader above the
+actions library. The command supplies both, and asks for the passphrase at
+its terminal. Theme Studio can install and review updates
 from local folders through the actions library without linking an HTTP
 client or archive reader. For a public Omarchy theme, Studio and the
 command use the same [GitHub reader](appearance/architecture.md#local-color-imports)
@@ -2827,6 +2833,10 @@ record.
   in `crowbar_actions::sound` reads the device lists and checks a device's
   kind, ID and name before changing it for Studio Settings or `crowbar`.
   The launcher keeps the shell's controls for the default devices.
+  [Network](../libs/crowbar-actions/README.md#network) in
+  `crowbar_actions::network` reads the interfaces through `ip` and Wi-Fi
+  through iwd, and is the one place that joins a network for Studio Settings,
+  `crowbar` or the Agent.
   `crowbar_actions::pw_mon` holds the name and
   the arguments of PipeWire's monitor and tells which of its lines name a
   change. `crowbar_protocol::service_report` reads the service report, and

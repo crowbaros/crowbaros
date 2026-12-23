@@ -348,6 +348,9 @@ the guest has no audio devices, and that `crowbar sound set` refuses a
 device PipeWire does not have,
 that `crowbar bluetooth get` answers as the person that the guest has no
 adapter, and that `crowbar bluetooth set` is refused there as unavailable,
+that `crowbar network get` reads the interfaces as the person and iwd answers
+with a Wi-Fi adapter or with none, and that `crowbar network connect`
+refuses a network that is not there,
 that PipeWire and `pipewire-pulse` each run a thread at realtime priority with no RTKit,
 that restarting PipeWire's service leaves one new `pipewire-pulse` and one WirePlumber,
 that `org.bluez` answers on system D-Bus, that Viewer handles default video and audio MIME types and its media runtime links cleanly, that the compositor answers the unlock helper's

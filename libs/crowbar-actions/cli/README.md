@@ -31,6 +31,11 @@ volume, mute a device or make it the default.
 [Bluetooth commands](../README.md#bluetooth) turn the adapter on or off,
 scan for devices, and pair, connect, disconnect or remove one.
 
+[Network commands](../README.md#network) show the wired and Wi-Fi
+connections and join, leave or forget a network. `crowbar network connect`
+asks for a passphrase at the terminal (`src/terminal.rs`) and shows nothing
+of it. Never put a passphrase in an argument.
+
 [Display commands](../README.md#displays) list the connected displays and set
 a mode, place or scale. A new mode lasts 15 seconds unless you run the
 `crowbar displays keep` command it prints.

@@ -16,11 +16,13 @@ use crate::describe::ActionId;
 use crate::diagnostics::CoreCopy;
 use crate::idle_art::IdleArtState;
 use crate::input::Input;
+use crate::network::{LinkState, NetworkSnapshot, WifiState};
 use crate::power::{self, Power, PowerActResult};
 use crate::services::{self, Service, ServiceActResult, ServiceList};
 use crate::snapshots::{SnapshotChange, SnapshotInventory};
 use crate::software::{SoftwarePackage, SoftwareResult, SoftwareSearchResult};
 use crate::sound::SoundSnapshot;
+use crate::text::printable;
 use crate::theme::ValidationReport;
 use crate::vendor_apps::{
     VendorAppCheckResult, VendorAppCheckStatus, VendorAppDetails, VendorAppInstallResult, VendorAppList,
@@ -592,6 +594,13 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
         | ActionId::BluetoothDisconnect
         | ActionId::BluetoothRemove => serde_json::from_value::<BluetoothSnapshot>(output.clone())
             .map_or_else(|_| output.to_string(), |state| format_bluetooth(id, &state)),
+        ActionId::NetworkGet
+        | ActionId::NetworkSet
+        | ActionId::NetworkScan
+        | ActionId::NetworkConnect
+        | ActionId::NetworkDisconnect
+        | ActionId::NetworkForget => serde_json::from_value::<NetworkSnapshot>(output.clone())
+            .map_or_else(|_| output.to_string(), |state| format_network(&state)),
         ActionId::DisplaysList => serde_json::from_value::<DisplayList>(output.clone()).map_or_else(
             |_| serde_json::to_string_pretty(output).unwrap_or_default(),
             |list| format_displays(&list),
@@ -1021,24 +1030,6 @@ fn format_vendor_app_save(saved: &VendorAppSaveResult) -> String {
     lines.join("\n")
 }
 
-/// A cell as a terminal may show it: an app chooses its own title and app
-/// ID, so a control character in one (a newline, or an escape that would
-/// redraw the terminal) is written as an escape of Rust's instead.
-fn printable(text: &str) -> String {
-    text.chars()
-        .map(|c| {
-            // Also escape zero-width marks and bidi overrides that hide or reorder terminal text.
-            if c.is_control()
-                || matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
-            {
-                c.escape_default().to_string()
-            } else {
-                c.to_string()
-            }
-        })
-        .collect()
-}
-
 fn format_sound(state: &SoundSnapshot) -> String {
     let mut lines = Vec::new();
     for (label, devices) in [("Outputs", &state.outputs), ("Inputs", &state.inputs)] {
@@ -1097,6 +1088,62 @@ fn format_bluetooth(id: ActionId, state: &BluetoothSnapshot) -> String {
             printable(&device.address),
             printable(&device.name)
         ));
+    }
+    lines.join("\n")
+}
+
+fn format_network(state: &NetworkSnapshot) -> String {
+    let mut lines = Vec::new();
+    if state.ethernet.is_empty() {
+        lines.push("Ethernet: no adapter".to_owned());
+    }
+    for link in &state.ethernet {
+        let mut parts = vec![
+            match link.state {
+                LinkState::Up => "connected",
+                LinkState::Down => "disconnected",
+                LinkState::Unknown => "unknown",
+            }
+            .to_owned(),
+        ];
+        parts.extend(link.addresses.iter().map(|address| printable(address)));
+        parts.extend(link.mac.iter().map(|mac| format!("MAC {}", printable(mac))));
+        lines.push(format!("Ethernet {}: {}", printable(&link.name), parts.join(" · ")));
+    }
+    let station = match &state.wifi {
+        WifiState::Unavailable { reason } => {
+            lines.push(format!("Wi-Fi: unavailable · {}", printable(reason)));
+            return lines.join("\n");
+        }
+        WifiState::Available(station) => station,
+    };
+    let mut parts = vec![match (&station.connected_ssid, station.joining()) {
+        _ if !station.powered => "off".to_owned(),
+        (Some(ssid), _) => format!("connected to {}", printable(ssid)),
+        (None, Some(network)) => format!("joining {}", printable(&network.ssid)),
+        (None, None) => "not connected".to_owned(),
+    }];
+    parts.extend(station.addresses.iter().map(|address| printable(address)));
+    if station.scanning {
+        parts.push("scanning".to_owned());
+    }
+    lines.push(format!("Wi-Fi {}: {}", printable(&station.adapter), parts.join(" · ")));
+    if station.powered && station.networks.is_empty() {
+        lines.push("  No networks in range.".to_owned());
+    }
+    for network in &station.networks {
+        let mut parts = vec![printable(network.security.as_str())];
+        parts.extend(network.signal_dbm.map(|dbm| format!("{dbm} dBm")));
+        if network.connected {
+            parts.push("connected".to_owned());
+        }
+        if network.joining {
+            parts.push("joining".to_owned());
+        }
+        if network.known {
+            parts.push("saved".to_owned());
+        }
+        lines.push(format!("  {}  {}", printable(&network.ssid), parts.join(" · ")));
     }
     lines.join("\n")
 }

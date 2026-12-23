@@ -13,6 +13,7 @@ mod export;
 mod history;
 mod icons;
 mod narrow;
+mod network;
 mod profiles;
 mod record;
 mod settings;
@@ -172,11 +173,17 @@ pub enum ActionId {
     BluetoothConnect,
     BluetoothDisconnect,
     BluetoothRemove,
+    NetworkGet,
+    NetworkSet,
+    NetworkScan,
+    NetworkConnect,
+    NetworkDisconnect,
+    NetworkForget,
 }
 
 impl ActionId {
     /// Number of actions in [`ActionId`]; kept equal to the highest [`Self::index`] + 1.
-    pub const COUNT: usize = 123;
+    pub const COUNT: usize = 129;
 
     /// Every action offered by this crate, in canonical display order.
     pub const ALL: &'static [Self] = &[
@@ -303,6 +310,12 @@ impl ActionId {
         Self::BluetoothConnect,
         Self::BluetoothDisconnect,
         Self::BluetoothRemove,
+        Self::NetworkGet,
+        Self::NetworkSet,
+        Self::NetworkScan,
+        Self::NetworkConnect,
+        Self::NetworkDisconnect,
+        Self::NetworkForget,
     ];
 
     /// Exhaustive 0-based index for compile-time coverage checks against [`Self::ALL`].
@@ -431,6 +444,12 @@ impl ActionId {
             Self::BluetoothConnect => 120,
             Self::BluetoothDisconnect => 121,
             Self::BluetoothRemove => 122,
+            Self::NetworkGet => 123,
+            Self::NetworkSet => 124,
+            Self::NetworkScan => 125,
+            Self::NetworkConnect => 126,
+            Self::NetworkDisconnect => 127,
+            Self::NetworkForget => 128,
         }
     }
 
@@ -476,6 +495,12 @@ impl ActionId {
             | Self::BluetoothConnect
             | Self::BluetoothDisconnect
             | Self::BluetoothRemove => "bluetooth",
+            Self::NetworkGet
+            | Self::NetworkSet
+            | Self::NetworkScan
+            | Self::NetworkConnect
+            | Self::NetworkDisconnect
+            | Self::NetworkForget => "network",
             Self::DisplaysList | Self::DisplaysConfigure | Self::DisplaysKeep | Self::DisplaysRevert => "displays",
             Self::RecordStart
             | Self::RecordStop
@@ -614,19 +639,25 @@ impl ActionId {
             Self::RecordResume => "resume",
             Self::RecordDiscard => "discard",
             Self::TransferSet | Self::TimeZoneSet | Self::ZoneSuggestionsSet => "set",
-            Self::TimeZoneGet | Self::ZoneSuggestionsGet | Self::SoundGet | Self::BluetoothGet => "get",
+            Self::TimeZoneGet | Self::ZoneSuggestionsGet | Self::SoundGet | Self::BluetoothGet | Self::NetworkGet => {
+                "get"
+            }
             Self::TimeZoneList => "list",
             Self::TransferDevices => "devices",
             Self::TransferSend => "send",
             Self::IdleArtGet | Self::TimeFormatGet | Self::DefaultAppsGet => "get",
-            Self::IdleArtSet | Self::TimeFormatSet | Self::DefaultAppsSet | Self::SoundSet | Self::BluetoothSet => {
-                "set"
-            }
+            Self::IdleArtSet
+            | Self::TimeFormatSet
+            | Self::DefaultAppsSet
+            | Self::SoundSet
+            | Self::BluetoothSet
+            | Self::NetworkSet => "set",
             Self::IdleArtDisable => "disable",
-            Self::BluetoothScan => "scan",
+            Self::BluetoothScan | Self::NetworkScan => "scan",
             Self::BluetoothPair => "pair",
-            Self::BluetoothConnect => "connect",
-            Self::BluetoothDisconnect => "disconnect",
+            Self::BluetoothConnect | Self::NetworkConnect => "connect",
+            Self::BluetoothDisconnect | Self::NetworkDisconnect => "disconnect",
+            Self::NetworkForget => "forget",
             Self::DisplaysConfigure => "configure",
             Self::DisplaysKeep => "keep",
             Self::DisplaysRevert => "revert",
@@ -718,6 +749,12 @@ pub fn descriptor_for(id: ActionId) -> ActionDescriptor {
         | ActionId::BluetoothConnect
         | ActionId::BluetoothDisconnect
         | ActionId::BluetoothRemove => bluetooth::describe(id),
+        ActionId::NetworkGet
+        | ActionId::NetworkSet
+        | ActionId::NetworkScan
+        | ActionId::NetworkConnect
+        | ActionId::NetworkDisconnect
+        | ActionId::NetworkForget => network::describe(id),
         ActionId::DisplaysList => displays::describe(id, displays::Action::List),
         ActionId::DisplaysConfigure => displays::describe(id, displays::Action::Configure),
         ActionId::DisplaysKeep => displays::describe(id, displays::Action::Keep),

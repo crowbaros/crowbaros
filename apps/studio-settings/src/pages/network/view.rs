@@ -1,6 +1,7 @@
 use crate::layout::Layout;
-use crate::network::{EthernetInterface, LinkState, WifiStation};
+use crate::network::link_label;
 use crate::theme::Palette;
+use crowbar_actions::network::{EthernetInterface, LinkState, WifiStation};
 use crowbar_ui::{TEXT_BODY, TEXT_SECTION, TEXT_SUPPORTING, card};
 use gpui::{Div, Role, Window, div, prelude::*, px, rgb};
 
@@ -64,7 +65,7 @@ pub(super) fn ethernet(links: &[EthernetInterface], p: Palette, window: &Window)
     let mut ordered = links.iter().collect::<Vec<_>>();
     ordered.sort_by_key(|link| link.state != LinkState::Up);
     section.children(ordered.into_iter().map(|link| {
-        let title = format!("Ethernet {}", link.state.label().to_lowercase());
+        let title = format!("Ethernet {}", link_label(link.state).to_lowercase());
         let connected = link.state == LinkState::Up;
         let mut details = vec![link.name.as_str()];
         details.extend(link.addresses.iter().map(String::as_str));
@@ -100,17 +101,19 @@ pub(super) fn ethernet(links: &[EthernetInterface], p: Palette, window: &Window)
 pub(super) fn wireless(station: &WifiStation, p: Palette) -> impl IntoElement {
     let ssid = station.connected_ssid.as_deref().filter(|_| station.powered);
     let state = if !station.powered {
-        "Wi-Fi off"
+        "Wi-Fi off".into()
     } else if ssid.is_some() {
-        "Wi-Fi connected"
+        "Wi-Fi connected".into()
+    } else if let Some(net) = station.joining() {
+        format!("Connecting to {}…", net.ssid)
     } else if station.scanning {
-        "Scanning for Wi-Fi…"
+        "Scanning for Wi-Fi…".into()
     } else {
-        "Wi-Fi disconnected"
+        "Wi-Fi disconnected".into()
     };
     let summary = ssid.map_or_else(
-        || station.device_name.clone(),
-        |name| format!("{name} · {}", station.device_name),
+        || station.adapter.clone(),
+        |name| format!("{name} · {}", station.adapter),
     );
     let mut details = vec![summary.as_str()];
     if ssid.is_some() {
@@ -122,12 +125,12 @@ pub(super) fn wireless(station: &WifiStation, p: Palette) -> impl IntoElement {
     div()
         .id("wifi-station")
         .role(Role::Group)
-        .aria_label(state)
+        .aria_label(state.clone())
         .aria_description(details.join(" · "))
         .flex()
         .flex_col()
         .min_w_0()
-        .child(heading(state.into(), p))
+        .child(heading(state, p))
         .child(div().text_size(p.interface.px(TEXT_BODY)).child(summary))
         .when(ssid.is_some(), |d| d.child(addresses(&station.addresses, true, p)))
 }

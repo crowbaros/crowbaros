@@ -100,6 +100,10 @@ conventions:
      turns the adapter on or off. `bluetooth scan` looks for devices.
      `bluetooth pair`, `bluetooth connect`, `bluetooth disconnect` and
      `bluetooth remove` act on one device.
+   - [Network actions](#network) run as the person and need no root.
+     `network get` reads the wired interfaces and Wi-Fi. `network set`
+     turns the radio on or off. `network scan`, `network connect`,
+     `network disconnect` and `network forget` act on Wi-Fi networks.
    - [Display actions](#displays) go to Fulcrum and need no root.
      `displays list` reads each connected display. `displays configure`
      sets one display's mode, place or scale. `displays keep` and
@@ -282,6 +286,8 @@ conventions:
      `apps_list`, `apps_start`, `git_clone`, `sound_get`, `sound_set`,
      `bluetooth_get`, `bluetooth_set`, `bluetooth_scan`, `bluetooth_pair`,
      `bluetooth_connect`, `bluetooth_disconnect`, `bluetooth_remove`,
+     `network_get`, `network_set`, `network_scan`, `network_connect`,
+     `network_disconnect`, `network_forget`,
      `displays_list`, `displays_configure`, `displays_keep`, `displays_revert`,
      `record_start`, `record_stop`, `record_status`,
      `record_pause`, `record_resume`, `record_discard`,
@@ -759,6 +765,99 @@ kept, and `pair` can then succeed with `connected` false.
 calls the same [functions](src/bluetooth.rs). It holds a
 `bluetooth::Discovery` for as long as it scans. The launcher keeps the
 shell's own switch in Quick Settings.
+
+## Network
+
+`crowbar network get` shows the wired interfaces, the Wi-Fi network in use
+and the networks in range.
+
+```sh
+crowbar network get
+crowbar network scan
+crowbar network connect 'Corner Cafe'
+crowbar network connect --security psk -- '-odd name-'
+crowbar network disconnect
+crowbar network forget 'Corner Cafe'
+crowbar network set --powered false
+```
+
+Every action returns `ethernet` and `wifi`. On a machine with no Wi-Fi
+adapter, or with iwd stopped, `network get` still succeeds. `wifi` then has
+the `status` `unavailable` and a `reason`. Otherwise it has the `adapter`,
+whether the radio is `powered`, whether a scan is under way, the network in
+use and its addresses. Each entry of `networks` gives the `ssid`,
+`security`, `signal_dbm`, and whether it is `connected`, `joining` or
+`known`, which means saved. A network iwd is still joining is `joining` and
+not yet `connected`.
+
+A network is named by its SSID and its security, as in iwd. Give
+`--security` when two networks share a name. Put `--` before a name that
+starts with a dash. Give `--adapter` with the name `network get` showed to
+be refused if another adapter is in use by now. Hidden networks are not
+supported.
+
+`network scan` returns as the scan begins. While `scanning` is true, read
+`network get` again after a few seconds. `network set --powered false` turns
+off every adapter that can join networks. `network disconnect` leaves the
+network in use, or stops iwd joining one. After it, even with none to leave,
+iwd joins no network by itself until you join one or turn the radio off and
+on.
+`network forget` also takes a saved network that is out of range.
+
+### The passphrase
+
+A saved network or an open one needs no passphrase. Another `psk` network
+does. It never goes in an argument, the JSON input, the answer or an error.
+There are three ways to give it.
+
+- At a terminal, `crowbar` asks for it once it has found the network. What
+  you type is not shown. Ctrl+C cancels. A thread's own command is never
+  asked there. The network is checked again once you have typed it.
+- `--passphrase-file` or `passphrase_file` names a private file with the
+  passphrase on its one line. The Agent calls Lever's
+  [`request_secret`](../../docs/architecture.md#external-credentials), which
+  asks the person in the drawer, and gives the path it returns.
+- The [Network page](../../apps/studio-settings/README.md#network) passes
+  what the person typed in its masked field, in process.
+
+The file must be a regular file of the caller's that no one else can read,
+at an absolute path, and not a link. A passphrase is 8 to 63 printable ASCII
+characters. Only a `psk` network takes one. A passphrase for a saved network
+is refused, since iwd normally joins it with its saved passphrase. Forget the
+network first to use a new one. A network with 802.1X needs a provisioning
+file for iwd.
+
+[`src/network/bus.rs`](src/network/bus.rs) answers iwd from an agent on the
+connection that joins. The agent answers once, for that network alone, and
+is withdrawn when the call ends. The buffers that hold the passphrase here
+are zeroed. The bus library's copy of that one answer is not, nor is iwd's
+own.
+
+### What can go wrong
+
+Each change checks a fresh read of iwd first and succeeds only once iwd
+reports it. Every change but joining has three seconds to show.
+
+Joining has 45 seconds, after which iwd is asked to stop. As after
+`network disconnect`, iwd then joins no network by itself, not even the one
+you were on before. Join that one again, or turn the radio off and on. If iwd
+could not be asked, the error says that it may still be joining.
+
+`network connect` to a network iwd is joining already waits up to 45 seconds
+for that join and does not start another. It asks for no passphrase and
+refuses one. `network disconnect` stops the join.
+
+iwd has 10 seconds to answer any other call. The wired interfaces come from
+`ip`, which has three seconds. After that, or if `ip` fails, `ethernet` is
+empty.
+
+| Result | When |
+| --- | --- |
+| `conflict` | The network is out of range, neither in use nor being joined, not saved, or shares its name with another. A passphrase was given for a saved network or one being joined. The adapter changed. |
+| `invalid-input` | A passphrase is needed and none was given, the one given does not fit the rule, or the network is not `psk` and takes none. |
+| `unavailable` | There is no adapter, iwd is not running or is busy, or the radio is off. |
+| `permission-denied` | The account is not in the `netdev` group, or the person canceled the prompt. |
+| `io-error` | iwd could not join. It does not say why, so check the signal, and the passphrase if you gave one. The passphrase of a saved network may be out of date. Forget the network and join it again with the new one. Or iwd did not report a change in time. |
 
 ## Displays
 

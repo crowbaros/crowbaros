@@ -2,7 +2,7 @@
 //! Tells a program that a system service's objects changed.
 
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
-use std::thread;
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use zbus::blocking::{Connection, MessageIterator, connection::Builder, fdo::DBusProxy};
 use zbus::message::Type;
@@ -27,11 +27,22 @@ impl ObjectWatcher {
     /// false. A change made after this returns is never missed, so start it
     /// before the first read.
     pub fn spawn(service: &str, changed: impl FnMut() -> bool + Send + 'static) -> zbus::Result<Self> {
-        let connection = Builder::system()?.method_timeout(CALL_LIMIT).build()?;
+        Self::through(Builder::system, service, changed).map(|(watcher, _)| watcher)
+    }
+
+    /// Watches over the connection `connector` opens, and gives the threads
+    /// that read and settle the changes too.
+    fn through(
+        connector: impl FnOnce() -> zbus::Result<Builder<'static>>,
+        service: &str,
+        changed: impl FnMut() -> bool + Send + 'static,
+    ) -> zbus::Result<(Self, [JoinHandle<()>; 2])> {
+        let connection = connector()?.method_timeout(CALL_LIMIT).build()?;
         let messages = MessageIterator::from(&connection);
+        let settled = connection.clone();
         let watcher = Self { connection };
         let (ping, pings) = mpsc::channel();
-        thread::Builder::new()
+        let reader = thread::Builder::new()
             .name("crowbar-object-watch".into())
             .spawn(move || {
                 for message in messages {
@@ -41,14 +52,17 @@ impl ObjectWatcher {
                     }
                 }
             })?;
-        thread::Builder::new()
+        let settler = thread::Builder::new()
             .name("crowbar-object-settle".into())
-            .spawn(move || coalesce(&pings, SETTLE, MAX_WAIT, changed))?;
+            .spawn(move || {
+                coalesce(&pings, SETTLE, MAX_WAIT, changed);
+                let _ = settled.close();
+            })?;
         let bus = DBusProxy::new(&watcher.connection)?;
         for rule in rules(service)? {
             bus.add_match_rule(rule)?;
         }
-        Ok(watcher)
+        Ok((watcher, [reader, settler]))
     }
 }
 
@@ -114,6 +128,105 @@ fn coalesce(pings: &Receiver<()>, settle: Duration, max_wait: Duration, mut chan
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::net::UnixListener;
+    use std::path::PathBuf;
+
+    const SERVICE: &str = "org.example.Service";
+    const LIMIT: Duration = Duration::from_secs(20);
+
+    /// A stand-in bus on a private socket. It sends `burst` changes before it
+    /// answers each rule, and one more for each word on `more`.
+    fn bus(path: PathBuf, burst: usize) -> mpsc::Sender<()> {
+        let listener = UnixListener::bind(path).unwrap();
+        let (more, asked) = mpsc::channel();
+        thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let calls = Builder::async_io_unix_stream(stream)
+                .server("0123456789abcdef0123456789abcdef")
+                .unwrap()
+                .p2p()
+                .build_message_iterator()
+                .unwrap();
+            let connection = Connection::from(&calls);
+            let change = |connection: &Connection| {
+                connection.emit_signal(None::<&str>, "/", PROPERTIES, "PropertiesChanged", &())
+            };
+            let telling = connection.clone();
+            thread::spawn(move || {
+                while asked.recv().is_ok() {
+                    let _ = change(&telling);
+                }
+            });
+            for call in calls {
+                let Ok(call) = call else { break };
+                let header = call.header();
+                match header.member().map_or("", |member| member.as_str()) {
+                    "Hello" => connection.reply(&header, &":1.7").unwrap(),
+                    "AddMatch" => {
+                        for _ in 0..burst {
+                            change(&connection).unwrap();
+                        }
+                        connection.reply(&header, &()).unwrap();
+                    }
+                    _ => {}
+                }
+            }
+        });
+        more
+    }
+
+    fn follow(
+        path: &std::path::Path,
+        changed: impl FnMut() -> bool + Send + 'static,
+    ) -> (ObjectWatcher, [JoinHandle<()>; 2]) {
+        let address = format!("unix:path={}", path.display());
+        ObjectWatcher::through(|| Builder::address(address.as_str()), SERVICE, changed).unwrap()
+    }
+
+    fn end(threads: &[JoinHandle<()>; 2]) -> bool {
+        let until = Instant::now() + LIMIT;
+        while Instant::now() < until {
+            if threads.iter().all(JoinHandle::is_finished) {
+                return true;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        false
+    }
+
+    #[test]
+    fn a_change_sent_while_the_rules_are_added_is_neither_lost_nor_in_the_way() {
+        let dir = tempfile::tempdir().unwrap();
+        for burst in [1, 500] {
+            let path = dir.path().join(format!("bus-{burst}"));
+            let _more = bus(path.clone(), burst);
+            let (tell, told) = mpsc::channel();
+            let (_watcher, _) = follow(&path, move || tell.send(()).is_ok());
+            assert_eq!(told.recv_timeout(LIMIT), Ok(()), "{burst}");
+        }
+    }
+
+    #[test]
+    fn dropping_the_watcher_ends_both_threads() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bus");
+        let _more = bus(path.clone(), 0);
+        let (watcher, threads) = follow(&path, || true);
+        assert!(!threads.iter().any(JoinHandle::is_finished));
+        drop(watcher);
+        assert!(end(&threads));
+    }
+
+    #[test]
+    fn a_no_ends_both_threads_with_the_watcher_still_held() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bus");
+        let more = bus(path.clone(), 0);
+        let (_watcher, threads) = follow(&path, || false);
+        assert!(!threads.iter().any(JoinHandle::is_finished));
+        more.send(()).unwrap();
+        assert!(end(&threads));
+    }
 
     #[test]
     fn the_rules_ask_for_the_services_objects_and_its_coming_and_going() {

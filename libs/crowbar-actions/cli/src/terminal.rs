@@ -19,8 +19,13 @@
 //! every wait watches, so a signal that comes just before a wait still ends
 //! it. It reads one byte at a time, watching the root helper's socket as it
 //! does, so the helper giving up ends the prompt too.
+//!
+//! The passphrase of a Wi-Fi network is asked for the same way, with no root
+//! helper to watch.
 
-use crowbar_actions::root_helper::{PasswordAnswer, PasswordPrompt, PasswordSource, Waited};
+use crowbar_actions::network::{PassphraseAnswer, PassphrasePort};
+use crowbar_actions::root_helper::{PasswordAnswer, PasswordPrompt, PasswordSource, Waited, thread_id_from_env};
+use crowbar_actions::text::printable;
 use crowbar_ipc::root_helper::MAX_PASSWORD_BYTES;
 use crowbar_ipc::secret::{Secret, wipe};
 use rustix::event::{PollFd, PollFlags, poll};
@@ -69,6 +74,21 @@ impl PasswordPrompt for TerminalPrompt {
 
     fn done(&mut self) {
         self.terminal = None;
+    }
+}
+
+/// Asks for a Wi-Fi network's passphrase at the controlling terminal. A
+/// thread's own act is never asked there, since no person may be watching it.
+pub(crate) struct TerminalPassphrase;
+
+impl PassphrasePort for TerminalPassphrase {
+    fn ask(&self, ssid: &str) -> PassphraseAnswer {
+        if thread_id_from_env().is_some() {
+            return PassphraseAnswer::NoTerminal;
+        }
+        PasswordTerminal::open().map_or(PassphraseAnswer::NoTerminal, |mut terminal| {
+            terminal.ask_passphrase(ssid)
+        })
     }
 }
 
@@ -314,12 +334,24 @@ impl PasswordTerminal {
     /// the act and the prompt, and reads the password, until Enter, a
     /// cancel, a word from `helper`, or a caught signal.
     fn ask(&mut self, act: &str, account: &str, wrong: bool, helper: BorrowedFd<'_>) -> PasswordAnswer {
+        self.prompt(&prompt_text(act, account, wrong), Some(helper))
+    }
+
+    /// Asks for the passphrase of the network named `ssid`, until Enter, a
+    /// cancel, or a caught signal.
+    fn ask_passphrase(&mut self, ssid: &str) -> PassphraseAnswer {
+        match self.prompt(&format!("Passphrase for {}: ", printable(ssid)), None) {
+            PasswordAnswer::Password(passphrase) => PassphraseAnswer::Passphrase(passphrase),
+            PasswordAnswer::Interrupted => PassphraseAnswer::Interrupted,
+            PasswordAnswer::NoTerminal => PassphraseAnswer::NoTerminal,
+            PasswordAnswer::Cancelled | PasswordAnswer::HelperSpoke => PassphraseAnswer::Cancelled,
+        }
+    }
+
+    fn prompt(&mut self, text: &str, helper: Option<BorrowedFd<'_>>) -> PasswordAnswer {
         // Discard typeahead typed before the prompt or while checking the previous attempt.
         let _ = termios::tcflush(&self.tty, QueueSelector::IFlush);
-        if (&self.tty)
-            .write_all(prompt_text(act, account, wrong).as_bytes())
-            .is_err()
-        {
+        if (&self.tty).write_all(text.as_bytes()).is_err() {
             return PasswordAnswer::NoTerminal;
         }
         let answer = self.read(helper);
@@ -327,27 +359,27 @@ impl PasswordTerminal {
         answer
     }
 
-    fn read(&mut self, helper: BorrowedFd<'_>) -> PasswordAnswer {
+    fn read(&mut self, helper: Option<BorrowedFd<'_>>) -> PasswordAnswer {
         let mut editor = LineEditor::new();
         let mut byte = [0u8; 1];
         let answer = loop {
             if caught_signal().is_some() {
                 break PasswordAnswer::Interrupted;
             }
-            let mut fds = [
+            let mut fds = vec![
                 PollFd::new(&self.tty, PollFlags::IN),
-                PollFd::from_borrowed_fd(helper, PollFlags::IN),
                 PollFd::new(&self.signals.wake_read, PollFlags::IN),
             ];
+            fds.extend(helper.map(|helper| PollFd::from_borrowed_fd(helper, PollFlags::IN)));
             match poll(&mut fds, None) {
                 Ok(_) => {}
                 Err(Errno::INTR) => continue,
                 Err(_) => break PasswordAnswer::Cancelled,
             }
-            if !fds[2].revents().is_empty() {
+            if !fds[1].revents().is_empty() {
                 break PasswordAnswer::Interrupted;
             }
-            if !fds[1].revents().is_empty() {
+            if fds.get(2).is_some_and(|helper| !helper.revents().is_empty()) {
                 break PasswordAnswer::HelperSpoke;
             }
             let tty = fds[0].revents();
@@ -637,6 +669,43 @@ mod tests {
         assert!(matches!(answer, PasswordAnswer::HelperSpoke), "{answer:?}");
         drop(terminal);
         assert_eq!(modes(&tty), before);
+    }
+
+    #[test]
+    fn a_networks_passphrase_is_typed_unseen_and_ctrl_c_or_a_signal_ends_the_prompt() {
+        let _one = lock_signal_handlers();
+        let ask = |keys: &'static [u8]| {
+            let (master, tty) = pty();
+            let before = modes(&tty);
+            let mut terminal = PasswordTerminal::on(tty.try_clone().unwrap()).unwrap();
+            let typist = {
+                let master = master.try_clone().unwrap();
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(200));
+                    if keys.is_empty() {
+                        note_signal(libc::SIGTERM);
+                    } else {
+                        (&master).write_all(keys).unwrap();
+                    }
+                })
+            };
+            let answer = terminal.ask_passphrase("Home\u{1b}[2J");
+            typist.join().unwrap();
+            drop(terminal);
+            assert_eq!(modes(&tty), before, "the terminal is back as it was");
+            (answer, shown(&master))
+        };
+        let (answer, screen) = ask(b"test-only-pw\r");
+        let PassphraseAnswer::Passphrase(typed) = answer else {
+            panic!("expected a passphrase, got {answer:?}");
+        };
+        assert_eq!(typed.as_bytes(), b"test-only-pw");
+        assert!(screen.contains("Passphrase for Home\\u{1b}[2J: "), "{screen:?}");
+        assert!(!screen.contains("test-only-pw"), "nothing typed is echoed: {screen:?}");
+        assert!(matches!(ask(b"half\x03").0, PassphraseAnswer::Cancelled));
+        assert!(matches!(ask(b"").0, PassphraseAnswer::Interrupted));
+        assert_eq!(caught_signal(), Some(libc::SIGTERM));
+        CAUGHT.store(0, Ordering::SeqCst);
     }
 
     #[test]

@@ -570,6 +570,50 @@ const COVERED_SURFACES: &[ParityRule] = &[
         only_options: &[],
     },
     ParityRule {
+        surface: "Studio Settings — Network",
+        actions: &[
+            "NetworkGet",
+            "NetworkSet",
+            "NetworkScan",
+            "NetworkConnect",
+            "NetworkDisconnect",
+            "NetworkForget",
+        ],
+        required_calls: &[(
+            "apps/studio-settings/src/network.rs",
+            &[
+                "crowbar_actions::network::get",
+                "crowbar_actions::network::scan",
+                "crowbar_actions::network::connect",
+                "crowbar_actions::network::disconnect",
+                "crowbar_actions::network::forget",
+                "crowbar_actions::dbus_props::watch::ObjectWatcher::spawn",
+            ],
+        )],
+        forbidden_writes: &[
+            (
+                Scan::Only(&["apps/studio-settings/src"]),
+                &[
+                    "net.connman.iwd",
+                    "STATION_INTERFACE",
+                    "KNOWN_NETWORK_INTERFACE",
+                    "GetOrderedNetworks",
+                    "\"ip\"",
+                ],
+            ),
+            (
+                Scan::Only(&[
+                    "apps/studio-settings/src/network.rs",
+                    "apps/studio-settings/src/pages/network.rs",
+                    "apps/studio-settings/src/pages/network",
+                ]),
+                &["zbus", "fetch_managed_objects", "Command::new"],
+            ),
+        ],
+        forbidden_files: &[],
+        only_options: &[],
+    },
+    ParityRule {
         surface: "Studio Settings — Displays",
         actions: &["DisplaysList", "DisplaysConfigure", "DisplaysKeep", "DisplaysRevert"],
         required_calls: &[(
@@ -2935,6 +2979,39 @@ pub fn real_code(given: &str) -> &str {
             r#"fn run() { call("org.bluez.Adapter1"); }"#,
         ] {
             fake.write("apps/studio-settings/src/pages/bluetooth/action.rs", bypass);
+            assert_eq!(fake.check(rule).len(), 1, "{bypass}");
+        }
+    }
+
+    #[test]
+    fn network_delegates_to_the_actions_and_makes_no_bus_call_of_its_own() {
+        let rule = rule_for("NetworkConnect");
+        assert_eq!(rule.actions.len(), 6);
+        let mut fake = FakeRepo::new();
+        let file = "apps/studio-settings/src/network.rs";
+        let calls = ["get", "scan", "connect", "disconnect", "forget"].map(|act| format!("network::{act}(args);"));
+        let source = format!(
+            "use crowbar_actions::{{dbus_props::watch::ObjectWatcher, iwd, network}};\n\
+             fn page() {{ {} ObjectWatcher::spawn(iwd::BUS_NAME, changed); }}\n",
+            calls.join(" ")
+        );
+        fake.write(file, &source);
+        assert_eq!(fake.check(rule), Vec::<String>::new());
+        for call in calls.iter().map(String::as_str).chain(["ObjectWatcher::spawn"]) {
+            fake.write(file, &source.replace(call, "local();"));
+            let violations = fake.check(rule);
+            assert_eq!(violations.len(), 1, "{call}: {violations:?}");
+        }
+        fake.write(file, &source);
+        for bypass in [
+            r#"fn run() { Proxy::new(bus, "net.connman.iwd", path, name); }"#,
+            "fn run() { call(iwd::STATION_INTERFACE); }",
+            "fn run() { call(iwd::KNOWN_NETWORK_INTERFACE); }",
+            "fn run() { zbus::blocking::Connection::system(); }",
+            "fn run() { fetch_managed_objects(bus, iwd::BUS_NAME); }",
+            r#"const PROGRAM: &str = "ip";"#,
+        ] {
+            fake.write("apps/studio-settings/src/pages/network/action.rs", bypass);
             assert_eq!(fake.check(rule).len(), 1, "{bypass}");
         }
     }

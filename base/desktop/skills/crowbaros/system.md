@@ -44,6 +44,10 @@ at most 24 hours and other programs on this account can read it. Save a
 credential in a keyring, installer or private configuration only when the
 person's task calls for that. Check the result without displaying the value.
 
+To join Wi-Fi, read `network_get`. If the network is `psk` and not `known`,
+call `request_secret` and give the returned `file` to `network_connect` as
+`passphrase_file`. A saved or open network needs none.
+
 ## Windows you leave open
 
 Close a window you opened once you have no more use for it. About 30

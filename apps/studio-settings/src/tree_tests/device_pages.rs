@@ -765,7 +765,7 @@ fn losing_wifi_during_refresh_dismisses_the_focused_prompt(cx: &mut TestAppConte
 
 #[gpui::test]
 fn clicking_a_network_at_the_end_reveals_its_form_once(cx: &mut TestAppContext) {
-    use crate::network::WifiState;
+    use crowbar_actions::network::{WifiNetwork, WifiState};
     let dir = tempfile::tempdir().unwrap();
     let (paths, backends) = fake_backends(&dir);
     cx.update(crate::bind_settings_keys);
@@ -780,8 +780,7 @@ fn clicking_a_network_at_the_end_reveals_its_form_once(cx: &mut TestAppContext) 
         };
         let network = station.networks.last().unwrap().clone();
         station.networks = (1..=20)
-            .map(|index| crate::network::WifiNetwork {
-                path: format!("/example/{index}"),
+            .map(|index| WifiNetwork {
                 ssid: format!("Example {index}"),
                 ..network.clone()
             })
