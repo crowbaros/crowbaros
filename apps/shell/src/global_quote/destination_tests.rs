@@ -583,7 +583,7 @@ fn a_thread_hint_only_selects_an_available_destination_and_never_stages(cx: &mut
     model.update(cx,|m,_|{
         m.agent.handle_event(parse_agent_event(&json!({"event":"threads","threads":[
             {"thread":"b","title":"Outline","project":"notes","cwd":"/work/Notes"},
-            {"thread":"aside","title":"Word choices","cwd":"/work","side":{"thread":"b","turn":2,"independent":false,"context":"handoff"}},
+            {"thread":"aside","title":"Word choices","cwd":"/work","side":{"thread":"b","turn":2,"independent":false,"context":"handoff","read_only":true}},
             {"thread":"old","title":"Archived","archived":true}
         ]})).unwrap());
     });
@@ -891,7 +891,7 @@ fn enter_offers_destinations_that_take_images_while_stage_stays_disabled(cx: &mu
     model.update(cx, |m, _| {
         m.agent.handle_event(parse_agent_event(&json!({"event":"threads","threads":[
             {"thread":"b","title":"Outline","project":"notes","cwd":"/work/Notes"},
-            {"thread":"aside","title":"Word choices","cwd":"/work","side":{"thread":"b","turn":2,"independent":false,"context":"handoff"}}
+            {"thread":"aside","title":"Word choices","cwd":"/work","side":{"thread":"b","turn":2,"independent":false,"context":"handoff","read_only":true}}
         ]})).unwrap());
     });
     let aside = model.read_with(cx, |m, _| {
@@ -1066,7 +1066,7 @@ fn aside_quote(cx: &mut TestAppContext) -> (Entity<Model>, VisualTestContext) {
     model.update(cx, |m, _| {
         m.agent.handle_event(parse_agent_event(&json!({"event":"threads","threads":[
             {"thread":"b","title":"Outline","project":"notes","cwd":"/work/Notes"},
-            {"thread":"aside","title":"Word choices","cwd":"/work","side":{"thread":"b","turn":2,"independent":false,"context":"handoff"}}
+            {"thread":"aside","title":"Word choices","cwd":"/work","side":{"thread":"b","turn":2,"independent":false,"context":"handoff","read_only":true}}
         ]})).unwrap());
     });
     let aside = model.read_with(cx, |m, _| {

@@ -77,14 +77,28 @@ fn choices_label(choices: &[Choice], open: bool, in_side: bool) -> String {
     }
 }
 
-fn line(text: impl Into<SharedString>, p: Palette) -> Div {
+fn shared_folder(cwd: Option<&str>, home: Option<&str>) -> String {
+    match cwd.filter(|cwd| !cwd.is_empty()) {
+        Some(cwd) => format!(
+            "Works in {}, the same folder as its parent.",
+            display_folder_path(cwd, home)
+        ),
+        None => "Works in the same folder as its parent.".into(),
+    }
+}
+
+fn line(id: &'static str, text: impl Into<SharedString>, p: Palette) -> Stateful<Div> {
+    let text = text.into();
     div()
+        .id(id)
+        .role(Role::Label)
+        .aria_label(text.clone())
         .w_full()
         .min_w_0()
         .text_size(p.interface.px(style::SMALL))
         .line_height(p.interface.line(18.))
         .text_color(rgb(p.muted))
-        .child(text.into())
+        .child(text)
 }
 
 impl AgentSurface {
@@ -125,7 +139,7 @@ impl AgentSurface {
             .gap_x(px(10.));
         if controller.confirm_promotion {
             let thread = state.thread()?;
-            let message = "Make this Side independent? It will appear in Threads and keep working when the parent stops. It stays read-only. The Agent can find it where history access allows.";
+            let message = "Make this Side independent? It will appear in Threads and keep working when the parent stops. It keeps its current access. Other threads can find it where history access allows.";
             let cancel = self.evidence_action(ThreadAction::CancelPromotion, "Cancel".into(), true, p, cx);
             let confirm = self.evidence_action(
                 ThreadAction::ConfirmPromotion(thread.into()),
@@ -136,7 +150,7 @@ impl AgentSurface {
             );
             return Some(
                 panel
-                    .child(line(message, p))
+                    .child(line("side-promotion", message, p))
                     .child(actions.child(cancel).child(confirm)),
             );
         }
@@ -144,12 +158,14 @@ impl AgentSurface {
             let origin = state.threads().iter().find(|t| t.thread == parent && !t.archived);
             if !beside && let Some(origin) = origin {
                 let name = rows::row_title_or_untitled(&origin.title);
-                panel = panel.child(line(format!("Side · {name}"), p).text_ellipsis());
+                panel = panel.child(line("side-parent", format!("Side · {name}"), p).text_ellipsis());
             }
             let context = match state.side() {
-                None => "Uses parent text where available. Nothing returns automatically.".to_owned(),
+                None => "Starts with the parent’s access and text where available. Nothing returns automatically."
+                    .to_owned(),
+                Some(side) if side.read_only => "Read-only, as when it was saved. Choose a mode to let it work.".into(),
                 Some(side) => match side.context {
-                    SideContext::Checking => "Read-only access and parent context unconfirmed.".into(),
+                    SideContext::Checking => "Opening with the parent’s access and context.".into(),
                     SideContext::Native => format!("Native copy through parent turn {}.", side.turn),
                     SideContext::Handoff => format!(
                         "Recent text through parent turn {}. Files, shares and tools omitted.",
@@ -157,9 +173,16 @@ impl AgentSurface {
                     ),
                 },
             };
-            panel = panel.child(line(context, p));
+            panel = panel.child(line("side-context", context, p));
+            if attached && origin.is_some() {
+                panel = panel.child(line(
+                    "side-folder",
+                    shared_folder(state.cwd(), controller.project.browse_home.as_deref()),
+                    p,
+                ));
+            }
             if origin.is_none() {
-                panel = panel.child(line("The parent is unavailable.", p));
+                panel = panel.child(line("side-parent-missing", "The parent is unavailable.", p));
             } else if beside || !attached {
                 actions = actions.child(self.evidence_action(
                     ThreadAction::BackFromSide,

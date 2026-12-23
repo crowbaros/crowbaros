@@ -1,6 +1,7 @@
 use super::{ChangeData, ChangeTarget, Store};
 use crate::project::history::{Comparison, Scope};
 use crate::project::{Folder, ProjectError};
+use crate::store::threads::WITH_PARENT;
 use crowbar_protocol::lever::ChangeSummary;
 use rusqlite::{OptionalExtension, params};
 use std::collections::BTreeSet;
@@ -100,9 +101,10 @@ impl Store {
         result: &Comparison,
     ) -> Result<ChangeSummary, ProjectError> {
         let files: Vec<_> = result.files.iter().map(|(file, _)| file).collect();
-        let summary = ChangeSummary {
+        let mut summary = ChangeSummary {
             files: files.len() as u32,
             incomplete: result.incomplete,
+            with_parent: 0,
         };
         let encoded = serde_json::to_string(&files)
             .map_err(|_| ProjectError::Storage("Could not encode file changes.".into()))?;
@@ -123,8 +125,38 @@ impl Store {
                 }
             }
         }
+        summary.with_parent = tx.query_row(
+            &format!("SELECT {WITH_PARENT} FROM turn_changes c WHERE c.turn_id=?1"),
+            [target.id],
+            |row| row.get(0),
+        )?;
         tx.commit()?;
         Ok(summary)
+    }
+
+    pub(crate) fn changes_beside(
+        &self,
+        target: &ChangeTarget,
+    ) -> Result<Vec<(String, u64, ChangeSummary)>, ProjectError> {
+        let mut query = self.conn.prepare_cached(&format!(
+            "SELECT o.thread_id,o.turn_number,c.file_count,c.incomplete,{WITH_PARENT} AS shared
+             FROM turns p JOIN thread_sides s ON s.parent=p.thread_id
+             JOIN turns o ON o.thread_id=s.child AND p.created_at<=o.ended_at AND p.ended_at>=o.created_at
+             JOIN turn_changes c ON c.turn_id=o.id AND c.project=?2
+             WHERE p.id=?1 AND shared>0"
+        ))?;
+        let rows = query.query_map(params![target.id, target.project], |row| {
+            Ok((
+                row.get(0)?,
+                row.get::<_, i64>(1)? as u64,
+                ChangeSummary {
+                    files: row.get(2)?,
+                    incomplete: row.get(3)?,
+                    with_parent: row.get(4)?,
+                },
+            ))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     pub(crate) fn read_changes(

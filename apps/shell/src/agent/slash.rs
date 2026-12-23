@@ -92,7 +92,7 @@ impl Own {
             Own::Stop => "Stop this turn",
             Own::Archive => "Stop work and put this thread in Archived",
             Own::Delete => "Delete this thread for good",
-            Own::Side | Own::Btw => "Ask a read-only question alongside this conversation",
+            Own::Side | Own::Btw => "Ask or get something done alongside this conversation",
         }
     }
 
@@ -115,7 +115,8 @@ impl Own {
             Own::FreeModels => state.active_free_models_instance().is_some(),
             Own::SignIn => state.sign_in_instance().is_some(),
             Own::Stop => state.can_stop(),
-            Own::Launch => !state.in_side() && state.task_parent().is_none(),
+            Own::Project if state.in_side() => false,
+            Own::Launch => !state.beside_a_parent() && state.task_parent().is_none(),
             Own::Side | Own::Btw => state.side_source().is_some(),
             Own::Project | Own::Archive | Own::Delete => state.thread().is_some(),
             _ => true,
@@ -137,9 +138,10 @@ impl Own {
             }
             Own::Side | Own::Btw if state.side_source().is_none() => Some(state.side_refusal().into()),
             Own::Launch if !self.offered(state) => Some("Start independent work from a main thread.".into()),
-            Own::Model | Own::Effort | Own::Mode | Own::Project if state.in_side() => {
-                Some("Side keeps the parent’s harness, Model, effort and folder with read-only access.".into())
+            Own::Model | Own::Effort | Own::Mode if state.side_draft().is_some() => {
+                Some("Send the question first. Side starts with the parent’s Model, effort and access.".into())
             }
+            Own::Project if state.in_side() => Some("Side stays in its parent’s folder.".into()),
             Own::Model | Own::Effort | Own::Mode | Own::Project if state.task_parent().is_some() => {
                 Some("The assignment sets this thread’s Model, effort, access and project.".into())
             }
@@ -417,7 +419,7 @@ pub(super) fn menu_for_draft(
         return None;
     }
     if let Some((prefix, query)) = mention(text)
-        && !state.in_side()
+        && !state.beside_a_parent()
         && state.task_parent().is_none()
     {
         return Some(targets(prefix, query, state));
@@ -806,7 +808,10 @@ fn models(query: &str, state: &AgentState, provider: Option<&str>) -> Menu {
         return menu;
     }
     menu.wants = Some(Wants::Offer);
-    let enabled = state.enabled_instances();
+    let mut enabled = state.enabled_instances();
+    if state.beside_a_parent() {
+        enabled.retain(|instance| state.active_instance() == Some(instance.config.id.as_str()));
+    }
     if enabled.is_empty() {
         return models_single_legacy(query, state, provider, menu);
     }

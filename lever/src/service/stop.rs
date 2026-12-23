@@ -220,6 +220,9 @@ impl Service {
         let keep_reviews = kind.is_some_and(|kind| super::delegation::access_covers_review(kind, mode));
         let mut events = Vec::new();
         for child in self.recorded().known_children(thread, None) {
+            if !self.may_delegate(&child) {
+                continue;
+            }
             if keep_reviews && matches!(self.recorded().desktop_assignment(&child), Ok(None)) {
                 continue;
             }
@@ -230,10 +233,22 @@ impl Service {
         events
     }
 
+    pub(super) fn stop_sides_over_parent(&mut self, log: &mut Log) -> Vec<Broadcast> {
+        let mut broadcasts = Vec::new();
+        for (side, turn) in self.sides_over_parent() {
+            let why = "Stopped because Side can’t have more access than its parent or work in another folder. Send a message to go on with the parent’s access.";
+            broadcasts.extend(self.record().note(&side, turn, why, why, false, log));
+            broadcasts.extend(self.handle_stop(&side, None, log).broadcasts);
+            self.tighten_now(&side);
+        }
+        broadcasts
+    }
+
     pub(super) fn stop_attached(&mut self, children: &[String], log: &mut Log) -> Vec<Broadcast> {
         let mut broadcasts = Vec::new();
         for child in children {
             self.cancel_reviews(Some(child), None);
+            self.stop_project_actions(Some(child), None);
             self.cancel_image_gen_for_thread(child, None, log);
             broadcasts.extend(self.cancel_suggestions(Some(child)));
             broadcasts.extend(self.stop_thread(child, None, log));

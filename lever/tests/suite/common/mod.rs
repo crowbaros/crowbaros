@@ -674,31 +674,15 @@ pub(crate) fn check_side_access(lever: &RunningLever, peer: &mut UnixStream, ins
         "thread":parent,"instance":instance,"cwd":"/tmp","model":model,"effort":"high","project":null},
         "draft_key":format!("{:032x}", 1),"text":"Which day?"}),
     );
-    if mode == "full-access" {
-        assert_eq!(side["reply"], "sent", "{side}");
-        let child = side["thread"].as_str().unwrap();
-        let events = turn_events(&mut drawer, child, 1);
-        assert_eq!(events.last().unwrap()["event"], "done", "{events:?}");
-        let saved = resume(&mut drawer, child);
-        assert_eq!(saved["mode"], "read-only+never");
-        assert_eq!(saved["side"]["thread"], parent);
-        for field in ["instance", "cwd", "model", "effort"] {
-            assert_eq!(saved[field], before[field]);
-        }
-    } else {
-        assert_eq!(side["code"], "refused", "{side}");
-        assert_eq!(side["request"], format!("{:032x}", 1));
-        assert_eq!(
-            side["message"],
-            "Ask in the parent thread to keep its current access. This harness can verify Side only when the parent has Full access."
-        );
-        assert!(
-            ask_lever(&mut drawer, json!({"op":"list"}))["threads"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .all(|t| t["side"].is_null())
-        );
+    assert_eq!(side["reply"], "sent", "{side}");
+    let child = side["thread"].as_str().unwrap();
+    let events = turn_events(&mut drawer, child, 1);
+    assert_eq!(events.last().unwrap()["event"], "done", "{events:?}");
+    let saved = resume(&mut drawer, child);
+    assert_eq!(saved["side"]["thread"], parent);
+    assert!(saved["side"].get("read_only").is_none());
+    for field in ["mode", "instance", "cwd", "model", "effort"] {
+        assert_eq!(saved[field], before[field]);
     }
     assert_eq!(resume(peer, parent)["mode"], mode);
 }

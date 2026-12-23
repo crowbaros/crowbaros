@@ -177,6 +177,7 @@ impl Service {
         effects.broadcasts.extend(self.expire_secret_requests(log));
         let expired_shares = self.expire_waiting_shares();
         let expired_terminal = self.expire_terminal_reads();
+        effects.broadcasts.extend(self.stop_sides_over_parent(log));
         for (child, turn) in self.expired_desktop_tasks() {
             effects
                 .broadcasts

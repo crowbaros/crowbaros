@@ -950,13 +950,19 @@ impl TurnTracker {
             .map(Box::as_ref)
     }
 
-    pub(super) fn release_caller_queue(&mut self, owner: &str, turn: u64) -> HashMap<String, HashSet<String>> {
+    pub(super) fn release_caller_queue(
+        &mut self,
+        owner: &str,
+        turn: u64,
+        stopped: bool,
+    ) -> HashMap<String, HashSet<String>> {
         let mut released = HashMap::<String, HashSet<String>>::new();
         for (id, mut delivery) in self.queued_deliveries.extract_if(|_, delivery| {
             let permit = &delivery.permit;
             permit.owner == owner
                 && permit.caller.turn == turn
                 && matches!(permit.caller.proof, super::decode::MainProof::Queued(_))
+                && (stopped || !permit.to_parent())
         }) {
             if let Some(check) = delivery.check.take_allowances() {
                 self.retired_allowances.push(check);
@@ -1139,6 +1145,14 @@ impl TurnTracker {
         } else {
             self.side_parents.remove(child);
         }
+    }
+
+    pub(super) fn working_sides(&self) -> impl Iterator<Item = (&str, &str, &WorkingTurn)> {
+        self.side_parents.iter().filter_map(|(side, parent)| {
+            self.working_turns
+                .get(side)
+                .map(|active| (side.as_str(), parent.as_str(), active))
+        })
     }
 
     pub(super) fn remember_parent(&mut self, child: &str, assignment: Option<&(String, TaskSummary)>) {
@@ -1622,6 +1636,16 @@ impl Service {
     /// by the next message.
     pub(super) fn thread_busy(&self, thread_id: &str) -> bool {
         self.turns.has_working_turn(thread_id) || self.session_change_pending(thread_id)
+    }
+
+    pub(super) fn sides_over_parent(&self) -> Vec<(String, u64)> {
+        self.turns
+            .working_sides()
+            .filter(|(side, parent, active)| {
+                active.stop_asked.is_none() && self.over_parent(side, parent, &active.mode)
+            })
+            .map(|(side, _, active)| (side.to_owned(), active.turn))
+            .collect()
     }
 
     /// Whether the harness has yet to answer a change Lever asked of a
@@ -2301,22 +2325,23 @@ impl Service {
         effective_existing: Option<&str>,
     ) -> Option<crate::harness::NativeFork> {
         let thread_key = HarnessKey::Thread(thread_id.to_string());
-        if self.review_slot(thread_id).is_some() {
-            (turn == 1 && effective_existing.is_none())
-                .then(|| self.recorded().native_side(thread_id, slot_instance))
-                .flatten()
-        } else {
-            self.turns
-                .working_turn(thread_id)
-                .filter(|active| {
-                    effective_existing.is_none() && active.handoff_prompt.is_some() && active.move_commit.is_none()
-                })
-                .and_then(|_| self.recorded().native_fork(thread_id, turn, slot_instance))
-        }
-        .and_then(|mut fork| {
-            fork.known_sessions = Some(self.known_sessions_for_fork_excluding(Some(&thread_key))?);
-            Some(fork)
-        })
+        self.turns
+            .working_turn(thread_id)
+            .filter(|active| {
+                self.review_slot(thread_id).is_none()
+                    && effective_existing.is_none()
+                    && active.handoff_prompt.is_some()
+                    && active.move_commit.is_none()
+            })
+            .and_then(|_| {
+                self.recorded()
+                    .native_fork(thread_id, turn, slot_instance)
+                    .or_else(|| self.recorded().native_side(thread_id, slot_instance))
+            })
+            .and_then(|mut fork| {
+                fork.known_sessions = Some(self.known_sessions_for_fork_excluding(Some(&thread_key))?);
+                Some(fork)
+            })
     }
 
     /// A turn whose session has its Model: the session is set to the
@@ -2471,17 +2496,19 @@ impl Service {
             .min()
     }
 
-    fn record_changes(&mut self, finished: changes::Finished, log: &mut Log) -> Option<Broadcast> {
+    fn record_changes(&mut self, finished: changes::Finished, log: &mut Log) -> Vec<Broadcast> {
         let changes::Finished {
             thread,
             turn,
             target,
             result,
         } = finished;
-        let current = self.change_target(&thread, turn, log)?;
-        if current.project != target.project || current.id != target.id {
-            return None;
-        }
+        let Some(current) = self
+            .change_target(&thread, turn, log)
+            .filter(|current| current.project == target.project && current.id == target.id)
+        else {
+            return Vec::new();
+        };
         let result = result.filter(|_| current == target);
         let ancestors = result
             .as_ref()
@@ -2494,7 +2521,7 @@ impl Service {
                 false
             })
         {
-            return None;
+            return Vec::new();
         }
         let summary = result
             .filter(|r| !r.incomplete || !r.files.is_empty())
@@ -2504,7 +2531,17 @@ impl Service {
                     .map_err(|err| store_failed(log, err.message()))
                     .ok()
             });
-        Some(changes_event(&thread, turn, summary))
+        let beside = self.recorded().changes_beside(&target).unwrap_or_else(|error| {
+            store_failed(log, error.message());
+            Vec::new()
+        });
+        std::iter::once(changes_event(&thread, turn, summary))
+            .chain(
+                beside
+                    .into_iter()
+                    .map(|(side, turn, summary)| changes_event(&side, turn, Some(summary))),
+            )
+            .collect()
     }
 
     pub(super) fn close_changes(&mut self, log: &mut Log) {
@@ -2519,7 +2556,7 @@ impl Service {
             .changes
             .advance()
             .into_iter()
-            .filter_map(|finished| self.record_changes(finished, log))
+            .flat_map(|finished| self.record_changes(finished, log))
             .collect();
         let ready: Vec<_> = self
             .turns
@@ -3154,6 +3191,7 @@ fn changes_event(thread: &str, turn: u64, summary: Option<ChangeSummary>) -> Bro
             changes: summary.unwrap_or(ChangeSummary {
                 files: 0,
                 incomplete: true,
+                with_parent: 0,
             }),
         }
         .into(),

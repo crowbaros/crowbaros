@@ -473,7 +473,7 @@ impl Store {
                 &format!(
                     "{REVIEW_THREADS} SELECT instance,model,effort,cwd,access,
                       (SELECT review_tools FROM threads WHERE id=?1),discussion_profile FROM reviews WHERE child_thread=?1
-                      UNION ALL SELECT instance,model,effort,cwd,access,NULL,0 FROM thread_sides WHERE child=?1"
+                      UNION ALL SELECT instance,model,effort,cwd,access,NULL,0 FROM thread_sides WHERE child=?1 AND read_only=1"
                 ),
                 [thread],
                 |row| {

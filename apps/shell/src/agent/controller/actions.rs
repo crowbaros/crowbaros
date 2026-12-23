@@ -769,7 +769,7 @@ impl AgentController {
                             choices: thread.project_choices.clone(),
                         }
                     }
-                    ThreadAction::AskMakeProject if !self.state.mode_locked() && !self.state.list_view() => {
+                    ThreadAction::AskMakeProject if self.state.can_make_project() && !self.state.list_view() => {
                         let Some(thread) = self.state.thread() else {
                             return false;
                         };

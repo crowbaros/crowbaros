@@ -522,7 +522,7 @@ impl Service {
                         return Effects::default();
                     }
                     std::task::Poll::Ready(Ok(())) => {
-                        if !delivery.permit.caller.bind_queue(self, &delivery.permit.owner) {
+                        if !delivery.permit.bind_queue(self) {
                             pending.stopped = true;
                             return self.finish_untaken(pending, false, log);
                         }
@@ -573,11 +573,11 @@ impl Service {
         if !share_images.is_empty() {
             self.drop_thread_capture_sessions(&thread_id);
         }
-        let link = self
+        let permit = self
             .turns
             .delivery(&queued.id)
             .filter(|delivery| delivery.permit.can_report(self))
-            .map(|delivery| delivery.permit.link.clone());
+            .map(|delivery| delivery.permit.clone());
         if to != QueuedState::Queued {
             self.discard_delivery(&queued.id);
         }
@@ -628,9 +628,9 @@ impl Service {
                         None,
                     )
                 } else {
-                    link.as_deref().map_or_else(
+                    permit.as_ref().map_or_else(
                         || super::wire::thread_failure(&reply.message),
-                        |link| super::wire::thread_receipt(&reply.message, link),
+                        |permit| permit.receipt(&reply.message),
                     )
                 };
             }
@@ -950,7 +950,7 @@ impl Service {
                                 .filter(|delivery| delivery.permit.can_report(self))
                                 .map_or_else(
                                     || super::wire::thread_failure(&reply),
-                                    |delivery| super::wire::thread_receipt(&reply, &delivery.permit.link),
+                                    |delivery| delivery.permit.receipt(&reply),
                                 )
                         } else {
                             reply

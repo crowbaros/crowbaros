@@ -3,10 +3,11 @@ use super::super::decode::SendRequest;
 use super::super::instances::{ScopeCheck, ScopeStart};
 use super::super::thread_access::{
     InstanceReadiness, PermissionCheck, PermissionError, ThreadPermit, checking_instances,
-    checking_instances_timed_out, live_mode, stale, unavailable, within,
+    checking_instances_timed_out, live_mode, live_session, parent_stopped, parent_unavailable, stale, unavailable,
+    within,
 };
 use super::super::turns::RequestTarget;
-use super::super::wire::{Effects, ReplyFrame, thread_failure as failure, thread_receipt as receipt};
+use super::super::wire::{Effects, ReplyFrame, thread_failure as failure};
 use super::super::{SendCaller, SendClient};
 use super::{
     Broadcast, ErrorCode, Log, McpCall, PeerReply, RequestOutcome, Service, WireReply, error_outcome, mcp_result,
@@ -22,6 +23,33 @@ use std::time::{Duration, Instant};
 
 fn invalid(reason: &str) -> RequestOutcome {
     error_outcome(ErrorCode::InvalidRequest, reason)
+}
+
+fn acts_freely(mode: &str) -> bool {
+    matches!(mode, "full-access" | "unrestricted")
+}
+
+fn message_to_parent(args: &ThreadAction, side: &str) -> Result<String, RequestOutcome> {
+    let plain = [&args.instance, &args.model, &args.effort, &args.mode]
+        .into_iter()
+        .all(Option::is_none);
+    args.message
+        .as_deref()
+        .filter(|_| plain && args.delivery != Delivery::Restart)
+        .and_then(|message| {
+            let link = thread_link(side, "Side")?;
+            Some(format!(
+                "Message from {link}, opened alongside this thread:\n\n{message}"
+            ))
+        })
+        .ok_or_else(|| {
+            invalid("Side can only send its parent a message. The person can stop or change the parent there.")
+        })
+}
+
+enum Started {
+    Action(Box<Action>),
+    Settled(ReplyFrame),
 }
 
 #[derive(PartialEq, Eq)]
@@ -41,7 +69,7 @@ struct Target {
 }
 
 impl Target {
-    fn read(service: &Service, id: &str) -> Option<Self> {
+    fn read(service: &Service, id: &str, parent: bool) -> Option<Self> {
         let record = service.recorded();
         let meta = record.meta(id).ok()??;
         let instance = meta.harness_instance.as_deref()?;
@@ -49,7 +77,11 @@ impl Target {
             || meta.has_pending_move()
             || meta.needs_history
             || record.end_unsaved(id)
-            || !live_mode(service, id, &meta)
+            || !(if parent {
+                live_session(service, id, &meta)
+            } else {
+                live_mode(service, id, &meta)
+            })
             || service.discovery.has_pending_send(id)
         {
             return None;
@@ -152,15 +184,27 @@ impl Action {
         }
     }
 
-    fn new(service: &mut Service, owner: &str, call: &McpCall<'_>) -> Result<Self, RequestOutcome> {
+    fn start(service: &mut Service, owner: &str, call: &McpCall<'_>) -> Result<Started, RequestOutcome> {
         let caller = service.claim_main_call(owner, call, None).ok_or_else(stale)?;
-        let mode = caller.action_mode(service, owner).ok_or_else(|| {
-            error_outcome(
-                ErrorCode::Unauthorized,
-                "Only a live main thread outside Plan or read-only mode can manage another thread.",
-            )
-        })?;
-        let args = ThreadAction::parse(call.tool, call.arguments).map_err(invalid)?;
+        let mut args = ThreadAction::parse(call.tool, call.arguments).map_err(invalid)?;
+        let to_parent = service
+            .recorded()
+            .side_parent(owner)
+            .is_ok_and(|parent| parent.as_deref() == Some(args.thread_id.as_str()));
+        let mode = if to_parent {
+            caller
+                .reaches_parent(service, owner, &args.thread_id)
+                .then(|| service.turns.working_turn(owner).map(|active| active.mode.clone()))
+                .flatten()
+                .ok_or_else(stale)?
+        } else {
+            caller.action_mode(service, owner).ok_or_else(|| {
+                error_outcome(
+                    ErrorCode::Unauthorized,
+                    "Only a live main thread outside Plan or read-only mode can manage another thread.",
+                )
+            })?
+        };
         if args
             .message
             .as_deref()
@@ -168,12 +212,25 @@ impl Action {
         {
             return Err(invalid("Send a plain message without attached shares."));
         }
+        if to_parent {
+            args.message = Some(message_to_parent(&args, owner)?);
+            if let Some(reply) = service.sent_to_parent(owner, caller.turn, &args)? {
+                return Ok(Started::Settled(reply));
+            }
+            if service.machine_turns_stopped(&args.thread_id) {
+                return Err(parent_stopped());
+            }
+        }
         let thread = args.thread_id.as_str();
         if owner == thread {
             return Err(unavailable());
         }
         let scope = service.project_scope(owner, thread).ok_or_else(unavailable)?;
-        let target = Target::read(service, thread).ok_or_else(unavailable)?;
+        let target = Target::read(service, thread, to_parent).ok_or_else(if to_parent {
+            parent_unavailable
+        } else {
+            unavailable
+        })?;
         let prior = &target.meta;
         let current = prior.harness_instance.as_deref().ok_or_else(unavailable)?;
         let id = args.instance.as_deref().unwrap_or(current);
@@ -213,6 +270,7 @@ impl Action {
         let permit = ThreadPermit {
             owner: owner.into(),
             caller,
+            asks: to_parent && !acts_freely(&mode),
             mode,
             target: thread.into(),
             link: thread_link(thread, &target.title).ok_or_else(unavailable)?,
@@ -230,9 +288,9 @@ impl Action {
             message: args.message,
         };
         if !permit.base_current(service) {
-            return Err(unavailable());
+            return Err(if to_parent { parent_unavailable() } else { unavailable() });
         }
-        Ok(Self {
+        Ok(Started::Action(Box::new(Self {
             permit,
             target,
             request,
@@ -243,7 +301,7 @@ impl Action {
             initial_check: true,
             started_during_check: service.checking_instances(),
             deadline: Instant::now() + Duration::from_secs(180),
-        })
+        })))
     }
 
     fn check_send(&self, service: &Service) -> Result<(), RequestOutcome> {
@@ -345,10 +403,14 @@ impl Action {
         } else {
             STOP_APPROVAL_TITLE
         };
+        let (place, project_id) = match &project.project {
+            Some((id, name)) => (format!("Project  {name} ({id})"), id.as_str()),
+            None => ("Project  The parent of this Side".to_owned(), ""),
+        };
         if [
             &target.title,
-            &project.name,
-            &project.id,
+            &place,
+            project_id,
             &project.destination,
             &harness.name,
             &harness.id,
@@ -362,8 +424,8 @@ impl Action {
             return Err(stale());
         }
         let mut detail = format!(
-            "Thread  {} ({id})\nProject  {} ({})\nFolder  {}\nHarness  {} ({})\nModel  {model}\nEffort  {effort}\nMode  {mode}",
-            target.title, project.name, project.id, project.destination, harness.name, harness.id
+            "Thread  {} ({id})\n{place}\nFolder  {}\nHarness  {} ({})\nModel  {model}\nEffort  {effort}\nMode  {mode}",
+            target.title, project.destination, harness.name, harness.id
         );
         if let Some(request) = &self.request {
             let description = match (target.meta.working_turn, self.delivery) {
@@ -434,7 +496,7 @@ impl Action {
         {
             if folders.is_none() {
                 if !self.permit.base_current(service)
-                    || Target::read(service, thread).as_ref() != Some(&self.target)
+                    || Target::read(service, thread, self.permit.to_parent()).as_ref() != Some(&self.target)
                     || Instant::now() >= *expires
                 {
                     return Poll::Ready(Err(stale()));
@@ -457,7 +519,7 @@ impl Action {
             }
             let Some(result) = folders.as_ref().and_then(|check| check.get()) else {
                 if !self.permit.base_current(service)
-                    || Target::read(service, thread).as_ref() != Some(&self.target)
+                    || Target::read(service, thread, self.permit.to_parent()).as_ref() != Some(&self.target)
                     || Instant::now() >= *expires
                 {
                     return Poll::Ready(Err(stale()));
@@ -475,7 +537,9 @@ impl Action {
             {
                 return Poll::Ready(Err(unavailable()));
             }
-            if !self.permit.base_current(service) || Target::read(service, thread).as_ref() != Some(&self.target) {
+            if !self.permit.base_current(service)
+                || Target::read(service, thread, self.permit.to_parent()).as_ref() != Some(&self.target)
+            {
                 return Poll::Ready(Err(stale()));
             }
             return Poll::Ready(Err(match self.permit.instance_readiness(service) {
@@ -487,7 +551,7 @@ impl Action {
         if Instant::now() >= self.deadline {
             if self.waiting_for_instances(service)
                 && self.permit.base_current(service)
-                && Target::read(service, thread).as_ref() == Some(&self.target)
+                && Target::read(service, thread, self.permit.to_parent()).as_ref() == Some(&self.target)
             {
                 let expires = Instant::now() + Duration::from_secs(5);
                 match service.check_scope(&self.permit.scope, &self.permit.owner, thread) {
@@ -523,7 +587,7 @@ impl Action {
                     turn,
                 }
                 .into();
-                Ok(Some(receipt(&reply, &self.permit.link)))
+                Ok(Some(self.permit.receipt(&reply)))
             });
         }
         if matches!(self.stage, Stage::Restarting) {
@@ -562,6 +626,11 @@ impl Action {
                 Poll::Ready(Err(PermissionError::Unavailable)) => {
                     return Poll::Ready(Err(unavailable()));
                 }
+                Poll::Ready(Err(PermissionError::AskPerson)) => {
+                    self.permit.asks = true;
+                    self.stage = Stage::Checking(PermissionCheck::default());
+                    return Poll::Pending;
+                }
                 Poll::Ready(Err(PermissionError::Other(err))) => {
                     if self.permit.verified.as_ref().is_some_and(|verified| {
                         self.target
@@ -571,7 +640,8 @@ impl Action {
                         return Poll::Ready(Err(unavailable()));
                     }
                     if !self.permit.base_current(service)
-                        || Target::read(service, &self.permit.target).as_ref() != Some(&self.target)
+                        || Target::read(service, &self.permit.target, self.permit.to_parent()).as_ref()
+                            != Some(&self.target)
                     {
                         return Poll::Ready(Err(stale()));
                     }
@@ -580,7 +650,7 @@ impl Action {
             }
         } else {
             if !self.permit.base_current(service)
-                || Target::read(service, &self.permit.target).as_ref() != Some(&self.target)
+                || Target::read(service, &self.permit.target, self.permit.to_parent()).as_ref() != Some(&self.target)
             {
                 return Poll::Ready(Err(stale()));
             }
@@ -594,7 +664,7 @@ impl Action {
             }
         }
         let thread = &self.permit.target;
-        if Target::read(service, thread).as_ref() != Some(&self.target) {
+        if Target::read(service, thread, self.permit.to_parent()).as_ref() != Some(&self.target) {
             return Poll::Ready(Err(stale()));
         }
         let verified = self.permit.verified.as_ref().ok_or_else(unavailable)?;
@@ -602,7 +672,9 @@ impl Action {
         if self.target.launch_folder.is_some_and(|expected| expected != folder) {
             return Poll::Ready(Err(unavailable()));
         }
-        if let Some(request) = &mut self.request {
+        if let Some(request) = &mut self.request
+            && let Some(folder) = self.permit.folder(service)
+        {
             service.select_catalog_folder(&self.permit.instance.id, &self.target.meta.cwd, folder);
             request.catalog_folder = Some(folder);
         }
@@ -656,7 +728,7 @@ impl Action {
         if self.permit.send && service.offers_no_model(&self.permit.instance.id, &self.target.meta.cwd) {
             return Poll::Ready(Err(invalid("This harness offers no Model here. Check list_harnesses.")));
         }
-        if !self.approved && !matches!(self.permit.mode.as_str(), "full-access" | "unrestricted") {
+        if !self.approved && (self.permit.asks || !acts_freely(&self.permit.mode)) {
             effects.broadcasts.push(self.confirm(service, peer, log)?);
             self.stage = Stage::Confirming;
             return Poll::Pending;
@@ -712,7 +784,7 @@ impl Action {
             self.stage = Stage::Starting(turn);
             return Poll::Pending;
         }
-        Poll::Ready(Ok(outcome.reply.map(|reply| receipt(&reply, link))))
+        Poll::Ready(Ok(outcome.reply.map(|reply| self.permit.receipt(&reply))))
     }
 
     fn wait(&self, service: &Service) -> Duration {
@@ -779,16 +851,59 @@ impl Service {
                 ..Default::default()
             };
         }
-        match Action::new(self, owner, call) {
-            Ok(action) => {
-                self.mcp.actions.insert(peer, action);
+        match Action::start(self, owner, call) {
+            Ok(Started::Action(action)) => {
+                self.mcp.actions.insert(peer, *action);
                 RequestOutcome::default()
             }
+            Ok(Started::Settled(reply)) => RequestOutcome {
+                reply: Some(reply),
+                ..Default::default()
+            },
             Err(mut outcome) => {
                 outcome.reply = outcome.reply.as_ref().map(failure);
                 outcome
             }
         }
+    }
+
+    fn sent_to_parent(&self, side: &str, turn: u64, args: &ThreadAction) -> Result<Option<ReplyFrame>, RequestOutcome> {
+        let parent = args.thread_id.as_str();
+        let text = args.message.as_deref().unwrap_or_default();
+        if self
+            .mcp
+            .actions
+            .values()
+            .any(|action| action.permit.owner == side && action.permit.message.as_deref() == Some(text))
+        {
+            return Err(error_outcome(
+                ErrorCode::Working,
+                "This message is already on its way. Wait for its answer.",
+            ));
+        }
+        let failed = |err: String| error_outcome(ErrorCode::StorageError, &err);
+        let Some(prior) = self
+            .recorded()
+            .prior_side_message(side, turn, parent, text)
+            .map_err(failed)?
+        else {
+            return Ok(None);
+        };
+        let title = self.recorded().title(parent).map_err(failed)?.unwrap_or_default().0;
+        let note = match (prior.state.as_str(), &prior.queued) {
+            ("queued" | "going", Some(_)) => {
+                "This message already waits behind the parent’s turn. It was not sent again."
+            }
+            ("steering" | "confirming" | "uncertain", Some(_)) => {
+                "The parent may already have this message. It was not sent again. Check the parent with read_thread."
+            }
+            _ => "The parent already has this message. It was not sent again.",
+        };
+        let value = json!({
+            "thread_id": parent, "link": thread_link(parent, &title), "delivered": "already",
+            "turn": prior.turn, "queued_id": prior.queued, "state": prior.state, "note": note
+        });
+        Ok(Some(mcp_result(true, value.to_string(), None)))
     }
 
     pub(super) fn answer_thread_action(&mut self, peer: u64, accepted: bool) -> Option<Vec<Broadcast>> {

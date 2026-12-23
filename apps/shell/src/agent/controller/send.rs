@@ -425,15 +425,21 @@ impl AgentController {
         {
             return self.refuse(reason.into(), effects);
         }
-        if self.state.in_side() {
-            if staged_delegate.is_some() {
-                return self.refuse("Side cannot delegate a task.".into(), effects);
-            }
+        if self.state.beside_a_parent() && staged_delegate.is_some() {
+            return self.refuse(
+                "Side can’t delegate a task. Ask for it in the parent thread.".into(),
+                effects,
+            );
+        }
+        if self.state.takes_text_only() {
             if !staged_images.is_empty()
                 || !staged_documents.is_empty()
                 || staged_quotes.iter().any(|q| !q.images.is_empty())
             {
-                return self.refuse("Send text and text quotes only to Side.".into(), effects);
+                return self.refuse(
+                    "Send this Side text and text quotes only. You can attach files once it has replied.".into(),
+                    effects,
+                );
             }
             if !self.state.can_send() || !self.state.configured() {
                 return;

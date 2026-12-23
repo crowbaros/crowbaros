@@ -30,6 +30,7 @@ ready = False
 review = "agents.enabled=false" in sys.argv
 desktop = review and (home / "desktop-calls").exists()
 bridge = None
+command = None
 if review:
     assert owner and not any(k.startswith("CROWBAR_MCP_") for k in os.environ)
     (home / "review-opened").touch()
@@ -421,7 +422,7 @@ for line in sys.stdin:
                 send(id=i, result={"data": [{"id": sid, "cwd": "/tmp", "source": "cli",
                                              "name": "In a terminal", "updatedAt": 200 if (home/"new-turn").exists() else 100}]})
             continue
-        if review and not forks and params["includedThreadIds"] != [sid]:
+        if not cli and not forks and params["includedThreadIds"] != [sid]:
             send(id=i, error={"code": -32601, "message": "No fork support"})
             continue
         if forks and params["includedThreadIds"] != [sid]:
@@ -731,6 +732,11 @@ for line in sys.stdin:
                 emit("turn/plan/updated", turnId=str(turn), explanation="Next steps",
                      plan=[{"step": "Read", "status": "completed"}, {"step": "Check", "status": status}])
             done("planned")
+        elif text == "work":
+            command = subprocess.Popen(["sleep", "300"], start_new_session=True)
+            (home / f"command-{owner}").write_text(str(command.pid))
+            emit("item/started", turnId=str(turn), item={"type": "commandExecution", "id": "work", "command": "sleep 300"})
+            emit("item/agentMessage/delta", turnId=str(turn), itemId="a", delta="waiting")
         elif text == "wait" or (review and text.endswith("</thread-history>\n\nwait")):
             emit("item/agentMessage/delta", turnId=str(turn), itemId="a", delta="waiting")
         elif text in ("set a wait", "private wait", "child wait", "child project", "move parent", "stale wait", "unknown wait",
@@ -804,6 +810,10 @@ for line in sys.stdin:
             send(id=slow_sample, result={"sourceTurnId": str(turn), "text": "Stale suggestion"})
     elif method == "turn/interrupt":
         assert params["turnId"] == str(turn)
+        if command:
+            command.kill()
+            command.wait()
+            command = None
         done("", "interrupted")
     elif method == "turn/steer":
         assert params["expectedTurnId"] == str(turn)

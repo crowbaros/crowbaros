@@ -528,11 +528,25 @@ impl AgentState {
         self.thread_instance.side.is_some() || self.thread_instance.side_draft.is_some()
     }
 
+    pub(crate) fn beside_a_parent(&self) -> bool {
+        let place = &self.thread_instance;
+        place.side_draft.is_some() || place.side.as_ref().is_some_and(|side| !side.independent)
+    }
+
+    pub(crate) fn takes_text_only(&self) -> bool {
+        let place = &self.thread_instance;
+        place.side_draft.is_some() || place.side.as_ref().is_some_and(|side| side.read_only)
+    }
+
+    pub(crate) fn can_make_project(&self) -> bool {
+        !self.mode_locked() && !self.in_side()
+    }
+
     pub(crate) fn thread_options_available(&self) -> bool {
         !self.loading
             && !self.thread_instance.awaiting_history
             && self.thread_instance.parent.is_none()
-            && !self.in_side()
+            && self.thread_instance.side_draft.is_none()
     }
 
     /// The thread's mode, Model, and effort cannot change now.
@@ -636,7 +650,10 @@ impl AgentState {
         let own = self.thread.as_ref().and(self.thread_instance.as_deref());
         self.instances
             .iter()
-            .filter(|inst| inst.config.enabled || own == Some(inst.config.id.as_str()))
+            .filter(|inst| {
+                let own = own == Some(inst.config.id.as_str());
+                own || inst.config.enabled && !self.beside_a_parent()
+            })
             .collect()
     }
 

@@ -108,6 +108,7 @@ impl Service {
                         self.request_kill_for_thread(&thread_id, "could not save the thread's access");
                     }
                 }
+                effects.broadcasts.extend(self.hold_sides_of(&thread_id));
                 effects
             }
             HarnessEvent::PromptAccessReady {
@@ -766,8 +767,9 @@ impl Service {
             }
             self.settle_session(scope_instance, session_id);
             if native_fork {
+                let guide = self.side_guide(thread_id);
                 if let Some(active) = self.turns.working_turn_mut(thread_id) {
-                    active.handoff_prompt = None;
+                    active.handoff_prompt = guide;
                     active.handoff_pending = false;
                 }
                 effects
@@ -1209,6 +1211,7 @@ impl Service {
                         ..ThreadChange::default()
                     },
                 ));
+                effects.broadcasts.extend(self.hold_sides_of(thread_id));
             }
         }
         effects

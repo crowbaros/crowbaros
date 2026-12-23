@@ -266,6 +266,18 @@ struct SendTarget {
 }
 
 impl SendTarget {
+    fn beside(thread_id: String, instance: &str, harness_name: String, cwd: &str, model: &str, effort: &str) -> Self {
+        let chosen = |value: &str| (!value.is_empty()).then(|| value.to_owned());
+        Self {
+            desired_model: chosen(model),
+            desired_effort: chosen(effort),
+            effort_required: !effort.is_empty(),
+            needs_handoff: true,
+            handoff_kind: Some(HandoffKind::Side),
+            ..Self::read_only(thread_id, instance, harness_name, cwd, model, effort)
+        }
+    }
+
     fn read_only(
         thread_id: String,
         instance: &str,
@@ -320,13 +332,7 @@ struct RecordedTurn<'a> {
 }
 
 impl<'a> RecordedTurn<'a> {
-    fn read_only(
-        origin: SendOrigin<'a>,
-        request: &'a SendRequest,
-        target: SendTarget,
-        turn: u64,
-        started_at: i64,
-    ) -> Self {
+    fn ready(origin: SendOrigin<'a>, request: &'a SendRequest, target: SendTarget, turn: u64, started_at: i64) -> Self {
         Self {
             prepared: PreparedTurn {
                 launch: None,
@@ -508,6 +514,7 @@ impl Service {
         let reason = match kind {
             HandoffKind::Fork => handoff::HandoffReason::Fork,
             HandoffKind::Tasks => return None,
+            HandoffKind::Side => return self.side_handoff(thread_id, turn),
             HandoffKind::Project => handoff::HandoffReason::Project { new_cwd: cwd },
             HandoffKind::Harness => handoff::HandoffReason::Harness {
                 from_harness: from_harness.unwrap_or("the previous harness"),
@@ -1035,11 +1042,7 @@ impl Service {
             }
         } else {
             let folder = match (&permission, drain) {
-                (Some(delivery), _) => delivery
-                    .permit
-                    .verified
-                    .as_ref()
-                    .map(|scope| FolderFingerprint::checked(&scope.destination)),
+                (Some(delivery), _) => delivery.permit.folder(self),
                 (None, Drain::Person(folders)) => {
                     if !self.retry_in_folder(&queued.id, folders) {
                         self.turns.drain_done(thread_id);
@@ -1943,6 +1946,19 @@ impl Service {
         }
         let mut client = client;
         if let Some(thread) = request.thread.as_deref() {
+            if client.caller == SendCaller::Person
+                && let Some(mode) = request.mode.as_deref()
+                && matches!(self.read_only_side(thread), Ok(Some(_)))
+            {
+                if let Err((code, message)) = self.check_side_choice(thread, request.instance.as_deref(), Some(mode)) {
+                    return error_outcome(code, &message);
+                }
+                let mut released = self.handle_set_mode(client.peer_id, thread, mode, log);
+                if released.reply.as_ref().is_none_or(ReplyFrame::is_error) {
+                    return released;
+                }
+                self.defer_broadcasts(std::mem::take(&mut released.broadcasts));
+            }
             let assignment = match self.recorded().read_only_thread(thread) {
                 Ok(assignment) => assignment,
                 Err(err) => return error_outcome(ErrorCode::StorageError, &err),
@@ -2632,7 +2648,7 @@ impl Service {
                 "Lever is still saving the Stop. Try again once it is saved.",
             ));
         }
-        let meta = match self.recorded().meta(tid) {
+        let mut meta = match self.recorded().meta(tid) {
             Ok(Some(meta)) => meta,
             Ok(None) => {
                 return Err(error_outcome(
@@ -2653,6 +2669,7 @@ impl Service {
             Ok(false) => {}
             Err(err) => return Err(error_outcome(ErrorCode::StorageError, &err)),
         }
+        self.hold_side(tid, &mut meta, parsed.requested_mode)?;
         let current_target_id = self.resolve_thread_instance(&meta);
         let Some(instance_id) = parsed
             .requested_instance
@@ -3249,7 +3266,7 @@ impl Service {
         {
             self.steer_into_turn(client, turn, &session, input, log)
         } else if delivery != Delivery::Steer && self.queueable_turn(thread_id) {
-            if !permit.caller.bind_queue(self, &permit.owner) {
+            if !permit.bind_queue(self) {
                 return error_outcome(
                     ErrorCode::Refused,
                     "The calling turn or session changed. The message was not queued.",
@@ -3873,12 +3890,8 @@ impl Service {
         let mut events = Vec::new();
         if let Some(side) = side {
             if side.context == crowbar_protocol::lever::SideContext::Checking {
-                let native = self
-                    .thread_harness(child)
-                    .is_some_and(|h| h.forked_session(&session_id));
-                match self.record().side_prompt(child, native) {
+                match self.record().side_prompt(child) {
                     Ok(Some(history)) => message = format!("{history}\n\n{message}"),
-                    Ok(None) if native => {}
                     Ok(None) => {
                         return self.fail_turn(child, turn, "Side could not recover the parent’s context.", log);
                     }
@@ -3920,12 +3933,9 @@ impl Service {
         result: &ProjectResult,
         log: &mut Log,
     ) -> RequestOutcome {
-        let (parent_turn, harness_name, catalog_folder) = match self.plan_side(request, folders, result) {
+        let (plan, folder) = match self.plan_side(request, folders, result) {
             Ok(plan) => plan,
             Err(outcome) => return outcome,
-        };
-        let Some(folder) = result.folder().filter(|f| f.cwd == request.source.cwd) else {
-            return error_outcome(ErrorCode::Refused, "Side needs a verified parent folder.");
         };
         let source = &request.source;
         let child = format!("t-{}", sys::random_hex(6));
@@ -3933,29 +3943,41 @@ impl Service {
             Ok(message) => message,
             Err(outcome) => return outcome,
         };
-        message.catalog_folder = catalog_folder;
+        message.catalog_folder = plan.catalog_folder;
         let now = unix_now();
         let start = crate::store::SideStart {
             request,
             child: &child,
-            parent_turn,
+            parent_turn: plan.parent_turn,
             title: &side_title(&request.text),
-            folder,
+            folder: &folder,
+            mode: &plan.mode,
         };
         let turn = match self.record().begin_side(&start, now) {
             Ok(turn) => turn,
             Err(err) => return turn_write_failed(Vec::new(), &err, log),
         };
-        let target = SendTarget::read_only(
+        let mut target = SendTarget::beside(
             child,
             &source.instance,
-            harness_name,
+            plan.harness_name,
             &source.cwd,
             &source.model,
             &source.effort,
         );
-        let recorded = RecordedTurn::read_only(SendOrigin::Side, &message, target, turn, now);
-        self.launch_recorded_turn(recorded, log)
+        target.mode = plan.mode;
+        let mut recorded = RecordedTurn::ready(SendOrigin::Side, &message, target, turn, now);
+        recorded.prepared.access = plan.access;
+        let shown = thread_updated(
+            &recorded.prepared.target.thread_id,
+            ThreadChange {
+                mode: Some(recorded.prepared.target.mode.clone()),
+                ..ThreadChange::default()
+            },
+        );
+        let mut outcome = self.launch_recorded_turn(recorded, log);
+        outcome.broadcasts.push(shown);
+        outcome
     }
 
     pub(super) fn launch_review(
@@ -4026,7 +4048,7 @@ impl Service {
         };
         for ((target, message), turn) in launches.into_iter().zip(turns) {
             let origin = request.origin();
-            let recorded = RecordedTurn::read_only(SendOrigin::Review(&origin), &message, target, turn, started_at);
+            let recorded = RecordedTurn::ready(SendOrigin::Review(&origin), &message, target, turn, started_at);
             broadcasts.extend(self.launch_recorded_turn(recorded, log).broadcasts);
         }
         RequestOutcome {
@@ -4092,7 +4114,7 @@ impl Service {
             self.record().keep_return(plan.target, false);
         }
         for ((target, message, origin), turn) in launches.into_iter().zip(turns) {
-            let recorded = RecordedTurn::read_only(SendOrigin::Review(origin), &message, target, turn, now);
+            let recorded = RecordedTurn::ready(SendOrigin::Review(origin), &message, target, turn, now);
             broadcasts.extend(self.launch_recorded_turn(recorded, log).broadcasts);
         }
         RequestOutcome {
@@ -4148,6 +4170,9 @@ impl Service {
                     ..ThreadChange::default()
                 },
             ));
+        }
+        if target.mode_changed {
+            broadcasts.extend(self.hold_sides_of(&target.thread_id));
         }
         // Persist requested effort upfront; on_effort_set_failed reverts via mirror_effort if unsupported.
         if target.effort_changed {

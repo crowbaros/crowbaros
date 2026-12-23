@@ -168,6 +168,7 @@ fn become_side(ctrl: &mut AgentController) {
         turn: 1,
         independent: false,
         context: crowbar_protocol::lever::SideContext::Handoff,
+        read_only: false,
     }));
     ctrl.handle_event(AgentEvent::Threads {
         threads: vec![thread],

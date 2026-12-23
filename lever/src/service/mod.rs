@@ -38,6 +38,7 @@ mod share_cards;
 mod share_ledger;
 mod shared_pictures;
 mod shares;
+mod sides;
 mod slots;
 mod socket;
 mod starts;

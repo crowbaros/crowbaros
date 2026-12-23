@@ -126,6 +126,7 @@ impl Service {
         self.peers.request_sender = None;
         self.peers.request_process = None;
         self.cancel_expired_desktop_work();
+        outcome.broadcasts.extend(self.stop_sides_over_parent(log));
         outcome.broadcasts.extend(self.take_deferred_broadcasts());
         if outcome.broadcasts.iter().any(|broadcast| {
             matches!(&broadcast.message, wire::EventFrame::Event(event) if matches!(event.as_ref(), WireEvent::Instances(_)))
@@ -280,6 +281,11 @@ impl Service {
         log: &mut Log,
     ) -> wire::RequestOutcome {
         let from_thread = self.request_from_thread();
+        if let Some(RequestSender::Thread(owner)) = self.peers.request_sender()
+            && let Some(refusal) = self.refuse_side_work(owner, &request)
+        {
+            return refusal;
+        }
         if matches!(
             request,
             ClientRequest::AskSide(_) | ClientRequest::SideParent { .. } | ClientRequest::PromoteSide { .. }

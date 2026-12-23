@@ -2,7 +2,7 @@ use super::super::RequestSender;
 use super::super::decode::{MainCaller, MainProof};
 use super::super::turns::TurnDispatch;
 use super::{ErrorCode, HarnessKey, McpCall, RequestOutcome, Service, error_outcome};
-use crowbar_protocol::lever::{AccessMode, WriteScope};
+use crowbar_protocol::lever::{AccessMode, TurnState, WriteScope};
 
 pub(super) const STALE: &str = "This action requires the live main session and its current access.";
 
@@ -26,7 +26,7 @@ impl MainCaller {
         .then_some(meta.mode)
     }
 
-    pub(in super::super) fn action_mode(&self, service: &Service, thread: &str) -> Option<String> {
+    fn verified_mode(&self, service: &Service, thread: &str) -> Option<String> {
         let peer = match self.proof {
             MainProof::Call { process, .. } => process?,
             MainProof::Queued(process) => process,
@@ -41,14 +41,39 @@ impl MainCaller {
         let mode = self.live_main_mode(service, thread)?;
         let harness = service.thread_harness(thread)?;
         let instance = service.instance_config(service.review_parent_slot(thread)?)?;
-        if harness.is_planning()
-            || instance.kind.configured_access() != harness.bridge_requires_confirmation().is_some()
+        if instance.kind.configured_access() != harness.bridge_requires_confirmation().is_some()
             || instance.kind.configured_access()
                 && !service
                     .recorded()
                     .source_access(thread, &service.turns.working_turn(thread)?.cwd)
                     .ok()?
         {
+            return None;
+        }
+        Some(mode)
+    }
+
+    pub(in super::super) fn reaches_parent(&self, service: &Service, side: &str, parent: &str) -> bool {
+        let record = service.recorded();
+        if !record
+            .side_parent(side)
+            .is_ok_and(|current| current.as_deref() == Some(parent))
+        {
+            return false;
+        }
+        if matches!(self.proof, MainProof::Call { .. }) {
+            return self.verified_mode(service, side).is_some();
+        }
+        !record.being_deleted(side)
+            && record.archived(side) == Ok(false)
+            && !service.machine_turns_stopped(side)
+            && matches!(record.turn_state(side, self.turn), Ok(Some(state)) if state != TurnState::Stopped)
+    }
+
+    pub(in super::super) fn action_mode(&self, service: &Service, thread: &str) -> Option<String> {
+        let mode = self.verified_mode(service, thread)?;
+        let harness = service.thread_harness(thread)?;
+        if harness.is_planning() {
             return None;
         }
         match mode.as_str() {
@@ -66,21 +91,25 @@ impl MainCaller {
         }
     }
 
-    pub(in super::super) fn bind_queue(&mut self, service: &Service, thread: &str) -> bool {
+    pub(in super::super) fn bind_queue(&mut self, service: &Service, thread: &str, parent: Option<&str>) -> bool {
+        let current = |caller: &Self| match parent {
+            Some(parent) => caller.reaches_parent(service, thread, parent),
+            None => caller.action_mode(service, thread).is_some(),
+        };
         let Some(harness) = service.thread_harness(thread) else {
             return false;
         };
         let (Some(pid), Some(started)) = (harness.pid(), harness.start_time()) else {
             return false;
         };
-        if !matches!(self.proof, MainProof::Call { .. }) || self.action_mode(service, thread).is_none() {
+        if !matches!(self.proof, MainProof::Call { .. }) || !current(self) {
             return false;
         }
         self.proof = MainProof::Queued(crate::channel::PeerProcess {
             pid,
             start_time: Some(started),
         });
-        self.action_mode(service, thread).is_some()
+        current(self)
     }
 
     pub(in super::super) fn valid(&self, service: &Service, thread: &str) -> bool {

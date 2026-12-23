@@ -315,7 +315,7 @@ pub(super) fn subagent_text_event(
     .into()
 }
 
-pub(super) fn thread_receipt(reply: &ReplyFrame, link: &str) -> ReplyFrame {
+pub(super) fn thread_receipt(reply: &ReplyFrame, link: &str, queued_note: &str) -> ReplyFrame {
     let value = match reply.as_reply() {
         Some(wire::Reply::Sent { thread, turn }) => {
             serde_json::json!({"thread_id":thread,"link":link,"delivered":"started","turn":turn,"state":"working"})
@@ -326,12 +326,32 @@ pub(super) fn thread_receipt(reply: &ReplyFrame, link: &str) -> ReplyFrame {
         Some(wire::Reply::Queued { thread, queued, .. }) => {
             serde_json::json!({
                 "thread_id": thread, "link": link, "delivered": "queued", "queued_id": queued, "state": "working",
-                "note": "Lever drops this message if the calling turn ends before delivery."
+                "note": queued_note
             })
         }
         _ => return thread_failure(reply),
     };
     mcp_result(true, value.to_string(), None)
+}
+
+pub(super) fn mode_set(thread: &str, mode: &str) -> RequestOutcome {
+    RequestOutcome {
+        reply: Some(
+            wire::Reply::ModeSet {
+                thread: thread.to_owned(),
+                mode: mode.to_owned(),
+            }
+            .into(),
+        ),
+        subscribe: None,
+        broadcasts: vec![thread_updated(
+            thread,
+            ThreadChange {
+                mode: Some(mode.to_owned()),
+                ..ThreadChange::default()
+            },
+        )],
+    }
 }
 
 pub(super) fn thread_failure(reply: &ReplyFrame) -> ReplyFrame {

@@ -12,10 +12,14 @@ pub(super) fn label(summary: ChangeSummary) -> String {
         1 => "1 file changed".to_string(),
         n => format!("{n} files changed"),
     };
-    if summary.incomplete {
+    let count = if summary.incomplete {
         format!("{count} · partial")
     } else {
         count
+    };
+    match summary.with_parent {
+        0 => count,
+        shared => format!("{count} · {shared} may be the parent’s"),
     }
 }
 

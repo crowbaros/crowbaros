@@ -7,8 +7,9 @@ use super::journal::{PendingStop, WriteBehindJournal};
 use super::own_act::{ImageRecord, OwnAct};
 use super::turns::{TurnDispatch, TurnTracker, Waiting, WorkingSubagent};
 use super::wire::{
-    Broadcast, PeerReply, act_event, act_output_event, compaction_event, queued_event, request_event, store_failed,
-    subagent_act_event, subagent_text_event, text_event, thought_event, thread_moved, unix_now, video_event,
+    Broadcast, PeerReply, ThreadChange, act_event, act_output_event, compaction_event, queued_event, request_event,
+    store_failed, subagent_act_event, subagent_text_event, text_event, thought_event, thread_moved, thread_updated,
+    unix_now, video_event,
 };
 use crate::attachments::{StillPicture, VideoFile, ViewedPicture};
 use crate::harness::{ReviewSession, SessionHistory};
@@ -19,10 +20,10 @@ use crate::project::{Folder, ForkChoice, PreparedProject, ProjectError, ProjectP
 use crate::store::{
     ActPatch, ActPlace, ActRecord, ArchiveScope, CommitThreadMove, CopyLaunch, DiscussionPage, DiscussionScope,
     GroupStop, LeftAct, NewQueuedTurn, NewRequest, NewTaskMessage, NewThread, NewThreadMove, NewVideo,
-    PendingMoveUpdate, PostResult, ProjectStop, QueuedRecord, ReviewFolder, ReviewGroup, ReviewPlan, ReviewResult,
-    ReviewReturn, Said, SameSessionTarget, Speaker, Store, SubagentActPatch, SubagentPatch, SubagentRecord,
-    TaskEvidence, TaskResultPage, ThreadMeta, ThreadMoveRecord, ThreadRecord, ThreadSummary, TitleBy, TurnRecord,
-    VideoSource, ViewedFiles, WaitRecord,
+    PendingMoveUpdate, PostResult, PriorMessage, ProjectStop, QueuedRecord, ReviewFolder, ReviewGroup, ReviewPlan,
+    ReviewResult, ReviewReturn, Said, SameSessionTarget, SideLink, Speaker, Store, SubagentActPatch, SubagentPatch,
+    SubagentRecord, TaskEvidence, TaskResultPage, ThreadMeta, ThreadMoveRecord, ThreadRecord, ThreadSummary, TitleBy,
+    TurnRecord, VideoSource, ViewedFiles, WaitRecord,
 };
 use crowbar_protocol::lever::{ActState, ErrorCode, RECORDING_ACT, TOOL_GENERATE_IMAGE};
 use crowbar_protocol::lever::{
@@ -540,6 +541,15 @@ impl<'a> Recorded<'a> {
         self.thread_dir("attachments", thread)
     }
 
+    pub(super) fn remove_review_home(&self, thread: &str) -> std::io::Result<()> {
+        let home = self.review_home(thread).ok_or(std::io::ErrorKind::InvalidInput)?;
+        crowbar_fs::refuse_symlink_ancestors(&home)?;
+        match std::fs::remove_dir_all(home) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            result => result,
+        }
+    }
+
     pub(super) fn review_home(&self, thread: &str) -> Option<std::path::PathBuf> {
         let path = self.thread_dir("review-homes", thread)?;
         std::path::absolute(path).ok()
@@ -991,17 +1001,54 @@ impl<'a> Recorded<'a> {
                 instance,
             )));
         }
-        Ok(self.store.side_link(thread)?.map(|(thread, independent, instance)| {
+        Ok(self.store.side_link(thread)?.filter(|side| side.read_only).map(|side| {
             (
                 ReadOnlyLink {
-                    thread,
-                    independent,
+                    thread: side.parent,
+                    independent: side.independent,
                     task: None,
                     desktop: false,
                 },
-                instance,
+                side.instance,
             )
         }))
+    }
+
+    pub(super) fn side_link(&self, thread: &str) -> Result<Option<SideLink>, String> {
+        self.store.side_link(thread)
+    }
+
+    pub(super) fn side_parent(&self, thread: &str) -> Result<Option<String>, String> {
+        Ok(self
+            .store
+            .side_link(thread)?
+            .filter(SideLink::works_beside)
+            .map(|side| side.parent))
+    }
+
+    pub(super) fn sides_beside(&self, parent: &str) -> Result<Vec<String>, String> {
+        self.store.sides_beside(parent)
+    }
+
+    pub(super) fn side_history_for(&self, side: &str) -> Result<Option<String>, String> {
+        self.store.side_history_for(side)
+    }
+
+    pub(super) fn prior_side_message(
+        &self,
+        side: &str,
+        turn: u64,
+        parent: &str,
+        text: &str,
+    ) -> Result<Option<PriorMessage>, String> {
+        self.store.prior_side_message(side, turn, parent, text)
+    }
+
+    pub(super) fn changes_beside(
+        &self,
+        target: &crate::store::ChangeTarget,
+    ) -> Result<Vec<(String, u64, crowbar_protocol::lever::ChangeSummary)>, ProjectError> {
+        self.store.changes_beside(target)
     }
 
     pub(super) fn side_origin(&self, child: &str) -> Result<Option<crowbar_protocol::lever::SideOrigin>, String> {
@@ -1103,7 +1150,7 @@ impl<'a> Recorded<'a> {
         self.store.latest_turn(thread_id)
     }
 
-    fn turn_state(&self, thread_id: &str, turn: u64) -> Result<Option<TurnState>, String> {
+    pub(super) fn turn_state(&self, thread_id: &str, turn: u64) -> Result<Option<TurnState>, String> {
         if let Some(state) = self.journal.turn_ending(thread_id, turn) {
             return Ok(Some(state.clone()));
         }
@@ -1668,8 +1715,16 @@ impl<'a> Recorder<'a> {
         Ok(turn)
     }
 
-    pub(super) fn side_prompt(&self, child: &str, native: bool) -> Result<Option<String>, String> {
-        self.store.side_prompt(child, native)
+    pub(super) fn tighten_side(&mut self, side: &str, mode: &str) -> Result<(), String> {
+        self.store.tighten_side(side, mode, unix_now())
+    }
+
+    pub(super) fn release_side(&mut self, side: &str, mode: &str, keep_session: bool) -> Result<bool, String> {
+        self.store.release_side(side, mode, keep_session, unix_now())
+    }
+
+    pub(super) fn side_prompt(&self, child: &str) -> Result<Option<String>, String> {
+        self.store.side_prompt(child)
     }
 
     pub(super) fn promote_side(&mut self, child: &str, parent: &str) -> Result<bool, String> {
@@ -2639,6 +2694,7 @@ impl<'a> Recorder<'a> {
         error: Option<&str>,
         log: &mut Log,
     ) -> Vec<Broadcast> {
+        let stopped = state == TurnState::Stopped;
         // Drain queued messages only after done/failed turns; stopped/interrupted turns wait for the user.
         if matches!(state, TurnState::Done | TurnState::Failed)
             && self.store.queued_of(thread_id, false).is_ok_and(|q| !q.is_empty())
@@ -2659,7 +2715,7 @@ impl<'a> Recorder<'a> {
         }
         self.turns.secrets_mut().end_turn(thread_id, turn);
         self.turns.forget_stopped_secrets();
-        let released = self.turns.release_caller_queue(thread_id, turn);
+        let released = self.turns.release_caller_queue(thread_id, turn, stopped);
         self.withdraw_queued(released, log)
     }
 
@@ -2903,6 +2959,8 @@ impl<'a> Recorder<'a> {
             active.handoff_pending = false;
             if let Err(err) = self.store.clear_needs_handoff(thread_id) {
                 store_failed(log, &err);
+            } else if matches!(self.store.side_link(thread_id), Ok(Some(_))) {
+                broadcasts.push(thread_updated(thread_id, ThreadChange::default()));
             }
             match self.store.clear_failed_thread_move(thread_id) {
                 Ok(Some(rec)) => broadcasts.push(thread_moved(thread_id, rec.to_wire())),
