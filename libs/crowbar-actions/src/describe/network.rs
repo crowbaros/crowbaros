@@ -87,7 +87,7 @@ pub(super) fn describe(action: ActionId) -> ActionDescriptor {
         ),
         ActionId::NetworkConnect => (
             "Join a Wi-Fi network in range.",
-            "Choose a network from network get. A saved or open network needs no passphrase. For another psk network, first call request_secret to ask the person privately, then give the path it returns as passphrase_file. Never ask for a passphrase in chat or put one in an argument. At a terminal, crowbar asks for it without showing it. Succeeds once iwd reports the network as the one in use, and gives up after 45 seconds. iwd then joins no network by itself, so join another or try again. An address can take a few seconds more. Hidden networks are not supported.",
+            "Choose a network from network get. A saved or open network takes no passphrase, and one given for it is refused. For another psk network, first call request_secret to ask the person privately, then give the path it returns as passphrase_file. Never ask for a passphrase in chat or put one in an argument. At a terminal, crowbar asks for it without showing it. Succeeds once iwd reports the network as the one in use, and gives up after 45 seconds. iwd is then asked to stop and joins no network by itself, so join another or try again. If iwd is joining the network already, waits for that instead and takes no passphrase. network disconnect stops it. An address can take a few seconds more. Hidden networks are not supported.",
             object(
                 &["ssid"],
                 &json!({

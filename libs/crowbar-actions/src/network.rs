@@ -6,8 +6,9 @@
 //! gets the same checks. A network is named by its SSID and its security,
 //! which is how iwd itself tells networks apart.
 //!
-//! A passphrase is only ever in a [`Secret`]. It goes to iwd in the answer to
-//! iwd's own question, and never into an argument, an answer or an error.
+//! This library holds a passphrase only in a [`Secret`]. It goes to iwd in the
+//! answer to iwd's own question, and never into an argument, an answer or an
+//! error. The bus library's copy of that one answer is not wiped, nor is iwd's.
 
 mod bus;
 #[cfg(any(test, feature = "test-support"))]
@@ -23,6 +24,7 @@ pub use passphrase::{MAX_PASSPHRASE, MIN_PASSPHRASE, NoPassphrasePrompt, Passphr
 
 use crate::ActionError;
 use crate::text::printable;
+use bus::Doing;
 use crowbar_ipc::secret::Secret;
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -41,6 +43,7 @@ pub const HOW_TO_CHECK: &str = "Run 'crowbar network get' to check it.";
 
 const SETTLE_LIMIT: Duration = Duration::from_secs(3);
 const SETTLE_EVERY: Duration = Duration::from_millis(100);
+const JOIN_EVERY: Duration = Duration::from_millis(500);
 const SCAN_START: Duration = Duration::from_millis(600);
 const MAX_ADAPTERS: usize = 8;
 
@@ -175,6 +178,11 @@ pub struct WifiStation {
 }
 
 impl WifiStation {
+    /// The network the adapter is joining and is not on yet.
+    pub fn joining(&self) -> Option<&WifiNetwork> {
+        self.networks.iter().find(|net| net.joining)
+    }
+
     fn is_on(&self, name: &NetworkName) -> bool {
         self.networks.iter().any(|net| net.connected && net.name() == *name)
     }
@@ -330,6 +338,7 @@ fn named(ssid: &str) -> Result<(), ActionError> {
     }
     Ok(())
 }
+
 fn choose<'a, T>(
     networks: &'a [T],
     name: impl Fn(&T) -> NetworkName,
@@ -368,6 +377,7 @@ fn choose<'a, T>(
         ))),
     }
 }
+
 fn settled(
     net: &dyn NetworkPort,
     late: impl FnOnce() -> ActionError,
@@ -455,8 +465,9 @@ pub fn connect(
 
 /// Joins a network through `net`. It must be in range and the only one the
 /// arguments fit, and is checked again once `ask` has answered, since a
-/// person can take minutes to type. Success means iwd reports it as the
-/// network in use.
+/// person can take minutes to type. A network iwd is joining already is waited
+/// for and not joined again. Success means iwd reports it as the network in
+/// use.
 pub fn connect_with(
     args: &NetworkConnectArgs,
     typed: Option<Secret>,
@@ -478,6 +489,9 @@ pub fn connect_with(
     if network.connected {
         return Ok(reading.into());
     }
+    if network.joining {
+        return joined(adapter, network, net);
+    }
     if network.needs_passphrase() && given.is_none() {
         given = Some(asked(&name, ask)?);
         let same = NetworkConnectArgs {
@@ -496,6 +510,28 @@ pub fn connect_with(
     .map(Into::into)
 }
 
+fn joined(adapter: &str, network: &WifiNetwork, net: &dyn NetworkPort) -> Result<NetworkSnapshot, ActionError> {
+    let name = network.name();
+    let deadline = net.now() + CONNECT_LIMIT;
+    loop {
+        net.pause(JOIN_EVERY);
+        let reading = net.read();
+        let station = powered(&reading, Some(adapter))?;
+        if station.is_on(&name) {
+            return Ok(reading.into());
+        }
+        if !station.uses(&name) {
+            return Err(ActionError::io(Doing::joining(&name.security, network.known).failed()));
+        }
+        if net.now() >= deadline {
+            return Err(ActionError::io(format!(
+                "iwd is still joining {name} after {} seconds. {HOW_TO_CHECK}",
+                CONNECT_LIMIT.as_secs()
+            )));
+        }
+    }
+}
+
 fn joinable<'a>(
     reading: &'a Reading,
     args: &NetworkConnectArgs,
@@ -511,18 +547,10 @@ fn joinable<'a>(
     )?;
     let name = network.name();
     if given {
-        if network.known || network.connected {
-            return Err(ActionError::conflict(format!(
-                "{name} is saved, and iwd joins it with the saved passphrase. Leave the passphrase out, or forget the network first to use a new one."
-            )));
-        }
-        if network.security == WifiSecurity::Open {
-            return Err(ActionError::invalid_input(format!(
-                "{name} is open and takes no passphrase. Leave the passphrase out."
-            )));
-        }
+        takes_passphrase(network)?;
     }
     match &network.security {
+        _ if network.in_use() => Ok((&station.adapter, network)),
         WifiSecurity::Enterprise if !network.known => Err(ActionError::unavailable(format!(
             "{name} uses 802.1X, which a passphrase alone cannot join. It needs a provisioning file for iwd first."
         ))),
@@ -532,6 +560,29 @@ fn joinable<'a>(
         ))),
         _ => Ok((&station.adapter, network)),
     }
+}
+
+fn takes_passphrase(network: &WifiNetwork) -> Result<(), ActionError> {
+    let name = network.name();
+    let none = match &network.security {
+        WifiSecurity::Psk if network.joining => {
+            return Err(ActionError::conflict(format!(
+                "{name} is being joined already. 'crowbar network disconnect' stops that."
+            )));
+        }
+        WifiSecurity::Psk if network.known || network.connected => {
+            return Err(ActionError::conflict(format!(
+                "{name} is saved, and iwd normally joins it with its saved passphrase. Leave the passphrase out, or forget the network first to use a new one."
+            )));
+        }
+        WifiSecurity::Psk => return Ok(()),
+        WifiSecurity::Open => "is open and takes no passphrase".into(),
+        WifiSecurity::Enterprise => "uses 802.1X, which takes a provisioning file for iwd and no passphrase".into(),
+        WifiSecurity::Other(kind) => format!("has the security {}, which takes no passphrase here", printable(kind)),
+    };
+    Err(ActionError::invalid_input(format!(
+        "{name} {none}. Leave the passphrase out."
+    )))
 }
 
 fn asked(name: &NetworkName, ask: &dyn PassphrasePort) -> Result<Secret, ActionError> {

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 //! Where the passphrase for a network comes from, and the rule it must meet.
 //!
-//! A passphrase is only ever held in a [`Secret`], and no message here says
-//! anything of what one holds.
+//! This library holds a passphrase only in a [`Secret`], and no message here
+//! says anything of what one holds.
 
 use crate::error::ActionError;
 use crowbar_ipc::secret::Secret;
@@ -47,6 +47,7 @@ impl PassphrasePort for NoPassphrasePrompt {
         PassphraseAnswer::NoTerminal
     }
 }
+
 pub(super) fn check(passphrase: &Secret) -> Result<(), ActionError> {
     let bytes = passphrase.as_bytes();
     let printable = bytes.iter().all(|byte| matches!(byte, b' '..=b'~'));
@@ -67,6 +68,7 @@ fn not_private() -> ActionError {
         "The passphrase file must be a regular file that you own and that no one else can read or write, not a link.",
     )
 }
+
 pub(super) fn read_file(path: &str) -> Result<Secret, ActionError> {
     if !Path::new(path).is_absolute() {
         return Err(ActionError::invalid_input(

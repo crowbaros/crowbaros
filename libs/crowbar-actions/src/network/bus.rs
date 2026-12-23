@@ -6,7 +6,9 @@
 //! being joined. iwd takes the station away from an adapter that is off, so an
 //! adapter counts without one while its radio is off.
 
-use super::{CONNECT_LIMIT, NetworkName, NetworkPort, Reading, WifiNetwork, WifiSecurity, WifiStation, wired};
+use super::{
+    CONNECT_LIMIT, HOW_TO_CHECK, NetworkName, NetworkPort, Reading, WifiNetwork, WifiSecurity, WifiStation, wired,
+};
 use crate::ActionError;
 use crate::dbus_props::{
     ManagedObjects, PropMap, fetch_managed_objects, get_bool, get_object_path, get_string, is_service_missing,
@@ -17,7 +19,8 @@ use serde::{Serialize, Serializer, ser::Error as _};
 use std::cell::{OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::io::ErrorKind;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, PoisonError, mpsc};
+use std::thread;
 use std::time::Duration;
 use zbus::blocking::{Connection, Proxy, connection::Builder};
 use zbus::zvariant::{DynamicType, ObjectPath, OwnedObjectPath, Signature, Type};
@@ -26,6 +29,8 @@ const CALL_LIMIT: Duration = Duration::from_secs(10);
 const AGENT_PATH: &str = "/com/crowbaros/NetworkAgent";
 const DEFAULT_ADAPTER: &str = "wlan0";
 const UNKNOWN_SECURITY: &str = "unknown";
+
+/// What iwd was asked for, which its error is told by.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Doing {
     Reading,
@@ -33,12 +38,25 @@ pub(super) enum Doing {
     Scanning,
     Joining,
     JoiningSaved,
+    JoiningOpen,
+    JoiningOther,
     Leaving,
     Forgetting,
 }
 
 impl Doing {
-    fn failed(self) -> &'static str {
+    /// Joining a network of this security, where `saved` tells whether iwd
+    /// uses a passphrase it has saved and not one it is given.
+    pub(super) fn joining(security: &WifiSecurity, saved: bool) -> Self {
+        match security {
+            WifiSecurity::Psk if saved => Self::JoiningSaved,
+            WifiSecurity::Psk => Self::Joining,
+            WifiSecurity::Open => Self::JoiningOpen,
+            WifiSecurity::Enterprise | WifiSecurity::Other(_) => Self::JoiningOther,
+        }
+    }
+
+    pub(super) fn failed(self) -> &'static str {
         match self {
             Self::Reading => "iwd could not list the networks.",
             Self::Powering => "iwd could not change the radio. A hardware switch or rfkill may be holding it off.",
@@ -47,11 +65,18 @@ impl Doing {
             Self::JoiningSaved => {
                 "Could not connect to this Wi-Fi network. Its saved passphrase may be out of date, or the signal weak. To use a new passphrase, forget the network and join it again."
             }
+            Self::JoiningOpen => {
+                "Could not connect to this Wi-Fi network. Check the signal, move closer if it is weak and try again."
+            }
+            Self::JoiningOther => {
+                "Could not connect to this Wi-Fi network. Check its provisioning file for iwd and the signal."
+            }
             Self::Leaving => "iwd could not leave the network. Try again in a moment.",
             Self::Forgetting => "iwd could not forget the network. Try again in a moment.",
         }
     }
 }
+
 pub(super) fn explain(doing: Doing, raw: &str) -> ActionError {
     let lower = raw.to_ascii_lowercase();
     if lower.contains("serviceunknown") || lower.contains("namehasnoowner") {
@@ -65,8 +90,10 @@ pub(super) fn explain(doing: Doing, raw: &str) -> ActionError {
         }
         Some(NamedError::Canceled | NamedError::Aborted) => ActionError::io("Wi-Fi connection was canceled."),
         Some(NamedError::Failed) => ActionError::io(doing.failed()),
-        Some(NamedError::NoAgent) if doing == Doing::JoiningSaved => ActionError::io(doing.failed()),
-        Some(NamedError::NoAgent) if doing == Doing::Joining => {
+        Some(NamedError::NoAgent) if matches!(doing, Doing::Joining | Doing::JoiningSaved) => {
+            ActionError::io(doing.failed())
+        }
+        Some(NamedError::NoAgent) if doing == Doing::JoiningOther => {
             ActionError::io("iwd needs a secret for this network that it has not saved. Check its provisioning file.")
         }
         _ if lower.contains("accessdenied") || lower.contains("permission") => {
@@ -93,12 +120,16 @@ fn refused(doing: Doing, err: &zbus::Error) -> ActionError {
 fn no_bus(_: zbus::Error) -> ActionError {
     ActionError::unavailable("System D-Bus is unavailable on this machine.")
 }
+
+/// Where the last read found each adapter and network on the bus.
 #[derive(Debug, Default)]
 pub(super) struct Paths {
     adapters: HashMap<String, String>,
     networks: HashMap<NetworkName, String>,
     known: HashMap<NetworkName, String>,
 }
+
+/// What iwd's objects say.
 #[derive(Debug)]
 pub(super) struct Found {
     pub(super) wifi: Result<WifiStation, ActionError>,
@@ -148,6 +179,7 @@ fn network_name(props: &PropMap, name: &str, security: &str) -> Option<NetworkNa
             .into(),
     })
 }
+
 pub(super) fn parse(
     objects: &ManagedObjects,
     signals: &HashMap<String, i16>,
@@ -242,6 +274,7 @@ fn read_station(
         networks,
     }
 }
+
 struct Answer(Secret);
 
 impl Type for Answer {
@@ -262,6 +295,7 @@ enum AgentError {
     ZBus(zbus::Error),
     Canceled(String),
 }
+
 struct PassphraseAgent {
     network: String,
     passphrase: Mutex<Option<Secret>>,
@@ -291,20 +325,29 @@ impl PassphraseAgent {
         self.take();
     }
 }
+
 struct Registered<'a> {
     connection: &'a Connection,
 }
 
 impl<'a> Registered<'a> {
-    fn agent(connection: &'a Connection) -> zbus::Result<Self> {
+    fn agent(connection: &'a Connection, limit: Duration) -> zbus::Result<Self> {
         let registered = Self { connection };
-        registered
-            .manager()?
-            .call::<_, _, ()>(iwd::AGENT_MANAGER_REGISTER_AGENT, &(ObjectPath::try_from(AGENT_PATH)?,))?;
-        Ok(registered)
+        let manager = registered.manager()?;
+        let path = ObjectPath::try_from(AGENT_PATH)?;
+        let (answer, answered) = mpsc::channel();
+        thread::Builder::new()
+            .name("crowbar-iwd-agent".into())
+            .spawn(move || answer.send(manager.call::<_, _, ()>(iwd::AGENT_MANAGER_REGISTER_AGENT, &(path,))))?;
+        if let Ok(answer) = answered.recv_timeout(limit) {
+            return answer.map(|()| registered);
+        }
+        drop(registered);
+        let _ = connection.clone().close();
+        Err(std::io::Error::from(ErrorKind::TimedOut).into())
     }
 
-    fn manager(&self) -> zbus::Result<Proxy<'a>> {
+    fn manager(&self) -> zbus::Result<Proxy<'static>> {
         Proxy::new(
             self.connection,
             iwd::BUS_NAME,
@@ -326,10 +369,26 @@ impl Drop for Registered<'_> {
 
 type Connector = Box<dyn Fn() -> zbus::Result<Builder<'static>>>;
 
+/// How long iwd has to answer a call, and to join a network.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Limits {
+    pub(super) call: Duration,
+    pub(super) connect: Duration,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            call: CALL_LIMIT,
+            connect: CONNECT_LIMIT,
+        }
+    }
+}
+
 /// The machine's own network, through `ip` and iwd.
 pub struct SystemNetwork {
     connector: Connector,
-    connect_limit: Duration,
+    limits: Limits,
     connection: OnceCell<Connection>,
     paths: RefCell<Paths>,
 }
@@ -342,13 +401,13 @@ impl Default for SystemNetwork {
 
 impl SystemNetwork {
     pub fn new() -> Self {
-        Self::through(Box::new(Builder::system), CONNECT_LIMIT)
+        Self::through(Box::new(Builder::system), Limits::default())
     }
 
-    pub(super) fn through(connector: Connector, connect_limit: Duration) -> Self {
+    pub(super) fn through(connector: Connector, limits: Limits) -> Self {
         Self {
             connector,
-            connect_limit,
+            limits,
             connection: OnceCell::new(),
             paths: RefCell::default(),
         }
@@ -356,7 +415,7 @@ impl SystemNetwork {
 
     fn bus(&self) -> Result<&Connection, ActionError> {
         if self.connection.get().is_none() {
-            let opened = (self.connector)().and_then(|bus| bus.method_timeout(CALL_LIMIT).build());
+            let opened = (self.connector)().and_then(|bus| bus.method_timeout(self.limits.call).build());
             let _ = self.connection.set(opened.map_err(no_bus)?);
         }
         self.connection
@@ -408,9 +467,8 @@ impl SystemNetwork {
         self.path(|paths| paths.adapters.get(name))
     }
 
-    fn join(&self, path: &str, passphrase: Option<Secret>) -> zbus::Result<()> {
-        let mut bus = (self.connector)()?.method_timeout(self.connect_limit);
-        let secret = passphrase.is_some();
+    fn bus_to_join(&self, path: &str, passphrase: Option<Secret>) -> zbus::Result<Connection> {
+        let mut bus = (self.connector)()?.method_timeout(self.limits.connect);
         if let Some(passphrase) = passphrase {
             let agent = PassphraseAgent {
                 network: path.to_owned(),
@@ -418,9 +476,33 @@ impl SystemNetwork {
             };
             bus = bus.serve_at(AGENT_PATH, agent)?;
         }
-        let bus = bus.build()?;
-        let _agent = secret.then(|| Registered::agent(&bus)).transpose()?;
-        Proxy::new(&bus, iwd::BUS_NAME, path, iwd::NETWORK_INTERFACE)?.call(iwd::NETWORK_CONNECT, &())
+        bus.build()
+    }
+
+    /// Gives iwd's own answer to the join, or the error that kept it from
+    /// being asked.
+    fn join(&self, path: &str, doing: Doing, passphrase: Option<Secret>) -> Result<zbus::Result<()>, ActionError> {
+        let secret = passphrase.is_some();
+        let bus = self.bus_to_join(path, passphrase).map_err(no_bus)?;
+        let _agent = secret
+            .then(|| Registered::agent(&bus, self.limits.call))
+            .transpose()
+            .map_err(|err| refused(doing, &err))?;
+        Ok(Proxy::new(&bus, iwd::BUS_NAME, path, iwd::NETWORK_INTERFACE)
+            .and_then(|proxy| proxy.call(iwd::NETWORK_CONNECT, &())))
+    }
+
+    fn give_up(&self, adapter: &str, network: &NetworkName) -> ActionError {
+        let late = format!(
+            "Wi-Fi did not connect to {network} within {} seconds",
+            self.limits.connect.as_secs()
+        );
+        ActionError::io(match self.disconnect(adapter) {
+            Ok(()) => format!(
+                "{late}, so iwd was asked to stop. It joins no network by itself now until you join one or turn Wi-Fi off and on. Check the signal and try again, or join another network."
+            ),
+            Err(_) => format!("{late} and could not be asked to stop, so iwd may still be joining it. {HOW_TO_CHECK}"),
+        })
     }
 }
 
@@ -468,20 +550,13 @@ impl NetworkPort for SystemNetwork {
 
     fn connect(&self, adapter: &str, network: &NetworkName, passphrase: Option<Secret>) -> Result<(), ActionError> {
         let path = self.path(|paths| paths.networks.get(network))?;
-        let doing = if passphrase.is_none() && network.security == WifiSecurity::Psk {
-            Doing::JoiningSaved
-        } else {
-            Doing::Joining
-        };
-        self.join(&path, passphrase).map_err(|err| {
-            if !timed_out(&err) {
-                return refused(doing, &err);
+        let doing = Doing::joining(&network.security, passphrase.is_none());
+        self.join(&path, doing, passphrase)?.map_err(|err| {
+            if timed_out(&err) {
+                self.give_up(adapter, network)
+            } else {
+                refused(doing, &err)
             }
-            let _ = self.disconnect(adapter);
-            ActionError::io(format!(
-                "Wi-Fi did not connect to {network} within {} seconds, so iwd was asked to stop. It joins no network by itself now until you join one or turn Wi-Fi off and on. Check the signal and try again, or join another network.",
-                self.connect_limit.as_secs()
-            ))
         })
     }
 

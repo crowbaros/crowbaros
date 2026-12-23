@@ -1068,8 +1068,7 @@ fn format_network(state: &NetworkSnapshot) -> String {
         }
         WifiState::Available(station) => station,
     };
-    let joining = station.networks.iter().find(|network| network.joining);
-    let mut parts = vec![match (&station.connected_ssid, joining) {
+    let mut parts = vec![match (&station.connected_ssid, station.joining()) {
         _ if !station.powered => "off".to_owned(),
         (Some(ssid), _) => format!("connected to {}", printable(ssid)),
         (None, Some(network)) => format!("joining {}", printable(&network.ssid)),

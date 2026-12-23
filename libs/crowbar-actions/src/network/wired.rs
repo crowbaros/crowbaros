@@ -2,13 +2,19 @@
 //! The machine's interfaces, as `ip` lists them.
 
 use super::{EthernetInterface, LinkState};
+use crate::apps::{LaunchEnd, wait_for_launch};
+use rustix::fs::MemfdFlags;
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
+use std::fs::File;
+use std::io::{Read, Seek};
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::time::Duration;
 
 const PROGRAM: &str = "ip";
 const SYS_NET: &str = "/sys/class/net";
+const LIMIT: Duration = Duration::from_secs(3);
 
 #[derive(Debug, Deserialize)]
 struct IpLink {
@@ -33,6 +39,8 @@ struct IpAddress {
     #[serde(default)]
     scope: String,
 }
+
+/// The wired interfaces, and the addresses of every interface by its name.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(super) struct Interfaces {
     pub(super) wired: Vec<EthernetInterface>,
@@ -82,10 +90,34 @@ fn wireless_interfaces() -> HashSet<String> {
         .filter(|name| Path::new(SYS_NET).join(name).join("wireless").is_dir())
         .collect()
 }
+
+/// What `command` printed, once it has ended well. One still running after
+/// `limit` is killed and gives nothing.
+fn printed(mut command: Command, limit: Duration) -> Option<String> {
+    let mut printed = File::from(rustix::fs::memfd_create(PROGRAM, MemfdFlags::CLOEXEC).ok()?);
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(printed.try_clone().ok()?)
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    match wait_for_launch(&mut child, limit) {
+        Ok(LaunchEnd::Exited(status)) if status.success() => {}
+        _ => return None,
+    }
+    let mut text = Vec::new();
+    printed.rewind().ok()?;
+    printed.read_to_end(&mut text).ok()?;
+    Some(String::from_utf8_lossy(&text).into_owned())
+}
+
+pub(super) fn read_from(command: Command, limit: Duration, wireless: &HashSet<String>) -> Interfaces {
+    printed(command, limit).map_or_else(Interfaces::default, |raw| parse(&raw, wireless))
+}
+
 pub(super) fn read(mut wireless: HashSet<String>) -> Interfaces {
     wireless.extend(wireless_interfaces());
-    match Command::new(PROGRAM).args(["-j", "addr", "show"]).output() {
-        Ok(output) if output.status.success() => parse(&String::from_utf8_lossy(&output.stdout), &wireless),
-        _ => Interfaces::default(),
-    }
+    let mut command = Command::new(PROGRAM);
+    command.args(["-j", "addr", "show"]);
+    read_from(command, LIMIT, &wireless)
 }

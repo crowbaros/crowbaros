@@ -736,14 +736,16 @@ There are three ways to give it.
 
 The file must be a regular file of the caller's that no one else can read,
 at an absolute path, and not a link. A passphrase is 8 to 63 printable ASCII
-characters. A passphrase for a saved or open network is refused, since iwd
-would not use it. Forget the network first to use a new one. A network with
-802.1X needs a provisioning file for iwd.
+characters. Only a `psk` network takes one. A passphrase for a saved network
+is refused, since iwd normally joins it with its saved passphrase. Forget the
+network first to use a new one. A network with 802.1X needs a provisioning
+file for iwd.
 
 [`src/network/bus.rs`](src/network/bus.rs) answers iwd from an agent on the
 connection that joins. The agent answers once, for that network alone, and
 is withdrawn when the call ends. The buffers that hold the passphrase here
-are zeroed.
+are zeroed. The bus library's copy of that one answer is not, nor is iwd's
+own.
 
 ### What can go wrong
 
@@ -752,15 +754,24 @@ reports it. Every change but joining has three seconds to show.
 
 Joining has 45 seconds, after which iwd is asked to stop. As after
 `network disconnect`, iwd then joins no network by itself, not even the one
-you were on before. Join that one again, or turn the radio off and on.
+you were on before. Join that one again, or turn the radio off and on. If iwd
+could not be asked, the error says that it may still be joining.
+
+`network connect` to a network iwd is joining already waits up to 45 seconds
+for that join and does not start another. It asks for no passphrase and
+refuses one. `network disconnect` stops the join.
+
+iwd has 10 seconds to answer any other call. The wired interfaces come from
+`ip`, which has three seconds. After that, or if `ip` fails, `ethernet` is
+empty.
 
 | Result | When |
 | --- | --- |
-| `conflict` | The network is out of range, neither in use nor being joined, not saved, or shares its name with another. The adapter changed. |
-| `invalid-input` | A passphrase is needed and none was given, or the one given does not fit the rule. |
+| `conflict` | The network is out of range, neither in use nor being joined, not saved, or shares its name with another. A passphrase was given for a saved network or one being joined. The adapter changed. |
+| `invalid-input` | A passphrase is needed and none was given, the one given does not fit the rule, or the network is not `psk` and takes none. |
 | `unavailable` | There is no adapter, iwd is not running or is busy, or the radio is off. |
 | `permission-denied` | The account is not in the `netdev` group, or the person canceled the prompt. |
-| `io-error` | iwd could not join. It does not say why, so check the passphrase and the signal. The passphrase of a saved network may be out of date. Forget the network and join it again with the new one. Or iwd did not report a change in time. |
+| `io-error` | iwd could not join. It does not say why, so check the signal, and the passphrase if you gave one. The passphrase of a saved network may be out of date. Forget the network and join it again with the new one. Or iwd did not report a change in time. |
 
 ## Displays
 

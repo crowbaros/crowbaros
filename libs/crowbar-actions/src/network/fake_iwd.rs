@@ -50,6 +50,8 @@ pub struct FakeState {
     pub asks: bool,
     /// Whether joining never ends until it is asked to stop.
     pub stuck: bool,
+    /// The methods that are never answered.
+    pub silent: Vec<&'static str>,
     /// Each request, in order, without a passphrase.
     pub requests: Vec<String>,
     /// Where the client serves its agent, once it has registered one.
@@ -142,7 +144,12 @@ type Answered = zbus::Result<Result<(), &'static str>>;
 fn answer(connection: &Connection, call: &zbus::Message, header: &Header<'_>, state: &Shared) -> Answered {
     let path = header.path().map_or_default(|path| path.as_str().to_owned());
     let mut held = hold(state);
-    match header.member().map_or("", |member| member.as_str()) {
+    let member = header.member().map_or("", |member| member.as_str());
+    if held.silent.contains(&member) {
+        held.requests.push(format!("unanswered {member}"));
+        return Ok(Ok(()));
+    }
+    match member {
         "Hello" => return connection.reply(header, &":1.583").map(Ok),
         "GetManagedObjects" => return connection.reply(header, &objects(&held)?).map(Ok),
         iwd::STATION_GET_ORDERED_NETWORKS => {

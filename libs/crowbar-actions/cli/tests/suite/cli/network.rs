@@ -159,12 +159,18 @@ fn no_refusal_of_a_passphrase_repeats_it() {
             "invalid-input",
         ),
         ("Saved", &good, 3, "conflict"),
-        ("Work", &good, 4, "unavailable"),
+        ("Work", &good, 2, "invalid-input"),
+        ("-Corner Café", &good, 2, "invalid-input"),
         ("Gone", &good, 3, "conflict"),
         ("Twin", &good, 3, "conflict"),
     ] {
         for mode in [&[][..], &["--json"]] {
-            let args = [&["network", "connect", ssid, "--passphrase-file", path][..], mode].concat();
+            let args = [
+                &["network", "connect", "--passphrase-file", path][..],
+                mode,
+                &["--", ssid],
+            ]
+            .concat();
             let output = run(&home, &iwd, &args, None);
             omits(&output, TYPED);
             omits(&output, "hunter2");
@@ -284,6 +290,30 @@ fn networks_are_named_exactly_and_the_other_changes_go_through() {
             "powered true"
         ]
     );
+}
+
+#[test]
+fn joining_a_network_that_is_being_joined_waits_for_it_and_refuses_a_passphrase() {
+    let (home, iwd) = machine();
+    iwd.state().joining = Some(2);
+    let path = file(&home, "secret", TYPED, 0o600);
+    let given = ["network", "connect", "Saved", "--passphrase-file", &path, "--json"];
+    let (kind, message) = refusal(&run(&home, &iwd, &given, None));
+    assert_eq!(kind, "conflict");
+    assert!(
+        message.contains("being joined") && message.contains("network disconnect"),
+        "{message}"
+    );
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            let mut state = iwd.state();
+            state.connected = state.joining.take();
+        });
+        let state = answer(&run(&home, &iwd, &["network", "connect", "Saved", "--json"], None));
+        assert_eq!(state["wifi"]["connected_ssid"], "Saved");
+    });
+    assert!(iwd.state().requests.is_empty());
 }
 
 #[test]
