@@ -942,7 +942,7 @@ fn a_stop_that_failed_says_so_beside_the_run_when_no_panel_is_open(cx: &mut Test
     assert!(has(d.win, Role::Status, "Build PDF · Running · 1 more"));
     d.view.update(d.win, |v, cx| {
         v.model.update(cx, |m, _| {
-            m.scripts.stop_failed(2, "Could not confirm Stop. Try again.".into())
+            m.scripts.stop_failed(2, "Could not confirm Stop. Try again.".into());
         });
         cx.notify();
     });
