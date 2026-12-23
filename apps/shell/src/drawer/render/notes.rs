@@ -16,7 +16,7 @@ pub(super) fn line(text: impl Into<SharedString>, ink: u32, p: Palette) -> Div {
         .child(text.into())
 }
 
-fn heading(text: &'static str, p: Palette) -> Div {
+fn heading(text: impl Into<SharedString>, p: Palette) -> Div {
     line(text, p.muted, p).font_weight(FontWeight::SEMIBOLD)
 }
 
@@ -64,6 +64,7 @@ pub(super) struct Fields<'a> {
     pub(super) fill: u32,
     pub(super) scroll: &'a ScrollHandle,
     pub(super) shortened: bool,
+    pub(super) pick: fn(&mut AgentSurface, NoteKind, &mut Context<AgentSurface>),
 }
 
 pub(super) fn fields(
@@ -79,6 +80,7 @@ pub(super) fn fields(
         fill,
         scroll,
         shortened,
+        pick,
     } = *fields;
     let group = |id: &str| {
         div()
@@ -105,7 +107,7 @@ pub(super) fn fields(
             chip.when(focus.reveal, |chip| {
                 chip.child(crate::drawer::focus::reveal_picker_row(&[scroll]))
             }),
-            move |this, _, cx| this.pick_note_kind(kind, cx),
+            move |this, _, cx| pick(this, kind, cx),
             cx,
         ));
     }
@@ -126,7 +128,15 @@ pub(super) fn fields(
         .id("note-shortened")
         .role(Role::Status)
     });
-    let text = group("text-group").child(heading("Note", p)).child(text).children(hint);
+    let title = match form.text.read(cx).lines_to_scroll() {
+        Some(lines) => format!("Note · {lines} lines, scroll to read all"),
+        None => "Note".into(),
+    };
+    let title = heading(title.clone(), p)
+        .id(SharedString::from(format!("{scope}-lines")))
+        .role(Role::Label)
+        .aria_label(title);
+    let text = group("text-group").child(title).child(text).children(hint);
     let naming = form.source.focus_handle(cx).is_focused(window);
     let typed = form.source.read(cx).text().trim().to_owned();
     let (says, ink) = match NoteSource::parse(&typed) {

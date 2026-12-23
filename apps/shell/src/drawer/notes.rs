@@ -16,6 +16,7 @@ pub(super) struct NoteForm {
     pub(super) text: Entity<Composer>,
     pub(super) source: Entity<TextInput>,
     pub(super) placed: Rc<Cell<Option<(usize, Pixels)>>>,
+    pub(super) now: ScrollHandle,
     _text_changed: Subscription,
     _source_changed: Subscription,
 }
@@ -48,19 +49,21 @@ impl NoteForm {
             text,
             source,
             placed: Rc::default(),
+            now: ScrollHandle::new(),
         }
     }
 
     pub(super) fn suggested(palette: Palette, draft: &NoteDraft, cx: &mut Context<AgentSurface>) -> Self {
-        let mut form = Self::new(palette, |_, cx| cx.notify(), cx);
+        let mut form = Self::new(palette, AgentSurface::suggestion_typed, cx);
         form.fill(draft, cx);
         form
     }
 
     pub(super) fn fill(&mut self, draft: &NoteDraft, cx: &mut App) {
         self.kind = draft.kind;
+        self.now.set_offset(Point::default());
         self.text
-            .update(cx, |field, cx| field.begin_comment(draft.text.clone(), cx));
+            .update(cx, |field, cx| field.begin_note(draft.text.clone(), cx));
         let source = draft.source.clone().unwrap_or_default();
         self.source.update(cx, |field, cx| field.set_text(source, cx));
     }
@@ -121,13 +124,26 @@ impl AgentSurface {
     }
 
     pub(super) fn pick_note_kind(&mut self, kind: NoteKind, cx: &mut Context<Self>) {
-        if let Some(form) = self.suggested_note_mut() {
-            form.kind = kind;
-            cx.notify();
-            return;
-        }
         self.note_form_mut().kind = kind;
         self.note_typed(cx);
+    }
+
+    pub(super) fn pick_suggested_kind(&mut self, kind: NoteKind, cx: &mut Context<Self>) {
+        if let Some(form) = self.suggested_note_mut() {
+            form.kind = kind;
+            self.suggestion_typed(cx);
+        }
+    }
+
+    fn suggestion_typed(&mut self, cx: &mut Context<Self>) {
+        let revised = self
+            .decision_focus()
+            .and_then(|focus| Some((focus.shown.link.clone(), focus.note.as_ref()?.draft(cx))));
+        if let Some((link, draft)) = revised {
+            let action = NoteAction::Revise(link, draft);
+            self.update_project_field(AgentIntent::Action(ThreadAction::Note(action)), cx);
+        }
+        cx.notify();
     }
 
     pub(super) fn notes_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {

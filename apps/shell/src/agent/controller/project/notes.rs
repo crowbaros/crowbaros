@@ -52,8 +52,39 @@ impl NoteEdit {
         }
     }
 
+    pub(super) fn revised(suggested: NoteDraft, draft: NoteDraft) -> Self {
+        Self {
+            draft,
+            start: suggested,
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn changed(&self) -> bool {
         self.draft != self.start
+    }
+
+    pub(crate) fn changed_elsewhere(&self) -> String {
+        let now = self.was.as_ref().map_or_default(ProjectNote::draft);
+        let changed = [
+            ("kind", now.kind != self.start.kind),
+            ("text", now.text != self.start.text),
+            ("source", now.source != self.start.source),
+        ];
+        let named: Vec<_> = changed
+            .into_iter()
+            .filter_map(|(part, on)| on.then_some(part))
+            .collect();
+        match named.as_slice() {
+            [] => "This note changed somewhere else and back.".into(),
+            [parts @ .., last] if !parts.is_empty() => {
+                format!(
+                    "The {} and {last} of this note changed somewhere else.",
+                    parts.join(", ")
+                )
+            }
+            parts => format!("The {} of this note changed somewhere else.", parts.concat()),
+        }
     }
 }
 
@@ -78,6 +109,14 @@ pub(crate) struct FoundList {
     pub(crate) total: usize,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Pending {
+    Save,
+    Forget,
+    Restore,
+    Check,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct NotesPanel {
     pub(crate) project: String,
@@ -86,8 +125,9 @@ pub(crate) struct NotesPanel {
     pub(crate) found: Option<FoundList>,
     pub(crate) editing: Option<Box<NoteEdit>>,
     pub(crate) undo: Option<NoteUndo>,
-    pub(crate) saving: bool,
     pub(crate) error: Option<String>,
+    drafts: Vec<NoteEdit>,
+    pending: Option<Pending>,
     selected: Option<String>,
 }
 
@@ -157,19 +197,37 @@ impl NotesPanel {
         Some(note)
     }
 
-    pub(super) fn open(project: String, edit: Option<Box<NoteEdit>>, effects: &mut Vec<AgentEffect>) -> Self {
+    pub(super) fn open(
+        project: String,
+        edit: Option<Box<NoteEdit>>,
+        mut drafts: Vec<NoteEdit>,
+        effects: &mut Vec<AgentEffect>,
+    ) -> Self {
         let notes = Self {
             project,
-            editing: edit,
+            editing: edit.or_else(|| drafts.pop().map(Box::new)),
+            drafts,
             ..Self::default()
         };
         notes.ask(effects);
         notes
     }
 
-    pub(super) fn take_unsaved(&mut self) -> Option<(String, Box<NoteEdit>)> {
-        let edit = self.editing.take().filter(|edit| edit.changed())?;
-        Some((self.project.clone(), edit))
+    pub(super) fn take_unsaved(&mut self) -> Vec<NoteEdit> {
+        let edit = self.editing.take().filter(|edit| edit.changed());
+        self.drafts.drain(..).chain(edit.map(|edit| *edit)).collect()
+    }
+
+    pub(crate) fn unsaved(&self) -> usize {
+        self.drafts.len()
+    }
+
+    pub(crate) fn saving(&self) -> bool {
+        self.pending == Some(Pending::Save)
+    }
+
+    fn forgotten(&self, id: &str) -> bool {
+        matches!(&self.undo, Some(NoteUndo::Forgotten(note)) if note.id == id)
     }
 
     fn save(&mut self, effects: &mut Vec<AgentEffect>) {
@@ -184,7 +242,7 @@ impl NotesPanel {
                     expected_revision: edit.was.as_ref().map(|note| note.revision),
                     draft,
                 };
-                self.saving = true;
+                self.pending = Some(Pending::Save);
                 self.error = None;
                 send(NotesCommand::Keep(request), effects);
             }
@@ -192,8 +250,8 @@ impl NotesPanel {
         }
     }
 
-    fn edit(&mut self, edit: NoteEdit, effects: &mut Vec<AgentEffect>) {
-        self.editing = Some(Box::new(edit));
+    fn edit(&mut self, edit: Box<NoteEdit>, effects: &mut Vec<AgentEffect>) {
+        self.editing = Some(edit);
         self.undo = None;
         self.error = None;
         show_step(effects);
@@ -215,17 +273,13 @@ impl NotesPanel {
 
     fn undo(&mut self, effects: &mut Vec<AgentEffect>) {
         self.error = None;
-        match self.undo.take() {
-            Some(NoteUndo::Forgotten(note)) => {
-                self.selected = Some(note.id.clone());
-                let project = self.project.clone();
-                send(NotesCommand::Restore(RestoreNote { project, note }), effects);
-            }
-            Some(NoteUndo::Discarded(edit)) => {
-                self.editing = Some(edit);
-                show_step(effects);
-            }
-            None => {}
+        if let Some(NoteUndo::Forgotten(note)) = &self.undo {
+            let (project, note) = (self.project.clone(), note.clone());
+            self.selected = Some(note.id.clone());
+            self.pending = Some(Pending::Restore);
+            send(NotesCommand::Restore(RestoreNote { project, note }), effects);
+        } else if let Some(NoteUndo::Discarded(edit)) = self.undo.take() {
+            self.edit(edit, effects);
         }
     }
 
@@ -239,6 +293,7 @@ impl NotesPanel {
             expected_revision: note.revision,
         };
         self.undo = Some(NoteUndo::Forgotten(note));
+        self.pending = Some(Pending::Forget);
         self.error = None;
         send(NotesCommand::Forget(request), effects);
         effects.push(AgentEffect::Focus(FocusTarget::ProjectName));
@@ -247,15 +302,26 @@ impl NotesPanel {
 
     fn change(&mut self, action: NoteAction, connected: bool, effects: &mut Vec<AgentEffect>) -> Turned {
         match action {
-            _ if self.saving => return Turned::Refused,
+            _ if matches!(self.pending, Some(Pending::Save | Pending::Restore)) => return Turned::Refused,
             NoteAction::Cancel => return self.cancel(effects),
-            NoteAction::Write => self.edit(NoteEdit::default(), effects),
+            NoteAction::Write => self.edit(Box::default(), effects),
+            NoteAction::Resume => {
+                let Some(edit) = self.drafts.pop() else {
+                    return Turned::Refused;
+                };
+                self.edit(Box::new(edit), effects);
+            }
             NoteAction::Edit(id) => {
                 let Some(note) = self.notes().iter().find(|note| note.id == id).cloned() else {
                     return Turned::Refused;
                 };
+                let started = |edit: &NoteEdit| edit.was.as_ref().is_some_and(|was| was.id == id);
+                let edit = match self.drafts.iter().position(started) {
+                    Some(at) => self.drafts.remove(at),
+                    None => NoteEdit::of(note),
+                };
                 self.selected = Some(id);
-                self.edit(NoteEdit::of(note), effects);
+                self.edit(Box::new(edit), effects);
             }
             _ if !connected => return Turned::Refused,
             NoteAction::Save => self.save(effects),
@@ -308,22 +374,33 @@ impl NotesPanel {
                     ..
                 } = found;
                 if (FindNotes { project, search, kind }) == self.query() {
+                    if self.pending.take_if(|pending| *pending == Pending::Check).is_some()
+                        && notes.iter().any(|note| self.forgotten(&note.id))
+                    {
+                        self.undo = None;
+                    }
                     self.found = Some(FoundList {
                         notes: notes.into(),
                         total,
                     });
                 }
             }
-            NotesEvent::Stale(project) if project == self.project => self.ask(effects),
+            NotesEvent::Stale(project) if project == self.project => {
+                self.pending.take_if(|pending| *pending == Pending::Forget);
+                self.ask(effects);
+            }
             NotesEvent::Kept { project, note } if project == self.project => {
-                self.selected = Some(note.id);
                 self.error = None;
-                if std::mem::take(&mut self.saving) && self.editing.take().is_some() {
+                if self.forgotten(&note.id) {
+                    self.undo = None;
+                }
+                self.selected = Some(note.id);
+                if self.pending.take() == Some(Pending::Save) && self.editing.take().is_some() {
                     show_step(effects);
                 }
             }
             NotesEvent::Changed { project, note } if project == self.project => {
-                if let Some(edit) = self.editing.as_mut().filter(|_| self.saving) {
+                if let Some(edit) = self.editing.as_mut().filter(|_| self.pending == Some(Pending::Save)) {
                     edit.conflict = if note.is_some() {
                         NoteConflict::Changed
                     } else {
@@ -334,7 +411,7 @@ impl NotesPanel {
                     self.undo = None;
                     self.error = Some("That note changed somewhere else, so it was left as it is.".into());
                 }
-                self.saving = false;
+                self.pending = None;
                 self.ask(effects);
             }
             NotesEvent::Stale(_) | NotesEvent::Kept { .. } | NotesEvent::Changed { .. } => {}
@@ -343,12 +420,12 @@ impl NotesPanel {
     }
 
     pub(in crate::agent::controller) fn waits(&self) -> bool {
-        self.saving || matches!(self.undo, Some(NoteUndo::Forgotten(_)))
+        matches!(self.pending, Some(Pending::Save | Pending::Forget | Pending::Restore))
     }
 
     pub(in crate::agent::controller) fn refused(&mut self, message: String, effects: &mut Vec<AgentEffect>) {
-        if !std::mem::take(&mut self.saving) {
-            self.undo = None;
+        if self.pending.take() == Some(Pending::Forget) {
+            self.pending = Some(Pending::Check);
             self.ask(effects);
         }
         self.error = Some(message);
@@ -356,12 +433,14 @@ impl NotesPanel {
     }
 
     pub(super) fn disconnected(&mut self) -> bool {
-        let saving = std::mem::take(&mut self.saving);
-        if saving {
+        let lost = self.waits();
+        if lost {
+            let saving = self.pending.take() == Some(Pending::Save);
+            self.pending = (!saving).then_some(Pending::Check);
             self.error =
                 Some("Lever disconnected before it confirmed the note. Check the notes, then try again.".into());
         }
-        saving
+        lost
     }
 }
 

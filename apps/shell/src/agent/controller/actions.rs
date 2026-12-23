@@ -205,6 +205,8 @@ impl AgentController {
                     }
                     self.shares.close_share_menu();
                     self.fetches.picker_put_away();
+                }
+                if action.opens() || matches!(action, NoteAction::Search(_) | NoteAction::Filter(_)) {
                     self.state.clear_error();
                 }
                 return self.project.note_action(action, &self.state, effects);

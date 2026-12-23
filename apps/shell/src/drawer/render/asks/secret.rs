@@ -11,6 +11,10 @@ pub(super) fn receipt(req: &agent::Request, view: &agent::RequestView, p: Palett
         agent::RequestView::Waiting => "Waiting for you".into(),
         agent::RequestView::Sending(_) => "Sending…".into(),
     };
+    receipt_saying(req, status, p)
+}
+
+pub(super) fn receipt_saying(req: &agent::Request, status: String, p: Palette) -> Stateful<Div> {
     div()
         .id(SharedString::from(format!("private-receipt:{}", req.id)))
         .role(Role::Group)

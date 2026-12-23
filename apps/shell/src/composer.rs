@@ -211,6 +211,7 @@ pub(crate) struct Composer {
     pub(crate) trap_tab: bool,
     /// When true, Paste emits [`ComposerEvent::PasteRequested`] so the surface handles files, images, and text.
     is_thread_input: bool,
+    shows_scroll: bool,
     label: &'static str,
     pastes: paste::Pastes,
     comment_session: Rc<()>,
@@ -239,6 +240,7 @@ impl Composer {
             rail_open: false,
             trap_tab: false,
             is_thread_input: false,
+            shows_scroll: false,
             label: "Quote comment",
             pastes: paste::Pastes::default(),
             comment_session: Rc::default(),
@@ -260,6 +262,7 @@ impl Composer {
         let mut input = Self::new(placeholder, max_len, cx);
         input.focus_handle = input.focus_handle.tab_stop(true);
         input.is_thread_input = true;
+        input.shows_scroll = true;
         input.label = "Message or custom answer";
         input
     }
@@ -268,6 +271,7 @@ impl Composer {
         let mut input = Self::new(placeholder, max_len, cx);
         input.focus_handle = input.focus_handle.tab_stop(true);
         input.label = "Note";
+        input.shows_scroll = true;
         input
     }
 
@@ -288,6 +292,22 @@ impl Composer {
         self.writing
             .enable(&self.state, |_| Some(Prose::Markdown), IgnoredWords::default(), cx);
         self.after_edit(cx);
+    }
+
+    pub(crate) fn begin_note(&mut self, text: String, cx: &mut Context<Self>) {
+        self.begin_comment(text, cx);
+        self.manual_scroll = true;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn scrolled(&self) -> Pixels {
+        self.scroll_y
+    }
+
+    pub(crate) fn lines_to_scroll(&self) -> Option<usize> {
+        let height = self.laid.bounds?.size.height;
+        let shown = (height / line_height(self.palette)).round() as usize;
+        (!self.state.is_empty() && shown < self.rows).then_some(self.rows)
     }
 
     pub(crate) fn take_comment(&mut self, cx: &mut Context<Self>) -> String {
@@ -1036,7 +1056,7 @@ impl ComposerText {
             text: display_text,
             font_size: input.palette.interface.px(TEXT_SIZE),
             inset: px(if is_empty { 4. } else { 0. }),
-            trailing: px(if input.is_thread_input && !is_empty { 7. } else { 2. }),
+            trailing: px(if input.shows_scroll && !is_empty { 7. } else { 2. }),
             runs: styled.runs,
             fenced_blocks: styled.fenced_blocks,
             wrap: None,
@@ -1260,7 +1280,7 @@ impl Element for ComposerElement {
         let (focus_handle, line_height, scroll_ink) = {
             let input = self.input.read(cx);
             let p = input.palette;
-            let ink = (input.is_thread_input && !input.state.is_empty())
+            let ink = (input.shows_scroll && !input.state.is_empty())
                 .then(|| rgb(crate::tokens::mix(p.canvas, p.text, 0.45)));
             (input.focus_handle.clone(), line_height(p), ink)
         };
@@ -1315,7 +1335,9 @@ impl Element for ComposerElement {
 
         let rows = prepaint.rows;
         let starts = std::mem::take(&mut prepaint.starts);
-        self.input.update(cx, |input, _| {
+        let entity = self.input.clone();
+        self.input.update(cx, |input, cx| {
+            let before = input.lines_to_scroll();
             input.scroll_y = scroll_y;
             input.laid = Laid {
                 lines,
@@ -1323,6 +1345,9 @@ impl Element for ComposerElement {
                 bounds: Some(ink),
             };
             input.rows = rows;
+            if input.lines_to_scroll() != before {
+                cx.defer(move |cx| entity.update(cx, |_, cx| cx.notify()));
+            }
         });
     }
 }

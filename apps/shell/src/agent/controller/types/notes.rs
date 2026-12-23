@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: MIT
-use crowbar_protocol::lever::{ForkPoint, NoteDraft, NoteKind};
+use crowbar_protocol::lever::{ForkPoint, NoteDraft, NoteKind, RequestLink};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum NoteAction {
     Open(String),
     KeepText { text: String, source: Option<String> },
     KeepMessage { thread: String, point: ForkPoint },
+    Revise(RequestLink, NoteDraft),
     Write,
+    Resume,
     Edit(String),
     Typed(NoteDraft),
     Save,

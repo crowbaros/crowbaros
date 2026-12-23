@@ -6,15 +6,17 @@ use crate::agent::types::{NotesEvent, Request, RequestState, ResumedThread, Turn
 use crate::agent::{AgentEvent, AgentIntent, ThreadAction};
 use crowbar_protocol::lever::{FoundNotes, NoteDraft, NoteKind, ProjectNote};
 
-const SCENES: [&str; 8] = [
+const SCENES: [&str; 10] = [
     "notes",
     "notes-empty",
     "notes-search",
     "notes-forgotten",
     "note-edit",
     "note-changed",
+    "notes-unsaved",
     "note-keep",
     "request-note",
+    "request-note-long",
 ];
 
 const PROJECT: &str = "book";
@@ -80,26 +82,43 @@ fn kept() -> Vec<ProjectNote> {
     ]
 }
 
-fn thread(waiting: bool) -> ResumedThread {
+const CHECKLIST: &str = "Before a chapter goes to the printer:
+
+- Read the captions aloud
+- Check each date against the timeline
+- Look for two spaces after a full stop
+- Match the street names to the map
+- Count the lines under each picture
+- Put the ferry times in the margin
+- Ask Marta about the harbour photographs
+- Turn off the grey boxes
+- Save the pages with fonts inside
+- Print one copy on the slow printer
+- Leave it overnight and read it again";
+
+fn thread(waiting: Option<&str>) -> ResumedThread {
     let mut first = turn(
         1,
         "How long can a caption be?",
-        if waiting {
+        if waiting.is_some() {
             ""
         } else {
             "One sentence. The printer cuts anything past two lines on the narrow pages, and most two-sentence captions run to three."
         },
-        if waiting { TurnState::Working } else { TurnState::Done },
+        if waiting.is_some() {
+            TurnState::Working
+        } else {
+            TurnState::Done
+        },
         (90, 30),
     );
-    if waiting {
+    if let Some(text) = waiting {
         first.requests = vec![Request {
             secret: None,
             choice: None,
             note: Some(Box::new(NoteDraft {
                 kind: NoteKind::Decision,
-                text: "Keep captions to one sentence. The printer cuts anything past two lines on the narrow pages."
-                    .into(),
+                text: text.into(),
                 source: Some("crowbar-thread://t-notes#turn-1".into()),
             })),
             id: "r1".into(),
@@ -136,7 +155,14 @@ pub(super) fn scene(name: &str) -> Option<Scene> {
         }))
     };
     let mut events = project_list(false);
-    events[0] = connected(Some(thread(name == "request-note")));
+    let asked = match name {
+        "request-note" => {
+            Some("Keep captions to one sentence. The printer cuts anything past two lines on the narrow pages.")
+        }
+        "request-note-long" => Some(CHECKLIST),
+        _ => None,
+    };
+    events[0] = connected(Some(thread(asked)));
     if let Some(AgentEvent::Threads { threads, .. }) = events
         .iter_mut()
         .find(|event| matches!(event, AgentEvent::Threads { .. }))
@@ -161,7 +187,8 @@ pub(super) fn scene(name: &str) -> Option<Scene> {
         "note-edit" => vec![open(), found(None, kept()), edit()],
         "note-changed" => {
             let mut now = kept().remove(0);
-            now.text = "Two sentences are fine on the wide pages.".into();
+            now.kind = NoteKind::Fact;
+            now.text = CHECKLIST.into();
             now.revision = 2;
             vec![
                 open(),
@@ -174,6 +201,25 @@ pub(super) fn scene(name: &str) -> Option<Scene> {
                 }),
             ]
         }
+        "notes-unsaved" => {
+            let mut then = Vec::new();
+            for text in ["Bind it in blue.", "Ask for thicker paper."] {
+                then.extend([
+                    act(NoteAction::KeepText {
+                        text: text.into(),
+                        source: None,
+                    }),
+                    act(NoteAction::Typed(NoteDraft {
+                        kind: NoteKind::Fact,
+                        text: text.into(),
+                        source: None,
+                    })),
+                    Then::Intent(AgentIntent::Action(ThreadAction::CancelMakeProject)),
+                ]);
+            }
+            then.extend([open(), found(None, kept()), act(NoteAction::Cancel)]);
+            then
+        }
         "note-keep" => vec![act(NoteAction::KeepMessage {
             thread: "t-notes".into(),
             point: crowbar_protocol::lever::ForkPoint {
@@ -181,7 +227,7 @@ pub(super) fn scene(name: &str) -> Option<Scene> {
                 message: crowbar_protocol::lever::ForkMessage::Reply,
             },
         })],
-        "request-note" => Vec::new(),
+        "request-note" | "request-note-long" => Vec::new(),
         _ => vec![open(), found(None, kept())],
     };
     Some(Scene { events, then })

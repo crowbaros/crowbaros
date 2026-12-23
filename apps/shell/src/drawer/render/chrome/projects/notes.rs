@@ -1,6 +1,7 @@
+use super::super::super::controls::{overflow, scroll_panel};
 use super::super::super::notes::{Fields, chip, fields, line};
 use super::*;
-use crate::agent::controller::{NoteAction, NoteConflict, NotesPanel};
+use crate::agent::controller::{NoteAction, NoteConflict, NoteEdit, NotesPanel};
 use crate::drawer::focus::reveal_chosen_row;
 use crate::drawer::render::forks::relation;
 use crowbar_protocol::lever::{NoteKind, NoteSource, ProjectNote};
@@ -247,12 +248,14 @@ fn list(
         parts.push(filters(surface, notes, p, cx).into_any_element());
     }
     let shown = notes.notes();
+    let place = surface.project_search.focus_handle(cx);
+    let waits = |id, text: &str| says(id, text.into(), p).track_focus(&place).into_any_element();
     match kept {
         None if controller.state.connected() => {
-            parts.push(says("notes-loading", "Reading notes…".into(), p).into_any_element());
+            parts.push(waits("notes-loading", "Reading notes…"));
         }
-        None => parts.push(says("notes-loading", "Reconnecting to Lever…".into(), p).into_any_element()),
-        Some(0) => parts.push(says("notes-empty", EMPTY.into(), p).into_any_element()),
+        None => parts.push(waits("notes-loading", "Reconnecting to Lever…")),
+        Some(0) => parts.push(waits("notes-empty", EMPTY)),
         Some(total) if shown.is_empty() => {
             let one = if total == 1 { "The 1 note doesn’t match." } else { "" };
             let text = if one.is_empty() {
@@ -302,16 +305,18 @@ fn list(
                     .flex()
                     .flex_col()
                     .child(list)
-                    .child(super::super::super::controls::overflow(
-                        scroll.clone(),
-                        p.elevated(),
-                        p,
-                        false,
-                    ))
+                    .child(overflow(scroll.clone(), p.elevated(), p, false))
                     .into_any_element(),
             );
         }
     }
+    let unsaved = (notes.unsaved() > 0).then(|| {
+        let label = match notes.unsaved() {
+            1 => "Unsaved note".to_owned(),
+            more => format!("Unsaved notes ({more})"),
+        };
+        surface.button("note-resume", label, note(NoteAction::Resume), true, p, cx)
+    });
     let undo = notes.undo.as_ref().map(|undo| {
         div()
             .id("note-undo-bar")
@@ -334,20 +339,39 @@ fn list(
     parts.push(
         actions()
             .child(surface.primary_button("note-new", "New note", note(NoteAction::Write), ready, p, cx))
+            .children(unsaved)
             .children(undo)
             .into_any_element(),
     );
     parts
 }
 
-fn conflict(conflict: &NoteConflict, was: Option<&ProjectNote>, p: Palette) -> Option<Stateful<Div>> {
-    let text = match conflict {
+fn conflict(surface: &AgentSurface, edit: &NoteEdit, p: Palette, window: &Window, cx: &App) -> Option<Stateful<Div>> {
+    let now = edit.was.as_ref();
+    let text = match edit.conflict {
         NoteConflict::None => return None,
-        NoteConflict::Changed => "This note changed somewhere else. Yours is not saved yet. It now says:",
-        NoteConflict::Gone => "This note was forgotten somewhere else. Save to keep yours as a new note.",
+        NoteConflict::Changed => format!("{} Yours is not saved yet. It now says:", edit.changed_elsewhere()),
+        NoteConflict::Gone => "This note was forgotten somewhere else. Save to keep yours as a new note.".into(),
     };
-    let now = was.map(|now| now.text.clone());
-    let aria = format!("{text}\n{}", now.as_deref().unwrap_or_default());
+    let about = now.map(|now| {
+        let source = now.source.as_deref().map(|source| surface.note_source_name(source, cx));
+        format!("{} · {}", now.kind.label(), source.as_deref().unwrap_or("No source"))
+    });
+    let said: Vec<_> = about.into_iter().chain(now.map(|now| now.text.clone())).collect();
+    let aria = format!("{text}\n{}", said.join("\n"));
+    let lines = (window.viewport_size().height / p.grow(110.)).clamp(2., 6.);
+    let now = (!said.is_empty()).then(|| {
+        let body = div()
+            .id("note-now")
+            .role(Role::Group)
+            .aria_label("The note as it is now")
+            .max_h(p.interface.line(18.) * lines)
+            .overflow_y_scroll()
+            .pr(px(12.))
+            .children(said.into_iter().map(|part| line(part, p.text, p)));
+        let scroll = surface.note_form().now.clone();
+        scroll_panel(body, scroll, p.interface.line(18.), p, None)
+    });
     Some(
         div()
             .id("note-conflict")
@@ -364,7 +388,7 @@ fn conflict(conflict: &NoteConflict, was: Option<&ProjectNote>, p: Palette) -> O
             .flex_col()
             .gap(px(4.))
             .child(line(text, p.text, p).font_weight(FontWeight::SEMIBOLD))
-            .children(now.map(|now| line(now, p.text, p).line_clamp(3))),
+            .children(now),
     )
 }
 
@@ -379,7 +403,7 @@ pub(super) fn panel(
     let Some(edit) = &notes.editing else {
         return list(surface, controller, notes, p, window, cx);
     };
-    let saving = notes.saving;
+    let saving = notes.saving();
     let ready = controller.state.connected() && !saving && edit.draft.clone().checked().is_ok();
     let parts = Fields {
         form: surface.note_form(),
@@ -387,6 +411,7 @@ pub(super) fn panel(
         fill: p.elevated(),
         scroll: surface.project_review_scroll(),
         shortened: edit.shortened && edit.draft.text.len() > 3 * 1024,
+        pick: AgentSurface::pick_note_kind,
     };
     let body = div()
         .id("note-body")
@@ -403,7 +428,7 @@ pub(super) fn panel(
         (_, _, Some(_)) => "Save changes",
         (_, _, None) => "Keep note",
     };
-    let changed = conflict(&edit.conflict, edit.was.as_ref(), p);
+    let changed = conflict(surface, edit, p, window, cx);
     let mut parts: Vec<_> = changed.map(IntoElement::into_any_element).into_iter().collect();
     parts.extend([
         surface.scrolling_form(body, p).into_any_element(),

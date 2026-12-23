@@ -630,7 +630,19 @@ impl Render for AgentSurface {
                 && visible
                 && let Some(draft) = ask.note_request()
             {
-                focus.note = Some(super::notes::NoteForm::suggested(p, draft, cx));
+                let revised = self
+                    .model
+                    .read(cx)
+                    .agent
+                    .project()
+                    .note_drafts
+                    .revised(&ask.link)
+                    .cloned();
+                focus.note = Some(super::notes::NoteForm::suggested(
+                    p,
+                    revised.as_ref().unwrap_or(draft),
+                    cx,
+                ));
             }
             focus.show_choices(visible, was_visible, window);
         }

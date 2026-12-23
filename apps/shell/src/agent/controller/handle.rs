@@ -1053,6 +1053,9 @@ impl AgentController {
             self.shares.close_share_menu();
         }
         self.sync_pending_question(&mut effects);
+        if !self.state.recovering_work() {
+            self.project.note_drafts.settle(&self.state);
+        }
 
         if self.drawer_up {
             self.reconcile_ui(&mut effects);
@@ -2008,6 +2011,7 @@ impl AgentController {
         self.forget_quote_window(thread);
         self.composer.forget_quote(thread);
         self.asks.forget_thread(thread);
+        self.project.note_drafts.thread_ended(thread);
         if deleted {
             self.in_hand.forget_place(thread);
             self.composer.drafts.remove(thread);

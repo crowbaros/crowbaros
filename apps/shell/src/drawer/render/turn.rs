@@ -2025,6 +2025,10 @@ impl AgentSurface {
                     col = col.child(self.thread_choice_receipt(controller, turn, req, p, cx));
                     continue;
                 }
+                if req.suggests_note() {
+                    col = col.child(self.note_receipt(controller, turn, req, p));
+                    continue;
+                }
                 let folded = request_in_act(turn, req);
                 if !folded {
                     let sub_title = req

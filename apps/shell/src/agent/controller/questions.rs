@@ -64,9 +64,6 @@ impl AgentController {
         {
             return;
         }
-        if let Some(note) = &note {
-            self.state.keep_note_edits(&request, note);
-        }
         self.answer_fields(request, note.as_ref().map(NoteDraft::fields), effects);
     }
 

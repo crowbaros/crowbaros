@@ -359,6 +359,7 @@ fn note_control(action: &NoteAction) -> String {
         NoteAction::Open(project) => format!("project-notes:{project}"),
         NoteAction::KeepText { .. } | NoteAction::KeepMessage { .. } => "keep-as-note".into(),
         NoteAction::Write => "note-new".into(),
+        NoteAction::Resume => "note-resume".into(),
         NoteAction::Edit(id) => format!("note-edit:{id}"),
         NoteAction::Forget(id) => format!("note-forget:{id}"),
         NoteAction::Select(id) => format!("note:{id}"),
@@ -366,9 +367,11 @@ fn note_control(action: &NoteAction) -> String {
         NoteAction::Cancel => "note-cancel".into(),
         NoteAction::Undo => "note-undo".into(),
         NoteAction::Filter(kind) => format!("note-filter:{}", kind.map_or("all", NoteKind::as_str)),
-        NoteAction::Typed(_) | NoteAction::Search(_) | NoteAction::Step { .. } | NoteAction::MissingFile(_) => {
-            "notes".into()
-        }
+        NoteAction::Typed(_)
+        | NoteAction::Revise(..)
+        | NoteAction::Search(_)
+        | NoteAction::Step { .. }
+        | NoteAction::MissingFile(_) => "notes".into(),
     }
 }
 

@@ -3,7 +3,7 @@ use super::secret::button;
 use super::*;
 use crate::drawer::render::notes::{Fields, fields, line};
 
-const PURPOSE: &str = "Later threads in this project can look it up.";
+const PURPOSE: &str = "Later threads in this project can look it up. The Agent waits about 3 minutes for your answer.";
 
 pub(super) fn panel(
     surface: &AgentSurface,
@@ -48,6 +48,7 @@ pub(super) fn panel(
         fill,
         scroll: &scroll,
         shortened: false,
+        pick: AgentSurface::pick_suggested_kind,
     };
     let body = div()
         .id("note-ask-scroll")

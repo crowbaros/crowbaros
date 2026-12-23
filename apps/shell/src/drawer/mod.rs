@@ -40,7 +40,8 @@ pub(crate) use window::{
 };
 
 use crowbar_protocol::lever::{
-    GeneratedImageLaunchStatus, ViewedImageCopy, ViewedImageReply, ViewedImageRequest, ViewedImageWire,
+    GeneratedImageLaunchStatus, MAX_NOTE_SEARCH_BYTES, ViewedImageCopy, ViewedImageReply, ViewedImageRequest,
+    ViewedImageWire,
 };
 use effects::{RoutedEffect, ViewEffect, classify_effect, execute_shell_effect};
 use gpui::{prelude::*, *};
@@ -619,8 +620,12 @@ impl AgentSurface {
         });
         let picker_sub = cx.observe(&picker_search, |_, _, cx| cx.notify());
         let project_search = cx.new(|cx| {
-            let field = crowbar_ui::TextInput::new(project_search_hint(model.read(cx).agent.project()), 512, cx)
-                .with_submit_cancel_keys(false);
+            let field = crowbar_ui::TextInput::new(
+                project_search_hint(model.read(cx).agent.project()),
+                MAX_NOTE_SEARCH_BYTES,
+                cx,
+            )
+            .with_submit_cancel_keys(false);
             PROJECT_SEARCH_FIELD.fit(field, ui_palette)
         });
         let project_search_sub = cx.subscribe(&project_search, |this, search, event, cx| {

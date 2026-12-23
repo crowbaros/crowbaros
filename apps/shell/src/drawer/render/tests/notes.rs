@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 use super::projects::{control_bounds, deliver, has};
-use super::{click_drawer_control, review_drawer};
+use super::{click_drawer_control, connected, review_drawer};
 use crate::agent::transport::CommandSender;
 use crate::agent::types::{AgentCommand, NotesCommand};
 use crate::drawer::selection::{SelectionPoint, ThreadSelection};
@@ -222,6 +222,32 @@ impl<'a> Drawer<'a> {
         })
     }
 
+    fn disconnect(&mut self) {
+        let view = self.view.clone();
+        self.win.update(|w, cx| {
+            view.update(cx, |v, cx| {
+                let effects = v
+                    .model
+                    .update(cx, |m, _| m.agent.handle_event(crate::agent::AgentEvent::Disconnected));
+                v.apply_effects(effects, Some(w), cx);
+            });
+        });
+        self.frame();
+    }
+
+    fn reconnect(&mut self) {
+        let view = self.view.clone();
+        self.win.update(|w, cx| {
+            view.update(cx, |v, cx| {
+                let effects = v.model.update(cx, |m, _| m.agent.handle_event(connected()));
+                v.apply_effects(effects, Some(w), cx);
+            });
+        });
+        let projects = json!({"event":"projects","projects":[{"id":"book","name":"Book","primary":"/work/Book"}]});
+        deliver(&self.view, self.win, projects);
+        self.settle();
+    }
+
     fn panel_open(&self) -> bool {
         self.view
             .read_with(&*self.win, |v, cx| v.model.read(cx).agent.project_form_open())
@@ -286,6 +312,11 @@ fn a_first_note_is_written_with_its_kind_and_source_and_a_wrong_source_waits(cx:
     let mut drawer = Drawer::open(cx, Vec::new(), (360., 480.), Value::Null);
     drawer.notes();
     assert!(drawer.rows().is_empty());
+    drawer.keys("escape");
+    assert!(!drawer.panel_open());
+    drawer.notes();
+    drawer.keys("tab");
+    assert_eq!(drawer.focused(), "New note");
     assert!(control_bounds(&drawer.view, drawer.win, "notes-search").is_none());
     drawer.click("note-new");
     assert_eq!(drawer.focused(), "Note");
@@ -334,7 +365,7 @@ fn what_the_person_typed_survives_escape_a_press_outside_and_a_change_elsewhere(
     drawer.keys("ctrl-enter");
     assert_eq!(drawer.kept[0].text, "Print on letter.");
     assert!(drawer.sees(Role::Button, "Replace it"));
-    let warning = "This note changed somewhere else. Yours is not saved yet. It now says:\nPrint on letter.";
+    let warning = "The text of this note changed somewhere else. Yours is not saved yet. It now says:\nDecision · No source\nPrint on letter.";
     assert!(drawer.sees(Role::Alert, warning));
 
     let view = drawer.view.clone();
@@ -377,16 +408,8 @@ fn a_refused_or_lost_change_keeps_the_words_and_the_note(cx: &mut TestAppContext
     assert!(drawer.sees(Role::Button, "Save changes"));
     drawer.win.simulate_keystrokes("ctrl-enter");
     drawer.commands.try_iter().for_each(drop);
+    drawer.disconnect();
     let view = drawer.view.clone();
-    drawer.win.update(|w, cx| {
-        view.update(cx, |v, cx| {
-            let effects = v
-                .model
-                .update(cx, |m, _| m.agent.handle_event(crate::agent::AgentEvent::Disconnected));
-            v.apply_effects(effects, Some(w), cx);
-        });
-    });
-    drawer.frame();
     let lost = "Lever disconnected before it confirmed the note. Check the notes, then try again.";
     assert!(drawer.sees(Role::Alert, lost));
     let typed = view.read_with(&*drawer.win, |v, cx| v.note_form().draft(cx).text);
@@ -481,6 +504,134 @@ fn a_reply_and_a_selection_fill_in_the_note_and_its_source(cx: &mut TestAppConte
     assert!(!drawer.panel_open());
 }
 
+impl Drawer<'_> {
+    fn put_away(&mut self) {
+        let view = self.view.clone();
+        self.win.update(|w, cx| {
+            view.update(cx, |v, cx| v.action(ThreadAction::CancelMakeProject, w, cx));
+        });
+        assert!(!self.panel_open());
+    }
+
+    fn typed(&self) -> NoteDraft {
+        self.view.read_with(&*self.win, |v, cx| v.note_form().draft(cx))
+    }
+
+    fn suggested(&self) -> NoteDraft {
+        self.view.read_with(&*self.win, |v, cx| {
+            v.decision_focus().unwrap().note.as_ref().unwrap().draft(cx)
+        })
+    }
+
+    fn rewrite_suggestion(&mut self, text: &str) {
+        click_drawer_control(&self.view, self.win, "note-ask-text");
+        self.win.simulate_keystrokes("ctrl-a");
+        self.win.simulate_input(text);
+        self.frame();
+    }
+
+    fn label(&mut self, starts: &str) -> Option<String> {
+        self.frame();
+        let tree = crowbar_ui::capture_window_tree(self.win).unwrap();
+        let mut labels = tree.nodes.iter().filter_map(|(_, node)| node.label());
+        labels.find(|label| label.starts_with(starts)).map(str::to_owned)
+    }
+}
+
+#[gpui::test]
+fn every_note_left_unfinished_waits_for_its_own_project_and_note(cx: &mut TestAppContext) {
+    let mut drawer = Drawer::open(cx, three(), WIDE, Value::Null);
+    drawer.notes();
+    drawer.click("note-new");
+    drawer.types("Bind it in blue.");
+    drawer.put_away();
+    open_reply_menu(&mut drawer);
+    drawer.keys("down down enter");
+    drawer.types(" Always.");
+    drawer.put_away();
+    drawer.notes();
+    let second = format!("{REPLY} Always.");
+    assert_eq!(drawer.typed().text, second);
+    drawer.keys("ctrl-enter");
+    assert_eq!(drawer.last_kept().text, second);
+
+    drawer.click("note:n-2");
+    drawer.click("note-edit:n-2");
+    drawer.keys("ctrl-a");
+    drawer.types("Which thick paper?");
+    drawer.put_away();
+    drawer.notes();
+    assert_eq!(drawer.typed().text, "Which thick paper?");
+    drawer.keys("escape");
+    drawer.click("note-undo");
+    drawer.put_away();
+    drawer.notes();
+    drawer.keys("escape");
+    drawer.click("note-resume");
+    assert_eq!(drawer.typed().text, "Bind it in blue.");
+    drawer.keys("ctrl-enter");
+    assert_eq!(drawer.last_kept().text, "Bind it in blue.");
+    assert!(control_bounds(&drawer.view, drawer.win, "note-resume").is_none());
+}
+
+#[gpui::test]
+fn a_changed_note_names_what_changed_and_shows_all_of_it(cx: &mut TestAppContext) {
+    for at in [WIDE, (360., 480.)] {
+        let mut drawer = Drawer::open(cx, three(), at, Value::Null);
+        drawer.notes();
+        drawer.keys("enter ctrl-a");
+        drawer.types("Print on A5.");
+        let long: String = (1..=20).map(|n| format!("Line {n}\n")).collect();
+        drawer.kept[0].kind = NoteKind::Fact;
+        drawer.kept[0].text.clone_from(&long);
+        drawer.kept[0].source = Some("docs/paper.md".into());
+        drawer.kept[0].revision = 2;
+        drawer.keys("ctrl-enter");
+        let warning = format!(
+            "The kind, text and source of this note changed somewhere else. Yours is not saved yet. It now says:\nFact · docs/paper.md\n{long}"
+        );
+        assert!(drawer.sees(Role::Alert, &warning));
+        let scroll = drawer.view.read_with(&*drawer.win, |v, _| v.note_form().now.clone());
+        assert!(scroll.max_offset().y > px(200.));
+        for control in ["note-save", "note-text"] {
+            let shown = control_bounds(&drawer.view, drawer.win, control).unwrap();
+            assert!(
+                shown.top() < px(at.1) && shown.right() <= px(at.0),
+                "{control} {shown:?}"
+            );
+        }
+    }
+}
+
+#[gpui::test]
+fn a_forgotten_note_can_come_back_until_it_has(cx: &mut TestAppContext) {
+    let error = |message: &str| json!({"reply":"error","code":"refused","message":message});
+    let mut drawer = Drawer::open(cx, three(), WIDE, Value::Null);
+    drawer.notes();
+    drawer.click("note-forget:n-3");
+    deliver(&drawer.view, drawer.win, error("The Agent is not reachable right now."));
+    drawer.settle();
+    assert!(drawer.sees(Role::Status, "Note forgotten."));
+
+    let full = error("This project already keeps 500 notes. Forget one first.");
+    drawer.win.simulate_keystrokes("ctrl-z");
+    drawer.commands.try_iter().for_each(drop);
+    deliver(&drawer.view, drawer.win, full);
+    drawer.settle();
+    assert!(drawer.sees(Role::Status, "Note forgotten."));
+    assert!(drawer.sees(Role::Alert, "This project already keeps 500 notes. Forget one first."));
+
+    drawer.win.simulate_keystrokes("ctrl-z");
+    drawer.commands.try_iter().for_each(drop);
+    drawer.disconnect();
+    assert!(drawer.sees(Role::Status, "Note forgotten."));
+    drawer.reconnect();
+    assert!(drawer.sees(Role::Status, "Note forgotten."));
+    drawer.keys("ctrl-z");
+    assert_eq!(drawer.kept, three());
+    assert!(!drawer.sees(Role::Status, "Note forgotten."));
+}
+
 fn suggestion(text: &str) -> Value {
     json!({"request":"ask","kind":"keep_note","title":"Keep this note?","state":"waiting",
         "note":{"kind":"fact","text":text,"source":"crowbar-thread://t-1#turn-1"}})
@@ -549,6 +700,124 @@ fn the_agents_note_is_changed_in_its_card_and_kept_once(cx: &mut TestAppContext)
     assert!(drawer.sees(Role::Group, "Keep this note? · Kept"));
     let draft = drawer.view.read_with(&*drawer.win, |v, cx| v.input.read(cx).text());
     assert_eq!(draft, "Keep this draft");
+}
+
+#[gpui::test]
+fn a_kind_picked_for_the_persons_note_leaves_the_agents_alone(cx: &mut TestAppContext) {
+    let mut drawer = Drawer::open(cx, Vec::new(), WIDE, suggestion("The printer needs A4."));
+    drawer.notes();
+    drawer.click("note-new");
+    drawer.click("note-kind:question");
+    assert_eq!(drawer.typed().kind, NoteKind::Question);
+    assert_eq!(drawer.suggested().kind, NoteKind::Fact);
+    drawer.click("note-text");
+    drawer.types("Which paper?");
+    drawer.keys("ctrl-enter");
+    assert_eq!(drawer.last_kept().kind, NoteKind::Question);
+    drawer.keys("escape");
+    click_drawer_control(&drawer.view, drawer.win, "note-ask-kind:decision");
+    drawer.frame();
+    assert_eq!(drawer.suggested().kind, NoteKind::Decision);
+}
+
+#[gpui::test]
+fn words_typed_into_the_agents_note_outlast_the_card(cx: &mut TestAppContext) {
+    for ending in ["withdrawn", "answered"] {
+        let mut drawer = Drawer::open(cx, Vec::new(), WIDE, suggestion("The printer needs A4."));
+        drawer.rewrite_suggestion("Print on A5.");
+        click_drawer_control(&drawer.view, drawer.win, "note-ask-kind:decision");
+        let view = drawer.view.clone();
+        for open in [true, false] {
+            drawer.win.update(|_, cx| {
+                view.update(cx, |v, cx| {
+                    v.picker_open = open;
+                    cx.notify();
+                });
+            });
+            drawer.frame();
+            let shown = view.read_with(&*drawer.win, |v, _| v.decision_focus().is_some());
+            assert_eq!(shown, !open);
+        }
+        let mine = NoteDraft {
+            kind: NoteKind::Decision,
+            text: "Print on A5.".into(),
+            source: Some("crowbar-thread://t-1#turn-1".into()),
+        };
+        assert_eq!(drawer.suggested(), mine);
+        drawer.notes();
+        assert!(!drawer.view.read_with(&*drawer.win, AgentSurface::editing_note));
+        drawer.put_away();
+        let mut ended = suggestion("");
+        ended["note"].take();
+        ended["state"] = json!(ending);
+        ended["answer"] = json!(if ending == "withdrawn" { "timed_out" } else { "no" });
+        ended["event"] = json!("request");
+        ended["thread"] = json!("t-1");
+        ended["turn"] = json!(1);
+        deliver(&drawer.view, drawer.win, ended);
+        drawer.frame();
+        let receipt = if ending == "withdrawn" {
+            "Keep this note? · Not kept. Your version is in Notes."
+        } else {
+            "Keep this note? · Not kept"
+        };
+        eprintln!(
+            "DBG {} {:?}",
+            drawer.panel_open(),
+            crowbar_ui::capture_window_tree(drawer.win)
+                .unwrap()
+                .nodes
+                .iter()
+                .filter_map(|(_, n)| n.label())
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(drawer.label("Keep this note?").as_deref(), Some(receipt));
+        drawer.notes();
+        assert_eq!(
+            drawer.view.read_with(&*drawer.win, AgentSurface::editing_note),
+            ending == "withdrawn"
+        );
+        if ending == "withdrawn" {
+            assert_eq!(drawer.typed(), mine);
+        }
+    }
+}
+
+#[gpui::test]
+fn a_long_note_opens_at_its_first_line_and_says_how_long_it_is(cx: &mut TestAppContext) {
+    let long: String = (1..=30).map(|n| format!("Line {n}\n")).collect();
+    let scrolled = |drawer: &mut Drawer<'_>, suggested: bool| {
+        drawer.frame();
+        drawer.view.read_with(&*drawer.win, |v, cx| {
+            let form = if suggested {
+                v.decision_focus().unwrap().note.as_ref().unwrap()
+            } else {
+                v.note_form()
+            };
+            form.text.read(cx).scrolled()
+        })
+    };
+    let mut drawer = Drawer::open(cx, Vec::new(), WIDE, suggestion(&long));
+    assert_eq!(scrolled(&mut drawer, true), px(0.));
+    assert_eq!(
+        drawer.label("Note").as_deref(),
+        Some("Note · 31 lines, scroll to read all")
+    );
+    click_drawer_control(&drawer.view, drawer.win, "note-ask-text");
+    drawer.win.simulate_keystrokes("ctrl-a");
+    drawer.win.simulate_input("Short");
+    assert_eq!(drawer.label("Note").as_deref(), Some("Note"));
+
+    let mut note = three().remove(0);
+    note.text = long.trim_end().into();
+    let mut drawer = Drawer::open(cx, vec![note], WIDE, Value::Null);
+    drawer.notes();
+    drawer.keys("enter");
+    assert_eq!(scrolled(&mut drawer, false), px(0.));
+    assert_eq!(
+        drawer.label("Note ·").as_deref(),
+        Some("Note · 30 lines, scroll to read all")
+    );
 }
 
 #[gpui::test]

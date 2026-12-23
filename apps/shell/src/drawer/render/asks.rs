@@ -335,6 +335,19 @@ fn question_indicator(is_selected: bool, multi: bool, p: Palette) -> Div {
 }
 
 impl AgentSurface {
+    pub(super) fn note_receipt(
+        &self,
+        controller: &AgentRenderSnapshot,
+        turn: &agent::Turn,
+        request: &agent::Request,
+        p: Palette,
+    ) -> Stateful<Div> {
+        if controller.project.note_drafts.kept_from(&request.id) {
+            return secret::receipt_saying(request, "Not kept. Your version is in Notes.".into(), p);
+        }
+        secret::receipt(request, &agent::request_view(&turn.state, request), p)
+    }
+
     pub(super) fn request_card(
         &self,
         turn_state: &agent::TurnState,
@@ -343,7 +356,7 @@ impl AgentSurface {
         p: Palette,
     ) -> Div {
         let view = agent::request_view(turn_state, req);
-        if req.private() || req.suggests_note() {
+        if req.private() {
             return div().w_full().child(secret::receipt(req, &view, p));
         }
         let (status, status_color) = match &view {

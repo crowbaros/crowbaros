@@ -10,9 +10,10 @@ use std::sync::Arc;
 
 mod clone;
 mod moves;
+mod note_drafts;
 mod notes;
 
-pub(crate) use notes::{NoteConflict, NotesPanel};
+pub(crate) use notes::{NoteConflict, NoteEdit, NotesPanel};
 
 pub(super) const DESTINATION_CHANGED: &str = "The project folder changed. Choose a destination with Ctrl+Shift+P.";
 
@@ -82,7 +83,7 @@ pub(crate) struct ProjectFormState {
     pub(crate) saving: bool,
     pub(crate) archive_request: Option<(String, String)>,
     pub(crate) archive_sequence: u64,
-    pub(crate) unsaved_note: Option<(String, Box<notes::NoteEdit>)>,
+    pub(crate) note_drafts: note_drafts::NoteDrafts,
     pub(crate) opening_folder: bool,
     pub(crate) folder_request: u64,
     pub(crate) name: String,
@@ -135,11 +136,8 @@ impl ProjectFormState {
     }
 
     fn open_notes(&mut self, project: String, edit: Option<Box<notes::NoteEdit>>, effects: &mut Vec<AgentEffect>) {
-        let unsaved = self
-            .unsaved_note
-            .take_if(|(of, _)| *of == project && edit.is_none())
-            .map(|(_, edit)| edit);
-        let notes = NotesPanel::open(project, edit.or(unsaved), effects);
+        let drafts = self.note_drafts.take(&project);
+        let notes = NotesPanel::open(project, edit, drafts, effects);
         self.open(ProjectPanel::Notes(Box::new(notes)), effects);
     }
 
@@ -157,6 +155,7 @@ impl ProjectFormState {
                 }
                 return listed;
             }
+            NoteAction::Revise(link, draft) => return self.note_drafts.revise(state, link, draft),
             NoteAction::KeepText { text, source } => (text, source),
             NoteAction::KeepMessage { thread, point } => {
                 let text = notes::message_text(state, point).filter(|_| state.thread() == Some(&thread));
@@ -310,10 +309,12 @@ impl ProjectFormState {
     pub(crate) fn close(&mut self) -> bool {
         self.cancel_clone();
         let was_open = self.is_open();
-        let unsaved = self.notes_mut().and_then(NotesPanel::take_unsaved);
-        let unsaved_note = unsaved.or_else(|| self.unsaved_note.take());
+        if let ProjectPanel::Notes(notes) = &mut self.panel {
+            let unsaved = notes.take_unsaved();
+            self.note_drafts.keep(&notes.project, unsaved);
+        }
         *self = Self {
-            unsaved_note,
+            note_drafts: std::mem::take(&mut self.note_drafts),
             saved: std::mem::take(&mut self.saved),
             hidden: std::mem::take(&mut self.hidden),
             received_projects: self.received_projects,

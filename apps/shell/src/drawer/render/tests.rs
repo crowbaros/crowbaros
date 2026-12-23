@@ -4802,29 +4802,34 @@ fn inline_task_preview_surfaces_live_activity_finished_excerpt_and_errors() {
     assert_eq!(task_preview(&task, None, true).as_deref(), Some("Connection closed."));
 }
 
+fn connected() -> crate::agent::AgentEvent {
+    use crate::agent::{AgentEvent, types::StatusInfo};
+    AgentEvent::Connected {
+        status: StatusInfo {
+            lever_version: "test".into(),
+            harness_started: true,
+            harnesses: vec!["Codex".into()],
+            harness_ids: vec!["work".into()],
+            free_hosted_models: false,
+            models_chosen: true,
+            default_mode: None,
+            new_thread: Default::default(),
+            last_pick: Default::default(),
+            settings_error: None,
+        },
+        resumed: None,
+        preserved_thread: None,
+        resume_error: None,
+    }
+}
+
 fn review_drawer(cx: &mut gpui::TestAppContext) -> gpui::Entity<crate::model::Model> {
-    use crate::agent::{AgentEvent, AgentIntent, ThreadAction, types::StatusInfo, wire::parse_agent_event};
+    use crate::agent::{AgentIntent, ThreadAction, wire::parse_agent_event};
     use serde_json::json;
     let model = drawer_test_model(cx);
     model.update(cx, |m, _| {
         let ctrl = &mut m.agent;
-        ctrl.handle_event(AgentEvent::Connected {
-            status: StatusInfo {
-                lever_version: "test".into(),
-                harness_started: true,
-                harnesses: vec!["Codex".into()],
-                harness_ids: vec!["work".into()],
-                free_hosted_models: false,
-                models_chosen: true,
-                default_mode: None,
-                new_thread: Default::default(),
-                last_pick: Default::default(),
-                settings_error: None,
-            },
-            resumed: None,
-            preserved_thread: None,
-            resume_error: None,
-        });
+        ctrl.handle_event(connected());
         ctrl.handle_intent(AgentIntent::DrawerOpened);
         ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("parent".into())));
         ctrl.handle_event(

@@ -77,7 +77,7 @@ pub(crate) use dock::run_dock;
 use dock::{DOCK_SCENES, dock_apps, dock_options, dock_snapshot};
 pub(crate) use record::run_record;
 
-pub(crate) const SCENES: [&str; 114] = [
+pub(crate) const SCENES: [&str; 116] = [
     "thread",
     "thread-more",
     "generated-image",
@@ -121,6 +121,7 @@ pub(crate) const SCENES: [&str; 114] = [
     "request-thread-chosen",
     "request-thread-read",
     "request-note",
+    "request-note-long",
     "share",
     "share-menu",
     "share-clipboard-menu",
@@ -185,6 +186,7 @@ pub(crate) const SCENES: [&str; 114] = [
     "notes-forgotten",
     "note-edit",
     "note-changed",
+    "notes-unsaved",
     "note-keep",
     "delete",
     "long",
@@ -1156,7 +1158,7 @@ mod tests {
                         assert!(label.contains("rest of this session"));
                     }
                 }
-                "request-note" => {
+                "request-note" | "request-note-long" => {
                     let ask = controller.render_snapshot().pending_ask;
                     assert!(ask.is_some_and(|ask| ask.note_request().is_some()), "{name}");
                 }
@@ -1166,6 +1168,7 @@ mod tests {
                 | "notes-forgotten"
                 | "note-edit"
                 | "note-changed"
+                | "notes-unsaved"
                 | "note-keep"
                 | "project"
                 | "project-name"
