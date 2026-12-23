@@ -126,12 +126,6 @@ impl Service {
         wire::Effects::default()
     }
 
-    /// Whether Lever is taking what a harness said at once, after which it
-    /// looks at its pictures again.
-    pub(super) fn hears_a_batch(&self) -> bool {
-        self.in_harness_batch
-    }
-
     fn drain_harness_readable_only(&mut self, key: &HarnessKey, log: &mut Log) -> wire::Effects {
         let Some(HarnessBatch {
             events,
@@ -168,7 +162,7 @@ impl Service {
         self.in_harness_batch = false;
         if let Some(thread) = key.thread_id() {
             self.look_at_reported_pictures(thread);
-            self.settle_captures(thread, None);
+            self.settle_captures(thread, None, false);
         }
         effects
     }

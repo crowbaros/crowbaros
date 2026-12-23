@@ -1750,7 +1750,7 @@ impl Service {
             self.record()
                 .settle_thread_compactions(tid, &CompactionState::Cancelled, log),
         );
-        self.settle_captures(tid, None);
+        self.settle_captures(tid, None, self.in_harness_batch);
         broadcasts
     }
 
@@ -2797,7 +2797,7 @@ impl Service {
         // Clear unconsumed share audits at turn end (keeping share_act_calls for late updates) so future turns do not leak withholding.
         self.look_at_reported_pictures(thread_id);
         self.pending_actions.viewed().turn_ended(thread_id);
-        self.settle_captures(thread_id, Some(turn));
+        self.settle_captures(thread_id, Some(turn), self.in_harness_batch);
         self.turns.shares_mut().turn_ended(thread_id, turn);
         if self.desktop_slot(thread_id).is_some_and(|scope| scope.turn == turn) {
             self.mcp.remove_harness(&HarnessKey::Thread(thread_id.into()));

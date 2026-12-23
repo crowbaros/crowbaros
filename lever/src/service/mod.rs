@@ -1599,9 +1599,9 @@ impl Service {
     /// Gives the captures no act took to the acts of their turn, and agent,
     /// that may have made them, once those no longer work. An act known to have
     /// captured something else gets none. `ended` is a turn that ends now. A
-    /// capture no act can show is dropped, though not before the end of what
-    /// the harness said at once.
-    fn settle_captures(&mut self, thread: &str, ended: Option<u64>) {
+    /// capture no act can show is dropped, unless there is `more_to_hear` of
+    /// what the harness said at once.
+    fn settle_captures(&mut self, thread: &str, ended: Option<u64>, more_to_hear: bool) {
         for place in self.pending_actions.viewed().capture_places(thread) {
             let works = match &place.subagent {
                 Some(subagent) => self.recorded().working_subagent(subagent).is_some(),
@@ -1626,7 +1626,7 @@ impl Service {
                     may.then_some((call, act))
                 })
                 .collect();
-            if acts.is_empty() && self.hears_a_batch() {
+            if acts.is_empty() && more_to_hear {
                 continue;
             }
             let captures = self.pending_actions.viewed().take_captures(&place);
