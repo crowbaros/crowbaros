@@ -878,6 +878,7 @@ impl Render for Viewer {
                         .child(if self.text_page != Some(self.page) {
                             div()
                                 .id("page-text-loading")
+                                .track_focus(&gpui::Focusable::focus_handle(self.text_field.read(cx), cx))
                                 .role(Role::Status)
                                 .aria_label("Loading page text…")
                                 .pt(px(12.))

@@ -537,6 +537,15 @@ fn the_keyboard_still_opens_the_menu_after_moving_from_page_text_to_a_page_witho
     win.simulate_keystrokes("menu");
     assert_window_tree(win).assert_visible(Role::Menu, "Page text");
     win.simulate_keystrokes("escape");
+    view.update(win, |s, cx| {
+        s.text_page = None;
+        cx.notify();
+    });
+    win.simulate_keystrokes("menu");
+    let loading = assert_window_tree(win);
+    loading.assert_visible(Role::Status, "Loading page text…");
+    loading.assert_visible(Role::Menu, "Page");
+    win.simulate_keystrokes("escape");
     view.update(win, |s, cx| s.point_at_page(1, cx));
     win.run_until_parked();
     win.update(|w, cx| assert!(view.read(cx).focus.is_focused(w)));

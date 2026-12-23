@@ -31,9 +31,13 @@ impl Viewer {
             && self.lightbox.is_none()
     }
 
+    fn in_page_text(&self, w: &Window, cx: &gpui::App) -> bool {
+        self.text_page == Some(self.page) && self.text_field.read(cx).focus_handle(cx).is_focused(w)
+    }
+
     pub(crate) fn open_menu(&mut self, _: &OpenMenu, w: &mut Window, cx: &mut Context<Self>) {
-        let panel = self.text_field.read(cx);
-        let anchor = if panel.focus_handle(cx).is_focused(w) {
+        let anchor = if self.in_page_text(w, cx) {
+            let panel = self.text_field.read(cx);
             let caret = panel.cursor();
             panel
                 .range_to_bounds(&(caret..caret))
@@ -96,7 +100,7 @@ impl Viewer {
         let copy = |label, enabled| MenuCommand::new(label, "Ctrl+C", enabled, CopyImage);
         let (name, mut commands) = match &self.document {
             Some(Document::Image(..)) => ("Picture", vec![copy("Copy image", self.raster.is_some())]),
-            Some(Document::Pdf(_)) if self.text_field.read(cx).focus_handle(cx).is_focused(w) => (
+            Some(Document::Pdf(_)) if self.in_page_text(w, cx) => (
                 "Page text",
                 vec![
                     MenuCommand::new("Copy", "Ctrl+C", self.panel_selection(cx).is_some(), input::Copy),
