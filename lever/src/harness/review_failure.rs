@@ -1,7 +1,6 @@
 use crowbar_protocol::lever::ReviewStatus;
 
-pub(crate) const TOOLS: &str =
-    "The harness could not verify the folder, Model, effort and read-only tools. Check the instance settings.";
+pub(crate) const TOOLS: &str = "The harness could not verify the folder, Model, effort and read-only tools. Check the instance settings. An update to the harness can also cause this.";
 pub(crate) const ACCESS: &str =
     "Read-only access could not be verified. Check the child thread and the instance settings.";
 pub(crate) const MODEL: &str = "The requested Model or effort is unavailable. Check the choices in Lever Settings.";
@@ -32,7 +31,10 @@ pub(crate) const CHANGED: &str = "The session’s access changed. Check the chil
 
 pub(crate) fn explanation(error: Option<&str>, checked_folder: bool) -> &'static str {
     match error {
-        Some(TOOLS) => TOOLS,
+        Some(
+            TOOLS
+            | "The harness could not verify the folder, Model, effort and read-only tools. Check the instance settings.",
+        ) => TOOLS,
         Some(ACCESS | "The live session does not match the requested read-only settings.") => ACCESS,
         Some(MODEL) => MODEL,
         Some(CHANGED) => CHANGED,
@@ -87,6 +89,10 @@ mod tests {
         let named = format!("{FEATURES} Feature: private_name.");
         assert_eq!(explanation(Some(&named), true), FEATURES);
         for (reason, expected) in [
+            (
+                "The harness could not verify the folder, Model, effort and read-only tools. Check the instance settings.",
+                "update to the harness",
+            ),
             (ReviewStatus::NotSignedIn.label(), "needs a sign-in"),
             (ReviewStatus::DelegationOff.label(), "Delegation is disabled"),
             (ReviewStatus::ProjectRestricted.label(), "Delegation is disabled"),

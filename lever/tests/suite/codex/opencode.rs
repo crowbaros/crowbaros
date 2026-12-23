@@ -23,12 +23,13 @@ fn setup(dir: &Path) -> (RunningLever, UnixStream, String) {
         );
         assert_eq!(choices["reply"], "efforts", "{choices}");
     }
+    let version = fs::read_to_string(dir.join("version")).unwrap_or_else(|_| "2.4.5".into());
     wait_until("OpenCode version", || {
         call(&mut peer, json!({"op":"instances"}))["instances"]
             .as_array()
             .unwrap()
             .iter()
-            .any(|i| i["id"] == "work" && i["version"] == "2.4.5")
+            .any(|i| i["id"] == "work" && i["version"] == version)
     });
     let targets = call(
         &mut peer,
@@ -146,6 +147,27 @@ fn opencode_review_checks_the_saved_policy_again_and_denies_access_requests() {
         ("Private parent", 0),
     ] {
         assert_eq!(log.matches(item).count(), count, "{item} {log}");
+    }
+}
+
+#[test]
+fn a_newer_opencode_reviews_when_it_answers_every_check_and_gets_no_brief_when_it_does_not() {
+    for version in ["2.6.7", "3.0.0"] {
+        let dir = TempDir::new();
+        fs::write(dir.0.join("version"), version).unwrap();
+        let (_lever, mut peer, parent) = setup(&dir.0);
+        let receipt = launch(&mut peer, &parent, "ok");
+        assert_eq!(review_ended(&mut peer, &receipt)["state"], "done", "{version}");
+        fs::write(dir.0.join("case"), "permission").unwrap();
+        let receipt = launch(&mut peer, &parent, "changed");
+        let task = review_ended(&mut peer, &receipt);
+        assert_eq!(task["state"], "failed", "{version} {task}");
+        assert!(
+            task.to_string()
+                .contains("An update to the harness can also cause this."),
+            "{task}"
+        );
+        assert_eq!(calls(&dir.0).matches("Review fixture").count(), 1, "{version}");
     }
 }
 
