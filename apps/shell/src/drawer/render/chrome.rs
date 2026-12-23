@@ -779,8 +779,10 @@ impl AgentSurface {
                 .is_some_and(|row| row.parent.is_none() && row.side.is_none());
         let options = state
             .thread()
-            .filter(|_| view == View::Thread && (state.thread_options_available() || opening));
-        let root = options.filter(|_| state.thread_has_root_allowance());
+            .filter(|_| view == View::Thread && (state.thread_options_available() && !state.in_side() || opening));
+        let root = state
+            .thread()
+            .filter(|_| view == View::Thread && state.thread_options_available() && state.thread_has_root_allowance());
         let workspace_width = if workspace.is_some() {
             f32::from(p.grow(style::CONTROL)) + 4.
         } else {
@@ -973,9 +975,9 @@ impl AgentSurface {
                 .justify_center()
                 .when(glyph, |b| b.child(icon("ask-side", p.muted, 16.).flex_none()))
                 .aria_label("Ask in Side")
-                .aria_description("Ask a read-only question alongside this conversation")
+                .aria_description("Ask or get something done alongside this conversation")
                 .tooltip(move |_, cx| {
-                    cx.new(|_| style::Tip::new("Ask a read-only question in Side", p))
+                    cx.new(|_| style::Tip::new("Ask or get something done in Side", p))
                         .into()
                 }),
             );
@@ -1003,7 +1005,7 @@ impl AgentSurface {
                 }
             });
         }
-        let can_project = state.connected() && !state.mode_locked();
+        let can_project = state.connected() && state.can_make_project();
         if let Some(thread) = root {
             bar = bar.child(self.end_root_button(thread, p, cx));
         }
@@ -1235,7 +1237,7 @@ impl AgentSurface {
         [
             self.header_fork(controller).is_some_and(|(_, enabled)| enabled),
             !state.thread_has_root_allowance() && state.connected(),
-            state.connected() && !state.mode_locked(),
+            state.connected() && state.can_make_project(),
         ]
     }
 
@@ -2638,7 +2640,8 @@ impl AgentSurface {
             || (controller.share_menu.is_some() && !self.picker_open && available < p.grow(640.))
             || (compact && !state.turns().is_empty() && attachments::has_material(controller));
         let stacked = check_folder || column < 580. + stop_room + quote_room || controller.pending_question.is_some();
-        let inline_actions = single_line || (tight && stacked && !review && !state.in_side());
+        let fixed = review || state.side_draft().is_some() || state.fixed_harness_problem().is_some();
+        let inline_actions = single_line || (tight && stacked && !fixed);
         let inline_settings = inline_actions && controller.pending_question.is_none();
         let settings = self.settings(
             state,
@@ -2707,7 +2710,7 @@ impl AgentSurface {
                         )
                 }))
                 .child(send)
-        } else if review || state.in_side() {
+        } else if fixed {
             toolbar
                 .items_center()
                 .justify_between()
@@ -3137,7 +3140,7 @@ impl AgentSurface {
         {
             return Some(self.fixed_harness_actions(state, problem, p, cx));
         }
-        if state.in_side() {
+        if state.takes_text_only() {
             return None;
         }
         let show_attach =

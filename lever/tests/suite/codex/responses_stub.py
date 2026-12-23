@@ -5,8 +5,9 @@ Usage: responses_stub.py plain|code-mode CALLS [PORT]
 
 Prints its loopback port, then answers each request with the next tool call in
 CALLS, a JSON list of `{"name", "arguments"}` for the Crowbar bridge, or for
-Codex itself with `"native": true` and the `"namespace"` it has, if any. A
-call named `offered` lists the tools the Model was given instead. After the
+Codex itself with `"native": true` and the `"namespace"` it has, if any. One
+with `"side": true` is made only in a Side, on the parent its instructions name.
+A call named `offered` lists the tools the Model was given instead. After the
 last one, its answer is a JSON list of what each tool said. Codex lists no
 tools in the request of a Model that calls them through code mode. The answer
 says so when Codex and the wanted style differ. "Which speed?" is answered with
@@ -15,6 +16,7 @@ short command after another.
 """
 import http.server
 import json
+import re
 import sys
 
 CODE_MODE = sys.argv[1] == "code-mode"
@@ -49,15 +51,18 @@ def reply(request):
     if CODE_MODE == bool(request.get("tools")):
         return message("Codex did not offer its tools in the wanted style.")
     outputs = [item for item in request["input"] if item.get("type") in OUTPUTS]
+    beside = re.search(r"alongside thread (t-\w+)", json.dumps(request["input"]))
+    calls = [call for call in CALLS if beside or not call.get("side")]
     turn = len(outputs)
     if any(item.get("role") == "user" and "Keep looking" in json.dumps(item) for item in request["input"]):
         return {"type": "function_call", "id": f"look-{turn}", "call_id": f"look-{turn}", "name": "exec_command",
                 "arguments": json.dumps({"cmd": "sleep 1"})}
     offered = list(names(request.get("tools", [])))
-    if turn == len(CALLS):
+    if turn == len(calls):
         return message(json.dumps([said(item) for item in outputs] + ([] if CODE_MODE else [json.dumps(offered)])))
-    call = CALLS[turn]
-    arguments = json.dumps(call["arguments"])
+    call = calls[turn]
+    parent = {"thread_id": beside[1]} if call.get("side") and not call.get("native") else {}
+    arguments = json.dumps({**call["arguments"], **parent})
     native = call.get("native", False)
     if not CODE_MODE:
         return {"type": "function_call", "id": f"item-{turn}", "call_id": f"call-{turn}",

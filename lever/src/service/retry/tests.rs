@@ -127,7 +127,7 @@ prop_compose! {
         let mut ended = turn(state, &answer, &titles, steers);
         ended.incomplete = incomplete;
         ended.requests = requests.into_iter().map(|state| request(RequestState::from(state))).collect();
-        ended.changes = changes.map(|(files, incomplete)| ChangeSummary { files, incomplete });
+        ended.changes = changes.map(|(files, incomplete)| ChangeSummary { files, incomplete, with_parent: 0 });
         ended.subagents.extend(helper.then(|| subagent("Search")));
         ended.tasks.extend(assigned.then(|| task("Check it")));
         ended
@@ -148,7 +148,7 @@ proptest! {
                 .requests
                 .iter()
                 .all(|request| matches!(request.state, RequestState::Waiting | RequestState::Withdrawn));
-        let changes = ended.changes.unwrap_or(ChangeSummary { files: 0, incomplete: false });
+        let changes = ended.changes.unwrap_or(ChangeSummary { files: 0, incomplete: false, with_parent: 0 });
         let unchanged = changes.files == 0 && !changes.incomplete;
         let asked = ask_first(&ended, false);
         prop_assert_eq!(asked.is_none(), nothing_ran && unchanged);

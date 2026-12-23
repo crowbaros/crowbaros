@@ -6,7 +6,7 @@ use super::directory::DirectoryIdentity;
 use super::harness::{HarnessKind, Switches};
 use super::serde_helpers::{
     default_act_title, default_idle, default_other, default_pending, default_request_waiting, default_subagent_done,
-    default_subagent_title, default_turn_done, deserialize_lenient_vec, is_false,
+    default_subagent_title, default_turn_done, deserialize_lenient_vec, is_false, is_zero,
 };
 use super::starts::ProjectStart;
 use super::words::{
@@ -34,6 +34,10 @@ pub struct SideOrigin {
     pub turn: u64,
     pub independent: bool,
     pub context: SideContext,
+    /// The Side answers questions with the read-only access it was given
+    /// before Side could work, until the person chooses a mode for it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub read_only: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1174,6 +1178,10 @@ pub struct CutText {
 pub struct ChangeSummary {
     pub files: u32,
     pub incomplete: bool,
+    /// How many of a Side's files changed while its parent worked too, so
+    /// that either may have changed them.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub with_parent: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -221,8 +221,8 @@ impl Extras {
         self.lost.contains(&ability)
     }
 
-    pub(super) fn planning(&self) -> bool {
-        self.planning == Some(true)
+    pub(super) fn planning(&self) -> Option<bool> {
+        self.planning
     }
 
     pub(super) fn reset_models(&mut self) {
@@ -257,7 +257,10 @@ impl Extras {
                 }
                 self.tier = config["service_tier"].as_str().map(str::to_owned);
             }
-            "thread/start" | "thread/resume" | "thread/settings/updated" => {
+            "thread/start" | "thread/resume" | "thread/fork" | "thread/settings/updated" => {
+                if method == "thread/fork" {
+                    self.fast.get_or_insert(false);
+                }
                 let settings = payload.get("threadSettings").unwrap_or(payload);
                 if let Some(model) = settings["model"].as_str() {
                     self.select_model(Some(model));
@@ -373,6 +376,7 @@ impl Extras {
                 | "account/rateLimits/read"
                 | "thread/start"
                 | "thread/resume"
+                | "thread/fork"
                 | "thread/settings/updated"
                 | "thread/tokenUsage/updated"
                 | "account/rateLimits/updated"

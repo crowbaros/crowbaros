@@ -109,6 +109,7 @@ struct Inner {
     capabilities: HarnessCapabilities,
     decline_steer: bool,
     confirm_bridge: bool,
+    planning: HashMap<String, bool>,
     covered_mode: Option<String>,
     initialized: bool,
     probing_models: bool,
@@ -278,6 +279,10 @@ impl FakeHarnessHandle {
         self.inner.lock().unwrap().decline_steer = decline;
     }
 
+    pub(crate) fn set_planning(&self, thread: &str, on: bool) {
+        self.inner.lock().unwrap().planning.insert(thread.into(), on);
+    }
+
     pub(crate) fn cover_requests_in(&self, mode: &str) {
         self.inner.lock().unwrap().covered_mode = Some(mode.into());
     }
@@ -292,6 +297,10 @@ impl FakeHarnessHandle {
             .unwrap()
             .session_modes
             .insert(session_id.to_string(), mode.to_string());
+    }
+
+    pub(crate) fn forget_session_mode(&self, session_id: &str) {
+        self.inner.lock().unwrap().session_modes.remove(session_id);
     }
 
     pub(crate) fn set_session_model(&self, session_id: &str, model: &str) {
@@ -515,6 +524,7 @@ impl FakeHarness {
             HarnessEvent::PermissionWithdrawn { handle } => self.active_permissions.contains(handle),
             HarnessEvent::SessionReady { thread_id, .. }
             | HarnessEvent::AccessChanged { thread_id, .. }
+            | HarnessEvent::PlanningChanged { thread_id, .. }
             | HarnessEvent::PromptAccessReady { thread_id, .. }
             | HarnessEvent::CheckForkDiscard { thread_id, .. }
             | HarnessEvent::TurnBound { thread_id, .. }
@@ -550,6 +560,11 @@ impl FakeHarness {
 }
 
 impl Harness for FakeHarness {
+    fn planning(&self) -> Option<bool> {
+        let owner = self.owner.as_deref()?;
+        self.handle.inner.lock().unwrap().planning.get(owner).copied()
+    }
+
     fn mode_covers_request(&self, _handle: u64, mode: &str) -> bool {
         self.handle.inner.lock().unwrap().covered_mode.as_deref() == Some(mode)
     }

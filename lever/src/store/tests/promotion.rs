@@ -152,6 +152,7 @@ fn archive_recovery_drops_queued_follow_ups_only_inside_the_attached_branch() {
                 from_surface: true,
                 from_person: true,
                 requires_caller: false,
+                sent_by: None,
                 had_shares: false,
                 images: None,
                 documents: None,

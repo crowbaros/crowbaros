@@ -18,7 +18,7 @@ pub(super) use starts::{FirstChoices, StartRequest};
 use super::instance_resolve::{customized_models, offers_free_hosted_models};
 use super::wire::{
     ACTIVITY, Broadcast, Effects, PeerReply, RequestOutcome, ThreadChange, commands_wire, default_cwd, efforts_reply,
-    error_outcome, error_reply, models_event, models_reply, store_failed, thread_updated, unix_now,
+    error_outcome, error_reply, mode_set, models_event, models_reply, store_failed, thread_updated, unix_now,
 };
 use super::{HarnessKey, SendClient, Service};
 use crate::factory;
@@ -2329,6 +2329,11 @@ impl Service {
         if let Err(outcome) = self.check_mode(instance_id.as_deref(), Some(&meta.cwd), mode) {
             return outcome;
         }
+        match self.read_only_side(thread_id) {
+            Ok(Some(_)) => return self.release_side(thread_id, mode, log),
+            Ok(None) => {}
+            Err(err) => return error_outcome(ErrorCode::StorageError, &err),
+        }
         if meta.has_pending_move() {
             if let Err(err) = self.store.set_thread_mode(thread_id, mode, unix_now()) {
                 store_failed(log, &err);
@@ -2343,24 +2348,16 @@ impl Service {
                     self.pending_move_wire(snap, &target_id, m.harness_name.as_deref(), m.model.as_deref(), mode)
                 })
             });
-            return RequestOutcome {
-                reply: Some(
-                    WireReply::ModeSet {
-                        thread: thread_id.to_string(),
-                        mode: mode.to_string(),
-                    }
-                    .into(),
-                ),
-                subscribe: None,
-                broadcasts: vec![thread_updated(
-                    thread_id,
-                    ThreadChange {
-                        mode: Some(mode.to_string()),
-                        pending_move: pending_wire.map(Some),
-                        ..ThreadChange::default()
-                    },
-                )],
-            };
+            let mut outcome = mode_set(thread_id, mode);
+            outcome.broadcasts = vec![thread_updated(
+                thread_id,
+                ThreadChange {
+                    mode: Some(mode.to_string()),
+                    pending_move: pending_wire.map(Some),
+                    ..ThreadChange::default()
+                },
+            )];
+            return outcome;
         }
         let previous = meta.mode;
         self.flush_pending_session_reset(thread_id);
@@ -2449,23 +2446,10 @@ impl Service {
             store_failed(log, &err);
             return error_outcome(ErrorCode::StorageError, &err);
         }
-        RequestOutcome {
-            reply: Some(
-                WireReply::ModeSet {
-                    thread: thread_id.to_string(),
-                    mode: mode.to_string(),
-                }
-                .into(),
-            ),
-            subscribe: None,
-            broadcasts: vec![thread_updated(
-                thread_id,
-                ThreadChange {
-                    mode: Some(mode.to_string()),
-                    ..ThreadChange::default()
-                },
-            )],
+        if let Err(err) = self.record().forget_side_choice(thread_id) {
+            store_failed(log, &err);
         }
+        mode_set(thread_id, mode)
     }
 
     pub(super) fn handle_set_default_mode(&mut self, mode: &str, log: &mut Log) -> RequestOutcome {

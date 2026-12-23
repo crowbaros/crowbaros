@@ -167,7 +167,7 @@ impl AgentRenderSnapshot {
             Some("Check the harness in Lever Settings")
         } else if state.draft_problem().is_some() {
             Some("Check the choices for this folder")
-        } else if !state.in_side()
+        } else if state.side_draft().is_none()
             && (!state.destination_chosen() || state.offer_known())
             && state.needs_access_choice()
         {

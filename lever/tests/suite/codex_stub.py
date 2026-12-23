@@ -35,6 +35,7 @@ ready = False
 review = "agents.enabled=false" in sys.argv
 desktop = review and (home / "desktop-calls").exists()
 bridge = None
+command = None
 if review:
     assert owner and not any(k.startswith("CROWBAR_MCP_") for k in os.environ)
     (home / "review-opened").touch()
@@ -229,6 +230,8 @@ def done(text, status="completed"):
     emit("turn/completed", turn={"id": str(turn), "status": status})
 
 
+planning = home / f"planning-{owner}"
+
 for line in sys.stdin:
     frame = json.loads(line)
     method = frame.get("method")
@@ -314,7 +317,11 @@ for line in sys.stdin:
     elif method == "thread/settings/update":
         assert params["threadId"] == sid
         assert "sandboxPolicy" not in params and "approvalPolicy" not in params
-        assert params.get("serviceTier", "") in (None, "priority") or params["collaborationMode"]["mode"] == "plan"
+        if mode := params.get("collaborationMode"):
+            assert mode["mode"] in ("plan", "default")
+            planning.write_text(mode["mode"])
+        else:
+            assert params["serviceTier"] in (None, "priority")
     elif method == "thread/compact/start":
         assert params["threadId"] == sid
         turn += 1
@@ -345,6 +352,8 @@ for line in sys.stdin:
                     time.sleep(.01)
         result = {"config": {"sandbox_mode": "danger-full-access" if full else "read-only",
                              "approval_policy": "never" if full else "on-request"}}
+        if (home / "never-asks").exists():
+            result["config"].update({"sandbox_mode": "workspace-write", "approval_policy": "never"})
         if (home / "configured-tier").exists():
             result["config"]["service_tier"] = (home / "configured-tier").read_text()
         if review:
@@ -459,7 +468,7 @@ for line in sys.stdin:
                 send(id=i, result={"data": [{"id": sid, "cwd": "/tmp", "source": "cli",
                                              "name": "In a terminal", "updatedAt": 200 if (home/"new-turn").exists() else 100}]})
             continue
-        if review and not forks and params["includedThreadIds"] != [sid]:
+        if not cli and not forks and params["includedThreadIds"] != [sid]:
             send(id=i, error={"code": -32601, "message": "No fork support"})
             continue
         if forks and params["includedThreadIds"] != [sid]:
@@ -579,6 +588,10 @@ for line in sys.stdin:
                   "activePermissionProfile": None, "model": "fixture", "reasoningEffort": "high",
                   "approvalPolicy": params["approvalPolicy"], "approvalsReviewer": "user",
                   "sandbox": sandbox}
+        if method != "thread/resume" and (home / "opens-planning").exists():
+            planning.write_text("plan")
+        if planning.exists() and (method == "thread/resume" or (home / "opens-planning").exists()):
+            result["collaborationMode"] = {"mode": planning.read_text()}
         if method == "thread/fork":
             assert forks and not params["attachToSource"] and params["deferGoalContinuation"]
             assert not params["ephemeral"] and not params["excludeTurns"]
@@ -619,14 +632,6 @@ for line in sys.stdin:
                 result["thread"]["turns"] = saved
             if (home / "bad-fork-turn").exists():
                 result["thread"]["turns"] = [{**turns[0], "id": "wrong"}]
-            if review and (home / "changed-before-fork-reply").exists():
-                emit("thread/settings/updated", threadSettings={"model": "other", "effort": "high"})
-            if review and (home / "helper-before-fork-reply").exists():
-                emit("thread/started", thread={"id": "unexpected", "parentThreadId": sid})
-                time.sleep(.02)
-            if review and (home / "changed-before-fork-hang").exists():
-                emit("thread/settings/updated", threadSettings={"model": "other", "effort": "high"})
-                continue
         if review and (home / "different-model").exists():
             result["model"] = "other"
         if review and (home / "different-effort").exists():
@@ -781,6 +786,11 @@ for line in sys.stdin:
                 emit("turn/plan/updated", turnId=str(turn), explanation="Next steps",
                      plan=[{"step": "Read", "status": "completed"}, {"step": "Check", "status": status}])
             done("planned")
+        elif text == "work":
+            command = subprocess.Popen(["sleep", "300"], start_new_session=True)
+            (home / f"command-{owner}").write_text(str(command.pid))
+            emit("item/started", turnId=str(turn), item={"type": "commandExecution", "id": "work", "command": "sleep 300"})
+            emit("item/agentMessage/delta", turnId=str(turn), itemId="a", delta="waiting")
         elif text == "wait" or (review and text.endswith("</thread-history>\n\nwait")):
             emit("item/agentMessage/delta", turnId=str(turn), itemId="a", delta="waiting")
         elif text in ("set a wait", "private wait", "child wait", "child project", "move parent", "stale wait", "unknown wait",
@@ -907,6 +917,10 @@ for line in sys.stdin:
             emit("turn/completed", threadId="worker", turn={"id": params["turnId"], "status": "interrupted"})
         else:
             assert params["turnId"] == str(turn)
+            if command:
+                command.kill()
+                command.wait()
+                command = None
             done("", "interrupted")
     elif method == "turn/steer":
         assert params["expectedTurnId"] == str(turn)

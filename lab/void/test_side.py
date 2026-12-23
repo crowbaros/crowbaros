@@ -77,9 +77,10 @@ class Side(unittest.TestCase):
         self.assertIsNone(side.attached(live, 'p', 2, 'handoff', 'working'))
 
     def test_access_and_destination_come_from_the_record(self):
-        saved = {'mode': 'read-only+never', 'side': {'thread': 'p'}, 'instance': 'fixture',
-                 'model': 'fixture', 'effort': 'high', 'cwd': '/tmp'}
-        self.assertTrue(side.restricted(saved, 'p'))
-        self.assertFalse(side.restricted(saved, 'another'))
+        parent = {'thread': 'p', 'mode': 'unrestricted', 'instance': 'fixture',
+                  'model': 'fixture', 'effort': 'high', 'cwd': '/tmp'}
+        saved = {**parent, 'thread': 'child', 'side': {'thread': 'p'}}
+        self.assertTrue(side.like_parent(saved, parent))
+        self.assertFalse(side.like_parent(saved, {**parent, 'thread': 'another'}))
         for field in ('mode', 'model', 'effort', 'cwd', 'instance'):
-            self.assertFalse(side.restricted({**saved, field: 'changed'}, 'p'))
+            self.assertFalse(side.like_parent({**saved, field: 'changed'}, parent))

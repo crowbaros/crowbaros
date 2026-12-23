@@ -498,7 +498,7 @@ fn a_message_another_agent_wrote_stays_its_own_when_the_person_retries_it() {
     let mut rig = Rig::new(&dir);
     rig.fail(1, unreachable());
     let db = rusqlite::Connection::open(dir.0.join("lever.db")).unwrap();
-    db.execute("UPDATE turns SET origin='launch'", []).unwrap();
+    db.execute("UPDATE turns SET origin='launch',sent_by=41", []).unwrap();
     let request = json!({"op":"send","thread":rig.thread,"text":"","retry":{"turn":1}});
     let sent = rig.svc.handle_request(PERSON, true, false, &request, &mut rig.log);
     assert_eq!(sent.reply.unwrap()["reply"], "sent");
@@ -511,6 +511,10 @@ fn a_message_another_agent_wrote_stays_its_own_when_the_person_retries_it() {
     let turns = rig.turns();
     assert_eq!(turns[1]["message"], "Find the backup");
     assert_eq!(turns[1]["origin"], "launch");
+    let sender = db.query_row("SELECT sent_by FROM turns WHERE turn_number=2", [], |row| {
+        row.get::<_, i64>(0)
+    });
+    assert_eq!(sender.unwrap(), 41, "a Side does not send it a second time");
 }
 
 #[test]

@@ -896,7 +896,7 @@ impl AgentState {
     }
 
     pub(crate) fn fixed_harness_problem(&self) -> Option<InstanceUnusable> {
-        if self.in_side() || self.task_parent().is_some() {
+        if self.beside_a_parent() || self.task_parent().is_some() {
             self.instance_unusable()
         } else {
             None
@@ -1801,7 +1801,7 @@ impl AgentState {
             Some(&source.instance),
             false,
             Some(&source.model),
-            Some("read-only+never".into()),
+            None,
             Some(source.effort.clone()),
             Switches::new(),
         );
@@ -1866,11 +1866,11 @@ impl AgentState {
 
     pub(crate) fn accepts_attachments(&self, thread: &str) -> bool {
         if self.thread() == Some(thread) {
-            self.thread_options_available()
+            self.thread_options_available() && !self.takes_text_only()
         } else {
             self.threads
                 .iter()
-                .any(|t| t.thread == thread && t.parent.is_none() && t.side.is_none())
+                .any(|t| t.thread == thread && t.parent.is_none() && t.side.as_ref().is_none_or(|side| !side.read_only))
         }
     }
 
@@ -1880,6 +1880,7 @@ impl AgentState {
             && !self.needs_model_choice()
             && self.instance_unusable().is_none()
             && self.thread_options_available()
+            && !self.takes_text_only()
     }
 
     pub(crate) fn missing_model(&self) -> Option<&str> {

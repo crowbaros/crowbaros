@@ -107,6 +107,7 @@ impl Service {
                 "Wait for the current turn, subagents, and requests to finish before changing projects.".into(),
             ));
         }
+        self.check_side_folder(thread)?;
         if recovering_folder {
             check_recovery_change(record, thread)?;
         } else {

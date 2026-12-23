@@ -39,8 +39,30 @@ fn archive_attempted(dir: &Path) -> Vec<String> {
         .collect()
 }
 
+fn wait_for_text(peer: &mut UnixStream, thread: &str) {
+    read_until(peer, |v| {
+        v["thread"] == thread && v["event"] == "text" && v["text"] == "waiting"
+    });
+}
+
+fn stop(peer: &mut UnixStream, thread: &str) {
+    let reply = call(peer, json!({"op":"stop","thread":thread}));
+    assert_eq!(reply["reply"], "ok", "{reply}");
+    crate::common::wait_until("the stopped turn", || {
+        resume(peer, thread)["turns"].as_array().unwrap().last().unwrap()["state"] == "stopped"
+    });
+}
+
+fn prompts(dir: &Path) -> Vec<Vec<String>> {
+    std::fs::read_to_string(dir.join("parent-prompts"))
+        .unwrap_or_default()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
 #[test]
-fn a_side_asks_for_the_standard_speed_whatever_the_parent_runs_at_and_a_fork_keeps_it() {
+fn a_side_starts_at_the_standard_speed_until_the_person_makes_it_fast_and_a_fork_keeps_the_parents() {
     let dir = TempDir::new();
     let (_lever, mut drawer, parent) = setup(&dir.0);
     call(&mut drawer, json!({"op":"models","instance":"fixture","cwd":"/tmp"}));
@@ -56,13 +78,13 @@ fn a_side_asks_for_the_standard_speed_whatever_the_parent_runs_at_and_a_fork_kee
     assert_eq!(speed(&mut drawer, &parent), "priority");
     let side = ask(&mut drawer, &parent, 1, "Which speed?");
     assert_eq!(text_of(&turn_events(&mut drawer, &side, 1)), "None");
-    for change in [
-        json!({"op":"send","thread":side,"switches":{"fast":true},"text":"Which speed?"}),
-        json!({"op":"set-switch","thread":side,"switch":"fast","on":true}),
-    ] {
-        assert_eq!(call(&mut drawer, change.clone())["reply"], "error", "{change}");
-    }
     assert!(resume(&mut drawer, &side).get("switches").is_none());
+    let set = call(
+        &mut drawer,
+        json!({"op":"set-switch","thread":side,"switch":"fast","on":true}),
+    );
+    assert_eq!(set["switches"]["fast"], true, "{set}");
+    assert_eq!(speed(&mut drawer, &side), "priority");
     let again = json!({"op":"set-switch","thread":parent,"switch":"fast","on":true});
     assert_eq!(call(&mut drawer, again)["reply"], "switches-set");
     let fork = call(&mut drawer, json!({"op":"fork-thread","thread":parent,"key":"copy"}));
@@ -72,13 +94,14 @@ fn a_side_asks_for_the_standard_speed_whatever_the_parent_runs_at_and_a_fork_kee
 }
 
 #[test]
-fn native_side_is_read_only_and_has_its_own_session_and_no_delivery() {
+fn a_native_side_has_its_parents_access_its_own_session_and_no_delivery() {
     let dir = TempDir::new();
     let (mut lever, mut drawer, parent) = setup(&dir.0);
+    std::fs::write(dir.0.join("record-parent"), "").unwrap();
     let before = resume(&mut drawer, &parent);
     let child = ask(&mut drawer, &parent, 1, "Why?");
-    let events = turn_events(&mut drawer, &child, 1);
-    assert_eq!(text_of(&events), "answered", "{events:?}");
+    read_until(&mut drawer, |v| v["thread"] == child && v["mode"] == "unrestricted");
+    assert_eq!(text_of(&turn_events(&mut drawer, &child, 1)), "answered");
     let saved = resume(&mut drawer, &child);
     assert_eq!(
         saved["side"],
@@ -86,17 +109,24 @@ fn native_side_is_read_only_and_has_its_own_session_and_no_delivery() {
         "{saved}"
     );
     assert!(saved.get("parent").is_none());
-    assert_eq!(saved["mode"], "read-only+never");
-    for field in ["cwd", "instance", "model", "effort"] {
+    for field in ["cwd", "instance", "model", "effort", "mode"] {
         assert_eq!(saved[field], before[field], "{field}");
     }
-    assert_eq!(std::fs::read_to_string(dir.0.join("access")).unwrap(), "readOnly/never");
-    assert_eq!(std::fs::read_to_string(dir.0.join("reviews")).unwrap(), "Why?\n");
+    assert_eq!(saved["mode"], "unrestricted");
+    assert_eq!(
+        std::fs::read_to_string(dir.0.join("access")).unwrap(),
+        "dangerFullAccess/never"
+    );
+    assert!(!dir.0.join("review-opened").exists());
+    let asked = prompts(&dir.0);
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0].last().unwrap(), "Why?");
+    assert!(asked[0][0].contains(&format!("alongside thread {parent}")), "{asked:?}");
+    assert!(!asked[0][0].contains("<thread-history>"), "{asked:?}");
     let forked = history(&dir.0, &child);
     assert_eq!(forked.len(), 2);
     assert_eq!(forked[0], history(&dir.0, &parent)[0]);
     assert!(archive_attempted(&dir.0).is_empty());
-    assert!(archived(&dir.0).is_empty());
     assert_eq!(resume(&mut drawer, &parent)["turns"], before["turns"]);
     assert_eq!(
         call(&mut drawer, json!({"op":"tasks","thread":parent}))["tasks"],
@@ -112,63 +142,63 @@ fn native_side_is_read_only_and_has_its_own_session_and_no_delivery() {
         child
     );
     assert_eq!(resume(&mut drawer, &child)["side"], saved["side"]);
-    call(&mut drawer, json!({"op":"models","instance":"fixture","cwd":"/tmp"}));
     let sent = call(&mut drawer, json!({"op":"send","thread":child,"text":"Follow up"}));
     assert_eq!(sent["reply"], "sent", "{sent}");
-    let events = turn_events(&mut drawer, &child, 2);
-    assert_eq!(text_of(&events), "answered", "{events:?}");
-    assert_eq!(
-        std::fs::read_to_string(dir.0.join("reviews")).unwrap(),
-        "Why?\nFollow up\n"
-    );
+    assert_eq!(text_of(&turn_events(&mut drawer, &child, 2)), "answered");
+    assert_eq!(prompts(&dir.0)[1], ["Follow up"]);
     assert_eq!(resume(&mut drawer, &parent)["turns"], before["turns"]);
 }
 
-fn wait_for_text(peer: &mut UnixStream, thread: &str) {
-    read_until(peer, |v| {
-        v["thread"] == thread && v["event"] == "text" && v["text"] == "waiting"
-    });
+fn command(dir: &Path, thread: &str) -> u32 {
+    let path = dir.join(format!("command-{thread}"));
+    crate::common::wait_until("a running command", || path.exists());
+    let pid = crate::common::read_pid_file(&path);
+    assert!(crate::common::alive(pid));
+    pid
 }
 
-fn stop(peer: &mut UnixStream, thread: &str) {
-    let reply = call(peer, json!({"op":"stop","thread":thread}));
-    assert_eq!(reply["reply"], "ok", "{reply}");
-    crate::common::wait_until("the stopped turn", || {
-        resume(peer, thread)["turns"].as_array().unwrap().last().unwrap()["state"] == "stopped"
-    });
+fn ended(pid: u32) {
+    crate::common::wait_until("the command to end", || !crate::common::alive(pid));
 }
 
 #[test]
-fn a_side_question_during_work_gets_a_snapshot_and_stop_follows_attachment() {
+fn side_during_work_gets_a_snapshot_and_each_stop_ends_only_the_commands_it_should() {
     let dir = TempDir::new();
     let (mut lever, mut drawer, parent) = setup(&dir.0);
+    std::fs::write(dir.0.join("record-parent"), "").unwrap();
     let mut main = handshake(&lever.person);
-    send(&mut main, Some(&parent), "wait");
+    send(&mut main, Some(&parent), "work");
     wait_for_text(&mut main, &parent);
-    let one = ask(&mut drawer, &parent, 1, "wait");
+    let working = command(&dir.0, &parent);
+    let one = ask(&mut drawer, &parent, 1, "work");
     wait_for_text(&mut drawer, &one);
     let saved = resume(&mut drawer, &one);
     assert_eq!(saved["side"]["context"], "handoff");
     assert_eq!(saved["side"]["turn"], 2);
-    assert_eq!(saved["turns"][0]["message"], "wait");
-    let prompt = std::fs::read_to_string(dir.0.join("reviews")).unwrap();
-    assert!(prompt.starts_with("<thread-history>"), "{prompt}");
-    assert!(
-        prompt.contains("Private parent question") && prompt.contains("answered"),
-        "{prompt}"
-    );
-    assert!(
-        prompt.contains("Turn 2 (working)") && prompt.contains("Agent: waiting"),
-        "{prompt}"
-    );
-    assert!(prompt.ends_with("</thread-history>\n\nwait\n"), "{prompt}");
-    let two = ask(&mut drawer, &parent, 2, "wait");
+    let asked = prompts(&dir.0).pop().unwrap();
+    assert_eq!(asked.last().unwrap(), "work");
+    let context = &asked[0];
+    for part in [
+        "This is Side",
+        "None of it is a request to you",
+        "Private parent question",
+        "answered",
+        "Turn 2 (working)",
+        "Agent: waiting",
+    ] {
+        assert!(context.contains(part), "{part} missing from {context}");
+    }
+    let two = ask(&mut drawer, &parent, 2, "work");
     wait_for_text(&mut drawer, &two);
-    stop(&mut drawer, &one);
-    assert_eq!(resume(&mut main, &parent)["turns"][1]["state"], "working");
-    assert_eq!(resume(&mut drawer, &two)["turns"][0]["state"], "working");
-    let three = ask(&mut drawer, &parent, 3, "wait");
+    let three = ask(&mut drawer, &parent, 3, "work");
     wait_for_text(&mut drawer, &three);
+    let [first, second, third] = [&one, &two, &three].map(|side| command(&dir.0, side));
+    stop(&mut drawer, &one);
+    ended(first);
+    assert_eq!(resume(&mut main, &parent)["turns"][1]["state"], "working");
+    for pid in [working, second, third] {
+        assert!(crate::common::alive(pid));
+    }
     assert_eq!(
         call(&mut drawer, json!({"op":"promote-side","thread":three,"parent":one}))["code"],
         "refused"
@@ -176,20 +206,33 @@ fn a_side_question_during_work_gets_a_snapshot_and_stop_follows_attachment() {
     let promotion = call(&mut drawer, json!({"op":"promote-side","thread":three,"parent":parent}));
     assert_eq!(promotion["reply"], "ok", "{promotion}");
     stop(&mut main, &parent);
+    ended(working);
+    ended(second);
     crate::common::wait_until("the attached Side to stop", || {
         resume(&mut drawer, &two)["turns"][0]["state"] == "stopped"
     });
+    assert!(crate::common::alive(third));
     let record = resume(&mut drawer, &three);
     assert_eq!(record["turns"][0]["state"], "working");
-    assert_eq!(record["mode"], "read-only+never");
+    assert_eq!(record["mode"], "unrestricted");
     assert_eq!(record["side"]["independent"], true);
-    stop(&mut drawer, &three);
+    let four = ask(&mut drawer, &parent, 4, "work");
+    wait_for_text(&mut drawer, &four);
+    let fourth = command(&dir.0, &four);
+    assert_eq!(call(&mut drawer, json!({"op":"stop-all"}))["reply"], "ok");
+    ended(third);
+    ended(fourth);
+    for side in [&three, &four] {
+        crate::common::wait_until("the stopped turn", || {
+            resume(&mut drawer, side)["turns"][0]["state"] == "stopped"
+        });
+    }
     drop(drawer);
     drop(main);
     lever.kill_and_wait();
     let lever = start(&dir.0);
     let mut drawer = handshake(&lever.surface);
-    for thread in [&one, &two, &three] {
+    for thread in [&one, &two, &three, &four] {
         let saved = resume(&mut drawer, thread);
         assert_eq!(saved["side"]["thread"], parent);
         assert_eq!(saved["side"]["independent"], thread == &three);
@@ -199,7 +242,67 @@ fn a_side_question_during_work_gets_a_snapshot_and_stop_follows_attachment() {
 }
 
 #[test]
-fn unverified_history_or_an_unsupported_fork_uses_a_fresh_read_only_session() {
+fn a_side_saved_with_read_only_access_keeps_it_across_restarts_until_the_person_picks_a_mode() {
+    let dir = TempDir::new();
+    let (mut lever, mut drawer, parent) = setup(&dir.0);
+    std::fs::write(dir.0.join("record-parent"), "").unwrap();
+    std::fs::write(dir.0.join("distinct-start-id"), "").unwrap();
+    let child = ask(&mut drawer, &parent, 1, "Why?");
+    assert_eq!(text_of(&turn_events(&mut drawer, &child, 1)), "answered");
+    drop(drawer);
+    lever.kill_and_wait();
+    rusqlite::Connection::open(lever.state.join("lever.sqlite"))
+        .unwrap()
+        .execute_batch(
+            "UPDATE thread_sides SET read_only=1,access='read-only+never';
+             UPDATE threads SET mode='read-only+never',access_config=NULL,access_session_id=NULL
+                 WHERE id IN (SELECT child FROM thread_sides);",
+        )
+        .unwrap();
+    let mut running = lever;
+    for (turn, text) in [(2, "Still there?"), (3, "And now?")] {
+        running.kill_and_wait();
+        running = start(&dir.0);
+        let mut drawer = handshake(&running.surface);
+        call(&mut drawer, json!({"op":"instances"}));
+        call(&mut drawer, json!({"op":"models","instance":"fixture","cwd":"/tmp"}));
+        let saved = resume(&mut drawer, &child);
+        assert_eq!(saved["side"]["read_only"], true);
+        let sent = call(&mut drawer, json!({"op":"send","thread":child,"text":text}));
+        assert_eq!(sent["turn"], turn, "{sent}");
+        assert_eq!(text_of(&turn_events(&mut drawer, &child, turn)), "answered");
+        assert_eq!(std::fs::read_to_string(dir.0.join("access")).unwrap(), "readOnly/never");
+        assert_eq!(resume(&mut drawer, &child)["mode"], "read-only+never");
+    }
+    assert_eq!(
+        std::fs::read_to_string(dir.0.join("reviews")).unwrap(),
+        "Still there?\nAnd now?\n"
+    );
+    let mut drawer = handshake(&running.surface);
+    let chosen = call(
+        &mut drawer,
+        json!({"op":"set-mode","thread":child,"mode":"unrestricted"}),
+    );
+    assert_eq!(chosen["reply"], "mode-set", "{chosen}");
+    let saved = resume(&mut drawer, &child);
+    assert_eq!(saved["mode"], "unrestricted");
+    assert!(saved["side"].get("read_only").is_none());
+    let before = prompts(&dir.0).len();
+    let sent = call(&mut drawer, json!({"op":"send","thread":child,"text":"Now do it"}));
+    assert_eq!(sent["turn"], 4, "{sent}");
+    assert_eq!(text_of(&turn_events(&mut drawer, &child, 4)), "answered");
+    assert_eq!(
+        std::fs::read_to_string(dir.0.join("access")).unwrap(),
+        "dangerFullAccess/never"
+    );
+    let asked = prompts(&dir.0);
+    assert_eq!(asked.len(), before + 1);
+    assert!(asked[before][0].contains("This is Side") && asked[before][0].contains("And now?"));
+    assert_eq!(asked[before].last().unwrap(), "Now do it");
+}
+
+#[test]
+fn unverified_history_or_an_unsupported_fork_starts_a_fresh_session_with_recent_text() {
     for marker in [
         "foreign-text",
         "foreign-turn",
@@ -209,61 +312,36 @@ fn unverified_history_or_an_unsupported_fork_uses_a_fresh_read_only_session() {
     ] {
         let dir = TempDir::new();
         let (_lever, mut drawer, parent) = setup(&dir.0);
-        drawer
-            .set_read_timeout(Some(std::time::Duration::from_secs(8)))
-            .unwrap();
+        std::fs::write(dir.0.join("record-parent"), "").unwrap();
         std::fs::write(dir.0.join(marker), "").unwrap();
         let child = ask(&mut drawer, &parent, 1, "Explain");
         let events = turn_events(&mut drawer, &child, 1);
         assert_eq!(text_of(&events), "answered", "{marker} {events:?}");
         let saved = resume(&mut drawer, &child);
         assert_eq!(saved["side"]["context"], "handoff", "{marker}");
-        assert_eq!(saved["mode"], "read-only+never");
-        let prompt = std::fs::read_to_string(dir.0.join("reviews")).unwrap();
-        assert!(prompt.contains("Private parent question") && prompt.contains("answered"));
-        assert!(prompt.ends_with("</thread-history>\n\nExplain\n"));
-        assert!(!prompt.contains("unverified"));
-        assert!(
-            std::fs::read_to_string(dir.0.join("review-sessions"))
-                .unwrap()
-                .ends_with("thread/start\n")
-        );
+        assert_eq!(saved["mode"], "unrestricted");
+        let asked = prompts(&dir.0).pop().unwrap();
+        assert!(asked[0].contains("Private parent question") && asked[0].contains("answered"));
+        assert!(!asked[0].contains("unverified"));
+        assert_eq!(asked.last().unwrap(), "Explain");
         assert!(archive_attempted(&dir.0).is_empty(), "{marker}");
         assert!(archived(&dir.0).is_empty(), "{marker}");
     }
 }
 
 #[test]
-fn a_fork_with_unexpected_history_tools_or_access_never_receives_the_question() {
+fn a_fork_with_unexpected_history_or_access_never_receives_the_question() {
     for (marker, should_archive) in [
         ("attached", true),
         ("alias", false),
-        ("alias-upper", false),
         ("wrong-origin", false),
-        ("missing-origin", false),
-        ("null-origin", false),
-        ("non-object-fork", false),
         ("bad-fork-turn", true),
         ("has-goal", true),
-        ("goal-error", true),
-        ("tools-error", true),
-        ("unknown-origin", true),
-        ("different-model", true),
-        ("different-effort", true),
-        ("extra-network", true),
         ("writable", true),
-        ("active-tool", true),
-        ("missing-server", true),
-        ("unknown-tools", true),
-        ("changed-during-check", true),
-        ("helper-during-check", true),
-        ("required-approval", false),
     ] {
         let dir = TempDir::new();
         let (_lever, mut drawer, parent) = setup(&dir.0);
-        drawer
-            .set_read_timeout(Some(std::time::Duration::from_secs(8)))
-            .unwrap();
+        std::fs::write(dir.0.join("record-parent"), "").unwrap();
         std::fs::write(dir.0.join(marker), "").unwrap();
         let child = ask(&mut drawer, &parent, 1, "Withheld question");
         let events = turn_events(&mut drawer, &child, 1);
@@ -271,7 +349,7 @@ fn a_fork_with_unexpected_history_tools_or_access_never_receives_the_question() 
             matches!(events.last().unwrap()["event"].as_str(), Some("failed" | "interrupted")),
             "{marker} {events:?}"
         );
-        assert!(!dir.0.join("reviews").exists(), "{marker}");
+        assert!(prompts(&dir.0).is_empty(), "{marker}");
         assert_eq!(resume(&mut drawer, &parent)["turns"].as_array().unwrap().len(), 1);
         let expected = if should_archive {
             vec![format!("native-{child}")]
@@ -279,78 +357,26 @@ fn a_fork_with_unexpected_history_tools_or_access_never_receives_the_question() 
             Vec::new()
         };
         assert_eq!(archived(&dir.0), expected, "{marker}");
-        assert_eq!(archive_attempted(&dir.0), expected, "{marker}");
     }
 }
 
 #[test]
-fn stop_for_access_during_side_check_with_archive_hang_withholds_the_question() {
+fn a_fresh_session_with_other_access_never_receives_the_question() {
     let dir = TempDir::new();
-    let (mut lever, _, parent) = setup(&dir.0);
-    lever.kill_and_wait();
-    let lever = start(&dir.0);
-    let mut drawer = handshake(&lever.surface);
-    drawer
-        .set_read_timeout(Some(std::time::Duration::from_secs(8)))
-        .unwrap();
-    call(&mut drawer, json!({"op":"instances"}));
-    call(&mut drawer, json!({"op":"models","instance":"fixture","cwd":"/tmp"}));
-
-    std::fs::write(dir.0.join("changed-during-check"), "").unwrap();
-    std::fs::write(dir.0.join("archive-hang"), "").unwrap();
+    let (_lever, mut drawer, parent) = setup(&dir.0);
+    for marker in ["record-parent", "unsupported-fork", "writable"] {
+        std::fs::write(dir.0.join(marker), "").unwrap();
+    }
     let child = ask(&mut drawer, &parent, 1, "Withheld question");
     let events = turn_events(&mut drawer, &child, 1);
     assert!(
         matches!(events.last().unwrap()["event"].as_str(), Some("failed" | "interrupted")),
         "{events:?}"
     );
-    assert!(!dir.0.join("reviews").exists());
-    assert_eq!(resume(&mut drawer, &child)["side"]["context"], "checking");
-    assert_eq!(archive_attempted(&dir.0), vec![format!("native-{child}")]);
-    assert!(archived(&dir.0).is_empty());
-
-    std::fs::remove_file(dir.0.join("archive-hang")).unwrap();
-    let (_, turn) = send(&mut drawer, Some(&parent), "Continue");
-    assert_eq!(text_of(&turn_events(&mut drawer, &parent, turn)), "answered");
-    crate::common::wait_until("the resumed parent to archive the unused Side fork", || {
-        !archived(&dir.0).is_empty()
-    });
-    assert_eq!(archived(&dir.0), vec![format!("native-{child}")]);
-    assert_eq!(archive_attempted(&dir.0), vec![format!("native-{child}"); 2]);
-    assert!(!dir.0.join("reviews").exists());
-}
-
-#[test]
-fn access_violation_before_fork_reply_still_archives_the_created_fork_and_preserves_the_error() {
-    for (marker, expected_message, should_archive) in [
-        ("changed-before-fork-reply", "changed settings before identifying", true),
-        ("helper-before-fork-reply", "started a helper", true),
-        ("changed-before-fork-hang", "changed settings before identifying", false),
-    ] {
-        let dir = TempDir::new();
-        let (_lever, mut drawer, parent) = setup(&dir.0);
-        drawer
-            .set_read_timeout(Some(std::time::Duration::from_secs(8)))
-            .unwrap();
-        std::fs::write(dir.0.join(marker), "").unwrap();
-        let child = ask(&mut drawer, &parent, 1, "Withheld question");
-        let events = turn_events(&mut drawer, &child, 1);
-        let last = events.last().unwrap();
-        assert_eq!(last["event"], "failed", "{marker} {events:?}");
-        assert!(
-            last["message"].as_str().unwrap_or_default().contains(expected_message),
-            "{marker} {last}"
-        );
-        assert!(!dir.0.join("reviews").exists(), "{marker}");
-        assert_eq!(resume(&mut drawer, &parent)["turns"].as_array().unwrap().len(), 1);
-        let expected = if should_archive {
-            vec![format!("native-{child}")]
-        } else {
-            Vec::new()
-        };
-        assert_eq!(archived(&dir.0), expected, "{marker}");
-        assert_eq!(archive_attempted(&dir.0), expected, "{marker}");
-    }
+    assert!(prompts(&dir.0).is_empty());
+    let saved = resume(&mut drawer, &child);
+    assert_eq!(saved["side"]["context"], "checking");
+    assert_eq!(saved["mode"], "choose-access");
 }
 
 #[test]
@@ -373,20 +399,18 @@ fn side_refuses_stale_choices_extra_authority_and_non_surface_launches() {
         assert_eq!(reply["code"], "refused", "{key} {reply}");
         assert_eq!(reply["request"], ask["draft_key"]);
     }
-    assert!(!dir.0.join("review-opened").exists());
     let child = call(&mut drawer, ask)["thread"].as_str().unwrap().to_owned();
     turn_events(&mut drawer, &child, 1);
     for mut request in [
         json!({"op":"send","mode":"danger-full-access+never","text":"Wider"}),
-        json!({"op":"send","text":"Another","model":"other"}),
-        json!({"op":"send","text":"Another","effort":"low"}),
-        json!({"op":"send","cwd":"/","text":"Another"}),
+        json!({"op":"send","text":"Another","instance":"other"}),
+        json!({"op":"send","text":"Another","delegate":{"instance":"fixture","model":"fixture","effort":"high"}}),
     ] {
         request["thread"] = json!(child);
-        let reply = call(&mut drawer, request);
-        assert_eq!(reply["reply"], "error", "{reply}");
+        let reply = call(&mut drawer, request.clone());
+        assert_eq!(reply["reply"], "error", "{request} {reply}");
     }
-    assert_eq!(std::fs::read_to_string(dir.0.join("reviews")).unwrap(), "Question\n");
+    assert_eq!(resume(&mut drawer, &child)["turns"].as_array().unwrap().len(), 1);
 }
 
 #[test]
@@ -419,12 +443,9 @@ fn a_project_side_stays_in_the_chosen_folder_and_has_no_task_return() {
     crate::common::wait_until("the parent to join its project", || {
         project_of(&mut drawer, parent) == project
     });
-    call(&mut drawer, json!({"op":"instances"}));
-    call(&mut drawer, json!({"op":"models","instance":"fixture","cwd":folder}));
     let mut ask = request(parent, 1, "Which edition?");
     ask["source"]["cwd"] = json!(folder);
     assert_eq!(call(&mut drawer, ask.clone())["code"], "refused");
-    assert!(!dir.0.join("review-opened").exists());
     ask["source"]["project"] = project.clone();
     let reply = call(&mut drawer, ask);
     assert_eq!(reply["reply"], "sent", "{reply}");
@@ -435,7 +456,12 @@ fn a_project_side_stays_in_the_chosen_folder_and_has_no_task_return() {
     assert_eq!(project_of(&mut drawer, child), project);
     assert_eq!(saved["cwd"], json!(folder));
     assert_eq!(saved["side"]["context"], "handoff");
-    assert_eq!(saved["mode"], "read-only+never");
+    assert_eq!(saved["mode"], "unrestricted");
+    let moved = call(
+        &mut drawer,
+        json!({"op":"make-project","thread":child,"name":"Elsewhere"}),
+    );
+    assert_eq!(moved["code"], "refused", "{moved}");
     assert_eq!(resume(&mut person, parent)["turns"].as_array().unwrap().len(), 1);
     assert_eq!(
         call(&mut drawer, json!({"op":"tasks","thread":parent}))["tasks"],
@@ -477,7 +503,7 @@ fn side_needs_the_parents_current_session_to_confirm_access_in_its_folder() {
     }
     let child = ask(&mut drawer, &parent, 3, "Try again");
     assert_eq!(text_of(&turn_events(&mut drawer, &child, 1)), "answered");
-    assert_eq!(resume(&mut drawer, &child)["mode"], "read-only+never");
+    assert_eq!(resume(&mut drawer, &child)["mode"], "unrestricted");
 }
 
 #[test]
@@ -506,59 +532,226 @@ fn a_saved_parent_without_a_verified_mode_needs_confirmation_before_side() {
 }
 
 #[test]
-fn a_more_restrictive_parent_refuses_side_before_starting_any_child_session() {
+fn a_read_only_parent_gives_side_the_same_read_only_access_and_planning_gives_no_more() {
     let dir = TempDir::new();
     let (lever, mut drawer, parent) = setup(&dir.0);
     let mut person = handshake(&lever.person);
+    let (_, turn) = send(&mut person, Some(&parent), "/plan on");
+    assert!(text_of(&turn_events(&mut person, &parent, turn)).contains("Planning on"));
+    let planned = ask(&mut drawer, &parent, 1, "What next?");
+    assert_eq!(text_of(&turn_events(&mut drawer, &planned, 1)), "answered");
+    assert_eq!(resume(&mut drawer, &planned)["mode"], "read-only+never");
+    assert_eq!(std::fs::read_to_string(dir.0.join("access")).unwrap(), "readOnly/never");
+    let refused = call(
+        &mut drawer,
+        json!({"op":"set-mode","thread":planned,"mode":"unrestricted"}),
+    );
+    assert_eq!(refused["code"], "invalid-mode", "{refused}");
+    let (_, turn) = send(&mut person, Some(&parent), "/plan off");
+    assert!(text_of(&turn_events(&mut person, &parent, turn)).contains("Planning off"));
     let (_, turn) = send(&mut person, Some(&parent), "tighten");
     assert_eq!(text_of(&turn_events(&mut person, &parent, turn)), "after settings");
     assert_eq!(resume(&mut drawer, &parent)["mode"], "read-only");
-    let refused = call(&mut drawer, request(&parent, 1, "Withheld question"));
-    assert_eq!(refused["code"], "refused", "{refused}");
+    let child = ask(&mut drawer, &parent, 2, "What changed?");
+    assert_eq!(text_of(&turn_events(&mut drawer, &child, 1)), "answered");
+    assert_eq!(resume(&mut drawer, &child)["mode"], "read-only");
     assert_eq!(
-        refused["message"],
-        "The parent thread allows sandbox requests. Side runs read-only without them. Ask in the parent to keep its current access."
+        std::fs::read_to_string(dir.0.join("access")).unwrap(),
+        "readOnly/on-request"
     );
-    assert_eq!(refused["request"], format!("{:032x}", 1));
-    assert_eq!(
-        call(&mut drawer, json!({"op":"list"}))["threads"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
-    assert!(!dir.0.join("review-opened").exists());
-    assert!(!dir.0.join("reviews").exists());
 }
 
 #[test]
-fn stopping_an_idle_parent_during_access_checks_never_delivers_the_pending_side_prompt() {
+fn a_parent_that_tightens_or_starts_planning_stops_wider_side_work() {
+    for text in ["tighten", "/plan on"] {
+        let dir = TempDir::new();
+        let (lever, mut drawer, parent) = setup(&dir.0);
+        let mut person = handshake(&lever.person);
+        let side = ask(&mut drawer, &parent, 1, "work");
+        wait_for_text(&mut drawer, &side);
+        let pid = command(&dir.0, &side);
+        send(&mut person, Some(&parent), text);
+        ended(pid);
+        crate::common::wait_until("the Side to stop", || {
+            resume(&mut drawer, &side)["turns"][0]["state"] == "stopped"
+        });
+        let saved = resume(&mut drawer, &side);
+        assert!(saved["mode"].as_str().unwrap().starts_with("read-only"), "{saved}");
+        assert!(saved.to_string().contains("more access than its parent"), "{saved}");
+        let (_, turn) = send(&mut drawer, Some(&side), "Go on");
+        let events = turn_events(&mut drawer, &side, turn);
+        assert_eq!(text_of(&events), "answered", "{text} {events:?}");
+        assert!(
+            std::fs::read_to_string(dir.0.join("access"))
+                .unwrap()
+                .starts_with("readOnly/")
+        );
+    }
+}
+
+#[test]
+fn a_subagent_left_from_a_side_turn_stops_when_the_parent_gets_less_access() {
+    for (text, mode, access) in [
+        ("tighten", "read-only", "readOnly/on-request"),
+        ("/plan on", "read-only+never", "readOnly/never"),
+    ] {
+        let dir = TempDir::new();
+        let (lever, mut drawer, parent) = setup(&dir.0);
+        let mut person = handshake(&lever.person);
+        let side = ask(&mut drawer, &parent, 1, "child");
+        turn_events(&mut drawer, &side, 1);
+        let saved = resume(&mut drawer, &side);
+        assert_eq!(saved["turns"][0]["subagents"][0]["state"], "working", "{saved}");
+        let request = saved["turns"][0]["requests"][0]["request"].clone();
+        assert!(request.is_string(), "{saved}");
+        let (_, turn) = send(&mut person, Some(&parent), text);
+        turn_events(&mut person, &parent, turn);
+        crate::common::wait_until("the subagent to stop", || {
+            resume(&mut drawer, &side)["turns"][0]["subagents"][0]["state"] == "stopped"
+        });
+        let saved = resume(&mut drawer, &side);
+        assert_eq!(saved["mode"], mode, "{saved}");
+        assert!(saved.to_string().contains("more access than its parent"), "{saved}");
+        let answer = call(
+            &mut drawer,
+            json!({"op":"answer","thread":side,"request":request,"answer":"once"}),
+        );
+        assert_eq!(answer["reply"], "error", "{answer}");
+        let (_, turn) = send(&mut drawer, Some(&side), "Go on");
+        assert_eq!(text_of(&turn_events(&mut drawer, &side, turn)), "answered");
+        assert_eq!(std::fs::read_to_string(dir.0.join("access")).unwrap(), access);
+    }
+}
+
+#[test]
+fn a_parents_planning_limits_side_across_a_restart_until_the_parent_stops_planning() {
+    let dir = TempDir::new();
+    let (mut lever, mut drawer, parent) = setup(&dir.0);
+    let mut person = handshake(&lever.person);
+    let first = ask(&mut drawer, &parent, 1, "What next?");
+    assert_eq!(text_of(&turn_events(&mut drawer, &first, 1)), "answered");
+    let access = || std::fs::read_to_string(dir.0.join("access")).unwrap();
+    assert_eq!(access(), "dangerFullAccess/never");
+    let (_, turn) = send(&mut person, Some(&parent), "/plan on");
+    assert!(text_of(&turn_events(&mut person, &parent, turn)).contains("Planning on"));
+    crate::common::wait_until("the idle Side to be limited", || {
+        resume(&mut drawer, &first)["mode"] == "read-only+never"
+    });
+    drop((person, drawer));
+    lever.kill_and_wait();
+    let lever = start(&dir.0);
+    let mut drawer = handshake(&lever.surface);
+    call(&mut drawer, json!({"op":"instances"}));
+    call(&mut drawer, json!({"op":"models","instance":"fixture","cwd":"/tmp"}));
+    let second = ask(&mut drawer, &parent, 2, "And then?");
+    assert_eq!(text_of(&turn_events(&mut drawer, &second, 1)), "answered");
+    assert_eq!(access(), "readOnly/never");
+    let (_, turn) = send(&mut drawer, Some(&first), "Go on");
+    assert_eq!(text_of(&turn_events(&mut drawer, &first, turn)), "answered");
+    assert_eq!(access(), "readOnly/never");
+    let mut person = handshake(&lever.person);
+    let (_, turn) = send(&mut person, Some(&parent), "/plan off");
+    assert!(text_of(&turn_events(&mut person, &parent, turn)).contains("Planning off"));
+    crate::common::wait_until("the Side to get its own mode back", || {
+        resume(&mut drawer, &first)["mode"] == "unrestricted"
+    });
+    let (_, turn) = send(&mut drawer, Some(&first), "Do it");
+    assert_eq!(text_of(&turn_events(&mut drawer, &first, turn)), "answered");
+    assert_eq!(access(), "dangerFullAccess/never");
+    assert_eq!(resume(&mut drawer, &second)["mode"], "read-only+never");
+}
+
+#[test]
+fn planning_reported_as_a_session_opens_limits_side_after_a_restart() {
+    for forked in [false, true] {
+        let dir = TempDir::new();
+        let (mut lever, mut drawer, first) = setup(&dir.0);
+        let mut person = handshake(&lever.person);
+        std::fs::write(dir.0.join("opens-planning"), "").unwrap();
+        let source = forked.then(|| {
+            let point = json!({"turn":1,"message":"reply"});
+            let fork = json!({"op":"fork-thread","thread":first,"key":"planned","point":point});
+            call(&mut person, fork)["thread"].as_str().unwrap().to_owned()
+        });
+        let (parent, turn) = send(&mut person, source.as_deref(), "Draft it");
+        assert_eq!(text_of(&turn_events(&mut person, &parent, turn)), "answered");
+        std::fs::remove_file(dir.0.join("opens-planning")).unwrap();
+        let before = ask(&mut drawer, &parent, 1, "What next?");
+        turn_events(&mut drawer, &before, 1);
+        assert_eq!(resume(&mut drawer, &before)["mode"], "read-only+never", "{forked}");
+        drop((person, drawer));
+        lever.kill_and_wait();
+        let lever = start(&dir.0);
+        let mut drawer = handshake(&lever.surface);
+        call(&mut drawer, json!({"op":"instances"}));
+        call(&mut drawer, json!({"op":"models","instance":"fixture","cwd":"/tmp"}));
+        let after = ask(&mut drawer, &parent, 2, "And then?");
+        assert_eq!(text_of(&turn_events(&mut drawer, &after, 1)), "answered");
+        assert_eq!(resume(&mut drawer, &after)["mode"], "read-only+never", "{forked}");
+    }
+}
+
+#[test]
+fn a_parent_that_never_asks_gives_side_no_way_to_ask() {
+    let dir = TempDir::new();
+    let (lever, mut drawer, _) = setup(&dir.0);
+    let mut person = handshake(&lever.person);
+    std::fs::write(dir.0.join("never-asks"), "").unwrap();
+    std::fs::create_dir(dir.0.join("elsewhere")).unwrap();
+    let cwd = dir.0.join("elsewhere");
+    call(&mut person, json!({"op":"models","instance":"fixture","cwd":cwd}));
+    let sent = call(
+        &mut person,
+        json!({"op":"send","cwd":cwd,"instance":"fixture","mode":"workspace-write+never","text":"first"}),
+    );
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    let parent = sent["thread"].as_str().unwrap();
+    turn_events(&mut person, parent, 1);
+    let mut question = request(parent, 1, "What next?");
+    question["source"]["cwd"] = json!(cwd);
+    let side = call(&mut drawer, question)["thread"].as_str().unwrap().to_owned();
+    turn_events(&mut drawer, &side, 1);
+    let set = |drawer: &mut UnixStream, thread: &str, mode: &str| {
+        call(drawer, json!({"op":"set-mode","thread":thread,"mode":mode}))
+    };
+    assert_eq!(resume(&mut drawer, &side)["mode"], "workspace-write+never");
+    assert_eq!(set(&mut drawer, &side, "workspace-write")["code"], "invalid-mode");
+    let (_, turn) = send(&mut person, Some(parent), "/plan on");
+    turn_events(&mut person, parent, turn);
+    crate::common::wait_until("the Side to be limited", || {
+        resume(&mut drawer, &side)["mode"] == "read-only+never"
+    });
+    let (_, turn) = send(&mut person, Some(parent), "/plan off");
+    turn_events(&mut person, parent, turn);
+    assert_eq!(set(&mut drawer, parent, "workspace-write")["reply"], "mode-set");
+    let wider = set(&mut drawer, &side, "workspace-write+never");
+    assert_eq!(wider["code"], "invalid-mode", "{wider}");
+}
+
+#[test]
+fn stopping_an_idle_parent_while_side_opens_never_delivers_the_question() {
     let dir = TempDir::new();
     let (lever, mut drawer, parent) = setup(&dir.0);
     let mut person = handshake(&lever.person);
-    let hold = dir.0.join("hold-review");
+    std::fs::write(dir.0.join("record-parent"), "").unwrap();
+    std::fs::remove_file(dir.0.join("opened")).unwrap();
+    let hold = dir.0.join("hold-open");
     std::fs::write(&hold, "").unwrap();
     let child = ask(&mut drawer, &parent, 1, "Withheld question");
-    crate::common::wait_until("checking Side tools", || dir.0.join("checking-review").exists());
+    crate::common::wait_until("the Side session to open", || dir.0.join("opened").exists());
     assert_eq!(call(&mut person, json!({"op":"stop","thread":parent}))["reply"], "ok");
     std::fs::remove_file(hold).unwrap();
     crate::common::wait_until("the attached Side to stop", || {
         resume(&mut person, &child)["turns"][0]["state"] == "stopped"
     });
     assert_eq!(resume(&mut person, &parent)["turns"][0]["state"], "done");
-    assert_eq!(resume(&mut person, &child)["side"]["context"], "checking");
-    assert!(!dir.0.join("reviews").exists());
-    crate::common::wait_until("the stopped Side fork to archive", || {
-        archived(&dir.0) == vec![format!("native-{child}")]
-    });
-    assert_eq!(archive_attempted(&dir.0), vec![format!("native-{child}")]);
+    assert!(prompts(&dir.0).is_empty());
 }
 
 #[test]
 fn failed_side_fork_during_competing_thread_start_archives_after_start_resolves() {
     for (case, marker, collide, uppercase) in [
         ("attached-orphan", "attached", false, false),
-        ("access-orphan", "changed-during-check", false, false),
         ("attached-collision-exact", "attached", true, false),
         ("attached-collision-upper", "attached", true, true),
     ] {
@@ -664,27 +857,9 @@ fn a_side_from_a_selection_is_titled_by_its_question_or_the_quoted_words() {
 }
 
 #[test]
-fn a_side_whose_session_cannot_be_confirmed_names_a_read_only_session() {
-    let dir = TempDir::new();
-    let (_lever, mut drawer, parent) = setup(&dir.0);
-    std::fs::write(dir.0.join("extra-network"), "").unwrap();
-    let child = ask(&mut drawer, &parent, 1, "Withheld question");
-    let events = turn_events(&mut drawer, &child, 1);
-    let last = events.last().unwrap();
-    assert_eq!(last["event"], "failed", "{events:?}");
-    let message = last["message"].as_str().unwrap();
-    assert!(
-        message.contains("Codex did not confirm the requested read-only session."),
-        "{message}"
-    );
-    assert!(!message.contains("review"), "{message}");
-}
-
-#[test]
 fn a_question_side_could_not_answer_is_sent_again_in_side_alone() {
     let dir = TempDir::new();
     let (_lever, mut drawer, parent) = setup(&dir.0);
-    let before = resume(&mut drawer, &parent)["turns"].clone();
     let child = ask(&mut drawer, &parent, 1, "no network");
     let events = turn_events(&mut drawer, &child, 1);
     let failed = events.last().unwrap();
@@ -697,15 +872,14 @@ fn a_question_side_could_not_answer_is_sent_again_in_side_alone() {
     turn_events(&mut drawer, &child, 2);
     let saved = resume(&mut drawer, &child);
     assert_eq!(saved["turns"][1]["message"], "no network");
-    assert_eq!(saved["mode"], "read-only+never");
-    assert_eq!(resume(&mut drawer, &parent)["turns"], before);
+    assert_eq!(saved["mode"], "unrestricted");
+    assert_eq!(resume(&mut drawer, &parent)["turns"].as_array().unwrap().len(), 1);
 }
 
 #[test]
 fn what_waits_behind_a_question_side_could_not_answer_follows_the_retried_one() {
     let dir = TempDir::new();
     let (_lever, mut drawer, parent) = setup(&dir.0);
-    let before = resume(&mut drawer, &parent)["turns"].clone();
     let child = ask(&mut drawer, &parent, 1, "answer the second time");
     crate::common::wait_within(std::time::Duration::from_secs(5), "Side to answer", || {
         resume(&mut drawer, &child)["turns"][0]["answer"] == "waiting"
@@ -726,6 +900,6 @@ fn what_waits_behind_a_question_side_could_not_answer_follows_the_retried_one() 
     });
     let saved = resume(&mut drawer, &child);
     assert_eq!(saved["turns"][1]["answer"], "Here again", "{saved}");
-    assert_eq!(saved["mode"], "read-only+never");
-    assert_eq!(resume(&mut drawer, &parent)["turns"], before);
+    assert_eq!(saved["mode"], "unrestricted");
+    assert_eq!(resume(&mut drawer, &parent)["turns"].as_array().unwrap().len(), 1);
 }

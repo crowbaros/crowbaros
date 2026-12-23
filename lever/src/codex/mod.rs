@@ -126,6 +126,7 @@ struct Protocol {
     events: Vec<Event>,
     models: Vec<Model>,
     extras: Extras,
+    noted_planning: Option<(String, bool)>,
     thread: String,
     cwd: String,
     session: Option<String>,
@@ -409,6 +410,20 @@ impl Protocol {
                 deadline: Instant::now() + FORK_ARCHIVE_TIMEOUT,
             },
         );
+    }
+
+    fn note_planning(&mut self) {
+        let planning = self.session.clone().zip(self.extras.planning());
+        if planning != self.noted_planning
+            && let Some((session_id, on)) = planning.clone()
+        {
+            self.events.push(Event::PlanningChanged {
+                thread_id: self.thread.clone(),
+                session_id,
+                on,
+            });
+            self.noted_planning = planning;
+        }
     }
 
     fn push_unflushed_fork_archive(&mut self, session_id: String) {
@@ -798,7 +813,7 @@ impl Harness for Codex {
         self.config();
         std::task::Poll::Pending
     }
-    fn is_planning(&self) -> bool {
+    fn planning(&self) -> Option<bool> {
         self.protocol.extras.planning()
     }
     fn bridge_requires_confirmation(&self) -> Option<bool> {
