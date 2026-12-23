@@ -94,8 +94,8 @@ identical retry in the same turn.
   receipt, the same folder, instance, Model, effort and tools, and a new key.
 - **Desktop tasks.** When the work needs a separate thread to operate an
   app, check `review_targets` with `{"desktop":true}`. The parent needs
-  confirmed Full access. Antigravity's Full access does not qualify, so do
-  the work in this thread. Give one fresh assignment with `"desktop":{}`
+  confirmed Full access. Antigravity's Full access does not qualify for a
+  desktop task, so do that work in this thread. Give one fresh assignment with `"desktop":{}`
   alongside `key`. Omit `research` and `tools`. Use `apps_list` in the parent to include
   the app’s desktop entry ID in the brief. Say what to check and where
   to stop. The child asks the person before opening an app. It

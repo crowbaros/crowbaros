@@ -1920,6 +1920,11 @@ state kept inside its part.
   runs with a private home and agent, inherited customizations disabled
   and only `read_file` enabled. Before sharing each review message,
   Lever matches a fresh check to the [CLI's local session record](development/lever-council-isolation-2026-12-14.md).
+  For delegation, the bridge reads who called from the IDs the CLI puts in
+  `_meta`. Only a conversation that is its own root and has no parent can
+  stand for the thread, and only while it is the thread's session. Any other
+  caller becomes a value that matches no session. Missing IDs turn delegation
+  off for that process.
   Antigravity enforces its own permissions. It has no Full access mode, so
   Lever provides one. `Service::mode_allows_request` alone decides whether
   Lever answers a request with the one-time choice. The saved mode and the
