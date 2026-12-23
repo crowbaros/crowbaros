@@ -2,6 +2,8 @@
 //! Shared D-Bus `ObjectManager` property extraction and service-absence helpers
 //! for iwd and BlueZ.
 
+pub mod watch;
+
 use std::collections::HashMap;
 use zbus::blocking::{Connection, Proxy};
 use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
