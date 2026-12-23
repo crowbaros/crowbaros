@@ -1426,7 +1426,7 @@ fn lever_speaks_every_message_documented_in_readme() {
     }
     let owner = ("0x1".to_owned(), thread_id.clone());
     fulcrum.state.lock().unwrap().window_owners.extend([owner]);
-    fulcrum.open_window("0x1", "org.example.Editor", "notes.txt", 1);
+    fulcrum.open_window("0x1", "org.example.Editor", "notes.txt — Editor", 1);
     fulcrum.wait_manager_told();
     write_frame(&mut peer, &json!({"op":"archive","thread":thread_id})).unwrap();
     let mut end = blocks.iter().find(|b| b["op"] == "answer-closing").unwrap().clone();

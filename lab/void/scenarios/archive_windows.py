@@ -100,6 +100,11 @@ def noticed(rows, thread):
     return any(r['threads'].get(thread, [False, None])[1] for r in rows)
 
 
+def names(closing, name):
+    """Whether the notice names Editor's window on workspace 1 and says each part once."""
+    return closing['count'] == 1 and closing['windows'] == [f'Workspace 1: Editor — {name}']
+
+
 class Threads:
     """The threads of this check, each with one window of its own."""
 
@@ -199,9 +204,8 @@ class Threads:
         row = self.row(thread)
         closing = row['closing']
         delay = self.spans(thread)[0]
-        self.session.check(f'the notice names Editor and {name} after about two seconds',
-                           closing['end'] == end and closing['count'] == 1 and not closing.get('paused')
-                           and 'Editor' in closing['windows'][0] and name in closing['windows'][0]
+        self.session.check(f'the notice names workspace 1, Editor and {name} once each after about two seconds',
+                           closing['end'] == end and not closing.get('paused') and names(closing, name)
                            and 1.9 <= delay <= 3, f'{closing}, {delay:.2f} s')
         self.session.check('the thread, its window and the saved file are untouched', not row['archived']
                            and len(windows(self.session, thread)) == 1 and self.saved(name) == TEXT)
@@ -313,10 +317,22 @@ def exercise(threads):
 
     last, _ = threads.edited(LOG, 'Log book')
     threads.choose(last, 'delete')
+    threads.control('confirm-delete')
+    session.key('shift', 'tab')
+    session.key('ret')
+    threads.asked(last, LOG, end='delete')
+    session.key('shift', 'tab')
+    session.key('shift', 'tab')
+    threads.capture('12-delete-asked')
+    session.key('ret')
+    threads.control('keep-thread:' + last, there=False)
+    session.check('Keep thread answers a delete from the keyboard', not threads.row(last).get('closing')
+                  and len(windows(session, last)) == 1 and threads.saved(LOG) == TEXT)
+    threads.capture('13-delete-kept')
+    threads.choose(last, 'delete')
     threads.click('confirm-delete')
     threads.asked(last, LOG, end='delete')
-    threads.capture('12-delete-asked')
     session.click(*DISCARD[LOG])
     session.wait('Discard deletes the thread', lambda: threads.row(last) is None)
     session.check('the saved file outlives the thread', threads.saved(LOG) == TEXT and not windows(session, last))
-    threads.capture('13-deleted')
+    threads.capture('14-deleted')

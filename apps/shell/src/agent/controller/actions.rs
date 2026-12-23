@@ -900,6 +900,7 @@ impl AgentController {
                     return false;
                 };
                 self.end_thread(thread, true, effects);
+                effects.push(AgentEffect::Focus(self.resting_focus()));
             }
             ThreadAction::ArchiveThread(thread) => self.end_thread(thread, false, effects),
             ThreadAction::AnswerClosing { thread, revision, end } => {

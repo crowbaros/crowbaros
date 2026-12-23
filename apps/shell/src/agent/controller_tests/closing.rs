@@ -8,7 +8,7 @@ fn closing(project: Option<&str>) -> Option<Box<WindowsClosing>> {
         revision: "r1".into(),
         end: ThreadEnding::Archive,
         project: project.map(str::to_owned),
-        windows: vec!["Editor — notes.txt".into()],
+        windows: vec!["Workspace 1: Editor — notes.txt".into()],
         count: 1,
         asked: true,
         paused: false,

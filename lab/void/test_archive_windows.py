@@ -27,6 +27,14 @@ class ArchiveWindows(unittest.TestCase):
         self.assertEqual(archive_windows.spans([row(12)], 'a', 10), (None, None))
         self.assertFalse(archive_windows.noticed([row(12), gone], 'a'))
 
+    def test_the_notice_names_the_app_the_file_and_the_workspace_once_each(self):
+        for windows, count, right in [(['Workspace 1: Editor — route.txt'], 1, True),
+                                      (['Workspace 1: Editor — route.txt — Editor'], 1, False),
+                                      (['Editor — route.txt'], 1, False), (['Workspace 1: Editor'], 1, False),
+                                      (['Workspace 1: Editor — route.txt'], 2, False), ([], 0, False)]:
+            closing = {'windows': windows, 'count': count}
+            self.assertEqual(archive_windows.names(closing, 'route.txt'), right, closing)
+
     def test_every_document_has_its_own_rule_and_starts_apart_from_the_turn(self):
         rules = archive_windows.rules()
         self.assertEqual(len({r['match'] for r in rules}), len(archive_windows.FILES) + 1)

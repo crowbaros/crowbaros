@@ -1820,7 +1820,10 @@ mod tests {
             revision: "r1".into(),
             end: crowbar_protocol::lever::ThreadEnding::Archive,
             project: None,
-            windows: vec!["Editor — \u{1b}[2Jnotes.txt".into(), "Terminal — make".into()],
+            windows: vec![
+                "Workspace 1: Editor — \u{1b}[2Jnotes.txt".into(),
+                "Workspace 2: foot — make".into(),
+            ],
             count: 4,
             asked: true,
             paused: false,
@@ -1828,7 +1831,7 @@ mod tests {
         let [waits, asked] = waits_for_windows("archive", &closing);
         assert_eq!(
             waits,
-            "Not archived yet. These windows must close first: Editor — ␛[2Jnotes.txt, Terminal — make, 2 more."
+            "Not archived yet. These windows must close first: Workspace 1: Editor — ␛[2Jnotes.txt, Workspace 2: foot — make, 2 more."
         );
         assert!(asked.contains("unsaved work"));
         closing.asked = false;

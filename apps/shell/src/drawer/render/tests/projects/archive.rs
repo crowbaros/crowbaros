@@ -64,7 +64,7 @@ fn the_keyboard_opens_a_review_on_cancel_and_can_undo_only_the_confirmed_archive
                 attached: 1,
                 working: 1,
                 windows: 4,
-                window_names: vec!["Editor — notes.txt".into()],
+                window_names: vec!["Workspace 1: Editor — notes.txt".into()],
                 queued: 2,
                 requests: 1,
                 waits: 1,
@@ -83,7 +83,7 @@ fn the_keyboard_opens_a_review_on_cancel_and_can_undo_only_the_confirmed_archive
         for phrase in [
             "Books",
             "/work/Books",
-            "Ask 4 open windows (including Editor — notes.txt) to close first. If one stays open, nothing is archived.",
+            "Ask 4 open windows (including Workspace 1: Editor — notes.txt) to close first. If one stays open, nothing is archived.",
             "1 attached thread",
             "1 request",
             "2 queued messages",

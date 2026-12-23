@@ -4298,16 +4298,17 @@ the person's workspaces there is no extra step.
 While windows are open, the reply is `closing`:
 
 ```json
-{"reply":"closing","thread":"t-example","revision":"…","end":"archive","windows":["Editor — notes.txt"],"count":1,"asked":true}
+{"reply":"closing","thread":"t-example","revision":"…","end":"archive","windows":["Workspace 2: Editor — notes.txt"],"count":1,"asked":true}
 ```
 
-It has up to three short names and the number of windows still open. The usual
-reply follows on the same connection once they are gone, with the usual events.
-After two seconds the thread's entry in `list` has the same fields under
-`closing`, so that every client can say what is waited for, also one that
-connects later. `asked` is false when Fulcrum is too old to ask or did not
-answer. The entry then has `closing` at once, and the archive or delete goes on
-when the person has closed the windows.
+It has up to three short names and the number of windows still open. A name has
+the window's workspace, its app and its title without the app. The usual reply
+follows on the same connection once they are gone, with the usual events. After
+two seconds the thread's entry in `list` has the same fields under `closing`, so
+that every client can say what is waited for, also one that connects later.
+`asked` is false when Fulcrum is too old to ask or did not answer. The entry
+then has `closing` at once, and the archive or delete goes on when the person
+has closed the windows.
 
 An app may be asking about unsaved work, and the person may take as long as
 they like to answer. But an archive or a delete that they have since given up

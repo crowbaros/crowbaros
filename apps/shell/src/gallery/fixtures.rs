@@ -1375,9 +1375,13 @@ pub(super) fn home() -> AgentEvent {
 pub(super) fn closing(many: bool, paused: bool) -> crowbar_protocol::lever::WindowsClosing {
     use crowbar_protocol::lever::{ThreadEnding, WindowsClosing};
     let windows: &[&str] = if many {
-        &["Editor — notes.txt", "Terminal — make check", "Calc — Budget 2027"]
+        &[
+            "Workspace 1: Editor — notes.txt",
+            "Workspace 2: foot — make check",
+            "Workspace 2: LibreOffice Calc — Budget 2027",
+        ]
     } else {
-        &["Editor — notes.txt"]
+        &["Workspace 1: Editor — notes.txt"]
     };
     WindowsClosing {
         revision: "r1".into(),

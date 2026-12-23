@@ -450,7 +450,8 @@ pub struct WindowsClosing {
     /// The project that is being archived, when it is not the thread alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
-    /// Up to three of the windows still open, each by its app and title.
+    /// Up to three of the windows still open, each by its workspace,
+    /// app and title.
     #[serde(default)]
     pub windows: Vec<String>,
     /// How many windows are still open.

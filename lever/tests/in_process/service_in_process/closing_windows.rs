@@ -12,7 +12,7 @@ const DRAWER: u64 = 1;
 const ELSEWHERE: u64 = 9;
 
 type Shown<'a> = (&'a str, u32, &'a str);
-const NOTES: Shown = ("0x1", 1, "notes.txt");
+const NOTES: Shown = ("0x1", 1, "notes.txt — Editor");
 const LEFT: Shown = ("0x7", 0, "Page");
 const PROMPT: Shown = ("0x9", 0, "Save changes?");
 const HERE: Shown = ("0x9", 1, "Save changes?");
@@ -207,8 +207,8 @@ impl Desk {
     }
 }
 
-const NAMED: &str = "Editor — notes.txt";
-const TODO: Shown = ("0x2", 3, "todo.txt");
+const NAMED: &str = "Workspace 1: Editor — notes.txt";
+const TODO: Shown = ("0x2", 3, "todo.txt — Editor");
 
 #[test]
 fn a_window_on_the_persons_workspace_closes_before_its_thread_is_put_away() {
@@ -256,7 +256,7 @@ fn a_window_that_stays_is_named_in_the_list_until_the_person_keeps_the_thread() 
     desk.svc.set_closing_times_for_test(TELL_AFTER, GONE_FOR);
     let wait = desk.svc.poll_timeout_ms();
     assert!((0..=TELL_AFTER.as_millis() as i32 + 1).contains(&wait), "{wait}");
-    let both = desk.shows(&[NAMED, "Editor — todo.txt"], false);
+    let both = desk.shows(&[NAMED, "Workspace 3: Editor — todo.txt"], false);
     assert_eq!(
         (&both["end"], &both["count"], &both["asked"]),
         (&json!("archive"), &json!(2), &json!(true))
@@ -320,7 +320,7 @@ fn an_answer_ends_only_the_windows_the_person_was_shown() {
                 assert_ne!(reply["revision"], shown["revision"]);
                 desk.runs_for(GONE_FOR);
                 desk.is_kept();
-                let named = [names, &["Editor — todo.txt"]].concat();
+                let named = [names, &["Workspace 3: Editor — todo.txt"]].concat();
                 let now = desk.shows(&named, told);
                 assert_eq!(now["revision"], reply["revision"], "it is shown at once");
                 if told {
@@ -409,7 +409,7 @@ fn a_window_stays_waited_for_wherever_it_goes_and_a_later_one_is_not_asked() {
     let mine = desk.thread.clone();
     desk.waits("archive");
     desk.asks_to_close(&[(&mine, &["0x1"])]);
-    desk.has(&[("0x1", 0, "notes.txt"), LEFT, PROMPT]);
+    desk.has(&[("0x1", 0, "notes.txt — Editor"), LEFT, PROMPT]);
     desk.shows(
         &[
             "Agent’s workspace: Editor — notes.txt",
@@ -429,7 +429,7 @@ fn a_window_stays_waited_for_wherever_it_goes_and_a_later_one_is_not_asked() {
 #[test]
 fn a_window_that_opens_as_the_last_one_goes_is_waited_for() {
     for (prompt, name) in [
-        (HERE, "Editor — Save changes?"),
+        (HERE, "Workspace 1: Editor — Save changes?"),
         (PROMPT, "Agent’s workspace: Editor — Save changes?"),
     ] {
         let mut desk = Desk::with(NOW, &[NOTES, LEFT]);
@@ -449,7 +449,7 @@ fn a_window_that_opens_as_the_last_one_goes_is_waited_for() {
 #[test]
 fn a_prompt_that_opens_just_before_the_end_is_waited_for_and_not_asked() {
     for (prompt, name) in [
-        (HERE, "Editor — Save changes?"),
+        (HERE, "Workspace 1: Editor — Save changes?"),
         (PROMPT, "Agent’s workspace: Editor — Save changes?"),
     ] {
         let mut desk = Desk::with(NOW, &[NOTES, LEFT]);
@@ -658,7 +658,7 @@ fn an_answer_ends_nothing_while_fulcrum_does_not_say_what_is_open() {
             desk.asks_to_close(&[(&mine, &["0x2"])]);
             desk.is_kept();
             let now = desk.closing();
-            assert_eq!(now["windows"], json!([NAMED, "Editor — todo.txt"]));
+            assert_eq!(now["windows"], json!([NAMED, "Workspace 3: Editor — todo.txt"]));
             assert_eq!(desk.answer_to(DRAWER, &now, true)["reply"], done);
         }
     }
@@ -668,7 +668,7 @@ fn an_answer_ends_nothing_while_fulcrum_does_not_say_what_is_open() {
 fn an_answer_for_a_project_ends_nothing_while_fulcrum_does_not_say_what_is_open() {
     let (mut desk, _, archive) = project_with_windows();
     desk.asks(DRAWER, archive);
-    let shown = desk.shows(&[NAMED, "Editor — map.txt"], false);
+    let shown = desk.shows(&[NAMED, "Workspace 2: Editor — map.txt"], false);
     desk.holds_its_answers(true);
     let refused = desk.answer_to(DRAWER, &shown, true);
     assert_eq!(
@@ -906,7 +906,7 @@ fn project_with_windows() -> (Desk, Value, Value) {
         desk.runs_for(Duration::from_millis(2));
     }
     let (mine, busy) = (desk.thread.clone(), desk.busy.clone());
-    desk.has_of(&[(NOTES, &mine), (LEFT, &mine), (("0x2", 2, "map.txt"), &busy)]);
+    desk.has_of(&[(NOTES, &mine), (LEFT, &mine), (("0x2", 2, "map.txt — Editor"), &busy)]);
     let preview = desk.asks(DRAWER, json!({ "op": "preview-project-archive", "project": project }));
     let archive = json!({ "op": "archive-project", "project": project, "revision": preview["revision"],
         "request": "archive-1" });
@@ -918,7 +918,7 @@ fn a_project_is_archived_once_every_window_of_its_threads_is_gone() {
     let (mut desk, preview, archive) = project_with_windows();
     let (mine, busy) = (desk.thread.clone(), desk.busy.clone());
     assert_eq!(preview["windows"], 2);
-    assert_eq!(preview["window_names"], json!([NAMED, "Editor — map.txt"]));
+    assert_eq!(preview["window_names"], json!([NAMED, "Workspace 2: Editor — map.txt"]));
     let reply = desk.asks(DRAWER, archive);
     assert_eq!(
         (&reply["reply"], &reply["request"]),
@@ -927,14 +927,14 @@ fn a_project_is_archived_once_every_window_of_its_threads_is_gone() {
     assert_eq!(reply["count"], 2);
     desk.asks_to_close(&[(&mine, &["0x1"]), (&busy, &["0x2"])]);
 
-    desk.has_of(&[(LEFT, &mine), (("0x2", 2, "map.txt"), &busy)]);
+    desk.has_of(&[(LEFT, &mine), (("0x2", 2, "map.txt — Editor"), &busy)]);
     assert_eq!(desk.runs_for(2 * TELL_AFTER), [] as [Value; 0]);
     let closing = desk.until("the window that stays is named", |desk| {
         desk.wakes(DRAWER);
         Some(desk.row(&busy)?["closing"].clone()).filter(|closing| closing["count"] == 1)
     });
     assert_eq!(closing["project"], preview["project"]);
-    assert_eq!(closing["windows"], json!(["Editor — map.txt"]));
+    assert_eq!(closing["windows"], json!(["Workspace 2: Editor — map.txt"]));
     assert_eq!(desk.closing(), Value::Null);
     assert_eq!(desk.row(&busy).unwrap()["archived"], false);
     assert!(!desk.ended());
@@ -949,7 +949,7 @@ fn a_project_is_archived_once_every_window_of_its_threads_is_gone() {
 fn a_project_leaves_the_windows_of_attached_threads_elsewhere_alone() {
     let (mut desk, preview, _) = project_with_windows();
     let (mine, busy) = (desk.thread.clone(), desk.busy.clone());
-    desk.has_of(&[(LEFT, &mine), (("0x2", 2, "map.txt"), &busy)]);
+    desk.has_of(&[(LEFT, &mine), (("0x2", 2, "map.txt — Editor"), &busy)]);
     desk.db
         .execute("UPDATE threads SET project_id=NULL WHERE id=?1", [&busy])
         .unwrap();
@@ -981,7 +981,7 @@ fn a_project_is_kept_ended_or_reviewed_again_and_only_the_client_that_asked_hear
             let (mut desk, preview, archive) = project_with_windows();
             let (mine, busy) = (desk.thread.clone(), desk.busy.clone());
             desk.asks(DRAWER, archive);
-            let shown = desk.shows(&[NAMED, "Editor — map.txt"], false);
+            let shown = desk.shows(&[NAMED, "Workspace 2: Editor — map.txt"], false);
             if changes {
                 desk.asks(
                     ELSEWHERE,

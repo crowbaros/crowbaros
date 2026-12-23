@@ -101,20 +101,45 @@ impl Default for Closings {
     }
 }
 
+const DASHES: [&str; 4] = [" — ", " – ", " - ", " | "];
+
+fn app_and_title(app: &str, title: &str) -> String {
+    let plain = |name: &str| -> String {
+        let letters = name.chars().filter(|c| c.is_alphanumeric());
+        letters.flat_map(char::to_lowercase).collect()
+    };
+    let is_app = |name: &str| plain(name) == plain(app);
+    let ends_with_app = |name: &str| is_app(name) || name.match_indices(' ').any(|(at, _)| is_app(&name[at..]));
+    let first = DASHES
+        .iter()
+        .filter_map(|dash| title.split_once(dash))
+        .min_by_key(|(first, _)| first.len());
+    let last = DASHES
+        .iter()
+        .filter_map(|dash| title.rsplit_once(dash))
+        .max_by_key(|(rest, _)| rest.len());
+    match (first, last) {
+        _ if is_app(title) => title.into(),
+        (Some((first, _)), _) if is_app(first) => title.into(),
+        (_, Some((rest, last))) if ends_with_app(last) => format!("{last} — {rest}"),
+        _ => format!("{app} — {title}"),
+    }
+}
+
 fn window_name(window: &DesktopWindow) -> String {
     let app = short_app_label(&window.app_id);
+    let app = app.strip_suffix("-agent").unwrap_or(app);
     let title = window.title.trim();
     let name = match (app.is_empty(), title.is_empty()) {
         (true, true) => "A window".into(),
         (true, false) => title.into(),
         (false, true) => app.into(),
-        (false, false) if title.eq_ignore_ascii_case(app) => title.into(),
-        (false, false) => format!("{app} — {title}"),
+        (false, false) => app_and_title(app, title),
     };
     if window.in_agent_workspace() {
         return format!("Agent’s workspace: {name}");
     }
-    name
+    format!("Workspace {}: {name}", window.workspace)
 }
 
 pub(super) fn window_names(windows: &[DesktopWindow]) -> Vec<String> {
@@ -655,25 +680,61 @@ mod tests {
         assert_eq!(revisions.len(), ends.len() * sets.len());
     }
 
+    fn named(app: &str, title: &str) -> String {
+        window_name(&DesktopWindow {
+            app_id: app.into(),
+            title: title.into(),
+            ..window("w", 2)
+        })
+    }
+
     #[test]
-    fn a_window_is_named_by_its_app_and_title_and_three_at_most() {
-        let named = |app: &str, title: &str| {
-            window_name(&DesktopWindow {
-                app_id: app.into(),
-                title: title.into(),
-                ..window("w", 1)
-            })
-        };
-        assert_eq!(named("org.example.Editor", "notes.txt"), "Editor — notes.txt");
-        assert_eq!(named("foot", "Foot"), "Foot");
-        assert_eq!(named("foot", " "), "foot");
-        assert_eq!(named("", "notes.txt"), "notes.txt");
-        assert_eq!(named("", ""), "A window");
+    fn a_window_is_named_by_its_place_and_by_its_app_and_file_once_each() {
+        let apps = [
+            ("com.crowbaros.Editor", "Editor", "Editor"),
+            ("foot", "foot", "foot"),
+            ("google-chrome-agent", "Google Chrome", "google-chrome"),
+            ("libreoffice-calc", "LibreOffice Calc", "libreoffice-calc"),
+            ("org.mozilla.firefox", "Mozilla Firefox", "firefox"),
+        ];
+        let files = [
+            "route.txt",
+            "Letter to the Editor",
+            "Editor notes.txt",
+            "foot-notes",
+            "Why Firefox matters",
+            "draft - two",
+        ];
+        for (id, called, short) in apps {
+            for file in files {
+                for dash in ["—", "–", "-", "|"] {
+                    let title = format!("{file} {dash} {called}");
+                    assert_eq!(named(id, &title), format!("Workspace 2: {called} — {file}"));
+                    let title = format!("{short} {dash} {file}");
+                    assert_eq!(named(id, &title), format!("Workspace 2: {title}"));
+                }
+                assert_eq!(named(id, file), format!("Workspace 2: {short} — {file}"));
+                assert_eq!(named("", file), format!("Workspace 2: {file}"));
+            }
+            assert_eq!(
+                named(id, &short.to_uppercase()),
+                format!("Workspace 2: {}", short.to_uppercase())
+            );
+            assert_eq!(named(id, " "), format!("Workspace 2: {short}"));
+        }
+        assert_eq!(named("", ""), "Workspace 2: A window");
+    }
+
+    #[test]
+    fn a_window_in_the_agents_workspace_says_so_and_three_are_named_at_most() {
         assert_eq!(
             window_name(&window("Save?", crowbar_protocol::lever::AGENT_WORKSPACE)),
             "Agent’s workspace: Editor — Save?"
         );
+        let long = window(&format!("{} — Editor", "long ".repeat(30)), 1);
+        assert!(window_names(&[long])[0].starts_with("Workspace 1: Editor — long"));
         let many: Vec<_> = ["1", "2", "2", "3", "4"].map(|id| window(id, 1)).into();
-        assert_eq!(window_names(&many), ["Editor — 1", "Editor — 2", "Editor — 3"]);
+        let names = ["1", "2", "3"].map(|id| format!("Workspace 1: Editor — {id}"));
+        assert_eq!(window_names(&many), names);
     }
 }
