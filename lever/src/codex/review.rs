@@ -168,3 +168,35 @@ impl Review {
         model == Some(self.session.model.as_str()) && effort == Some(self.session.effort.as_str())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_collaborator_refuses_a_config_that_already_names_the_message_server() {
+        let mut config = json!({"agents":{"enabled":false},"web_search":"disabled","plugins":{},
+            "features":{},"mcp_servers":{"example":{"enabled":true}}});
+        for flag in DISABLED {
+            config["features"][*flag] = json!(false);
+        }
+        for collaborate in [false, true] {
+            let mut review = Review::new(ReviewSession {
+                collaborate,
+                tools: None,
+                cwd: "/project".into(),
+                model: "sample".into(),
+                effort: "medium".into(),
+            });
+            assert_eq!(review.configure(&config), Ok(()));
+            let mut taken = config.clone();
+            taken["mcp_servers"][mcp::MCP_SERVER_NAME] = json!({"enabled":true});
+            let expected = if collaborate {
+                Err(review_failure::DISCUSSION.to_owned())
+            } else {
+                Ok(())
+            };
+            assert_eq!(review.configure(&taken), expected);
+        }
+    }
+}
