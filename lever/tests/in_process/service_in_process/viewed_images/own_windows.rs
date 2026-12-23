@@ -588,6 +588,39 @@ fn silent_acts_of_two_agents_each_show_their_own_capture_in_any_order() {
 }
 
 #[test]
+fn an_act_that_failed_to_capture_costs_no_other_agents_act_its_picture() {
+    let (fulcrum, mut viewing) = at_work();
+    viewing.handle.register_subagent(HELPER, None);
+    let helper = |viewing: &Viewing, state: &str| HarnessEvent::SubagentUpdated {
+        thread_id: viewing.thread.clone(),
+        harness_subagent_id: HELPER.into(),
+        title: Some("Helper".into()),
+        state: Some(state.into()),
+        error: None,
+        from_launcher: false,
+    };
+    let working = [helper(&viewing, "working")];
+    viewing.tell(working);
+    let arguments = json!({"id":OWN,"fresh":true});
+    let main = viewing.capture("capture_window", &arguments);
+    viewing.helper_report("failed", None);
+    paint(&fulcrum, OWN, 9);
+    let helpers = viewing.capture_by(Some(HELPER), "capture_window", &arguments);
+    viewing.report("main", "crowbar_capture_window", None);
+    assert_eq!(viewing.svc.waiting_captures_for_test(), 2);
+    viewing.helper_report("helper", None);
+    let done = [helper(&viewing, "done")];
+    viewing.tell(done);
+    let act = viewing.next_with_pictures();
+    assert_eq!(act["event"], "subagent-act");
+    viewing.shows(&act, &[&helpers]);
+    viewing.finish(1, TurnOutcome::Done);
+    let act = viewing.next_with_pictures();
+    assert_eq!(act["event"], "act");
+    viewing.shows(&act, &[&main]);
+}
+
+#[test]
 fn a_subagents_last_act_can_come_after_its_end_and_a_harness_that_exits_leaves_nothing_waiting() {
     for exits in [false, true] {
         let (_fulcrum, mut viewing) = at_work();

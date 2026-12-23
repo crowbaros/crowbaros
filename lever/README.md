@@ -6438,8 +6438,8 @@ the time the turn or the subagent that captured it ends, it goes to the newest
 done act of that turn, or that subagent, that may have been its capture. A
 subagent with no such act yet has until the turn ends. Lever drops a picture
 that no act can show by then, or when the thread is archived first. An act that
-runs code and tells of one capture keeps that one alone. Until then a picture is
-in memory, at most 256 captures and 64 MiB of base64 for all threads.
+runs code and tells of one capture keeps that one alone. A picture that waits for
+its act is in memory, at most 256 captures and 64 MiB of base64 for all threads.
 
 **Shared pictures are not kept.** A window, display or clipboard picture that the
 person shared reaches the harness, and neither it nor a copy Lever can recognize
