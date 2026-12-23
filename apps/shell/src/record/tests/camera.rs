@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: MIT
 use super::*;
 use crate::{
-    compositor::{DisplayBounds, WindowBounds},
+    compositor::{DisplayBounds, Summon, WindowBounds},
     recorder::{Frame, Sight, Watching},
 };
 use crowbar_protocol::recorder::{Bubble, Shown, Stage};
-use gpui::{ScrollDelta, ScrollEvent};
+use gpui::{Point, ScrollDelta, ScrollEvent};
 
 const ONE: &[(&str, &str)] = &[("a", "Lab Camera")];
 const TWO: &[(&str, &str)] = &[("a", "Lab Camera"), ("b", "Desk Camera")];
@@ -1067,4 +1067,300 @@ fn the_agents_recording_has_no_camera_and_the_persons_has_it_as_soon_as_theirs_r
     assert_eq!((camera.as_str(), stage), ("a", Stage::During { id: 1 }));
     gives_a_frame(&model, cx);
     assert!(view(&model, cx).is_some(), "the person does not see themselves");
+}
+
+fn beside_the_drawer(model: &Entity<Model>, fraction: Option<f64>, popped: bool, cx: &mut TestAppContext) {
+    cx.update(crate::ui::bind_keys);
+    cx.update(crate::composer::bind);
+    cx.update(crowbar_ui::bind_text_input_keys);
+    let display = cx.update(|cx| cx.primary_display().unwrap().id());
+    let place = Bounds::new(Point::default(), size(px(800.), px(600.)));
+    cx.simulate_display_geometry_change(display, place, None);
+    model.update(cx, |m, _| {
+        m.drawer_place.fraction = fraction;
+        m.drawer_place.popped = popped;
+    });
+    toggle_the_drawer(model, cx);
+    assert!(model.read_with(cx, |m, _| m.agent_window.is_some()));
+}
+
+fn toggle_the_drawer(model: &Entity<Model>, cx: &mut TestAppContext) {
+    let summon = Summon {
+        output: OUTPUT.into(),
+        width: 800.,
+        keyboard: true,
+    };
+    cx.update(|cx| crate::drawer::summoned(model, summon, cx));
+    cx.run_until_parked();
+}
+
+fn records_with_the_camera(model: &Entity<Model>, target: Recorded, cx: &mut TestAppContext) {
+    let mut running = recording(0);
+    if let State::Recording { target: recorded, .. } = &mut running {
+        *recorded = target;
+    }
+    hear(model, running, cx);
+    model.update(cx, |m, _| {
+        m.recording.area = Some(Area {
+            display: size(px(800.), px(600.)),
+            recorded: None,
+        });
+    });
+    cx.update(|cx| crate::record::tell(model, Input::Camera(Some("a".into())), cx));
+}
+
+fn starts(model: &Entity<Model>, corner: (i32, i32), cx: &mut TestAppContext) -> (i32, i32, i32) {
+    gives_a_frame(model, cx);
+    let Bubble { x, y, side, .. } = placed(model, cx).bubble;
+    let at = on_display(&mut view(model, cx).expect("the person does not see themselves"));
+    let wanted = point(px((corner.0 + x) as f32), px((corner.1 + y) as f32));
+    assert_eq!((at.origin, at.size.width), (wanted, px(side as f32)));
+    (x + side, y + side, side)
+}
+
+#[gpui::test]
+fn the_camera_starts_clear_of_the_drawer_at_any_width_and_stays_when_that_goes(cx: &mut TestAppContext) {
+    for (fraction, popped, right) in [
+        (None, false, 436),
+        (Some(0.5), false, 376),
+        (Some(0.75), false, 200),
+        (Some(0.85), false, 776),
+        (None, true, 776),
+    ] {
+        let (model, sent) = seen(ONE, cx);
+        beside_the_drawer(&model, fraction, popped, cx);
+        let mut win = choosing(&model, on(&[]), cx);
+        win.simulate_keystrokes("b");
+        win.simulate_keystrokes("ctrl-a");
+        win.run_until_parked();
+        let Ok(Request::Camera { shown, .. }) = sent.try_recv() else {
+            panic!("no camera is asked for");
+        };
+        let case = format!("{fraction:?}, popped out {popped}");
+        assert_eq!(
+            (shown.bubble.x + shown.bubble.side, shown.bubble.y),
+            (right, 376),
+            "{case}"
+        );
+        assert_eq!(starts(&model, (0, 0), cx), (right, 576, 200), "{case}");
+        counting(&model, cx).unwrap().simulate_keystrokes("enter");
+        cx.run_until_parked();
+        hear(&model, recording(0), cx);
+        toggle_the_drawer(&model, cx);
+        assert_eq!(
+            starts(&model, (0, 0), cx),
+            (right, 576, 200),
+            "{case}: it follows the drawer"
+        );
+    }
+}
+
+#[gpui::test]
+fn a_camera_that_shows_already_stays_where_it_is_when_the_drawer_opens(cx: &mut TestAppContext) {
+    let (model, _sent) = runs(cx);
+    beside_the_drawer(&model, None, false, cx);
+    assert_eq!(starts(&model, (0, 0), cx), (776, 576, 200));
+    says(&model, Sight::Resting, cx);
+    assert_eq!(starts(&model, (0, 0), cx), (776, 576, 200), "a pause moves it");
+}
+
+#[gpui::test]
+fn a_drawer_that_goes_before_the_camera_gives_a_picture_leaves_it_the_usual_corner(cx: &mut TestAppContext) {
+    let (model, _sent) = seen(ONE, cx);
+    beside_the_drawer(&model, None, false, cx);
+    records_with_the_camera(&model, Recorded::Display { output: OUTPUT.into() }, cx);
+    toggle_the_drawer(&model, cx);
+    assert_eq!(starts(&model, (0, 0), cx), (776, 576, 200));
+}
+
+#[gpui::test]
+fn a_camera_whose_display_is_found_late_has_one_place_on_the_desktop_and_in_the_video(cx: &mut TestAppContext) {
+    let (model, _sent) = seen(ONE, cx);
+    beside_the_drawer(&model, None, false, cx);
+    let [first, _] = second_display(&model, 2, cx);
+    records_with_the_camera(&model, Recorded::Display { output: OUTPUT.into() }, cx);
+    let place = |display| crate::recorder::Place {
+        output: OUTPUT.into(),
+        display,
+    };
+    model.update(cx, |m, cx| {
+        m.recording.place = Some(place(None));
+        m.recording.finding = Some(cx.background_executor().spawn(std::future::pending()));
+    });
+    gives_a_frame(&model, cx);
+    assert!(view(&model, cx).is_none(), "it does not wait for the lookup");
+    toggle_the_drawer(&model, cx);
+    model.update(cx, |m, _| {
+        m.recording.finding = None;
+        m.recording.place = Some(place(Some(first)));
+    });
+    let (on_the_desktop, in_the_video) = cx.update(|cx| {
+        crate::record::camera::place(&model, cx);
+        let (window, _) = model.read(cx).recording.camera.window.unwrap();
+        let (top, _, _, left) = window.update(cx, |_, w, _| w.layer_margin().unwrap()).unwrap();
+        let bubble = model
+            .read(cx)
+            .recording
+            .camera
+            .mirror
+            .as_ref()
+            .unwrap()
+            .shown()
+            .unwrap()
+            .bubble;
+        (point(left, top), point(px(bubble.x as f32), px(bubble.y as f32)))
+    });
+    assert_eq!(on_the_desktop, in_the_video);
+    cx.run_until_parked();
+    assert_eq!(starts(&model, (0, 0), cx), (776, 576, 200));
+}
+
+#[gpui::test]
+fn a_camera_turned_on_again_is_clear_of_the_drawer_or_where_the_person_put_it(cx: &mut TestAppContext) {
+    for (moved, wanted) in [(false, (436, 576, 200)), (true, (766, 576, 200))] {
+        let (model, _sent) = seen(ONE, cx);
+        records_with_the_camera(&model, Recorded::Display { output: OUTPUT.into() }, cx);
+        assert_eq!(starts(&model, (0, 0), cx), (776, 576, 200));
+        cx.update(|cx| {
+            let by = if moved { px(10.) } else { px(0.) };
+            crate::record::camera::arrange(
+                &model,
+                |spot, area| spot.move_to(spot.bounds(area).origin - point(by, px(0.)), area),
+                cx,
+            );
+            crate::record::tell(&model, Input::Camera(None), cx);
+        });
+        cx.run_until_parked();
+        beside_the_drawer(&model, None, false, cx);
+        cx.update(|cx| crate::record::tell(&model, Input::Camera(Some("a".into())), cx));
+        cx.run_until_parked();
+        assert_eq!(starts(&model, (0, 0), cx), wanted, "moved by the person: {moved}");
+    }
+}
+
+#[gpui::test]
+fn a_recording_of_something_else_does_not_keep_the_place_of_the_last_camera(cx: &mut TestAppContext) {
+    let (model, _sent) = counts_with(ONE, "b ctrl-a", cx);
+    assert_eq!(starts(&model, (0, 0), cx), (776, 576, 200));
+    beside_the_drawer(&model, None, false, cx);
+    let region = Recorded::Region {
+        output: OUTPUT.into(),
+        x: 100,
+        y: 80,
+        width: 640,
+        height: 500,
+    };
+    records_with_the_camera(&model, region, cx);
+    assert_eq!(starts(&model, (100, 80), cx), (336, 476, 166));
+}
+
+#[gpui::test]
+fn a_drawer_that_opens_before_the_camera_gives_a_picture_does_not_hide_it(cx: &mut TestAppContext) {
+    let (model, _sent) = seen(ONE, cx);
+    records_with_the_camera(&model, Recorded::Display { output: OUTPUT.into() }, cx);
+    beside_the_drawer(&model, None, false, cx);
+    assert_eq!(starts(&model, (0, 0), cx), (436, 576, 200));
+}
+
+#[gpui::test]
+fn the_camera_in_a_region_or_a_window_starts_clear_of_the_drawer_where_there_is_room(cx: &mut TestAppContext) {
+    for ([x, y, width, height], wanted) in [
+        ([100, 80, 640, 500], (336, 476, 166)),
+        ([40, 50, 300, 300], (276, 276, 100)),
+        ([420, 50, 300, 300], (276, 276, 100)),
+        ([300, 400, 480, 480], (160, 176, 160)),
+        ([-200, 80, 800, 300], (636, 276, 100)),
+    ] {
+        let region = Recorded::Region {
+            output: OUTPUT.into(),
+            x,
+            y,
+            width,
+            height,
+        };
+        let on_it = x >= 0 && x + width <= 800 && y + height <= 600;
+        for target in [region, Recorded::Window { id: "0x1".into() }] {
+            let is_window = matches!(target, Recorded::Window { .. });
+            if !is_window && !on_it {
+                continue;
+            }
+            let (model, _sent) = seen(ONE, cx);
+            beside_the_drawer(&model, None, false, cx);
+            records_with_the_camera(&model, target, cx);
+            if is_window {
+                let there = WindowBounds {
+                    id: "0x1".into(),
+                    output: OUTPUT.into(),
+                    bounds: Some([x, y, width, height]),
+                    displays: Vec::new(),
+                };
+                cx.update(|cx| crate::record::window_moved(&model, there, cx));
+            }
+            assert_eq!(
+                starts(&model, (x, y), cx),
+                wanted,
+                "{x},{y} {width}x{height}, a window: {is_window}"
+            );
+        }
+    }
+}
+
+#[gpui::test]
+fn a_window_across_two_displays_has_the_camera_clear_of_a_drawer_on_the_one_it_starts_on(cx: &mut TestAppContext) {
+    for (window, corner, wanted) in [
+        ([200, 100, 620, 400], (200, 100), (236, 376, 133)),
+        ([600, 100, 600, 400], (-200, 100), (576, 376, 133)),
+    ] {
+        let (model, _sent) = seen(ONE, cx);
+        beside_the_drawer(&model, None, false, cx);
+        let [first, _] = second_display(&model, 2, cx);
+        let place = Bounds::new(point(px(1760.), px(0.)), size(px(800.), px(600.)));
+        cx.simulate_display_geometry_change(first, place, None);
+        records_with_the_camera(&model, Recorded::Window { id: "0x1".into() }, cx);
+        let mut displays = two_displays(cx);
+        displays[0].bounds = [1760, 0, 800, 600];
+        let across = WindowBounds {
+            id: "0x1".into(),
+            output: OUTPUT.into(),
+            bounds: Some(window),
+            displays,
+        };
+        cx.update(|cx| crate::record::window_moved(&model, across, cx));
+        cx.run_until_parked();
+        assert_eq!(starts(&model, corner, cx), wanted, "{window:?}");
+    }
+}
+
+#[gpui::test]
+fn a_click_on_the_camera_in_a_window_of_another_size_does_not_move_it(cx: &mut TestAppContext) {
+    let (model, _sent) = seen(ONE, cx);
+    records_with_the_camera(&model, Recorded::Window { id: "0x1".into() }, cx);
+    for width in 400..440 {
+        let there = WindowBounds {
+            id: "0x1".into(),
+            output: OUTPUT.into(),
+            bounds: Some([0, 0, width, 300]),
+            displays: Vec::new(),
+        };
+        cx.update(|cx| {
+            crate::record::window_moved(&model, there, cx);
+            crate::record::camera::arrange(&model, |spot, area| spot.move_to(spot.bounds(area).origin, area), cx);
+        });
+        assert!(!model.read_with(cx, |m, _| m.recording.camera.arranged), "{width}");
+    }
+}
+
+#[gpui::test]
+fn a_drawer_on_another_display_leaves_the_camera_in_its_corner(cx: &mut TestAppContext) {
+    let (model, _sent) = seen(ONE, cx);
+    beside_the_drawer(&model, None, false, cx);
+    let _displays = second_display(&model, 2, cx);
+    let mut other = recording(0);
+    if let State::Recording { target, .. } = &mut other {
+        *target = Recorded::Display { output: OTHER.into() };
+    }
+    hear(&model, other, cx);
+    cx.update(|cx| crate::record::tell(&model, Input::Camera(Some("a".into())), cx));
+    cx.run_until_parked();
+    assert_eq!(starts(&model, (0, 0), cx), (1256, 776, 200));
 }

@@ -31,8 +31,8 @@ pub(crate) use render::TRAY_ROWS;
 pub(crate) use selection::decode_png_thumbnail_base64;
 pub(crate) use window::{
     handle_agent_event, open_activity_from_launcher, open_from_launcher, open_to_target, preload_drawer,
-    put_agent_surface_away, put_drawer_away, reconcile_drawer_window, spawn_sync_external_drawer_place, summoned,
-    toggle_from_bar, trigger_in_drawer_quote,
+    put_agent_surface_away, put_drawer_away, reconcile_drawer_window, room_beside, spawn_sync_external_drawer_place,
+    summoned, toggle_from_bar, trigger_in_drawer_quote,
 };
 
 use crowbar_protocol::lever::{
@@ -3475,6 +3475,13 @@ impl AgentSurface {
             .filter(|height| *height >= px(1.))
             .unwrap_or_else(|| window.viewport_size().height);
         size(px(width), height)
+    }
+
+    fn room_beside(&self) -> Option<window::RoomBeside> {
+        (!self.popped).then(|| window::RoomBeside {
+            output: self.output.clone(),
+            left: px(self.left),
+        })
     }
 
     fn refit_drawer(&mut self, window: &mut Window, cx: &mut Context<Self>) {

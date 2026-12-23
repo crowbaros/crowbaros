@@ -11,6 +11,7 @@ use gpui::{layer_shell::Anchor, layer_shell::*, prelude::*, *};
 use super::{is_at, locate, tell};
 use crate::{
     compositor::WindowBounds,
+    drawer,
     model::Model,
     recorder::{Area, Input, Mirror, Sight, Spot, Watching, Whereabouts},
     screenshot,
@@ -118,6 +119,40 @@ fn display(m: &Model, cx: &App) -> On {
     }
 }
 
+fn recorded_output(m: &Model) -> Option<&str> {
+    match m.recording.target.as_ref()? {
+        Target::Display { output } | Target::Region { output, .. } => Some(output),
+        Target::Window { .. } => shown_on(m)
+            .map(|(name, _)| name)
+            .or(m.recording.place.as_ref().map(|place| &place.output))
+            .map(String::as_str),
+    }
+}
+
+fn settle(model: &Entity<Model>, cx: &mut App) {
+    if model.read(cx).recording.camera.settled {
+        return;
+    }
+    model.update(cx, |m, _| m.recording.camera.spot = None);
+    let beside = drawer::room_beside(model, cx);
+    let m = model.read(cx);
+    let Some(area) = recorded(m) else { return };
+    let beside = beside
+        .filter(|beside| recorded_output(m) == Some(beside.output.as_str()))
+        .filter(|beside| area.right() > beside.left);
+    let spot = beside.map_or_else(
+        || Spot::new(area.size),
+        |beside| {
+            let display = shown_on(m).map(|(_, bounds)| bounds.size);
+            let display = display.or_else(|| m.recording.area.map(|area| area.display));
+            let height = display.map_or(area.bottom(), |display| display.height);
+            let clear = Bounds::from_corners(Point::default(), point(beside.left, height));
+            Spot::new_in(clear - area.origin, area.size)
+        },
+    );
+    model.update(cx, |m, _| m.recording.camera.spot = Some(spot));
+}
+
 /// How large a display is in logical pixels, of those Fulcrum has.
 fn logical_size(outputs: &[OutputInfo], name: &str) -> Option<Size<Pixels>> {
     let found = outputs.iter().find(|found| found.name == name && found.scale > 0)?;
@@ -163,9 +198,12 @@ pub(super) fn watch(model: &Entity<Model>, turn: u64, camera: String, stage: Sta
     if let Some(Target::Window { id }) = &m.recording.target {
         m.compositor.follow_window(Some(id.clone()));
     }
-    let Some(area) = recorded(m) else {
+    if recorded(m).is_none() {
         return learn_the_area(model, turn, camera, stage, cx);
-    };
+    }
+    settle(model, cx);
+    let m = model.read(cx);
+    let Some(area) = recorded(m) else { return };
     let spot = spot(m, area.size);
     let shown = Shown {
         bubble: spot.bubble(area.size),
@@ -175,7 +213,6 @@ pub(super) fn watch(model: &Entity<Model>, turn: u64, camera: String, stage: Sta
     let mirror = model.update(cx, |m, _| {
         let held = &mut m.recording.camera;
         (held.mirror, held.waits) = (None, None);
-        held.spot = Some(spot);
         held.mirror = m.recording.client.hold(turn, request);
         held.mirror.is_some()
     });
@@ -240,6 +277,7 @@ pub(super) fn unwatch(model: &Entity<Model>, turn: u64, cx: &mut App) {
         camera.waits = None;
         camera.learning = None;
         camera.unsigned = None;
+        camera.settled = camera.arranged;
         if matches!(m.recording.target, Some(Target::Window { .. })) {
             m.compositor.follow_window(None);
         }
@@ -381,8 +419,12 @@ pub(super) fn arrange(model: &Entity<Model>, change: impl FnOnce(&mut Spot, Size
     let m = model.read(cx);
     let Some(area) = recorded(m) else { return };
     let mut spot = spot(m, area.size);
+    let before = spot.bounds(area.size);
     change(&mut spot, area.size);
-    model.update(cx, |m, _| m.recording.camera.spot = Some(spot));
+    model.update(cx, |m, _| {
+        m.recording.camera.spot = Some(spot);
+        m.recording.camera.arranged |= spot.bounds(area.size) != before;
+    });
     place(model, cx);
 }
 
@@ -420,9 +462,9 @@ pub(super) fn bounds(m: &Model) -> Option<Bounds<Pixels>> {
 /// Puts the window and the recorder's bubble where the bubble is now.
 pub(super) fn place(model: &Entity<Model>, cx: &mut App) {
     let m = model.read(cx);
-    let (Some(area), Some(bounds)) = (recorded(m), bounds(m)) else {
+    if recorded(m).is_none() {
         return;
-    };
+    }
     let shows = m.recording.flow.camera() == Some(Watching::On);
     let on = display(m, cx);
     if m.recording.camera.window.map(|(_, on)| On::Display(on)) != Some(on) {
@@ -431,6 +473,10 @@ pub(super) fn place(model: &Entity<Model>, cx: &mut App) {
             return give_up(model, &error, cx);
         }
     }
+    let m = model.read(cx);
+    let (Some(area), Some(bounds)) = (recorded(m), bounds(m)) else {
+        return;
+    };
     let window = model.read(cx).recording.camera.window;
     let scale = window.and_then(|(window, _)| {
         window
@@ -458,13 +504,13 @@ pub(super) fn place(model: &Entity<Model>, cx: &mut App) {
 
 /// Shows the bubble, unless its display is still looked up.
 fn open(model: &Entity<Model>, cx: &mut App) -> Result<()> {
-    let m = model.read(cx);
-    let display = match display(m, cx) {
+    settle(model, cx);
+    let display = match display(model.read(cx), cx) {
         On::Display(display) => display,
         On::LookedUp => return Ok(()),
         On::Nowhere => bail!("It is not known which display it goes on"),
     };
-    let bounds = bounds(m).context("It is not known what is recorded")?;
+    let bounds = bounds(model.read(cx)).context("It is not known what is recorded")?;
     let side = f32::from(bounds.size.width);
     let mut options = with_margin(
         layer(
@@ -500,7 +546,10 @@ fn open(model: &Entity<Model>, cx: &mut App) -> Result<()> {
             }
         })
     })?;
-    model.update(cx, |m, _| m.recording.camera.window = Some((view.into(), display)));
+    model.update(cx, |m, _| {
+        let camera = &mut m.recording.camera;
+        (camera.window, camera.settled) = (Some((view.into(), display)), true);
+    });
     place(model, cx);
     Ok(())
 }
