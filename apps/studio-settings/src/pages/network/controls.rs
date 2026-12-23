@@ -238,6 +238,8 @@ impl Controls<'_> {
         let net = &row.network;
         let state = if net.connected {
             "Current"
+        } else if net.joining {
+            "Connecting"
         } else if net.known {
             "Saved"
         } else {
@@ -321,7 +323,7 @@ impl Controls<'_> {
             .gap_1()
             .min_w_0();
         let name = net.ssid.clone();
-        if net.connected {
+        if net.in_use() {
             let network = net.clone();
             actions = actions.child(
                 self.button(&row.primary, "Disconnect", false, true, move |this, _, cx| {

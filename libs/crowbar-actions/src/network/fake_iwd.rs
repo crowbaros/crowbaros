@@ -30,6 +30,8 @@ pub struct FakeNetwork {
 }
 
 const FAILED: &str = "net.connman.iwd.Failed";
+const NO_AGENT: &str = "net.connman.iwd.NoAgent";
+const NOT_CONNECTED: &str = "net.connman.iwd.NotConnected";
 const ABORTED: &str = "net.connman.iwd.Aborted";
 const UNKNOWN: &str = "org.freedesktop.DBus.Error.UnknownMethod";
 
@@ -39,6 +41,13 @@ pub struct FakeState {
     pub powered: bool,
     pub networks: Vec<FakeNetwork>,
     pub connected: Option<usize>,
+    /// The network the station is joining by itself.
+    pub joining: Option<usize>,
+    /// Whether the saved passphrases no longer fit. A join fails once, and
+    /// then each needs an agent.
+    pub stale: bool,
+    /// Whether a join of a saved network has failed, so the next asks.
+    pub asks: bool,
     /// Whether joining never ends until it is asked to stop.
     pub stuck: bool,
     /// Each request, in order, without a passphrase.
@@ -153,6 +162,10 @@ fn answer(connection: &Connection, call: &zbus::Message, header: &Header<'_>, st
         iwd::STATION_SCAN => held.requests.push("scan".into()),
         iwd::STATION_DISCONNECT => {
             held.requests.push("disconnect".into());
+            if held.connected.is_none() && held.joining.is_none() && !held.stuck {
+                return Ok(Err(NOT_CONNECTED));
+            }
+            held.joining = None;
             held.connected = None;
             held.stuck = false;
         }
@@ -191,6 +204,11 @@ fn join(connection: &Connection, index: usize, state: &Shared) -> Result<(), &'s
         }
     }
     let network = hold(state).networks[index].clone();
+    if network.known && hold(state).stale {
+        let mut held = hold(state);
+        let asked = std::mem::replace(&mut held.asks, true);
+        return Err(if asked { NO_AGENT } else { FAILED });
+    }
     if !network.known && network.security != WifiSecurity::Open {
         let agent = hold(state).agent.clone().ok_or(FAILED)?;
         let ask = |path: &str| -> zbus::Result<String> {
@@ -238,16 +256,16 @@ fn objects(state: &FakeState) -> zbus::Result<ManagedObjects> {
         ])?,
     )]);
     if state.powered {
-        let joined = if state.connected.is_some() {
-            "connected"
-        } else {
-            "disconnected"
+        let joined = match (state.connected, state.joining) {
+            (Some(_), _) => "connected",
+            (None, Some(_)) => "connecting (auto)",
+            (None, None) => "disconnected",
         };
         let mut station = vec![
             (iwd::STATION_SCANNING, false.into()),
             (iwd::STATION_STATE, joined.into()),
         ];
-        if let Some(index) = state.connected {
+        if let Some(index) = state.connected.or(state.joining) {
             station.push((
                 iwd::STATION_CONNECTED_NETWORK,
                 ObjectPath::try_from(network_path(index))?.into(),

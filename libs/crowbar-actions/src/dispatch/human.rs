@@ -1068,10 +1068,12 @@ fn format_network(state: &NetworkSnapshot) -> String {
         }
         WifiState::Available(station) => station,
     };
-    let mut parts = vec![match (&station.connected_ssid, station.powered) {
-        (_, false) => "off".to_owned(),
-        (Some(ssid), true) => format!("connected to {}", printable(ssid)),
-        (None, true) => "not connected".to_owned(),
+    let joining = station.networks.iter().find(|network| network.joining);
+    let mut parts = vec![match (&station.connected_ssid, joining) {
+        _ if !station.powered => "off".to_owned(),
+        (Some(ssid), _) => format!("connected to {}", printable(ssid)),
+        (None, Some(network)) => format!("joining {}", printable(&network.ssid)),
+        (None, None) => "not connected".to_owned(),
     }];
     parts.extend(station.addresses.iter().map(|address| printable(address)));
     if station.scanning {
@@ -1086,6 +1088,9 @@ fn format_network(state: &NetworkSnapshot) -> String {
         parts.extend(network.signal_dbm.map(|dbm| format!("{dbm} dBm")));
         if network.connected {
             parts.push("connected".to_owned());
+        }
+        if network.joining {
+            parts.push("joining".to_owned());
         }
         if network.known {
             parts.push("saved".to_owned());

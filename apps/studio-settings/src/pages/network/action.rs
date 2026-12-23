@@ -4,8 +4,8 @@ use crate::network::NetworkBackend;
 use crate::pages::PageId;
 use crowbar_actions::ErrorKind;
 use crowbar_actions::network::{
-    NetworkConnectArgs, NetworkDisconnectArgs, NetworkForgetArgs, NetworkScanArgs, NetworkSnapshot, WifiNetwork,
-    WifiState,
+    HOW_TO_CHECK, HOW_TO_TURN_ON, NetworkConnectArgs, NetworkDisconnectArgs, NetworkForgetArgs, NetworkScanArgs,
+    NetworkSnapshot, WifiNetwork, WifiState,
 };
 use crowbar_ipc::secret::{Secret, wipe};
 use gpui::{Context, Focusable, Window};
@@ -14,7 +14,7 @@ use std::sync::Arc;
 const CHANGED: &str = "Wi-Fi changed. Choose Refresh and try again.";
 
 pub(super) fn same_target(a: &WifiNetwork, b: &WifiNetwork) -> bool {
-    a.name() == b.name() && a.connected == b.connected && a.known == b.known
+    a.name() == b.name() && a.in_use() == b.in_use() && a.known == b.known
 }
 
 pub(super) fn typed_secret(text: String) -> Secret {
@@ -98,16 +98,22 @@ impl Action {
                 security: Some(network.security),
                 adapter,
             }),
-            Self::Forget(network) => backend.forget(&NetworkForgetArgs {
-                ssid: network.ssid,
-                security: Some(network.security),
-                adapter,
-            }),
+            Self::Forget(network) => backend.forget(
+                &NetworkForgetArgs {
+                    ssid: network.ssid.clone(),
+                    security: Some(network.security.clone()),
+                    adapter,
+                },
+                &network,
+            ),
         }
         .map_err(|err| match err.kind {
             ErrorKind::Conflict => CHANGED.into(),
             ErrorKind::InvalidInput if expects_no_passphrase => CHANGED.into(),
-            _ => err.message,
+            _ => err
+                .message
+                .replace(HOW_TO_TURN_ON, "Turn it on and try again.")
+                .replace(HOW_TO_CHECK, "Choose Refresh to check."),
         })
     }
 }

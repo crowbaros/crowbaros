@@ -285,3 +285,17 @@ fn networks_are_named_exactly_and_the_other_changes_go_through() {
         ]
     );
 }
+
+#[test]
+fn a_join_under_way_is_shown_and_can_be_stopped() {
+    let (home, iwd) = machine();
+    iwd.state().joining = Some(2);
+    let shown = run(&home, &iwd, &["network", "get"], None);
+    let text = String::from_utf8_lossy(&shown.stdout);
+    assert!(text.contains("Wi-Fi wlan7: joining Saved"), "{text}");
+    assert!(text.contains("  Saved  psk · -40 dBm · joining · saved"), "{text}");
+    let state = answer(&run(&home, &iwd, &["network", "disconnect", "--json"], None));
+    let networks = state["wifi"]["networks"].as_array().unwrap().clone();
+    assert!(networks.iter().all(|network| network["joining"] == false));
+    assert_eq!(iwd.state().requests, ["disconnect"]);
+}

@@ -26,12 +26,13 @@ fn addresses() -> Value {
 
 fn output() -> Value {
     let network = object(
-        &["ssid", "security", "connected", "known"],
+        &["ssid", "security", "connected", "joining", "known"],
         &json!({
             "ssid":{"type":"string", "description":"The network's name."},
             "security":{"type":"string", "description":"open, psk or 8021x, or another name iwd gives."},
             "signal_dbm":{"type":"integer", "description":"Signal strength in dBm. Closer to 0 is stronger."},
             "connected":{"type":"boolean"},
+            "joining":{"type":"boolean", "description":"Whether iwd is joining the network and is not on it yet."},
             "known":{"type":"boolean", "description":"Whether iwd has the network and its passphrase saved."}
         }),
     );
@@ -86,7 +87,7 @@ pub(super) fn describe(action: ActionId) -> ActionDescriptor {
         ),
         ActionId::NetworkConnect => (
             "Join a Wi-Fi network in range.",
-            "Choose a network from network get. A saved or open network needs no passphrase. For another psk network, first call request_secret to ask the person privately, then give the path it returns as passphrase_file. Never ask for a passphrase in chat or put one in an argument. At a terminal, crowbar asks for it without showing it. Succeeds once iwd reports the network as the one in use, and gives up after 45 seconds. An address can take a few seconds more. Hidden networks are not supported.",
+            "Choose a network from network get. A saved or open network needs no passphrase. For another psk network, first call request_secret to ask the person privately, then give the path it returns as passphrase_file. Never ask for a passphrase in chat or put one in an argument. At a terminal, crowbar asks for it without showing it. Succeeds once iwd reports the network as the one in use, and gives up after 45 seconds. iwd then joins no network by itself, so join another or try again. An address can take a few seconds more. Hidden networks are not supported.",
             object(
                 &["ssid"],
                 &json!({
@@ -98,12 +99,12 @@ pub(super) fn describe(action: ActionId) -> ActionDescriptor {
             ),
         ),
         ActionId::NetworkDisconnect => (
-            "Leave the Wi-Fi network in use.",
-            "Give ssid to leave only that network. The network stays saved. iwd joins no network by itself again until you join one or turn Wi-Fi off and on. Returns the network state.",
+            "Leave the Wi-Fi network in use, or stop joining one.",
+            "Give ssid to leave only that network. The network stays saved. With or without one in use, iwd joins no network by itself again until you join one or turn Wi-Fi off and on. Returns the network state.",
             object(
                 &[],
                 &json!({
-                    "ssid":text("The network to leave. The change is refused if another is in use."),
+                    "ssid":text("The network to leave. The change is refused if it is neither in use nor being joined."),
                     "security":security(),
                     "adapter":adapter()
                 }),

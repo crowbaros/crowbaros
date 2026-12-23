@@ -700,8 +700,9 @@ adapter, or with iwd stopped, `network get` still succeeds. `wifi` then has
 the `status` `unavailable` and a `reason`. Otherwise it has the `adapter`,
 whether the radio is `powered`, whether a scan is under way, the network in
 use and its addresses. Each entry of `networks` gives the `ssid`,
-`security`, `signal_dbm`, and whether it is `connected` and `known`, which
-means saved.
+`security`, `signal_dbm`, and whether it is `connected`, `joining` or
+`known`, which means saved. A network iwd is still joining is `joining` and
+not yet `connected`.
 
 A network is named by its SSID and its security, as in iwd. Give
 `--security` when two networks share a name. Put `--` before a name that
@@ -711,8 +712,10 @@ supported.
 
 `network scan` returns as the scan begins. While `scanning` is true, read
 `network get` again after a few seconds. `network set --powered false` turns
-off every adapter that can join networks. After `network disconnect`, iwd
-joins no network by itself until you join one or turn the radio off and on.
+off every adapter that can join networks. `network disconnect` leaves the
+network in use, or stops iwd joining one. After it, even with none to leave,
+iwd joins no network by itself until you join one or turn the radio off and
+on.
 `network forget` also takes a saved network that is out of range.
 
 ### The passphrase
@@ -723,7 +726,7 @@ There are three ways to give it.
 
 - At a terminal, `crowbar` asks for it once it has found the network. What
   you type is not shown. Ctrl+C cancels. A thread's own command is never
-  asked there.
+  asked there. The network is checked again once you have typed it.
 - `--passphrase-file` or `passphrase_file` names a private file with the
   passphrase on its one line. The Agent calls Lever's
   [`request_secret`](../../docs/architecture.md#external-credentials), which
@@ -745,16 +748,19 @@ are zeroed.
 ### What can go wrong
 
 Each change checks a fresh read of iwd first and succeeds only once iwd
-reports it. Joining has 45 seconds, after which iwd is asked to stop. Other
-changes have three seconds to show.
+reports it. Every change but joining has three seconds to show.
+
+Joining has 45 seconds, after which iwd is asked to stop. As after
+`network disconnect`, iwd then joins no network by itself, not even the one
+you were on before. Join that one again, or turn the radio off and on.
 
 | Result | When |
 | --- | --- |
-| `conflict` | The network is out of range, not the one in use, not saved, or shares its name with another. The adapter changed. |
+| `conflict` | The network is out of range, neither in use nor being joined, not saved, or shares its name with another. The adapter changed. |
 | `invalid-input` | A passphrase is needed and none was given, or the one given does not fit the rule. |
 | `unavailable` | There is no adapter, iwd is not running or is busy, or the radio is off. |
 | `permission-denied` | The account is not in the `netdev` group, or the person canceled the prompt. |
-| `io-error` | iwd could not join. It does not say why, so check the passphrase and the signal. |
+| `io-error` | iwd could not join. It does not say why, so check the passphrase and the signal. The passphrase of a saved network may be out of date. Forget the network and join it again with the new one. Or iwd did not report a change in time. |
 
 ## Displays
 

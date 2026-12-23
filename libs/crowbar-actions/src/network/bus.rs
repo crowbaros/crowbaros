@@ -2,11 +2,11 @@
 //! iwd on the system bus.
 //!
 //! iwd names a network as connected from the moment it starts to join it, so
-//! one counts here only once the station's state says so too. It takes the
-//! station away from an adapter that is off, so an adapter counts without one
-//! while its radio is off.
+//! one counts here only once the station's state says so too. Until then it is
+//! being joined. iwd takes the station away from an adapter that is off, so an
+//! adapter counts without one while its radio is off.
 
-use super::{CONNECT_LIMIT, NetworkName, NetworkPort, Reading, WifiNetwork, WifiStation, wired};
+use super::{CONNECT_LIMIT, NetworkName, NetworkPort, Reading, WifiNetwork, WifiSecurity, WifiStation, wired};
 use crate::ActionError;
 use crate::dbus_props::{
     ManagedObjects, PropMap, fetch_managed_objects, get_bool, get_object_path, get_string, is_service_missing,
@@ -32,6 +32,7 @@ pub(super) enum Doing {
     Powering,
     Scanning,
     Joining,
+    JoiningSaved,
     Leaving,
     Forgetting,
 }
@@ -43,6 +44,9 @@ impl Doing {
             Self::Powering => "iwd could not change the radio. A hardware switch or rfkill may be holding it off.",
             Self::Scanning => "iwd could not scan for networks. Try again in a moment.",
             Self::Joining => "Could not connect to this Wi-Fi network. Check the passphrase and signal.",
+            Self::JoiningSaved => {
+                "Could not connect to this Wi-Fi network. Its saved passphrase may be out of date, or the signal weak. To use a new passphrase, forget the network and join it again."
+            }
             Self::Leaving => "iwd could not leave the network. Try again in a moment.",
             Self::Forgetting => "iwd could not forget the network. Try again in a moment.",
         }
@@ -61,6 +65,10 @@ pub(super) fn explain(doing: Doing, raw: &str) -> ActionError {
         }
         Some(NamedError::Canceled | NamedError::Aborted) => ActionError::io("Wi-Fi connection was canceled."),
         Some(NamedError::Failed) => ActionError::io(doing.failed()),
+        Some(NamedError::NoAgent) if doing == Doing::JoiningSaved => ActionError::io(doing.failed()),
+        Some(NamedError::NoAgent) if doing == Doing::Joining => {
+            ActionError::io("iwd needs a secret for this network that it has not saved. Check its provisioning file.")
+        }
         _ if lower.contains("accessdenied") || lower.contains("permission") => {
             ActionError::permission_denied("Permission denied by iwd. Your account must belong to the netdev group.")
         }
@@ -177,10 +185,12 @@ fn read_station(
     addresses: &HashMap<String, Vec<String>>,
     paths: &mut Paths,
 ) -> WifiStation {
-    let joined = adapter
+    let state = adapter
         .station
         .and_then(|station| get_string(station, iwd::STATION_STATE))
-        .is_some_and(|state| state == "connected" || state.contains("roaming"));
+        .unwrap_or_default();
+    let joined = state == "connected" || state.contains("roaming");
+    let joining = state.starts_with("connecting");
     let current = adapter
         .station
         .and_then(|station| get_object_path(station, iwd::STATION_CONNECTED_NETWORK));
@@ -195,18 +205,27 @@ fn read_station(
         let Some(name) = network_name(props, iwd::NETWORK_NAME, iwd::NETWORK_TYPE) else {
             continue;
         };
+        let current = current.as_deref() == Some(path.as_str());
+        let known = get_object_path(props, iwd::NETWORK_KNOWN_NETWORK);
         networks.push(WifiNetwork {
             ssid: name.ssid.clone(),
             security: name.security.clone(),
             signal_dbm: signals.get(path.as_str()).map(|strength| strength / 100),
-            connected: joined && current.as_deref() == Some(path.as_str()),
-            known: get_object_path(props, iwd::NETWORK_KNOWN_NETWORK).is_some(),
+            connected: joined && current,
+            joining: joining && current,
+            known: known.is_some(),
         });
+        if let Some(known) = known {
+            paths
+                .known
+                .retain(|saved, path| saved.ssid != name.ssid || *path != known);
+            paths.known.insert(name.clone(), known);
+        }
         paths.networks.insert(name, path.as_str().to_owned());
     }
     networks.sort_by(|a, b| {
-        b.connected
-            .cmp(&a.connected)
+        b.in_use()
+            .cmp(&a.in_use())
             .then_with(|| b.signal_dbm.cmp(&a.signal_dbm))
             .then_with(|| a.ssid.to_lowercase().cmp(&b.ssid.to_lowercase()))
             .then_with(|| (&a.ssid, a.security.as_str()).cmp(&(&b.ssid, b.security.as_str())))
@@ -449,13 +468,18 @@ impl NetworkPort for SystemNetwork {
 
     fn connect(&self, adapter: &str, network: &NetworkName, passphrase: Option<Secret>) -> Result<(), ActionError> {
         let path = self.path(|paths| paths.networks.get(network))?;
+        let doing = if passphrase.is_none() && network.security == WifiSecurity::Psk {
+            Doing::JoiningSaved
+        } else {
+            Doing::Joining
+        };
         self.join(&path, passphrase).map_err(|err| {
             if !timed_out(&err) {
-                return refused(Doing::Joining, &err);
+                return refused(doing, &err);
             }
             let _ = self.disconnect(adapter);
             ActionError::io(format!(
-                "Wi-Fi did not connect to {network} within {} seconds, so iwd was asked to stop. Check the signal and try again.",
+                "Wi-Fi did not connect to {network} within {} seconds, so iwd was asked to stop. It joins no network by itself now until you join one or turn Wi-Fi off and on. Check the signal and try again, or join another network.",
                 self.connect_limit.as_secs()
             ))
         })
@@ -463,13 +487,12 @@ impl NetworkPort for SystemNetwork {
 
     fn disconnect(&self, adapter: &str) -> Result<(), ActionError> {
         let path = self.adapter(adapter)?;
-        self.call(
-            Doing::Leaving,
-            &path,
-            iwd::STATION_INTERFACE,
-            iwd::STATION_DISCONNECT,
-            &(),
-        )
+        let left = Proxy::new(self.bus()?, iwd::BUS_NAME, path, iwd::STATION_INTERFACE)
+            .and_then(|proxy| proxy.call::<_, _, ()>(iwd::STATION_DISCONNECT, &()));
+        match left {
+            Err(err) if NamedError::named_in(&err.to_string()) == Some(NamedError::NotConnected) => Ok(()),
+            left => left.map_err(|err| refused(Doing::Leaving, &err)),
+        }
     }
 
     fn forget(&self, network: &NetworkName) -> Result<(), ActionError> {

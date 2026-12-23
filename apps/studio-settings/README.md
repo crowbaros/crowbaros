@@ -775,13 +775,14 @@ adapter’s hardware address.
 Choose **Scan** to look for nearby networks. If **Scanning…** stays
 on screen, choose **Refresh** to check the results.
 
-**Current** marks the network in use. **Saved** marks networks the
+**Current** marks the network in use. **Connecting** marks one Wi-Fi is
+still joining. **Saved** marks networks the
 system remembers. **Available** marks the other networks in range.
 The list shows the security type and, when known, the signal strength.
 
 Click a network or Tab to it and press Enter or Space. Tab through
 its actions. Choose **Connect** to join a network, **Disconnect** to
-leave the current one or **Forget** to remove a saved network.
+leave the current one or stop joining one, or **Forget** to remove a saved network.
 Escape closes the actions and returns focus to the network.
 
 When the passphrase field opens, check the network name above it.

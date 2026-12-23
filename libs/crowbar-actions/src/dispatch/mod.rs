@@ -715,7 +715,7 @@ pub fn run_json_streaming_in(
                     "Provide the saved network's ssid, and only if needed its security and adapter.",
                 )
             })?;
-            serde_json::json!(network::forget(&parsed)?)
+            serde_json::json!(network::forget(&parsed, None)?)
         }
         ActionId::DisplaysList => {
             let _: DisplaysListArgs = serde_json::from_value(args)

@@ -26,13 +26,20 @@ use crate::text::printable;
 use crowbar_ipc::secret::Secret;
 use serde::{Deserialize, Serialize};
 use std::fmt;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// How long iwd has to join a network before it is asked to stop. Lever gives
 /// a whole action 170 seconds.
 pub const CONNECT_LIMIT: Duration = Duration::from_secs(45);
 
-const SETTLE_CHECKS: u32 = 30;
+/// How an error that finds the radio off ends: the command that turns it on.
+/// A caller with a window of its own says it in other words.
+pub const HOW_TO_TURN_ON: &str = "Turn it on with 'crowbar network set --powered true'.";
+/// How an error for a change iwd did not report in time ends: the command
+/// that reads the state again.
+pub const HOW_TO_CHECK: &str = "Run 'crowbar network get' to check it.";
+
+const SETTLE_LIMIT: Duration = Duration::from_secs(3);
 const SETTLE_EVERY: Duration = Duration::from_millis(100);
 const SCAN_START: Duration = Duration::from_millis(600);
 const MAX_ADAPTERS: usize = 8;
@@ -130,6 +137,8 @@ pub struct WifiNetwork {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signal_dbm: Option<i16>,
     pub connected: bool,
+    /// Whether the adapter is joining the network and is not on it yet.
+    pub joining: bool,
     /// Whether iwd has the network saved, and its passphrase with it.
     pub known: bool,
 }
@@ -137,6 +146,11 @@ pub struct WifiNetwork {
 impl WifiNetwork {
     pub fn name(&self) -> NetworkName {
         NetworkName::new(self.ssid.clone(), self.security.clone())
+    }
+
+    /// Whether the adapter is on the network or joining it.
+    pub fn in_use(&self) -> bool {
+        self.connected || self.joining
     }
 
     /// Whether joining the network takes a passphrase from the person.
@@ -163,6 +177,10 @@ pub struct WifiStation {
 impl WifiStation {
     fn is_on(&self, name: &NetworkName) -> bool {
         self.networks.iter().any(|net| net.connected && net.name() == *name)
+    }
+
+    fn uses(&self, name: &NetworkName) -> bool {
+        self.networks.iter().any(|net| net.in_use() && net.name() == *name)
     }
 }
 
@@ -221,7 +239,8 @@ pub struct NetworkConnectArgs {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NetworkDisconnectArgs {
-    /// The network the caller means to leave, which must still be in use.
+    /// The network the caller means to leave, which must still be in use or
+    /// being joined.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ssid: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -279,6 +298,10 @@ pub trait NetworkPort {
     fn pause(&self, time: Duration) {
         std::thread::sleep(time);
     }
+    /// The time that a wait for iwd is measured by.
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
 }
 
 fn station<'a>(reading: &'a Reading, adapter: Option<&str>) -> Result<&'a WifiStation, ActionError> {
@@ -297,9 +320,7 @@ fn powered<'a>(reading: &'a Reading, adapter: Option<&str>) -> Result<&'a WifiSt
     if station.powered {
         Ok(station)
     } else {
-        Err(ActionError::unavailable(
-            "Wi-Fi is off. Turn it on with 'crowbar network set --powered true'.",
-        ))
+        Err(ActionError::unavailable(format!("Wi-Fi is off. {HOW_TO_TURN_ON}")))
     }
 }
 
@@ -352,14 +373,17 @@ fn settled(
     late: impl FnOnce() -> ActionError,
     done: impl Fn(&Reading) -> bool,
 ) -> Result<Reading, ActionError> {
-    for _ in 0..SETTLE_CHECKS {
+    let deadline = net.now() + SETTLE_LIMIT;
+    loop {
         let reading = net.read();
         if done(&reading) {
             return Ok(reading);
         }
+        if net.now() >= deadline {
+            return Err(late());
+        }
         net.pause(SETTLE_EVERY);
     }
-    Err(late())
 }
 
 /// Reads the wired interfaces, Wi-Fi, and the networks in range.
@@ -387,7 +411,7 @@ pub fn set_with(args: &NetworkSetArgs, net: &dyn NetworkPort) -> Result<NetworkS
             net,
             || {
                 ActionError::io(format!(
-                    "iwd has not turned the radio {}. Run 'crowbar network get' to check it.",
+                    "iwd has not turned the radio {}. {HOW_TO_CHECK}",
                     if args.powered { "on" } else { "off" }
                 ))
             },
@@ -430,7 +454,9 @@ pub fn connect(
 }
 
 /// Joins a network through `net`. It must be in range and the only one the
-/// arguments fit. Success means iwd reports it as the network in use.
+/// arguments fit, and is checked again once `ask` has answered, since a
+/// person can take minutes to type. Success means iwd reports it as the
+/// network in use.
 pub fn connect_with(
     args: &NetworkConnectArgs,
     typed: Option<Secret>,
@@ -438,7 +464,7 @@ pub fn connect_with(
     net: &dyn NetworkPort,
 ) -> Result<NetworkSnapshot, ActionError> {
     named(&args.ssid)?;
-    let given = match (typed, &args.passphrase_file) {
+    let mut given = match (typed, &args.passphrase_file) {
         (Some(typed), _) => Some(typed),
         (None, Some(path)) => Some(passphrase::read_file(path)?),
         (None, None) => None,
@@ -447,7 +473,35 @@ pub fn connect_with(
         passphrase::check(given)?;
     }
     let reading = net.read();
-    let station = powered(&reading, args.adapter.as_deref())?;
+    let (adapter, network) = joinable(&reading, args, given.is_some())?;
+    let name = network.name();
+    if network.connected {
+        return Ok(reading.into());
+    }
+    if network.needs_passphrase() && given.is_none() {
+        given = Some(asked(&name, ask)?);
+        let same = NetworkConnectArgs {
+            security: Some(name.security.clone()),
+            adapter: Some(adapter.to_owned()),
+            ..args.clone()
+        };
+        joinable(&net.read(), &same, true)?;
+    }
+    net.connect(adapter, &name, given)?;
+    settled(
+        net,
+        || ActionError::io(format!("iwd does not report a connection to {name}. {HOW_TO_CHECK}")),
+        |reading| reading.wifi.as_ref().is_ok_and(|now| now.is_on(&name)),
+    )
+    .map(Into::into)
+}
+
+fn joinable<'a>(
+    reading: &'a Reading,
+    args: &NetworkConnectArgs,
+    given: bool,
+) -> Result<(&'a str, &'a WifiNetwork), ActionError> {
+    let station = powered(reading, args.adapter.as_deref())?;
     let network = choose(
         &station.networks,
         WifiNetwork::name,
@@ -456,7 +510,7 @@ pub fn connect_with(
         |ssid| format!("{ssid} is not in range. Run 'crowbar network scan' and look again."),
     )?;
     let name = network.name();
-    if given.is_some() {
+    if given {
         if network.known || network.connected {
             return Err(ActionError::conflict(format!(
                 "{name} is saved, and iwd joins it with the saved passphrase. Leave the passphrase out, or forget the network first to use a new one."
@@ -468,39 +522,16 @@ pub fn connect_with(
             )));
         }
     }
-    if network.connected {
-        return Ok(reading.into());
+    match &network.security {
+        WifiSecurity::Enterprise if !network.known => Err(ActionError::unavailable(format!(
+            "{name} uses 802.1X, which a passphrase alone cannot join. It needs a provisioning file for iwd first."
+        ))),
+        WifiSecurity::Other(kind) if !network.known => Err(ActionError::unavailable(format!(
+            "CrowbarOS cannot join {name}, whose security is {}.",
+            printable(kind)
+        ))),
+        _ => Ok((&station.adapter, network)),
     }
-    let passphrase = match &network.security {
-        _ if network.known => None,
-        WifiSecurity::Open => None,
-        WifiSecurity::Psk => Some(match given {
-            Some(given) => given,
-            None => asked(&name, ask)?,
-        }),
-        WifiSecurity::Enterprise => {
-            return Err(ActionError::unavailable(format!(
-                "{name} uses 802.1X, which a passphrase alone cannot join. It needs a provisioning file for iwd first."
-            )));
-        }
-        WifiSecurity::Other(kind) => {
-            return Err(ActionError::unavailable(format!(
-                "CrowbarOS cannot join {name}, whose security is {}.",
-                printable(kind)
-            )));
-        }
-    };
-    net.connect(&station.adapter, &name, passphrase)?;
-    settled(
-        net,
-        || {
-            ActionError::io(format!(
-                "iwd does not report a connection to {name}. Run 'crowbar network get' to check it."
-            ))
-        },
-        |reading| reading.wifi.as_ref().is_ok_and(|now| now.is_on(&name)),
-    )
-    .map(Into::into)
 }
 
 fn asked(name: &NetworkName, ask: &dyn PassphrasePort) -> Result<Secret, ActionError> {
@@ -515,13 +546,14 @@ fn asked(name: &NetworkName, ask: &dyn PassphrasePort) -> Result<Secret, ActionE
     }
 }
 
-/// Leaves the network in use.
+/// Leaves the network in use, or stops joining one.
 pub fn disconnect(args: &NetworkDisconnectArgs) -> Result<NetworkSnapshot, ActionError> {
     disconnect_with(args, &SystemNetwork::new())
 }
 
-/// Leaves the network in use through `net`. A network the caller names must
-/// be that one.
+/// Leaves the network in use through `net`, or stops joining one. A network
+/// the caller names must be that one. iwd is asked even with none in use, since
+/// it then joins no network by itself.
 pub fn disconnect_with(args: &NetworkDisconnectArgs, net: &dyn NetworkPort) -> Result<NetworkSnapshot, ActionError> {
     if let Some(ssid) = &args.ssid {
         named(ssid)?;
@@ -532,7 +564,7 @@ pub fn disconnect_with(args: &NetworkDisconnectArgs, net: &dyn NetworkPort) -> R
     }
     let reading = net.read();
     let station = powered(&reading, args.adapter.as_deref())?;
-    let current = station.networks.iter().find(|net| net.connected);
+    let current = station.networks.iter().find(|net| net.in_use());
     if let Some(ssid) = &args.ssid
         && !current.is_some_and(|net| {
             net.ssid == *ssid && args.security.as_ref().is_none_or(|security| *security == net.security)
@@ -543,29 +575,32 @@ pub fn disconnect_with(args: &NetworkDisconnectArgs, net: &dyn NetworkPort) -> R
             printable(ssid)
         )));
     }
-    let Some(name) = current.map(WifiNetwork::name) else {
-        return Ok(reading.into());
-    };
+    let left = current.map(WifiNetwork::name);
     net.disconnect(&station.adapter)?;
     settled(
         net,
-        || {
-            ActionError::io(format!(
-                "iwd still reports a connection to {name}. Run 'crowbar network get' to check it."
-            ))
+        || ActionError::io(format!("iwd has not reported that it left the network. {HOW_TO_CHECK}")),
+        |reading| {
+            let uses = |name| reading.wifi.as_ref().is_ok_and(|now| now.uses(name));
+            reading.saved.is_ok() && !left.as_ref().is_some_and(uses)
         },
-        |reading| reading.wifi.as_ref().map_or(true, |now| !now.is_on(&name)),
     )
     .map(Into::into)
 }
 
-/// Removes a saved network and its passphrase from iwd.
-pub fn forget(args: &NetworkForgetArgs) -> Result<NetworkSnapshot, ActionError> {
-    forget_with(args, &SystemNetwork::new())
+/// Removes a saved network and its passphrase from iwd. `shown` is the network
+/// as a window showed it to the person who chose to forget it.
+pub fn forget(args: &NetworkForgetArgs, shown: Option<&WifiNetwork>) -> Result<NetworkSnapshot, ActionError> {
+    forget_with(args, shown, &SystemNetwork::new())
 }
 
-/// Removes a saved network through `net`, in range or not.
-pub fn forget_with(args: &NetworkForgetArgs, net: &dyn NetworkPort) -> Result<NetworkSnapshot, ActionError> {
+/// Removes a saved network through `net`, in range or not. It is refused if
+/// the network has come into use since it was `shown`, or gone out of it.
+pub fn forget_with(
+    args: &NetworkForgetArgs,
+    shown: Option<&WifiNetwork>,
+    net: &dyn NetworkPort,
+) -> Result<NetworkSnapshot, ActionError> {
     named(&args.ssid)?;
     let reading = net.read();
     let saved = reading.saved.as_ref().map_err(Clone::clone)?;
@@ -575,14 +610,17 @@ pub fn forget_with(args: &NetworkForgetArgs, net: &dyn NetworkPort) -> Result<Ne
     let name = choose(saved, NetworkName::clone, &args.ssid, args.security.as_ref(), |ssid| {
         format!("{ssid} is not a saved network. Run 'crowbar network get' and choose again.")
     })?;
+    if let Some(shown) = shown
+        && shown.in_use() != reading.wifi.as_ref().is_ok_and(|now| now.uses(name))
+    {
+        return Err(ActionError::conflict(format!(
+            "The connection to {name} has changed. Run 'crowbar network get' and choose again."
+        )));
+    }
     net.forget(name)?;
     settled(
         net,
-        || {
-            ActionError::io(format!(
-                "iwd still has {name} saved. Run 'crowbar network get' to check it."
-            ))
-        },
+        || ActionError::io(format!("iwd has not reported that it forgot {name}. {HOW_TO_CHECK}")),
         |reading| reading.saved.as_ref().is_ok_and(|saved| !saved.contains(name)),
     )
     .map(Into::into)

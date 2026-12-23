@@ -431,6 +431,7 @@ mod tests {
             security: WifiSecurity::Psk,
             signal_dbm: Some(-55),
             connected,
+            joining: false,
             known: false,
         }
     }

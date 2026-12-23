@@ -17,7 +17,7 @@ pub(crate) trait NetworkBackend: Send + Sync {
     fn scan(&self, args: &NetworkScanArgs) -> Result<NetworkSnapshot, ActionError>;
     fn connect(&self, args: &NetworkConnectArgs, passphrase: Option<Secret>) -> Result<NetworkSnapshot, ActionError>;
     fn disconnect(&self, args: &NetworkDisconnectArgs) -> Result<NetworkSnapshot, ActionError>;
-    fn forget(&self, args: &NetworkForgetArgs) -> Result<NetworkSnapshot, ActionError>;
+    fn forget(&self, args: &NetworkForgetArgs, shown: &WifiNetwork) -> Result<NetworkSnapshot, ActionError>;
     /// Sends the network's state after each change to Wi-Fi. A change made
     /// after this returns is never missed. Does nothing once it follows them.
     fn follow(&self, changes: &Sender<NetworkSnapshot>);
@@ -45,8 +45,8 @@ impl NetworkBackend for SystemNetworkBackend {
         network::disconnect(args)
     }
 
-    fn forget(&self, args: &NetworkForgetArgs) -> Result<NetworkSnapshot, ActionError> {
-        network::forget(args)
+    fn forget(&self, args: &NetworkForgetArgs, shown: &WifiNetwork) -> Result<NetworkSnapshot, ActionError> {
+        network::forget(args, Some(shown))
     }
 
     fn follow(&self, changes: &Sender<NetworkSnapshot>) {

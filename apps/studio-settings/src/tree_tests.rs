@@ -154,6 +154,7 @@ pub(crate) mod tests {
                             security: WifiSecurity::Psk,
                             signal_dbm: Some(-48),
                             connected: true,
+                            joining: false,
                             known: true,
                         },
                         WifiNetwork {
@@ -161,6 +162,7 @@ pub(crate) mod tests {
                             security: WifiSecurity::Psk,
                             signal_dbm: Some(-62),
                             connected: false,
+                            joining: false,
                             known: false,
                         },
                     ],
@@ -180,7 +182,7 @@ pub(crate) mod tests {
             Ok(self.fetch())
         }
 
-        fn forget(&self, _: &NetworkForgetArgs) -> Result<NetworkSnapshot, ActionError> {
+        fn forget(&self, _: &NetworkForgetArgs, _: &WifiNetwork) -> Result<NetworkSnapshot, ActionError> {
             Ok(self.fetch())
         }
 

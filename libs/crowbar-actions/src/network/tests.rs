@@ -24,6 +24,7 @@ fn network(ssid: &str, security: WifiSecurity) -> WifiNetwork {
         security,
         signal_dbm: Some(-50),
         connected: false,
+        joining: false,
         known: false,
     }
 }
@@ -50,6 +51,9 @@ struct Port {
     calls: RefCell<Vec<String>>,
     asked: Cell<u32>,
     ignores: bool,
+    while_asked: fn(&Port),
+    clock: Cell<Instant>,
+    read_takes: Duration,
 }
 
 impl Port {
@@ -67,6 +71,9 @@ impl Port {
             calls: RefCell::default(),
             asked: Cell::new(0),
             ignores: false,
+            while_asked: |_| {},
+            clock: Cell::new(Instant::now()),
+            read_takes: Duration::ZERO,
         }
     }
 
@@ -84,6 +91,7 @@ impl Port {
 
 impl NetworkPort for Port {
     fn read(&self) -> Reading {
+        self.pause(self.read_takes);
         Reading {
             ethernet: Vec::new(),
             wifi: self.wifi.borrow().clone(),
@@ -118,6 +126,7 @@ impl NetworkPort for Port {
         self.change(format!("disconnect {adapter}"), |station| {
             for net in &mut station.networks {
                 net.connected = false;
+                net.joining = false;
             }
         });
         Ok(())
@@ -130,12 +139,19 @@ impl NetworkPort for Port {
         Ok(())
     }
 
-    fn pause(&self, _: Duration) {}
+    fn pause(&self, time: Duration) {
+        self.clock.set(self.clock.get() + time);
+    }
+
+    fn now(&self) -> Instant {
+        self.clock.get()
+    }
 }
 
 impl PassphrasePort for Port {
     fn ask(&self, _: &str) -> PassphraseAnswer {
         self.asked.set(self.asked.get() + 1);
+        (self.while_asked)(self);
         PassphraseAnswer::Passphrase(secret(TYPED))
     }
 }
@@ -274,6 +290,7 @@ fn every_change_is_refused_without_wifi_with_the_radio_off_or_with_another_adapt
                     security: None,
                     adapter: Some("wlan0".into()),
                 },
+                None,
                 port,
             )
         },
@@ -302,7 +319,7 @@ fn every_change_is_refused_without_wifi_with_the_radio_off_or_with_another_adapt
 }
 
 #[test]
-fn leaving_checks_which_network_is_in_use_and_does_nothing_without_one() {
+fn leaving_checks_which_network_is_in_use_and_reaches_iwd_even_without_one() {
     let here = || {
         Port::new(vec![
             WifiNetwork {
@@ -326,7 +343,7 @@ fn leaving_checks_which_network_is_in_use_and_does_nothing_without_one() {
         disconnect_with(&args, &port).unwrap();
         assert_eq!(port.calls(), ["disconnect wlan0"]);
         disconnect_with(&leave(None, None), &port).unwrap();
-        assert_eq!(port.calls().len(), 1);
+        assert_eq!(port.calls(), ["disconnect wlan0", "disconnect wlan0"]);
     }
     for (args, kind) in [
         (leave(Some("Home"), None), ErrorKind::Conflict),
@@ -337,6 +354,122 @@ fn leaving_checks_which_network_is_in_use_and_does_nothing_without_one() {
         let port = here();
         assert_eq!(disconnect_with(&args, &port).unwrap_err().kind, kind);
         assert!(port.calls().is_empty());
+    }
+}
+
+#[test]
+fn a_network_still_being_joined_can_be_left_by_name_or_without_one() {
+    for ssid in [None, Some("Home".to_owned())] {
+        let port = Port::new(vec![
+            WifiNetwork {
+                joining: true,
+                ..known("Home")
+            },
+            known("Away"),
+        ]);
+        let away = NetworkDisconnectArgs {
+            ssid: Some("Away".into()),
+            ..Default::default()
+        };
+        assert_eq!(disconnect_with(&away, &port).unwrap_err().kind, ErrorKind::Conflict);
+        assert!(port.calls().is_empty());
+        let args = NetworkDisconnectArgs {
+            ssid,
+            ..Default::default()
+        };
+        let WifiState::Available(station) = disconnect_with(&args, &port).unwrap().wifi else {
+            panic!("Wi-Fi is there")
+        };
+        assert_eq!(port.calls(), ["disconnect wlan0"]);
+        assert!(!station.networks.iter().any(WifiNetwork::in_use));
+    }
+}
+
+#[test]
+fn what_changed_while_the_person_typed_is_found_before_iwd_is_asked() {
+    type WhileAsked = fn(&Port);
+    let changes: [(WhileAsked, ErrorKind, &str); 5] = [
+        (
+            |port| port.wifi.borrow_mut().as_mut().unwrap().networks.clear(),
+            ErrorKind::Conflict,
+            "network scan",
+        ),
+        (
+            |port| port.wifi.borrow_mut().as_mut().unwrap().powered = false,
+            ErrorKind::Unavailable,
+            "network set --powered true",
+        ),
+        (
+            |port| port.wifi.borrow_mut().as_mut().unwrap().networks[0].known = true,
+            ErrorKind::Conflict,
+            "forget the network first",
+        ),
+        (
+            |port| port.wifi.borrow_mut().as_mut().unwrap().networks[0].security = WifiSecurity::Open,
+            ErrorKind::Conflict,
+            "security",
+        ),
+        (
+            |port| port.wifi.borrow_mut().as_mut().unwrap().adapter = "wlan1".into(),
+            ErrorKind::Conflict,
+            "adapter",
+        ),
+    ];
+    for (while_asked, kind, part) in changes {
+        let port = Port {
+            while_asked,
+            ..Port::new(vec![network("Cafe", WifiSecurity::Psk)])
+        };
+        let err = connect_with(&join("Cafe"), None, &port, &port).unwrap_err();
+        assert_eq!(err.kind, kind, "{}", err.message);
+        assert!(err.message.contains(part), "{}", err.message);
+        assert_eq!(port.asked.get(), 1);
+        assert!(port.calls().is_empty());
+    }
+}
+
+#[test]
+fn a_network_that_came_into_use_since_it_was_shown_is_not_forgotten() {
+    let args = NetworkForgetArgs {
+        ssid: "Library".into(),
+        security: None,
+        adapter: None,
+    };
+    let idle = known("Library");
+    let used = WifiNetwork {
+        connected: true,
+        ..idle.clone()
+    };
+    for (now, shown, forgets) in [
+        (&used, &idle, false),
+        (&idle, &used, false),
+        (&idle, &idle, true),
+        (&used, &used, true),
+    ] {
+        let port = Port::new(vec![now.clone()]);
+        let result = forget_with(&args, Some(shown), &port);
+        assert_eq!(port.calls().len(), usize::from(forgets));
+        match result {
+            Ok(_) => assert!(forgets),
+            Err(err) => assert_eq!(err.kind, ErrorKind::Conflict),
+        }
+    }
+}
+
+#[test]
+fn waiting_for_a_change_ends_in_time_however_long_iwd_takes_to_answer() {
+    for read_takes in [0, 100, 2_000, 10_000].map(Duration::from_millis) {
+        let port = Port {
+            ignores: true,
+            read_takes,
+            ..Port::new(vec![known("Home")])
+        };
+        let began = port.now();
+        let err = set_with(&NetworkSetArgs { powered: false }, &port).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::IoError);
+        let took = port.now() - began;
+        assert!(took >= Duration::from_secs(3), "{took:?}");
+        assert!(took <= Duration::from_secs(4) + read_takes * 2, "{took:?}");
     }
 }
 
@@ -352,9 +485,9 @@ fn a_saved_network_is_forgotten_out_of_range_and_with_the_radio_off() {
         security: None,
         adapter: None,
     };
-    forget_with(&args, &port).unwrap();
+    forget_with(&args, None, &port).unwrap();
     assert_eq!(port.calls(), ["forget Away/psk"]);
-    let err = forget_with(&args, &port).unwrap_err();
+    let err = forget_with(&args, None, &port).unwrap_err();
     assert_eq!(err.kind, ErrorKind::Conflict);
     assert!(err.message.contains("not a saved network"));
 }
@@ -396,7 +529,7 @@ fn a_change_iwd_never_reports_is_an_error() {
         set_with(&NetworkSetArgs { powered: false }, &port),
         connect_with(&join("Home"), None, &port, &port),
         disconnect_with(&NetworkDisconnectArgs::default(), &port),
-        forget_with(&forget, &port),
+        forget_with(&forget, None, &port),
     ] {
         let err = result.unwrap_err();
         assert_eq!(err.kind, ErrorKind::IoError);
@@ -507,7 +640,7 @@ proptest! {
 
     #[test]
     fn no_error_repeats_what_the_bus_said(detail in "[a-z]{12}", name in "[A-Za-z.]{0,30}") {
-        for doing in [Doing::Reading, Doing::Joining, Doing::Scanning, Doing::Leaving, Doing::Forgetting, Doing::Powering] {
+        for doing in [Doing::Reading, Doing::Joining, Doing::JoiningSaved, Doing::Scanning, Doing::Leaving, Doing::Forgetting, Doing::Powering] {
             for raw in [format!("{name}: {detail}"), format!("net.connman.iwd.Failed: {detail}")] {
                 prop_assert!(!explain(doing, &raw).message.contains(&detail));
             }
@@ -568,8 +701,8 @@ fn the_answer_is_written_without_a_bus_path_and_reads_back_the_same() {
         serde_json::json!({
             "status": "available", "adapter": "wlan0", "powered": true, "scanning": false, "addresses": [],
             "networks": [
-                {"ssid": "Home", "security": "psk", "signal_dbm": -50, "connected": false, "known": true},
-                {"ssid": "Cafe", "security": "open", "signal_dbm": -50, "connected": false, "known": false}
+                {"ssid": "Home", "security": "psk", "signal_dbm": -50, "connected": false, "joining": false, "known": true},
+                {"ssid": "Cafe", "security": "open", "signal_dbm": -50, "connected": false, "joining": false, "known": false}
             ]
         })
     );
@@ -746,6 +879,43 @@ fn iwds_objects_give_the_networks_of_the_adapter_and_every_saved_one() {
 }
 
 #[test]
+fn a_network_saved_under_a_providers_name_is_saved_under_its_own() {
+    let mut objects = machine("connected");
+    for (at, name, provider) in [("net_pass", "Airport", "Provider"), ("net_same", "Station", "Station")] {
+        let known = format!("/net/connman/iwd/known_{at}");
+        put(
+            &mut objects,
+            &format!("{DEVICE}/{at}"),
+            "net.connman.iwd.Network",
+            vec![
+                ("Name", text(name)),
+                ("Type", text("8021x")),
+                ("Device", path(DEVICE)),
+                ("KnownNetwork", path(&known)),
+            ],
+        );
+        put(
+            &mut objects,
+            &known,
+            "net.connman.iwd.KnownNetwork",
+            vec![("Name", text(provider)), ("Type", text("hotspot"))],
+        );
+    }
+    let saved = parse(&objects, &HashMap::new(), &HashMap::new()).saved;
+    let hotspot = WifiSecurity::Other("hotspot".into());
+    assert_eq!(
+        saved,
+        [
+            NetworkName::new("Airport", WifiSecurity::Enterprise),
+            NetworkName::new("Away", WifiSecurity::Psk),
+            NetworkName::new("Provider", hotspot),
+            NetworkName::new("Station", WifiSecurity::Enterprise),
+            NetworkName::new("StudioNet", WifiSecurity::Psk),
+        ]
+    );
+}
+
+#[test]
 fn a_network_still_being_joined_is_not_connected_yet() {
     for (state, connected) in [
         ("connecting", false),
@@ -758,6 +928,9 @@ fn a_network_still_being_joined_is_not_connected_yet() {
         let station = read(&machine(state)).unwrap();
         assert_eq!(station.connected_ssid.is_some(), connected, "{state}");
         assert_eq!(station.networks.iter().any(|net| net.connected), connected, "{state}");
+        let joining = station.networks.iter().find(|net| net.joining).map(WifiNetwork::name);
+        let expected = NetworkName::new("StudioNet", WifiSecurity::Psk);
+        assert_eq!(joining, state.starts_with("connecting").then_some(expected), "{state}");
     }
 }
 
@@ -799,6 +972,10 @@ fn every_error_iwd_names_is_told_in_these_words_and_as_this_kind() {
         "Could not connect to this Wi-Fi network. Check the passphrase and signal.",
         ErrorKind::IoError,
     );
+    const NO_SECRET: (&str, ErrorKind) = (
+        "iwd needs a secret for this network that it has not saved. Check its provisioning file.",
+        ErrorKind::IoError,
+    );
     const DENIED: (&str, ErrorKind) = (
         "Permission denied by iwd. Your account must belong to the netdev group.",
         ErrorKind::PermissionDenied,
@@ -818,7 +995,7 @@ fn every_error_iwd_names_is_told_in_these_words_and_as_this_kind() {
         ("net.connman.iwd.Failed: Operation failed", FAILED),
         ("", OTHER),
         ("net.connman.iwd.NotConnected", OTHER),
-        ("net.connman.iwd.NoAgent", OTHER),
+        ("net.connman.iwd.NoAgent", NO_SECRET),
         ("org.bluez.Error.Failed", OTHER),
         ("org.freedesktop.DBus.Error.NoReply", OTHER),
         ("org.freedesktop.DBus.Error.ServiceUnknown", NOT_RUNNING),
@@ -833,6 +1010,11 @@ fn every_error_iwd_names_is_told_in_these_words_and_as_this_kind() {
     ] {
         let err = explain(Doing::Joining, raw);
         assert_eq!((err.message.as_str(), err.kind), said, "{raw:?}");
+    }
+    for raw in ["net.connman.iwd.Failed", "net.connman.iwd.NoAgent"] {
+        let err = explain(Doing::JoiningSaved, raw);
+        assert_eq!(err.kind, ErrorKind::IoError);
+        assert!(err.message.contains("forget the network"), "{}", err.message);
     }
     for doing in [
         Doing::Reading,
@@ -933,13 +1115,47 @@ fn a_wrong_passphrase_is_a_plain_failure_and_the_agent_is_withdrawn() {
 }
 
 #[test]
+fn a_saved_passphrase_that_no_longer_fits_is_explained_each_time_iwd_refuses_it() {
+    let (_dir, iwd) = stand_in(WifiSecurity::Psk);
+    iwd.state().networks[0].known = true;
+    iwd.state().stale = true;
+    let net = client(&iwd, Duration::from_secs(20));
+    for _ in 0..2 {
+        let err = connect_with(&join("Home"), None, &NoPassphrasePrompt, &net).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::IoError);
+        for part in ["saved passphrase may be out of date", "forget the network"] {
+            assert!(err.message.contains(part), "{}", err.message);
+        }
+    }
+    assert_eq!(iwd.state().requests, ["connect 0", "connect 0"]);
+}
+
+#[test]
+fn a_join_iwd_began_itself_is_stopped_and_an_idle_station_is_told_to_stay_off() {
+    let (_dir, iwd) = stand_in(WifiSecurity::Psk);
+    iwd.state().networks[0].known = true;
+    iwd.state().joining = Some(0);
+    let net = client(&iwd, Duration::from_secs(20));
+    let named = NetworkDisconnectArgs {
+        ssid: Some("Home".into()),
+        ..Default::default()
+    };
+    disconnect_with(&named, &net).unwrap();
+    assert_eq!(iwd.state().joining, None);
+    disconnect_with(&NetworkDisconnectArgs::default(), &net).unwrap();
+    assert_eq!(iwd.state().requests, ["disconnect", "disconnect"]);
+}
+
+#[test]
 fn a_join_that_never_ends_is_given_up_and_iwd_is_asked_to_stop() {
     let (_dir, iwd) = stand_in(WifiSecurity::Psk);
     iwd.state().stuck = true;
     let net = client(&iwd, Duration::from_millis(400));
     let err = connect_with(&join("Home"), Some(secret(TYPED)), &NoPassphrasePrompt, &net).unwrap_err();
     assert_eq!(err.kind, ErrorKind::IoError);
-    assert!(err.message.contains("asked to stop"), "{}", err.message);
+    for part in ["asked to stop", "joins no network by itself"] {
+        assert!(err.message.contains(part), "{}", err.message);
+    }
     let requests = requests(&iwd, "unregister");
     for request in ["disconnect", "unregister"] {
         assert!(requests.iter().any(|made| made == request), "{requests:?}");
@@ -967,7 +1183,7 @@ fn the_other_changes_reach_iwd_and_are_read_back() {
         security: Some(WifiSecurity::Open),
         adapter: None,
     };
-    forget_with(&args, &net).unwrap();
+    forget_with(&args, None, &net).unwrap();
     let on = wifi(set_with(&NetworkSetArgs { powered: true }, &net).unwrap());
     assert!(on.powered && !on.networks[0].known);
     assert_eq!(

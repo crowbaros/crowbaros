@@ -12,7 +12,7 @@ use crowbar_ipc::secret::Secret;
 use crowbar_ui::{assert_window_tree, bind_text_input_keys, capture_window_tree};
 use gpui::{Entity, Role, TestAppContext, VisualTestContext, px};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Debug, PartialEq)]
 enum Request {
@@ -29,6 +29,7 @@ struct Interfaces {
     late: Mutex<Option<NetworkSnapshot>>,
     changes: Mutex<Option<Sender<NetworkSnapshot>>>,
     reads: Mutex<Vec<&'static str>>,
+    clock: Mutex<Instant>,
 }
 
 fn station(snapshot: &mut NetworkSnapshot) -> &mut WifiStation {
@@ -42,6 +43,7 @@ fn use_network(station: &mut WifiStation, name: Option<&NetworkName>) {
     station.connected_ssid = name.map(|name| name.ssid.clone());
     for net in &mut station.networks {
         net.connected = name == Some(&net.name());
+        net.joining = false;
         net.known |= net.connected;
     }
 }
@@ -118,7 +120,13 @@ impl NetworkPort for Port<'_> {
         })
     }
 
-    fn pause(&self, _: Duration) {}
+    fn pause(&self, time: Duration) {
+        *self.0.clock.lock().unwrap() += time;
+    }
+
+    fn now(&self) -> Instant {
+        *self.0.clock.lock().unwrap()
+    }
 }
 
 impl NetworkBackend for Interfaces {
@@ -145,8 +153,8 @@ impl NetworkBackend for Interfaces {
         network::disconnect_with(args, &Port(self))
     }
 
-    fn forget(&self, args: &NetworkForgetArgs) -> Result<NetworkSnapshot, ActionError> {
-        network::forget_with(args, &Port(self))
+    fn forget(&self, args: &NetworkForgetArgs, shown: &WifiNetwork) -> Result<NetworkSnapshot, ActionError> {
+        network::forget_with(args, Some(shown), &Port(self))
     }
 
     fn follow(&self, changes: &Sender<NetworkSnapshot>) {
@@ -173,6 +181,7 @@ fn open<'a>(
         late: Mutex::new(None),
         changes: Mutex::new(None),
         reads: Mutex::new(Vec::new()),
+        clock: Mutex::new(Instant::now()),
     });
     backends.network = interfaces.clone();
     app.update(crate::bind_settings_keys);
@@ -692,6 +701,14 @@ fn a_replaced_network_or_adapter_cannot_receive_a_stale_action(cx: &mut TestAppC
     interfaces.update(|st| st.networks[2].known = false);
     click_control(cx, Role::Button, "Forget Library");
     assert!(interfaces.requests().is_empty());
+    interfaces.update(|st| st.networks[2].known = true);
+    keypress(cx, "f5");
+    let library = NetworkName::new("Library", WifiSecurity::Psk);
+    interfaces.update(|st| use_network(st, Some(&library)));
+    click_control(cx, Role::Button, "Forget Library");
+    assert!(interfaces.requests().is_empty());
+    let studio = NetworkName::new("StudioNet", WifiSecurity::Psk);
+    interfaces.update(|st| use_network(st, Some(&studio)));
     keypress(cx, "f5");
     click_control(cx, Role::Button, "StudioNet");
     interfaces.update(|st| use_network(st, None));
@@ -701,6 +718,73 @@ fn a_replaced_network_or_adapter_cannot_receive_a_stale_action(cx: &mut TestAppC
     interfaces.update(|st| st.adapter = "wlan1".into());
     click_control(cx, Role::Button, "Scan");
     assert!(interfaces.requests().is_empty());
+}
+
+#[gpui::test]
+fn a_network_being_joined_can_be_disconnected(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, interfaces, cx) = open(cx, &dir, |snapshot| {
+        saved_and_open(snapshot);
+        let station = station(snapshot);
+        use_network(station, None);
+        station.networks[2].joining = true;
+    });
+    assert_eq!(
+        description(cx, Role::Button, "Library"),
+        "Connecting · WPA · -62 dBm · Good"
+    );
+    click_control(cx, Role::Button, "Library");
+    let tree = assert_window_tree(cx);
+    assert!(tree.find(Role::Button, "Connect to Library").is_none());
+    click_control(cx, Role::Button, "Disconnect Library");
+    assert_eq!(interfaces.requests(), [Request::Disconnect("wlan0".into())]);
+    assert_eq!(description(cx, Role::Button, "Library"), "Saved · WPA · -62 dBm · Good");
+}
+
+fn shows_error(cx: &mut VisualTestContext, message: &str) {
+    resize(cx, 213., 133.);
+    click_control(cx, Role::Button, "Error details");
+    visible(cx, Role::Alert, message);
+    keypress(cx, "escape");
+    resize(cx, 980., 720.);
+}
+
+#[gpui::test]
+fn an_error_on_the_page_names_no_command(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, interfaces, cx) = open(cx, &dir, saved_and_open);
+    interfaces.update(|st| st.powered = false);
+    click_control(cx, Role::Button, "Scan");
+    shows_error(cx, "Wi-Fi is off. Turn it on and try again.");
+    interfaces.update(|st| st.powered = true);
+    keypress(cx, "f5");
+    for (network, action, message) in [
+        (
+            "Library",
+            "Connect to Library",
+            "iwd does not report a connection to Library. Choose Refresh to check.",
+        ),
+        (
+            "Library",
+            "Forget Library",
+            "iwd has not reported that it forgot Library. Choose Refresh to check.",
+        ),
+        (
+            "StudioNet",
+            "Disconnect StudioNet",
+            "iwd has not reported that it left the network. Choose Refresh to check.",
+        ),
+    ] {
+        let unchanged = interfaces.snapshot.lock().unwrap().clone();
+        *interfaces.outcome.lock().unwrap() = Some(Ok(unchanged));
+        if assert_window_tree(cx).find(Role::Button, action).is_none() {
+            click_control(cx, Role::Button, network);
+        }
+        click_control(cx, Role::Button, action);
+        shows_error(cx, message);
+        keypress(cx, "f5");
+    }
+    assert_eq!(interfaces.requests().len(), 3);
 }
 
 #[gpui::test]
