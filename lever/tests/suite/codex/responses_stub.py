@@ -1,0 +1,75 @@
+#!/usr/bin/env python3
+"""A scripted Model for the real Codex CLI, on the Responses API.
+
+Usage: responses_stub.py plain|code-mode CALLS
+
+Prints its loopback port, then answers each request with the next tool call in
+CALLS, a JSON list of `{"name", "arguments"}` for the Crowbar bridge. After the
+last one, its answer is a JSON list of what each tool said. Codex lists no
+tools in the request of a Model that calls them through code mode. The answer
+says so when Codex and the wanted style differ.
+"""
+import http.server
+import json
+import sys
+
+CODE_MODE = sys.argv[1] == "code-mode"
+CALLS = json.loads(sys.argv[2])
+OUTPUTS = ("function_call_output", "custom_tool_call_output")
+
+
+def said(item):
+    output = item["output"]
+    text = output if isinstance(output, str) else output[-1]["text"]
+    if item["type"] == "custom_tool_call_output":
+        try:
+            return json.loads(text)["content"][0]["text"]
+        except (ValueError, LookupError, TypeError):
+            return text
+    return text
+
+
+def message(text):
+    return {"type": "message", "id": "answer", "role": "assistant",
+            "content": [{"type": "output_text", "text": text}]}
+
+
+def reply(request):
+    if CODE_MODE == bool(request.get("tools")):
+        return message("Codex did not offer its tools in the wanted style.")
+    outputs = [item for item in request["input"] if item.get("type") in OUTPUTS]
+    turn = len(outputs)
+    if turn == len(CALLS):
+        return message(json.dumps([said(item) for item in outputs]))
+    call = CALLS[turn]
+    arguments = json.dumps(call["arguments"])
+    if not CODE_MODE:
+        return {"type": "function_call", "id": f"item-{turn}", "call_id": f"call-{turn}",
+                "namespace": "mcp__crowbar", "name": call["name"], "arguments": arguments}
+    script = f"text(JSON.stringify(await tools.mcp__crowbar__{call['name']}({arguments})));"
+    return {"type": "custom_tool_call", "id": f"item-{turn}", "call_id": f"call-{turn}",
+            "name": "exec", "input": script}
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *_):
+        pass
+
+    def do_POST(self):
+        request = json.loads(self.rfile.read(int(self.headers["content-length"])))
+        usage = {"input_tokens": 1, "input_tokens_details": None, "output_tokens": 1,
+                 "output_tokens_details": None, "total_tokens": 2}
+        self.send_response(200)
+        self.send_header("content-type", "text/event-stream")
+        self.end_headers()
+        for event in (
+            {"type": "response.created", "response": {"id": "response"}},
+            {"type": "response.output_item.done", "item": reply(request)},
+            {"type": "response.completed", "response": {"id": "response", "usage": usage}},
+        ):
+            self.wfile.write(f"event: {event['type']}\ndata: {json.dumps(event)}\n\n".encode())
+
+
+server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+print(server.server_port, flush=True)
+server.serve_forever()

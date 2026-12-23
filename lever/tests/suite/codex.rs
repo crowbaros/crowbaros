@@ -5,6 +5,7 @@ mod groups;
 mod launch;
 mod opencode;
 mod promotion;
+mod real_client;
 mod research;
 mod side;
 

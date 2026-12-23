@@ -335,6 +335,23 @@ jobs:
           set -o pipefail
           cargo test --locked --all-features -p crowbar-lever 2>&1 | python3 -u .github/workflows/suite_times.py "Lever"
 
+      - name: Test Lever on real Codex
+        if: matrix.suite == 'Lever'
+        env:
+          CODEX_SHA: 385ad23ba6e5c83fecd3dba8e01f03b1aa3f86d183e0828a0e7af8699f0db850
+        run: |
+          set -o pipefail
+          recipe=libs/crowbar-actions/recipes/codex.toml
+          tag=$(sed -n 's/^tag = "\(.*\)"$/\1/p' "$recipe")
+          asset=$(sed -n 's/^x86_64 = "\(.*\)"$/\1/p' "$recipe")
+          codex="$RUNNER_TEMP/codex"
+          mkdir -p "$codex"
+          curl -fsSL --retry 3 "https://github.com/openai/codex/releases/download/$tag/$asset" -o "$codex.tar.gz"
+          echo "$CODEX_SHA  $codex.tar.gz" | sha256sum -c -
+          tar -xzf "$codex.tar.gz" -C "$codex"
+          export CROWBAR_CODEX="$codex/bin/codex"
+          cargo test --locked --all-features -p crowbar-lever --test suite -- --ignored --test-threads=1 real_codex 2>&1 | python3 -u .github/workflows/suite_times.py "Codex"
+
       - name: Prepare the Rust cache
         if: matrix.suite == 'Crates' && github.event_name != 'pull_request' && steps.selection.outputs.save == 'true'
         run: |

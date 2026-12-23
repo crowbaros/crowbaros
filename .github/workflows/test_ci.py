@@ -691,7 +691,8 @@ class Changes(unittest.TestCase):
         self.assertIn("contains(format(' {0} ', needs.changes.outputs.rust_packages), ' crowbar-lever ') "
                       """&& '["Crates", "Lever"]' || '["Crates"]'""", job)
         self.assertIn('fail-fast: false', job)
-        for step, leg in [('Lint', 'Crates'), ('Test', 'Crates'), ('Test Lever', 'Lever')]:
+        for step, leg in [('Lint', 'Crates'), ('Test', 'Crates'), ('Test Lever', 'Lever'),
+                          ('Test Lever on real Codex', 'Lever')]:
             self.assertIn(f"- name: {step}\n        if: matrix.suite == '{leg}'\n", job)
         self.assertIn('RUST_TEST_THREADS: "8"', job)
         cargo = 'cargo() { printf "%s\\n" "$*"; }\n'
@@ -703,6 +704,19 @@ class Changes(unittest.TestCase):
             return result.stdout.splitlines()
 
         self.assertEqual(ran('Test Lever', ''), ['test --locked --all-features -p crowbar-lever'])
+        recipe = tomllib.loads((REPO_ROOT / 'libs/crowbar-actions/recipes/codex.toml').read_text())
+        release = f"{recipe['origin']['tag']}/{recipe['assets']['x86_64']}"
+        with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, RUNNER_TEMP=temp, CODEX_SHA='pin'):
+            cargo += 'curl() { printf "%s\\n" "$4"; }\nsha256sum() { cat; }\ntar() { :; }\n'
+            self.assertEqual(ran('Test Lever on real Codex', ''), [
+                f'https://github.com/openai/codex/releases/download/{release}', f'pin  {temp}/codex.tar.gz',
+                'test --locked --all-features -p crowbar-lever --test suite -- --ignored --test-threads=1 real_codex'])
+        real = (REPO_ROOT / 'lever/tests/suite/codex/real_client.rs').read_text()
+        names = re.findall(r'#\[test\]\n#\[ignore[^\n]*\]\nfn (\w+)', real)
+        self.assertEqual(len(names), real.count('#[test]'))
+        self.assertTrue(names)
+        for name in names:
+            self.assertTrue(name.startswith('real_codex'), name)
         for affected, tested in [
             ('xtask', []),
             ('crowbar-fs xtask', ['crowbar-fs']),
