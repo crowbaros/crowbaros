@@ -159,6 +159,40 @@ fn encode_png(rgba: &image::RgbaImage, fast: bool) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
+/// The PNG in `data_base64` as a message holds it: as it is when a sent
+/// image may be so, and otherwise shrunk until it may.
+pub(crate) fn stage_png(data_base64: std::sync::Arc<str>, label: String) -> Result<StagedImage, String> {
+    let format = image::ImageFormat::Png;
+    let trimmed = data_base64.trim();
+    let data_base64 = if trimmed.len() == data_base64.len() {
+        data_base64
+    } else {
+        trimmed.into()
+    };
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(data_base64.as_bytes())
+        .map_err(|_| "Image could not be decoded.".to_string())?;
+    let size = image::ImageReader::with_format(Cursor::new(&bytes), format).into_dimensions();
+    match size {
+        Ok((width, height))
+            if (1..=MAX_ATTACHMENT_EDGE).contains(&width)
+                && (1..=MAX_ATTACHMENT_EDGE).contains(&height)
+                && bytes.len() <= MAX_ATTACHMENT_PNG_BYTES =>
+        {
+            Ok(StagedImage {
+                id: 0,
+                mime_type: "image/png".to_string(),
+                width,
+                height,
+                label: Some(label),
+                data_base64,
+                source_path: None,
+            })
+        }
+        _ => normalize_image_bytes(&bytes, format, label, None),
+    }
+}
+
 pub(crate) fn normalize_image_bytes(
     bytes: &[u8],
     format: image::ImageFormat,
@@ -687,6 +721,36 @@ mod tests {
         assert!(clip_capped.notice.unwrap().contains("Image limit"));
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_png_that_may_be_sent_is_staged_as_it_is_and_any_other_is_made_to_fit() {
+        let encode = |bytes: &[u8]| base64::engine::general_purpose::STANDARD.encode(bytes);
+        for (width, height) in [(1, 1), (64, 32), (MAX_ATTACHMENT_EDGE, 2), (2, MAX_ATTACHMENT_EDGE)] {
+            let data: std::sync::Arc<str> = encode(&sample_png_bytes(width, height)).into();
+            let staged = stage_png(data.clone(), "shot.png".into()).unwrap();
+            assert!(std::sync::Arc::ptr_eq(&staged.data_base64, &data), "{width} x {height}");
+            assert_eq!((staged.width, staged.height), (width, height));
+            assert_eq!(staged.label.as_deref(), Some("shot.png"));
+            assert_eq!((staged.mime_type.as_str(), staged.source_path), ("image/png", None));
+        }
+        let bare = encode(&sample_png_bytes(8, 8));
+        let padded = stage_png(format!(" {bare}\n").into(), "shot.png".into()).unwrap();
+        assert_eq!(*padded.data_base64, *bare);
+        let mut heavy = sample_png_bytes(8, 8);
+        heavy.resize(MAX_ATTACHMENT_PNG_BYTES + 1, 0);
+        for bytes in [sample_png_bytes(MAX_ATTACHMENT_EDGE + 1, 2), heavy] {
+            let staged = stage_png(encode(&bytes).into(), "shot.png".into()).unwrap();
+            let sent = base64::engine::general_purpose::STANDARD
+                .decode(staged.data_base64.as_bytes())
+                .unwrap();
+            assert!(sent.len() <= MAX_ATTACHMENT_PNG_BYTES);
+            assert!(staged.width.max(staged.height) <= MAX_ATTACHMENT_EDGE);
+            let size = image::load_from_memory(&sent).unwrap();
+            assert_eq!((size.width(), size.height()), (staged.width, staged.height));
+        }
+        assert!(stage_png("not base64".into(), "shot.png".into()).is_err());
+        assert!(stage_png(encode(b"not a picture").into(), "shot.png".into()).is_err());
     }
 
     #[test]

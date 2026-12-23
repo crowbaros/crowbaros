@@ -56,6 +56,8 @@ pub(crate) fn step_lightbox_index(index: usize, len: usize, delta: isize) -> usi
     index.saturating_add_signed(delta).min(len.saturating_sub(1))
 }
 
+pub(crate) const PICTURE_REMOVED: &str = "The larger picture is no longer kept.";
+
 /// How the larger picture stands. The thumbnail shows until it is there.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum LargerPicture {
@@ -73,6 +75,7 @@ pub(crate) struct LightboxFocus {
     pub(crate) viewer: FocusHandle,
     pub(crate) previous: FocusHandle,
     pub(crate) next: FocusHandle,
+    pub(crate) quote: FocusHandle,
     pub(crate) close: FocusHandle,
     pub(crate) retry: FocusHandle,
 }
@@ -85,6 +88,10 @@ pub(crate) struct LightboxState {
     /// The larger picture's PNG in base64, once it has come.
     pub(crate) data_base64: Option<Arc<str>>,
     pub(crate) image: Option<Arc<RenderImage>>,
+    /// The larger picture as a message holds it, or why none can.
+    pub(crate) sendable: Option<Result<StagedImage, SharedString>>,
+    /// Why the last press of Quote changed nothing.
+    pub(crate) notice: Option<SharedString>,
     pub(crate) decoding: Option<Task<()>>,
     /// The picture's own file can open in Viewer.
     pub(crate) original: bool,
@@ -103,6 +110,8 @@ impl LightboxState {
             larger: LargerPicture::Loading,
             data_base64: None,
             image: None,
+            sendable: None,
+            notice: None,
             decoding: None,
             original: false,
             launch: ImageLaunch::Ready,
@@ -111,6 +120,7 @@ impl LightboxState {
                 viewer: stop(),
                 previous: stop(),
                 next: stop(),
+                quote: stop(),
                 close: stop(),
                 retry: stop(),
             },
@@ -134,12 +144,33 @@ impl LightboxState {
         matches!(self.larger, LargerPicture::Failed(_)) && !matches!(self.item(), Some(LightboxSource::Staged(_)))
     }
 
-    /// The controls that can be pressed, in the order they are drawn.
+    /// Whether the picture in view has a Quote button. One that waits in the
+    /// message box is there already.
+    pub(crate) fn offers_quote(&self) -> bool {
+        matches!(
+            self.item(),
+            Some(LightboxSource::Attachment { .. } | LightboxSource::Viewed { .. })
+        )
+    }
+
+    /// Why the picture in view cannot be quoted now.
+    pub(crate) fn quote_refusal(&self) -> Option<SharedString> {
+        match (&self.larger, &self.sendable) {
+            (LargerPicture::Shown, Some(Ok(_))) => None,
+            (LargerPicture::Shown, Some(Err(reason))) | (LargerPicture::Failed(reason), _) => Some(reason.clone()),
+            (LargerPicture::Removed, _) => Some(PICTURE_REMOVED.into()),
+            (LargerPicture::Loading, _) | (LargerPicture::Shown, None) => Some("Wait for the picture to load.".into()),
+        }
+    }
+
+    /// The controls the keyboard reaches, in the order they are drawn. Quote
+    /// stays among them while it is off, so that its reason can be read.
     fn stops(&self) -> Vec<&FocusHandle> {
         [
             (self.original, &self.focus.viewer),
             (self.has_previous(), &self.focus.previous),
             (self.has_next(), &self.focus.next),
+            (self.offers_quote(), &self.focus.quote),
             (true, &self.focus.close),
             (self.can_retry(), &self.focus.retry),
         ]
@@ -168,6 +199,7 @@ impl LightboxState {
             &focus.viewer,
             &focus.previous,
             &focus.next,
+            &focus.quote,
             &focus.close,
             &focus.retry,
         ]

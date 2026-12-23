@@ -367,7 +367,7 @@ Give the main action the strongest fill. Use short text actions for secondary ch
 
 Show the pictures the Agent looked at as 96 × 68px tiles, 8px apart, in a wrapping row in line with the icon of the run above it. Fill a tile from the middle of the picture. Show a small icon or a long strip whole, never enlarged. Give a tile its size before the picture is decoded and keep it when the picture can't be read. Keep the focus ring clear of the picture.
 
-Open a picture full size over the drawer on a dimmed ground. Put its name, **Open in Viewer**, the arrows with a count such as `3 / 16` and Close in one row above it, and its size or what went wrong in one line below. Size the frame for the largest picture of the row, so the arrows and Close hold their place. Show the thumbnail while the larger picture loads. Keep Tab inside the view, and return the keyboard to the thumbnail that opened it.
+Open a picture full size over the drawer on a dimmed ground. Put its name, **Open in Viewer**, the arrows with a count such as `3 / 16`, **Quote** and Close in one row above it, and its size or what went wrong in one line below. Size the frame for the largest picture of the row, so the arrows and Close hold their place. Show the thumbnail while the larger picture loads. Keep Tab inside the view, and return the keyboard to the thumbnail that opened it. **Quote** closes the view and moves the keyboard to the message box instead. Leave it out for a picture already waiting there. While it is off, keep it in the keyboard order with its focus ring at full strength, dim its icon alone, and give the reason in its tooltip and, while it has the keyboard, in the line below.
 
 ### Screenshot controls
 
