@@ -211,6 +211,7 @@ pub(crate) struct Composer {
     pub(crate) trap_tab: bool,
     /// When true, Paste emits [`ComposerEvent::PasteRequested`] so the surface handles files, images, and text.
     is_thread_input: bool,
+    label: &'static str,
     pastes: paste::Pastes,
     comment_session: Rc<()>,
     comment_paste_failed: bool,
@@ -238,6 +239,7 @@ impl Composer {
             rail_open: false,
             trap_tab: false,
             is_thread_input: false,
+            label: "Quote comment",
             pastes: paste::Pastes::default(),
             comment_session: Rc::default(),
             comment_paste_failed: false,
@@ -258,6 +260,14 @@ impl Composer {
         let mut input = Self::new(placeholder, max_len, cx);
         input.focus_handle = input.focus_handle.tab_stop(true);
         input.is_thread_input = true;
+        input.label = "Message or custom answer";
+        input
+    }
+
+    pub(crate) fn for_note(placeholder: impl Into<String>, max_len: usize, cx: &mut Context<Self>) -> Self {
+        let mut input = Self::new(placeholder, max_len, cx);
+        input.focus_handle = input.focus_handle.tab_stop(true);
+        input.label = "Note";
         input
     }
 
@@ -578,6 +588,10 @@ impl Composer {
     }
 
     fn newline(&mut self, _: &Newline, _: &mut Window, cx: &mut Context<Self>) {
+        self.insert_newline(cx);
+    }
+
+    pub(crate) fn insert_newline(&mut self, cx: &mut Context<Self>) {
         if !self.state.is_composing()
             && !crate::agent::slash::is_drawer_command(self.state.text())
             && let Some(edit) = markdown_edit::shift_enter_edit(self.state.text(), self.state.selected_range())
@@ -1319,11 +1333,7 @@ impl Render for Composer {
         div()
             .id("writing-field")
             .role(Role::MultilineTextInput)
-            .aria_label(if self.is_thread_input {
-                "Message or custom answer"
-            } else {
-                "Quote comment"
-            })
+            .aria_label(self.label)
             .aria_value(self.state.text().to_owned())
             .min_h_0()
             .flex_grow(1.)

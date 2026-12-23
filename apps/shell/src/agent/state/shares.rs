@@ -259,6 +259,13 @@ impl AgentState {
         Some(thread)
     }
 
+    pub(crate) fn keep_note_edits(&mut self, request: &str, note: &crowbar_protocol::lever::NoteDraft) {
+        let mut requests = self.turns.iter_mut().flat_map(|turn| &mut turn.requests);
+        if let Some(req) = requests.find(|req| req.id == request && req.note.is_some()) {
+            req.note = Some(Box::new(note.clone()));
+        }
+    }
+
     pub(crate) fn begin_thread_answer(&mut self, request: &str, answer: &str) -> Option<String> {
         if !self.connected {
             return None;
@@ -274,7 +281,7 @@ impl AgentState {
         } else {
             request_view(&turn.state, req) == RequestView::Waiting
         };
-        if !req.chooses_thread() || !open || req.sending.is_some() {
+        if !(req.chooses_thread() || req.suggests_note()) || !open || req.sending.is_some() {
             return None;
         }
         req.sending = Some(answer.to_owned());

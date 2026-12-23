@@ -1207,6 +1207,7 @@ impl AgentState {
             | AgentEvent::Dirs(_)
             | AgentEvent::Projects(..)
             | AgentEvent::ProjectSaved(_)
+            | AgentEvent::Notes(_)
             | AgentEvent::ProjectArchivePreview(_)
             | AgentEvent::ProjectArchived { .. }
             | AgentEvent::ProjectUpdated { .. }
@@ -1752,7 +1753,7 @@ impl AgentState {
                         if let Some(req) = turn
                             .requests
                             .iter_mut()
-                            .find(|r| r.id == req_id && (r.private() || r.chooses_thread()))
+                            .find(|r| r.id == req_id && (r.private() || r.chooses_thread() || r.suggests_note()))
                         {
                             req.sending = None;
                             if code == ErrorCode::NoRequest {
@@ -1760,6 +1761,7 @@ impl AgentState {
                                     req.state = RequestState::Withdrawn;
                                     req.secret = None;
                                     req.choice = None;
+                                    req.note = None;
                                 }
                                 if let Some(choice) = &mut req.choice {
                                     choice.readable = false;

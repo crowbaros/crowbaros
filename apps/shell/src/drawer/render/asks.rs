@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+mod note;
 mod secret;
 mod thread_choice;
 
@@ -43,12 +44,11 @@ pub(super) fn needs_room(ask: &agent::PendingAskSnapshot, available: Pixels, p: 
             ask.kind,
             agent::PendingAskKind::Request { .. } | agent::PendingAskKind::Share { .. }
         )
-        && available < p.grow(if ask.thread_request().is_some() { 408. } else { 300. })
+        && available < p.grow(if ask.needs_height() { 408. } else { 300. })
 }
 
 pub(super) fn is_tight(ask: &agent::PendingAskSnapshot, available: Pixels, p: Palette) -> bool {
-    let list = ask.thread_request().is_some();
-    available < p.grow(if list { 600. } else { 448. })
+    available < p.grow(if ask.needs_height() { 600. } else { 448. })
 }
 
 fn brief_choice<'a>(key: &str, label: &'a str) -> &'a str {
@@ -343,7 +343,7 @@ impl AgentSurface {
         p: Palette,
     ) -> Div {
         let view = agent::request_view(turn_state, req);
-        if req.private() {
+        if req.private() || req.suggests_note() {
             return div().w_full().child(secret::receipt(req, &view, p));
         }
         let (status, status_color) = match &view {
@@ -1229,15 +1229,19 @@ impl AgentSurface {
                 }
                 let waiting = sending.is_none();
                 let interactive = self.reachable && waiting;
-                if request.chooses_thread() {
+                if request.chooses_thread() || request.suggests_note() {
                     let ink = if interactive { p.warning() } else { p.muted };
                     let header = DockedAskHeader {
                         toggle_id: format!("pending-ask-toggle:{}", request.id),
                         lead: icon("clock", ink, 15.).into_any_element(),
-                        label: "Read a thread?".into(),
+                        label: if request.suggests_note() {
+                            request.title.clone()
+                        } else {
+                            "Read a thread?".into()
+                        },
                         topic: None,
                         collapsed: ask.collapsed,
-                        collapsed_summary: (!small).then(|| request.title.clone()),
+                        collapsed_summary: (!small && !request.suggests_note()).then(|| request.title.clone()),
                         badges,
                         dismiss: None,
                     };
@@ -1246,6 +1250,9 @@ impl AgentSurface {
                         .when(tight, |d| d.py(px(3.)))
                         .when(chrome::tiny_display(window, p), gpui::Styled::py_0);
                     let panel = decision(interactive).child(header);
+                    if request.suggests_note() {
+                        return note::panel(self, panel, available, scroll, p, window, cx);
+                    }
                     return self.thread_choice_panel(panel, available, scroll, p, window, cx);
                 }
                 let glyph = if request.kind == "command" { "terminal" } else { "clock" };

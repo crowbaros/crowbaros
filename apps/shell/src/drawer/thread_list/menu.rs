@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 use super::*;
+use crate::agent::controller::NoteAction;
 use crate::agent::{AgentEffect, types::AgentCommand};
 use crowbar_protocol::{launcher::web_url_host, lever::HistoryQuery};
 
@@ -97,6 +98,7 @@ impl AgentSurface {
             MenuItem::RecentUse => ThreadAction::RecentProjects,
             MenuItem::ArchiveProject => ThreadAction::PreviewProjectArchive(id),
             MenuItem::ConfirmRemoval => ThreadAction::RemoveProject(id),
+            MenuItem::ProjectNotes => ThreadAction::Note(NoteAction::Open(id)),
             _ => return,
         };
         self.action(action, w, cx);
@@ -348,7 +350,7 @@ impl AgentSurface {
             RowKind::Thread => {
                 let thread = state.threads().iter().find(|thread| thread.thread == menu.id)?;
                 Some((
-                    menu.groups(thread, state, connected && !agent.forking()),
+                    menu.groups(thread, agent, connected && !agent.forking()),
                     rows::copy_menu(thread, connected),
                 ))
             }
@@ -395,6 +397,7 @@ impl AgentSurface {
             | MenuItem::ArchiveProject
             | MenuItem::FocusProject
             | MenuItem::ProjectSettings
+            | MenuItem::ProjectNotes
             | MenuItem::PinProject
             | MenuItem::RenameProject
             | MenuItem::SetIcon(_)
@@ -447,6 +450,10 @@ impl AgentSurface {
                 self.focus_composer(window, cx);
                 cx.notify();
                 return;
+            }
+            MenuItem::KeepNote => {
+                let Some(point) = menu.message else { return };
+                ThreadAction::Note(NoteAction::KeepMessage { thread, point })
             }
             MenuItem::OpenLink | MenuItem::CopyLink => {
                 let RowKind::Link { url, .. } = menu.kind else { return };

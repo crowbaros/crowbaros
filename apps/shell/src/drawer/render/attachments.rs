@@ -21,7 +21,7 @@ pub(super) fn has_material(controller: &AgentRenderSnapshot) -> bool {
 
 fn lists_threads(controller: &AgentRenderSnapshot) -> bool {
     let ask = controller.pending_ask.as_ref();
-    ask.is_some_and(|ask| ask.thread_request().is_some())
+    ask.is_some_and(|ask| ask.needs_height())
 }
 
 fn compact_limit(controller: &AgentRenderSnapshot, height: f32, p: Palette) -> f32 {

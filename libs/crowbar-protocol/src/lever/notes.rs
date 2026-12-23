@@ -5,6 +5,7 @@
 use super::serde_helpers::is_false;
 use super::{ForkPoint, LinkTarget, RequestState, RequestWire, UpdateProject};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 /// The most notes one project keeps.
 pub const MAX_PROJECT_NOTES: usize = 500;
@@ -106,6 +107,32 @@ pub struct NoteDraft {
 }
 
 impl NoteDraft {
+    /// The response fields that carry this draft in an answer.
+    pub fn fields(&self) -> BTreeMap<String, String> {
+        let mut fields = BTreeMap::from([
+            (NOTE_KIND.to_owned(), self.kind.as_str().to_owned()),
+            (NOTE_TEXT.to_owned(), self.text.clone()),
+        ]);
+        if let Some(source) = &self.source {
+            fields.insert(NOTE_SOURCE.to_owned(), source.clone());
+        }
+        fields
+    }
+
+    /// The draft that response `fields` carry, or `None` when they carry
+    /// something else.
+    pub fn from_fields(fields: &BTreeMap<String, String>) -> Option<Self> {
+        let known = |name: &String| [NOTE_KIND, NOTE_TEXT, NOTE_SOURCE].contains(&name.as_str());
+        if !fields.keys().all(known) {
+            return None;
+        }
+        Some(Self {
+            kind: NoteKind::parse(fields.get(NOTE_KIND)?)?,
+            text: fields.get(NOTE_TEXT)?.clone(),
+            source: fields.get(NOTE_SOURCE).cloned(),
+        })
+    }
+
     /// The draft as it is saved, or what to change first.
     pub fn checked(self) -> Result<Self, &'static str> {
         let text = self.text.replace("\r\n", "\n").trim().to_owned();
@@ -209,11 +236,16 @@ pub struct RestoreNote {
     pub note: ProjectNote,
 }
 
-/// The notes that match, and how many the project keeps in all.
+/// The notes that match the `search` and `kind` asked for, and how many the
+/// project keeps in all.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FoundNotes {
     pub project: String,
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub search: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<NoteKind>,
     pub notes: Vec<ProjectNote>,
     pub total: usize,
 }
@@ -305,6 +337,7 @@ mod tests {
         #[test]
         fn a_checked_draft_is_checked_again_unchanged(text in "\\PC{0,40}|[a-z\r\n\t ]{0,40}", source in "[a-z./:]{0,12}") {
             if let Ok(kept) = draft(&text, Some(&source)).checked() {
+                prop_assert_eq!(NoteDraft::from_fields(&kept.fields()), Some(kept.clone()));
                 prop_assert_eq!(kept.clone().checked(), Ok(kept));
             }
         }

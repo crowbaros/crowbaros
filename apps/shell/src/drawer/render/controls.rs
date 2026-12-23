@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 use super::*;
-use crate::agent::controller::DraftRecovery;
+use crate::agent::controller::{DraftRecovery, NoteAction};
+use crowbar_protocol::lever::NoteKind;
 
 const LOG_LINE: f32 = 17.;
 const LOG_INSET: f32 = 6.;
@@ -171,6 +172,7 @@ pub(super) fn control_id(action: &ThreadAction) -> String {
         ThreadAction::ArchivedThread(id) => format!("archived-thread:{id}"),
         ThreadAction::FinishThread { thread, .. } => format!("finish-thread:{thread}"),
         ThreadAction::RestoreThread(id) => format!("restore-thread:{id}"),
+        ThreadAction::Note(action) => note_control(action),
         ThreadAction::UndoOrganization => "undo-organization".into(),
         ThreadAction::DismissUndo => "dismiss-undo".into(),
         ThreadAction::UpdateProject(change) => format!("update-project:{}", change.project),
@@ -349,6 +351,24 @@ pub(super) fn control_id(action: &ThreadAction) -> String {
         }
         ThreadAction::OpenDraft(id) => id.clone(),
         ThreadAction::DiscardDraft(id) => format!("discard-{id}"),
+    }
+}
+
+fn note_control(action: &NoteAction) -> String {
+    match action {
+        NoteAction::Open(project) => format!("project-notes:{project}"),
+        NoteAction::KeepText { .. } | NoteAction::KeepMessage { .. } => "keep-as-note".into(),
+        NoteAction::Write => "note-new".into(),
+        NoteAction::Edit(id) => format!("note-edit:{id}"),
+        NoteAction::Forget(id) => format!("note-forget:{id}"),
+        NoteAction::Select(id) => format!("note:{id}"),
+        NoteAction::Save => "note-save".into(),
+        NoteAction::Cancel => "note-cancel".into(),
+        NoteAction::Undo => "note-undo".into(),
+        NoteAction::Filter(kind) => format!("note-filter:{}", kind.map_or("all", NoteKind::as_str)),
+        NoteAction::Typed(_) | NoteAction::Search(_) | NoteAction::Step { .. } | NoteAction::MissingFile(_) => {
+            "notes".into()
+        }
     }
 }
 

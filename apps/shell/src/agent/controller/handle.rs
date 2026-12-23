@@ -574,6 +574,7 @@ impl AgentController {
                     self.project.open(super::ProjectPanel::Add, &mut effects);
                 }
                 self.project.received_projects = true;
+                self.project.refresh_notes(&mut effects);
                 let visiting = match &mut self.in_hand.before_visit {
                     Some(Visit::Search { unsaved_input, .. }) => unsaved_input.as_deref_mut(),
                     _ => None,
@@ -600,6 +601,16 @@ impl AgentController {
                     self.project.error = Some(message);
                 }
                 effects.extend([AgentEffect::SyncAgentView, AgentEffect::NotifyDrawer]);
+                return effects;
+            }
+            AgentEvent::Notes(event) => {
+                self.project.notes_event(event, &mut effects);
+                return effects;
+            }
+            AgentEvent::Error {
+                request: None, message, ..
+            } if self.project.changing_note() => {
+                self.project.note_refused(message, &mut effects);
                 return effects;
             }
             AgentEvent::ProjectSaved(project) => {
@@ -1151,6 +1162,7 @@ impl AgentController {
                     | AgentIntent::AnswerSecret { .. }
                     | AgentIntent::OpenSecretUrl(_)
                     | AgentIntent::AnswerThread { .. }
+                    | AgentIntent::AnswerNote { .. }
                     | AgentIntent::AnswerRequest { .. }
                     | AgentIntent::AnswerShare { .. }
                     | AgentIntent::QuestionAdvance { .. }
@@ -1522,6 +1534,7 @@ impl AgentController {
                 self.answer_thread(request, chosen, &mut effects);
             }
             AgentIntent::TakeBackThread(request) => self.take_back_thread(request, &mut effects),
+            AgentIntent::AnswerNote { request, note } => self.answer_note(request, note, &mut effects),
             AgentIntent::AnswerRequest { request, answer } => {
                 self.answer_request(request, answer, &mut effects);
                 self.sync_pending_question(&mut effects);

@@ -1,0 +1,533 @@
+// SPDX-License-Identifier: MIT
+use super::projects::{control_bounds, deliver, has};
+use super::{click_drawer_control, review_drawer};
+use crate::agent::transport::CommandSender;
+use crate::agent::types::{AgentCommand, NotesCommand};
+use crate::drawer::selection::{SelectionPoint, ThreadSelection};
+use crate::drawer::{AgentSurface, ThreadAction};
+use crowbar_protocol::lever::{FindNotes, ForkMessage, ForkPoint, KeepNote, NoteDraft, NoteKind, ProjectNote};
+use gpui::{Entity, Focusable, Role, TestAppContext, VisualTestContext, Window, point, px, size};
+use serde_json::{Value, json};
+use std::sync::mpsc::Receiver;
+
+const REPLY: &str = "Use SQLite for the drafts.";
+
+struct Drawer<'a> {
+    view: Entity<AgentSurface>,
+    win: &'a mut VisualTestContext,
+    commands: Receiver<AgentCommand>,
+    kept: Vec<ProjectNote>,
+    sent: Vec<NotesCommand>,
+}
+
+fn kept(id: &str, kind: NoteKind, text: &str, created: i64) -> ProjectNote {
+    ProjectNote {
+        id: id.into(),
+        kind,
+        text: text.into(),
+        source: None,
+        source_unavailable: false,
+        from_agent: false,
+        created,
+        updated: created,
+        revision: 1,
+    }
+}
+
+fn three() -> Vec<ProjectNote> {
+    vec![
+        kept("n-3", NoteKind::Decision, "Print on A4.", 30),
+        kept("n-2", NoteKind::Question, "Which paper?", 20),
+        kept("n-1", NoteKind::Fact, "The printer is slow.", 10),
+    ]
+}
+
+impl<'a> Drawer<'a> {
+    fn open(cx: &'a mut TestAppContext, kept: Vec<ProjectNote>, (width, height): (f32, f32), request: Value) -> Self {
+        cx.update(crowbar_ui::bind_text_input_keys);
+        cx.update(crate::composer::bind);
+        cx.update(crate::ui::bind_keys);
+        let model = review_drawer(cx);
+        let (tx, commands) = CommandSender::capture_commands();
+        model.update(cx, |m, _| m.agent_tx = Some(tx));
+        let (view, win) =
+            cx.add_window_view(|_, cx| AgentSurface::new(model, "Virtual-1".into(), 0., width, false, cx));
+        win.simulate_resize(size(px(width), px(height)));
+        win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+        deliver(
+            &view,
+            win,
+            json!({"event":"projects","projects":[{"id":"book","name":"Book","primary":"/work/Book"}]}),
+        );
+        deliver(
+            &view,
+            win,
+            json!({"event":"threads","threads":[{"thread":"t-1","title":"Choose a format","project":"book","turns":1}]}),
+        );
+        win.update(|w, cx| view.update(cx, |v, cx| v.action(ThreadAction::Open("t-1".into()), w, cx)));
+        let working = !request.is_null();
+        let requests = if working { json!([request]) } else { json!([]) };
+        deliver(
+            &view,
+            win,
+            json!({"reply":"resumed","thread":"t-1","working":working,"project":"book","turns":[
+                {"turn":1,"state":if working { "working" } else { "done" },"message":"Which format?",
+                 "answer":if working { "" } else { REPLY },"requests":requests}]}),
+        );
+        let mut drawer = Self {
+            view,
+            win,
+            commands,
+            kept,
+            sent: Vec::new(),
+        };
+        drawer.frame();
+        drawer
+    }
+
+    fn frame(&mut self) {
+        self.win.run_until_parked();
+        self.win.update(Window::simulate_next_frame);
+        self.win.run_until_parked();
+    }
+
+    fn act(&mut self, action: crate::agent::controller::NoteAction) {
+        let view = self.view.clone();
+        self.win.update(|w, cx| {
+            view.update(cx, |v, cx| v.action(ThreadAction::Note(action), w, cx));
+        });
+        self.settle();
+    }
+
+    fn notes(&mut self) {
+        self.act(crate::agent::controller::NoteAction::Open("book".into()));
+    }
+
+    fn found(&self, query: &FindNotes) -> Value {
+        let notes: Vec<_> = self
+            .kept
+            .iter()
+            .filter(|note| query.kind.is_none_or(|kind| kind == note.kind))
+            .filter(|note| {
+                query
+                    .search
+                    .as_ref()
+                    .is_none_or(|words| note.text.contains(words.as_str()))
+            })
+            .collect();
+        json!({"reply":"project-notes","project":"book","name":"Book","search":query.search,"kind":query.kind,
+            "notes":notes,"total":self.kept.len()})
+    }
+
+    fn keep(&mut self, request: &KeepNote) -> Value {
+        let Some(id) = &request.note else {
+            let mut note = kept(
+                &format!("n-new-{}", self.kept.len()),
+                request.draft.kind,
+                &request.draft.text,
+                40,
+            );
+            note.source.clone_from(&request.draft.source);
+            self.kept.insert(0, note.clone());
+            return json!({"reply":"note-kept","project":"book","note":note});
+        };
+        let note = self.kept.iter_mut().find(|note| note.id == *id);
+        match note {
+            Some(note) if Some(note.revision) == request.expected_revision => {
+                note.kind = request.draft.kind;
+                note.text.clone_from(&request.draft.text);
+                note.source.clone_from(&request.draft.source);
+                note.revision += 1;
+                json!({"reply":"note-kept","project":"book","note":note})
+            }
+            now => json!({"reply":"note-changed","project":"book","note":now}),
+        }
+    }
+
+    fn settle(&mut self) {
+        self.frame();
+        while let Ok(command) = self.commands.try_recv() {
+            let AgentCommand::Notes(command) = command else {
+                continue;
+            };
+            let changed = !matches!(command, NotesCommand::Find(_));
+            let reply = match &command {
+                NotesCommand::Find(query) => self.found(query),
+                NotesCommand::Keep(request) => self.keep(request),
+                NotesCommand::Forget(request) => {
+                    self.kept.retain(|note| note.id != request.note);
+                    json!({"reply":"ok"})
+                }
+                NotesCommand::Restore(request) => {
+                    self.kept.push(request.note.clone());
+                    self.kept.sort_by_key(|note| std::cmp::Reverse(note.created));
+                    json!({"reply":"note-kept","project":"book","note":request.note})
+                }
+            };
+            self.sent.push(command);
+            if reply["reply"] != "ok" {
+                deliver(&self.view, self.win, reply);
+            }
+            if changed {
+                deliver(&self.view, self.win, json!({"event":"notes-changed","project":"book"}));
+            }
+            self.frame();
+        }
+    }
+
+    fn keys(&mut self, keys: &str) {
+        self.win.simulate_keystrokes(keys);
+        self.settle();
+    }
+
+    fn types(&mut self, text: &str) {
+        self.win.simulate_input(text);
+        self.settle();
+    }
+
+    fn click(&mut self, control: &str) {
+        click_drawer_control(&self.view, self.win, control);
+        self.settle();
+    }
+
+    fn rows(&mut self) -> Vec<String> {
+        let tree = crowbar_ui::capture_window_tree(self.win).unwrap();
+        let rows = tree.nodes.iter().filter(|(_, node)| node.role() == Role::ListItem);
+        rows.map(|(_, node)| node.label().unwrap().split_once('\n').unwrap().1.to_owned())
+            .collect()
+    }
+
+    fn focused(&mut self) -> String {
+        self.frame();
+        let tree = crowbar_ui::capture_window_tree(self.win).unwrap();
+        let (_, node) = tree.nodes.iter().find(|(id, _)| *id == tree.focus).unwrap();
+        node.label().unwrap_or_default().to_owned()
+    }
+
+    fn sees(&mut self, role: Role, name: &str) -> bool {
+        has(self.win, role, name)
+    }
+
+    fn last_kept(&self) -> &NoteDraft {
+        let mut kept = self.sent.iter().rev().filter_map(|command| match command {
+            NotesCommand::Keep(request) => Some(&request.draft),
+            _ => None,
+        });
+        kept.next().unwrap()
+    }
+
+    fn sending(&self) -> Option<String> {
+        self.view.read_with(&*self.win, |v, cx| {
+            v.model.read(cx).agent.state().turns()[0].requests[0].sending.clone()
+        })
+    }
+
+    fn panel_open(&self) -> bool {
+        self.view
+            .read_with(&*self.win, |v, cx| v.model.read(cx).agent.project_form_open())
+    }
+}
+
+const WIDE: (f32, f32) = (420., 960.);
+
+#[gpui::test]
+fn the_keyboard_finds_edits_forgets_and_restores_a_note(cx: &mut TestAppContext) {
+    let mut drawer = Drawer::open(cx, three(), WIDE, Value::Null);
+    drawer.notes();
+    assert_eq!(drawer.rows(), ["Print on A4.", "Which paper?", "The printer is slow."]);
+    assert_eq!(drawer.focused(), "Search notes");
+    drawer.types("paper");
+    assert_eq!(drawer.rows(), ["Which paper?"]);
+    drawer.keys("enter");
+    assert_eq!(drawer.focused(), "Note");
+    assert!(drawer.sees(Role::Dialog, "Edit note"));
+    drawer.keys("ctrl-a");
+    drawer.types("Which paper is thick?");
+    drawer.keys("enter enter");
+    drawer.types("Ask the shop.");
+    assert!(
+        drawer
+            .sent
+            .iter()
+            .all(|command| matches!(command, NotesCommand::Find(_)))
+    );
+    drawer.keys("ctrl-enter");
+    assert_eq!(drawer.last_kept().text, "Which paper is thick?\n\nAsk the shop.");
+    assert_eq!(drawer.rows(), ["Which paper is thick?\n\nAsk the shop."]);
+    assert_eq!(drawer.focused(), "Search notes");
+
+    drawer.keys("ctrl-a backspace");
+    drawer.keys("down down");
+    for label in ["All", "Decisions", "Facts", "Questions", "References", "Edit", "Forget"] {
+        drawer.keys("tab");
+        assert_eq!(drawer.focused(), label);
+    }
+    drawer.keys("enter");
+    assert_eq!(drawer.rows().len(), 2);
+    assert!(drawer.kept.iter().all(|note| note.id != "n-1"));
+    assert_eq!(drawer.focused(), "Search notes");
+    assert!(drawer.sees(Role::Status, "Note forgotten."));
+    drawer.keys("ctrl-z");
+    assert_eq!(drawer.rows()[2], "The printer is slow.");
+    assert_eq!(drawer.kept, {
+        let mut all = three();
+        all[1].text = "Which paper is thick?\n\nAsk the shop.".into();
+        all[1].revision = 2;
+        all
+    });
+    drawer.click("note-filter:decision");
+    assert_eq!(drawer.rows(), ["Print on A4."]);
+    drawer.keys("escape");
+    assert!(!drawer.panel_open());
+}
+
+#[gpui::test]
+fn a_first_note_is_written_with_its_kind_and_source_and_a_wrong_source_waits(cx: &mut TestAppContext) {
+    let mut drawer = Drawer::open(cx, Vec::new(), (360., 480.), Value::Null);
+    drawer.notes();
+    assert!(drawer.rows().is_empty());
+    assert!(control_bounds(&drawer.view, drawer.win, "notes-search").is_none());
+    drawer.click("note-new");
+    assert_eq!(drawer.focused(), "Note");
+    drawer.keys("ctrl-enter");
+    assert!(
+        drawer
+            .sent
+            .iter()
+            .all(|command| matches!(command, NotesCommand::Find(_)))
+    );
+    drawer.types("House style");
+    drawer.keys("shift-tab enter");
+    drawer.keys("tab tab");
+    assert_eq!(drawer.focused(), "Source");
+    drawer.types("../style.md");
+    drawer.keys("ctrl-enter");
+    assert!(drawer.kept.is_empty());
+    drawer.keys("ctrl-a");
+    drawer.types("https://example.org/style");
+    assert!(drawer.sees(Role::Status, "Web address"));
+    drawer.keys("enter");
+    assert_eq!(drawer.kept[0].kind, NoteKind::Reference);
+    assert_eq!(drawer.kept[0].source.as_deref(), Some("https://example.org/style"));
+    assert_eq!(drawer.rows(), ["House style"]);
+}
+
+#[gpui::test]
+fn what_the_person_typed_survives_escape_a_press_outside_and_a_change_elsewhere(cx: &mut TestAppContext) {
+    let mut drawer = Drawer::open(cx, three(), WIDE, Value::Null);
+    drawer.notes();
+    drawer.keys("enter ctrl-a");
+    drawer.types("Print on A5.");
+    drawer.keys("escape");
+    assert!(drawer.sees(Role::Status, "Changes discarded."));
+    assert_eq!(drawer.rows()[0], "Print on A4.");
+    drawer.click("note-undo");
+    assert_eq!(drawer.focused(), "Note");
+    drawer
+        .win
+        .simulate_click(point(px(6.), px(950.)), gpui::Modifiers::default());
+    drawer.settle();
+    assert!(drawer.panel_open());
+
+    drawer.kept[0].text = "Print on letter.".into();
+    drawer.kept[0].revision = 2;
+    drawer.keys("ctrl-enter");
+    assert_eq!(drawer.kept[0].text, "Print on letter.");
+    assert!(drawer.sees(Role::Button, "Replace it"));
+    let warning = "This note changed somewhere else. Yours is not saved yet. It now says:\nPrint on letter.";
+    assert!(drawer.sees(Role::Alert, warning));
+
+    let view = drawer.view.clone();
+    drawer.win.update(|w, cx| {
+        view.update(cx, |v, cx| v.action(ThreadAction::CancelMakeProject, w, cx));
+    });
+    assert!(!drawer.panel_open());
+    drawer.notes();
+    assert_eq!(drawer.focused(), "Note");
+    drawer.click("note-save");
+    assert_eq!(
+        (drawer.kept[0].text.as_str(), drawer.kept[0].revision),
+        ("Print on A5.", 3)
+    );
+
+    drawer.keys("enter ctrl-a");
+    drawer.types("Print on A6.");
+    drawer.kept.remove(0);
+    drawer.keys("ctrl-enter");
+    drawer.click("note-save");
+    assert_eq!(
+        (drawer.kept[0].id.as_str(), drawer.kept[0].text.as_str()),
+        ("n-new-2", "Print on A6.")
+    );
+}
+
+fn open_reply_menu(drawer: &mut Drawer<'_>) {
+    let view = drawer.view.clone();
+    drawer.win.update(|w, cx| {
+        view.update(cx, |v, cx| {
+            let reply = ForkPoint {
+                turn: 1,
+                message: ForkMessage::Reply,
+            };
+            v.open_message_menu("t-1".into(), reply, point(px(40.), px(200.)), w, cx);
+        });
+    });
+    drawer.frame();
+}
+
+fn select_reply(drawer: &mut Drawer<'_>) {
+    let segment = drawer.view.read_with(&*drawer.win, |v, _| {
+        v.quotes.last_frame.borrow().scope_segments("md-1")[0].clone()
+    });
+    let at = SelectionPoint {
+        segment: segment.segment_ix,
+        offset: 0,
+    };
+    let view = drawer.view.clone();
+    drawer.win.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            v.quotes.selection = Some(ThreadSelection {
+                scope: "md-1".into(),
+                anchor: at,
+                head: SelectionPoint { offset: 10, ..at },
+                granularity: Default::default(),
+                anchor_word: 0..0,
+                anchor_snippet: None,
+                tail_snippet: None,
+            });
+            cx.notify();
+        });
+    });
+    drawer.frame();
+}
+
+#[gpui::test]
+fn a_reply_and_a_selection_fill_in_the_note_and_its_source(cx: &mut TestAppContext) {
+    let mut drawer = Drawer::open(cx, Vec::new(), WIDE, Value::Null);
+    let source = Some("crowbar-thread://t-1#turn-1-reply");
+    open_reply_menu(&mut drawer);
+    drawer.keys("down down enter");
+    assert_eq!(drawer.focused(), "Note");
+    drawer.keys("escape");
+    assert!(!drawer.panel_open());
+
+    select_reply(&mut drawer);
+    drawer.click("keep-as-note");
+    assert_eq!(drawer.focused(), "Note");
+    drawer.keys("ctrl-enter");
+    assert_eq!(drawer.last_kept().text, &REPLY[..10]);
+    assert_eq!(drawer.last_kept().source.as_deref(), source);
+    drawer.keys("escape");
+    open_reply_menu(&mut drawer);
+    drawer.keys("down down enter");
+    drawer.keys("ctrl-enter");
+    assert_eq!(
+        (drawer.last_kept().text.as_str(), drawer.last_kept().source.as_deref()),
+        (REPLY, source)
+    );
+    drawer.click("note-source:n-new-1");
+    assert!(!drawer.panel_open());
+
+    let open = json!({"event":"threads","threads":[{"thread":"t-1","title":"Choose a format","turns":1}]});
+    deliver(&drawer.view, drawer.win, open);
+    select_reply(&mut drawer);
+    assert!(control_bounds(&drawer.view, drawer.win, "selection-copy").is_some());
+    assert!(control_bounds(&drawer.view, drawer.win, "keep-as-note").is_none());
+    open_reply_menu(&mut drawer);
+    drawer.keys("down down enter");
+    assert!(!drawer.panel_open());
+}
+
+fn suggestion(text: &str) -> Value {
+    json!({"request":"ask","kind":"keep_note","title":"Keep this note?","state":"waiting",
+        "note":{"kind":"fact","text":text,"source":"crowbar-thread://t-1#turn-1"}})
+}
+
+fn answer(drawer: &Drawer<'_>) -> AgentCommand {
+    let answers = |command: &AgentCommand| {
+        matches!(
+            command,
+            AgentCommand::Answer { .. } | AgentCommand::AnswerQuestion { .. }
+        )
+    };
+    drawer.commands.try_iter().find(answers).unwrap()
+}
+
+#[gpui::test]
+fn the_agents_note_is_changed_in_its_card_and_kept_once(cx: &mut TestAppContext) {
+    let mut drawer = Drawer::open(cx, Vec::new(), WIDE, suggestion("The printer needs A4."));
+    drawer
+        .win
+        .update(|w, cx| assert!(drawer.view.read(cx).input.focus_handle(cx).is_focused(w)));
+    drawer.win.simulate_keystrokes("alt-1 enter");
+    assert_eq!(drawer.sending(), None);
+    drawer.win.simulate_input("Keep this draft");
+    click_drawer_control(&drawer.view, drawer.win, "note-ask-kind:decision");
+    click_drawer_control(&drawer.view, drawer.win, "note-ask-text");
+    assert_eq!(drawer.focused(), "Note");
+    drawer.win.simulate_keystrokes("ctrl-a backspace");
+    drawer.frame();
+    assert!(!drawer.sees(Role::Status, "Waiting for Lever to confirm your answer."));
+    drawer.win.simulate_keystrokes("ctrl-enter");
+    assert_eq!(drawer.sending(), None);
+    drawer.win.simulate_input("Print on A4");
+    drawer.win.simulate_keystrokes("enter");
+    drawer.win.simulate_input("always.");
+    assert_eq!(drawer.sending(), None);
+    drawer.commands.try_iter().for_each(drop);
+    drawer.win.simulate_keystrokes("ctrl-enter ctrl-enter");
+    assert_eq!(drawer.sending().as_deref(), Some("once"));
+    let kept = NoteDraft {
+        kind: NoteKind::Decision,
+        text: "Print on A4\nalways.".into(),
+        source: Some("crowbar-thread://t-1#turn-1".into()),
+    };
+    let sent = AgentCommand::AnswerQuestion {
+        thread: "t-1".into(),
+        request: "ask".into(),
+        responses: kept.fields(),
+    };
+    assert_eq!(answer(&drawer), sent);
+    let refused = json!({"reply":"error","code":"invalid-answer","message":"Choose another source.","request":"ask"});
+    deliver(&drawer.view, drawer.win, refused);
+    drawer.frame();
+    assert_eq!(drawer.sending(), None);
+    click_drawer_control(&drawer.view, drawer.win, "note-keep:ask");
+    assert_eq!(answer(&drawer), sent);
+    let mut ended = suggestion("");
+    ended["note"].take();
+    ended["state"] = json!("answered");
+    ended["answer"] = json!("once");
+    ended["event"] = json!("request");
+    ended["thread"] = json!("t-1");
+    ended["turn"] = json!(1);
+    deliver(&drawer.view, drawer.win, ended);
+    drawer.frame();
+    assert!(drawer.sees(Role::Group, "Keep this note? · Kept"));
+    let draft = drawer.view.read_with(&*drawer.win, |v, cx| v.input.read(cx).text());
+    assert_eq!(draft, "Keep this draft");
+}
+
+#[gpui::test]
+fn a_long_suggestion_leaves_its_buttons_and_every_field_in_reach_on_a_small_display(cx: &mut TestAppContext) {
+    let long = "The printer needs A4 and a dry room. ".repeat(100);
+    for at in [(360., 400.), (320., 320.), (420., 960.)] {
+        let drawer = Drawer::open(cx, Vec::new(), at, suggestion(&long));
+        for control in ["note-keep:ask", "note-refuse:ask"] {
+            let button = control_bounds(&drawer.view, drawer.win, control).unwrap();
+            assert!(
+                button.top() >= px(0.) && button.bottom() <= px(at.1) && button.right() <= px(at.0),
+                "{control} {button:?} at {at:?}"
+            );
+        }
+        click_drawer_control(&drawer.view, drawer.win, "note-keep:ask");
+        assert_eq!(drawer.sending().as_deref(), Some("once"), "{at:?}");
+    }
+    for field in ["note-ask-source", "note-ask-text"] {
+        let mut drawer = Drawer::open(cx, Vec::new(), WIDE, suggestion("Short"));
+        click_drawer_control(&drawer.view, drawer.win, field);
+        drawer.win.simulate_keystrokes("escape");
+        drawer.frame();
+        assert_eq!(drawer.sending().as_deref(), Some("no"), "{field}");
+    }
+}

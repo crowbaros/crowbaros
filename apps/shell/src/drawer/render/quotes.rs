@@ -300,6 +300,12 @@ impl AgentSurface {
                     None
                 }
             });
+        let agent = &self.model.read(cx).agent;
+        let note_action = (quotable
+            && !in_parent
+            && agent.can_open_project_panel()
+            && crate::agent::controller::notes_project(state, agent.project()).is_some())
+        .then_some("Keep as note");
         use super::super::selection::Copied;
         let measure = |text: &'static str, font: Font, size: Pixels| {
             let run = TextRun {
@@ -326,12 +332,13 @@ impl AgentSurface {
         let quote_width = quotable
             .then(|| button_width("Quote") + 17. + measure("Super+Q", literal_font(p.mono), p.mono.px(style::META)));
         let side_width = side_action.as_ref().map(|(label, _)| button_width(*label));
+        let note_width = note_action.map(button_width);
         let available = f32::from(area.size.width) - 2. * PILL_MARGIN;
         let mut line = 0.;
         let mut width = 0_f32;
         let button_height = f32::from(p.grow(PILL_BUTTON));
         let mut height = PILL_HEIGHT - PILL_BUTTON + button_height;
-        for button in [Some(copy_width), markdown_width, quote_width, side_width]
+        for button in [Some(copy_width), markdown_width, quote_width, side_width, note_width]
             .into_iter()
             .flatten()
         {
@@ -454,6 +461,13 @@ impl AgentSurface {
                         this.action(action, w, cx);
                     }
                 },
+                cx,
+            ));
+        }
+        if let Some((label, width)) = note_action.zip(note_width) {
+            pill = pill.child(activate_once(
+                button("keep-as-note", label, width).child(label),
+                |this, w, cx| this.keep_selection(w, cx),
                 cx,
             ));
         }

@@ -53,6 +53,7 @@ use crate::{
 mod bar;
 mod dock;
 mod fixtures;
+mod notes;
 mod record;
 mod scenes;
 mod videos;
@@ -76,7 +77,7 @@ pub(crate) use dock::run_dock;
 use dock::{DOCK_SCENES, dock_apps, dock_options, dock_snapshot};
 pub(crate) use record::run_record;
 
-pub(crate) const SCENES: [&str; 106] = [
+pub(crate) const SCENES: [&str; 114] = [
     "thread",
     "thread-more",
     "generated-image",
@@ -119,6 +120,7 @@ pub(crate) const SCENES: [&str; 106] = [
     "request-thread",
     "request-thread-chosen",
     "request-thread-read",
+    "request-note",
     "share",
     "share-menu",
     "share-clipboard-menu",
@@ -177,6 +179,13 @@ pub(crate) const SCENES: [&str; 106] = [
     "project-folder",
     "project-clone",
     "project-clone-parent",
+    "notes",
+    "notes-empty",
+    "notes-search",
+    "notes-forgotten",
+    "note-edit",
+    "note-changed",
+    "note-keep",
     "delete",
     "long",
     "waits",
@@ -1147,7 +1156,22 @@ mod tests {
                         assert!(label.contains("rest of this session"));
                     }
                 }
-                "project" | "project-name" | "project-folder" | "project-clone" | "project-clone-parent" => {
+                "request-note" => {
+                    let ask = controller.render_snapshot().pending_ask;
+                    assert!(ask.is_some_and(|ask| ask.note_request().is_some()), "{name}");
+                }
+                "notes"
+                | "notes-empty"
+                | "notes-search"
+                | "notes-forgotten"
+                | "note-edit"
+                | "note-changed"
+                | "note-keep"
+                | "project"
+                | "project-name"
+                | "project-folder"
+                | "project-clone"
+                | "project-clone-parent" => {
                     assert!(controller.project_form_open(), "{name}");
                 }
                 "delete" => assert!(controller.confirm_delete(), "{name}"),

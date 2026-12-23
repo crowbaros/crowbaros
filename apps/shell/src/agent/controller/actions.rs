@@ -198,6 +198,17 @@ impl AgentController {
                 self.state.clear_error();
                 effects.push(AgentEffect::SendLeverCommand(AgentCommand::UpdateProject(*change)));
             }
+            ThreadAction::Note(action) => {
+                if action.opens() {
+                    if !self.can_open_project_panel() {
+                        return false;
+                    }
+                    self.shares.close_share_menu();
+                    self.fetches.picker_put_away();
+                    self.state.clear_error();
+                }
+                return self.project.note_action(action, &self.state, effects);
+            }
             ThreadAction::UndoOrganization => self.undo_organization(effects),
             ThreadAction::DismissUndo => self.in_hand.organization.dismiss(),
             ThreadAction::FinishThread { thread, finished } => {

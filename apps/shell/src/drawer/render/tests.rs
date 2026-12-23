@@ -18,6 +18,7 @@ mod discussion;
 mod forks;
 mod generated_image;
 mod live_rows;
+mod notes;
 mod placement;
 mod secrets;
 mod side;
@@ -105,6 +106,7 @@ fn an_answered_request_is_told_in_its_acts_row_and_a_waiting_one_is_not() {
         }],
         secret: None,
         choice: None,
+        note: None,
         questions: Vec::new(),
         state,
         answer: (state == RequestState::Answered).then(|| "once".into()),

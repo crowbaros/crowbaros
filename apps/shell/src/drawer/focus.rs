@@ -198,6 +198,7 @@ pub(super) struct DecisionFocus {
     pub(super) panel: FocusHandle,
     pub(super) secret: Option<super::secret::SecretForm>,
     pub(super) threads: Option<super::thread_choice::ThreadForm>,
+    pub(super) note: Option<super::notes::NoteForm>,
     pub(super) heading: FocusHandle,
     pub(super) review: FocusHandle,
     pub(super) details: FocusHandle,
@@ -212,6 +213,7 @@ impl DecisionFocus {
             panel: cx.focus_handle(),
             secret: None,
             threads: None,
+            note: None,
             heading: cx.focus_handle().tab_stop(true),
             review: cx.focus_handle().tab_stop(true),
             details: cx.focus_handle().tab_stop(true),
@@ -226,6 +228,10 @@ impl DecisionFocus {
             .entry(key)
             .or_insert_with(|| cx.focus_handle().tab_stop(true))
             .clone()
+    }
+
+    pub(super) fn has_form(&self) -> bool {
+        self.secret.is_some() || self.threads.is_some() || self.note.is_some()
     }
 
     pub(super) fn focused_button(&self, window: &Window) -> Option<DecisionButton> {

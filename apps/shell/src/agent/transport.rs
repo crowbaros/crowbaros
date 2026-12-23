@@ -459,6 +459,7 @@ pub(super) fn start_with_stream_clone(
                 AgentCommand::FinishThread { .. } => "finish-thread",
                 AgentCommand::RestoreThread(_) => "lifecycle",
                 AgentCommand::UpdateProject(_) => "update-project",
+                AgentCommand::Notes(_) => "notes",
                 AgentCommand::AddProjectFolder { .. } => "add-project-folder",
                 AgentCommand::MoveToProject(_) => "move-to-project",
                 AgentCommand::RecoverProjectFolder(_) => "recover-project-folder",
@@ -657,6 +658,7 @@ pub(super) fn start_with_stream_clone(
                     archived: Some(false),
                 },
                 AgentCommand::UpdateProject(change) => ClientRequest::UpdateProject(change),
+                AgentCommand::Notes(command) => command.into(),
                 AgentCommand::MakeProject {
                     thread,
                     name,
@@ -861,7 +863,7 @@ pub(super) fn start_with_stream_clone(
                 match op {
                     "send" | "resume" | "lifecycle" | "make-project" | "list-dirs" | "rename" | "regenerate-title"
                     | "transcript" | "read-attachment" | "open-project" | "add-project-folder" | "choose-project"
-                    | "update-project" | "remove-project" | "finish-thread" => {
+                    | "update-project" | "notes" | "remove-project" | "finish-thread" => {
                         let _ = events_for_cmds.send(AgentEvent::Error {
                             code: DISCONNECTED.into(),
                             message: "The Agent is not reachable right now.".into(),

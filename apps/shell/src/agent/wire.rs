@@ -283,6 +283,13 @@ pub(super) fn agent_event_of_reply(reply: WireReply) -> Option<AgentEvent> {
         }),
         WireReply::Projects { projects, home, hidden } => Some(AgentEvent::Projects(hidden, projects, home)),
         WireReply::ProjectSaved { project } => Some(AgentEvent::ProjectSaved(project)),
+        WireReply::ProjectNotes(found) => Some(AgentEvent::Notes(super::types::NotesEvent::Found(found))),
+        WireReply::NoteKept { project, note } => {
+            Some(AgentEvent::Notes(super::types::NotesEvent::Kept { project, note }))
+        }
+        WireReply::NoteChanged { project, note } => {
+            Some(AgentEvent::Notes(super::types::NotesEvent::Changed { project, note }))
+        }
         WireReply::ProjectMade { thread, cwd, created } => Some(AgentEvent::ProjectMade { thread, cwd, created }),
         WireReply::Dirs(listing) => Some(AgentEvent::Dirs(listing)),
         WireReply::Ok => None,
@@ -369,6 +376,7 @@ pub(super) fn agent_event_of_event(event: WireEvent) -> Option<AgentEvent> {
         WireEvent::Instances(snapshot) => Some(AgentEvent::Instances(snapshot)),
         WireEvent::ProjectScript(_) | WireEvent::CapabilityStatus(_) => None,
         WireEvent::Projects { projects, hidden } => Some(AgentEvent::Projects(hidden, projects, None)),
+        WireEvent::NotesChanged { project } => Some(AgentEvent::Notes(super::types::NotesEvent::Stale(project))),
         WireEvent::ThreadChanges {
             threads,
             removed,
@@ -682,6 +690,7 @@ fn request_from_wire(r: RequestWire) -> Request {
         questions: r.questions,
         secret: r.secret,
         choice: r.choice,
+        note: r.note,
         state,
         answer: r.answer,
         sending: None,

@@ -45,6 +45,7 @@ pub(crate) use forks::ForkFolders;
 pub(crate) use launch::LaunchNotice;
 use organization::Undo;
 pub(crate) use project::{CloneStep, ProjectFormState, ProjectPanel, display_folder_path, validate_project_form};
+pub(crate) use project::{NoteAction, NoteConflict, NotesPanel, notes_project};
 #[cfg(test)]
 pub(crate) use project::{browse_start_path, join_project_place};
 use shares::Shares;

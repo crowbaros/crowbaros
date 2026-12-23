@@ -3,10 +3,9 @@ use crate::ended::Ended;
 use crate::render::refused;
 use crate::sys::local_date;
 use crowbar_protocol::lever::{
-    ClientRequest, FindNotes, ForgetNote, FoundNotes, KeepNote, NOTE_KIND, NOTE_SOURCE, NOTE_TEXT, NoteDraft, NoteKind,
+    ClientRequest, FindNotes, ForgetNote, FoundNotes, KeepNote, NoteDraft, NoteKind,
     ProjectNote, Reply, RequestState, RequestWire,
 };
-use std::collections::BTreeMap;
 use std::io::{Result, Write, stderr};
 
 pub(crate) const USAGE: &str = "Use notes PROJECT [--search WORDS] [--kind KIND], notes PROJECT add KIND [--source S] TEXT, notes PROJECT edit NOTE --expect REV [--kind KIND] [--source S|--no-source] [TEXT] or notes PROJECT forget NOTE --expect REV. KIND is decision, fact, question or reference.";
@@ -360,20 +359,10 @@ impl NoteAsk {
     }
 }
 
-pub(crate) fn fields(draft: &NoteDraft) -> BTreeMap<String, String> {
-    let mut fields = BTreeMap::from([
-        (NOTE_KIND.to_owned(), draft.kind.as_str().to_owned()),
-        (NOTE_TEXT.to_owned(), draft.text.clone()),
-    ]);
-    if let Some(source) = &draft.source {
-        fields.insert(NOTE_SOURCE.to_owned(), source.clone());
-    }
-    fields
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeMap;
 
     fn read(args: &[&str]) -> Option<NoteCommand> {
         parse(&args.iter().map(ToString::to_string).collect::<Vec<_>>())
@@ -446,7 +435,7 @@ mod tests {
             panic!("the note was not kept");
         };
         assert_eq!(
-            fields(&kept),
+            kept.fields(),
             BTreeMap::from([
                 ("kind".into(), "decision".into()),
                 ("text".into(), "Use SQLite".into()),

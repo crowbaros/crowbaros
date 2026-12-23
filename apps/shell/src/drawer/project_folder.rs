@@ -1,20 +1,24 @@
+use super::notes::NoteForm;
 use super::{AgentIntent, AgentSurface, PROJECT_NAME_FIELD};
+use crate::theme::Palette;
 use crowbar_fs::new_folder::PROJECTS_PLACE;
-use crowbar_ui::{TextInput, TextInputEvent, UiPalette};
+use crowbar_ui::{TextInput, TextInputEvent};
 use gpui::{App, AppContext, Context, Entity, Focusable, ScrollHandle, Subscription, Window, px};
 
 pub(super) struct ProjectFolderInput {
     pub(super) remote: Entity<TextInput>,
     pub(super) parent: Entity<TextInput>,
     pub(super) review_scroll: ScrollHandle,
+    pub(super) note: NoteForm,
     _remote_sub: Subscription,
     _parent_sub: Subscription,
 }
 
 impl ProjectFolderInput {
-    pub(super) fn new(palette: UiPalette, cx: &mut Context<AgentSurface>) -> Self {
+    pub(super) fn new(palette: Palette, cx: &mut Context<AgentSurface>) -> Self {
+        let ui_palette = palette.to_ui_palette();
         let field = |input: TextInput, label| {
-            PROJECT_NAME_FIELD.fit(input.with_aria_label(label).with_submit_cancel_keys(false), palette)
+            PROJECT_NAME_FIELD.fit(input.with_aria_label(label).with_submit_cancel_keys(false), ui_palette)
         };
         let remote = cx.new(|cx| {
             field(
@@ -45,15 +49,17 @@ impl ProjectFolderInput {
             remote,
             parent,
             review_scroll: ScrollHandle::new(),
+            note: NoteForm::new(palette, AgentSurface::note_typed, cx),
             _remote_sub: remote_sub,
             _parent_sub: parent_sub,
         }
     }
 
-    pub(super) fn set_palette(&self, palette: UiPalette, cx: &mut App) {
+    pub(super) fn set_palette(&self, palette: Palette, cx: &mut App) {
         for input in [&self.remote, &self.parent] {
-            input.update(cx, |input, _| input.set_palette(palette));
+            input.update(cx, |input, _| input.set_palette(palette.to_ui_palette()));
         }
+        self.note.set_palette(palette, cx);
     }
 
     pub(super) fn scroll_review(&self, key: &str) -> bool {

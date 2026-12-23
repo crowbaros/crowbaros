@@ -412,6 +412,7 @@ pub(super) fn request_act_thread() -> ResumedThread {
     first.requests = vec![Request {
         secret: None,
         choice: None,
+        note: None,
         id: "r1".into(),
         act: Some("a1".into()),
         subagent: None,
@@ -451,6 +452,7 @@ pub(super) fn thread_choice_thread(chosen: bool) -> ResumedThread {
             }),
             readable: chosen,
         })),
+        note: None,
         id: "r1".into(),
         act: None,
         subagent: None,
@@ -504,6 +506,7 @@ pub(super) fn request_thread() -> ResumedThread {
         Request {
             secret: None,
             choice: None,
+            note: None,
             id: "r1".into(),
             act: Some("a2".into()),
             subagent: None,
@@ -520,6 +523,7 @@ pub(super) fn request_thread() -> ResumedThread {
         Request {
             secret: None,
             choice: None,
+            note: None,
             id: "r2".into(),
             act: Some("a3".into()),
             subagent: None,

@@ -6,7 +6,7 @@ use super::{Broadcast, Confirmation, Log, McpCall, PeerReply, RequestOutcome, Se
 use crate::mcp::notes::{KEEP_NOTE_WAIT, parse_search, parse_suggestion};
 use crate::store::{NewRequest, NoteError, RequestRecord};
 use crowbar_protocol::lever::{
-    ErrorCode, ForkMessage, ForkPoint, NOTE_KIND, NOTE_SOURCE, NOTE_TEXT, NoteDraft, NoteKind, RequestState,
+    ErrorCode, ForkMessage, ForkPoint, NoteDraft, RequestState,
     message_link,
 };
 use serde_json::json;
@@ -51,20 +51,6 @@ fn told(error: NoteError) -> String {
 
 fn kept(draft: &NoteDraft) -> String {
     json!({"kept": true, "note": draft}).to_string()
-}
-
-fn answered(fields: &BTreeMap<String, String>) -> Option<NoteDraft> {
-    if fields
-        .keys()
-        .any(|name| ![NOTE_KIND, NOTE_TEXT, NOTE_SOURCE].contains(&name.as_str()))
-    {
-        return None;
-    }
-    Some(NoteDraft {
-        kind: NoteKind::parse(fields.get(NOTE_KIND)?)?,
-        text: fields.get(NOTE_TEXT)?.clone(),
-        source: fields.get(NOTE_SOURCE).cloned(),
-    })
 }
 
 impl Service {
@@ -189,7 +175,7 @@ impl Service {
                 .recorded()
                 .waiting_request(request)
                 .and_then(|waiting| waiting.record.note.clone()),
-            ("once" | "reply", Some(fields)) => answered(fields),
+            ("once" | "reply", Some(fields)) => NoteDraft::from_fields(fields),
             _ => None,
         };
         let Some(draft) = draft else {

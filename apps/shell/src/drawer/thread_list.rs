@@ -181,9 +181,10 @@ impl ThreadMenu {
     fn groups(
         &self,
         row: &agent::types::ThreadSummary,
-        state: &agent::AgentState,
+        agent: &agent::AgentController,
         connected: bool,
     ) -> Vec<Vec<MenuEntry>> {
+        let state = agent.state();
         if let Some(point) = self.message {
             let is_reply = point.message == ForkMessage::Reply;
             let has_text =
@@ -208,7 +209,22 @@ impl ThreadMenu {
                         .find(|t| t.turn == point.turn)
                         .is_none_or(|t| t.cut_message.is_none()));
             let can_link = crowbar_protocol::lever::message_link(&row.thread, point).is_some();
-            return rows::message_menu(connected, has_text, can_copy, can_link, is_reply);
+            let note = agent::controller::notes_project(state, agent.project()).map(|_| {
+                let written = is_reply
+                    && state
+                        .turns()
+                        .iter()
+                        .any(|turn| turn.turn == point.turn && !turn.answer.trim().is_empty());
+                agent.can_open_project_panel() && (has_text || written)
+            });
+            return rows::message_menu(rows::MessageItems {
+                enabled: connected,
+                edit: has_text,
+                copy: can_copy,
+                link: can_link,
+                is_reply,
+                note,
+            });
         }
         let mut thread = row.clone();
         thread.last_reply = self.reply;

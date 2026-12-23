@@ -328,7 +328,7 @@ impl Search {
         let state = agent.state();
         let query = menu.query.as_deref().unwrap_or_default().trim();
         let mut targets = if let Some(row) = state.threads().iter().find(|row| row.thread == menu.id) {
-            menu.groups(row, state, state.connected() && !agent.forking())
+            menu.groups(row, agent, state.connected() && !agent.forking())
                 .into_iter()
                 .flatten()
                 .map(Target::Command)

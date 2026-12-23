@@ -13,6 +13,9 @@ use crate::{
 };
 
 pub(super) fn scene(name: &str) -> Scene {
+    if let Some(scene) = super::notes::scene(name) {
+        return scene;
+    }
     let action = |action: ThreadAction| Then::Intent(AgentIntent::Action(action));
     let settled = || {
         let mut thread = chrome_thread();
@@ -254,6 +257,7 @@ pub(super) fn scene(name: &str) -> Scene {
             t.requests.push(Request {
                 secret: None,
                 choice: None,
+                note: None,
                 id: "changes".into(),
                 act: None,
                 subagent: None,
@@ -1264,6 +1268,7 @@ pub(super) fn scene(name: &str) -> Scene {
                 t.requests = vec![Request {
                     secret: None,
                     choice: None,
+                    note: None,
                     id: "r-q".into(),
                     act: None,
                     subagent: None,
@@ -1337,6 +1342,7 @@ pub(super) fn scene(name: &str) -> Scene {
                 t.requests = vec![Request {
                     secret: None,
                     choice: None,
+                    note: None,
                     id: "r-q".into(),
                     act: None,
                     subagent: None,
@@ -1423,6 +1429,7 @@ pub(super) fn scene(name: &str) -> Scene {
                 t.requests = vec![Request {
                     secret: None,
                     choice: None,
+                    note: None,
                     id: "r-plan".into(),
                     act: None,
                     subagent: None,
@@ -2331,6 +2338,7 @@ fn coverage_question() -> Request {
     Request {
         secret: None,
         choice: None,
+        note: None,
         id: "coverage".into(),
         act: None,
         subagent: None,

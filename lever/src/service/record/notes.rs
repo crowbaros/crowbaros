@@ -73,6 +73,8 @@ impl Recorded<'_> {
             notes: notes.into_iter().map(|note| self.seen_by_person(note)).collect(),
             project: project.id,
             name: project.name,
+            search: query.search.clone(),
+            kind: query.kind,
         })
     }
 

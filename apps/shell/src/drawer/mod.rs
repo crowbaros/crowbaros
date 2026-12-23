@@ -11,6 +11,7 @@ mod focus;
 mod lightbox;
 mod live_rows;
 mod mark;
+mod notes;
 mod previews;
 mod project_folder;
 mod reading;
@@ -50,7 +51,7 @@ use window::show_agent_surface;
 use crate::{
     agent::{
         self, AgentEffect, AgentIntent, FocusTarget, ThreadAction,
-        controller::{QuoteAt, QuoteInput},
+        controller::{NoteAction, QuoteAt, QuoteInput},
         quote_place::QuotePlace,
     },
     composer::{Composer, PastePoint},
@@ -170,6 +171,8 @@ pub(crate) enum ProjectStep {
     /// A folder already there, looked for.
     Folder,
     Clone,
+    /// The project's notes.
+    Notes,
 }
 
 /// The ways a thread becomes a project, as the popup lists them: a key, an
@@ -403,6 +406,9 @@ impl ProjectCursor {
 }
 
 fn project_search_hint(project: &agent::controller::ProjectFormState) -> &'static str {
+    if project.notes().is_some() {
+        return "Search notes";
+    }
     if project.picking_destination() {
         "Find a project by name or folder"
     } else {
@@ -590,7 +596,7 @@ impl AgentSurface {
                 .with_submit_cancel_keys(false);
             PROJECT_NAME_FIELD.fit(field, ui_palette)
         });
-        let project_folder_input = project_folder::ProjectFolderInput::new(ui_palette, cx);
+        let project_folder_input = project_folder::ProjectFolderInput::new(palette, cx);
         let list_place = model.read(cx).agent.list_place().clone();
         let filter_input = cx.new(|cx| {
             let field = crowbar_ui::TextInput::new("Filter threads", 128, cx).with_submit_cancel_keys(false);
@@ -620,6 +626,10 @@ impl AgentSurface {
         let project_search_sub = cx.subscribe(&project_search, |this, search, event, cx| {
             if *event == crowbar_ui::TextInputEvent::Changed {
                 this.project_row.reset();
+                if this.project_step == ProjectStep::Notes {
+                    let typed = NoteAction::Search(search.read(cx).text().to_owned());
+                    this.update_project_field(AgentIntent::Action(ThreadAction::Note(typed)), cx);
+                }
                 if search.read(cx).is_empty() {
                     this.project_row.action = this.model.read(cx).agent.recovery_destination().map(Box::new);
                 }
@@ -750,12 +760,15 @@ impl AgentSurface {
         self.input.update(cx, |input, _| input.palette = p);
         self.quotes.card.set_palette(p, cx);
         self.navigation().set_search_palette(ui_p, cx);
-        self.project_folder_input.set_palette(ui_p, cx);
+        self.project_folder_input.set_palette(p, cx);
         if let Some(form) = self.decision_focus().and_then(|focus| focus.secret.as_ref()) {
             form.set_palette(ui_p, cx);
         }
         if let Some(form) = self.decision_focus().and_then(|focus| focus.threads.as_ref()) {
             form.search.clone().update(cx, |input, _| input.set_palette(ui_p));
+        }
+        if let Some(form) = self.decision_focus().and_then(|focus| focus.note.as_ref()) {
+            form.set_palette(p, cx);
         }
         for field in [
             &self.project_name_input,
@@ -928,6 +941,72 @@ impl AgentSurface {
         self.scroll.decision.as_mut()?.threads.as_mut()
     }
 
+    fn suggested_note_mut(&mut self) -> Option<&mut notes::NoteForm> {
+        self.scroll.decision.as_mut()?.note.as_mut()
+    }
+
+    fn note_form(&self) -> &notes::NoteForm {
+        &self.project_folder_input.note
+    }
+
+    fn note_form_mut(&mut self) -> &mut notes::NoteForm {
+        &mut self.project_folder_input.note
+    }
+
+    fn note_typed(&mut self, cx: &mut Context<Self>) {
+        let draft = self.note_form().draft(cx);
+        self.update_project_field(AgentIntent::Action(ThreadAction::Note(NoteAction::Typed(draft))), cx);
+    }
+
+    fn editing_note(&self, cx: &App) -> bool {
+        let notes = self.model.read(cx).agent.project().notes();
+        notes.is_some_and(|notes| notes.editing.is_some())
+    }
+
+    fn selected_note(&self, cx: &App) -> Option<String> {
+        let notes = self.model.read(cx).agent.project().notes()?;
+        Some(notes.notes()[notes.selected()?].id.clone())
+    }
+
+    fn scroll_notes(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
+        let scrolled = self.project_folder_input.scroll_review(key);
+        if scrolled {
+            cx.notify();
+        }
+        scrolled
+    }
+
+    fn open_note_file(&mut self, project: &str, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let agent = &self.model.read(cx).agent;
+        let Some(folder) = agent.project().get(project).map(|project| project.primary.clone()) else {
+            return;
+        };
+        let file = std::path::Path::new(&folder).join(path);
+        if file.is_file() {
+            self.dispatch_intent(
+                AgentIntent::OpenDocument(file.to_string_lossy().into_owned()),
+                window,
+                cx,
+            );
+        } else {
+            let action = NoteAction::MissingFile(path.to_owned());
+            self.dispatch_intent(AgentIntent::Action(ThreadAction::Note(action)), window, cx);
+        }
+    }
+
+    fn fill_note_form(&mut self, cx: &mut Context<Self>) {
+        let editing = self
+            .model
+            .read(cx)
+            .agent
+            .project()
+            .notes()
+            .and_then(|notes| notes.editing.as_ref());
+        if let Some(draft) = editing.map(|edit| edit.draft.clone()) {
+            self.note_form_mut().fill(&draft, cx);
+        }
+    }
+
     fn thread_offers(&self, cx: &App) -> thread_choice::Offers {
         thread_choice::Offers::of(&self.model.read(cx).agent)
     }
@@ -1014,7 +1093,9 @@ impl AgentSurface {
         let ask = self.model.read(cx).agent.pending_ask();
         if let Some(ask) = ask.filter(|ask| !matches!(ask.kind, agent::PendingAskKind::Question(_))) {
             if let Some(focus) = self.decision_focus()
-                && (focus.threads.is_some() || focus.secret.is_some() && ask.private_request().is_some())
+                && (focus.threads.is_some()
+                    || focus.note.is_some()
+                    || focus.secret.is_some() && ask.private_request().is_some())
                 && focus.shown.same_request(&ask)
             {
                 window.focus(&focus.heading, cx);
@@ -1110,7 +1191,12 @@ impl AgentSurface {
                 }
                 ProjectStep::Sources => window.focus(&self.focus, cx),
                 ProjectStep::Name => window.focus(&self.project_name_input.focus_handle(cx), cx),
-                ProjectStep::Folder => window.focus(&self.project_search.focus_handle(cx), cx),
+                ProjectStep::Notes if self.editing_note(cx) => {
+                    window.focus(&self.note_form().text.focus_handle(cx), cx);
+                }
+                ProjectStep::Folder | ProjectStep::Notes => {
+                    window.focus(&self.project_search.focus_handle(cx), cx);
+                }
                 ProjectStep::Clone => {
                     if matches!(
                         self.model.read(cx).agent.project().panel,
@@ -1522,6 +1608,9 @@ impl AgentSurface {
                         {
                             window.focus(&self.focus, cx);
                         }
+                        FocusTarget::ProjectName if self.project_step == ProjectStep::Notes => {
+                            self.focus_composer(window, cx);
+                        }
                         FocusTarget::ProjectName | FocusTarget::ProjectFolder => {
                             window.focus(&self.project_search.focus_handle(cx), cx);
                         }
@@ -1545,7 +1634,10 @@ impl AgentSurface {
                 self.project_folder_input.review_scroll.set_offset(Point::default());
                 let project = self.model.read(cx).agent.project();
                 let hint = project_search_hint(project);
-                self.project_step = if project.browse_open {
+                let typed = project.notes().map(|notes| notes.search.clone()).unwrap_or_default();
+                self.project_step = if project.notes().is_some() {
+                    ProjectStep::Notes
+                } else if project.browse_open {
                     ProjectStep::Folder
                 } else if matches!(project.panel, agent::controller::ProjectPanel::Clone(_)) {
                     ProjectStep::Clone
@@ -1559,8 +1651,9 @@ impl AgentSurface {
                 self.picker_open = false;
                 self.project_search.update(cx, |input, cx| {
                     input.set_placeholder(hint, cx);
-                    input.set_text("", cx);
+                    input.set_text(typed, cx);
                 });
+                self.fill_note_form(cx);
                 cx.notify();
             }
             ViewEffect::ScrollToBottom => {
@@ -1812,7 +1905,10 @@ impl AgentSurface {
                 };
                 self.action(action, window, cx);
             }
-            ProjectStep::Sources => self.action(ThreadAction::CancelMakeProject, window, cx),
+            ProjectStep::Notes if self.editing_note(cx) => {
+                self.action(ThreadAction::Note(NoteAction::Cancel), window, cx);
+            }
+            ProjectStep::Sources | ProjectStep::Notes => self.action(ThreadAction::CancelMakeProject, window, cx),
             ProjectStep::Name | ProjectStep::Folder => {
                 self.show_project_step(ProjectStep::Sources, cx);
                 if self.model.read(cx).agent.project().browse_open {

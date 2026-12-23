@@ -10,6 +10,9 @@ use std::sync::Arc;
 
 mod clone;
 mod moves;
+mod notes;
+
+pub(crate) use notes::{NoteAction, NoteConflict, NotesPanel, notes_project};
 
 pub(super) const DESTINATION_CHANGED: &str = "The project folder changed. Choose a destination with Ctrl+Shift+P.";
 
@@ -60,6 +63,7 @@ pub(crate) enum ProjectPanel {
         preview: Option<Box<crowbar_protocol::lever::ProjectArchivePreview>>,
     },
     Clone(CloneStep),
+    Notes(Box<NotesPanel>),
     Inspect(String),
     Choose {
         thread: String,
@@ -78,6 +82,7 @@ pub(crate) struct ProjectFormState {
     pub(crate) saving: bool,
     pub(crate) archive_request: Option<(String, String)>,
     pub(crate) archive_sequence: u64,
+    pub(crate) unsaved_note: Option<(String, Box<notes::NoteEdit>)>,
     pub(crate) opening_folder: bool,
     pub(crate) folder_request: u64,
     pub(crate) name: String,
@@ -237,7 +242,9 @@ impl ProjectFormState {
     pub(crate) fn close(&mut self) -> bool {
         self.cancel_clone();
         let was_open = self.is_open();
+        let unsaved_note = self.take_unsaved_note();
         *self = Self {
+            unsaved_note,
             saved: std::mem::take(&mut self.saved),
             hidden: std::mem::take(&mut self.hidden),
             received_projects: self.received_projects,

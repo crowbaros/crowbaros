@@ -3,7 +3,7 @@
 
 use crate::connection::{Connection, Happening, Typing, plain};
 use crate::ended::Ended;
-use crate::notes::{self, Decided, NoteAsk};
+use crate::notes::{Decided, NoteAsk};
 use crate::onboarding::{self, Selection};
 use crate::render::{
     Answer, ThreadActivity, answers_of, message_line, refused, show_act, show_delegate, show_move, show_note,
@@ -631,7 +631,7 @@ fn watch(
                         Some(decided) => {
                             let (answer, responses) = match decided {
                                 Decided::Keep(draft) => {
-                                    let fields = notes::fields(&draft);
+                                    let fields = draft.fields();
                                     if let Some((_, taken)) = &mut taken {
                                         taken.note = Some(Box::new(draft));
                                     }
