@@ -1,12 +1,13 @@
 use super::*;
 use crate::agent::types::{SavedAction, plain_output};
 use crate::agent::{AgentEffect, AgentState, FocusTarget};
-use crate::drawer::review_gate::{Reading, Sheet};
+use crate::drawer::review_gate::{Reading, Sheet, View, rested};
 use crate::model::{ActionRun, Scripts, run_action, stop_action};
 use crowbar_protocol::lever::ProjectScriptStatus;
 use std::sync::Arc;
 
-const LINE_SPARE: Pixels = px(3.);
+pub(super) const TIGHT_BELOW: f32 = 360.;
+const LITERAL_LINE: f32 = 18.;
 
 fn review(action: &Arc<SavedAction>, copy: Option<&str>) -> ThreadAction {
     ThreadAction::ReviewAction {
@@ -86,7 +87,7 @@ fn review_items(
     saved: &Arc<SavedAction>,
     copy: Option<&str>,
     scripts: &Scripts,
-    unread: bool,
+    reading: Reading,
     home: Option<&str>,
 ) -> Vec<ProjectItem> {
     if scripts.loading {
@@ -117,13 +118,24 @@ fn review_items(
             ThreadAction::ViewRun(entry.key),
         ),
         None if !saved.offers(copy) => check_row("Check again", &place),
-        None => ProjectItem {
-            glyph: if unread { "chevron-down" } else { "play" },
-            name: if unread { "Read the rest first" } else { "Run action" }.into(),
-            detail: place,
-            folder_key: None,
-            pick: Pick::Run,
-        },
+        None => {
+            let (glyph, name, detail) = match reading {
+                Reading::TooSmall => (
+                    "chevron-down",
+                    "Read the rest first",
+                    "Make the drawer or window larger".into(),
+                ),
+                Reading::Partial => ("chevron-down", "Read the rest first", place),
+                Reading::Unmeasured | Reading::Whole => ("play", "Run action", place),
+            };
+            ProjectItem {
+                glyph,
+                name: name.into(),
+                detail,
+                folder_key: None,
+                pick: Pick::Run,
+            }
+        }
     }];
     if copy.is_some() {
         items.push(action(
@@ -192,10 +204,10 @@ fn run_items(entry: &ActionRun, scripts: &Scripts) -> Vec<ProjectItem> {
     items
 }
 
-pub(super) fn items(proj: &ProjectFormState, scripts: &Scripts, unread: bool) -> Vec<ProjectItem> {
+pub(super) fn items(proj: &ProjectFormState, scripts: &Scripts, reading: Reading) -> Vec<ProjectItem> {
     let home = proj.browse_home.as_deref();
     match &proj.panel {
-        ProjectPanel::Action { action, copy } => review_items(action, copy.as_deref(), scripts, unread, home),
+        ProjectPanel::Action { action, copy } => review_items(action, copy.as_deref(), scripts, reading, home),
         ProjectPanel::Run(key) => scripts
             .run(*key)
             .map_or_else(Vec::new, |entry| run_items(entry, scripts)),
@@ -231,7 +243,7 @@ fn literal(text: String, p: Palette) -> Div {
         .flex_none()
         .font(literal_font(p.mono))
         .text_size(p.mono.px(style::SMALL))
-        .line_height(p.mono.line(18.))
+        .line_height(p.mono.line(LITERAL_LINE))
         .text_color(rgb(p.text))
         .child(text)
 }
@@ -268,15 +280,18 @@ fn output(id: &'static str, label: &str, text: &str, truncated: bool, p: Palette
 }
 
 pub(super) fn summary(
+    surface: &AgentSurface,
     proj: &ProjectFormState,
     state: &AgentState,
-    scripts: &Scripts,
-    room: Pixels,
+    tight: bool,
     p: Palette,
+    w: &Window,
+    cx: &Context<AgentSurface>,
 ) -> Option<Stateful<Div>> {
+    let scripts = &surface.model.read(cx).scripts;
+    let room = w.viewport_size().height;
     match &proj.panel {
         ProjectPanel::Action { action, copy } => {
-            let lines = action.review(copy.as_deref());
             let ready = scripts.current(action) && action.offers(copy.as_deref());
             let blocked = !ready && !scripts.loading;
             let says = if ready {
@@ -292,16 +307,31 @@ pub(super) fn summary(
             } else {
                 "This action is no longer available. Check the project’s actions."
             };
+            let lines = action.review(copy.as_deref());
+            let spoken = format!("{}\n{says}", lines.join("\n"));
+            let [project, place, command] = lines;
             Some(
                 summary_card("project-action-review", Vec::new(), room, p)
-                    .aria_label(format!("{}\n{says}", lines.join("\n")))
+                    .aria_label(spoken)
                     .when(blocked, |card| card.child(note(says.into(), p.text, p)))
-                    .children(lines.into_iter().map(|line| literal(line, p)))
-                    .when(!blocked, |card| card.child(note(says.into(), p.muted, p))),
+                    .child(
+                        div()
+                            .relative()
+                            .w_full()
+                            .flex_none()
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.))
+                            .children([project, place].map(|line| literal(line, p)))
+                            .child(literal(command, p).debug_selector(|| "action-command".into()))
+                            .when(!blocked, |read| read.child(note(says.into(), p.muted, p)))
+                            .child(measured(surface, w, cx)),
+                    ),
             )
         }
         ProjectPanel::Run(key) => {
-            let run = &scripts.run(*key)?.run;
+            let entry = scripts.run(*key)?;
+            let run = &entry.run;
             let thread = run
                 .thread_id
                 .as_deref()
@@ -344,7 +374,8 @@ pub(super) fn summary(
                     .aria_label(lines.iter().flatten().cloned().collect::<Vec<_>>().join("\n"))
                     .children(lines.into_iter().flatten().map(|line| literal(line, p)))
                     .children(streams.into_iter().flatten())
-                    .children(quiet),
+                    .children(quiet)
+                    .children(diagnostic(entry, p).filter(|_| tight)),
             )
         }
         _ => None,
@@ -377,7 +408,17 @@ fn tone(entry: &ActionRun, p: Palette) -> (&'static str, u32) {
     }
 }
 
-pub(super) fn progress(proj: &ProjectFormState, scripts: &Scripts, p: Palette) -> Option<Div> {
+fn diagnostic(entry: &ActionRun, p: Palette) -> Option<Stateful<Div>> {
+    let says = entry.diagnostic()?.to_owned();
+    Some(
+        note(says.clone(), p.text, p)
+            .id("action-diagnostic")
+            .role(Role::Alert)
+            .aria_label(says),
+    )
+}
+
+pub(super) fn progress(proj: &ProjectFormState, scripts: &Scripts, tight: bool, p: Palette) -> Option<Div> {
     let ProjectPanel::Run(key) = proj.panel else {
         return None;
     };
@@ -389,7 +430,6 @@ pub(super) fn progress(proj: &ProjectFormState, scripts: &Scripts, p: Palette) -
         )));
     };
     let (glyph, color) = tone(entry, p);
-    let diagnostic = entry.diagnostic().map(str::to_owned);
     Some(
         div()
             .flex_none()
@@ -412,16 +452,11 @@ pub(super) fn progress(proj: &ProjectFormState, scripts: &Scripts, p: Palette) -
                     .child(icon(glyph, color, 14.).flex_none())
                     .child(div().min_w_0().font(tabular_font(p.interface)).child(outcome(entry))),
             )
-            .when_some(diagnostic, |status, says| {
-                status.child(
-                    note(says.clone(), p.text, p)
-                        .id("action-diagnostic")
-                        .role(Role::Alert)
-                        .aria_label(says)
-                        .max_h(p.grow(90.))
-                        .overflow_y_scroll(),
-                )
-            }),
+            .children(
+                diagnostic(entry, p)
+                    .filter(|_| !tight)
+                    .map(|says| says.max_h(p.grow(90.)).overflow_y_scroll()),
+            ),
     )
 }
 
@@ -440,19 +475,35 @@ pub(super) fn reading(surface: &AgentSurface, w: &Window, cx: &App) -> Reading {
 
 pub(super) fn press(surface: &mut AgentSurface, w: &Window, cx: &Context<AgentSurface>) {
     let sheet = sheet(surface, w, cx);
-    surface.project_row.gate.press(&sheet, cx.background_executor().now());
+    let now = cx.background_executor().now();
+    let row = &mut surface.project_row;
+    row.gate.press(&sheet, now);
+    row.stops = row.opened.is_some_and(|since| rested(since, now));
 }
 
-pub(super) fn end_mark(surface: &AgentSurface, w: &Window, cx: &Context<AgentSurface>) -> Canvas<()> {
+fn measured(surface: &AgentSurface, w: &Window, cx: &Context<AgentSurface>) -> Canvas<()> {
     let sheet = sheet(surface, w, cx);
+    let line = sheet.faces[0].line(LITERAL_LINE);
     let view = cx.weak_entity();
     canvas(
         move |bounds, w, cx| {
             let screen = Bounds::new(Point::default(), w.viewport_size());
-            let end = screen.intersect(&w.content_mask().bounds).bottom() + LINE_SPARE;
+            let shown = screen.intersect(&w.content_mask().bounds);
+            let shown = View {
+                top: shown.top() - bounds.top(),
+                bottom: shown.bottom() - bounds.top(),
+                end: bounds.size.height,
+                width: bounds.size.width,
+                line,
+            };
             let now = cx.background_executor().now();
             let changed = view.update(cx, |this, _| {
-                this.project_row.gate.laid_out(sheet, bounds.bottom() <= end, now)
+                let row = &mut this.project_row;
+                let changed = row.gate.laid_out(sheet, shown, now);
+                if changed {
+                    row.scroll.scroll_to_item(row.index);
+                }
+                changed
             });
             if changed.is_ok_and(|changed| changed) {
                 cx.defer(move |cx| {
@@ -462,10 +513,10 @@ pub(super) fn end_mark(surface: &AgentSurface, w: &Window, cx: &Context<AgentSur
         },
         |_, (), _, _| {},
     )
-    .flex_none()
-    .w_full()
-    .h_0()
-    .mt(px(-6.))
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
 }
 
 pub(super) fn follow_output(surface: &AgentSurface) {
@@ -481,9 +532,11 @@ pub(super) fn run_reviewed(surface: &mut AgentSurface, w: &mut Window, cx: &mut 
     };
     let sheet = sheet(surface, w, cx);
     match surface.project_row.gate.release(&sheet) {
-        Reading::Unmeasured => {}
+        Reading::Unmeasured | Reading::TooSmall => {}
         Reading::Partial => {
-            surface.scroll_project_review("pagedown", cx);
+            let scroll = surface.project_review_scroll();
+            let next = scroll.offset().y - surface.project_row.gate.ahead();
+            scroll.set_offset(point(px(0.), next.clamp(-scroll.max_offset().y, px(0.))));
         }
         Reading::Whole => {
             if let Ok(key) = run_action(&surface.model, &action, copy.as_deref(), cx) {
@@ -503,8 +556,7 @@ pub(super) fn check(surface: &AgentSurface, cx: &App) {
 }
 
 pub(super) fn stop(surface: &mut AgentSurface, key: u64, cx: &mut Context<AgentSurface>) {
-    let panel = &surface.model.read(cx).agent.project().panel;
-    if surface.project_row.gate.release_stop(panel) {
+    if std::mem::take(&mut surface.project_row.stops) {
         stop_action(&surface.model, key, cx);
         cx.notify();
     }
@@ -524,14 +576,28 @@ pub(in crate::drawer::render) fn action_notice(
     let (entry, more) = m.scripts.notice(state.list_view(), state.thread(), project)?;
     let (key, active, can_stop) = (entry.key, entry.active(), entry.can_stop());
     let name = entry.run.name.clone();
-    let (glyph, color) = tone(entry, p);
-    let spoken = format!("{name} · {}", entry.state());
+    let unstopped = active && entry.stop_error.is_some();
+    let (glyph, color) = if unstopped {
+        ("alert", p.danger())
+    } else {
+        tone(entry, p)
+    };
     let others = if more > 0 {
         format!(" · {more} more")
     } else {
         String::new()
     };
-    let label = format!("{name} · {}{others}", outcome(entry));
+    let label = if unstopped {
+        "Could not stop".into()
+    } else {
+        outcome(entry)
+    };
+    let spoken = if active && !unstopped {
+        entry.state().into()
+    } else {
+        label.clone()
+    };
+    let [spoken, label] = [spoken, label].map(|says| format!("{name} · {says}{others}"));
     let details = m.agent.can_open_project_panel();
     let (icon_name, says, enabled) = if active {
         ("stop", format!("Stop {name}"), can_stop)

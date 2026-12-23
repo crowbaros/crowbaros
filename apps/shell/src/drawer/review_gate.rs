@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 use crate::agent::controller::ProjectPanel;
 use crowbar_ui::Typeface;
-use gpui::{Pixels, Size};
+use gpui::{Pixels, Size, px};
 use std::time::{Duration, Instant};
 
 const SAME_GESTURE: Duration = Duration::from_millis(500);
@@ -13,48 +13,82 @@ pub(super) struct Sheet {
     pub(super) faces: [Typeface; 2],
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct View {
+    pub(super) top: Pixels,
+    pub(super) bottom: Pixels,
+    pub(super) end: Pixels,
+    pub(super) width: Pixels,
+    pub(super) line: Pixels,
+}
+
+impl View {
+    fn too_small(&self) -> bool {
+        self.bottom - self.top < self.line * 2.
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Reading {
     Unmeasured,
+    TooSmall,
     Partial,
     Whole,
 }
 
 #[derive(Default)]
 pub(super) struct ReviewGate {
-    opened: Option<(ProjectPanel, Instant)>,
-    shown: Option<(Sheet, Reading)>,
+    sheet: Option<Sheet>,
+    view: View,
+    read_to: Pixels,
     busy_since: Option<Instant>,
     pressed: Option<Reading>,
-    pressed_after_opening: bool,
 }
 
-fn rested(since: Instant, now: Instant) -> bool {
+pub(super) fn rested(since: Instant, now: Instant) -> bool {
     now.saturating_duration_since(since) >= SAME_GESTURE
 }
 
 impl ReviewGate {
-    pub(super) fn laid_out(&mut self, sheet: Sheet, end_in_view: bool, now: Instant) -> bool {
-        if self.opened.as_ref().is_none_or(|(panel, _)| *panel != sheet.panel) {
-            self.opened = Some((sheet.panel.clone(), now));
-            self.pressed_after_opening = false;
-        }
-        let fresh = self.reading(&sheet) == Reading::Unmeasured;
-        if fresh {
+    pub(super) fn laid_out(&mut self, sheet: Sheet, view: View, now: Instant) -> bool {
+        let before = self.reading(&sheet);
+        if before == Reading::Unmeasured || self.view.width != view.width {
+            self.read_to = px(0.);
             self.busy_since = Some(now);
             self.pressed = None;
-        } else if !end_in_view || self.reading(&sheet) == Reading::Whole {
-            return false;
         }
-        let reading = if end_in_view { Reading::Whole } else { Reading::Partial };
-        self.shown = Some((sheet, reading));
-        true
+        self.view = view;
+        if !view.too_small() && view.top <= self.next_line() {
+            self.read_to = self.read_to.max(view.bottom.min(view.end));
+        }
+        let changed = before != self.reading_now();
+        self.sheet = Some(sheet);
+        changed
+    }
+
+    fn next_line(&self) -> Pixels {
+        (self.read_to - self.view.line).max(px(0.))
+    }
+
+    pub(super) fn ahead(&self) -> Pixels {
+        self.next_line() - self.view.top
+    }
+
+    fn reading_now(&self) -> Reading {
+        if self.read_to >= self.view.end {
+            Reading::Whole
+        } else if self.view.too_small() {
+            Reading::TooSmall
+        } else {
+            Reading::Partial
+        }
     }
 
     pub(super) fn reading(&self, sheet: &Sheet) -> Reading {
-        match &self.shown {
-            Some((shown, reading)) if shown == sheet => *reading,
-            _ => Reading::Unmeasured,
+        if self.sheet.as_ref() == Some(sheet) {
+            self.reading_now()
+        } else {
+            Reading::Unmeasured
         }
     }
 
@@ -62,41 +96,32 @@ impl ReviewGate {
         let at_rest = self.busy_since.is_some_and(|since| rested(since, now));
         self.pressed = at_rest.then_some(self.reading(sheet));
         self.busy_since = Some(now);
-        self.pressed_after_opening = self
-            .opened
-            .as_ref()
-            .is_some_and(|(panel, since)| *panel == sheet.panel && rested(*since, now));
     }
 
     pub(super) fn release(&mut self, sheet: &Sheet) -> Reading {
-        self.pressed_after_opening = false;
         let pressed = self.pressed.take();
         pressed
             .filter(|_| self.reading(sheet) != Reading::Unmeasured)
             .unwrap_or(Reading::Unmeasured)
-    }
-
-    pub(super) fn release_stop(&mut self, panel: &ProjectPanel) -> bool {
-        self.pressed = None;
-        std::mem::take(&mut self.pressed_after_opening)
-            && self.opened.as_ref().is_some_and(|(opened, _)| opened == panel)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{px, size};
+    use gpui::size;
     use proptest::prelude::*;
+
+    const LINE: u16 = 10;
+    const END: u16 = 100;
 
     #[derive(Clone, Copy, Debug)]
     enum Step {
         Open(u64),
         Resize(u8),
-        Lay(bool),
+        Lay(u16, u16),
         Down,
         Up,
-        UpOnStop,
         Wait(u64),
     }
 
@@ -104,11 +129,11 @@ mod tests {
         prop_oneof![
             (0..3_u64).prop_map(Step::Open),
             (1..3_u8).prop_map(Step::Resize),
-            any::<bool>().prop_map(Step::Lay),
-            Just(Step::Lay(true)),
+            (0..END, 0..=END).prop_map(|(top, height)| Step::Lay(top, top + height)),
+            (0..=1_u16).prop_map(|half| Step::Lay(half * 45, 55 + half * 45)),
+            Just(Step::Lay(0, END)),
             Just(Step::Down),
             Just(Step::Up),
-            Just(Step::UpOnStop),
             (0..900_u64).prop_map(Step::Wait),
             Just(Step::Wait(500)),
         ]
@@ -123,10 +148,28 @@ mod tests {
         }
     }
 
-    fn shown_whole_and_rested(past: &[(u64, Sheet, Step)], now: &Sheet) -> bool {
+    fn view(top: u16, bottom: u16, end: u16, line: u16) -> View {
+        View {
+            top: px(f32::from(top)),
+            bottom: px(f32::from(bottom)),
+            end: px(f32::from(end)),
+            width: px(300.),
+            line: px(f32::from(line)),
+        }
+    }
+
+    fn every_line_was_in_view(frames: &[(u16, u16)]) -> bool {
+        (0..=END - LINE).all(|line| {
+            frames
+                .iter()
+                .any(|(top, bottom)| *top <= line && line + LINE <= *bottom && bottom - top >= 2 * LINE)
+        })
+    }
+
+    fn runs(past: &[(u64, Sheet, Step)], now: &Sheet, read: fn(&[(u16, u16)]) -> bool) -> bool {
         let Some(down) = past
             .iter()
-            .rposition(|(_, _, step)| matches!(step, Step::Down | Step::Up | Step::UpOnStop))
+            .rposition(|(_, _, step)| matches!(step, Step::Down | Step::Up))
         else {
             return false;
         };
@@ -136,19 +179,20 @@ mod tests {
             .rposition(|(_, _, step)| matches!(step, Step::Open(_)))
             .map_or(0, |open| open + 1);
         let laid = |(at, sheet, step): &(u64, Sheet, Step)| match step {
-            Step::Lay(end) => Some((*at, sheet.clone(), *end)),
+            Step::Lay(top, bottom) => Some((*at, sheet.clone(), (*top, *bottom))),
             _ => None,
         };
         let mut frames: Vec<_> = past[opened..down].iter().filter_map(laid).collect();
         let first = frames.iter().rposition(|(_, sheet, _)| sheet != pressed_on);
         frames.drain(..first.map_or(0, |other| other + 1));
         let rested = |at: u64| pressed_at - at >= 500;
+        let views: Vec<_> = frames.iter().map(|(_, _, view)| *view).collect();
         matches!(last, Step::Down)
             && pressed_on == now
             && !past[down..].iter().any(|(_, sheet, step)| {
-                matches!(step, Step::Open(_)) || matches!(step, Step::Lay(_)) && sheet != pressed_on
+                matches!(step, Step::Open(_)) || matches!(step, Step::Lay(..)) && sheet != pressed_on
             })
-            && frames.iter().any(|(_, _, end)| *end)
+            && read(&views)
             && frames.first().is_some_and(|(at, _, _)| rested(*at))
             && past[..down]
                 .iter()
@@ -156,27 +200,10 @@ mod tests {
                 .all(|(at, _, _)| rested(*at))
     }
 
-    fn began_half_a_second_after_opening(past: &[(u64, Sheet, Step)]) -> bool {
-        let opened = past
-            .iter()
-            .rposition(|(_, _, step)| matches!(step, Step::Open(_)))
-            .map_or(0, |open| open + 1);
-        let mut since = past[opened..]
-            .iter()
-            .skip_while(|(_, _, step)| !matches!(step, Step::Lay(_)));
-        let Some((shown_at, _, _)) = since.next() else {
-            return false;
-        };
-        since
-            .filter(|(_, _, step)| matches!(step, Step::Down | Step::Up | Step::UpOnStop))
-            .last()
-            .is_some_and(|(at, _, step)| matches!(step, Step::Down) && at - shown_at >= 500)
-    }
-
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(4000))]
         #[test]
-        fn run_needs_a_rested_press_on_a_review_shown_to_its_end_and_stop_only_a_panel_open_long_enough(
+        fn run_needs_a_rested_press_on_a_review_whose_every_line_was_in_view(
             steps in prop::collection::vec(step(), 0..24)
         ) {
             let start = Instant::now();
@@ -190,22 +217,59 @@ mod tests {
                         current.panel = ProjectPanel::Run(panel);
                     }
                     Step::Resize(room) => current.room.width = px(f32::from(room)),
-                    Step::Lay(end) => {
-                        gate.laid_out(current.clone(), end, now);
+                    Step::Lay(top, bottom) => {
+                        gate.laid_out(current.clone(), view(top, bottom, END, LINE), now);
                     }
                     Step::Down => gate.press(&current, now),
                     Step::Up => {
-                        let expected = shown_whole_and_rested(&past, &current);
-                        prop_assert_eq!(gate.release(&current) == Reading::Whole, expected);
-                    }
-                    Step::UpOnStop => {
-                        let expected = began_half_a_second_after_opening(&past);
-                        prop_assert_eq!(gate.release_stop(&current.panel), expected);
+                        let whole = gate.release(&current) == Reading::Whole;
+                        prop_assert!(!whole || runs(&past, &current, every_line_was_in_view));
+                        prop_assert!(whole || !runs(&past, &current, |views| views.contains(&(0, END))));
                     }
                     Step::Wait(more) => at += more,
                 }
                 past.push((at, current.clone(), step));
             }
         }
+
+        #[test]
+        fn going_on_from_the_last_line_read_shows_every_line_in_few_steps(
+            line in 1..40_u16, lines in 1..200_u16, room in 0..400_u16, from in 0..8000_u16
+        ) {
+            let end = line * lines;
+            let most = end.saturating_sub(room);
+            let (mut gate, now, sheet) = (ReviewGate::default(), Instant::now(), sheet(0, 1));
+            let mut top = from.min(most);
+            let mut seen = vec![false; usize::from(lines)];
+            for _ in 0..=lines + 1 {
+                gate.laid_out(sheet.clone(), view(top, top + room, end, line), now);
+                for (n, seen) in (0..).zip(&mut seen) {
+                    *seen |= top <= n * line && (n + 1) * line <= top + room;
+                }
+                if gate.reading(&sheet) != Reading::Partial {
+                    break;
+                }
+                let next = f32::from(top) + f32::from(gate.ahead());
+                top = (next as u16).min(most);
+            }
+            let expected = if room < 2 * line { Reading::TooSmall } else { Reading::Whole };
+            prop_assert_eq!(gate.reading(&sheet), expected);
+            prop_assert!(expected == Reading::TooSmall || seen.iter().all(|seen| *seen));
+        }
+    }
+
+    #[test]
+    fn a_review_laid_out_at_another_width_is_read_again() {
+        let (mut gate, start, sheet) = (ReviewGate::default(), Instant::now(), sheet(0, 1));
+        gate.laid_out(sheet.clone(), view(0, END, END, LINE), start);
+        assert_eq!(gate.reading(&sheet), Reading::Whole);
+        let narrow = View {
+            width: px(200.),
+            ..view(0, END, 2 * END, LINE)
+        };
+        assert!(gate.laid_out(sheet.clone(), narrow, start + SAME_GESTURE));
+        gate.press(&sheet, start + SAME_GESTURE);
+        assert_eq!(gate.release(&sheet), Reading::Unmeasured);
+        assert_eq!(gate.reading(&sheet), Reading::Partial);
     }
 }

@@ -222,6 +222,23 @@ impl Drawer<'_> {
         );
     }
 
+    fn command_lines_in_view(&mut self) -> (usize, Vec<bool>) {
+        let (card, rows, line) = self.view.read_with(self.win, |v, cx| {
+            (
+                v.project_review_scroll().bounds(),
+                v.project_row.scroll.bounds(),
+                v.palette(cx).mono.line(18.),
+            )
+        });
+        let command = self.win.debug_bounds("action-command").unwrap();
+        let bottom = card.bottom().min(rows.top());
+        let lines = (0..(command.size.height / line).round() as usize)
+            .map(|n| command.top() + line * n as f32)
+            .map(|top| top >= card.top() - px(0.5) && top + line <= bottom + px(0.5))
+            .collect();
+        (((bottom - card.top()) / line) as usize, lines)
+    }
+
     fn latest(&mut self) -> u64 {
         self.view.read_with(self.win, |v, cx| {
             v.model.read(cx).scripts.runs.last().map_or(0, |entry| entry.key)
@@ -822,5 +839,142 @@ fn output_of_control_codes_alone_is_not_called_empty(cx: &mut TestAppContext) {
         });
         d.view_run(key);
         assert!(d.says(says), "{says}");
+    }
+}
+
+fn with_copies(count: usize, words: usize) -> SavedAction {
+    let copies = ["draft-two", "draft-three"].into_iter().take(count);
+    SavedAction {
+        command: "make chapter-with-a-long-name.md ".repeat(words).trim().into(),
+        copies: copies
+            .map(|branch| ProjectCopyLocation {
+                id: branch.into(),
+                path: format!("/copies/{branch}/Books"),
+                folder: "/work/Books".into(),
+                branch: Some(branch.into()),
+            })
+            .collect(),
+        ..saved()
+    }
+}
+
+#[gpui::test]
+fn an_action_runs_only_after_every_line_of_its_command_was_in_view_at_any_size(cx: &mut TestAppContext) {
+    for (width, height, text) in [
+        (240., 240., 13),
+        (360., 280., 13),
+        (240., 300., 13),
+        (360., 300., 20),
+        (240., 360., 20),
+        (420., 480., 20),
+        (240., 560., 20),
+        (360., 560., 20),
+        (720., 600., 20),
+        (360., 720., 13),
+        (720., 720., 20),
+    ] {
+        for (copies, words) in [(0, 1), (0, 60), (1, 25), (2, 1), (2, 60)] {
+            for keys in [&["enter"][..], &["end", "enter"], &["pagedown", "enter"]] {
+                let case = format!("{width}x{height}, text {text}, {copies} copies, {words} words, {keys:?}");
+                let (mut d, _service) = drawer(cx, with_copies(copies, words), vec![Reply::Ok]);
+                d.resize(width, height, text);
+                d.keys("ctrl-l shift-f10 down enter enter");
+                let (room, mut read) = d.command_lines_in_view();
+                assert!(room >= if height < 300. { 2 } else { 3 }, "{room} lines, {case}");
+                for (press, key) in keys.iter().cycle().enumerate() {
+                    d.in_view("run-action");
+                    let whole = read.iter().all(|line| *line);
+                    d.keys(key);
+                    if d.runs() > 0 {
+                        assert!(whole && *key == "enter", "{case}");
+                        break;
+                    }
+                    assert!(press < 60, "{case}");
+                    for (line, now) in read.iter_mut().zip(d.command_lines_in_view().1) {
+                        *line |= now;
+                    }
+                }
+                d.win.update(|w, _| w.remove_window());
+            }
+        }
+    }
+}
+
+#[gpui::test]
+fn a_drawer_too_short_for_a_line_asks_for_room_and_never_runs(cx: &mut TestAppContext) {
+    for (copies, words) in [(0, 1), (2, 1), (2, 60)] {
+        let (mut d, _service) = drawer(cx, with_copies(copies, words), vec![Reply::Ok]);
+        d.keys("ctrl-l shift-f10 down enter enter");
+        for height in [100., 120., 140., 160.] {
+            d.resize(360., height, 20);
+            for keys in ["enter", "end enter", "home enter", "pagedown enter"].repeat(8) {
+                d.keys(keys);
+                assert_eq!(d.runs(), 0, "{height}, {copies} copies, {words} words");
+            }
+            assert!(
+                d.says("Read the rest first, Make the drawer or window larger"),
+                "{height}"
+            );
+        }
+        d.resize(420., 480., 20);
+        for _ in 0..30 {
+            if d.runs() == 0 {
+                d.keys("enter");
+            }
+        }
+        assert_eq!(d.runs(), 1);
+        d.win.update(|w, _| w.remove_window());
+    }
+}
+
+#[gpui::test]
+fn a_stop_that_failed_says_so_beside_the_run_when_no_panel_is_open(cx: &mut TestAppContext) {
+    let (mut d, _service) = drawer(cx, saved(), vec![Reply::Ok]);
+    d.keys("ctrl-l");
+    for (id, name) in [("a-other", "Run tests"), ("a-one", "Build PDF")] {
+        d.report(ProjectScriptRun {
+            run_id: id.into(),
+            script_id: id.into(),
+            name: name.into(),
+            ..run(Status::Running)
+        });
+    }
+    assert!(has(d.win, Role::Status, "Build PDF · Running · 1 more"));
+    d.view.update(d.win, |v, cx| {
+        v.model.update(cx, |m, _| {
+            m.scripts.stop_failed(2, "Could not confirm Stop. Try again.".into())
+        });
+        cx.notify();
+    });
+    d.settle();
+    assert!(has(d.win, Role::Status, "Build PDF · Could not stop · 1 more"));
+    d.view_run(2);
+    assert!(has(d.win, Role::Alert, "Could not confirm Stop. Try again."));
+    d.keys("escape");
+    let failure = ProjectScriptRun {
+        script_id: "a-one".into(),
+        ..failed()
+    };
+    d.report(failure);
+    assert!(!d.says("Could not stop"));
+}
+
+#[gpui::test]
+fn a_pointer_held_down_since_a_run_opened_never_stops_it(cx: &mut TestAppContext) {
+    let (mut d, _service) = drawer(cx, saved(), vec![Reply::Ok]);
+    d.report(run(Status::Running));
+    d.view.update_in(d.win, |v, w, cx| {
+        v.action(crate::agent::ThreadAction::ViewRun(1), w, cx);
+    });
+    d.frame();
+    let position = control_bounds(&d.view, d.win, "stop-action:1").unwrap().center();
+    let (button, modifiers) = (gpui::MouseButton::Left, gpui::Modifiers::none());
+    for held in [600, 0] {
+        d.win.simulate_mouse_down(position, button, modifiers);
+        d.wait(held);
+        d.win.simulate_mouse_up(position, button, modifiers);
+        d.frame();
+        let stopping = has(d.win, Role::Status, "Stopping · 1m 05s");
+        assert_eq!(stopping, held == 0);
     }
 }

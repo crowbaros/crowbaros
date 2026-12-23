@@ -211,7 +211,7 @@ fn project_items(
     proj: &ProjectFormState,
     state: &agent::AgentState,
     scripts: &crate::model::Scripts,
-    unread: bool,
+    reading: Reading,
     query: &str,
 ) -> Vec<ProjectItem> {
     let threads = state.threads();
@@ -266,7 +266,7 @@ fn project_items(
             items
         }
         ProjectPanel::ReviewMove { .. } | ProjectPanel::Moved(_) | ProjectPanel::Recover { .. } => moves::items(proj),
-        ProjectPanel::Action { .. } | ProjectPanel::Run(_) => actions::items(proj, scripts, unread),
+        ProjectPanel::Action { .. } | ProjectPanel::Run(_) => actions::items(proj, scripts, reading),
         ProjectPanel::ReviewArchive { .. }
         | ProjectPanel::Archived
         | ProjectPanel::ArchivedProject(_)
@@ -503,7 +503,7 @@ impl AgentSurface {
             m.agent.project(),
             m.agent.state(),
             &m.scripts,
-            actions::reading(self, w, cx) == Reading::Partial,
+            actions::reading(self, w, cx),
             query,
         )
     }
@@ -832,6 +832,11 @@ impl AgentSurface {
                 ProjectPanel::ReviewMove { .. } | ProjectPanel::Recover { .. } | ProjectPanel::Action { .. }
             );
         let acting = matches!(proj.panel, ProjectPanel::Action { .. } | ProjectPanel::Run(_));
+        let tight = acting && style::shorter_than(window, actions::TIGHT_BELOW, p);
+        if acting {
+            let now = cx.background_executor().now();
+            self.project_row.opened.get_or_insert(now);
+        }
         let mut bar = div()
             .w_full()
             .h(p.grow(44.))
@@ -907,12 +912,12 @@ impl AgentSurface {
                     actions::follow_output(self);
                 }
                 let scripts = &self.model.read(cx).scripts;
-                card = card.children(actions::progress(proj, scripts, p));
+                card = card.children(actions::progress(proj, scripts, tight, p));
                 let can_stop = matches!(proj.panel, ProjectPanel::Run(key)
                     if state.connected() && scripts.run(key).is_some_and(crate::model::ActionRun::can_stop));
                 let info = moves::summary(proj, room, p)
                     .or_else(|| archive::summary(proj, room, p))
-                    .or_else(|| actions::summary(proj, state, scripts, room, p));
+                    .or_else(|| actions::summary(self, proj, state, tight, p, window, cx));
                 if let Some(info) = info {
                     let ready = matches!(
                         proj.panel,
@@ -935,7 +940,6 @@ impl AgentSurface {
                     });
                     card = card.child(
                         info.children(transcript)
-                            .children(acting.then(|| actions::end_mark(self, window, cx)))
                             .track_scroll(self.project_review_scroll())
                             .when(ready, |info| {
                                 info.child(tracked(&self.frame, "archived-transcript".into(), false))
@@ -1051,7 +1055,10 @@ impl AgentSurface {
                     .w_full()
                     .min_h_0()
                     .max_h(px(520.))
-                    .when(acting, |rows| rows.flex_none().max_h(room * 0.45))
+                    .when(acting && !items.is_empty(), |rows| {
+                        let one = px(32.) + p.interface.line(20.) + p.interface.line(18.);
+                        rows.flex_shrink(1000.).min_h(one)
+                    })
                     .overflow_y_scroll()
                     .track_scroll(&self.project_row.scroll)
                     .p(px(6.))
@@ -1147,7 +1154,19 @@ impl AgentSurface {
                                                     .line_height(p.mono.line(18.))
                                             })
                                             .text_color(rgb(p.muted))
-                                            .child(item.detail.clone()),
+                                            .map(|line| {
+                                                let detail = item.detail.clone();
+                                                if acting {
+                                                    let whole = detail.clone().into();
+                                                    line.text_ellipsis().child(style::clipped_text(
+                                                        detail.into(),
+                                                        whole,
+                                                        p,
+                                                    ))
+                                                } else {
+                                                    line.child(detail)
+                                                }
+                                            }),
                                     )
                                 },
                             ))
@@ -1501,7 +1520,7 @@ impl AgentSurface {
             ProjectStep::Name => &["Tab next", "Enter confirm", "Esc back"],
             ProjectStep::Folder => &["↑↓ move", "Enter open", "Ctrl+Enter use", "Esc back"],
         };
-        card = card.child(
+        let shortcuts = (!tight).then(|| {
             div()
                 .id("project-shortcuts")
                 .role(Role::Label)
@@ -1515,8 +1534,8 @@ impl AgentSurface {
                 .font(literal_font(p.mono))
                 .text_size(p.mono.px(style::META))
                 .text_color(rgb(p.muted))
-                .children(shortcuts.iter().map(|label| div().flex_none().child(*label))),
-        );
+                .children(shortcuts.iter().map(|label| div().flex_none().child(*label)))
+        });
         div()
             .absolute()
             .top_0()
@@ -1527,8 +1546,12 @@ impl AgentSurface {
             .flex()
             .justify_center()
             .items_start()
-            .pt(p.grow(AGENT_HEADER_HEIGHT))
+            .pt(if tight {
+                px(style::GUTTER)
+            } else {
+                p.grow(AGENT_HEADER_HEIGHT)
+            })
             .pb(px(style::GUTTER))
-            .child(card)
+            .child(card.children(shortcuts))
     }
 }

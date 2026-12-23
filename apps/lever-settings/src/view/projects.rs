@@ -326,26 +326,28 @@ fn project_settings(view: &LeverSettingsView, window: &mut Window, cx: &mut Cont
             palette,
         ));
     }
-    if projects.items.is_empty() {
-        return body
-            .child(message(
-                "projects-empty",
-                "Open a folder from the Agent drawer to set its starting choices.".into(),
-                palette.muted,
-                palette,
-            ))
-            .children(super::project_actions::stranded(view, window, cx));
+    let empty = projects.items.is_empty();
+    if !empty {
+        body = body.child(project_picker(view, window, cx));
     }
-    body = body.child(project_picker(view, window, cx));
     let Some(project) = projects.current() else {
-        return body.child(super::project_actions::stranded(view, window, cx).unwrap_or_else(|| {
-            div().child(message(
+        let (id, says, color) = if empty {
+            (
+                "projects-empty",
+                "Open a folder from the Agent drawer to set its starting choices.",
+                palette.muted,
+            )
+        } else {
+            (
                 "project-gone",
-                "This project is no longer available. Choose a project above.".into(),
+                "This project is no longer available. Choose a project above.",
                 palette.warning,
-                palette,
-            ))
-        }));
+            )
+        };
+        return body.child(
+            super::project_actions::stranded(view, window, cx)
+                .unwrap_or_else(|| div().child(message(id, says.into(), color, palette))),
+        );
     };
     let focus = view.focus_for("project-check", cx);
     let check = subtle_button(

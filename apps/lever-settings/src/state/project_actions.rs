@@ -29,8 +29,25 @@ pub(crate) struct ActionForm {
     pub(crate) project: String,
     pub(crate) script: ProjectScript,
     base: Option<ProjectScript>,
-    revision: String,
+    seen: Editable,
     pub(crate) changed: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Editable {
+    scripts: Vec<ProjectScript>,
+    path: String,
+    folders: Vec<String>,
+}
+
+impl Editable {
+    fn of(info: &ProjectInfo) -> Self {
+        Self {
+            scripts: info.scripts.clone(),
+            path: info.path.clone(),
+            folders: info.folders.clone(),
+        }
+    }
 }
 
 pub(crate) struct Load {
@@ -186,7 +203,7 @@ impl ProjectActions {
         }
     }
 
-    fn settle(&mut self, change: Change, info: &ProjectInfo) {
+    fn settle(&mut self, change: Change) {
         let Some((number, saved)) = change.from_form else {
             self.removed = change.removed;
             self.error = None;
@@ -205,7 +222,6 @@ impl ProjectActions {
         } else {
             form.script.id.clone_from(&saved.id);
             form.base = Some(saved);
-            form.revision.clone_from(&info.revision);
             form.changed = true;
         }
     }
@@ -216,13 +232,13 @@ impl ProjectActions {
                 continue;
             }
             if change.holds(&info) {
-                self.settle(change, &info);
+                self.settle(change);
             } else if change.request.expected_revision.as_ref() == Some(&info.revision) {
                 self.sent.push(change);
             }
         }
         if let Some(form) = self.form.as_mut().filter(|form| form.project == info.id) {
-            form.changed |= form.revision != info.revision;
+            form.changed |= form.seen != Editable::of(&info);
         }
         self.info = Some(info);
     }
@@ -262,7 +278,7 @@ impl ProjectActions {
             project: info.id.clone(),
             script,
             base,
-            revision: info.revision.clone(),
+            seen: Editable::of(info),
             changed: false,
         });
         self.error = None;
@@ -433,20 +449,18 @@ impl ProjectActions {
         let Saved { revision, current } = result;
         let refused = matches!(revision, Err(BackendError::Refused { .. }));
         let from_form = change.from_form.is_some();
+        let expected = change.request.expected_revision.clone();
         let done = revision.is_ok() || (!refused || from_form) && current.as_ref().is_ok_and(|info| change.holds(info));
         let mut unchanged = true;
         if done {
             self.sent.clear();
-            self.removed = change.removed;
-            if from_form {
-                self.form = None;
-            }
+            self.settle(change);
         } else if refused {
             self.sent.pop();
         }
         match current {
             Ok(info) => {
-                unchanged = change.request.expected_revision.as_deref() == Some(info.revision.as_str());
+                unchanged = expected.as_deref() == Some(info.revision.as_str());
                 self.receive(info);
             }
             Err(_) => self.refresh(),
@@ -458,7 +472,7 @@ impl ProjectActions {
                 Some(error.to_string())
             } else if !refused {
                 Some(UNCONFIRMED.into())
-            } else if from_form {
+            } else if self.form.as_ref().is_some_and(|form| form.changed) {
                 None
             } else {
                 Some(CHANGED.into())
@@ -673,6 +687,50 @@ mod tests {
     }
 
     #[test]
+    fn a_form_reports_a_change_only_to_the_actions_or_folders_it_edits() {
+        let pdf = script("pdf", "Build PDF", "make");
+        let start = info("one", std::slice::from_ref(&pdf));
+        type Elsewhere = fn(&mut ProjectInfo);
+        let changes: [(Elsewhere, bool); 7] = [
+            (|info| info.defaults.model = Some("another".into()), false),
+            (|info| _ = info.defaults.switches.insert("fast".into(), true), false),
+            (|info| info.pinned = true, false),
+            (|info| info.trusted_setup = None, false),
+            (|info| info.scripts[0].run_on_copy_create = true, true),
+            (|info| info.folders.push("/work/notes".into()), true),
+            (|info| info.path = "/work/moved".into(), true),
+        ];
+        for (at, (change, conflicts)) in changes.into_iter().enumerate() {
+            for announced in [true, false] {
+                let mut actions = ProjectActions::default();
+                read(&mut actions, start.clone());
+                assert!(actions.edit("book", "pdf"));
+                actions.form.as_mut().unwrap().script.command = "make all".into();
+                let mut now = info("two", std::slice::from_ref(&pdf));
+                change(&mut now);
+                if announced {
+                    read(&mut actions, now);
+                } else {
+                    let early = actions.save_form().unwrap();
+                    let refused = Saved {
+                        revision: Err(BackendError::Refused {
+                            code: "project-changed".into(),
+                            message: "Read the latest project.".into(),
+                        }),
+                        current: Ok(now),
+                    };
+                    assert!(!actions.saved(early, refused));
+                }
+                assert_eq!(actions.conflict().is_some(), conflicts, "{at}, {announced}");
+                assert_eq!(actions.error.is_some(), !announced && !conflicts, "{at}, {announced}");
+                let next = actions.save_form().unwrap().request;
+                assert_eq!(next.expected_revision.as_deref(), Some("two"));
+                assert_eq!(next.scripts.unwrap()[0].command, "make all");
+            }
+        }
+    }
+
+    #[test]
     fn a_lost_reply_is_checked_against_the_actions_lever_saved() {
         let lost = || BackendError::Transport("The reply did not arrive.".into());
         let refused = || BackendError::Refused {
@@ -722,7 +780,7 @@ mod tests {
             project: "book".into(),
             script: script("pdf", name, command),
             base: None,
-            revision: "one".into(),
+            seen: Editable::of(&info("one", &[])),
             changed: false,
         };
         assert!(form(" Build PDF ", " make pdf ").complete());

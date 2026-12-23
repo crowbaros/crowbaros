@@ -392,11 +392,15 @@ struct ProjectCursor {
     pointer_moved: bool,
     scroll: ScrollHandle,
     gate: review_gate::ReviewGate,
+    opened: Option<std::time::Instant>,
+    stops: bool,
 }
 
 impl ProjectCursor {
     fn reset(&mut self) {
         self.gate = review_gate::ReviewGate::default();
+        self.opened = None;
+        self.stops = false;
         self.index = 0;
         self.action = None;
         self.navigated = false;
@@ -1410,7 +1414,10 @@ impl AgentSurface {
         if typing && !matches!(key, "pageup" | "pagedown") {
             return false;
         }
-        if !self.project_folder_input.scroll_review(key) {
+        if !self
+            .project_folder_input
+            .scroll_review(key, self.palette(cx).mono.line(18.))
+        {
             return false;
         }
         cx.notify();

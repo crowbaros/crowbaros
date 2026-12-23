@@ -89,9 +89,9 @@ impl Page<'_> {
             .any(|control| control.name.contains(words))
     }
 
-    fn another_window_saves(&mut self, change: impl FnOnce(&mut Vec<ProjectScript>)) {
+    fn another_window_saves(&mut self, change: impl FnOnce(&mut ProjectInfo)) {
         let mut info = self.saved();
-        change(&mut info.scripts);
+        change(&mut info);
         info.revision.push('*');
         drop(info);
     }
@@ -181,9 +181,9 @@ fn a_change_elsewhere_keeps_the_typed_text_and_waits_for_another_save(cx: &mut T
         page.click("Edit Build PDF");
         page.keys("tab end");
         page.window.simulate_input(" --fast");
-        page.another_window_saves(|scripts| {
-            scripts[0].command = "make pdf --slow".into();
-            scripts[1].name = "Check everything".into();
+        page.another_window_saves(|info| {
+            info.scripts[0].command = "make pdf --slow".into();
+            info.scripts[1].name = "Check everything".into();
         });
         if announced {
             page.announce();
@@ -209,12 +209,31 @@ fn a_change_elsewhere_keeps_the_typed_text_and_waits_for_another_save(cx: &mut T
 }
 
 #[gpui::test]
+fn a_starting_choice_changed_elsewhere_is_no_conflict_for_an_open_action(cx: &mut TestAppContext) {
+    let mut page = page("project-actions", cx);
+    page.click("Edit Build PDF");
+    page.keys("tab end");
+    page.window.simulate_input(" --fast");
+    page.another_window_saves(|info| {
+        info.defaults.switches.insert("fast".into(), true);
+    });
+    page.announce();
+    assert!(!page.says("The project changed"));
+    page.click("Save action");
+    assert_eq!(
+        page.saved().scripts[0].command,
+        "make pdf && cp build/manual.pdf ~/Documents/ --fast"
+    );
+    assert!(page.saved().defaults.switches["fast"]);
+}
+
+#[gpui::test]
 fn an_action_removed_elsewhere_is_added_again_only_by_another_save(cx: &mut TestAppContext) {
     let mut page = page("project-actions", cx);
     page.click("Edit Build PDF");
     page.window.simulate_input(" draft");
-    page.another_window_saves(|scripts| {
-        scripts.remove(0);
+    page.another_window_saves(|info| {
+        info.scripts.remove(0);
     });
     page.announce();
     assert!(page.says("This action was removed. Saving adds it again."));
@@ -227,7 +246,7 @@ fn an_action_removed_elsewhere_is_added_again_only_by_another_save(cx: &mut Test
 fn a_change_elsewhere_stops_a_move_or_a_removal_from_overwriting_it(cx: &mut TestAppContext) {
     for control in ["Move Build PDF down", "Remove Build PDF"] {
         let mut page = page("project-actions", cx);
-        page.another_window_saves(|scripts| scripts[1].command = "make check".into());
+        page.another_window_saves(|info| info.scripts[1].command = "make check".into());
         page.click(control);
         assert!(page.says("nothing was saved"), "{control}");
         assert_eq!(page.names(), ["Build PDF", "Run tests"]);
@@ -291,8 +310,8 @@ fn closing_and_leaving_wait_for_an_action_that_is_still_saving(cx: &mut TestAppC
 #[gpui::test]
 fn an_action_whose_folder_left_the_project_can_be_given_another_and_saved(cx: &mut TestAppContext) {
     let mut page = page("project-actions-empty", cx);
-    page.another_window_saves(|scripts| {
-        scripts.push(ProjectScript {
+    page.another_window_saves(|info| {
+        info.scripts.push(ProjectScript {
             id: "pdf".into(),
             name: "Build PDF".into(),
             command: "make pdf".into(),
@@ -336,8 +355,8 @@ fn a_long_command_is_shown_whole_and_too_long_a_one_is_explained(cx: &mut TestAp
 #[gpui::test]
 fn sixteen_actions_leave_nothing_to_add_and_every_control_fits_with_large_text(cx: &mut TestAppContext) {
     let mut page = page("project-actions-empty", cx);
-    page.another_window_saves(|scripts| {
-        scripts.extend((0..16).map(|n| ProjectScript {
+    page.another_window_saves(|info| {
+        info.scripts.extend((0..16).map(|n| ProjectScript {
             id: format!("a{n}"),
             name: format!("Prepare the illustrated edition {n}"),
             command: "make print-edition ".repeat(8).trim().into(),

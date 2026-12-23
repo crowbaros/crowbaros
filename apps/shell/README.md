@@ -1992,9 +1992,11 @@ exercise the choices and verify which prompts reach the harness.
   them. **Set up actions** opens Lever Settings when there are none.
   Opening a project runs nothing. Choosing an action shows the project,
   folder and whole command. If the command is longer than the card, read
-  to the end before **Run action** appears. Page Up and Page Down move
-  through it. A new window or text size asks you to read to the end
-  again. Only a press that begins once the review has been on screen for
+  every line before **Run action** appears. Enter goes on from the last
+  line you read. Page Up and Page Down move through it. A new window or
+  text size asks you to read it again. In a short drawer the choices
+  scroll below the command. If not even two lines fit, a line asks for a
+  larger drawer or window and nothing runs. Only a press that begins once the review has been on screen for
   half a second counts, so a double-click or a repeated Enter on the
   action never runs it. In a thread that works in a separate copy the action starts
   there. Choose a different copy or the project folder below **Run action**.

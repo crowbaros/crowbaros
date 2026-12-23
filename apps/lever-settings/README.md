@@ -210,8 +210,9 @@ directly to Lever over the person socket (`$XDG_RUNTIME_DIR/crowbar-lever/person
   Run an action from the project menu in the drawer, from the launcher or
   by asking the Agent. The Agent can also prepare actions, which appear
   here like your own.
-  If the project changes while you edit, your text stays in the form. The
-  form shows the version saved now and waits for **Save again**. A move,
+  If the project's actions or folders change while you edit, your text stays
+  in the form. The form shows the version saved now and waits for
+  **Save again**. A move,
   switch or removal that meets a change saves nothing and shows the new list.
   If Lever disconnects during a save, the page checks the list when it
   reconnects and closes the form if the action was saved.
