@@ -1,11 +1,10 @@
 use super::{
     BluetoothPage,
-    action::{Action, same_actions, same_adapter, same_device},
+    action::{Action, same_actions},
     section,
 };
 use crate::{
     Settings,
-    bluetooth::{BluetoothAdapter, BluetoothDevice, BluetoothState},
     layout::{self, Layout},
     pages::{
         choices,
@@ -13,6 +12,7 @@ use crate::{
     },
     theme::Palette,
 };
+use crowbar_actions::bluetooth::{BluetoothAdapter, BluetoothDevice};
 use crowbar_ui::{TEXT_BODY, TEXT_SUPPORTING};
 use gpui::{Context, Div, FocusHandle, Role, Stateful, Window, div, prelude::*, px, rgb};
 
@@ -52,11 +52,11 @@ impl Row {
 impl BluetoothPage {
     pub(super) fn prepare_controls(&mut self, w: &mut Window, fallback: &FocusHandle, cx: &mut Context<Settings>) {
         let (adapter, devices) = match self.state.async_state.value() {
-            Some(BluetoothState::Available { adapter, devices }) => (Some(adapter), devices.as_slice()),
+            Some(Ok(snapshot)) => (snapshot.adapter.as_ref(), snapshot.devices.as_slice()),
             _ => (None, &[][..]),
         };
         let replaced = match (&self.adapter, adapter) {
-            (Some(old), Some(next)) => !same_adapter(old, next),
+            (Some(old), Some(next)) => old.address != next.address,
             (None, None) => false,
             _ => true,
         };
@@ -71,9 +71,10 @@ impl BluetoothPage {
             w.focus(fallback, cx);
         }
         let mut old = std::mem::take(&mut self.rows);
-        if let Some(adapter) = adapter.filter(|a| a.powered) {
-            for device in devices.iter().filter(|d| d.adapter_path == adapter.path) {
-                let row = if !replaced && let Some(index) = old.iter().position(|r| same_device(&r.device, device)) {
+        if powered {
+            for device in devices {
+                let row = if !replaced && let Some(index) = old.iter().position(|r| r.device.address == device.address)
+                {
                     let mut row = old.swap_remove(index);
                     row.update(device, w, cx);
                     row
@@ -117,9 +118,9 @@ impl BluetoothPage {
         if self.rows.is_empty() {
             let message = if !adapter.powered {
                 "Turn on Bluetooth to see devices."
-            } else if adapter.discovering && compact {
+            } else if adapter.scanning && compact {
                 "Choose Refresh to see nearby devices."
-            } else if adapter.discovering {
+            } else if adapter.scanning {
                 "No devices found yet."
             } else {
                 "No devices found. Choose Scan to look nearby."
@@ -141,7 +142,7 @@ impl BluetoothPage {
             enabled: !self.state.async_state.is_in_flight(),
         };
         section
-            .when(adapter.discovering && compact && !Layout::short(w), |d| {
+            .when(adapter.scanning && compact && !Layout::short(w), |d| {
                 d.child(
                     div()
                         .text_size(p.interface.px(TEXT_BODY))
@@ -223,21 +224,28 @@ impl Controls<'_> {
         let device = &row.device;
         let short = Layout::short(w);
         let wide = w.viewport_size().width >= px(456.);
-        let name = if duplicate && !device.address.is_empty() {
+        let name = if duplicate {
             format!("{} · {}", device.name, device.address)
         } else {
             device.name.clone()
         };
-        let state = match device.battery_percentage {
-            Some(level) => format!("{} · {level}% battery", device.status_label()),
-            None => device.status_label().to_owned(),
+        let connection = if device.connected {
+            "Connected"
+        } else if device.paired {
+            "Paired"
+        } else {
+            "Available"
         };
-        let description = if duplicate || device.address.is_empty() {
+        let state = match device.battery_percent {
+            Some(level) => format!("{connection} · {level}% battery"),
+            None => connection.to_owned(),
+        };
+        let description = if duplicate {
             state.clone()
         } else {
             format!("{state} · {}", device.address)
         };
-        let show_address = (!short || duplicate) && !device.address.is_empty() && device.address != device.name;
+        let show_address = (!short || duplicate) && device.address != device.name;
         let space = (Layout::height(w) - Layout::PAGE_BAR - Layout::ACTIONS).max(0.);
         let detail_lines = usize::from(show_address) + usize::from(!wide);
         let address = device.address.clone();

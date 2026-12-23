@@ -836,11 +836,18 @@ to read the device list again.
 If the page says **No Bluetooth adapter**, connect an adapter and
 choose **Refresh**. If Bluetooth is unavailable, the page explains why.
 
-Turn Bluetooth on and choose **Scan** to look for nearby devices.
-**Stop scan** asks the adapter to stop searching. Choose **Refresh**
-to see the latest results and check whether the adapter is still
-scanning. In a short window, scroll past the devices for the
+Turn Bluetooth on and choose **Scan** to look for nearby devices. New
+devices appear below the others as they are found. The scan ends when
+you choose **Stop scan**, leave the page or turn Bluetooth off, or after
+a minute. The page can stop only its own scan and says when another
+program is scanning. In a short window, scroll past the devices for the
 adapter’s name and address.
+
+The page follows changes made elsewhere, such as in Quick Settings or
+through the [Bluetooth actions](../../libs/crowbar-actions/README.md#bluetooth)
+the Agent and `crowbar` use. Try `crowbar bluetooth get` to see the same
+devices. If the adapter is removed while a device pairs, the page says so.
+Connect it again and the controls return.
 
 Connected devices come first, followed by paired devices and then
 other available devices. Each row shows the battery level when known.
@@ -852,8 +859,9 @@ shows its actions at a time. Tab to **Pair**, **Connect** or **Disconnect**.
 return to the device. In a small window, closing the actions also
 reveals the full name if it was shortened.
 
-**Refresh** and F5 keep focus on the device or action when the list
-changes order or a device at the same address reports a new name.
+An update, **Refresh** and F5 keep focus on the device or action when the
+list changes order or a device at the same address reports a new name.
+A device moves only when its pairing or connection changes, or on a refresh.
 If the pairing or connection changes, focus returns to the device.
 If it disappears, focus moves to **Refresh** or, during a close
 confirmation, **Keep editing**.
@@ -1084,10 +1092,12 @@ polling or restart. `src/fulcrum.rs`
 provides the `FulcrumControl` port for the Displays page, which calls the
 functions the [`displays` actions](../../libs/crowbar-actions/README.md#displays)
 share, `src/displays.rs` holds the page's layout
-arithmetic, `crowbar_actions::dbus_props` shares D-Bus `ObjectManager` property
-helpers between `src/network.rs` (Ethernet via `ip -j` and Wi-Fi via `iwd` D-Bus,
+arithmetic, `src/network.rs` reads Ethernet via `ip -j` and Wi-Fi via `iwd`
+D-Bus with the property helpers of `crowbar_actions::dbus_props`,
 passing passphrases only in memory through an `iwd` Agent callback and never
-logging them) and `src/bluetooth.rs` (BlueZ D-Bus `org.bluez`), `src/sound.rs`
+logging them, `src/bluetooth.rs` calls the `crowbar_actions::bluetooth`
+functions and reads again when an `ObjectWatcher` reports that BlueZ's objects
+changed, `src/sound.rs`
 calls `crowbar_actions::sound::get` and `set` and listens to `pw-mon` to
 read the devices again after an external change. `src/system_info.rs` reads live
 host, OS, kernel, CPU, memory, GPU, and root disk summaries for the About page,

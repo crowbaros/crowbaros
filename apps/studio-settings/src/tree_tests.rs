@@ -75,7 +75,7 @@ pub(crate) mod tests {
 
     use super::displays::Monitors;
     use crate::Settings;
-    use crate::bluetooth::{BluetoothAdapter, BluetoothBackend, BluetoothDevice, BluetoothError, BluetoothState};
+    use crate::bluetooth::{BluetoothBackend, Reading, Scan};
     use crate::network::{
         EthernetInterface, LinkState, NetworkBackend, NetworkError, NetworkSnapshot, WifiNetwork, WifiSecurity,
         WifiState, WifiStation,
@@ -85,6 +85,10 @@ pub(crate) mod tests {
     use crate::storage::{StorageReport, Volume};
     use crate::system_info::SystemSummary;
     use crowbar_actions::ActionError;
+    use crowbar_actions::bluetooth::{
+        BluetoothAdapter, BluetoothDevice, BluetoothDeviceArgs, BluetoothSetArgs, BluetoothSnapshot, Discovery,
+        fake::FakeBluez,
+    };
     use crowbar_actions::sound::{AudioEndpoint, SoundSetArgs, SoundSnapshot};
 
     #[derive(Default)]
@@ -187,76 +191,73 @@ pub(crate) mod tests {
         }
     }
 
+    /// A powered adapter with one paired and one unpaired device.
+    pub(super) fn studio_bluetooth() -> BluetoothSnapshot {
+        let device = |address: &str, name: &str, paired| BluetoothDevice {
+            address: address.into(),
+            name: name.into(),
+            icon: None,
+            paired,
+            trusted: paired,
+            connected: false,
+            signal_dbm: Some(-50),
+            battery_percent: paired.then_some(90),
+        };
+        BluetoothSnapshot {
+            adapter: Some(BluetoothAdapter {
+                name: "CrowbarOS".into(),
+                address: "02:00:00:00:00:02".into(),
+                powered: true,
+                scanning: false,
+            }),
+            devices: vec![
+                device("02:00:00:00:00:10", "Studio Headphones", true),
+                device("02:00:00:00:00:11", "Desk Mouse", false),
+            ],
+        }
+    }
+
     #[derive(Default)]
     struct FakeBluetooth {
         unavailable: Arc<AtomicBool>,
     }
 
     impl BluetoothBackend for FakeBluetooth {
-        fn fetch(&self) -> BluetoothState {
-            if self.unavailable.load(Ordering::SeqCst) {
-                return BluetoothState::NoAdapter;
-            }
-            BluetoothState::Available {
-                adapter: BluetoothAdapter {
-                    path: "/org/bluez/hci0".into(),
-                    name: "hci0".into(),
-                    alias: "CrowbarOS".into(),
-                    address: "02:00:00:00:00:02".into(),
-                    powered: true,
-                    discovering: false,
-                },
-                devices: vec![
-                    BluetoothDevice {
-                        path: "/org/bluez/hci0/dev_1".into(),
-                        adapter_path: "/org/bluez/hci0".into(),
-                        address: "02:00:00:00:00:10".into(),
-                        name: "Studio Headphones".into(),
-                        icon: None,
-                        paired: true,
-                        trusted: true,
-                        connected: false,
-                        rssi: Some(-50),
-                        battery_percentage: Some(90),
-                    },
-                    BluetoothDevice {
-                        path: "/org/bluez/hci0/dev_2".into(),
-                        adapter_path: "/org/bluez/hci0".into(),
-                        address: "02:00:00:00:00:11".into(),
-                        name: "Desk Mouse".into(),
-                        icon: None,
-                        paired: false,
-                        trusted: false,
-                        connected: false,
-                        rssi: Some(-65),
-                        battery_percentage: None,
-                    },
-                ],
-            }
+        fn fetch(&self) -> Result<BluetoothSnapshot, ActionError> {
+            Ok(if self.unavailable.load(Ordering::SeqCst) {
+                BluetoothSnapshot::default()
+            } else {
+                studio_bluetooth()
+            })
         }
 
-        fn set_powered(&self, _: &str, _: bool) -> Result<(), BluetoothError> {
-            Ok(())
+        fn set(&self, _: &BluetoothSetArgs) -> Result<BluetoothSnapshot, ActionError> {
+            self.fetch()
         }
 
-        fn set_discovery(&self, _: &str, _: bool) -> Result<(), BluetoothError> {
-            Ok(())
+        fn start_scan(&self) -> Result<(Box<dyn Scan>, BluetoothSnapshot), ActionError> {
+            let (scan, _) = Discovery::start_with(FakeBluez::new(self.fetch()?))?;
+            Ok((Box::new(scan), self.fetch()?))
         }
 
-        fn pair(&self, _: &str) -> Result<(), BluetoothError> {
-            Ok(())
+        fn pair(&self, _: &BluetoothDeviceArgs) -> Result<BluetoothSnapshot, ActionError> {
+            self.fetch()
         }
 
-        fn connect(&self, _: &str) -> Result<(), BluetoothError> {
-            Ok(())
+        fn connect(&self, _: &BluetoothDeviceArgs) -> Result<BluetoothSnapshot, ActionError> {
+            self.fetch()
         }
 
-        fn disconnect(&self, _: &str) -> Result<(), BluetoothError> {
-            Ok(())
+        fn disconnect(&self, _: &BluetoothDeviceArgs) -> Result<BluetoothSnapshot, ActionError> {
+            self.fetch()
         }
 
-        fn forget(&self, _: &str, _: &str) -> Result<(), BluetoothError> {
-            Ok(())
+        fn remove(&self, _: &BluetoothDeviceArgs) -> Result<BluetoothSnapshot, ActionError> {
+            self.fetch()
+        }
+
+        fn watch(&self, _: async_channel::Sender<Reading>) -> Option<Box<dyn Send>> {
+            None
         }
     }
 

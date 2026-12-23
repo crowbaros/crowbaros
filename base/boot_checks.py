@@ -1025,6 +1025,17 @@ def crowbar_sound_refuses_a_missing_device(out):
     return out.strip().endswith("set-rc 3") and "is gone or has changed" in out
 
 
+def crowbar_bluetooth_reads_a_guest_without_an_adapter(out):
+    try:
+        return json.loads(out) == {"adapter": None, "devices": []}
+    except ValueError:
+        return False
+
+
+def crowbar_bluetooth_refuses_without_an_adapter(out):
+    return out.strip().endswith("set-rc 4") and "No Bluetooth adapter was found" in out
+
+
 def pipewire_runs_realtime(out):
     """Whether PipeWire and pipewire-pulse, as the person, each run a thread
     under a realtime scheduling policy, and PipeWire has logged no RTKit
@@ -1214,7 +1225,7 @@ def vendor_apps_refuse_root(out):
 def crowbar_describes_its_actions(out):
     """Whether `crowbar` is installed at `/usr/local/bin/crowbar` and
     `crowbar describe` prints a valid schema-1 catalog containing the
-    appearance, apps, input, sound, displays, power, snapshot listing, software, window and
+    appearance, apps, input, sound, Bluetooth, displays, power, snapshot listing, software, window and
     workspace, and service actions with their types and mutation/root flags."""
     first, sep, body = out.partition("\n")
     if first.strip() != "path /usr/local/bin/crowbar" or not sep:
@@ -1242,6 +1253,13 @@ def crowbar_describes_its_actions(out):
         (("input", "set"), True, False),
         (("sound", "get"), False, False),
         (("sound", "set"), True, False),
+        (("bluetooth", "get"), False, False),
+        (("bluetooth", "set"), True, False),
+        (("bluetooth", "scan"), True, False),
+        (("bluetooth", "pair"), True, False),
+        (("bluetooth", "connect"), True, False),
+        (("bluetooth", "disconnect"), True, False),
+        (("bluetooth", "remove"), True, False),
         (("displays", "list"), False, False),
         (("displays", "configure"), True, False),
         (("displays", "keep"), True, False),
@@ -2192,6 +2210,12 @@ CHECKS = [
      f"XDG_RUNTIME_DIR=/run/user/{image.PERSON_UID} crowbar sound set output 4294967295 Missing --mute true "
      "2>&1; echo \"set-rc $?\"",
      lambda out: crowbar_sound_refuses_a_missing_device(out), "person"),
+    ("crowbar bluetooth get answers as the person on a machine with no adapter",
+     "crowbar bluetooth get --json",
+     lambda out: crowbar_bluetooth_reads_a_guest_without_an_adapter(out), "person"),
+    ("crowbar bluetooth set is refused as unavailable with no adapter",
+     "crowbar bluetooth set --powered true 2>&1; echo \"set-rc $?\"",
+     lambda out: crowbar_bluetooth_refuses_without_an_adapter(out), "person"),
     # Intentionally omits CROWBAR_THREAD_ID; thread-scoped launches route via Fulcrum and are tested there.
     ("crowbar apps list and start run an app through the launcher outside a thread's control group",
      PERSON_IN_GUEST + LAUNCHER_PERSON_IN_GUEST

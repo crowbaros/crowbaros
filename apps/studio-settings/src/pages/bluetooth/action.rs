@@ -1,27 +1,20 @@
 use super::BluetoothPage;
 use crate::Settings;
-use crate::bluetooth::{BluetoothAdapter, BluetoothBackend, BluetoothDevice, BluetoothError, BluetoothState};
+use crate::bluetooth::{BluetoothBackend, Reading, Scan, reading};
 use crate::pages::PageId;
-use gpui::Context;
+use crowbar_actions::ActionError;
+use crowbar_actions::bluetooth::{
+    BluetoothAdapter, BluetoothDevice, BluetoothDeviceArgs, BluetoothSetArgs, BluetoothSnapshot,
+};
+use gpui::{Context, Task};
 use std::sync::Arc;
+use std::time::Duration;
 
-pub(super) fn same_adapter(a: &BluetoothAdapter, b: &BluetoothAdapter) -> bool {
-    a.path == b.path && a.address == b.address
-}
-
-pub(super) fn same_device(a: &BluetoothDevice, b: &BluetoothDevice) -> bool {
-    a.path == b.path
-        && a.adapter_path == b.adapter_path
-        && a.address == b.address
-        && (!a.address.is_empty() || a.name == b.name)
-}
+/// How long the page scans before it stops by itself.
+pub(crate) const SCAN_LIMIT: Duration = Duration::from_secs(60);
 
 pub(super) fn same_actions(a: &BluetoothDevice, b: &BluetoothDevice) -> bool {
     a.paired == b.paired && a.connected == b.connected
-}
-
-fn same_target(a: &BluetoothDevice, b: &BluetoothDevice) -> bool {
-    same_device(a, b) && a.name == b.name && same_actions(a, b)
 }
 
 #[derive(Clone)]
@@ -39,6 +32,14 @@ struct Feedback {
     pending: String,
     done: String,
 }
+
+/// A scan of the page's own with the timer that ends it.
+pub(super) struct Held {
+    scan: Box<dyn Scan>,
+    _limit: Task<()>,
+}
+
+type Outcome = Result<(Option<Box<dyn Scan>>, BluetoothSnapshot), ActionError>;
 
 impl Action {
     fn feedback(&self) -> Feedback {
@@ -86,33 +87,64 @@ impl Action {
         }
     }
 
-    pub(super) fn run(
-        &self,
-        backend: &dyn BluetoothBackend,
-        selected: &BluetoothAdapter,
-    ) -> Result<BluetoothState, BluetoothError> {
-        let changed = || BluetoothError::Failed("Bluetooth changed. Choose Refresh and try again.".into());
-        let BluetoothState::Available { adapter, devices } = backend.fetch() else {
-            return Err(changed());
+    fn run(&self, backend: &dyn BluetoothBackend, adapter: &BluetoothAdapter, own: Option<Box<dyn Scan>>) -> Outcome {
+        let target = |device: &BluetoothDevice| BluetoothDeviceArgs {
+            address: device.address.clone(),
+            name: Some(device.name.clone()),
         };
-        if !same_adapter(&adapter, selected) || adapter.powered != selected.powered {
-            return Err(changed());
-        }
-        let matches = |target: &BluetoothDevice| {
-            adapter.powered && target.adapter_path == adapter.path && devices.iter().any(|d| same_target(target, d))
-        };
-        match self {
-            Self::Power(on) if *on != adapter.powered => backend.set_powered(&adapter.path, *on)?,
-            Self::Discovery(scan) if adapter.powered && *scan != adapter.discovering => {
-                backend.set_discovery(&adapter.path, *scan)?;
+        let snapshot = match self {
+            Self::Power(powered) => backend.set(&BluetoothSetArgs {
+                powered: *powered,
+                adapter: Some(adapter.address.clone()).filter(|address| !address.is_empty()),
+            }),
+            Self::Discovery(true) => {
+                drop(own);
+                return backend.start_scan().map(|(scan, snapshot)| (Some(scan), snapshot));
             }
-            Self::Pair(d) if matches(d) && !d.paired && !d.connected => backend.pair(&d.path)?,
-            Self::Connect(d) if matches(d) && d.paired && !d.connected => backend.connect(&d.path)?,
-            Self::Disconnect(d) if matches(d) && d.connected => backend.disconnect(&d.path)?,
-            Self::Forget(d) if matches(d) && d.paired => backend.forget(&adapter.path, &d.path)?,
-            _ => return Err(changed()),
+            Self::Discovery(false) => match own {
+                Some(own) => own.stop(),
+                None => backend.fetch().and_then(|snapshot| {
+                    if scanning(&snapshot) {
+                        Err(ActionError::unavailable(
+                            "Another program is scanning. Only that program can stop its scan.",
+                        ))
+                    } else {
+                        Ok(snapshot)
+                    }
+                }),
+            },
+            Self::Pair(device) => backend.pair(&target(device)),
+            Self::Connect(device) => backend.connect(&target(device)),
+            Self::Disconnect(device) => backend.disconnect(&target(device)),
+            Self::Forget(device) => backend.remove(&target(device)),
+        };
+        snapshot.map(|snapshot| (None, snapshot))
+    }
+}
+
+fn scanning(snapshot: &BluetoothSnapshot) -> bool {
+    snapshot.adapter.as_ref().is_some_and(|adapter| adapter.scanning)
+}
+
+fn drop_elsewhere(value: impl Send + 'static, cx: &Context<Settings>) {
+    cx.background_executor().spawn(async move { drop(value) }).detach();
+}
+
+impl Settings {
+    /// Shows a reading that the page did not ask for.
+    pub(crate) fn sync_bluetooth(&mut self, reading: Reading, cx: &mut Context<Self>) {
+        let page = &mut self.pages.bluetooth;
+        let before = page.state.addresses();
+        if !page.state.apply_synced(reading) {
+            return;
         }
-        Ok(backend.fetch())
+        let after = page.state.addresses();
+        page.drop_scan_without_power(cx);
+        if self.page == PageId::Bluetooth && !after.starts_with(&before) && !self.navigation.browsing {
+            self.navigation.reveal = true;
+        }
+        log::info!("STUDIO event=bluetooth-synced devices={}", after.len());
+        cx.notify();
     }
 }
 
@@ -123,26 +155,139 @@ impl BluetoothPage {
         if !self.state.begin_mutation(pending) {
             return;
         }
+        let own = matches!(action, Action::Discovery(_))
+            .then(|| self.scan.take().map(|held| held.scan))
+            .flatten();
         let backend = Arc::clone(&self.backend);
         cx.notify();
-        let task = cx
-            .background_executor()
-            .spawn(async move { action.run(backend.as_ref(), &adapter) });
+        let task = cx.background_executor().spawn(async move {
+            let outcome = action.run(backend.as_ref(), &adapter, own);
+            let others = matches!((&action, &outcome), (Action::Discovery(false), Ok((_, now))) if scanning(now));
+            (outcome, others)
+        });
         cx.spawn(async move |this, cx| {
-            let result = task.await;
+            let (outcome, others) = task.await;
             let _ = this.update(cx, |this, cx| {
-                match this.pages.bluetooth.state.finish_mutation(result, done) {
+                let on_page = this.page == PageId::Bluetooth;
+                let page = &mut this.pages.bluetooth;
+                let result = outcome.map(|(scan, snapshot)| {
+                    match scan {
+                        Some(scan) if on_page => page.hold(scan, cx),
+                        Some(scan) => drop_elsewhere(scan, cx),
+                        None => {}
+                    }
+                    snapshot
+                });
+                let done = if others {
+                    "Another program is still scanning.".into()
+                } else {
+                    done
+                };
+                let result = page.state.finish_mutation(result, done);
+                page.drop_scan_without_power(cx);
+                let read_again = page.state.take_overtaken() || result.is_err();
+                match result {
                     Ok(()) => {
-                        if this.page == PageId::Bluetooth && !this.navigation.browsing {
+                        if on_page && !this.navigation.browsing {
                             this.navigation.reveal = true;
                         }
                         log::info!("STUDIO event=bluetooth-updated op={op}");
                     }
                     Err(msg) => log::warn!("STUDIO event=bluetooth-update-failed op={op} {msg}"),
                 }
+                if read_again {
+                    this.pages.bluetooth.read_again(cx);
+                }
                 cx.notify();
             });
         })
         .detach();
     }
+
+    fn hold(&mut self, scan: Box<dyn Scan>, cx: &mut Context<Settings>) {
+        let limit = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SCAN_LIMIT).await;
+            let _ = this.update(cx, |this, cx| this.pages.bluetooth.end_scan_at_limit(cx));
+        });
+        self.scan = Some(Held { scan, _limit: limit });
+    }
+
+    fn end_scan_at_limit(&mut self, cx: &mut Context<Settings>) {
+        let Some(Held { scan, .. }) = self.scan.take() else {
+            return;
+        };
+        log::info!("STUDIO event=bluetooth-scan-ended");
+        let task = cx.background_executor().spawn(async move { scan.stop() });
+        cx.spawn(async move |this, cx| {
+            let stopped = task.await;
+            let _ = this.update(cx, |this, cx| this.sync_bluetooth(reading(stopped), cx));
+        })
+        .detach();
+    }
+
+    pub(super) fn drop_scan_without_power(&mut self, cx: &Context<Settings>) {
+        let powered = matches!(
+            self.state.async_state.value(),
+            Some(Ok(snapshot)) if snapshot.adapter.as_ref().is_some_and(|adapter| adapter.powered)
+        );
+        if !powered {
+            self.drop_scan(cx);
+        }
+    }
+
+    pub(super) fn drop_scan(&mut self, cx: &Context<Settings>) {
+        if let Some(Held { scan, .. }) = self.scan.take() {
+            drop_elsewhere(scan, cx);
+        }
+    }
+
+    /// Reads on another thread and gives `done` the answer. The page starts
+    /// to follow BlueZ first when it does not yet, so no change falls between
+    /// the two.
+    pub(super) fn read(
+        &self,
+        cx: &mut Context<Settings>,
+        done: impl FnOnce(&mut Settings, Reading, &mut Context<Settings>) + 'static,
+    ) {
+        let readings = self.watch.is_none().then(|| listen(cx));
+        let backend = Arc::clone(&self.backend);
+        let task = cx.background_executor().spawn(async move {
+            let watch = readings.and_then(|readings| backend.watch(readings));
+            (watch, reading(backend.fetch()))
+        });
+        cx.spawn(async move |this, cx| {
+            let (watch, reading) = task.await;
+            let _ = this.update(cx, |this, cx| {
+                let page = &mut this.pages.bluetooth;
+                if this.page == PageId::Bluetooth && page.watch.is_none() {
+                    page.watch = watch;
+                } else {
+                    drop_elsewhere(watch, cx);
+                }
+                done(this, reading, cx);
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn read_again(&self, cx: &mut Context<Settings>) {
+        self.read(cx, Settings::sync_bluetooth);
+    }
+
+    pub(super) fn stop_following(&mut self, cx: &Context<Settings>) {
+        drop_elsewhere(self.watch.take(), cx);
+    }
+}
+
+fn listen(cx: &Context<Settings>) -> async_channel::Sender<Reading> {
+    let (tx, rx) = async_channel::unbounded();
+    cx.spawn(async move |this, cx| {
+        while let Ok(reading) = rx.recv().await {
+            if this.update(cx, |this, cx| this.sync_bluetooth(reading, cx)).is_err() {
+                break;
+            }
+        }
+    })
+    .detach();
+    tx
 }

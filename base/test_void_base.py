@@ -5529,6 +5529,14 @@ class CrowbarActionsChecks(unittest.TestCase):
                 'input_schema': {'type': 'object'},
                 'output_schema': {'type': 'object'},
             },
+            *({
+                'thing': 'bluetooth',
+                'act': act,
+                'mutates': act != 'get',
+                'needs_root': False,
+                'input_schema': {'type': 'object'},
+                'output_schema': {'type': 'object'},
+            } for act in ('get', 'set', 'scan', 'pair', 'connect', 'disconnect', 'remove')),
             {
                 'thing': 'displays',
                 'act': 'list',
@@ -5880,6 +5888,36 @@ class CrowbarActionsChecks(unittest.TestCase):
                 self.assertFalse(ok(json.dumps(state)), (group, bad))
         for invalid in ('', '[]', '{}', '{"outputs":[]}', '{"outputs":[],"inputs":null}'):
             self.assertFalse(ok(invalid))
+
+    def test_boot_check_requires_every_bluetooth_action_with_its_flags(self):
+        _, ok, _ = self.checks[self.NAME]
+        actions = self.GOOD_CATALOG['actions']
+        bluetooth = [a for a in actions if a['thing'] == 'bluetooth']
+        self.assertEqual(len(bluetooth), 7)
+        for entry in bluetooth:
+            others = [a for a in actions if a != entry]
+            for bad in ([], [dict(entry, needs_root=True)], [dict(entry, mutates=not entry['mutates'])]):
+                catalog = dict(self.GOOD_CATALOG, actions=others + bad)
+                self.assertFalse(ok('path /usr/local/bin/crowbar\n' + json.dumps(catalog)), (entry['act'], bad))
+
+    def test_boot_check_reads_bluetooth_as_the_person_with_no_adapter(self):
+        command, ok, as_person = self.checks[
+            'crowbar bluetooth get answers as the person on a machine with no adapter']
+        self.assertEqual(as_person, ['person'])
+        self.assertEqual(command, 'crowbar bluetooth get --json')
+        self.assertTrue(ok('{"adapter":null,"devices":[]}\n'))
+        for bad in ('', '[]', '{}', '{"adapter":null}', '{"adapter":{},"devices":[]}',
+                    '{"adapter":null,"devices":[{}]}', 'crowbar: unavailable: no'):
+            self.assertFalse(ok(bad), bad)
+
+    def test_boot_check_needs_bluetooth_set_refused_as_unavailable_with_its_reason(self):
+        _, ok, as_person = self.checks['crowbar bluetooth set is refused as unavailable with no adapter']
+        self.assertEqual(as_person, ['person'])
+        refused = 'crowbar: unavailable: No Bluetooth adapter was found.\nset-rc 4\n'
+        self.assertTrue(ok(refused))
+        for bad in ('set-rc 4\n', refused.replace('rc 4', 'rc 0'), refused.replace('rc 4', 'rc 3'),
+                    'crowbar: unavailable: Bluetooth service (bluetoothd) is not running.\nset-rc 4\n', ''):
+            self.assertFalse(ok(bad), bad)
 
     def test_boot_check_needs_the_actions_on_windows_and_workspaces(self):
         _, ok, _ = self.checks[self.NAME]

@@ -1,85 +1,98 @@
 use super::compact::{focused, resize, visible};
-use super::tests::{click_control, fake_backends, keypress};
+use super::tests::{click_control, fake_backends, keypress, studio_bluetooth};
 use crate::Settings;
-use crate::bluetooth::{BluetoothAdapter, BluetoothBackend, BluetoothDevice, BluetoothError, BluetoothState};
+use crate::bluetooth::{BluetoothBackend, Reading, Scan, reading};
+use crate::pages::bluetooth::action::SCAN_LIMIT;
+use async_channel::Sender;
+use crowbar_actions::ActionError;
+use crowbar_actions::bluetooth::fake::{Asked, FakeBluez};
+use crowbar_actions::bluetooth::{
+    self, BluetoothAdapter, BluetoothDevice, BluetoothDeviceArgs, BluetoothSetArgs, BluetoothSnapshot, DeviceCall,
+    Discovery, Fault,
+};
 use crowbar_ui::{assert_window_tree, capture_window_tree};
 use gpui::{Entity, Role, TestAppContext, VisualTestContext, px};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
-#[derive(Debug, PartialEq, Clone)]
-enum Request {
-    Power(String, bool),
-    Discovery(String, bool),
-    Pair(String),
-    Connect(String),
-    Disconnect(String),
-    Forget(String, String),
-}
+const HEADPHONES: &str = "02:00:00:00:00:10";
+const MOUSE: &str = "02:00:00:00:00:11";
 
 struct Radio {
-    state: Mutex<BluetoothState>,
-    requests: Mutex<Vec<Request>>,
-    outcome: Mutex<Option<Result<BluetoothState, String>>>,
+    bluez: FakeBluez,
+    readings: Mutex<Option<Sender<Reading>>>,
+    late: Mutex<Option<BluetoothSnapshot>>,
 }
 
 impl Radio {
     fn change(&self, f: impl FnOnce(&mut BluetoothAdapter, &mut Vec<BluetoothDevice>)) {
-        let mut state = self.state.lock().unwrap();
-        let BluetoothState::Available { adapter, devices } = &mut *state else {
-            unreachable!()
-        };
-        f(adapter, devices);
+        self.bluez.change(f);
     }
 
-    fn reply(&self, change: impl FnOnce(&mut BluetoothAdapter, &mut Vec<BluetoothDevice>)) {
-        let mut next = self.fetch();
-        let BluetoothState::Available { adapter, devices } = &mut next else {
-            unreachable!()
-        };
-        change(adapter, devices);
-        *self.outcome.lock().unwrap() = Some(Ok(next));
+    fn asked(&self) -> Vec<Asked> {
+        self.bluez.take_asked()
     }
 
-    fn record(&self, request: Request) -> Result<(), BluetoothError> {
-        self.requests.lock().unwrap().push(request);
-        if let Some(next) = self.outcome.lock().unwrap().take() {
-            *self.state.lock().unwrap() = next.map_err(BluetoothError::Failed)?;
-        }
-        Ok(())
+    /// Sends the page a reading, as a signal from BlueZ does.
+    fn tell(&self, cx: &mut VisualTestContext) {
+        let readings = self.readings.lock().unwrap().clone().expect("the page follows BlueZ");
+        readings.send_blocking(reading(self.fetch())).unwrap();
+        cx.run_until_parked();
     }
 
-    fn requests(&self) -> Vec<Request> {
-        self.requests.lock().unwrap().clone()
+    fn is_followed(&self) -> bool {
+        self.readings.lock().unwrap().is_some()
     }
 }
 
-impl BluetoothBackend for Radio {
-    fn fetch(&self) -> BluetoothState {
-        self.state.lock().unwrap().clone()
+struct Followed(Arc<Radio>);
+
+impl Drop for Followed {
+    fn drop(&mut self) {
+        self.0.readings.lock().unwrap().take();
+    }
+}
+
+impl BluetoothBackend for Arc<Radio> {
+    fn fetch(&self) -> Result<BluetoothSnapshot, ActionError> {
+        (**self).fetch()
     }
 
-    fn set_powered(&self, path: &str, powered: bool) -> Result<(), BluetoothError> {
-        self.record(Request::Power(path.to_owned(), powered))
+    fn set(&self, args: &BluetoothSetArgs) -> Result<BluetoothSnapshot, ActionError> {
+        bluetooth::set_with(args, &mut self.bluez.clone())
     }
 
-    fn set_discovery(&self, path: &str, discovering: bool) -> Result<(), BluetoothError> {
-        self.record(Request::Discovery(path.to_owned(), discovering))
+    fn start_scan(&self) -> Result<(Box<dyn Scan>, BluetoothSnapshot), ActionError> {
+        let (scan, snapshot) = Discovery::start_with(self.bluez.clone())?;
+        Ok((Box::new(scan), snapshot))
     }
 
-    fn pair(&self, path: &str) -> Result<(), BluetoothError> {
-        self.record(Request::Pair(path.to_owned()))
+    fn pair(&self, args: &BluetoothDeviceArgs) -> Result<BluetoothSnapshot, ActionError> {
+        bluetooth::pair_with(args, &mut self.bluez.clone())
     }
 
-    fn connect(&self, path: &str) -> Result<(), BluetoothError> {
-        self.record(Request::Connect(path.to_owned()))
+    fn connect(&self, args: &BluetoothDeviceArgs) -> Result<BluetoothSnapshot, ActionError> {
+        let connected = bluetooth::connect_with(args, &mut self.bluez.clone())?;
+        Ok(self.late.lock().unwrap().take().unwrap_or(connected))
     }
 
-    fn disconnect(&self, path: &str) -> Result<(), BluetoothError> {
-        self.record(Request::Disconnect(path.to_owned()))
+    fn disconnect(&self, args: &BluetoothDeviceArgs) -> Result<BluetoothSnapshot, ActionError> {
+        bluetooth::disconnect_with(args, &mut self.bluez.clone())
     }
 
-    fn forget(&self, adapter_path: &str, path: &str) -> Result<(), BluetoothError> {
-        self.record(Request::Forget(adapter_path.to_owned(), path.to_owned()))
+    fn remove(&self, args: &BluetoothDeviceArgs) -> Result<BluetoothSnapshot, ActionError> {
+        bluetooth::remove_with(args, &mut self.bluez.clone())
+    }
+
+    fn watch(&self, readings: Sender<Reading>) -> Option<Box<dyn Send>> {
+        *self.readings.lock().unwrap() = Some(readings);
+        Some(Box::new(Followed(self.clone())))
+    }
+}
+
+impl Radio {
+    fn fetch(&self) -> Result<BluetoothSnapshot, ActionError> {
+        bluetooth::get_with(&mut self.bluez.clone())
     }
 }
 
@@ -90,12 +103,12 @@ fn open<'a>(
 ) -> (Entity<Settings>, Arc<Radio>, &'a mut VisualTestContext) {
     let (paths, mut backends) = fake_backends(dir);
     let radio = Arc::new(Radio {
-        state: Mutex::new(backends.bluetooth.fetch()),
-        requests: Mutex::new(Vec::new()),
-        outcome: Mutex::new(None),
+        bluez: FakeBluez::new(studio_bluetooth()),
+        readings: Mutex::default(),
+        late: Mutex::default(),
     });
     configure(&radio);
-    backends.bluetooth = radio.clone();
+    backends.bluetooth = Arc::new(radio.clone());
     app.update(crate::bind_settings_keys);
     let (view, cx) = app.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
     resize(cx, 980., 720.);
@@ -136,7 +149,7 @@ fn the_short_bluetooth_page_distinguishes_a_missing_adapter_from_an_unavailable_
     app.update(crowbar_ui::load_fonts);
     let dir = tempfile::tempdir().unwrap();
     let (view, radio, cx) = open(&mut app, &dir, |radio| {
-        *radio.state.lock().unwrap() = crate::bluetooth::parse_bluez_objects(&Default::default());
+        radio.bluez.show(BluetoothSnapshot::default());
     });
     let scroll = cx.read(|cx| view.read(cx).navigation.content.clone());
     for (width, height) in [(209., 129.), (213., 133.), (355., 200.), (456., 320.), (640., 400.)] {
@@ -154,14 +167,14 @@ fn the_short_bluetooth_page_distinguishes_a_missing_adapter_from_an_unavailable_
     }
     resize(cx, 213., 133.);
     let reason = "Bluetooth service (bluetoothd) is not running.";
-    *radio.state.lock().unwrap() = BluetoothState::Unavailable(reason.into());
+    radio.bluez.stop(Some(Fault::NoService));
     focused(cx, Role::Button, "Settings pages: Bluetooth");
     keypress(cx, "f5");
     focused(cx, Role::Button, "Settings pages: Bluetooth");
     fits(cx, &scroll, "Bluetooth guidance");
     visible(cx, Role::Status, "Unavailable");
     assert_eq!(description(cx, Role::Group, "Bluetooth unavailable"), reason);
-    assert!(radio.requests().is_empty());
+    assert!(radio.asked().is_empty());
 }
 
 #[test]
@@ -173,7 +186,7 @@ fn the_first_screen_keeps_power_and_scan_available_above_long_adapter_names() {
     let name = "Studio Workshop and Conference Room Bluetooth Adapter";
     let (view, radio, cx) = open(&mut app, &dir, |radio| {
         radio.change(|adapter, devices| {
-            adapter.alias = name.into();
+            adapter.name = name.into();
             devices.clear();
         });
     });
@@ -198,7 +211,7 @@ fn the_first_screen_keeps_power_and_scan_available_above_long_adapter_names() {
         assert!(details.contains(name));
         assert!(details.contains("02:00:00:00:00:02"));
     }
-    assert!(radio.requests().is_empty());
+    assert!(radio.asked().is_empty());
 }
 
 #[gpui::test]
@@ -220,30 +233,20 @@ fn keyboard_power_and_discovery_controls_follow_the_reported_state(cx: &mut Test
     keypress(cx, "tab");
     keypress(cx, "tab");
     focused(cx, Role::Switch, "Bluetooth power");
-    radio.reply(|adapter, _| adapter.powered = true);
     keypress(cx, "space");
     focused(cx, Role::Switch, "Bluetooth power");
-    assert_eq!(radio.requests(), [Request::Power("/org/bluez/hci0".into(), true)]);
+    assert_eq!(radio.asked(), [Asked::Power(true)]);
     keypress(cx, "tab");
     focused(cx, Role::Button, "Scan");
-    radio.reply(|adapter, _| adapter.discovering = true);
     keypress(cx, "enter");
     focused(cx, Role::Button, "Stop scan");
-    radio.reply(|adapter, _| adapter.discovering = false);
+    assert_eq!(radio.asked(), [Asked::StartDiscovery]);
     keypress(cx, "space");
     focused(cx, Role::Button, "Scan");
-    radio.reply(|adapter, _| adapter.powered = false);
+    assert_eq!(radio.asked(), [Asked::StopDiscovery]);
     click_control(cx, Role::Switch, "Bluetooth power");
     focused(cx, Role::Switch, "Bluetooth power");
-    assert_eq!(
-        radio.requests(),
-        [
-            Request::Power("/org/bluez/hci0".into(), true),
-            Request::Discovery("/org/bluez/hci0".into(), true),
-            Request::Discovery("/org/bluez/hci0".into(), false),
-            Request::Power("/org/bluez/hci0".into(), false)
-        ]
-    );
+    assert_eq!(radio.asked(), [Asked::Power(false)]);
 }
 
 #[gpui::test]
@@ -279,7 +282,7 @@ fn tab_opens_one_device_at_a_time_and_escape_returns_to_its_name(cx: &mut TestAp
     assert!(mouse.find(Role::Button, "Connect to Studio Headphones").is_none());
     keypress(cx, "shift-tab");
     focused(cx, Role::Button, "Desk Mouse");
-    assert!(radio.requests().is_empty());
+    assert!(radio.asked().is_empty());
 }
 
 #[gpui::test]
@@ -294,24 +297,19 @@ fn connecting_disconnecting_and_forgetting_act_on_the_selected_device(cx: &mut T
             .find(Role::Button, "Pair with Desk Mouse")
             .is_none()
     );
-    radio.reply(|_, devices| devices[0].connected = true);
     click_control(cx, Role::Button, "Connect to Studio Headphones");
     focused(cx, Role::Button, "Studio Headphones");
     assert!(description(cx, Role::Button, "Studio Headphones").contains("Connected"));
-    radio.reply(|_, devices| devices[0].connected = false);
     click_control(cx, Role::Button, "Disconnect Studio Headphones");
     focused(cx, Role::Button, "Studio Headphones");
-    radio.reply(|_, devices| {
-        devices.remove(0);
-    });
     click_control(cx, Role::Button, "Forget Studio Headphones");
     focused(cx, Role::Button, "Refresh");
     assert_eq!(
-        radio.requests(),
+        radio.asked(),
         [
-            Request::Connect("/org/bluez/hci0/dev_1".into()),
-            Request::Disconnect("/org/bluez/hci0/dev_1".into()),
-            Request::Forget("/org/bluez/hci0".into(), "/org/bluez/hci0/dev_1".into())
+            Asked::Call(DeviceCall::Connect, HEADPHONES.into()),
+            Asked::Call(DeviceCall::Disconnect, HEADPHONES.into()),
+            Asked::Remove(HEADPHONES.into())
         ]
     );
 }
@@ -327,25 +325,31 @@ fn retrying_after_a_pairing_error_reveals_the_newly_paired_device(cx: &mut TestA
     keypress(cx, "enter");
     keypress(cx, "tab");
     focused(cx, Role::Button, "Pair with Desk Mouse");
-    *radio.outcome.lock().unwrap() = Some(Err("Pairing timed out.".into()));
+    let pair = Asked::Call(DeviceCall::Pair, MOUSE.into());
+    radio.bluez.fail(pair.clone(), Fault::Rejected);
     keypress(cx, "space");
     click_control(cx, Role::Button, "Error details");
-    visible(cx, Role::Alert, "Pairing timed out.");
+    visible(cx, Role::Alert, "Bluetooth pairing was rejected or timed out.");
     keypress(cx, "escape");
-    radio.reply(|_, devices| {
-        devices[1].paired = true;
-        devices.reverse();
-    });
+    let connect = Asked::Call(DeviceCall::Connect, MOUSE.into());
+    radio.bluez.fail(connect.clone(), Fault::Unreachable);
     click_control(cx, Role::Button, "Pair with Desk Mouse");
     focused(cx, Role::Button, "Desk Mouse");
     fits(cx, &scroll, "Device actions");
     visible(cx, Role::Button, "Connect to Desk Mouse");
     assert!(assert_window_tree(cx).find(Role::Button, "Error details").is_none());
+    let register = Asked::RegisterAgent(MOUSE.into());
     assert_eq!(
-        radio.requests(),
+        radio.asked(),
         [
-            Request::Pair("/org/bluez/hci0/dev_2".into()),
-            Request::Pair("/org/bluez/hci0/dev_2".into())
+            register.clone(),
+            pair.clone(),
+            Asked::UnregisterAgent,
+            register,
+            pair,
+            Asked::Trust(MOUSE.into()),
+            connect,
+            Asked::UnregisterAgent
         ]
     );
 }
@@ -354,32 +358,33 @@ fn retrying_after_a_pairing_error_reveals_the_newly_paired_device(cx: &mut TestA
 fn actions_recheck_the_adapter_and_device_before_writing(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (_, radio, cx) = open(cx, &dir, |_| {});
+    let changed = "Bluetooth changed. Choose Refresh and try again.";
     radio.change(|adapter, _| adapter.address = "02:00:00:00:00:03".into());
     click_control(cx, Role::Switch, "Bluetooth power");
-    assert!(radio.requests().is_empty());
-    keypress(cx, "f5");
-    radio.change(|adapter, _| adapter.discovering = true);
-    click_control(cx, Role::Button, "Scan");
-    assert!(radio.requests().is_empty());
-    keypress(cx, "f5");
+    visible(cx, Role::Status, changed);
+    assert!(radio.asked().is_empty());
     click_control(cx, Role::Button, "Studio Headphones");
     radio.change(|_, devices| devices[0].name = "Other".into());
     click_control(cx, Role::Button, "Connect to Studio Headphones");
-    assert!(radio.requests().is_empty());
-    keypress(cx, "f5");
+    visible(cx, Role::Status, changed);
+    assert!(radio.asked().is_empty());
     visible(cx, Role::Button, "Forget Other");
     radio.change(|_, devices| devices[0].address = "02:00:00:00:00:16".into());
     click_control(cx, Role::Button, "Forget Other");
-    assert!(radio.requests().is_empty());
-    keypress(cx, "f5");
+    assert!(radio.asked().is_empty());
     click_control(cx, Role::Button, "Desk Mouse");
     radio.change(|_, devices| devices[1].paired = true);
     click_control(cx, Role::Button, "Pair with Desk Mouse");
-    assert!(radio.requests().is_empty());
-    keypress(cx, "f5");
+    assert!(radio.asked().is_empty());
+    visible(cx, Role::Button, "Connect to Desk Mouse");
     radio.change(|adapter, _| adapter.powered = false);
     click_control(cx, Role::Button, "Connect to Desk Mouse");
-    assert!(radio.requests().is_empty());
+    assert!(radio.asked().is_empty());
+    assert!(
+        assert_window_tree(cx)
+            .find(Role::Button, "Connect to Desk Mouse")
+            .is_none()
+    );
 }
 
 #[gpui::test]
@@ -402,8 +407,8 @@ fn refreshing_a_moved_device_keeps_its_focused_action_and_updates_battery(cx: &m
     for (key, battery) in [(true, 85), (false, 80)] {
         radio.change(|_, devices| {
             let d = devices.iter_mut().find(|d| d.paired).unwrap();
-            d.battery_percentage = Some(battery);
-            d.rssi = Some(-64);
+            d.battery_percent = Some(battery);
+            d.signal_dbm = Some(-64);
             devices.reverse();
         });
         if key {
@@ -436,7 +441,7 @@ fn refreshing_a_moved_device_keeps_its_focused_action_and_updates_battery(cx: &m
     let tree = assert_window_tree(cx);
     assert!(tree.find(Role::Button, "Forget Studio Headphones").is_none());
     assert!(tree.find(Role::Button, "Pair with Desk Mouse").is_none());
-    assert!(radio.requests().is_empty());
+    assert!(radio.asked().is_empty());
 }
 
 #[gpui::test]
@@ -465,33 +470,13 @@ fn refreshing_a_renamed_device_keeps_the_open_action_focused(cx: &mut TestAppCon
         assert_eq!(assert_window_tree(cx).find(Role::Button, &label).unwrap().id, action);
         fits(cx, &scroll, "Selected Bluetooth device");
     }
-    assert!(radio.requests().is_empty());
+    assert!(radio.asked().is_empty());
     keypress(cx, "escape");
     focused(cx, Role::Button, "Office Headphones");
 }
 
 #[gpui::test]
-fn a_reused_path_without_an_address_cannot_inherit_a_different_devices_actions(cx: &mut TestAppContext) {
-    let dir = tempfile::tempdir().unwrap();
-    let (_, radio, cx) = open(cx, &dir, |radio| {
-        radio.change(|_, devices| devices[0].address.clear());
-    });
-    click_control(cx, Role::Button, "Studio Headphones");
-    keypress(cx, "tab");
-    focused(cx, Role::Button, "Connect to Studio Headphones");
-    radio.change(|_, devices| devices[0].name = "Office Headphones".into());
-    keypress(cx, "f5");
-    focused(cx, Role::Button, "Refresh");
-    assert!(
-        assert_window_tree(cx)
-            .find(Role::Button, "Connect to Office Headphones")
-            .is_none()
-    );
-    assert!(radio.requests().is_empty());
-}
-
-#[gpui::test]
-fn pointer_refresh_follows_a_reordered_device_and_drops_a_reused_path(cx: &mut TestAppContext) {
+fn pointer_refresh_follows_a_reordered_device_and_drops_a_replaced_one(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (view, radio, cx) = open(cx, &dir, |_| {});
     let scroll = cx.read(|cx| view.read(cx).navigation.content.clone());
@@ -515,7 +500,7 @@ fn pointer_refresh_follows_a_reordered_device_and_drops_a_reused_path(cx: &mut T
             .is_none()
     );
     assert!(description(cx, Role::Button, "Desk Mouse").contains("02:00:00:00:00:16"));
-    assert!(radio.requests().is_empty());
+    assert!(radio.asked().is_empty());
 }
 
 #[gpui::test]
@@ -529,21 +514,15 @@ fn a_pointer_press_cannot_forget_a_replacement_on_the_same_row(cx: &mut TestAppC
     let position = forget.center_logical(cx.update(|w, _| w.scale_factor())).unwrap();
     cx.simulate_mouse_move(position, None, Modifiers::none());
     cx.simulate_mouse_down(position, MouseButton::Left, Modifiers::none());
-    radio.change(|_, devices| devices[0].path = "/org/bluez/hci0/dev_3".into());
+    radio.change(|_, devices| devices[0].address = "02:00:00:00:00:13".into());
     keypress(cx, "f5");
     cx.simulate_mouse_up(position, MouseButton::Left, Modifiers::none());
     cx.run_until_parked();
     focused(cx, Role::Button, "Refresh");
-    assert!(radio.requests().is_empty());
+    assert!(radio.asked().is_empty());
     click_control(cx, Role::Button, "Studio Headphones");
     click_control(cx, Role::Button, "Forget Studio Headphones");
-    assert_eq!(
-        radio.requests(),
-        [Request::Forget(
-            "/org/bluez/hci0".into(),
-            "/org/bluez/hci0/dev_3".into()
-        )]
-    );
+    assert_eq!(radio.asked(), [Asked::Remove("02:00:00:00:00:13".into())]);
 }
 
 fn release_after_refresh(cx: &mut TestAppContext, role: Role, label: &str, change: impl FnOnce(&mut BluetoothAdapter)) {
@@ -560,7 +539,7 @@ fn release_after_refresh(cx: &mut TestAppContext, role: Role, label: &str, chang
     view.update(cx, |settings, cx| {
         let state = &mut settings.pages.bluetooth.state;
         assert!(state.begin_refresh());
-        state.finish_refresh(radio.fetch());
+        state.finish_refresh(reading(radio.fetch()));
         cx.notify();
     });
     cx.run_until_parked();
@@ -574,12 +553,12 @@ fn release_after_refresh(cx: &mut TestAppContext, role: Role, label: &str, chang
     }
     cx.simulate_mouse_up(position, MouseButton::Left, Modifiers::none());
     cx.run_until_parked();
-    assert!(radio.requests().is_empty(), "{label} sent {:?}", radio.requests());
+    assert!(radio.asked().is_empty(), "{label} was sent");
 }
 
 #[gpui::test]
 fn a_refresh_between_frames_cannot_turn_a_scan_press_into_stop(cx: &mut TestAppContext) {
-    release_after_refresh(cx, Role::Button, "Scan", |adapter| adapter.discovering = true);
+    release_after_refresh(cx, Role::Button, "Scan", |adapter| adapter.scanning = true);
 }
 
 #[gpui::test]
@@ -598,15 +577,15 @@ fn a_scan_press_cannot_stop_discovery_that_started_during_the_click(cx: &mut Tes
     let position = scan.center_logical(cx.update(|w, _| w.scale_factor())).unwrap();
     cx.simulate_mouse_move(position, None, Modifiers::none());
     cx.simulate_mouse_down(position, MouseButton::Left, Modifiers::none());
-    radio.change(|adapter, _| adapter.discovering = true);
+    radio.change(|adapter, _| adapter.scanning = true);
     keypress(cx, "f5");
     visible(cx, Role::Button, "Stop scan");
     cx.simulate_mouse_up(position, MouseButton::Left, Modifiers::none());
     cx.run_until_parked();
-    assert!(radio.requests().is_empty());
-    radio.reply(|adapter, _| adapter.discovering = false);
+    assert!(radio.asked().is_empty());
     click_control(cx, Role::Button, "Stop scan");
-    assert_eq!(radio.requests(), [Request::Discovery("/org/bluez/hci0".into(), false)]);
+    visible(cx, Role::Button, "Error details");
+    assert!(radio.asked().is_empty());
 }
 
 #[gpui::test]
@@ -625,11 +604,10 @@ fn a_power_press_cannot_reverse_an_external_power_change(cx: &mut TestAppContext
     assert!(assert_window_tree(cx).find(Role::Button, "Scan").is_none());
     cx.simulate_mouse_up(position, MouseButton::Left, Modifiers::none());
     cx.run_until_parked();
-    assert!(radio.requests().is_empty());
+    assert!(radio.asked().is_empty());
     assert!(assert_window_tree(cx).find(Role::Button, "Studio Headphones").is_none());
-    radio.reply(|adapter, _| adapter.powered = true);
     click_control(cx, Role::Switch, "Bluetooth power");
-    assert_eq!(radio.requests(), [Request::Power("/org/bluez/hci0".into(), true)]);
+    assert_eq!(radio.asked(), [Asked::Power(true)]);
 }
 
 #[test]
@@ -644,7 +622,7 @@ fn the_device_name_status_and_actions_stay_together_in_short_windows() {
             devices[1].name = name.into();
             devices[1].paired = true;
             devices[1].connected = true;
-            devices[1].battery_percentage = Some(100);
+            devices[1].battery_percent = Some(100);
         });
     });
     let scroll = cx.read(|cx| view.read(cx).navigation.content.clone());
@@ -685,7 +663,7 @@ fn the_device_name_status_and_actions_stay_together_in_short_windows() {
         keypress(cx, "escape");
         focused(cx, Role::Button, name);
     }
-    assert!(radio.requests().is_empty());
+    assert!(radio.asked().is_empty());
 }
 
 #[test]
@@ -719,10 +697,10 @@ fn identical_device_names_keep_their_addresses_and_actions_distinct() {
         focused(cx, Role::Button, &name);
     }
     assert_eq!(
-        radio.requests(),
+        radio.asked(),
         [
-            Request::Connect("/org/bluez/hci0/dev_1".into()),
-            Request::Connect("/org/bluez/hci0/dev_2".into())
+            Asked::Call(DeviceCall::Connect, HEADPHONES.into()),
+            Asked::Call(DeviceCall::Connect, MOUSE.into())
         ]
     );
 }
@@ -748,7 +726,7 @@ fn two_short_devices_fit_in_both_tab_directions_at_high_scale() {
     for label in ["Studio Headphones", "Paired · 90% battery", "Desk Mouse", "Available"] {
         fits(cx, &scroll, label);
     }
-    assert!(radio.requests().is_empty());
+    assert!(radio.asked().is_empty());
 }
 
 #[test]
@@ -759,7 +737,7 @@ fn a_short_window_opens_on_controls_and_the_first_device_before_adapter_details(
     let dir = tempfile::tempdir().unwrap();
     let (view, radio, cx) = open(&mut app, &dir, |radio| {
         radio.change(|adapter, devices| {
-            adapter.alias = "Studio Workshop and Conference Room Adapter".into();
+            adapter.name = "Studio Workshop and Conference Room Adapter".into();
             devices[0].connected = true;
         });
     });
@@ -773,7 +751,7 @@ fn a_short_window_opens_on_controls_and_the_first_device_before_adapter_details(
         keypress(cx, "end");
         fits(cx, &scroll, "02:00:00:00:00:02");
     }
-    assert!(radio.requests().is_empty());
+    assert!(radio.asked().is_empty());
 }
 
 #[gpui::test]
@@ -791,30 +769,259 @@ fn a_compact_connection_count_cannot_be_mistaken_for_the_focused_device_state(cx
     focused(cx, Role::Button, "Desk Mouse");
     visible(cx, Role::Status, "2 connected");
     super::device_pages::compact_status_fits(cx, "Bluetooth on · 2 connected");
-    assert!(radio.requests().is_empty());
+    assert!(radio.asked().is_empty());
 }
 
 #[gpui::test]
-fn the_scan_status_follows_the_read_after_starting_or_stopping_discovery(cx: &mut TestAppContext) {
+fn the_page_holds_its_scan_until_it_is_stopped_left_powered_off_or_over(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (view, radio, cx) = open(cx, &dir, |_| {});
+    let scan = |cx: &mut VisualTestContext| {
+        click_control(cx, Role::Button, "Scan");
+        visible(cx, Role::Button, "Stop scan");
+        assert_eq!(radio.asked(), [Asked::StartDiscovery]);
+    };
+    scan(cx);
+    keypress(cx, "f5");
+    radio.tell(cx);
+    assert!(radio.asked().is_empty());
+    click_control(cx, Role::Button, "Stop scan");
+    focused(cx, Role::Button, "Scan");
+    assert_eq!(radio.asked(), [Asked::StopDiscovery]);
+
+    scan(cx);
+    click_control(cx, Role::Tab, "Sound");
+    assert_eq!(radio.asked(), [Asked::StopDiscovery]);
+    click_control(cx, Role::Tab, "Bluetooth");
+
+    scan(cx);
+    click_control(cx, Role::Switch, "Bluetooth power");
+    assert_eq!(radio.asked(), [Asked::Power(false), Asked::StopDiscovery]);
+    click_control(cx, Role::Switch, "Bluetooth power");
+    assert_eq!(radio.asked(), [Asked::Power(true)]);
+
+    scan(cx);
+    cx.executor().advance_clock(SCAN_LIMIT / 2);
+    cx.run_until_parked();
+    click_control(cx, Role::Button, "Stop scan");
+    assert_eq!(radio.asked(), [Asked::StopDiscovery]);
+    scan(cx);
+    cx.executor().advance_clock(SCAN_LIMIT / 4 * 3);
+    cx.run_until_parked();
+    assert!(radio.asked().is_empty());
+    cx.executor().advance_clock(SCAN_LIMIT / 4);
+    cx.run_until_parked();
+    assert_eq!(radio.asked(), [Asked::StopDiscovery]);
+    visible(cx, Role::Button, "Scan");
+    assert_eq!(
+        cx.read(|cx| view.read(cx).pages.bluetooth.state.footer_status()),
+        "Bluetooth on · Ready"
+    );
+}
+
+#[gpui::test]
+fn only_the_pages_own_scan_is_stopped_and_the_page_says_when_another_goes_on(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (view, radio, cx) = open(cx, &dir, |_| {});
+    let status = |cx: &VisualTestContext| cx.read(|cx| view.read(cx).pages.bluetooth.state.footer_status());
+    radio.change(|adapter, _| adapter.scanning = true);
+    radio.tell(cx);
+    click_control(cx, Role::Button, "Stop scan");
+    let others = "Another program is scanning. Only that program can stop its scan.";
+    visible(cx, Role::Status, others);
+    assert!(radio.asked().is_empty());
+    radio.change(|adapter, _| adapter.scanning = false);
+    radio.tell(cx);
+    click_control(cx, Role::Button, "Scan");
+    assert!(assert_window_tree(cx).find(Role::Status, others).is_none());
+    assert_eq!(radio.asked(), [Asked::StartDiscovery]);
+    radio.change(|adapter, _| adapter.scanning = false);
+    radio.change(|adapter, _| adapter.scanning = true);
+    click_control(cx, Role::Button, "Stop scan");
+    assert_eq!(radio.asked(), [Asked::StopDiscovery]);
+    assert_eq!(status(cx), "Another program is still scanning.");
+    visible(cx, Role::Button, "Stop scan");
+}
+
+#[gpui::test]
+fn losing_the_adapter_while_a_device_pairs_shows_no_adapter_with_the_reason_and_refresh_works(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (_, radio, cx) = open(cx, &dir, |_| {});
-    resize(cx, 213., 133.);
+    let before = radio.fetch().unwrap();
     click_control(cx, Role::Button, "Scan");
-    focused(cx, Role::Button, "Scan");
-    visible(cx, Role::Status, "Bluetooth on");
-    super::device_pages::compact_status_fits(cx, "Bluetooth on · Ready");
-    radio.change(|adapter, _| adapter.discovering = true);
-    keypress(cx, "f5");
-    click_control(cx, Role::Button, "Stop scan");
-    focused(cx, Role::Button, "Stop scan");
-    visible(cx, Role::Status, "Scanning…");
+    click_control(cx, Role::Button, "Desk Mouse");
+    radio.bluez.never_answer(DeviceCall::Pair);
+    radio
+        .bluez
+        .after(Duration::from_secs(3), |radio| *radio = bluetooth::Radio::default());
+    click_control(cx, Role::Button, "Pair with Desk Mouse");
+    assert!(radio.bluez.waited() < Duration::from_secs(4));
     assert_eq!(
-        radio.requests(),
+        radio.asked(),
         [
-            Request::Discovery("/org/bluez/hci0".into(), true),
-            Request::Discovery("/org/bluez/hci0".into(), false),
+            Asked::StartDiscovery,
+            Asked::RegisterAgent(MOUSE.into()),
+            Asked::Call(DeviceCall::Pair, MOUSE.into()),
+            Asked::GiveUp(DeviceCall::Pair, MOUSE.into()),
+            Asked::UnregisterAgent,
+            Asked::StopDiscovery
         ]
     );
+    visible(cx, Role::Status, "The Bluetooth adapter was removed.");
+    assert_eq!(
+        description(cx, Role::Group, "No Bluetooth adapter"),
+        "Connect an adapter, then choose Refresh."
+    );
+    let tree = assert_window_tree(cx);
+    assert!(tree.find(Role::Switch, "Bluetooth power").is_none());
+    assert!(!tree.find(Role::Button, "Refresh").unwrap().disabled);
+    focused(cx, Role::Button, "Refresh");
+    radio.bluez.show(before);
+    radio.tell(cx);
+    visible(cx, Role::Button, "Scan");
+    keypress(cx, "enter");
+    assert!(
+        assert_window_tree(cx)
+            .find(Role::Status, "The Bluetooth adapter was removed.")
+            .is_none()
+    );
+    click_control(cx, Role::Button, "Desk Mouse");
+    click_control(cx, Role::Button, "Pair with Desk Mouse");
+    assert!(description(cx, Role::Button, "Desk Mouse").contains("Connected"));
+}
+
+#[gpui::test]
+fn the_open_page_follows_a_change_made_elsewhere_and_keeps_the_open_device_focused(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, radio, cx) = open(cx, &dir, |_| {});
+    click_control(cx, Role::Button, "Studio Headphones");
+    keypress(cx, "tab");
+    keypress(cx, "tab");
+    focused(cx, Role::Button, "Forget Studio Headphones");
+    radio.change(|_, devices| devices[0].battery_percent = Some(40));
+    radio.tell(cx);
+    focused(cx, Role::Button, "Forget Studio Headphones");
+    assert!(description(cx, Role::Button, "Studio Headphones").contains("40%"));
+    radio.change(|_, devices| devices[0].connected = true);
+    radio.tell(cx);
+    focused(cx, Role::Button, "Studio Headphones");
+    visible(cx, Role::Button, "Disconnect Studio Headphones");
+    radio.change(|_, devices| devices[1].paired = true);
+    radio.tell(cx);
+    focused(cx, Role::Button, "Studio Headphones");
+    visible(cx, Role::Button, "Disconnect Studio Headphones");
+    assert!(description(cx, Role::Button, "Desk Mouse").contains("Paired"));
+    radio.change(|adapter, _| adapter.powered = false);
+    radio.tell(cx);
+    assert_eq!(
+        assert_window_tree(cx)
+            .find(Role::Switch, "Bluetooth power")
+            .unwrap()
+            .toggled,
+        Some(gpui::Toggled::False)
+    );
+    radio.bluez.stop(Some(Fault::NoService));
+    radio.tell(cx);
+    visible(cx, Role::Group, "Bluetooth unavailable");
+    radio.bluez.stop(None);
+    radio.tell(cx);
+    visible(cx, Role::Switch, "Bluetooth power");
+    assert!(radio.asked().is_empty());
+}
+
+#[gpui::test]
+fn devices_found_during_a_scan_go_below_and_a_moving_signal_changes_nothing(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (view, radio, cx) = open(cx, &dir, |_| {});
+    click_control(cx, Role::Button, "Scan");
+    click_control(cx, Role::Button, "Desk Mouse");
+    keypress(cx, "tab");
+    focused(cx, Role::Button, "Pair with Desk Mouse");
+    let top = |cx: &mut VisualTestContext, name: &str| {
+        let tree = assert_window_tree(cx);
+        tree.find(Role::Button, name).unwrap().bounds.unwrap().y0
+    };
+    let place = top(cx, "Desk Mouse");
+    radio.change(|_, devices| {
+        let mut found = devices[1].clone();
+        found.address = "02:00:00:00:00:12".into();
+        found.name = "A Speaker".into();
+        found.signal_dbm = Some(-20);
+        devices.insert(0, found);
+    });
+    radio.tell(cx);
+    assert_eq!(top(cx, "Desk Mouse"), place);
+    assert!(top(cx, "A Speaker") > place);
+    focused(cx, Role::Button, "Pair with Desk Mouse");
+    let notified = std::rc::Rc::new(std::cell::Cell::new(0));
+    let count = notified.clone();
+    let _watching = cx.update(|_, cx| cx.observe(&view, move |_, _| count.set(count.get() + 1)));
+    for signal in -90..-60 {
+        radio.change(|_, devices| {
+            devices.reverse();
+            devices[0].signal_dbm = Some(signal);
+        });
+        radio.tell(cx);
+    }
+    assert_eq!(notified.get(), 0);
+    assert_eq!(top(cx, "Desk Mouse"), place);
+    focused(cx, Role::Button, "Pair with Desk Mouse");
+    radio.change(|_, devices| devices[0].battery_percent = Some(60));
+    radio.tell(cx);
+    assert!(notified.get() > 0);
+}
+
+#[gpui::test]
+fn the_page_follows_bluez_only_while_it_is_open_and_reads_again_on_return(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, radio, cx) = open(cx, &dir, |_| {});
+    assert!(radio.is_followed());
+    click_control(cx, Role::Tab, "Sound");
+    assert!(!radio.is_followed());
+    radio.change(|_, devices| devices[0].connected = true);
+    click_control(cx, Role::Tab, "Bluetooth");
+    assert!(radio.is_followed());
+    assert!(description(cx, Role::Button, "Studio Headphones").contains("Connected"));
+}
+
+#[gpui::test]
+fn a_change_made_elsewhere_during_the_pages_own_is_read_again_after_it(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (view, radio, cx) = open(cx, &dir, |_| {});
+    click_control(cx, Role::Button, "Studio Headphones");
+    keypress(cx, "tab");
+    focused(cx, Role::Button, "Connect to Studio Headphones");
+    let mut late = radio.fetch().unwrap();
+    late.devices[0].connected = true;
+    *radio.late.lock().unwrap() = Some(late);
+    radio.change(|_, devices| devices[1].battery_percent = Some(15));
+    let elsewhere = reading(radio.fetch());
+    cx.update(|window, cx| {
+        window.dispatch_keystroke(gpui::Keystroke::parse("space").unwrap(), cx);
+        view.update(cx, |settings, cx| settings.sync_bluetooth(elsewhere, cx));
+    });
+    cx.run_until_parked();
+    assert_eq!(radio.asked(), [Asked::Call(DeviceCall::Connect, HEADPHONES.into())]);
+    assert!(description(cx, Role::Button, "Studio Headphones").contains("Connected"));
+    assert!(description(cx, Role::Button, "Desk Mouse").contains("15%"));
+}
+
+#[gpui::test]
+fn a_failed_change_keeps_its_error_through_a_change_made_elsewhere(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, radio, cx) = open(cx, &dir, |_| {});
+    click_control(cx, Role::Button, "Studio Headphones");
+    let connect = Asked::Call(DeviceCall::Connect, HEADPHONES.into());
+    radio.bluez.fail(connect, Fault::Unreachable);
+    click_control(cx, Role::Button, "Connect to Studio Headphones");
+    let said = "Could not reach this Bluetooth device. Make sure it is powered on and nearby.";
+    visible(cx, Role::Status, said);
+    radio.change(|_, devices| devices[1].battery_percent = Some(15));
+    radio.tell(cx);
+    visible(cx, Role::Status, said);
+    visible(cx, Role::Button, "Connect to Studio Headphones");
+    click_control(cx, Role::Button, "Connect to Studio Headphones");
+    assert!(assert_window_tree(cx).find(Role::Status, said).is_none());
 }
 
 #[gpui::test]
@@ -822,7 +1029,7 @@ fn an_empty_scan_shows_the_refresh_hint_once_in_each_layout(cx: &mut TestAppCont
     let dir = tempfile::tempdir().unwrap();
     let (view, radio, cx) = open(cx, &dir, |radio| {
         radio.change(|adapter, devices| {
-            adapter.discovering = true;
+            adapter.scanning = true;
             devices.clear();
         });
     });
@@ -834,7 +1041,7 @@ fn an_empty_scan_shows_the_refresh_hint_once_in_each_layout(cx: &mut TestAppCont
     resize(cx, 213., 133.);
     visible(cx, Role::Status, "Choose Refresh to see nearby devices.");
     visible(cx, Role::Status, "Scanning…");
-    assert!(radio.requests().is_empty());
+    assert!(radio.asked().is_empty());
 }
 
 #[test]
@@ -844,7 +1051,7 @@ fn scanning_leaves_the_first_result_in_view_on_a_short_screen() {
     app.update(crowbar_ui::load_fonts);
     let dir = tempfile::tempdir().unwrap();
     let (view, radio, cx) = open(&mut app, &dir, |radio| {
-        radio.change(|adapter, _| adapter.discovering = true);
+        radio.change(|adapter, _| adapter.scanning = true);
     });
     let scroll = cx.read(|cx| view.read(cx).navigation.content.clone());
     for (width, height) in [(209., 129.), (213., 133.), (356., 133.)] {
@@ -856,7 +1063,7 @@ fn scanning_leaves_the_first_result_in_view_on_a_short_screen() {
             fits(cx, &scroll, label);
         }
     }
-    assert!(radio.requests().is_empty());
+    assert!(radio.asked().is_empty());
 }
 
 #[test]
@@ -895,7 +1102,7 @@ fn opening_devices_with_the_same_long_name_keeps_their_addresses_beside_the_acti
             focused(cx, Role::Button, &label);
         }
     }
-    assert!(radio.requests().is_empty());
+    assert!(radio.asked().is_empty());
 }
 
 #[test]
@@ -918,5 +1125,5 @@ fn opening_a_device_at_high_scale_leaves_no_fragment_of_the_previous_device_abov
         let previous = cx.debug_bounds("Paired · 90% battery").unwrap();
         assert!(previous.bottom() <= scroll.bounds().top(), "{previous:?}");
     }
-    assert!(radio.requests().is_empty());
+    assert!(radio.asked().is_empty());
 }
