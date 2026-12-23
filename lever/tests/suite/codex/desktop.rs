@@ -54,10 +54,13 @@ else:
     fs::write(dir.join("workspace"), "example").unwrap();
     fs::write(dir.join("desktop-calls"), calls.to_string()).unwrap();
     let file = dir.join("settings.json");
-    let instance = codex_instance("fixture", "Fixture", dir);
+    let instances = [
+        codex_instance("fixture", "Fixture", dir),
+        codex_instance("other", "Other", dir),
+    ];
     fs::write(
         &file,
-        json!({"version":1,"instances":[instance],"new_thread":{}}).to_string(),
+        json!({"version":1,"instances":instances,"new_thread":{}}).to_string(),
     )
     .unwrap();
     let mut args = vec![
@@ -78,6 +81,7 @@ else:
     );
     let mut peer = handshake(&lever.person);
     crate::claude_code::wait_for_instance_state(&mut peer, "fixture", "signed-in");
+    crate::claude_code::wait_for_instance_state(&mut peer, "other", "signed-in");
     let sent = call(
         &mut peer,
         json!({"op":"send","cwd":dir,"instance":"fixture","text":"Private parent question"}),
@@ -340,6 +344,51 @@ fn stopping_the_group_cancels_a_running_desktop_wait_and_revokes_further_input()
     let task = review_ended(&mut watcher, &receipt);
     assert_eq!(task["state"], "stopped", "{task}");
     assert_eq!(task["group_stopped"], true);
+    assert!(fulcrum.state.lock().unwrap().input.is_empty());
+}
+
+#[test]
+fn moving_the_parent_to_another_harness_ends_a_running_desktop_wait_before_it_can_finish() {
+    let dir = TempDir::new();
+    let (fulcrum, lever, mut peer, parent) = start_desktop(
+        &dir.0,
+        json!([
+            {"name":"apps_start","arguments":{"id":"sample.desktop"}},
+            {"name":"wait","arguments":{"on":"window_drawn","id":"0x5","timeout_ms":5000}},
+            {"name":"key","arguments":{"id":"0x5","key":"Return"}}
+        ]),
+        false,
+    );
+    let mut watcher = handshake(&lever.person);
+    resume(&mut watcher, &parent);
+    let receipt = call(&mut peer, assignment(&parent));
+    let child = receipt["child"].as_str().unwrap();
+    let answer = ask_to_start(&mut peer, child);
+    fulcrum
+        .state
+        .lock()
+        .unwrap()
+        .window_owners
+        .insert("0x5".into(), child.into());
+    fulcrum.open_window("0x5", "sample", "Mine", 0);
+    fulcrum.wait_manager_told();
+    assert_eq!(call(&mut peer, answer)["reply"], "ok");
+    fulcrum.wait_draw_waits_started(1);
+    let models = call(&mut peer, json!({"op":"models","instance":"other","cwd":dir.0}));
+    let model = &models["models"][0]["id"];
+    let moved = call(
+        &mut peer,
+        json!({"op":"set-model","thread":parent,"instance":"other","model":model}),
+    );
+    assert_eq!(moved["reply"], "model-set", "{moved}");
+    wait_until("the desktop wait to end with the parent's access", || {
+        fulcrum.draw_waits_destroyed() == 1
+    });
+    let task = review_ended(&mut watcher, &receipt);
+    let record = resume(&mut peer, child);
+    let told = record["turns"][0].to_string();
+    assert!(told.contains("lost its workspace or access"), "{task} {record}");
+    assert!(!told.contains("timed_out"), "{task} {record}");
     assert!(fulcrum.state.lock().unwrap().input.is_empty());
 }
 

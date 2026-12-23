@@ -522,6 +522,7 @@ impl Service {
             .extend(self.compact_idle_threads(std::time::Instant::now(), log));
         self.finish_tool_lists(&mut effects.replies);
         self.take_fulcrum_input_on_wake();
+        self.cancel_expired_desktop_work();
         effects.extend(self.process_waits());
         self.finish_thread_waits(&mut effects.replies);
         self.cancel_expired_desktop_work();

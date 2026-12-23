@@ -599,12 +599,15 @@ impl Service {
             })
     }
 
-    /// Cancels the launches and captures of desktop tasks that have lost their
-    /// access, before the change that took it is answered.
+    /// Cancels the launches, captures and waits of desktop tasks that have
+    /// lost their access, before the change that took it is answered and
+    /// before any of them can finish.
     pub(super) fn cancel_expired_desktop_work(&mut self) {
         for (child, turn) in self.expired_desktop_tasks() {
             let why = "The desktop task lost its workspace or access.";
             self.cancel_turn_work(&child, turn, why, why);
+            let ended = self.cancel_waits(|id, number, _| id == child && number == turn, why, true);
+            self.defer_broadcasts(ended);
         }
     }
 
