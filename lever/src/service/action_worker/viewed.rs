@@ -277,7 +277,12 @@ fn look(job: ViewedJob) -> Looked {
 enum FileSeen {
     Refused,
     Unread,
-    Read { path: PathBuf, bytes: Vec<u8> },
+    /// What the file a relative path may mean holds. It can only refuse.
+    Maybe(Vec<u8>),
+    Read {
+        path: PathBuf,
+        bytes: Vec<u8>,
+    },
 }
 
 fn look_at(image: ViewedImage, sight: &Sight) -> Option<(ViewedPicture, Vec<[u8; 32]>)> {
@@ -290,9 +295,14 @@ fn look_at(image: ViewedImage, sight: &Sight) -> Option<(ViewedPicture, Vec<[u8;
         .as_deref()
         .and_then(Path::file_name)
         .and_then(|name| sanitize_label(Some(&name.to_string_lossy())));
+    let mut digests = Vec::new();
     let file = match path.map(|path| sight.read(&path)) {
         Some(FileSeen::Refused) => return None,
-        Some(FileSeen::Unread) if sight.shown_a_share => return None,
+        Some(FileSeen::Unread | FileSeen::Maybe(_)) if sight.shown_a_share => return None,
+        Some(FileSeen::Maybe(bytes)) => {
+            digests.push(Sha256::digest(&bytes).into());
+            None
+        }
         Some(FileSeen::Read { path, bytes }) => Some((path, bytes)),
         Some(FileSeen::Unread) | None => None,
     };
@@ -310,7 +320,7 @@ fn look_at(image: ViewedImage, sight: &Sight) -> Option<(ViewedPicture, Vec<[u8;
         }
         None => (None, None),
     };
-    let mut digests: Vec<_> = file.iter().map(|(digest, _)| *digest).collect();
+    digests.extend(file.iter().map(|(digest, _)| *digest));
     let bytes = returned.or(file.map(|(_, bytes)| bytes))?;
     let digest = Sha256::digest(&bytes).into();
     digests.push(digest);
@@ -397,10 +407,13 @@ impl Sight {
 
     fn read(&self, path: &Path) -> FileSeen {
         if !path.is_absolute() {
-            return if self.refuses_relative(path) {
-                FileSeen::Refused
-            } else {
-                FileSeen::Unread
+            if self.refuses_relative(path) {
+                return FileSeen::Refused;
+            }
+            return match self.folder.as_ref().map(|folder| self.read(&folder.join(path))) {
+                Some(FileSeen::Read { bytes, .. }) => FileSeen::Maybe(bytes),
+                Some(FileSeen::Refused) => FileSeen::Refused,
+                _ => FileSeen::Unread,
             };
         }
         let Some((opened, file)) = open(path) else {

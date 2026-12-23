@@ -6430,7 +6430,8 @@ person shared reaches the harness, and neither it nor a copy of it is stored:
 
 Lever does not know a picture the Agent made from a shared one, such as a crop it
 saved as a file of its own. When the Agent opens that file, it is kept like any
-other.
+other. So is a copy that a harness encodes again in a later turn, when the file it
+came from is gone before Lever can check it.
 
 A Claude review sees only its own folder. Lever reads no path outside that
 folder for it, and uses the returned bytes.

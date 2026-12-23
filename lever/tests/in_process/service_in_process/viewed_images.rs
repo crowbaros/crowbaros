@@ -1229,7 +1229,9 @@ fn nothing_in_levers_own_capture_folder_is_kept_whatever_it_holds() {
 
 #[test]
 fn a_relative_path_names_the_picture_and_opens_no_file_of_that_name() {
-    let mut viewing = Viewing::new();
+    let dir = TempDir::new();
+    let send = json!({"op":"send","text":"Look around","cwd":dir.0});
+    let mut viewing = Viewing::over(dir, full_capabilities(), None, &send);
     let bytes = png(1, 60, 40);
     fs::write(viewing.dir.0.join("shot.png"), &bytes).unwrap();
     let relative = Path::new("shot.png");
@@ -1290,6 +1292,24 @@ fn a_copy_of_a_shared_picture_is_still_known_after_lever_restarts() {
     viewing.begin_another("after");
     viewing.view("by-path", vec![at(&copy)]);
     viewing.view("by-bytes", vec![returned(&bytes)]);
+    viewing.nothing_kept();
+}
+
+#[test]
+fn a_shared_pictures_copy_read_by_relative_path_in_a_later_turn_is_refused() {
+    let dir = TempDir::new();
+    let fulcrum = shared_desktop(&dir);
+    let send = json!({"op":"send","text":"Look at it","cwd":dir.0});
+    let mut viewing = Viewing::over(dir, full_capabilities(), Some(&fulcrum), &send);
+    let thread = viewing.thread.clone();
+    fulcrum.grant_visual(&thread, "window", "0x1", "allowance");
+    let bytes = viewing.shared("capture_window", &json!({"id":"0x1","fresh":true}));
+    fs::write(viewing.dir.0.join("copy.png"), &bytes).unwrap();
+    let reencoded = encoded(&image::load_from_memory(&bytes).unwrap(), ImageFormat::Jpeg);
+    viewing.begin_turn(2);
+    for path in ["copy.png", "./copy.png"] {
+        viewing.view(path, vec![returned_from(Path::new(path), &reencoded)]);
+    }
     viewing.nothing_kept();
 }
 
