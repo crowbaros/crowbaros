@@ -584,6 +584,16 @@ impl Codex {
             }
             return;
         }
+        if !child
+            && method == "turn/completed"
+            && let Some(helper) = p.unclaimed_turns.get_mut(sid)
+            && params["turn"]["id"] == helper.id.as_str()
+        {
+            helper.ended = Some(super::helper_end(
+                helper.offline.outcome(&params["turn"], helper.stopping),
+            ));
+            return;
+        }
         if !child && p.session.as_deref() != Some(sid) && !(checking_review && method == "thread/settings/updated") {
             return;
         }
@@ -662,18 +672,9 @@ impl Codex {
         match method {
             "error" if offline.gives_up_on(params) => self.give_up(child.then_some(sid)),
             "turn/completed" => {
-                let turn = &params["turn"];
-                let outcome = match turn["status"].as_str() {
-                    Some("completed") => TurnOutcome::Done,
-                    Some("interrupted") => offline.interrupted(stopping),
-                    _ => super::failure::failed(&turn["error"]),
-                };
+                let outcome = offline.outcome(&params["turn"], stopping);
                 if child {
-                    let (state, error) = match outcome {
-                        TurnOutcome::Done => ("done", None),
-                        TurnOutcome::Stopped => ("stopped", None),
-                        TurnOutcome::Failed(failure) => ("failed", Some(failure.message)),
-                    };
+                    let (state, error) = super::helper_end(outcome);
                     p.child_turns.remove(sid);
                     p.ended_helpers.insert(sid.into());
                     p.withdraw_child(sid);
@@ -811,9 +812,20 @@ impl Protocol {
         if sid.is_empty() || self.session.as_deref() == Some(sid) {
             return;
         }
+        let (mut state, mut error) = (state, error);
         if !self.children.contains_key(sid) {
             self.children.insert(sid.into(), parent.to_string());
-            self.child_turns.extend(self.unclaimed_turns.remove_entry(sid));
+            if let Some(mut turn) = self.unclaimed_turns.remove(sid) {
+                if let Some((end, reason)) = turn.ended.take() {
+                    (state, error) = (Some(end), reason);
+                    self.ended_helpers.insert(sid.into());
+                } else {
+                    self.child_turns.insert(sid.into(), turn);
+                }
+            }
+        }
+        if title.is_none() && state.is_none() && error.is_none() {
+            return;
         }
         self.events.push(Event::SubagentUpdated {
             thread_id: self.thread.clone(),

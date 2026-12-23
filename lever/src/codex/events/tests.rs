@@ -2263,7 +2263,11 @@ fn only_a_helpers_own_turn_says_that_it_works_and_how_it_ended() {
         let working = Some("working".to_owned());
 
         named(&mut codex, "1", "unheard");
-        assert_eq!(states(&mut codex), std::slice::from_ref(&ending), "{status:?}");
+        assert_eq!(
+            states(&mut codex),
+            Vec::from_iter(ending.clone().map(Some)),
+            "{status:?}"
+        );
 
         codex.notification("turn/started", &json!({"threadId":"helper","turn":{"id":"work"}}));
         named(&mut codex, "2", "helper");
@@ -2275,9 +2279,41 @@ fn only_a_helpers_own_turn_says_that_it_works_and_how_it_ended() {
         named(&mut codex, "3", "helper");
         let again = json!({"thread":{"id":"helper","parentThreadId":"main"}});
         codex.notification("thread/started", &again);
-        assert_eq!(states(&mut codex), [None, None], "{status:?}");
+        assert_eq!(states(&mut codex), [None::<String>; 0], "{status:?}");
 
         codex.notification("turn/started", &json!({"threadId":"helper","turn":{"id":"more"}}));
         assert_eq!(states(&mut codex), [working], "{status:?}");
+    }
+}
+
+#[test]
+fn a_helper_that_ends_before_codex_names_it_keeps_that_end() {
+    let ends = [("completed", "done"), ("interrupted", "stopped"), ("failed", "failed")];
+    for ((status, state), named) in ends.into_iter().flat_map(|end| [(end, true), (end, false)]) {
+        let mut codex = test_codex("cat >/dev/null", None);
+        codex.protocol.session = Some("main".into());
+        codex.protocol.turn = Some(1);
+        codex.protocol.turn_id = Some("turn".into());
+        codex.notification("turn/started", &json!({"threadId":"helper","turn":{"id":"work"}}));
+        let ended = json!({"id":"work","status":status,"error":{"message":"No"}});
+        codex.notification("turn/completed", &json!({"threadId":"helper","turn":ended}));
+        assert!(codex.protocol.events.is_empty());
+        if named {
+            codex.notification(
+                "thread/started",
+                &json!({"thread":{"id":"helper","parentThreadId":"main","agentNickname":"Ada"}}),
+            );
+        } else {
+            let item = json!({"type":"collabAgentToolCall","id":"1","receiverThreadIds":["helper"],
+                "agentsStates":{"helper":{"status":"pendingInit"}}});
+            codex.notification("item/started", &json!({"threadId":"main","turnId":"turn","item":item}));
+        }
+        let updated = |event| match event {
+            Event::SubagentUpdated { state, error, .. } => Some((state, error.is_some())),
+            _ => None,
+        };
+        let told: Vec<_> = codex.protocol.events.drain(..).filter_map(updated).collect();
+        assert_eq!(told, [(Some(state.to_owned()), state == "failed")], "{status} {named}");
+        assert!(codex.protocol.child_turns.is_empty());
     }
 }

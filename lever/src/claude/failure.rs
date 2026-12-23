@@ -45,14 +45,14 @@ impl ApiFailure {
     }
 
     pub(super) fn end(&mut self, result: &Value, message: String) -> Failure {
-        let reported = self.cause.take();
+        let known = self.cause.take().or_else(|| cause(result));
         if let Some(failure) = self.gave_up.take() {
             return failure;
         }
-        if self.ended_turn && reported.is_none() && result["subtype"] == "error_during_execution" {
+        if self.ended_turn && known.is_none() && result["subtype"] == "error_during_execution" {
             return RESUMED_TOO_LATE.into();
         }
-        Failure::new(message, reported.or_else(|| cause(result)))
+        Failure::new(message, known)
     }
 }
 

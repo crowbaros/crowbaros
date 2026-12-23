@@ -82,6 +82,10 @@ fn an_answer_after_claude_gave_up_forgets_the_network_as_the_cause() {
         end["failure"]["cause"], "usage-limit",
         "the newest trouble is the cause: {end}"
     );
+    let mut named = cut.clone();
+    named["api_error_status"] = json!(429);
+    let (end, _) = answered_late(None, named);
+    assert_eq!(end["failure"]["cause"], "usage-limit", "{end}");
     let (end, _) = answered_late(None, cut);
     assert_eq!(end["event"], "failed", "{end}");
     assert!(end.get("failure").is_none(), "{end}");

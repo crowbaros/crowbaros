@@ -37,7 +37,15 @@ impl Offline {
         }
     }
 
-    pub(super) fn interrupted(&self, stopping: bool) -> TurnOutcome {
+    pub(super) fn outcome(&self, turn: &Value, stopping: bool) -> TurnOutcome {
+        match turn["status"].as_str() {
+            Some("completed") => TurnOutcome::Done,
+            Some("interrupted") => self.interrupted(stopping),
+            _ => failed(&turn["error"]),
+        }
+    }
+
+    fn interrupted(&self, stopping: bool) -> TurnOutcome {
         if stopping || !self.ended_turn {
             TurnOutcome::Stopped
         } else if self.gave_up {

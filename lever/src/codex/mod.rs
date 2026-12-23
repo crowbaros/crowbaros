@@ -171,6 +171,17 @@ struct HelperTurn {
     parent_turn: Option<u64>,
     stopping: bool,
     offline: failure::Offline,
+    ended: Option<HelperEnd>,
+}
+
+type HelperEnd = (&'static str, Option<String>);
+
+fn helper_end(outcome: crate::harness::TurnOutcome) -> HelperEnd {
+    match outcome {
+        crate::harness::TurnOutcome::Done => ("done", None),
+        crate::harness::TurnOutcome::Stopped => ("stopped", None),
+        crate::harness::TurnOutcome::Failed(failure) => ("failed", Some(failure.message)),
+    }
 }
 
 impl HelperTurn {
@@ -180,6 +191,7 @@ impl HelperTurn {
             parent_turn,
             stopping: false,
             offline: failure::Offline::default(),
+            ended: None,
         }
     }
 }
