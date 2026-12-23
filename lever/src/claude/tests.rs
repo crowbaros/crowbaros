@@ -2136,14 +2136,14 @@ fn said(agent: Option<&str>, call: &str, images: &[(Option<&str>, &str)]) -> Pic
 fn an_image_claude_reads_is_reported_as_it_saw_it_with_the_file() {
     let mut p = Pictured::new();
     for (path, file) in [
-        ("/shots/a.png", Some("/shots/a.png")),
-        ("/shots/link", Some("/shots/link")),
-        ("~/a.png", Some("/home/person/a.png")),
-        ("a.png", None),
-        ("../captures/a.png", None),
-        ("~other/a.png", None),
+        ("/shots/a.png", "/shots/a.png"),
+        ("/shots/link", "/shots/link"),
+        ("~/a.png", "/home/person/a.png"),
+        ("a.png", "a.png"),
+        ("../work/a.png", "../work/a.png"),
+        ("~other/a.png", "~other/a.png"),
     ] {
-        let wanted = file.map_or_else(Vec::new, |file| said(None, path, &[(Some(file), "bytes")]));
+        let wanted = said(None, path, &[(Some(file), "bytes")]);
         assert_eq!(
             p.once(path, "Read", &json!({"file_path":path}), &json!([picture("bytes")])),
             wanted,

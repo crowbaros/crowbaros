@@ -1390,7 +1390,7 @@ impl Service {
     /// Finishes what waited on the captures that came: tool calls, inline
     /// Shares, and `send` requests, each of which goes with its captures.
     pub(super) fn capture_ready(&mut self, log: &mut Log) -> Effects {
-        self.finish_captures(|service, id, mut send, effects| {
+        let effects = self.finish_captures(|service, id, mut send, effects| {
             if send.refused.is_none() {
                 match service.check_capture_folder(id, &send.request) {
                     Ok(true) => {
@@ -1402,7 +1402,9 @@ impl Service {
                 }
             }
             service.send_captured(*send, effects, log);
-        })
+        });
+        self.save_shared_pictures();
+        effects
     }
 
     fn check_capture_folder(&mut self, id: u64, request: &SendRequest) -> Result<bool, RequestOutcome> {

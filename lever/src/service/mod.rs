@@ -850,6 +850,7 @@ impl Service {
             titles: titles::TitleCoordinator::default(),
         };
         service.capabilities().remember_initial_status();
+        service.restore_shared_pictures();
         service
     }
 
@@ -1457,7 +1458,23 @@ impl Service {
         self.peers.keep_broadcasts(broadcasts);
     }
 
+    fn restore_shared_pictures(&mut self) {
+        if let Ok(saved) = self.store.shared_pictures() {
+            self.turns.shares_mut().pictures_mut().restore(saved);
+        }
+    }
+
+    /// Saves the digests of the pictures shared since the last call. What
+    /// could not be saved is tried again with the next.
+    fn save_shared_pictures(&mut self) {
+        let pictures = self.turns.shares_mut().pictures_mut();
+        if !pictures.unsaved().is_empty() && self.store.save_shared_pictures(pictures.unsaved()).is_ok() {
+            pictures.saved();
+        }
+    }
+
     fn take_deferred_broadcasts(&mut self) -> Vec<wire::Broadcast> {
+        self.save_shared_pictures();
         let mut broadcasts = self.peers.take_broadcasts();
         broadcasts.extend(self.take_image_broadcasts());
         broadcasts.extend(self.take_viewed_broadcasts());
@@ -1533,6 +1550,7 @@ impl Service {
         );
         Sight {
             refused,
+            folder: self.recorded().meta(thread).ok().flatten().map(|meta| meta.cwd.into()),
             only_beneath: self
                 .harnesses
                 .review_folder(thread)

@@ -537,11 +537,9 @@ pub(crate) fn format_tool_result_detail(title: &str, content: Option<&Value>, is
     Some(crate::format::truncate_detail_lines(&bounded))
 }
 
-pub(crate) fn opened_file(path: &str, home: &Path) -> Option<PathBuf> {
-    let path = path
-        .strip_prefix("~/")
-        .map_or_else(|| PathBuf::from(path), |rest| home.join(rest));
-    path.is_absolute().then_some(path)
+pub(crate) fn opened_file(path: &str, home: &Path) -> PathBuf {
+    path.strip_prefix("~/")
+        .map_or_else(|| PathBuf::from(path), |rest| home.join(rest))
 }
 
 pub(crate) fn tool_result_images(content: Option<&Value>, file: Option<&Path>) -> Vec<ViewedImage> {

@@ -495,6 +495,10 @@ impl ShareLedger {
         &self.pictures
     }
 
+    pub(super) fn pictures_mut(&mut self) -> &mut SharedPictures {
+        &mut self.pictures
+    }
+
     pub(super) fn image_attached(&mut self, thread_id: &str, kind: &str, data_base64: &str) {
         self.pictures.shown(thread_id, data_base64);
         self.record_turn_share_fingerprint(thread_id, kind, data_base64);

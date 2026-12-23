@@ -887,7 +887,11 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
                  CHECK ((act_id IS NULL) <> (subagent_act_id IS NULL)),
                  CHECK ((path IS NULL) = (bytes IS NULL) AND (path IS NULL) = (sha256 IS NULL))
              );
-             CREATE INDEX IF NOT EXISTS act_images_by_image ON act_images(image_id);",
+             CREATE INDEX IF NOT EXISTS act_images_by_image ON act_images(image_id);
+             CREATE TABLE IF NOT EXISTS shared_pictures (
+                 seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                 sha256 BLOB NOT NULL UNIQUE
+             );",
         )
         .map_err(|e| format!("could not prepare viewed images: {e}"))?;
     migration

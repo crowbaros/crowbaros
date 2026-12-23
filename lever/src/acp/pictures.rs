@@ -67,9 +67,6 @@ impl CallFacts {
             return Vec::new();
         }
         let file = self.file.as_ref().filter(|_| self.read);
-        if file.is_some_and(|file| !file.is_absolute()) {
-            return Vec::new();
-        }
         let mut pictures: Vec<_> = content
             .into_iter()
             .filter_map(returned_picture)
@@ -81,7 +78,7 @@ impl CallFacts {
             .collect();
         if pictures.is_empty()
             && !self.file_told
-            && let Some(file) = file.filter(|file| names_a_picture(file))
+            && let Some(file) = file.filter(|file| file.is_absolute() && names_a_picture(file))
         {
             pictures.push(ViewedImage {
                 path: Some(file.clone()),

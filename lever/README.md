@@ -6345,7 +6345,8 @@ Lever stores its state in `--state` (mode `0700`, owned by the person):
   `notes` (with `raw_json` keeping the JSON of each update shown as a note),
   `subagents`, `subagent_messages`, and `subagent_acts`, `generated_images`,
   `viewed_images` and `act_images` (sizes, digests and the files' paths, never
-  a picture's bytes), the `waits` that
+  a picture's bytes), `shared_pictures` (the digests of the last 4096 pictures the
+  person shared), the `waits` that
   outlast their turn (each with its hold, its next time, and when it last
   started turns), `root_asks` (a thread's acts as root that wait on the
   person's answer), and the starting mode. Its `meta` table keeps the schema's
@@ -6391,7 +6392,8 @@ two PNGs of it with the thread's private files:
 Changing or deleting the original changes neither. The harness reports a path,
 the bytes, or both. With both, the bytes are the picture and the file is only
 checked for **Open in Viewer**. A path alone counts only for an act that reads.
-One worker thread reads and decodes, so the event loop never waits on a file.
+One worker thread reads the files and decodes the pictures. The event loop only
+writes and reads the two PNGs.
 It takes a regular file or returned bytes of at most 20 MiB that hold a PNG,
 JPEG or WebP of at most 8192 px a side and 33,554,432 pixels, and at most 16
 pictures for one act. Anything else leaves the act with its text, and the turn
@@ -6411,8 +6413,8 @@ pictures under `docs/` in December 2026, encoded by Lever:
 So a thread keeps about 460 larger copies of the median size, 55 at the 90th
 percentile and 32 of the largest.
 
-**Shared pictures are never kept here.** A window, display or clipboard picture
-that the person shared reaches the harness and is not stored:
+**Shared pictures are not kept.** A window, display or clipboard picture that the
+person shared reaches the harness, and neither it nor a copy of it is stored:
 
 - An act of Lever's own tools shows no picture.
 - A file in Lever's volatile capture folder or under `attachments/` is refused
@@ -6420,11 +6422,15 @@ that the person shared reaches the harness and is not stored:
   harness returned for it are refused with it.
 - Lever remembers the digests of the last 4096 shared pictures it handed over,
   by a tool or with a message, across threads. It refuses returned bytes and
-  files with one of them, such as a copy the Agent made. The digests are in
-  memory alone, so Lever does not know such a copy again after it restarts.
+  files with one of them, such as a copy the Agent made. The digests are in the
+  database, so Lever still knows such a copy after it restarts.
 - A harness may encode a picture again. In a turn that was shown a shared
   picture, Lever therefore keeps no picture that a command or a run of code
   returned, and none said to come from a file it cannot check.
+
+Lever does not know a picture the Agent made from a shared one, such as a crop it
+saved as a file of its own. When the Agent opens that file, it is kept like any
+other.
 
 A Claude review sees only its own folder. Lever reads no path outside that
 folder for it, and uses the returned bytes.

@@ -1220,6 +1220,63 @@ fn nothing_in_levers_own_capture_folder_is_kept_whatever_it_holds() {
 }
 
 #[test]
+fn a_relative_path_names_the_picture_and_opens_no_file_of_that_name() {
+    let mut viewing = Viewing::new();
+    let bytes = png(1, 60, 40);
+    fs::write(viewing.dir.0.join("shot.png"), &bytes).unwrap();
+    let relative = Path::new("shot.png");
+    viewing.view("alone", vec![at(relative)]);
+    let act = viewing.see("both", vec![returned_from(relative, &bytes)]);
+    let image = &act["viewed_images"][0];
+    assert_eq!(image["name"], "shot.png");
+    assert_eq!(viewing.read(&image["id"])["original"], false);
+}
+
+#[test]
+fn a_relative_path_into_levers_capture_folder_is_refused_wherever_it_starts() {
+    let mut viewing = Viewing::new();
+    let file = viewing.capture_file("unknown.png", &png(1, 60, 40));
+    let link = viewing.dir.0.join("captures");
+    symlink(file.parent().unwrap(), &link).unwrap();
+    for (index, path) in ["../elsewhere/captures/unknown.png", "unknown.png", "./unknown.png"]
+        .into_iter()
+        .enumerate()
+    {
+        let image = returned_from(Path::new(path), &png(2, 60, 40));
+        viewing.view(&format!("relative-{index}"), vec![image]);
+    }
+    viewing.nothing_kept();
+}
+
+#[test]
+fn viewer_is_not_offered_a_file_that_is_no_picture() {
+    let mut viewing = Viewing::new();
+    let notes = viewing.dir.0.join("notes.ipynb");
+    fs::write(&notes, "{}").unwrap();
+    let act = viewing.see("a", vec![returned_from(&notes, &png(1, 60, 40))]);
+    let id = act["viewed_images"][0]["id"].clone();
+    assert_eq!(viewing.read(&id)["original"], false);
+}
+
+#[test]
+fn a_copy_of_a_shared_picture_is_still_known_after_lever_restarts() {
+    let dir = TempDir::new();
+    let fulcrum = shared_desktop(&dir);
+    let send = json!({"op":"send","text":"Look at it"});
+    let mut viewing = Viewing::over(dir, full_capabilities(), Some(&fulcrum), &send);
+    let thread = viewing.thread.clone();
+    fulcrum.grant_visual(&thread, "window", "0x1", "allowance");
+    let bytes = viewing.shared("capture_window", &json!({"id":"0x1","fresh":true}));
+    let copy = viewing.dir.0.join("copy.png");
+    fs::write(&copy, &bytes).unwrap();
+    let mut viewing = viewing.reopen();
+    viewing.begin_another("after");
+    viewing.view("by-path", vec![at(&copy)]);
+    viewing.view("by-bytes", vec![returned(&bytes)]);
+    viewing.nothing_kept();
+}
+
+#[test]
 fn a_call_known_as_a_share_stays_one_under_a_later_name() {
     let mut viewing = Viewing::new();
     let events = [

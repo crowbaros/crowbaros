@@ -36,6 +36,8 @@ pub(in crate::service) struct ViewedCall {
 pub(in crate::service) struct Sight {
     /// The folders no picture is taken from, by any path to a file in them.
     pub(in crate::service) refused: Vec<PathBuf>,
+    /// The thread's folder, where a path that names no other starts.
+    pub(in crate::service) folder: Option<PathBuf>,
     /// The only folder whose files are the ones the harness sees, when it
     /// runs where the rest of the person's files are hidden.
     pub(in crate::service) only_beneath: Option<PathBuf>,
@@ -292,11 +294,13 @@ fn look_at(image: ViewedImage, sight: &Sight) -> Option<(ViewedPicture, Vec<[u8;
     let (original, file) = match file {
         Some((path, bytes)) => {
             let digest = <[u8; 32]>::from(Sha256::digest(&bytes));
-            let original = path.into_os_string().into_string().ok().map(|path| PictureFile {
-                path,
-                sha256: hex(&digest),
-                bytes: bytes.len() as u64,
-            });
+            let original = sniff_image_format(&bytes)
+                .and_then(|_| path.into_os_string().into_string().ok())
+                .map(|path| PictureFile {
+                    path,
+                    sha256: hex(&digest),
+                    bytes: bytes.len() as u64,
+                });
             (original, Some((digest, bytes)))
         }
         None => (None, None),
@@ -359,9 +363,24 @@ impl Sight {
         self.refused.iter().any(|folder| path.starts_with(folder))
     }
 
+    /// A harness may have moved from the thread's folder, so a relative path
+    /// never says which file it opened. It can only say which it may be.
+    fn refuses_relative(&self, path: &Path) -> bool {
+        self.folder
+            .as_ref()
+            .is_some_and(|folder| self.refuses(&led_to(&folder.join(path))))
+            || path
+                .file_name()
+                .is_some_and(|name| self.refused.iter().any(|folder| folder.join(name).exists()))
+    }
+
     fn read(&self, path: &Path) -> FileSeen {
         if !path.is_absolute() {
-            return FileSeen::Unread;
+            return if self.refuses_relative(path) {
+                FileSeen::Refused
+            } else {
+                FileSeen::Unread
+            };
         }
         let Some((opened, file)) = open(path) else {
             return if self.refuses(&led_to(path)) {
@@ -474,6 +493,7 @@ mod tests {
                 state: crowbar_protocol::lever::ActState::Done,
             };
             let sight = Sight {
+                folder: None,
                 refused: Vec::new(),
                 only_beneath,
                 shown_a_share,

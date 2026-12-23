@@ -1,17 +1,17 @@
 //! Which pictures reached a harness as a share, so that none of them is kept
 //! as something the Agent looked at.
 
+use crate::store::{MAX_SHARED_PICTURES as MAX_DIGESTS, PictureDigest};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet, VecDeque};
-
-const MAX_DIGESTS: usize = 4096;
 
 /// The digests of the shared pictures of every thread, and the last turn each
 /// thread was shown one in.
 #[derive(Default)]
 pub(super) struct SharedPictures {
-    digests: HashSet<[u8; 32]>,
-    oldest_first: VecDeque<[u8; 32]>,
+    digests: HashSet<PictureDigest>,
+    oldest_first: VecDeque<PictureDigest>,
+    unsaved: Vec<PictureDigest>,
     shown: HashMap<String, LastShown>,
 }
 
@@ -25,11 +25,29 @@ impl SharedPictures {
     pub(super) fn shown(&mut self, thread: &str, data_base64: &str) {
         self.shown.insert(thread.to_owned(), LastShown::Now);
         if let Some(bytes) = crate::fulcrum::decode_base64(data_base64) {
-            self.remember(Sha256::digest(&bytes).into());
+            let digest = Sha256::digest(&bytes).into();
+            self.remember(digest);
+            self.unsaved.push(digest);
         }
     }
 
-    fn remember(&mut self, digest: [u8; 32]) {
+    /// Knows the pictures an earlier run of Lever saved, the oldest first.
+    pub(super) fn restore(&mut self, saved: Vec<PictureDigest>) {
+        for digest in saved {
+            self.remember(digest);
+        }
+    }
+
+    /// The digests to save, in the order they were shown.
+    pub(super) fn unsaved(&self) -> &[PictureDigest] {
+        &self.unsaved
+    }
+
+    pub(super) fn saved(&mut self) {
+        self.unsaved.clear();
+    }
+
+    fn remember(&mut self, digest: PictureDigest) {
         if !self.digests.insert(digest) {
             self.oldest_first.retain(|known| known != &digest);
         }
@@ -41,7 +59,7 @@ impl SharedPictures {
         }
     }
 
-    pub(super) fn is_shared(&self, digest: &[u8; 32]) -> bool {
+    pub(super) fn is_shared(&self, digest: &PictureDigest) -> bool {
         self.digests.contains(digest)
     }
 

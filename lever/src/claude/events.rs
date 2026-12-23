@@ -895,8 +895,9 @@ impl ClaudeHarness {
                     self.tool_titles.insert(call_id.clone(), fmt.title.clone());
                     self.picture_calls.remove(&call_id);
                     if name == "Read" {
-                        if let Some(file) = fmt.path.as_deref().and_then(|path| opened_file(path, &self.home)) {
-                            self.picture_calls.insert(call_id.clone(), Some(file));
+                        if let Some(path) = fmt.path.as_deref() {
+                            self.picture_calls
+                                .insert(call_id.clone(), Some(opened_file(path, &self.home)));
                         }
                     } else if crowbar_mcp_tool_name(name).is_none() {
                         self.picture_calls.insert(call_id.clone(), None);

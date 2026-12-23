@@ -2432,8 +2432,8 @@ proposed work from what Lever supports today.
   ([`viewed.rs`](../lever/src/service/action_worker/viewed.rs)) then reads and
   encodes them, and the event loop writes the files and rows and sends the act
   again. The larger copy travels only when the drawer asks for it, by thread
-  and picture ID over the surface socket. Lever keeps no picture that the
-  person shared
+  and picture ID over the surface socket. Lever keeps neither a picture
+  the person shared nor a copy of one
   ([the rules](../lever/README.md#pictures-the-agent-looks-at)).
 
 ### Remote access

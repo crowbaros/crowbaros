@@ -121,14 +121,17 @@ fn returned_bytes_carry_the_file_of_a_read_whatever_its_name() {
 }
 
 #[test]
-fn a_read_that_does_not_say_where_its_file_is_reports_nothing() {
-    for said in [
-        json!({"locations":[{"path":"../captures/a.png"}]}),
-        json!({"rawInput":{"path":"../captures/a.png"}}),
-    ] {
-        let mut read = json!({"title":"File","kind":"read","status":"completed","content":[image("bytes")]});
-        read.as_object_mut().unwrap().extend(said.as_object().unwrap().clone());
-        assert_eq!(told(&[read]), [[]]);
+fn a_relative_path_comes_with_returned_bytes_and_never_alone() {
+    let path = "../work/a.png";
+    for said in [json!({"locations":[{"path":path}]}), json!({"rawInput":{"path":path}})] {
+        for (content, wanted) in [
+            (json!([image("bytes")]), vec![seen(Some(path), Some("bytes"))]),
+            (json!([]), Vec::new()),
+        ] {
+            let mut read = json!({"title":"File","kind":"read","status":"completed","content":content});
+            read.as_object_mut().unwrap().extend(said.as_object().unwrap().clone());
+            assert_eq!(told(&[read]), [wanted]);
+        }
     }
     let absolute = json!({"title":"File","kind":"read","status":"completed","content":[image("bytes")],
         "locations":[{"path":"a.png"}],"rawInput":{"path":"/work/a.png"}});
