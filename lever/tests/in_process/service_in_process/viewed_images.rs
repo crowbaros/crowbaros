@@ -1393,6 +1393,27 @@ fn a_refused_later_report_takes_back_the_acts_picture_and_an_unreadable_one_does
 }
 
 #[test]
+fn a_picture_taken_back_while_it_is_being_read_is_never_kept() {
+    let mut viewing = Viewing::new();
+    viewing.view("large", vec![returned(&png(1, 1500, 1500))]);
+    let back = [viewing.images(None, "large", Vec::new())];
+    viewing.tell(back);
+    viewing.nothing_kept();
+}
+
+#[test]
+fn a_relative_path_in_a_thread_without_a_whole_folder_is_only_a_name() {
+    let mut viewing = Viewing::new();
+    let thread = viewing.thread.clone();
+    viewing
+        .db
+        .execute("UPDATE threads SET cwd='' WHERE id=?1", [&thread])
+        .unwrap();
+    let act = viewing.see("a", vec![returned_from(Path::new("shot.png"), &png(1, 60, 40))]);
+    assert_eq!(act["viewed_images"][0]["name"], "shot.png");
+}
+
+#[test]
 fn a_call_known_as_a_share_stays_one_under_a_later_name() {
     let mut viewing = Viewing::new();
     let events = [

@@ -11,6 +11,7 @@ use crate::store::ActPlace;
 use crowbar_fs::open_regular_nonblock;
 use crowbar_protocol::lever::MAX_OUTPUT_IMAGE_BYTES;
 use sha2::{Digest, Sha256};
+use std::collections::VecDeque;
 use std::fs::File;
 use std::io::{Read, Write};
 use std::os::fd::AsRawFd;
@@ -125,6 +126,9 @@ pub(in crate::service) struct Viewed {
     held: Vec<(ViewedCall, Vec<ViewedImage>)>,
     worker: Option<Worker>,
     with_worker: Load,
+    /// The calls the worker still has, in the order it answers, and whether
+    /// each has been taken back since.
+    outstanding: VecDeque<(ViewedCall, bool)>,
 }
 
 impl Viewed {
@@ -134,6 +138,14 @@ impl Viewed {
             held: Vec::new(),
             worker: None,
             with_worker: Load::default(),
+            outstanding: VecDeque::new(),
+        }
+    }
+
+    /// Takes back what a call reported and the worker still looks at.
+    pub(in crate::service) fn withdraw(&mut self, call: &ViewedCall) {
+        for (outstanding, withdrawn) in &mut self.outstanding {
+            *withdrawn |= outstanding == call;
         }
     }
 
@@ -202,8 +214,10 @@ impl Viewed {
         let Some(worker) = &self.worker else {
             return;
         };
+        let call = job.call.clone();
         if worker.jobs.send(job).is_ok() {
             self.with_worker = load;
+            self.outstanding.push_back((call, false));
         } else {
             self.forget_worker();
         }
@@ -213,8 +227,12 @@ impl Viewed {
         let mut done = Vec::new();
         while let Some(worker) = &self.worker {
             match worker.looked.try_recv() {
-                Ok(looked) => {
+                Ok(mut looked) => {
                     self.with_worker = self.with_worker.without(looked.load);
+                    if self.outstanding.pop_front().is_some_and(|(_, withdrawn)| withdrawn) {
+                        looked.seen.clear();
+                        looked.refused = true;
+                    }
                     done.push(looked);
                 }
                 Err(mpsc::TryRecvError::Empty) => break,
@@ -227,6 +245,7 @@ impl Viewed {
     fn forget_worker(&mut self) {
         self.worker = None;
         self.with_worker = Load::default();
+        self.outstanding.clear();
     }
 }
 
@@ -434,7 +453,12 @@ impl Sight {
             if self.refuses_relative(path) {
                 return FileSeen::Refused;
             }
-            return match self.folder.as_ref().map(|folder| self.read(&folder.join(path))) {
+            return match self
+                .folder
+                .as_ref()
+                .filter(|folder| folder.is_absolute())
+                .map(|folder| self.read(&folder.join(path)))
+            {
                 Some(FileSeen::Read { bytes, .. }) => FileSeen::Maybe(bytes),
                 Some(FileSeen::Refused) => FileSeen::Refused,
                 _ => FileSeen::Unread,

@@ -1489,10 +1489,11 @@ impl Service {
         images: Vec<crate::harness::ViewedImage>,
     ) {
         if let Some(act) = self.recorded().act_of_call(&thread, subagent.as_deref(), &call) {
-            if images.is_empty() {
-                self.take_back_pictures(&thread, &act);
-            }
             let call = ViewedCall { thread, subagent, call };
+            if images.is_empty() {
+                self.pending_actions.viewed().withdraw(&call);
+                self.take_back_pictures(&call.thread, &act);
+            }
             self.pending_actions.viewed().hold(call, images);
         }
     }

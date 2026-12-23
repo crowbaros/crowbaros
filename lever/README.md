@@ -6414,7 +6414,8 @@ So a thread keeps about 460 larger copies of the median size, 55 at the 90th
 percentile and 32 of the largest.
 
 **Shared pictures are not kept.** A window, display or clipboard picture that the
-person shared reaches the harness, and neither it nor a copy of it is stored:
+person shared reaches the harness, and neither it nor a copy Lever can recognize
+is stored:
 
 - An act of Lever's own tools shows no picture.
 - A file in Lever's volatile capture folder or under `attachments/` is refused
