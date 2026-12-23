@@ -262,14 +262,7 @@ fn render_sort_menu(
 ) -> Stateful<Div> {
     let menu = sort_choices(popover("sort-popover", p), ctrl, focus, p, cx)
         .child(menu::divider(focus, p))
-        .child(menu::hidden_switch(
-            "sort-hidden-toggle",
-            "Show hidden",
-            ctrl,
-            focus,
-            p,
-            cx,
-        ));
+        .child(menu::hidden_switch("sort-hidden-toggle", ctrl, focus, p, cx));
 
     div()
         .id("sort-backdrop")

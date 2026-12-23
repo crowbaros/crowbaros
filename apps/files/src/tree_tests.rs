@@ -116,7 +116,7 @@ fn icon_controls_report_view_sort_and_inspector_state(cx: &mut gpui::TestAppCont
     let tree = crowbar_ui::assert_window_tree(cx);
     assert_eq!(tree.find(Role::Button, "Sort").unwrap().expanded, Some(true));
     assert_eq!(
-        tree.find(Role::Switch, "Show hidden").unwrap().toggled,
+        tree.find(Role::Switch, "Show hidden files").unwrap().toggled,
         Some(false.into())
     );
     click_control(cx, Role::RadioButton, "Name");

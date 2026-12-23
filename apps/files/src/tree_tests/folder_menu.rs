@@ -2,12 +2,18 @@
 use super::{menu::*, *};
 use crate::{
     controller::tests::{LaunchCall, MockLauncher},
-    fs_model::SortField,
+    fs_model::{SortField, test_support::permissions_apply},
     state::ViewMode,
 };
-use crowbar_ui::{UiPalette, assert_window_tree, crowbar_theme::typography::TextSize, quote::QuoteRequest};
+use crowbar_ipc::frames::{FramedStream, VERSION_1};
+use crowbar_protocol::quote::{self, QuoteReply, QuoteRequest};
+use crowbar_ui::{UiPalette, assert_window_tree, crowbar_theme::typography::TextSize};
 use gpui::{ClipboardItem, Modifiers, MouseButton, Pixels, Point, TestAppContext, VisualTestContext, point, px, size};
-use std::path::PathBuf;
+use std::{
+    os::unix::{fs::PermissionsExt, net::UnixListener},
+    path::PathBuf,
+    time::Instant,
+};
 
 const FOLDER: [&str; 6] = [
     "New folder",
@@ -206,10 +212,6 @@ fn actions_apply_to_the_clicked_panes_folder_and_not_to_the_selected_item(cx: &m
     let launcher = MockLauncher::ok();
     app.update(win, |app, _| {
         app.controller.set_launcher(launcher.clone());
-        app.open_quote = |app, quote, _| {
-            let QuoteRequest::Submit { text, .. } = quote.unwrap();
-            app.controller.status = text;
-        };
     });
     open(&app, win, Location::Directory(left.clone()));
     win.simulate_keystrokes("ctrl-alt-n");
@@ -227,9 +229,6 @@ fn actions_apply_to_the_clicked_panes_folder_and_not_to_the_selected_item(cx: &m
         act(win, at[pane], "Open terminal here");
         assert_eq!(launcher.calls().last(), Some(&LaunchCall::Terminal(folder.clone())));
         assert_eq!(selected_name(&app, win), (pane, "Inside".to_owned()));
-        act(win, at[pane], "Ask Agent");
-        let asked = app.read_with(win, |app, _| app.controller.status.clone());
-        assert_eq!(asked.as_deref(), folder.to_str());
         act(win, at[pane], "New folder");
         let prompt = assert_window_tree(win);
         assert!(prompt.assert_visible(Role::TextInput, "New folder name").focused);
@@ -241,6 +240,96 @@ fn actions_apply_to_the_clicked_panes_folder_and_not_to_the_selected_item(cx: &m
     app.read_with(win, |app, _| {
         assert_eq!(app.controller.pane().location, Location::Directory(right));
     });
+}
+
+#[gpui::test]
+fn ask_agent_sends_the_folder_and_not_the_selected_item(cx: &mut TestAppContext) {
+    const CHILD: &str = "CROWBAR_TEST_FOLDER_QUOTE";
+    if std::env::var_os(CHILD).is_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "tree_tests::folder_menu::ask_agent_sends_the_folder_and_not_the_selected_item",
+            ])
+            .env(CHILD, "1")
+            .env(quote::SOCKET_ENV, dir.path().join("socket"))
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success() && stdout.contains("1 passed"), "{stdout}");
+        return;
+    }
+    let listener = UnixListener::bind(quote::socket_path()).unwrap();
+    let (send, asked) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let deadline = Instant::now() + quote::DEFAULT_TIMEOUT;
+            let mut stream = FramedStream::from_stream(stream.unwrap(), quote::MAX_FRAME);
+            stream.handshake_before(VERSION_1, deadline).unwrap();
+            send.send(stream.read_frame_before::<QuoteRequest>(deadline).unwrap())
+                .unwrap();
+            stream.write_frame_before(&QuoteReply::Ok, deadline).unwrap();
+        }
+    });
+    let (dir, left, _) = two_folders();
+    let (app, win) = browser(cx, dir.path());
+    open(&app, win, Location::Directory(left.clone()));
+    let inside = item(win, "Inside", 0).center();
+    press(win, MouseButton::Left, inside);
+    assert_eq!(selected_name(&app, win), (0, "Inside".to_owned()));
+    press(win, MouseButton::Right, point(px(500.), px(400.)));
+    choose(win, "Ask Agent");
+    assert!(!menu_is_open(win));
+    let QuoteRequest::Submit { text, metadata, .. } = asked.recv_timeout(quote::DEFAULT_TIMEOUT).unwrap();
+    assert_eq!(text.as_deref(), left.to_str());
+    assert_eq!(metadata.file_path, text);
+    app.read_with(win, |app, _| assert_eq!(app.controller.error, None));
+}
+
+#[gpui::test]
+fn a_folder_that_refuses_changes_says_so_after_new_folder_and_paste(cx: &mut TestAppContext) {
+    if !permissions_apply() {
+        return;
+    }
+    let (dir, left, right) = two_folders();
+    fs::write(left.join("two.txt"), "Text").unwrap();
+    let (app, win) = browser(cx, dir.path());
+    open(&app, win, Location::Directory(left.clone()));
+    let source = item(win, "two.txt", 0).center();
+    press(win, MouseButton::Left, source);
+    win.simulate_keystrokes("ctrl-c");
+    open(&app, win, Location::Directory(right.clone()));
+    let mode = |bits| fs::set_permissions(&right, fs::Permissions::from_mode(bits)).unwrap();
+    let alerts = |win: &mut VisualTestContext| -> Vec<String> {
+        let tree = assert_window_tree(win);
+        let shown = tree.controls.iter().filter(|c| c.role == Role::Alert && !c.hidden);
+        shown.map(|c| c.name.clone()).collect()
+    };
+    mode(0o555);
+    press(win, MouseButton::Right, point(px(500.), px(400.)));
+    let offered = rows(win, "Pictures");
+    choose(win, "New folder");
+    choose(win, "Apply");
+    let folder_refused = alerts(win);
+    app.update(win, |app, cx| {
+        app.controller.error = None;
+        let paste = app.controller.start_paste(0).unwrap();
+        app.spawn_mutation(paste, cx);
+    });
+    win.run_until_parked();
+    let paste_refused = alerts(win);
+    mode(0o755);
+    assert!(offered.contains(&"New folder".to_owned()) && offered.contains(&"Paste".to_owned()));
+    for (said, action) in [(folder_refused, "New folder"), (paste_refused, "Paste")] {
+        assert!(
+            said.len() == 1 && said[0].contains("Permission denied"),
+            "{action}: {said:?}"
+        );
+    }
+    let mut names: Vec<_> = fs::read_dir(&right).unwrap().map(|e| e.unwrap().file_name()).collect();
+    names.sort();
+    assert_eq!(names, ["Inside", "one.txt"]);
 }
 
 #[gpui::test]
@@ -307,7 +396,7 @@ fn view_and_sort_open_the_toolbars_choices_and_escape_goes_back_a_step(cx: &mut 
             let shown = tree.controls.iter().filter(|c| c.name == *name).count();
             assert_eq!(shown, 1, "{name}");
         }
-        assert!(tree.find(Role::Switch, "Show hidden").is_none());
+        assert!(tree.find(Role::Switch, "Show hidden files").is_none());
         assert_eq!(focused(win), choices[0]);
         assert_eq!(
             tree.controls
@@ -349,6 +438,36 @@ fn view_and_sort_open_the_toolbars_choices_and_escape_goes_back_a_step(cx: &mut 
 }
 
 #[gpui::test]
+fn the_view_and_sort_rows_say_what_the_toolbars_buttons_say(cx: &mut TestAppContext) {
+    let dir = numbered(2);
+    let (app, win) = browser(cx, dir.path());
+    let mut spoken = Vec::new();
+    for field in [SortField::Name, SortField::Name, SortField::Size] {
+        app.update(win, |app, cx| app.set_sort(field, cx));
+        press(win, MouseButton::Right, point(px(400.), px(500.)));
+        let tree = assert_window_tree(win);
+        for (row, button) in [("View", "View mode"), ("Sort", "Sort")] {
+            let values = |name: &str| {
+                let named = tree
+                    .controls
+                    .iter()
+                    .filter(|c| c.role == Role::Button && c.name == name);
+                named.map(|c| c.value.clone().unwrap()).collect::<Vec<_>>()
+            };
+            let mut both = values(row);
+            if row != button {
+                both.extend(values(button));
+            }
+            assert_eq!(both.len(), 2, "{row}");
+            assert_eq!(both[0], both[1], "{row}");
+            spoken.extend(both.pop().filter(|_| row == "Sort"));
+        }
+        keys(win, "escape");
+    }
+    assert_eq!(spoken, ["Name, Descending", "Name, Ascending", "Size, Descending"]);
+}
+
+#[gpui::test]
 fn the_hidden_files_switch_shows_and_changes_its_state(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     fs::write(dir.path().join(".draft"), "Text").unwrap();
@@ -359,10 +478,20 @@ fn the_hidden_files_switch_shows_and_changes_its_state(cx: &mut TestAppContext) 
         let tree = assert_window_tree(win);
         let switch = tree.assert_visible(Role::Switch, "Show hidden files");
         assert_eq!(switch.toggled, Some(on.into()));
+        assert_eq!(shortcut_of(win, "Show hidden files"), "Control+H");
         click_control(win, Role::Switch, "Show hidden files");
         assert!(!menu_is_open(win));
     }
     assert_eq!(items_named(win, ".draft"), 0);
+    click_control(win, Role::Button, "Sort");
+    assert_eq!(shortcut_of(win, "Show hidden files"), "Control+H", "the toolbar's menu");
+}
+
+fn shortcut_of(win: &mut VisualTestContext, name: &str) -> String {
+    let id = assert_window_tree(win).assert_visible(Role::Switch, name).id;
+    let update = crowbar_ui::capture_window_tree(win).unwrap();
+    let (_, node) = update.nodes.iter().find(|(node, _)| *node == id).unwrap();
+    node.keyboard_shortcut().unwrap_or_default().to_owned()
 }
 
 fn items_named(win: &mut VisualTestContext, name: &str) -> usize {
@@ -453,7 +582,9 @@ fn a_folder_that_is_not_open_and_a_list_that_is_no_folder_offer_only_what_works(
             (missing.clone(), false, "Missing", &shown[..]),
             (missing.clone(), true, "Missing", &shown[..]),
             (Location::Recents, true, "Recents", &shown[..1]),
+            (Location::Recents, false, "Recents", &shown[..1]),
             (Location::Trash, true, "Trash", &shown[..1]),
+            (Location::Trash, false, "Trash", &shown[..1]),
             (search.clone(), false, "Search: zzz", &["View", "Show hidden files"][..]),
         ] {
             app.update(win, |app, cx| {
@@ -479,6 +610,24 @@ fn a_folder_that_is_not_open_and_a_list_that_is_no_folder_offer_only_what_works(
             assert_eq!(rows(win, name), wanted, "{view} {name}, loading {loading}");
             keys(win, "escape");
         }
+    }
+}
+
+#[gpui::test]
+fn a_folder_on_screen_keeps_its_whole_menu_while_it_reloads(cx: &mut TestAppContext) {
+    let dir = numbered(2);
+    let (app, win) = browser(cx, dir.path());
+    for view in VIEWS {
+        win.simulate_keystrokes(view);
+        app.update(win, |app, cx| {
+            app.controller.pane_mut().begin_reload(None);
+            cx.notify();
+        });
+        win.run_until_parked();
+        press(win, MouseButton::Right, point(px(500.), px(400.)));
+        assert!(app.read_with(win, |app, _| app.controller.pane().loading), "{view}");
+        assert_eq!(rows(win, "Home"), FOLDER, "{view}");
+        keys(win, "escape");
     }
 }
 

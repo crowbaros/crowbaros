@@ -82,12 +82,15 @@ existing file, Studio refuses the name and leaves that file alone.
   with nothing selected, for **New folder**, **Paste** while the clipboard
   holds files, **View**, **Sort**, **Show hidden files**, **Open terminal
   here** and **Ask Agent**. In a split it opens for the pane you clicked.
-  Every action is for the folder named at the top, even while an item is
-  selected. **View** and **Sort** open the toolbar's choices in the same place,
-  and Escape there goes back to the menu. In Columns, the menu opens from the
+  **New folder**, **Paste**, **Open terminal here** and **Ask Agent** use the
+  folder named at the top, even while an item is selected. **View**, **Sort**
+  and **Show hidden files** change every pane, as they do in the toolbar.
+  **View** and **Sort** open the toolbar's choices in the same place, and
+  Escape there goes back to the menu. In Columns, the menu opens from the
   current folder's column and from the space after the last column. The other
-  columns have no menu. While a folder is loading, or when it can't be opened,
-  the menu has just **View**, **Sort** and **Show hidden files**. Search
+  columns have no menu. Before a folder has opened, or when it can't be opened,
+  the menu has just **View**, **Sort** and **Show hidden files**. A folder
+  whose items are on screen keeps the whole menu while it reloads. Search
   results have **View** and **Show hidden files**, and Recents and Trash have
   **View**.
 - **Create theme…** starts an unsaved [Theme Studio draft](../theme-studio/README.md#start-a-draft)

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use super::menu;
+use super::{icons::sort_summary, menu};
 use crate::{
     FilesApp, NewFolder,
     controller::FilesController,
@@ -62,13 +62,10 @@ pub(super) fn render(
     card = card.child(choices_row(FolderChoices::View, view, focus, p, cx));
     if matches!(location, Location::Directory(_)) {
         let field = ctrl.sort_field.label();
-        card = card.child(choices_row(FolderChoices::Sort, field, focus, p, cx));
+        card = card.child(choices_row(FolderChoices::Sort, field, focus, p, cx).aria_value(sort_summary(ctrl)));
     }
     if location.directory().is_some() {
-        card = card.child(
-            menu::hidden_switch("folder-hidden", "Show hidden files", ctrl, focus, p, cx)
-                .aria_keyshortcuts("Control+H"),
-        );
+        card = card.child(menu::hidden_switch("folder-hidden", ctrl, focus, p, cx));
     }
     if shown.in_folder {
         let ask_hint = if ctrl.pane().selected_entries().is_empty() {

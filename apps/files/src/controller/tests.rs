@@ -1449,6 +1449,40 @@ fn a_files_quote_names_the_selected_paths_without_opening_or_copying_content() {
 }
 
 #[test]
+fn a_paste_goes_to_the_folder_of_the_active_pane() {
+    let dir = temp_dir();
+    let folders = ["Left", "Right"].map(|name| dir.path().join(name));
+    for folder in &folders {
+        fs::create_dir(folder).unwrap();
+    }
+    fs::write(dir.path().join("notes.txt"), "Text").unwrap();
+    let (mut ctrl, init, _) = FilesController::new(
+        dir.path().to_owned(),
+        SavedState::default(),
+        dir.path().to_owned(),
+        MockLauncher::ok(),
+    );
+    assert!(ctrl.apply_initial_open(init.run()).0);
+    ctrl.pane_mut().selected = ctrl.pane().entries.iter().position(|e| e.name == "notes.txt");
+    assert!(ctrl.copy_selected());
+    let split = ctrl.toggle_split().unwrap();
+    ctrl.apply_pane_load(split.run());
+    for (pane, folder) in folders.iter().enumerate() {
+        ctrl.active_pane = pane;
+        let nav = ctrl.navigate_active(Location::Directory(folder.clone()), None);
+        ctrl.apply_pane_load(nav.run());
+    }
+    for (pane, holding) in [(1, [0, 1]), (0, [1, 1])] {
+        ctrl.active_pane = pane;
+        let paste = ctrl.start_paste(0).unwrap();
+        let reload = ctrl.apply_mutation_result(paste.run()).unwrap();
+        drain_reload(&mut ctrl, reload);
+        let found = folders.each_ref().map(|f| fs::read_dir(f).unwrap().count());
+        assert_eq!(found, holding, "pane {pane}");
+    }
+}
+
+#[test]
 fn pasting_a_finished_or_dismissed_cut_says_why_nothing_moved() {
     let dir = temp_dir();
     let dest = dir.path().join("dest");

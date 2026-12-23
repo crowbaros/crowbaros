@@ -52,7 +52,7 @@ pub(super) mod test_support {
     }
 
     /// Root ignores permission bits, so the tests that rely on them say so and pass vacuously there.
-    pub(super) fn permissions_apply() -> bool {
+    pub(crate) fn permissions_apply() -> bool {
         !rustix::process::geteuid().is_root()
     }
 

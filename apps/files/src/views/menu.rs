@@ -84,33 +84,42 @@ pub(super) fn row(
 ) -> Stateful<Div> {
     control(id, label, focus, p, cx).when(!hint.is_empty(), |d| {
         d.aria_keyshortcuts(hint.replace("Ctrl+", "Control+").replace("Del", "Delete"))
-            .child(
-                div()
-                    .font(p.mono.font())
-                    .text_size(p.mono.px(TEXT_TECHNICAL))
-                    .text_color(rgb(p.muted))
-                    .child(hint),
-            )
+            .child(shortcut(hint, p))
     })
+}
+
+fn shortcut(hint: &'static str, p: UiPalette) -> Div {
+    div()
+        .font(p.mono.font())
+        .text_size(p.mono.px(TEXT_TECHNICAL))
+        .text_color(rgb(p.muted))
+        .child(hint)
 }
 
 pub(super) fn hidden_switch(
     id: &'static str,
-    label: &'static str,
     ctrl: &FilesController,
     focus: &mut ControlFocus,
     p: UiPalette,
     cx: &mut Context<FilesApp>,
 ) -> Stateful<Div> {
     let on = ctrl.saved.show_hidden;
-    control(id, label, focus, p, cx)
+    control(id, "Show hidden files", focus, p, cx)
         .role(Role::Switch)
         .aria_toggled(on.into())
+        .aria_keyshortcuts("Control+H")
         .child(
             div()
-                .text_size(p.interface.px(TEXT_SUPPORTING))
-                .text_color(rgb(if on { p.signal_fg() } else { p.muted }))
-                .child(if on { "On" } else { "Off" }),
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .child(shortcut("Ctrl+H", p))
+                .child(
+                    div()
+                        .text_size(p.interface.px(TEXT_SUPPORTING))
+                        .text_color(rgb(if on { p.signal_fg() } else { p.muted }))
+                        .child(if on { "On" } else { "Off" }),
+                ),
         )
         .on_click(cx.listener(|this, _, _, cx| {
             this.toggle_hidden(cx);
