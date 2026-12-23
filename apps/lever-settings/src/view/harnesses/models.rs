@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-use crate::state::LeverSettingsState;
+use crate::state::{LeverSettingsState, MODELS_FAILED, NO_MODELS};
 use crate::view::icons::Icon;
 use crate::view::widgets::{
     DISABLED_TEXT, WidgetCtx, attach_activation, ghost_action, ghost_icon_action, settings_row, subtle_button, switch,
@@ -68,8 +68,10 @@ pub(super) fn render_models_section(
                 .text_color(rgb(palette.text))
                 .child(if automatic {
                     "Harness default".into()
+                } else if total == 0 && state.models_failed(&id) {
+                    MODELS_FAILED.into()
                 } else if total == 0 {
-                    "No Models listed".into()
+                    NO_MODELS.into()
                 } else if hidden_count > 0 {
                     format!("{} shown · {hidden_count} hidden", total - hidden_count)
                 } else {

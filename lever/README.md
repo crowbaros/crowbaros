@@ -220,8 +220,16 @@ Harness instances are never passed on Lever's command line.
   instance's ID if it differs. Both run `agy acp --login` with the same
   folder as a turn. Lever can use an existing CLI sign-in. Starting a new
   sign-in through Lever has been checked up to the browser link.
-  **Installed** means Lever found the program. Antigravity checks sign-in
-  when it opens a session. If it asks for authentication, run the login
+  Lever asks `agy login --status` and reports `signed-in` or
+  `not-signed-in`, without the account's name. The CLI also says it is not
+  signed in when it cannot read the keyring. So Lever asks only while the
+  keyring is unlocked, and takes the answer only when the CLI reports no
+  other trouble. An older CLI without `--status`, a check longer than three
+  seconds or a failed one leaves the instance `ready`, shown as
+  **Installed**, and threads and delegation still start. The command reads
+  the CLI's usual folder. When that folder or the instance's own holds a
+  sign-in file, an instance with its own folder is `ready` too.
+  If a session asks for authentication, run the login
   command Lever shows for that instance or choose **Sign in** in Lever
   Settings. Refresh Models and retry the message in the same thread.
   See the [sign-in recovery checks](../docs/development/antigravity-sign-in-2026-12-12.md).
@@ -339,8 +347,10 @@ Harness instances are never passed on Lever's command line.
   and reports why in `settings_error` on `status` and `instances`.
 - **Instance states.** Lever probes instances at startup, after file changes,
   and on `check-instances`, reporting `off`, `not-installed`, `not-signed-in`,
-  `signed-in`, `ready` (for Antigravity and generic ACP commands), `locked`, or
-  `unsupported-version` (with the observed version). Each instance also says
+  `signed-in`, `ready` (for generic ACP commands, and Antigravity while its
+  sign-in is not known), `locked`, or `unsupported-version` (with the
+  observed version). It probes the instances side by side, so a slow one does
+  not put off the others. Each instance also says
   whether its program was found (`installed`), an instance that is `off`
   included, so Lever Settings can offer to install it. A program installed
   at a terminal shows at the next look and switches nothing on. A Claude

@@ -888,7 +888,7 @@ impl Service {
                         } else if !matches!(existing.state, InstanceState::Off | InstanceState::Locked) {
                             existing.state
                         } else {
-                            factory::describe(inst.kind).pre_probe_state()
+                            factory::describe(inst.kind).unknown_signin_state()
                         };
                         quick.state_detail = None;
                     }

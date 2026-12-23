@@ -1692,6 +1692,9 @@ fn an_empty_model_list_only_suggests_choices_this_harness_offers() {
         state.empty_models_hint(&inst).text,
         "Add a Model or enable free hosted Models in Setup."
     );
+    let query = state.model_query("opencode").unwrap();
+    state.apply_models_result(&query, Err(BackendError::Transport("Stopped.".into())), false);
+    assert_eq!(state.empty_models_hint(&inst).text, "Choose Refresh to try again.");
     inst.state = InstanceState::NotSignedIn;
     assert!(state.empty_models_hint(&inst).text.contains("free hosted Models"));
     inst.config.free_hosted_models = true;

@@ -1322,7 +1322,8 @@ pub struct HarnessKindSpec {
     pub isolates_added_config_dir: bool,
     /// Whether instances of this kind offer free hosted Models.
     pub supports_free_hosted_models: bool,
-    /// Whether instances of this kind track sign-in state rather than starting `Ready`.
+    /// Whether an instance counts as not signed in until a check finds a sign-in.
+    /// Without it an instance is `Ready` until a check says otherwise.
     pub tracks_signin: bool,
     /// Whether seeing non-empty provider Models from a live session implies sign-in.
     pub live_models_imply_signin: bool,
@@ -1341,6 +1342,9 @@ pub struct HarnessKindSpec {
     /// Optional live subprocess probe for sign-in identity and version.
     pub probe_account: Option<AccountProber>,
     pub account_probe_needs_keyring: bool,
+    /// Whether the program keeps its sign-in in the person's keyring, so that
+    /// `probe_account` runs only while the keyring is unlocked.
+    pub signin_in_keyring: bool,
     /// Small Model ID preferred by this kind when writing thread titles, if known.
     pub small_title_model: Option<&'static str>,
     /// When Lever asks a Model for a new thread's first title.
@@ -1365,8 +1369,9 @@ pub struct HarnessKindSpec {
 }
 
 impl HarnessKindSpec {
-    /// Readiness state shown for an enabled instance before its first probe finishes.
-    pub const fn pre_probe_state(&self) -> InstanceState {
+    /// Readiness state of an enabled, installed instance whose sign-in Lever
+    /// has not checked or could not learn.
+    pub const fn unknown_signin_state(&self) -> InstanceState {
         if self.tracks_signin {
             InstanceState::NotSignedIn
         } else {

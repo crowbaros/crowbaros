@@ -1,0 +1,44 @@
+# What `agy login --status` can say
+
+On December 23, 2026, Antigravity CLI 1.6.1 was asked for its sign-in with
+`agy login --status`, once with an existing desktop sign-in and otherwise in
+a temporary home with no session bus. **Exit code 1 alone does not mean
+signed out.** The CLI gives the same answer when it cannot reach the keyring.
+
+| Case | Exit | What the CLI printed |
+| --- | --- | --- |
+| Signed in | 0 | `Signed in as` and the account, on stdout, in about 0.2 seconds |
+| The session bus address leads nowhere | 1 | A warning that it failed to load the token from the keyring, then `Error: not signed in` |
+| No session bus address | 1 | `Error: not signed in` alone |
+| A sign-in file it cannot parse | 1 | `Error: failed to load saved credentials` |
+| Application default credentials asked for and missing | 1 | An error about those credentials |
+| An unknown flag | 2 | The usage text and the flag's name |
+
+The CLI's program text also holds a warning for a keyring that takes too
+long to answer, after which it falls back to the file.
+
+## Folders
+
+`agy login` takes no `--gemini-dir`. Watching a sign-in file in two folders
+showed that `agy login --status` read the one in
+`~/.gemini/antigravity-cli`, while `agy acp --gemini-dir <folder>` read the
+one in `<folder>/antigravity-cli`. The keyring entry is shared. When either
+folder holds that file, the command cannot answer for an instance with its
+own folder.
+
+## What Lever does with it
+
+Lever asks only while the keyring is unlocked. It reports `signed-in` for
+exit 0, and `not-signed-in` for exit 1 with the CLI's own message and no
+other complaint. Everything else leaves the instance `ready`, which Settings
+shows as **Installed**.
+
+## Limits
+
+No account was signed in or out, so a reachable keyring without an
+Antigravity entry was not seen. Lever accepts that answer with or without
+the warning `secret not found in keyring`, which is in the program text.
+A locked keyring was not tried.
+
+See the [signed-in checks](antigravity-authenticated-2026-12-12.md) and
+[Lever's setup guide](../../lever/README.md#harness-instances-and-settings-file).

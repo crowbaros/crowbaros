@@ -262,20 +262,10 @@ fn probe_instance(instance: &HarnessInstanceConfig, keyring: &dyn Keyring, run_v
         };
     }
 
-    if !spec.tracks_signin {
-        return ProbeResult {
-            account: None,
-            installed: true,
-            state: InstanceState::Ready,
-            version,
-            signed_in_as: None,
-            state_detail: None,
-            sensitive_env_set,
-            keyring_locked: false,
-            keyring_probed,
-        };
-    }
-
+    let probe_account = spec.probe_account.filter(|_| {
+        run_version
+            && (!spec.signin_in_keyring || matches!(keyring.status(&instance.id, &[]), KeyringStatus::Unlocked { .. }))
+    });
     let env = if run_version && spec.account_probe_needs_keyring && !instance.sensitive_env.is_empty() {
         match keyring.read_env(&instance.id, &instance.sensitive_env) {
             Ok(secrets) => settings::to_harness_config_with_secrets(instance, &secrets).env,
@@ -296,8 +286,7 @@ fn probe_instance(instance: &HarnessInstanceConfig, keyring: &dyn Keyring, run_v
     } else {
         env
     };
-    if run_version
-        && let Some(probe_account) = spec.probe_account
+    if let Some(probe_account) = probe_account
         && let Some(probe) = probe_account(&program_path, instance, &env, ACCOUNT_TIMEOUT)
     {
         let effective_version = version.clone().or(probe.version);
@@ -368,7 +357,7 @@ fn probe_instance(instance: &HarnessInstanceConfig, keyring: &dyn Keyring, run_v
         None => ProbeResult {
             account: None,
             installed: true,
-            state: InstanceState::NotSignedIn,
+            state: spec.unknown_signin_state(),
             version,
             signed_in_as: None,
             state_detail: None,
@@ -506,6 +495,22 @@ enum ProbeMode {
     KeyringOnly,
 }
 
+fn probe_side_by_side(
+    prober: &dyn InstanceProber,
+    instances: &[HarnessInstanceConfig],
+) -> HashMap<String, ProbeResult> {
+    std::thread::scope(|scope| {
+        let probes: Vec<_> = instances
+            .iter()
+            .map(|inst| (inst.id.clone(), scope.spawn(|| prober.probe(inst))))
+            .collect();
+        probes
+            .into_iter()
+            .filter_map(|(id, probe)| Some((id, probe.join().ok()?)))
+            .collect()
+    })
+}
+
 /// Non-blocking runner for [`InstanceProber`] integrated with Lever's
 /// `poll(2)` loop over a self-pipe.
 pub struct ProbeRunner {
@@ -608,13 +613,7 @@ impl ProbeRunner {
             .name("lever-probe".to_string())
             .spawn(move || {
                 let results = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match mode {
-                    ProbeMode::Full => {
-                        let mut out = HashMap::with_capacity(instances.len());
-                        for inst in &instances {
-                            out.insert(inst.id.clone(), prober.probe(inst));
-                        }
-                        ProbeBatchResults::Full(out)
-                    }
+                    ProbeMode::Full => ProbeBatchResults::Full(probe_side_by_side(prober.as_ref(), &instances)),
                     ProbeMode::KeyringOnly => {
                         let mut out = HashMap::with_capacity(instances.len());
                         for inst in &instances {
@@ -805,10 +804,10 @@ mod tests {
 
     #[test]
     fn queued_probe_requests_merge_by_instance_id_instead_of_dropping_earlier_instances() {
-        struct SlowProber(Arc<std::sync::Barrier>);
+        struct SlowProber(Arc<Mutex<()>>);
         impl InstanceProber for SlowProber {
             fn probe(&self, _instance: &HarnessInstanceConfig) -> ProbeResult {
-                self.0.wait();
+                drop(self.0.lock().unwrap());
                 ProbeResult {
                     account: None,
                     installed: true,
@@ -822,8 +821,9 @@ mod tests {
                 }
             }
         }
-        let barrier = Arc::new(std::sync::Barrier::new(2));
-        let mut runner = ProbeRunner::new(Box::new(SlowProber(Arc::clone(&barrier)))).unwrap();
+        let gate = Arc::new(Mutex::new(()));
+        let held = gate.lock().unwrap();
+        let mut runner = ProbeRunner::new(Box::new(SlowProber(Arc::clone(&gate)))).unwrap();
         let a = HarnessInstanceConfig {
             id: "a".into(),
             ..settings::builtin_opencode()
@@ -842,7 +842,7 @@ mod tests {
         let g3 = runner.request_probe(vec![c.clone()]);
         assert_eq!(runner.queued.as_ref().map(|(_, v)| v.len()), Some(3));
 
-        barrier.wait();
+        drop(held);
         let mut got1 = None;
         for _ in 0..100 {
             if let Some(batch) = runner.take_result() {
@@ -852,9 +852,6 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert!(got1.is_some());
-        for _ in 0..3 {
-            barrier.wait();
-        }
         let mut got2 = None;
         for _ in 0..100 {
             if let Some(batch) = runner.take_result() {
@@ -871,6 +868,35 @@ mod tests {
         assert!(results.contains_key("a"));
         assert!(results.contains_key("b"));
         assert!(results.contains_key("c"));
+    }
+
+    #[test]
+    fn a_slow_harness_does_not_put_off_the_check_of_the_next_one() {
+        struct Together(std::sync::Barrier);
+        impl InstanceProber for Together {
+            fn probe(&self, instance: &HarnessInstanceConfig) -> ProbeResult {
+                self.0.wait();
+                probe_instance(instance, &LockedKeyring, false)
+            }
+        }
+        let instances: Vec<_> = ["first", "second", "third"]
+            .map(|id| HarnessInstanceConfig {
+                id: id.into(),
+                ..settings::builtin_opencode()
+            })
+            .into();
+        let mut runner = ProbeRunner::new(Box::new(Together(std::sync::Barrier::new(instances.len())))).unwrap();
+        runner.request_probe(instances);
+        let batch = (0..600)
+            .find_map(|_| {
+                std::thread::sleep(Duration::from_millis(5));
+                runner.take_result()
+            })
+            .expect("the checks ran one after another");
+        let ProbeBatchResults::Full(results) = batch.results else {
+            panic!("expected Full probe batch");
+        };
+        assert_eq!(results.len(), 3);
     }
 
     #[test]

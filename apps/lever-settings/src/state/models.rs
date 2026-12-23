@@ -8,6 +8,7 @@ pub(crate) struct InstanceOffers {
     pub(crate) models: Option<Offer>,
     pub(crate) efforts: BTreeMap<String, Vec<EffortInfo>>,
     pub(crate) refreshing: bool,
+    pub(super) failed: bool,
 }
 
 impl InstanceOffers {
@@ -15,6 +16,15 @@ impl InstanceOffers {
         Self {
             generation,
             ..Self::default()
+        }
+    }
+
+    pub(super) fn notice(&self) -> Option<&'static str> {
+        match &self.models {
+            Some(offer) if !offer.supported || offer.models.iter().any(|m| !m.added) => None,
+            _ if self.failed => Some(MODELS_FAILED),
+            Some(_) => Some(NO_MODELS),
+            None => None,
         }
     }
 }
@@ -65,6 +75,8 @@ impl LeverSettingsState {
             hint("Update this harness, then choose Check harnesses.")
         } else if self.chooses_own_model(&inst.config.id) {
             hint("This harness chooses its own Model.")
+        } else if inst.state == InstanceState::SignedIn && self.models_failed(&inst.config.id) {
+            hint("Choose Refresh to try again.")
         } else if kind.supports_free_hosted_models() && !inst.config.free_hosted_models {
             if inst.state == InstanceState::SignedIn {
                 setup("Add a Model or enable free hosted Models in Setup.")
@@ -76,6 +88,10 @@ impl LeverSettingsState {
         } else {
             hint("Choose Refresh or add a Model.")
         }
+    }
+
+    pub(crate) fn models_failed(&self, id: &str) -> bool {
+        self.offers.get(id).is_some_and(|offers| offers.failed)
     }
 
     pub(crate) fn model_offer(&self, id: &str) -> Option<&Offer> {
@@ -98,6 +114,7 @@ impl LeverSettingsState {
             }
             if let Some(offers) = self.offers.get_mut(id) {
                 offers.models = Some(offer);
+                offers.failed = false;
             }
         }
     }
@@ -428,6 +445,7 @@ impl LeverSettingsState {
         if notify_on_ok {
             offers.refreshing = false;
         }
+        offers.failed = res.is_err();
         match res {
             Ok(offer) => {
                 offers.models = Some(offer);

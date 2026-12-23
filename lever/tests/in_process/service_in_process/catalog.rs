@@ -1,4 +1,5 @@
 mod lookup;
+mod sign_in;
 mod verification;
 
 use super::*;
