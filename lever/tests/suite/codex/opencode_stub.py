@@ -73,7 +73,6 @@ def option(key, category, current, choices):
 
 
 def refresh():
-    """Sends the choices again on its own, as OpenCode 2.6 does when its Model list changes."""
     opts = options(True)
     opts[0]["options"].pop()
     if "model" in case:

@@ -1400,8 +1400,22 @@ fn a_review_ignores_only_a_refresh_that_keeps_its_own_selections() {
         ),
     ];
     for (session, update, ignored) in cases {
-        for (checking, resuming) in [(false, false), (true, false), (false, true)] {
+        for (checking, resuming, probed) in [
+            (false, false, false),
+            (false, false, true),
+            (true, false, false),
+            (false, true, false),
+        ] {
             let mut harness = review_harness();
+            if probed {
+                harness.session_modes.review.as_mut().unwrap().probe(ReviewProbe {
+                    prompt: "Check".into(),
+                    workspace: |_| true,
+                    recorded: std::sync::Arc::new(|_, _| true),
+                    effort_id: "effort",
+                    read_tool: "read",
+                });
+            }
             if resuming {
                 harness.pending.insert(
                     7,
@@ -1422,7 +1436,7 @@ fn a_review_ignores_only_a_refresh_that_keeps_its_own_selections() {
             assert_eq!(
                 events.is_empty(),
                 ignored,
-                "{message} checking={checking} resuming={resuming}"
+                "{message} checking={checking} resuming={resuming} probed={probed}"
             );
         }
     }

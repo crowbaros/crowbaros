@@ -305,8 +305,6 @@ impl AcpReview {
             })
     }
 
-    /// Whether the harness only refreshed its lists of choices, with the
-    /// assigned Model, effort and mode still offered and selected.
     pub(super) fn keeps_selections(&self, update: &Value) -> bool {
         update["sessionUpdate"] == "config_option_update" && self.selections(update)
     }
