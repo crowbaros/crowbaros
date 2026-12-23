@@ -704,12 +704,19 @@ class Changes(unittest.TestCase):
             return result.stdout.splitlines()
 
         recipe = tomllib.loads((REPO_ROOT / 'libs/crowbar-actions/recipes/codex.toml').read_text())
-        release = f"{recipe['origin']['tag']}/{recipe['assets']['x86_64']}"
-        with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, RUNNER_TEMP=temp, CODEX_SHA='pin'):
-            cargo += 'curl() { printf "%s\\n" "$4"; }\nsha256sum() { cat; }\ntar() { :; }\n'
+        asset = recipe['assets']['x86_64']
+        setup = (REPO_ROOT / 'lever/src/codex/setup.rs').read_text()
+        oldest = '.'.join(re.search(r'min_version: Some\(\((\d+), (\d+), (\d+)\)\)', setup).groups())
+        self.assertIn(f'          CODEX_RELEASES: |\n            {oldest} ', job)
+        with tempfile.TemporaryDirectory() as temp, \
+                patch.dict(os.environ, RUNNER_TEMP=temp, CODEX_RELEASES='1.0.0 old\n2.0.0 new\n'):
+            cargo += 'sudo() { :; }\ncurl() { printf "%s\\n" "$4"; }\nsha256sum() { cat; }\ntar() { :; }\n'
             self.assertEqual(ran('Test Lever on real Codex', ''), [
-                f'https://github.com/openai/codex/releases/download/{release}', f'pin  {temp}/codex.tar.gz',
-                'test --locked --all-features -p crowbar-lever --test suite -- --ignored --test-threads=1 real_codex'])
+                line for version, sha in [('1.0.0', 'old'), ('2.0.0', 'new')] for line in (
+                    f'https://github.com/openai/codex/releases/download/rust-v{version}/{asset}',
+                    f'{sha}  {temp}/codex-{version}.tar.gz',
+                    'test --locked --all-features -p crowbar-lever --test suite -- '
+                    '--ignored --test-threads=1 real_codex')])
         real = (REPO_ROOT / 'lever/tests/suite/codex/real_client.rs').read_text()
         names = re.findall(r'#\[test\]\n#\[ignore[^\n]*\]\nfn (\w+)', real)
         self.assertEqual(len(names), real.count('#[test]'))

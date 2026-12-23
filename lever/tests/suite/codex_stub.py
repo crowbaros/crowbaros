@@ -7,8 +7,10 @@ from contextlib import contextmanager
 from pathlib import Path
 
 if "--version" in sys.argv:
-    print("codex-cli 0.177.1")
+    version = Path(os.environ["CODEX_HOME"]) / "version"
+    print("codex-cli", version.read_text() if version.exists() else "0.177.1")
     sys.exit()
+
 
 assert sys.argv[-2:] == ["app-server", "--stdio"]
 home = Path(os.environ["CODEX_HOME"])
@@ -43,6 +45,27 @@ def read_lines(path):
 
 def send(**frame):
     print(json.dumps(frame), flush=True)
+
+
+FEATURES = {"multi_agent": True, "multi_agent_v2": False, "hooks": True, "apps": True, "plugins": True,
+            "remote_plugin": True, "skill_mcp_dependency_install": True, "goals": True, "memories": False,
+            "computer_use": True, "image_generation": True, "shell_snapshot": True, "async_compaction": False,
+            "shell_tool": True, "brand_new": True}
+configured = {}
+for arg in sys.argv:
+    if arg.startswith("features.") and arg[9:].split("=")[0] in read_lines(home / "features-unknown"):
+        sys.exit("Error: unknown configuration field")
+
+
+def features():
+    states = {name: configured.get(f"features.{name}", on) for name, on in FEATURES.items()}
+    if configured:
+        for name in read_lines(home / "features-stuck-on"):
+            states[name] = True
+        for name in read_lines(home / "features-held-off"):
+            states[name] = False
+    return [{"name": name, "stage": "stable", "enabled": on, "defaultEnabled": FEATURES.get(name, True)}
+            for name, on in states.items() if name not in read_lines(home / "features-gone")]
 
 
 def emit(method, **params):
@@ -236,6 +259,14 @@ for line in sys.stdin:
         assert params["clientInfo"]["name"] == "crowbar_lever"
     else:
         assert ready
+    if method in read_lines(home / "unsupported"):
+        with (home / "refused-methods").open("a") as output:
+            print(method, file=output)
+        send(id=i, error={"code": -32600, "message": f"Invalid request: unknown variant `{method}`, expected one of `initialize`"})
+        continue
+    if method in read_lines(home / "broken"):
+        send(id=i, error={"code": -32603, "message": "Try again"})
+        continue
     if method == "account/read":
         result = {"requiresOpenaiAuth": (home / "signed-out").exists(), "account": None}
         if (home / "workspace").exists():
@@ -313,12 +344,14 @@ for line in sys.stdin:
                              "approval_policy": "never" if full else "on-request"}}
         if review:
             result["config"].update({"agents": {"enabled": False},
-                "features": {a[9:-6]:False for a in sys.argv if a.startswith("features.") and a.endswith("=false")},
                 "web_search": "disabled", "mcp_servers": {"example": {"enabled": True}}, "plugins": {}})
             if (home / "helpers-enabled").exists():
                 result["config"]["agents"]["enabled"] = True
             if (home / "has-hook").exists():
                 result["config"]["notify"] = ["example"]
+    elif method == "experimentalFeature/list":
+        assert params.get("threadId") in (None, sid) and params["limit"] == 1000
+        result = {"data": features(), "nextCursor": None}
     elif method == "configRequirements/read" and review:
         result = {"requirements": None}
         if (home / "required-approval").exists():
@@ -466,6 +499,8 @@ for line in sys.stdin:
             (home / "archiving").touch()
             while (home / "hold-archive").exists():
                 time.sleep(.01)
+        if (home / "helper-during-archive").exists():
+            emit("thread/started", thread={"id": "unexpected", "parentThreadId": target})
         if (home / "archive-hang").exists():
             continue
         if (home / "archive-exit").exists():
@@ -487,11 +522,13 @@ for line in sys.stdin:
             turns = []
             turn = 0
         cwd = params["cwd"]
+        configured = params.get("config") or {}
         assert params["runtimeWorkspaceRoots"] == [cwd]
         sandbox = {"read-only": {"type": "readOnly", "networkAccess": False},
                    "workspace-write": {"type": "workspaceWrite", "networkAccess": False},
                    "danger-full-access": {"type": "dangerFullAccess"}}[params["sandbox"]]
         if review:
+            assert params["config"]["features.brand_new"] is False and "features.shell_tool" not in params["config"]
             assert params["model"] == "fixture" and params["config"]["model_reasoning_effort"] == "high"
             assert params["config"]["mcp_servers"]["example"]["enabled"] is False
             assert not any(key.startswith("mcp_servers.") for key in params["config"])

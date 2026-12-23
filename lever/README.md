@@ -61,13 +61,13 @@ service is one of `tests/in_process/`. `tests/shared/` holds what both use:
 the stand-in root helper, the `crowbar` command with one action of each
 kind, and the temporary folder.
 
-Three tests in the suite run Lever and its bridge against the
+Tests in the suite named `real_codex` run Lever and its bridge against the
 [real Codex CLI](tests/suite/codex/real_client.rs). The other Codex tests use
-a scripted app server, which can share a mistake with Lever. CI runs all of
-them. The three need the release that the
-[install recipe](../libs/crowbar-actions/recipes/codex.toml) names, and
-no account. A script on loopback stands in for the Model. When you change
-how Lever starts Codex, checks its tools or offers it the bridge, run
+a scripted app server, which can share a mistake with Lever. CI runs the
+`real_codex` tests on the oldest release Lever accepts and the newest one it
+was tested with. They need no account. A script on loopback stands in for the
+Model. When you change how Lever starts Codex, checks its tools or offers it
+the bridge, run
 
 ```sh
 CROWBAR_CODEX=~/.local/bin/codex cargo test --locked --test suite -- --ignored real_codex
@@ -349,11 +349,13 @@ Harness instances are never passed on Lever's command line.
   omit worker activity when Lever imports a terminal session. See the
   [launch checks](../docs/development/antigravity-workers-2026-12-12.md)
   and [worker requests and reports](../docs/development/antigravity-worker-rows-2026-12-12.md).
-- **Codex.** Use Codex CLI 0.177.x. The protocol and experimental features
-  were checked against 0.177.1 and 0.177.3 using the generated app-server
-  schemas. The install recipe selects 0.177.3. Update
-  the program selected in Lever Settings and use **Check again** if it is
-  incompatible. OpenCode remains the only harness installed with Base.
+- **Codex.** Use Codex CLI 0.177.0 or later. The install recipe follows its
+  latest release. Lever does not refuse a version for being new. If one stops
+  offering something Lever uses, such as planning, Fast, compaction or native
+  forks, only that turns off, and the thread says so. A read-only session has
+  to confirm that every feature Lever does not know is off before it gets
+  a brief. See the [version checks](../docs/development/lever-codex-versions-2026-12-23.md).
+  OpenCode remains the only harness installed with Base.
   Pick a separate config folder for each account. Lever uses that home for
   login, readiness checks, history, skills and turns. Codex owns credentials.
   A Model list alone does not prove that the account is ready. The account
@@ -3002,7 +3004,7 @@ there if verification stops before dispatch. Lever verifies the
 effort, project limits and real folder before handing over the question.
 A failed check leaves a record of the attempt and withholds the prompt.
 
-- **Native** (`native`). Only the Codex 0.177.x app-server adapter
+- **Native** (`native`). Only the Codex app-server adapter
   attempts `thread/fork`. It requires the same account and folder, a
   complete prefix of at most 32 finished plain-text turns and 64 KiB of
   messages and answers. Every turn ID and both texts must match. The
