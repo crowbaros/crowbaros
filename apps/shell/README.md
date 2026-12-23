@@ -610,6 +610,12 @@ exercise the choices and verify which prompts reach the harness.
   does not answer, where the person leaves the surface is not kept.
   Summoned again, the surface
   comes up as it was left, with that drawer width or in the separate window.
+  The conversation fills its space up to 1,300 pixels, then stays centered.
+  The header, messages, notices, requests and message box share its edges.
+  The margin on each side is at least 40 pixels where there is room and
+  eases to 16 in a narrow drawer. An empty message box is 140 pixels tall.
+  It takes less room in a narrow or short drawer and beside an open request.
+  Click anywhere in it that is not on a control to write.
   From 760 pixels wide, the thread list fits beside the conversation. An
   open review takes that space for the parent. At 1,024 pixels the list
   fits alongside both.

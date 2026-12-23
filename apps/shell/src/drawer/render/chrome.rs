@@ -90,6 +90,7 @@ pub(super) struct WaitingView {
 pub(super) struct ComposerView {
     pub(super) layout: ComposerLayout,
     pub(super) column: f32,
+    pub(super) room: style::MessageRoom,
     pub(super) focused: bool,
     pub(super) waiting: Option<WaitingView>,
     pub(super) palette: Palette,
@@ -786,17 +787,12 @@ impl AgentSurface {
         };
         let available = width - workspace_width - if root.is_some() { 56. } else { 0. };
         let narrow_thread = view == View::Thread && available < 272.;
+        let inset = style::column_inset(width);
         let mut bar = div()
             .flex_none()
             .h(header_height(window, p))
-            .pl(px(if beside || split {
-                style::column_inset(width)
-            } else if titled {
-                8.
-            } else {
-                style::GUTTER
-            }))
-            .pr(px(8.))
+            .pl(px(if titled && !beside && !split { inset - 8. } else { inset }))
+            .pr(px(inset - 8.))
             .when(narrow_thread, |bar| bar.px(px(4.)))
             .flex()
             .items_center()
@@ -2451,6 +2447,7 @@ impl AgentSurface {
         let ComposerView {
             layout,
             column,
+            room,
             focused,
             waiting,
             palette: p,
@@ -2767,8 +2764,10 @@ impl AgentSurface {
             .when(minimal, Styled::flex_1)
             .w_full()
             .pt(px(if compact { 2. } else { 4. }))
-            .pb(px(if compact { 4. } else { 12. }))
+            .pb(if compact { px(4.) } else { room.below })
             .when(single_line || answering, |area| area.py(px(1.)));
+        let roomy = question.is_none() && !inline_actions && ask.is_none_or(|a| a.collapsed);
+        let menu_width = |menu: Div| menu.max_w(p.grow(style::CARD_MAX));
         area.child(
             div()
                 .min_h_0()
@@ -2781,22 +2780,22 @@ impl AgentSurface {
                 .gap(px(8.))
                 .when(!self.reachable, |d| d.opacity(0.6))
                 .when_some(menu, |d, menu| {
-                    d.child(self.list_panel(controller, menu, column, p, window, cx))
+                    d.child(menu_width(self.list_panel(controller, menu, column, p, window, cx)))
                 })
                 .when(self.picker_open, |d| {
-                    d.child(self.picker_panel(controller, column, p, window, cx))
+                    d.child(menu_width(self.picker_panel(controller, column, p, window, cx)))
                 })
                 .when(
                     controller.share_menu == Some(ShareMenuKind::Clipboard) && !self.picker_open,
-                    |d| d.child(self.share_menu_panel(controller, p, cx)),
+                    |d| d.child(menu_width(self.share_menu_panel(controller, p, cx)).self_end()),
                 )
                 .when(
                     controller.share_menu == Some(ShareMenuKind::Visual) && !self.picker_open,
-                    |d| d.child(self.visual_share_menu_panel(controller, false, p, cx)),
+                    |d| d.child(menu_width(self.visual_share_menu_panel(controller, false, p, cx)).self_end()),
                 )
                 .when(
                     controller.share_menu == Some(ShareMenuKind::Use) && !self.picker_open,
-                    |d| d.child(self.visual_share_menu_panel(controller, true, p, cx)),
+                    |d| d.child(menu_width(self.visual_share_menu_panel(controller, true, p, cx)).self_end()),
                 )
                 .when_some(
                     waiting
@@ -2839,7 +2838,9 @@ impl AgentSurface {
                             };
                             d.min_h_0()
                                 .when(!tight, |d| {
-                                    d.max_h((window.viewport_size().height - px(reserved)).max(px(270.)))
+                                    d.max_h(
+                                        (window.viewport_size().height - px(reserved - 12.) - room.below).max(px(270.)),
+                                    )
                                 })
                                 .child(
                                     self.pending_ask_panel(controller, ask, p, window, cx)
@@ -2851,6 +2852,10 @@ impl AgentSurface {
                                 .w_full()
                                 .flex_none()
                                 .debug_selector(|| "composer-surround".into())
+                                .when(roomy, |d| {
+                                    d.min_h(room.height)
+                                        .on_mouse_down(MouseButton::Left, cx.listener(Self::write_from))
+                                })
                                 .rounded_b(px(style::RADIUS_L))
                                 .when(question.is_none(), |d| d.rounded_t(px(style::RADIUS_L)))
                                 .bg(rgb(if state.instance_unusable().is_some() {
@@ -2988,6 +2993,7 @@ impl AgentSurface {
                                         .pt(px(10.))
                                         .pb(px(6.))
                                         .min_h(p.grow(40.))
+                                        .when(roomy, |d| d.flex_grow(1.).flex().flex_col().cursor_text())
                                         .when(limit_input, |d| {
                                             d.flex()
                                                 .flex_col()
@@ -3024,6 +3030,14 @@ impl AgentSurface {
                         ),
                 ),
         )
+    }
+
+    fn write_from(&mut self, press: &MouseDownEvent, w: &mut Window, cx: &mut Context<Self>) {
+        if !w.default_prevented() {
+            w.prevent_default();
+            self.focus_composer(w, cx);
+            self.input.update(cx, |input, cx| input.press(press, cx));
+        }
     }
 
     fn composer_tools_button(&self, expanded: bool, p: Palette, cx: &Context<Self>) -> Stateful<Div> {

@@ -9,6 +9,7 @@ pub(super) struct ParentPane<'a> {
     pub(super) parent: &'a std::sync::Arc<agent::AgentState>,
     pub(super) reading: &'a super::super::reading::Reading,
     pub(super) sidebar: bool,
+    pub(super) below: Pixels,
 }
 
 impl AgentSurface {
@@ -25,8 +26,10 @@ impl AgentSurface {
             parent,
             reading,
             sidebar,
+            below,
         } = pane;
-        let column = reading.width().min(px(style::COLUMN_MAX));
+        let inset = style::column_inset(reading.width().into());
+        let column = px(style::column_width(reading.width().into()));
         let body = {
             let controller = controller.clone();
             let parent = parent.clone();
@@ -542,12 +545,8 @@ impl AgentSurface {
                     .w_full()
                     .flex_none()
                     .h(p.grow(AGENT_HEADER_HEIGHT))
-                    .pl(px(if sidebar {
-                        style::column_inset(reading.width().into())
-                    } else {
-                        8.
-                    }))
-                    .pr(px(style::GUTTER))
+                    .pl(px(if sidebar { inset } else { inset - 8. }))
+                    .pr(px(inset))
                     .flex()
                     .items_center()
                     .gap(px(4.))
@@ -605,7 +604,7 @@ impl AgentSurface {
                     .aria_label("Parent thread actions")
                     .w(column - px(style::GUTTER * 2.))
                     .mx_auto()
-                    .mb(px(12.))
+                    .mb(below)
                     .rounded(px(style::RADIUS_L))
                     .bg(rgb(style::block_fill(p)))
                     .mt(px(4.))

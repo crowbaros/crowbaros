@@ -784,6 +784,10 @@ impl Composer {
     }
 
     fn on_mouse_down(&mut self, event: &MouseDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        self.press(event, cx);
+    }
+
+    pub(crate) fn press(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) {
         self.writing.menu = None;
         self.is_selecting = true;
         self.goal_x = None;
@@ -1077,6 +1081,7 @@ impl Element for ComposerElement {
         let mut style = Style::default();
         style.size.width = relative(1.).into();
         style.min_size.height = px(0.).into();
+        style.flex_grow = 1.;
         let layout = window.request_measured_layout(style, move |known, available, window, _| {
             let width = known.width.or(match available.width {
                 AvailableSpace::Definite(width) => Some(width),
@@ -1321,6 +1326,7 @@ impl Render for Composer {
             })
             .aria_value(self.state.text().to_owned())
             .min_h_0()
+            .flex_grow(1.)
             .when_some(self.writing.description(&self.state), |row, detail| {
                 row.aria_description(detail)
             })
