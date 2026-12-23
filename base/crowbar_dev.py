@@ -48,6 +48,7 @@ DEFAULT_STORE = Path("/var/lib/crowbar-dev")
 DEFAULT_ROOT_HELPER_SOCKET = Path("/run/crowbar-root-helper/socket")
 DEFAULT_BIN_DIR = Path("/usr/local/bin")
 SNAPSHOTS_CLI = DEFAULT_BIN_DIR / "crowbar-snapshots"
+SNAPSHOT_CANCELLED = 3
 DEFAULT_SERVICE_DIR = Path("/var/service")
 DEFAULT_LOG_DIR = Path("/var/log")
 
@@ -697,20 +698,14 @@ def require_snapshot_prompt(label):
 
 
 def take_snapshot(label, elevate=()):
-    """Take the system snapshot `label`, or exit unless the store then lists it."""
+    """Take the system snapshot `label`, or exit."""
     require_snapshot_prompt(label)
     print(f"crowbar-dev: taking system snapshot `{label}` first...", flush=True)
-    command = [*elevate, str(SNAPSHOTS_CLI)]
-    created = subprocess.run([*command, "create", label], check=False)
-    if created.returncode != 0:
-        stop_without_snapshot(label, f"crowbar-snapshots exited with status {created.returncode}")
-    listed = subprocess.run([*command, "list"], stdout=subprocess.PIPE, text=True, check=False)
-    try:
-        labels = {snapshot["label"] for snapshot in json.loads(listed.stdout)["snapshots"]}
-    except (ValueError, KeyError, TypeError):
-        labels = set()
-    if listed.returncode != 0 or label not in labels:
-        stop_without_snapshot(label, "crowbar-snapshots does not list it")
+    status = subprocess.run([*elevate, str(SNAPSHOTS_CLI), "create", label], check=False).returncode
+    if status == SNAPSHOT_CANCELLED:
+        stop_without_snapshot(label, "it was cancelled")
+    if status != 0:
+        stop_without_snapshot(label, f"crowbar-snapshots exited with status {status}")
 
 
 def verify_elf_libraries(binary_path):

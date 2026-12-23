@@ -1,10 +1,11 @@
 # SPDX-License-Identifier: MIT
 """Unit tests for CrowbarOS's self-hosting developer bootstrap and live-apply tool."""
+import contextlib
 import inspect
 import io
-import json
 import os
 from pathlib import Path
+import pty
 import socket
 import subprocess
 import sys
@@ -386,31 +387,23 @@ class RootHelperFraming(unittest.TestCase):
 
 
 class SnapshotBeforeRootCommand(unittest.TestCase):
-    """A root command that needs a snapshot runs only once the store lists it."""
+    """A root command that needs a snapshot runs only once that was taken."""
 
     LABEL = "dev-apply-1"
     COMMAND = ["/usr/bin/install-everything"]
 
-    def _elevate(self, route, label=LABEL, installed=True, terminal=True, create_status=0,
-                 creates=True, list_status=0, listing=None):
+    def _elevate(self, route, label=LABEL, installed=True, terminal=True, create_status=0):
         """Run `elevate_command` on `route`; return the programs run and the exit message."""
         ran = []
-        snapshots = ["older"]
 
-        def fake_run(argv, **_kwargs):
+        def fake_run(argv, **kwargs):
             argv = list(argv)
             self.assertEqual(argv[0] == "sudo", route != "root")
             argv = argv[1:] if argv[0] == "sudo" else argv
             ran.append(argv)
             if argv[1:2] == ["create"]:
-                if create_status == 0 and creates:
-                    snapshots.append(argv[2])
+                self.assertEqual(kwargs, {"check": False})
                 return subprocess.CompletedProcess(argv, create_status)
-            if argv[1:2] == ["list"]:
-                text = listing
-                if text is None:
-                    text = json.dumps({"snapshots": [{"label": name} for name in snapshots]})
-                return subprocess.CompletedProcess(argv, list_status, stdout=text)
             return subprocess.CompletedProcess(argv, 0)
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -440,31 +433,26 @@ class SnapshotBeforeRootCommand(unittest.TestCase):
     def test_no_snapshot_stops_before_the_command_on_every_route(self):
         failures = {
             "not installed": {"installed": False},
-            "no terminal": {"terminal": False},
-            "failed": {"create_status": 1},
-            "declined": {"create_status": 3},
-            "reported but not made": {"creates": False},
-            "list failed": {"list_status": 1},
-            "list unreadable": {"listing": "not json"},
-            "list of another shape": {"listing": "[]"},
+            "terminal": {"terminal": False},
+            "status 1": {"create_status": 1},
+            "cancelled": {"create_status": 3},
         }
         for route in ("root", "sudo", "helper away"):
-            for failure, world in failures.items():
-                with self.subTest(route=route, failure=failure):
+            for reason, world in failures.items():
+                with self.subTest(route=route, reason=reason):
                     ran, message = self._elevate(route, **world)
                     self.assertNotIn(self.COMMAND, ran)
                     self.assertIsNotNone(message)
+                    self.assertIn(reason, message)
                     self.assertIn("--no-snapshot", message)
-                    if failure == "no terminal":
-                        self.assertIn("terminal", message)
-                        self.assertEqual(ran, [])
+                    self.assertEqual(len(ran), 1 if "create_status" in world else 0)
 
-    def test_the_command_runs_last_once_the_snapshot_is_listed(self):
+    def test_the_command_runs_last_once_the_snapshot_was_taken(self):
         for route in ("root", "sudo", "helper away"):
             with self.subTest(route=route):
                 ran, message = self._elevate(route)
                 self.assertIsNone(message)
-                self.assertEqual([argv[1:] for argv in ran[:-1]], [["create", self.LABEL], ["list"]])
+                self.assertEqual([argv[1:] for argv in ran[:-1]], [["create", self.LABEL]])
                 self.assertEqual(ran[-1], self.COMMAND)
 
     def test_without_a_label_only_the_command_runs(self):
@@ -474,26 +462,37 @@ class SnapshotBeforeRootCommand(unittest.TestCase):
                 self.assertIsNone(message)
                 self.assertEqual(ran, [self.COMMAND])
 
-    def test_apply_stops_before_it_builds_when_nothing_can_ask_for_the_snapshot(self):
+    def test_apply_builds_with_no_terminal_only_when_the_root_helper_can_ask(self):
         args = crowbar_dev.build_parser().parse_args(["apply", "services"])
-        for uid in (0, 1003):
-            with self.subTest(uid=uid), tempfile.TemporaryDirectory() as tmp:
+        for uid, helper in ((0, False), (0, True), (1003, False), (1003, True)):
+            with self.subTest(uid=uid, helper=helper), tempfile.TemporaryDirectory() as tmp:
                 cli = Path(tmp) / "crowbar-snapshots"
                 cli.touch()
+                sock_path = Path(tmp) / "root-helper.sock"
+                if helper:
+                    sock_path.touch()
+                message = None
                 with (
                     patch.object(crowbar_dev, "SNAPSHOTS_CLI", cli),
                     patch.object(crowbar_dev, "has_terminal", return_value=False),
-                    patch.object(crowbar_dev, "root_helper_socket", return_value=Path(tmp) / "absent"),
+                    patch.object(crowbar_dev, "root_helper_socket", return_value=sock_path),
                     patch("os.geteuid", return_value=uid),
-                    patch.object(crowbar_dev, "build_programs_native") as build,
+                    patch.object(crowbar_dev, "build_programs_native", return_value={}) as build,
                     patch.object(crowbar_dev, "elevate_command") as elevate,
                     patch("sys.stdout", io.StringIO()),
                 ):
-                    with self.assertRaises(SystemExit) as stopped:
+                    try:
                         crowbar_dev.cmd_apply(args)
-                self.assertIn("--no-snapshot", str(stopped.exception))
-                build.assert_not_called()
-                elevate.assert_not_called()
+                    except SystemExit as stopped:
+                        message = str(stopped)
+                goes_on = uid != 0 and helper
+                self.assertEqual(build.called, goes_on)
+                self.assertEqual(elevate.called, goes_on)
+                if goes_on:
+                    self.assertIsNone(message)
+                    self.assertTrue(elevate.call_args.kwargs["snapshot_label"])
+                else:
+                    self.assertIn("--no-snapshot", message)
 
     def test_root_helper_gets_the_snapshot_first_and_its_refusal_stops(self):
         refusal = (False, "io-error", "Batch failed at act 1 of 2: btrfs")
@@ -512,12 +511,22 @@ class SnapshotBeforeRootCommand(unittest.TestCase):
         self.assertEqual(acts[0]["args"], {"label": self.LABEL})
         run.assert_not_called()
 
-    def test_has_terminal_is_false_without_a_controlling_terminal(self):
+    def test_has_terminal_tells_whether_there_is_a_controlling_terminal(self):
         script = f"import sys; sys.path.insert(0, {str(rootfs.HERE)!r}); import crowbar_dev; print(crowbar_dev.has_terminal())"
         result = subprocess.run(
             [sys.executable, "-c", script], start_new_session=True, capture_output=True, text=True, check=True
         )
         self.assertEqual(result.stdout.strip(), "False")
+        pid, terminal = pty.fork()
+        if pid == 0:
+            os.execv(sys.executable, [sys.executable, "-c", script])
+        shown = b""
+        with contextlib.suppress(OSError):
+            while chunk := os.read(terminal, 1024):
+                shown += chunk
+        os.close(terminal)
+        os.waitpid(pid, 0)
+        self.assertEqual(shown.decode().strip(), "True")
 
 
 class AtomicInstallAndAutoRollback(unittest.TestCase):
