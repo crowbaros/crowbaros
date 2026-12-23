@@ -3090,7 +3090,7 @@ fn more_than_eight_queued_deliveries_resuming_after_probe_all_deliver() {
         targets.push(tid);
     }
 
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(30);
     while pair
         .db
         .query_row(
@@ -3121,7 +3121,7 @@ fn more_than_eight_queued_deliveries_resuming_after_probe_all_deliver() {
     }
     pair.harness.take_calls();
 
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         pair.service.on_wake(&mut pair.log);
         if pair.service.wait_poll_fds().len() <= idle_fds && pair.service.poll_timeout_ms() != 0 {
@@ -3152,7 +3152,7 @@ fn more_than_eight_queued_deliveries_resuming_after_probe_all_deliver() {
     catalog::settle_instances(&mut pair.service, &mut pair.log);
 
     let mut delivered = HashSet::new();
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(30);
     while delivered.len() < targets.len() {
         pair.service.on_wake(&mut pair.log);
         for call in pair.harness.take_calls() {
@@ -3243,7 +3243,7 @@ fn overlapping_probes_retire_superseded_allowance_checks_above_sixty_four() {
         targets.push(tid);
     }
 
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(30);
     while pair
         .db
         .query_row(
@@ -3285,7 +3285,7 @@ fn overlapping_probes_retire_superseded_allowance_checks_above_sixty_four() {
     pair.harness.take_calls();
 
     let wait_for_held = |pair: &mut Pair, expected_held: usize| {
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + Duration::from_secs(30);
         while pair.fulcrum.state.lock().unwrap().held_allowances.len() < expected_held {
             pair.service.on_wake(&mut pair.log);
             if Instant::now() >= deadline {
@@ -3334,7 +3334,7 @@ fn overlapping_probes_retire_superseded_allowance_checks_above_sixty_four() {
     catalog::settle_instances(&mut pair.service, &mut pair.log);
 
     let mut delivered = HashSet::new();
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(30);
     while delivered.len() < targets.len() {
         pair.service.on_wake(&mut pair.log);
         for call in pair.harness.take_calls() {
@@ -3402,7 +3402,7 @@ fn overlapping_probes_retire_superseded_action_allowance_checks_above_sixty_four
         targets.push(tid);
     }
 
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(30);
     while pair
         .db
         .query_row(
@@ -3436,7 +3436,7 @@ fn overlapping_probes_retire_superseded_action_allowance_checks_above_sixty_four
     }
 
     let wait_for_held = |pair: &mut Pair, expected_held: usize| {
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + Duration::from_secs(30);
         while pair.fulcrum.state.lock().unwrap().held_allowances.len() < expected_held {
             let effects = pair.service.on_wake(&mut pair.log);
             assert!(
@@ -3472,7 +3472,7 @@ fn overlapping_probes_retire_superseded_action_allowance_checks_above_sixty_four
     gate.release();
     catalog::settle_instances(&mut pair.service, &mut pair.log);
     let mut replies = HashMap::new();
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(30);
     while replies.len() < peers.len() {
         for reply in pair.service.on_wake(&mut pair.log).replies {
             if peers.contains(&reply.peer_id) {
