@@ -5,6 +5,7 @@ mod applications;
 mod artwork;
 mod bluetooth;
 mod git;
+mod hidden_settings;
 mod history;
 mod imports;
 mod network;
@@ -42,9 +43,13 @@ struct TempHome {
 
 impl TempHome {
     fn new(label: &str) -> Self {
+        Self::within(&std::env::temp_dir(), label)
+    }
+
+    fn within(folder: &Path, label: &str) -> Self {
         let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
         let id = SEQ.fetch_add(1, Ordering::Relaxed);
-        let root = std::env::temp_dir().join(format!("cb-cli-test-{label}-{}-{stamp}-{id}", std::process::id()));
+        let root = folder.join(format!("cb-cli-test-{label}-{}-{stamp}-{id}", std::process::id()));
         let xdg_config = root.join("config");
         fs::create_dir_all(&root).unwrap();
         Self { root, xdg_config }
