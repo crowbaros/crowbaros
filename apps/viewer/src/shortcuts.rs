@@ -11,6 +11,8 @@ const OUTSIDE_TEXT: &str = "Viewer && !Input";
 const GRID: &str = "ViewerGrid";
 const NOT_SIGNING: &str = "Viewer && !Signing";
 const PLAIN: &str = "Viewer && !Input && !Signing";
+const MENU: &str = "ViewerMenu";
+const MENU_OUTSIDE_TEXT: &str = "ViewerMenu && !Input";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Command {
@@ -323,6 +325,9 @@ pub(crate) const SHORTCUTS: &[Shortcut] = &[
         "Shift+F10 / Menu",
         "Open the menu (or right-click)",
     ),
+    hidden(&["ctrl-shift-a"], MENU, Command::AskAgent),
+    hidden(&["ctrl-c"], MENU_OUTSIDE_TEXT, Command::CopyImage),
+    hidden(&["ctrl-a"], MENU_OUTSIDE_TEXT, Command::SelectAll),
     hidden(&["enter"], "ViewerPrompt > Input", Command::Confirm),
     hidden(&["up"], "ViewerOutline", Command::PanUp),
     hidden(&["down"], "ViewerOutline", Command::PanDown),

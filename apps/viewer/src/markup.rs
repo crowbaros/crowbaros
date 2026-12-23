@@ -167,7 +167,7 @@ impl Viewer {
                 Box::new(move || quote::png(&frame.quote_pixels()?, "Video frame")),
             ));
         }
-        if self.page_text_range().is_some() || self.panel_selection(cx).is_some() {
+        if self.has_selection(cx) {
             return None;
         }
         let raster = self.visible_raster()?.clone();

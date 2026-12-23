@@ -263,6 +263,31 @@ fn ask_agent_is_off_in_the_menu_while_a_file_picker_is_open(cx: &mut TestAppCont
     let word = at(&editor, win, "Draft");
     assert!(rows(&right_click(win, word)).contains(&("Ask Agent", false)));
     win.simulate_path_prompt_response(|_| None);
+    win.run_until_parked();
+    assert!(rows(&assert_window_tree(win)).is_empty());
+    assert!(rows(&right_click(win, word)).contains(&("Ask Agent", true)));
+}
+
+#[gpui::test]
+fn a_file_picker_closes_a_menu_opened_before_it(cx: &mut TestAppContext) {
+    let (_dir, path) = file("notes.md", "# Title\n");
+    let (editor, win) = window(cx, vec![path]);
+    for preview in [false, true] {
+        assert_eq!(editor.read_with(win, |editor, _| editor.tab().preview), preview);
+        for picker in ["ctrl-o", "ctrl-shift-s"] {
+            win.simulate_keystrokes("menu");
+            assert!(rows(&assert_window_tree(win)).contains(&("Ask Agent", true)));
+            win.simulate_keystrokes(picker);
+            assert!(rows(&assert_window_tree(win)).is_empty(), "{picker}");
+            if picker == "ctrl-o" {
+                win.simulate_path_prompt_response(|_| None);
+            } else {
+                win.simulate_new_path_selection(|_| None);
+            }
+            win.run_until_parked();
+        }
+        win.simulate_keystrokes("ctrl-shift-p");
+    }
 }
 
 #[gpui::test]

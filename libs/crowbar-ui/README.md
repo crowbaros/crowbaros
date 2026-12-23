@@ -178,7 +178,11 @@ opens a menu of commands alone, as Viewer does. Choosing one closes the menu
 and dispatches its action from the focused element, so keep the document
 focused while the menu is open. In the `WritingMenu` key context, the arrows
 move, Enter and Space choose, and Escape and Tab close the menu. A view with
-single-key shortcuts leaves out its own key context until the menu closes.
+single-key shortcuts leaves out its own key context until the menu closes. It
+keeps the shortcuts its rows show working and closes the menu when one runs.
+Give no shortcut for a key the menu uses itself, such as Space. When what a
+command does changes under an open menu, as Pause does when a recording ends,
+rename its row with `EditMenu::relabel`.
 
 ## Time format
 

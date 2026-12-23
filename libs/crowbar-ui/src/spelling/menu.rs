@@ -88,7 +88,7 @@ pub struct MenuCommand {
 }
 
 impl MenuCommand {
-    /// `shortcut` is shown beside the label, as in `Ctrl+Shift+A`.
+    /// `shortcut` is shown beside the label, as in `Ctrl+Shift+A`. Leave it empty for a key the menu itself uses.
     pub fn new(label: &'static str, shortcut: &'static str, enabled: bool, action: impl Action) -> Self {
         Self {
             label,
@@ -192,6 +192,15 @@ impl EditMenu {
         self.commands.push(command);
         self.selected = self.items.iter().position(|item| item.enabled);
         self
+    }
+
+    /// Rename the command that runs `action` when what it does changes under an open menu.
+    pub fn relabel(&mut self, action: &impl Action, label: &'static str) {
+        for command in &mut self.commands {
+            if command.action.partial_eq(action) {
+                command.label = label;
+            }
+        }
     }
 
     fn with_items(name: &'static str, anchor: Point<Pixels>, items: Vec<Item>, cx: &mut App) -> Self {

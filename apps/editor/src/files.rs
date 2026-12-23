@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 use super::{Editor, FileTarget, document};
+use crowbar_ui::spelling::MenuHost;
 use gpui::{Context, Window};
 use std::path::{Path, PathBuf};
 
@@ -11,17 +12,22 @@ pub(super) enum FileWork {
 }
 
 impl Editor {
+    fn set_working(&mut self, work: Option<FileWork>) {
+        self.working = work;
+        self.dismiss_edit_menu();
+    }
+
     pub(super) fn choose_open(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.working.is_some() {
             return;
         }
-        self.working = Some(FileWork::Choosing);
+        self.set_working(Some(FileWork::Choosing));
         let request = crowbar_ui::choose_file("Open", cx);
         cx.notify();
         cx.spawn_in(w, async move |this, cx| {
             let selection = request.await;
             let _ = this.update_in(cx, |s, w, cx| {
-                s.working = None;
+                s.set_working(None);
                 match selection {
                     Ok(Some(path)) => s.load(vec![path], w, cx),
                     Ok(None) => (),
@@ -35,7 +41,7 @@ impl Editor {
     }
 
     pub(super) fn load(&mut self, paths: Vec<PathBuf>, w: &mut Window, cx: &mut Context<Self>) {
-        self.working = Some(FileWork::Loading);
+        self.set_working(Some(FileWork::Loading));
         self.message = "Opening…".into();
         cx.notify();
         cx.spawn_in(w, async move |this, cx| {
@@ -71,7 +77,7 @@ impl Editor {
                 }
             }
             let _ = this.update_in(cx, |s, w, cx| {
-                s.working = None;
+                s.set_working(None);
                 s.message = failure.unwrap_or_default();
                 s.focus_buffer(w, cx);
                 cx.notify();
@@ -96,7 +102,7 @@ impl Editor {
             .unwrap_or_else(|| PathBuf::from("/"));
         let picker = cx.prompt_for_new_path(&dir, Some(name));
         let owner = self.tab().buffer.entity_id();
-        self.working = Some(FileWork::Choosing);
+        self.set_working(Some(FileWork::Choosing));
         cx.notify();
         cx.spawn_in(w, async move |this, cx| {
             let result = match picker.await {
@@ -113,7 +119,7 @@ impl Editor {
                 _ => Err("Could not choose a destination. Try again.".into()),
             };
             let _ = this.update_in(cx, |s, w, cx| {
-                s.working = None;
+                s.set_working(None);
                 s.focus_buffer(w, cx);
                 cx.notify();
                 if s.tab().buffer.entity_id() != owner {
@@ -146,7 +152,7 @@ impl Editor {
         let tab = self.tab();
         let owner = tab.buffer.entity_id();
         let saved = tab.buffer.read(cx).text().clone();
-        self.working = Some(FileWork::Writing);
+        self.set_working(Some(FileWork::Writing));
         self.message = "Saving…".into();
         self.prompt = None;
         self.focus_buffer(w, cx);
@@ -158,7 +164,7 @@ impl Editor {
         cx.spawn(async move |this, cx| {
             let (saved, result) = task.await;
             let _ = this.update(cx, |s, cx| {
-                s.working = None;
+                s.set_working(None);
                 cx.notify();
                 let Some(tab) = s.tabs.iter_mut().find(|t| t.buffer.entity_id() == owner) else {
                     return;

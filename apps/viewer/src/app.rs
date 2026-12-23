@@ -1567,8 +1567,8 @@ impl Viewer {
     }
 
     pub(crate) fn point_at_page(&mut self, page: usize, cx: &mut Context<Self>) {
-        self.clear_panel_selection(cx);
         if self.page != page {
+            self.clear_panel_selection(cx);
             self.set_current_page(page);
             self.fetch_pages(cx);
             cx.notify();
@@ -1675,6 +1675,10 @@ impl Viewer {
         let selection = self.page_selection.filter(|sel| sel.page == self.page)?;
         let layout = self.page_layouts.get(&self.page)?;
         Some((&layout.plain_text, layout.selected_byte_range(selection.word_range())?))
+    }
+
+    pub(crate) fn has_selection(&self, cx: &gpui::App) -> bool {
+        self.page_text_range().is_some() || self.panel_selection(cx).is_some()
     }
 
     pub(crate) fn panel_selection<'a>(
@@ -1847,7 +1851,11 @@ impl Viewer {
             return;
         }
         if matches!(self.document, Some(Document::Pdf(_))) {
-            if let Some(selected) = self.selected_page_text() {
+            let selected = self.selected_page_text().or_else(|| {
+                self.panel_selection(cx)
+                    .map(|(text, range)| text.slice(range).to_string())
+            });
+            if let Some(selected) = selected {
                 cx.write_to_clipboard(ClipboardItem::new_string(selected));
                 self.report("Selection copied.", cx);
                 cx.notify();

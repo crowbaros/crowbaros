@@ -2,11 +2,32 @@
 
 use super::*;
 use crate::app::Document;
-use crowbar_ui::spelling::{EditMenu, MenuCommand, MenuHost};
-use gpui::Focusable;
+use crowbar_ui::spelling::{EditMenu, MenuCommand, MenuHost, menu_keys};
+use gpui::{Div, Focusable};
 use gpui_component::input;
 
 impl Viewer {
+    pub(super) fn menu_keys(root: Div, cx: &mut Context<Self>) -> Div {
+        menu_keys(root, cx)
+            .capture_action(cx.listener(Self::shortcut_closes_menu::<AskAgent>))
+            .capture_action(cx.listener(Self::shortcut_closes_menu::<CopyImage>))
+            .capture_action(cx.listener(Self::shortcut_closes_menu::<SelectAll>))
+            .capture_action(cx.listener(Self::shortcut_closes_menu::<input::Copy>))
+            .capture_action(cx.listener(Self::shortcut_closes_menu::<input::SelectAll>))
+    }
+
+    fn shortcut_closes_menu<A>(&mut self, _: &A, _: &mut Window, cx: &mut Context<Self>) {
+        self.menu = None;
+        cx.notify();
+        cx.propagate();
+    }
+
+    pub(super) fn follow_playback(&mut self) {
+        if let (Some(menu), Some(Document::Media(media))) = (&mut self.menu, &self.document) {
+            menu.relabel(&TogglePlayback, media.playback_label());
+        }
+    }
+
     pub(crate) fn offers_menu(&self) -> bool {
         self.document.is_some()
             && !self.busy
@@ -79,7 +100,7 @@ impl Viewer {
             ),
             Some(Document::Pdf(_)) => {
                 let words = self.page_layouts.get(&self.page).is_some_and(|page| !page.is_empty());
-                let selected = self.page_text_range().is_some();
+                let selected = self.has_selection(cx);
                 (
                     "Page",
                     vec![
@@ -89,7 +110,7 @@ impl Viewer {
                 )
             }
             Some(Document::Media(media)) => {
-                let mut commands = vec![MenuCommand::new(media.playback_label(), "Space", true, TogglePlayback)];
+                let mut commands = vec![MenuCommand::new(media.playback_label(), "", true, TogglePlayback)];
                 if media.frame().is_some() {
                     commands.push(MenuCommand::new("Copy frame", "Ctrl+C", true, CopyImage));
                 }

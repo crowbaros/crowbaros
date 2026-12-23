@@ -81,6 +81,74 @@ fn escape_sends_nothing_and_a_picture_goes_to_quote_as_its_path_with_an_offer(cx
 }
 
 #[gpui::test]
+fn the_shortcuts_beside_the_rows_work_and_close_the_menu(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let Some(intake) = Intake::isolated(dir.path(), &[]) else {
+        return;
+    };
+    cx.executor().allow_parking();
+    let path = picture(dir.path());
+    let (view, win) = window(cx, Some(path.clone()));
+    right_click(win, MIDDLE);
+    win.simulate_keystrokes("ctrl-shift-a");
+    win.run_until_parked();
+    assert_eq!(Some(quoted(intake.only()).0.as_str()), path.to_str());
+    assert!(rows(&assert_window_tree(win)).is_empty());
+    right_click(win, MIDDLE);
+    win.simulate_keystrokes("ctrl-c");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while view.read_with(win, |s, _| s.status != "Image copied.") {
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        win.run_until_parked();
+    }
+    assert!(rows(&assert_window_tree(win)).is_empty());
+    let pdf = pdf_document::tests::fixture_with_streams(TWO_PAGES);
+    let (view, win) = window(win, Some(pdf.path().into()));
+    let copied = |win: &mut VisualTestContext| {
+        assert!(rows(&assert_window_tree(win)).is_empty());
+        win.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()))
+    };
+    win.simulate_keystrokes("menu ctrl-a menu ctrl-c");
+    assert_eq!(copied(win).as_deref(), Some("Hello Viewer"));
+    win.simulate_keystrokes("ctrl-t ctrl-home shift-right menu ctrl-c");
+    assert_eq!(copied(win).as_deref(), Some("H"));
+    win.simulate_keystrokes("menu ctrl-a");
+    assert!(rows(&assert_window_tree(win)).is_empty());
+    win.simulate_keystrokes("menu ctrl-shift-a");
+    win.run_until_parked();
+    assert_eq!(quoted(intake.only()).0.trim_end(), "Hello Viewer");
+    assert!(view.read_with(win, |s, _| s.menu.is_none()));
+}
+
+#[gpui::test]
+fn a_page_menu_copies_and_quotes_the_same_selection_from_the_text_panel(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let Some(intake) = Intake::isolated(dir.path(), &[]) else {
+        return;
+    };
+    let pdf = pdf_document::tests::fixture_with_streams(TWO_PAGES);
+    let (_, win) = window(cx, Some(pdf.path().into()));
+    win.simulate_keystrokes("ctrl-t ctrl-home shift-right shift-right shift-right shift-right shift-right");
+    win.run_until_parked();
+    let page = point(px(300.), px(300.));
+    let open = right_click(win, page);
+    open.assert_visible(Role::Menu, "Page");
+    assert_eq!(rows(&open), [("Copy", true), ("Select All", true), ("Ask Agent", true)]);
+    win.simulate_keystrokes("enter");
+    win.update(|_, cx| {
+        let copied = cx.read_from_clipboard().and_then(|item| item.text());
+        assert_eq!(copied.as_deref(), Some("Hello"));
+    });
+    right_click(win, page)
+        .assert_visible(Role::MenuItem, "Ask Agent")
+        .click(win);
+    win.run_until_parked();
+    let (text, metadata) = quoted(intake.only());
+    assert_eq!((text.as_str(), metadata.page, metadata.offer), ("Hello", Some(1), None));
+}
+
+#[gpui::test]
 fn a_page_menu_keeps_the_selection_and_quotes_the_page_it_was_opened_on(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let Some(intake) = Intake::isolated(dir.path(), &[]) else {
@@ -291,11 +359,27 @@ fn a_recording_offers_its_frame_only_after_the_quote_asks(cx: &mut TestAppContex
         assert_eq!(rows(&open).iter().map(|row| row.0).collect::<Vec<_>>(), expected);
         win.simulate_keystrokes("escape");
         intake.assert_quiet();
-        win.simulate_keystrokes("shift-f10 up enter");
+        win.simulate_keystrokes("shift-f10 up space");
         win.run_until_parked();
         let (text, metadata) = quoted(intake.only());
         assert_eq!(Some(text.as_str()), path.to_str());
         assert_eq!(metadata.timestamp_ms, Some(0));
         assert_eq!(metadata.offer, (kind == "mp4").then_some(QuoteOffer::Frame));
+        win.simulate_keystrokes("menu");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        for (control, label) in [
+            (media::Control::Pause(false), "Pause"),
+            (media::Control::Pause(true), "Play"),
+            (media::Control::Seek(2_700), "Play"),
+            (media::Control::Pause(false), "Replay"),
+        ] {
+            view.update(win, |s, cx| media_view::control(s, control, cx));
+            while rows(&assert_window_tree(win))[0].0 != label {
+                assert!(std::time::Instant::now() < deadline, "{kind} {label}");
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                win.run_until_parked();
+            }
+        }
+        assert_eq!(rows(&assert_window_tree(win)).len(), expected.len());
     }
 }

@@ -979,10 +979,11 @@ exercise the choices and verify which prompts reach the harness.
   To turn checking off, open
   **Studio Settings → Input → Check spelling as I type**.
 - Right-click a word or place the caret on it and press **Shift+F10** or
-  **Menu**. Use ↑ and ↓ to choose a correction, then Enter to apply it.
-  Escape closes the menu and keeps the selection. **Ctrl+Z** undoes a
-  correction and **Ctrl+Shift+Z** redoes it. **Ignore** lasts for this draft
-  or answer, including across thread switches and hiding the drawer.
+  **Menu**. Use ↑ and ↓ to choose a correction, then Enter or Space to
+  apply it. Escape closes the menu and keeps the selection. **Ctrl+Z**
+  undoes a correction and **Ctrl+Shift+Z** redoes it. **Ignore** lasts for
+  this draft or answer, including across thread switches and hiding the
+  drawer.
   In a title or comment it lasts until you finish or cancel that edit.
   **Add to Dictionary** saves the word across apps. On a learned word,
   **Remove from Dictionary** reverses that choice. Both choices update
@@ -2563,12 +2564,12 @@ The pen keeps its settings. **Done** places the label and **Cancel**
 abandons that label edit.
 
 Right-click inside the field or press **Shift+F10** or **Menu** to edit
-the text and check spelling. Use the arrow keys and Enter to choose a
-correction. Escape closes the menu. **Ctrl+Z** undoes a correction while
-you type. Ignore lasts until you finish or cancel the edit. Only the
-finished text appears in the picture, with no spelling marks or menus.
-You can still finish the label, copy the picture and save it if checking
-or saving a dictionary word fails.
+the text and check spelling. Use the arrow keys, then Enter or Space to
+choose a correction. Escape closes the menu. **Ctrl+Z** undoes a
+correction while you type. Ignore lasts until you finish or cancel the
+edit. Only the finished text appears in the picture, with no spelling
+marks or menus. You can still finish the label, copy the picture and save
+it if checking or saving a dictionary word fails.
 
 On very small displays, the controls share one row below the picture.
 This happens below 360 pixels wide, below 192 pixels high or when the

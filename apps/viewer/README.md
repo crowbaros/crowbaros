@@ -76,9 +76,10 @@ A page keeps its selected text. Right-clicking another page makes that page
 the current one, and the quote names it. Shift+F10 or Menu opens the menu
 from the keyboard, at the caret in the page text and otherwise in the middle
 of the window. Use ↑ and ↓ to move, Enter or Space to choose and Escape or
-Tab to close it. Closing it sends nothing, and choosing Ask Agent attaches no
-picture. The grid, Markup, Select area, Trim, Fill & Sign and comparisons keep
-their own controls and have no such menu.
+Tab to close it. The shortcuts beside the rows work too. Closing it sends
+nothing, and choosing Ask Agent attaches no picture. The grid, Markup, Select
+area, Trim, Fill & Sign and comparisons keep their own controls and have no
+such menu.
 
 The [attachment](../../libs/crowbar-ui/README.md#visual-attachments)
 fits within 1,920 pixels on its longest side and 2 MiB. Viewer keeps
