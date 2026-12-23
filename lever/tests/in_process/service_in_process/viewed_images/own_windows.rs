@@ -120,6 +120,26 @@ impl Viewing {
         }]);
     }
 
+    /// Ends the first turn and has the harness begin the next one itself.
+    fn wake_by_helper(&mut self) {
+        let helper = |viewing: &Self, state: &str| HarnessEvent::SubagentUpdated {
+            thread_id: viewing.thread.clone(),
+            harness_subagent_id: HELPER.into(),
+            title: Some("Helper".into()),
+            state: Some(state.into()),
+            error: None,
+            from_launcher: false,
+        };
+        let helped = [helper(self, "working"), helper(self, "done")];
+        self.tell(helped);
+        self.finish(1, TurnOutcome::Done);
+        let woken = [HarnessEvent::TextChunk {
+            thread_id: self.thread.clone(),
+            text: "The helper is done.".into(),
+        }];
+        self.tell(woken);
+    }
+
     fn count(&self, table: &str) -> i64 {
         self.db
             .query_row(&format!("SELECT count(*) FROM {table}"), [], |row| row.get(0))
@@ -434,22 +454,7 @@ fn captures_whose_acts_cannot_be_told_apart_go_to_those_acts_in_order_when_the_t
 #[test]
 fn a_turn_a_message_ends_gives_its_captures_to_its_acts_too() {
     let (fulcrum, mut viewing) = at_work();
-    let helper = |viewing: &Viewing, state: &str| HarnessEvent::SubagentUpdated {
-        thread_id: viewing.thread.clone(),
-        harness_subagent_id: HELPER.into(),
-        title: Some("Helper".into()),
-        state: Some(state.into()),
-        error: None,
-        from_launcher: false,
-    };
-    let helped = [helper(&viewing, "working"), helper(&viewing, "done")];
-    viewing.tell(helped);
-    viewing.finish(1, TurnOutcome::Done);
-    let woken = [HarnessEvent::TextChunk {
-        thread_id: viewing.thread.clone(),
-        text: "The helper is done.".into(),
-    }];
-    viewing.tell(woken);
+    viewing.wake_by_helper();
     let mut captures = Vec::new();
     for seed in [1, 2] {
         paint(&fulcrum, OWN, seed);
@@ -553,11 +558,12 @@ fn archiving_a_thread_at_work_drops_the_capture_that_waits_for_its_act() {
 #[test]
 fn a_turn_ended_by_the_next_message_leaves_no_capture_waiting() {
     let (_fulcrum, mut viewing) = at_work();
+    viewing.wake_by_helper();
     viewing.capture("capture_window", &json!({"id":OWN}));
+    assert_eq!(viewing.svc.waiting_captures_for_test(), 1);
     let thread = viewing.thread.clone();
-    let stopped = viewing.ask(&json!({"op":"stop","thread":thread}));
-    assert_ne!(stopped["reply"], "error", "{stopped}");
-    viewing.finish(1, TurnOutcome::Stopped);
+    let sent = viewing.ask(&json!({"op":"send","thread":thread,"text":"Go on"}));
+    assert_eq!(sent["turn"], 3, "{sent}");
     assert_eq!(viewing.svc.waiting_captures_for_test(), 0);
 }
 
