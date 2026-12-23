@@ -603,6 +603,20 @@ fn stop_all_ends_the_still_of_a_turn_that_is_over() {
 }
 
 #[test]
+fn archiving_a_thread_ends_the_still_of_a_turn_that_is_over() {
+    let mut showing = Showing::new();
+    let path = showing.video("demo.mp4");
+    showing.viewer_does(HANG);
+    showing.reply(&format!("![Demo]({})", path.display()));
+    let started = showing.hanging();
+    let thread = showing.thread.clone();
+    let archived = showing.ask(&json!({"op":"archive","thread":thread,"archived":true}));
+    assert_ne!(archived["reply"], "error", "{archived}");
+    showing.gone(&started);
+    assert!(showing.files().is_empty());
+}
+
+#[test]
 fn archiving_a_thread_at_work_starts_no_still() {
     let mut showing = Showing::new();
     let path = showing.video("demo.mp4");

@@ -6505,9 +6505,8 @@ with another scheme or a host is never touched.
 Lever reads the stored answer, and what each subagent said, for the part that
 nothing more is written into. That is up to the last act or thought, after which
 the words begin a new paragraph, and all of it once the turn or the subagent ends.
-Each video
-gets a row at once, so the drawer can show its name and **Open in Viewer**
-straight away. A turn has at most 8, those of its subagents included. The last
+Each video gets a row at once, so the drawer can show its name and **Open in
+Viewer** straight away. A turn has at most 8, those of its subagents included. The last
 words of a turn that Lever's own end cut short are not read for videos.
 
 One thread then opens the file, without reading it, and keeps its real path and
@@ -6520,7 +6519,8 @@ picture. A Viewer that takes more than 22 seconds or prints more than
 deleted. The video is not copied. With no still the name and **Open in Viewer**
 stay, and nothing about it holds up the reply or the end of the turn.
 
-Stopping the turn ends its stills and starts no other. Lever makes no still of a
+Stopping the turn, Stop all, archiving or deleting the thread and the end of Lever
+end a still under way and start no other. Lever makes no still of a
 file in its own folder of captures or under `attachments/`, by any path to it,
 and never opens one.
 
