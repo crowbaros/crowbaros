@@ -393,6 +393,10 @@ fn a_run_whose_copy_disappeared_never_moves_to_the_project_folder(cx: &mut TestA
         assert!(d.says("This action can’t run in this folder now."));
         d.save(gone.clone());
     }
+    for (width, height, text) in [(240., 320., 13), (360., 300., 20), (360., 600., 13)] {
+        d.resize(width, height, text);
+        d.in_view("check-actions");
+    }
     d.keys("down enter");
     assert!(d.says("Folder · /work/Books"));
     assert!(control_bounds(&d.view, d.win, "run-action").is_some());

@@ -350,7 +350,7 @@ fn text_for_an_action_whose_project_is_gone_stays_readable_and_can_be_left(cx: &
             tab_to(page.window, "Project");
             page.keys("enter tab enter");
             page.view.read_with(page.window, |view, _| {
-                assert_eq!(view.projects.selected.as_deref(), Some("another"))
+                assert_eq!(view.projects.selected.as_deref(), Some("another"));
             });
         }
         assert!(page.view.update(page.window, |view, _| view.request_close()));

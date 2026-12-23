@@ -286,14 +286,16 @@ pub(super) fn summary(
     match &proj.panel {
         ProjectPanel::Action { action, copy } => {
             let lines = action.review(copy.as_deref());
-            let says = if scripts.loading {
+            let ready = scripts.current(action) && action.offers(copy.as_deref());
+            let blocked = !ready && !scripts.loading;
+            let says = if ready {
+                "It runs once with your access and can change files outside this folder."
+            } else if scripts.loading {
                 "Checking action…"
             } else if scripts.failed {
                 "Could not check this action. Try again before running it."
-            } else if scripts.current(action) && !action.offers(copy.as_deref()) {
-                "This action can’t run in this folder now. The folder may have moved or changed branch, or the action may use a different one. Check again or choose another folder."
             } else if scripts.current(action) {
-                "It runs once with your access and can change files outside this folder."
+                "This action can’t run in this folder now. The folder may have moved or changed branch, or the action may use a different one. Check again or choose another folder."
             } else if latest(scripts, &action.project, &action.script_id).is_some() {
                 "This action or its project changed. Review it again before running it."
             } else {
@@ -302,8 +304,9 @@ pub(super) fn summary(
             Some(
                 summary_card("project-action-review", Vec::new(), room, p)
                     .aria_label(format!("{}\n{says}", lines.join("\n")))
+                    .when(blocked, |card| card.child(note(says.into(), p.text, p)))
                     .children(lines.into_iter().map(|line| literal(line, p)))
-                    .child(note(says.into(), p.muted, p)),
+                    .when(!blocked, |card| card.child(note(says.into(), p.muted, p))),
             )
         }
         ProjectPanel::Run(key) => {
