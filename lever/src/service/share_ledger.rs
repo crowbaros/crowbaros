@@ -400,6 +400,13 @@ impl ShareLedger {
             .is_some_and(|state| state.capture == ActCapture::Shown)
     }
 
+    /// Whether an act's own output tells of a share with no picture to show.
+    pub(super) fn said_no_capture(&self, call: &(String, String, String)) -> bool {
+        self.share_act_calls
+            .get(call)
+            .is_some_and(|state| state.capture == ActCapture::SaidNone)
+    }
+
     /// Whether an act of `turn` that captured a window, or may have, shows no
     /// picture, and then whether another capture is known to be its own.
     pub(super) fn act_without_capture(&self, call: &(String, String, String), turn: u64) -> Option<bool> {
@@ -864,9 +871,11 @@ impl ShareLedger {
             if let Some(taken) = &audit
                 && let Some(state) = self.share_act_calls.get_mut(&call_key)
             {
-                state.capture = taken
-                    .capture
-                    .map_or(ActCapture::NoPicture, |id| ActCapture::Held { id, named: taken.named });
+                state.capture = match taken.capture {
+                    Some(id) => ActCapture::Held { id, named: taken.named },
+                    None if taken.named => ActCapture::SaidNone,
+                    None => ActCapture::NoPicture,
+                };
             }
             let detail = audit.and_then(|taken| serde_json::to_string(&taken.audit).ok());
             (detail, true)

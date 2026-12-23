@@ -21,6 +21,8 @@ pub(super) enum ActCapture {
     Unknown,
     /// The act's share has no picture to show.
     NoPicture,
+    /// The act's own output tells of a share with no picture to show.
+    SaidNone,
     Held {
         id: CaptureId,
         named: bool,

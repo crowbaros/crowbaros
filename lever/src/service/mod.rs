@@ -1589,7 +1589,9 @@ impl Service {
     }
 
     /// Gives the captures no act took to the acts of their turn, and agent,
-    /// that may have made them, once those no longer work. `ended` is a turn
+    /// that may have made them, once those no longer work. A capture tool makes
+    /// one capture, so an act of one whose output tells of another gets none. A
+    /// run of code can make several. `ended` is a turn
     /// that ends now. Without it, a capture no act can show is dropped.
     fn settle_captures(&mut self, thread: &str, ended: Option<u64>) {
         for place in self.pending_actions.viewed().capture_places(thread) {
@@ -1613,6 +1615,11 @@ impl Service {
                 .filter_map(|(call, act)| {
                     let call = (thread.to_owned(), place.subagent.clone().unwrap_or_default(), call);
                     let has_own = self.turns.shares().act_without_capture(&call, place.turn)?;
+                    let captured_another = self.turns.shares().said_no_capture(&call)
+                        && crate::fulcrum::share_tool_kind(&act.title).is_some();
+                    if captured_another {
+                        return None;
+                    }
                     Some((has_own, (call, act)))
                 })
                 .collect();

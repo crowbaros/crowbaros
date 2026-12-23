@@ -489,6 +489,37 @@ fn a_capture_left_over_takes_no_act_from_another() {
 }
 
 #[test]
+fn a_capture_left_over_is_not_shown_on_an_act_that_captured_something_else() {
+    for unchanged in [false, true] {
+        let (fulcrum, mut viewing) = at_work();
+        let thread = viewing.thread.clone();
+        let mut kept = 0;
+        let window = if unchanged {
+            let capture = viewing.capture("capture_window", &json!({"id":OWN}));
+            viewing.report("seen", "crowbar_capture_window", said(&capture));
+            viewing.next_with_pictures();
+            kept = 1;
+            OWN
+        } else {
+            fulcrum.grant_visual(&thread, "window", PERSONS, "allowance");
+            PERSONS
+        };
+        let other = viewing.capture("capture_window", &json!({"id":window}));
+        assert_eq!(other.get("image").is_none(), unchanged, "{other}");
+        viewing.report("other", "crowbar_capture_window", said(&other));
+        paint(&fulcrum, OWN, 2);
+        viewing.capture("capture_window", &json!({"id":OWN}));
+        let working = [viewing.act("left", "other", "crowbar_capture_window", "working")];
+        viewing.tell(working);
+        viewing.finish(1, TurnOutcome::Stopped);
+        let sent = viewing.ask(&json!({"op":"send","thread":thread,"text":"Go on"}));
+        assert_eq!(sent["turn"], 2, "{sent}");
+        viewing.see("canary", vec![returned(&png(200, 24, 24))]);
+        assert_eq!(viewing.count("act_images"), kept + 1, "unchanged: {unchanged}");
+    }
+}
+
+#[test]
 fn a_harness_cannot_take_back_or_replace_a_capture_lever_made_itself() {
     let (_fulcrum, mut viewing) = at_work();
     let capture = viewing.capture("capture_window", &json!({"id":OWN}));
