@@ -336,13 +336,11 @@ fn thread_refused() -> Reply {
     refused(Refusal::Thread, "Only the person can record the screen.")
 }
 
-/// The refusal of a program one of the person's buses started, for the person
-/// or for a thread.
 fn bus_started_refused() -> Reply {
     refused(
         Refusal::Thread,
         "The session bus started this program, so it can't be told from a thread's. \
-         Use Super+Print, or a terminal opened from the launcher.",
+         Use Super+Print, or run it in Foot.",
     )
 }
 

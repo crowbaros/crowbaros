@@ -15,7 +15,8 @@ contracts is not compiled into the process that acts as root (`xtask` checks
 both, [the layers](../../docs/architecture.md)).
 
 - **`cgroup`**: Lever's per-thread Linux control group (cgroup v2) path
-  contract and `/proc/<pid>/cgroup` parser.
+  contract, the group of the person's buses, and the `/proc/<pid>/cgroup`
+  parser.
   Pins Base's delegated subtree (`/sys/fs/cgroup/crowbar-lever`, hierarchy path
   `/crowbar-lever`), Lever's own leaf (`/crowbar-lever/lever`), and each
   thread's directory (`/crowbar-lever/threads/<thread_id>`). Thread directory
@@ -31,9 +32,14 @@ both, [the layers](../../docs/architecture.md)).
   subtrees: processes in `/crowbar-lever/threads/<thread_id>` (including nested
   subgroups) map to `CgroupCaller::Thread(thread_id)` / `Some(thread_id)`,
   Lever's own `lever` leaf maps to `CgroupCaller::Lever` / `None`, and
-  non-thread processes, dead (` (deleted)`) cgroups, non-UTF-8 v2 cgroup names,
-  cgroup v1 lines, and malformed or out-of-subtree paths map to
-  `CgroupCaller::Other` / `None`.
+  everything else maps to no thread. Of that, a path inside Lever's subtree,
+  dead (` (deleted)`) and non-UTF-8 ones included, and a file that cannot be
+  parsed map to `CgroupCaller::UnderLever`. A path at or below `/crowbar-bus`
+  (`BUS_CGROUP_PATH`), dead ones included, maps to `CgroupCaller::StartedByBus`:
+  one of the person's buses, or a program one started for the person or for a
+  thread. Any other path maps to `CgroupCaller::Other`, the person's own
+  program. The launcher service makes that group (`BUS_CGROUP_DIR`), and root
+  keeps it.
   Because `/proc/<pid>/cgroup` reports paths relative to the reader's cgroup
   namespace, the contract assumes the reader runs in the initial cgroup
   namespace (as Base's root helper does under runit), so a thread cannot spoof

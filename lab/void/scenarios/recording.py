@@ -234,7 +234,7 @@ def asked_through_the_bus(session, recordings):
     finally:
         recordings.crowbar('discard', check=False)
         session.run(f'rm -f {recordings.home}/.local/share/dbus-1/services/{checks.BUS_ASK_NAME}.service '
-                    f'{checks.BUS_ASK_PROGRAM} {checks.BUS_ASK_OUT}; '
+                    f'{checks.BUS_ASK_PROGRAM} {checks.BUS_ASK_OUT} {checks.BUS_ASK_OUT}.tmp; '
                     f'! [ -d {checks.BUS_ASK_CGROUP} ] || rmdir {checks.BUS_ASK_CGROUP}')
     shown = session.shell_log().count('SHELL notification show')
     notify(session, 'Started by the bus')

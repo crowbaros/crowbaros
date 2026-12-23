@@ -566,7 +566,6 @@ RECORDER_REQUESTS = {
     "discard": {"op": "discard"},
     "stop": {"op": "stop"},
 }
-# The recorder answers a refused caller before it reads, so a request that no longer goes through still has a reply.
 BUS_ASK_TEXT = f"""import json, os, socket
 said = ["started-cgroup " + open("/proc/self/cgroup").read().strip()]
 for name, request in json.loads({json.dumps(json.dumps(RECORDER_REQUESTS))}).items():
@@ -588,8 +587,6 @@ os.rename("{BUS_ASK_OUT}.tmp", "{BUS_ASK_OUT}")
 """
 BUS_ASK_SERVICE = f"[D-BUS Service]\nName={BUS_ASK_NAME}\nExec=/usr/bin/python3 {BUS_ASK_PROGRAM}\n"
 BUS_CALL = "--dest=org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus"
-# What a thread would do, as root plays it: a process in a thread's group writes a service and has the bus start it.
-# The program never takes its name, so the bus's own answer never comes: what the program wrote is the answer.
 BUS_ASK_FROM_A_THREAD = (
     PERSON_IN_GUEST
     + "s=\"$h/.local/share/dbus-1/services\"; "
@@ -599,7 +596,7 @@ BUS_ASK_FROM_A_THREAD = (
     "bus_ask ReloadConfig >/dev/null 2>&1; }; "
     "bus_ask_clean; trap bus_ask_clean EXIT; "
     f"printf %s {shlex.quote(BUS_ASK_TEXT)} > {BUS_ASK_PROGRAM}; "
-    f"mkdir -p {BUS_ASK_CGROUP}; "
+    f"chpst -u \"$u\" mkdir -p {BUS_ASK_CGROUP}; "
     f"sh -c 'echo $$ > {BUS_ASK_CGROUP}/cgroup.procs && exec chpst -u \"$1\" sh -c \"$2\" _ \"$3\" \"$4\"' _ \"$u\" "
     + shlex.quote(
         "echo \"caller-cgroup $(cat /proc/self/cgroup)\"; "
@@ -616,7 +613,8 @@ BUS_ASK_FROM_A_THREAD = (
 def bus_started_program_refused(out):
     """Whether a program that a thread had the person's bus start ran in the
     buses' group, outside the thread's, and the recorder refused each of its
-    requests as it refuses a thread's."""
+    requests as it refuses a thread's. The program wrote down each reply, since
+    it never takes its name and so the bus gives no answer of its own."""
     lines = labelled(out)
     return (only(lines, "caller-cgroup") == f"0::{BUS_ASK_CGROUP.removeprefix('/sys/fs/cgroup')}"
             and only(lines, "started-cgroup") == BUS_GROUP
@@ -683,12 +681,13 @@ def accessibility_bus_answers(out):
 def accessibility_bus_restarted(out):
     """Whether, after the session bus was killed and started again, the
     launcher's accessibility bus answers the person again, reports
-    `org.a11y.Status.IsEnabled` true, and the address the new session bus
-    gives is its."""
+    `org.a11y.Status.IsEnabled` true, is in the buses' group again, and the
+    address the new session bus gives is its."""
     lines = labelled(out)
     return ((only(lines, "address") or "").startswith(f"('unix:path={A11Y_SOCKET}")
             and only(lines, "enabled") == "(<true>,)"
-            and only(lines, "person") == "1" and bool(only(lines, "launcher")))
+            and only(lines, "person") == "1" and bool(only(lines, "launcher"))
+            and only(lines, "group") == BUS_GROUP)
 
 
 def logins_find_the_session_bus(out):
@@ -2569,7 +2568,8 @@ CHECKS = [
      + f"echo \"address $(chpst -u \"$u\" gdbus call --address {BUS_ADDRESS} --dest org.a11y.Bus "
      "--object-path /org/a11y/bus --method org.a11y.Bus.GetAddress 2>&1)\"; "
      "echo \"enabled $(a11y_enabled \"$u\")\"; "
-     "echo \"person $(reach \"$u\")\"; echo \"launcher $(a11y)\"",
+     "echo \"person $(reach \"$u\")\"; echo \"launcher $(a11y)\"; "
+     "echo \"group $(cat \"/proc/$(a11y)/cgroup\")\"",
      lambda out: accessibility_bus_restarted(out)),
     ("the image holds no Harness, no Node.js, and no crowbar-agent service",
      f"for p in {' '.join(RETIRED_AGENT_PATHS)}; do "

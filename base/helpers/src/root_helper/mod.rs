@@ -41,8 +41,8 @@
 //! their password takes none.
 //!
 //! One act takes no ask and no password: `time-zone set` from the person's own
-//! program on the desktop. From anything inside Lever's control groups it
-//! raises Fulcrum's ask, and from a login it takes the password, as any act
+//! program on the desktop. From anything inside Lever's control groups or the
+//! buses' it raises Fulcrum's ask, and from a login it takes the password, as any act
 //! does.
 
 mod acts;

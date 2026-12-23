@@ -157,8 +157,6 @@ fn accepts(thread: Option<&str>, caller: CgroupCaller) -> bool {
     }
 }
 
-/// Whether a Viewer in the control group `own` serves jumps to the window it
-/// opens for `thread`. The portal's Viewer for the person is one a bus started.
 fn serves(thread: Option<&str>, own: CgroupCaller) -> bool {
     match own {
         CgroupCaller::StartedByBus => thread.is_none(),
@@ -168,15 +166,22 @@ fn serves(thread: Option<&str>, own: CgroupCaller) -> bool {
 
 fn authenticate(stream: &UnixStream, thread: Option<&str>) -> Reply {
     let peer = peer_cred(stream).map_err(|_| denied())?;
-    if peer.uid != current_euid()
-        || !accepts(
-            thread,
-            caller_for_peer_under(stream, peer.pid, DEFAULT_LEVER_CGROUP_PATH).map_err(|_| denied())?,
-        )
-    {
+    if peer.uid != current_euid() {
         return Err(denied());
     }
-    Ok(())
+    admit(
+        thread,
+        caller_for_peer_under(stream, peer.pid, DEFAULT_LEVER_CGROUP_PATH).map_err(|_| denied())?,
+    )
+}
+
+fn admit(thread: Option<&str>, caller: CgroupCaller) -> Reply {
+    if caller == CgroupCaller::StartedByBus {
+        return Err(ActionError::permission_denied(
+            "The session bus started this program, so it can't move a Viewer window. Run it in Foot.",
+        ));
+    }
+    accepts(thread, caller).then_some(()).ok_or_else(denied)
 }
 
 struct RequestLine<'a>(&'a UnixStream, Instant);
@@ -330,6 +335,9 @@ mod tests {
             assert!(!accepts(scope, CgroupCaller::UnderLever));
             assert!(!accepts(scope, CgroupCaller::Lever));
             assert!(!accepts(scope, CgroupCaller::StartedByBus));
+            let refused = admit(scope, CgroupCaller::StartedByBus).unwrap_err();
+            assert_ne!(refused.message, denied().message);
+            assert_eq!(admit(scope, CgroupCaller::Lever).unwrap_err().message, denied().message);
             for id in ["t-one", "t-two", "t-one-extra"] {
                 assert_eq!(accepts(scope, CgroupCaller::Thread(id.into())), scope == Some(id));
             }

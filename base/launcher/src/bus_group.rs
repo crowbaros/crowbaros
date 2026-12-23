@@ -1,13 +1,3 @@
-//! The control group the person's buses run in. A bus starts a program when its
-//! name is asked for, and does not say who asked, so a program a thread asks
-//! for is a child of the bus and outside the thread's own group. The program
-//! inherits the bus's group instead, and the recorder, the launcher service and
-//! the root helper read it there: [`crowbar_ipc::cgroup::CgroupCaller::StartedByBus`].
-//!
-//! Root makes the group and keeps it, so no program of the person's moves out of
-//! it. The launcher opens it while it is still root, and each bus enters by that
-//! descriptor, whenever it is started: the kernel goes by who opened the file.
-
 use crate::sys;
 use std::fs::{self, File, OpenOptions};
 use std::io;
@@ -15,15 +5,10 @@ use std::path::Path;
 use std::process::Command;
 use std::sync::Arc;
 
-/// The buses' group, open to put a process in, or nothing where it could not be
-/// made.
 #[derive(Clone)]
 pub(super) struct BusGroup(Option<Arc<File>>);
 
 impl BusGroup {
-    /// Makes the group at `dir`, or takes the one an earlier launcher made. A
-    /// desktop without a bus is worse than one whose bus is outside the group,
-    /// so a failure is logged and the buses start all the same.
     pub(super) fn prepare(dir: &Path, log: &mut dyn FnMut(&str)) -> Self {
         match open(dir) {
             Ok(procs) => Self(Some(Arc::new(procs))),
@@ -38,7 +23,6 @@ impl BusGroup {
         }
     }
 
-    /// Has `command` run in the group.
     pub(super) fn hold(&self, mut command: Command) -> Command {
         if let Some(procs) = &self.0 {
             sys::enter_group(&mut command, Arc::clone(procs));
@@ -61,8 +45,6 @@ mod tests {
     use std::process::Stdio;
     use tempfile::TempDir;
 
-    /// A folder in place of the group, whose `cgroup.procs` keeps what is
-    /// written to it.
     fn group(dir: &TempDir) -> std::path::PathBuf {
         let group = dir.path().join("crowbar-bus");
         fs::create_dir(&group).unwrap();

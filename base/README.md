@@ -539,7 +539,10 @@ Three accounts run the desktop. Nothing in the desktop runs as root to start an 
   runtime directory is theirs alone, and the bus takes their UID alone. A login
   shell as the person gets the address from `/etc/profile.d/crowbar-session.sh`,
   and a command over SSH as the person from sshd, so a console and SSH reach the
-  same bus. PipeWire waits briefly for the bus and gets its address too.
+  same bus. The bus and all it starts are in
+  [a control group root keeps](launcher/README.md#the-buses-control-group), so
+  what it starts for a thread is not taken for the person's.
+  PipeWire waits briefly for the bus and gets its address too.
   PipeWire starts WirePlumber and `pipewire-pulse`, which runit does not
   stop with it, so when PipeWire stops its service's finish script stops the
   person's processes left in the service's session and waits for them
@@ -860,7 +863,8 @@ wanted, to
 [`/run/user/<uid>/crowbar-recorder/socket`](../libs/crowbar-protocol/README.md)
 for the person's programs, such as
 [`crowbar record`](../libs/crowbar-actions/README.md#screen-recording). It
-refuses every caller in a thread's control group. From Lever it takes a
+refuses every caller in a thread's control group, and every program that the
+session bus started, which may be a thread's. From Lever it takes a
 recording [for a thread](../docs/architecture.md#recording-for-a-thread),
 which it makes only as Fulcrum grants it, for ten minutes at most, into
 `recordings/` in that thread's folder of `--thread-files`

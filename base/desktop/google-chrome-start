@@ -41,8 +41,12 @@ copy_sign_ins() {
 }
 
 person_only() {
-  if [ -n "$thread" ] || grep -qsE '/crowbar-lever/threads/|^0::/crowbar-bus(/| |$)' /proc/self/cgroup; then
+  if [ -n "$thread" ] || grep -qs /crowbar-lever/threads/ /proc/self/cgroup; then
     echo "google-chrome: only the person changes the Agent's sign-ins" >&2
+    exit 64
+  fi
+  if grep -qsE '^0::/crowbar-bus(/| |$)' /proc/self/cgroup; then
+    echo "google-chrome: the session bus started this program, so it can't change the Agent's sign-ins" >&2
     exit 64
   fi
   if [ -z "${HOME:-}" ]; then

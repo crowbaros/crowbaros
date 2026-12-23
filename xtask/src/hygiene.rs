@@ -38,7 +38,7 @@ const UNSAFE_FILES: &[(&str, &str)] = &[
     ),
     (
         "base/launcher/src/sys.rs",
-        "a command drops root for the person's account, takes a session of its own, and is made to end with its parent, each in its child before it runs",
+        "a command drops root for the person's account, takes a session of its own, enters a control group, and is made to end with its parent, each in its child before it runs",
     ),
     (
         "base/person/src/account.rs",

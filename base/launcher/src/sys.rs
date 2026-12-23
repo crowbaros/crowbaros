@@ -55,14 +55,11 @@ pub(crate) fn new_session(command: &mut Command) {
     }
 }
 
-/// Has the command's process move itself, before it runs, into the control group
-/// whose `cgroup.procs` is `procs`. One that cannot says so on its standard
-/// error and runs where it is.
 pub(crate) fn enter_group(command: &mut Command, procs: Arc<File>) {
     // SAFETY: the hook only calls write, which is async-signal-safe, as pre_exec requires.
     unsafe {
         command.pre_exec(move || {
-            if rustix::io::write(&procs, b"0\n").is_err() {
+            if rustix::io::retry_on_intr(|| rustix::io::write(&procs, b"0\n")).is_err() {
                 let _ = rustix::io::write(
                     io::stderr(),
                     b"crowbar-launcher: A bus could not enter its control group\n",

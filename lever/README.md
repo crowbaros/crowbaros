@@ -466,7 +466,10 @@ every process that harness starts — and every process those start — stays in
 that thread's control group and carries its thread ID (unless it deliberately
 moves itself within the person's delegated subtree or clears the variable;
 control groups here are accounting and lifecycle,
-not a boundary against the person's own account). Where the control group
+not a boundary against the person's own account). A program that a harness has
+the person's session bus start is no child of the harness. It runs in the
+buses' control group, `/crowbar-bus`, with no thread's name, and Lever does not
+end it with the thread. Where the control group
 cannot be prepared or entered, Lever logs why and still runs each thread on a
 harness process and POSIX process group of its own. Archiving a thread,
 deleting a thread, forcing a Stop that the harness ignores, or an unexpected
@@ -2130,6 +2133,12 @@ What does not:
 
 - A harness that can reach PipeWire can listen with a program of its own. No
   ask comes up, and no mark shows.
+- A harness in full access can still get a program the recorder takes for the
+  person's, and so a recording of the person's kind. The recorder refuses a
+  program the thread has the session bus start, but not one the thread starts
+  with `crowbar apps start --for person`, and there are
+  [other ways](../docs/architecture.md#what-is-not-separated). The mark shows,
+  without the thread's title.
 
 ### Who can read a thread
 
