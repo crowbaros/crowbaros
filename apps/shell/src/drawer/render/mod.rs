@@ -569,13 +569,26 @@ impl Render for AgentSurface {
                 && controller.fork_folders.is_none()
                 && (!subagent_narrow
                     || open_subagent.is_some_and(|(turn, sub)| subagent_pane::subagent_owns_ask(turn, &sub.id, ask)));
-            let was_visible = focus.secret.is_some() || !previous.decision_choices.is_empty();
+            let was_visible =
+                focus.secret.is_some() || focus.threads.is_some() || !previous.decision_choices.is_empty();
             if let Some(secret) = ask.private_request().filter(|_| visible && self.reachable) {
                 if focus.secret.is_none() {
                     focus.secret = super::secret::SecretForm::new(secret, p.to_ui_palette(), cx);
                 }
             } else if let Some(form) = focus.secret.take() {
                 form.clear(cx);
+            }
+            if focus.threads.is_none()
+                && visible
+                && let Some(request) = ask.thread_request()
+            {
+                let offers = super::thread_choice::Offers::of(&self.model.read(cx).agent);
+                focus.threads = Some(super::thread_choice::ThreadForm::new(
+                    request,
+                    &offers.list,
+                    p.to_ui_palette(),
+                    cx,
+                ));
             }
             focus.show_choices(visible, was_visible, window);
         }
@@ -1382,6 +1395,7 @@ impl Render for AgentSurface {
                 if this.request_key(key, w, cx)
                     || (key == "escape" && this.cancel_column_drag(cx))
                     || this.private_key(event, w, cx)
+                    || this.thread_choice_key(event, w, cx)
                 {
                     cx.stop_propagation();
                     return;

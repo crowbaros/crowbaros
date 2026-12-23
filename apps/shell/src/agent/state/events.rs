@@ -1745,12 +1745,20 @@ impl AgentState {
                     };
                     let mut matched_card = false;
                     for turn in &mut self.turns {
-                        if let Some(req) = turn.requests.iter_mut().find(|r| r.id == req_id && r.private()) {
+                        if let Some(req) = turn
+                            .requests
+                            .iter_mut()
+                            .find(|r| r.id == req_id && (r.private() || r.chooses_thread()))
+                        {
                             req.sending = None;
                             if code == ErrorCode::NoRequest {
                                 if req.state == RequestState::Waiting {
                                     req.state = RequestState::Withdrawn;
                                     req.secret = None;
+                                    req.choice = None;
+                                }
+                                if let Some(choice) = &mut req.choice {
+                                    choice.readable = false;
                                 }
                                 matched_card = true;
                             }

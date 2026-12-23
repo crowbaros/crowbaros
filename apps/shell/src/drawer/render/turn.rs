@@ -2049,7 +2049,7 @@ impl AgentSurface {
             scroll: &reading.handle,
         };
         let mut prose_idx = 0usize;
-        let emit_requests_and_answer_heading = |mut col: Div| -> Div {
+        let emit_requests_and_answer_heading = |mut col: Div, cx: &Context<Self>| -> Div {
             if !working && subagent_working {
                 col = col.child(if self.reachable {
                     self.turn_status("Subagent working…".into(), p.focus, false, p)
@@ -2058,6 +2058,10 @@ impl AgentSurface {
                 });
             }
             for req in turn.requests.iter().filter(|req| !is_active_req(req)) {
+                if req.chooses_thread() {
+                    col = col.child(self.thread_choice_receipt(controller, turn, req, p, cx));
+                    continue;
+                }
                 let folded = request_in_act(turn, req);
                 if !folded {
                     let sub_title = req
@@ -2093,7 +2097,7 @@ impl AgentSurface {
 
         for (item_ix, item) in timeline.iter().enumerate() {
             if item_ix == last_work_end {
-                turn_col = emit_requests_and_answer_heading(turn_col);
+                turn_col = emit_requests_and_answer_heading(turn_col, cx);
             }
             turn_col = turn_col.child(match item {
                 agent::TimelineItem::Compaction(c) => {
@@ -2181,7 +2185,7 @@ impl AgentSurface {
             });
         }
         if last_work_end == timeline.len() {
-            turn_col = emit_requests_and_answer_heading(turn_col);
+            turn_col = emit_requests_and_answer_heading(turn_col, cx);
         }
 
         if let Some((point, text)) = sel.unmatched_passage(turn.turn) {

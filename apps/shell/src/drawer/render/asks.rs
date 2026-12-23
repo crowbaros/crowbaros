@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 mod secret;
+mod thread_choice;
 
 use super::shares::{requested_window, trusted_share_request_label};
 use super::*;
@@ -1223,6 +1224,25 @@ impl AgentSurface {
                 }
                 let waiting = sending.is_none();
                 let interactive = self.reachable && waiting;
+                if request.chooses_thread() {
+                    let ink = if interactive { p.warning() } else { p.muted };
+                    let header = DockedAskHeader {
+                        toggle_id: format!("pending-ask-toggle:{}", request.id),
+                        lead: icon("clock", ink, 15.).into_any_element(),
+                        label: "Read a thread?".into(),
+                        topic: None,
+                        collapsed: ask.collapsed,
+                        collapsed_summary: (!small).then(|| request.title.clone()),
+                        badges,
+                        dismiss: None,
+                    };
+                    let header = self
+                        .docked_ask_header(header, p, cx)
+                        .when(tight, |d| d.py(px(3.)))
+                        .when(chrome::tiny_display(window, p), gpui::Styled::py_0);
+                    let panel = decision(interactive).child(header);
+                    return self.thread_choice_panel(panel, compact || small, scroll, p, window, cx);
+                }
                 let glyph = if request.kind == "command" { "terminal" } else { "clock" };
                 let lead = icon(glyph, if interactive { p.warning() } else { p.muted }, 15.).into_any_element();
                 let question = match request.kind.as_str() {
