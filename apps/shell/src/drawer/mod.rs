@@ -178,7 +178,7 @@ pub(crate) const PROJECT_SOURCES: [(&str, &str, &str, &str); 2] = [
         "new",
         "folder-plus",
         "New project",
-        "Start a folder in ~/Projects from a name",
+        "Name a new folder and choose where it goes",
     ),
     (
         "folder",
@@ -584,7 +584,7 @@ impl AgentSurface {
         cx.on_release(Self::clear_private_inputs).detach();
         let quotes = selection::QuoteSelection::new(palette, cx);
         let project_name_input = cx.new(|cx| {
-            let field = crowbar_ui::TextInput::new("Project name", 128, cx)
+            let field = crowbar_ui::TextInput::new("Project name", crowbar_fs::new_folder::MAX_NAME_BYTES, cx)
                 .with_aria_label("Project name")
                 .with_submit_cancel_keys(false);
             PROJECT_NAME_FIELD.fit(field, ui_palette)
@@ -1375,16 +1375,25 @@ impl AgentSurface {
         &self.project_folder_input
     }
 
+    #[cfg(feature = "gallery")]
+    pub(crate) fn set_clone_remote(&self, remote: &str, cx: &mut Context<Self>) {
+        self.clone_fields()
+            .remote
+            .update(cx, |input, cx| input.set_text(remote, cx));
+    }
+
     fn project_review_scroll(&self) -> &ScrollHandle {
         &self.project_folder_input.review_scroll
     }
 
     fn scroll_project_review(&self, key: &str, cx: &mut Context<Self>) -> bool {
         use agent::controller::{CloneStep, ProjectPanel};
-        if matches!(
-            self.model.read(cx).agent.project().panel,
-            ProjectPanel::Clone(CloneStep::Edit(_))
-        ) {
+        let typing = self.project_step == ProjectStep::Name
+            || matches!(
+                self.model.read(cx).agent.project().panel,
+                ProjectPanel::Clone(CloneStep::Edit(_))
+            );
+        if typing && !matches!(key, "pageup" | "pagedown") {
             return false;
         }
         if !self.project_folder_input.scroll_review(key) {
@@ -1445,10 +1454,10 @@ impl AgentSurface {
                     self.project_name_input.update(cx, |input, cx| input.set_text(text, cx));
                 }
             }
-            ViewEffect::SetProjectFolderText(text) => {
-                if self.project_folder_input.destination.read(cx).text() != text {
+            ViewEffect::SetProjectPlaceText(text) => {
+                if self.project_folder_input.parent.read(cx).text() != text {
                     self.project_folder_input
-                        .destination
+                        .parent
                         .update(cx, |input, cx| input.set_text(text, cx));
                 }
             }
@@ -1460,7 +1469,9 @@ impl AgentSurface {
             }
             ViewEffect::Focus(_) if self.navigation().search_open() => {}
             ViewEffect::Focus(target) => {
-                if self.project_step == ProjectStep::Clone {
+                if self.project_step == ProjectStep::Clone
+                    && !matches!(target, FocusTarget::ProjectName | FocusTarget::ProjectParent)
+                {
                     self.project_folder_input.review_scroll.set_offset(Point::default());
                 }
                 if let Some(window) = window {
@@ -1485,11 +1496,13 @@ impl AgentSurface {
                         FocusTarget::ProjectRemote => {
                             window.focus(&self.project_folder_input.remote.focus_handle(cx), cx);
                         }
-                        FocusTarget::ProjectFolder if self.project_step == ProjectStep::Clone => {
-                            window.focus(&self.project_folder_input.destination.focus_handle(cx), cx);
+                        FocusTarget::ProjectParent => {
+                            window.focus(&self.project_folder_input.parent.focus_handle(cx), cx);
                         }
-                        // Only focus project_name_input on ProjectStep::Name; earlier steps focus the popup search.
-                        FocusTarget::ProjectName if self.project_step == ProjectStep::Name => {
+                        // Only focus project_name_input where a new folder is named; earlier steps focus the popup search.
+                        FocusTarget::ProjectName
+                            if matches!(self.project_step, ProjectStep::Name | ProjectStep::Clone) =>
+                        {
                             window.focus(&self.project_name_input.focus_handle(cx), cx);
                         }
                         FocusTarget::ProjectName | FocusTarget::ProjectFolder
@@ -1598,7 +1611,12 @@ impl AgentSurface {
             _ => None,
         };
         let loading_history = matches!(action, ThreadAction::LoadHistory(_));
+        let choosing_parent = matches!(action, ThreadAction::BrowseProjectParent);
         self.dispatch_intent(AgentIntent::Action(action), window, cx);
+        if choosing_parent && self.model.read(cx).agent.project().choosing_parent {
+            self.show_project_step(ProjectStep::Folder, cx);
+            window.focus(&self.project_search.focus_handle(cx), cx);
+        }
         if loading_history && self.model.read(cx).agent.state().loading() {
             self.navigation_mut().cancel_return();
         }
@@ -1673,7 +1691,7 @@ impl AgentSurface {
             }
             "new" => {
                 self.project_step = ProjectStep::Name;
-                self.action(ThreadAction::PickProjectPlace("~/Projects".into()), window, cx);
+                self.action(ThreadAction::PickProjectPlace(self.project_place(cx)), window, cx);
                 window.focus(&self.project_name_input.focus_handle(cx), cx);
             }
             _ => {
@@ -1690,7 +1708,31 @@ impl AgentSurface {
     /// Makes the folder shown the thread's project, as it is, with nothing
     /// in it changed.
     pub(crate) fn project_use_folder(&mut self, folder: String, window: &mut Window, cx: &mut Context<Self>) {
+        let choosing_parent = self.model.read(cx).agent.project().choosing_parent;
         self.action(ThreadAction::UseProjectFolder(folder), window, cx);
+        if choosing_parent && !self.model.read(cx).agent.project().choosing_parent {
+            self.show_new_folder(cx);
+        }
+    }
+
+    fn project_place(&self, cx: &App) -> String {
+        let chosen = self.model.read(cx).agent.project().place.clone();
+        chosen.unwrap_or_else(|| crowbar_fs::new_folder::PROJECTS_PLACE.into())
+    }
+
+    fn show_project_step(&mut self, step: ProjectStep, cx: &mut Context<Self>) {
+        self.project_step = step;
+        self.project_row.reset();
+        self.project_search.update(cx, |input, cx| input.set_text("", cx));
+        cx.notify();
+    }
+
+    fn show_new_folder(&mut self, cx: &mut Context<Self>) {
+        let cloning = matches!(
+            self.model.read(cx).agent.project().panel,
+            agent::controller::ProjectPanel::Clone(_)
+        );
+        self.show_project_step(if cloning { ProjectStep::Clone } else { ProjectStep::Name }, cx);
     }
 
     /// Back a step in the project popup, and out of it from its first.
@@ -1732,6 +1774,11 @@ impl AgentSurface {
             }
         }
         match self.project_step {
+            ProjectStep::Folder if project.choosing_parent => {
+                self.action(ThreadAction::ToggleProjectBrowse, window, cx);
+                self.show_new_folder(cx);
+                window.focus(&self.project_folder_input.parent.focus_handle(cx), cx);
+            }
             ProjectStep::Clone => {
                 let agent = &self.model.read(cx).agent;
                 let action = match &agent.project().panel {
@@ -1756,16 +1803,13 @@ impl AgentSurface {
             }
             ProjectStep::Sources => self.action(ThreadAction::CancelMakeProject, window, cx),
             ProjectStep::Name | ProjectStep::Folder => {
-                self.project_step = ProjectStep::Sources;
+                self.show_project_step(ProjectStep::Sources, cx);
                 if self.model.read(cx).agent.project().browse_open {
                     self.action(ThreadAction::ToggleProjectBrowse, window, cx);
                 } else {
-                    self.action(ThreadAction::PickProjectPlace("~/Projects".into()), window, cx);
+                    self.action(ThreadAction::PickProjectPlace(self.project_place(cx)), window, cx);
                 }
-                self.project_row.reset();
-                self.project_search.update(cx, |input, cx| input.set_text("", cx));
                 window.focus(&self.focus, cx);
-                cx.notify();
             }
         }
     }
@@ -4089,6 +4133,7 @@ mod tests {
         assert_eq!(join_project_place("~/Code/", ""), "~/Code");
         assert_eq!(join_project_place("~/notes ", "my-app"), "~/notes /my-app");
         assert_eq!(join_project_place("~/notes ", ""), "~/notes ");
+        assert_eq!(join_project_place(" ~ ", "Book"), "~/Book");
         assert_eq!(browse_start_path("  ~/notes "), Some("~/notes ".into()));
         assert_eq!(browse_start_path("   "), None);
         assert_eq!(

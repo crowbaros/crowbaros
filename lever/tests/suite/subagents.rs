@@ -748,6 +748,7 @@ fn an_act_of_one_thread_is_not_taken_for_another_threads_launch_with_the_same_ca
 #[test]
 fn a_subagent_id_from_a_harness_that_ended_routes_no_new_session_to_its_thread() {
     let dir = TempDir::new();
+    std::fs::create_dir_all(dir.0.join("lever-home")).unwrap();
     let uid = my_uid();
     let script = write_script(
         &dir.0,

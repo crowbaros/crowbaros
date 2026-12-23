@@ -397,11 +397,11 @@ fn project_form_tracks_place_browses_dirs_validates_and_closes_on_project_made()
     let effects = ctrl.handle_intent(AgentIntent::Action(ThreadAction::AskMakeProject));
     assert!(ctrl.project().making());
     assert!(effects.contains(&AgentEffect::SetProjectNameText(String::new())));
-    assert!(effects.contains(&AgentEffect::SetProjectFolderText("~/Projects".into())));
+    assert!(effects.contains(&AgentEffect::SetProjectPlaceText("~/Projects".into())));
     assert!(effects.contains(&AgentEffect::Focus(FocusTarget::ProjectName)));
 
-    let effects = ctrl.handle_intent(AgentIntent::ProjectNameChanged("notes".into()));
-    assert!(effects.contains(&AgentEffect::SetProjectFolderText("~/Projects/notes".into())));
+    ctrl.handle_intent(AgentIntent::ProjectNameChanged("notes".into()));
+    assert_eq!(ctrl.project().folder, "~/Projects/notes");
 
     let effects = ctrl.handle_intent(AgentIntent::Action(ThreadAction::ToggleProjectBrowse));
     assert!(ctrl.project().browse_open);
@@ -454,14 +454,15 @@ fn project_form_tracks_place_browses_dirs_validates_and_closes_on_project_made()
     assert!(effects.contains(&AgentEffect::SyncAgentView));
 
     let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::AskMakeProject));
-    let _ = ctrl.handle_intent(AgentIntent::ProjectFolderChanged("/srv/work".into()));
-    assert!(ctrl.project().place.is_none());
-    let effects = ctrl.handle_intent(AgentIntent::ProjectNameChanged("ignored".into()));
-    assert!(
-        !effects
-            .iter()
-            .any(|e| matches!(e, AgentEffect::SetProjectFolderText(_)))
-    );
+    let _ = ctrl.handle_intent(AgentIntent::ProjectPlaceChanged("/srv/work".into()));
+    let _ = ctrl.handle_intent(AgentIntent::ProjectNameChanged("notes".into()));
+    assert_eq!(ctrl.project().folder, "/srv/work/notes");
+    let effects = ctrl.handle_intent(AgentIntent::Action(ThreadAction::ConfirmMakeProject));
+    assert!(has_command(&effects, |cmd| matches!(
+        cmd,
+        AgentCommand::MakeProject { name, place, path: None, .. }
+            if name.as_deref() == Some("notes") && place.as_deref() == Some("/srv/work")
+    )));
 }
 
 #[test]

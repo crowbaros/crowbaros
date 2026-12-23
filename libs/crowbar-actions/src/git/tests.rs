@@ -87,6 +87,7 @@ fn clone_checks_out_the_default_branch_without_running_its_actions() {
     assert_eq!(
         clone_repository(&args, GitEnvironment::Caller, &|| false)
             .unwrap_err()
+            .error
             .kind,
         ErrorKind::Conflict
     );
@@ -144,6 +145,7 @@ fn occupied_file_empty_directory_and_broken_link_remain_untouched() {
         assert_eq!(
             clone_repository(&args, GitEnvironment::Caller, &|| false)
                 .unwrap_err()
+                .error
                 .kind,
             ErrorKind::Conflict
         );
@@ -168,6 +170,7 @@ fn a_destination_that_appears_during_clone_wins_even_if_it_is_empty() {
     assert_eq!(
         clone_repository(&args, GitEnvironment::Caller, &racing_writer)
             .unwrap_err()
+            .error
             .kind,
         ErrorKind::Conflict
     );
@@ -194,6 +197,7 @@ fn a_moved_parent_cannot_redirect_the_clone_or_cleanup() {
     assert_eq!(
         clone_repository(&args, GitEnvironment::Caller, &move_parent)
             .unwrap_err()
+            .error
             .kind,
         ErrorKind::Unavailable
     );
@@ -246,7 +250,7 @@ fn only_supported_remotes_can_supply_a_name_and_errors_never_repeat_input() {
             remote: "/books".into(),
             destination: destination.into(),
         };
-        assert_eq!(validate_clone(&args).unwrap_err().kind, ErrorKind::InvalidInput);
+        assert_eq!(validate_clone(&args).unwrap_err().error.kind, ErrorKind::InvalidInput);
     }
 }
 
@@ -260,7 +264,7 @@ fn excessively_long_values_never_turn_into_a_different_remote_or_destination() {
             remote: "/source".into(),
             destination,
         };
-        assert_eq!(validate_clone(&args).unwrap_err().kind, ErrorKind::InvalidInput);
+        assert_eq!(validate_clone(&args).unwrap_err().error.kind, ErrorKind::InvalidInput);
     }
 }
 
@@ -325,5 +329,119 @@ fn a_desktop_clone_gives_the_https_helper_only_the_persons_sign_in_environment()
                 .get_envs()
                 .all(|(key, _)| key != "SSH_AUTH_SOCK" && key != "DBUS_SESSION_BUS_ADDRESS")
         );
+    }
+}
+
+#[test]
+fn the_default_parent_is_made_with_a_clone_and_leaves_with_a_failed_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut args = fixture(&dir);
+    let home = dir.path().canonicalize().unwrap();
+    let projects = home.join("Projects");
+    args.destination = projects.join("Book").to_str().unwrap().into();
+    let desktop = || GitEnvironment::Desktop {
+        home: &home,
+        runtime_dir: "/nonexistent",
+        session_bus: "unix:path=/nonexistent",
+    };
+    let checked = check_clone_destination(&args, &home).unwrap();
+    assert!(checked.makes_parent && checked.destination == args.destination);
+    assert!(!projects.exists());
+    let source = std::mem::replace(&mut args.remote, "/source/Missing.git".into());
+    assert_eq!(
+        clone_repository(&args, desktop(), &|| false).unwrap_err(),
+        clone_failed()
+    );
+    assert!(!projects.exists());
+    args.remote = source;
+    assert!(clone_repository(&args, desktop(), &|| false).is_ok());
+    assert!(projects.join("Book/book.txt").is_file());
+    args.destination = home.join("Code/Book").to_str().unwrap().into();
+    let missing = clone_repository(&args, desktop(), &|| false).unwrap_err();
+    assert_eq!(missing, check_clone_destination(&args, &home).unwrap_err());
+    assert_eq!(missing.error.kind, ErrorKind::Unavailable);
+    assert!(!home.join("Code").exists());
+}
+
+#[test]
+fn a_linked_parent_is_shown_as_the_folder_the_clone_will_use() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut args = fixture(&dir);
+    let home = dir.path().canonicalize().unwrap();
+    fs::create_dir(home.join(".shelf")).unwrap();
+    symlink(home.join(".shelf"), home.join("Code")).unwrap();
+    args.destination = home.join("Code/Book").to_str().unwrap().into();
+    let checked = check_clone_destination(&args, &home).unwrap();
+    assert_eq!(Path::new(&checked.destination), home.join(".shelf/Book"));
+    assert!(clone_repository(&args, GitEnvironment::Caller, &|| false).is_err());
+    args.destination = checked.destination;
+    assert!(clone_repository(&args, GitEnvironment::Caller, &|| false).is_ok());
+    assert_eq!(
+        check_clone_destination(&args, &home).unwrap_err().error.kind,
+        ErrorKind::Conflict
+    );
+    let reversed = home.join("shelf\u{202e}");
+    fs::create_dir_all(reversed.join("Book")).unwrap();
+    symlink(&reversed, home.join("Shelf")).unwrap();
+    for name in ["Book", "New"] {
+        args.destination = home.join("Shelf").join(name).to_str().unwrap().into();
+        let refused = check_clone_destination(&args, &home).unwrap_err();
+        assert_eq!(refused.error.message, "Choose a parent folder with a displayable path.");
+    }
+}
+
+#[test]
+fn a_failed_clone_leaves_a_folder_that_replaced_the_parent_it_made() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut args = fixture(&dir);
+    let home = dir.path().canonicalize().unwrap();
+    let projects = home.join("Projects");
+    args.destination = projects.join("Book").to_str().unwrap().into();
+    let swapped = Cell::new(false);
+    let swap = || {
+        if projects.exists() && !swapped.replace(true) {
+            fs::rename(&projects, home.join("Moved")).unwrap();
+            fs::create_dir(&projects).unwrap();
+        }
+        swapped.get()
+    };
+    let desktop = GitEnvironment::Desktop {
+        home: &home,
+        runtime_dir: "/nonexistent",
+        session_bus: "unix:path=/nonexistent",
+    };
+    assert!(clone_repository(&args, desktop, &swap).is_err());
+    assert!(swapped.get() && projects.is_dir());
+    assert_eq!(fs::read_dir(home.join("Moved")).unwrap().count(), 0);
+}
+
+#[test]
+fn a_refusal_names_the_part_of_the_request_to_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().canonicalize().unwrap();
+    fs::create_dir(home.join("Taken")).unwrap();
+    let at = |path: &str| home.join(path).to_str().unwrap().to_owned();
+    for (remote, destination, field) in [
+        (
+            "https://name:private@example.org/Book",
+            "Book".into(),
+            CloneField::Remote,
+        ),
+        ("/source", "Book".into(), CloneField::Parent),
+        ("/source", String::new(), CloneField::Parent),
+        ("/source", at("../Book"), CloneField::Parent),
+        ("/source", at("Missing/Book"), CloneField::Parent),
+        ("/source", at(".."), CloneField::Name),
+        ("/source", at("Book\u{202e}"), CloneField::Name),
+        ("/source", at("Taken"), CloneField::Name),
+    ] {
+        let args = GitCloneArgs {
+            remote: remote.into(),
+            destination,
+        };
+        let refused = check_clone_destination(&args, &home).unwrap_err();
+        assert_eq!(refused.field, field, "{}", args.destination);
+        let sent = serde_json::to_value(&refused).unwrap();
+        assert_eq!(serde_json::from_value::<CloneRefusal>(sent).unwrap(), refused);
     }
 }

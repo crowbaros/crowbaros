@@ -7,6 +7,7 @@
 //! - A watcher of directories that may not exist yet, on that instance.
 //! - A new file that has no name in its folder until it is whole.
 //! - Telling a place that is not there from one a sandbox's mount hides.
+//! - Where a new folder of the person's may go, and why it may not.
 //! - The folders and names of the person's captures, and saving one without replacing another.
 
 pub mod capture;
@@ -18,6 +19,7 @@ mod destination;
 pub mod dir_watcher;
 #[cfg(target_os = "linux")]
 pub mod inotify;
+pub mod new_folder;
 pub mod placement;
 pub mod read;
 pub mod trash;

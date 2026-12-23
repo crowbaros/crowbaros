@@ -365,11 +365,8 @@ pub fn run_json_streaming_in(
         ActionId::GitClone => {
             let parsed: GitCloneArgs = serde_json::from_value(args)
                 .map_err(|_| ActionError::invalid_input("Provide a remote and a destination folder."))?;
-            serde_json::json!(git::clone_repository(
-                &parsed,
-                git::GitEnvironment::Caller,
-                ctx.cancelled
-            )?)
+            let cloned = git::clone_repository(&parsed, git::GitEnvironment::Caller, ctx.cancelled);
+            serde_json::json!(cloned.map_err(|refusal| refusal.error)?)
         }
         ActionId::SpellingGet => {
             let _: SpellingGetArgs = serde_json::from_value(args)
