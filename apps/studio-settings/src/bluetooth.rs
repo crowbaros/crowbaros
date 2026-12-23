@@ -2,6 +2,7 @@
 //! What the Bluetooth page asks of the Bluetooth actions, and how it follows
 //! changes made elsewhere.
 
+use crate::latest::Begun;
 use async_channel::Sender;
 use crowbar_actions::bluetooth::{
     self, BluetoothDeviceArgs, BluetoothSetArgs, BluetoothSnapshot, BluezPort, Discovery, Reader,
@@ -33,7 +34,7 @@ pub(crate) trait BluetoothBackend: Send + Sync {
     fn remove(&self, args: &BluetoothDeviceArgs) -> Result<BluetoothSnapshot, ActionError>;
     /// Sends a reading after each change to BlueZ's objects, until the value
     /// returned is dropped. The page tells whether it shows anything new.
-    fn watch(&self, readings: Sender<Reading>) -> Option<Box<dyn Send>>;
+    fn watch(&self, readings: Sender<Begun<Reading>>) -> Option<Box<dyn Send>>;
 }
 
 /// The actions, on BlueZ.
@@ -70,14 +71,16 @@ impl BluetoothBackend for SystemBluetoothBackend {
         bluetooth::remove(args)
     }
 
-    fn watch(&self, readings: Sender<Reading>) -> Option<Box<dyn Send>> {
+    fn watch(&self, readings: Sender<Begun<Reading>>) -> Option<Box<dyn Send>> {
         let mut reader = Reader::default();
         let watcher = ObjectWatcher::spawn(bluez::BUS_NAME, move || {
-            let read = reader.read();
-            if read.is_err() {
-                reader = Reader::default();
-            }
-            tell(read, &readings)
+            tell(&readings, || {
+                let read = reader.read();
+                if read.is_err() {
+                    reader = Reader::default();
+                }
+                read
+            })
         });
         match watcher {
             Ok(watcher) => Some(Box::new(watcher)),
@@ -103,6 +106,9 @@ pub(crate) fn reading(read: Result<BluetoothSnapshot, ActionError>) -> Reading {
 
 /// Sends every reading, even one like the last, since the page's own actions
 /// change what it shows in between. Returns false once nobody listens.
-pub(crate) fn tell(read: Result<BluetoothSnapshot, ActionError>, readings: &Sender<Reading>) -> bool {
-    readings.send_blocking(reading(read)).is_ok()
+pub(crate) fn tell(
+    readings: &Sender<Begun<Reading>>,
+    read: impl FnOnce() -> Result<BluetoothSnapshot, ActionError>,
+) -> bool {
+    readings.send_blocking(Begun::read(|| reading(read()))).is_ok()
 }

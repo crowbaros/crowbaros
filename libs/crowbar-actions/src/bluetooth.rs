@@ -123,8 +123,7 @@ struct Target {
 /// Where a call began, to tell whether it is still there. The device is
 /// followed by its path, since it can take another address as it pairs.
 struct Place {
-    adapter_path: String,
-    adapter_address: String,
+    adapter: AdapterObject,
     device: DeviceObject,
 }
 
@@ -156,8 +155,7 @@ impl Target {
             )));
         }
         Ok(Place {
-            adapter_path: adapter.path.clone(),
-            adapter_address: adapter.adapter.address.clone(),
+            adapter: adapter.clone(),
             device: device.clone(),
         })
     }
@@ -165,10 +163,7 @@ impl Target {
 
 impl Place {
     fn adapter_is_there(&self, radio: &Radio) -> bool {
-        radio
-            .adapter
-            .as_ref()
-            .is_some_and(|now| now.path == self.adapter_path && now.adapter.address == self.adapter_address)
+        self.adapter.in_reading(radio).is_some()
     }
 
     fn device<'a>(&self, radio: &'a Radio) -> Option<&'a BluetoothDevice> {
@@ -310,30 +305,24 @@ pub fn set(args: &BluetoothSetArgs) -> Result<BluetoothSnapshot, ActionError> {
 pub fn set_with(args: &BluetoothSetArgs, port: &mut impl BluezPort) -> Result<BluetoothSnapshot, ActionError> {
     let guard = args.adapter.as_deref().map(normalize_address).transpose()?;
     let radio = port.read()?;
-    let AdapterObject { path, blocked, adapter } = adapter_of(&radio)?.clone();
-    if guard.is_some_and(|address| address != adapter.address) {
+    let chosen = adapter_of(&radio)?.clone();
+    if guard.is_some_and(|address| address != chosen.adapter.address) {
         return Err(ActionError::conflict(
             "The Bluetooth adapter has changed. Run 'crowbar bluetooth get' and try again.",
         ));
     }
-    if adapter.powered == args.powered {
+    if chosen.adapter.powered == args.powered {
         return Ok(radio.snapshot());
     }
-    if args.powered && blocked {
+    if args.powered && chosen.blocked {
         return Err(port::blocked());
     }
-    let same = |radio: &Radio| {
-        radio
-            .adapter
-            .as_ref()
-            .filter(|now| now.path == path && now.adapter.address == adapter.address)
-            .map(|now| now.adapter.powered)
-    };
+    let same = |radio: &Radio| chosen.in_reading(radio).map(|now| now.powered);
     let did_not = || {
         let state = if args.powered { "on" } else { "off" };
         ActionError::io(format!("Bluetooth did not turn {state}. Try again."))
     };
-    if let Err(fault) = port.set_powered(&path, args.powered) {
+    if let Err(fault) = port.set_powered(&chosen.path, args.powered) {
         return Err(match port.read() {
             Err(lost) => lost.into(),
             Ok(radio) if same(&radio).is_none() => adapter_removed(),
@@ -569,10 +558,10 @@ fn link(
     device_call(port, &place, call, limit)?;
     let is_done = |radio: &Radio| place.device(radio).map_or(!connect, |now| now.connected == connect);
     let radio = settle(port, SETTLE_LIMIT, |radio| {
-        !place.adapter_is_there(radio) || is_done(radio)
+        place.check(radio).is_err() || is_done(radio)
     })?;
-    if !place.adapter_is_there(&radio) {
-        return Err(adapter_removed());
+    if connect || !place.adapter_is_there(&radio) {
+        place.check(&radio)?;
     }
     if is_done(&radio) {
         return Ok(radio.snapshot());
@@ -597,7 +586,7 @@ pub fn remove_with(args: &BluetoothDeviceArgs, port: &mut impl BluezPort) -> Res
     if !place.device.device.paired {
         return Ok(radio.snapshot());
     }
-    let removed = port.remove(&place.adapter_path, &place.device.path);
+    let removed = port.remove(&place.adapter.path, &place.device.path);
     if let Err(fault) = removed
         && fault != Fault::Gone
     {

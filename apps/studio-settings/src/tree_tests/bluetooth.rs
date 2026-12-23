@@ -2,6 +2,7 @@ use super::compact::{focused, resize, visible};
 use super::tests::{click_control, fake_backends, keypress, studio_bluetooth};
 use crate::Settings;
 use crate::bluetooth::{BluetoothBackend, Reading, Scan, reading, tell};
+use crate::latest::Begun;
 use crate::pages::bluetooth::action::SCAN_LIMIT;
 use async_channel::Sender;
 use crowbar_actions::ActionError;
@@ -20,7 +21,7 @@ const MOUSE: &str = "02:00:00:00:00:11";
 
 struct Radio {
     bluez: FakeBluez,
-    readings: Mutex<Option<Sender<Reading>>>,
+    readings: Mutex<Option<Sender<Begun<Reading>>>>,
     late: Mutex<Option<BluetoothSnapshot>>,
 }
 
@@ -36,7 +37,7 @@ impl Radio {
     /// Sends the page a reading, as a signal from BlueZ does.
     fn tell(&self, cx: &mut VisualTestContext) {
         let readings = self.readings.lock().unwrap().clone().expect("the page follows BlueZ");
-        assert!(tell(self.fetch(), &readings));
+        assert!(tell(&readings, || self.fetch()));
         cx.run_until_parked();
     }
 
@@ -84,7 +85,7 @@ impl BluetoothBackend for Arc<Radio> {
         bluetooth::remove_with(args, &mut self.bluez.clone())
     }
 
-    fn watch(&self, readings: Sender<Reading>) -> Option<Box<dyn Send>> {
+    fn watch(&self, readings: Sender<Begun<Reading>>) -> Option<Box<dyn Send>> {
         *self.readings.lock().unwrap() = Some(readings);
         Some(Box::new(Followed(self.clone())))
     }
@@ -539,7 +540,7 @@ fn release_after_refresh(cx: &mut TestAppContext, role: Role, label: &str, chang
     view.update(cx, |settings, cx| {
         let state = &mut settings.pages.bluetooth.state;
         assert!(state.begin_refresh());
-        state.finish_refresh(reading(radio.fetch()));
+        state.finish_refresh(Begun::read(|| reading(radio.fetch())));
         cx.notify();
     });
     cx.run_until_parked();
@@ -820,6 +821,44 @@ fn the_page_holds_its_scan_until_it_is_stopped_left_powered_off_or_over(cx: &mut
 }
 
 #[gpui::test]
+fn the_end_of_the_pages_scan_keeps_an_error_and_the_open_row(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, radio, cx) = open(cx, &dir, |_| {});
+    click_control(cx, Role::Button, "Scan");
+    click_control(cx, Role::Button, "Desk Mouse");
+    radio
+        .bluez
+        .fail(Asked::Call(DeviceCall::Pair, MOUSE.into()), Fault::Rejected);
+    click_control(cx, Role::Button, "Pair with Desk Mouse");
+    let said = "Bluetooth pairing was rejected or timed out.";
+    visible(cx, Role::Status, said);
+    radio.asked();
+    cx.executor().advance_clock(SCAN_LIMIT);
+    cx.run_until_parked();
+    assert_eq!(radio.asked(), [Asked::StopDiscovery]);
+    visible(cx, Role::Button, "Scan");
+    visible(cx, Role::Status, said);
+    focused(cx, Role::Button, "Pair with Desk Mouse");
+}
+
+#[gpui::test]
+fn a_late_reading_is_not_shown_and_the_page_reads_again(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (view, radio, cx) = open(cx, &dir, |_| {});
+    let late = Begun::read(|| reading(radio.fetch()));
+    click_control(cx, Role::Switch, "Bluetooth power");
+    radio.change(|adapter, _| adapter.name = "Renamed".into());
+    view.update(cx, |settings, cx| settings.sync_bluetooth(late, cx));
+    cx.run_until_parked();
+    let power = assert_window_tree(cx)
+        .find(Role::Switch, "Bluetooth power")
+        .unwrap()
+        .toggled;
+    assert_eq!(power, Some(gpui::Toggled::False));
+    assert!(description(cx, Role::Switch, "Bluetooth power").contains("Renamed"));
+}
+
+#[gpui::test]
 fn only_the_pages_own_scan_is_stopped_and_the_page_says_when_another_goes_on(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (view, radio, cx) = open(cx, &dir, |_| {});
@@ -998,7 +1037,9 @@ fn a_change_made_elsewhere_during_the_pages_own_is_read_again_after_it(cx: &mut 
     let elsewhere = reading(radio.fetch());
     cx.update(|window, cx| {
         window.dispatch_keystroke(gpui::Keystroke::parse("space").unwrap(), cx);
-        view.update(cx, |settings, cx| settings.sync_bluetooth(elsewhere, cx));
+        view.update(cx, |settings, cx| {
+            settings.sync_bluetooth(Begun::read(|| elsewhere), cx)
+        });
     });
     cx.run_until_parked();
     assert_eq!(radio.asked(), [Asked::Call(DeviceCall::Connect, HEADPHONES.into())]);

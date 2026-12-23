@@ -1,6 +1,7 @@
 use super::BluetoothPage;
 use crate::Settings;
 use crate::bluetooth::{BluetoothBackend, Reading, Scan, reading};
+use crate::latest::Begun;
 use crate::pages::PageId;
 use crowbar_actions::ActionError;
 use crowbar_actions::bluetooth::{
@@ -132,10 +133,14 @@ fn drop_elsewhere(value: impl Send + 'static, cx: &Context<Settings>) {
 
 impl Settings {
     /// Shows a reading that the page did not ask for.
-    pub(crate) fn sync_bluetooth(&mut self, reading: Reading, cx: &mut Context<Self>) {
+    pub(crate) fn sync_bluetooth(&mut self, reading: Begun<Reading>, cx: &mut Context<Self>) {
         let page = &mut self.pages.bluetooth;
         let before = page.state.addresses();
-        if !page.state.apply_synced(reading) {
+        let shown = page.state.apply_synced(reading);
+        if self.page == PageId::Bluetooth && page.state.take_overtaken() {
+            page.read_again(cx);
+        }
+        if !shown {
             return;
         }
         let after = page.state.addresses();
@@ -151,6 +156,9 @@ impl Settings {
 impl BluetoothPage {
     pub(super) fn mutate_bluetooth(&mut self, action: Action, cx: &mut Context<Settings>) {
         let Some(adapter) = self.adapter.clone() else { return };
+        if self.scan_stopping && matches!(action, Action::Discovery(false)) {
+            return;
+        }
         let Feedback { op, pending, done } = action.feedback();
         if !self.state.begin_mutation(pending) {
             return;
@@ -212,20 +220,21 @@ impl BluetoothPage {
         self.scan = Some(Held { scan, _limit: limit });
     }
 
-    /// Stops the scan as Stop scan does. During another change it is stopped
-    /// on its own, so that change goes on.
     fn end_scan_at_limit(&mut self, cx: &mut Context<Settings>) {
-        log::info!("STUDIO event=bluetooth-scan-ended");
-        if !self.state.async_state.is_in_flight() {
-            return self.mutate_bluetooth(Action::Discovery(false), cx);
-        }
         let Some(Held { scan, .. }) = self.scan.take() else {
             return;
         };
-        let task = cx.background_executor().spawn(async move { scan.stop() });
+        log::info!("STUDIO event=bluetooth-scan-ended");
+        self.scan_stopping = true;
+        let task = cx
+            .background_executor()
+            .spawn(async move { Begun::read(|| reading(scan.stop())) });
         cx.spawn(async move |this, cx| {
             let stopped = task.await;
-            let _ = this.update(cx, |this, cx| this.sync_bluetooth(reading(stopped), cx));
+            let _ = this.update(cx, |this, cx| {
+                this.pages.bluetooth.scan_stopping = false;
+                this.sync_bluetooth(stopped, cx);
+            });
         })
         .detach();
     }
@@ -252,13 +261,13 @@ impl BluetoothPage {
     pub(super) fn read(
         &self,
         cx: &mut Context<Settings>,
-        done: impl FnOnce(&mut Settings, Reading, &mut Context<Settings>) + 'static,
+        done: impl FnOnce(&mut Settings, Begun<Reading>, &mut Context<Settings>) + 'static,
     ) {
         let readings = self.watch.is_none().then(|| listen(cx));
         let backend = Arc::clone(&self.backend);
         let task = cx.background_executor().spawn(async move {
             let watch = readings.and_then(|readings| backend.watch(readings));
-            (watch, reading(backend.fetch()))
+            (watch, Begun::read(|| reading(backend.fetch())))
         });
         cx.spawn(async move |this, cx| {
             let (watch, reading) = task.await;
@@ -276,12 +285,7 @@ impl BluetoothPage {
     }
 
     pub(super) fn read_again(&self, cx: &mut Context<Settings>) {
-        let round = self.state.round;
-        self.read(cx, move |this, reading, cx| {
-            if this.pages.bluetooth.state.is_current(round) {
-                this.sync_bluetooth(reading, cx);
-            }
-        });
+        self.read(cx, Settings::sync_bluetooth);
     }
 
     pub(super) fn stop_following(&mut self, cx: &Context<Settings>) {
@@ -289,7 +293,7 @@ impl BluetoothPage {
     }
 }
 
-fn listen(cx: &Context<Settings>) -> async_channel::Sender<Reading> {
+fn listen(cx: &Context<Settings>) -> async_channel::Sender<Begun<Reading>> {
     let (tx, rx) = async_channel::unbounded();
     cx.spawn(async move |this, cx| {
         while let Ok(reading) = rx.recv().await {

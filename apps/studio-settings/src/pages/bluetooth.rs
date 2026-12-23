@@ -7,6 +7,7 @@ mod controls;
 use crate::Settings;
 use crate::async_state::AsyncState;
 use crate::bluetooth::{BluetoothBackend, Reading, reading};
+use crate::latest::{Begun, Latest};
 use crate::layout::Layout;
 use crate::pages::common::{PageAction, device_button, message_card, page_header, tab_focus, toggled};
 use crate::pages::{SettingsPage, choices};
@@ -17,6 +18,7 @@ use crowbar_actions::{ActionError, ErrorKind};
 use crowbar_ui::{TEXT_BODY, TEXT_SECTION, TEXT_SUPPORTING, card, toggle_pill};
 use gpui::{Context, Div, FocusHandle, Role, Window, div, prelude::*, px, rgb};
 use std::sync::Arc;
+use std::time::Instant;
 
 /// Pure, GPUI-independent state machine for the Bluetooth page.
 pub(crate) struct BluetoothPageState {
@@ -24,8 +26,7 @@ pub(crate) struct BluetoothPageState {
     /// Whether a reading the page did not ask for came while it read or made
     /// a change, so which came last is not known.
     overtaken: bool,
-    /// How many times the page has begun to read or change Bluetooth.
-    round: u64,
+    latest: Latest,
 }
 
 /// Puts the devices of `next` in the order `shown` has them, with a new one at
@@ -42,7 +43,7 @@ impl BluetoothPageState {
         Self {
             async_state: AsyncState::new(),
             overtaken: false,
-            round: 0,
+            latest: Latest::default(),
         }
     }
 
@@ -59,25 +60,28 @@ impl BluetoothPageState {
 
     pub(crate) fn begin_refresh(&mut self) -> bool {
         let begun = self.async_state.begin_refresh();
-        self.start_round(begun)
-    }
-
-    fn start_round(&mut self, begun: bool) -> bool {
-        if begun {
-            self.overtaken = false;
-            self.round += 1;
-        }
+        self.overtaken &= !begun;
         begun
     }
 
-    pub(crate) fn finish_refresh(&mut self, reading: Reading) {
-        self.async_state.finish_ready(reading);
+    pub(crate) fn finish_refresh(&mut self, reading: Begun<Reading>) {
+        if self.latest.take(reading.at) {
+            self.async_state.finish_ready(reading.value);
+        } else {
+            self.async_state.finish_kept();
+        }
     }
 
     /// Shows a reading the page did not ask for, and keeps an error and a
-    /// change under way. Returns false when it shows nothing new.
-    pub(crate) fn apply_synced(&mut self, mut reading: Reading) -> bool {
-        self.overtaken |= self.async_state.is_in_flight();
+    /// change under way. Returns false when it shows nothing new. A reading
+    /// older than what the page shows is dropped, and the page reads again.
+    pub(crate) fn apply_synced(&mut self, reading: Begun<Reading>) -> bool {
+        let newest = self.latest.take(reading.at);
+        self.overtaken |= self.async_state.is_in_flight() || !newest;
+        if !newest {
+            return false;
+        }
+        let mut reading = reading.value;
         if let Ok(next) = &mut reading {
             keep_order(self.devices(), next);
         }
@@ -91,19 +95,15 @@ impl BluetoothPageState {
         true
     }
 
-    /// Whether the page has begun nothing newer since `round`, so a reading
-    /// begun then may still be shown.
-    fn is_current(&self, round: u64) -> bool {
-        self.round == round
-    }
-
+    /// Whether to read again, once nothing is under way.
     fn take_overtaken(&mut self) -> bool {
-        std::mem::take(&mut self.overtaken)
+        !self.async_state.is_in_flight() && std::mem::take(&mut self.overtaken)
     }
 
     pub(crate) fn begin_mutation(&mut self, pending_status: impl Into<String>) -> bool {
         let begun = self.async_state.begin_mutation(pending_status);
-        self.start_round(begun)
+        self.overtaken &= !begun;
+        begun
     }
 
     pub(crate) fn finish_mutation(
@@ -119,6 +119,7 @@ impl BluetoothPageState {
         };
         match result {
             Ok(mut next) => {
+                self.latest.take(Instant::now());
                 keep_order(self.devices(), &mut next);
                 self.async_state.finish_mutation_ok(Ok(next), done_status);
                 Ok(())
@@ -193,6 +194,8 @@ pub(crate) struct BluetoothPage {
     rows: Vec<controls::Row>,
     expanded: Option<FocusHandle>,
     scan: Option<Held>,
+    /// Whether the page's own scan has reached its limit and is stopping.
+    scan_stopping: bool,
     watch: Option<Box<dyn Send>>,
 }
 
@@ -207,6 +210,7 @@ impl BluetoothPage {
             rows: Vec::new(),
             expanded: None,
             scan: None,
+            scan_stopping: false,
             watch: None,
         }
     }
@@ -379,7 +383,7 @@ impl SettingsPage for BluetoothPage {
         }
         cx.notify();
         self.read(cx, |this, reading, cx| {
-            match &reading {
+            match &reading.value {
                 Ok(BluetoothSnapshot {
                     adapter: Some(_),
                     devices,
@@ -470,6 +474,7 @@ impl SettingsPage for BluetoothPage {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     fn device(last: u8, paired: bool, connected: bool) -> BluetoothDevice {
         BluetoothDevice {
@@ -496,10 +501,14 @@ mod tests {
         }
     }
 
+    fn now(value: Reading) -> Begun<Reading> {
+        Begun::read(|| value)
+    }
+
     fn loaded(first: BluetoothSnapshot) -> BluetoothPageState {
         let mut state = BluetoothPageState::new();
         assert!(state.begin_refresh());
-        state.finish_refresh(reading(Ok(first)));
+        state.finish_refresh(now(reading(Ok(first))));
         state
     }
 
@@ -508,7 +517,7 @@ mod tests {
         let mut state = BluetoothPageState::new();
         assert!(state.begin_refresh());
         assert!(!state.begin_mutation("Blocked while refreshing"));
-        state.finish_refresh(Ok(snapshot(false, Vec::new())));
+        state.finish_refresh(now(Ok(snapshot(false, Vec::new()))));
         assert_eq!(state.footer_status(), "Bluetooth is off");
 
         assert!(state.begin_mutation("Turning Bluetooth on…"));
@@ -546,7 +555,7 @@ mod tests {
             vec![device(1, true, false), device(2, false, false), device(3, false, false)],
         ));
         let mut order = |devices: Vec<BluetoothDevice>| {
-            let changed = state.apply_synced(reading(Ok(snapshot(true, devices))));
+            let changed = state.apply_synced(now(reading(Ok(snapshot(true, devices)))));
             let last = state.addresses().iter().map(|a| a[16..].to_owned()).collect::<String>();
             (changed, last)
         };
@@ -563,7 +572,7 @@ mod tests {
     fn a_reading_from_elsewhere_keeps_an_error_and_a_change_under_way() {
         let mut state = loaded(snapshot(true, Vec::new()));
         assert!(state.begin_mutation("Pairing…"));
-        assert!(state.apply_synced(Ok(snapshot(true, vec![device(1, false, false)]))));
+        assert!(state.apply_synced(now(Ok(snapshot(true, vec![device(1, false, false)])))));
         assert!(state.async_state.busy);
         assert_eq!(state.footer_status(), "Pairing…");
         assert!(
@@ -572,30 +581,38 @@ mod tests {
                 .is_err()
         );
         assert!(state.take_overtaken());
-        assert!(state.apply_synced(Err("Bluetooth stopped.".into())));
+        assert!(state.apply_synced(now(Err("Bluetooth stopped.".into()))));
         assert_eq!(state.async_state.error(), Some("Timed out."));
         assert_eq!(state.compact_notice().as_deref(), Some("Unavailable"));
         assert!(!state.take_overtaken());
         assert!(state.begin_mutation("Turning Bluetooth on…"));
-        assert!(!state.apply_synced(Err("Bluetooth stopped.".into())));
+        assert!(!state.apply_synced(now(Err("Bluetooth stopped.".into()))));
         assert!(state.finish_mutation(Ok(snapshot(true, Vec::new())), "Done.").is_ok());
         assert!(state.take_overtaken());
-        assert!(state.apply_synced(Ok(snapshot(false, Vec::new()))));
+        assert!(state.apply_synced(now(Ok(snapshot(false, Vec::new())))));
         assert_eq!(state.footer_status(), "Bluetooth is off");
     }
 
     #[test]
-    fn a_reading_is_outdated_once_the_page_has_begun_something_newer() {
+    fn an_older_reading_never_replaces_a_newer_one_and_is_followed_by_another() {
+        let start = Instant::now();
+        let begun = |after: u64, powered| Begun {
+            at: start + Duration::from_secs(after),
+            value: Ok(snapshot(powered, Vec::new())),
+        };
         let mut state = BluetoothPageState::new();
         assert!(state.begin_refresh());
-        let round = state.round;
-        assert!(!state.begin_mutation("Turning Bluetooth off…"));
-        assert!(state.is_current(round));
-        state.finish_refresh(Ok(BluetoothSnapshot::default()));
-        assert!(state.is_current(round));
-        assert!(state.begin_mutation("Turning Bluetooth off…"));
-        assert!(!state.is_current(round));
-        state.finish_mutation(Ok(BluetoothSnapshot::default()), "").unwrap();
-        assert!(!state.is_current(round));
+        assert!(state.apply_synced(begun(2, true)));
+        assert!(!state.take_overtaken(), "nothing is read while the page is reading");
+        state.finish_refresh(begun(1, false));
+        assert_eq!(state.async_state.value(), Some(&begun(2, true).value));
+        assert!(state.take_overtaken());
+
+        assert!(!state.apply_synced(begun(1, false)));
+        assert_eq!(state.async_state.value(), Some(&begun(2, true).value));
+        assert!(state.take_overtaken());
+        assert!(!state.take_overtaken());
+        assert!(state.apply_synced(begun(3, false)));
+        assert!(!state.take_overtaken());
     }
 }

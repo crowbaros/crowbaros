@@ -5,6 +5,7 @@ mod date_time;
 mod displays;
 mod frame;
 mod fulcrum;
+mod latest;
 mod layout;
 mod network;
 mod pages;

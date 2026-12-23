@@ -256,7 +256,7 @@ pub(crate) mod tests {
             self.fetch()
         }
 
-        fn watch(&self, _: async_channel::Sender<Reading>) -> Option<Box<dyn Send>> {
+        fn watch(&self, _: async_channel::Sender<crate::latest::Begun<Reading>>) -> Option<Box<dyn Send>> {
             None
         }
     }

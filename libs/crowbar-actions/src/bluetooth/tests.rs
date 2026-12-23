@@ -134,6 +134,53 @@ fn path(path: &str) -> Value<'_> {
 }
 
 #[test]
+fn the_first_adapter_is_the_one_with_the_lowest_number() {
+    let adapter = |address: &'static str| [("Address", Value::from(address))];
+    let (second, tenth) = (adapter("02:00:00:00:00:03"), adapter("02:00:00:00:00:0B"));
+    let radio = Radio::read(&objects(&[
+        ("/org/bluez/hci10", &[(bluez::ADAPTER_INTERFACE, &tenth)]),
+        ("/org/bluez/hci2", &[(bluez::ADAPTER_INTERFACE, &second)]),
+    ]));
+    assert_eq!(radio.snapshot().adapter.unwrap().address, "02:00:00:00:00:03");
+}
+
+#[test]
+fn a_battery_level_that_is_no_percentage_is_left_out() {
+    let hci = "/org/bluez/hci0";
+    for (level, percent) in [(0u8, Some(0)), (100, Some(100)), (101, None), (u8::MAX, None)] {
+        let radio = Radio::read(&objects(&[
+            (hci, &[(bluez::ADAPTER_INTERFACE, &[("Address", ADAPTER.into())])]),
+            (
+                "/org/bluez/hci0/dev_1",
+                &[
+                    (
+                        bluez::DEVICE_INTERFACE,
+                        &[("Adapter", path(hci)), ("Address", DEVICE.into())],
+                    ),
+                    (bluez::BATTERY_INTERFACE, &[("Percentage", level.into())]),
+                ],
+            ),
+        ]));
+        assert_eq!(radio.snapshot().devices[0].battery_percent, percent, "{level}");
+    }
+}
+
+#[test]
+fn a_device_that_vanishes_as_it_connects_is_out_of_range_and_as_it_disconnects_is_gone() {
+    let mut fake = bluez(true, false);
+    fake.ignore(asked(DeviceCall::Connect));
+    fake.after(SETTLE_EVERY, |radio| radio.devices.clear());
+    let error = connect_with(&args(), &mut fake).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Unavailable);
+    assert!(error.message.contains("out of range"), "{error}");
+    assert_eq!(fake.waited(), SETTLE_EVERY);
+    let mut fake = bluez(true, true);
+    fake.ignore(asked(DeviceCall::Disconnect));
+    fake.after(SETTLE_EVERY, |radio| radio.devices.clear());
+    assert!(disconnect_with(&args(), &mut fake).unwrap().devices.is_empty());
+}
+
+#[test]
 fn a_reading_lists_the_first_adapters_devices_from_the_connected_ones_to_the_weakest_signal() {
     let first = "/org/bluez/hci0";
     let radio = Radio::read(&objects(&[

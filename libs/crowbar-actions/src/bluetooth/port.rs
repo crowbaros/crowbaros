@@ -59,13 +59,13 @@ pub struct Radio {
 }
 
 impl Radio {
-    /// Reads the adapter whose object path comes first and its devices. A
+    /// Reads the adapter BlueZ numbers first and its devices. A
     /// device with no address cannot be named, so it is left out.
     pub fn read(objects: &ManagedObjects) -> Self {
         let adapter = objects
             .iter()
             .filter_map(|(path, interfaces)| Some((path.as_str(), interfaces.get(bluez::ADAPTER_INTERFACE)?)))
-            .min_by_key(|(path, _)| *path)
+            .min_by_key(|(path, _)| (path.len(), *path))
             .map(|(path, props)| adapter_object(path, props));
         let Some(adapter) = adapter else {
             return Self::default();
