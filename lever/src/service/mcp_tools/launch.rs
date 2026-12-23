@@ -212,6 +212,12 @@ impl Service {
         let result = (|| {
             if let Some(source) = source.as_ref() {
                 source.needs_approval(self)?;
+                if !args.switches.is_empty() {
+                    return Err(error_outcome(
+                        ErrorCode::Unauthorized,
+                        crate::service::catalog::PERSON_SWITCHES,
+                    ));
+                }
             }
             request::validate(&args)?;
             let destination = Destination::resolve(self, &args, source.as_ref())?;
@@ -560,6 +566,11 @@ impl Service {
         let source = launch.source.as_ref().map(|s| (s.thread.as_str(), s.caller.turn));
         let configured_access = choice.configured_access;
         let project_baseline = choice.project_baseline.clone();
+        let switches = if source.is_some() {
+            Default::default()
+        } else {
+            choice.switches.clone()
+        };
         let thread = launch.setup.map(|s| s.thread);
         let receipt = launch
             .destination
@@ -569,6 +580,7 @@ impl Service {
             project_baseline: project_baseline.as_deref(),
             request: &launch.args,
             source,
+            switches: &switches,
             folders: checked,
             receipt: &receipt,
         };
@@ -910,6 +922,7 @@ mod tests {
                 instance: None,
                 model: None,
                 effort: None,
+                switches: Default::default(),
                 mode: None,
                 request_id: Some(key.into()),
             }

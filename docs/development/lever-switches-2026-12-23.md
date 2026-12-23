@@ -1,0 +1,100 @@
+# Fast modes and Ultracode as switches
+
+On December 23, 2026 UTC, Lever set Codex Fast, Claude Code fast mode and
+Claude Code Ultracode on the installed command-line programs. Scripted
+Models on loopback stood in for the hosted ones, so no account, credits or
+network was used. The [last section](#not-shown-here) names what only a
+signed-in turn can show.
+
+The programs were **Claude Code 2.1.354** and **Codex 0.177.3**, the release
+that the [install recipe](../../libs/crowbar-actions/recipes/codex.toml)
+names. The [switch reference](../../lever/README.md#set-switch) describes
+the result.
+
+## What Claude Code needs for fast mode
+
+At the start every session reported fast mode off with the reason
+`sdk_opt_in_required`. These are the ways it could be asked for.
+
+| Request | Result |
+| --- | --- |
+| `apply_flag_settings` with `{"fastMode":true}` | On from the next turn, on a Model with `supportsFastMode` |
+| `--settings` with `{"fastMode":true}` at the start | On, but the session also began on another Model than its default |
+| `fastMode` in the person's own settings file | Off. The reason stayed `sdk_opt_in_required` |
+| `/fast on` before any opt-in | Refused as unavailable in the Agent SDK |
+| `/fast on` after `{"fastMode":true}` | On |
+| `/fast off` | Off, and the opt-in was gone too |
+| `CLAUDE_CODE_DISABLE_FAST_MODE=1` | Off with `disabled_by_env`. No Model reported support |
+
+Lever uses the first. It treats a typed `/fast` as the same switch and
+opts in before it passes the command on. The person's settings file stays
+as it was.
+
+`get_settings` lists `fastMode` as asked for, never whether it is in force.
+Each turn's first and last messages do, in `fast_mode_state`. When Lever
+asked for fast mode and a turn says it is off, the switch goes off with a
+note that gives Claude Code's reason. The message itself still goes, at
+standard speed.
+
+## What Ultracode does
+
+- `ultracodeAvailable` was true for the Models with an `xhigh` effort and
+  false for the others. It was false for all of them with
+  `CLAUDE_CODE_DISABLE_WORKFLOWS=1`.
+- With workflows off, `{"ultracode":true}` succeeded and changed nothing.
+  Lever reads `get_settings` after the request, so the turn fails unsent
+  with a reason.
+- Changing the effort turned Ultracode off unless the same request named it.
+  This differs from the first notes on the issue. Lever names both.
+- Changing Model left it on. Lever turns it off.
+
+## Faults the real programs showed
+
+The scripted client agreed with Lever about three things that Claude Code
+does differently. It now behaves as Claude Code does.
+
+- A `get_settings` sent straight after `set_model` was answered first, for
+  the Model before. Every Model looked as if it had no Ultracode. The probe
+  now waits for each answer.
+- A resumed session listed its own Model by its full ID in place of its
+  short name. After a restart Lever then lost both the switches and the
+  effort of a thread on any Model but the default. It now matches the two
+  names.
+- A typed `/effort ultracode on` changed the session without a word. Lever
+  reads the settings again after a slash command.
+
+## Checks on the real programs
+
+The [Claude Code checks](../../lever/tests/suite/switches/real_client.rs)
+and [Codex checks](../../lever/tests/suite/codex/real_client.rs) read what
+each request asked of the Model.
+
+| Step | Claude Code asked for | Codex asked for |
+| --- | --- | --- |
+| New thread | `effort: high`, no `speed` | No service tier |
+| Each switch on | `speed: fast` with the `fast-mode-2026-02-01` beta, and a message that Ultracode is on | `service_tier: priority` |
+| Effort to Low | `effort: low`, both switches still on | Not tried |
+| Lever restarted, session resumed | The same | `service_tier: priority` |
+| `/fast off`, then `/fast` | Standard speed, then `speed: fast` | No service tier, then `priority` |
+| `/effort ultracode off`, then `on` | A message that it is off, then on | Not offered |
+| Another Model, then back | Standard speed and no Ultracode on both | No service tier on both |
+
+With Ultracode on, the scripted Model started a workflow with one subagent.
+The thread showed it at work under the workflow's name. Stop ended it, and
+the record kept it as stopped. The scripted Model chose the workflow, so
+this shows what Lever does with one, not how often a hosted Model starts it.
+
+Lever Settings, the drawer and the terminal ran against the scripted
+clients. No desktop session was used.
+
+## Not shown here
+
+No signed-in turn was run. An isolated home has no sign-in, and giving it
+one means either a new sign-in or a copy of the person's. So these remain:
+
+- Whether the hosted service serves a fast request on a given account. It
+  can refuse without usage credits, or when an organization turns fast mode
+  off. The answer's `usage.speed` says which speed was served.
+- Whether a hosted Model with Ultracode on starts subagents by itself, and
+  what they cost.
+- Codex Fast on a signed-in account.

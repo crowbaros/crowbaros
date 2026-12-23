@@ -1356,6 +1356,7 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
     let reply_default_mode = find_reply("default-mode");
     let reply_efforts = find_reply("efforts");
     let reply_effort_set = find_reply("effort-set");
+    let reply_switches_set = find_reply("switches-set");
     let reply_commands = find_reply("commands");
     let reply_steered = find_reply("steered");
     let ev_steered = find_event("steered");
@@ -1366,7 +1367,7 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
 
     let server_ops = doc_ops.clone();
     let server = std::thread::spawn(move || {
-        for turn_case in 0..38 {
+        for turn_case in 0..40 {
             let (mut stream, _) = listener.accept().expect("accept client");
             let ver = read_framed(&mut stream);
             assert_eq!(ver, json!({ "version": 1 }));
@@ -1468,6 +1469,13 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
                 (16, "archive") => write_framed(&mut stream, &reply_archived),
                 (17, "delete") => write_framed(&mut stream, &reply_deleted),
                 (18, "efforts") => write_framed(&mut stream, &reply_efforts),
+                (38, "set-switch") => write_framed(&mut stream, &reply_switches_set),
+                (39, "models") => {
+                    let mut offer = reply_models.clone();
+                    offer["models"][0]["switches"] =
+                        json!([{"id":"fast","name":"Fast","description":"Uses more credits."}]);
+                    write_framed(&mut stream, &offer);
+                }
                 (19, "set-effort") => write_framed(&mut stream, &reply_effort_set),
                 (20, "commands") => write_framed(&mut stream, &reply_commands),
                 (21, "send") => {
@@ -1882,6 +1890,18 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
         "{desktop:?}"
     );
     assert!(!desktop.out.contains("Calculator"), "{desktop:?}");
+    let switched = lab.run(&["--resume", "t-01a2b3c4d5e6", "--switch", "fast=on"], "");
+    assert_eq!(
+        (switched.status, switched.err.as_str()),
+        (0, "t-01a2b3c4d5e6 has fast on from its next turn.\n"),
+        "{switched:?}"
+    );
+    let offered = lab.run(&["switches", "stub/stub-1"], "");
+    assert_eq!(
+        (offered.status, offered.out.as_str()),
+        (0, "fast  Fast  Uses more credits.\n"),
+        "{offered:?}"
+    );
     server.join().unwrap();
     assert_eq!(*sent_ops.lock().unwrap(), doc_ops);
 }

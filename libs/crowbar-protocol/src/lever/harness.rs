@@ -716,7 +716,7 @@ pub struct HarnessInstanceStatus {
 /// may hold.
 pub const STARTING_MODES: [&str; 2] = ["ask-first", "full-access"];
 
-/// Configured starting harness instance, Model, effort, and mode for new threads.
+/// Configured starting harness instance, Model, effort, mode, and switches for new threads.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewThreadStart {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -727,11 +727,17 @@ pub struct NewThreadStart {
     pub effort: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Switches::is_empty")]
+    pub switches: Switches,
 }
 
 impl NewThreadStart {
     pub fn is_empty(&self) -> bool {
-        self.instance.is_none() && self.model.is_none() && self.effort.is_none() && self.mode.is_none()
+        self.instance.is_none()
+            && self.model.is_none()
+            && self.effort.is_none()
+            && self.mode.is_none()
+            && self.switches.is_empty()
     }
 }
 
@@ -964,6 +970,9 @@ pub struct ModelInfo {
     pub starred: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub added: bool,
+    /// The switches the harness reports for this Model.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub switches: Vec<SwitchInfo>,
 }
 
 impl ModelInfo {
@@ -1115,6 +1124,32 @@ pub struct ReviewTarget {
     pub name: String,
     pub status: ReviewStatus,
     pub models: Vec<ReviewModel>,
+}
+
+/// Switches by ID, each on or off. One that is absent has not been chosen.
+pub type Switches = BTreeMap<String, bool>;
+
+/// A setting a harness offers for a Model that is on or off, apart from its
+/// effort.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SwitchInfo {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    /// One sentence on what it does and what it costs.
+    #[serde(default)]
+    pub description: String,
+}
+
+impl SwitchInfo {
+    /// The name shown to the person, or the ID when it is blank.
+    pub fn label(&self) -> &str {
+        if self.name.trim().is_empty() {
+            &self.id
+        } else {
+            &self.name
+        }
+    }
 }
 
 /// One effort level of a Model.

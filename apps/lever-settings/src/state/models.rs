@@ -39,6 +39,24 @@ pub(crate) struct EmptyModelsHint {
     pub(crate) open_setup: bool,
 }
 
+pub(super) fn offered_switches<'a>(offer: Option<&'a Offer>, model: Option<&str>) -> &'a [SwitchInfo] {
+    offer
+        .filter(|offer| offer.supported)
+        .and_then(|offer| offer.models.iter().find(|m| Some(m.id.as_str()) == model))
+        .map_or(&[], |model| model.switches.as_slice())
+}
+
+pub(super) fn with_saved_switches(offered: &[SwitchInfo], saved: &Switches) -> Vec<SwitchInfo> {
+    let unlisted = saved
+        .keys()
+        .filter(|id| !offered.iter().any(|offer| offer.id == **id))
+        .map(|id| SwitchInfo {
+            id: id.clone(),
+            ..SwitchInfo::default()
+        });
+    offered.iter().cloned().chain(unlisted).collect()
+}
+
 impl LeverSettingsState {
     pub(crate) fn chooses_own_model(&self, id: &str) -> bool {
         self.model_offer(id).is_some_and(|offer| !offer.supported)
@@ -80,6 +98,18 @@ impl LeverSettingsState {
 
     pub(crate) fn model_offer(&self, id: &str) -> Option<&Offer> {
         self.offers.get(id)?.models.as_ref()
+    }
+
+    pub(crate) fn new_thread_switches(&self) -> Vec<(SwitchInfo, bool)> {
+        let start = &self.snapshot().new_thread;
+        let offer = start.instance.as_deref().and_then(|id| self.model_offer(id));
+        with_saved_switches(offered_switches(offer, start.model.as_deref()), &start.switches)
+            .into_iter()
+            .map(|offered| {
+                let on = start.switches.get(&offered.id) == Some(&true);
+                (offered, on)
+            })
+            .collect()
     }
 
     pub(crate) fn apply_offer(&mut self, mut offer: Offer) {

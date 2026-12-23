@@ -280,7 +280,7 @@ for line in sys.stdin:
     elif method == "thread/settings/update":
         assert params["threadId"] == sid
         assert "sandboxPolicy" not in params and "approvalPolicy" not in params
-        assert params.get("serviceTier") == "priority" or params["collaborationMode"]["mode"] == "plan"
+        assert params.get("serviceTier", "") in (None, "priority") or params["collaborationMode"]["mode"] == "plan"
     elif method == "thread/compact/start":
         assert params["threadId"] == sid
         turn += 1
@@ -678,6 +678,8 @@ for line in sys.stdin:
                     "last": {"totalTokens": used}, "modelContextWindow": 1000
                 })
             emit("account/rateLimits/updated", rateLimits={"primary":{"usedPercent": 35, "resetsAt": 3600}})
+        elif text == "Which speed?":
+            done(str(params.get("serviceTier", "as configured")))
         elif text == "Use $check":
             assert params["input"][-1] == {"type": "skill", "name": "check", "path": "/fixture/SKILL.md"}
             assert params["serviceTier"] == "priority" and params["collaborationMode"]["mode"] == "plan"

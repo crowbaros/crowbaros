@@ -11,7 +11,8 @@ usage: crowbar-agent                          talk with the Agent, a line at a t
        crowbar-agent --list                   list the threads
        crowbar-agent projects                 list project names, IDs and folders
        crowbar-agent launch PROJECT|--no-project [--harness ID] [--model M]
-                     [--effort E] [--mode MODE] [--title TITLE] [--key KEY] [MESSAGE]
+                     [--effort E] [--switch NAME=on|off]... [--mode MODE]
+                     [--title TITLE] [--key KEY] [MESSAGE]
                                               start independent work by name or ID and print its link
        crowbar-agent --archive ID             hide a thread, keeping its record
        crowbar-agent --delete ID              delete a stopped thread and its session
@@ -25,6 +26,8 @@ usage: crowbar-agent                          talk with the Agent, a line at a t
                                               set a thread's Model, or move it to harness H
        crowbar-agent --model M \"<request>\"    start a thread with Model M
        crowbar-agent --resume ID --effort E   set a thread's effort
+       crowbar-agent --resume ID --switch NAME=on|off
+                                              turn a switch of a thread's Model on or off
        crowbar-agent --resume ID --mode MODE  set a thread's mode
        crowbar-agent --mode MODE \"<request>\"  start a thread in a mode
        crowbar-agent --resume ID --answer R A answer a thread's request R with A
@@ -69,13 +72,16 @@ usage: crowbar-agent                          talk with the Agent, a line at a t
                                               give a fresh child its own desktop workspace
        TOOLS is files-only, commands or commands-with-scratch
        crowbar-agent efforts [--harness ID] M list the effort levels of Model M
+       crowbar-agent switches [--harness ID] M
+                                              list the switches of Model M and what they cost
        crowbar-agent commands [--harness ID | --resume ID]  list commands and skills
        crowbar-agent waits                    list what the threads wait on
        crowbar-agent end-wait W               end wait W
        crowbar-agent free-models [--harness ID] [on|off]
                                               show or switch OpenCode's free hosted Models
        crowbar-agent default-mode [MODE]      show or set the mode new threads start in
-       crowbar-agent default-start [--harness ID] [--model M] [--effort E] [--mode MODE] [--clear]
+       crowbar-agent default-start [--harness ID] [--model M] [--effort E]
+                     [--switch NAME=on|off]... [--mode MODE] [--clear]
                                               show or set how new threads start
        crowbar-agent login [--harness ID]     sign in to a harness instance
        crowbar-agent capability-status [--json]    show specialized capability status
@@ -193,6 +199,15 @@ pub(crate) enum Command {
     Reviewers {
         thread: String,
         instance: Option<String>,
+    },
+    SetSwitch {
+        thread: String,
+        switch: String,
+        on: bool,
+    },
+    Switches {
+        instance: Option<String>,
+        model: String,
     },
     Efforts {
         instance: Option<String>,
@@ -398,6 +413,12 @@ fn parse_default_start(args: &[String]) -> Result<Command, String> {
                 let v = iter.next().ok_or("--effort needs an effort level")?;
                 start.effort = Some(v.clone());
             }
+            "--switch" => {
+                let (switch, on) = parse_switch(iter.next())?;
+                if start.switches.insert(switch.clone(), on).is_some() {
+                    return Err(format!("the switch {switch} is given twice"));
+                }
+            }
             "--mode" => {
                 let v = iter.next().ok_or("--mode needs an ID from `crowbar-agent modes`")?;
                 start.mode = Some(v.clone());
@@ -405,7 +426,7 @@ fn parse_default_start(args: &[String]) -> Result<Command, String> {
             other => return Err(format!("unknown option `{other}` for default-start")),
         }
     }
-    if clear && (start.instance.is_some() || start.model.is_some() || start.effort.is_some() || start.mode.is_some()) {
+    if clear && !start.is_empty() {
         return Err("--clear cannot be combined with other default-start options".to_string());
     }
     Ok(Command::DefaultStart {
@@ -413,8 +434,20 @@ fn parse_default_start(args: &[String]) -> Result<Command, String> {
     })
 }
 
+fn parse_switch(value: Option<&String>) -> Result<(String, bool), String> {
+    value
+        .and_then(|value| value.split_once('='))
+        .filter(|(name, _)| !name.trim().is_empty() && !name.contains(char::is_control))
+        .and_then(|(name, state)| match state {
+            "on" => Some((name.to_string(), true)),
+            "off" => Some((name.to_string(), false)),
+            _ => None,
+        })
+        .ok_or_else(|| "--switch needs NAME=on or NAME=off, as `crowbar-agent switches` shows them".to_string())
+}
+
 fn parse_launch(args: &[String]) -> Result<Command, String> {
-    let usage = "Use launch PROJECT|--no-project [--harness ID] [--model M] [--effort E] [--mode MODE] [--title TITLE] [--key KEY] [MESSAGE].";
+    let usage = "Use launch PROJECT|--no-project [--harness ID] [--model M] [--effort E] [--switch NAME=on|off]... [--mode MODE] [--title TITLE] [--key KEY] [MESSAGE].";
     let Some((destination, mut rest)) = args.split_first() else {
         return Err(usage.into());
     };
@@ -428,6 +461,14 @@ fn parse_launch(args: &[String]) -> Result<Command, String> {
     while let [flag, value, tail @ ..] = rest {
         if flag == "--" {
             break;
+        }
+        if flag == "--switch" {
+            let (switch, on) = parse_switch(Some(value))?;
+            if launch.switches.insert(switch, on).is_some() {
+                return Err(usage.into());
+            }
+            rest = tail;
+            continue;
         }
         let choice = match flag.as_str() {
             "--harness" => &mut launch.instance,
@@ -797,22 +838,20 @@ pub(crate) fn command(args: &[String]) -> Result<Command, String> {
                 _ => Err("Use commands with --harness ID or --resume ID.".to_string()),
             };
         }
-        if first == "efforts" {
-            return match args.len() {
-                2 if !args[1].starts_with('-') => Ok(Command::Efforts {
-                    instance: None,
-                    model: args[1].clone(),
-                }),
-                4 if args[1] == "--harness" && !args[2].trim().is_empty() => Ok(Command::Efforts {
-                    instance: Some(args[2].clone()),
-                    model: args[3].clone(),
-                }),
-                4 if args[2] == "--harness" && !args[3].trim().is_empty() => Ok(Command::Efforts {
-                    instance: Some(args[3].clone()),
-                    model: args[1].clone(),
-                }),
-                _ => Err("efforts takes `[--harness ID]` and a Model ID".to_string()),
+        if first == "efforts" || first == "switches" {
+            let (instance, model) = match args {
+                [_, model] if !model.starts_with('-') => (None, model),
+                [_, flag, id, model] | [_, model, flag, id] if flag == "--harness" && !id.trim().is_empty() => {
+                    (Some(id.clone()), model)
+                }
+                _ => return Err(format!("{first} takes `[--harness ID]` and a Model ID")),
             };
+            let model = model.clone();
+            return Ok(if first == "efforts" {
+                Command::Efforts { instance, model }
+            } else {
+                Command::Switches { instance, model }
+            });
         }
         if first == "login" {
             return match args.len() {
@@ -866,6 +905,7 @@ pub(crate) fn command(args: &[String]) -> Result<Command, String> {
         (None, None, None, None, false, Vec::new());
     let (mut mode, mut answer): (Option<String>, Option<(String, String)>) = (None, None);
     let mut effort: Option<String> = None;
+    let mut switch: Option<(String, bool)> = None;
     let mut delegate: Option<String> = None;
     let mut unqueue: Option<String> = None;
     let mut project: Option<String> = None;
@@ -923,6 +963,7 @@ pub(crate) fn command(args: &[String]) -> Result<Command, String> {
                 }
                 effort = Some(value.clone());
             }
+            "--switch" if switch.is_none() => switch = Some(parse_switch(rest.next())?),
             "--delegate" if delegate.is_none() => {
                 let value = rest
                     .next()
@@ -978,6 +1019,9 @@ pub(crate) fn command(args: &[String]) -> Result<Command, String> {
                 if effort.is_some() {
                     return Err("--effort takes nothing but --resume".to_string());
                 }
+                if switch.is_some() {
+                    return Err("--switch takes nothing but --resume".to_string());
+                }
                 if list
                     || stop.is_some()
                     || answer.is_some()
@@ -1004,8 +1048,8 @@ pub(crate) fn command(args: &[String]) -> Result<Command, String> {
                     message: words.join(" "),
                 });
             }
-            "--list" | "--resume" | "--harness" | "--model" | "--mode" | "--effort" | "--delegate" | "--answer"
-            | "--unqueue" | "--project" | "--place" | "--path" | "--stop" => {
+            "--list" | "--resume" | "--harness" | "--model" | "--mode" | "--effort" | "--switch" | "--delegate"
+            | "--answer" | "--unqueue" | "--project" | "--place" | "--path" | "--stop" => {
                 return Err(format!("{arg} is given twice"));
             }
             option if option.starts_with('-') => return Err(format!("no option {option}")),
@@ -1019,6 +1063,7 @@ pub(crate) fn command(args: &[String]) -> Result<Command, String> {
         || model.is_some()
         || mode.is_some()
         || effort.is_some()
+        || switch.is_some()
         || delegate.is_some()
         || answer.is_some()
         || unqueue.is_some()
@@ -1032,6 +1077,7 @@ pub(crate) fn command(args: &[String]) -> Result<Command, String> {
                 && model.is_none()
                 && mode.is_none()
                 && effort.is_none()
+                && switch.is_none()
                 && delegate.is_none()
                 && answer.is_none()
                 && unqueue.is_none()
@@ -1071,6 +1117,7 @@ pub(crate) fn command(args: &[String]) -> Result<Command, String> {
                 || model.is_some()
                 || mode.is_some()
                 || effort.is_some()
+                || switch.is_some()
                 || delegate.is_some()
                 || answer.is_some()
                 || unqueue.is_some()
@@ -1084,6 +1131,28 @@ pub(crate) fn command(args: &[String]) -> Result<Command, String> {
                 place,
                 path,
             });
+        }
+        if let Some((name, on)) = switch {
+            let Some(thread) = resumed else {
+                return Err("--switch needs --resume ID, the thread to set".to_string());
+            };
+            return if instance.is_none()
+                && model.is_none()
+                && mode.is_none()
+                && effort.is_none()
+                && delegate.is_none()
+                && answer.is_none()
+                && unqueue.is_none()
+                && words.is_empty()
+            {
+                Ok(Command::SetSwitch {
+                    thread,
+                    switch: name,
+                    on,
+                })
+            } else {
+                Err("--switch takes nothing but --resume".to_string())
+            };
         }
         if let Some(level) = effort {
             let Some(thread) = resumed else {
@@ -1615,6 +1684,14 @@ mod tests {
             })
         );
         assert_eq!(
+            read(&["switches", "stub/stub-1", "--harness", "work"]),
+            Ok(Command::Switches {
+                instance: Some("work".into()),
+                model: "stub/stub-1".into()
+            })
+        );
+        assert!(read(&["switches"]).is_err());
+        assert_eq!(
             read(&["efforts", "stub/stub-1"]),
             Ok(Command::Efforts {
                 instance: None,
@@ -1703,6 +1780,7 @@ mod tests {
                     instance: Some("work".into()),
                     model: Some("m/1".into()),
                     effort: None,
+                    switches: Default::default(),
                     mode: None,
                 })
             })
@@ -1719,6 +1797,27 @@ mod tests {
             })
         );
         assert!(read(&["--effort", "high"]).is_err());
+        for (value, on) in [("fast=on", true), ("fast=off", false)] {
+            assert_eq!(
+                read(&["--resume", "t-k3f9q2xz", "--switch", value]),
+                Ok(Command::SetSwitch {
+                    thread: "t-k3f9q2xz".into(),
+                    switch: "fast".into(),
+                    on
+                })
+            );
+        }
+        for args in [
+            &["--switch", "fast=on"][..],
+            &["--resume", "t-k3f9q2xz", "--switch", "fast"],
+            &["--resume", "t-k3f9q2xz", "--switch", "=on"],
+            &["--resume", "t-k3f9q2xz", "--switch", "fast=yes"],
+            &["--resume", "t-k3f9q2xz", "--switch", "fast=on", "and a request"],
+            &["--resume", "t-k3f9q2xz", "--switch", "fast=on", "--", "and a request"],
+            &["--resume", "t-k3f9q2xz", "--switch", "fast=on", "--effort", "high"],
+        ] {
+            assert!(read(args).is_err(), "{args:?}");
+        }
         assert!(read(&["--resume", "t-k3f9q2xz", "--effort", "high", "and a request"]).is_err());
         assert!(read(&["efforts"]).is_err());
         assert_eq!(

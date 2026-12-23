@@ -1227,6 +1227,58 @@ pub(crate) fn efforts(lever: &mut Connection, instance: Option<&str>, model: &st
     Ok(Ended::Done)
 }
 
+pub(crate) fn switches(lever: &mut Connection, instance: Option<&str>, model: &str) -> Result<Ended> {
+    let reply = lever.request(&ClientRequest::Models {
+        instance: instance.map(str::to_string),
+        cwd: Some(crate::connection::current_cwd()?),
+        refresh: false,
+        include_hidden: true,
+    })?;
+    if refused(&reply).is_some() {
+        return Ok(Ended::Failed);
+    }
+    let Reply::Models { offer, .. } = reply else {
+        return Ok(Ended::Failed);
+    };
+    let Some(found) = offer.models.iter().find(|offered| offered.id == model) else {
+        eprintln!("crowbar-agent: The harness does not offer the Model {}.", plain(model));
+        return Ok(Ended::Failed);
+    };
+    if found.switches.is_empty() {
+        eprintln!("{} has no switches.", plain(model));
+    }
+    for switch in &found.switches {
+        println!(
+            "{}  {}  {}",
+            plain(&switch.id),
+            plain(switch.label()),
+            plain(&switch.description)
+        );
+    }
+    Ok(Ended::Done)
+}
+
+pub(crate) fn set_switch(lever: &mut Connection, thread: &str, switch: &str, on: bool) -> Result<Ended> {
+    let reply = lever.request(&ClientRequest::SetSwitch {
+        thread: thread.to_string(),
+        switch: switch.to_string(),
+        on,
+    })?;
+    if refused(&reply).is_some() {
+        return Ok(Ended::Failed);
+    }
+    let Reply::SwitchesSet { switches, .. } = reply else {
+        return Ok(Ended::Failed);
+    };
+    let state = if switches.get(switch) == Some(&true) {
+        "on"
+    } else {
+        "off"
+    };
+    eprintln!("{thread} has {} {state} from its next turn.", plain(switch));
+    Ok(Ended::Done)
+}
+
 /// `crowbar-agent --resume ID --effort E`: set a thread's effort.
 pub(crate) fn set_effort(lever: &mut Connection, thread: &str, effort: &str) -> Result<Ended> {
     let reply = lever.request(&ClientRequest::SetEffort {
@@ -1743,6 +1795,9 @@ pub(crate) fn default_start(lever: &mut Connection, update: Option<NewThreadStar
     }
     if let Some(ref effort) = nt.effort {
         parts.push(format!("effort={}", plain(effort)));
+    }
+    for (switch, on) in &nt.switches {
+        parts.push(format!("{}={}", plain(switch), if *on { "on" } else { "off" }));
     }
     if let Some(ref mode) = nt.mode {
         parts.push(format!("mode={}", mode_name(mode)));

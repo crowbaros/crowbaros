@@ -13,7 +13,7 @@ use super::directory::DirectoryIdentity;
 use super::harness::{
     CommandInfo, DelegationSettings, DelegationWhen, EffortInfo, HarnessInstanceConfig, HarnessInstanceStatus,
     InstancesSnapshot, LastPick, NewThreadStart, Offer, ProjectDelegation, ReviewCapacity, ReviewTarget, ReviewTools,
-    SecretValue, StatusInfo, TitleModel,
+    SecretValue, StatusInfo, Switches, TitleModel,
 };
 use super::serde_helpers::{
     default_answer_role, default_error_code, default_error_message, default_failed_message, default_true,
@@ -278,6 +278,10 @@ pub enum ClientRequest {
         model: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         effort: Option<String>,
+        /// Switches to turn on or off. Those left out keep the thread's
+        /// choice, or a new thread's default.
+        #[serde(default, skip_serializing_if = "Switches::is_empty")]
+        switches: Switches,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         shares: Vec<SendShare>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -475,6 +479,12 @@ pub enum ClientRequest {
     SetEffort {
         thread: String,
         effort: Option<String>,
+    },
+    /// Turns one switch of a thread's Model on or off from its next turn.
+    SetSwitch {
+        thread: String,
+        switch: String,
+        on: bool,
     },
     Commands {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -844,6 +854,11 @@ pub enum Reply {
         #[serde(default)]
         effort: Option<String>,
     },
+    SwitchesSet {
+        thread: String,
+        #[serde(default)]
+        switches: Switches,
+    },
     ModeSet {
         thread: String,
         mode: String,
@@ -1058,6 +1073,9 @@ pub enum Event {
             deserialize_with = "deserialize_double_option"
         )]
         effort: Option<Option<String>>,
+        /// Every switch of the thread, when one changed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        switches: Option<Switches>,
         #[serde(
             default,
             skip_serializing_if = "Option::is_none",

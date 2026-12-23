@@ -355,7 +355,8 @@ impl ProjectCheck {
                     ClientRequest::Resume { thread }
                     | ClientRequest::SetMode { thread, .. }
                     | ClientRequest::SetModel { thread, .. }
-                    | ClientRequest::SetEffort { thread, .. } => Some(thread),
+                    | ClientRequest::SetEffort { thread, .. }
+                    | ClientRequest::SetSwitch { thread, .. } => Some(thread),
                     ClientRequest::Send { thread, .. } => thread.as_deref(),
                     _ => None,
                 },

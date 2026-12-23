@@ -25,6 +25,10 @@ pub(super) fn only_resets(current: &ProjectStart, next: &ProjectStart) -> bool {
     ]
     .iter()
     .all(|(to, from)| to.is_none() || to == from)
+        && next
+            .switches
+            .iter()
+            .all(|(id, on)| current.switches.get(id) == Some(on))
 }
 
 impl Service {
@@ -68,6 +72,7 @@ impl Service {
             model: start.model.clone(),
             effort: start.effort.clone(),
             mode: start.mode.clone(),
+            switches: start.switches.clone(),
         })
         .map_err(|msg| error_outcome(ErrorCode::InvalidRequest, &msg))?;
         self.first_choices(&instance.id, &cwd, start, super::catalog::StartRequest::Preference)?;

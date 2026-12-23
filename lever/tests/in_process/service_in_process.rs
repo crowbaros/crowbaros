@@ -656,6 +656,7 @@ fn in_process_models_efforts_modes_and_commands_catalog_flow() {
 
     let catalog = ModelCatalog {
         efforts: Default::default(),
+        switches: Default::default(),
         supported: true,
         models: vec![
             ModelOption {
@@ -1388,6 +1389,7 @@ fn in_process_mode_and_model_set_failures_preserve_prior_session_state() {
         afresh: false,
         catalog: Some(ModelCatalog {
             efforts: Default::default(),
+            switches: Default::default(),
             supported: true,
             models: vec![
                 ModelOption {
@@ -1571,6 +1573,7 @@ fn in_process_first_send_fails_cleanly_when_harness_cannot_honor_thread_mode() {
         afresh: false,
         catalog: Some(ModelCatalog {
             efforts: Default::default(),
+            switches: Default::default(),
             supported: true,
             models: vec![ModelOption {
                 id: "acme/a".into(),
@@ -13447,6 +13450,7 @@ fn stuck_queued_message_does_not_spin_poll_timeout_at_zero() {
             cwd: common::home_dir(),
             result: Ok(ModelCatalog {
                 efforts: Default::default(),
+                switches: Default::default(),
                 supported: true,
                 models: Vec::new(),
                 default_model: None,
@@ -13479,6 +13483,7 @@ fn an_idle_lever_with_no_harness_wakes_for_nothing() {
 fn one_model_catalog(id: &str) -> ModelCatalog {
     ModelCatalog {
         efforts: Default::default(),
+        switches: Default::default(),
         supported: true,
         models: vec![ModelOption {
             id: id.into(),
@@ -13520,6 +13525,36 @@ fn a_thread_on_the_person_socket_cannot_browse_or_manage_the_project_list() {
     assert!(!path.exists());
     let list = svc.handle_request(2, true, false, &json!({"op":"projects"}), &mut log);
     assert_eq!(list.reply.unwrap()["projects"], json!([]));
+    assert_eq!(handle.spawns(), 0);
+}
+
+#[test]
+fn a_thread_cannot_turn_on_a_switch_for_itself_another_thread_or_new_ones() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+    let sender = crowbar_lever::channel::PeerProcess {
+        pid: std::process::id(),
+        start_time: Some(1),
+    };
+    for request in [
+        json!({"op":"set-switch","thread":"t-book","switch":"fast","on":true}),
+        json!({"op":"send","thread":"t-book","text":"Go","switches":{"fast":true}}),
+        json!({"op":"send","text":"Go","switches":{"fast":true}}),
+        json!({"op":"set-new-thread","new_thread":{"switches":{"fast":true}}}),
+        json!({"op":"launch-thread","plain_talk":true,"switches":{"fast":true}}),
+    ] {
+        for person_socket in [true, false] {
+            let denied = svc.handle_request_from(1, person_socket, false, Some(sender), &request, &mut log);
+            let reply = denied.reply.unwrap();
+            let refusals: &[&str] = match request["op"].as_str() {
+                Some("set-new-thread") => &["invalid-mode", "unsupported"],
+                Some("launch-thread") => &["unauthorized", "unsupported"],
+                _ => &["unauthorized"],
+            };
+            assert!(refusals.contains(&reply["code"].as_str().unwrap()), "{request} {reply}");
+            assert!(denied.broadcasts.is_empty());
+        }
+    }
     assert_eq!(handle.spawns(), 0);
 }
 
@@ -13876,6 +13911,7 @@ fn review_targets_read_the_parent_project_without_starting_work_or_changing_the_
             cwd: project.into(),
             result: Ok(ModelCatalog {
                 efforts: Default::default(),
+                switches: Default::default(),
                 supported,
                 models: vec![],
                 default_model: None,
@@ -13979,6 +14015,7 @@ fn a_directory_with_its_own_models_is_not_refused_for_the_homes_empty_ones() {
         cwd: common::home_dir(),
         result: Ok(ModelCatalog {
             efforts: Default::default(),
+            switches: Default::default(),
             supported: true,
             models: Vec::new(),
             default_model: None,
@@ -14643,6 +14680,7 @@ fn an_empty_directorys_models_are_read_again_and_the_homes_are_kept() {
             cwd: project.clone(),
             result: Ok(ModelCatalog {
                 efforts: Default::default(),
+                switches: Default::default(),
                 supported: true,
                 models: Vec::new(),
                 default_model: None,
@@ -14871,6 +14909,7 @@ fn an_empty_list_with_no_other_directorys_models_restarts_the_probe_harness() {
         cwd: common::home_dir(),
         result: Ok(ModelCatalog {
             efforts: Default::default(),
+            switches: Default::default(),
             supported: true,
             models: Vec::new(),
             default_model: None,

@@ -3,7 +3,7 @@
 use super::delegate::TurnDelegate;
 use super::desktop::{ShareAudit, ShareRequestWire};
 use super::directory::DirectoryIdentity;
-use super::harness::HarnessKind;
+use super::harness::{HarnessKind, Switches};
 use super::serde_helpers::{
     default_act_title, default_idle, default_other, default_pending, default_request_waiting, default_subagent_done,
     default_subagent_title, default_turn_done, deserialize_lenient_vec, is_false,
@@ -1485,6 +1485,10 @@ pub struct ResumedWire {
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
+    /// The switches the person chose for this thread, or its harness reported
+    /// on.
+    #[serde(default, skip_serializing_if = "Switches::is_empty")]
+    pub switches: Switches,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_move: Option<PendingMoveWire>,
     #[serde(

@@ -117,6 +117,7 @@ pub(super) fn resumed_from_wire(resumed: ResumedWire) -> ResumedThread {
         harness_name: resumed.harness_name,
         model: resumed.model,
         effort: resumed.effort,
+        switches: resumed.switches,
         mode: resumed.mode,
         working: resumed.working,
         pending_move: resumed.pending_move,
@@ -188,6 +189,7 @@ pub(super) fn agent_event_of_reply(reply: WireReply) -> Option<AgentEvent> {
             mode,
         }),
         WireReply::EffortSet { thread, effort } => Some(AgentEvent::EffortSet { thread, effort }),
+        WireReply::SwitchesSet { thread, switches } => Some(AgentEvent::SwitchesSet { thread, switches }),
         WireReply::ModeSet { thread, mode } => Some(AgentEvent::ModeSet { thread, mode }),
         WireReply::DefaultMode { mode } => Some(AgentEvent::DefaultMode(mode)),
         WireReply::Instances(snapshot) => Some(AgentEvent::Instances(snapshot)),
@@ -416,6 +418,7 @@ pub(super) fn agent_event_of_event(event: WireEvent) -> Option<AgentEvent> {
             mode,
             model,
             effort,
+            switches,
             pending_move,
             ..
         } => Some(AgentEvent::ThreadUpdated {
@@ -428,6 +431,7 @@ pub(super) fn agent_event_of_event(event: WireEvent) -> Option<AgentEvent> {
             mode,
             model,
             effort,
+            switches,
             pending_move,
         }),
         WireEvent::Message {

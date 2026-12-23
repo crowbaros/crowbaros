@@ -285,6 +285,7 @@ impl Service {
             next.new_thread.instance = None;
             next.new_thread.model = None;
             next.new_thread.effort = None;
+            next.new_thread.switches.clear();
         }
         if next.titles.instance.as_deref() == Some(id) {
             next.titles = Default::default();

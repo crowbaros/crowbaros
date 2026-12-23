@@ -330,6 +330,7 @@ fn parses_every_lever_surface_message() {
         Some(AgentEvent::ThreadUpdated {
             model: None,
             effort: None,
+            switches: Default::default(),
             cwd: None,
             thread: "t-1".into(),
             instance: None,
@@ -464,6 +465,7 @@ fn turn_streaming_acts_notes_and_mark_transitions_behind_drawer() {
         AgentEvent::ThreadUpdated {
             model: None,
             effort: None,
+            switches: Default::default(),
             cwd: None,
             thread: "t-abc".into(),
             instance: None,
@@ -665,6 +667,7 @@ fn rapid_send_guard_stopped_interrupted_failed_and_no_thread_recovery() {
             side: None,
             earlier_tasks: Vec::new(),
             effort: None,
+            switches: Default::default(),
             thread: "t-2".into(),
             title: "Fresh".into(),
             cwd: "/tmp".into(),
@@ -1704,6 +1707,7 @@ fn turn_finishing_during_disconnect_lights_done_on_reconnect() {
                 side: None,
                 earlier_tasks: Vec::new(),
                 effort: None,
+                switches: Default::default(),
                 thread: "t-bg".into(),
                 title: "bg".into(),
                 cwd: "/tmp".into(),
@@ -1915,6 +1919,7 @@ fn preserved_thread_reconnect_unwedges_working_turn_and_keeps_done_memory() {
                 side: None,
                 earlier_tasks: Vec::new(),
                 effort: None,
+                switches: Default::default(),
                 thread: "t-1".into(),
                 title: "slow".into(),
                 cwd: "/tmp".into(),
@@ -2201,6 +2206,7 @@ fn parses_requests_modes_and_activity() {
         Some(AgentEvent::ThreadUpdated {
             model: None,
             effort: None,
+            switches: Default::default(),
             cwd: None,
             thread: "t-1".into(),
             instance: None,
@@ -2228,6 +2234,7 @@ fn parses_requests_modes_and_activity() {
                 provider_name: None,
                 starred: false,
                 added: false,
+                switches: Default::default(),
             }],
             default_model: Some("stub/stub-1".into()),
             free_hosted_models: false,
@@ -2463,6 +2470,7 @@ fn a_request_comes_back_with_its_thread_after_a_restart() {
                 side: None,
                 earlier_tasks: Vec::new(),
                 effort: None,
+                switches: Default::default(),
                 thread: "t-1".into(),
                 title: "Waits".into(),
                 cwd: "/tmp".into(),
@@ -2707,6 +2715,7 @@ fn a_thread_keeps_its_mode_and_the_drawer_picks_one() {
         AgentEvent::ThreadUpdated {
             model: None,
             effort: None,
+            switches: Default::default(),
             cwd: None,
             thread: "t-1".into(),
             instance: None,
@@ -2724,6 +2733,7 @@ fn a_thread_keeps_its_mode_and_the_drawer_picks_one() {
         AgentEvent::ThreadUpdated {
             model: None,
             effort: None,
+            switches: Default::default(),
             cwd: None,
             thread: "t-1".into(),
             instance: None,
@@ -2761,6 +2771,7 @@ fn a_thread_keeps_its_mode_and_the_drawer_picks_one() {
             side: None,
             earlier_tasks: Vec::new(),
             effort: None,
+            switches: Default::default(),
             thread: "t-2".into(),
             title: String::new(),
             cwd: "/tmp".into(),
@@ -3318,6 +3329,7 @@ fn the_picker_starts_with_the_harness_since_two_may_have_models_of_one_provider(
         provider_name: Some("Anthropic".into()),
         starred: false,
         added: false,
+        switches: Default::default(),
     };
     let offer_of = |instance: &str, models: Vec<ModelInfo>| Offer {
         instance: Some(instance.into()),
@@ -3447,6 +3459,7 @@ fn offer() -> Offer {
         provider_name: Some(provider_name.into()),
         starred: false,
         added: false,
+        switches: Default::default(),
     };
     Offer {
         instance: None,
@@ -3494,6 +3507,7 @@ fn parses_models_with_their_providers_efforts_and_commands() {
                     provider_name: Some("Acme".into()),
                     starred: false,
                     added: false,
+                    switches: Default::default(),
                 },
                 ModelInfo {
                     id: "plain".into(),
@@ -3502,6 +3516,7 @@ fn parses_models_with_their_providers_efforts_and_commands() {
                     provider_name: None,
                     starred: false,
                     added: false,
+                    switches: Default::default(),
                 },
             ],
             default_model: Some("acme/small".into()),
@@ -3607,6 +3622,7 @@ fn parses_models_with_their_providers_efforts_and_commands() {
             mode: None,
             model: Some("acme/large".into()),
             effort: None,
+            switches: Default::default(),
         })
     );
     assert_eq!(
@@ -3624,6 +3640,7 @@ fn parses_models_with_their_providers_efforts_and_commands() {
             mode: None,
             model: None,
             effort: None,
+            switches: Default::default(),
         })
     );
     assert_eq!(
@@ -3668,7 +3685,8 @@ fn parses_models_with_their_providers_efforts_and_commands() {
             cwd: None,
             mode: None,
             model: None,
-            effort: Some(None)
+            effort: Some(None),
+            switches: Default::default(),
         })
     );
     assert_eq!(
@@ -3684,6 +3702,7 @@ fn parses_models_with_their_providers_efforts_and_commands() {
             mode: None,
             model: None,
             effort: Some(Some("high".into())),
+            switches: Default::default(),
         })
     );
     let Some(AgentEvent::Resumed(record)) = parse_agent_event(&serde_json::json!({
@@ -3756,6 +3775,7 @@ fn the_rail_has_each_provider_once_in_the_harness_s_order() {
         provider_name: None,
         starred: false,
         added: false,
+        switches: Default::default(),
     });
     let rail: Vec<(String, String)> = providers(&models).into_iter().map(|p| (p.id, p.name)).collect();
     assert_eq!(
@@ -3784,6 +3804,7 @@ fn a_thread_s_model_keeps_its_name_while_its_harness_s_offer_is_fetched_again() 
         provider_name: Some("Anthropic".into()),
         starred: false,
         added: false,
+        switches: Default::default(),
     }];
     state.apply(AgentEvent::Offer(claude), true);
     assert_eq!(state.model_label("opus"), "Opus 5.5");
@@ -3991,6 +4012,7 @@ fn a_thread_shows_its_model_and_effort_as_soon_as_lever_says_them() {
         mode: None,
         model: model.map(str::to_string),
         effort: effort.map(|e| e.map(str::to_string)),
+        switches: Default::default(),
     };
     assert!(state.apply(told(Some("acme/large"), None), true));
     assert_eq!(state.shown_model().as_deref(), Some("acme/large"));
@@ -4013,6 +4035,7 @@ fn a_thread_shows_its_model_and_effort_as_soon_as_lever_says_them() {
         mode: None,
         model: Some("other/tiny".into()),
         effort: None,
+        switches: Default::default(),
     };
     assert!(!state.apply(other, true));
 
@@ -4039,6 +4062,7 @@ fn a_thread_shows_its_model_and_effort_as_soon_as_lever_says_them() {
             mode: None,
             model: None,
             effort: None,
+            switches: Default::default(),
         },
         true,
     ));
@@ -4556,6 +4580,7 @@ fn the_surface_client_asks_lever_for_models_efforts_and_commands_and_sets_them()
         mode: Some("plan".into()),
         model: Some("acme/large".into()),
         effort: Some("high".into()),
+        switches: Default::default(),
         shares: Vec::new(),
         images: Vec::new(),
         documents: Vec::new(),
@@ -4620,6 +4645,7 @@ fn lever_status_supplies_new_thread_defaults_last_pick_and_active_harness_name()
             harness_name: Some("Custom ACP".into()),
             model: None,
             effort: None,
+            switches: Default::default(),
             mode: Some("ask-first".into()),
             working: false,
             session_instance: None,
@@ -4660,6 +4686,7 @@ fn instances_snapshot_preserves_local_pick_when_unchanged_and_clears_when_server
             instance: None,
             model: Some("acme/large".into()),
             effort: Some("high".into()),
+            switches: Default::default(),
             mode: Some("full-access".into()),
         },
         last_pick: Default::default(),
@@ -4707,6 +4734,7 @@ fn drawer_scopes_catalog_updates_to_active_instance_and_clears_stale_pick_on_swi
                 harness_name: Some("Inst A".into()),
                 model: Some("a/model-1".into()),
                 effort: None,
+                switches: Default::default(),
                 mode: Some("ask-first".into()),
                 working: false,
                 session_instance: None,
@@ -4731,6 +4759,7 @@ fn drawer_scopes_catalog_updates_to_active_instance_and_clears_stale_pick_on_swi
                 provider_name: Some("A".into()),
                 starred: false,
                 added: false,
+                switches: Default::default(),
             }],
             default_model: Some("a/model-1".into()),
             modes: Vec::new(),
@@ -4788,6 +4817,7 @@ fn drawer_scopes_catalog_updates_to_active_instance_and_clears_stale_pick_on_swi
             harness_name: Some("Inst B".into()),
             model: None,
             effort: None,
+            switches: Default::default(),
             mode: Some("ask-first".into()),
             working: false,
             session_instance: None,
@@ -5115,6 +5145,7 @@ fn queued_recovery_keeps_the_new_composer_selected() {
             harness_name: None,
             model: None,
             effort: None,
+            switches: Default::default(),
             mode: None,
             working: true,
             session_instance: None,
@@ -6513,6 +6544,7 @@ fn claude_question_plan_rendering_and_pending_mode_switch_reset() {
                 provider_name: None,
                 starred: false,
                 added: false,
+                switches: Default::default(),
             }],
             modes: vec![
                 ModeInfo {
@@ -6541,6 +6573,7 @@ fn claude_question_plan_rendering_and_pending_mode_switch_reset() {
                 provider_name: None,
                 starred: false,
                 added: false,
+                switches: Default::default(),
             }],
             modes: vec![
                 ModeInfo {
@@ -6965,6 +6998,7 @@ fn thread_updated_and_thread_moved_update_active_state_summary_rows_and_moves_id
             harness_name: Some("OpenCode".into()),
             model: Some("anthropic/claude-opus-5-5".into()),
             effort: None,
+            switches: Default::default(),
             mode: Some("full-access".into()),
             working: false,
             pending_move: None,
@@ -6999,6 +7033,7 @@ fn thread_updated_and_thread_moved_update_active_state_summary_rows_and_moves_id
             mode: Some("ask-first".into()),
             model: Some("claude-sonnet-4-6".into()),
             effort: Some(None),
+            switches: Default::default(),
             pending_move: Some(Some(pending)),
         },
         true,
@@ -7099,6 +7134,7 @@ fn pick_instance_model_does_not_optimistically_mutate_existing_thread_and_isolat
             harness_name: Some("OpenCode".into()),
             model: Some("shared/model".into()),
             effort: None,
+            switches: Default::default(),
             mode: Some("ask-first".into()),
             working: false,
             pending_move: None,
@@ -7117,6 +7153,7 @@ fn pick_instance_model_does_not_optimistically_mutate_existing_thread_and_isolat
         provider_name: Some("Shared".into()),
         starred: false,
         added: false,
+        switches: Default::default(),
     }];
     let mut claude_offer = offer();
     claude_offer.instance = Some("claude-code".into());
@@ -7127,6 +7164,7 @@ fn pick_instance_model_does_not_optimistically_mutate_existing_thread_and_isolat
         provider_name: Some("Shared".into()),
         starred: false,
         added: false,
+        switches: Default::default(),
     }];
     state.apply(AgentEvent::Offer(oc_offer), true);
     state.apply(AgentEvent::Offer(claude_offer), true);
@@ -7200,6 +7238,7 @@ fn instance_unusable_covers_all_seven_states_and_precedence() {
             mode: None,
             model: None,
             effort: None,
+            switches: Default::default(),
             pending_move: None,
         },
         true,
@@ -7437,6 +7476,7 @@ fn redirecting_a_pending_move_respects_an_explicit_mode_choice_but_cancelling_re
             harness_name: Some("OpenCode".into()),
             model: Some("acme/small".into()),
             effort: None,
+            switches: Default::default(),
             mode: Some("ask-first".into()),
             working: false,
             pending_move: Some(tightened_pending.clone()),
@@ -7474,6 +7514,7 @@ fn redirecting_a_pending_move_respects_an_explicit_mode_choice_but_cancelling_re
             mode: Some("plan".into()),
             model: None,
             effort: None,
+            switches: Default::default(),
             pending_move: Some(Some(explicit_pending.clone())),
         },
         true,
@@ -7494,6 +7535,7 @@ fn redirecting_a_pending_move_respects_an_explicit_mode_choice_but_cancelling_re
             mode: Some("ask-first".into()),
             model: None,
             effort: None,
+            switches: Default::default(),
             pending_move: Some(Some(explicit_pending)),
         },
         true,
@@ -7774,7 +7816,7 @@ fn the_drawer_does_not_show_full_access_for_an_antigravity_draft() {
     for model in [Some("one"), None] {
         assert_eq!(state.picker_modes(), ["ask-first", "plan", "full-access"]);
         assert_eq!(state.pick_mode("full-access"), ModePick::Pending);
-        state.restore_new_thread_pick(Some("work"), false, model, None, None);
+        state.restore_new_thread_pick(Some("work"), false, model, None, None, Default::default());
         assert!(state.modes().is_empty());
         assert_eq!(state.picker_modes(), ["ask-first"]);
         assert_eq!(state.pending_mode(), None);
@@ -8274,7 +8316,7 @@ fn a_draft_without_a_saved_instance_drops_its_effort_when_picking_the_last_model
     let instance = state.active_instance().unwrap().to_owned();
     state.pick_model("b");
     state.select_thread(None);
-    state.restore_new_thread_pick(None, false, Some("a"), None, Some("high".into()));
+    state.restore_new_thread_pick(None, false, Some("a"), None, Some("high".into()), Default::default());
     assert_eq!(state.last_model(), Some("b"));
     assert_eq!(state.shown_effort().as_deref(), Some("high"));
     state.pick_instance_model(&instance, "b");

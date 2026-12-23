@@ -321,6 +321,12 @@ impl Codex {
             }
             Pending::Settings(_, change) => {
                 let text = self.protocol.extras.applied(change);
+                if matches!(change, SettingsChange::Fast(_)) {
+                    self.protocol.events.push(Event::SwitchesChanged {
+                        thread_id: self.protocol.thread.clone(),
+                        note: None,
+                    });
+                }
                 self.finish_control(text);
             }
             Pending::Open => {
@@ -1329,6 +1335,9 @@ impl Codex {
                 || !review.matches(p.model.as_deref(), params["effort"].as_str())
             {
                 return Err("The read-only session changed before sending.".into());
+            }
+            if p.forked {
+                params["serviceTier"] = Value::Null;
             }
         } else if !self.unsaved {
             p.events.push(Event::AccessChanged {

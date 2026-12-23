@@ -9,8 +9,11 @@ use sha2::{Digest, Sha256};
 use std::borrow::Cow;
 use std::sync::Arc;
 
+const READS: &str = "models,efforts,switches,modes";
+
 fn fingerprint(config: &HarnessInstanceConfig, version: Option<&str>) -> Result<[u8; 32], String> {
     let launch = (
+        READS,
         config.kind,
         &config.program,
         &config.args,
@@ -136,7 +139,7 @@ impl CatalogState {
                         if !slot.probed_defaults.contains(dir) {
                             older.carry_default(models);
                         }
-                        older.carry_efforts(models, config.models.added.iter().map(|m| &m.id));
+                        older.carry_model_choices(models, config.models.added.iter().map(|m| &m.id));
                         if models.modes.is_empty()
                             && let Some(previous) = older.models()
                         {

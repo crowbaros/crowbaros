@@ -246,3 +246,68 @@ fn real_codex_shares_a_message_with_the_parent_in_a_research_group() {
     assert_eq!(message["sender"]["thread"], child, "{tasks}");
     assert_eq!(message["to"], json!(parent), "{tasks}");
 }
+
+#[test]
+#[ignore = "needs CROWBAR_CODEX, the Codex release the install recipe names"]
+fn real_codex_keeps_fast_as_one_setting_through_a_restart_and_a_model_change() {
+    let dir = TempDir::new();
+    let (_model, instance) = real_codex(&dir.0, PLAIN_CALLS, &json!([]));
+    let speed = |peer: &mut UnixStream, thread: &str| {
+        let sent = call(peer, json!({"op":"send","thread":thread,"text":"Which speed?"}));
+        assert_eq!(sent["reply"], "sent", "{sent}");
+        let events = turn_events(peer, thread, sent["turn"].as_u64().unwrap());
+        assert_eq!(events.last().unwrap()["event"], "done", "{events:?}");
+        text_of(&events)
+    };
+    let typed = |peer: &mut UnixStream, thread: &str, text: &str| {
+        let sent = call(peer, json!({"op":"send","thread":thread,"text":text}));
+        let events = turn_events(peer, thread, sent["turn"].as_u64().unwrap());
+        assert_eq!(events.last().unwrap()["event"], "done", "{events:?}");
+    };
+    let set = |peer: &mut UnixStream, thread: &str, on: bool| {
+        call(peer, json!({"op":"set-switch","thread":thread,"switch":"fast","on":on}))
+    };
+    let (thread, slower) = {
+        let lever = start_with_instances(&dir.0, vec![instance.clone()]);
+        let mut peer = handshake(&lever.person);
+        ready(&mut peer, &dir.0);
+        let offer = call(&mut peer, json!({"op":"models","instance":"real","cwd":dir.0}));
+        let models = offer["models"].as_array().unwrap();
+        let offered = |id: &str| models.iter().find(|model| model["id"] == id).unwrap()["switches"].clone();
+        assert_eq!(offered(PLAIN_CALLS)[0]["id"], "fast", "{offer}");
+        let slower = models
+            .iter()
+            .find(|model| model.get("switches").is_none())
+            .map(|model| model["id"].clone());
+        let sent = call(
+            &mut peer,
+            json!({"op":"send","cwd":dir.0,"instance":"real","model":PLAIN_CALLS,"text":"Which speed?"}),
+        );
+        let thread = sent["thread"].as_str().unwrap().to_owned();
+        assert_eq!(text_of(&turn_events(&mut peer, &thread, 1)), "standard");
+        assert_eq!(set(&mut peer, &thread, true)["switches"]["fast"], true);
+        assert_eq!(speed(&mut peer, &thread), "priority");
+        typed(&mut peer, &thread, "/fast off");
+        assert_eq!(resume(&mut peer, &thread)["switches"]["fast"], false);
+        assert_eq!(speed(&mut peer, &thread), "standard");
+        typed(&mut peer, &thread, "/fast");
+        assert_eq!(resume(&mut peer, &thread)["switches"]["fast"], true);
+        (thread, slower)
+    };
+    let lever = start_with_instances(&dir.0, vec![instance]);
+    let mut peer = handshake(&lever.person);
+    ready(&mut peer, &dir.0);
+    assert_eq!(resume(&mut peer, &thread)["switches"]["fast"], true);
+    wait_within(PATIENCE, "the last Codex to let go of the session", || {
+        let sent = call(&mut peer, json!({"op":"send","thread":thread,"text":"Which speed?"}));
+        let events = turn_events(&mut peer, &thread, sent["turn"].as_u64().unwrap());
+        events.last().unwrap()["event"] == "done" && text_of(&events) == "priority"
+    });
+    if let Some(model) = slower {
+        for model in [model, json!(PLAIN_CALLS)] {
+            let reply = call(&mut peer, json!({"op":"set-model","thread":thread,"model":model}));
+            assert_eq!(reply["reply"], "model-set", "{reply}");
+            assert_eq!(speed(&mut peer, &thread), "standard");
+        }
+    }
+}

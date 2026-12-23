@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 use crowbar_protocol::lever::{
-    HarnessInstanceStatus, InstanceState, ProjectStart, STARTING_MODES, StartDefaults, StartSource,
+    HarnessInstanceStatus, InstanceState, ProjectStart, STARTING_MODES, StartDefaults, StartSource, SwitchInfo,
+    Switches,
 };
 
 use super::super::types::{
@@ -83,6 +84,11 @@ impl AgentState {
             model: self.new_thread_model(),
             effort: self.new_thread_effort(),
             mode: self.shown_mode(),
+            switches: self
+                .shown_switches()
+                .into_iter()
+                .map(|(offered, on)| (offered.id.clone(), on))
+                .collect(),
         }
     }
 
@@ -92,6 +98,7 @@ impl AgentState {
             model: self.pending_model.clone(),
             effort: self.pending_effort.clone(),
             mode: self.pending_mode.clone(),
+            switches: self.new_thread.switches.clone(),
         }
     }
 
@@ -136,7 +143,7 @@ impl AgentState {
         };
     }
 
-    pub(crate) fn project_sources(&self) -> Option<[(&'static str, &'static str); 4]> {
+    pub(crate) fn project_sources(&self) -> Option<Vec<(&str, &'static str)>> {
         let start = self.project_defaults()?;
         let source = |explicit: &Option<String>, inherited: Option<StartSource>| {
             if explicit.is_some() {
@@ -157,7 +164,7 @@ impl AgentState {
         } else {
             Some(StartSource::Settings)
         };
-        Some([
+        let mut sources = vec![
             ("Harness", source(&self.pending_instance, Some(harness))),
             (
                 "Model",
@@ -168,7 +175,19 @@ impl AgentState {
                 source(&self.pending_effort, self.project_effort().map(|(_, s)| s)),
             ),
             ("Mode", source(&self.pending_mode, mode)),
-        ])
+        ];
+        let defaults = self
+            .active_instance()
+            .map_or_default(|id| start.switches(id, self.shown_model().as_deref()));
+        sources.extend(self.shown_switches().into_iter().filter_map(|(offered, _)| {
+            let source = if self.new_thread.switches.contains_key(&offered.id) {
+                "This draft"
+            } else {
+                defaults.get(offered.id.as_str())?.1.label()
+            };
+            Some((offered.label(), source))
+        }));
+        Some(sources)
     }
 
     pub(super) fn project_mode(&self) -> Option<&str> {
@@ -469,6 +488,7 @@ impl AgentState {
         }
         if switched || self.pending_model.as_deref() != Some(model) {
             self.pending_effort = None;
+            self.new_thread.switches.clear();
         }
         self.last_model = Some(model.to_string());
         self.pending_model = Some(model.to_string());
@@ -492,6 +512,7 @@ impl AgentState {
             None => {
                 if self.pending_model.as_deref() != Some(model) {
                     self.pending_effort = None;
+                    self.new_thread.switches.clear();
                 }
                 self.pending_model = Some(model.to_string());
                 SettingPick::Pending
@@ -522,6 +543,75 @@ impl AgentState {
                 SettingPick::Pending
             }
         }
+    }
+
+    pub(crate) fn pick_switch(&mut self, id: &str, on: bool) -> SettingPick {
+        if self.mode_locked() {
+            return SettingPick::Refused;
+        }
+        if let Some(thread) = &self.thread {
+            return SettingPick::SetThread {
+                thread: thread.clone(),
+                instance: None,
+                value: id.to_string(),
+            };
+        }
+        self.pending_model = self.shown_model();
+        self.new_thread.switches.insert(id.to_string(), on);
+        SettingPick::Pending
+    }
+
+    fn offered_switches(&self) -> Option<&[SwitchInfo]> {
+        let model = self.shown_model()?;
+        let models = self
+            .active_instance()
+            .map_or(Some(self.models.as_slice()), |id| self.offer_models(id))?;
+        models
+            .iter()
+            .find(|offered| offered.id == model)
+            .map(|offered| offered.switches.as_slice())
+    }
+
+    pub(crate) fn shown_switches(&self) -> Vec<(&SwitchInfo, bool)> {
+        static NO_PROJECT: ProjectStart = ProjectStart {
+            instance: None,
+            model: None,
+            effort: None,
+            mode: None,
+            switches: Switches::new(),
+        };
+        let start = self.defaults_for(self.draft_project().map_or(&NO_PROJECT, |project| &project.start));
+        let defaults = self
+            .active_instance()
+            .filter(|_| self.thread.is_none())
+            .map_or_default(|id| start.switches(id, self.shown_model().as_deref()));
+        let on = |id: &str| {
+            if self.thread.is_some() {
+                self.thread_instance.switches.get(id).copied()
+            } else {
+                let default = defaults.get(id).map(|(on, _)| *on);
+                self.new_thread.switches.get(id).copied().or(default)
+            }
+        };
+        self.offered_switches()
+            .unwrap_or_default()
+            .iter()
+            .map(|offered| (offered, on(&offered.id).unwrap_or_default()))
+            .collect()
+    }
+
+    pub(crate) fn switches_on(&self) -> impl Iterator<Item = &str> {
+        self.shown_switches()
+            .into_iter()
+            .filter(|(_, on)| *on)
+            .map(|(offered, _)| offered.label())
+    }
+
+    pub(crate) fn switches_to_send(&self) -> Switches {
+        let offered = self.offered_switches();
+        let mut switches = self.new_thread.switches.clone();
+        switches.retain(|id, _| offered.is_none_or(|offered| offered.iter().any(|each| each.id == *id)));
+        switches
     }
 
     pub(crate) fn in_side(&self) -> bool {

@@ -1,8 +1,10 @@
-use crate::harness::{HarnessCommand, HarnessEvent};
+use crate::harness::{HarnessCommand, HarnessEvent, SwitchInfo, Switches};
 use crowbar_protocol::lever::CommandKind;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
+
+const FAST: &str = "fast";
 
 pub(super) fn probes(cwd: &str) -> Vec<(&'static str, Value)> {
     vec![
@@ -169,6 +171,7 @@ impl Extras {
         if self.model.as_deref() != model {
             self.clear_context();
             self.last_usage_turn = None;
+            self.fast = self.fast.map(|_| false);
         }
         self.model = model.map(str::to_owned);
     }
@@ -310,6 +313,38 @@ impl Extras {
         self.fast_tiers.get(self.model.as_ref()?).map(String::as_str)
     }
 
+    pub(super) fn offers(&self, model: &str) -> Vec<SwitchInfo> {
+        self.fast_tiers
+            .contains_key(model)
+            .then(|| SwitchInfo {
+                id: FAST.into(),
+                name: "Fast".into(),
+                description: "Faster replies that can use more credits.".into(),
+            })
+            .into_iter()
+            .collect()
+    }
+
+    pub(super) fn switches(&self) -> Switches {
+        self.fast_tier()
+            .map(|_| (FAST.to_owned(), self.runs_fast()))
+            .into_iter()
+            .collect()
+    }
+
+    pub(super) fn set_switches(&mut self, switches: &Switches) {
+        if self.fast_tier().is_some()
+            && let Some(on) = switches.get(FAST)
+        {
+            self.fast = Some(*on);
+        }
+    }
+
+    fn runs_fast(&self) -> bool {
+        self.fast
+            .unwrap_or(matches!(self.tier.as_deref(), Some("fast" | "priority")))
+    }
+
     fn speed(&self) -> String {
         match self.fast {
             Some(true) => "Fast on".to_owned(),
@@ -433,10 +468,7 @@ impl Extras {
                     if self.fast_tier().is_none() {
                         return Err("This Model does not offer Fast.".into());
                     }
-                    let current = self
-                        .fast
-                        .unwrap_or(matches!(self.tier.as_deref(), Some("fast" | "priority")));
-                    let on = toggle(arg, current, command)?;
+                    let on = toggle(arg, self.runs_fast(), command)?;
                     let tier = if on { self.fast_tier() } else { None };
                     return Ok(Control::Update(
                         SettingsChange::Fast(on),

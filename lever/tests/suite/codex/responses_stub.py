@@ -8,7 +8,8 @@ CALLS, a JSON list of `{"name", "arguments"}` for the Crowbar bridge, or for
 Codex itself with `"native": true`. After the last one, its answer is a JSON
 list of what each tool said. Codex lists no
 tools in the request of a Model that calls them through code mode. The answer
-says so when Codex and the wanted style differ.
+says so when Codex and the wanted style differ. "Which speed?" is answered with
+the service tier the request asks for.
 """
 import http.server
 import json
@@ -36,6 +37,8 @@ def message(text):
 
 
 def reply(request):
+    if "Which speed?" in json.dumps(request["input"][-1]):
+        return message(request.get("service_tier") or "standard")
     if CODE_MODE == bool(request.get("tools")):
         return message("Codex did not offer its tools in the wanted style.")
     outputs = [item for item in request["input"] if item.get("type") in OUTPUTS]

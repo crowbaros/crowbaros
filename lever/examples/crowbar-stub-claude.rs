@@ -29,6 +29,8 @@ struct StubModel {
     supports_effort: bool,
     #[serde(default, rename = "supportedEffortLevels")]
     supported_effort_levels: Vec<String>,
+    #[serde(default, rename = "supportsFastMode")]
+    supports_fast_mode: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -128,6 +130,8 @@ enum Step {
         #[serde(default = "default_exit_code")]
         code: i32,
     },
+    #[serde(rename = "report_switches")]
+    ReportSwitches,
     #[serde(rename = "report_state")]
     ReportState {
         #[serde(default)]
@@ -156,6 +160,14 @@ fn default_exit_code() -> i32 {
 
 #[derive(Debug, Default, Deserialize)]
 struct Script {
+    #[serde(default)]
+    fast_unusable: Option<String>,
+    #[serde(default)]
+    fast_refused: Option<String>,
+    #[serde(default)]
+    no_workflows: bool,
+    #[serde(default)]
+    switch_error: Option<String>,
     #[serde(default)]
     context_usage: Option<Value>,
     #[serde(default)]
@@ -365,6 +377,8 @@ struct SharedState {
     permission_mode: String,
     model: String,
     effort: String,
+    ultracode: bool,
+    fast: bool,
     session_allow_tools: HashSet<String>,
     control_replies: HashMap<String, Value>,
     steers: VecDeque<SteerMsg>,
@@ -382,6 +396,54 @@ impl SharedState {
     fn save(&mut self, agent: Option<&str>, frame: &Value) {
         if let Some(transcript) = self.transcript.as_mut() {
             transcript.append(agent, frame, &self.model);
+        }
+    }
+
+    fn with_fast_state(&self, mut frame: Value) -> Value {
+        let has_it = self
+            .script
+            .models
+            .iter()
+            .any(|model| model.value == self.model && model.supports_fast_mode);
+        let refused = self.script.fast_refused.clone();
+        let on = self.fast && has_it && refused.is_none();
+        frame["fast_mode_state"] = json!(if on { "on" } else { "off" });
+        if let Some(reason) = refused
+            .filter(|_| self.fast)
+            .or_else(|| (!self.fast).then(|| "sdk_opt_in_required".to_owned()))
+        {
+            frame["fast_mode_disabled_reason"] = json!(reason);
+        }
+        frame
+    }
+
+    fn has_ultracode(&self) -> bool {
+        !self.script.no_workflows
+            && self.script.models.iter().any(|model| {
+                model.value == self.model && model.supported_effort_levels.iter().any(|level| level == "xhigh")
+            })
+    }
+
+    fn set_flags(&mut self, settings: &Value) {
+        if let Some(effort) = settings["effortLevel"].as_str() {
+            effort.clone_into(&mut self.effort);
+            self.ultracode = false;
+        }
+        if let Some(on) = settings["ultracode"].as_bool() {
+            self.ultracode = on && self.has_ultracode();
+        }
+        if let Some(on) = settings["fastMode"].as_bool() {
+            self.fast = on;
+        }
+    }
+
+    fn typed(&mut self, prompt: &str) {
+        match prompt.trim() {
+            "/effort ultracode on" => self.ultracode = self.has_ultracode(),
+            "/effort ultracode off" => self.ultracode = false,
+            "/fast off" => self.fast = false,
+            "/fast" => self.fast = false,
+            _ => {}
         }
     }
 
@@ -986,6 +1048,19 @@ fn execute_steps(ctx: &StubCtx<'_>, steps: &[Step], parent_tool_use_id: Option<&
                 #[expect(clippy::disallowed_methods, reason = "test stub simulates immediate harness exit")]
                 std::process::exit(*code);
             }
+            Step::ReportSwitches => {
+                let guard = lock.lock().unwrap();
+                let fast = &guard.with_fast_state(json!({}))["fast_mode_state"];
+                let summary = format!(
+                    "{} effort={} fast={} ultracode={}",
+                    guard.model,
+                    guard.effort,
+                    fast.as_str().unwrap_or_default(),
+                    if guard.ultracode { "on" } else { "off" }
+                );
+                drop(guard);
+                stream_text(&summary);
+            }
             Step::ReportState { prefix } => {
                 let guard = lock.lock().unwrap();
                 let summary = format!(
@@ -1212,6 +1287,8 @@ fn main() -> ExitCode {
             permission_mode: cli.permission_mode,
             model: init_model,
             effort: String::new(),
+            ultracode: false,
+            fast: false,
             session_allow_tools: HashSet::new(),
             control_replies: HashMap::new(),
             steers: VecDeque::new(),
@@ -1293,12 +1370,15 @@ fn main() -> ExitCode {
                                 .models
                                 .iter()
                                 .map(|m| {
+                                    let resumed = guard.transcript.as_ref().and_then(|t| t.model.as_ref());
+                                    let named = m.resolved_model.as_ref().filter(|_| resumed == Some(&m.value));
                                     json!({
-                                        "value": m.value,
+                                        "value": named.unwrap_or(&m.value),
                                         "resolvedModel": m.resolved_model.as_deref().unwrap_or(&m.value),
                                         "displayName": m.display_name.as_deref().unwrap_or(&m.value),
                                         "supportsEffort": m.supports_effort,
                                         "supportedEffortLevels": m.supported_effort_levels,
+                                        "supportsFastMode": m.supports_fast_mode,
                                     })
                                 })
                                 .collect()
@@ -1339,6 +1419,9 @@ fn main() -> ExitCode {
                                     "sandbox_enabled":guard.script.review_controls.get("sandbox_enabled")
                                         .unwrap_or(&settings["sandbox"]["enabled"]),
                                     "session_state":"idle",
+                                    "fast_mode_state":"off",
+                                    "fast_mode_disabled_reason":guard.script.fast_unusable.as_deref()
+                                        .unwrap_or("sdk_opt_in_required"),
                                 }
                             }
                         });
@@ -1371,6 +1454,15 @@ fn main() -> ExitCode {
                             &json!({"type":"control_response","response":{"subtype":"success","request_id":req_id,"response":body}}),
                         );
                     }
+                    "get_settings" => {
+                        let applied = json!({"model":guard.model,"effort":guard.effort,
+                            "ultracode":guard.ultracode,"ultracodeAvailable":guard.has_ultracode()});
+                        emit(
+                            &out,
+                            &json!({"type":"control_response","response":{"subtype":"success","request_id":req_id,
+                                "response":{"effective":{},"applied":applied}}}),
+                        );
+                    }
                     "set_permission_mode" => {
                         let mode = req.get("mode").and_then(Value::as_str).unwrap_or("default");
                         guard.permission_mode = mode.to_string();
@@ -1387,32 +1479,39 @@ fn main() -> ExitCode {
                         );
                     }
                     "set_model" => {
-                        let model = req.get("model").and_then(Value::as_str).unwrap_or("default");
-                        guard.model = model.to_string();
+                        let model = req.get("model").and_then(Value::as_str).unwrap_or("default").to_owned();
                         append_log(
                             guard.log_path.as_deref(),
                             &json!({ "event": "set_model", "model": model }),
                         );
-                        emit(
-                            &out,
-                            &json!({
-                                "type": "control_response",
-                                "response": { "subtype": "success", "request_id": req_id, "response": { "model": model } }
-                            }),
-                        );
+                        let named = guard.script.models.iter().find(|m| m.value == model);
+                        let named = named.and_then(|m| m.resolved_model.as_ref()).unwrap_or(&model);
+                        let reply = json!({
+                            "type": "control_response",
+                            "response": { "subtype": "success", "request_id": req_id, "response": { "model": named } }
+                        });
+                        let (shared, out) = (Arc::clone(&shared), Arc::clone(&out));
+                        thread::spawn(move || {
+                            thread::sleep(Duration::from_millis(5));
+                            shared.0.lock().unwrap().model = model;
+                            emit(&out, &reply);
+                        });
                     }
                     "apply_flag_settings" => {
-                        let effort = req
-                            .get("settings")
-                            .and_then(|s| s.get("effortLevel"))
-                            .and_then(Value::as_str)
-                            .unwrap_or("")
-                            .to_string();
-                        guard.effort.clone_from(&effort);
-                        append_log(
-                            guard.log_path.as_deref(),
-                            &json!({ "event": "apply_flag_settings", "effortLevel": effort }),
-                        );
+                        let mut logged = req["settings"].clone();
+                        logged["event"] = json!("apply_flag_settings");
+                        append_log(guard.log_path.as_deref(), &logged);
+                        if req["settings"].get("ultracode").is_some()
+                            && let Some(error) = &guard.script.switch_error
+                        {
+                            emit(
+                                &out,
+                                &json!({"type":"control_response","response":{"subtype":"error",
+                                    "request_id":req_id,"error":error}}),
+                            );
+                            continue;
+                        }
+                        guard.set_flags(&req["settings"]);
                         emit(
                             &out,
                             &json!({
@@ -1582,6 +1681,7 @@ fn main() -> ExitCode {
                 guard.interrupted = false;
                 let prior_count = guard.prompts;
                 guard.prompts += 1;
+                guard.typed(&prompt);
                 let prompt_id = guard.prompt_id();
                 guard.save(
                     None,
@@ -1607,6 +1707,13 @@ fn main() -> ExitCode {
                 let model_now = guard.model.clone();
                 let mode_now = guard.permission_mode.clone();
                 let sid_now = guard.session_id.clone();
+                let init = guard.with_fast_state(json!({
+                    "type": "system",
+                    "subtype": "init",
+                    "session_id": sid_now,
+                    "model": model_now,
+                    "permissionMode": mode_now,
+                }));
                 drop(guard);
 
                 let shared_w = Arc::clone(&shared);
@@ -1614,16 +1721,7 @@ fn main() -> ExitCode {
                 let req_id_w = Arc::clone(&next_req_id);
                 thread::spawn(move || {
                     if !review {
-                        emit(
-                            &out_w,
-                            &json!({
-                                "type": "system",
-                                "subtype": "init",
-                                "session_id": sid_now,
-                                "model": model_now,
-                                "permissionMode": mode_now,
-                            }),
-                        );
+                        emit(&out_w, &init);
                     }
                     let ctx = StubCtx {
                         shared: &shared_w,
@@ -1652,16 +1750,14 @@ fn main() -> ExitCode {
                     guard.turn_running = false;
                     guard.interrupted = false;
                     cv.notify_all();
+                    let result = guard.with_fast_state(json!({
+                        "type": "result",
+                        "subtype": "success",
+                        "is_error": false,
+                        "session_id": sid_now,
+                    }));
                     drop(guard);
-                    emit(
-                        &out_w,
-                        &json!({
-                            "type": "result",
-                            "subtype": "success",
-                            "is_error": false,
-                            "session_id": sid_now,
-                        }),
-                    );
+                    emit(&out_w, &result);
                 });
             }
             _ => {}

@@ -142,6 +142,7 @@ fn build_send_request(
         mode: selection.mode.map(str::to_string),
         model: selection.model.map(str::to_string),
         effort: None,
+        switches: Default::default(),
         shares: Vec::new(),
         images: Vec::new(),
         documents: Vec::new(),
@@ -187,6 +188,7 @@ fn turn(
                     ErrorCode::ProjectError
                         | ErrorCode::InvalidModel
                         | ErrorCode::InvalidEffort
+                        | ErrorCode::InvalidSwitch
                         | ErrorCode::InvalidMode
                 ) {
                 NextSelection::RefreshProject
@@ -1591,6 +1593,7 @@ mod tests {
                 mode: None,
                 model: Some("sonnet".into()),
                 effort: None,
+                switches: Default::default(),
                 shares: Vec::new(),
                 images: Vec::new(),
                 documents: Vec::new(),
@@ -1624,6 +1627,7 @@ mod tests {
                 mode: Some("plan".into()),
                 model: Some("openai/gpt-5".into()),
                 effort: None,
+                switches: Default::default(),
                 shares: Vec::new(),
                 images: Vec::new(),
                 documents: Vec::new(),
@@ -1699,6 +1703,7 @@ mod tests {
                 mode: None,
                 model: Some("sonnet".into()),
                 effort: None,
+                switches: Default::default(),
                 shares: Vec::new(),
                 images: Vec::new(),
                 documents: Vec::new(),
@@ -1797,6 +1802,7 @@ mod tests {
                 mode: None,
                 model: None,
                 effort: None,
+                switches: Default::default(),
                 shares: Vec::new(),
                 images: Vec::new(),
                 documents: Vec::new(),

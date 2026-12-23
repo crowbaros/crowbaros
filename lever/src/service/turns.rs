@@ -44,6 +44,7 @@ pub(super) enum TurnDispatch {
     WaitingForSession,
     WaitingForModel,
     WaitingForEffort,
+    WaitingForSwitches,
     WaitingForMode,
     WaitingForChanges,
     /// The prompt is ready, and waits while a subagent of the thread asks:
@@ -156,6 +157,7 @@ pub(super) struct WorkingTurn {
     /// when its Model offers it.
     pub(super) desired_effort: Option<String>,
     pub(super) effort_required: bool,
+    pub(super) desired_switches: crate::harness::Switches,
     /// The thread's mode, which the session is set to before the prompt.
     pub(super) mode: String,
     pub(super) access: Option<String>,
@@ -195,6 +197,7 @@ impl WorkingTurn {
             model_before_switch: None,
             desired_effort: None,
             effort_required: false,
+            desired_switches: Default::default(),
             mode: meta.mode,
             access: None,
             dispatch,
@@ -293,14 +296,20 @@ pub(super) struct Wanted<'a> {
     pub(super) mode: Option<&'a str>,
     pub(super) model: Option<&'a str>,
     pub(super) effort: Option<&'a str>,
+    pub(super) switches: Option<&'a crate::harness::Switches>,
 }
 
 impl Wanted<'_> {
-    /// Whether it asks for a mode, Model, or effort the thread is not at.
+    /// Whether it asks for a mode, Model, effort, or switch the thread is
+    /// not at.
     pub(super) fn changes(&self, meta: &ThreadMeta) -> bool {
         self.mode.is_some_and(|m| m != meta.mode)
             || self.model.is_some_and(|m| meta.model.as_deref() != Some(m))
             || self.effort.is_some_and(|e| meta.effort.as_deref() != Some(e))
+            || self.switches.is_some_and(|s| {
+                s.iter()
+                    .any(|(id, on)| *on != meta.switches.get(id).is_some_and(|now| *now))
+            })
     }
 }
 
@@ -1976,7 +1985,9 @@ impl Service {
                 }
                 Vec::new()
             }
-            TurnDispatch::WaitingForMode | TurnDispatch::WaitingForEffort if !stop_uncommitted_move => {
+            TurnDispatch::WaitingForMode | TurnDispatch::WaitingForEffort | TurnDispatch::WaitingForSwitches
+                if !stop_uncommitted_move =>
+            {
                 // End unprompted turn now, but track modes_in_flight so the thread stays busy until the mode/effort RPC settles.
                 let turn = active.turn;
                 self.turns.take_working_turn(thread_id);
@@ -1997,6 +2008,7 @@ impl Service {
             | TurnDispatch::WaitingForSession
             | TurnDispatch::WaitingForMode
             | TurnDispatch::WaitingForEffort
+            | TurnDispatch::WaitingForSwitches
             | TurnDispatch::WaitingForModel
             | TurnDispatch::WaitingForChanges
             | TurnDispatch::WaitingForSubagentAnswer => {
@@ -2350,6 +2362,7 @@ impl Service {
         };
         let turn = active.turn;
         let desired_effort = active.desired_effort.clone();
+        let switches = active.desired_switches.clone();
         let mode = active.mode.clone();
         if let Some(effort) = desired_effort.as_deref() {
             let offered = self
@@ -2375,6 +2388,17 @@ impl Service {
                 }
                 return Vec::new();
             }
+        }
+        let differs =
+            |now: &crate::harness::Switches| switches.iter().any(|(id, on)| now.get(id).is_some_and(|now| now != on));
+        if let Some(harness) = self.thread_harness_mut(thread_id)
+            && differs(&harness.session_switches(&session_id))
+        {
+            harness.set_session_switches(thread_id, turn, &session_id, &switches);
+            if let Some(active) = self.turns.working_turn_mut(thread_id) {
+                active.dispatch = TurnDispatch::WaitingForSwitches;
+            }
+            return Vec::new();
         }
         let needs_mode = self.thread_harness(thread_id).is_some_and(|h| {
             h.capabilities().supports_modes && h.session_current_mode(&session_id) != Some(mode.as_str())
@@ -2935,7 +2959,7 @@ impl Service {
             let active = self.turns.take_working_turn(thread_id)?;
             // Hold the thread via modes_in_flight/pending_set_models until in-flight session config RPCs settle.
             match active.dispatch {
-                TurnDispatch::WaitingForMode | TurnDispatch::WaitingForEffort => {
+                TurnDispatch::WaitingForMode | TurnDispatch::WaitingForEffort | TurnDispatch::WaitingForSwitches => {
                     self.catalog.mode_asked(thread_id);
                 }
                 TurnDispatch::WaitingForModel => {

@@ -379,6 +379,7 @@ pub(crate) fn extract_model_catalog(
         ModelCatalog {
             supported: true,
             models,
+            switches: Default::default(),
             efforts: default_model
                 .iter()
                 .map(|id| (id.clone(), extract_effort(options).map_or_default(|(s, _)| s.options)))

@@ -2,11 +2,15 @@
 //! it: what both its operations and its handlers of messages ask.
 
 use super::format::redact_claude_text;
-use super::protocol::{initialize_request, new_uuid_v4};
+use super::protocol::{
+    control_request_line, flag_settings_request, initialize_request, new_uuid_v4, set_model_request,
+};
+use super::switches::{SwitchState, settings};
 use super::transport::{self, ClaudeTransport, prepare_spawn_env, thread_args, unsaved_args, write_private_mcp_config};
 use super::{ClaudeHarness, PendingControl, PendingSessionSpawn};
-use crate::harness::{EffortSelector, EffortTarget, HarnessEvent, HarnessSpawnError};
+use crate::harness::{EffortSelector, EffortTarget, HarnessEvent, HarnessSpawnError, SwitchInfo, Switches};
 use crate::mcp;
+use serde_json::{Value, json};
 use std::path::PathBuf;
 
 impl ClaudeHarness {
@@ -260,5 +264,131 @@ impl ClaudeHarness {
 
     pub(super) fn redact_for_thread(&self, thread_id: Option<&str>, text: &str) -> String {
         redact_claude_text(text, self.known_ids(thread_id))
+    }
+
+    fn control(&mut self, request: impl FnOnce(&str) -> Value, then: PendingControl) {
+        if let Some(transport) = self.transport.as_mut() {
+            let id = transport.next_request_id();
+            transport.send_json(&request(&id));
+            self.pending_controls.insert(id, then);
+        }
+    }
+
+    pub(super) fn read_settings(&mut self, then: PendingControl) {
+        self.control(|id| control_request_line(id, json!({"subtype":"get_settings"})), then);
+    }
+
+    pub(super) fn probe_switches(&mut self) {
+        let models = self.cached_catalog.iter().flat_map(|catalog| &catalog.models);
+        self.switches.plan_probe(models.map(|model| model.id.clone()));
+        self.probe_next_model();
+    }
+
+    fn probe_next_model(&mut self) {
+        if let Some(model) = self.switches.next_to_probe() {
+            self.control(
+                |id| set_model_request(id, &model),
+                PendingControl::ProbeModel(model.clone()),
+            );
+        }
+    }
+
+    pub(super) fn probing_switches(&self) -> bool {
+        self.pending_controls.values().any(|control| {
+            matches!(
+                control,
+                PendingControl::ProbeModel(_) | PendingControl::ProbeSwitches(_)
+            )
+        })
+    }
+
+    pub(super) fn model_probed(&mut self, model: String, ok: bool) {
+        if ok {
+            self.read_settings(PendingControl::ProbeSwitches(model));
+        } else {
+            self.switches_probed(&model, &Value::Null);
+        }
+    }
+
+    pub(super) fn switches_probed(&mut self, model: &str, body: &Value) {
+        self.learn_switches(model, body);
+        self.probe_next_model();
+    }
+
+    pub(super) fn name_model(&mut self, model: &str, full_id: Option<&str>) {
+        let (Some(catalog), Some(full_id)) = (&mut self.cached_catalog, full_id) else {
+            return;
+        };
+        if catalog.models.iter().any(|listed| listed.id == model) {
+            return;
+        }
+        let Some(listed) = catalog.models.iter_mut().find(|listed| listed.id == full_id) else {
+            return;
+        };
+        model.clone_into(&mut listed.id);
+        if let Some(efforts) = catalog.efforts.remove(full_id) {
+            catalog.efforts.insert(model.to_owned(), efforts);
+        }
+        self.switches.rename(full_id, model);
+    }
+
+    pub(super) fn learn_switches(&mut self, model: &str, body: &Value) -> Vec<SwitchInfo> {
+        let offers = self.switches.offers(model, body);
+        if let Some(catalog) = &mut self.cached_catalog {
+            catalog.switches.insert(model.to_owned(), offers.clone());
+        }
+        offers
+    }
+
+    pub(super) fn switches_in(&self, session_id: &str) -> Switches {
+        self.session_models
+            .get(session_id)
+            .and_then(|model| self.cached_catalog.as_ref()?.switches.get(model))
+            .map_or_default(|offers| self.switches.now(offers))
+    }
+
+    pub(super) fn send_switches(&mut self, switches: &Switches) {
+        if !switches.is_empty() {
+            let before = self.switches.change(switches);
+            self.control(
+                |id| flag_settings_request(id, settings(switches)),
+                PendingControl::SwitchesSent { before },
+            );
+        }
+    }
+
+    pub(super) fn apply_switches(&mut self, thread_id: &str, turn: u64, session_id: &str, wanted: &Switches) {
+        if self.transport.is_none() {
+            self.pending_events.push_back(HarnessEvent::SwitchesSetFailed {
+                thread_id: thread_id.to_owned(),
+                turn,
+                message: "Claude Code process is not running.".to_owned(),
+            });
+            return;
+        }
+        let mut switches = self.switches_in(session_id);
+        for (id, on) in &mut switches {
+            *on = wanted.get(id).copied().unwrap_or(*on);
+        }
+        let change = settings(&switches);
+        self.control(
+            |id| flag_settings_request(id, change),
+            PendingControl::SetSwitches {
+                thread_id: thread_id.to_owned(),
+                turn,
+                switches,
+            },
+        );
+    }
+
+    pub(super) fn typed_switch(&mut self, thread_id: &str, session_id: &str, text: &str) -> Option<&'static str> {
+        self.switches.said(text);
+        let typed = self.switches.typed(&self.switches_in(session_id), text)?;
+        self.send_switches(&typed);
+        self.pending_events.push_back(HarnessEvent::SwitchesChanged {
+            thread_id: thread_id.to_owned(),
+            note: None,
+        });
+        Some(SwitchState::typed_command(&typed))
     }
 }

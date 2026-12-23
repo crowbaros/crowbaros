@@ -543,6 +543,7 @@ pub(super) fn customized_models(
     catalog: &ModelCatalog,
     include_hidden: bool,
 ) -> Vec<ModelInfo> {
+    let switches = |id: &str| catalog.switches.get(id).cloned().unwrap_or_default();
     let mut models: Vec<ModelInfo> = catalog
         .models
         .iter()
@@ -553,6 +554,7 @@ pub(super) fn customized_models(
             provider_name: m.provider.as_ref().map(|(_, name)| name.clone()),
             starred: false,
             added: false,
+            switches: switches(&m.id),
         })
         .collect();
     let Some(cfg) = cfg else {
@@ -567,6 +569,7 @@ pub(super) fn customized_models(
                 provider_name: added.provider_name.clone(),
                 starred: false,
                 added: true,
+                switches: switches(&added.id),
             });
         }
     }

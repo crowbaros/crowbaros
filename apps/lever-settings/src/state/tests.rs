@@ -116,6 +116,7 @@ impl FakeBackend {
                         provider_name: Some("OpenAI".into()),
                         starred: false,
                         added: false,
+                        switches: Vec::new(),
                     },
                     ModelInfo {
                         id: "anthropic/claude-sonnet".into(),
@@ -124,6 +125,7 @@ impl FakeBackend {
                         provider_name: Some("Anthropic".into()),
                         starred: false,
                         added: false,
+                        switches: Vec::new(),
                     },
                 ],
                 default_model: Some("openai/gpt-5".into()),
@@ -2836,6 +2838,56 @@ fn a_project_link_never_falls_through_to_a_namesake_or_a_late_folder_reply() {
     );
     page.replace(Ok(vec![book("second")]));
     assert!(page.current().is_none());
+}
+
+#[test]
+fn a_projects_switches_go_before_lever_settings_and_leave_with_their_model() {
+    use crowbar_protocol::lever::{StartSource, SwitchInfo};
+    use projects::{Field, Projects};
+    let backend = FakeBackend::with_defaults();
+    let mut snapshot = backend.instances().unwrap();
+    let mut page = Projects::default();
+    page.replace(Ok(vec![book("draft")]));
+    let query = page.inspect(&snapshot, false).unwrap();
+    let mut choices = query.run(&backend).unwrap();
+    for model in &mut choices.offer.models {
+        model.switches = ["fast", "deep"]
+            .map(|id| SwitchInfo {
+                id: id.into(),
+                ..Default::default()
+            })
+            .into();
+    }
+    page.inspected(query, Ok(choices));
+    snapshot.new_thread.switches = [("fast".to_owned(), true)].into();
+    let shown = |page: &Projects| {
+        page.switches(&snapshot)
+            .into_iter()
+            .map(|(_, on, source)| (on, source))
+            .collect::<Vec<_>>()
+    };
+    let inherited = [(true, StartSource::Settings), (false, StartSource::Settings)];
+    assert_eq!(shown(&page), inherited);
+    for (value, expected) in [
+        (Some(false), (false, StartSource::Project)),
+        (Some(true), (true, StartSource::Project)),
+        (None, inherited[0]),
+        (Some(false), (false, StartSource::Project)),
+    ] {
+        let save = page.set_switch(&snapshot, "fast".into(), value).unwrap();
+        page.saved(save, Ok(()));
+        assert_eq!(shown(&page), [expected, inherited[1]]);
+    }
+    assert!(page.current().unwrap().start.instance.is_some());
+    let save = page.edit(&snapshot, Field::Effort, Some("high".into())).unwrap();
+    page.saved(save, Ok(()));
+    assert_eq!(
+        page.current().unwrap().start.switches,
+        [("fast".to_owned(), false)].into()
+    );
+    let save = page.edit(&snapshot, Field::Model, Some("openai/gpt-5".into())).unwrap();
+    page.saved(save, Ok(()));
+    assert!(page.current().unwrap().start.switches.is_empty());
 }
 
 #[test]

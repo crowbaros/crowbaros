@@ -2512,6 +2512,67 @@ fn a_new_harness_keeps_its_own_model_and_permission_defaults(cx: &mut TestAppCon
     });
 }
 
+fn offer_with_switches(instance: &str, model: &str) -> crowbar_protocol::lever::Offer {
+    use crowbar_protocol::lever::{ModelInfo, Offer, SwitchInfo};
+    let offered = |id: &str, name: &str| SwitchInfo {
+        id: id.into(),
+        name: name.into(),
+        description: format!("{name} uses more credits."),
+    };
+    Offer {
+        instance: Some(instance.into()),
+        supported: true,
+        models: vec![
+            ModelInfo {
+                id: model.into(),
+                name: "Writer".into(),
+                switches: vec![offered("fast", "Fast"), offered("deep", "Deep")],
+                ..Default::default()
+            },
+            ModelInfo {
+                id: "plain".into(),
+                name: "Plain".into(),
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    }
+}
+
+#[gpui::test]
+fn new_thread_switches_follow_the_pinned_model_and_its_effort_stays(cx: &mut TestAppContext) {
+    cx.update(crate::bind_settings_keys);
+    let (view, window) = open("threads", cx);
+    let saved = |window: &mut VisualTestContext| view.read_with(window, |v, _| v.state.snapshot().new_thread.clone());
+    let before = saved(window);
+    let (instance, model) = (before.instance.clone().unwrap(), before.model.clone().unwrap());
+    window.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            v.state.apply_offer(offer_with_switches(&instance, &model));
+            cx.notify();
+        });
+    });
+    window.run_until_parked();
+    for (width, height) in [(1000., 760.), (560., 640.)] {
+        window.simulate_resize(size(px(width), px(height)));
+        window.run_until_parked();
+        tab_to(window, "Fast for new threads");
+        window.simulate_keystrokes("space");
+        assert_eq!(focus_name(window), "Fast for new threads");
+        assert_eq!(saved(window).switches, [("fast".to_owned(), true)].into());
+        assert_eq!(saved(window).effort, before.effort);
+        window.simulate_keystrokes("enter");
+        assert!(saved(window).switches.is_empty());
+    }
+    click(window, Role::Switch, "Deep for new threads");
+    assert_eq!(saved(window).switches, [("deep".to_owned(), true)].into());
+    click(window, Role::ComboBox, "Default Model for new threads");
+    click(window, Role::ListBoxOption, "Plain");
+    assert!(saved(window).switches.is_empty());
+    let tree = assert_window_tree(window);
+    assert!(tree.find(Role::Switch, "Fast for new threads").is_none());
+}
+
 #[gpui::test]
 fn thread_choices_identify_equal_names_and_offline_defaults(cx: &mut TestAppContext) {
     let (view, window) = open("threads", cx);

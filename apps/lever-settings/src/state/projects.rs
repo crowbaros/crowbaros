@@ -1,7 +1,8 @@
+use super::models::{offered_switches, with_saved_switches};
 use crate::backend::{BackendError, LeverBackend};
 use crowbar_protocol::lever::{
     EffortInfo, HarnessInstanceStatus, InstanceState, InstancesSnapshot, LastPick, NewThreadStart, Offer, ProjectStart,
-    ProjectSummary, SetProjectStart, StartDefaults, StartSource,
+    ProjectSummary, SetProjectStart, StartDefaults, StartSource, SwitchInfo,
 };
 use std::path::Path;
 
@@ -207,9 +208,9 @@ impl Projects {
         }
         let expected = project.start.clone();
         let reset = value.is_none();
-        if field == Field::Harness
-            && (reset || expected.instance.as_deref().or(snapshot.default_instance()) != value.as_deref())
-        {
+        let another_harness = field == Field::Harness
+            && (reset || expected.instance.as_deref().or(snapshot.default_instance()) != value.as_deref());
+        if another_harness {
             let overrides: Vec<_> = [Field::Model, Field::Effort, Field::Mode]
                 .into_iter()
                 .filter(|field| field.value(&expected).is_some())
@@ -228,13 +229,10 @@ impl Projects {
             project.start.instance = Some(snapshot.default_instance()?.to_owned());
         }
         field.change(&mut project.start, value);
-        let change = SetProjectStart {
-            project: project.id.clone(),
-            expected,
-            start: project.start.clone(),
-        };
-        self.cancel_pending();
-        self.saving = true;
+        if another_harness || field == Field::Model {
+            project.start.switches.clear();
+        }
+        let change = self.change(&project, expected);
         let check = if !reset && (field == Field::Harness || field == Field::Model && change.start.effort.is_some()) {
             defaults(&change.start, snapshot)
                 .instance(&snapshot.instances)
@@ -255,6 +253,67 @@ impl Projects {
             change,
             check,
         })
+    }
+
+    fn change(&mut self, project: &ProjectSummary, expected: ProjectStart) -> SetProjectStart {
+        self.cancel_pending();
+        self.saving = true;
+        SetProjectStart {
+            project: project.id.clone(),
+            expected,
+            start: project.start.clone(),
+        }
+    }
+
+    pub(crate) fn set_switch(&mut self, snapshot: &InstancesSnapshot, id: String, on: Option<bool>) -> Option<Save> {
+        if self.saving {
+            return None;
+        }
+        let mut project = self.current()?.clone();
+        let expected = project.start.clone();
+        match on {
+            Some(on) => {
+                if project.start.instance.is_none() {
+                    project.start.instance = Some(snapshot.default_instance()?.to_owned());
+                }
+                project.start.switches.insert(id, on);
+            }
+            None => {
+                project.start.switches.remove(&id);
+            }
+        }
+        if project.start == expected {
+            return None;
+        }
+        let change = self.change(&project, expected);
+        Some(Save {
+            generation: self.generation,
+            change,
+            check: None,
+        })
+    }
+
+    pub(crate) fn switches(&self, snapshot: &InstancesSnapshot) -> Vec<(SwitchInfo, bool, StartSource)> {
+        let Some(project) = self.current() else {
+            return Vec::new();
+        };
+        let start = defaults(&project.start, snapshot);
+        let Some((instance, _)) = start.instance(&snapshot.instances) else {
+            return Vec::new();
+        };
+        let offer = self.choices.as_ref().map(|c| &c.offer);
+        let model = start.model_in(instance, offer).map(|(id, _)| id);
+        let saved = start.switches(instance, model);
+        with_saved_switches(offered_switches(offer, model), &project.start.switches)
+            .into_iter()
+            .map(|offered| {
+                let (on, source) = saved
+                    .get(offered.id.as_str())
+                    .copied()
+                    .unwrap_or((false, StartSource::Settings));
+                (offered, on, source)
+            })
+            .collect()
     }
 
     pub(crate) fn saved(&mut self, save: Save, result: Result<(), BackendError>) {

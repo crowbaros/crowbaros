@@ -1,4 +1,5 @@
 use super::copies::{CopyExclusion, CopyStart, ThreadCopy};
+use super::harness::Switches;
 use super::serde_helpers::is_false;
 use super::words::ThreadState;
 use serde::{Deserialize, Serialize};
@@ -57,6 +58,10 @@ pub struct LaunchThread {
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
+    /// Switches to start with, over the defaults. Only the person can choose
+    /// them.
+    #[serde(default, skip_serializing_if = "Switches::is_empty")]
+    pub switches: Switches,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

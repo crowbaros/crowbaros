@@ -138,7 +138,7 @@ impl ClaudeHarness {
                     self.session_initialized = true;
                     self.resuming_existing = false;
                     self.session_current_effort.insert(session_id.clone(), effort);
-                    self.session_ready(spawn.thread_id, session_id, false, catalog, REVIEW_ACCESS.id(), events);
+                    self.session_ready(spawn.thread_id, session_id, false, *catalog, REVIEW_ACCESS.id(), events);
                 }
             }
             Err(message) => {
@@ -164,6 +164,54 @@ impl ClaudeHarness {
             }
         }
         true
+    }
+
+    fn check_session_switches(&mut self, start: PendingSessionStart, events: &mut Vec<HarnessEvent>) {
+        if self.options.unsaved {
+            self.session_checked(start, &Value::Null, events);
+        } else {
+            self.read_settings(PendingControl::StartSession(Box::new(start)));
+        }
+    }
+
+    fn session_checked(&mut self, start: PendingSessionStart, body: &Value, events: &mut Vec<HarnessEvent>) {
+        let PendingSessionStart {
+            thread_id,
+            session_id,
+            afresh,
+            mut catalog,
+            mode,
+        } = start;
+        self.switches.start(body);
+        if let Some(model) = catalog.default_model.clone() {
+            let offers = self.learn_switches(&model, body);
+            catalog.switches.insert(model, offers);
+        }
+        self.session_ready(thread_id, session_id, afresh, catalog, mode, events);
+    }
+
+    fn read_fast_state(&mut self, thread_id: &str, turn: &Value, events: &mut Vec<HarnessEvent>) {
+        if let Some((off, note)) = self.switches.refused_fast(turn) {
+            self.send_switches(&off);
+            events.push(HarnessEvent::SwitchesChanged {
+                thread_id: thread_id.to_owned(),
+                note: Some(note),
+            });
+        }
+    }
+
+    fn finish_probe(&mut self, events: &mut Vec<HarnessEvent>) {
+        if self.probing_switches() {
+            return;
+        }
+        self.initialized = true;
+        events.push(HarnessEvent::Initialized);
+        if std::mem::take(&mut self.wanted_probe_models) {
+            self.enqueue_probe_models_result();
+        }
+        for target in std::mem::take(&mut self.probing_efforts) {
+            self.enqueue_probe_efforts_result(target);
+        }
     }
 
     fn handle_control_response(&mut self, value: &Value, events: &mut Vec<HarnessEvent>) {
@@ -212,13 +260,63 @@ impl ClaudeHarness {
                 self.signed_in_as = who;
                 self.cached_catalog = Some(parse_initialize_catalog(body));
                 self.cached_commands = Some(parse_initialize_commands(body));
-                self.initialized = true;
-                events.push(HarnessEvent::Initialized);
-                if std::mem::take(&mut self.wanted_probe_models) {
-                    self.enqueue_probe_models_result();
+                self.switches.read_fast_models(body);
+                self.probe_switches();
+                self.finish_probe(events);
+            }
+            PendingControl::ProbeModel(model) => {
+                self.model_probed(model, ok);
+                self.finish_probe(events);
+            }
+            PendingControl::ProbeSwitches(model) => {
+                self.switches_probed(&model, body);
+                self.finish_probe(events);
+            }
+            PendingControl::StartSession(start) => self.session_checked(*start, body, events),
+            PendingControl::CheckModel { thread_id, turn, model } => {
+                self.learn_switches(&model, body);
+                events.push(HarnessEvent::ModelSet {
+                    thread_id,
+                    turn,
+                    model,
+                    catalog: self.cached_catalog.clone(),
+                });
+            }
+            PendingControl::SwitchesSent { before } if !ok => self.switches.revert(before),
+            PendingControl::SetSwitches {
+                thread_id,
+                turn,
+                switches,
+            } => {
+                if ok {
+                    self.read_settings(PendingControl::VerifySwitches {
+                        thread_id,
+                        turn,
+                        switches,
+                    });
+                } else {
+                    events.push(HarnessEvent::SwitchesSetFailed {
+                        thread_id: thread_id.clone(),
+                        turn,
+                        message: self.redact_for_thread(Some(&thread_id), err_msg),
+                    });
                 }
-                for target in std::mem::take(&mut self.probing_efforts) {
-                    self.enqueue_probe_efforts_result(target);
+            }
+            PendingControl::VerifySwitches {
+                thread_id,
+                turn,
+                switches,
+            } => events.push(match self.switches.settle(switches, body) {
+                Ok(()) => HarnessEvent::SwitchesSet { thread_id, turn },
+                Err(message) => HarnessEvent::SwitchesSetFailed {
+                    thread_id,
+                    turn,
+                    message,
+                },
+            }),
+            PendingControl::ReadSwitches(thread_id) => {
+                if self.switches.read_ultracode(body) {
+                    events.push(HarnessEvent::SwitchesChanged { thread_id, note: None });
                 }
             }
             PendingControl::InitializeThread {
@@ -284,7 +382,17 @@ impl ClaudeHarness {
                         commands,
                     });
                 }
-                self.session_ready(thread_id, session_id, afresh, parsed, mode, events);
+                self.switches.read_fast_models(body);
+                self.check_session_switches(
+                    PendingSessionStart {
+                        thread_id,
+                        session_id,
+                        afresh,
+                        catalog: parsed,
+                        mode,
+                    },
+                    events,
+                );
             }
             PendingControl::SetModel {
                 thread_id,
@@ -293,14 +401,12 @@ impl ClaudeHarness {
                 model,
             } => {
                 if ok {
-                    self.session_models.insert(session_id.clone(), model.clone());
+                    self.name_model(&model, body["model"].as_str());
+                    if self.session_models.insert(session_id.clone(), model.clone()).as_ref() != Some(&model) {
+                        self.send_switches(&self.switches.all_off());
+                    }
                     self.sync_session_effort(&session_id, &model);
-                    events.push(HarnessEvent::ModelSet {
-                        thread_id,
-                        turn,
-                        model,
-                        catalog: None,
-                    });
+                    self.read_settings(PendingControl::CheckModel { thread_id, turn, model });
                 } else {
                     events.push(HarnessEvent::ModelSetFailed {
                         thread_id: thread_id.clone(),
@@ -414,7 +520,7 @@ impl ClaudeHarness {
                 }
                 self.flush_deferred_turn_finish(events);
             }
-            PendingControl::StopTask => {}
+            PendingControl::StopTask | PendingControl::SwitchesSent { .. } => {}
         }
     }
 
@@ -1088,6 +1194,7 @@ impl ClaudeHarness {
         };
 
         match subtype {
+            "init" => self.read_fast_state(&thread_id, value, events),
             "compact_boundary" if value["parent_tool_use_id"].is_null() => {
                 self.forget_context_request();
                 events.push(HarnessEvent::Compaction {
@@ -1387,6 +1494,10 @@ impl ClaudeHarness {
             self.send_cancel_for_pending_steers();
             return;
         };
+        self.read_fast_state(&thread_id, value, events);
+        if self.switches.take_said_command() {
+            self.read_settings(PendingControl::ReadSwitches(thread_id.clone()));
+        }
         self.caller.end();
         let was_stopped = std::mem::take(&mut self.stop_requested);
         self.main_stream_saw_text = false;

@@ -1,4 +1,4 @@
-use super::{CopyLaunch, LaunchRecord, NewThread, Store, ThreadProject, ThreadState, TurnOrigin};
+use super::{CopyLaunch, LaunchRecord, NewThread, Store, ThreadProject, ThreadState, TurnOrigin, switches_column};
 use crate::project::actions::CopySetup;
 use crate::project::{Folder, FolderFingerprint, ProjectError};
 use crowbar_protocol::lever::{
@@ -360,8 +360,8 @@ impl Store {
                 .map(|_| if source.is_some() { "model" } else { "person" });
             self.conn
                 .execute(
-                    "UPDATE threads SET model=?1,effort=?2,title_by=?3,copy_id=?5 WHERE id=?4",
-                    params![receipt.model, receipt.effort, title_by, thread, receipt.copy.as_ref().map(|c| &c.copy_id)],
+                    "UPDATE threads SET model=?1,effort=?2,title_by=?3,copy_id=?5,switches=?6 WHERE id=?4",
+                    params![receipt.model, receipt.effort, title_by, thread, receipt.copy.as_ref().map(|c| &c.copy_id), switches_column(launch.switches)],
                 )
                 .map_err(|e| format!("could not record the destination: {e}"))?;
             if let Some(message) = &launch.request.message {
