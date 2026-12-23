@@ -642,7 +642,7 @@ fn shared_roots_cannot_hide_the_last_nested_project_from_the_exclusion_limit() {
     for n in 0..258 {
         let folder = h.root.0.join(format!("folder-{n:03}"));
         fs::create_dir(&folder).unwrap();
-        let identity = DirectoryIdentity::from(&folder.metadata().unwrap());
+        let identity = DirectoryIdentity::at(&folder).unwrap();
         let path = folder.to_str().unwrap();
         tx.execute(
             "INSERT INTO project_folders(project,path,identity,main) VALUES ('p-other',?1,?2,?3)",

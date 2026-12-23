@@ -96,7 +96,7 @@ pub(super) struct LaunchStart {
     pub(super) instance: String,
     pub(super) cwd: String,
     pub(super) session: Option<crate::harness::LaunchSession>,
-    pub(super) fingerprint: crate::project::FolderFingerprint,
+    pub(super) fingerprint: Option<crate::project::FolderFingerprint>,
     pub(super) revision: u64,
 }
 

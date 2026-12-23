@@ -11,6 +11,7 @@ pub(crate) mod fake_root_helper;
 pub(crate) mod four_kind_crowbar;
 #[path = "../../shared/full_socket.rs"]
 pub(crate) mod full_socket;
+pub(crate) mod mounted;
 #[path = "../../shared/sources.rs"]
 mod sources;
 #[path = "../../shared/temp_dir.rs"]

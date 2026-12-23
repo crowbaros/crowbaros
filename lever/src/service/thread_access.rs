@@ -338,10 +338,21 @@ impl ThreadPermit {
             return false;
         }
         let folder = self.folder(service);
-        service.recorded().queued_folder(&queued.id) == Ok(folder.map(QueuedFolder::Checked))
+        let same_folder = match (service.recorded().queued_folder(&queued.id), &folder) {
+            (Ok(None), None) => true,
+            (Ok(Some(QueuedFolder::Checked(saved))), Some(folder)) => saved.matches(folder),
+            _ => false,
+        };
+        same_folder
             && (!crate::factory::describe(self.instance.kind).models_follow_cwd
                 || folder.is_none_or(|folder| {
-                    service.automatic_folder_matches(&self.target, &self.instance.id, &meta.cwd, folder, Some(folder))
+                    service.automatic_folder_matches(
+                        &self.target,
+                        &self.instance.id,
+                        &meta.cwd,
+                        folder,
+                        Some(folder.saved()),
+                    )
                 }))
             && self.accepts_target(service, meta)
             && self.session == meta.harness_session_id

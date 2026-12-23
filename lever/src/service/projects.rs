@@ -301,8 +301,12 @@ impl Service {
                 });
             }
             CheckedFolders::Listing(listing) => return Ok(answer(Reply::Dirs(listing))),
-            CheckedFolders::Opened(folder, project) => {
-                let id = self.record().open_project(&folder, project.as_deref())?;
+            CheckedFolders::Opened {
+                folder,
+                refreshed,
+                project,
+            } => {
+                let id = self.record().open_project(&folder, &refreshed, project.as_deref())?;
                 self.schedule_project_matches();
                 Some(id)
             }

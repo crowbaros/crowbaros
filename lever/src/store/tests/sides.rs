@@ -276,10 +276,13 @@ fn a_side_saved_before_side_could_work_stays_read_only_until_the_person_changes_
         .conn
         .execute_batch(
             "ALTER TABLE thread_sides DROP COLUMN read_only;
+             ALTER TABLE thread_sides DROP COLUMN chosen;
+             ALTER TABLE thread_sides DROP COLUMN held;
+             ALTER TABLE threads DROP COLUMN planning_session;
              UPDATE thread_sides SET access='read-only+never';
              UPDATE threads SET mode='read-only+never',harness_session_id='restricted',needs_handoff=0,handoff_kind=NULL
                  WHERE id='aside';
-             UPDATE meta SET value='55' WHERE key='schema_version';",
+             UPDATE meta SET value='56' WHERE key='schema_version';",
         )
         .unwrap();
     store.close().unwrap();
@@ -348,5 +351,31 @@ fn a_message_counts_as_sent_until_the_side_turn_that_sent_it_is_done() {
             if counts { 40 } else { 30 + i64::from(state == "removed") },
         );
         assert_eq!(prior(3).is_some(), counts, "{state}");
+    }
+}
+
+#[test]
+fn a_side_keeps_its_folder_when_its_drive_gets_another_device_number() {
+    let store = store_in_temp("side-folder");
+    project(&store);
+    store.finish_turn("parent", 1, &TurnState::Done, None, 12).unwrap();
+    open_side(&store, 1);
+    store
+        .conn
+        .execute_batch(
+            "UPDATE thread_sides SET folder_id='41:257:9';
+             UPDATE threads SET session_instance=harness_instance WHERE id='aside';",
+        )
+        .unwrap();
+    for (identity, same) in [
+        ("41:257:9", true),
+        ("fs-00000000000000a1:257:9", true),
+        ("fs-00000000000000a1:257:8", false),
+    ] {
+        let folder = ReviewFolder {
+            cwd: "/tmp".into(),
+            identity: identity.into(),
+        };
+        assert_eq!(store.side_folder_matches("aside", &folder).unwrap(), same, "{identity}");
     }
 }

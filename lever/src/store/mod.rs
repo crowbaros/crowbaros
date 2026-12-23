@@ -7,6 +7,7 @@
 //! real SQLite.
 
 mod catalogs;
+mod folders;
 mod records;
 mod root_asks;
 mod schema;
@@ -524,8 +525,7 @@ impl Store {
         let state = state
             .canonicalize()
             .map_err(|e| format!("could not resolve state directory {}: {e}", state.display()))?;
-        let metadata = state
-            .metadata()
+        let state_identity = DirectoryIdentity::at(&state)
             .map_err(|e| format!("could not read state directory {}: {e}", state.display()))?;
         let database = state.join(name);
         let path = database.as_path();
@@ -543,11 +543,12 @@ impl Store {
         drop(file);
 
         let conn = Connection::open(path).map_err(|e| format!("could not open database {}: {e}", path.display()))?;
+        folders::register(&conn).map_err(|e| format!("could not prepare folder checks: {e}"))?;
         schema::initialize(&conn, path, now)?;
         tighten_permissions(path)?;
         Ok(Self {
             path: database,
-            state_identity: DirectoryIdentity::from(&metadata),
+            state_identity,
             conn,
         })
     }

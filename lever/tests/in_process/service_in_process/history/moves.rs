@@ -108,7 +108,7 @@ fn moving_holds_persistent_waits_and_revokes_only_the_moving_threads_allowances(
     fulcrum.grant(&thread, "allowance");
     fulcrum.grant("t-other", "allowance");
     let saved = surface(&mut svc, &mut log, json!({"op":"open-project","path":new}));
-    let identity = crowbar_protocol::lever::DirectoryIdentity::from(&fs::metadata(&new).unwrap());
+    let identity = crowbar_protocol::lever::DirectoryIdentity::at(&new).unwrap();
     let request = json!({"op":"move-to-project","thread":thread,"turns":1,
         "from":{"project":null,"cwd":old},
         "to":{"project":saved["project"],"cwd":new,"folder_identity":identity}});

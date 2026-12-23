@@ -60,7 +60,7 @@ fn open_folder(
     create: Option<u32>,
 ) -> Option<OwnedFd> {
     let root = open_dir_beneath_nofollow(Path::new("/"), state.strip_prefix("/").ok()?).ok()?;
-    if &DirectoryIdentity::from(&root.metadata().ok()?) != identity {
+    if !DirectoryIdentity::of(&root).ok()?.same_folder(identity) {
         return None;
     }
     let uid = sys::current_uid();

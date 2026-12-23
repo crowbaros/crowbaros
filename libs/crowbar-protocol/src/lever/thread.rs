@@ -587,6 +587,22 @@ pub enum WorkingFolderIdentity {
     Alias(BTreeMap<String, DirectoryIdentity>),
 }
 
+impl WorkingFolderIdentity {
+    /// Whether both lead to the same registered folders.
+    pub fn same_folder(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Registered(saved), Self::Registered(current)) => saved.same_folder(current),
+            (Self::Alias(saved), Self::Alias(current)) => {
+                saved.len() == current.len()
+                    && saved
+                        .iter()
+                        .all(|(path, identity)| current.get(path).is_some_and(|other| identity.same_folder(other)))
+            }
+            _ => false,
+        }
+    }
+}
+
 impl ProjectSummary {
     pub fn refresh_label(&mut self, saved: &[Self]) {
         if let Some(current) = saved.iter().find(|p| p.id == self.id) {
@@ -594,6 +610,19 @@ impl ProjectSummary {
             self.icon.clone_from(&current.icon);
             self.pinned = current.pinned;
         }
+    }
+
+    /// Whether both keep their primary folder at the same path and in the same place.
+    pub fn same_primary_folder(&self, other: &Self) -> bool {
+        self.primary == other.primary
+            && match (
+                self.folder_identities.get(&self.primary),
+                other.folder_identities.get(&other.primary),
+            ) {
+                (Some(saved), Some(current)) => saved.same_folder(current),
+                (None, None) => true,
+                _ => false,
+            }
     }
 
     pub fn folder_identity(&self, cwd: &str) -> Option<WorkingFolderIdentity> {

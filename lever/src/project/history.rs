@@ -1,11 +1,13 @@
 use super::entries::{Ignores, READ_FILE, excluded_name, git_metadata, open_entry, unchanged};
 use super::{Folder, ProjectError, copies};
-use crowbar_protocol::lever::{ChangeDetail, ChangeKind, ChangedFile, CopyExclusion, CopyFolder, DirectoryIdentity};
+use crowbar_protocol::lever::{
+    ChangeDetail, ChangeKind, ChangedFile, CopyExclusion, CopyFolder, DirectoryIdentity, folder_part, same_folder,
+};
 use rustix::fs::{AtFlags, Dir, FileType, OFlags, statat};
 use rustix::io::Errno;
 use sha2::{Digest, Sha256};
 use similar::TextDiff;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io::Read;
@@ -23,7 +25,6 @@ const MAX_PATH_BYTES: usize = 2 * 1024 * 1024;
 const MAX_FILE: usize = 16 * 1024 * 1024;
 const MAX_READ: usize = 96 * 1024 * 1024;
 const MAX_HASHED: usize = 48 * 1024 * 1024;
-const HASH_TIME: Duration = Duration::from_millis(125);
 const MAX_TEXT_FILE: usize = 512 * 1024;
 const MAX_TEXT: usize = 20 * 1024 * 1024;
 const MAX_CHANGES: usize = 128;
@@ -31,8 +32,18 @@ const MAX_CHANGE_PATHS: usize = 64 * 1024;
 const MAX_DIFF: usize = 64 * 1024;
 const MAX_DIFFS: usize = 256 * 1024;
 const MAX_DIFF_LINES: usize = 16_384;
-const CAPTURE_TIME: Duration = Duration::from_millis(500);
-const COMPARE_TIME: Duration = Duration::from_millis(250);
+pub(crate) const TIME_LIMITS: TimeLimits = TimeLimits {
+    capture: Duration::from_millis(500),
+    hash: Duration::from_millis(125),
+    compare: Duration::from_millis(250),
+};
+
+#[derive(Clone, Copy)]
+pub(crate) struct TimeLimits {
+    capture: Duration,
+    hash: Duration,
+    compare: Duration,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Scope {
@@ -93,6 +104,7 @@ pub(crate) struct Snapshot {
 struct Scan<'a> {
     scope: &'a Scope,
     registered: &'a [String],
+    others: OtherFolders<'a>,
     base: &'a Path,
     snapshot: Snapshot,
     ignores: Ignores,
@@ -100,21 +112,51 @@ struct Scan<'a> {
     paths: usize,
     read: usize,
     hashed: usize,
-    hash_time: Duration,
+    hash_left: Duration,
     text: usize,
     deadline: Instant,
+}
+
+struct OtherFolders<'a>(HashMap<&'a str, Vec<&'a str>>);
+
+impl<'a> OtherFolders<'a> {
+    fn new(identities: impl Iterator<Item = &'a String>) -> Self {
+        let mut folders = HashMap::<_, Vec<_>>::new();
+        for identity in identities {
+            folders
+                .entry(folder_part(identity))
+                .or_default()
+                .push(identity.as_str());
+        }
+        Self(folders)
+    }
+
+    fn contain(&self, identity: &str) -> bool {
+        self.0
+            .get(folder_part(identity))
+            .is_some_and(|saved| saved.iter().any(|saved| same_folder(saved, identity)))
+    }
 }
 
 impl Scope {
     fn contains(&self, ancestors: &[Folder], registered: &[String]) -> bool {
         let mut inside = false;
         for folder in ancestors.iter().rev() {
-            if self.excluded.contains(Path::new(&folder.path)) || self.excluded_identities.contains(&folder.identity) {
+            if self.excluded.contains(Path::new(&folder.path))
+                || self
+                    .excluded_identities
+                    .iter()
+                    .any(|saved| same_folder(saved, &folder.identity))
+            {
                 return false;
             }
-            if self.folders.contains(folder) {
+            if self
+                .folders
+                .iter()
+                .any(|saved| saved.is(&folder.path, &folder.identity))
+            {
                 inside = true;
-            } else if inside && registered.binary_search(&folder.identity).is_ok() {
+            } else if inside && registered.iter().any(|saved| same_folder(saved, &folder.identity)) {
                 return false;
             }
         }
@@ -133,8 +175,8 @@ impl Scope {
     }
 }
 
-pub(crate) fn capture(scope: &Scope, registered: &[String]) -> Snapshot {
-    let deadline = Instant::now() + CAPTURE_TIME;
+pub(crate) fn capture(scope: &Scope, registered: &[String], limits: TimeLimits) -> Snapshot {
+    let deadline = Instant::now() + limits.capture;
     let ancestors = std::env::home_dir()
         .and_then(|home| Folder::for_match(&scope.cwd, &home))
         .unwrap_or_default();
@@ -148,6 +190,7 @@ pub(crate) fn capture(scope: &Scope, registered: &[String]) -> Snapshot {
     let mut scan = Scan {
         scope,
         registered,
+        others: OtherFolders::new(scope.excluded_identities.iter().chain(registered)),
         base,
         snapshot: Snapshot {
             ancestors,
@@ -158,7 +201,7 @@ pub(crate) fn capture(scope: &Scope, registered: &[String]) -> Snapshot {
         paths: 0,
         read: 0,
         hashed: 0,
-        hash_time: Duration::ZERO,
+        hash_left: limits.hash,
         text: 0,
         deadline,
     };
@@ -306,10 +349,9 @@ impl Scan<'_> {
                 if depth >= MAX_DEPTH {
                     return Err(unavailable());
                 }
-                let (child, meta) = open_entry(dir, name, READ_FILE | OFlags::DIRECTORY, &stat)?;
-                let identity = DirectoryIdentity::from(&meta);
-                if self.scope.excluded_identities.contains(&identity.0)
-                    || self.registered.binary_search(&identity.0).is_ok()
+                let (child, _) = open_entry(dir, name, READ_FILE | OFlags::DIRECTORY, &stat)?;
+                let identity = DirectoryIdentity::of(&child)?;
+                if self.others.contain(&identity.0)
                     || git_metadata(&child)?
                     || match statat(&child, ".git", AtFlags::SYMLINK_NOFOLLOW) {
                         Ok(_) => true,
@@ -364,7 +406,7 @@ impl Scan<'_> {
             tail = None;
         }
         let start = Instant::now();
-        if len > MAX_HASHED - self.hashed || self.hash_time >= HASH_TIME {
+        if len > MAX_HASHED - self.hashed || self.hash_left.is_zero() {
             return Err(unavailable());
         }
         self.hashed += len;
@@ -377,8 +419,8 @@ impl Scan<'_> {
         let mut remaining = len - bytes.len();
         self.read += remaining;
         while remaining > 0 {
-            if Instant::now() >= self.deadline || self.hash_time + start.elapsed() >= HASH_TIME {
-                self.hash_time = HASH_TIME;
+            if Instant::now() >= self.deadline || start.elapsed() >= self.hash_left {
+                self.hash_left = Duration::ZERO;
                 return Err(unavailable());
             }
             let carry = tail.unwrap_or_default();
@@ -395,7 +437,7 @@ impl Scan<'_> {
             }
             remaining -= size;
         }
-        self.hash_time += start.elapsed();
+        self.hash_left = self.hash_left.saturating_sub(start.elapsed());
         let digest = hash.finalize().into();
         Ok(if tail == Some(0) {
             Contents::Digest(digest)
@@ -405,8 +447,8 @@ impl Scan<'_> {
     }
 }
 
-pub(crate) fn compare(before: Snapshot, after: Snapshot) -> Comparison {
-    let deadline = Instant::now() + COMPARE_TIME;
+pub(crate) fn compare(before: Snapshot, after: Snapshot, limits: TimeLimits) -> Comparison {
+    let deadline = Instant::now() + limits.compare;
     let mut result = Comparison {
         ancestors: after.ancestors,
         incomplete: before.incomplete || after.incomplete || before.stopped || after.stopped,

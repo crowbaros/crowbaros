@@ -14,7 +14,7 @@ use super::{
     Broadcast, ErrorCode, Log, McpCall, PeerReply, RequestOutcome, Service, WireReply, error_outcome, mcp_result,
 };
 use crate::mcp::{Delivery, SEND_APPROVAL_TITLE, STOP_APPROVAL_TITLE, ThreadAction, unsafe_launch_character};
-use crate::project::FolderFingerprint;
+use crate::project::{FolderFingerprint, SavedFolder};
 use crate::store::{NewRequest, ThreadMeta};
 use crowbar_protocol::lever::{AccessMode, TurnState, thread_link};
 use serde_json::json;
@@ -52,7 +52,7 @@ enum Started {
 #[derive(PartialEq, Eq)]
 struct Target {
     meta: ThreadMeta,
-    launch_folder: Option<FolderFingerprint>,
+    launch_folder: Option<SavedFolder>,
     title: String,
     queue: Vec<String>,
     stopped: bool,
@@ -87,7 +87,7 @@ impl Target {
             record
                 .pending_launch_folder(id, &meta.cwd, instance, &meta.mode)
                 .ok()?
-                .map(|launch| launch.fingerprint)
+                .map(|launch| launch.saved)
         } else {
             None
         };
@@ -531,11 +531,14 @@ impl Action {
             let Some(verified) = result.as_ref() else {
                 return Poll::Ready(Err(unavailable()));
             };
-            let folder = FolderFingerprint::checked(&verified.destination);
             if self.permit.verified.as_ref().is_some_and(|initial| initial != verified)
                 || !verified.matches(service, &self.permit.owner, thread, &self.permit.scope)
                 || !verified.permits(&self.permit.instance.id)
-                || self.target.launch_folder.is_some_and(|expected| expected != folder)
+                || self
+                    .target
+                    .launch_folder
+                    .as_ref()
+                    .is_some_and(|expected| !expected.holds(&verified.destination))
             {
                 return Poll::Ready(Err(unavailable()));
             }
@@ -640,7 +643,8 @@ impl Action {
                     if self.permit.verified.as_ref().is_some_and(|verified| {
                         self.target
                             .launch_folder
-                            .is_some_and(|expected| expected != FolderFingerprint::checked(&verified.destination))
+                            .as_ref()
+                            .is_some_and(|expected| !expected.holds(&verified.destination))
                     }) {
                         return Poll::Ready(Err(unavailable()));
                     }
@@ -674,7 +678,12 @@ impl Action {
         }
         let verified = self.permit.verified.as_ref().ok_or_else(unavailable)?;
         let folder = FolderFingerprint::checked(&verified.destination);
-        if self.target.launch_folder.is_some_and(|expected| expected != folder) {
+        if self
+            .target
+            .launch_folder
+            .as_ref()
+            .is_some_and(|expected| !expected.holds(&verified.destination))
+        {
             return Poll::Ready(Err(unavailable()));
         }
         if let Some(request) = &mut self.request

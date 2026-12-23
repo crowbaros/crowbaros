@@ -37,7 +37,7 @@ impl Fixture {
         };
         let folder = CopyFolder {
             path: self.source.to_str().unwrap().to_owned(),
-            identity: identity(&self.source.metadata().unwrap()),
+            identity: DirectoryIdentity::at(&self.source).unwrap().0,
         };
         create(
             &request,
