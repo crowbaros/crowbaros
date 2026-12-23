@@ -18,6 +18,8 @@ The schemas came from `codex app-server generate-json-schema --experimental`.
 - **Features turned on by default** since 0.177: `external_agent_memory_import`,
   `incremental_exec_tools`, `statsig_gates`, `tui_extensions_statusline` and
   `tui_multi_backend`. One feature, `incremental_tools_legacy_gcp`, is gone.
+  `analytics_plan_history` went from off to `removed` and on, which cannot be
+  changed.
 - **An unknown feature on the command line** (`-c features.<name>=false`) is
   ignored with a warning on 0.177. From 0.179 Codex exits. In a session's own
   `config` it is ignored on every release.
@@ -30,13 +32,19 @@ The schemas came from `codex app-server generate-json-schema --experimental`.
 that does not exist. It is no proof that a feature is off.
 `experimentalFeature/list` with a `threadId` gives the state the session's own
 settings lead to. Lever now turns features off in the session and reads that
-list before it sends the brief:
+list before it sends the brief. The twelve features a reviewer must not have
+are also off on the command line, because plugins load before a session
+exists. Started without that, 0.177.0 and 0.180.0 connected to GitHub and
+chatgpt.com and wrote to the Codex home. With it, they did neither. If a
+later version drops one of the twelve, Codex exits or the check fails, and
+the review is refused with that reason.
 
-- Each feature a reviewer must not have has to be listed and off.
+
+- Each of the twelve has to be listed and off.
 - Any feature that 0.177.0 did not have on by default is turned off, and has
   to be off.
 
-A real reviewer was offered the same tools on 0.177.3, 0.179.0 and 0.180.0:
+A real reviewer was offered the same tools on all four releases:
 `exec_command`, `write_stdin`, `apply_patch`, `view_image`, the clock, the
 question tool and the MCP resource readers through code mode. In the same
 session, commands that wrote to the project, wrote to `/tmp` and connected to

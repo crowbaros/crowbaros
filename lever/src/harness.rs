@@ -740,6 +740,12 @@ pub enum HarnessEvent {
         thread_id: String,
         title: String,
     },
+    /// Something the person should read once in a thread, however often its
+    /// harness starts.
+    NoteOnce {
+        thread_id: String,
+        text: String,
+    },
     UnknownUpdate {
         thread_id: String,
         raw_json: String,

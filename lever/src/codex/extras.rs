@@ -42,10 +42,16 @@ impl Ability {
 
     /// Whether the person would otherwise see it stop working without a word.
     pub(super) fn silent(self) -> bool {
-        matches!(self, Self::Skills | Self::BackgroundCompaction | Self::Suggestions)
+        matches!(
+            self,
+            Self::Skills | Self::BackgroundCompaction | Self::Suggestions | Self::Steering | Self::Forks
+        )
     }
 
     pub(super) fn missing(self) -> String {
+        if self == Self::ReadOnlyChecks {
+            return crate::harness::review_failure::VERSION.into();
+        }
         let what = match self {
             Self::Skills => "listing skills",
             Self::Planning => "planning",
@@ -54,11 +60,10 @@ impl Ability {
             Self::Compaction => "compacting on request",
             Self::BackgroundCompaction => "background compaction",
             Self::Suggestions => "suggested replies",
-            Self::Steering => "steering a working turn",
-            Self::Forks => "independent forks",
+            Self::Steering => "steering",
+            Self::Forks => "native forks",
             Self::SavedSessions => "reading saved sessions",
-            Self::ReadOnlyChecks => "the checks a read-only session needs",
-            Self::Requests => "a request this thread needs",
+            Self::ReadOnlyChecks | Self::Requests => "a request this thread needs",
         };
         format!("Lever cannot use {what} with this Codex version.")
     }

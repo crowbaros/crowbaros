@@ -289,20 +289,20 @@ fn a_review_can_only_read(model: &str) {
         .map(|tool| tool.as_str().unwrap())
         .collect();
     tools.sort_unstable();
-    let known = [
-        "apply_patch",
-        "clock__curr_time",
-        "exec_command",
-        "list_mcp_resource_templates",
-        "list_mcp_resources",
-        "message_user__request_user_input",
-        "read_mcp_resource",
-        "tool_search",
-        "view_image",
-        "write_stdin",
-    ];
-    let extra: Vec<_> = tools.iter().filter(|tool| !known.contains(tool)).collect();
-    assert!(extra.is_empty() && tools.contains(&"exec_command"), "{tools:?}");
+    let mut expected = vec!["apply_patch", "exec_command", "view_image", "write_stdin"];
+    if model == CODE_MODE {
+        expected.extend([
+            "clock__curr_time",
+            "list_mcp_resource_templates",
+            "list_mcp_resources",
+            "message_user__request_user_input",
+            "read_mcp_resource",
+        ]);
+    } else {
+        expected.push("tool_search");
+    }
+    expected.sort_unstable();
+    assert_eq!(tools, expected);
 }
 
 #[test]

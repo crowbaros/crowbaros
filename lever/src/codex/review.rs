@@ -99,8 +99,9 @@ const KEPT: &[&str] = &[
     "write_stdin_approval",
 ];
 
-/// Codex refuses to start when these name a feature it does not know, so
-/// features are turned off in the session instead.
+/// Turns features off before the session opens, since plugins load when
+/// Codex starts. Codex exits when these name a feature it does not know,
+/// and a session that cannot confirm one of them is refused anyway.
 pub(super) fn restrict(args: &mut Vec<String>) {
     args.extend([
         "-c".into(),
@@ -108,6 +109,9 @@ pub(super) fn restrict(args: &mut Vec<String>) {
         "-c".into(),
         "web_search=\"disabled\"".into(),
     ]);
+    for name in OFF {
+        args.extend(["-c".into(), format!("features.{name}=false")]);
+    }
 }
 
 #[derive(Deserialize)]
@@ -120,9 +124,9 @@ struct Feature {
 impl Feature {
     fn list(result: &Value) -> Result<Vec<Self>, String> {
         if !result.get("nextCursor").is_some_and(Value::is_null) {
-            return Err(review_failure::FEATURES.into());
+            return Err(review_failure::VERSION.into());
         }
-        Vec::deserialize(&result["data"]).map_err(|_| review_failure::FEATURES.into())
+        Vec::deserialize(&result["data"]).map_err(|_| review_failure::VERSION.into())
     }
 
     fn unwanted(&self) -> bool {
@@ -130,18 +134,18 @@ impl Feature {
     }
 }
 
-/// Whether the session lists `name` in the state Lever asked for.
-pub(super) fn has_feature(result: &Value, name: &str, enabled: bool) -> bool {
-    Feature::list(result).is_ok_and(|features| features.iter().any(|f| f.name == name && f.enabled == enabled))
+/// Whether the session gives a full list of features without `name` on.
+pub(super) fn feature_missing(result: &Value, name: &str) -> bool {
+    Feature::list(result).is_ok_and(|features| !features.iter().any(|f| f.name == name && f.enabled))
 }
 
-fn still_on(name: &str) -> String {
+fn named(reason: &str, name: &str) -> String {
     let name: String = name
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
         .take(64)
         .collect();
-    format!("{} Feature: {name}.", review_failure::FEATURES)
+    format!("{reason} Feature: {name}.")
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -325,12 +329,14 @@ impl Review {
     pub(super) fn check_features(&self, session: &Value) -> Result<(), String> {
         let features = Feature::list(session)?;
         for name in OFF {
-            if !features.iter().any(|feature| feature.name == *name && !feature.enabled) {
-                return Err(still_on(name));
+            match features.iter().find(|feature| feature.name == *name) {
+                None => return Err(named(review_failure::VERSION, name)),
+                Some(feature) if feature.enabled => return Err(named(review_failure::FEATURES, name)),
+                Some(_) => {}
             }
         }
         match features.iter().find(|feature| feature.enabled && feature.unwanted()) {
-            Some(feature) => Err(still_on(&feature.name)),
+            Some(feature) => Err(named(review_failure::FEATURES, &feature.name)),
             None => Ok(()),
         }
     }
@@ -589,10 +595,13 @@ mod tests {
     }
 
     #[test]
-    fn a_reviewer_command_line_names_no_feature() {
+    fn codex_starts_with_everything_a_reviewer_must_not_have_off() {
         let mut args = Vec::new();
         restrict(&mut args);
-        assert!(!args.iter().any(|arg| arg.contains("features")), "{args:?}");
+        for name in OFF {
+            assert!(args.contains(&format!("features.{name}=false")), "{name} {args:?}");
+        }
+        assert_eq!(args.len(), 2 * (OFF.len() + 2));
     }
 
     #[test]

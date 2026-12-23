@@ -11,7 +11,6 @@ if "--version" in sys.argv:
     print("codex-cli", version.read_text() if version.exists() else "0.177.1")
     sys.exit()
 
-assert not any(arg.startswith("features.") for arg in sys.argv), "Codex 0.179 exits on a feature it does not know"
 
 assert sys.argv[-2:] == ["app-server", "--stdio"]
 home = Path(os.environ["CODEX_HOME"])
@@ -53,6 +52,9 @@ FEATURES = {"multi_agent": True, "multi_agent_v2": False, "hooks": True, "apps":
             "computer_use": True, "image_generation": True, "shell_snapshot": True, "async_compaction": False,
             "shell_tool": True, "brand_new": True}
 configured = {}
+for arg in sys.argv:
+    if arg.startswith("features.") and arg[9:].split("=")[0] in read_lines(home / "features-unknown"):
+        sys.exit("Error: unknown configuration field")
 
 
 def features():
@@ -256,7 +258,12 @@ for line in sys.stdin:
     else:
         assert ready
     if method in read_lines(home / "unsupported"):
+        with (home / "refused-methods").open("a") as output:
+            print(method, file=output)
         send(id=i, error={"code": -32600, "message": f"Invalid request: unknown variant `{method}`, expected one of `initialize`"})
+        continue
+    if method in read_lines(home / "broken"):
+        send(id=i, error={"code": -32603, "message": "Try again"})
         continue
     if method == "account/read":
         result = {"requiresOpenaiAuth": (home / "signed-out").exists(), "account": None}
@@ -490,6 +497,8 @@ for line in sys.stdin:
             (home / "archiving").touch()
             while (home / "hold-archive").exists():
                 time.sleep(.01)
+        if (home / "helper-during-archive").exists():
+            emit("thread/started", thread={"id": "unexpected", "parentThreadId": target})
         if (home / "archive-hang").exists():
             continue
         if (home / "archive-exit").exists():

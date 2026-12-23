@@ -64,6 +64,12 @@ fn a_missing_ability_is_named_and_leaves_the_thread_working() {
     crate::common::wait_within(std::time::Duration::from_secs(10), "the note about suggestions", || {
         resume(&mut peer, &id).to_string().contains("suggested replies")
     });
+    drop(peer);
+    drop(lever);
+    let lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    assert_eq!(answer(&mut peer, Some(&id), "after a restart").1, "answered");
+    assert_eq!(answer(&mut peer, Some(&id), "and again").1, "answered");
     let record = resume(&mut peer, &id).to_string();
     for (named, times) in [("listing skills", 1), ("suggested replies", 1), ("account limits", 1)] {
         let sentence = format!("Lever cannot use {named} with this Codex version.");
@@ -113,7 +119,9 @@ fn a_codex_without_native_forks_continues_with_the_history() {
         );
         let child = reply["thread"].as_str().unwrap().to_owned();
         assert_eq!(answer(&mut peer, Some(&child), "go").1, "answered", "{missing}");
-        assert_eq!(resume(&mut peer, &child)["fork"]["native"], false, "{missing}");
+        let record = resume(&mut peer, &child);
+        assert_eq!(record["fork"]["native"], false, "{missing}");
+        assert!(record.to_string().contains("Lever cannot use native forks"), "{record}");
         let archived = std::fs::read_to_string(dir.0.join("archived")).unwrap_or_default();
         assert_eq!(!archived.is_empty(), missing == "thread/goal/get", "{missing}");
     }
@@ -125,15 +133,19 @@ fn a_reviewer_gets_no_brief_until_its_session_confirms_every_feature_is_off() {
     let (lever, mut peer, parent) = review_parent(&dir.0);
     let mut watcher = handshake(&lever.person);
     resume(&mut watcher, &parent);
-    for (index, (marker, value, named)) in [
-        ("features-stuck-on", "multi_agent", "Feature: multi_agent."),
-        ("features-stuck-on", "brand_new", "Feature: brand_new."),
-        ("features-stuck-on", "renamed_agents", "Feature: renamed_agents."),
-        ("features-gone", "hooks", "Feature: hooks."),
+    let version = "cannot check a read-only session with this Codex version";
+    let on = "everything a read-only session must not use is off";
+    for (index, (marker, value, named, told)) in [
+        ("features-stuck-on", "multi_agent", "Feature: multi_agent.", on),
+        ("features-stuck-on", "brand_new", "Feature: brand_new.", on),
+        ("features-stuck-on", "renamed_agents", "Feature: renamed_agents.", on),
+        ("features-gone", "hooks", "Feature: hooks.", version),
+        ("unsupported", "experimentalFeature/list", version, version),
         (
-            "unsupported",
-            "experimentalFeature/list",
-            "the checks a read-only session needs",
+            "features-unknown",
+            "hooks",
+            "Codex stopped before",
+            "Codex stopped before",
         ),
     ]
     .into_iter()
@@ -143,11 +155,85 @@ fn a_reviewer_gets_no_brief_until_its_session_confirms_every_feature_is_off() {
         std::fs::write(&path, value).unwrap();
         let receipt = call(&mut peer, review(&parent, &format!("try-{index}"), "Withheld brief"));
         assert_eq!(receipt["reply"], "review-accepted", "{value} {receipt}");
-        assert_eq!(review_ended(&mut watcher, &receipt)["state"], "failed", "{value}");
+        let ended = review_ended(&mut watcher, &receipt);
+        assert_eq!(ended["state"], "failed", "{value}");
+        assert!(ended.to_string().contains(told), "{value} {ended}");
         assert!(!dir.0.join("reviews").exists(), "{value}");
         let child = resume(&mut peer, receipt["child"].as_str().unwrap());
         assert!(child.to_string().contains(named), "{value} {child}");
         assert_eq!(answer(&mut peer, None, "go on").1, "answered", "{value}");
         std::fs::remove_file(path).unwrap();
+    }
+}
+
+#[test]
+fn a_codex_that_cannot_steer_is_asked_once_and_then_messages_wait() {
+    let dir = TempDir::new();
+    std::fs::write(dir.0.join("unsupported"), "turn/steer").unwrap();
+    let lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    let (id, _) = send(&mut peer, None, "wait");
+    read_until(&mut peer, |event| event["event"] == "text");
+    for text in ["first", "second"] {
+        let sent = call(&mut peer, json!({"op":"send","thread":id,"text":text}));
+        assert_eq!(sent["reply"], "queued", "{text} {sent}");
+    }
+    let asked = std::fs::read_to_string(dir.0.join("refused-methods")).unwrap();
+    assert_eq!(asked.matches("turn/steer").count(), 1, "{asked}");
+    assert!(resume(&mut peer, &id).to_string().contains("Lever cannot use steering"));
+}
+
+fn offers(peer: &mut UnixStream, thread: &str, name: &str) -> bool {
+    call(peer, json!({"op":"commands","thread":thread}))["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|command| command["name"] == name)
+}
+
+#[test]
+fn a_command_codex_refuses_for_its_version_leaves_the_list() {
+    let dir = TempDir::new();
+    std::fs::write(
+        dir.0.join("unsupported"),
+        "thread/settings/update\nthread/compact/start\n",
+    )
+    .unwrap();
+    let lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    let (id, _) = answer(&mut peer, None, "hello");
+    for (command, name) in [("/plan on", "plan"), ("/fast on", "fast"), ("/compact", "compact")] {
+        assert!(offers(&mut peer, &id, name), "{name}");
+        assert!(
+            answer(&mut peer, Some(&id), command).1.contains("Lever cannot use"),
+            "{command}"
+        );
+        assert!(!offers(&mut peer, &id, name), "{name}");
+    }
+}
+
+#[test]
+fn an_ordinary_thread_never_blames_a_missing_request_on_read_only_checks() {
+    let dir = TempDir::new();
+    std::fs::write(dir.0.join("unsupported"), "configRequirements/read").unwrap();
+    let lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    let told = answer(&mut peer, None, "hello").1;
+    assert!(told.contains("a request this thread needs"), "{told}");
+}
+
+#[test]
+fn a_helper_that_starts_while_an_unused_fork_is_put_away_ends_a_side_session() {
+    for helper in [false, true] {
+        let dir = TempDir::new();
+        let (_lever, mut peer, parent) = side::setup(&dir.0);
+        std::fs::write(dir.0.join("unsupported"), "thread/goal/get").unwrap();
+        if helper {
+            std::fs::write(dir.0.join("helper-during-archive"), "").unwrap();
+        }
+        let asked = side::ask(&mut peer, &parent, 1, "What is left?");
+        let events = turn_events(&mut peer, &asked, 1);
+        let wanted = if helper { "failed" } else { "done" };
+        assert_eq!(events.last().unwrap()["event"], wanted, "{events:?}");
     }
 }

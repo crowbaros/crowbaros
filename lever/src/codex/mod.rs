@@ -263,7 +263,7 @@ enum Pending {
     Suggestion(u64, String),
     Models,
     Extra(&'static str),
-    Compaction(bool),
+    Compaction,
     Account,
     Config,
     Features(Box<Access>),
@@ -510,11 +510,20 @@ impl Protocol {
         });
     }
 
-    /// Records that this Codex version lacks `ability`, and tells the person
-    /// once when nothing else would.
+    /// Records that this Codex version lacks `ability` and stops offering it.
+    /// Tells the person once when nothing else would.
     fn lose(&mut self, ability: Ability) {
-        if self.extras.lose(ability) && ability.silent() && !self.thread.is_empty() {
-            self.note(&ability.missing());
+        if !self.extras.lose(ability) || self.thread.is_empty() {
+            return;
+        }
+        if self.review.is_none() {
+            self.events.push(self.extras.commands(Some(&self.thread)));
+        }
+        if ability.silent() {
+            self.events.push(Event::NoteOnce {
+                thread_id: self.thread.clone(),
+                text: ability.missing(),
+            });
         }
     }
 
@@ -1100,7 +1109,10 @@ impl Harness for Codex {
         true
     }
     fn can_steer(&self, sid: &str) -> bool {
-        self.thread_for_session(sid).is_some() && self.protocol.turn_id.is_some() && !self.protocol.stopping
+        self.thread_for_session(sid).is_some()
+            && self.protocol.turn_id.is_some()
+            && !self.protocol.stopping
+            && !self.protocol.extras.lacks(Ability::Steering)
     }
     fn steer(
         &mut self,
