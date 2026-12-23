@@ -1362,7 +1362,10 @@ impl Render for AgentSurface {
                     this.dispatch_intent(AgentIntent::Dismiss, w, cx);
                 }
             }))
-            .capture_any_mouse_down(cx.listener(|this, _, w, cx| this.cancel_request_open(w, cx)))
+            .capture_any_mouse_down(cx.listener(|this, _, w, cx| {
+                this.cancel_link_press();
+                this.cancel_request_open(w, cx);
+            }))
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, w, cx| {
                 this.cancel_link_press();
                 if !event.is_held {

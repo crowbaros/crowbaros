@@ -2149,6 +2149,9 @@ impl AgentSurface {
             return;
         }
         self.quotes.pending_link.take_if(|pressed| !pressed.holds(position));
+        if self.quotes.pending_link.is_some() {
+            return;
+        }
         let Some(sel) = self.quotes.selection.as_mut() else {
             self.quotes.selecting = false;
             return;
@@ -2256,6 +2259,7 @@ impl AgentSurface {
 
     fn open_web_link(&mut self, url: String, cx: &mut Context<Self>) {
         self.quotes.unopened_link = None;
+        self.copied_code = None;
         let launcher = self.model.read(cx).launcher_client.clone();
         let address = url.clone();
         self.quotes.opening_link = Some(web_link::open(

@@ -1231,14 +1231,12 @@ impl Element for SelectableText {
                 && let Some((id, Link::Web { url, .. } | Link::Copy { url, .. })) = clicked_link
             {
                 let _ = surface.update(cx, |this, cx| {
-                    this.cancel_link_press();
                     this.open_link_menu(id, url, event.position, window, cx);
                 });
                 cx.stop_propagation();
                 return;
             }
             if event.button != MouseButton::Left {
-                let _ = surface.update(cx, |this, _| this.cancel_link_press());
                 return;
             }
             let raw = match layout.index_for_position(event.position) {

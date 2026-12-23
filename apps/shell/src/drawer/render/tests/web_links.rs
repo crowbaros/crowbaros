@@ -314,7 +314,7 @@ fn only_a_left_release_in_place_on_the_link_still_shown_there_follows_it(cx: &mu
         });
         win.run_until_parked();
     }
-    let ways: [(&str, bool, Step); 17] = [
+    let ways: [(&str, bool, Step); 18] = [
         ("a release in place", true, |_, win, at| up(win, at, MouseButton::Left)),
         ("a small slip", true, |_, win, at| {
             let near = at + gpui::point(px(0.), px(3.));
@@ -352,6 +352,10 @@ fn only_a_left_release_in_place_on_the_link_still_shown_there_follows_it(cx: &mu
         }),
         ("a middle press", false, |_, win, at| {
             win.simulate_mouse_down(at, MouseButton::Middle, Modifiers::default());
+            up(win, at, MouseButton::Left);
+        }),
+        ("a middle press beside the drawer's words", false, |_, win, at| {
+            win.simulate_mouse_down(gpui::point(px(2.), px(790.)), MouseButton::Middle, Modifiers::default());
             up(win, at, MouseButton::Left);
         }),
         ("a wheel there and back", false, |_, win, at| {
@@ -442,6 +446,29 @@ fn only_a_left_release_in_place_on_the_link_still_shown_there_follows_it(cx: &mu
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[gpui::test]
+fn a_click_that_slips_a_little_anywhere_on_a_link_follows_it_and_selects_nothing(cx: &mut TestAppContext) {
+    let (view, win) = drawer(cx, &format!("[A guide with a title]({ADDRESS})"));
+    let browser = Browser::new(&view, win);
+    let link = control_bounds(&view, win, "link:md-1:0:0").unwrap();
+    let mut wrong = Vec::new();
+    for step in 0..12_u8 {
+        for slip in [-3., -2., -1., 1., 2., 3.] {
+            let at = gpui::point(link.left() + px(8. + f32::from(step) * 7.3), link.center().y);
+            let near = at + gpui::point(px(slip), px(0.));
+            win.simulate_mouse_down(at, MouseButton::Left, Modifiers::default());
+            win.simulate_mouse_move(near, MouseButton::Left, Modifiers::default());
+            win.simulate_mouse_up(near, MouseButton::Left, Modifiers::default());
+            win.run_until_parked();
+            let selected = view.read_with(win, |v, _| v.has_selection());
+            if browser.opened() != [ADDRESS] || selected {
+                wrong.push((step, slip, selected));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} of 72: {wrong:?}", wrong.len());
 }
 
 #[gpui::test]
@@ -538,6 +565,9 @@ fn a_link_that_cannot_open_says_so_and_offers_its_address(cx: &mut TestAppContex
             assert!(has(win, Role::Button, "Copied"));
             assert!(win.update(|w, cx| view.read(cx).input.focus_handle(cx).is_focused(w)));
             draft_kept(&view, win);
+            click_drawer_control(&view, win, "link:md-1:0:0");
+            assert!(has(win, Role::Alert, ALERT));
+            assert!(!has(win, Role::Button, "Copied"));
 
             let browser = Browser::new(&view, win);
             click_drawer_control(&view, win, "link:md-1:0:0");
