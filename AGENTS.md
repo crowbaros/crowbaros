@@ -42,24 +42,11 @@ Start with the
 Choose the shortest route that reaches the changed behavior. Run one
 check at a time from the repository root.
 
-- [Studio Settings appearance](lab/void/README.md#review-an-appearance-change) — `lab/void/desktop_check.py --only appearance`
-- [Agent drawer](lab/void/README.md#review-a-drawer-change) — `lab/void/desktop_check.py --only drawer`
-- [Editor](lab/void/README.md#review-an-editor-change) — `lab/void/desktop_check.py --only editor`
-- [Screenshot](lab/void/README.md#review-a-screenshot-change) — `lab/void/desktop_check.py --only screenshot`
-- [Recording](lab/void/README.md#review-a-recording-change) — `lab/void/desktop_check.py --only recording`
-- [Viewer](lab/void/README.md#review-a-viewer-change) — `lab/void/desktop_check.py --only viewer`
-- [Launch performance](lab/void/README.md#measure-launch-performance) — `lab/void/launch_timing.py --only editor,viewer` or `--only launcher`
-- [Typing, clicks and scrolling in Editor](lab/void/README.md#measure-interaction-performance) — `lab/void/interaction_timing.py --output .lab/before.json`
-
-For launch speed, time the same apps in the same order on each revision.
-Run `lab/void/launch_timing.py compare BEFORE.json AFTER.json` and report
-the sample count, first launch, median change and range for each mode.
-Use `--repeat BASELINE2.json` to check changes against baseline variation.
-
-For interaction changes, repeat with `--output .lab/after.json` and run
-`lab/void/interaction_timing.py compare .lab/before.json .lab/after.json`.
-Use `--repeat BASELINE2.json` to compare medians and p95. Keep the same
-workload and verify the visible result before claiming an improvement.
+For a speed claim, follow the lab guide's
+[launch](lab/void/README.md#measure-launch-performance) or
+[interaction](lab/void/README.md#measure-interaction-performance) steps.
+Keep the same workload and verify the visible result before claiming an
+improvement.
 
 Graphical checks run locally and are optional unless asked for. Open the
 numbered captures in the printed run directory in order. Check focus,
@@ -139,11 +126,6 @@ specification as carefully as the implementation.
 - Before pushing code, run the [crate checks](docs/architecture.md#running-the-checks)
   for each crate you changed and each caller of an API you changed. Leave
   unrelated crates and Base to CI.
-- [Guardrails](docs/architecture.md#lints-and-formatting) owns formatting for
-  both workspaces, dependency checks and the `xtask` suite. Rust, Interface
-  and Compositor lint the test targets and what ships. The
-  [classifier guide](docs/architecture.md#the-ci-classifier) explains which
-  changes run which tests.
 - A failing guardrail names the pattern the change left. Fix the code: put it
   where the pattern says. When that is beyond the task, keep working: add the
   narrowest exception that lets the check pass, write its reason in the entry,
@@ -268,17 +250,9 @@ Issues live in GitHub Issues on `crowbaros/crowbaros`, through the `gh` CLI. See
 
 ### Issue status and labels
 
-The CrowbarOS project board's **Status** field is the workflow record. Use
-`Backlog` for remaining work that is not scheduled, `Ready` for one of the
-small number of unassigned issues that can be claimed, `In progress` for work
-with a current owner, `In review` when an open pull request carries the work,
-and `Done` when the issue is complete and closed.
-
-Labels describe durable facts about an issue, such as `bug`, `enhancement`,
-`documentation`, `accessibility`, `question`, `tracker`, `deferred`, an area,
-or a Wayfinder type. They do not describe who should work on an issue or what
-stage it is in. Use assignees for ownership, linked pull requests for review,
-and native issue dependencies for blockers.
+The CrowbarOS project board's **Status** field is the workflow record. Labels
+describe durable facts about an issue, never its stage or who should work on
+it. Read `docs/agents/issue-workflow.md` before changing either.
 
 File every issue under the tracker for its area. When you change a blocker or
 an issue closes, update the board's **Blocked by** column for the issues it
