@@ -2926,9 +2926,9 @@ class SessionBusChecks(unittest.TestCase):
         self.assertEqual(names.index(again),
                          names.index('the launcher starts the session bus again after a kill, and logs it') + 2)
         _, ok, _ = self.check(again)
-        good = f"address ('unix:path=/run/user/{self.UID}/at-spi/bus,guid=ab',)\nenabled (<true>,)\nperson 1\nlauncher 900\n"
+        good = f"address ('unix:path=/run/user/{self.UID}/at-spi/bus,guid=ab',)\nenabled (<true>,)\nperson 1\nlauncher 900\ngroup 0::/crowbar-bus\n"
         self.assertTrue(ok(good))
-        for before, after in (('person 1', 'person 0'), ('launcher 900', 'launcher '),
+        for before, after in (('person 1', 'person 0'), ('launcher 900', 'launcher '), ('0::/crowbar-bus', '0::/'),
                               ('enabled (<true>,)', 'enabled (<false>,)'),
                               (f'/run/user/{self.UID}/at-spi/bus', '/tmp/other')):
             self.assertFalse(ok(good.replace(before, after)), before)
