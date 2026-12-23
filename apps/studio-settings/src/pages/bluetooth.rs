@@ -112,9 +112,7 @@ impl BluetoothPageState {
         done_status: impl Into<String>,
     ) -> Result<(), String> {
         let result = match result {
-            Err(error) if error.kind == ErrorKind::Conflict => {
-                Err("Bluetooth changed. Choose Refresh and try again.".into())
-            }
+            Err(error) if error.kind == ErrorKind::Conflict => Err("Bluetooth changed. Try again.".into()),
             result => reading(result),
         };
         match result {
@@ -270,7 +268,7 @@ impl BluetoothPage {
                         label: if scanning { "Stop scan" } else { "Scan" }.into(),
                         p,
                         primary: false,
-                        enabled,
+                        enabled: enabled && !self.scan_stopping,
                     },
                     w,
                     cx,
@@ -530,7 +528,7 @@ mod tests {
             (ActionError::io("Pairing timed out"), "Pairing timed out"),
             (
                 ActionError::conflict("Run 'crowbar bluetooth get'."),
-                "Bluetooth changed. Choose Refresh and try again.",
+                "Bluetooth changed. Try again.",
             ),
         ] {
             assert!(state.begin_mutation("Pairing…"));

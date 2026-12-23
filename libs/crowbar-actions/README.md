@@ -710,7 +710,9 @@ Each device has an `address`, `name`, `icon`, `paired`, `trusted`,
 `connected`, `signal_dbm` and `battery_percent`. Connected devices come
 first, then paired ones, then the others from the strongest signal down.
 BlueZ gives a signal only for a device seen in the current scan. When there
-are several adapters, the actions use the one BlueZ numbers first.
+are several adapters, the actions use the one BlueZ numbers first. If one
+with a lower number appears during a call, the action ends as if its own had
+gone.
 
 - **`set`** succeeds once BlueZ reports the new state, which it waits up to
   three seconds for. Pass `--adapter` with the address you read to leave

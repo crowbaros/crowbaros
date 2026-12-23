@@ -132,7 +132,7 @@ impl BluezPort for Bus {
     }
 
     fn stop_discovery(&mut self, adapter: &str) {
-        let _ = self.quick().and_then(|quick| {
+        let stopped = self.quick().and_then(|quick| {
             call(
                 &quick,
                 adapter,
@@ -141,6 +141,11 @@ impl BluezPort for Bus {
                 &(),
             )
         });
+        if stopped.is_err()
+            && let Some(quick) = self.quick.take()
+        {
+            let _ = quick.close();
+        }
     }
 
     fn register_agent(&mut self, device: &str) -> Result<(), Fault> {

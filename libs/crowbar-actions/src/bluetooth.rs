@@ -170,6 +170,10 @@ impl Place {
         radio.device_at(&self.device.path)
     }
 
+    fn device_alone_is_gone(&self, radio: &Radio) -> bool {
+        self.adapter_is_there(radio) && self.device(radio).is_none()
+    }
+
     fn check(&self, radio: &Radio) -> Result<(), ActionError> {
         if !self.adapter_is_there(radio) {
             Err(adapter_removed())
@@ -249,6 +253,7 @@ fn carry_out(
         }
         left = left.saturating_sub(WATCH_EVERY);
         let lost = match port.read() {
+            Ok(radio) if call == DeviceCall::Disconnect && place.device_alone_is_gone(&radio) => return Ok(Ok(())),
             Ok(radio) => place.check(&radio).err(),
             Err(fault) => Some(fault.into()),
         };
@@ -474,10 +479,9 @@ pub fn pair_with(args: &BluetoothDeviceArgs, port: &mut impl BluezPort) -> Resul
             Err(lost) => lost.into(),
             Ok(radio) => match place.check(&radio) {
                 Err(lost) => lost,
-                Ok(()) if matches!(fault, Fault::Already | Fault::Unreachable | Fault::Other) => ActionError {
-                    message: "BlueZ did not let CrowbarOS answer for the pairing. Nothing was paired.".into(),
-                    ..fault.into()
-                },
+                Ok(()) if matches!(fault, Fault::Already | Fault::Unreachable | Fault::Other) => {
+                    ActionError::unavailable("BlueZ did not let CrowbarOS answer for the pairing. Nothing was paired.")
+                }
                 Ok(()) => fault.into(),
             },
         });
@@ -502,9 +506,9 @@ pub fn pair_with(args: &BluetoothDeviceArgs, port: &mut impl BluezPort) -> Resul
 fn pair_and_connect(port: &mut impl BluezPort, place: &Place) -> Result<bool, ActionError> {
     device_call(port, place, DeviceCall::Pair, PAIR_LIMIT)?;
     let _ = port.trust(&place.device.path);
-    if let Err(error) = device_call(port, place, DeviceCall::Connect, CONNECT_LIMIT) {
+    if device_call(port, place, DeviceCall::Connect, CONNECT_LIMIT).is_err() {
         let radio = port.read()?;
-        return place.check(&radio).map(|()| false).map_err(|_| error);
+        return place.check(&radio).map(|()| false);
     }
     Ok(true)
 }

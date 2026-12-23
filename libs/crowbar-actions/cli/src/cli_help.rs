@@ -316,7 +316,7 @@ pub(crate) fn action_help(id: ActionId) -> String {
             desc.description
         ),
         ActionId::BluetoothScan => format!(
-            "Usage: crowbar bluetooth scan [--seconds <1..{}>] [--json]\n\n{}\n",
+            "Usage: crowbar bluetooth scan [--seconds <1..{}>] [--json]\n       crowbar bluetooth scan --input <json|-> [--json]\n\n{}\n",
             crowbar_actions::bluetooth::MAX_SCAN_SECONDS,
             desc.description
         ),

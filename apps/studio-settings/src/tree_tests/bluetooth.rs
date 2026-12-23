@@ -359,7 +359,7 @@ fn retrying_after_a_pairing_error_reveals_the_newly_paired_device(cx: &mut TestA
 fn actions_recheck_the_adapter_and_device_before_writing(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (_, radio, cx) = open(cx, &dir, |_| {});
-    let changed = "Bluetooth changed. Choose Refresh and try again.";
+    let changed = "Bluetooth changed. Try again.";
     radio.change(|adapter, _| adapter.address = "02:00:00:00:00:03".into());
     click_control(cx, Role::Switch, "Bluetooth power");
     visible(cx, Role::Status, changed);

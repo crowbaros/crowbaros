@@ -253,3 +253,16 @@ fn a_scan_starts_and_stops_on_one_connection() {
     assert_eq!(found.devices.len(), 1);
     assert_eq!(peer.lock().unwrap().said, ["stopped scanning"]);
 }
+
+#[test]
+fn a_scan_bluez_does_not_stop_ends_with_its_connection() {
+    let peer = Shared::default();
+    let mut bus = bus(&peer);
+    bus.start_discovery(ADAPTER).unwrap();
+    bus.stop_discovery("/org/bluez/hci9");
+    assert!(bus.quick.is_none());
+    bus.start_discovery(ADAPTER).unwrap();
+    bus.stop_discovery(ADAPTER);
+    assert!(bus.quick.is_some());
+    assert!(peer.lock().unwrap().scanning.is_none());
+}

@@ -178,6 +178,10 @@ fn a_device_that_vanishes_as_it_connects_is_out_of_range_and_as_it_disconnects_i
     fake.ignore(asked(DeviceCall::Disconnect));
     fake.after(SETTLE_EVERY, |radio| radio.devices.clear());
     assert!(disconnect_with(&args(), &mut fake).unwrap().devices.is_empty());
+    let mut fake = bluez(true, true);
+    fake.never_answer(DeviceCall::Disconnect);
+    fake.after(WATCH_EVERY, |radio| radio.devices.clear());
+    assert!(disconnect_with(&args(), &mut fake).unwrap().devices.is_empty());
 }
 
 #[test]
@@ -794,13 +798,16 @@ fn a_pairing_with_no_answer_is_cancelled_at_its_limit() {
 #[test]
 fn nothing_is_paired_when_bluez_refuses_the_agent_or_the_device_refuses_to_pair() {
     let mut fake = bluez(false, false);
-    fake.fail(Asked::RegisterAgent(DEVICE.into()), Fault::Other);
-    let error = pair_with(&args(), &mut fake).unwrap_err();
-    assert!(error.message.contains("Nothing was paired"), "{error}");
-    assert_eq!(
-        fake.take_asked(),
-        [Asked::RegisterAgent(DEVICE.into()), Asked::UnregisterAgent]
-    );
+    for fault in [Fault::Other, Fault::Already, Fault::Unreachable] {
+        fake.fail(Asked::RegisterAgent(DEVICE.into()), fault);
+        let error = pair_with(&args(), &mut fake).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::Unavailable);
+        assert!(error.message.contains("Nothing was paired"), "{error}");
+        assert_eq!(
+            fake.take_asked(),
+            [Asked::RegisterAgent(DEVICE.into()), Asked::UnregisterAgent]
+        );
+    }
 
     fake.fail(asked(DeviceCall::Pair), Fault::Rejected);
     let error = pair_with(&args(), &mut fake).unwrap_err();

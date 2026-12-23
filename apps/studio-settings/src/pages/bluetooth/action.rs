@@ -226,6 +226,7 @@ impl BluetoothPage {
         };
         log::info!("STUDIO event=bluetooth-scan-ended");
         self.scan_stopping = true;
+        cx.notify();
         let task = cx
             .background_executor()
             .spawn(async move { Begun::read(|| reading(scan.stop())) });
@@ -233,6 +234,7 @@ impl BluetoothPage {
             let stopped = task.await;
             let _ = this.update(cx, |this, cx| {
                 this.pages.bluetooth.scan_stopping = false;
+                cx.notify();
                 this.sync_bluetooth(stopped, cx);
             });
         })
