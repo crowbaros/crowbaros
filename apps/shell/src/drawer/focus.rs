@@ -335,18 +335,23 @@ pub(super) fn reveal_labeled_input(scroll: &ScrollHandle) -> Canvas<()> {
     reveal_row(&[scroll], true)
 }
 
-pub(super) fn reveal_input(
-    row: Div,
-    id: &'static str,
-    input: &FocusHandle,
+pub(super) fn reveal_group(
+    group: Stateful<Div>,
+    focused: bool,
+    note: &str,
     scroll: &ScrollHandle,
     window: &mut Window,
     cx: &mut App,
-) -> Div {
+) -> Stateful<Div> {
+    let Some(id) = Element::id(&group) else {
+        return group;
+    };
     let seen = window.use_keyed_state(id, cx, |_, _| Cell::new(None));
-    let size = input.is_focused(window).then(|| window.viewport_size());
-    let reveal = seen.read(cx).replace(size) != size && size.is_some();
-    row.when(reveal, |row| row.child(reveal_labeled_input(scroll)))
+    let shown = focused.then(|| (window.viewport_size(), gpui::hash(&note)));
+    let reveal = seen.read(cx).replace(shown) != shown && focused;
+    group
+        .relative()
+        .when(reveal, |group| group.child(reveal_picker_row(&[scroll])))
 }
 
 fn reveal_row(scrolls: &[&ScrollHandle], prefer_bottom: bool) -> Canvas<()> {

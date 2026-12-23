@@ -1934,7 +1934,9 @@ exercise the choices and verify which prompts reach the harness.
   left it. The parent stays chosen while the project list is open, in
   **Clone a Git repository** too. `~/Projects` is created when it is needed.
   Any other parent must exist. If it is missing, is not a folder or cannot
-  be written to, the form says so and nothing is created. Escape goes back one step.
+  be written to, or the name is already used there, the form says so and
+  nothing is created. Page Up and Page Down scroll a form that does not
+  fit, here and in **Clone a Git repository**. Escape goes back one step.
   The close button or a click outside the picker closes it.
 - **Clone a Git repository** accepts an HTTPS or Git SSH address without
   credentials, or an absolute local path. The field hides an incomplete
@@ -1944,7 +1946,7 @@ exercise the choices and verify which prompts reach the harness.
   or a name you chose.
   **Review clone** or Enter checks the folders before anything starts. A
   missing or unwritable parent, or a destination already in use, is
-  explained in the form and the keyboard goes to the field to change.
+  explained below the field to change, and the keyboard goes there.
   The review shows the remote and the full destination with links resolved,
   and says when `~/Projects` will be created with it.
   Use Page Up and Page Down to read long paths. **Edit** or Escape
@@ -2050,7 +2052,9 @@ exercise the choices and verify which prompts reach the harness.
 - **Make a project** in a thread’s bar or menu, or `/project`, changes that
   thread’s working folder. Choose **New project** to name a folder and
   choose its parent as in **Create folder**, or **Local folder** to browse
-  from `~/Projects` and confirm with **Use this folder**.
+  from `~/Projects` and confirm with **Use this folder**. **New project**
+  refuses a name already used there. Use **Local folder** for a folder
+  that exists.
 - The person’s home shows as `~` at the start of a path. Lever says where home is
   with any list of folders, so the shell asks for one as it connects.
 - `/archive` hides a thread but keeps its record. `/delete` asks for

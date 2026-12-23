@@ -1,4 +1,5 @@
 use super::*;
+use crate::drawer::FocusTarget;
 use crowbar_protocol::launcher::GitCloneArgs;
 
 impl AgentSurface {
@@ -68,18 +69,16 @@ impl AgentSurface {
             .flex()
             .flex_wrap()
             .gap(px(8.));
-        if let Some(err) = &proj.error {
-            body = body.child(
-                div()
-                    .id("project-clone-error")
-                    .role(Role::Alert)
-                    .aria_label(err.clone())
-                    .w_full()
-                    .flex_none()
-                    .relative()
-                    .child(failure_card(err.clone(), p))
-                    .child(tracked(&self.frame, "project-clone-error".into(), false)),
-            );
+        let refusal = |field| proj.refusal(field).map(|why| self.refusal_note(why, p));
+        let [remote_refusal, parent_refusal, name_refusal] = [
+            FocusTarget::ProjectRemote,
+            FocusTarget::ProjectParent,
+            FocusTarget::ProjectName,
+        ]
+        .map(refusal);
+        let beside_field = remote_refusal.is_some() || parent_refusal.is_some() || name_refusal.is_some();
+        if let Some(err) = proj.error.as_deref().filter(|_| !beside_field) {
+            body = body.children(self.refusal_note(err, p).into_line());
         } else if let Some(notice) = &proj.clone_notice {
             body = body.child(
                 help(notice.clone())
@@ -99,33 +98,49 @@ impl AgentSurface {
                     }
                     checked => checked.clone(),
                 };
-                let parent = self.parent_row(available && proj.checking.is_none(), proj, p, window, cx);
-                let remote_field =
-                    self.new_folder_field(&self.clone_fields().remote, "project-clone-remote", p, window, cx);
-                let name_field = self.new_folder_field(&self.project_name_input, "project-name", p, window, cx);
                 let invalid = remote.is_empty() && !self.clone_fields().remote.read(cx).is_empty();
-                body = body
-                    .child(label("Git remote"))
-                    .child(remote_field)
-                    .when(proj.error.is_none(), |body| {
-                        body.child(help(if invalid {
-                            "Enter the full address without passwords, tokens or query parameters.".into()
-                        } else {
-                            "Use HTTPS, Git over SSH or a local path. Leave out credentials.".into()
-                        }))
-                    })
-                    .child(label("Parent folder").mt(px(4.)))
-                    .child(parent)
-                    .child(label("Name").mt(px(4.)))
-                    .child(name_field)
-                    .when(proj.error.is_none(), |body| {
-                        body.child(new_folder::new_folder_line(
-                            proj,
-                            says.as_ref().err().map(String::as_str),
-                            "Clone to",
-                            p,
-                        ))
-                    });
+                let remote_note = remote_refusal.unwrap_or_else(|| {
+                    let says = if invalid {
+                        "Enter the full address without passwords, tokens or query parameters."
+                    } else {
+                        "Use HTTPS, Git over SSH or a local path. Leave out credentials."
+                    };
+                    FieldNote::new(help(says.into()), says)
+                });
+                let name_note = name_refusal.unwrap_or_else(|| {
+                    new_folder::destination_note(
+                        &self.frame,
+                        proj,
+                        says.as_ref().err().map(String::as_str),
+                        "Clone to",
+                        p,
+                    )
+                });
+                let remote = self.field_group(
+                    &self.clone_fields().remote,
+                    ("Git remote", "project-clone-remote"),
+                    remote_note,
+                    p,
+                    window,
+                    cx,
+                );
+                let parent = self.parent_group(
+                    available && proj.checking.is_none(),
+                    parent_refusal.unwrap_or_else(|| FieldNote::elsewhere(None)),
+                    proj,
+                    p,
+                    window,
+                    cx,
+                );
+                let name = self.field_group(
+                    &self.project_name_input,
+                    ("Name", "project-name"),
+                    name_note,
+                    p,
+                    window,
+                    cx,
+                );
+                body = body.gap(px(12.)).child(remote).child(parent).child(name);
                 actions = actions.child(self.primary_button(
                     "clone-review",
                     if proj.checking.is_some() {

@@ -98,8 +98,18 @@ impl ProjectFormState {
                     args,
                 });
             }
-            Err(why) => self.error = Some(why),
+            Err(why) => self.refuse(why, FocusTarget::ProjectName),
         }
+    }
+
+    pub(in crate::agent::controller) fn refuse(&mut self, why: String, field: FocusTarget) {
+        self.error = Some(why);
+        self.refused = Some(field);
+    }
+
+    pub(crate) fn refusal(&self, field: FocusTarget) -> Option<&str> {
+        let editing = matches!(self.panel, ProjectPanel::Clone(CloneStep::Edit(_)));
+        self.error.as_deref().filter(|_| editing && self.refused == Some(field))
     }
 
     pub(in crate::agent::controller) fn clone_checked(
@@ -126,7 +136,7 @@ impl ProjectFormState {
             }
             Err(error) => (error.message, FocusTarget::ProjectName),
         };
-        self.error = Some(why);
+        self.refuse(why, field);
         effects.push(AgentEffect::Focus(field));
     }
 
@@ -151,7 +161,8 @@ impl ProjectFormState {
         }
         if let Err(why) = self.check_clone(&plan.args) {
             self.edit_clone(effects);
-            self.error = Some(why);
+            self.refuse(why, FocusTarget::ProjectName);
+            effects.push(AgentEffect::Focus(FocusTarget::ProjectName));
             return;
         }
         let job = CloneJob::new(plan.args.clone());
@@ -194,16 +205,17 @@ impl ProjectFormState {
             Err(error) => {
                 let cancelled = job.cancellation_confirmed(&error);
                 self.panel = ProjectPanel::Clone(CloneStep::Edit(job.args.remote));
-                if cancelled {
-                    self.clone_notice = Some(error.message);
-                } else {
-                    self.error = Some(error.message);
-                }
-                effects.push(AgentEffect::Focus(if error.kind == ErrorKind::Conflict {
+                let field = if error.kind == ErrorKind::Conflict {
                     FocusTarget::ProjectName
                 } else {
                     FocusTarget::ProjectRemote
-                }));
+                };
+                if cancelled {
+                    self.clone_notice = Some(error.message);
+                } else {
+                    self.refuse(error.message, field);
+                }
+                effects.push(AgentEffect::Focus(field));
             }
         }
     }

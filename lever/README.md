@@ -5178,7 +5178,7 @@ is later deleted.
 #### `make-project`
 
 Makes an idle thread a project: creates the project folder if missing (an
-existing folder is used as-is and nothing inside changes), ties the thread to
+existing folder given as `path` is used as-is and nothing inside changes), ties the thread to
 it in Lever's record, emits `thread-updated` with the new `cwd` (and refreshes
 list watches), and schedules a new harness session in the project folder with a
 `<thread-history>` handoff on the next turn. Either `name` (with optional
@@ -5190,11 +5190,13 @@ Changing owners retires the session even in the same folder. A project
 created through the Agent's tool during a turn also starts a fresh
 session on the next turn.
 
-With a `name`, a new folder needs a `place` that exists, is a folder and
-can be written to. Lever creates only `~/Projects` when it is missing.
-Any other unusable parent is a `project-error` that says what is wrong,
-and nothing is created. The Agent's `make_project` tool still creates
-missing folders on the way to its `place`.
+With a `name`, the folder is new. Its `place` must exist, be a folder and
+be writable, and nothing in it can have that name yet. Lever creates only
+`~/Projects` when it is missing. Any other unusable parent, or a name
+already used, is a `project-error` that says what is wrong, and nothing is
+created. Give an existing folder as `path`. The Agent's `make_project` tool
+still creates missing folders on the way to its `place`. It can reuse a
+folder that belongs only to its current project.
 
 `make-project` refuses a reserved or owned copy as a destination, even
 for the thread already working there. The thread keeps its copy and
@@ -5203,7 +5205,7 @@ session.
 Lever prepares the folder in a worker. Before moving a thread it checks
 that the thread, session and turn still match. If another turn has
 started, the thread stays in place. A folder created by the first
-request can be used again without changing its contents. Lever refuses
+request stays, and `path` can use it without changing its contents. Lever refuses
 a missing or replaced project folder. It saves the verified project,
 thread location and session handoff together. A refusal leaves the
 original session in place. When an existing project folder belongs to

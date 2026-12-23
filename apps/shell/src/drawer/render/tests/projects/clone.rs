@@ -504,7 +504,8 @@ fn clone_before_model_setup_cancels_running_git_and_leaves_an_occupied_folder_al
         let remote = bounds("project-clone-remote");
         let destination = bounds("project-parent");
         let review = bounds("project-clone-review");
-        assert!(error.bottom() <= remote.top(), "{error:?} {remote:?}");
+        let name = bounds("project-name");
+        assert!(name.bottom() <= error.top(), "{name:?} {error:?}");
         assert!(remote.bottom() <= destination.top(), "{remote:?} {destination:?}");
         assert!(
             destination.bottom() <= review.top() && review.bottom() <= px(480.),

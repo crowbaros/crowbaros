@@ -376,4 +376,12 @@ fn a_linked_parent_is_shown_as_the_folder_the_clone_will_use() {
         check_clone_destination(&args, &home).unwrap_err().kind,
         ErrorKind::Conflict
     );
+    let reversed = home.join("shelf\u{202e}");
+    fs::create_dir_all(reversed.join("Book")).unwrap();
+    symlink(&reversed, home.join("Shelf")).unwrap();
+    for name in ["Book", "New"] {
+        args.destination = home.join("Shelf").join(name).to_str().unwrap().into();
+        let refused = check_clone_destination(&args, &home).unwrap_err();
+        assert_eq!(refused.message, "Choose a parent folder with a displayable path.");
+    }
 }

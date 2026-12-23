@@ -222,3 +222,138 @@ fn new_folder_controls_stay_apart_and_in_view_with_larger_text_in_a_narrow_drawe
         }
     }
 }
+
+fn new_folder_form<'a>(
+    keys: &str,
+    text: u8,
+    height: f32,
+    cx: &'a mut TestAppContext,
+) -> (Entity<AgentSurface>, &'a mut VisualTestContext) {
+    let model = new_thread_before_inventory(cx);
+    model.update(cx, |m, _| {
+        let mut catalog = crate::theme_catalog::fallback(false, None).saved.catalog;
+        catalog.active = crate::theme::embedded(&m.preferences);
+        catalog.active.text_size = super::super::text_size(text);
+        m.themes = Some(catalog);
+    });
+    let (view, win) =
+        cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 320., false, cx));
+    win.simulate_resize(size(px(320.), px(height)));
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    deliver(
+        &view,
+        win,
+        json!({"reply":"projects","home":"/home/person","projects":[]}),
+    );
+    win.simulate_keystrokes(keys);
+    win.run_until_parked();
+    (view, win)
+}
+
+fn settle(win: &mut VisualTestContext) {
+    for _ in 0..3 {
+        win.update(gpui::Window::simulate_next_frame);
+        win.run_until_parked();
+    }
+}
+
+fn hidden_by(view: &Entity<AgentSurface>, win: &mut VisualTestContext, id: &str) -> (gpui::Pixels, gpui::Pixels) {
+    let bounds = control_bounds(view, win, id).unwrap_or_else(|| panic!("no {id}"));
+    let body = view.read_with(win, |v, _| v.project_review_scroll().bounds());
+    (body.top() - bounds.top(), bounds.bottom() - body.bottom())
+}
+
+fn in_view(view: &Entity<AgentSurface>, win: &mut VisualTestContext, id: &str) {
+    let hidden = hidden_by(view, win, id);
+    assert!(hidden.0 <= px(0.) && hidden.1 <= px(0.), "{id} {hidden:?}");
+}
+
+#[gpui::test]
+fn a_refused_clone_is_explained_in_view_beside_the_focused_field(cx: &mut TestAppContext) {
+    use crowbar_actions::ActionError;
+
+    bind(cx);
+    let taken = "/home/person/Projects/Book already exists. Choose another name or open the existing folder.";
+    let missing = "/home/person/Code does not exist. Choose an existing parent folder.";
+    for (text, height) in [(13, 480.), (20, 540.), (20, 720.)] {
+        let (view, win) = new_folder_form("ctrl-p down down enter", text, height, cx);
+        win.simulate_input("https://example.org/Book.git");
+        for (error, field, id) in [
+            (ActionError::conflict(taken), "Project name", "project-name"),
+            (ActionError::conflict(taken), "Project name", "project-name"),
+            (ActionError::unavailable(missing), "Parent folder", "project-parent"),
+            (ActionError::conflict(taken), "Project name", "project-name"),
+        ] {
+            win.simulate_keystrokes("enter");
+            let request = view.read_with(win, |v, cx| v.model.read(cx).agent.project().checking.unwrap());
+            let message = error.message.clone();
+            deliver_event(&view, win, AgentEvent::CloneChecked(request, Err(error)));
+            settle(win);
+            let tree = crowbar_ui::capture_window_tree(win).unwrap();
+            let focus = &tree.nodes.iter().find(|(id, _)| *id == tree.focus).unwrap().1;
+            assert_eq!(focus.label(), Some(field), "{text} {height}");
+            in_view(&view, win, id);
+            in_view(&view, win, "project-clone-error");
+            assert!(has(win, Role::Alert, &message));
+        }
+        win.simulate_input("s");
+        assert!(!has(win, Role::Alert, taken));
+    }
+}
+
+#[gpui::test]
+fn the_keyboard_reaches_the_whole_destination_of_a_new_folder(cx: &mut TestAppContext) {
+    bind(cx);
+    for (text, height) in [(13, 480.), (20, 540.)] {
+        let (view, win) = new_folder_form("ctrl-p down enter", text, height, cx);
+        win.simulate_input("Book");
+        win.simulate_keystrokes("tab");
+        settle(win);
+        in_view(&view, win, "project-parent");
+        in_view(&view, win, "project-destination");
+        tab_to_browse(win);
+        settle(win);
+        in_view(&view, win, "project-parent-browse");
+        in_view(&view, win, "project-destination");
+        win.simulate_keystrokes("shift-tab ctrl-a");
+        win.simulate_input(&format!("~/{}", "drawings/".repeat(60).trim_end_matches('/')));
+        settle(win);
+        in_view(&view, win, "project-parent");
+        assert!(hidden_by(&view, win, "project-destination").1 > px(0.));
+        for _ in 0..12 {
+            win.simulate_keystrokes("pagedown");
+        }
+        settle(win);
+        assert!(hidden_by(&view, win, "project-destination").1 <= px(0.));
+        assert!(parent_focused(&view, win));
+        for _ in 0..12 {
+            win.simulate_keystrokes("pageup");
+        }
+        settle(win);
+        in_view(&view, win, "project-name");
+    }
+}
+
+#[gpui::test]
+fn a_refused_new_folder_leaves_its_reason_and_the_focused_field_in_view(cx: &mut TestAppContext) {
+    bind(cx);
+    let taken = "/home/person/Projects/Book already exists. Choose another name or open the existing folder.";
+    for (text, height) in [(13, 480.), (20, 540.)] {
+        for (tabs, field) in [("", "project-name"), ("tab", "project-parent")] {
+            let (view, win) = new_folder_form("ctrl-p down enter", text, height, cx);
+            win.simulate_input("Book");
+            if !tabs.is_empty() {
+                win.simulate_keystrokes(tabs);
+            }
+            win.simulate_keystrokes("enter");
+            deliver(
+                &view,
+                win,
+                json!({"reply":"error","code":"project-error","message":taken}),
+            );
+            settle(win);
+            assert!(has(win, Role::Alert, taken));
+            in_view(&view, win, field);
+        }
+    }
+}

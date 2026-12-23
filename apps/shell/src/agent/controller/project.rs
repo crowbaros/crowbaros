@@ -97,6 +97,7 @@ pub(crate) struct ProjectFormState {
     pub(crate) browse_entries: Vec<DirEntry>,
     pub(crate) clone_notice: Option<String>,
     pub(crate) error: Option<String>,
+    pub(crate) refused: Option<FocusTarget>,
 }
 
 pub(super) fn same_destination(saved: Option<&ProjectSummary>, current: Option<&ProjectSummary>) -> bool {

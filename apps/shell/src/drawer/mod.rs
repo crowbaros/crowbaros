@@ -1357,10 +1357,12 @@ impl AgentSurface {
 
     fn scroll_project_review(&self, key: &str, cx: &mut Context<Self>) -> bool {
         use agent::controller::{CloneStep, ProjectPanel};
-        if matches!(
-            self.model.read(cx).agent.project().panel,
-            ProjectPanel::Clone(CloneStep::Edit(_))
-        ) {
+        let typing = self.project_step == ProjectStep::Name
+            || matches!(
+                self.model.read(cx).agent.project().panel,
+                ProjectPanel::Clone(CloneStep::Edit(_))
+            );
+        if typing && !matches!(key, "pageup" | "pagedown") {
             return false;
         }
         if !self.project_folder_input.scroll_review(key) {
@@ -1436,7 +1438,9 @@ impl AgentSurface {
             }
             ViewEffect::Focus(_) if self.navigation().search_open() => {}
             ViewEffect::Focus(target) => {
-                if self.project_step == ProjectStep::Clone {
+                if self.project_step == ProjectStep::Clone
+                    && !matches!(target, FocusTarget::ProjectName | FocusTarget::ProjectParent)
+                {
                     self.project_folder_input.review_scroll.set_offset(Point::default());
                 }
                 if let Some(window) = window {

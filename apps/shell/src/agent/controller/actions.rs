@@ -819,7 +819,10 @@ impl AgentController {
                 if self.state.configured() && self.state.connected() {
                     self.project.choose_parent(effects);
                 } else {
-                    self.project.error = Some("The Agent is not reachable right now.".into());
+                    self.project.refuse(
+                        "The Agent is not reachable right now.".into(),
+                        FocusTarget::ProjectParent,
+                    );
                 }
             }
             ThreadAction::ToggleProjectBrowse => {

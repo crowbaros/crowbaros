@@ -135,13 +135,12 @@ fn destination_in(args: &GitCloneArgs, home: &Path) -> Result<(String, NewFolder
         return Err(ActionError::invalid_input("Choose an absolute path for a new folder."));
     };
     let parent = NewFolderParent::check(parent, home).map_err(|err| refused_folder(&err))?;
+    let undisplayable = || ActionError::unavailable("Choose a parent folder with a displayable path.");
+    if !parent.path().to_str().is_some_and(displayable) {
+        return Err(undisplayable());
+    }
     let path = parent.vacant(name).map_err(|err| refused_folder(&err))?;
-    let path = path
-        .into_os_string()
-        .into_string()
-        .ok()
-        .filter(|path| displayable(path))
-        .ok_or_else(|| ActionError::invalid_input("Choose a parent folder with a displayable path."))?;
+    let path = path.into_os_string().into_string().map_err(|_| undisplayable())?;
     Ok((path, parent))
 }
 

@@ -1,6 +1,6 @@
 use super::copies::{self, CopyPage};
 use super::{ProjectError, ProjectMaker, expand_tilde_candidate, list_subdirectories};
-use crowbar_fs::new_folder::{NewFolderError, NewFolderParent};
+use crowbar_fs::new_folder::NewFolderParent;
 use crowbar_protocol::lever::{
     ChooseForkCopy, DirEntry, DirListing, DirectoryIdentity, FolderRecovery, MoveToProject, ProjectCopy,
     ProjectCopyStatus, RecoverProjectFolder,
@@ -420,22 +420,19 @@ impl ProjectTarget {
             }
             check_location(&requested, reserved)?;
         }
-        let chosen_parent = name.is_some() && matches!(maker, ProjectMaker::Person);
+        let new_folder = name.is_some() && matches!(maker, ProjectMaker::Person);
         let path = match self {
             Self::Exact(path) => super::resolve_exact_path(&path, home)?,
             Self::Named { name, place } => super::resolve_project_path(&name, place.as_deref(), home)?,
         };
         let text = checked_text(&path)?;
+        if new_folder && let (Some(parent), Some(name)) = (path.parent(), path.file_name()) {
+            NewFolderParent::check(parent, home)?.vacant(name)?;
+        }
         let (created, expected) = match path.canonicalize() {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 let expected = check_creation(&path, reserved, &maker, copies)?;
-                if chosen_parent && let Some(parent) = path.parent() {
-                    NewFolderParent::check(parent, home)?;
-                }
                 (super::ensure_project_dir(&path)?, expected)
-            }
-            Err(error) if chosen_parent && error.kind() == std::io::ErrorKind::NotADirectory => {
-                return Err(NewFolderError::NotAFolder(path.parent().unwrap_or(&path).to_owned()).into());
             }
             _ => (false, None),
         };

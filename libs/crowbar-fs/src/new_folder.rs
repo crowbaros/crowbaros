@@ -76,7 +76,7 @@ pub struct NewFolderParent {
 
 impl NewFolderParent {
     /// Checks that `parent` is a folder the person can write to. A missing [`projects_dir`] passes,
-    /// for [`NewFolderParent::create_missing`] to make.
+    /// for [`NewFolderParent::create_missing`] to make. A refusal names the folder as `parent` spells it.
     pub fn check(parent: &Path, home: &Path) -> Result<Self, NewFolderError> {
         let unreachable = |err: &io::Error, path: &Path| match err.kind() {
             io::ErrorKind::NotADirectory => NewFolderError::NotAFolder(path.to_owned()),
@@ -94,12 +94,16 @@ impl NewFolderParent {
                 }
             }
         };
-        let holder = if missing { path.parent().unwrap_or(&path) } else { &path };
-        if !holder.is_dir() {
-            return Err(NewFolderError::NotAFolder(holder.to_owned()));
+        let holder = |path: &Path| match path.parent() {
+            Some(above) if missing => above.to_owned(),
+            _ => path.to_owned(),
+        };
+        let real = holder(&path);
+        if !real.is_dir() {
+            return Err(NewFolderError::NotAFolder(holder(parent)));
         }
-        if rustix::fs::access(holder, Access::WRITE_OK | Access::EXEC_OK).is_err() {
-            return Err(NewFolderError::NotWritable(holder.to_owned()));
+        if rustix::fs::access(&real, Access::WRITE_OK | Access::EXEC_OK).is_err() {
+            return Err(NewFolderError::NotWritable(holder(parent)));
         }
         Ok(Self { path, missing })
     }
@@ -204,9 +208,17 @@ mod tests {
         let locked = home.join("Locked");
         fs::create_dir(&locked).unwrap();
         fs::set_permissions(&locked, fs::Permissions::from_mode(0o500)).unwrap();
+        let link = home.join("Shelf");
+        symlink(&locked, &link).unwrap();
         if fs::write(locked.join("probe"), "").is_err() {
+            for parent in [locked.clone(), link] {
+                assert_eq!(
+                    NewFolderParent::check(&parent, &home),
+                    Err(NewFolderError::NotWritable(parent))
+                );
+            }
             assert_eq!(
-                NewFolderParent::check(&locked, &home),
+                NewFolderParent::check(&projects_dir(&locked), &locked),
                 Err(NewFolderError::NotWritable(locked))
             );
         }

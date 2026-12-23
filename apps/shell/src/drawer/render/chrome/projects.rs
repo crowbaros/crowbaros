@@ -11,6 +11,8 @@ mod clone;
 mod moves;
 mod new_folder;
 
+use new_folder::FieldNote;
+
 const OPEN_TERMINAL: &str = "Open terminal here";
 
 enum Pick {
@@ -1116,8 +1118,18 @@ impl AgentSurface {
                 let checked = validate_project_form(&proj.name, &proj.folder, proj.place.as_deref());
                 let can_confirm = available && !proj.browse_loading && checked.is_ok();
                 let says = checked.as_ref().err().map(String::as_str);
-                let name = self.new_folder_field(&self.project_name_input, "project-name", p, window, cx);
-                let parent = self.parent_row(available, proj, p, window, cx);
+                let failed = controller.project_panel_error();
+                let destination =
+                    new_folder::destination_note(&self.frame, proj, says, "Create folder at", p).beside(failed);
+                let name = self.field_group(
+                    &self.project_name_input,
+                    ("Name", "project-name"),
+                    FieldNote::elsewhere(failed),
+                    p,
+                    window,
+                    cx,
+                );
+                let parent = self.parent_group(available, destination, proj, p, window, cx);
                 card = card
                     .child(
                         div()
@@ -1132,12 +1144,9 @@ impl AgentSurface {
                             .flex()
                             .flex_col()
                             .items_start()
-                            .gap(px(8.))
-                            .child(label("Name"))
+                            .gap(px(12.))
                             .child(name)
-                            .child(label("Parent folder").mt(px(4.)))
-                            .child(parent)
-                            .child(new_folder::new_folder_line(proj, says, "Create folder at", p)),
+                            .child(parent),
                     )
                     .child(
                         div()
@@ -1370,7 +1379,7 @@ impl AgentSurface {
                     .aria_label(err.clone())
                     .w_full()
                     .relative()
-                    .max_h(px(108.))
+                    .max_h(p.interface.line(108.))
                     .overflow_y_scroll()
                     .px(px(12.))
                     .pb(px(12.))

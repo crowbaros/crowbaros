@@ -381,11 +381,25 @@ fn a_person_is_told_about_an_unusable_parent_before_any_folder_is_made() {
     );
     assert_eq!(made["reply"], "project-made", "{made}");
     assert!(home.join("Code/Book").is_dir());
-    let occupied = ask_lever(
+    fs::create_dir(home.join("Code/Work")).unwrap();
+    fs::write(home.join("Code/Work/page"), "original").unwrap();
+    for request in [
+        json!({"op":"make-project","thread":thread,"name":"Work","place":"~/Shelf"}),
+        json!({"op":"open-project","path":"~/Shelf/Work","create":true}),
+    ] {
+        let occupied = ask_lever(&mut peer, request);
+        assert_eq!(occupied["code"], "project-error", "{occupied}");
+        assert!(
+            occupied["message"].as_str().unwrap().contains("already exists"),
+            "{occupied}"
+        );
+    }
+    assert_eq!(threads(&mut peer)[0]["cwd"], made["cwd"]);
+    let opened = ask_lever(
         &mut peer,
-        json!({"op":"open-project","path":"~/Code/Book","create":true}),
+        json!({"op":"make-project","thread":thread,"path":"~/Shelf/Work"}),
     );
-    assert_eq!(occupied["code"], "project-error", "{occupied}");
+    assert_eq!(opened["created"], false, "{opened}");
 }
 
 #[test]
