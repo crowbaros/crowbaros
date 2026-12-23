@@ -10,7 +10,6 @@ mod catalogs;
 mod records;
 mod root_asks;
 mod schema;
-mod shared_pictures;
 mod subagents;
 mod threads;
 mod turns;
@@ -21,9 +20,8 @@ mod tests;
 
 pub use records::*;
 pub use root_asks::RootAskRecord;
-pub(crate) use shared_pictures::{MAX_SHARED_PICTURES, PictureDigest};
 pub use turns::ANSWER_BREAK;
-pub(crate) use turns::{NewQueuedTurn, NewSteer, QueuedFolder, TurnAttachments};
+pub(crate) use turns::{MAX_SHARED_PICTURES, NewQueuedTurn, NewSteer, PictureDigest, QueuedFolder, TurnAttachments};
 pub use waits::WaitRecord;
 
 use crate::attachments::previews::{self, Kept};
