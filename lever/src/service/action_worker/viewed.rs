@@ -67,6 +67,8 @@ pub(in crate::service) struct Looked {
     pub(in crate::service) call: ViewedCall,
     pub(in crate::service) act: ActPlace,
     pub(in crate::service) seen: Vec<Seen>,
+    /// A picture was refused, and not only unreadable.
+    pub(in crate::service) refused: bool,
     load: Load,
 }
 
@@ -265,19 +267,31 @@ fn look(job: ViewedJob) -> Looked {
         only_beneath: sight.only_beneath.map(|folder| folder.canonicalize().unwrap_or(folder)),
         ..sight
     };
-    let seen = images
-        .into_iter()
-        .enumerate()
-        .filter_map(|(position, image)| {
-            let (picture, digests) = look_at(image, &sight)?;
-            Some(Seen {
+    let mut seen = Vec::new();
+    let mut refused = false;
+    for (position, image) in images.into_iter().enumerate() {
+        match look_at(image, &sight) {
+            Ok((picture, digests)) => seen.push(Seen {
                 position,
                 picture,
                 digests,
-            })
-        })
-        .collect();
-    Looked { call, act, seen, load }
+            }),
+            Err(NotSeen::Refused) => refused = true,
+            Err(NotSeen::Unreadable) => {}
+        }
+    }
+    Looked {
+        call,
+        act,
+        seen,
+        refused,
+        load,
+    }
+}
+
+enum NotSeen {
+    Refused,
+    Unreadable,
 }
 
 enum FileSeen {
@@ -291,10 +305,14 @@ enum FileSeen {
     },
 }
 
-fn look_at(image: ViewedImage, sight: &Sight) -> Option<(ViewedPicture, Vec<[u8; 32]>)> {
+fn look_at(image: ViewedImage, sight: &Sight) -> Result<(ViewedPicture, Vec<[u8; 32]>), NotSeen> {
     let ViewedImage { path, data_base64 } = image;
     let returned = match data_base64 {
-        Some(data) => Some(decode_base64(&data).filter(|bytes| bytes.len() <= MAX_OUTPUT_IMAGE_BYTES)?),
+        Some(data) => Some(
+            decode_base64(&data)
+                .filter(|bytes| bytes.len() <= MAX_OUTPUT_IMAGE_BYTES)
+                .ok_or(NotSeen::Unreadable)?,
+        ),
         None => None,
     };
     let name = path
@@ -303,8 +321,8 @@ fn look_at(image: ViewedImage, sight: &Sight) -> Option<(ViewedPicture, Vec<[u8;
         .and_then(|name| sanitize_label(Some(&name.to_string_lossy())));
     let mut digests = Vec::new();
     let file = match path.map(|path| sight.read(&path)) {
-        Some(FileSeen::Refused) => return None,
-        Some(FileSeen::Unread | FileSeen::Maybe(_)) if sight.shown_a_share => return None,
+        Some(FileSeen::Refused) => return Err(NotSeen::Refused),
+        Some(FileSeen::Unread | FileSeen::Maybe(_)) if sight.shown_a_share => return Err(NotSeen::Refused),
         Some(FileSeen::Maybe(bytes)) => {
             digests.push(Sha256::digest(&bytes).into());
             None
@@ -327,12 +345,12 @@ fn look_at(image: ViewedImage, sight: &Sight) -> Option<(ViewedPicture, Vec<[u8;
         None => (None, None),
     };
     digests.extend(file.iter().map(|(digest, _)| *digest));
-    let bytes = returned.or(file.map(|(_, bytes)| bytes))?;
+    let bytes = returned.or(file.map(|(_, bytes)| bytes)).ok_or(NotSeen::Unreadable)?;
     let digest = Sha256::digest(&bytes).into();
     digests.push(digest);
-    let format = sniff_image_format(&bytes)?;
-    let decoded = decode_picture(&bytes, format, "This picture").ok()?;
-    let (thumbnail, copy) = viewed_pngs(decoded.image, decoded.orientation).ok()?;
+    let format = sniff_image_format(&bytes).ok_or(NotSeen::Unreadable)?;
+    let decoded = decode_picture(&bytes, format, "This picture").map_err(|_| NotSeen::Unreadable)?;
+    let (thumbnail, copy) = viewed_pngs(decoded.image, decoded.orientation).map_err(|_| NotSeen::Unreadable)?;
     let picture = ViewedPicture {
         sha256: hex(&digest),
         width: decoded.width,
@@ -342,7 +360,7 @@ fn look_at(image: ViewedImage, sight: &Sight) -> Option<(ViewedPicture, Vec<[u8;
         name,
         original,
     };
-    Some((picture, digests))
+    Ok((picture, digests))
 }
 
 /// Whether an act is one of Lever's own tools, whose pictures are shares or

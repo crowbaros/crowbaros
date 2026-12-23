@@ -1364,6 +1364,35 @@ fn a_picture_shared_with_a_queued_message_is_on_record_once_the_harness_has_it()
 }
 
 #[test]
+fn a_refused_later_report_takes_back_the_acts_picture_and_an_unreadable_one_does_not() {
+    let mut viewing = Viewing::new();
+    let capture = viewing.capture_file("shot.png", &png(9, 60, 40));
+    let gone = viewing.dir.0.join("gone.png");
+    for (call, later, kept) in [
+        ("unreadable", vec![at(&gone)], 1),
+        ("broken", vec![returned(b"no picture")], 1),
+        ("replaced", vec![returned(&png(3, 24, 24))], 1),
+        ("refused", vec![at(&capture)], 0),
+        ("taken-back", Vec::new(), 0),
+    ] {
+        viewing.view(call, vec![returned(&png(2, 60, 40))]);
+        while viewing.next_with_pictures()["detail"] != format!("detail of {call}") {}
+        let again = [viewing.images(None, call, later)];
+        viewing.tell(again);
+        let canary = format!("after-{call}");
+        viewing.view(&canary, vec![returned(&png(4, 24, 24))]);
+        while viewing.next_with_pictures()["detail"] != format!("detail of {canary}") {}
+        let resumed = viewing.resume();
+        let acts = resumed["turns"][0]["acts"].as_array().unwrap();
+        let act = acts
+            .iter()
+            .find(|act| act["detail"] == format!("detail of {call}"))
+            .unwrap();
+        assert_eq!(act["viewed_images"].as_array().map_or(0, Vec::len), kept, "{call}");
+    }
+}
+
+#[test]
 fn a_call_known_as_a_share_stays_one_under_a_later_name() {
     let mut viewing = Viewing::new();
     let events = [

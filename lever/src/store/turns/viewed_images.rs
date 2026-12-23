@@ -122,6 +122,17 @@ impl Store {
         .map_err(|e| format!("could not look up an act: {e}"))
     }
 
+    pub(crate) fn has_viewed_images(&self, act: &ActPlace) -> Result<bool, String> {
+        let owner = ActOwner::of(act).column();
+        self.conn
+            .query_row(
+                &format!("SELECT EXISTS (SELECT 1 FROM act_images WHERE {owner}=?1)"),
+                [&act.id],
+                |row| row.get(0),
+            )
+            .map_err(unread)
+    }
+
     /// Keeps the pictures an act looked at, each with its place in the act,
     /// in place of any the act had. Gives the act as the record now has it.
     pub(crate) fn record_viewed_images(

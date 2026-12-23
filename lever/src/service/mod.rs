@@ -1488,11 +1488,10 @@ impl Service {
         call: String,
         images: Vec<crate::harness::ViewedImage>,
     ) {
-        if self
-            .recorded()
-            .act_of_call(&thread, subagent.as_deref(), &call)
-            .is_some()
-        {
+        if let Some(act) = self.recorded().act_of_call(&thread, subagent.as_deref(), &call) {
+            if images.is_empty() {
+                self.take_back_pictures(&thread, &act);
+            }
             let call = ViewedCall { thread, subagent, call };
             self.pending_actions.viewed().hold(call, images);
         }
@@ -1512,9 +1511,13 @@ impl Service {
             let Some(mut images) = self.pending_actions.viewed().take_held(&call) else {
                 continue;
             };
-            let Some(act) = act.filter(|act| act.state == ActState::Done && self.shows_pictures(&call, act)) else {
+            let Some(act) = act.filter(|act| act.state == ActState::Done) else {
                 continue;
             };
+            if !self.shows_pictures(&call, &act) {
+                self.take_back_pictures(thread, &act);
+                continue;
+            }
             images.retain(|image| image.data_base64.is_some() || act.kind == "read");
             if images.is_empty() {
                 continue;
@@ -1565,28 +1568,46 @@ impl Service {
         }
     }
 
+    /// Removes the pictures an act already shows, after a later word of it
+    /// said that they may not be kept.
+    fn take_back_pictures(&mut self, thread: &str, act: &ActPlace) {
+        if self.store.has_viewed_images(act).unwrap_or(true) {
+            let act = self.record().viewed_images(thread, act, Vec::new());
+            self.defer_broadcasts(act);
+        }
+    }
+
     fn take_viewed_broadcasts(&mut self) -> Vec<wire::Broadcast> {
-        let mut broadcasts = Vec::new();
         for looked in self.pending_actions.viewed().take_looked_at() {
-            let shared = self.turns.shares().pictures();
-            let pictures: Vec<_> = looked
-                .seen
-                .into_iter()
-                .filter(|seen| !seen.digests.iter().any(|digest| shared.is_shared(digest)))
-                .map(|seen| (seen.position, seen.picture))
-                .collect();
             let call = &looked.call;
-            let act = self
+            let Some(act) = self
                 .recorded()
                 .act_of_call(&call.thread, call.subagent.as_deref(), &call.call)
-                .filter(|act| act.id == looked.act.id && self.shows_pictures(call, act));
-            if let Some(act) = act
-                && !pictures.is_empty()
-            {
-                broadcasts.extend(self.record().viewed_images(&call.thread, &act, pictures));
+                .filter(|act| act.id == looked.act.id)
+            else {
+                continue;
+            };
+            let shared = self.turns.shares().pictures();
+            let (mut pictures, mut refused) = (Vec::new(), looked.refused);
+            if self.shows_pictures(call, &act) {
+                for seen in looked.seen {
+                    if seen.digests.iter().any(|digest| shared.is_shared(digest)) {
+                        refused = true;
+                    } else {
+                        pictures.push((seen.position, seen.picture));
+                    }
+                }
+            } else {
+                refused = true;
+            }
+            if !pictures.is_empty() {
+                let act = self.record().viewed_images(&call.thread, &act, pictures);
+                self.defer_broadcasts(act);
+            } else if refused {
+                self.take_back_pictures(&call.thread, &act);
             }
         }
-        broadcasts
+        self.peers.take_broadcasts()
     }
 
     fn take_image_broadcasts(&mut self) -> Vec<wire::Broadcast> {
