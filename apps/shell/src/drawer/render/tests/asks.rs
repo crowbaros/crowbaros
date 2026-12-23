@@ -1,4 +1,5 @@
 use super::review_drawer;
+use crate::drawer::render::live_rows::NAME_AFTER;
 use crate::{
     agent::{AgentIntent, wire::parse_agent_event},
     drawer::AgentSurface,
@@ -111,12 +112,15 @@ fn an_incoming_command_can_become_a_request_without_flashing_a_duplicate_row(cx:
         let text = "printf HARBOR";
         deliver(win, command("shell", "", "working"));
         if outcome == "full-access" {
+            assert!(!labels(win).iter().any(|l| l == "Running shell"));
+            win.executor().advance_clock(NAME_AFTER);
+            win.run_until_parked();
             assert!(labels(win).iter().any(|l| l == "Running shell"));
             continue;
         }
-        for advance in [0, 60] {
-            if advance > 0 {
-                win.executor().advance_clock(Duration::from_millis(advance));
+        for advance in [Duration::ZERO, NAME_AFTER / 2] {
+            if !advance.is_zero() {
+                win.executor().advance_clock(advance);
                 deliver(win, command(text, text, "working"));
             }
             let shown = labels(win);
@@ -137,7 +141,7 @@ fn an_incoming_command_can_become_a_request_without_flashing_a_duplicate_row(cx:
                 );
                 assert!(has(win, "answer:ask:once"));
                 assert!(labels(win).iter().any(|l| l.contains(text)));
-                win.executor().advance_clock(Duration::from_millis(200));
+                win.executor().advance_clock(NAME_AFTER);
                 win.run_until_parked();
                 let shown = labels(win);
                 assert!(
@@ -147,13 +151,16 @@ fn an_incoming_command_can_become_a_request_without_flashing_a_duplicate_row(cx:
                 assert!(has(win, "answer:ask:once"));
             }
             "unconfirmed" => {
-                win.executor().advance_clock(Duration::from_millis(70));
+                win.executor().advance_clock(NAME_AFTER / 2);
                 win.run_until_parked();
                 assert!(labels(win).iter().any(|l| l == "Command · printf HARBOR"));
                 assert!(has(win, "act:a"));
             }
             "output" => {
                 deliver(win, command(text, "Live log", "working"));
+                assert!(!has(win, "act:a"));
+                win.executor().advance_clock(NAME_AFTER / 2);
+                win.run_until_parked();
                 assert!(has(win, "act:a"));
                 assert!(labels(win).iter().any(|l| l == "Command · printf HARBOR"));
             }
@@ -197,7 +204,7 @@ fn more_shell_starts_do_not_restart_the_preview_delay_or_resume_the_reply(cx: &m
         let labels: Vec<_> = tree.nodes.iter().filter_map(|(_, n)| n.label()).collect();
         assert!(labels.iter().any(|l| l.starts_with("Working")), "{id}: {labels:?}");
         assert_eq!(labels.contains(&"Preparing a command…"), id >= 3, "{id}: {labels:?}");
-        win.executor().advance_clock(std::time::Duration::from_millis(70));
+        win.executor().advance_clock(NAME_AFTER / 2);
         win.run_until_parked();
     }
 }
@@ -259,7 +266,7 @@ fn empty_shell_starts_have_one_live_status_and_leave_no_commands_in_history(cx: 
             });
             win.update(|w, _| w.refresh());
             win.run_until_parked();
-            win.executor().advance_clock(std::time::Duration::from_millis(160));
+            win.executor().advance_clock(NAME_AFTER);
             win.run_until_parked();
             let tree = crowbar_ui::capture_window_tree(win).unwrap();
             let labels: Vec<_> = tree.nodes.iter().filter_map(|(_, n)| n.label()).collect();
@@ -653,6 +660,8 @@ fn parallel_commands_keep_the_live_status_in_place_through_permission(cx: &mut T
             );
         });
         win.update(|w, _| w.refresh());
+        win.run_until_parked();
+        win.executor().advance_clock(NAME_AFTER);
         win.run_until_parked();
         view.read_with(win, |v, _| {
             let frame = v.frame.borrow();
