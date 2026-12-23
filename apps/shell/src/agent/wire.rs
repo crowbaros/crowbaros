@@ -331,6 +331,7 @@ pub(super) fn agent_event_of_reply(reply: WireReply) -> Option<AgentEvent> {
         | WireReply::GeneratedImageLaunch { .. }
         | WireReply::ViewedImage(_)
         | WireReply::ViewedImageLaunch(_)
+        | WireReply::VideoLaunch(_)
         | WireReply::ProjectCapabilityStatus(_)
         | WireReply::ProjectList(_)
         | WireReply::ProjectScript(_)
@@ -553,6 +554,24 @@ pub(super) fn agent_event_of_event(event: WireEvent) -> Option<AgentEvent> {
             turn,
             compaction: compaction_from_wire(compaction),
         }),
+        WireEvent::Video {
+            thread,
+            turn,
+            subagent,
+            index,
+            video,
+        } => {
+            let message = match (subagent, index) {
+                (None, _) => None,
+                (Some(subagent), index) => Some((subagent, usize::try_from(index?).ok()?)),
+            };
+            Some(AgentEvent::Video {
+                thread,
+                turn,
+                message,
+                video: Box::new(video),
+            })
+        }
         WireEvent::Closed { .. } | WireEvent::Unknown => None,
     }
 }
@@ -699,7 +718,7 @@ fn subagent_state_from_wire(state: WireSubagentState, error: Option<&str>) -> Su
 }
 
 fn subagent_from_wire(
-    s: SubagentWire,
+    mut s: SubagentWire,
     cut_subagent_acts: &std::collections::HashMap<(String, String), u64>,
 ) -> Subagent {
     let state = subagent_state_from_wire(s.state, s.error.as_deref());
@@ -720,12 +739,13 @@ fn subagent_from_wire(
         ended: s.ended,
         at: s.at.and_then(|at| usize::try_from(at).ok()),
         seq: s.seq,
+        videos: super::types::take_videos(&mut s.messages),
         messages: s.messages,
         acts,
     }
 }
 
-fn subagent_from_event_wire(s: SubagentEventWire) -> Subagent {
+fn subagent_from_event_wire(mut s: SubagentEventWire) -> Subagent {
     let state = subagent_state_from_wire(s.state, s.error.as_deref());
     Subagent {
         id: s.id,
@@ -735,6 +755,7 @@ fn subagent_from_event_wire(s: SubagentEventWire) -> Subagent {
         ended: s.ended,
         at: s.at.and_then(|at| usize::try_from(at).ok()),
         seq: s.seq,
+        videos: super::types::take_videos(&mut s.messages),
         messages: s.messages,
         acts: s.acts.into_iter().map(|act| act_from_wire(act, None)).collect(),
     }
@@ -811,6 +832,7 @@ fn turn_from_wire(mut t: TurnWire) -> Turn {
         tasks: t.tasks,
         mode: t.mode,
         answer: t.answer,
+        videos: t.videos.into_iter().map(Into::into).collect(),
         changes: t.changes,
         cut_message,
         cut_answer,

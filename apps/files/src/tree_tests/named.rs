@@ -337,7 +337,6 @@ fn file_actions_prompts_and_their_errors_have_named_targets(cx: &mut TestAppCont
         "Cut",
         "Duplicate",
         "Compress…",
-        "Paste here",
         "Open terminal here",
         "Move to Trash",
     ] {

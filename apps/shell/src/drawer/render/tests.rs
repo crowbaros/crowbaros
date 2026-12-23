@@ -23,6 +23,7 @@ mod side;
 mod text_size;
 mod thread_links;
 mod thread_quotes;
+mod videos;
 mod viewed_images;
 mod visible_turns;
 
@@ -147,6 +148,7 @@ fn an_answered_request_is_told_in_its_acts_row_and_a_waiting_one_is_not() {
         changes: None,
         cut_message: None,
         cut_answer: None,
+        videos: Vec::new(),
         steered: Vec::new(),
         queued: Vec::new(),
     };
@@ -282,6 +284,7 @@ fn a_failed_newest_turn_offers_to_send_its_message_again() {
         changes: None,
         cut_message: None,
         cut_answer: None,
+        videos: Vec::new(),
         steered: Vec::new(),
         queued: Vec::new(),
     };
@@ -884,6 +887,7 @@ fn visual_share_popover_prefers_requested_then_active_window_and_maps_scroll_ind
         changes: None,
         cut_message: None,
         cut_answer: None,
+        videos: Vec::new(),
         steered: Vec::new(),
         queued: Vec::new(),
     });

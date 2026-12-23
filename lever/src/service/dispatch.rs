@@ -249,6 +249,7 @@ impl Service {
             | ClientRequest::OpenGeneratedImage(_)
             | ClientRequest::ReadViewedImage(_)
             | ClientRequest::OpenViewedImage(_)
+            | ClientRequest::OpenVideo(_)
             | ClientRequest::Tasks { .. }
             | ClientRequest::Transcript { .. }
             | ClientRequest::ReviewTargets { .. }
@@ -590,6 +591,7 @@ impl Service {
             ClientRequest::OpenGeneratedImage(request) => self.handle_open_generated_image(peer_id, request),
             ClientRequest::ReadViewedImage(request) => self.handle_read_viewed_image(peer_id, &request),
             ClientRequest::OpenViewedImage(request) => self.handle_open_viewed_image(peer_id, request),
+            ClientRequest::OpenVideo(request) => self.handle_open_video(peer_id, request),
             ClientRequest::ReadAttachment { thread, id } => self.handle_read_attachment(&thread, &id),
             ClientRequest::Waits { thread, watch } => self.handle_waits(thread.as_deref(), watch, log),
             ClientRequest::EndWait { wait } => self.handle_end_wait(&wait, log),
@@ -842,6 +844,7 @@ fn taken_from_a_client(op: &str, is_person: bool) -> bool {
         | "open-request"
         | "read-viewed-image"
         | "open-viewed-image"
+        | "open-video"
         | "search-history"
         | "open-history"
         | "review-parent"

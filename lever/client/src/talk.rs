@@ -354,6 +354,7 @@ fn event_thread(event: &Event) -> Option<&str> {
         | Event::Subagent { thread, .. }
         | Event::SubagentText { thread, .. }
         | Event::SubagentAct { thread, .. }
+        | Event::Video { thread, .. }
         | Event::Done { thread, .. }
         | Event::Stopped { thread, .. }
         | Event::Failed { thread, .. }
@@ -1412,6 +1413,7 @@ mod tests {
             changes: None,
             message: format!("turn {number}"),
             answer: format!("answer {number}"),
+            videos: Vec::new(),
             state,
             error: None,
             started: None,

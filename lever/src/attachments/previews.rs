@@ -2,7 +2,8 @@ use super::{is_plain_attachment_id, is_plain_thread_id};
 use crate::{runtime_dir, sys};
 use crowbar_fs::{open_dir_beneath_nofollow, open_regular_beneath_nofollow};
 use crowbar_protocol::lever::{
-    DirectoryIdentity, MAX_THUMBNAIL_PNG_BYTES, MAX_VIEWED_COPY_PNG_BYTES, MAX_VIEWED_THUMBNAIL_PNG_BYTES,
+    DirectoryIdentity, MAX_THUMBNAIL_PNG_BYTES, MAX_VIDEO_STILL_PNG_BYTES, MAX_VIEWED_COPY_PNG_BYTES,
+    MAX_VIEWED_THUMBNAIL_PNG_BYTES,
 };
 use sha2::{Digest, Sha256};
 use std::io::Read;
@@ -17,6 +18,7 @@ pub(crate) enum Kept {
     GeneratedThumbnail,
     ViewedThumbnail,
     ViewedCopy,
+    VideoStill,
 }
 
 impl Kept {
@@ -24,12 +26,13 @@ impl Kept {
         match self {
             Self::GeneratedThumbnail => "generated",
             Self::ViewedThumbnail | Self::ViewedCopy => "viewed",
+            Self::VideoStill => "videos",
         }
     }
 
     fn file(self, id: &str) -> String {
         match self {
-            Self::GeneratedThumbnail | Self::ViewedThumbnail => format!("{id}.png"),
+            Self::GeneratedThumbnail | Self::ViewedThumbnail | Self::VideoStill => format!("{id}.png"),
             Self::ViewedCopy => format!("{id}.full.png"),
         }
     }
@@ -39,6 +42,7 @@ impl Kept {
             Self::GeneratedThumbnail => MAX_THUMBNAIL_PNG_BYTES,
             Self::ViewedThumbnail => MAX_VIEWED_THUMBNAIL_PNG_BYTES,
             Self::ViewedCopy => MAX_VIEWED_COPY_PNG_BYTES,
+            Self::VideoStill => MAX_VIDEO_STILL_PNG_BYTES,
         }
     }
 }

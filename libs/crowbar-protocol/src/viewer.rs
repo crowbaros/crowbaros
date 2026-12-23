@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::time::Duration;
 
 pub const VIEWER_PROGRAM: &str = "crowbaros-viewer";
@@ -18,6 +19,22 @@ pub const MAX_STILL_EDGE: u32 = 1920;
 pub const STILLS_LIMIT: Duration = Duration::from_secs(20);
 /// The longest reply to [`Read::Stills`].
 pub const MAX_STILLS_REPLY: usize = MAX_STILLS as usize * crate::quote::MAX_IMAGE_BASE64_BYTES + 4096;
+
+const VIDEO_EXTENSIONS: &[&str] = &[
+    "mp4", "f4v", "lrf", "lrv", "mov", "qt", "moov", "qtvr", "mkv", "avi", "divx", "avf", "webm", "m4v", "mpeg", "mpg",
+    "mpe", "vob", "vdr", "ogv", "3gp", "3gpp", "mts", "m2ts", "m2t", "ts", "wmv",
+];
+
+/// Whether Viewer opens the file as a video, by its name's extension.
+pub fn is_video(path: &Path) -> bool {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| {
+            VIDEO_EXTENSIONS
+                .iter()
+                .any(|video| video.eq_ignore_ascii_case(extension))
+        })
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

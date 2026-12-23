@@ -6,7 +6,7 @@ use std::path::Path;
 
 /// The version of the schema this Lever writes. A database whose stored
 /// version is newer was written by a newer Lever and is not opened.
-pub(super) const SCHEMA_VERSION: u32 = 54;
+pub(super) const SCHEMA_VERSION: u32 = 55;
 
 fn stored_text(conn: &Connection) -> Option<String> {
     conn.query_row("SELECT value FROM meta WHERE key = 'schema_version'", [], |r| {
@@ -894,6 +894,27 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
              );",
         )
         .map_err(|e| format!("could not prepare viewed images: {e}"))?;
+    migration
+        .execute_batch(
+            "CREATE TABLE IF NOT EXISTS videos (
+                 id TEXT PRIMARY KEY,
+                 thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+                 turn_id INTEGER NOT NULL REFERENCES turns(id) ON DELETE CASCADE,
+                 message_id INTEGER REFERENCES subagent_messages(id) ON DELETE CASCADE,
+                 at INTEGER NOT NULL,
+                 name TEXT NOT NULL,
+                 path TEXT NOT NULL,
+                 identity TEXT,
+                 width INTEGER,
+                 height INTEGER,
+                 still_sha256 BLOB,
+                 CHECK ((still_sha256 IS NULL) = (width IS NULL) AND (still_sha256 IS NULL) = (height IS NULL))
+             );
+             CREATE UNIQUE INDEX IF NOT EXISTS videos_by_place ON videos(turn_id, COALESCE(message_id, 0), at);
+             CREATE INDEX IF NOT EXISTS videos_by_thread ON videos(thread_id);
+             CREATE INDEX IF NOT EXISTS videos_by_message ON videos(message_id) WHERE message_id IS NOT NULL;",
+        )
+        .map_err(|e| format!("could not prepare videos: {e}"))?;
     migration
         .execute(
             "INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', ?1)",

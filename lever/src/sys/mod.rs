@@ -43,5 +43,6 @@ pub use spawn::{
     spawn_harness_in_cgroup_cwd,
 };
 pub(crate) use spawn::{
-    bounded_output_until, confine_image_command, image_confinement_available, spawn_harness_command,
+    bounded_exchange_until, bounded_output_until, confine_image_command, image_confinement_available,
+    spawn_harness_command,
 };

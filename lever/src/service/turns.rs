@@ -14,7 +14,7 @@ use super::wire::{
 use super::{HarnessKey, Service};
 use crate::log::Log;
 use crate::store::{
-    CommitThreadMove, HandoffKind, NewThreadMove, QueuedRecord, RequestRecord, RetiredSession, SubagentRecord,
+    CommitThreadMove, HandoffKind, NewThreadMove, QueuedRecord, RequestRecord, RetiredSession, Speaker, SubagentRecord,
     ThreadMeta,
 };
 use crowbar_protocol::lever::{
@@ -344,6 +344,11 @@ pub(super) struct TurnTracker {
     /// for subagent messages) so a base64 PNG split across streamed chunks
     /// never reaches SQLite or its WAL.
     text_redactors: HashMap<(String, String), OutputRedactor>,
+    /// What was said that has yet to be read for videos: by whom, and how much
+    /// of it, in bytes, was.
+    words_to_read: BTreeMap<Speaker, u64>,
+    /// The threads whose files are being looked for, for a video or a picture.
+    files_sought: HashSet<String>,
     thought_redactors: HashMap<(String, String), OutputRedactor>,
     act_output_redactors: HashMap<(String, String), OutputRedactor>,
     act_output_fences: HashMap<(String, String), crate::fulcrum::StreamingShareFenceStripper>,
@@ -388,11 +393,20 @@ impl TurnTracker {
         self.forget_stopped_secrets();
     }
 
+    /// Forgets the private answers of threads that nothing works for, once
+    /// their words were read and their files found, which can hold one too.
     pub(super) fn forget_stopped_secrets(&mut self) {
         self.secrets.forget_stopped(|thread| {
             self.working_turns.contains_key(thread)
                 || self.working_subagents.values().any(|child| child.thread_id == thread)
+                || self.words_to_read.keys().any(|speaker| speaker.thread == thread)
+                || self.files_sought.contains(thread)
         });
+    }
+
+    pub(super) fn seek_files_of(&mut self, threads: HashSet<String>) {
+        self.files_sought = threads;
+        self.forget_stopped_secrets();
     }
 
     pub(super) fn secrets(&self) -> &Secrets {
@@ -420,6 +434,40 @@ impl TurnTracker {
         let working = &self.working_turns;
         self.shares
             .insert_pending_alias(thread_id, alias, |thread| working.contains_key(thread))
+    }
+
+    /// Keeps that a turn's answer or a subagent's messages grew.
+    pub(super) fn keep_words_to_read(&mut self, thread: &str, turn: u64, subagent: Option<&str>) {
+        self.words_to_read
+            .entry(Speaker {
+                thread: thread.to_owned(),
+                turn,
+                subagent: subagent.map(str::to_owned),
+            })
+            .or_default();
+    }
+
+    pub(super) fn speakers_to_read(&self, thread: Option<&str>) -> Vec<(Speaker, u64)> {
+        self.words_to_read
+            .iter()
+            .filter(|(speaker, _)| thread.is_none_or(|thread| speaker.thread == thread))
+            .map(|(speaker, read)| (speaker.clone(), *read))
+            .collect()
+    }
+
+    pub(super) fn words_read(&mut self, speaker: &Speaker, settled: Option<u64>) {
+        match settled {
+            Some(settled) => {
+                self.words_to_read.insert(speaker.clone(), settled);
+            }
+            None => {
+                self.words_to_read.remove(speaker);
+            }
+        }
+    }
+
+    pub(super) fn drop_words_of(&mut self, thread: &str) {
+        self.words_to_read.retain(|speaker, _| speaker.thread != thread);
     }
 
     /// Forgets the redactors of a thread's streams of text.
@@ -1841,6 +1889,7 @@ impl Service {
             self.pending_actions
                 .cancel_for_turn(thread_id, requested_turn, "This turn was stopped.");
         self.reply_later_all(cancelled_actions);
+        self.pending_actions.videos().cancel(thread_id, requested_turn);
 
         broadcasts
     }
@@ -2806,6 +2855,7 @@ impl Service {
         }
         self.end_turn_in_fulcrum(thread_id);
         broadcasts.extend(self.record().turn_ended(thread_id, turn, state, error, log));
+        broadcasts.extend(self.show_settled_videos(thread_id));
         self.flush_retired_allowances();
         broadcasts
     }

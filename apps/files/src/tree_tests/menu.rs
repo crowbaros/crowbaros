@@ -6,9 +6,12 @@ use gpui::{
     point, px, size,
 };
 
-const VIEWS: [&str; 3] = ["ctrl-1", "ctrl-2", "ctrl-3"];
+pub(super) const VIEWS: [&str; 3] = ["ctrl-1", "ctrl-2", "ctrl-3"];
 
-fn browser<'a>(cx: &'a mut TestAppContext, folder: &Path) -> (gpui::Entity<FilesApp>, &'a mut VisualTestContext) {
+pub(super) fn browser<'a>(
+    cx: &'a mut TestAppContext,
+    folder: &Path,
+) -> (gpui::Entity<FilesApp>, &'a mut VisualTestContext) {
     cx.update(|cx| {
         bootstrap_app(cx);
         cx.bind_keys(key_bindings(false));
@@ -32,15 +35,15 @@ fn folder_of(names: impl IntoIterator<Item = String>) -> tempfile::TempDir {
     dir
 }
 
-fn numbered(count: usize) -> tempfile::TempDir {
+pub(super) fn numbered(count: usize) -> tempfile::TempDir {
     folder_of((0..count).map(|n| format!("note {n:03}.txt")))
 }
 
-fn all_bounds(win: &mut VisualTestContext, role: Role, name: &str) -> Vec<Bounds<Pixels>> {
+pub(super) fn all_bounds(win: &mut VisualTestContext, role: Role, name: &str) -> Vec<Bounds<Pixels>> {
     find_bounds(win, |c| c.role == role && c.name == name)
 }
 
-fn find_bounds(win: &mut VisualTestContext, wanted: impl Fn(&TreeControl) -> bool) -> Vec<Bounds<Pixels>> {
+pub(super) fn find_bounds(win: &mut VisualTestContext, wanted: impl Fn(&TreeControl) -> bool) -> Vec<Bounds<Pixels>> {
     let tree = assert_window_tree(win);
     let scale = f64::from(win.update(|w, _| w.scale_factor()));
     tree.controls
@@ -63,25 +66,25 @@ fn items(win: &mut VisualTestContext, name: &str, pane: usize) -> Vec<Bounds<Pix
     found
 }
 
-fn item(win: &mut VisualTestContext, name: &str, pane: usize) -> Bounds<Pixels> {
+pub(super) fn item(win: &mut VisualTestContext, name: &str, pane: usize) -> Bounds<Pixels> {
     let found = items(win, name, pane);
     assert_eq!(found.len(), 1, "one {name} in pane {pane}");
     found[0]
 }
 
-fn menu(win: &mut VisualTestContext, name: &str) -> Bounds<Pixels> {
+pub(super) fn menu(win: &mut VisualTestContext, name: &str) -> Bounds<Pixels> {
     let found = all_bounds(win, Role::Group, &format!("Actions for {name}"));
     *found.first().unwrap_or_else(|| panic!("no menu for {name}"))
 }
 
-fn menu_is_open(win: &mut VisualTestContext) -> bool {
+pub(super) fn menu_is_open(win: &mut VisualTestContext) -> bool {
     assert_window_tree(win)
         .controls
         .iter()
         .any(|c| c.role == Role::Group && c.name.starts_with("Actions for "))
 }
 
-fn press(win: &mut VisualTestContext, button: MouseButton, position: Point<Pixels>) {
+pub(super) fn press(win: &mut VisualTestContext, button: MouseButton, position: Point<Pixels>) {
     win.simulate_mouse_move(position, None, Modifiers::none());
     win.simulate_event(MouseDownEvent {
         button,
@@ -98,14 +101,21 @@ fn press(win: &mut VisualTestContext, button: MouseButton, position: Point<Pixel
     win.run_until_parked();
 }
 
-fn assert_near(actual: Point<Pixels>, wanted: Point<Pixels>, case: &str) {
+pub(super) fn assert_near(actual: Point<Pixels>, wanted: Point<Pixels>, case: &str) {
     assert!(
         (actual.x - wanted.x).abs() <= px(1.) && (actual.y - wanted.y).abs() <= px(1.),
         "{case}: {actual:?} is not at {wanted:?}"
     );
 }
 
-fn assert_inside(inner: Bounds<Pixels>, width: f32, height: f32, case: &str) {
+pub(super) fn assert_opened_at(win: &mut VisualTestContext, menu: Bounds<Pixels>, at: Point<Pixels>, case: &str) {
+    let window = win.update(|w, _| w.viewport_size());
+    let furthest =
+        point(window.width, window.height) - point(menu.size.width, menu.size.height) - point(px(4.), px(4.));
+    assert_near(menu.origin, at.min(&furthest), case);
+}
+
+pub(super) fn assert_inside(inner: Bounds<Pixels>, width: f32, height: f32, case: &str) {
     assert!(
         inner.left() >= px(0.) && inner.top() >= px(0.) && inner.right() <= px(width) && inner.bottom() <= px(height),
         "{case}: {inner:?} leaves {width} × {height}"
@@ -140,7 +150,7 @@ fn assert_marked_and_undimmed(win: &mut VisualTestContext, row: Bounds<Pixels>, 
     assert!(!veiled, "{case}: the window is dimmed");
 }
 
-fn selected_name(app: &gpui::Entity<FilesApp>, win: &mut VisualTestContext) -> (usize, String) {
+pub(super) fn selected_name(app: &gpui::Entity<FilesApp>, win: &mut VisualTestContext) -> (usize, String) {
     app.read_with(win, |app, _| {
         let ctrl = &app.controller;
         (ctrl.active_pane, ctrl.pane().selected_entry().unwrap().name.clone())
@@ -351,7 +361,7 @@ fn alt_enter_brings_the_items_column_into_a_narrow_pane(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
-fn a_press_outside_the_menu_closes_it_or_opens_the_menu_of_another_item(cx: &mut TestAppContext) {
+fn a_press_outside_the_menu_closes_it_or_opens_the_menu_of_what_is_there(cx: &mut TestAppContext) {
     let dir = numbered(3);
     let (app, win) = browser(cx, dir.path());
     win.simulate_keystrokes("ctrl-alt-n");
@@ -364,35 +374,43 @@ fn a_press_outside_the_menu_closes_it_or_opens_the_menu_of_another_item(cx: &mut
         let empty = point(other.left() + px(8.), px(780.));
         let outside = point(px(40.), px(780.));
         for (button, at, opens) in [
-            (MouseButton::Right, other.origin + point(px(30.), px(8.)), true),
-            (MouseButton::Right, first.origin + point(px(3.), px(3.)), false),
-            (MouseButton::Right, empty, false),
-            (MouseButton::Right, outside, false),
-            (MouseButton::Left, other.center(), false),
-            (MouseButton::Left, empty, false),
+            (
+                MouseButton::Right,
+                other.origin + point(px(30.), px(8.)),
+                Some("note 002.txt"),
+            ),
+            (
+                MouseButton::Right,
+                first.origin + point(px(3.), px(3.)),
+                Some("note 000.txt"),
+            ),
+            (MouseButton::Right, empty, Some("Home")),
+            (MouseButton::Right, outside, None),
+            (MouseButton::Left, other.center(), None),
+            (MouseButton::Left, empty, None),
         ] {
             let case = format!("{view}, {button:?} at {at:?}");
             press(win, MouseButton::Right, first.origin + point(px(12.), px(8.)));
             win.simulate_keystrokes("down down");
             assert!(menu(win, "note 000.txt").left() < other.left(), "{case}");
             press(win, button, at);
-            if opens {
-                assert_near(menu(win, "note 002.txt").origin, at, &case);
-                assert_eq!(selected_name(&app, win), (1, "note 002.txt".to_owned()), "{case}");
+            if let Some(name) = opens {
+                let shown = menu(win, name);
+                assert_opened_at(win, shown, at, &case);
+                let start = if name == "Home" { "New folder" } else { "Open" };
                 assert!(
-                    assert_window_tree(win).assert_visible(Role::Button, "Open").focused,
+                    assert_window_tree(win).assert_visible(Role::Button, start).focused,
                     "{case}"
                 );
                 win.simulate_keystrokes("escape");
                 win.run_until_parked();
-            } else if first.contains(&at) {
-                assert_near(menu(win, "note 000.txt").origin, at, &case);
-                win.simulate_keystrokes("escape");
-                win.run_until_parked();
-            } else {
-                assert!(!menu_is_open(win), "{case}");
-                assert_eq!(selected_name(&app, win), (0, "note 000.txt".to_owned()), "{case}");
             }
+            let selected = match opens {
+                Some("note 002.txt") => (1, "note 002.txt".to_owned()),
+                Some("Home") => (1, selected_name(&app, win).1),
+                _ => (0, "note 000.txt".to_owned()),
+            };
+            assert_eq!(selected_name(&app, win), selected, "{case}");
             assert!(!menu_is_open(win), "{case}");
             let (pane, before) = selected_name(&app, win);
             win.simulate_keystrokes(if before == "note 002.txt" { "home" } else { "end" });

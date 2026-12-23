@@ -52,6 +52,7 @@ mod thread_recordings;
 mod titles;
 mod trees;
 mod turns;
+mod videos;
 mod waits;
 mod wake;
 mod wire;
@@ -605,7 +606,7 @@ use crate::store::{ActPlace, Store};
 use crowbar_protocol::lever::{
     ActState, SHARE_KIND_DISPLAY, SHARE_KIND_USE_DISPLAY, SHARE_KIND_USE_WINDOW, SHARE_KIND_WINDOW,
 };
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::os::fd::RawFd;
 use std::path::{Path, PathBuf};
 use std::task::Poll;
@@ -1540,7 +1541,7 @@ impl Service {
             if images.is_empty() {
                 continue;
             }
-            let sight = self.sight_of(&act, thread);
+            let sight = self.sight(thread, act.turn);
             self.pending_actions.viewed().look_at(ViewedJob {
                 thread: thread.to_owned(),
                 reported: Some(call),
@@ -1549,6 +1550,7 @@ impl Service {
                 sight,
             });
         }
+        self.note_files_sought();
     }
 
     /// Holds a picture of a window the thread opened for the act the harness
@@ -1647,7 +1649,24 @@ impl Service {
             && !(runs_code(&act.kind, &act.title) && shares.pictures().shown_by(&call.thread, act.turn))
     }
 
-    fn sight_of(&self, act: &ActPlace, thread: &str) -> Sight {
+    /// The only folder a review's harness sees, while it runs and after.
+    fn review_sees_only(&self, thread: &str) -> Option<PathBuf> {
+        let (instance, folder) = match self.harnesses.review_folder(thread) {
+            Some((instance, folder)) => (instance.to_owned(), folder.to_owned()),
+            None => {
+                let (_, instance) = self.recorded().read_only_thread(thread).ok()??;
+                (instance, self.recorded().meta(thread).ok()??.cwd)
+            }
+        };
+        self.instances
+            .settings()
+            .instance(&instance)
+            .is_some_and(|instance| crate::factory::review_sees_only_its_folder(instance.kind))
+            .then(|| folder.into())
+    }
+
+    /// What Lever may look at for a turn of a thread's.
+    fn sight(&self, thread: &str, turn: u64) -> Sight {
         let mut refused = self.captures.capture_folders();
         refused.extend(
             self.recorded()
@@ -1657,17 +1676,8 @@ impl Service {
         Sight {
             refused,
             folder: self.recorded().meta(thread).ok().flatten().map(|meta| meta.cwd.into()),
-            only_beneath: self
-                .harnesses
-                .review_folder(thread)
-                .filter(|(instance, _)| {
-                    self.instances
-                        .settings()
-                        .instance(instance)
-                        .is_some_and(|instance| crate::factory::review_sees_only_its_folder(instance.kind))
-                })
-                .map(|(_, folder)| folder.into()),
-            shown_a_share: self.turns.shares().pictures().shown_by(thread, act.turn),
+            only_beneath: self.review_sees_only(thread),
+            shown_a_share: self.turns.shares().pictures().shown_by(thread, turn),
         }
     }
 
@@ -1684,6 +1694,10 @@ impl Service {
             let act = self.record().viewed_images(&call.thread, act, Vec::new());
             self.defer_broadcasts(act);
         }
+    }
+
+    fn pending_actions(&mut self) -> &mut PendingActions {
+        &mut self.pending_actions
     }
 
     fn take_viewed_broadcasts(&mut self) -> Vec<wire::Broadcast> {
@@ -1728,7 +1742,16 @@ impl Service {
                 self.take_back_pictures(call, &act);
             }
         }
+        self.note_files_sought();
         self.peers.take_broadcasts()
+    }
+
+    /// Notes whose files the workers still look for, since a private answer is
+    /// known until none of its thread's can hold it.
+    fn note_files_sought(&mut self) {
+        let mut threads: HashSet<String> = self.pending_actions.videos().threads().cloned().collect();
+        threads.extend(self.pending_actions.viewed().threads().cloned());
+        self.turns.seek_files_of(threads);
     }
 
     fn take_image_broadcasts(&mut self) -> Vec<wire::Broadcast> {

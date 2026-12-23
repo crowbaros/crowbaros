@@ -707,6 +707,7 @@ fn thread_switching_preserves_drafts_and_alt_digit_answers_waiting_request() {
             changes: None,
             cut_message: None,
             cut_answer: None,
+            videos: Vec::new(),
         }],
     }));
 
@@ -1493,6 +1494,7 @@ fn inline_share_card_grants_before_answering_handles_alt_digits_and_surfaces_fai
             changes: None,
             cut_message: None,
             cut_answer: None,
+            videos: Vec::new(),
             steered: Vec::new(),
             queued: Vec::new(),
         }],
@@ -2136,6 +2138,7 @@ fn inline_visual_share_card_grants_exact_window_or_display_target() {
             changes: None,
             cut_message: None,
             cut_answer: None,
+            videos: Vec::new(),
             steered: Vec::new(),
             queued: Vec::new(),
         }],
@@ -2283,6 +2286,7 @@ fn a_window_cards_grant_holds_once_answered_and_is_revoked_when_its_answer_cross
             changes: None,
             cut_message: None,
             cut_answer: None,
+            videos: Vec::new(),
             steered: Vec::new(),
             queued: Vec::new(),
         }],
@@ -2595,6 +2599,7 @@ fn round2_revoke_while_busy_token_scoped_card_cleanup_and_off_workspace_refusal(
             changes: None,
             cut_message: None,
             cut_answer: None,
+            videos: Vec::new(),
             steered: Vec::new(),
             queued: Vec::new(),
         }],
@@ -3550,6 +3555,7 @@ fn global_stop_from_mark_or_key_stops_hands_interrupts_lever_preserves_shares_an
             changes: None,
             cut_message: None,
             cut_answer: None,
+            videos: Vec::new(),
             steered: Vec::new(),
             queued: Vec::new(),
         }],
@@ -5203,6 +5209,7 @@ fn answering_structured_question_emits_answer_question_command() {
             changes: None,
             cut_message: None,
             cut_answer: None,
+            videos: Vec::new(),
         }],
     }));
     let _ = ctrl.handle_event(AgentEvent::Request {
@@ -5318,6 +5325,7 @@ fn pending_question_docks_over_composer_stashes_draft_steps_and_submits() {
             changes: None,
             cut_message: None,
             cut_answer: None,
+            videos: Vec::new(),
         }],
     }));
     let _ = ctrl.handle_intent(AgentIntent::DrawerOpened);
@@ -5610,6 +5618,7 @@ fn waiting_permission_and_share_requests_dock_in_pending_ask_queue_without_hijac
             changes: None,
             cut_message: None,
             cut_answer: None,
+            videos: Vec::new(),
         }],
     }));
     let _ = ctrl.handle_intent(AgentIntent::DrawerOpened);
@@ -5863,6 +5872,7 @@ fn custom_question_answer_clears_composer_and_does_not_leak_when_no_prior_draft(
                 changes: None,
                 cut_message: None,
                 cut_answer: None,
+                videos: Vec::new(),
             }],
         }));
         let _ = ctrl.handle_intent(AgentIntent::DrawerOpened);
@@ -6063,6 +6073,7 @@ fn multi_question_progress_persists_across_drawer_close_and_thread_list() {
             changes: None,
             cut_message: None,
             cut_answer: None,
+            videos: Vec::new(),
         }],
     };
     let _ = ctrl.handle_event(AgentEvent::Resumed(resumed_thread.clone()));

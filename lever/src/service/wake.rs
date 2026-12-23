@@ -526,6 +526,8 @@ impl Service {
             .broadcasts
             .extend(self.compact_idle_threads(std::time::Instant::now(), log));
         self.finish_tool_lists(&mut effects.replies);
+        effects.broadcasts.extend(self.show_videos_of_the_ended());
+        effects.broadcasts.extend(self.take_video_broadcasts());
         self.take_fulcrum_input_on_wake();
         self.cancel_expired_desktop_work();
         effects.extend(self.process_waits());
@@ -545,6 +547,7 @@ impl Service {
         self.pending_actions.shutdown_capabilities();
         self.take_deferred_broadcasts();
         self.pending_actions.shutdown_scripts();
+        self.pending_actions.videos().shutdown();
         self.retry_stops(log);
         self.stop_capture_worker();
         self.close_fulcrum();

@@ -283,6 +283,7 @@ impl Service {
             in_flight: None,
             warning: None,
         });
+        self.pending_actions.videos().cancel(thread, None);
         let effects = self.advance_pending_delete(thread, log);
         RequestOutcome {
             reply: effects.replies.into_iter().next().map(|r| r.message),
@@ -478,6 +479,13 @@ impl Service {
     #[cfg(any(test, feature = "test-support"))]
     pub fn set_image_launcher_for_test(&mut self, socket: PathBuf) {
         self.pending_actions.set_image_launcher(socket);
+    }
+
+    /// Has stills made by the program named as Viewer in `folder`, which is
+    /// stopped after `wait`.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_viewer_for_test(&mut self, folder: PathBuf, wait: std::time::Duration) {
+        self.pending_actions.videos().set_viewer(folder, wait);
     }
 
     pub(super) fn handle_read_attachment(&self, thread: &str, id: &str) -> RequestOutcome {

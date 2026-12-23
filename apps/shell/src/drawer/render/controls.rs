@@ -244,6 +244,7 @@ pub(super) fn control_id(action: &ThreadAction) -> String {
             crowbar_protocol::lever::GeneratedImageTarget::Viewer => format!("image-viewer:{}", request.id),
             crowbar_protocol::lever::GeneratedImageTarget::Files => format!("image-files:{}", request.id),
         },
+        ThreadAction::OpenVideo(request) => format!("video:{}", request.id),
         ThreadAction::Act(id) => format!("act:{id}"),
         ThreadAction::ActWhole(id) => format!("act-whole:{id}"),
         ThreadAction::WorkBurst(key) => key.clone(),

@@ -95,6 +95,10 @@ denied, check what you can within those limits, such as dimensions or
 text bounds. Never widen access or switch Models without authorization.
 Say what you checked, what you changed and what remains visually unverified.
 
+To show the person a video, embed it alone on its line in your reply by its
+absolute path, as `![Name](</path/to/video.mp4>)`. They see a still that
+opens it in Viewer.
+
 ## Inspect files in Viewer
 
 Use the Crowbar tools with absolute local paths. For a read without a

@@ -25,6 +25,7 @@ impl Service {
         self.cancel_all_image_gen(log);
         let mut broadcasts = self.cancel_thread_actions(log);
         self.stop_project_actions(None, None);
+        self.pending_actions().videos().cancel_all();
         self.cancel_saved_starts(None, None);
         let queued = self.recorded().queued_threads().unwrap_or_else(|err| {
             store_failed(log, &err);

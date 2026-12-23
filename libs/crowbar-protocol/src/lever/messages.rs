@@ -290,6 +290,7 @@ pub enum ClientRequest {
     OpenGeneratedImage(super::OpenGeneratedImage),
     ReadViewedImage(super::ViewedImageRequest),
     OpenViewedImage(super::ViewedImageRequest),
+    OpenVideo(super::VideoRequest),
     ReadAttachment {
         thread: String,
         id: String,
@@ -882,6 +883,7 @@ pub enum Reply {
     },
     ViewedImage(super::ViewedImageReply),
     ViewedImageLaunch(super::ViewedImageLaunch),
+    VideoLaunch(super::VideoLaunch),
     Attachment {
         id: String,
         mime_type: String,
@@ -1195,6 +1197,21 @@ pub enum Event {
         subagent: String,
         #[serde(flatten)]
         act: ActWire,
+    },
+    /// A local video that a reply embeds: sent once Lever knows of the embed,
+    /// and again, whole, once it has a still. It replaces what came before with
+    /// the same ID.
+    Video {
+        thread: String,
+        turn: u64,
+        /// The subagent whose message embeds it. Without one, the turn's answer
+        /// does.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        subagent: Option<String>,
+        /// Which of the subagent's messages, counted from 0.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        index: Option<u64>,
+        video: super::VideoWire,
     },
     Done {
         thread: String,

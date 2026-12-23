@@ -4,10 +4,12 @@ mod capabilities;
 mod definitions;
 mod images;
 mod scripts;
+mod videos;
 mod viewed;
 
 pub(super) use capabilities::CapabilityJob;
 pub(super) use images::viewed_reply;
+pub(super) use videos::{VideoJob, VideoNews, VideoPlace};
 pub(super) use viewed::{CapturePlace, Sight, ViewedCall, ViewedJob, is_own_tool, runs_code, share_out};
 
 use super::slots::HarnessSlots;
@@ -56,6 +58,7 @@ pub(super) struct PendingActions {
     image_launches: images::Launches,
     definitions: definitions::Definitions,
     viewed: viewed::Viewed,
+    videos: videos::Videos,
 }
 
 impl Default for PendingActions {
@@ -71,6 +74,7 @@ impl Default for PendingActions {
         let (tx, rx) = std::sync::mpsc::channel();
         Self {
             viewed: viewed::Viewed::waking(wake_tx.as_ref().and_then(|wake| wake.try_clone().ok())),
+            videos: videos::Videos::waking(wake_tx.as_ref().and_then(|wake| wake.try_clone().ok())),
             wake_rx,
             wake_tx,
             next_req_id: 0,
@@ -231,6 +235,23 @@ impl PendingActions {
         &mut self.viewed
     }
 
+    /// The videos replies embed, on their way to the record.
+    pub(super) fn videos(&mut self) -> &mut videos::Videos {
+        &mut self.videos
+    }
+
+    pub(super) fn open_video(
+        &mut self,
+        peer: u64,
+        request: &crowbar_protocol::lever::VideoRequest,
+        source: crate::store::VideoSource,
+        sight: Sight,
+    ) -> bool {
+        self.wake_tx
+            .as_ref()
+            .is_some_and(|wake| self.image_launches.open_video(peer, request, source, sight, wake))
+    }
+
     pub(super) fn open_viewed_image(
         &mut self,
         peer: u64,
@@ -298,6 +319,7 @@ impl PendingActions {
     }
 
     pub(super) fn cancel_thread(&mut self, thread_id: &str, why: &str) -> Vec<PeerReply> {
+        self.videos.cancel(thread_id, None);
         self.cancel_for_turn(thread_id, None, why)
     }
 

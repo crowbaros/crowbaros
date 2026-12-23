@@ -1081,6 +1081,7 @@ mod tests {
             documents: Vec::new(),
             delegate: None,
             answer: answer.into(),
+            videos: Vec::new(),
             state: "done".into(),
             error: None,
             mode: None,

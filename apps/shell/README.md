@@ -41,7 +41,7 @@ cargo run --release --locked --features gallery -- --drawer-gallery thread \
   [--theme light] [--text large] [--display-width 1280] [--width 900] [--place window] [--scroll top]
 ```
 
-Its scenes are `thread`, `thread-more`, `generated-image`, `generated-image-missing`, `viewed-image`, `viewed-images`, `viewed-image-removed`, `viewed-image-full`, `viewed-image-side`, `viewed-images-subagent`, `quotes-one`, `quotes-mixed`, `quotes-many`, `quotes-all`, `quotes-clear`, `quotes-undo`, `quote-edit`, `quote-edit-words`, `quote-edit-pictures`, `quote-comment`, `quote-structure`, `quotes-sent`, `quotes-sent-details`, `request`, `request-act`, `request-warning`, `request-question`, `request-question-multi`, `request-plan`, `share`, `share-menu`, `share-clipboard-menu`, `share-both`, `share-use`, `share-use-menu`, `mark-using`, `list`, `project-list`, `project-activity`, `list-menu`, `list-menu-copy`, `list-rename`, `list-delete`, `empty`, `first-run`, `first-run-no-harness`, `commands`,
+Its scenes are `thread`, `thread-more`, `generated-image`, `generated-image-missing`, `viewed-image`, `viewed-images`, `viewed-image-removed`, `viewed-image-full`, `viewed-image-side`, `viewed-images-subagent`, `video`, `video-no-still`, `video-long-name`, `video-failed`, `quotes-one`, `quotes-mixed`, `quotes-many`, `quotes-all`, `quotes-clear`, `quotes-undo`, `quote-edit`, `quote-edit-words`, `quote-edit-pictures`, `quote-comment`, `quote-structure`, `quotes-sent`, `quotes-sent-details`, `request`, `request-act`, `request-warning`, `request-question`, `request-question-multi`, `request-plan`, `share`, `share-menu`, `share-clipboard-menu`, `share-both`, `share-use`, `share-use-menu`, `mark-using`, `list`, `project-list`, `project-activity`, `list-menu`, `list-menu-copy`, `list-rename`, `list-delete`, `empty`, `first-run`, `first-run-no-harness`, `commands`,
 `models`, `picker`, `picker-instances`, `picker-claude`, `picker-move`, `thread-moved`, `thread-instance-off`, `thread-instance-removed`, `thread-no-harness`, `trouble`, `subagents`, `subagents-open`, `failed`, `offline`, `project`, `project-name`, `project-folder`, `delete`, `long`,
 `reviews`, `reviews-done`, `reviews-failed`, the [assignment recovery scenes](#assignment-recovery-scenes),
 `review-child`, `review-question`,
@@ -1275,6 +1275,17 @@ exercise the choices and verify which prompts reach the harness.
   already holds six images it stays as it is and that line says so.
   [Check the viewed images](../../lab/void/README.md#review-the-images-the-agent-looked-at)
   and [Quote in the full-size view](../../lab/void/README.md#review-quote-in-the-full-size-view).
+  A local video the Agent embeds in its reply (`![name](path)` on a line of
+  its own) shows in that place as a card (`video:<id>`) with a still, a play
+  mark and the file's name. Choose it by pointer, Enter or Space to play it
+  in Viewer. A video with no still shows its name with **Open in Viewer**.
+  A file that was moved, has changed or can't be opened leaves the card in
+  place with a notice below it. Lever finds the videos and makes the stills.
+  The shell reads no file and sends only the thread and video ID. Until
+  Lever knows of a video, and for a link or a remote address, the reply shows
+  as it was written. Copying a reply, or words selected across a video,
+  copies the embed.
+  [Check the videos](../../lab/void/README.md#review-videos-in-a-reply).
   Native subagents render inline as flat one-line rows (`subagent:<id>`) showing their harness
   mark, title, live activity or settled excerpt, optional **Waiting for you** badge, and elapsed
   or completion time. Clicking a native subagent row opens its prompt, acts, messages, and

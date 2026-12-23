@@ -226,6 +226,7 @@ pub(super) fn subagent() -> ResumedThread {
     let said = |role: &str, text: &str| SubagentMessage {
         role: role.into(),
         text: text.into(),
+        videos: Vec::new(),
     };
     let mut review = turn(
         1,
@@ -251,6 +252,7 @@ pub(super) fn subagent() -> ResumedThread {
         ended: Some(now - 72),
         at: None,
         seq: None,
+        videos: Vec::new(),
         messages: vec![
             said(
                 "prompt",

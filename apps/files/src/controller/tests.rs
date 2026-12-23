@@ -8,20 +8,20 @@ const AT: MenuAnchor = MenuAnchor::Pointer(gpui::Point {
 });
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum LaunchCall {
+pub(crate) enum LaunchCall {
     File(PathBuf),
     Terminal(PathBuf),
     Theme(String, Vec<String>),
     Transfer(String, Vec<String>),
 }
 
-struct MockLauncher {
+pub(crate) struct MockLauncher {
     calls: Mutex<Vec<LaunchCall>>,
     fail_with: Option<String>,
 }
 
 impl MockLauncher {
-    fn ok() -> Arc<Self> {
+    pub(crate) fn ok() -> Arc<Self> {
         Arc::new(Self {
             calls: Mutex::new(Vec::new()),
             fail_with: None,
@@ -35,7 +35,7 @@ impl MockLauncher {
         })
     }
 
-    fn calls(&self) -> Vec<LaunchCall> {
+    pub(crate) fn calls(&self) -> Vec<LaunchCall> {
         self.calls.lock().unwrap().clone()
     }
 }
@@ -1441,5 +1441,77 @@ fn a_files_quote_names_the_selected_paths_without_opening_or_copying_content() {
     let QuoteRequest::Submit { text, metadata, .. } = ctrl.quote().unwrap();
     assert_eq!(text.unwrap(), format!("{}\n{}", first.display(), second.display()));
     assert_eq!(metadata.file_path, None);
+    ctrl.show_folder_menu(AT, false);
+    let QuoteRequest::Submit { text, metadata, .. } = ctrl.quote_folder().unwrap();
+    assert_eq!(text.as_deref(), dir.path().to_str());
+    assert_eq!(metadata.file_path, text);
     assert!(launcher.calls().is_empty() && ctrl.clipboard.is_empty());
+}
+
+#[test]
+fn a_paste_goes_to_the_folder_of_the_active_pane() {
+    let dir = temp_dir();
+    let folders = ["Left", "Right"].map(|name| dir.path().join(name));
+    for folder in &folders {
+        fs::create_dir(folder).unwrap();
+    }
+    fs::write(dir.path().join("notes.txt"), "Text").unwrap();
+    let (mut ctrl, init, _) = FilesController::new(
+        dir.path().to_owned(),
+        SavedState::default(),
+        dir.path().to_owned(),
+        MockLauncher::ok(),
+    );
+    assert!(ctrl.apply_initial_open(init.run()).0);
+    ctrl.pane_mut().selected = ctrl.pane().entries.iter().position(|e| e.name == "notes.txt");
+    assert!(ctrl.copy_selected());
+    let split = ctrl.toggle_split().unwrap();
+    ctrl.apply_pane_load(split.run());
+    for (pane, folder) in folders.iter().enumerate() {
+        ctrl.active_pane = pane;
+        let nav = ctrl.navigate_active(Location::Directory(folder.clone()), None);
+        ctrl.apply_pane_load(nav.run());
+    }
+    for (pane, holding) in [(1, [0, 1]), (0, [1, 1])] {
+        ctrl.active_pane = pane;
+        let paste = ctrl.start_paste(0).unwrap();
+        let reload = ctrl.apply_mutation_result(paste.run()).unwrap();
+        drain_reload(&mut ctrl, reload);
+        let found = folders.each_ref().map(|f| fs::read_dir(f).unwrap().count());
+        assert_eq!(found, holding, "pane {pane}");
+    }
+}
+
+#[test]
+fn pasting_a_finished_or_dismissed_cut_says_why_nothing_moved() {
+    let dir = temp_dir();
+    let dest = dir.path().join("dest");
+    fs::create_dir(&dest).unwrap();
+    fs::write(dir.path().join("notes.txt"), "Text").unwrap();
+    let (mut ctrl, init, _) = FilesController::new(
+        dir.path().to_owned(),
+        SavedState::default(),
+        dir.path().to_owned(),
+        MockLauncher::ok(),
+    );
+    assert!(ctrl.apply_initial_open(init.run()).0);
+    ctrl.pane_mut().selected = ctrl.pane().entries.iter().position(|e| e.name == "notes.txt");
+    let refused = |ctrl: &mut FilesController| {
+        assert!(ctrl.start_paste(0).is_none());
+        assert_eq!(
+            ctrl.error.as_deref(),
+            Some("These files are no longer cut. Cut them again to move them.")
+        );
+    };
+    assert!(ctrl.cut_selected());
+    ctrl.dismiss_notice();
+    refused(&mut ctrl);
+    assert!(ctrl.cut_selected());
+    let nav = ctrl.navigate_active(Location::Directory(dest.clone()), None);
+    ctrl.apply_pane_load(nav.run());
+    let paste = ctrl.start_paste(0).unwrap();
+    let reload = ctrl.apply_mutation_result(paste.run()).unwrap();
+    drain_reload(&mut ctrl, reload);
+    assert!(dest.join("notes.txt").exists());
+    refused(&mut ctrl);
 }

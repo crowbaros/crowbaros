@@ -5278,6 +5278,7 @@ Request:
 - `{"op":"read-attachment","thread":"...","id":"..."}` reads a persisted attachment back as `{"reply":"attachment","id":"...","mime_type":"image/png","width":...,"height":...,"data_base64":"..."}`.
 - `{"op":"read-viewed-image","thread":"...","id":"viewed-..."}`, on the surface socket alone, reads the larger copy of a picture the Agent looked at. The reply is `{"reply":"viewed-image","thread":"...","id":"...","copy":{...},"original":true}`. `copy` has `"state":"kept"` with `width`, `height` and `data_base64` (a PNG of at most 1920 px and 2 MiB), `"state":"removed"` when only the thumbnail is left, or `"state":"unavailable"` when Lever has no such picture or cannot answer. `original` says that a file the picture came from is still there and unchanged.
 - `{"op":"open-viewed-image","thread":"...","id":"viewed-..."}`, on the surface socket alone, opens that file in Viewer once Lever has checked it again. The reply is `{"reply":"viewed-image-launch","thread":"...","id":"...","status":"opened"}`, with the same `status` values as `generated-image-launch`. Neither request takes a path.
+- `{"op":"open-video","thread":"...","id":"video-..."}`, on the surface socket alone, opens [a video a reply embeds](#videos-in-a-reply) in Viewer once Lever has checked that it is still the same file. It takes no path. The reply is `{"reply":"video-launch","thread":"...","id":"...","status":"opened"}`, with `missing`, `changed` or `unavailable` in `status` when nothing opened.
 - `cwd`: optional absolute path for a new thread's working directory (defaults
   to `$HOME`). Once Lever knows the harness offers no Model there, `send` is
   refused with `no-model` and starts no thread. Before it knows, a new
@@ -6123,6 +6124,20 @@ which the examples below leave out:
   32 MiB of them as base64, the newest first, and the rest are empty. See
   [Pictures the Agent looks at](#pictures-the-agent-looks-at).
 
+- **`video`** — a local video that a reply embeds. Lever sends it once it has
+  read the words that embed it, and again, whole, once it has a still:
+
+  ```json
+  {"event":"video","thread":"t-01a2b3c4d5e6","turn":1,"video":{"id":"video-01a2b3c4d5e6f708192a3b4c","at":14,"name":"demo.mp4","still":{"width":640,"height":360,"png_base64":"..."}}}
+  ```
+
+  `at` is where the embed begins, in bytes of the turn's `answer`. For a
+  subagent's words the event also carries `subagent` and `index`, which of the
+  subagent's messages it is counted from 0, and `at` counts in that message.
+  The later event replaces the earlier one with the same `id`. A saved turn and
+  a subagent's message carry the same objects in `videos`. See
+  [Videos in a reply](#videos-in-a-reply).
+
 - **`act-output`** — a live stdout/stderr output chunk for an active act while
   it runs (with Lever's own `act` ID and `text`), emitted when the harness
   streams command output (such as Codex `item/commandExecution/outputDelta`).
@@ -6364,7 +6379,8 @@ Lever stores its state in `--state` (mode `0700`, owned by the person):
   `subagents`, `subagent_messages`, and `subagent_acts`, `generated_images`,
   `viewed_images` and `act_images` (sizes, digests and the files' paths, never
   a picture's bytes), `shared_pictures` (the digests of the last 4096 pictures the
-  person shared), the `waits` that
+  person shared), `videos` (where a reply embeds each, and its file's path
+  and identity), the `waits` that
   outlast their turn (each with its hold, its next time, and when it last
   started turns), `root_asks` (a thread's acts as root that wait on the
   person's answer), and the starting mode. Its `meta` table keeps the schema's
@@ -6388,9 +6404,10 @@ Lever stores its state in `--state` (mode `0700`, owned by the person):
   `list` and `resume` say how it ended in the meantime.
 - `attachments/<thread>/` (mode `0700`, files `0600`) holds a thread's private
   pictures and documents: what the person attached, `generated/` with the
-  thumbnails of generated images, and `viewed/` with
-  [the pictures the Agent looked at](#pictures-the-agent-looks-at). Archiving
-  keeps the folder and deleting the thread removes it. A fork copies none of it.
+  thumbnails of generated images, `viewed/` with
+  [the pictures the Agent looked at](#pictures-the-agent-looks-at), and
+  `videos/` with one still for each [video in a reply](#videos-in-a-reply).
+  Archiving keeps the folder and deleting the thread removes it. A fork copies none of it.
 - `lever.log` (mode `0600`, rotated at 4 MiB to `lever.log.1`): UTC-timestamped
   lines for `start`, `restart`, `listening`, `connection`, `harness`, `stop`,
   and `error`. Nothing a peer sent, a thread said, or a harness answered is
@@ -6475,3 +6492,38 @@ came from is gone before Lever can check it.
 
 A Claude review sees only its own folder. Lever reads no path outside that
 folder for it, and uses the returned bytes.
+
+### Videos in a reply
+
+A reply embeds a video with `![Name](destination)`, alone on its line and
+outside code. The destination is an absolute path, a `file:///` address or a path
+relative to the thread's folder, in `<...>` when it has spaces, and its extension
+must be one that Viewer opens as a video. `crowbar_protocol::video_embed::video_embeds` finds
+these for Lever and for the drawer. An ordinary link stays a link, and an address
+with another scheme or a host is never touched.
+
+Lever reads the stored answer, and what each subagent said, for the part that
+nothing more is written into. That is up to the last act or thought, after which
+the words begin a new paragraph, and all of it once the turn or the subagent ends.
+Each video gets a row at once, so the drawer can show its name and **Open in
+Viewer** straight away. A turn has at most 8, those of its subagents included. The last
+words of a turn that Lever's own end cut short are not read for videos.
+
+One thread then opens the file, without reading it, and keeps its real path and
+identity: the inode, the size and the time of its last change. A second thread
+starts `crowbaros-viewer --headless` for one video at a time and asks for three
+stills. Lever keeps the middle one, since a video often begins with an empty
+picture. A Viewer that takes more than 22 seconds or prints more than
+`MAX_STILLS_REPLY` is stopped with everything it started. The still becomes
+`videos/<id>.png`, a PNG of at most 640 px and 256 KiB, kept until the thread is
+deleted. The video is not copied. With no still the name and **Open in Viewer**
+stay, and nothing about it holds up the reply or the end of the turn.
+
+Stopping the turn, Stop all, archiving or deleting the thread and the end of Lever
+end a still under way and start no other. Lever makes no still of a
+file in its own folder of captures or under `attachments/`, by any path to it,
+and never opens one.
+
+Opening a video compares its identity and never reads the file. When there was
+no video to open as the reply came, or its real path held a secret, Lever looks
+again at the path the reply gave.

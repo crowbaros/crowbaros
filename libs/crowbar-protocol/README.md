@@ -155,6 +155,11 @@ links none of what is here (`xtask` checks it,
   `normalize_window_id` gives a window's ID the one spelling Lever and the
   shell compare, so a Share's `target` matches the window it names however
   either end wrote the number.
+- **`video_embed`**: `video_embeds` finds the local videos an Agent's reply
+  embeds with `![name](destination)`, each alone on its line and outside code.
+  Lever and the shell both use it, so they agree on what is one and where it
+  is. A video at a remote address is never one. `viewer::is_video` says which
+  extensions count, for them and for Viewer.
 - **`notifications`**: The versioned link from the person's notification
   service (`base/notify`) to the shell: `ToShell`, `ToService`, `CloseReason`,
   `Urgency`, a card's buttons (`CardAction`, `card_actions`), how long a card stays (`timeout_for`, `clamp_timeout`), and

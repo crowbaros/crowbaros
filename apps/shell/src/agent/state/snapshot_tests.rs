@@ -144,6 +144,7 @@ fn subagent(id: &str, state: SubagentState) -> Subagent {
         ended: Some(1_700_000_020),
         at: None,
         seq: None,
+        videos: Vec::new(),
         messages: wire(json!([{ "role": "prompt", "text": "Look." }, { "role": "assistant", "text": "Found." }])),
         acts: vec![act("a-sub", ActState::Done), bare_act()],
     }
@@ -158,6 +159,7 @@ fn bare_subagent() -> Subagent {
         ended: None,
         at: None,
         seq: None,
+        videos: Vec::new(),
         messages: Vec::new(),
         acts: Vec::new(),
     }
@@ -217,6 +219,7 @@ fn full_turn() -> Turn {
         changes: None,
         cut_message: None,
         cut_answer: None,
+        videos: Vec::new(),
         steered: vec![
             Steer {
                 text: "Also the tests.".into(),
@@ -310,6 +313,7 @@ fn bare_turn(turn: u64, state: TurnState) -> Turn {
         changes: None,
         cut_message: None,
         cut_answer: None,
+        videos: Vec::new(),
         steered: Vec::new(),
         queued: Vec::new(),
     }
