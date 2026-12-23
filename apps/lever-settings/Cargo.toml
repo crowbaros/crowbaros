@@ -15,17 +15,18 @@ gallery = []
 async-channel = { workspace = true }
 gpui = { workspace = true }
 gpui_platform = { workspace = true }
+gpui-component = { workspace = true }
 crowbar-actions = { path = "../../libs/crowbar-actions" }
 crowbar-fs = { path = "../../libs/crowbar-fs" }
 crowbar-ipc = { path = "../../libs/crowbar-ipc" }
 crowbar-protocol = { path = "../../libs/crowbar-protocol" }
-crowbar-ui = { path = "../../libs/crowbar-ui" }
+crowbar-ui = { path = "../../libs/crowbar-ui", features = ["gpui-component"] }
 crowbar-vendor-apps = { path = "../../libs/crowbar-vendor-apps" }
 env_logger = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
-crowbar-ui = { path = "../../libs/crowbar-ui", features = ["test-support"] }
+crowbar-ui = { path = "../../libs/crowbar-ui", features = ["gpui-component", "test-support"] }
 gpui = { workspace = true, features = ["test-support"] }
 serde_json = { workspace = true }
 

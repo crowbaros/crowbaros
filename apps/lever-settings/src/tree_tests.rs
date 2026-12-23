@@ -10,6 +10,11 @@ use std::sync::Arc;
 fn open<'a>(scene: &str, cx: &'a mut TestAppContext) -> (Entity<LeverSettingsView>, &'a mut VisualTestContext) {
     let state = state_for_scene(scene).unwrap_or_else(|error| panic!("scene {scene} failed: {error}"));
     let (backend, providers) = GalleryBackend::for_scene(scene);
+    cx.update(|cx| {
+        if !cx.has_global::<gpui_component::Theme>() {
+            gpui_component::init(cx);
+        }
+    });
     let (view, window) = cx.add_window_view(|w, cx| {
         let view = LeverSettingsView::new(state, providers, Arc::new(backend), None, None, w, cx);
         crate::gallery_view(view, w, cx)
@@ -3831,4 +3836,178 @@ fn every_scene_draws_its_text_at_the_persons_size_and_keeps_its_controls_apart(c
             }
         }
     }
+}
+
+const INSTRUCTIONS: &str = "Instructions for Tide release";
+
+fn instructions_status(window: &mut VisualTestContext) -> String {
+    let tree = assert_window_tree(window);
+    let status = [
+        "Saved.",
+        "Removed. History can bring them back.",
+        "Restored.",
+        "Unsaved changes",
+    ]
+    .into_iter()
+    .chain([crate::state::instructions::CHANGED_ELSEWHERE])
+    .find(|text| tree.find(Role::Status, text).is_some());
+    status.unwrap_or_default().to_owned()
+}
+
+fn field_text(window: &mut VisualTestContext, name: &str) -> String {
+    let tree = assert_window_tree(window);
+    let field = tree.controls.iter().find(|control| control.name == name);
+    field
+        .unwrap_or_else(|| panic!("no {name} among {:?}", tree.controls))
+        .value
+        .clone()
+        .unwrap_or_default()
+}
+
+fn saved_instructions(view: &Entity<LeverSettingsView>, window: &mut VisualTestContext) -> Option<String> {
+    use crowbar_protocol::lever::{AgentHomeReply, AgentHomeRequest};
+    let request = AgentHomeRequest::Read {
+        path: crate::state::instructions::project_file("release").unwrap(),
+        at: None,
+    };
+    view.read_with(window, |view, _| match view.backend.agent_home(request) {
+        Ok(AgentHomeReply::Read { text, .. }) => Some(text),
+        _ => None,
+    })
+}
+
+fn press(window: &mut VisualTestContext, name: &str) {
+    tab_to(window, name);
+    window.simulate_keystrokes("enter");
+    window.run_until_parked();
+}
+
+#[gpui::test]
+fn a_project_starts_without_instructions_and_the_keyboard_can_write_remove_and_restore_them(cx: &mut TestAppContext) {
+    cx.update(crate::bind_settings_keys);
+    let (view, window) = open("project-instructions-empty", cx);
+    assert_eq!(field_text(window, INSTRUCTIONS), "");
+    let tree = assert_window_tree(window);
+    assert!(tree.find(Role::Button, "Save instructions").unwrap().disabled);
+    assert!(tree.find(Role::Button, "Remove instructions").is_none());
+    assert!(saved_instructions(&view, window).is_none());
+    tab_to(window, INSTRUCTIONS);
+    window.simulate_input("Name each file.");
+    window.simulate_keystrokes("enter");
+    window.simulate_input("Ask before a release.");
+    assert_eq!(instructions_status(window), "Unsaved changes");
+    window.simulate_keystrokes("ctrl-s");
+    window.run_until_parked();
+    assert_eq!(instructions_status(window), "Saved.");
+    let text = "Name each file.\nAsk before a release.";
+    assert_eq!(saved_instructions(&view, window).unwrap(), text);
+    assert_eq!(focus_name(window), INSTRUCTIONS);
+    press(window, "Remove instructions");
+    assert_eq!(instructions_status(window), "Removed. History can bring them back.");
+    assert!(saved_instructions(&view, window).is_none());
+    assert_eq!(field_text(window, INSTRUCTIONS), "");
+    window.simulate_keystrokes("shift-tab");
+    assert_eq!(focus_name(window), "History");
+    window.simulate_keystrokes("enter");
+    press(window, "Restore the version from 1 day ago");
+    assert_eq!(instructions_status(window), "Restored.");
+    assert_eq!(saved_instructions(&view, window).unwrap(), text);
+    assert_eq!(field_text(window, INSTRUCTIONS), text);
+}
+
+#[gpui::test]
+fn a_change_made_elsewhere_keeps_the_persons_text_and_a_second_save_replaces_it(cx: &mut TestAppContext) {
+    use crowbar_protocol::lever::AgentHomeRequest;
+    cx.update(crate::bind_settings_keys);
+    let (view, window) = open("project-instructions-empty", cx);
+    let path = crate::state::instructions::project_file("release").unwrap();
+    view.read_with(window, |view, _| {
+        view.backend
+            .agent_home(AgentHomeRequest::Edit {
+                path,
+                expected: None,
+                text: "From elsewhere.".into(),
+            })
+            .unwrap()
+    });
+    tab_to(window, INSTRUCTIONS);
+    window.simulate_input("Mine.");
+    window.simulate_keystrokes("ctrl-s");
+    window.run_until_parked();
+    assert_eq!(
+        instructions_status(window),
+        crate::state::instructions::CHANGED_ELSEWHERE
+    );
+    assert_eq!(field_text(window, INSTRUCTIONS), "Mine.");
+    assert_eq!(saved_instructions(&view, window).unwrap(), "From elsewhere.");
+    window.simulate_keystrokes("ctrl-s");
+    window.run_until_parked();
+    assert_eq!(saved_instructions(&view, window).unwrap(), "Mine.");
+    tab_to(window, INSTRUCTIONS);
+    window.simulate_input(" More.");
+    press(window, "Discard");
+    assert_eq!(field_text(window, INSTRUCTIONS), "Mine.");
+}
+
+#[gpui::test]
+fn what_else_applies_names_its_source_and_opens_it_without_losing_unsaved_text(cx: &mut TestAppContext) {
+    cx.update(crate::bind_settings_keys);
+    let state = state_for_scene("project-instructions").unwrap();
+    let (backend, providers) = GalleryBackend::for_scene("project-instructions");
+    let backend = Arc::new(backend);
+    let shared = Arc::clone(&backend);
+    let (view, window) = cx.add_window_view(|w, cx| {
+        let view = LeverSettingsView::new(state, providers, shared, None, None, w, cx);
+        crate::gallery_view(view, w, cx)
+    });
+    window.simulate_resize(size(px(800.), px(640.)));
+    window.run_until_parked();
+    let folder = &crate::gallery::sample_project().primary;
+    let rows = view.read_with(window, |view, _| {
+        let guidance = view.backend.project_guidance("release").unwrap();
+        let own = crate::state::instructions::project_file("release").unwrap();
+        crate::state::instructions::sources(&guidance, folder, &own)
+            .into_iter()
+            .map(|source| (source.title, source.detail))
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(
+        rows,
+        [
+            (
+                "Every project".into(),
+                "global/instructions/style.md · A more specific file with this name replaces it for Codex".into()
+            ),
+            ("Only Codex".into(), "harness/codex/instructions/style.md".into()),
+            (
+                "AGENTS.md".into(),
+                "Found in the folder · OpenCode and Codex read it themselves".into()
+            ),
+        ]
+    );
+    let original = field_text(window, INSTRUCTIONS);
+    tab_to(window, INSTRUCTIONS);
+    window.simulate_keystrokes("ctrl-a");
+    window.simulate_input("Unsaved words.");
+    press(window, "Open global/instructions/style.md");
+    let other = "Instructions in global/instructions/style.md";
+    assert_eq!(focus_name(window), other);
+    assert_eq!(
+        field_text(window, other),
+        "Write short sentences. Say what you checked."
+    );
+    let closes = window.update(|_, cx| view.update(cx, |view, cx| view.request_close(cx)));
+    assert!(!closes);
+    window.update(|_, cx| view.update(cx, |_, cx| cx.notify()));
+    assert!(
+        assert_window_tree(window)
+            .find(Role::Status, "You have unsaved instruction edits.")
+            .is_some()
+    );
+    window.simulate_keystrokes("escape");
+    press(window, "Back to this project");
+    assert_eq!(field_text(window, INSTRUCTIONS), "Unsaved words.");
+    assert_eq!(saved_instructions(&view, window).unwrap(), original);
+    press(window, "Open AGENTS.md in Editor");
+    assert_eq!(*backend.opened.lock().unwrap(), [format!("{folder}/AGENTS.md")]);
 }

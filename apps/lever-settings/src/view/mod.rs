@@ -8,6 +8,7 @@ pub(crate) mod general;
 pub(crate) mod harnesses;
 mod icons;
 mod inputs;
+mod instructions;
 mod project_images;
 mod projects;
 pub(crate) mod providers;
@@ -16,20 +17,22 @@ pub(crate) mod threads;
 pub(crate) mod widgets;
 
 use crate::backend::{BackendError, LeverBackend, LiveEvent};
+use crate::state::instructions::joined;
 use crate::state::projects::{Field, Projects};
 use crate::state::{AddStep, LeverSettingsState, PageId, PendingConfirm, ProviderDestination};
 use crowbar_protocol::lever::{
     CapabilityStatus, MAX_BASE_URL_BYTES, MAX_MODEL_ID_CHARS, MAX_PROVIDER_NAME_CHARS, MAX_PROVIDER_SECRET_BYTES,
 };
 use crowbar_ui::{
-    FONT_UI, FocusPool, SIDEBAR_WIDTH, TEXT_BODY, TextInput, TextInputEvent, UiPalette, titlebar, watch_user_palette,
-    window_controls,
+    FONT_UI, FocusPool, SIDEBAR_WIDTH, TEXT_BODY, TextInput, TextInputEvent, UiPalette, sync_component_theme, titlebar,
+    watch_user_palette, window_controls,
 };
 use gpui::{
     Context, Entity, FocusHandle, Focusable, FontWeight, IntoElement, Role, Subscription, Window, actions, div,
     prelude::*, px, rgb,
 };
 use inputs::{Editing, Editor, make_input, make_masked_input};
+pub(crate) use instructions::SaveInstructions;
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -81,6 +84,7 @@ pub(crate) struct LeverSettingsView {
     pub(crate) state: LeverSettingsState,
     pub(crate) projects: Projects,
     project_images: Option<tasks::ImageEditor>,
+    instructions: Entity<instructions::Instructions>,
     image_folder_input: Entity<TextInput>,
     browse: browse::Browse,
     pub(crate) providers: crate::state::ProviderSettingsState,
@@ -141,10 +145,9 @@ impl LeverSettingsView {
     ) -> Self {
         window.set_window_title("Lever Settings");
         let palette = watch_user_palette(cx, |this: &mut Self, next_palette, cx| {
-            this.palette = next_palette;
-            this.sync_input_palettes(cx);
-            cx.notify();
+            this.set_palette(next_palette, cx);
         });
+        sync_component_theme(palette, cx);
         let root_focus = cx.focus_handle();
         let sidebar_focus = std::array::from_fn(|_| cx.focus_handle().tab_stop(true));
 
@@ -332,6 +335,7 @@ impl LeverSettingsView {
                     let ok = this.update(cx, |this, cx| {
                         match event {
                             LiveEvent::Connected { status, snapshot } => {
+                                this.instructions.update(cx, |page, _| page.reload());
                                 let diff = this.state.apply_connected(*status, *snapshot);
                                 if diff.selected_offer_stale && this.state.page != PageId::Projects {
                                     this.spawn_preload_selected_models(cx);
@@ -405,11 +409,13 @@ impl LeverSettingsView {
             .detach();
         }
 
+        let instructions = cx.new(|cx| instructions::Instructions::new(Arc::clone(&backend), palette, window, cx));
         let view = Self {
             state: initial_state,
             providers,
             projects: Projects::new(project),
             project_images: None,
+            instructions,
             image_folder_input,
             browse: browse::Browse::default(),
             backend,
@@ -462,6 +468,21 @@ impl LeverSettingsView {
         view.sync_input_disabled(cx);
         window.focus(&view.root_focus, cx);
         view
+    }
+
+    pub(crate) fn set_palette(&mut self, palette: UiPalette, cx: &mut Context<Self>) {
+        self.palette = palette;
+        sync_component_theme(palette, cx);
+        self.sync_input_palettes(cx);
+        self.instructions.update(cx, |page, cx| page.set_palette(palette, cx));
+        cx.notify();
+    }
+
+    fn follow_project(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.state.page == PageId::Projects && self.state.connected && self.projects.loaded {
+            let project = self.projects.current();
+            self.instructions.update(cx, |page, cx| page.show(project, window, cx));
+        }
     }
 
     pub(crate) fn toggle_dropdown(&mut self, which: Dropdown) {
@@ -604,8 +625,16 @@ impl LeverSettingsView {
         cx.notify();
     }
 
-    pub(crate) fn request_close(&mut self) -> bool {
-        self.state.request_close() && self.guard_provider_close()
+    pub(crate) fn request_close(&mut self, cx: &gpui::App) -> bool {
+        self.state.request_close() && self.guard_provider_close() && self.guard_instructions_close(cx)
+    }
+
+    fn guard_instructions_close(&mut self, cx: &gpui::App) -> bool {
+        let unsaved = self.instructions.read(cx).has_unsaved(cx);
+        if unsaved {
+            self.state.confirm = Some(PendingConfirm::DiscardUnsavedClose);
+        }
+        !unsaved
     }
 
     pub(crate) fn handle_external_navigation(
@@ -841,7 +870,7 @@ impl LeverSettingsView {
             self.cancel_wizard(window, cx);
             return;
         }
-        if self.state.handle_escape() && self.guard_provider_close() {
+        if self.state.handle_escape() && self.guard_provider_close() && self.guard_instructions_close(cx) {
             self.clear_wizard_entry(cx);
             window.remove_window();
             cx.quit();
@@ -851,7 +880,7 @@ impl LeverSettingsView {
     }
 
     fn on_quit(&mut self, _: &Quit, window: &mut Window, cx: &mut Context<Self>) {
-        if self.request_close() {
+        if self.request_close(cx) {
             window.remove_window();
             cx.quit();
         } else {
@@ -1035,10 +1064,18 @@ impl LeverSettingsView {
                     false,
                 ),
                 PendingConfirm::DiscardUnsavedClose => (
-                    match (self.state.draft_is_dirty(), self.providers.draft_is_dirty()) {
-                        (true, true) => "You have unsaved harness and Provider edits.".into(),
-                        (false, true) => "You have unsaved Provider edits.".into(),
-                        (_, false) => "You have unsaved harness edits.".into(),
+                    {
+                        let unsaved = [
+                            (self.state.draft_is_dirty(), "harness"),
+                            (self.providers.draft_is_dirty(), "Provider"),
+                            (self.instructions.read(cx).has_unsaved(cx), "instruction"),
+                        ];
+                        let names: Vec<_> = unsaved
+                            .iter()
+                            .filter(|(dirty, _)| *dirty)
+                            .map(|(_, name)| *name)
+                            .collect();
+                        format!("You have unsaved {} edits.", joined(&names))
                     },
                     "Keep editing",
                     "Discard & close",
@@ -1200,6 +1237,7 @@ impl Render for LeverSettingsView {
         let palette = self.palette;
         self.reconcile_editor(window, cx);
         browse::leave(self);
+        self.follow_project(window, cx);
         self.focus_confirmation(window, cx);
         if self.state.page == PageId::Projects
             && self.state.connected

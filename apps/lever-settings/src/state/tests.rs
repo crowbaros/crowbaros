@@ -228,6 +228,21 @@ impl FakeBackend {
 }
 
 impl LeverBackend for FakeBackend {
+    fn agent_home(
+        &self,
+        _: crowbar_protocol::lever::AgentHomeRequest,
+    ) -> Result<crowbar_protocol::lever::AgentHomeReply, BackendError> {
+        unreachable!()
+    }
+
+    fn project_guidance(&self, _: &str) -> Result<crowbar_protocol::lever::Guidance, BackendError> {
+        unreachable!()
+    }
+
+    fn open_file(&self, _: &str) -> Result<(), BackendError> {
+        unreachable!()
+    }
+
     fn project_capability_status(
         &self,
         _: &str,

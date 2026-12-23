@@ -1,0 +1,655 @@
+use super::widgets::{
+    WidgetCtx, ghost_action, message, mono_value, named_action, reveal_on_focus, section_title, settings_group,
+    settings_row, subtle_button,
+};
+use crate::backend::{BackendError, LeverBackend};
+use crate::state::instructions::{
+    Act, Answer, Ask, CHANGED_ELSEWHERE, Loaded, Opens, Saved, Versions, project_file, scope_label, sources, when,
+    withheld,
+};
+use crowbar_protocol::lever::{DefinitionChange, DefinitionPath, Guidance, MAX_DEFINITION_BYTES, ProjectSummary};
+use crowbar_ui::{FocusPool, RADIUS_CONTROL, TEXT_BODY, UiPalette};
+use gpui::{
+    Context, Entity, FocusHandle, Focusable, IntoElement, Render, SharedString, Subscription, Window, actions, div,
+    prelude::*, px, rgb,
+};
+use gpui_component::input::{InputEvent, Textarea, TextareaState};
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+actions!(lever_settings, [SaveInstructions]);
+
+const VERSIONS_AT_ONCE: usize = 5;
+const EMPTY: &str = "No instructions. Threads work without them.";
+const HINT: &str = "A thread gets these when its harness starts, and keeps them until it starts again. They grant no access. Earlier versions stay in the history, so keep secrets out.";
+
+struct Draft {
+    from: Option<String>,
+    text: String,
+}
+
+/// The person's instructions for the chosen project, and what else applies.
+pub(crate) struct Instructions {
+    backend: Arc<dyn LeverBackend>,
+    palette: UiPalette,
+    project: Option<ProjectSummary>,
+    open: Option<DefinitionPath>,
+    field: Entity<TextareaState>,
+    loaded_text: SharedString,
+    drafts: BTreeMap<DefinitionPath, Draft>,
+    saved: Option<Saved>,
+    guidance: Option<Guidance>,
+    versions: Versions,
+    history_open: bool,
+    versions_shown: usize,
+    stale: bool,
+    busy: Option<&'static str>,
+    error: Option<String>,
+    notice: Option<String>,
+    generation: u64,
+    focus: FocusPool<String>,
+    revealed: bool,
+    _changes: Subscription,
+}
+
+impl Instructions {
+    pub(super) fn new(
+        backend: Arc<dyn LeverBackend>,
+        palette: UiPalette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let field = cx.new(|cx| TextareaState::new(window, cx).placeholder(EMPTY));
+        let changes = cx.subscribe(&field, |this, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.notice = None;
+                cx.notify();
+            }
+        });
+        Self {
+            backend,
+            palette,
+            project: None,
+            open: None,
+            field,
+            loaded_text: SharedString::default(),
+            drafts: BTreeMap::new(),
+            saved: None,
+            guidance: None,
+            versions: Versions::default(),
+            history_open: false,
+            versions_shown: VERSIONS_AT_ONCE,
+            stale: false,
+            busy: None,
+            error: None,
+            notice: None,
+            generation: 0,
+            focus: FocusPool::new(),
+            revealed: false,
+            _changes: changes,
+        }
+    }
+
+    pub(super) fn set_palette(&mut self, palette: UiPalette, cx: &mut Context<Self>) {
+        self.palette = palette;
+        cx.notify();
+    }
+
+    fn text(&self, cx: &Context<Self>) -> SharedString {
+        self.field.read(cx).value()
+    }
+
+    fn dirty(&self, cx: &gpui::App) -> bool {
+        self.guidance.is_some() && self.field.read(cx).value() != self.loaded_text
+    }
+
+    pub(super) fn has_unsaved(&self, cx: &gpui::App) -> bool {
+        self.dirty(cx) || !self.drafts.is_empty()
+    }
+
+    /// Follows the project the page shows. Unsaved text for another one is
+    /// kept until the person returns to it.
+    pub(super) fn show(&mut self, project: Option<&ProjectSummary>, window: &mut Window, cx: &mut Context<Self>) {
+        let same = match (&self.project, project) {
+            (Some(shown), Some(next)) => shown.id == next.id && shown.primary == next.primary,
+            (None, None) => true,
+            _ => false,
+        };
+        if same {
+            if self.stale {
+                self.keep_draft(cx);
+                self.reset(self.open.clone(), window, cx);
+            }
+            return;
+        }
+        self.keep_draft(cx);
+        self.history_open = false;
+        self.project = project.cloned();
+        let file = project.and_then(|project| project_file(&project.id));
+        self.reset(file, window, cx);
+    }
+
+    /// Reads the saved file again the next time the page shows it.
+    pub(super) fn reload(&mut self) {
+        self.stale = true;
+    }
+
+    fn keep_draft(&mut self, cx: &Context<Self>) {
+        let Some(path) = self.open.clone() else { return };
+        if self.dirty(cx) {
+            let draft = Draft {
+                from: self.saved.as_ref().map(|saved| saved.text.clone()),
+                text: self.text(cx).to_string(),
+            };
+            self.drafts.insert(path, draft);
+        }
+    }
+
+    fn reset(&mut self, file: Option<DefinitionPath>, window: &mut Window, cx: &mut Context<Self>) {
+        self.generation = self.generation.wrapping_add(1);
+        self.open = file;
+        self.saved = None;
+        self.guidance = None;
+        self.versions = Versions::default();
+        self.versions_shown = VERSIONS_AT_ONCE;
+        self.stale = false;
+        self.busy = None;
+        self.error = None;
+        self.notice = None;
+        self.fill("", window, cx);
+        self.ask(Act::Load, window, cx);
+    }
+
+    fn open_file(&mut self, path: DefinitionPath, window: &mut Window, cx: &mut Context<Self>) {
+        self.keep_draft(cx);
+        self.reset(Some(path), window, cx);
+        self.revealed = false;
+        window.focus(&self.field.focus_handle(cx), cx);
+    }
+
+    fn fill(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.field
+            .update(cx, |field, cx| field.set_value(text.to_owned(), window, cx));
+        self.loaded_text = self.field.read(cx).value();
+    }
+
+    fn ask(&mut self, act: Act, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(project), Some(path)) = (&self.project, &self.open) else {
+            return;
+        };
+        if self.busy.is_some() {
+            return;
+        }
+        let ask = Ask {
+            project: project.id.clone(),
+            path: path.clone(),
+            expected: self.saved.as_ref().map(|saved| saved.revision.clone()),
+            act,
+        };
+        self.busy = Some(match ask.act {
+            Act::Load | Act::Older(_) => "Loading…",
+            Act::Save(_) => "Saving…",
+            Act::Remove => "Removing…",
+            Act::Recover(_) => "Restoring…",
+        });
+        self.error = None;
+        self.notice = None;
+        let generation = self.generation;
+        let backend = Arc::clone(&self.backend);
+        cx.spawn_in(window, async move |this, cx| {
+            let (ask, result) = cx
+                .background_executor()
+                .spawn(async move {
+                    let result = ask.run(backend.as_ref());
+                    (ask, result)
+                })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this.generation == generation {
+                    this.busy = None;
+                    this.answered(&ask, result, window, cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn accept(&mut self, loaded: Loaded) {
+        self.saved = loaded.saved;
+        self.guidance = Some(loaded.guidance);
+        self.versions = loaded.versions;
+    }
+
+    fn answered(
+        &mut self,
+        ask: &Ask,
+        result: Result<Answer, BackendError>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match result {
+            Err(error) => self.error = Some(error.to_string()),
+            Ok(Answer::Older(versions)) => {
+                self.versions.list.extend(versions.list);
+                self.versions.before = versions.before;
+            }
+            Ok(Answer::Conflict(loaded)) => {
+                let text = self.text(cx);
+                self.accept(*loaded);
+                let saved = self.saved.as_ref().map_or_else(String::new, |saved| saved.text.clone());
+                self.fill(&saved, window, cx);
+                self.field.update(cx, |field, cx| field.set_value(text, window, cx));
+                self.error = Some(CHANGED_ELSEWHERE.into());
+            }
+            Ok(Answer::Loaded(loaded)) => {
+                let written = match &ask.act {
+                    Act::Save(text) => Some(text.clone()),
+                    _ => None,
+                };
+                let typed_since = written.filter(|text| **text != *self.text(cx)).map(|_| self.text(cx));
+                self.accept(*loaded);
+                let saved = self.saved.as_ref().map_or_else(String::new, |saved| saved.text.clone());
+                self.fill(&saved, window, cx);
+                if let Some(text) = typed_since {
+                    self.field.update(cx, |field, cx| field.set_value(text, window, cx));
+                }
+                self.notice = match ask.act {
+                    Act::Save(_) => Some("Saved.".into()),
+                    Act::Remove => Some("Removed. History can bring them back.".into()),
+                    Act::Recover(_) => Some("Restored.".into()),
+                    Act::Load | Act::Older(_) => None,
+                };
+                if matches!(ask.act, Act::Load)
+                    && let Some(draft) = self.drafts.remove(&ask.path)
+                {
+                    if draft.from.as_deref() != self.saved.as_ref().map(|saved| saved.text.as_str()) {
+                        self.error = Some(CHANGED_ELSEWHERE.into());
+                    }
+                    self.field
+                        .update(cx, |field, cx| field.set_value(draft.text, window, cx));
+                }
+            }
+        }
+    }
+
+    fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.text(cx);
+        if !self.dirty(cx) || self.busy.is_some() {
+            return;
+        }
+        if text.trim().is_empty() {
+            if self.saved.is_some() {
+                self.ask(Act::Remove, window, cx);
+            } else {
+                self.fill("", window, cx);
+                cx.notify();
+            }
+        } else if text.len() > MAX_DEFINITION_BYTES {
+            self.error = Some("Keep these instructions within 64 KiB. Nothing was saved.".into());
+            cx.notify();
+        } else {
+            self.ask(Act::Save(text.to_string()), window, cx);
+        }
+    }
+
+    fn discard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let saved = self.saved.as_ref().map_or_else(String::new, |saved| saved.text.clone());
+        self.fill(&saved, window, cx);
+        self.error = None;
+        window.focus(&self.field.focus_handle(cx), cx);
+        cx.notify();
+    }
+
+    fn handle(&mut self, key: &str, cx: &mut Context<Self>) -> FocusHandle {
+        self.focus.handle(key.to_owned(), cx)
+    }
+
+    fn act<F>(cx: &Context<Self>, run: F) -> impl Fn(&mut Window, &mut gpui::App) + 'static
+    where
+        F: Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    {
+        let entity = cx.entity().downgrade();
+        move |window, cx| {
+            let _ = entity.update(cx, |this, cx| run(this, window, cx));
+        }
+    }
+
+    fn editor(&mut self, path: &DefinitionPath, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
+        let palette = self.palette;
+        let own = self.project.as_ref().and_then(|project| project_file(&project.id));
+        let field_focus = self.field.focus_handle(cx);
+        let focused = field_focus.is_focused(window);
+        let reveal = focused && !std::mem::replace(&mut self.revealed, focused);
+        let dirty = self.dirty(cx);
+        let idle = self.busy.is_none() && self.guidance.is_some();
+        let label = match &self.project {
+            Some(project) if own.as_ref() == Some(path) => format!("Instructions for {}", project.name),
+            _ => format!("Instructions in {path}"),
+        };
+        let mut group = settings_group(palette).px(px(16.)).py(px(12.)).gap(px(10.));
+        if own.as_ref() != Some(path) {
+            let focus = self.handle("instructions-back", cx);
+            let label = scope_label(path, self.guidance.as_ref());
+            group = group.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .child(div().text_size(palette.interface.px(TEXT_BODY)).child(label))
+                            .child(mono_value(path.to_string(), palette)),
+                    )
+                    .child(ghost_action(
+                        "instructions-back",
+                        "Back to this project",
+                        false,
+                        true,
+                        WidgetCtx::new(&focus, focus.is_focused(window), palette),
+                        Self::act(cx, move |this, window, cx| {
+                            if let Some(own) = own.clone() {
+                                this.open_file(own, window, cx);
+                            }
+                        }),
+                    )),
+            );
+        }
+        group = group.child(
+            div()
+                .key_context("Instructions")
+                .rounded(px(RADIUS_CONTROL))
+                .border_2()
+                .border_color(rgb(if focused { palette.focus } else { palette.line }))
+                .when(focused, gpui::Styled::border_dashed)
+                .bg(rgb(palette.canvas))
+                .child(
+                    Textarea::new(&self.field)
+                        .aria_label(label)
+                        .appearance(false)
+                        .disabled(!idle)
+                        .h(palette.grow(168.))
+                        .text_size(palette.interface.px(TEXT_BODY)),
+                )
+                .on_children_prepainted(move |children, window, _| {
+                    if reveal && let Some(bounds) = children.last() {
+                        reveal_on_focus(*bounds, window);
+                    }
+                }),
+        );
+        let mut actions = div().flex().flex_none().items_center().gap(px(8.));
+        if dirty {
+            let focus = self.handle("instructions-discard", cx);
+            actions = actions.child(ghost_action(
+                "instructions-discard",
+                "Discard",
+                false,
+                idle,
+                WidgetCtx::new(&focus, focus.is_focused(window), palette),
+                Self::act(cx, Self::discard),
+            ));
+        } else if self.saved.is_some() {
+            let focus = self.handle("instructions-remove", cx);
+            actions = actions.child(named_action(
+                "instructions-remove",
+                "Remove",
+                "Remove instructions",
+                true,
+                idle,
+                WidgetCtx::new(&focus, focus.is_focused(window), palette),
+                Self::act(cx, |this, window, cx| {
+                    this.ask(Act::Remove, window, cx);
+                    window.focus(&this.field.focus_handle(cx), cx);
+                }),
+            ));
+        }
+        if self.guidance.is_none() && self.error.is_some() {
+            let focus = self.handle("instructions-retry", cx);
+            actions = actions.child(subtle_button(
+                "instructions-retry",
+                "Try again",
+                false,
+                false,
+                self.busy.is_none(),
+                WidgetCtx::new(&focus, focus.is_focused(window), palette),
+                Self::act(cx, |this, window, cx| this.ask(Act::Load, window, cx)),
+            ));
+        } else {
+            let focus = self.handle("instructions-save", cx);
+            actions = actions.child(
+                subtle_button(
+                    "instructions-save",
+                    "Save",
+                    true,
+                    false,
+                    idle && dirty,
+                    WidgetCtx::new(&focus, focus.is_focused(window), palette),
+                    Self::act(cx, Self::save),
+                )
+                .aria_label("Save instructions"),
+            );
+        }
+        let (text, color) = match (&self.error, self.busy, &self.notice) {
+            (Some(error), ..) => (Some(error.clone()), palette.warning),
+            (_, Some(busy), _) => (Some(busy.to_owned()), palette.muted),
+            (_, _, Some(notice)) => (Some(notice.clone()), palette.muted),
+            _ => (dirty.then(|| "Unsaved changes".to_owned()), palette.muted),
+        };
+        group.child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(160.))
+                        .children(text.map(|text| message("instructions-status", text, color, palette))),
+                )
+                .child(actions),
+        )
+    }
+
+    fn history(&mut self, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
+        let palette = self.palette;
+        let idle = self.busy.is_none() && !self.dirty(cx);
+        let mut group = settings_group(palette);
+        if self.versions.list.is_empty() {
+            return group.child(div().px(px(16.)).py(px(8.)).child(message(
+                "instructions-no-history",
+                "No earlier versions.".into(),
+                palette.muted,
+                palette,
+            )));
+        }
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |now| now.as_secs() as i64);
+        let current = self.saved.is_some();
+        let rows: Vec<_> = self
+            .versions
+            .list
+            .iter()
+            .take(self.versions_shown)
+            .cloned()
+            .enumerate()
+            .collect();
+        for (index, version) in rows {
+            let change = match version.change {
+                DefinitionChange::Created => "Created",
+                DefinitionChange::Edited => "Edited",
+                DefinitionChange::Removed => "Removed",
+            };
+            let age = when(now, version.time);
+            let key = format!("instructions-restore-{index}");
+            let control = if version.change == DefinitionChange::Removed {
+                div().into_any_element()
+            } else if index == 0 && current {
+                mono_value("Current", palette).into_any_element()
+            } else {
+                let focus = self.handle(&key, cx);
+                let revision = version.revision.clone();
+                named_action(
+                    key,
+                    "Restore",
+                    format!("Restore the version from {age}"),
+                    false,
+                    idle,
+                    WidgetCtx::new(&focus, focus.is_focused(window), palette),
+                    Self::act(cx, move |this, window, cx| {
+                        this.ask(Act::Recover(revision.clone()), window, cx);
+                        window.focus(&this.field.focus_handle(cx), cx);
+                    }),
+                )
+                .into_any_element()
+            };
+            let short = version.revision.get(..8).unwrap_or(&version.revision).to_owned();
+            group = group.child(settings_row(format!("{change} {age}"), Some(&short), control, palette));
+        }
+        let before = self.versions.before.clone();
+        if self.versions.list.len() > self.versions_shown || before.is_some() {
+            let focus = self.handle("instructions-older", cx);
+            group = group.child(div().px(px(8.)).flex().child(ghost_action(
+                "instructions-older",
+                "Show older versions",
+                false,
+                self.busy.is_none(),
+                WidgetCtx::new(&focus, focus.is_focused(window), palette),
+                Self::act(cx, move |this, window, cx| {
+                    this.versions_shown += VERSIONS_AT_ONCE;
+                    if this.versions.list.len() < this.versions_shown
+                        && let Some(before) = before.clone()
+                    {
+                        this.ask(Act::Older(before), window, cx);
+                    }
+                    cx.notify();
+                }),
+            )));
+        }
+        group
+    }
+
+    fn also_applies(&mut self, path: &DefinitionPath, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
+        let palette = self.palette;
+        let (Some(guidance), Some(project)) = (&self.guidance, &self.project) else {
+            return div();
+        };
+        let rows = sources(guidance, &project.primary, path);
+        let reasons = withheld(guidance);
+        let mut section = div()
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .child(section_title("Also applies here", palette));
+        if rows.is_empty() {
+            section = section.child(message(
+                "instructions-alone",
+                "Nothing else was found.".into(),
+                palette.muted,
+                palette,
+            ));
+        } else {
+            let mut group = settings_group(palette);
+            for (index, source) in rows.into_iter().enumerate() {
+                let key = format!("instructions-source-{index}");
+                let focus = self.handle(&key, cx);
+                let name = match &source.opens {
+                    Opens::Definition(path) => format!("Open {path}"),
+                    Opens::File(_) => format!("Open {} in Editor", source.title),
+                };
+                let opens = source.opens.clone();
+                group = group.child(settings_row(
+                    source.title,
+                    Some(&source.detail),
+                    named_action(
+                        key,
+                        "Open",
+                        name,
+                        false,
+                        true,
+                        WidgetCtx::new(&focus, focus.is_focused(window), palette),
+                        Self::act(cx, move |this, window, cx| match &opens {
+                            Opens::Definition(path) => this.open_file(path.clone(), window, cx),
+                            Opens::File(file) => this.open_in_editor(file.clone(), cx),
+                        }),
+                    ),
+                    palette,
+                ));
+            }
+            section = section.child(group);
+        }
+        for (index, reason) in reasons.into_iter().enumerate() {
+            section = section.child(
+                message("instructions-withheld", reason, palette.muted, palette).id(("instructions-withheld", index)),
+            );
+        }
+        section
+    }
+
+    fn open_in_editor(&mut self, file: String, cx: &mut Context<Self>) {
+        let backend = Arc::clone(&self.backend);
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { backend.open_file(&file) })
+                .await;
+            if let Err(error) = result {
+                let _ = this.update(cx, |this, cx| {
+                    this.error = Some(error.to_string());
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+}
+
+impl Render for Instructions {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = self.palette;
+        let Some(path) = self.open.clone() else {
+            return div();
+        };
+        let focus = self.handle("instructions-history", cx);
+        let history_open = self.history_open;
+        let header = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .child(section_title("Instructions", palette))
+            .child(
+                ghost_action(
+                    "instructions-history",
+                    if history_open { "Hide history" } else { "History" },
+                    false,
+                    self.guidance.is_some(),
+                    WidgetCtx::new(&focus, focus.is_focused(window), palette),
+                    Self::act(cx, |this, _, cx| {
+                        this.history_open = !this.history_open;
+                        cx.notify();
+                    }),
+                )
+                .aria_expanded(history_open),
+            );
+        let editor = self.editor(&path, window, cx);
+        let history = history_open.then(|| self.history(window, cx));
+        let also = self.also_applies(&path, window, cx);
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .on_action(cx.listener(|this, _: &SaveInstructions, window, cx| this.save(window, cx)))
+            .child(header)
+            .child(editor)
+            .children(history)
+            .child(message("instructions-hint", HINT.into(), palette.muted, palette))
+            .child(also)
+    }
+}

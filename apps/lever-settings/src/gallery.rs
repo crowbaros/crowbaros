@@ -7,12 +7,14 @@ use crate::drawer_place::DrawerPlace;
 use crate::state::{AddHarnessWizard, AddStep, CapabilityTarget, LeverSettingsState, PageId, ProviderSettingsState};
 use crowbar_actions::vendor_apps::VendorAppDetails;
 use crowbar_protocol::lever::{
-    AddedModel, BackendReadiness, CapabilityAvailability, CapabilityBackend, CapabilityHarnessWire,
-    CapabilityResolvedTarget, CapabilityStatus, ClientRequest, DEFAULT_OPENCODE_PROGRAM, DelegationSettings,
-    EffortInfo, HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind, ImageGenerationStatusWire,
-    InstanceModelsConfig, InstanceState, InstancesSnapshot, LastPick, ModelInfo, NewThreadStart, Offer,
-    ProjectCapabilityPolicy, ProjectCapabilityRule, ProjectCapabilityStatus, ProjectDelegation, ProjectSummary,
-    ProviderKeyStatus, ProviderKind, ProviderStatusWire, Route, RouteCandidate, SecretValue, StatusInfo, TitleModel,
+    AddedModel, AgentHomeReply, AgentHomeRequest, BackendReadiness, CapabilityAvailability, CapabilityBackend,
+    CapabilityHarnessWire, CapabilityResolvedTarget, CapabilityStatus, ClientRequest, DEFAULT_OPENCODE_PROGRAM,
+    DefinitionChange, DefinitionContext, DefinitionPath, DefinitionVersion, DelegationSettings, EffortInfo, Guidance,
+    GuidanceTarget, HarnessGuidance, HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind,
+    ImageGenerationStatusWire, InstanceModelsConfig, InstanceState, InstancesSnapshot, InstructionSource,
+    InstructionState, LastPick, ModelInfo, NewThreadStart, Offer, ProjectCapabilityPolicy, ProjectCapabilityRule,
+    ProjectCapabilityStatus, ProjectDelegation, ProjectSummary, ProviderKeyStatus, ProviderKind, ProviderStatusWire,
+    RepositoryGuidance, Route, RouteCandidate, SecretValue, SessionInstructions, StatusInfo, TitleModel,
     resolve_image_route,
 };
 use crowbar_vendor_apps::RecipeRevision;
@@ -34,6 +36,8 @@ pub(crate) const SCENES: &[&str] = &[
     "threads",
     "threads-titles",
     "project-limits",
+    "project-instructions",
+    "project-instructions-empty",
     "project-capabilities",
     "project-capabilities-off",
     "project-capabilities-missing",
@@ -71,7 +75,187 @@ pub(crate) fn sample_project() -> ProjectSummary {
     }
 }
 
-pub(crate) struct GalleryBackend(std::sync::Mutex<CapabilityStatus>);
+/// The Agent's home as Lever keeps it, one commit for each change.
+#[derive(Default)]
+struct GalleryHome(Vec<(DefinitionPath, Option<String>)>);
+
+impl GalleryHome {
+    fn for_scene(scene: &str) -> Self {
+        let mut home = Self::default();
+        let mut save = |path: &str, text: &str| {
+            if let Ok(path) = DefinitionPath::try_from(path.to_owned()) {
+                home.0.push((path, Some(text.to_owned())));
+            }
+        };
+        if scene.starts_with("project-instructions") {
+            save(
+                "global/instructions/style.md",
+                "Write short sentences. Say what you checked.",
+            );
+            save(
+                "harness/codex/instructions/style.md",
+                "Write short sentences. Name the files you changed.",
+            );
+            if scene != "project-instructions-empty" {
+                let own = "project/release/instructions/project.md";
+                save(own, "Tide releases go out on Thursdays.");
+                save(
+                    own,
+                    "Tide releases go out on Thursdays.\n\nKeep the release notes in plain language, one line for each change. Ask before changing a version number.",
+                );
+            }
+        }
+        home
+    }
+
+    fn revision(index: usize) -> String {
+        format!("{:040x}", 0x51c3_a9e7_0000_0000_u64 + index as u64)
+    }
+
+    fn at(&self, path: &DefinitionPath, through: usize) -> Option<&str> {
+        self.0
+            .iter()
+            .take(through)
+            .rev()
+            .find(|(changed, _)| changed == path)
+            .and_then(|(_, text)| text.as_deref())
+    }
+
+    fn text_at(&self, path: &DefinitionPath, revision: &str) -> Option<&str> {
+        let index = (0..self.0.len()).find(|index| Self::revision(*index) == revision)?;
+        self.at(path, index + 1)
+    }
+
+    fn change(&mut self, path: DefinitionPath, expected: Option<&str>, text: Option<String>) -> Option<AgentHomeReply> {
+        let reviewed = expected.map(|revision| self.text_at(&path, revision));
+        if reviewed.unwrap_or_default() != self.at(&path, self.0.len()) {
+            return None;
+        }
+        self.0.push((path.clone(), text));
+        Some(AgentHomeReply::Saved {
+            path,
+            revision: Self::revision(self.0.len() - 1),
+        })
+    }
+
+    fn paths(&self) -> Vec<DefinitionPath> {
+        let mut paths: Vec<_> = self.0.iter().map(|(path, _)| path.clone()).collect();
+        paths.sort();
+        paths.dedup();
+        paths.retain(|path| self.at(path, self.0.len()).is_some());
+        paths
+    }
+
+    fn answer(&mut self, request: AgentHomeRequest) -> Option<AgentHomeReply> {
+        let head = self.0.len().checked_sub(1).map(Self::revision);
+        match request {
+            AgentHomeRequest::List {} => Some(AgentHomeReply::List {
+                revision: head,
+                paths: self.paths(),
+            }),
+            AgentHomeRequest::Read { path, at } => {
+                let revision = at.or(head)?;
+                let text = self.text_at(&path, &revision)?.to_owned();
+                Some(AgentHomeReply::Read { path, revision, text })
+            }
+            AgentHomeRequest::Edit { path, expected, text } => self.change(path, expected.as_deref(), Some(text)),
+            AgentHomeRequest::Remove { path, expected } => self.change(path, Some(&expected), None),
+            AgentHomeRequest::Recover {
+                path,
+                revision,
+                expected,
+            } => {
+                let text = self.text_at(&path, &revision)?.to_owned();
+                self.change(path, expected.as_deref(), Some(text))
+            }
+            AgentHomeRequest::History { path, before } => {
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |now| now.as_secs() as i64);
+                let end = before.map_or(self.0.len(), |before| {
+                    (0..self.0.len())
+                        .find(|index| Self::revision(*index) == before)
+                        .unwrap_or(0)
+                });
+                let versions = (0..end)
+                    .rev()
+                    .filter(|index| self.0[*index].0 == path)
+                    .map(|index| DefinitionVersion {
+                        revision: Self::revision(index),
+                        time: now - 90_000 * (self.0.len() - 1 - index) as i64,
+                        change: match (self.at(&path, index), &self.0[index].1) {
+                            (_, None) => DefinitionChange::Removed,
+                            (None, Some(_)) => DefinitionChange::Created,
+                            (Some(_), Some(_)) => DefinitionChange::Edited,
+                        },
+                    })
+                    .collect();
+                Some(AgentHomeReply::History { versions, before: None })
+            }
+            AgentHomeRequest::Resolve { .. } => None,
+        }
+    }
+
+    fn guidance(&self, project: &str) -> Guidance {
+        let sources: std::collections::BTreeMap<_, _> = self
+            .paths()
+            .into_iter()
+            .filter_map(|path| Some((path.clone(), self.at(&path, self.0.len())?.to_owned())))
+            .collect();
+        let guide = format!("{IMAGE_PROJECT}/AGENTS.md");
+        let harnesses = [
+            ("opencode", "OpenCode"),
+            ("codex", "Codex"),
+            ("antigravity", "Antigravity"),
+        ]
+        .map(|(id, name)| {
+            let context = DefinitionContext {
+                machine: None,
+                harness: Some(id.into()),
+                project: Some(project.into()),
+            };
+            let mut found = Vec::new();
+            for definition in context.resolve(&sources).unwrap_or_default() {
+                found.extend(definition.shadowed.into_iter().map(|source| InstructionSource {
+                    path: source.path,
+                    state: InstructionState::Replaced,
+                }));
+                found.push(InstructionSource {
+                    path: definition.selected,
+                    state: InstructionState::Applies,
+                });
+            }
+            HarnessGuidance {
+                instance: id.into(),
+                name: name.into(),
+                instructions: SessionInstructions {
+                    revision: self.0.len().checked_sub(1).map(Self::revision),
+                    sources: found,
+                    withheld: (id == "antigravity")
+                        .then(|| "Antigravity has no way to take instructions from Lever.".into()),
+                },
+                repository: vec![RepositoryGuidance {
+                    path: guide.clone(),
+                    read_by_harness: id != "antigravity",
+                }],
+            }
+        })
+        .into();
+        Guidance {
+            target: GuidanceTarget::Project(project.into()),
+            harnesses,
+            started: None,
+            capabilities: None,
+        }
+    }
+}
+
+pub(crate) struct GalleryBackend {
+    capabilities: std::sync::Mutex<CapabilityStatus>,
+    home: std::sync::Mutex<GalleryHome>,
+    #[cfg(test)]
+    pub(crate) opened: std::sync::Mutex<Vec<String>>,
+}
 
 impl GalleryBackend {
     pub(crate) fn for_scene(scene: &str) -> (Self, ProviderSettingsState) {
@@ -149,11 +333,44 @@ impl GalleryBackend {
         {
             draft.name = "OpenAI Images (draft)".into();
         }
-        (Self(std::sync::Mutex::new(providers)), state)
+        let backend = Self {
+            capabilities: std::sync::Mutex::new(providers),
+            home: std::sync::Mutex::new(GalleryHome::for_scene(scene)),
+            #[cfg(test)]
+            opened: std::sync::Mutex::default(),
+        };
+        (backend, state)
     }
 }
 
 impl LeverBackend for GalleryBackend {
+    fn agent_home(&self, request: AgentHomeRequest) -> Result<AgentHomeReply, BackendError> {
+        self.home
+            .lock()
+            .ok()
+            .and_then(|mut home| home.answer(request))
+            .ok_or_else(|| BackendError::Refused {
+                code: "refused".into(),
+                message: "The saved definition changed.".into(),
+            })
+    }
+
+    fn project_guidance(&self, project: &str) -> Result<Guidance, BackendError> {
+        self.home
+            .lock()
+            .map(|home| home.guidance(project))
+            .map_err(|_| BackendError::Transport("The gallery stopped.".into()))
+    }
+
+    fn open_file(&self, path: &str) -> Result<(), BackendError> {
+        #[cfg(test)]
+        if let Ok(mut opened) = self.opened.lock() {
+            opened.push(path.into());
+        }
+        let _ = path;
+        Ok(())
+    }
+
     fn status(&self) -> Result<StatusInfo, BackendError> {
         Ok(StatusInfo {
             lever_version: "0.1.0".into(),
@@ -346,7 +563,10 @@ impl LeverBackend for GalleryBackend {
     }
 
     fn project_capability_status(&self, folder: &str) -> Result<ProjectCapabilityStatus, BackendError> {
-        let snapshot = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let snapshot = self
+            .capabilities
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let path = Path::new(folder);
         let applicable = snapshot
             .project_capabilities
@@ -368,7 +588,10 @@ impl LeverBackend for GalleryBackend {
     }
 
     fn capability_request(&self, request: ClientRequest) -> Result<CapabilityStatus, BackendError> {
-        let mut snapshot = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut snapshot = self
+            .capabilities
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let ClientRequest::SetProjectCapabilities { expected, projects } = request {
             if expected != snapshot.project_capabilities {
                 return Err(BackendError::Refused {
@@ -818,7 +1041,7 @@ fn sample_provider_snapshot() -> CapabilityStatus {
 }
 
 pub(crate) fn state_for_scene(scene: &str) -> Result<LeverSettingsState, String> {
-    let backend = GalleryBackend(std::sync::Mutex::new(sample_provider_snapshot()));
+    let (backend, _) = GalleryBackend::for_scene(scene);
     match scene {
         "connecting" => Ok(LeverSettingsState::new(PageId::Harnesses)),
         "harnesses" | "unsaved" | "many-models" | "settings-error" => {
@@ -937,7 +1160,11 @@ pub(crate) fn state_for_scene(scene: &str) -> Result<LeverSettingsState, String>
             s.add_wizard = Some(w);
             Ok(s)
         }
-        "project-capabilities" | "project-capabilities-off" | "project-capabilities-missing" => {
+        "project-instructions"
+        | "project-instructions-empty"
+        | "project-capabilities"
+        | "project-capabilities-off"
+        | "project-capabilities-missing" => {
             let mut s = LeverSettingsState::new(PageId::Projects);
             s.load_initial(&backend);
             Ok(s)
