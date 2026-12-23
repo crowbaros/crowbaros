@@ -4675,9 +4675,13 @@ use and a new mount can still need **Change folder**.
 Lever saved the device number for every folder before schema version 56.
 Such an identity still names its folder when the inode and creation time
 match and neither filesystem has a device of its own. The first check of a
-project's folder saves the current form, for a removed project too while its
-folder is still in place. An identity with no creation time, or in a form Lever
-doesn't know, matches only the same text.
+listed project's folder saves the current form. A removed project keeps the
+earlier form, which also matches a snapshot of its folder. When the person
+opens such a snapshot, Lever first checks the removed project's own folder. If
+that is still in place, Lever saves its current form and the snapshot becomes a
+project of its own. If it is gone, Lever refuses the snapshot, since it can't
+tell a snapshot from the folder moved there. An identity with no creation time,
+or in a form Lever doesn't know, matches only the same text.
 
 Queued messages, launches, forks, cached model catalogs and moves out of
 **No project** also keep a fingerprint of the working folder and every folder

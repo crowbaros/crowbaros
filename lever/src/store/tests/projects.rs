@@ -1164,7 +1164,7 @@ fn a_move_made_before_an_update_returns_only_to_the_original_previous_folder() {
 }
 
 #[test]
-fn a_removed_project_takes_its_folders_current_identity_so_a_snapshot_elsewhere_can_be_opened() {
+fn a_snapshot_of_a_removed_projects_folder_opens_only_while_that_folder_is_still_in_place() {
     let mounted = Path::new("/dev/shm").join(format!("crowbar-removed-{}", std::process::id()));
     let book = mounted.join("Book");
     fs::create_dir_all(&book).unwrap();
@@ -1182,31 +1182,51 @@ fn a_removed_project_takes_its_folders_current_identity_so_a_snapshot_elsewhere_
         .open_project(&location(&current.path, &earlier, None), None)
         .unwrap();
     store.remove_project(&id).unwrap();
-    let scan = || {
-        let job = FolderJob::availability(store.project_paths().unwrap());
-        let CheckedFolders::Availability(changes) = job.run(&home).unwrap() else {
-            panic!()
-        };
-        store.update_missing_projects(changes).unwrap();
-        store.hidden_projects().unwrap().remove(0)
+    let open = || {
+        let saved = store.reserved_project_folders().unwrap();
+        store.refresh_folders(&snapshot.refreshed_lookalikes(&saved)).unwrap();
+        let opened = store.open_project(&snapshot, None);
+        let hidden = store.hidden_projects().unwrap().remove(0);
+        (opened, hidden.folder_identities[&current.path].0.clone())
     };
-    fs::rename(&book, mounted.join("Away")).unwrap();
-    assert_eq!(scan().folder_identities[&current.path].0, earlier);
-    assert!(store.open_project(&snapshot, None).is_err());
-    fs::rename(mounted.join("Away"), &book).unwrap();
-    assert_eq!(scan().folder_identities[&current.path].0, current.identity);
-    assert!(store.projects().unwrap().is_empty());
-    let missing: bool = store
-        .conn
-        .query_row("SELECT max(missing) FROM project_folders", [], |row| row.get(0))
-        .unwrap();
-    assert!(!missing);
-    let opened = store.open_project(&snapshot, None).unwrap();
+    let away = mounted.join("Away");
+    fs::rename(&book, &away).unwrap();
+    let (refused, identity) = open();
+    assert!(refused.is_err());
+    assert_eq!(identity, earlier);
+    std::os::unix::fs::symlink(&away, &book).unwrap();
+    assert!(open().0.is_err());
+    fs::remove_file(&book).unwrap();
+    fs::create_dir(&book).unwrap();
+    assert!(open().0.is_err());
+    fs::remove_dir(&book).unwrap();
+    fs::rename(&away, &book).unwrap();
+    let (opened, identity) = open();
+    assert_eq!(identity, current.identity);
+    let opened = opened.unwrap();
     assert_ne!(opened, id);
-    assert_eq!(store.projects().unwrap().len(), 1);
+    let listed = store.projects().unwrap();
+    assert_eq!(listed.iter().map(|p| &p.id).collect::<Vec<_>>(), [&opened]);
     store.close().unwrap();
     fs::remove_dir_all(home).unwrap();
     fs::remove_dir_all(mounted).unwrap();
+}
+
+#[test]
+fn the_folder_scan_never_waits_on_a_removed_project() {
+    let store = store_in_temp("removed-scan");
+    let home = store.path().parent().unwrap().to_owned();
+    let open = |number: u32| {
+        let folder = location(&format!("/share/{number}"), &format!("41:{number}:9"), None);
+        store.open_project(&folder, None).unwrap()
+    };
+    for number in 1..4 {
+        store.remove_project(&open(number)).unwrap();
+    }
+    let listed = open(4);
+    assert_eq!(store.project_paths().unwrap().into_keys().collect::<Vec<_>>(), [listed]);
+    store.close().unwrap();
+    fs::remove_dir_all(home).unwrap();
 }
 
 #[test]
@@ -1262,6 +1282,7 @@ fn a_restored_folder_is_not_missing_when_the_project_already_lists_its_current_i
     .unwrap();
     let recovered = RecoveredFolder {
         folder: location(&book.path, named, Some(42)),
+        refreshed: Vec::new(),
         enclosing: Vec::new(),
         working: BTreeMap::new(),
     };

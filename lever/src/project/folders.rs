@@ -26,12 +26,7 @@ impl ProjectPaths {
     fn refresh(&mut self) -> bool {
         let mut changed = false;
         for folder in &self.folders {
-            let path = Path::new(&folder.path);
-            let found = DirectoryIdentity::at(path).and_then(|current| {
-                let original = same_folder(&folder.identity, &current.0) && path.canonicalize()? == path;
-                Ok(original.then_some(current.0))
-            });
-            match found {
+            match folder.current_identity() {
                 Ok(Some(identity)) => {
                     changed |= self.missing_paths.remove(&folder.path);
                     if identity != folder.identity {
@@ -57,6 +52,7 @@ impl ProjectPaths {
 
 pub(crate) struct RecoveredFolder {
     pub(crate) folder: Folder,
+    pub(crate) refreshed: Vec<Folder>,
     pub(crate) enclosing: Vec<Folder>,
     pub(crate) working: BTreeMap<String, PathBuf>,
 }
@@ -179,6 +175,32 @@ fn folder_access_error(path: &Path, error: &std::io::Error) -> ProjectError {
 }
 
 impl Folder {
+    fn current_identity(&self) -> std::io::Result<Option<String>> {
+        let path = Path::new(&self.path);
+        let current = DirectoryIdentity::at(path)?;
+        let original = same_folder(&self.identity, &current.0) && path.canonicalize()? == path;
+        Ok(original.then_some(current.0))
+    }
+
+    pub(crate) fn refreshed_lookalikes(&self, saved: &[Self]) -> Vec<Self> {
+        saved
+            .iter()
+            .filter(|saved| {
+                saved.path != self.path
+                    && saved.identity != self.identity
+                    && same_folder(&saved.identity, &self.identity)
+            })
+            .filter_map(|saved| {
+                let identity = saved.current_identity().ok()??;
+                (identity != saved.identity).then(|| Self {
+                    path: saved.path.clone(),
+                    identity,
+                    device: None,
+                })
+            })
+            .collect()
+    }
+
     pub(crate) fn for_start(cwd: &str, home: &Path, reserved: &[Folder]) -> Result<Vec<Self>, ProjectError> {
         check_location(Path::new(cwd), reserved)?;
         let folders = Self::ancestors(cwd);
@@ -215,14 +237,18 @@ impl Folder {
         self.is(&request.path, &request.identity.0)
     }
 
-    fn recover(request: &RecoverProjectFolder, home: &Path, mut reserved: Vec<Folder>) -> Result<Self, ProjectError> {
+    fn recover(
+        request: &RecoverProjectFolder,
+        home: &Path,
+        mut reserved: Vec<Self>,
+    ) -> Result<(Self, Vec<Self>), ProjectError> {
         let (path, identity) = match &request.action {
             FolderRecovery::TryAgain => (&request.path, &request.identity),
             FolderRecovery::Locate { path } => (path, &request.identity),
             FolderRecovery::Change { path, identity } => (path, identity),
         };
         reserved.retain(|saved| !saved.matches_saved(request));
-        let folder = Self::open(path, home, &reserved).map_err(|error| match error {
+        let (folder, refreshed) = Self::open(path, home, &reserved).map_err(|error| match error {
             ProjectError::MissingFolder(_) => {
                 let message = match request.action {
                     FolderRecovery::TryAgain => "The original folder is missing. If it moved, choose Locate folder.",
@@ -246,7 +272,7 @@ impl Folder {
             };
             return Err(ProjectError::Filesystem(message.into()));
         }
-        Ok(folder)
+        Ok((folder, refreshed))
     }
 
     fn create(raw: &str, home: &Path, reserved: &[Folder], copies: &Path) -> Result<Self, ProjectError> {
@@ -296,14 +322,15 @@ impl Folder {
         Self::inspect(&target)
     }
 
-    fn open(raw: &str, home: &Path, reserved: &[Folder]) -> Result<Self, ProjectError> {
+    fn open(raw: &str, home: &Path, reserved: &[Self]) -> Result<(Self, Vec<Self>), ProjectError> {
         let path = expand_tilde_candidate(raw, home, "Project folder")?;
         check_location(&path, reserved)?;
         let real = path.canonicalize().map_err(|err| folder_access_error(&path, &err))?;
         check_root(&real, home)?;
         let folder = Self::inspect(&real)?;
         fs::read_dir(&real).map_err(|err| folder_access_error(&real, &err))?;
-        Ok(folder)
+        let refreshed = folder.refreshed_lookalikes(reserved);
+        Ok((folder, refreshed))
     }
 
     fn enclosing(&self) -> Result<Vec<Self>, ProjectError> {
@@ -397,6 +424,7 @@ pub(crate) struct PreparedProject {
     pub(crate) maker: ProjectMaker,
     pub(crate) cwd: String,
     pub(crate) folder: Folder,
+    pub(crate) refreshed: Vec<Folder>,
     pub(crate) enclosing: Vec<Folder>,
     pub(crate) created: bool,
 }
@@ -432,7 +460,7 @@ impl ProjectTarget {
             }
             _ => (false, None),
         };
-        let folder = Folder::open(text, home, reserved)?;
+        let (folder, refreshed) = Folder::open(text, home, reserved)?;
         if expected.is_some_and(|path| path != Path::new(&folder.path)) {
             return Err(ProjectError::needs_choice());
         }
@@ -441,6 +469,7 @@ impl ProjectTarget {
             maker,
             cwd: text.to_owned(),
             folder,
+            refreshed,
             enclosing,
             created,
         })
@@ -596,7 +625,11 @@ pub(crate) enum CheckedFolders {
     ReopenedCopy(Box<ProjectCopy>),
     ForkCopy(Box<ForkChoice>, Vec<Folder>),
     Listing(DirListing),
-    Opened(Folder, Option<String>),
+    Opened {
+        folder: Folder,
+        refreshed: Vec<Folder>,
+        project: Option<String>,
+    },
     Choice {
         thread: String,
         cwd: String,
@@ -615,7 +648,7 @@ impl FolderJob {
     pub(crate) fn run(self, home: &Path) -> Result<CheckedFolders, ProjectError> {
         Ok(match self {
             Self::Recover(request, reserved, paths) => {
-                let folder = Folder::recover(&request, home, reserved)?;
+                let (folder, refreshed) = Folder::recover(&request, home, reserved)?;
                 let mut working = BTreeMap::new();
                 if !folder.matches_saved(&request) {
                     for cwd in paths {
@@ -636,6 +669,7 @@ impl FolderJob {
                     request,
                     RecoveredFolder {
                         folder,
+                        refreshed,
                         enclosing,
                         working,
                     },
@@ -681,16 +715,18 @@ impl FolderJob {
                 CheckedFolders::ReopenedCopy(copy)
             }
             Self::Browse { path, exact } => CheckedFolders::Listing(browse(path.as_deref(), home, exact)?),
-            Self::Create { path, reserved, copies } => {
-                CheckedFolders::Opened(Folder::create(&path, home, &reserved, &copies)?, None)
-            }
+            Self::Create { path, reserved, copies } => CheckedFolders::Opened {
+                folder: Folder::create(&path, home, &reserved, &copies)?,
+                refreshed: Vec::new(),
+                project: None,
+            },
             Self::Open {
                 path,
                 expected_identity,
                 project,
                 reserved,
             } => {
-                let folder = Folder::open(&path, home, &reserved)?;
+                let (folder, refreshed) = Folder::open(&path, home, &reserved)?;
                 if let Some(expected) = expected_identity
                     && !folder.is(&path, &expected.0)
                 {
@@ -698,7 +734,11 @@ impl FolderJob {
                         "The cloned folder moved or was replaced. Restore it here and try again, or go back to choose a folder.".into(),
                     ));
                 }
-                CheckedFolders::Opened(folder, project)
+                CheckedFolders::Opened {
+                    folder,
+                    refreshed,
+                    project,
+                }
             }
             Self::Choose { thread, cwd, project } => CheckedFolders::Choice {
                 thread,

@@ -22,6 +22,7 @@ fn prepared(path: &str) -> crate::project::PreparedProject {
             identity: path.into(),
             device: None,
         },
+        refreshed: Vec::new(),
         enclosing: Vec::new(),
         created: false,
     }

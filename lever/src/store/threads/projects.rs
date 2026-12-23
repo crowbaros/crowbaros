@@ -416,7 +416,7 @@ impl Store {
     pub(crate) fn project_paths(&self) -> Result<BTreeMap<String, ProjectPaths>, ProjectError> {
         let mut query = self.conn.prepare_cached(
             "SELECT project,path,identity,visibility='missing',missing FROM project_folders JOIN projects ON id=project
-             WHERE visibility!='removed' OR identity NOT LIKE 'fs-%' ORDER BY project,path",
+             WHERE visibility!='removed' ORDER BY project,path",
         )?;
         let mut paths = BTreeMap::<String, ProjectPaths>::new();
         let mut rows = query.query([])?;
@@ -435,6 +435,16 @@ impl Store {
         Ok(paths)
     }
 
+    pub(crate) fn refresh_folders(&self, folders: &[Folder]) -> Result<(), ProjectError> {
+        for folder in folders {
+            self.conn.execute(
+                "UPDATE OR IGNORE project_folders SET identity=?2 WHERE path=?1 AND same_folder(identity,?2)",
+                params![folder.path, folder.identity],
+            )?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn update_missing_projects(
         &self,
         checked: BTreeMap<String, ProjectPaths>,
@@ -449,12 +459,11 @@ impl Store {
             };
             for path in saved.missing_paths.symmetric_difference(&project.missing_paths) {
                 let missing = project.missing_paths.contains(path);
-                restored |= tx.execute(
-                    "UPDATE project_folders SET missing=?3 WHERE project=?1 AND path=?2
-                     AND project IN (SELECT id FROM projects WHERE visibility!='removed')",
+                tx.execute(
+                    "UPDATE project_folders SET missing=?3 WHERE project=?1 AND path=?2",
                     params![id, path, missing],
-                )? != 0
-                    && !missing;
+                )?;
+                restored |= !missing;
             }
             for (path, identity) in &project.identities {
                 changed |= tx.execute(

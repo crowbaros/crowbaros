@@ -1700,6 +1700,7 @@ mod tests {
                 },
                 cwd: "/work/Book".into(),
                 created: false,
+                refreshed: Vec::new(),
                 enclosing: Vec::new(),
                 folder: crate::project::Folder {
                     path: "/work/Book".into(),
@@ -1772,14 +1773,15 @@ mod tests {
                 assert!(ready.is_empty());
             }
             tx.send(ProjectResult {
-                folders: Some(Ok(CheckedFolders::Opened(
-                    crate::project::Folder {
+                folders: Some(Ok(CheckedFolders::Opened {
+                    folder: crate::project::Folder {
                         path: "/work/Book".into(),
                         identity: "1:2".into(),
                         device: None,
                     },
-                    None,
-                ))),
+                    refreshed: Vec::new(),
+                    project: None,
+                })),
                 ..Default::default()
             })
             .unwrap();
@@ -1787,7 +1789,10 @@ mod tests {
             assert_eq!(replies.len(), usize::from(!already_finished));
             let (peer, _, result) = ready.pop().unwrap();
             assert_eq!(peer, already_finished.then_some(7));
-            assert!(matches!(result.folders, Some(Ok(CheckedFolders::Opened(_, None)))));
+            assert!(matches!(
+                result.folders,
+                Some(Ok(CheckedFolders::Opened { project: None, .. }))
+            ));
         }
     }
 
