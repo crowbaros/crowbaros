@@ -206,6 +206,14 @@ pub struct NativeImageGeneratorSpec {
     pub build_prompt: fn(&EphemeralImagePrompt<'_>) -> String,
 }
 
+/// The person's instructions for the session a harness opens next.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GivenInstructions {
+    pub text: Option<String>,
+    /// The session it continues was last given something else.
+    pub changed: bool,
+}
+
 /// Per-launch options passed when spawning a harness instance.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HarnessLaunchOptions {
@@ -999,6 +1007,12 @@ pub trait Harness {
 
     fn prepare_fork(&mut self, _history: Option<NativeFork>) {}
 
+    /// Gives the next session the person's instructions, or says why it
+    /// cannot.
+    fn prepare_instructions(&mut self, _given: GivenInstructions) -> Result<(), String> {
+        Ok(())
+    }
+
     fn forked_session(&self, _session: &str) -> bool {
         false
     }
@@ -1363,6 +1377,11 @@ pub struct HarnessKindSpec {
     pub sweep_at_start: Option<fn()>,
     /// Resolves the skills directory for a configured instance of this kind.
     pub skills_dir: SkillsDirResolver,
+    /// Whether this kind has a channel for the person's own instructions.
+    pub takes_instructions: bool,
+    /// Guidance files this kind reads by itself. In each folder it reads the
+    /// first file of every group.
+    pub guidance_files: &'static [&'static [&'static str]],
     /// Resolves the continuation key identifying this instance's backing session store.
     pub continuation_key: ContinuationKeyResolver,
     /// Canonical Lever modes this harness kind is known to offer before live probing.

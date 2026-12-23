@@ -4279,6 +4279,7 @@ impl Service {
                 handoff_pending,
                 move_commit: target.move_commit,
                 task_context,
+                instructions: Default::default(),
                 share_prompt: attached.prompt,
                 share_images: attached.images,
                 share_audits: attached.audits,

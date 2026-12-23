@@ -179,6 +179,27 @@ impl Service {
         self.instances.settings().instance(id)
     }
 
+    pub(super) fn enabled_instances(&self) -> impl Iterator<Item = &HarnessInstanceConfig> {
+        self.instances.settings().enabled_instances()
+    }
+
+    /// The scopes of the Agent's home that a session on `instance` reads.
+    pub(super) fn definition_context(
+        &self,
+        instance: &str,
+        project: Option<String>,
+    ) -> crowbar_protocol::lever::DefinitionContext {
+        crowbar_protocol::lever::DefinitionContext {
+            machine: self.instances.settings().machine.clone(),
+            harness: Some(instance.into()),
+            project,
+        }
+    }
+
+    pub(super) fn skill_targets(&self) -> Option<crate::skills::SkillsSync> {
+        self.instances.skills()
+    }
+
     /// Returns the cached per-adapter continuation key for a configured instance.
     pub(super) fn continuation_key_for_instance(&self, instance_id: &str) -> Option<String> {
         self.instances.continuation_key(instance_id).map(str::to_string)

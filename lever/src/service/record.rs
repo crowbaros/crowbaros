@@ -379,6 +379,43 @@ impl<'a> Recorded<'a> {
         self.store.launch_project(project, path)
     }
 
+    /// Whether `thread` answers a brief: a review, research or a desktop
+    /// task. A Side thread continues the person's own conversation.
+    pub(super) fn follows_brief(&self, thread: &str) -> bool {
+        !matches!(self.read_only_thread(thread), Ok(None)) && matches!(self.side_origin(thread), Ok(None))
+    }
+
+    /// The project whose instructions `thread` follows.
+    pub(super) fn guided_project(&self, thread: &str, cwd: &str) -> Option<String> {
+        self.stored_project(thread, cwd).ok().flatten()
+    }
+
+    /// The folder of `project` that holds `cwd`.
+    pub(super) fn project_folder_over(&self, project: &str, cwd: &std::path::Path) -> Option<std::path::PathBuf> {
+        let project = self
+            .store
+            .projects()
+            .ok()?
+            .into_iter()
+            .find(|known| known.id == project)?;
+        std::iter::once(project.primary)
+            .chain(project.folders)
+            .map(std::path::PathBuf::from)
+            .filter(|folder| cwd.starts_with(folder))
+            .max_by_key(|folder| folder.components().count())
+    }
+
+    pub(super) fn session_instructions(&self, session: &str) -> Option<String> {
+        self.store.session_instructions(session).ok().flatten()
+    }
+
+    pub(super) fn started_instructions(
+        &self,
+        thread: &str,
+    ) -> Option<(crowbar_protocol::lever::SessionInstructions, String)> {
+        self.store.started_instructions(thread).ok().flatten()
+    }
+
     pub(super) fn stored_project(&self, thread: &str, cwd: &str) -> Result<Option<String>, ProjectError> {
         self.store
             .stored_project(thread, cwd)
@@ -1374,6 +1411,16 @@ impl<'a> Recorded<'a> {
 }
 
 impl<'a> Recorder<'a> {
+    pub(super) fn save_session_instructions(
+        &self,
+        thread: &str,
+        session: &str,
+        digest: &str,
+        given: &crowbar_protocol::lever::SessionInstructions,
+    ) -> Result<(), String> {
+        self.store.save_session_instructions(thread, session, digest, given)
+    }
+
     pub(super) fn take_recorded_recoveries(&mut self) -> BTreeSet<String> {
         self.journal.take_recorded_recoveries()
     }

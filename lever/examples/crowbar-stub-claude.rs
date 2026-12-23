@@ -321,6 +321,23 @@ fn resolve_account(script: &Script) -> Value {
     })
 }
 
+/// The text a session adds to its system prompt. Claude Code records the
+/// prompt with the session and sends the recorded one again on resume,
+/// whatever the new process was given, unless it is told not to.
+fn appended_prompt(dir: &Path, session: &str, request: &Value) -> Option<String> {
+    let given = request["appendSystemPrompt"].as_str().map(str::to_owned);
+    if request["systemPromptSnapshot"] == false {
+        return given;
+    }
+    let record = dir.join(format!("prompt-{session}.json"));
+    if let Ok(recorded) = std::fs::read(&record) {
+        return serde_json::from_slice(&recorded).unwrap();
+    }
+    std::fs::create_dir_all(dir).unwrap();
+    std::fs::write(record, json!(given).to_string()).unwrap();
+    given
+}
+
 fn append_log(path: Option<&Path>, entry: &Value) {
     let Some(p) = path else {
         return;
@@ -1283,6 +1300,12 @@ fn main() -> ExitCode {
                                 std::process::exit(1);
                             }
                             continue;
+                        }
+                        if !cli.no_session_persistence
+                            && let Some(dir) = config_dir_path()
+                        {
+                            let sent = appended_prompt(&dir, &session_id, req);
+                            append_log(Some(&dir.join("instructions.jsonl")), &json!({ "text": sent }));
                         }
                         let acct = resolve_account(&guard.script);
                         let models_json = if guard.script.models.is_empty() {

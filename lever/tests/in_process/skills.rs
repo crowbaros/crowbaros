@@ -141,3 +141,88 @@ fn service_syncs_system_skills_at_start_and_when_instances_change() {
     svc.flush_skills_sync();
     assert_eq!(fs::read_link(home.join(".claude/skills/crowbaros")).unwrap(), crowbaros);
 }
+
+#[test]
+fn a_threads_guidance_says_which_shipped_skills_are_in_place_for_its_harness() {
+    let dir = TempDir::new();
+    let shipped = dir.0.join("usr-share-skills");
+    let home = dir.0.join("home");
+    let xdg = home.join(".config");
+    for (name, about) in [("crowbaros", "Use the OS."), ("council", "Ask three reviewers.")] {
+        let skill = write_skill(&shipped, name);
+        fs::write(
+            skill.join("SKILL.md"),
+            format!("---\nname: {name}\ndescription: {about}\n---\n\ndescription: not this\n"),
+        )
+        .unwrap();
+    }
+    let handle = FakeHarnessHandle::new(Default::default());
+    let mut log = Log::open(dir.0.join("lever.log")).unwrap();
+    let mut svc = Service::with_settings(
+        Store::open(&dir.0.join("lever.db"), unix_now()).unwrap(),
+        SettingsManager::from_file(dir.0.join("lever.json")),
+        Box::new(handle.factory()),
+        Box::new(StubProber),
+        MemoryKeyring::unlocked(),
+        None,
+        dir.0.join("tool.sock"),
+        Duration::from_secs(60),
+        Duration::from_secs(5),
+        Duration::from_secs(5),
+        Duration::from_millis(50),
+    );
+    svc.set_skills_sync(SkillsSync::new(shipped, home.clone(), xdg.clone()), &mut log);
+    let sent = svc
+        .handle_request(
+            1,
+            true,
+            false,
+            &json!({"op":"send","text":"hello","instance":"opencode"}),
+            &mut log,
+        )
+        .reply
+        .unwrap();
+    let mut states = || {
+        let request = json!({"op":"guidance","thread":sent["thread"]});
+        assert!(svc.handle_request(2, true, false, &request, &mut log).reply.is_none());
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let reply = loop {
+            if let Some(reply) = svc.on_wake(&mut log).replies.pop() {
+                break reply.message;
+            }
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(2));
+        };
+        let offered = &reply["capabilities"];
+        assert!(
+            offered["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|tool| tool == "capture_window")
+        );
+        offered["skills"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|skill| {
+                let text = |key: &str| skill[key].as_str().unwrap().to_owned();
+                [text("name"), text("description"), text("state")]
+            })
+            .collect::<Vec<_>>()
+    };
+    let expected = |council: &str| {
+        [
+            ["council", "Ask three reviewers.", council],
+            ["crowbaros", "Use the OS.", "available"],
+        ]
+        .map(|row| row.map(str::to_owned))
+        .to_vec()
+    };
+    assert_eq!(states(), expected("available"));
+    fs::remove_file(xdg.join("opencode/skills/council")).unwrap();
+    fs::remove_file(home.join(".agents/skills/council")).unwrap();
+    assert_eq!(states(), expected("missing"));
+    write_skill(&xdg.join("opencode/skills"), "council");
+    assert_eq!(states(), expected("personal"));
+}

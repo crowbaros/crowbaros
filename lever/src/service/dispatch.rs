@@ -478,6 +478,12 @@ impl Service {
                 }
                 self.agent_home(peer_id, request)
             }
+            ClientRequest::Guidance(target) => {
+                if !matches!(self.peers.request_sender(), Some(RequestSender::Person)) {
+                    return error_outcome(ErrorCode::Unauthorized, "Only the person can inspect guidance.");
+                }
+                self.handle_guidance(peer_id, target)
+            }
             ClientRequest::CapabilityStatus => self.capabilities().handle_capability_status(peer_id),
             ClientRequest::ThreadImageStatus { thread } => {
                 let owner = match self.peers.request_sender() {

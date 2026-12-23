@@ -555,6 +555,7 @@ pub enum ClientRequest {
         titles: TitleModel,
     },
     AgentHome(super::AgentHomeRequest),
+    Guidance(super::GuidanceTarget),
     CapabilityStatus,
     ThreadImageStatus {
         thread: String,
@@ -881,6 +882,7 @@ pub enum Reply {
         titles: TitleModel,
     },
     AgentHome(super::AgentHomeReply),
+    Guidance(super::Guidance),
     CapabilityStatus(CapabilityStatus),
     ThreadImageStatus(ThreadImageStatus),
     GeneratedImage(GeneratedImageResult),

@@ -2087,6 +2087,14 @@ fn claude_side_checks_the_parent_mode_before_giving_the_question_to_a_read_only_
             .filter(|e| e["event"] == "spawn" && e["argv"].as_array().unwrap().contains(&json!("--restricted")))
             .count();
         assert_eq!(launches, usize::from(mode == "full-access"));
+        let told = live_log_entries(&dir.0.join("account/instructions.jsonl"));
+        assert_eq!(told.len(), 1 + launches);
+        for entry in told {
+            assert!(
+                entry["text"].as_str().unwrap().ends_with(common::SIDE_INSTRUCTIONS),
+                "{entry}"
+            );
+        }
     }
 }
 

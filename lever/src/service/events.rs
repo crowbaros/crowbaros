@@ -395,6 +395,17 @@ impl Service {
         effects
     }
 
+    pub(super) fn instructions_read(&mut self, read: super::action_worker::SessionRead, log: &mut Log) -> Effects {
+        let waiting = self.turns.working_turn_mut(&read.thread).filter(|active| {
+            active.turn == read.turn && matches!(active.instructions, super::turns::SessionStart::Reading)
+        });
+        let Some(active) = waiting else {
+            return Effects::default();
+        };
+        active.instructions = read.read.into();
+        self.dispatch_held_for_harness(&read.thread, log)
+    }
+
     pub(super) fn release_held(&mut self, log: &mut Log) -> Effects {
         let mut effects = Effects::default();
         for (tid, held) in self.take_released_holds() {
@@ -805,6 +816,9 @@ impl Service {
         {
             active.desired_model = None;
         }
+        effects
+            .broadcasts
+            .extend(self.record_given_instructions(thread_id, session_id, log));
         // Re-read the waiting turn since the original turn may have been stopped while the session opened.
         let desired_model = self
             .turns

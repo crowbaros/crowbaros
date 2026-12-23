@@ -10,6 +10,7 @@ mod videos;
 mod viewed;
 
 pub(super) use capabilities::CapabilityJob;
+pub(super) use definitions::{InstructionsRead, SessionRead};
 pub(super) use images::viewed_reply;
 pub(super) use videos::{VideoJob, VideoNews, VideoPlace};
 pub(super) use viewed::{CapturePlace, Sight, ViewedCall, ViewedJob, is_own_tool, runs_code, share_out};
@@ -54,6 +55,7 @@ pub(super) struct FinishedActions {
     pub(super) replies: Vec<PeerReply>,
     pub(super) offers: Vec<ViewerOffer>,
     pub(super) prepared: Vec<PreparedAct>,
+    pub(super) sessions: Vec<SessionRead>,
 }
 
 /// The act as root `text` holds, if it is the action that was called.
@@ -149,6 +151,24 @@ impl PendingActions {
         request: crowbar_protocol::lever::AgentHomeRequest,
     ) -> super::wire::RequestOutcome {
         self.definitions.start(peer, request, self.wake_tx.as_ref())
+    }
+
+    pub(super) fn read_instructions(
+        &mut self,
+        thread: &str,
+        turn: u64,
+        context: crowbar_protocol::lever::DefinitionContext,
+    ) -> std::task::Poll<InstructionsRead> {
+        self.definitions
+            .read_for_session(thread, turn, context, self.wake_tx.as_ref())
+    }
+
+    pub(super) fn inspect_guidance(
+        &mut self,
+        peer: u64,
+        inspection: crate::guidance::Inspection,
+    ) -> super::wire::RequestOutcome {
+        self.definitions.inspect(peer, inspection, self.wake_tx.as_ref())
     }
 
     pub(super) fn wake_fd(&self) -> Option<RawFd> {
@@ -311,7 +331,8 @@ impl PendingActions {
         let (mut offers, mut prepared) = (Vec::new(), Vec::new());
         self.drain_wake();
         let mut replies = self.image_launches.drain_replies();
-        replies.extend(self.definitions.completed());
+        let mut sessions = Vec::new();
+        replies.extend(self.definitions.completed(&mut sessions));
         while let Ok((peer_id, req_id, mut ok, mut text)) = self.rx.try_recv() {
             if self.active.get(&peer_id).is_some_and(|e| e.req_id == req_id)
                 && let Some(entry) = self.active.remove(&peer_id)
@@ -361,6 +382,7 @@ impl PendingActions {
             replies,
             offers,
             prepared,
+            sessions,
         }
     }
 

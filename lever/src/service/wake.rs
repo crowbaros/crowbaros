@@ -194,7 +194,11 @@ impl Service {
             mut replies,
             offers,
             prepared,
+            sessions,
         } = self.pending_actions.finished();
+        for read in sessions {
+            effects.extend(self.instructions_read(read, log));
+        }
         for ready in prepared {
             let outcome = self.begin_root_ask(ready.peer, &ready.thread, ready.turn, vec![ready.act], ready.since, log);
             effects.push_outcome(Some(ready.peer), outcome);

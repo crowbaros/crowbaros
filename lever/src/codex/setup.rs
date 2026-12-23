@@ -69,6 +69,8 @@ pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
     first_title_timing: FirstTitleTiming::OnFirstTurnDoneIfUntitled,
     spawn: super::spawn,
     sweep_at_start: None,
+    takes_instructions: true,
+    guidance_files: &[&["AGENTS.override.md", "AGENTS.md"]],
     skills_dir: |instance, home, _| Some(instance.codex_home(home).join("skills")),
     continuation_key: |instance, home| store_key(&instance.id, &instance.codex_home(home)),
     known_modes: &["read-only", "workspace-write", "unrestricted"],

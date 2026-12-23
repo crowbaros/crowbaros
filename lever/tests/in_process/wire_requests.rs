@@ -97,6 +97,7 @@ fn sockets_that_take(request: &ClientRequest) -> &'static [Socket] {
         | ClientRequest::CheckInstances { .. }
         | ClientRequest::SetLastPick { .. }
         | ClientRequest::Waits { .. }
+        | ClientRequest::Guidance(_)
         | ClientRequest::EndWait { .. } => SURFACE_AND_PERSON,
         ClientRequest::AddInstance { .. }
         | ClientRequest::UpdateInstance { .. }
@@ -597,6 +598,7 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
             titles: TitleModel::default(),
         },
         ClientRequest::AgentHome(crowbar_protocol::lever::AgentHomeRequest::List {}),
+        ClientRequest::Guidance(crowbar_protocol::lever::GuidanceTarget::Thread("t1".into())),
         ClientRequest::CapabilityStatus,
         ClientRequest::ThreadImageStatus { thread: "t1".into() },
         ClientRequest::ProjectCapabilityStatus(crowbar_protocol::lever::ProjectCapabilityQuery::folder(
@@ -745,6 +747,7 @@ fn a_thread_or_unknown_process_cannot_use_the_person_socket_to_open_the_agents_h
     for request in [
         json!({"op":"agent-home","action":"list"}),
         json!({"op":"agent-home","action":"edit","path":"global/instructions/rules.md","text":"Keep this."}),
+        json!({"op":"guidance","project":"p-a"}),
     ] {
         for outcome in [
             service.handle_thread_request(1, true, "t-a", &request, &mut log),

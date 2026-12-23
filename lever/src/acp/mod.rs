@@ -127,6 +127,8 @@ pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
     spawn: spawn_acp,
     sweep_at_start: None,
     skills_dir: acp_skills_dir,
+    takes_instructions: false,
+    guidance_files: &[],
     continuation_key: acp_continuation_key,
     known_modes: &[],
     models_follow_cwd: true,
@@ -1046,6 +1048,10 @@ impl Harness for AcpHarness {
         );
         let _ = self.transport.process.on_writable();
         true
+    }
+
+    fn prepare_instructions(&mut self, given: crate::harness::GivenInstructions) -> Result<(), String> {
+        self.dialect.prepare_instructions(given.text)
     }
 
     fn ensure_session(

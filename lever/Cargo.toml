@@ -50,6 +50,7 @@ zbus = { workspace = true, features = ["async-io"] }
 crowbar-agent = { path = "client" }
 crowbar-lever = { path = ".", features = ["test-support"] }
 crowbar-protocol = { path = "../libs/crowbar-protocol", features = ["test-support"] }
+proptest = { workspace = true }
 
 [features]
 test-support = ["rusqlite/trace"]

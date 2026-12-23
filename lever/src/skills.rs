@@ -9,7 +9,7 @@
 
 use crate::factory;
 use crate::harness::canonicalize_best_effort;
-use crowbar_protocol::lever::HarnessInstanceConfig;
+use crowbar_protocol::lever::{GuidanceSkill, HarnessInstanceConfig, SkillState};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, DirBuilder};
 use std::io;
@@ -100,6 +100,43 @@ impl SkillsSync {
             );
         }
         warnings
+    }
+
+    /// Whether each shipped skill is in place for `instance`, or why Lever
+    /// cannot say.
+    pub(crate) fn status(&self, instance: &HarnessInstanceConfig) -> Result<Vec<GuidanceSkill>, String> {
+        let Some(folder) =
+            (factory::describe(instance.kind).skills_dir)(instance, &self.home_dir, &self.xdg_config_dir)
+        else {
+            return Err(format!("Lever does not know where {} looks for skills.", instance.name));
+        };
+        let shipped = read_system_skills(&self.system_skills_dir)
+            .map_err(|_| "Lever could not read the shipped skills.".to_owned())?
+            .unwrap_or_default();
+        let shared = self.home_dir.join(".agents/skills");
+        Ok(shipped
+            .into_iter()
+            .map(|(name, source)| {
+                let entries = [folder.join(&name), shared.join(&name)];
+                let present = |entry: &&PathBuf| entry.join(SKILL_MANIFEST).is_file();
+                let state = if entries
+                    .iter()
+                    .filter(present)
+                    .any(|entry| is_user_override(&self.system_skills_dir, entry))
+                {
+                    SkillState::Personal
+                } else if entries.iter().any(|entry| present(&entry)) {
+                    SkillState::Available
+                } else {
+                    SkillState::Missing
+                };
+                GuidanceSkill {
+                    description: description(&source.join(SKILL_MANIFEST)),
+                    name,
+                    state,
+                }
+            })
+            .collect())
     }
 
     fn harness_target_dirs(&self, instances: &[HarnessInstanceConfig], shared_dir: &Path) -> BTreeSet<PathBuf> {
@@ -235,6 +272,10 @@ impl SkillsSyncWorker {
         }
     }
 
+    pub(crate) fn targets(&self) -> &SkillsSync {
+        &self.fallback
+    }
+
     /// Returns warnings that appeared since the last drain.
     pub(crate) fn drain_new_warnings(&self) -> Vec<String> {
         match self.warnings.lock() {
@@ -253,6 +294,16 @@ impl SkillsSyncWorker {
             }
         }
     }
+}
+
+fn description(manifest: &Path) -> String {
+    let text = crowbar_fs::read_regular_prefix(manifest, 8 * 1024).unwrap_or_default();
+    String::from_utf8_lossy(&text)
+        .lines()
+        .skip(1)
+        .take_while(|line| *line != "---")
+        .find_map(|line| line.strip_prefix("description:"))
+        .map_or_else(String::new, |text| text.trim().to_owned())
 }
 
 fn is_managed_system_link(system_skills_dir: &Path, link_target: &Path) -> bool {

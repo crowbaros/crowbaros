@@ -482,6 +482,14 @@ fn run(options: Options) -> Result<(), String> {
         let id = req.id;
         let params = req.params.unwrap_or(Value::Null);
 
+        if [AGENT_METHOD_NAMES.session_new, AGENT_METHOD_NAMES.session_load].contains(&req.method.as_ref())
+            && let Some(text) = configured_instructions()
+            && let Some(file) = log_file.as_mut()
+        {
+            writeln!(file, "{}", json!({ "instructions": text }))
+                .map_err(|e| format!("could not append instructions to the stub log: {e}"))?;
+        }
+
         if req.method.as_ref() == AGENT_METHOD_NAMES.initialize {
             if let Some(err) = &script.initialize_error {
                 writer.send_error(id, AcpError::new(err.code, err.message.clone()));
@@ -1430,6 +1438,17 @@ fn run(options: Options) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// What the files OpenCode's `instructions` setting names hold.
+fn configured_instructions() -> Option<String> {
+    let config: Value = serde_json::from_str(&std::env::var("OPENCODE_CONFIG_CONTENT").ok()?).ok()?;
+    let read: Vec<_> = config["instructions"]
+        .as_array()?
+        .iter()
+        .filter_map(|path| std::fs::read_to_string(path.as_str()?).ok())
+        .collect();
+    (!read.is_empty()).then(|| read.join("\n"))
 }
 
 /// Answers `session export --standalone <id>` as OpenCode does, from

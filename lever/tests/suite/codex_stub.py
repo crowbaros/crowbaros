@@ -113,6 +113,15 @@ def task_call(name, **arguments):
     return reply
 
 
+def told(session):
+    return home / f"told-{session}.json"
+
+
+def instruct(session, texts):
+    if (home / "record-instructions").exists():
+        told(session).write_text(json.dumps(texts))
+
+
 def discuss_draft():
     receipt = task_call("delegate", **json.loads((home / "discussion").read_text()))
     group = receipt["group"]
@@ -311,6 +320,8 @@ for line in sys.stdin:
                     time.sleep(.01)
         result = {"config": {"sandbox_mode": "danger-full-access" if full else "read-only",
                              "approval_policy": "never" if full else "on-request"}}
+        if (home / "own-instructions").exists():
+            result["config"]["developer_instructions"] = (home / "own-instructions").read_text()
         if review:
             result["config"].update({"agents": {"enabled": False},
                 "features": {a[9:-6]:False for a in sys.argv if a.startswith("features.") and a.endswith("=false")},
@@ -487,6 +498,12 @@ for line in sys.stdin:
             turns = []
             turn = 0
         cwd = params["cwd"]
+        # Codex reads developerInstructions into a new thread only. A resumed
+        # or forked one keeps what its history says.
+        if method == "thread/start":
+            instruct(sid, [text for text in [params.get("developerInstructions")] if text])
+        elif method == "thread/fork" and told(params["threadId"]).exists():
+            instruct(sid, json.loads(told(params["threadId"]).read_text()))
         assert params["runtimeWorkspaceRoots"] == [cwd]
         sandbox = {"read-only": {"type": "readOnly", "networkAccess": False},
                    "workspace-write": {"type": "workspaceWrite", "networkAccess": False},
@@ -605,6 +622,14 @@ for line in sys.stdin:
             result["thread"]["cwd"] = "/elsewhere"
         if (home / "other-reviewer").exists():
             result["approvalsReviewer"] = "auto_review"
+    elif method == "thread/inject_items":
+        assert params["threadId"] == sid
+        if (home / "refuse-instructions").exists():
+            send(id=i, error={"code": -32603, "message": "not saved"})
+            continue
+        [item] = params["items"]
+        assert item["type"] == "message" and item["role"] == "developer"
+        instruct(sid, [*json.loads(told(sid).read_text()), item["content"][0]["text"]])
     elif method == "turn/start":
         assert params["cwd"] == cwd and params["runtimeWorkspaceRoots"] == [cwd]
         policy = params["sandboxPolicy"]["type"]

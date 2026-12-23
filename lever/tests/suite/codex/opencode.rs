@@ -70,7 +70,10 @@ fn opencode_side_checks_the_parent_mode_before_giving_the_question_to_a_read_onl
             assert!(calls(&dir.0).is_empty());
             assert!(!dir.0.join("pid").exists());
         } else {
-            assert_eq!(calls(&dir.0).matches("session.create").count(), 1);
+            let calls = calls(&dir.0);
+            assert_eq!(calls.matches("session.create").count(), 1);
+            assert_eq!(calls.matches("instructed").count(), 1, "{calls}");
+            assert!(calls.contains(crate::common::SIDE_INSTRUCTIONS), "{calls}");
         }
     }
 }

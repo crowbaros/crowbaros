@@ -1,5 +1,6 @@
 mod checkout;
 mod history;
+mod instructions;
 
 #[cfg(test)]
 mod tests;
@@ -10,6 +11,8 @@ use crowbar_protocol::lever::{
 };
 use git2::{Commit, Oid, Repository};
 use std::path::Path;
+
+pub(crate) use instructions::{Instructions, instructions, is_empty};
 
 const DIRECTORY: &str = ".crowbar-agent";
 const MAX_DEFINITIONS: usize = 4096;

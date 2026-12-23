@@ -236,7 +236,16 @@ pub(crate) fn build_harness_env(
     person: &[Value],
     free_hosted_models: bool,
 ) -> (Vec<(String, String)>, Vec<&'static str>) {
-    build_harness_env_with_mcp(extra, existing_config_content, person, free_hosted_models, None, None).unwrap()
+    build_harness_env_with_mcp(
+        extra,
+        existing_config_content,
+        person,
+        free_hosted_models,
+        None,
+        None,
+        None,
+    )
+    .unwrap()
 }
 
 /// Like `build_harness_env`, also registering Lever's `crowbar` MCP server
@@ -250,6 +259,7 @@ pub(crate) fn build_harness_env_with_mcp(
     free_hosted_models: bool,
     background_compaction: Option<bool>,
     mcp_server: Option<&McpServerSpec>,
+    instructions: Option<&Path>,
 ) -> crate::acp::SpawnEnvResult {
     let mut env_set: Vec<(String, String)> = extra
         .iter()
@@ -260,13 +270,18 @@ pub(crate) fn build_harness_env_with_mcp(
         })
         .cloned()
         .collect();
-    let config = opencode_config(
+    let mut config = opencode_config(
         existing_config_content,
         person,
         extra,
         mcp_server,
         background_compaction,
     );
+    if let Some(path) = instructions {
+        let mut files = config["instructions"].as_array().cloned().unwrap_or_default();
+        files.push(json!(path));
+        config["instructions"] = files.into();
+    }
     let content = config_for_spawn(config, &mut env_set)?;
     env_set.push(("OPENCODE_CONFIG_CONTENT".to_string(), content));
     let mut env_remove = Vec::new();

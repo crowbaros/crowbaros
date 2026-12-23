@@ -18,6 +18,7 @@ mod harness_instances;
     reason = "tests send SIGTERM to a process they started and make a FIFO through libc"
 )]
 mod in_turn_waits;
+mod instructions;
 #[expect(unsafe_code, reason = "tests send SIGTERM to a process with libc::kill")]
 mod later_waits;
 mod machine_waits;

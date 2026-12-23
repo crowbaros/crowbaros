@@ -1,6 +1,7 @@
 //! Active turn state, dispatch, Stop handling, update routing, and activity tracking.
 
 mod changes;
+mod instructions;
 
 use super::compaction::{COMPACT, Candidate};
 use super::secrets::{OutputRedactor, Secrets};
@@ -21,6 +22,7 @@ use crowbar_protocol::lever::{
     ActState, ChangeSummary, CompactionState, ErrorCode, Event as WireEvent, HarnessKind, RequestState, ShareAudit,
     ShareRequestState, SubagentState, TaskSummary, TurnDelegate, TurnOrigin, TurnState,
 };
+pub(super) use instructions::SessionStart;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque, hash_map};
 use std::time::{Duration, Instant};
 
@@ -130,6 +132,7 @@ pub(super) struct WorkingTurn {
     /// Cross-harness move being committed with this turn, if any.
     pub(super) move_commit: Option<PendingMoveCommit>,
     pub(super) task_context: Option<TaskContext>,
+    pub(super) instructions: SessionStart,
     /// Fenced explicit Share content fetched from Fulcrum once on send (held
     /// in memory only — never persisted to SQLite).
     pub(super) share_prompt: Option<String>,
@@ -190,6 +193,7 @@ impl WorkingTurn {
             handoff_pending: false,
             move_commit: None,
             task_context: None,
+            instructions: SessionStart::default(),
             launch: None,
             share_prompt: None,
             share_images: Vec::new(),
@@ -2276,9 +2280,14 @@ impl Service {
             if self.thread_harness(thread_id).is_some() && self.hold_session_while_departing(thread_id) {
                 return Vec::new();
             }
+            if self.awaits_instructions(thread_id, turn) {
+                return Vec::new();
+            }
             let thread_key = HarnessKey::Thread(thread_id.to_string());
             self.park_and_clear_pending_fork_discards(&thread_key);
             let fork = self.native_fork_for_turn(thread_id, turn, &slot_instance, effective_existing);
+            let continued = fork.as_ref().map(|fork| fork.session.as_str()).or(effective_existing);
+            self.give_instructions(thread_id, continued);
             let (tool_ids, sub_ids) = self.recorded().harness_ids(thread_id);
             let references = self
                 .thread_harness(thread_id)

@@ -8,9 +8,9 @@ mod review;
 mod setup;
 
 use crate::harness::{
-    Departing, EffortOption, EffortSelector, EffortTarget, Harness, HarnessCapabilities, HarnessConfig,
-    HarnessEvent as Event, HarnessLaunchOptions, HarnessSpawnError, LaunchSession, MAX_IMAGES_IN_ACT, ModelCatalog,
-    ModelOption, PromptAttachments, PromptCheck, SessionHistory, TurnOutcome, ViewedImage,
+    Departing, EffortOption, EffortSelector, EffortTarget, GivenInstructions, Harness, HarnessCapabilities,
+    HarnessConfig, HarnessEvent as Event, HarnessLaunchOptions, HarnessSpawnError, LaunchSession, MAX_IMAGES_IN_ACT,
+    ModelCatalog, ModelOption, PromptAttachments, PromptCheck, SessionHistory, TurnOutcome, ViewedImage,
 };
 use crate::harness_process::HarnessProcess;
 use crate::mcp::{self, McpServerSpec};
@@ -27,6 +27,8 @@ use std::os::fd::RawFd;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+const CHANGED_INSTRUCTIONS: &str = "The person's instructions changed. These replace the earlier ones.";
+const WITHDRAWN_INSTRUCTIONS: &str = "The person's earlier instructions for this thread no longer apply.";
 const FORK_ARCHIVE_TIMEOUT: Duration = Duration::from_secs(2);
 
 const SCRUB: &[&str] = &[
@@ -159,6 +161,9 @@ struct Protocol {
     history: SessionHistory,
     cursors: HashSet<String>,
     child_turns: HashMap<String, String>,
+    instructions: GivenInstructions,
+    configured_instructions: Option<String>,
+    instruction_change: Option<String>,
 }
 
 struct BackgroundArchive {
@@ -266,6 +271,7 @@ enum Pending {
     ReviewTools(Box<Value>),
     History,
     Turn(u64),
+    Instructions(Box<Value>),
     Compact(u64),
     Settings(u64, extras::SettingsChange),
     Steer(u64, String),
@@ -402,6 +408,7 @@ impl Protocol {
                     | Pending::ForkScope
                     | Pending::ForkTurns
                     | Pending::ForkGoal(_)
+                    | Pending::Instructions(_)
                     | Pending::ReviewTools(_)
             )
         });
@@ -422,6 +429,7 @@ impl Protocol {
                     | Pending::ForkScope
                     | Pending::ForkTurns
                     | Pending::ForkGoal(_)
+                    | Pending::Instructions(_)
                     | Pending::ReviewTools(_)
             )
         });
@@ -740,6 +748,10 @@ impl Harness for Codex {
     }
     fn prepare_fork(&mut self, history: Option<crate::harness::NativeFork>) {
         self.protocol.fork = history;
+    }
+    fn prepare_instructions(&mut self, given: GivenInstructions) -> Result<(), String> {
+        self.protocol.instructions = given;
+        Ok(())
     }
     fn forked_session(&self, session: &str) -> bool {
         self.protocol.forked && self.protocol.session.as_deref() == Some(session)
