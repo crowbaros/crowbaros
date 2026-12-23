@@ -1,14 +1,16 @@
-use super::{TOOL_REQUEST_THREAD, unsafe_launch_character};
+use super::{MAX_PERSON_WAIT_MS, TOOL_REQUEST_THREAD, unsafe_launch_character};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::time::Duration;
 
+pub(crate) const THREAD_REQUEST_WAIT: Duration = Duration::from_millis(MAX_PERSON_WAIT_MS);
 const MAX_REASON_BYTES: usize = 1024;
 const MAX_SEARCH_BYTES: usize = 256;
 
 pub(super) fn definition() -> Value {
     json!({
         "name": TOOL_REQUEST_THREAD,
-        "description": "Ask the person to choose one of their threads for you to read, when they want you to use a thread that read_thread and list_threads cannot reach. They see your reason and a list only they can search. Returns that thread's thread_id, title and project. read_thread then works on it until this turn ends or they take it back. Works in the main session of a turn the person started.",
+        "description": format!("Ask the person to choose one of their threads for you to read, when they want you to use a thread that read_thread and list_threads cannot reach. They see your reason and a list only they can search. Returns that thread's thread_id, title and project. read_thread then works on it until this turn ends or they take it back. A call waits up to {} seconds. If they need longer, ask again. Works in the main session of a turn the person started.", THREAD_REQUEST_WAIT.as_secs()),
         "inputSchema": {
             "type": "object",
             "required": ["reason"],

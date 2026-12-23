@@ -13,6 +13,9 @@ pub(super) struct ThreadForm {
     pub(super) search: Entity<TextInput>,
     pub(super) chosen: Option<String>,
     pub(super) reveal: Cell<bool>,
+    search_revealed: Cell<bool>,
+    pub(super) reason: FocusHandle,
+    pub(super) reason_scroll: ScrollHandle,
     _subscription: Subscription,
 }
 
@@ -68,6 +71,9 @@ impl ThreadForm {
         let subscription = cx.subscribe(&search, |this, _, event, cx| {
             if *event == TextInputEvent::Changed {
                 this.keep_matching_thread(cx);
+                if let Some(form) = this.thread_form_mut() {
+                    form.search_revealed.set(false);
+                }
                 cx.notify();
             }
         });
@@ -75,8 +81,16 @@ impl ThreadForm {
             search,
             chosen: None,
             reveal: Cell::new(false),
+            search_revealed: Cell::new(false),
+            reason: cx.focus_handle().tab_stop(true),
+            reason_scroll: ScrollHandle::new(),
             _subscription: subscription,
         }
+    }
+
+    pub(super) fn reveals_search(&self, window: &Window, cx: &App) -> bool {
+        let searching = self.search.focus_handle(cx).is_focused(window);
+        !self.search_revealed.replace(searching) && searching
     }
 }
 
@@ -159,7 +173,9 @@ impl AgentSurface {
         let Some(focus) = self.decision_focus() else {
             return false;
         };
-        let Some(form) = &focus.threads else { return false };
+        let Some(form) = focus.threads.as_ref().filter(|_| !focus.shown.collapsed) else {
+            return false;
+        };
         let key = &event.keystroke;
         let input = form.search.read(cx);
         let searching = input.focus_handle(cx).is_focused(window);

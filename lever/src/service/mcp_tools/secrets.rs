@@ -18,7 +18,7 @@ pub(super) struct PendingSecret {
     origin: Origin,
     session: String,
     prompt: Prompt,
-    deadline: Duration,
+    pub(super) deadline: Duration,
 }
 
 fn bridge_reply(result: Result<String, &str>) -> ReplyFrame {
@@ -137,23 +137,8 @@ impl Service {
         }
     }
 
-    pub(in crate::service) fn next_secret_request(&self) -> Option<Duration> {
-        self.pending_secrets()
-            .map(|(_, held)| held.deadline)
-            .min()
-            .map(|at| at.saturating_sub(boottime()))
-    }
-
-    pub(in crate::service) fn expire_secret_requests(&mut self, log: &mut Log) -> Vec<Broadcast> {
-        let now = boottime();
-        let expired: Vec<_> = self
-            .pending_secrets()
-            .filter_map(|(peer, pending)| (pending.deadline <= now).then_some(peer))
-            .collect();
-        expired
-            .into_iter()
-            .flat_map(|peer| self.finish_secret(peer, Err(TIMED_OUT), log))
-            .collect()
+    pub(super) fn expire_secret(&mut self, peer: u64, log: &mut Log) -> Vec<Broadcast> {
+        self.finish_secret(peer, Err(TIMED_OUT), log)
     }
 
     fn finish_secret(&mut self, peer: u64, result: Result<String, &'static str>, log: &mut Log) -> Vec<Broadcast> {

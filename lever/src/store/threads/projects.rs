@@ -240,15 +240,18 @@ impl Store {
     pub(crate) fn thread_place(&self, thread: &str) -> rusqlite::Result<Option<(String, Option<String>, ThreadPlace)>> {
         self.conn
             .prepare_cached(
-                "SELECT t.title,p.name,p.id,t.cwd,t.harness_instance FROM threads t LEFT JOIN projects p
-                   ON p.id=t.project_id AND t.project_choices IS NULL AND t.project_state IN ('matched','chosen')
-                 WHERE t.id=?1",
+                "SELECT t.title,p.name,CASE WHEN t.project_choices IS NULL THEN t.project_id END,
+                        t.project_state='chosen',t.cwd,t.harness_instance
+                   FROM threads t LEFT JOIN projects p
+                     ON p.id=t.project_id AND t.project_choices IS NULL AND t.project_state IN ('matched','chosen')
+                  WHERE t.id=?1",
             )?
             .query_row([thread], |row| {
                 let place = ThreadPlace {
                     project: row.get(2)?,
-                    cwd: row.get(3)?,
-                    instance: row.get(4)?,
+                    person_chose_project: row.get(3)?,
+                    cwd: row.get(4)?,
+                    instance: row.get(5)?,
                 };
                 Ok((row.get(0)?, row.get(1)?, place))
             })

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 use super::projects::{control_bounds, deliver, has};
 use super::{click_drawer_control, review_drawer};
-use crate::drawer::AgentSurface;
+use crate::drawer::{AgentSurface, ThreadAction};
 use gpui::{Entity, Focusable, Role, TestAppContext, VisualTestContext, Window, px, size};
 use serde_json::{Value, json};
 
@@ -310,6 +310,7 @@ fn a_request_without_a_thread_says_how_it_ended(cx: &mut TestAppContext) {
     for (state, answer, receipt) in [
         ("answered", Some("no"), "Not allowed"),
         ("withdrawn", None, "Withdrawn"),
+        ("withdrawn", Some("timed_out"), "Timed out"),
     ] {
         let settled = json!({"request":"ask","kind":"request_thread","title":"Compare it with the draft",
             "state":state,"answer":answer});
@@ -318,45 +319,146 @@ fn a_request_without_a_thread_says_how_it_ended(cx: &mut TestAppContext) {
     }
 }
 
+#[gpui::test]
+fn escape_on_the_folded_card_reaches_what_is_open_beside_it(cx: &mut TestAppContext) {
+    let (view, win) = card(cx, None);
+    win.simulate_resize(size(px(900.), px(960.)));
+    deliver(
+        &view,
+        win,
+        json!({"reply":"resumed","thread":"parent","working":true,"turns":[
+            {"turn":1,"state":"working","message":"Compare them","requests":[request(None)],
+             "subagents":[{"subagent":"helper","title":"Helper","state":"working"}]}]}),
+    );
+    view.update_in(win, |v, w, cx| {
+        v.action(ThreadAction::Subagent("helper".into()), w, cx);
+    });
+    frame(win);
+    let beside = |win: &mut VisualTestContext| {
+        view.read_with(win, |v, cx| {
+            v.model.read(cx).agent.open_subagent_showing().map(str::to_owned)
+        })
+    };
+    click_drawer_control(&view, win, "pending-ask-toggle:ask");
+    frame(win);
+    win.update(|w, cx| {
+        let heading = view.read(cx).decision_focus().unwrap().heading.clone();
+        w.focus(&heading, cx);
+    });
+    assert_eq!(beside(win).as_deref(), Some("helper"));
+    win.simulate_keystrokes("escape");
+    assert_eq!(beside(win), None);
+    assert_eq!(sending(&view, win), None);
+}
+
+fn inside(view: &Entity<AgentSurface>, win: &mut VisualTestContext, control: &str, at: &str) {
+    let viewport = win.update(|w, _| w.viewport_size());
+    let area = control_bounds(view, win, control).unwrap_or_else(|| panic!("{control} at {at}"));
+    let allow = view.read_with(win, |v, _| {
+        let frame = v.frame.borrow();
+        let allow = frame.controls.iter().find(|(id, _, _)| id.starts_with("thread-allow:"));
+        allow.unwrap().1
+    });
+    let heading = view.read_with(win, |v, _| {
+        let frame = v.frame.borrow();
+        let heading = frame
+            .controls
+            .iter()
+            .find(|(id, _, _)| id.starts_with("pending-ask-toggle:"));
+        heading.unwrap().1
+    });
+    assert!(
+        area.left() >= px(0.) && area.right() <= viewport.width,
+        "{control} {area:?} at {at}"
+    );
+    assert!(
+        area.top() >= heading.bottom() && area.bottom() <= allow.top(),
+        "{control} {area:?} between {heading:?} and {allow:?} at {at}"
+    );
+}
+
 #[test]
-fn every_control_fits_a_narrow_or_short_drawer_with_larger_text() {
-    let (mut cx, model) = super::large_text_drawer(review_drawer);
-    cx.update(crowbar_ui::bind_text_input_keys);
-    let (view, win) =
-        cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 420., false, cx));
-    for (width, height) in [(420., 960.), (320., 760.), (360., 480.), (640., 400.)] {
-        win.simulate_resize(size(px(width), px(height)));
-        deliver(&view, win, rows());
-        let mut waiting = request(None);
-        waiting["request"] = json!(format!("ask-{height}"));
-        show(&view, win, &waiting, "working");
-        click_drawer_control(&view, win, &format!("thread-search:ask-{height}"));
-        assert_eq!(picked(&view, win), None);
-        win.simulate_keystrokes("down down");
-        frame(win);
-        let viewport = win.update(|w, _| w.viewport_size());
-        let bounds = |win: &mut VisualTestContext, name: &str| {
-            control_bounds(&view, win, name).unwrap_or_else(|| panic!("{name} at {width}x{height}"))
-        };
-        let row = bounds(win, "choose-thread:draft");
-        let (refuse, allow) = (
-            bounds(win, &format!("thread-refuse:ask-{height}")),
-            bounds(win, &format!("thread-allow:ask-{height}")),
-        );
-        for (name, area) in [("row", row), ("refuse", refuse), ("allow", allow)] {
-            assert!(
-                area.left() >= px(0.) && area.right() <= viewport.width && area.bottom() <= viewport.height,
-                "{name} {area:?} at {width}x{height}"
+fn every_control_fits_a_narrow_or_short_drawer_with_larger_text_and_a_long_reason() {
+    let long = "Compare it with a draft. ".repeat(41);
+    assert_eq!(long.trim().len(), 1024);
+    for (text, reason) in [(20, "Compare it"), (20, long.trim()), (14, long.trim())] {
+        let (mut cx, model) = super::large_text_drawer(review_drawer);
+        cx.update(crowbar_ui::bind_text_input_keys);
+        cx.update(crate::ui::bind_keys);
+        model.update(&mut cx, |m, _| {
+            m.themes.as_mut().unwrap().active.text_size = super::text_size(text);
+        });
+        let (view, win) =
+            cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 420., false, cx));
+        for (width, height) in [
+            (420., 960.),
+            (420., 800.),
+            (420., 740.),
+            (320., 760.),
+            (360., 480.),
+            (640., 400.),
+        ] {
+            let at = format!("{width}x{height}, text {text}, {} bytes", reason.len());
+            win.simulate_resize(size(px(width), px(height)));
+            deliver(&view, win, rows());
+            let mut waiting = request(None);
+            waiting["request"] = json!(format!("ask-{height}"));
+            waiting["title"] = json!(reason);
+            show(&view, win, &waiting, "working");
+            win.update(|w, cx| {
+                let search = view
+                    .read(cx)
+                    .decision_focus()
+                    .unwrap()
+                    .threads
+                    .as_ref()
+                    .unwrap()
+                    .search
+                    .clone();
+                w.focus(&search.focus_handle(cx), cx);
+            });
+            assert_eq!(picked(&view, win), None);
+            for typed in [false, true] {
+                if typed {
+                    win.simulate_keystrokes("down down backspace");
+                    win.simulate_input("d");
+                }
+                frame(win);
+                frame(win);
+                inside(&view, win, &format!("thread-search:ask-{height}"), &at);
+            }
+            win.simulate_keystrokes("shift-tab");
+            let overflows = reason.len() > 1000;
+            let label = focused(win);
+            assert_eq!(label == "Why the Agent asks", overflows, "{label} at {at}");
+            if overflows {
+                win.simulate_keystrokes("end");
+                view.read_with(win, |v, _| {
+                    let scroll = &v.decision_focus().unwrap().threads.as_ref().unwrap().reason_scroll;
+                    assert_eq!(scroll.offset().y, -scroll.max_offset().y, "{at}");
+                });
+            }
+            win.simulate_keystrokes("tab backspace down down");
+            frame(win);
+            let viewport = win.update(|w, _| w.viewport_size());
+            let bounds = |win: &mut VisualTestContext, name: &str| {
+                control_bounds(&view, win, name).unwrap_or_else(|| panic!("{name} at {at}"))
+            };
+            let (refuse, allow) = (
+                bounds(win, &format!("thread-refuse:ask-{height}")),
+                bounds(win, &format!("thread-allow:ask-{height}")),
             );
+            for (name, area) in [("refuse", refuse), ("allow", allow)] {
+                assert!(
+                    area.left() >= px(0.) && area.right() <= viewport.width && area.bottom() <= viewport.height,
+                    "{name} {area:?} at {at}"
+                );
+            }
+            if let Some(composer) = win.debug_bounds("composer-surround") {
+                assert!(allow.bottom() <= composer.top(), "{allow:?} {composer:?} at {at}");
+            }
+            inside(&view, win, "choose-thread:draft", &at);
+            assert_eq!(picked(&view, win).as_deref(), Some("draft"));
         }
-        let tree = crowbar_ui::capture_window_tree(win).unwrap();
-        let details = tree.nodes.iter().find(|(_, n)| n.label() == Some("Request details"));
-        let clip = details.unwrap().1.bounds().unwrap();
-        let shown = win.update(|w, _| row.scale(w.scale_factor()));
-        assert!(
-            f64::from(shown.top().0) >= clip.y0 && f64::from(shown.bottom().0) <= clip.y1,
-            "{shown:?} {clip:?} {allow:?} at {width}x{height}"
-        );
-        assert_eq!(picked(&view, win).as_deref(), Some("draft"));
     }
 }

@@ -186,19 +186,31 @@ impl AgentSurface {
                 .role(Role::Status)
                 .aria_label(text)
         });
+        let line = p.interface.line(20.);
+        let reason = note(request.title.clone(), p.text, p)
+            .text_size(p.interface.px(style::BODY))
+            .line_height(line)
+            .id("thread-reason")
+            .role(Role::Group)
+            .aria_label("Why the Agent asks")
+            .aria_description(request.title.clone())
+            .max_h(line * if together { 3. } else { 5. })
+            .overflow_y_scroll()
+            .px(pad);
+        let reason =
+            controls::scroll_panel(reason, form.reason_scroll.clone(), line, p, Some(&form.reason)).flex_none();
+        let field = field.when(together && form.reveals_search(window, cx), |field| {
+            field.child(reveal_picker_row(&[&scroll]))
+        });
         let head = div()
             .flex_none()
             .w_full()
             .flex()
             .flex_col()
             .gap(gap)
-            .child(
-                note(request.title.clone(), p.text, p)
-                    .text_size(p.interface.px(style::BODY))
-                    .line_height(p.interface.line(20.)),
-            )
-            .child(note(SCOPE, p.muted, p))
-            .child(field);
+            .child(reason)
+            .child(note(SCOPE, p.muted, p).px(pad))
+            .child(div().flex_none().w_full().px(pad).child(field));
         let room = (window.viewport_size().height - p.grow(if together { 200. } else { 420. }))
             .clamp(p.grow(62.), p.grow(if together { 370. } else { 250. }));
         let mut body = div()
@@ -208,7 +220,6 @@ impl AgentSurface {
             .min_h_0()
             .max_h(room)
             .overflow_y_scroll()
-            .px(pad)
             .pb(px(4.))
             .flex()
             .flex_col()
@@ -217,9 +228,12 @@ impl AgentSurface {
         if together {
             body = body.child(head);
         } else {
-            panel = panel.child(head.px(pad).pb(gap));
+            panel = panel.child(head.pb(gap));
         }
-        body = body.child(self.thread_list(form, &matching, !offers.list.is_empty(), &scroll, p, cx));
+        body = body.child(
+            self.thread_list(form, &matching, !offers.list.is_empty(), &scroll, p, cx)
+                .px(pad),
+        );
         panel = panel.child(request_details(body, scroll, false, p, Some(focus)));
         if let Some(line) = sent_to {
             panel = panel.child(line.px(pad).pt(px(4.)));
@@ -267,7 +281,12 @@ impl AgentSurface {
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let working = turn.state == agent::TurnState::Working;
-        let receipt = thread_receipt(&request.wire_state(), request.choice.as_deref(), working);
+        let receipt = thread_receipt(
+            &request.wire_state(),
+            request.answer.as_deref(),
+            request.choice.as_deref(),
+            working,
+        );
         let state = &controller.state;
         let row = div()
             .id(SharedString::from(format!("thread-receipt:{}", request.id)))

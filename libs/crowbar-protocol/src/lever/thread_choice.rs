@@ -72,17 +72,23 @@ impl RequestWire {
     /// How a `request_thread` request ended, or what it still allows.
     /// `working` says whether the turn that asked still works.
     pub fn thread_receipt(&self, working: bool) -> &'static str {
-        thread_receipt(&self.state, self.choice.as_deref(), working)
+        thread_receipt(&self.state, self.answer.as_deref(), self.choice.as_deref(), working)
     }
 }
 
 /// See [`RequestWire::thread_receipt`].
-pub fn thread_receipt(state: &RequestState, request: Option<&ThreadRequest>, working: bool) -> &'static str {
+pub fn thread_receipt(
+    state: &RequestState,
+    answer: Option<&str>,
+    request: Option<&ThreadRequest>,
+    working: bool,
+) -> &'static str {
     match (state, request.filter(|request| request.chosen.is_some())) {
         (RequestState::Waiting, _) => "Waiting for you",
         (_, Some(request)) if request.readable && working => "Readable this turn",
         (_, Some(_)) => "Access ended",
         (RequestState::Answered, None) => "Not allowed",
+        (RequestState::Withdrawn, None) if answer == Some("timed_out") => "Timed out",
         _ => "Withdrawn",
     }
 }

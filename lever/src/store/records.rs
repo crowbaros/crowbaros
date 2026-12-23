@@ -372,14 +372,17 @@ pub(crate) enum HistoryAccess {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ThreadPlace {
     pub project: Option<String>,
+    pub person_chose_project: bool,
     pub cwd: String,
     pub instance: Option<String>,
 }
 
 impl ThreadPlace {
     pub(crate) fn still_holds(&self, now: &Self) -> bool {
-        let same = |before: &Option<String>, now: &Option<String>| before.is_none() || before == now;
-        self.cwd == now.cwd && same(&self.project, &now.project) && same(&self.instance, &now.instance)
+        let project_found = self.project.is_none() && !now.person_chose_project;
+        self.cwd == now.cwd
+            && (project_found || self.project == now.project)
+            && (self.instance.is_none() || self.instance == now.instance)
     }
 }
 

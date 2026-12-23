@@ -2004,6 +2004,7 @@ impl Service {
 
     fn end_lost_reads(&mut self) -> Vec<wire::Broadcast> {
         let lost = self.recorded().lost_reads();
+        self.record().remember_places();
         lost.iter()
             .flat_map(|(thread, target)| self.record().end_reads(thread, target))
             .collect()

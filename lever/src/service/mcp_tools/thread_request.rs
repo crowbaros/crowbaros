@@ -1,20 +1,24 @@
 use super::super::requests;
+use super::super::secrets::boottime;
 use super::super::turns::{RequestTarget, ThreadRead};
 use super::super::wire::{error_outcome, error_outcome_for_request, ok_reply};
 use super::{Broadcast, Confirmation, Log, McpCall, PeerReply, RequestOutcome, Service, mcp, mcp_result};
-use crate::mcp::thread_request::ThreadAsk;
+use crate::mcp::thread_request::{THREAD_REQUEST_WAIT, ThreadAsk};
 use crate::store::{NewRequest, RequestRecord};
 use crowbar_protocol::lever::{ErrorCode, RequestState, THREAD_CHOICE, ThreadRequest};
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 pub(super) const RESTRICTED: &str = "Only the main session of a turn the person started can ask for a thread. A native helper, a Side thread, an assigned task or an automatic turn can't.";
 const DECLINED: &str = "The person didn't allow a thread.";
+const NOT_YET: &str = "The person hasn't chosen a thread yet. Ask again if you still need it.";
 const GONE: &str = "That request no longer waits.";
 
 pub(super) struct PendingThread {
     id: String,
     turn: u64,
     session: String,
+    pub(super) deadline: Duration,
 }
 
 fn refusal(message: &str) -> RequestOutcome {
@@ -72,9 +76,13 @@ impl Service {
         else {
             return refusal("Could not record the request.");
         };
-        self.mcp
-            .confirmations
-            .insert(peer, Confirmation::Thread(PendingThread { id, turn, session }));
+        let pending = PendingThread {
+            id,
+            turn,
+            session,
+            deadline: boottime().saturating_add(THREAD_REQUEST_WAIT),
+        };
+        self.mcp.confirmations.insert(peer, Confirmation::Thread(pending));
         RequestOutcome {
             broadcasts: vec![event],
             ..RequestOutcome::default()
@@ -141,6 +149,23 @@ impl Service {
         }
     }
 
+    pub(super) fn expire_thread_request(&mut self, peer: u64, log: &mut Log) -> Vec<Broadcast> {
+        let Some(Confirmation::Thread(held)) = self.mcp.confirmations.get(&peer) else {
+            return Vec::new();
+        };
+        let request = held.id.clone();
+        self.finish_thread_request(peer, &request, Err((RequestState::Withdrawn, NOT_YET)), log)
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn expire_thread_requests_for_test(&mut self) {
+        for held in self.mcp.confirmations.values_mut() {
+            if let Confirmation::Thread(pending) = held {
+                pending.deadline = Duration::ZERO;
+            }
+        }
+    }
+
     fn finish_thread_request(
         &mut self,
         peer: u64,
@@ -155,6 +180,7 @@ impl Service {
                 (true, text, RequestState::Answered, Some("once"))
             }
             Err((RequestState::Answered, text)) => (false, text.to_owned(), RequestState::Answered, Some("no")),
+            Err((state, NOT_YET)) => (false, NOT_YET.to_owned(), state, Some("timed_out")),
             Err((state, text)) => (false, text.to_owned(), state, None),
         };
         self.reply_later(PeerReply {

@@ -1,4 +1,5 @@
 use super::*;
+use std::os::unix::fs::DirBuilderExt;
 
 const PRIVATE: [&str; 4] = ["Private draft", "Trip notes", "Trips", "Manual"];
 
@@ -399,21 +400,59 @@ fn access_ends_before_the_next_page_when_either_thread_changes_or_the_person_tak
 }
 
 #[test]
-fn a_project_found_for_a_thread_in_the_same_folder_is_no_move() {
-    let mut h = History::start();
-    h.db.execute("INSERT INTO projects (id, name) VALUES ('p-one','Book')", [])
+fn matching_a_folder_to_its_project_is_no_move_and_the_persons_own_choice_is() {
+    for found in [false, true] {
+        let mut h = History::start();
+        h.db.execute(
+            "INSERT INTO projects (id, name) VALUES ('p-one','Book'),('p-two','Manual'),('p-three','Trips')",
+            [],
+        )
         .unwrap();
-    let (caller, target) = (h.caller.clone(), h.target.clone());
+        let (caller, target) = (h.caller.clone(), h.target.clone());
+        let request = h.allow(&target);
+        if found {
+            for (thread, project) in [(&target, "p-one"), (&caller, "p-two")] {
+                h.set(thread, &format!("project_state='matched',project_id='{project}'"));
+                h.svc.on_wake(&mut h.log);
+                assert!(h.reads(&target));
+            }
+            h.set(&target, "project_state='chosen'");
+            h.svc.on_wake(&mut h.log);
+            assert!(h.reads(&target));
+        }
+        assert_eq!(h.shown(0)[0]["choice"]["readable"], true);
+        h.set(&target, "project_state='chosen',project_id='p-three'");
+        assert!(!h.reads(&target), "{found}");
+        assert_eq!(h.answer(&request, "take-back", None).0["code"], "no-request");
+        h.end();
+    }
+}
+
+#[test]
+fn opening_another_project_while_the_turn_works_leaves_the_chosen_thread_readable() {
+    let mut h = History::with_caller_in("Work");
+    for folder in ["Work", "Manual"] {
+        h.project(json!({"op":"open-project","path":h.dir.0.join(folder)}));
+    }
+    h.matched("project_id IS NOT NULL");
+    h.check_hidden();
+    let target = h.target.clone();
     h.allow(&target);
-    h.set(&target, "project_state='matched',project_id='p-one'");
+    let open = json!({"op":"open-project","path":h.dir.0.join("Book"),"create":true});
+    assert!(h.svc.handle_request(1, true, false, &open, &mut h.log).reply.is_none());
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    let count = |h: &History, sql: &str| h.db.query_row(sql, [], |row| row.get::<_, i64>(0)).unwrap();
+    while count(&h, "SELECT count(*) FROM projects") != 3 {
+        assert!(std::time::Instant::now() < deadline);
+        h.svc.on_wake(&mut h.log);
+        assert!(h.reads(&target));
+    }
+    h.db.execute("UPDATE threads SET project_state='pending'", []).unwrap();
     assert!(h.reads(&target));
-    h.svc.on_wake(&mut h.log);
+    assert_eq!(h.shown(0)[0]["choice"]["readable"], true);
+    h.matched("project_id IS NOT NULL");
     assert!(h.reads(&target));
-    h.set(&caller, "project_state='matched',project_id='p-one'");
-    h.db.execute("UPDATE threads SET project_id=NULL WHERE id=?1", [&target])
-        .unwrap();
-    h.svc.on_wake(&mut h.log);
-    assert!(h.reads(&target));
+    assert_eq!(h.shown(0)[0]["choice"]["readable"], true);
     h.end();
 }
 
@@ -484,6 +523,35 @@ fn a_request_is_withdrawn_when_its_tool_connection_closes_or_its_turn_stops() {
 }
 
 #[test]
+fn a_request_nobody_answers_in_time_ends_before_the_bridge_does_and_the_agent_can_ask_again() {
+    let mut h = History::start();
+    let target = h.target.clone();
+    let request = h.ask();
+    h.svc.on_wake(&mut h.log);
+    assert_eq!(h.shown(0)[0]["state"], "waiting");
+    assert!((1..=200_000).contains(&h.svc.poll_timeout_ms()));
+    h.svc.expire_thread_requests_for_test();
+    let ended = h.svc.on_wake(&mut h.log);
+    assert_eq!(ended.replies.len(), 1);
+    assert_eq!(ended.replies[0].peer_id, 2);
+    assert_eq!(ended.replies[0].message["ok"], false);
+    assert_eq!(
+        ended.replies[0].message["text"],
+        "The person hasn't chosen a thread yet. Ask again if you still need it."
+    );
+    let shown = h.shown(0)[0].clone();
+    assert_eq!(
+        (&shown["state"], &shown["answer"]),
+        (&json!("withdrawn"), &json!("timed_out"))
+    );
+    assert_eq!(h.answer(&request, "once", Some(&target)).0["code"], "no-request");
+    assert!(!h.reads(&target));
+    h.allow(&target);
+    assert!(h.reads(&target));
+    h.end();
+}
+
+#[test]
 fn only_the_main_session_of_a_turn_the_person_started_can_ask() {
     let refused = |reply: RequestReply| {
         let RequestReply::Refused(text) = reply else {
@@ -546,14 +614,38 @@ fn only_the_main_session_of_a_turn_the_person_started_can_ask() {
 #[test]
 fn a_reason_with_a_private_value_or_a_disguise_is_refused_before_the_person_is_asked() {
     let mut h = History::start();
-    for arguments in [
-        json!({}),
-        json!({"reason":"Review it","thread_id":h.target}),
-        json!({"reason":"Review\nit"}),
-        json!({"reason":"Review it","search":"\u{202e}"}),
+    let runtime = PathBuf::from("/dev/shm").join(h.dir.0.file_name().unwrap());
+    std::fs::DirBuilder::new().mode(0o700).create(&runtime).unwrap();
+    let runtime = TempDir(runtime);
+    h.svc.set_secret_runtime_dir_for_test(runtime.0.clone());
+    let call = json!({"op":"mcp-call","auth":h.auth,"session":h.token,"tool":"request_secret",
+        "arguments":{"label":"Example sign-in","reason":"Sign in"}});
+    let asked = h.svc.handle_request(9, false, true, &call, &mut h.log);
+    assert!(asked.reply.is_none(), "{:?}", asked.reply);
+    let secret = h.shown(0)[0]["request"].clone();
+    let given = h.person(json!({"op":"answer-secret","thread":h.caller,"request":secret,
+        "values":{"secret":"example-field"}}));
+    assert_eq!(given["reply"], "ok");
+    h.bridge_reply();
+
+    let private = "Give a reason and search words without private data.";
+    let shared = "<shared-clipboard>The plan</shared-clipboard>";
+    for (arguments, refusal) in [
+        (json!({}), None),
+        (json!({"reason":"Review it","thread_id":h.target}), None),
+        (json!({"reason":"Review\nit"}), None),
+        (json!({"reason":"Review it","search":"\u{202e}"}), None),
+        (json!({"reason":"Sign in with example-field"}), Some(private)),
+        (json!({"reason":"Review it","search":"example-field"}), Some(private)),
+        (json!({"reason":format!("Compare {shared}")}), Some(private)),
+        (json!({"reason":"Review it","search":shared}), Some(private)),
     ] {
-        assert!(matches!(h.ask_from(2, arguments), RequestReply::Refused(_)));
+        let reply = h.ask_from(2, arguments.clone());
+        let RequestReply::Refused(text) = reply else {
+            panic!("{arguments} {reply:?}");
+        };
+        assert_eq!(text == private, refusal.is_some(), "{arguments} {text}");
     }
-    assert_eq!(h.shown(0), json!([]));
+    assert_eq!(h.shown(0).as_array().unwrap().len(), 1);
     h.end();
 }

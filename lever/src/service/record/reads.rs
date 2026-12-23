@@ -56,16 +56,16 @@ impl Recorded<'_> {
         Some((choice, read))
     }
 
-    fn read_stands(&self, read: &ThreadRead) -> bool {
-        self.turns
-            .working_turn(&read.asking)
-            .is_some_and(|active| active.stop_asked.is_none())
-            && [(&read.asking, &read.from), (&read.target, &read.to)]
-                .into_iter()
-                .all(|(thread, place)| {
-                    self.ordinary_thread(thread)
-                        && self.place_of(thread).is_some_and(|(_, _, now)| place.still_holds(&now))
-                })
+    fn places_now(&self, read: &ThreadRead) -> Option<[ThreadPlace; 2]> {
+        let active = self.turns.working_turn(&read.asking)?;
+        if active.stop_asked.is_some() {
+            return None;
+        }
+        let now = |thread: &str, before: &ThreadPlace| {
+            let (_, _, now) = self.place_of(thread).filter(|_| self.ordinary_thread(thread))?;
+            before.still_holds(&now).then_some(now)
+        };
+        Some([now(&read.asking, &read.from)?, now(&read.target, &read.to)?])
     }
 
     fn chose_to_read(&self, asking: &str, turn: u64, target: &str) -> bool {
@@ -76,7 +76,7 @@ impl Recorded<'_> {
                 active
                     .reads
                     .iter()
-                    .any(|read| read.target == target && self.read_stands(read))
+                    .any(|read| read.target == target && self.places_now(read).is_some())
             })
     }
 
@@ -108,8 +108,20 @@ impl Recorded<'_> {
         self.turns
             .working_turns()
             .flat_map(|(_, active)| &active.reads)
-            .filter(|read| !self.read_stands(read))
+            .filter(|read| self.places_now(read).is_none())
             .map(|read| (read.asking.clone(), read.target.clone()))
+            .collect()
+    }
+
+    fn newly_placed_reads(&self) -> Vec<(String, String, [ThreadPlace; 2])> {
+        self.turns
+            .working_turns()
+            .flat_map(|(_, active)| &active.reads)
+            .filter_map(|read| {
+                let now = self.places_now(read)?;
+                let changed = now[0] != read.from || now[1] != read.to;
+                changed.then(|| (read.asking.clone(), read.request.clone(), now))
+            })
             .collect()
     }
 }
@@ -136,6 +148,16 @@ impl Recorder<'_> {
     pub(in crate::service) fn allow_read(&mut self, read: ThreadRead) {
         if let Some(active) = self.turns.working_turn_mut(&read.asking) {
             active.reads.push(read);
+        }
+    }
+
+    pub(in crate::service) fn remember_places(&mut self) {
+        let placed = Recorded::new(self.store, self.journal, self.turns).newly_placed_reads();
+        for (asking, request, [from, to]) in placed {
+            let reads = self.turns.working_turn_mut(&asking).map(|active| &mut active.reads);
+            if let Some(read) = reads.and_then(|reads| reads.iter_mut().find(|read| read.request == request)) {
+                (read.from, read.to) = (from, to);
+            }
         }
     }
 

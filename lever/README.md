@@ -1419,9 +1419,10 @@ ACP today:
 
   `request_thread(reason, search?)` asks the person to
   [choose one of their threads](#a-thread-the-person-chooses) when the one
-  they mean is outside this project. It waits in the turn and returns the
-  chosen `thread_id`, `title` and `project`. The card is the permission,
-  so the tool itself needs no other approval in any mode.
+  they mean is outside this project. It waits in the turn for up to 200
+  seconds and returns the chosen `thread_id`, `title` and `project`. The
+  card is the permission, so the tool itself needs no other approval in any
+  mode.
 
   `wait_thread(thread_id, timeout_ms?)` waits in the caller's turn for an
   independent thread. A main session or its native subagent may use it.
@@ -2168,11 +2169,13 @@ That includes questions at home and saved assignments. The person's
 [`list`](#list) can include archived threads. [Drawer search](#search-history-and-open-history)
 finds saved messages across projects without starting a harness.
 The Agent's history tools work during a live turn and follow the
-calling thread's current project.
+calling thread's current project. The one exception is
+[a thread you choose](#a-thread-the-person-chooses) for that turn.
 
-- An ordinary thread can read itself. Two threads need the same saved
-  project ID to read each other. Matching titles, folder names, paths
-  or links grant no access. Two questions without a project stay separate.
+- An ordinary thread can read itself. Unless you choose a thread for the
+  turn, two threads need the same saved project ID to read each other.
+  Matching titles, folder names, paths or links grant no access. Two
+  questions without a project stay separate.
 - Lever withholds shared history while checking an inferred match, when
   the folder is unavailable or while you choose between overlapping
   projects. You may still see the saved project name. An alias keeps the
@@ -2227,8 +2230,12 @@ thread you mean.
 - Access belongs to that turn. Lever keeps it in memory and checks it again
   for every page. It ends when the turn ends or stops, when Lever restarts,
   when you take it back, or when either thread is archived, deleted or
-  moved to another project, folder or harness. Finding the project of a
-  thread in the same folder is not a move.
+  moved to another project, folder or harness. Giving a thread without a
+  project one is a move. Lever matching a folder to its project, or checking
+  that match again after you open another project, is not.
+- The request waits up to 200 seconds, inside the bridge's 210. After that
+  its row says **Timed out**. The Agent hears that you haven't chosen yet
+  and can ask again.
 - The turn keeps a row with the thread's title and a link to it. While the
   Agent can read it, the row has **Take back**.
 
@@ -6253,7 +6260,9 @@ which the examples below leave out:
   `search` words while it waits, then the `chosen` thread (`thread_id`,
   `title`, `project`) and `readable` while the Agent can read it. Another
   event follows when that ends. `state` is `waiting`,
-  `answered` (with `answer`), or `withdrawn`:
+  `answered` (with `answer`), or `withdrawn`. A `request_secret` or
+  `request_thread` request that waited too long is `withdrawn` with the
+  `answer` `timed_out`:
 
   ```json
   {"event":"request","thread":"t-01a2b3c4d5e6","turn":1,"request":"r-01a2b3c4d5e6","act":"act-01a2b3c4d5e6","kind":"command","title":"echo hi","detail":"echo hi","answers":[{"answer":"once","name":"Allow once"},{"answer":"always","name":"Always allow"},{"answer":"no","name":"Reject"}],"state":"waiting"}

@@ -121,6 +121,8 @@ pub(crate) const BRIDGE_LONG_CALL_TIMEOUT: Duration = Duration::from_secs(210);
 pub(crate) const DEFAULT_THREAD_WAIT_MS: u64 = 30_000;
 pub(crate) const MAX_THREAD_WAIT_MS: u64 = 180_000;
 const _: () = assert!((MAX_THREAD_WAIT_MS as u128) < BRIDGE_LONG_CALL_TIMEOUT.as_millis());
+pub(crate) const MAX_PERSON_WAIT_MS: u64 = 200_000;
+const _: () = assert!((MAX_PERSON_WAIT_MS as u128) < BRIDGE_LONG_CALL_TIMEOUT.as_millis());
 
 /// Permission metadata for one OS action discovered from `crowbar describe`.
 #[derive(Clone, Debug, PartialEq, Eq)]
