@@ -336,7 +336,7 @@ fn clone_into(
     if cancelled() {
         return Err(cancelled_error());
     }
-    let identity = DirectoryIdentity::from(&staging.path().symlink_metadata().map_err(|_| unusable_parent())?);
+    let identity = DirectoryIdentity::at(staging.path()).map_err(|_| unusable_parent())?;
     let child = git_command(&args.remote, staging.path(), environment)
         .spawn()
         .map_err(|_| {

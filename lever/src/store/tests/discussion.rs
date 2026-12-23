@@ -411,3 +411,37 @@ fn schema_49_keeps_both_attached_and_promoted_children_out_of_discussions() {
     }
     std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
 }
+
+#[test]
+fn assignments_keep_their_folder_when_its_drive_gets_another_device_number() {
+    use crate::store::records::TaskEvidence;
+    let store = group();
+    store
+        .conn
+        .execute("UPDATE task_groups SET folder_id='41:257:9'", [])
+        .unwrap();
+    let task: String = store
+        .conn
+        .query_row("SELECT id FROM tasks WHERE child_thread='one'", [], |row| row.get(0))
+        .unwrap();
+    for (identity, same) in [
+        ("41:257:9", true),
+        ("fs-00000000000000a1:257:9", true),
+        ("fs-00000000000000a1:257:8", false),
+        ("2050:257:9", false),
+    ] {
+        let folder = ReviewFolder {
+            identity: identity.into(),
+            ..folder()
+        };
+        assert_eq!(store.discussion(&member("one"), &folder).unwrap().is_some(), same);
+        for (thread, evidence) in [
+            ("one", TaskEvidence::Assignment(1)),
+            ("parent", TaskEvidence::Handoff(1)),
+            ("parent", TaskEvidence::Result(&task)),
+            ("parent", TaskEvidence::Discussion("group")),
+        ] {
+            assert_eq!(store.task_folder_matches(thread, identity, evidence).unwrap(), same);
+        }
+    }
+}

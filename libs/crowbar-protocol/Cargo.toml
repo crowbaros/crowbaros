@@ -8,6 +8,7 @@ description = "The CrowbarOS desktop's wire contracts: Lever's typed protocol, t
 
 [dependencies]
 crowbar-ipc = { path = "../crowbar-ipc" }
+rustix = { workspace = true, features = ["fs"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 

@@ -3,11 +3,13 @@ pub(crate) mod copies;
 mod entries;
 mod folders;
 pub(crate) mod history;
+mod identity;
 
 pub(crate) use folders::{
-    CheckedFolders, CheckedMove, CopyReturn, Folder, FolderFingerprint, FolderJob, ForkChoice, PreparedProject,
-    ProjectPaths, ProjectTarget, RecoveredFolder,
+    CheckedFolders, CheckedMove, CopyReturn, FolderJob, ForkChoice, PreparedProject, ProjectPaths, ProjectTarget,
+    RecoveredFolder,
 };
+pub(crate) use identity::{Folder, FolderFingerprint, SavedFingerprint, SavedFolder, open_unfollowed};
 
 use crowbar_fs::new_folder::{NewFolderError, projects_dir};
 use crowbar_protocol::lever::ErrorCode;

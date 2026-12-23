@@ -20,9 +20,9 @@ impl Service {
                 "Wait for the project action to finish or stop it before sending the first message.",
             ));
         }
-        let (fingerprint, revision, first, configured_access, project_baseline) = match origin {
+        let (saved, revision, first, configured_access, project_baseline) = match origin {
             SendOrigin::Launch { record, revision } => (
-                FolderFingerprint::checked(record.folders),
+                FolderFingerprint::checked(record.folders).saved(),
                 revision,
                 true,
                 record.configured_access,
@@ -38,7 +38,7 @@ impl Service {
                     return Ok(None);
                 };
                 (
-                    folder.fingerprint,
+                    folder.saved.fingerprint,
                     self.review_folders(target.cwd.clone()).revision,
                     folder.first,
                     folder.configured_access && !chose_mode,
@@ -52,7 +52,7 @@ impl Service {
                 "Lever could not confirm that the project action has stopped. Check for running commands before sending the first message.",
             ));
         }
-        if catalog_folder.is_some_and(|checked| checked != fingerprint) {
+        if catalog_folder.is_some_and(|checked| !saved.matches(&checked) && !saved.changed_form(&checked)) {
             return Err(error_outcome(
                 ErrorCode::ProjectError,
                 "The launch folder changed. Restore the original folder before sending the message.",
@@ -77,7 +77,9 @@ impl Service {
             instance: target.instance_id.clone(),
             cwd: target.cwd.clone(),
             session,
-            fingerprint,
+            fingerprint: catalog_folder
+                .or_else(|| saved.current())
+                .or_else(|| self.session_catalog_folder(&target.thread_id)),
             revision,
         })))
     }
@@ -203,18 +205,21 @@ impl Service {
         let instance = &chosen.instance;
         let record = self.recorded();
         let expected = chosen.session.as_ref();
+        let checked = result.launch_folders().map(FolderFingerprint::checked);
         let correct_folder = chosen.revision == folders.revision
-            && self.session_catalog_folder(thread) == Some(chosen.fingerprint)
+            && self.session_catalog_folder(thread) == chosen.fingerprint
             && record
                 .pending_launch_folder(thread, &chosen.cwd, instance, &active.mode)
-                .is_ok_and(|f| f.is_some_and(|f| f.fingerprint == chosen.fingerprint))
+                .is_ok_and(|launch| {
+                    launch
+                        .zip(result.launch_folders())
+                        .is_some_and(|(launch, folders)| launch.saved.holds(folders))
+                })
             && chosen.revision == self.project_revision()
             && result.launch_settings_current
             && folders.rules == self.project_delegation()
             && result.folder().is_some_and(|folder| folder.cwd == chosen.cwd)
-            && result
-                .launch_folders()
-                .is_some_and(|checked| FolderFingerprint::checked(checked) == chosen.fingerprint)
+            && chosen.fingerprint.is_none_or(|chosen| Some(chosen) == checked)
             && record
                 .thread_copy(thread)
                 .is_ok_and(|current| current.as_deref() == result.checked_copy.as_ref().map(|(copy, _)| copy.as_ref()))
@@ -233,6 +238,9 @@ impl Service {
             );
         }
         if active.task_context.is_some() {
+            if let Some(folder) = checked {
+                self.confirm_session_folder(thread, folder);
+            }
             return self.checked_parent_prompt(thread, turn, session, result.folder(), log);
         }
         let current = !active.unsaved
@@ -274,6 +282,9 @@ impl Service {
                 "The session no longer matches the thread in this copy. Check the destination."
             };
             return self.fail_turn(thread, turn, message, log);
+        }
+        if let Some(folder) = checked {
+            self.confirm_session_folder(thread, folder);
         }
         self.dispatch_checked_prompt(thread, session, None, log)
     }

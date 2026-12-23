@@ -281,8 +281,8 @@ impl Store {
         match evidence {
             TaskEvidence::Assignment(turn) => self.conn.query_row(
                 "SELECT EXISTS(SELECT 1 FROM tasks t JOIN task_groups g ON g.id=t.group_id
-                 WHERE t.child_thread=?1 AND t.child_turn=?3 AND g.folder_id=?2
-                 UNION ALL SELECT 1 FROM promotions WHERE child_thread=?1 AND child_turn=?3 AND folder_id=?2)",
+                 WHERE t.child_thread=?1 AND t.child_turn=?3 AND same_folder(g.folder_id,?2)
+                 UNION ALL SELECT 1 FROM promotions WHERE child_thread=?1 AND child_turn=?3 AND same_folder(folder_id,?2))",
                 params![thread, identity, turn as i64],
                 |row| row.get(0),
             ),
@@ -290,25 +290,25 @@ impl Store {
                 &format!(
                     "SELECT NOT EXISTS(SELECT 1 FROM task_groups g WHERE g.parent_thread=?1
                  AND (g.delivery IN ('collecting','ready') OR g.return_turn=?3 OR {HAS_WORKING_ASSIGNMENT})
-                 AND g.folder_id IS NOT ?2)"
+                 AND NOT same_folder(g.folder_id,?2))"
                 ),
                 params![thread, identity, turn as i64],
                 |row| row.get(0),
             ),
             TaskEvidence::Report(turn) => self.conn.query_row(
-                "SELECT EXISTS(SELECT 1 FROM task_groups WHERE parent_thread=?1 AND folder_id=?2 AND return_turn=?3)",
+                "SELECT EXISTS(SELECT 1 FROM task_groups WHERE parent_thread=?1 AND same_folder(folder_id,?2) AND return_turn=?3)",
                 params![thread, identity, turn as i64],
                 |row| row.get(0),
             ),
             TaskEvidence::Result(task) => self.conn.query_row(
                 "SELECT EXISTS(SELECT 1 FROM task_groups g JOIN tasks t ON t.group_id=g.id
-                 WHERE g.parent_thread=?1 AND g.folder_id=?2 AND t.id=?3)",
+                 WHERE g.parent_thread=?1 AND same_folder(g.folder_id,?2) AND t.id=?3)",
                 params![thread, identity, task],
                 |row| row.get(0),
             ),
             TaskEvidence::Discussion(group) => self.conn.query_row(
                 "SELECT EXISTS(SELECT 1 FROM task_groups g JOIN task_discussions d ON d.group_id=g.id
-                 WHERE g.parent_thread=?1 AND g.folder_id=?2 AND g.id=?3 AND g.kind='research')",
+                 WHERE g.parent_thread=?1 AND same_folder(g.folder_id,?2) AND g.id=?3 AND g.kind='research')",
                 params![thread, identity, group],
                 |row| row.get(0),
             ),
@@ -522,7 +522,7 @@ impl Store {
                AND EXISTS(SELECT 1 FROM task_discussions d WHERE d.group_id=g.id)=?10
                AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=c.id)
                AND c.archived=0 AND c.waits_stopped=0 AND c.needs_history=0 AND c.needs_handoff=0
-               AND (g.folder_id IS NULL OR g.folder_id=?9)
+               AND (g.folder_id IS NULL OR same_folder(g.folder_id,?9))
                AND c.cwd=?3 AND t.cwd=c.cwd AND c.harness_instance=?4 AND t.instance=c.harness_instance
                AND c.session_instance=c.harness_instance AND c.session_continuation_key=?5 AND c.harness_session_id<>''
                AND c.model=?6 AND t.model=c.model AND c.effort=?7 AND t.effort=c.effort

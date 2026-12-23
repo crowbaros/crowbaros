@@ -661,7 +661,7 @@ fn check_swarm_bridge(dir: &TempDir, live: bool) {
         .iter()
         .filter_map(|f| f["params"]["mcpServers"].as_array())
         .flatten()
-        .find(|server| server["name"] == "crowbar")
+        .find(|server| server["name"].as_str().is_some_and(|name| name.starts_with("crowbar_")))
         .unwrap();
     let env = server["env"].as_array().unwrap();
     let field = |name: &str| {
