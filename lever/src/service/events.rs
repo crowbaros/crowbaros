@@ -1029,7 +1029,11 @@ impl Service {
             return effects;
         }
         let keeps_choices = turn.is_none() && changes.is_none() && self.catalog.has_pending_effort(thread_id);
+        let turns_off = turn.is_none() && changes.is_some();
         effects.broadcasts.extend(changes);
+        if turns_off {
+            effects.broadcasts.extend(self.turn_switches_off(thread_id, log));
+        }
         if !keeps_choices {
             self.catalog.forget_pending_effort(thread_id);
         }

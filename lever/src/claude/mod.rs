@@ -262,7 +262,10 @@ enum PendingControl {
         turn: u64,
         switches: Switches,
     },
-    ReadSwitches(String),
+    ReadSwitches {
+        thread_id: String,
+        typed: bool,
+    },
     Interrupt,
     CancelAsyncMessage {
         steer_id: u64,

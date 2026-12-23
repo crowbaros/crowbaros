@@ -363,6 +363,14 @@ impl ClaudeHarness {
         }
     }
 
+    pub(super) fn forget_typed_switches(&mut self) {
+        for control in self.pending_controls.values_mut() {
+            if let PendingControl::SwitchesSent { typed, .. } | PendingControl::ReadSwitches { typed, .. } = control {
+                *typed = false;
+            }
+        }
+    }
+
     pub(super) fn apply_switches(&mut self, thread_id: &str, turn: u64, session_id: &str, wanted: &Switches) {
         if self.transport.is_none() {
             self.pending_events.push_back(HarnessEvent::SwitchesSetFailed {

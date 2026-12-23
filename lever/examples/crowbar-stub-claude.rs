@@ -173,6 +173,10 @@ struct Script {
     #[serde(default)]
     late_switch_off_error: Option<String>,
     #[serde(default)]
+    late_switch_off_after_models: usize,
+    #[serde(default)]
+    refuses_switch_off_at_once: bool,
+    #[serde(default)]
     context_usage: Option<Value>,
     #[serde(default)]
     version: Option<String>,
@@ -391,6 +395,7 @@ struct SharedState {
     mcp_servers: Value,
     session_id: String,
     prompts: usize,
+    models_before_refusal: usize,
     transcript: Option<transcript::Transcript>,
     log_path: Option<PathBuf>,
     script: Script,
@@ -1322,6 +1327,7 @@ fn main() -> ExitCode {
             mcp_servers,
             session_id: session_id.clone(),
             prompts: transcript.as_ref().map_or(0, |t| t.prompts),
+            models_before_refusal: 0,
             transcript,
             log_path: cli.log_path,
             script,
@@ -1518,8 +1524,11 @@ fn main() -> ExitCode {
                         let (shared, out) = (Arc::clone(&shared), Arc::clone(&out));
                         thread::spawn(move || {
                             thread::sleep(Duration::from_millis(5));
-                            shared.0.lock().unwrap().model = model;
+                            let mut guard = shared.0.lock().unwrap();
+                            guard.model = model;
                             emit(&out, &reply);
+                            guard.models_before_refusal = guard.models_before_refusal.saturating_sub(1);
+                            shared.1.notify_all();
                         });
                     }
                     "apply_flag_settings" => {
@@ -1529,13 +1538,17 @@ fn main() -> ExitCode {
                         if let Some(error) = guard.switch_refusal(&req["settings"]) {
                             let refusal = json!({"type":"control_response","response":{"subtype":"error",
                                 "request_id":req_id,"error":error}});
-                            if guard.script.switch_error.is_some() {
+                            if guard.script.switch_error.is_some() || guard.script.refuses_switch_off_at_once {
                                 emit(&out, &refusal);
                                 continue;
                             }
-                            let out = Arc::clone(&out);
+                            guard.models_before_refusal +=
+                                std::mem::take(&mut guard.script.late_switch_off_after_models);
+                            let (shared, out) = (Arc::clone(&shared), Arc::clone(&out));
                             thread::spawn(move || {
                                 thread::sleep(Duration::from_millis(150));
+                                let guard = shared.0.lock().unwrap();
+                                let _guard = shared.1.wait_while(guard, |state| state.models_before_refusal > 0);
                                 emit(&out, &refusal);
                             });
                             continue;

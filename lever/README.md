@@ -956,7 +956,8 @@ ACP today:
   unsent with the reason. A switch that did not come on goes back to off.
   One that did not go off is asked again before the next turn. When the
   harness refuses a typed command, the switch goes back to what it was, and a
-  note says what was asked and why it was refused. Whatever a session reports,
+  note says what was asked and why it was refused. If the Model has changed
+  since the command, the switch stays off instead. Whatever a session reports,
   only the person turns a switch on, with a request or a typed command, in any
   letter case. Such a command waits behind the working turn, as the other
   thread controls do. Setting an effort leaves the switches alone, and the

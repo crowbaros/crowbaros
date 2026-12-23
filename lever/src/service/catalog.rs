@@ -1493,6 +1493,14 @@ impl Service {
         self.save_switches(thread_id, &switches, log)
     }
 
+    pub(super) fn turn_switches_off(&mut self, thread_id: &str, log: &mut Log) -> Vec<Broadcast> {
+        let Ok(Some(meta)) = self.recorded().meta(thread_id) else {
+            return Vec::new();
+        };
+        let off = meta.switches.into_keys().map(|id| (id, false)).collect();
+        self.save_switches(thread_id, &off, log)
+    }
+
     pub(super) fn mirror_choices(&mut self, thread_id: &str, log: &mut Log) -> Vec<Broadcast> {
         let mut broadcasts = self.mirror_effort(thread_id, log);
         broadcasts.extend(self.mirror_switches(thread_id, false, log));

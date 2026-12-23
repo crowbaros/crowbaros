@@ -336,11 +336,11 @@ impl ClaudeHarness {
                     message,
                 },
             }),
-            PendingControl::ReadSwitches(thread_id) => {
+            PendingControl::ReadSwitches { thread_id, typed } => {
                 if self.switches.read_ultracode(body) {
                     events.push(HarnessEvent::SwitchesChanged {
                         thread_id,
-                        typed: true,
+                        typed,
                         note: None,
                     });
                 }
@@ -429,6 +429,7 @@ impl ClaudeHarness {
                 if ok {
                     self.name_model(&model, body["model"].as_str());
                     if self.session_models.insert(session_id.clone(), model.clone()).as_ref() != Some(&model) {
+                        self.forget_typed_switches();
                         self.send_switches(&thread_id, self.switches.all_off(), false);
                     }
                     self.sync_session_effort(&session_id, &model);
@@ -1523,7 +1524,10 @@ impl ClaudeHarness {
         };
         self.read_fast_state(&thread_id, value, events);
         if self.switches.take_said_command() {
-            self.read_settings(PendingControl::ReadSwitches(thread_id.clone()));
+            self.read_settings(PendingControl::ReadSwitches {
+                thread_id: thread_id.clone(),
+                typed: true,
+            });
         }
         self.caller.end();
         let was_stopped = std::mem::take(&mut self.stop_requested);
