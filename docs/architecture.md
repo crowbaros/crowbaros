@@ -1253,6 +1253,12 @@ command use the same [GitHub reader](appearance/architecture.md#local-color-impo
 in `crowbar-actions`. It needs only the palette, its attribution and
 selected pictures, so it can skip release archives and the installer.
 
+A harness's sandbox can hide the person's settings from a command in its
+terminal. Every action takes its settings path through one check
+(`visible_settings`), which refuses there, so
+[hidden settings](../libs/crowbar-actions/README.md#settings-a-sandbox-hides)
+never pass for a new account's. The Agent's tools run outside that sandbox.
+
 The catalog's types are `crowbar_protocol::describe`, which `crowbar-actions`
 writes and Lever reads. [The actions' README](../libs/crowbar-actions/README.md)
 lists every action.

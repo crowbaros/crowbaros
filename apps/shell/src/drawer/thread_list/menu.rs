@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 use super::*;
 use crate::agent::{AgentEffect, types::AgentCommand};
-use crowbar_protocol::lever::HistoryQuery;
+use crowbar_protocol::{launcher::web_url_host, lever::HistoryQuery};
 
 pub(super) mod search;
 
@@ -251,6 +251,21 @@ impl AgentSurface {
         }
     }
 
+    pub(in crate::drawer) fn open_link_menu(
+        &mut self,
+        id: String,
+        url: String,
+        at: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let back = window.focused(cx);
+        self.open_row_menu(id, RowKind::Link { url, back }, at, window, cx);
+        if let Some(menu) = &mut self.navigation_mut().thread_menu {
+            menu.row = Some(0);
+        }
+    }
+
     pub(super) fn send_search(&mut self, command: AgentCommand, cx: &mut Context<Self>) {
         self.apply_effects(vec![AgentEffect::SendLeverCommand(command)], None, cx);
     }
@@ -291,7 +306,10 @@ impl AgentSurface {
 
     fn dismiss_row_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(menu) = self.navigation_mut().thread_menu.take() {
-            self.restore_row(&menu.source(), window, cx);
+            match &menu.kind {
+                RowKind::Link { back: Some(back), .. } => window.focus(back, cx),
+                _ => self.restore_row(&menu.source(), window, cx),
+            }
             cx.notify();
         }
     }
@@ -326,6 +344,7 @@ impl AgentSurface {
                 rows::icon_menu(connected),
             )),
             RowKind::Draft => Some((rows::draft_menu(), Vec::new())),
+            RowKind::Link { ref url, .. } => Some((rows::link_menu(web_url_host(url).is_some()), Vec::new())),
             RowKind::Thread => {
                 let thread = state.threads().iter().find(|thread| thread.thread == menu.id)?;
                 Some((
@@ -427,6 +446,16 @@ impl AgentSurface {
                 self.navigation_mut().thread_menu = None;
                 self.focus_composer(window, cx);
                 cx.notify();
+                return;
+            }
+            MenuItem::OpenLink | MenuItem::CopyLink => {
+                let RowKind::Link { url, .. } = menu.kind else { return };
+                self.dismiss_row_menu(window, cx);
+                if item == MenuItem::CopyLink {
+                    self.copy_code(thread, url, cx);
+                } else {
+                    self.open_web_link(url, cx);
+                }
                 return;
             }
             MenuItem::New => self.model.read(cx).agent.new_thread_action(),
@@ -646,6 +675,11 @@ impl AgentSurface {
     ) -> Option<Deferred> {
         let menu = self.navigation().thread_menu.as_ref()?;
         let project = matches!(menu.kind, RowKind::Project { .. });
+        let name = match menu.kind {
+            RowKind::Project { .. } => "Project",
+            RowKind::Link { .. } => "Link",
+            RowKind::Thread | RowKind::Draft => "Thread",
+        };
         if menu.kind == RowKind::Draft && !controller.unsent_threads.iter().any(|d| d.id == menu.id) {
             return None;
         }
@@ -661,12 +695,7 @@ impl AgentSurface {
         );
 
         let mut panel = self
-            .menu_panel(
-                "thread-menu",
-                if project { "Project" } else { "Thread" },
-                measure.width,
-                p,
-            )
+            .menu_panel("thread-menu", name, measure.width, p)
             .left(px(left))
             .top(px(top));
         if menu.removing_project {

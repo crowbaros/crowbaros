@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 
 use super::{
-    ColorChange, ColorReport, Draft, DraftInfo, DraftSummary, Picture, PictureUse, WallpaperStudy, open_draft, storage,
+    ColorChange, ColorReport, ContrastReport, Draft, DraftInfo, DraftSummary, Picture, PictureUse, RoleColors,
+    WallpaperStudy, open_draft, storage,
 };
 use crate::{
     ActionError,
@@ -41,6 +42,7 @@ pub struct ThemeCreateArgs {
     pub variant: Option<Appearance>,
     pub study: Option<Study>,
     pub accent: Option<Accent>,
+    pub colors: Option<RoleColors>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -54,6 +56,7 @@ pub struct ThemeEditArgs {
     pub select: Option<usize>,
     pub remove: Option<usize>,
     pub color: Option<ColorChange>,
+    pub colors: Option<RoleColors>,
     #[serde(default, deserialize_with = "generation", skip_serializing_if = "Option::is_none")]
     pub generate: Option<GenerateArgs>,
     pub variant: Option<Appearance>,
@@ -144,6 +147,14 @@ pub struct DraftPage {
     pub colors: Option<ColorReport>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub wallpapers: Option<Vec<Option<Recipe>>>,
+}
+
+/// A draft as it was just saved, with the contrast of its current tone.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct DraftReceipt {
+    #[serde(flatten)]
+    pub info: DraftInfo,
+    pub contrast: ContrastReport,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -239,7 +250,7 @@ fn choices(draft: &mut Draft, variant: Option<Appearance>, study: Option<Study>,
     draft.accent = accent.unwrap_or(draft.accent);
 }
 
-fn finish(paths: &AppearancePaths, draft: &Draft, cancelled: &dyn Fn() -> bool) -> Result<DraftInfo, ActionError> {
+fn finish(paths: &AppearancePaths, draft: &Draft, cancelled: &dyn Fn() -> bool) -> Result<DraftReceipt, ActionError> {
     let check = || {
         if cancelled() {
             Err(ActionError::conflict("Draft creation cancelled."))
@@ -250,7 +261,10 @@ fn finish(paths: &AppearancePaths, draft: &Draft, cancelled: &dyn Fn() -> bool) 
     check()?;
     storage::save_before_publish(paths, draft, check)?
         .saved
-        .map(|row| row.info)
+        .map(|row| DraftReceipt {
+            contrast: row.contrast(),
+            info: row.info,
+        })
         .ok_or_else(|| ActionError::internal("Missing draft identity."))
 }
 
@@ -266,7 +280,7 @@ pub fn create(
     paths: &AppearancePaths,
     args: &ThemeCreateArgs,
     cancelled: &dyn Fn() -> bool,
-) -> Result<DraftInfo, ActionError> {
+) -> Result<DraftReceipt, ActionError> {
     storage::name_id(&args.name)?;
     let mut draft = match (&args.from, &args.image, &args.import) {
         (Some(id), None, None) => Draft::duplicate(paths, id)?,
@@ -279,11 +293,14 @@ pub fn create(
     }
     draft.name.clone_from(&args.name);
     choices(&mut draft, args.variant, args.study, args.accent);
+    if let Some(colors) = &args.colors {
+        draft.set_colors(colors)?;
+    }
     finish(paths, &draft, cancelled)
 }
 
 /// Edit only the requested parts of a reviewed draft.
-pub fn edit(paths: &AppearancePaths, args: &ThemeEditArgs) -> Result<DraftInfo, ActionError> {
+pub fn edit(paths: &AppearancePaths, args: &ThemeEditArgs) -> Result<DraftReceipt, ActionError> {
     let mut draft = reviewed(paths, &args.id, args.expected_revision)?;
     if let Some(saved) = draft.saved() {
         saved.info.require_kept()?;
@@ -300,6 +317,7 @@ pub fn edit(paths: &AppearancePaths, args: &ThemeEditArgs) -> Result<DraftInfo, 
                 && args.study.is_none()
                 && args.accent.is_none()
                 && args.color.is_none()
+                && args.colors.is_none()
             {
                 return Err(ActionError::invalid_input("Choose something to edit."));
             }
@@ -310,8 +328,15 @@ pub fn edit(paths: &AppearancePaths, args: &ThemeEditArgs) -> Result<DraftInfo, 
         draft.name.clone_from(name);
     }
     choices(&mut draft, args.variant, args.study, args.accent);
-    if let Some(edit) = args.color {
-        draft.change_color(edit)?;
+    match (args.color, &args.colors) {
+        (Some(edit), None) => draft.change_color(edit)?,
+        (None, Some(colors)) => draft.set_colors(colors)?,
+        (None, None) => (),
+        (Some(_), Some(_)) => {
+            return Err(ActionError::invalid_input(
+                "Choose one color operation per edit. Pass color or colors.",
+            ));
+        }
     }
     if let Some(make) = args.generate {
         make.apply(&mut draft)?;

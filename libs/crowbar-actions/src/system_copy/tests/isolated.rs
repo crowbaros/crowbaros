@@ -45,6 +45,10 @@ pub(super) fn alone(name: &str) -> bool {
     if std::env::var_os(INSIDE).is_some() {
         return true;
     }
+    if !cfg!(target_arch = "x86_64") {
+        skip("the system call filter is only for x86_64, so nothing runs in a copy here");
+        return false;
+    }
     let bwrap = isolation::bwrap()
         .args(["--unshare-user", "--ro-bind", "/", "/", "true"])
         .output();
