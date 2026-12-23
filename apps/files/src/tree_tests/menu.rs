@@ -407,6 +407,71 @@ fn a_press_outside_the_menu_closes_it_or_opens_the_menu_of_another_item(cx: &mut
 }
 
 #[gpui::test]
+fn the_menu_moves_to_another_item_of_a_scrolled_folder(cx: &mut TestAppContext) {
+    let dir = numbered(120);
+    let (app, win) = browser(cx, dir.path());
+    for view in VIEWS {
+        win.simulate_keystrokes(view);
+        win.simulate_keystrokes("end");
+        win.run_until_parked();
+        assert!(items(win, "note 000.txt", 0).is_empty(), "{view} is scrolled");
+        let last = item(win, "note 119.txt", 0);
+        press(win, MouseButton::Right, last.origin + point(px(12.), px(8.)));
+        let shown = menu(win, "note 119.txt");
+        let (name, at) = (60..119)
+            .find_map(|n| {
+                let name = format!("note {n:03}.txt");
+                let row = *items(win, &name, 0).first()?;
+                let at = row.origin + point(px(12.), px(8.));
+                (row.top() > px(100.) && !shown.contains(&at)).then_some((name, at))
+            })
+            .unwrap();
+        press(win, MouseButton::Right, at);
+        assert_near(menu(win, &name).origin, at, view);
+        assert_eq!(selected_name(&app, win), (0, name), "{view}");
+        win.simulate_keystrokes("escape");
+        win.run_until_parked();
+    }
+}
+
+#[gpui::test]
+fn the_menu_moves_to_the_item_in_sight_where_a_column_runs_under_the_other_pane(cx: &mut TestAppContext) {
+    let dir = numbered(6);
+    let inner = dir.path().join("Library/Drafts");
+    fs::create_dir_all(&inner).unwrap();
+    for n in 0..6 {
+        fs::write(inner.join(format!("draft {n}.txt")), "Text").unwrap();
+    }
+    let (app, win) = browser(cx, dir.path());
+    win.simulate_resize(size(px(1300.), px(820.)));
+    win.simulate_keystrokes("ctrl-1");
+    let open = |win: &mut VisualTestContext, folder: &Path| {
+        win.update(|w, cx| {
+            app.update(cx, |app, cx| {
+                app.navigate_active(Location::Directory(folder.to_owned()), None, w, cx);
+            });
+        });
+        win.run_until_parked();
+    };
+    open(win, &inner);
+    win.simulate_keystrokes("ctrl-alt-n");
+    win.run_until_parked();
+    open(win, dir.path());
+    let at = item(win, "note 002.txt", 1).origin + point(px(12.), px(8.));
+    app.read_with(win, |app, _| {
+        let hidden = &app.pane_scrolls[0].items;
+        assert!((0..hidden.children_count()).any(|ix| hidden.bounds_for_item(ix).unwrap().contains(&at)));
+    });
+    let below = item(win, "note 005.txt", 1);
+    press(win, MouseButton::Right, below.origin + point(px(12.), px(8.)));
+    let shown = menu(win, "note 005.txt");
+    assert!(!shown.contains(&at), "{shown:?} covers {at:?}");
+    press(win, MouseButton::Right, at);
+    assert_near(menu(win, "note 002.txt").origin, at, "the other pane");
+    assert_eq!(selected_name(&app, win), (1, "note 002.txt".to_owned()));
+}
+
+#[gpui::test]
 fn a_press_inside_the_menu_leaves_it_open_until_an_action_is_chosen(cx: &mut TestAppContext) {
     let dir = numbered(4);
     let (_, win) = browser(cx, dir.path());
@@ -417,8 +482,8 @@ fn a_press_inside_the_menu_leaves_it_open_until_an_action_is_chosen(cx: &mut Tes
         press(win, button, shown.origin + point(px(20.), px(12.)));
         assert_eq!(menu(win, "note 001.txt"), shown, "{button:?}");
     }
-    let open = all_bounds(win, Role::Button, "Copy")[0];
-    press(win, MouseButton::Left, open.center());
+    let copy = all_bounds(win, Role::Button, "Copy")[0];
+    press(win, MouseButton::Left, copy.center());
     assert!(!menu_is_open(win));
     assert_window_tree(win).assert_visible(Role::Button, "Dismiss notice");
 }

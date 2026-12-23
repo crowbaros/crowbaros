@@ -30,7 +30,8 @@ const MENU_BESIDE_LEAST: f32 = 80.;
 
 /// The part of an item that stays clear of the menu that opens beside it. A row of List is as wide
 /// as its pane, so the menu covers the rest of it. Where neither side has room for the whole menu,
-/// less of the item stays clear, as long as its mark, its icon and the start of its name do.
+/// less of the item stays clear, down to its mark, its icon and the start of its name. Where even
+/// that does not fit, the menu covers part of the item to stay in the window.
 pub(crate) fn beside_menu(item: Bounds<Pixels>, menu: Pixels, window: Pixels, p: UiPalette) -> Bounds<Pixels> {
     let mut clear = item;
     clear.size.width = item.size.width.min(p.grow(MENU_BESIDE));

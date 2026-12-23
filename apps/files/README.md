@@ -74,7 +74,8 @@ existing file, Studio refuses the name and leaves that file alone.
   beside it. The menu moves only as far as it must to stay in the window, and
   scrolls when the window is too short for it. The item stays marked while the
   menu is open. Right-click another item to open its menu instead. Escape or a
-  click outside closes the menu and returns to the file list.
+  click outside closes the menu and returns to the file list. The file picker
+  has no context menu.
 - **Create theme…** starts an unsaved [Theme Studio draft](../theme-studio/README.md#start-a-draft)
   from one picture. Use the context menu or Ctrl+Shift+P. You can also drag
   the picture into an open editor to replace its selected image. In a narrow
