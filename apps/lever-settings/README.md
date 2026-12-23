@@ -44,7 +44,8 @@ cargo run --locked --features gallery -- --gallery harnesses
 The gallery uses sample data. The harness scenes are `harnesses`, `unsaved`,
 `many-models`, `harness-default`, `sensitive-set`, `sensitive-locked`, `add-step-1`,
 `add-step-2` and `add-step-3`. The other pages use `threads`, `threads-titles`,
-`project-limits` and `general`. Check availability with `connecting`,
+`project-limits` and `general`. The Projects scenes `project-instructions`
+and `project-instructions-empty` save into a stand-in for the Agent's home. Check availability with `connecting`,
 `stopped` and `settings-error`. The Claude Code scenes simulate the install
 with `install-confirm`, `installing`, `install-failed` and `installed`.
 Provider scenes are `providers-empty`, `providers-configured`,
@@ -198,6 +199,22 @@ directly to Lever over the person socket (`$XDG_RUNTIME_DIR/crowbar-lever/person
   their own choices. If a saved choice is unavailable, choose another
   value or reset it. A project cannot switch on a harness, widen access,
   allow delegation or grant a Share or root allowance.
+- **Instructions** under **Projects** holds what you want every thread in
+  the project to follow. It starts empty, and threads work without it. Write
+  plain text or Markdown and choose **Save** or press `Ctrl+S`. **Remove**
+  deletes the text. **History** lists the saved versions and can restore
+  one. A thread gets the text when its harness starts and keeps it until
+  that harness starts again. It grants no access.
+  Unsaved text stays with its project while you visit another page. Closing
+  the window asks first. If the saved version changed elsewhere, your text
+  stays in the field and the next **Save** replaces that version.
+  **Also applies here** names the other instructions that reach this
+  project, for every project, this machine or one harness, and says where a
+  more specific file replaces one. **Open** edits that file in the same
+  field. It also lists guidance files such as `AGENTS.md` in the project's
+  folder, with the harnesses known to read each one. Those open in Editor
+  and Lever leaves them alone. The files are in the
+  [Agent's home](../../lever/README.md#personal-instructions-and-skills).
 - **Image generation** under **Projects** applies to a folder and its
   subfolders. Choose **Manage**. The **Folder** menu includes the project's
   folders, saved limits and **Another folder…** for browsing to a folder or

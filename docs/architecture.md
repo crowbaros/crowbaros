@@ -2362,6 +2362,15 @@ today from the deliveries that establish these guarantees.
   tree and the one requested change. Preserve unrelated local edits and
   refuse to replace an edit the person has yet to review. A definition
   grants no permission and leaves repository guidance alone.
+- **Give instructions through the harness's own channel.** Resolve them
+  once for each session, just before it opens, and hand them to
+  `Harness::prepare_instructions`. The adapter puts them where that harness
+  reads added instructions and makes a later change reach a resumed
+  session. Where there is no such place, set `takes_instructions` to false
+  and [say so](../lever/README.md#what-a-session-is-given). Keep them out of
+  the person's message. Record the revision and paths a session was given,
+  never the text. Describe a harness's own guidance files in
+  `guidance_files` only after checking that it reads them.
 
 ### Delegation between threads
 

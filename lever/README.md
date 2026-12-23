@@ -61,10 +61,10 @@ service is one of `tests/in_process/`. `tests/shared/` holds what both use:
 the stand-in root helper, the `crowbar` command with one action of each
 kind, and the temporary folder.
 
-Three tests in the suite run Lever and its bridge against the
+The `real_codex` tests in the suite run Lever and its bridge against the
 [real Codex CLI](tests/suite/codex/real_client.rs). The other Codex tests use
 a scripted app server, which can share a mistake with Lever. CI runs all of
-them. The three need the release that the
+them. The `real_codex` tests need the release that the
 [install recipe](../libs/crowbar-actions/recipes/codex.toml) names, and
 no account. A script on loopback stands in for the Model. When you change
 how Lever starts Codex, checks its tools or offers it the bridge, run
@@ -498,6 +498,9 @@ Harness instances are never passed on Lever's command line.
   check takes more than five seconds or the limits differ when it finishes,
   Lever offers no Models. These limits do not isolate files from other
   programs running as the person.
+- **This machine.** `machine` is the label its definitions have in the
+  [Agent's home](#personal-instructions-and-skills), such as `"desk"`. It
+  has the same form as an instance ID. Leave it out to use none.
 - **Titles.** `titles` names the harness instance and Model that write a
   thread's title, as `{instance, model}`. It is left out of the file while
   nothing is set, and is cleared when its instance is removed. See
@@ -757,6 +760,9 @@ repository on the first save. Each tracked file holds one definition.
 A path starts with `global`, `machine/ID`, `harness/ID` or `project/ID`.
 The rest is `instructions/NAME.md` or `skills/NAME/SKILL.md`. Use a label
 of your choice for a machine, the harness instance ID and the project ID.
+Set this machine's label as `machine` in
+[`lever.json`](#harness-instances-and-settings-file). Until then no
+`machine/ID` definition applies to its sessions.
 IDs start with a letter or digit and can contain hyphens and underscores.
 Names use lowercase letters and digits with single hyphens between words.
 Both are ASCII, up to 64 characters.
@@ -826,7 +832,74 @@ Lever never imports a project's guidance or the harness's files here.
 It keeps credentials, local folder associations, permissions, command
 trust and thread records separate. Keep secrets out of names and text.
 Removing a definition leaves its history readable. Inspecting definitions
-runs no commands, grants no access and sends no instructions to a harness.
+runs no commands and grants no access.
+
+#### What a session is given
+
+Lever gives the person's instructions to each session it opens for an
+ordinary thread. It reads them at one saved revision, off the event loop,
+when a session is new, when its harness starts again and after a move.
+A thread with none gets no added text. Skills in the Agent's home stay
+there for now.
+
+- **Which files.** The [resolved](#personal-instructions-and-skills) file
+  for each name, from the general scopes to the specific ones. Different
+  names add up. Each file follows a heading with its path, in the person's
+  own words. One session takes up to 128 KiB of them. The more specific
+  files come first when that is not enough. A file that does not fit is
+  left out whole and named in the text.
+- **Codex** gets them as developer instructions, after any the person set
+  in Codex's own configuration. A resumed or forked Codex thread keeps
+  what its history says, so Lever adds a developer message when the text
+  has changed or no longer applies. The session opens only once Codex has
+  taken it.
+- **Claude Code** gets them as `appendSystemPrompt` at initialization.
+  Claude Code records a session's system prompt and sends the recorded one
+  on resume. Lever turns that off for a session with instructions, so a
+  change reaches it.
+- **OpenCode** reads them from a private file in Lever's runtime folder
+  that its `instructions` setting names. Lever writes the file just before
+  the session opens and removes it with the harness.
+- **Antigravity and other ACP commands** have no channel for them. Lever
+  leaves the person's message as it is and says so in the thread's details.
+
+A running session keeps what it started with. [Side](#ask-side) follows the
+person's instructions and starts its session again for each question.
+Reviews, research and desktop tasks follow their brief. Titles and image
+runs get none. If the Agent's home cannot be read, the session starts
+without them and a note in the thread gives the reason.
+
+The text grants nothing. Permissions, folder limits, delegation and asks
+stay with Lever, the harness and the OS whatever the instructions say.
+
+#### `guidance`
+
+The person or the drawer can ask what applies to a `thread`, or to a
+`project` on each enabled harness. Only the person can ask.
+
+```json
+{"op":"guidance","thread":"t-book"}
+```
+
+```json
+{"reply":"guidance","thread":"t-book","harnesses":[{"instance":"opencode","name":"OpenCode","instructions":{"revision":null,"sources":[]},"repository":[]}],"started":{"revision":null,"sources":[],"changed":false},"capabilities":{"skills":[],"tools":["capture_window"]}}
+```
+
+- `harnesses` says what the next session gets. In `instructions`, each
+  source has a `path` and a `state` of `applies`, `replaced` or `too-long`.
+  `withheld` gives the reason a harness gets none of them.
+- `repository` lists `AGENTS.md`, `CLAUDE.md` and similar files in the
+  working folder and the folders above it, up to the project's. Lever never
+  reads, copies or changes them. `read_by_harness` is true where that
+  harness is known to read the file itself.
+- `started` is what the thread's latest session was given. `changed` says
+  that the next one would get something else. It is absent for a thread
+  with no recorded start.
+- `capabilities` names the shipped skills with a `state` of `available`,
+  `personal` or `missing`, and the tools Lever registers for the thread.
+  `unavailable` says what the thread cannot have now and why.
+
+None of this says that a Model used anything.
 
 ## The harness
 
