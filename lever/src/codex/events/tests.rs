@@ -658,6 +658,31 @@ fn a_read_only_codex_that_exits_at_once_says_why_even_when_the_write_fails_first
 }
 
 #[test]
+fn a_helper_beside_an_unused_fork_ends_only_a_read_only_session() {
+    for read_only in [false, true] {
+        let mut codex = test_codex("cat >/dev/null", None);
+        codex.protocol.review = read_only.then(|| {
+            review::Review::new(crate::harness::ReviewSession {
+                cwd: "/tmp".into(),
+                model: "sample".into(),
+                effort: "high".into(),
+                tools: None,
+                collaborate: false,
+            })
+        });
+        codex.request_fork_discard("fork-1".into(), "unused".into(), AfterDiscard::Reopen);
+        codex.notification(
+            "thread/started",
+            &json!({"thread":{"id":"helper","parentThreadId":"fork-1"}}),
+        );
+        let after = &codex.protocol.discarding_fork.as_ref().unwrap().after;
+        assert_eq!(*after == AfterDiscard::StopForAccess, read_only);
+        assert_eq!(*after == AfterDiscard::Reopen, !read_only);
+        Box::new(codex).kill_tree(&[]);
+    }
+}
+
+#[test]
 fn post_ready_failure_preserves_forked_session_until_discarded_or_forgotten() {
     let mut codex = test_codex("cat >/dev/null", None);
     codex.protocol.access = Some(
