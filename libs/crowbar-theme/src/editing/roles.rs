@@ -42,6 +42,13 @@ impl Group {
     }
 }
 
+/// The name the role has in a draft and in an action's arguments, such as `on-accent`.
+impl std::fmt::Display for Role {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.serialize(f)
+    }
+}
+
 macro_rules! roles {
     (
         base { $( $base:ident $field:ident $group:ident $name:literal $usage:literal; )+ }
