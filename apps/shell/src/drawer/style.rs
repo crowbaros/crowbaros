@@ -24,8 +24,9 @@ pub(super) const LIST_EDGE: f32 = 4.;
 /// From this width the drawer shows the list of threads beside the thread.
 pub(crate) const WIDE_FROM: f32 = 760.;
 pub(crate) const SIDEBAR_WIDTH: f32 = 288.;
-/// The widest a thread's column grows, so lines stay readable.
-pub(crate) const COLUMN_MAX: f32 = 680.;
+const CONTENT_MAX: f32 = 1300.;
+const ROOMY_MARGIN: f32 = 40.;
+pub(crate) const CARD_MAX: f32 = 648.;
 
 /// A field without chrome of its own, as one of the drawer's bars or rows
 /// holds it: its text's designed size, and its height with that text's line.
@@ -54,6 +55,7 @@ impl Field {
 
 /// The height below which a drawer is cramped: too short to hold larger text in taller rows.
 const CRAMPED_BELOW: f32 = 560.;
+const UNCRAMPED_FROM: f32 = 720.;
 /// The largest body text a cramped drawer draws, in pixels, in rows of their designed height.
 const CRAMPED_TEXT: u8 = 13;
 
@@ -74,8 +76,36 @@ pub(crate) fn shorter_than(window: &Window, designed: f32, p: Palette) -> bool {
     window.viewport_size().height < p.grow(designed)
 }
 
+fn rise(value: f32, from: f32, to: f32) -> f32 {
+    ((value - from) / (to - from)).clamp(0., 1.)
+}
+
+pub(crate) fn column_width(width: f32) -> f32 {
+    let margin = GUTTER + (ROOMY_MARGIN - GUTTER) * rise(width, 560., 720.);
+    (width - 2. * margin).min(CONTENT_MAX) + 2. * GUTTER
+}
+
 pub(crate) fn column_inset(width: f32) -> f32 {
-    ((width - COLUMN_MAX) / 2.).max(0.) + GUTTER
+    (width - column_width(width)) / 2. + GUTTER
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct MessageRoom {
+    pub(crate) height: Pixels,
+    pub(crate) below: Pixels,
+}
+
+pub(crate) fn message_room(width: f32, height: Pixels, p: Palette) -> MessageRoom {
+    let tall = rise(
+        height.into(),
+        p.grow(CRAMPED_BELOW).into(),
+        p.grow(UNCRAMPED_FROM).into(),
+    );
+    let room = rise(width, 480., 640.).min(tall);
+    MessageRoom {
+        height: p.grow(76. + 64. * room),
+        below: px(12. + 12. * room),
+    }
 }
 
 /// How the drawer lays out at a width.
@@ -264,6 +294,10 @@ pub(crate) fn icon_button(
     })
 }
 
+pub(super) fn keep_focus(control: Stateful<Div>) -> Stateful<Div> {
+    control.on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
+}
+
 /// An icon button with no tip of its own.
 pub(crate) fn untipped_icon_button(
     id: impl Into<ElementId>,
@@ -328,7 +362,82 @@ pub(crate) fn state_dot(color: u32) -> Div {
 
 #[cfg(test)]
 mod tests {
-    use super::{Layout, ago, layout_for, middle_ellipsis, mix, thread_matches};
+    use super::{
+        GUTTER, Layout, ago, column_inset, column_width, layout_for, message_room, middle_ellipsis, mix, thread_matches,
+    };
+    use crate::theme::Palette;
+    use crowbar_theme::typography::TextSize;
+    use gpui::px;
+    use proptest::prelude::*;
+
+    fn palette(text: TextSize) -> Palette {
+        let mut p = crate::theme::nullkeel_palettes().next().unwrap().1;
+        p.ui = p.ui.with_text_size(text);
+        p
+    }
+
+    proptest! {
+        #[test]
+        fn the_column_fills_its_area_smoothly_between_its_margins(width in 320f32..5000., more in 0f32..600.) {
+            const SLACK: f32 = 0.01;
+            let content = |width| column_width(width) - 2. * GUTTER;
+            let (now, wider) = (content(width), content(width + more));
+            let margin = column_inset(width);
+            prop_assert!((now + 2. * margin - width).abs() <= SLACK);
+            prop_assert!((16. - SLACK..).contains(&margin));
+            prop_assert!(now <= 1300. + SLACK);
+            prop_assert!(width < 720. || margin >= 40. - SLACK);
+            prop_assert!(width < 1380. || (now - 1300.).abs() <= SLACK);
+            prop_assert!(wider >= now - SLACK);
+            prop_assert!(wider - now <= more + SLACK);
+        }
+
+        #[test]
+        fn the_message_box_takes_more_room_only_as_its_area_grows(
+            width in 320f32..3000., height in 200f32..2200., wider in 0f32..400., taller in 0f32..400.,
+            text in prop::sample::select(TextSize::STOPS.to_vec()),
+        ) {
+            let p = palette(text);
+            let room = message_room(width, px(height), p);
+            let more = message_room(width + wider, px(height + taller), p);
+            prop_assert!((p.grow(76.)..=p.grow(140.)).contains(&room.height));
+            prop_assert!((px(12.)..=px(24.)).contains(&room.below));
+            prop_assert!(more.height >= room.height && more.below >= room.below);
+            prop_assert!(more.height - room.height <= px(wider + taller) + px(1.));
+            if height < f32::from(p.grow(560.)) || width < 480. {
+                prop_assert_eq!(room.height, p.grow(76.));
+            }
+        }
+    }
+
+    #[test]
+    fn the_column_has_these_widths() {
+        for (width, content, margin) in [
+            (340., 308., 16.),
+            (427., 395., 16.),
+            (560., 528., 16.),
+            (640., 584., 28.),
+            (720., 640., 40.),
+            (1380., 1300., 40.),
+            (1448., 1300., 74.),
+            (2400., 1300., 550.),
+        ] {
+            assert_eq!(column_width(width) - 2. * GUTTER, content, "{width}");
+            assert_eq!(column_inset(width), margin, "{width}");
+        }
+    }
+
+    #[test]
+    fn the_message_box_is_140_tall_with_24_below_it_where_there_is_room() {
+        let room = |width, height| {
+            let room = message_room(width, px(height), palette(TextSize::DEFAULT));
+            (f32::from(room.height), f32::from(room.below))
+        };
+        assert_eq!(room(1448., 1664.), (140., 24.));
+        assert_eq!(room(640., 720.), (140., 24.));
+        assert_eq!(room(360., 1664.), (76., 12.));
+        assert_eq!(room(1448., 559.), (76., 12.));
+    }
 
     #[test]
     fn primary_focus_is_visible_inside_the_folder_button() {
