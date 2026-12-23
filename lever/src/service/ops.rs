@@ -2667,7 +2667,15 @@ impl Service {
             Ok(false) => {}
             Err(err) => return Err(error_outcome(ErrorCode::StorageError, &err)),
         }
-        self.hold_side(tid, &mut meta, parsed.requested_mode)?;
+        if parsed.requested_mode.is_none()
+            && let Some(link) = self
+                .recorded()
+                .side_link(tid)
+                .map_err(|err| error_outcome(ErrorCode::StorageError, &err))?
+            && let Some(mode) = self.keep_side_mode(&link)?
+        {
+            meta.mode = mode;
+        }
         let current_target_id = self.resolve_thread_instance(&meta);
         let Some(instance_id) = parsed
             .requested_instance
@@ -4186,9 +4194,6 @@ impl Service {
                     ..ThreadChange::default()
                 },
             ));
-        }
-        if target.mode_changed {
-            broadcasts.extend(self.hold_sides_of(&target.thread_id));
         }
         // Persist requested effort upfront; on_effort_set_failed reverts via mirror_effort if unsupported.
         if target.effort_changed {

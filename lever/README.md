@@ -2934,8 +2934,10 @@ in `draft_key`, and a `source` containing the parent’s `thread`, `cwd`,
 `project` (or null), `instance`, `model` and `effort`. Lever checks these
 against the current ordinary thread and the latest folder and Model
 checks. A stale selection, ambiguous project, pending move or missing
-confirmation of access prevents the start. Codex must confirm access for
-this session in this folder. A refusal explains which check failed.
+confirmation of access prevents the start. So does a harness that can’t take
+an ordinary message, such as one that is off, locked or not installed.
+Codex must confirm access for this session in this folder. A refusal
+explains which check failed.
 
 Any harness that runs the parent can run its Side. Side is an ordinary
 session in the parent’s current mode, with the same approvals. A Side of
@@ -2977,14 +2979,13 @@ and what it can’t do. Lever enforces those limits.
 - **Access.** An attached Side never has more access than its parent and
   can never ask for what its parent can’t. While a parent whose mode makes
   no requests is planning, Side is read-only and makes none either. Lever
-  compares the two at each turn, when the person picks a mode and whenever
-  either session reports a change. A wider mode is refused. If the parent
+  compares the two after every request and every harness event, and again
+  before a message goes to the parent. A wider mode is refused. If the parent
   tightens, switches to Plan or its session reports less access, a Side
   turn or subagent that exceeds it stops with a note. Lever also ends an
-  idle Side session that is still open with more access. The next turn
-  starts with the parent’s access. Side keeps the mode it had and goes
-  back to it once the parent allows it, unless the person picks a mode in
-  Side or makes it independent first. Lever saves which Codex session
+  idle Side session that is still open with more access. Side goes back to
+  its own mode as far as the parent allows, at once or when its turn ends,
+  unless the person picks a mode in Side. Lever saves which Codex session
   reported planning. After a restart the limit holds until that session
   says otherwise or a new one takes its place. Side stays in the parent’s
   folder and harness. If the parent is archived or gone, make Side
@@ -3033,8 +3034,11 @@ terminal and waits can start a turn, as in any thread. Stop on the parent reache
 attached Side, even after the parent finishes. Stop on Side ends its own
 commands and leaves the parent and siblings alone. After confirmation,
 `promote-side` takes the Side’s `thread` and expected `parent` IDs. It
-keeps the origin, access and running session, removes the Stop link and
-the access limit, and restores [ordinary visibility](#who-can-read-a-thread).
+keeps the origin and running session, removes the Stop link and restores
+[ordinary visibility](#who-can-read-a-thread). The thread keeps the access
+the parent allows at that moment and is no longer limited by it. A Side
+made independent while its parent plans stays limited until the person picks
+another mode.
 The parent receives neither the history nor an automatic answer.
 
 #### `promote`

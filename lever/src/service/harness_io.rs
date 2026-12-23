@@ -205,7 +205,7 @@ impl Service {
         effects.broadcasts.extend(self.reap_stale_and_idle_harnesses(log));
         effects.broadcasts.extend(self.drain_queues(&[], log));
         self.cancel_expired_desktop_work();
-        effects.broadcasts.extend(self.stop_sides_over_parent(log));
+        effects.broadcasts.extend(self.keep_sides_within_parents(log));
         effects.broadcasts.extend(self.activity_changed());
         effects.replies.extend(self.drain_peer_replies());
         effects

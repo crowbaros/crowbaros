@@ -1030,8 +1030,8 @@ impl<'a> Recorded<'a> {
         self.store.planning(thread)
     }
 
-    pub(super) fn sides_beside(&self, parent: &str) -> Result<Vec<String>, String> {
-        self.store.sides_beside(parent)
+    pub(super) fn sides_to_keep(&self) -> Result<Vec<SideLink>, String> {
+        self.store.sides_to_keep()
     }
 
     pub(super) fn side_history_for(&self, side: &str) -> Result<Option<String>, String> {
@@ -1734,8 +1734,14 @@ impl<'a> Recorder<'a> {
         Ok(turn)
     }
 
-    pub(super) fn hold_side(&mut self, side: &str, mode: &str, chosen: &str) -> Result<(), String> {
-        self.store.hold_side(side, mode, chosen, unix_now())
+    pub(super) fn set_side_mode(&mut self, side: &str, mode: &str, own: &str) -> Result<(), String> {
+        self.store.set_side_mode(side, mode, own, unix_now())
+    }
+
+    pub(super) fn prompt_sent(&mut self, thread: &str, turn: u64, log: &mut Log) {
+        if let Err(err) = self.store.prompt_sent(thread, turn) {
+            store_failed(log, &err);
+        }
     }
 
     pub(super) fn forget_side_choice(&mut self, side: &str) -> Result<(), String> {
@@ -1754,8 +1760,8 @@ impl<'a> Recorder<'a> {
         self.store.side_prompt(child)
     }
 
-    pub(super) fn promote_side(&mut self, child: &str, parent: &str) -> Result<bool, String> {
-        let promoted = self.store.promote_side(child, parent)?;
+    pub(super) fn promote_side(&mut self, child: &str, parent: &str, mode: &str) -> Result<bool, String> {
+        let promoted = self.store.promote_side(child, parent, mode)?;
         if promoted {
             self.turns.remember_side(child, None);
         }

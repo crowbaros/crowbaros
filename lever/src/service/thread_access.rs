@@ -377,7 +377,7 @@ impl ThreadPermit {
     }
 
     pub(super) fn accepts_target(&self, service: &Service, meta: &ThreadMeta) -> bool {
-        if self.to_parent() && service.over_parent(&self.owner, &self.target, std::slice::from_ref(&self.mode)) {
+        if self.to_parent() && !within(&self.mode, &service.access_now(&self.target, &meta.mode)) {
             return false;
         }
         self.session

@@ -1,4 +1,5 @@
 use super::*;
+use proptest::prelude::*;
 
 const SURFACE: u64 = 5;
 const REFUSED: &str =
@@ -10,13 +11,33 @@ struct Beside {
     other: String,
 }
 
+fn person(pair: &mut Pair, request: &Value) -> Value {
+    pair.service
+        .handle_request(SURFACE, false, false, request, &mut pair.log)
+        .reply
+        .unwrap_or_else(|| project_reply(&mut pair.service, &mut pair.log, SURFACE))
+}
+
+fn ask_side(pair: &mut Pair, parent: &str, instance: &str) -> Value {
+    let project: Option<String> = pair
+        .db
+        .query_row("SELECT project_id FROM threads WHERE id=?1", [parent], |r| r.get(0))
+        .unwrap();
+    let ask = json!({"op":"ask-side","draft_key":format!("{:032x}", 1),"text":"What is left?","source":{
+        "thread":parent,"cwd":pair.project,"project":project,"instance":instance,"model":"","effort":""}});
+    person(pair, &ask)
+}
+
 impl Beside {
     fn new(mode: &str) -> Self {
         Self::open(mode, true)
     }
 
     fn open(mode: &str, in_project: bool) -> Self {
-        let mut pair = Pair::new(mode);
+        Self::from_pair(Pair::new(mode), mode, in_project)
+    }
+
+    fn from_pair(mut pair: Pair, mode: &str, in_project: bool) -> Self {
         let parent = pair.caller.clone();
         finish_turn(&mut pair.service, &pair.harness, &mut pair.log, &parent, 1);
         if !in_project {
@@ -24,17 +45,7 @@ impl Beside {
                 .execute("UPDATE threads SET project_id=NULL,project_state='pending'", [])
                 .unwrap();
         }
-        let project: Option<String> = pair
-            .db
-            .query_row("SELECT project_id FROM threads WHERE id=?1", [&parent], |r| r.get(0))
-            .unwrap();
-        let ask = json!({"op":"ask-side","draft_key":format!("{:032x}", 1),"text":"What is left?","source":{
-            "thread":parent,"cwd":pair.project,"project":project,"instance":"fake","model":"","effort":""}});
-        let reply = pair
-            .service
-            .handle_request(SURFACE, false, false, &ask, &mut pair.log)
-            .reply
-            .unwrap_or_else(|| project_reply(&mut pair.service, &mut pair.log, SURFACE));
+        let reply = ask_side(&mut pair, &parent, "fake");
         assert_eq!(reply["reply"], "sent", "{reply}");
         let side = reply["thread"].as_str().unwrap().to_owned();
         let other = std::mem::replace(&mut pair.target, parent.clone());
@@ -48,6 +59,19 @@ impl Beside {
         let pair = &mut self.pair;
         let side = pair.caller.clone();
         drive_init_and_session(&mut pair.service, &pair.harness, &mut pair.log, &side, "aside", mode);
+        for _ in 0..50 {
+            let asked = pair.harness.calls().iter().any(|c| {
+                matches!(c, RecordedCall::SetSessionMode { thread_id, turn: Some(t), .. } if *thread_id == side && *t == turn)
+            });
+            if asked {
+                pair.selected(HarnessEvent::ModeSet {
+                    thread_id: side.clone(),
+                    turn: Some(turn),
+                });
+                break;
+            }
+            pair.service.on_wake(&mut pair.log);
+        }
         wait_for_project_prompt(&mut pair.service, &pair.harness, &mut pair.log, &side, turn);
         self.act_as(&side);
     }
@@ -76,11 +100,7 @@ impl Beside {
     }
 
     fn person(&mut self, request: Value) -> Value {
-        self.pair
-            .service
-            .handle_request(SURFACE, false, false, &request, &mut self.pair.log)
-            .reply
-            .unwrap_or_else(|| project_reply(&mut self.pair.service, &mut self.pair.log, SURFACE))
+        person(&mut self.pair, &request)
     }
 
     fn run_side(&mut self, turn: u64, mode: &str) {
@@ -128,13 +148,62 @@ impl Beside {
         }
     }
 
-    fn mode(&self) -> String {
+    fn mode_of(&self, thread: &str) -> String {
         self.pair
             .db
-            .query_row("SELECT mode FROM threads WHERE id=?1", [&self.pair.caller], |r| {
-                r.get(0)
-            })
+            .query_row("SELECT mode FROM threads WHERE id=?1", [thread], |r| r.get(0))
             .unwrap()
+    }
+
+    fn mode(&self) -> String {
+        self.mode_of(&self.pair.caller)
+    }
+
+    fn set_mode(&mut self, thread: &str, mode: &str) -> Value {
+        let pair = &mut self.pair;
+        let request = json!({"op":"set-mode","thread":thread,"mode":mode});
+        let mut reply = pair
+            .service
+            .handle_request(SURFACE, false, false, &request, &mut pair.log)
+            .reply;
+        let (mut asked, deadline) = (false, Instant::now() + Duration::from_secs(3));
+        while reply.is_none() {
+            assert!(Instant::now() < deadline, "no reply to {request}");
+            let mut effects = pair.service.on_wake(&mut pair.log);
+            if !asked
+                && pair.harness.calls().iter().any(
+                    |c| matches!(c, RecordedCall::SetSessionMode { thread_id, turn: None, .. } if thread_id == thread),
+                )
+            {
+                asked = true;
+                pair.harness.push_event(HarnessEvent::ModeSet {
+                    thread_id: thread.to_owned(),
+                    turn: None,
+                });
+                effects = pair.service.on_harness_readable(&mut pair.log);
+            }
+            reply = effects
+                .replies
+                .into_iter()
+                .find(|r| r.peer_id == SURFACE)
+                .map(|r| r.message);
+        }
+        reply.unwrap()
+    }
+
+    fn side_stopped(&mut self, turn: u64) {
+        self.pair.harness.push_event(HarnessEvent::PromptFinished {
+            thread_id: self.pair.caller.clone(),
+            turn,
+            outcome: TurnOutcome::Stopped,
+        });
+        self.pair.service.on_harness_readable(&mut self.pair.log);
+    }
+
+    fn promote(&mut self) {
+        let request = json!({"op":"promote-side","thread":self.pair.caller,"parent":self.parent});
+        let promoted = self.person(request);
+        assert_eq!(promoted["reply"], "ok", "{promoted}");
     }
 
     fn state(&self, thread: &str) -> String {
@@ -817,8 +886,8 @@ fn a_side_goes_back_to_its_own_mode_when_its_parent_allows_it_again() {
         let read = beside.tool("read_thread", json!({"thread_id":beside.parent}));
         assert_eq!(beside.pair.response(&read)["ok"], true);
         beside.end(&side, 2);
-        let sent = beside.person(json!({"op":"send","thread":side,"text":"Go on"}));
-        assert_eq!(sent["turn"], 3, "{sent}");
+        assert_eq!(beside.mode(), "full-access");
+        beside.run_side(3, "full-access");
         assert_eq!(beside.mode(), "full-access");
     }
 }
@@ -993,9 +1062,9 @@ fn stop_in_side_withdraws_a_message_whose_parent_turn_has_not_been_prompted() {
             if !write_again {
                 beside.run_side(turn, "full-access");
             }
-            let sent = result(&beside.pair.response(&beside.say("Check the names.")));
+            let sent = result(&beside.pair.response(&beside.say("Check the dates.")));
             assert_eq!(sent["delivered"], "started", "{sent}");
-            assert_eq!(beside.prompts(&parent), [beside.attributed("Check the names.")]);
+            assert_eq!(beside.prompts(&parent), [beside.attributed("Check the dates.")]);
         }
     }
 }
@@ -1097,7 +1166,7 @@ fn a_message_whose_parent_turn_ends_before_its_prompt_leaves_a_note_in_side() {
 
 #[test]
 fn a_message_written_with_wider_access_is_dropped_with_a_note_when_the_parent_gets_less() {
-    for work in ["turn", "subagent", "open session", "closed session"] {
+    for work in ["turn", "subagent", "open session", "closed session", "independent"] {
         for planning in [false, true] {
             let mut beside = Beside::new("full-access");
             let (side, parent) = (beside.pair.caller.clone(), beside.parent.clone());
@@ -1110,8 +1179,10 @@ fn a_message_written_with_wider_access_is_dropped_with_a_note_when_the_parent_ge
             if work != "turn" {
                 beside.end(&side, 1);
             }
-            let closed = work == "closed session";
-            if closed {
+            let closed = matches!(work, "closed session" | "independent");
+            if work == "independent" {
+                beside.promote();
+            } else if closed {
                 beside.close_side();
             }
             let limit = |beside: &mut Beside, on: bool| {
@@ -1291,4 +1362,395 @@ fn a_message_lever_refuses_leaves_a_saved_read_only_side_as_it_was() {
     assert!(!read_only(&beside));
     assert_eq!(beside.mode(), "ask-first");
     assert_ne!(side, parent);
+}
+
+#[test]
+fn a_message_that_never_became_a_prompt_can_be_sent_again_in_the_same_words() {
+    for end in ["the parent plans", "harness exit", "restart"] {
+        let mut beside = Beside::new("full-access");
+        let (side, parent) = (beside.pair.caller.clone(), beside.parent.clone());
+        beside.record_unprompted_parent_turn(true);
+        match end {
+            "the parent plans" => {
+                beside.plan_parent(true);
+                beside.side_stopped(2);
+                beside.plan_parent(false);
+                beside.run_side(3, "full-access");
+            }
+            "harness exit" => {
+                beside.pair.harness.mark_exited(&parent);
+                beside.pair.harness.close_input(&parent);
+                beside.wake();
+            }
+            _ => {
+                beside = beside.restart();
+                assert_eq!(beside.state(&side), "interrupted");
+                beside.run_side(3, "full-access");
+            }
+        }
+        assert!(beside.prompts(&parent).is_empty(), "{end}");
+        let call = beside.say("Check the dates.");
+        let mut reply = beside.pair.begin(&call);
+        if end != "the parent plans" {
+            assert!(reply.is_none(), "{end} {reply:?}");
+            let pair = &mut beside.pair;
+            pair.wait_for(|c| matches!(c, RecordedCall::Spawn { .. }));
+            drive_init_and_session(
+                &mut pair.service,
+                &pair.harness,
+                &mut pair.log,
+                &parent,
+                "main",
+                "full-access",
+            );
+        }
+        let sent = reply.take().unwrap_or_else(|| beside.pair.next());
+        assert_eq!(result(&sent)["delivered"], "started", "{end} {sent}");
+        assert_eq!(beside.prompts(&parent), [beside.attributed("Check the dates.")]);
+        assert_eq!(result(&beside.pair.response(&call))["delivered"], "already");
+    }
+}
+
+#[test]
+fn stop_in_side_leaves_a_parent_turn_that_has_been_sent_its_message() {
+    for running in [false, true] {
+        let mut beside = Beside::new("full-access");
+        let (side, parent) = (beside.pair.caller.clone(), beside.parent.clone());
+        beside.queue_message();
+        if !running {
+            beside.end(&side, 1);
+        }
+        beside.pair.harness.take_calls();
+        beside.end(&parent, 2);
+        assert_eq!(beside.prompts(&parent), [beside.attributed("Check the dates.")]);
+        assert_eq!(beside.person(json!({"op":"stop","thread":side}))["reply"], "ok");
+        beside.wake();
+        assert_eq!(beside.state(&parent), "working");
+        assert!(
+            !beside
+                .pair
+                .harness
+                .take_calls()
+                .iter()
+                .any(|c| matches!(c, RecordedCall::CancelSession { session_id } if session_id == "main"))
+        );
+        beside.end(&parent, 3);
+        assert_eq!(beside.state(&parent), "done");
+    }
+}
+
+#[test]
+fn stop_in_side_leaves_the_parents_subagents_when_it_withdraws_a_message() {
+    let mut beside = Beside::new("full-access");
+    let (side, parent) = (beside.pair.caller.clone(), beside.parent.clone());
+    beside.queue_message();
+    beside.end(&side, 1);
+    beside.end_parent_before_its_next_prompt();
+    beside.pair.harness.register_subagent("helper", Some("main"));
+    beside.pair.selected(task_helper(&parent, "working"));
+    beside.pair.harness.take_calls();
+    assert_eq!(beside.person(json!({"op":"stop","thread":side}))["reply"], "ok");
+    assert_eq!(beside.state(&parent), "stopped");
+    let calls = beside.pair.harness.take_calls();
+    assert!(
+        !calls.iter().any(|c| matches!(c, RecordedCall::CancelSession { .. })),
+        "{calls:?}"
+    );
+    let helper: String = beside
+        .pair
+        .db
+        .query_row("SELECT state FROM subagents WHERE thread_id=?1", [&parent], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(helper, "working");
+}
+
+#[test]
+fn a_side_starts_wherever_an_ordinary_message_is_taken_and_nowhere_else() {
+    use crowbar_protocol::lever::InstanceState;
+    for (state, code) in [
+        (InstanceState::Off, Some("instance-off")),
+        (InstanceState::Locked, Some("locked")),
+        (InstanceState::NotInstalled, Some("not-installed")),
+        (InstanceState::UnsupportedVersion, Some("unsupported-version")),
+        (InstanceState::NotSignedIn, None),
+        (InstanceState::SignedIn, None),
+    ] {
+        for instance in ["fake", "agy"] {
+            let agy = json!({"id":"agy","kind":"antigravity","name":"Antigravity","program":"fake-harness"});
+            let (mut pair, gate) = Pair::during_startup_check("full-access", state, vec![agy]);
+            let mut parent = pair.caller.clone();
+            if instance == "agy" {
+                let start =
+                    json!({"op":"send","text":"Appendix","cwd":pair.project,"mode":"ask-first","instance":"agy"});
+                parent = person(&mut pair, &start)["thread"].as_str().unwrap().to_owned();
+                drive_init_and_session(
+                    &mut pair.service,
+                    &pair.harness,
+                    &mut pair.log,
+                    &parent,
+                    "appendix",
+                    "ask-first",
+                );
+                wait_for_project_prompt(&mut pair.service, &pair.harness, &mut pair.log, &parent, 1);
+                let deadline = Instant::now() + Duration::from_secs(3);
+                let matched = "SELECT project_state='matched' FROM threads WHERE id=?1";
+                while !pair.db.query_row(matched, [&parent], |r| r.get::<_, bool>(0)).unwrap() {
+                    pair.service.on_wake(&mut pair.log);
+                    assert!(Instant::now() < deadline, "the parent did not match its project");
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            }
+            finish_turn(&mut pair.service, &pair.harness, &mut pair.log, &parent, 1);
+            gate.release();
+            catalog::settle_instances(&mut pair.service, &mut pair.log);
+            let side = ask_side(&mut pair, &parent, instance);
+            let message = person(&mut pair, &json!({"op":"send","thread":parent,"text":"Go on"}));
+            for reply in [&side, &message] {
+                assert_eq!(reply["reply"] == "sent", code.is_none(), "{instance} {state:?} {reply}");
+                assert_eq!(reply["code"].as_str(), code, "{instance} {state:?} {reply}");
+            }
+            let sides: i64 = pair
+                .db
+                .query_row("SELECT count(*) FROM thread_sides", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(sides == 1, code.is_none(), "{instance} {state:?}");
+        }
+    }
+}
+
+#[test]
+fn a_side_made_independent_keeps_its_own_mode_as_far_as_its_parent_allows_then() {
+    for (then, kept) in [
+        ("full-access", "full-access"),
+        ("ask-first", "ask-first"),
+        ("plan", "plan"),
+    ] {
+        for working in [false, true] {
+            let mut beside = Beside::new("full-access");
+            let side = beside.pair.caller.clone();
+            beside.end(&side, 1);
+            beside.change_parent("plan");
+            if working {
+                beside.run_side(2, "plan");
+            }
+            beside.change_parent(then);
+            beside.promote();
+            if working {
+                assert_eq!(beside.state(&side), "working");
+                assert_eq!(beside.mode(), "plan");
+                beside.end(&side, 2);
+            }
+            assert_eq!(beside.mode(), kept, "{then} {working}");
+            beside.change_parent("full-access");
+            beside.wake();
+            assert_eq!(beside.mode(), kept, "{then} {working}");
+        }
+    }
+}
+
+const MODES: [&str; 5] = ["plan", "ask-first", "accept-edits", "auto", "full-access"];
+
+#[derive(Clone, Debug)]
+enum Change {
+    ParentMode(&'static str),
+    ParentPlans(bool),
+    ParentMoves(bool),
+    SideMode(&'static str),
+    SideTurn(bool),
+}
+
+fn change() -> impl Strategy<Value = Change> {
+    let mode = || prop::sample::select(MODES.to_vec());
+    prop_oneof![
+        3 => mode().prop_map(Change::ParentMode),
+        2 => any::<bool>().prop_map(Change::ParentPlans),
+        2 => any::<bool>().prop_map(Change::ParentMoves),
+        1 => mode().prop_map(Change::SideMode),
+        3 => any::<bool>().prop_map(Change::SideTurn),
+    ]
+}
+
+fn covers(ceiling: &str, mode: &str) -> bool {
+    mode == ceiling || mode == "plan" || ceiling == "full-access" || mode == "ask-first" && ceiling != "plan"
+}
+
+fn limited<'a>(own: &'a str, ceiling: &'a str) -> &'a str {
+    if covers(ceiling, own) {
+        own
+    } else if covers(own, ceiling) {
+        ceiling
+    } else {
+        "ask-first"
+    }
+}
+
+struct Watched {
+    beside: Beside,
+    own: &'static str,
+    plans: bool,
+    turn: u64,
+}
+
+impl Watched {
+    fn new() -> Self {
+        let mut beside = Beside::from_pair(Pair::with_instances("full-access", true), "full-access", true);
+        let side = beside.pair.caller.clone();
+        beside.end(&side, 1);
+        let mut watched = Self {
+            beside,
+            own: "full-access",
+            plans: false,
+            turn: 1,
+        };
+        watched.offer_moves();
+        watched
+    }
+
+    fn offer_moves(&mut self) {
+        let parent = self.beside.parent.clone();
+        let request = json!({"op":"set-model","thread":parent,"instance":"other","model":"beta"});
+        let pair = &mut self.beside.pair;
+        pair.selected(HarnessEvent::CatalogUpdated {
+            thread_id: parent.clone(),
+            catalog: Some(ModelCatalog {
+                default_model: None,
+                ..one_model_catalog("alpha")
+            }),
+            current_model: None,
+            current_mode: None,
+            effort_changed: false,
+        });
+        let early = pair
+            .service
+            .handle_request(SURFACE, false, false, &request, &mut pair.log)
+            .reply;
+        assert!(early.is_none(), "{early:?}");
+        pair.wait_for(|c| matches!(c, RecordedCall::Spawn { .. }));
+        pair.selected(HarnessEvent::Initialized);
+        pair.wait_for(|c| matches!(c, RecordedCall::ProbeModels { .. }));
+        pair.catalog("beta", &["plan", "ask-first"]);
+        self.beside.wake();
+        self.change(&Change::ParentMoves(false));
+        assert!(!self.moves());
+    }
+
+    fn moves(&self) -> bool {
+        self.beside
+            .pair
+            .db
+            .query_row(
+                "SELECT harness_instance<>session_instance FROM threads WHERE id=?1",
+                [&self.beside.parent],
+                |r| r.get(0),
+            )
+            .unwrap()
+    }
+
+    fn works(&self) -> bool {
+        self.beside.state(&self.beside.pair.caller) == "working"
+    }
+
+    fn allowed(&self) -> String {
+        if self.plans {
+            "plan".to_owned()
+        } else {
+            self.beside.mode_of(&self.beside.parent)
+        }
+    }
+
+    fn change(&mut self, change: &Change) {
+        let (side, parent) = (self.beside.pair.caller.clone(), self.beside.parent.clone());
+        match change {
+            Change::ParentMode(mode) => {
+                self.beside.set_mode(&parent, mode);
+            }
+            Change::ParentPlans(on) => {
+                self.beside.plan_parent(*on);
+                self.plans = *on;
+            }
+            Change::ParentMoves(away) if self.moves() != *away => {
+                let (instance, model) = if *away { ("other", "beta") } else { ("fake", "alpha") };
+                let moved = self
+                    .beside
+                    .person(json!({"op":"set-model","thread":parent,"instance":instance,"model":model}));
+                assert_eq!(moved["reply"], "model-set", "{moved}");
+                assert_eq!(self.moves(), *away);
+            }
+            Change::SideMode(mode) if !self.works() => {
+                let fits = covers(&self.allowed(), mode);
+                let reply = self.beside.set_mode(&side, mode);
+                assert_eq!(reply["reply"] == "mode-set", fits, "{reply}");
+                if fits {
+                    self.own = mode;
+                }
+            }
+            Change::SideTurn(true) if !self.works() => {
+                self.turn += 1;
+                let mode = self.beside.mode();
+                self.beside.run_side(self.turn, &mode);
+            }
+            Change::SideTurn(false) if self.works() => self.beside.end(&side, self.turn),
+            _ => {}
+        }
+        let stopped = self
+            .beside
+            .pair
+            .harness
+            .take_calls()
+            .iter()
+            .any(|c| matches!(c, RecordedCall::CancelSession { session_id } if session_id == "aside"));
+        if stopped && self.works() {
+            self.beside.side_stopped(self.turn);
+        }
+    }
+
+    fn check(&self) {
+        let allowed = self.allowed();
+        let side = &self.beside.pair.caller;
+        if !self.works() {
+            assert_eq!(
+                self.beside.mode(),
+                limited(self.own, &allowed),
+                "{} {allowed}",
+                self.own
+            );
+            return;
+        }
+        let working: String = self
+            .beside
+            .pair
+            .db
+            .query_row(
+                "SELECT mode FROM turns WHERE thread_id=?1 AND turn_number=?2",
+                rusqlite::params![side, self.turn as i64],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(
+            covers(&allowed, &working) && covers(&allowed, &self.beside.mode()),
+            "{working} {allowed}"
+        );
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 24, max_shrink_iters: 40, failure_persistence: None, ..ProptestConfig::default() })]
+
+    #[test]
+    fn a_side_always_has_its_own_mode_as_far_as_its_parent_allows(changes in prop::collection::vec(change(), 1..24)) {
+        let mut watched = Watched::new();
+        watched.check();
+        for change in &changes {
+            watched.change(change);
+            watched.check();
+        }
+        let kept = limited(watched.own, &watched.allowed()).to_owned();
+        watched.beside.promote();
+        watched.change(&Change::SideTurn(false));
+        watched.change(&Change::ParentPlans(false));
+        watched.change(&Change::ParentMode("full-access"));
+        prop_assert_eq!(watched.beside.mode(), kept);
+    }
 }

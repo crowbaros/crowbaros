@@ -65,11 +65,17 @@ pub(crate) struct SideStart<'a> {
 }
 
 pub(crate) struct SideLink {
+    pub side: String,
     pub parent: String,
     pub instance: String,
     pub independent: bool,
     pub read_only: bool,
-    pub chosen: Option<String>,
+    pub mode: String,
+    pub own_mode: String,
+    pub parent_mode: Option<String>,
+    pub parent_archived: bool,
+    pub same_folder: bool,
+    pub archived: bool,
 }
 
 pub(crate) struct PriorMessage {

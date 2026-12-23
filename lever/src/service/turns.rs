@@ -1626,16 +1626,7 @@ impl Service {
         self.turns.has_working_turn(thread_id) || self.session_change_pending(thread_id)
     }
 
-    pub(super) fn sides_at_work(&self) -> Vec<(String, String, Vec<String>)> {
-        self.turns
-            .side_parents
-            .iter()
-            .map(|(side, parent)| (side.clone(), parent.clone(), self.modes_in_use(side)))
-            .filter(|(_, _, modes)| !modes.is_empty())
-            .collect()
-    }
-
-    fn modes_in_use(&self, thread_id: &str) -> Vec<String> {
+    pub(super) fn modes_in_use(&self, thread_id: &str) -> Vec<String> {
         let active = self.turns.working_turn(thread_id);
         if active.is_some_and(|active| active.stop_asked.is_some()) {
             return Vec::new();
@@ -1959,7 +1950,7 @@ impl Service {
             .collect();
         let mut broadcasts = Vec::new();
         for (parent, turn) in unprompted {
-            broadcasts.extend(self.stop_turn_work(&parent, Some(turn), false, false, log));
+            broadcasts.extend(self.stop_working_turn(&parent, Some(turn), log));
             self.turns.want_drain(parent);
         }
         broadcasts
@@ -2018,17 +2009,21 @@ impl Service {
             }
         }
 
-        let Some(active) = self.turns.working_turn_mut(thread_id) else {
-            return broadcasts;
+        broadcasts.extend(self.stop_working_turn(thread_id, requested_turn, log));
+        broadcasts
+    }
+
+    fn stop_working_turn(&mut self, thread_id: &str, requested_turn: Option<u64>, log: &mut Log) -> Vec<Broadcast> {
+        let Some(active) = self
+            .turns
+            .working_turn_mut(thread_id)
+            .filter(|active| requested_turn.is_none_or(|turn| active.turn == turn))
+        else {
+            return Vec::new();
         };
-        if let Some(t) = requested_turn
-            && active.turn != t
-        {
-            return broadcasts;
-        }
 
         let stop_uncommitted_move = active.move_commit.as_ref().is_some_and(|mc| !mc.committed);
-        let ended = match &active.dispatch {
+        match &active.dispatch {
             // HarnessStarted turns share cancel_session + stop_timeout handling since they have no Lever prompt.
             TurnDispatch::PromptInFlight { session_id } | TurnDispatch::HarnessStarted { session_id, .. } => {
                 let sid = session_id.clone();
@@ -2099,9 +2094,7 @@ impl Service {
                 });
                 ended
             }
-        };
-        broadcasts.extend(ended);
-        broadcasts
+        }
     }
 
     /// The Model a thread's session goes back to if a change to
@@ -2794,6 +2787,7 @@ impl Service {
             active.share_prompt = None;
             active.share_images.clear();
         }
+        self.record().prompt_sent(thread_id, turn, log);
         let mut broadcasts = self
             .record()
             .settle_thread_compactions(thread_id, &CompactionState::Cancelled, log);

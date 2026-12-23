@@ -1,6 +1,6 @@
 use super::Store;
 use crate::excerpts;
-use crate::harness::{ForkTurn, NativeFork, REVIEW_ACCESS};
+use crate::harness::{ForkTurn, NativeFork, REVIEW_ACCESS, STARTING_MODE};
 use crate::store::{HandoffKind, PriorMessage, ReviewFolder, SideLink, SideStart};
 use crowbar_protocol::lever::{SideContext, SideOrigin, SideSource};
 use rusqlite::{OptionalExtension, Row, params};
@@ -48,34 +48,40 @@ impl Store {
     }
 
     pub(crate) fn side_link(&self, child: &str) -> Result<Option<SideLink>, String> {
-        self.conn
-            .prepare_cached(
-                "SELECT parent,instance,independent,read_only,
-                        (SELECT s.chosen FROM threads t WHERE t.id=s.child AND t.mode=s.held)
-                 FROM thread_sides s WHERE child=?1",
-            )
-            .and_then(|mut q| {
-                q.query_row([child], |r| {
-                    Ok(SideLink {
-                        parent: r.get(0)?,
-                        instance: r.get(1)?,
-                        independent: r.get(2)?,
-                        read_only: r.get(3)?,
-                        chosen: r.get(4)?,
-                    })
-                })
-            })
-            .optional()
-            .map_err(failed)
+        self.side_links("s.child=?1", [child]).map(|mut links| links.pop())
     }
 
-    pub(crate) fn sides_beside(&self, parent: &str) -> Result<Vec<String>, String> {
+    pub(crate) fn sides_to_keep(&self) -> Result<Vec<SideLink>, String> {
+        self.side_links("NOT s.read_only AND (NOT s.independent OR s.chosen IS NOT NULL)", [])
+    }
+
+    fn side_links(&self, which: &str, params: impl rusqlite::Params) -> Result<Vec<SideLink>, String> {
         self.conn
-            .prepare_cached(
-                "SELECT c.id FROM thread_sides s JOIN threads c ON c.id=s.child
-                 WHERE s.parent=?1 AND s.independent=0 AND s.read_only=0 AND c.archived=0",
-            )
-            .and_then(|mut q| q.query_map([parent], |r| r.get(0))?.collect::<rusqlite::Result<_>>())
+            .prepare_cached(&format!(
+                "SELECT s.child,s.parent,s.instance,s.independent,s.read_only,coalesce(c.mode,'{STARTING_MODE}'),
+                        CASE WHEN c.mode=s.held THEN s.chosen END,
+                        CASE WHEN p.id IS NOT NULL THEN coalesce(p.mode,'{STARTING_MODE}') END,coalesce(p.archived,0),coalesce(p.cwd=c.cwd,0),c.archived
+                 FROM thread_sides s JOIN threads c ON c.id=s.child LEFT JOIN threads p ON p.id=s.parent WHERE {which}"
+            ))
+            .and_then(|mut q| {
+                q.query_map(params, |r| {
+                    let mode: String = r.get(5)?;
+                    Ok(SideLink {
+                        side: r.get(0)?,
+                        parent: r.get(1)?,
+                        instance: r.get(2)?,
+                        independent: r.get(3)?,
+                        read_only: r.get(4)?,
+                        own_mode: r.get::<_, Option<String>>(6)?.unwrap_or_else(|| mode.clone()),
+                        mode,
+                        parent_mode: r.get(7)?,
+                        parent_archived: r.get(8)?,
+                        same_folder: r.get(9)?,
+                        archived: r.get(10)?,
+                    })
+                })?
+                .collect()
+            })
             .map_err(failed)
     }
 
@@ -89,7 +95,7 @@ impl Store {
             .map_err(failed)
     }
 
-    pub(crate) fn hold_side(&self, child: &str, mode: &str, chosen: &str, now: i64) -> Result<(), String> {
+    pub(crate) fn set_side_mode(&self, child: &str, mode: &str, own: &str, now: i64) -> Result<(), String> {
         self.all_or_none("limit Side access", || {
             self.conn
                 .execute(
@@ -99,7 +105,7 @@ impl Store {
                 .and_then(|_| {
                     self.conn.execute(
                         "UPDATE thread_sides SET chosen=nullif(?1,?2),held=?2 WHERE child=?3",
-                        params![chosen, mode, child],
+                        params![own, mode, child],
                     )
                 })
                 .map(|_| ())
@@ -126,13 +132,12 @@ impl Store {
 
     pub(crate) fn planning(&self, thread: &str) -> Result<bool, String> {
         self.conn
-            .query_row(
+            .prepare_cached(
                 "SELECT planning_session IS NOT NULL
                         AND planning_session=coalesce(nullif(harness_session_id,''),planning_session)
                  FROM threads WHERE id=?1",
-                [thread],
-                |r| r.get(0),
             )
+            .and_then(|mut q| q.query_row([thread], |r| r.get(0)))
             .optional()
             .map(Option::unwrap_or_default)
             .map_err(|e| format!("could not read planning: {e}"))
@@ -199,7 +204,8 @@ impl Store {
                      AND turn_number>coalesce((SELECT max(turn_number) FROM turns
                          WHERE thread_id=?1 AND turn_number<?2 AND state='done'),0))
                  SELECT turn_number,NULL,state FROM turns
-                  WHERE thread_id=?3 AND message=?4 AND sent_by IN request AND (state<>'failed' OR answer<>'')
+                  WHERE thread_id=?3 AND message=?4 AND sent_by IN request
+                    AND (state='working' OR prompted AND (state<>'failed' OR answer<>''))
                  UNION ALL
                  SELECT turn_number,NULL,'steered' FROM steers
                   WHERE thread_id=?3 AND text=?4 AND sent_by IN request
@@ -218,6 +224,16 @@ impl Store {
             )
             .optional()
             .map_err(failed)
+    }
+
+    pub(crate) fn prompt_sent(&self, thread: &str, turn: u64) -> Result<(), String> {
+        self.conn
+            .execute(
+                "UPDATE turns SET prompted=1 WHERE thread_id=?1 AND turn_number=?2 AND sent_by IS NOT NULL",
+                params![thread, turn as i64],
+            )
+            .map(|_| ())
+            .map_err(|e| format!("could not record that the message was sent: {e}"))
     }
 
     pub(crate) fn turn_id(&self, thread: &str, turn: u64) -> Result<Option<i64>, String> {
@@ -441,12 +457,13 @@ impl Store {
         })
     }
 
-    pub(crate) fn promote_side(&self, child: &str, parent: &str) -> Result<bool, String> {
+    pub(crate) fn promote_side(&self, child: &str, parent: &str, mode: &str) -> Result<bool, String> {
         self.conn.execute(
-            "UPDATE thread_sides AS s SET independent=1 WHERE child=?1 AND parent=?2 AND NOT independent
+            "UPDATE thread_sides AS s SET independent=1,(chosen,held)=(SELECT nullif(?4,mode),mode FROM threads WHERE id=s.child)
+             WHERE child=?1 AND parent=?2 AND NOT independent
              AND EXISTS(SELECT 1 FROM threads c WHERE c.id=s.child AND c.archived=0 AND c.cwd=s.cwd AND (NOT s.read_only
                  OR s.access=?3 AND c.mode=s.access AND c.model=s.model AND c.effort=s.effort AND c.harness_instance=s.instance))",
-            params![child,parent,REVIEW_ACCESS.id()],
+            params![child,parent,REVIEW_ACCESS.id(),mode],
         ).map(|n| n==1).map_err(failed)
     }
 }

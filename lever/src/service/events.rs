@@ -83,10 +83,7 @@ impl Service {
                 {
                     store_failed(log, &err);
                 }
-                Effects {
-                    broadcasts: self.hold_sides_of(&thread_id),
-                    replies: Vec::new(),
-                }
+                Effects::default()
             }
             HarnessEvent::AccessChanged {
                 thread_id,
@@ -134,7 +131,6 @@ impl Service {
                         self.request_kill_for_thread(&thread_id, "could not save the thread's access");
                     }
                 }
-                effects.broadcasts.extend(self.hold_sides_of(&thread_id));
                 effects
             }
             HarnessEvent::PromptAccessReady {
@@ -1245,7 +1241,6 @@ impl Service {
                         ..ThreadChange::default()
                     },
                 ));
-                effects.broadcasts.extend(self.hold_sides_of(thread_id));
             }
         }
         effects

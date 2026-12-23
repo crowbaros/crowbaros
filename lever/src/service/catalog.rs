@@ -2176,7 +2176,6 @@ impl Service {
                     ..ThreadChange::default()
                 },
             )];
-            outcome.broadcasts.extend(self.hold_sides_of(thread_id));
             return outcome;
         }
         let previous = meta.mode;
@@ -2269,9 +2268,7 @@ impl Service {
         if let Err(err) = self.record().forget_side_choice(thread_id) {
             store_failed(log, &err);
         }
-        let mut outcome = mode_set(thread_id, mode);
-        outcome.broadcasts.extend(self.hold_sides_of(thread_id));
-        outcome
+        mode_set(thread_id, mode)
     }
 
     pub(super) fn handle_set_default_mode(&mut self, mode: &str, log: &mut Log) -> RequestOutcome {

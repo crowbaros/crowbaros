@@ -1138,7 +1138,8 @@ exercise the choices and verify which prompts reach the harness.
   keeps the records. **Make independent** asks for confirmation, gives
   the thread its own row and lets it keep working when the parent stops.
   It keeps the access it has and follows the ordinary project history
-  rules.
+  rules. If the parent is planning then, pick another mode in the thread
+  to let it do more.
   See the [scripted drawer check](../../lab/void/README.md#review-side).
 - A thread link in an answer or a quoted passage from a thread shows the
   thread's current title and status. So does a bare `crowbar-thread://`

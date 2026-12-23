@@ -176,7 +176,7 @@ fn check_side_upgrade(version: u32) {
     assert_eq!(count, 1);
     assert_eq!(page[0].id, "parent");
     assert!(store.agent_history_page("parent", &[], 1, 1).unwrap().0.is_empty());
-    assert!(store.promote_side("aside", "parent").unwrap());
+    assert!(store.promote_side("aside", "parent", "ask-first").unwrap());
     assert!(store.attached_children("parent", None).unwrap().is_empty());
     assert!(store.agent_history_access("parent", "aside").unwrap().is_some());
     assert_eq!(store.agent_history_page("parent", &[], 0, 1).unwrap().1, 2);
@@ -280,6 +280,7 @@ fn a_side_saved_before_side_could_work_stays_read_only_until_the_person_changes_
              ALTER TABLE thread_sides DROP COLUMN held;
              ALTER TABLE threads DROP COLUMN planning_session;
              ALTER TABLE turns DROP COLUMN sent_by;
+             ALTER TABLE turns DROP COLUMN prompted;
              ALTER TABLE steers DROP COLUMN sent_by;
              ALTER TABLE queued DROP COLUMN sent_by;
              UPDATE thread_sides SET access='read-only+never';
@@ -294,7 +295,7 @@ fn a_side_saved_before_side_could_work_stays_read_only_until_the_person_changes_
         assert!(store.side_origin("aside").unwrap().unwrap().read_only);
         assert!(store.review_session("aside", "claude-code").unwrap().is_some());
         assert!(store.agent_history_access("aside", "parent").unwrap().is_none());
-        assert!(store.sides_beside("parent").unwrap().is_empty());
+        assert!(store.sides_to_keep().unwrap().is_empty());
         store.close().unwrap();
     }
     let store = Store::open(&path, 14).unwrap();
@@ -306,7 +307,7 @@ fn a_side_saved_before_side_could_work_stays_read_only_until_the_person_changes_
     assert_eq!(meta.effective_handoff_kind(), Some(HandoffKind::Side));
     assert!(store.review_session("aside", "claude-code").unwrap().is_none());
     assert!(!store.side_origin("aside").unwrap().unwrap().read_only);
-    assert_eq!(store.sides_beside("parent").unwrap(), ["aside"]);
+    assert_eq!(store.sides_to_keep().unwrap()[0].side, "aside");
     assert_eq!(
         store.retired_sessions_for_thread("aside").unwrap(),
         [("claude-code".to_owned(), "restricted".to_owned())]

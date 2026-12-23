@@ -276,10 +276,11 @@ impl Service {
             Ok(review) => review,
             Err(err) => return storage(err),
         };
-        let (source, held_task, instance) = match (read_only, record.side_parent(child)) {
+        let link = record.side_link(child);
+        let (source, held_task, instance) = match (read_only, &link) {
             (Some((source, instance)), _) if !source.independent => (source.thread, source.task, Some(instance)),
-            (None, Ok(Some(source))) => (source, None, None),
-            (None, Err(err)) => return storage(err),
+            (None, Ok(Some(link))) if link.works_beside() => (link.parent.clone(), None, None),
+            (None, Err(err)) => return storage(err.clone()),
             _ => return refused("This thread changed or is already independent."),
         };
         if held_task.as_deref() != task || parent.is_some_and(|id| id != source) {
@@ -309,9 +310,13 @@ impl Service {
                 return refused("The child’s session no longer matches its read-only access.");
             }
         }
+        let mode = match link {
+            Ok(Some(link)) => self.side_mode(&link).unwrap_or(link.mode),
+            _ => String::new(),
+        };
         let promoted = match task {
             Some(expected) => self.record().promote(child, expected),
-            None => self.record().promote_side(child, &source).map(|changed| {
+            None => self.record().promote_side(child, &source, &mode).map(|changed| {
                 if changed {
                     vec![thread_updated(child, ThreadChange::default())]
                 } else {
@@ -416,9 +421,7 @@ impl Service {
             .meta(&source.thread)
             .map_err(storage)?
             .ok_or_else(|| error_outcome(ErrorCode::NoThread, "There is no such parent thread."))?;
-        let Some(instance) = self.instance_config(&source.instance) else {
-            return Err(refused("The parent’s harness is unavailable."));
-        };
+        let instance = self.resolve_send_instance(&source.instance, true, parent.harness_name.as_deref())?;
         if parent.has_pending_move() || self.session_change_pending(&source.thread) {
             return Err(refused(
                 "The parent is changing sessions. Finish the change before asking in Side.",
@@ -472,7 +475,7 @@ impl Service {
             .filter(|folder| folder.cwd == source.cwd && folders.cwd == source.cwd)
             .ok_or_else(|| refused("Side needs a verified parent folder."))?;
         let directory = self.review_directory(Some(&source.thread), &source.cwd, result)?;
-        let mode = self.access_now(&source.thread, &parent);
+        let mode = self.access_now(&source.thread, &parent.mode);
         let access = self
             .recorded()
             .access_config(&source.thread)

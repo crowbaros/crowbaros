@@ -240,38 +240,46 @@ impl Service {
         broadcasts
     }
 
-    pub(super) fn stop_sides_over_parent(&mut self, log: &mut Log) -> Vec<Broadcast> {
+    pub(super) fn keep_sides_within_parents(&mut self, log: &mut Log) -> Vec<Broadcast> {
         let mut broadcasts = Vec::new();
-        for (side, parent, modes) in self.sides_at_work() {
-            if !self.over_parent(&side, &parent, &modes) {
-                continue;
+        for link in self.recorded().sides_to_keep().unwrap_or_default() {
+            if self.over_parent(&link, &self.modes_in_use(&link.side)) {
+                broadcasts.extend(self.stop_side_over_parent(&link.side, log));
             }
-            let key = super::HarnessKey::Thread(side.clone());
-            let turn_works = self.recorded().working_turn_number(&side).is_some();
-            let undelivered = self.withdraw_messages(&side, None, log);
-            if !undelivered.is_empty() {
-                let why = super::sides::NOT_DELIVERED;
-                broadcasts.extend(self.record_note(&side, why, why, !turn_works, log));
-                broadcasts.extend(undelivered);
+            if !link.archived {
+                let _ = self.keep_side_mode(&link);
             }
-            let works = self.has_work_to_stop(&side);
-            if works && !self.recorded().stop_stands(&side) {
-                let why = "Stopped because Side can’t have more access than its parent or work in another folder. Send a message to go on with the parent’s access.";
-                broadcasts.extend(self.record_note(&side, why, why, !turn_works, log));
-                broadcasts.extend(self.handle_stop(&side, None, log).broadcasts);
+        }
+        broadcasts.extend(self.take_deferred_broadcasts());
+        broadcasts
+    }
+
+    fn stop_side_over_parent(&mut self, side: &str, log: &mut Log) -> Vec<Broadcast> {
+        let mut broadcasts = Vec::new();
+        let key = super::HarnessKey::Thread(side.to_owned());
+        let turn_works = self.recorded().working_turn_number(side).is_some();
+        let undelivered = self.withdraw_messages(side, None, log);
+        if !undelivered.is_empty() {
+            let why = super::sides::NOT_DELIVERED;
+            broadcasts.extend(self.record_note(side, why, why, !turn_works, log));
+            broadcasts.extend(undelivered);
+        }
+        let works = self.has_work_to_stop(side);
+        if works && !self.recorded().stop_stands(side) {
+            let why = "Stopped because Side can’t have more access than its parent or work in another folder. Send a message to go on with the parent’s access.";
+            broadcasts.extend(self.record_note(side, why, why, !turn_works, log));
+            broadcasts.extend(self.handle_stop(side, None, log).broadcasts);
+        }
+        if !turn_works {
+            let why = "to keep Side within its parent’s access";
+            if works {
+                let ended = self.kill_harness_slot(&key, why, log);
+                self.reply_later_all(ended.replies);
+                broadcasts.extend(ended.broadcasts);
+            } else {
+                self.stop_harness_slot(&key, why, log);
+                broadcasts.extend(self.recover_recorded_thread(side, log));
             }
-            if !turn_works {
-                let why = "to keep Side within its parent’s access";
-                if works {
-                    let ended = self.kill_harness_slot(&key, why, log);
-                    self.reply_later_all(ended.replies);
-                    broadcasts.extend(ended.broadcasts);
-                } else {
-                    self.stop_harness_slot(&key, why, log);
-                    broadcasts.extend(self.recover_recorded_thread(&side, log));
-                }
-            }
-            self.hold_now(&side);
         }
         broadcasts
     }

@@ -177,7 +177,6 @@ impl Service {
         effects.broadcasts.extend(self.expire_secret_requests(log));
         let expired_shares = self.expire_waiting_shares();
         let expired_terminal = self.expire_terminal_reads();
-        effects.broadcasts.extend(self.stop_sides_over_parent(log));
         for (child, turn) in self.expired_desktop_tasks() {
             effects
                 .broadcasts
@@ -502,6 +501,7 @@ impl Service {
         }
         effects.extend(self.kill_harnesses_overdue_to_change_mode(log));
         effects.broadcasts.extend(self.reap_stale_and_idle_harnesses(log));
+        effects.broadcasts.extend(self.keep_sides_within_parents(log));
         effects.broadcasts.extend(self.finish_tasks(log));
         let had_delegate_drains = !delegate_drains.is_empty();
         for (thread_id, queued_id, person_retry, folders, result) in delegate_drains {

@@ -148,8 +148,8 @@ impl Store {
                  access_config=CASE WHEN harness_instance<>session_instance THEN access_config END WHERE id=?2",
                 params![mode, thread],
             )
-            .map(|_| ())
-            .map_err(|e| format!("could not set thread mode: {e}"))
+            .map_err(|e| format!("could not set thread mode: {e}"))?;
+        self.forget_side_choice(thread)
     }
 
     /// Begins a turn with the person's message, in a new thread when

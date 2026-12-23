@@ -63,7 +63,7 @@ impl MainCaller {
 
     pub(in super::super) fn asks_before_parent(&self, service: &Service, side: &str) -> bool {
         !self.queued()
-            && !matches!(service.recorded().meta(side), Ok(Some(meta)) if acts_freely(&service.access_now(side, &meta)))
+            && !matches!(service.recorded().meta(side), Ok(Some(meta)) if acts_freely(&service.access_now(side, &meta.mode)))
     }
 
     pub(in super::super) fn reaches_parent(&self, service: &Service, side: &str, parent: &str) -> bool {

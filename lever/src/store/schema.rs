@@ -792,6 +792,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
     for table in ["turns", "steers", "queued"] {
         ensure_column(&migration, table, "sent_by", "INTEGER")?;
     }
+    ensure_column(&migration, "turns", "prompted", "INTEGER NOT NULL DEFAULT 0")?;
     ensure_column(&migration, "projects", "icon", "TEXT NOT NULL DEFAULT 'folder'")?;
     if prev_schema_version.is_some_and(|v| v < 40) && table_has_column(&migration, "thread_forks", "copy_id")? {
         migration
