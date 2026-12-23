@@ -3,6 +3,7 @@
 //! one of those parts.
 
 mod search;
+use super::closing::OpenWindows;
 use super::decode::{self, McpCall, SendRequest, ThreadEnd};
 use super::shares::ShareAnswer;
 use super::titles::refused_for_thread;
@@ -319,6 +320,7 @@ impl Service {
                 | ClientRequest::UpdateProject(_)
                 | ClientRequest::RemoveProject { .. }
                 | ClientRequest::FinishThread { .. }
+                | ClientRequest::AnswerClosing { .. }
                 | ClientRequest::PreviewProjectArchive { .. }
                 | ClientRequest::ArchiveProject { .. }
                 | ClientRequest::RestoreProject { .. }
@@ -403,6 +405,14 @@ impl Service {
         {
             return error_outcome(code, &message);
         }
+        if !from_thread
+            && let ClientRequest::Send {
+                thread: Some(thread), ..
+            }
+            | ClientRequest::Recheck { thread, .. } = &request
+        {
+            self.keep_thread(thread);
+        }
         match request {
             ClientRequest::Answer {
                 thread,
@@ -454,9 +464,13 @@ impl Service {
                 ThreadEnd::Archive {
                     archived: value.get("archived"),
                 },
+                OpenWindows::AskFirst,
                 log,
             ),
-            ClientRequest::Delete { thread } => self.handle_lifecycle(peer_id, &thread, ThreadEnd::Delete, log),
+            ClientRequest::Delete { thread } => {
+                self.handle_lifecycle(peer_id, &thread, ThreadEnd::Delete, OpenWindows::AskFirst, log)
+            }
+            ClientRequest::AnswerClosing { thread, end } => self.answer_closing(peer_id, &thread, end, log),
             ClientRequest::Rename { thread, title } => self.handle_rename(&thread, &title, log),
             ClientRequest::RegenerateTitle { thread } => self.handle_regenerate_title(&thread, log),
             ClientRequest::MarkUnread { thread } => self.handle_set_unread(&thread, true),
@@ -532,7 +546,7 @@ impl Service {
                 project,
                 revision,
                 request,
-            } => self.archive_project(&project, &revision, request, log),
+            } => self.archive_project(peer_id, &project, &revision, request, OpenWindows::AskFirst, log),
             ClientRequest::RestoreProject {
                 project,
                 archive,

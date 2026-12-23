@@ -1,8 +1,10 @@
 //! Thread archive and delete lifecycle handlers.
 
 mod archive;
+mod waiting;
 
 use super::action_worker::viewed_reply;
+use super::closing::{End, OpenWindows};
 use super::decode::ThreadEnd;
 use super::turns::{DeleteTarget, PendingDelete};
 use super::wire::{
@@ -91,6 +93,7 @@ impl Service {
         peer_id: u64,
         thread: &str,
         end: ThreadEnd<'_>,
+        windows: OpenWindows,
         log: &mut Log,
     ) -> RequestOutcome {
         let meta = match self.recorded().meta(thread) {
@@ -124,6 +127,14 @@ impl Service {
                 Err(err) => return error_outcome(ErrorCode::StorageError, &err),
             }
         };
+        if archive == Some(false) {
+            self.keep_thread(thread);
+        } else if archive == Some(true)
+            && let Some(waits) =
+                self.wait_for_windows(peer_id, End::Archive(thread.into()), vec![thread.into()], windows, log)
+        {
+            return waits;
+        }
         if let Some(archived) = archive {
             if let Err(e) = self.record().archive(thread, archived, &children) {
                 return error_outcome(ErrorCode::StorageError, &e);
@@ -210,6 +221,11 @@ impl Service {
                 ErrorCode::Working,
                 "Stop this thread and wait for it to finish before deleting it.",
             );
+        }
+        if let Some(waits) =
+            self.wait_for_windows(peer_id, End::Delete(thread.into()), vec![thread.into()], windows, log)
+        {
+            return waits;
         }
         let mut sessions: VecDeque<DeleteTarget> = VecDeque::new();
         match self.recorded().retired_sessions_with_keys(thread) {

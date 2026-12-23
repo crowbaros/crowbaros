@@ -339,6 +339,13 @@ pub enum ClientRequest {
     Delete {
         thread: String,
     },
+    /// The person's answer while an archive or a delete waits for the
+    /// thread's windows ([`Reply::Closing`]): to end them now with what is
+    /// unsaved in them, or to keep the thread.
+    AnswerClosing {
+        thread: String,
+        end: bool,
+    },
     /// The person names the thread. The title stays theirs until they ask
     /// for another.
     Rename {
@@ -739,6 +746,26 @@ pub enum Reply {
         thread: String,
         #[serde(default = "default_true")]
         archived: bool,
+    },
+    /// The `archive`, `delete` or `archive-project` waits for windows to
+    /// close, and has changed nothing yet. The reply that request has without
+    /// them, or [`Reply::Kept`], follows once they have gone or the person
+    /// has chosen.
+    Closing {
+        thread: String,
+        #[serde(flatten)]
+        closing: super::WindowsClosing,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request: Option<String>,
+    },
+    /// The thread, or the project, that waited for its windows to close is
+    /// kept as it was.
+    Kept {
+        thread: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        project: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request: Option<String>,
     },
     ThreadFinished {
         thread: String,

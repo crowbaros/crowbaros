@@ -1,6 +1,7 @@
 //! Lever's persistent Wayland connection to Fulcrum and the reconnect
 //! generation tracked beside it.
 
+use super::closing::{Closing, Closings, Open};
 use super::idle_windows::{IdleWindows, Windows};
 use crate::fulcrum::{self, DesktopContext, DesktopWindow};
 use crate::wayland::{FulcrumWaylandManager, Output, TreeBridgeEvent};
@@ -16,6 +17,7 @@ pub(super) struct FulcrumLink {
     manager: Option<FulcrumWaylandManager>,
     generation: u64,
     idle_windows: IdleWindows,
+    closings: Closings,
 }
 
 impl FulcrumLink {
@@ -31,6 +33,7 @@ impl FulcrumLink {
             manager,
             generation,
             idle_windows: IdleWindows::default(),
+            closings: Closings::default(),
         }
     }
 
@@ -273,6 +276,41 @@ impl FulcrumLink {
         self.idle_windows.closed(thread)
     }
 
+    pub(super) fn closings(&self) -> &Closings {
+        &self.closings
+    }
+
+    pub(super) fn closings_mut(&mut self) -> &mut Closings {
+        &mut self.closings
+    }
+
+    pub(super) fn windows_to_wait_for(&self, threads: &[String]) -> Option<Open> {
+        let mut open = open_windows(self.manager.as_ref(), threads)?;
+        open.windows
+            .retain(|window| !window.in_agent_workspace() || self.closings.waits_for(window, open.connection));
+        Some(open)
+    }
+
+    pub(super) fn ask_to_close(&mut self, windows: &[DesktopWindow]) -> bool {
+        let Some(mgr) = self.manager.as_mut() else {
+            return false;
+        };
+        let mut of_threads: BTreeMap<&str, Vec<DesktopWindow>> = BTreeMap::new();
+        for window in windows {
+            let thread = window.thread.as_deref().unwrap_or_default();
+            of_threads.entry(thread).or_default().push(window.clone());
+        }
+        of_threads
+            .iter()
+            .all(|(thread, windows)| mgr.close_windows(thread, windows))
+    }
+
+    pub(super) fn note_closings(&mut self) -> (Vec<String>, Vec<Closing>) {
+        let manager = self.manager.as_ref();
+        self.closings
+            .note(|threads| open_windows(manager, threads), Instant::now())
+    }
+
     #[cfg(any(test, feature = "test-support"))]
     pub(super) fn set_idle_windows_timeout(&mut self, timeout: Duration) {
         self.idle_windows.set_timeout(timeout);
@@ -296,4 +334,12 @@ impl FulcrumLink {
             mgr.shutdown();
         }
     }
+}
+
+fn open_windows(manager: Option<&FulcrumWaylandManager>, threads: &[String]) -> Option<Open> {
+    let manager = manager?;
+    Some(Open {
+        connection: manager.reconnect_generation(),
+        windows: manager.windows_of(threads)?,
+    })
 }

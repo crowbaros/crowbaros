@@ -5,22 +5,22 @@ use std::time::Instant;
 
 const IDLE: Duration = Duration::from_millis(60);
 
-struct Desk {
-    svc: Service,
-    handle: FakeHarnessHandle,
-    log: Log,
-    fulcrum: FakeShareFulcrum,
-    thread: String,
+pub(super) struct Desk {
+    pub(super) svc: Service,
+    pub(super) handle: FakeHarnessHandle,
+    pub(super) log: Log,
+    pub(super) fulcrum: FakeShareFulcrum,
+    pub(super) thread: String,
     /// A thread that works all along, to read the desktop between the turns
     /// of the other.
-    busy: String,
-    turn: u64,
-    db: rusqlite::Connection,
-    dir: TempDir,
+    pub(super) busy: String,
+    pub(super) turn: u64,
+    pub(super) db: rusqlite::Connection,
+    pub(super) dir: TempDir,
 }
 
 impl Desk {
-    fn start(manager: u32) -> Self {
+    pub(super) fn start(manager: u32) -> Self {
         let dir = TempDir::new();
         let project = dir.0.join("project");
         std::fs::create_dir(&project).unwrap();
@@ -61,7 +61,7 @@ impl Desk {
         desk
     }
 
-    fn show(&mut self, windows: &[(&str, u32, Option<&str>)]) {
+    pub(super) fn show(&mut self, windows: &[(&str, u32, Option<&str>)]) {
         let windows: Vec<Value> = windows
             .iter()
             .map(|(id, workspace, display)| {
@@ -81,7 +81,7 @@ impl Desk {
         self.tool(&self.thread.clone(), "desktop_context", json!({}))
     }
 
-    fn tool(&mut self, thread: &str, tool: &str, arguments: Value) -> Value {
+    pub(super) fn tool(&mut self, thread: &str, tool: &str, arguments: Value) -> Value {
         let (auth, session) = mcp_credentials(&self.handle, thread);
         let main = if thread == self.thread { "idle" } else { "busy" };
         let call = json!({ "op": "mcp-call", "auth": auth, "session": session, "meta_session": main,
@@ -92,7 +92,7 @@ impl Desk {
         serde_json::from_str(reply["text"].as_str().unwrap()).unwrap_or(Value::Null)
     }
 
-    fn send(&mut self) {
+    pub(super) fn send(&mut self) {
         let send = json!({ "op": "send", "thread": self.thread, "text": "go on" });
         let sent = self.svc.handle_request(1, false, false, &send, &mut self.log);
         assert_eq!(sent.reply.unwrap()["reply"], "sent");
@@ -100,7 +100,7 @@ impl Desk {
         self.svc.on_wake(&mut self.log);
     }
 
-    fn finish(&mut self) {
+    pub(super) fn finish(&mut self) {
         finish_turn(&mut self.svc, &self.handle, &mut self.log, &self.thread, self.turn);
     }
 
@@ -127,7 +127,7 @@ impl Desk {
     }
 }
 
-const NOW: u32 = fulcrum_wire::protocol::crowbar_agent_v1::crowbar_agent_manager_v1::VERSION;
+pub(super) const NOW: u32 = fulcrum_wire::protocol::crowbar_agent_v1::crowbar_agent_manager_v1::VERSION;
 
 #[test]
 fn a_threads_unseen_windows_are_asked_once_after_it_stops_working() {

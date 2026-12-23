@@ -770,17 +770,48 @@ impl FulcrumWaylandManager {
         Some(conn.context.windows.values().map(|window| window.id.clone()).collect())
     }
 
+    pub(crate) fn windows_of(&self, threads: &[String]) -> Option<Vec<DesktopWindow>> {
+        let conn = self.conn.as_ref().filter(|conn| conn.context.received_done)?;
+        let mut windows: Vec<DesktopWindow> = conn
+            .context
+            .windows
+            .values()
+            .filter(|window| window.thread.as_ref().is_some_and(|thread| threads.contains(thread)))
+            .cloned()
+            .collect();
+        windows.sort_by(|a, b| (a.id.len(), &a.id).cmp(&(b.id.len(), &b.id)));
+        Some(windows)
+    }
+
     /// Asks Fulcrum to ask these of a thread's unseen windows to close.
     pub(crate) fn close_unseen_windows(&mut self, thread_id: &str, windows: &[DesktopWindow]) -> bool {
+        self.name_windows(4, windows, |windows| {
+            crowbar_agent_manager_v1::Request::CloseUnseenWindows {
+                thread_id: thread_id.to_string(),
+                windows,
+            }
+        })
+    }
+
+    pub(crate) fn close_windows(&mut self, thread_id: &str, windows: &[DesktopWindow]) -> bool {
+        self.name_windows(5, windows, |windows| crowbar_agent_manager_v1::Request::CloseWindows {
+            thread_id: thread_id.to_string(),
+            windows,
+        })
+    }
+
+    fn name_windows(
+        &mut self,
+        since: u32,
+        windows: &[DesktopWindow],
+        request: impl Fn(String) -> crowbar_agent_manager_v1::Request,
+    ) -> bool {
         self.drop_if_peer_closed();
-        let Some(conn) = self.conn.as_mut().filter(|conn| conn.manager_version >= 4) else {
+        let Some(conn) = self.conn.as_mut().filter(|conn| conn.manager_version >= since) else {
             return false;
         };
         for named in windows.chunks(WINDOWS_NAMED_AT_ONCE) {
-            let request = crowbar_agent_manager_v1::Request::CloseUnseenWindows {
-                thread_id: thread_id.to_string(),
-                windows: named.iter().map(|w| w.id.as_str()).collect::<Vec<_>>().join("\n"),
-            };
+            let request = request(named.iter().map(|w| w.id.as_str()).collect::<Vec<_>>().join("\n"));
             if conn.raw.send_now(conn.manager_id, request).is_err() {
                 self.drop_connection();
                 return false;

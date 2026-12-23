@@ -910,6 +910,7 @@ fn lever_speaks_every_message_documented_in_readme() {
                 "add-provider",
                 "agent-home",
                 "answer",
+                "answer-closing",
                 "archive",
                 "cancel-project-copy",
                 "cancel-project-script",
@@ -972,6 +973,7 @@ fn lever_speaks_every_message_documented_in_readme() {
                 "activity",
                 "agent-home",
                 "changes",
+                "closing",
                 "commands",
                 "default-mode",
                 "archived",
@@ -1422,14 +1424,27 @@ fn lever_speaks_every_message_documented_in_readme() {
     while !seen_replies.contains_key("project-made") {
         record(read_frame(&mut peer).unwrap(), &mut seen_replies, &mut seen_events);
     }
-    for (op, reply) in [("archive", "archived"), ("delete", "deleted")] {
-        write_frame(&mut peer, &json!({"op":op,"thread":thread_id})).unwrap();
+    let owner = ("0x1".to_owned(), thread_id.clone());
+    fulcrum.state.lock().unwrap().window_owners.extend([owner]);
+    fulcrum.open_window("0x1", "org.example.Editor", "notes.txt", 1);
+    fulcrum.wait_manager_told();
+    write_frame(&mut peer, &json!({"op":"archive","thread":thread_id})).unwrap();
+    while !seen_replies.contains_key("closing") {
+        record(read_frame(&mut peer).unwrap(), &mut seen_replies, &mut seen_events);
+    }
+    let mut end = blocks.iter().find(|b| b["op"] == "answer-closing").unwrap().clone();
+    end["thread"] = json!(thread_id);
+    let delete = json!({"op":"delete","thread":thread_id});
+    for (request, reply) in [(end, "archived"), (delete, "deleted")] {
+        write_frame(&mut peer, &request).unwrap();
         loop {
             let v = record(read_frame(&mut peer).unwrap(), &mut seen_replies, &mut seen_events);
             if v["event"] == "thread-changes" && seen_replies.contains_key(reply) && seen_events.contains_key(reply) {
                 break;
             }
         }
+        fulcrum.close_window("0x1");
+        fulcrum.wait_manager_told();
     }
 
     let mut parent = handshake(&lever.person);

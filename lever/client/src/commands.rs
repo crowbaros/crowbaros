@@ -10,7 +10,7 @@ use crowbar_protocol::lever::{
     ClientRequest, ErrorCode, Event, GenerateImageRequest, HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind,
     InstanceModelsConfig, InstancesSnapshot, LaunchThread, NewThreadStart, ProviderKeyStatus, REPEAT_WARNING,
     RecoverTasks, RecoveryAction, RecoveryState, Reply, ReviewMembers, ReviewRequest, TaskHistory, TaskSummary,
-    ThreadState,
+    ThreadState, WindowsClosing,
 };
 use std::collections::BTreeMap;
 use std::io::{Read, Result};
@@ -1477,6 +1477,30 @@ pub(crate) fn list(lever: &mut Connection) -> Result<Ended> {
     Ok(Ended::Done)
 }
 
+fn waits_for_windows(op: &str, closing: &WindowsClosing) -> [String; 2] {
+    let more = closing.count.saturating_sub(closing.windows.len());
+    let mut windows: Vec<String> = closing
+        .windows
+        .iter()
+        .map(|window| plain(window).into_owned())
+        .collect();
+    if more > 0 {
+        windows.push(format!("{more} more"));
+    }
+    let done = if op == "archive" { "archived" } else { "deleted" };
+    [
+        format!(
+            "Not {done} yet. These windows must close first: {}.",
+            windows.join(", ")
+        ),
+        if closing.asked {
+            "They were asked to close and may be asking about unsaved work. The drawer can end them anyway or keep the thread.".into()
+        } else {
+            "Lever couldn't ask them to close. Close them, or end them or keep the thread in the drawer.".into()
+        },
+    ]
+}
+
 /// Archive preserves the record; delete asks the harness to remove its session too.
 pub(crate) fn lifecycle(lever: &mut Connection, op: &str, thread: &str) -> Result<Ended> {
     let req = if op == "archive" {
@@ -1495,6 +1519,12 @@ pub(crate) fn lifecycle(lever: &mut Connection, op: &str, thread: &str) -> Resul
     }
     match (op, reply) {
         ("archive", Reply::Archived { .. }) => {}
+        (_, Reply::Closing { closing, .. }) => {
+            for line in waits_for_windows(op, &closing) {
+                eprintln!("{line}");
+            }
+            return Ok(Ended::Failed);
+        }
         ("delete", Reply::Deleted { warning, .. }) => {
             if let Some(warning) = warning {
                 eprintln!("{}", plain(&warning));
@@ -1782,6 +1812,27 @@ mod tests {
         assert_eq!(ago(7199), "1 hour ago");
         assert_eq!(ago(7200), "2 hours ago");
         assert_eq!(ago(3 * 86400 + 5), "3 days ago");
+    }
+
+    #[test]
+    fn a_thread_that_waits_for_windows_is_said_to_be_kept_until_they_close() {
+        let mut closing = WindowsClosing {
+            end: crowbar_protocol::lever::ThreadEnding::Archive,
+            project: None,
+            windows: vec!["Editor — \u{1b}[2Jnotes.txt".into(), "Terminal — make".into()],
+            count: 4,
+            asked: true,
+        };
+        let [waits, asked] = waits_for_windows("archive", &closing);
+        assert_eq!(
+            waits,
+            "Not archived yet. These windows must close first: Editor — ␛[2Jnotes.txt, Terminal — make, 2 more."
+        );
+        assert!(asked.contains("unsaved work"));
+        closing.asked = false;
+        let [waits, unasked] = waits_for_windows("delete", &closing);
+        assert!(waits.starts_with("Not deleted yet."));
+        assert!(unasked.contains("couldn't ask"));
     }
 
     #[test]

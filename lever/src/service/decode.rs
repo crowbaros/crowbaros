@@ -270,6 +270,7 @@ pub(super) fn writes_settings(request: &ClientRequest) -> bool {
         | ClientRequest::Archive { .. }
         | ClientRequest::FinishThread { .. }
         | ClientRequest::Delete { .. }
+        | ClientRequest::AnswerClosing { .. }
         | ClientRequest::Rename { .. }
         | ClientRequest::RegenerateTitle { .. }
         | ClientRequest::MarkUnread { .. }
@@ -901,6 +902,13 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
         "delete" => ClientRequest::Delete {
             thread: listed_thread(value)?,
         },
+        "answer-closing" => {
+            let thread = listed_thread(value)?;
+            let Some(end) = value["end"].as_bool() else {
+                return refused("Say whether to end the windows that are still open.");
+            };
+            ClientRequest::AnswerClosing { thread, end }
+        }
         "rename" => {
             let thread = listed_thread(value)?;
             let Some(title) = value.get("title").and_then(Value::as_str) else {
@@ -1940,6 +1948,10 @@ mod tests {
                 thread: thread(),
                 turns: 1,
                 finished: true,
+            },
+            ClientRequest::AnswerClosing {
+                thread: thread(),
+                end: true,
             },
             ClientRequest::PreviewProjectArchive {
                 project: "p-book".into(),
