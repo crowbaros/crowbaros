@@ -4,6 +4,7 @@ use super::{ActionError, DefaultAppsSetArgs, FolderApps, apps};
 use crowbar_fs::{FileTarget, ReadError};
 use std::fs::TryLockError;
 use std::io;
+use std::path::Path;
 
 fn read(file: &str, result: Result<String, ReadError>) -> Result<String, ActionError> {
     match result {
@@ -58,7 +59,12 @@ pub(super) fn save(paths: &FolderApps, args: &DefaultAppsSetArgs) -> Result<Stri
         TryLockError::WouldBlock => ActionError::conflict("Another save is in progress. Try again."),
         TryLockError::Error(error) => write_error(error),
     })?;
-    let target = FileTarget::inspect(&path).map_err(write_error)?;
+    let saved = replace(paths, args, &path);
+    lock.unlock().map_err(write_error).and(saved)
+}
+
+fn replace(paths: &FolderApps, args: &DefaultAppsSetArgs, path: &Path) -> Result<String, ActionError> {
+    let target = FileTarget::inspect(path).map_err(write_error)?;
     let original = personal(paths)?;
     let next = apps::set_defaults(&original, args.category.mimes(), &args.id);
     if next.len() as u64 > apps::MAX_DESKTOP_ENTRY_BYTES {

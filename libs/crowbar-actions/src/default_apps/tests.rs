@@ -383,6 +383,31 @@ fn a_bad_or_oversized_list_is_never_replaced_and_a_success_keeps_permissions() {
 }
 
 #[test]
+fn a_finished_save_never_holds_up_the_next_while_programs_start() {
+    let desktop = Desktop::new();
+    desktop.install("one.desktop", "Categories=TextEditor;");
+    desktop.install("two.desktop", "Categories=TextEditor;");
+    let finished = std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                while !finished.load(std::sync::atomic::Ordering::Relaxed) {
+                    std::process::Command::new("/bin/true").status().unwrap();
+                }
+            });
+        }
+        let saves: Vec<_> = (0..200)
+            .map(|save| ["one.desktop", "two.desktop"][save % 2])
+            .map(|app| desktop.choose(AppCategory::TextEditor, app))
+            .collect();
+        finished.store(true, std::sync::atomic::Ordering::Relaxed);
+        for saved in saves {
+            saved.unwrap();
+        }
+    });
+}
+
+#[test]
 fn an_overlapping_save_reports_a_conflict_and_a_retry_keeps_the_other_edit() {
     let desktop = Desktop::new();
     desktop.install("editor.desktop", "Categories=TextEditor;");
@@ -395,7 +420,7 @@ fn an_overlapping_save_reports_a_conflict_and_a_retry_keeps_the_other_edit() {
     assert_eq!(save().unwrap_err().kind, ErrorKind::Conflict);
     assert_eq!(desktop.read(), original);
     desktop.personal("[Default Applications]\ninode/directory=two.desktop\n# keep this edit\n");
-    drop(lock);
+    lock.unlock().unwrap();
     let saved = save().unwrap();
     assert_eq!(
         saved.row(AppCategory::FileManager).current.as_deref(),
