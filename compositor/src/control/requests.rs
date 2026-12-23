@@ -113,11 +113,7 @@ impl State {
             }),
             "close_window" => only(&["id"], &request).and_then(|()| {
                 let surface = self.control_window_argument(&request)?;
-                let watch = self.is_minimized(surface);
-                self.close_toplevel(surface);
-                if watch {
-                    self.watch_minimized_close(surface);
-                }
+                self.press_close(surface);
                 Ok(ok_reply())
             }),
             "window_icon" => only(&["id", "rgba"], &request).and_then(|()| {

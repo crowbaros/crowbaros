@@ -1,7 +1,8 @@
-use super::{Broadcast, ErrorCode, Log, RequestOutcome, Service, WireEvent, WireReply, error_outcome};
+use super::{Broadcast, End, ErrorCode, Log, RequestOutcome, Service, WireEvent, WireReply, error_outcome};
 use crate::project::ProjectError;
+use crate::service::closing::window_names;
 use crate::service::projects::saved;
-use crate::service::wire::error_outcome_for_request;
+use crate::service::wire::{error_outcome_for_request, include_name};
 use crate::store::ArchiveScope;
 use crowbar_protocol::lever::ProjectArchivePreview;
 use sha2::{Digest, Sha256};
@@ -10,20 +11,6 @@ struct Review {
     scope: ArchiveScope,
     scripts: Vec<String>,
     preview: ProjectArchivePreview,
-}
-
-fn include_name(names: &mut Vec<String>, text: &str) {
-    if names.len() >= 3 {
-        return;
-    }
-    let mut chars = text.lines().next().unwrap_or_default().trim().chars();
-    let mut name: String = chars.by_ref().take(60).collect();
-    if chars.next().is_some() {
-        name.push('…');
-    }
-    if !name.is_empty() && !names.contains(&name) {
-        names.push(name);
-    }
 }
 
 fn failed(error: ProjectError, request: Option<&str>) -> RequestOutcome {
@@ -36,6 +23,11 @@ fn failed(error: ProjectError, request: Option<&str>) -> RequestOutcome {
         Some(key) => error_outcome_for_request(code, error.message(), key),
         None => error_outcome(code, error.message()),
     }
+}
+
+fn members(scope: &ArchiveScope) -> Vec<String> {
+    let members = scope.threads.iter().filter(|thread| thread.member);
+    members.map(|thread| thread.id.clone()).collect()
 }
 
 fn archived_thread(thread: String, archived: bool) -> Broadcast {
@@ -78,6 +70,10 @@ impl Service {
             actions: scripts.len(),
             ..Default::default()
         };
+        if let Some(open) = self.fulcrum.windows_of(&members(&scope)) {
+            preview.windows = open.waited.len();
+            preview.window_names = window_names(&open.waited);
+        }
         let mut live = Vec::new();
         for thread in &scope.threads {
             let requests = record.pending_requests(&thread.id);
@@ -133,6 +129,7 @@ impl Service {
 
     pub(in crate::service) fn archive_project(
         &mut self,
+        peer: u64,
         project: &str,
         revision: &str,
         request: Option<String>,
@@ -148,6 +145,14 @@ impl Service {
             }
             Err(error) => return failed(error, request.as_deref()),
         };
+        let end = End::Project {
+            project: project.into(),
+            revision: revision.into(),
+            request: request.clone(),
+        };
+        if let Some(waits) = self.wait_for_windows(peer, end, members(&review.scope), log) {
+            return waits;
+        }
         let stop = match self.record().archive_project(&review.scope) {
             Ok(stop) => stop,
             Err(error) => return failed(error, request.as_deref()),

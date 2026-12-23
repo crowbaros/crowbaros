@@ -137,6 +137,14 @@ impl State {
                 }
                 Ok(())
             }
+            crowbar_agent_manager_v1::Request::CloseWindows { thread_id, windows } => {
+                if let Err(reason) = validate_thread_id(&thread_id) {
+                    log::warning!("ignored close_windows for invalid thread_id {thread_id:?}: {reason}");
+                } else {
+                    self.close_windows_of_thread(&thread_id, &windows);
+                }
+                Ok(())
+            }
             crowbar_agent_manager_v1::Request::CheckThreadAllowances {
                 serial,
                 caller,

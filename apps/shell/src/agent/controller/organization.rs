@@ -118,6 +118,16 @@ impl Organization {
             }
             return;
         }
+        if let AgentEvent::Lifecycle {
+            thread,
+            deleted: false,
+            announced: false,
+            ..
+        } = event
+        {
+            self.remember(Undo::ArchiveThread(thread.clone()));
+            return;
+        }
         let Some(pending) = &mut self.pending else { return };
         let accepted = match (pending, event) {
             (
@@ -132,15 +142,6 @@ impl Organization {
                     finished: value,
                 },
             ) => thread == id && turns == n && finished == value,
-            (
-                Undo::ArchiveThread(id),
-                AgentEvent::Lifecycle {
-                    thread,
-                    deleted: false,
-                    announced: false,
-                    ..
-                },
-            ) => id == thread,
             (Undo::RemoveProject(project), AgentEvent::Projects(hidden, ..)) => hidden.contains(project),
             (
                 Undo::Rename { thread, title, .. },

@@ -4,6 +4,7 @@
 mod bridge_reviews;
 mod catalog;
 mod changes;
+mod closing_windows;
 mod composer_delegate;
 mod copies;
 mod drafts;
@@ -2201,6 +2202,7 @@ struct ShareFulcrumState {
     revoked_threads: Vec<String>,
     ended_turns: Vec<String>,
     asked_to_close: Vec<(String, String)>,
+    asked_before_the_end: Vec<(String, String)>,
     read_calls: Vec<(String, String)>,
     input_requests: Vec<serde_json::Value>,
     /// When set, only this Fulcrum thread key holds Agent clipboard and selection state.
@@ -2211,6 +2213,7 @@ struct ShareFulcrumState {
     drop_on_next_refresh: bool,
     /// When true, drops the manager connection on the next refresh WITHOUT removing the socket file so Lever can reconnect.
     drop_keep_socket_on_next_refresh: bool,
+    hold_refreshes: bool,
     /// When true, granted `crowbar_agent_ops_v1.wait` requests remain unanswered until cancelled.
     stall_granted_wait: bool,
     /// `(manager_conn_seq, obj_id, thread_id)` for every `CreateThreadSocket`.
@@ -3391,12 +3394,14 @@ impl FakeShareFulcrum {
             revoked_threads: Vec::new(),
             ended_turns: Vec::new(),
             asked_to_close: Vec::new(),
+            asked_before_the_end: Vec::new(),
             read_calls: Vec::new(),
             input_requests: Vec::new(),
             agent_clipboard_thread: None,
             lock_on_clipboard_read: false,
             drop_on_next_refresh: false,
             drop_keep_socket_on_next_refresh: false,
+            hold_refreshes: false,
             stall_granted_wait: false,
             created_thread_sockets: Vec::new(),
             destroyed_thread_sockets: Vec::new(),
@@ -3633,6 +3638,10 @@ impl FakeShareFulcrum {
                                         } => {
                                             st_wl.lock().unwrap().asked_to_close.push((thread_id, windows));
                                         }
+                                        crowbar_agent_manager_v1::Request::CloseWindows { thread_id, windows } => {
+                                            let mut g = st_wl.lock().unwrap();
+                                            g.asked_before_the_end.push((thread_id, windows));
+                                        }
                                         crowbar_agent_manager_v1::Request::RevokeThreadShares { thread_id } => {
                                             let mut g = st_wl.lock().unwrap();
                                             g.grants.remove(&thread_id);
@@ -3686,6 +3695,9 @@ impl FakeShareFulcrum {
                                 if let Ok(crowbar_agent_context_v1::Request::Refresh) =
                                     crowbar_agent_context_v1::Request::decode(msg.header.opcode, &mut reader)
                                 {
+                                    while st_wl.lock().unwrap().hold_refreshes && !stop_wl.load(Ordering::Relaxed) {
+                                        std::thread::sleep(Duration::from_millis(2));
+                                    }
                                     let (should_drop, keep_sock) = {
                                         let mut g = st_wl.lock().unwrap();
                                         let drop_rm = g.drop_on_next_refresh;

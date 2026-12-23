@@ -80,6 +80,7 @@ impl AgentController {
                 | ThreadAction::RemoveProject(_)
                 | ThreadAction::UpdateProject(_)
                 | ThreadAction::DismissUndo
+                | ThreadAction::AnswerClosing { .. }
                 | ThreadAction::RegenerateTitle(_)
                 | ThreadAction::MarkUnread(_)
                 | ThreadAction::Copy { .. }
@@ -892,13 +893,7 @@ impl AgentController {
             }
             ThreadAction::CancelDelete => {
                 self.in_hand.cancel_delete();
-                effects.push(AgentEffect::Focus(
-                    if self.state.list_view() || self.state.thread().is_none() {
-                        FocusTarget::Surface
-                    } else {
-                        self.in_hand.focus(&self.state)
-                    },
-                ));
+                effects.push(AgentEffect::Focus(self.resting_focus()));
             }
             ThreadAction::Archive => {
                 self.in_hand.cancel_delete();
@@ -911,8 +906,29 @@ impl AgentController {
                     return false;
                 };
                 self.end_thread(thread, true, effects);
+                effects.push(AgentEffect::Focus(self.resting_focus()));
             }
             ThreadAction::ArchiveThread(thread) => self.end_thread(thread, false, effects),
+            ThreadAction::AnswerClosing { thread, revision, end } => {
+                let row = self.state.threads().iter().find(|row| row.thread == thread);
+                let Some(closing) = row
+                    .and_then(|row| row.closing.as_ref())
+                    .filter(|closing| self.state.connected() && (!end || closing.revision == revision))
+                else {
+                    return false;
+                };
+                if end && closing.project.is_none() && self.state.thread() == Some(thread.as_str()) {
+                    self.state.begin_ending_windows();
+                } else {
+                    self.state.clear_error();
+                }
+                effects.push(AgentEffect::SendLeverCommand(AgentCommand::AnswerClosing {
+                    thread,
+                    revision,
+                    end,
+                }));
+                effects.push(AgentEffect::Focus(self.resting_focus()));
+            }
             ThreadAction::Rename { thread, title } => {
                 let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
                 let named = self
@@ -1984,6 +2000,14 @@ impl AgentController {
         }
     }
 
+    pub(crate) fn resting_focus(&self) -> FocusTarget {
+        if self.state.list_view() || self.state.thread().is_none() {
+            FocusTarget::Surface
+        } else {
+            self.in_hand.focus(&self.state)
+        }
+    }
+
     fn end_thread(&mut self, thread: String, delete: bool, effects: &mut Vec<AgentEffect>) {
         let in_front = self.state.thread() == Some(thread.as_str());
         if !self.state.configured() || (delete && in_front && self.state.can_stop()) {
@@ -1995,11 +2019,7 @@ impl AgentController {
         } else {
             self.state.clear_error();
         }
-        if delete {
-            self.in_hand.organization.dismiss();
-        } else {
-            self.in_hand.organization.pending(Undo::ArchiveThread(thread.clone()));
-        }
+        self.in_hand.organization.dismiss();
         effects.push(AgentEffect::SendLeverCommand(AgentCommand::Lifecycle {
             thread,
             delete,

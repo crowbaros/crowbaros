@@ -569,4 +569,8 @@ it first with `cargo build -p crowbar-lever --example terminal-client`.
 Archive hides a thread from `--list` while keeping its record readable with
 `--resume ID`. Delete requires the thread to finish or stop first. It removes
 Lever's record and requests harness session deletion; when the harness cannot
-delete sessions, the client prints that its copy may remain.
+delete sessions, the client prints that its copy may remain. When the thread
+has windows on your workspaces, both print which must close first and exit with
+an error. Lever goes on if they close within a minute and you cancel nothing.
+Later, run the command again. To end them anyway or keep the thread, use the
+drawer.
