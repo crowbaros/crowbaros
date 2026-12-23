@@ -328,6 +328,44 @@ fn an_empty_list_distinguishes_scanning_off_and_ready(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_connection_prompt_keeps_the_network_name_but_omits_the_passphrase(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, _, cx) = open(cx, &dir, |_| {});
+    resize(cx, 1000., 900.);
+    click_control(cx, Role::Button, "CoffeeShop");
+    click_control(cx, Role::Button, "Connect to CoffeeShop");
+    let ready = assert_window_tree(cx);
+    ready.assert_visible(Role::Group, "Connect to CoffeeShop");
+    ready.assert_visible(Role::Status, "Enter the passphrase for CoffeeShop.");
+    assert!(ready.assert_visible(Role::PasswordInput, "Wi-Fi passphrase").focused);
+    assert!(
+        ready
+            .assert_visible(Role::Button, "Submit passphrase for CoffeeShop")
+            .disabled
+    );
+    cx.simulate_input("example only");
+    for shown in [false, true] {
+        let current = assert_window_tree(cx);
+        let show = current.assert_visible(Role::Button, "Show passphrase");
+        assert_eq!(show.toggled, Some(shown.into()));
+        assert!(
+            !current
+                .assert_visible(Role::Button, "Submit passphrase for CoffeeShop")
+                .disabled
+        );
+        crowbar_ui::assert_window_omits(cx, "example only");
+        show.click(cx);
+    }
+    assert_window_tree(cx).assert_visible(Role::Button, "Cancel").click(cx);
+    assert!(
+        assert_window_tree(cx)
+            .find(Role::PasswordInput, "Wi-Fi passphrase")
+            .is_none()
+    );
+    crowbar_ui::assert_window_omits(cx, "example only");
+}
+
+#[gpui::test]
 fn the_keyboard_can_show_hide_cancel_and_submit_a_masked_connection(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (_, interfaces, cx) = open(cx, &dir, |_| {});

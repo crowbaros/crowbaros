@@ -11794,7 +11794,7 @@ fn lever_can_sleep_with_a_second_notification_while_it_retries_saving_the_first(
 }
 
 #[test]
-fn a_wait_left_on_an_archived_thread_ends_and_starts_nothing() {
+fn a_wait_left_on_an_archived_thread_is_held_and_starts_nothing() {
     let dir = TempDir::new();
     let db_path = dir.0.join("lever.db");
     {
@@ -11846,12 +11846,12 @@ fn a_wait_left_on_an_archived_thread_ends_and_starts_nothing() {
     assert!(
         woke.broadcasts
             .iter()
-            .any(|b| b.message["event"] == "wait" && b.message["state"] == "ended"),
-        "the wait ends"
+            .any(|b| b.message["event"] == "wait" && b.message["state"] == "held"),
+        "the wait is held"
     );
     assert_eq!(handle.spawns(), 0, "no harness starts for an archived thread");
     let out = svc.handle_request(1, false, false, &json!({ "op": "waits" }), &mut log);
-    assert_eq!(out.reply.unwrap()["waits"], json!([]));
+    assert_eq!(out.reply.unwrap()["waits"][0]["held"], "stop");
     svc.on_wake(&mut log);
     assert_ne!(svc.poll_timeout_ms(), 0, "Lever spins on an archived thread's wait");
 }

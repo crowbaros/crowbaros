@@ -7,6 +7,33 @@ use crowbar_protocol::lever::{
     TurnState,
 };
 
+#[derive(serde::Serialize, PartialEq, Eq)]
+pub(crate) struct ArchiveScope {
+    pub project: crowbar_protocol::lever::ProjectSummary,
+    pub epoch: i64,
+    pub threads: Vec<ArchiveThread>,
+}
+
+#[derive(serde::Serialize, PartialEq, Eq)]
+pub(crate) struct ArchiveThread {
+    pub id: String,
+    pub title: String,
+    pub member: bool,
+    pub turns: u64,
+    pub working: bool,
+    pub queued: Vec<String>,
+    pub asks: Vec<String>,
+    pub reports: Vec<String>,
+    pub waits: Vec<super::WaitRecord>,
+}
+
+pub(crate) struct ProjectStop {
+    pub archive: String,
+    pub promoted: Vec<(String, String)>,
+    pub held: Vec<super::WaitRecord>,
+    pub dropped: Vec<(String, Vec<(u64, QueuedRecord)>)>,
+}
+
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Research {
@@ -296,6 +323,7 @@ pub struct ThreadSummary {
     pub parent: Option<TaskParent>,
     pub side: Option<crowbar_protocol::lever::SideOrigin>,
     pub archived: bool,
+    pub finished: bool,
     pub id: String,
     pub title: String,
     pub cwd: String,

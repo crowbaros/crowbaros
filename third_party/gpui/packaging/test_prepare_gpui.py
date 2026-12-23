@@ -1,6 +1,6 @@
 """prepare-gpui.py: GPUI's source is made again only when what it is made from,
-or the source itself, has changed. Each test prepares two small crates of its
-own, side by side, as GPUI's three are."""
+or the source itself, has changed. Each test prepares small crates with independent
+versions side by side."""
 import hashlib
 import importlib.util
 import io
@@ -22,12 +22,12 @@ PATCH = """--- a/gpui/src/lib.rs
 """
 
 
-def crate(name, files):
-    """A .crate archive: a gzipped tar of `name`-0.1.0/ holding `files`."""
+def crate(name, version, files):
+    """A .crate archive: a gzipped tar of `name`-`version`/ holding `files`."""
     archive = io.BytesIO()
     with tarfile.open(fileobj=archive, mode="w:gz") as tar:
         for path, text in files.items():
-            info = tarfile.TarInfo(f"{name}-0.1.0/{path}")
+            info = tarfile.TarInfo(f"{name}-{version}/{path}")
             info.size = len(text)
             tar.addfile(info, io.BytesIO(text.encode()))
     return archive.getvalue()
@@ -47,21 +47,20 @@ class Prepare(unittest.TestCase):
         self.root = Path(temporary.name)
         (self.root / ".upstream-cache").mkdir()
         self.crates = []
-        for name, directory, files in [
-            ("gpui-pre", "gpui", {"src/lib.rs": "pub fn frames() -> u32 { 60 }\n",
-                                  "Cargo.toml": "[package]\nname = \"gpui-pre\"\n"}),
-            ("gpui-pre-linux", "gpui_linux", {"src/lib.rs": "pub fn wayland() {}\n"}),
+        for name, version, directory, files in [
+            ("gpui-pre", "0.1.0", "gpui", {"src/lib.rs": "pub fn frames() -> u32 { 60 }\n",
+                                           "Cargo.toml": "[package]\nname = \"gpui-pre\"\n"}),
+            ("gpui-pre-linux", "0.2.0", "gpui_linux", {"src/lib.rs": "pub fn wayland() {}\n"}),
         ]:
-            archive = crate(name, files)
-            (self.root / f".upstream-cache/{name}-0.1.0.crate").write_bytes(archive)
-            self.crates.append((name, directory, hashlib.sha256(archive).hexdigest()))
+            archive = crate(name, version, files)
+            (self.root / f".upstream-cache/{name}-{version}.crate").write_bytes(archive)
+            self.crates.append((name, version, directory, hashlib.sha256(archive).hexdigest()))
         (self.root / "patches").mkdir()
         (self.root / "patches/still.patch").write_text(PATCH)
         self.source = self.root / "gpui-source/gpui/src/lib.rs"
 
     def prepare(self):
-        return prepare_gpui.prepare(self.root, crates=self.crates, patches=["still.patch"],
-                                    version="0.1.0")
+        return prepare_gpui.prepare(self.root, crates=self.crates, patches=["still.patch"])
 
     def test_makes_the_patched_source(self):
         self.assertTrue(self.prepare())
@@ -95,19 +94,19 @@ class Prepare(unittest.TestCase):
 
     def test_makes_it_again_over_a_source_from_before_the_recipe(self):
         self.prepare()
-        (self.root / "gpui-source" / prepare_gpui.MARKER).write_text(self.crates[0][2] + "\n")
+        (self.root / "gpui-source" / prepare_gpui.MARKER).write_text(self.crates[0][3] + "\n")
         self.assertTrue(self.prepare())
 
     def test_refuses_an_archive_that_is_not_the_pinned_one(self):
-        (self.root / ".upstream-cache/gpui-pre-linux-0.1.0.crate").write_bytes(b"not it")
+        (self.root / ".upstream-cache/gpui-pre-linux-0.2.0.crate").write_bytes(b"not it")
         with self.assertRaises(SystemExit):
             self.prepare()
         self.assertFalse((self.root / "gpui-source").exists())
         # It is removed, so the next run downloads it again.
-        self.assertFalse((self.root / ".upstream-cache/gpui-pre-linux-0.1.0.crate").exists())
+        self.assertFalse((self.root / ".upstream-cache/gpui-pre-linux-0.2.0.crate").exists())
 
     def test_keeps_no_download_that_does_not_match(self):
-        (self.root / ".upstream-cache/gpui-pre-linux-0.1.0.crate").unlink()
+        (self.root / ".upstream-cache/gpui-pre-linux-0.2.0.crate").unlink()
 
         class Response(io.BytesIO):
             def __enter__(self):

@@ -1839,6 +1839,7 @@ version = "0.1.0"
 dependencies = [
  "crowbar-calc",
  "crowbar-ui",
+ "crowbaros-calc",
  "gpui-component",
  "gpui-kit-assets",
  "gpui-pre",
@@ -1914,6 +1915,7 @@ dependencies = [
  "crowbar-actions",
  "crowbar-ipc",
  "crowbar-ui",
+ "crowbaros-monitor",
  "gpui-component",
  "gpui-kit-assets",
  "gpui-pre",
@@ -1964,6 +1966,7 @@ dependencies = [
  "crowbar-ipc",
  "crowbar-ui",
  "crowbar-vendor-apps",
+ "crowbaros-software",
  "gpui-component",
  "gpui-kit-assets",
  "gpui-pre",
@@ -1981,7 +1984,6 @@ dependencies = [
  "async-channel",
  "chrono",
  "crowbar-actions",
- "crowbar-fs",
  "crowbar-ipc",
  "crowbar-protocol",
  "crowbar-spelling",
@@ -3158,8 +3160,6 @@ dependencies = [
 [[package]]
 name = "gpui-base"
 version = "0.12.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0296d93e971b951da67b429d718f38aee2779e14d0dd400fe40ee52e69475d90"
 dependencies = [
  "aho-corasick",
  "anyhow",
@@ -3201,8 +3201,6 @@ dependencies = [
 [[package]]
 name = "gpui-component"
 version = "0.12.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c69c8be4a5f947c555bbd89867529d54166f644831898c27bfe561207633a5c7"
 dependencies = [
  "anyhow",
  "core-text",

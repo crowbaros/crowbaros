@@ -448,19 +448,44 @@ pub(crate) fn toggle_from_bar(model: &Entity<Model>, bar_width: f32, display: Op
     open_to_target(model, target, output, width, display, cx);
 }
 
-pub(crate) fn open_from_launcher(
-    model: &Entity<Model>,
-    action: agent::ThreadAction,
-    launcher: &Window,
-    cx: &mut App,
-) -> bool {
-    let m = model.read(cx);
+fn launcher_display(m: &Model, launcher: &Window, cx: &App) -> (String, f32, Option<DisplayId>) {
     let output = crate::quick_settings::target_output(&m.quick_status, None, launcher, cx)
         .map(|o| o.name.clone())
         .or_else(|| m.displays.first().cloned())
         .unwrap_or_default();
     let width = launcher.viewport_size().width.into();
     let display = launcher.display(cx).map(|d| d.id());
+    (output, width, display)
+}
+
+pub(crate) fn open_activity_from_launcher(
+    model: &Entity<Model>,
+    revision: u64,
+    launcher: &Window,
+    cx: &mut App,
+) -> bool {
+    let m = model.read(cx);
+    let mark = m.agent.state().mark();
+    if !matches!(mark, agent::Mark::Working | agent::Mark::Waiting)
+        || revision != m.agent.mark_revision()
+        || !m.agent.can_open_from_launcher()
+    {
+        return false;
+    }
+    let (output, width, display) = launcher_display(m, launcher, cx);
+    let Some(visit) = super::mark_visit(model, mark, cx) else {
+        return false;
+    };
+    open_on_display(model, output, width, display, cx, visit)
+}
+
+pub(crate) fn open_from_launcher(
+    model: &Entity<Model>,
+    action: agent::ThreadAction,
+    launcher: &Window,
+    cx: &mut App,
+) -> bool {
+    let (output, width, display) = launcher_display(model.read(cx), launcher, cx);
     if let agent::ThreadAction::Open(key) = action {
         return open_target_on_display(model, Some(key), output, width, display, cx);
     }

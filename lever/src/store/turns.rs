@@ -188,7 +188,7 @@ impl Store {
             .unchecked_transaction()
             .map_err(|e| format!("could not begin a turn: {e}"))?;
         if let Some(id) = attachments.queued_id
-            && !self.set_queued_state(thread_id, id, &QueuedState::Queued, &QueuedState::Going)?
+            && !self.move_queued(thread_id, id, &QueuedState::Queued, &QueuedState::Going)?
         {
             return Err("The queued message is no longer waiting.".into());
         }
@@ -323,6 +323,13 @@ impl Store {
             .map_err(|e| format!("could not query the newest turn: {e}"))
     }
 
+    fn reactivate_on_message(&self, thread_id: &str) -> Result<(), String> {
+        self.conn
+            .execute("UPDATE threads SET finished=0 WHERE id=?1 AND finished=1", [thread_id])
+            .map_err(|e| format!("Could not reactivate the thread. {e}"))?;
+        Ok(())
+    }
+
     pub(super) fn create_turn(
         &self,
         thread_id: &str,
@@ -354,6 +361,9 @@ impl Store {
                 ],
             )
             .map_err(|e| format!("could not insert turn: {e}"))?;
+        if origin.is_none() {
+            self.reactivate_on_message(thread_id)?;
+        }
         self.conn
             .execute(
                 "UPDATE threads SET session_instance = harness_instance \
@@ -1267,6 +1277,7 @@ impl Store {
         if kept == 0 {
             return Err(format!("could not insert steered message: no turn {turn_number}"));
         }
+        self.reactivate_on_message(thread_id)?;
         self.touch_thread(thread_id, now)?;
         Ok(seq as u64)
     }
@@ -1316,6 +1327,9 @@ impl Store {
                     ],
                 )
                 .map_err(|e| format!("could not queue the message: {e}"))?;
+            if state == QueuedState::Queued {
+                self.reactivate_on_message(thread_id)?;
+            }
             if let Some(folder) = catalog_folder {
                 let value = serde_json::to_string(&folder).map_err(|_| "could not encode the queued folder")?;
                 self.conn
@@ -1449,6 +1463,16 @@ impl Store {
         from: &QueuedState,
         to: &QueuedState,
     ) -> Result<bool, String> {
+        self.all_or_none("change the queued message", || {
+            let moved = self.move_queued(thread_id, id, from, to)?;
+            if moved && *to == QueuedState::Queued {
+                self.reactivate_on_message(thread_id)?;
+            }
+            Ok(moved)
+        })
+    }
+
+    fn move_queued(&self, thread_id: &str, id: &str, from: &QueuedState, to: &QueuedState) -> Result<bool, String> {
         let moved = self
             .conn
             .execute(

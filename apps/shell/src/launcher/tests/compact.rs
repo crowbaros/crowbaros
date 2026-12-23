@@ -378,6 +378,7 @@ fn a_compact_search_names_the_selected_threads_project_even_when_titles_match() 
             vec![],
             ["north", "south"]
                 .map(|id| ProjectSummary {
+                    archive: None,
                     id: id.into(),
                     name: "Book".into(),
                     primary: format!("/{id}/Book"),

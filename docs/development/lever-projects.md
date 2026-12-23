@@ -54,6 +54,21 @@ all registered folders also hides the project until one returns. For a
 project you removed or a folder that moved, open **Recover projects**
 with `Ctrl+P` and choose the project and folder to check.
 
+Use **Mark finished** in an idle thread’s menu to leave it in the
+list and search. **Mark active** or a new message reopens it. The
+mark’s unread result only tells you that a turn ended.
+
+**Archive project…** opens a review of the work that will stop. Check
+the folder, requests, queued messages, reports, waits and schedules.
+Cancel leaves them alone. Confirming puts the project, threads and
+drafts away together. Files, copies, notes and settings stay in place.
+Choose **Archived** in `Ctrl+P` to inspect saved messages or restore a
+project or thread. Threads you archived separately stay archived.
+[Restore and Undo](../../lever/README.md#archive-and-delete) leave work
+stopped, waits on hold and allowances off. The
+[archive check](../../lab/void/README.md#review-project-archives)
+includes both idle and running work.
+
 Find a saved project in the launcher by name or folder. Open its
 primary or additional folders in Files or a terminal. From Files,
 Editor or Viewer, [Ask Agent](../../apps/shell/README.md#ask-agent)

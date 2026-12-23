@@ -775,10 +775,13 @@ impl Service {
     /// tells who watches the thread.
     pub(super) fn drop_queued(&mut self, thread_id: &str) -> Result<Vec<Broadcast>, String> {
         self.turns.drain_done(thread_id);
+        let dropped = self.record().queued_dropped(thread_id, None)?;
+        Ok(self.announce_dropped(thread_id, dropped))
+    }
+
+    pub(super) fn announce_dropped(&mut self, thread_id: &str, dropped: Vec<(u64, QueuedRecord)>) -> Vec<Broadcast> {
         let mut dropped_images = false;
-        let broadcasts = self
-            .record()
-            .queued_dropped(thread_id, None)?
+        let broadcasts = dropped
             .into_iter()
             .map(|(turn, q)| {
                 self.discard_delivery(&q.id);
@@ -799,7 +802,7 @@ impl Service {
         if dropped_images {
             self.drop_thread_capture_sessions(thread_id);
         }
-        Ok(broadcasts)
+        broadcasts
     }
 
     /// `unqueue`: the person takes back a message that waits.

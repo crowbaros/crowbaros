@@ -35,6 +35,7 @@ pub(crate) enum Stand {
     Failed,
     /// A turn ended that the person has not looked at.
     Done,
+    Finished,
     Stopped,
     Interrupted,
     Unread,
@@ -58,6 +59,7 @@ impl Stand {
             Stand::Queued => "Queued",
             Stand::Failed => "Failed",
             Stand::Done => "Done",
+            Stand::Finished => "Finished",
             Stand::Stopped => "Stopped",
             Stand::Interrupted => "Interrupted",
             Stand::Unread => "Unread",
@@ -339,6 +341,8 @@ pub(crate) fn thread_row(
         Stand::Working
     } else if thread.queued {
         Stand::Queued
+    } else if thread.finished {
+        Stand::Finished
     } else {
         match thread.state {
             ThreadState::Failed => Stand::Failed,
@@ -368,7 +372,18 @@ pub(crate) fn thread_row(
                 .map(|_| "Independent".to_owned())
         });
     let queued = (thread.queued && stand != Stand::Queued).then(|| Stand::Queued.label().to_owned());
-    let notes: Vec<String> = [independent, subagents, waits, queued].into_iter().flatten().collect();
+    let outcome = (stand == Stand::Finished)
+        .then(|| match thread.state {
+            ThreadState::Stopped => Some("Last turn stopped".to_owned()),
+            ThreadState::Interrupted => Some("Last turn interrupted".to_owned()),
+            ThreadState::Failed => Some("Last turn failed".to_owned()),
+            _ => None,
+        })
+        .flatten();
+    let notes: Vec<String> = [outcome, independent, subagents, waits, queued]
+        .into_iter()
+        .flatten()
+        .collect();
     ThreadRow {
         project,
         has_project,
@@ -525,6 +540,10 @@ impl ThreadRow {
         }
         match self.stand {
             Stand::Ago(_) => self.stand = Stand::Draft,
+            Stand::Finished => {
+                self.prepend_note("Finished");
+                self.stand = Stand::Draft;
+            }
             Stand::Stopped | Stand::Interrupted if !self.unread => {
                 self.prepend_note(if self.stand == Stand::Stopped {
                     "Last turn stopped"
@@ -588,6 +607,7 @@ impl ThreadRow {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum MenuItem {
     FocusProject,
+    ArchiveProject,
     RemoveProject,
     ConfirmRemoval,
     CancelRemoval,
@@ -608,6 +628,7 @@ pub(crate) enum MenuItem {
     Rename,
     RegenerateTitle,
     MarkUnread,
+    Finish,
     /// Opens the menu of what to copy.
     Copy,
     CopyPath,
@@ -624,6 +645,7 @@ impl MenuItem {
     pub(crate) fn id(self) -> &'static str {
         match self {
             MenuItem::FocusProject => "focus-project",
+            MenuItem::ArchiveProject => "archive-project",
             MenuItem::RemoveProject => "remove-project",
             MenuItem::CancelRemoval => "cancel-removal",
             MenuItem::ConfirmRemoval => "confirm-removal",
@@ -644,6 +666,7 @@ impl MenuItem {
             MenuItem::Rename => "rename",
             MenuItem::RegenerateTitle => "regenerate-title",
             MenuItem::MarkUnread => "mark-unread",
+            MenuItem::Finish => "finish",
             MenuItem::Copy => "copy",
             MenuItem::CopyPath => "copy-path",
             MenuItem::CopyThread => "copy-thread",
@@ -712,6 +735,7 @@ pub(crate) fn project_menu(
         ],
         vec![
             entry(MenuItem::RemoveProject, "Remove project…", connected),
+            entry(MenuItem::ArchiveProject, "Archive project…", connected && ready),
             entry(MenuItem::ProjectSettings, "Project settings", true),
         ],
     ])
@@ -741,6 +765,18 @@ pub(crate) fn icon_menu(connected: bool) -> Vec<MenuEntry> {
         .collect()
 }
 
+fn finish_entry(thread: &ThreadSummary, connected: bool) -> MenuEntry {
+    entry(
+        MenuItem::Finish,
+        if thread.finished {
+            "Mark active"
+        } else {
+            "Mark finished"
+        },
+        connected && !thread.archived && !thread.working && !thread.waiting && !thread.queued,
+    )
+}
+
 /// The menu of `thread`'s row, in the groups a rule is drawn between. An
 /// item that cannot be taken now stays in its place, dimmed, so the menu
 /// keeps its shape from row to row.
@@ -763,7 +799,16 @@ pub(crate) fn thread_menu(thread: &ThreadSummary, connected: bool) -> Vec<Vec<Me
         ],
         vec![entry(MenuItem::Copy, "Copy", true), fork_entry(thread, connected)],
         vec![
-            entry(MenuItem::Archive, "Archive thread", connected),
+            finish_entry(thread, connected),
+            entry(
+                MenuItem::Archive,
+                if busy || thread.queued {
+                    "Stop and archive thread"
+                } else {
+                    "Archive thread"
+                },
+                connected,
+            ),
             MenuEntry {
                 danger: true,
                 ..entry(MenuItem::Delete, "Delete", connected && !busy)
@@ -821,6 +866,7 @@ pub(crate) fn commands(thread: &ThreadSummary, connected: bool, query: &str) -> 
         entry(MenuItem::CopyThread, "Copy thread", connected && thread.turns > 0),
         entry(MenuItem::CopyId, "Copy thread ID", true),
         entry(MenuItem::CopyPath, "Copy folder path", !thread.cwd.is_empty()),
+        finish_entry(thread, connected),
     ];
     entries.retain(|entry| entry.label.to_ascii_lowercase().contains(&query));
     vec![entries]
@@ -837,10 +883,7 @@ pub(crate) fn copy_menu(thread: &ThreadSummary, connected: bool) -> Vec<MenuEntr
 
 /// The right-click menu for an unsent new-thread `Draft` row.
 pub(crate) fn draft_menu() -> Vec<Vec<MenuEntry>> {
-    vec![vec![MenuEntry {
-        danger: true,
-        ..entry(MenuItem::DiscardDraft, "Discard draft", true)
-    }]]
+    vec![vec![entry(MenuItem::DiscardDraft, "Discard draft", true)]]
 }
 
 #[cfg(test)]
@@ -853,6 +896,7 @@ mod tests {
 
     fn thread(title: &str, cwd: &str) -> ThreadSummary {
         ThreadSummary {
+            finished: false,
             copy: None,
             side: None,
             order: None,
@@ -1031,6 +1075,7 @@ mod tests {
         let mut work = thread("Fix the drawer flicker", "/home/crowbar/Code/crowbaros/apps");
         work.project = Some("p-1".into());
         let project = ProjectSummary {
+            archive: None,
             start: Default::default(),
             pinned: false,
             icon: Default::default(),
@@ -1107,6 +1152,7 @@ mod tests {
             "/work/archive/Folders/Manuscript",
         ]
         .map(|path| ProjectSummary {
+            archive: None,
             start: Default::default(),
             pinned: false,
             icon: Default::default(),
@@ -1126,6 +1172,7 @@ mod tests {
     fn long_duplicate_project_names_still_differ_at_the_start_of_a_folded_row() {
         let name = "Manuscript with a long name and several chapters";
         let saved = ["early", "late"].map(|folder| ProjectSummary {
+            archive: None,
             start: Default::default(),
             pinned: false,
             icon: Default::default(),
@@ -1152,6 +1199,7 @@ mod tests {
         terminal.project_choices = vec!["p-1".into(), "p-2".into()];
         assert!(row(&terminal).name().contains(", choose project, "));
         let projects = ["p-1", "p-2"].map(|id| ProjectSummary {
+            archive: None,
             start: Default::default(),
             pinned: false,
             icon: Default::default(),
@@ -1453,10 +1501,10 @@ mod tests {
                     ("Mark unread", true)
                 ],
                 vec![("Copy", true), ("Fork", true)],
-                vec![("Archive thread", true), ("Delete", true)],
+                vec![("Mark finished", true), ("Archive thread", true), ("Delete", true)],
             ]
         );
-        assert!(menu[2][1].danger && !menu[2][0].danger);
+        assert!(menu[2][2].danger && !menu[2][1].danger && !menu[2][0].danger);
         assert_eq!(
             copy_menu(&t, true)
                 .iter()
@@ -1468,6 +1516,29 @@ mod tests {
                 (MenuItem::CopyId, "Thread ID", true),
             ]
         );
+    }
+
+    #[test]
+    fn the_archive_action_says_when_it_will_stop_live_work() {
+        for flags in 0..8 {
+            let mut row = thread("Review", "/work");
+            row.working = flags & 1 != 0;
+            row.waiting = flags & 2 != 0;
+            row.queued = flags & 4 != 0;
+            let archive = thread_menu(&row, true)
+                .into_iter()
+                .flatten()
+                .find(|item| item.item == MenuItem::Archive)
+                .unwrap();
+            assert_eq!(
+                archive.label,
+                if flags == 0 {
+                    "Archive thread"
+                } else {
+                    "Stop and archive thread"
+                }
+            );
+        }
     }
 
     #[test]
@@ -1488,7 +1559,7 @@ mod tests {
         };
         assert_eq!(
             off(&enabled(|t| t.working = true, true)),
-            vec![MenuItem::MarkUnread, MenuItem::Delete]
+            vec![MenuItem::MarkUnread, MenuItem::Finish, MenuItem::Delete]
         );
         assert_eq!(off(&enabled(|t| t.unread = true, true)), vec![MenuItem::MarkUnread]);
         let mut titling = base.clone();
@@ -1554,6 +1625,6 @@ mod tests {
         assert_eq!(menu.len(), 1);
         assert_eq!(menu[0].len(), 1);
         assert_eq!(menu[0][0].item, MenuItem::DiscardDraft);
-        assert!(menu[0][0].danger);
+        assert!(!menu[0][0].danger);
     }
 }

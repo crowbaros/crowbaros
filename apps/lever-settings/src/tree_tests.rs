@@ -18,6 +18,44 @@ fn open<'a>(scene: &str, cx: &'a mut TestAppContext) -> (Entity<LeverSettingsVie
 }
 
 #[gpui::test]
+fn page_focus_and_selection_follow_the_keyboard_and_the_named_tabs(cx: &mut TestAppContext) {
+    cx.update(crate::bind_settings_keys);
+    let (_, window) = open("general", cx);
+    tab_to(window, "Providers");
+    let general = assert_window_tree(window);
+    general.assert_visible(Role::TabList, "Settings pages");
+    for name in [
+        "Harnesses",
+        "Threads",
+        "Projects",
+        "General",
+        "Providers",
+        "Capabilities",
+    ] {
+        let page = general.assert_visible(Role::Tab, name);
+        assert_eq!(page.focused, name == "Providers");
+        assert_eq!(page.selected, Some(name == "General"));
+        assert!(!page.disabled);
+    }
+    window.simulate_keystrokes("enter");
+    let providers = assert_window_tree(window);
+    assert_eq!(providers.assert_visible(Role::Tab, "Providers").selected, Some(true));
+    providers.assert_visible(Role::Tab, "Harnesses").click(window);
+    let harnesses = assert_window_tree(window);
+    harnesses.assert_visible(Role::TabList, "Harness settings");
+    harnesses.assert_visible(Role::Button, "Add harness");
+    for selected in ["Setup", "Models", "Environment"] {
+        assert_window_tree(window)
+            .assert_visible(Role::Tab, selected)
+            .click(window);
+        let detail = assert_window_tree(window);
+        for name in ["Setup", "Models", "Environment"] {
+            assert_eq!(detail.assert_visible(Role::Tab, name).selected, Some(name == selected));
+        }
+    }
+}
+
+#[gpui::test]
 fn settings_headings_name_the_page_before_its_sections(cx: &mut TestAppContext) {
     for (scene, headings) in [
         ("harnesses", &["Harnesses"][..]),
@@ -198,7 +236,16 @@ fn provider_changes_and_close_ask_before_dropping_a_masked_draft(cx: &mut TestAp
     let (view, window) = open("providers-configured", cx);
     tab_to(window, "Provider API key");
     window.simulate_input("sample");
+    let entered = assert_window_tree(window);
+    let key = entered.assert_visible(Role::PasswordInput, "Provider API key");
+    assert!(key.focused && key.value.is_none());
+    crowbar_ui::assert_window_omits(window, "sample");
     window.simulate_keystrokes("ctrl-q");
+    let confirmation = assert_window_tree(window);
+    confirmation.assert_visible(Role::AlertDialog, "You have unsaved Provider edits.");
+    assert!(!confirmation.assert_visible(Role::Button, "Discard & close").disabled);
+    assert!(confirmation.assert_visible(Role::Button, "Keep editing").focused);
+    crowbar_ui::assert_window_omits(window, "sample");
     assert_eq!(focus_name(window), "Keep editing");
     window.simulate_keystrokes("escape");
     assert_eq!(focus_name(window), "Provider API key");
@@ -207,9 +254,11 @@ fn provider_changes_and_close_ask_before_dropping_a_masked_draft(cx: &mut TestAp
     window.simulate_keystrokes("escape");
     view.read_with(window, |v, cx| assert!(!v.provider_secret_input.read(cx).is_empty()));
     click(window, Role::Tab, "Capabilities");
+    assert_window_tree(window).assert_visible(Role::AlertDialog, "Discard Provider edits and open Capabilities?");
     assert_eq!(focus_name(window), "Keep editing");
     window.simulate_keystrokes("tab enter");
     assert_eq!(focus_name(window), "Capabilities");
+    crowbar_ui::assert_window_omits(window, "sample");
     view.read_with(window, |v, cx| {
         assert!(v.provider_secret_input.read(cx).is_empty());
         assert!(!v.providers.draft_is_dirty());
@@ -246,6 +295,8 @@ fn provider_watch_preserves_edits_and_clears_the_key_when_locked(cx: &mut TestAp
     snapshot.image_generation.providers[0].key_status = crowbar_protocol::lever::ProviderKeyStatus::Locked;
     send(snapshot);
     window.run_until_parked();
+    assert_window_tree(window).assert_visible(Role::Status, "Unlock the keyring to edit this key.");
+    crowbar_ui::assert_window_omits(window, "sample");
     view.read_with(window, |v, cx| {
         assert!(v.provider_secret_input.read(cx).is_empty());
         assert!(v.provider_name_input.read(cx).text().contains("draft"));
@@ -416,6 +467,16 @@ fn setup_actions_are_available_at_the_minimum_size(cx: &mut TestAppContext) {
     ] {
         let (_view, window) = open(scene, cx);
         let tree = assert_window_tree(window);
+        let wizard = tree.assert_visible(Role::Group, "Add harness");
+        assert_eq!(
+            wizard.value.as_deref(),
+            Some(match scene {
+                "add-step-1" => "Choose a harness. Use a separate settings folder for each account.",
+                "add-step-2" => "Give this Claude Code instance a name you’ll recognise in the Model picker.",
+                _ => "Lever checks the program after you add Claude Work.",
+            })
+        );
+        tree.assert_visible(Role::Button, "Close Add harness");
         let scale = f64::from(window.update(|window, _| window.scale_factor()));
         assert!(!tree.find(Role::Status, step).unwrap().hidden);
         let heading = tree.find(Role::Heading, "Add harness").unwrap().bounds.unwrap();
@@ -507,6 +568,7 @@ fn cancelling_setup_with_the_keyboard_discards_the_masked_field(cx: &mut TestApp
         });
         window.run_until_parked();
         let tree = assert_window_tree(window);
+        crowbar_ui::assert_window_omits(window, "example value");
         assert!(
             tree.controls.iter().all(|c| !c.name.contains("example value")
                 && !c.value.as_deref().is_some_and(|x| x.contains("example value")))
@@ -617,6 +679,9 @@ fn install_shows_one_decision_next_to_the_source_and_cancels_back_to_the_trigger
     cx.update(crate::bind_settings_keys);
     let (view, window) = open("install-confirm", cx);
     let tree = assert_window_tree(window);
+    tree.assert_visible(Role::AlertDialog, "Install and switch on Claude Code?");
+    assert!(tree.assert_visible(Role::Button, "Cancel").focused);
+    assert!(!tree.assert_visible(Role::Button, "Install").disabled);
     let actions: Vec<_> = tree
         .controls
         .iter()
@@ -696,6 +761,49 @@ fn retrying_a_failed_install_asks_again_and_keeps_the_download_reason_with_the_i
 }
 
 #[gpui::test]
+fn sensitive_variable_actions_identify_each_name_without_its_value(cx: &mut TestAppContext) {
+    cx.update(crate::bind_settings_keys);
+    let (view, window) = open("sensitive-set", cx);
+    window.simulate_resize(size(px(1040.), px(980.)));
+    click(window, Role::Tab, "Environment");
+    for action in ["Replace", "Set"] {
+        window.update(|_, cx| {
+            view.update(cx, |v, cx| {
+                let mut snapshot = v.state.snapshot().clone();
+                let target = snapshot
+                    .instances
+                    .iter_mut()
+                    .find(|i| i.config.id == "opencode-work")
+                    .unwrap();
+                target.sensitive_env_set = if action == "Replace" {
+                    target.config.sensitive_env.clone()
+                } else {
+                    Vec::new()
+                };
+                v.state.apply_snapshot(snapshot);
+                cx.notify();
+            });
+        });
+        for key in ["OPENAI_API_KEY", "ANTHROPIC_API_KEY"] {
+            let name = format!("{action} {key}");
+            let tree = assert_window_tree(window);
+            assert!(tree.find(Role::Button, action).is_none());
+            tree.assert_visible(Role::Button, &name).click(window);
+            let editing = assert_window_tree(window);
+            assert!(editing.assert_visible(Role::PasswordInput, "New secret value").focused);
+            window.simulate_input("example-entry");
+            crowbar_ui::assert_window_omits(window, "example-entry");
+            let cancel = format!("Cancel editing {key}");
+            assert_window_tree(window)
+                .assert_visible(Role::Button, &cancel)
+                .click(window);
+            assert_eq!(focus_name(window), name);
+            view.read_with(window, |v, cx| assert!(v.edit_secret_input.read(cx).is_empty()));
+        }
+    }
+}
+
+#[gpui::test]
 fn the_locked_keyring_keeps_variable_names_and_disables_removal(cx: &mut TestAppContext) {
     let (_, window) = open("sensitive-locked", cx);
     click(window, Role::Tab, "Environment");
@@ -710,7 +818,9 @@ fn the_locked_keyring_keeps_variable_names_and_disables_removal(cx: &mut TestApp
             .any(|c| c.role == Role::Status && c.name.contains("Unlock the desktop"))
     );
     assert!(tree.find(Role::Button, "Account sign-in").is_some());
-    assert!(tree.find(Role::Button, "Replace").is_none());
+    for action in ["Replace OPENAI_API_KEY", "Set OPENAI_API_KEY"] {
+        assert!(tree.find(Role::Button, action).is_none());
+    }
     assert!(tree.find(Role::PasswordInput, "New secret value").is_none());
 }
 
@@ -1832,7 +1942,7 @@ fn model_entry_groups_its_actions_and_returns_to_the_add_button(cx: &mut TestApp
 fn required_fields_control_their_buttons_as_text_changes(cx: &mut TestAppContext) {
     for (scene, tab, start, submit) in [
         ("harnesses", "Models", "Add Model", "Add"),
-        ("sensitive-set", "Environment", "Replace", "Save secret"),
+        ("sensitive-set", "Environment", "Replace OPENAI_API_KEY", "Save secret"),
         ("harnesses", "Environment", "Add variable", "Add variable"),
         ("project-limits", "", "Manage", "Add limit"),
         ("add-step-3", "", "", "Add variable"),
@@ -1846,7 +1956,7 @@ fn required_fields_control_their_buttons_as_text_changes(cx: &mut TestAppContext
         }
         let field = view.read_with(window, |v, _| match start {
             "Add Model" => v.new_model_id_input.clone(),
-            "Replace" => v.edit_secret_input.clone(),
+            "Replace OPENAI_API_KEY" => v.edit_secret_input.clone(),
             "Add variable" => v.new_env_key_input.clone(),
             "Manage" => v.project_folder_input.clone(),
             _ => v.wiz_new_env_key_input.clone(),
@@ -1897,15 +2007,18 @@ fn variable_storage_and_actions_stay_with_their_value(cx: &mut TestAppContext) {
 
     let (_, window) = open("sensitive-set", cx);
     click(window, Role::Tab, "Environment");
-    click(window, Role::Button, "Replace");
+    click(window, Role::Button, "Replace OPENAI_API_KEY");
     let editing = assert_window_tree(window);
-    let cancel = editing.find(Role::Button, "Cancel").unwrap().bounds.unwrap();
+    let cancel = editing
+        .assert_visible(Role::Button, "Cancel editing OPENAI_API_KEY")
+        .bounds
+        .unwrap();
     let save = editing.find(Role::Button, "Save secret").unwrap().bounds.unwrap();
     assert!(cancel.x1 < save.x0 && cancel.y0 >= save.y0 && cancel.y1 <= save.y1);
     let remove = "Remove sensitive variable OPENAI_API_KEY";
     assert!(editing.find(Role::Button, remove).is_none());
-    click(window, Role::Button, "Cancel");
-    assert_eq!(focus_name(window), "Replace");
+    click(window, Role::Button, "Cancel editing OPENAI_API_KEY");
+    assert_eq!(focus_name(window), "Replace OPENAI_API_KEY");
     assert!(assert_window_tree(window).find(Role::Button, remove).is_some());
 }
 
@@ -1914,7 +2027,7 @@ fn replacing_a_secret_stops_when_the_keyring_locks_lever_stops_or_the_target_cha
     for scene in ["sensitive-locked", "stopped", "changed-program"] {
         let (view, window) = open("sensitive-set", cx);
         click(window, Role::Tab, "Environment");
-        click(window, Role::Button, "Replace");
+        click(window, Role::Button, "Replace OPENAI_API_KEY");
         assert!(
             assert_window_tree(window)
                 .find(Role::Button, "Save secret")
@@ -2713,6 +2826,7 @@ fn project_preferences_are_keyboard_accessible_and_retain_the_selected_folder(cx
             view.projects.replace(Ok(["first", "second"]
                 .into_iter()
                 .map(|id| ProjectSummary {
+                    archive: None,
                     id: id.into(),
                     name: "Book".into(),
                     primary: format!("/projects/{id}/Book"),

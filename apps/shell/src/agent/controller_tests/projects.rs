@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+mod archive;
 mod clone;
 mod drafts;
 mod launch;
@@ -10,6 +11,7 @@ use crowbar_protocol::lever::ProjectSummary;
 
 fn saved(id: &str, primary: &str) -> ProjectSummary {
     ProjectSummary {
+        archive: None,
         pinned: false,
         icon: Default::default(),
         id: id.into(),

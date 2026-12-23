@@ -103,6 +103,7 @@ fn an_exact_request_in_a_child_opens_and_returns_to_the_original_project_draft()
     ctrl.handle_event(AgentEvent::Projects(
         vec![],
         vec![ProjectSummary {
+            archive: None,
             pinned: false,
             icon: Default::default(),
             id: "draft".into(),

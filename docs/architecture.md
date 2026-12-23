@@ -1786,6 +1786,18 @@ today from the deliveries that establish these guarantees.
   A project the person removed stays hidden until they reopen or recover it.
   Recovery of a shared folder requires review of all owners, including hidden
   projects.
+- **Lever owns the archive.** A finished thread remains listed. Only the
+  person can mark it finished and a new message reopens it. The shell
+  presents Lever’s review of project work and returns its revision on
+  confirmation. Lever checks the membership, work and pending decisions
+  again. It records the project archive and its member threads, holds
+  waits and suppresses queued work and returns in one transaction, then
+  uses Stop to end live work. Attached work stops even outside the
+  project. Restore needs the same archive ID and shows only its members.
+  A removed project has no archive ID and its threads keep working.
+  The shell keeps one immediate Undo for organization or draft discard.
+  Neither Undo nor restore can supply consent, restart work or replay
+  messages.
 - **Opening a project folder is a desktop action.** Lever supplies the
   saved paths and their directory identities with each project. The
   shell checks the selected project and folder against that list.
@@ -2745,7 +2757,8 @@ record.
   shrink. The cost: the
   list is long, and a change that names one more field must say so there.
 - **The interface is built on a pinned, patched GPUI.** The apps and the
-  shell use `gpui-pre` at one exact version, with patches of ours under
+  shell use exact versions of `gpui-pre`, `gpui-base` and `gpui-component`,
+  with patches of ours under
   [`third_party/gpui/`](../third_party/gpui/). The cost: the patches are ours
   to carry to each new version, and the source is prepared before a build.
 - **Some values are stated in several places and held together by a test.**
@@ -2974,11 +2987,12 @@ check decides it that way.
   `test-support` in every crate of both workspaces, and a feature named for
   tests in any other way fails the test
   ([`xtask/src/manifests.rs`](../xtask/src/manifests.rs)).
-- **The feature is off by default.** `crowbar-compositor`, `crowbar-lever`
-  and `crowbaros-theme-studio` each enable it for tests by taking themselves
-  as a dev-dependency. The layer rules let a crate depend on itself only
-  that way. Theme Studio enables GPUI's test support only when the UI is
-  selected. Interface checks the headless apps' test dependencies for GPUI
+- **The feature is off by default.** `crowbar-compositor`, `crowbar-lever`,
+  Calculator, Monitor, Packages and Theme Studio each enable it for tests
+  by taking themselves as a dev-dependency. The layer rules let a crate
+  depend on itself only that way. The four apps enable GPUI's test support
+  and the [window tree checks](../libs/crowbar-ui/README.md#window-tree-checks)
+  only when the UI is selected. Interface checks the headless apps' test dependencies for GPUI
   before compiling them. `crowbar-compositor` enables it on `fulcrum-sys`, which
   holds two test constructors and `skip`, what a test says when the machine
   cannot run it. `crowbar-ipc` has it for one accessor on
@@ -3274,6 +3288,14 @@ cargo test --locked --all-features -p <package>
 Fulcrum is its own Cargo project, so run the same three from inside
 `compositor/`.
 
+Viewer renders one page at a time in each process, so its whole suite finishes
+much sooner under [nextest](https://nexte.st), as CI runs it, which gives each
+test a process of its own:
+
+```sh
+cargo nextest run --locked --all-features -p crowbaros-viewer
+```
+
 The lint above takes the test targets, which turn `test-support` on. To lint
 a crate as it ships, as CI also does ([test hooks](#test-hooks)):
 
@@ -3307,4 +3329,5 @@ the code still gives.
 CI is [`.github/workflows/ci.yml`](../.github/workflows/ci.yml). Its jobs are
 `Lab scripts`, `Guardrails`, `Rust`, `Interface`, `Compositor`, `Verify`, and,
 on `main` alone, `Base boots`. `CI passed` passes when the jobs a change needs
-do.
+do. `Rust` tests Lever on a runner of its own, and `Interface` does the same for
+Viewer. The other leg of each job lints every crate and saves the build cache.

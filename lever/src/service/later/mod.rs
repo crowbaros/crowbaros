@@ -628,10 +628,20 @@ impl Service {
             self.later.pending.remove(id);
             return None;
         }
-        // End waits for archived threads (e.g. archived while Lever was stopped) instead of starting a turn.
+        // Hold waits for archived threads (e.g. archived while Lever was stopped) instead of starting a turn.
         match self.recorded().archived(&record.thread_id) {
             Ok(true) => {
-                broadcasts.extend(self.end_thread_waits(&record.thread_id, log));
+                let held = self
+                    .record()
+                    .stop_new_waits(Some(&record.thread_id))
+                    .and_then(|()| self.hold_waits_for_stop(Some(&record.thread_id), log));
+                match held {
+                    Ok(held) => broadcasts.extend(held),
+                    Err(err) => {
+                        store_failed(log, &err);
+                        self.later.pending.remove(id);
+                    }
+                }
                 return None;
             }
             Ok(false) => {}
@@ -733,7 +743,9 @@ impl Service {
                 "This thread has {MAX_WAITS_PER_THREAD} waits, the most it may have. End one with end_wait first."
             ));
         }
-        if all.len() >= MAX_WAITS {
+        let record = self.recorded();
+        let live = all.iter().filter(|w| !record.archived(&w.thread_id).unwrap_or(false));
+        if live.count() >= MAX_WAITS {
             return fail(format!("The machine has {MAX_WAITS} waits, the most it may have."));
         }
         let mut spec = new.spec;
@@ -1012,7 +1024,7 @@ impl Service {
         broadcasts
     }
 
-    /// Ends the waits of a thread that is archived or deleted.
+    /// Ends the waits of a deleted thread.
     pub(super) fn end_thread_waits(&mut self, thread_id: &str, log: &mut Log) -> Vec<Broadcast> {
         self.load_later_waits(log);
         self.later.stopped.remove(thread_id);

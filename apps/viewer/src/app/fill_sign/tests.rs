@@ -556,6 +556,9 @@ fn import_adjust_reuse_and_remove_a_signature_without_deleting_placements(cx: &m
     win.update(|_, cx| view.update(cx, |s, _| s.fill.directory = Some(library.clone())));
     win.simulate_keystrokes("s");
     win.run_until_parked();
+    let empty = crowbar_ui::assert_window_tree(win);
+    empty.assert_visible(Role::Toolbar, "Signatures");
+    empty.assert_visible(Role::Status, "No saved signatures");
     click(win, "Import…");
     win.simulate_path_prompt_response(|_| Some(vec![photo]));
     win.run_until_parked();
@@ -573,7 +576,14 @@ fn import_adjust_reuse_and_remove_a_signature_without_deleting_placements(cx: &m
     win.simulate_keystrokes("s");
     win.run_until_parked();
     click(win, "Library");
+    let library_controls = crowbar_ui::assert_window_tree(win);
+    for label in ["Previous signature", "Next signature"] {
+        assert!(library_controls.assert_visible(Role::Button, label).disabled);
+    }
     click(win, "Remove");
+    let remove = crowbar_ui::assert_window_tree(win);
+    remove.assert_visible(Role::AlertDialog, "Remove this saved signature?");
+    remove.assert_visible(Role::Button, "Back");
     win.simulate_keystrokes("i");
     win.run_until_parked();
     assert!(!win.did_prompt_for_paths());

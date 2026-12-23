@@ -75,6 +75,9 @@ conventions:
      - `apps open-folder` (`mutates: true`, `needs_root: false`) opens an
        absolute directory in Files or a terminal. It uses the same `for`
        choices and keyboard protection as `apps start`.
+   - [Default apps](#default-apps) run as the person. `default-apps get`
+     lists the current apps and eligible choices. `default-apps set`
+     saves one category.
    - [Nearby transfers](#nearby-transfers) run as the person.
      `transfer status` and `transfer devices` read state. `transfer set`
      changes settings and `transfer send` starts a transfer.
@@ -363,7 +366,8 @@ conventions:
      program (desktop app, terminal, console, or SSH).
 5. **How a program with a setting on screen learns that it changed.**
    `crowbar_actions::watch` provides an event-driven Linux `inotify` watcher
-   (`DirFileWatcher`, `AppearanceWatcher`, `InputWatcher`, and `PowerWatcher`)
+   (`DirFileWatcher`, `AppearanceWatcher`, `DefaultAppsWatcher`,
+   `InputWatcher`, and `PowerWatcher`)
    with automatic ancestor directory promotion (for fresh accounts whose config
    folder does not exist yet) and a fixed 60 ms coalescing window from the first
    event. Appearance uses the [theme store's watcher](../crowbar-theme/README.md#change-notifications)
@@ -849,6 +853,55 @@ running, opens its window where that copy runs, whatever socket the thread's
 `gio` had. Base's own apps do neither. A thread's Chromium and Google Chrome
 each have a profile of the thread's own for this reason.
 
+## Default apps
+
+Use `crowbar default-apps get` to find a desktop entry ID for a category.
+The categories are `browser`, `terminal`, `file-manager`, `text-editor`,
+`viewer` (images and PDFs) and `media-player` (audio and video).
+For example, when foot is listed for Terminal, these two forms save the
+same choice.
+
+```sh
+crowbar default-apps set terminal foot.desktop
+crowbar default-apps set --input '{"category":"terminal","id":"foot.desktop"}' --json
+```
+
+Both `get` and `set` return the six categories. With `--json`, each row in
+`categories` has a `category`, a `current` desktop ID and a list of
+`candidates` with an `id` and a display `name`. If `current` is null,
+`varies_by_type` distinguishes a category with different defaults
+(`true`) from one with none (`false`). `current` is the app that opens
+files and links: the first installed default in the person's list, then in
+the system's. If none of them is installed, it is the first ID listed. An
+installed default that does not declare the category or that its entry
+hides from the launcher is missing from the candidates, and
+`current_name` gives its name. The launcher's browser shortcut skips a
+hidden default and opens the next one.
+Terminal follows the [launcher's Super+Enter choice](../../base/launcher/README.md#the-shells-open_terminal-request),
+including its fallback to foot.
+
+[`default_apps::get` and `set`](src/default_apps/mod.rs) use the
+launcher's rules for personal overrides, hidden entries, localized
+names and `TryExec`. A choice must declare one of
+the category's MIME types or its desktop category. For example, a
+terminal can declare `x-scheme-handler/terminal` or `TerminalEmulator`.
+`set` checks the entry again before writing. A missing or hidden app
+returns `unavailable`. An app for a different category returns
+`invalid-input`. Both leave the file alone.
+
+The actions read the person's `~/.config/mimeapps.list` and the system's
+`/etc/xdg/mimeapps.list` in that order, like Base. `XDG_CONFIG_HOME`
+does not redirect the launcher's choices. A save rereads the personal
+file and atomically replaces the defaults for every type in the chosen
+category. Other entries, comments and sections survive. The personal
+file must be a regular file owned by the person, without links, and fit
+in 64 KiB. A missing list starts empty.
+
+[Studio Settings](../../apps/studio-settings/README.md#default-apps)
+subscribes with `DefaultAppsWatcher::spawn_with` before the first read.
+It calls `get` again when either list changes, including a file created
+or replaced while the page is open.
+
 ## Viewer
 
 Use `crowbar describe` to discover the same actions Lever exposes as
@@ -1113,9 +1166,7 @@ when a variant has no rule in `COVERED_SURFACES` or a rule names an action
 that is no variant. `xtask` links no crate of the desktop, so the rules read
 this crate and never build it.
 
-When a later slice moves another page or app onto `crowbar-actions` (default
-apps, sound, network, Bluetooth, apps, windows/workspaces, services, or
-software):
+Follow these steps when moving another page or app onto `crowbar-actions`.
 
 1. Add the new `ActionId` variants to `src/describe/` and `src/dispatch/`,
    and their flags and help to `cli/src/`.
@@ -1139,10 +1190,10 @@ software):
 
 A bypass that stays for now is an entry in `EXCEPTIONS`, beside the rules,
 which names the app, the rule it trips, the file, the token, and what the
-file does with code of its own. Studio Settings' Default Apps page reads
-desktop entries with a reader of its own. The check
-fails when an exception no longer matches anything, so a bypass that is
-fixed takes its exception with it.
+file does with code of its own. The check fails when an exception no
+longer matches anything, so a bypass that is fixed takes its exception
+with it. The Default Apps rule requires the page to call both actions
+and subscribe to changes. It also checks for a second writer.
 
 ## Theme validation
 

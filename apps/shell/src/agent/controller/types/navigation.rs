@@ -33,7 +33,44 @@ pub(crate) struct DrawerHistory {
     visits: Vec<String>,
 }
 
+#[derive(Debug)]
+pub(in crate::agent::controller) struct ProjectOrder {
+    manual: Option<Vec<String>>,
+    recent: Vec<String>,
+    visible: Vec<(String, bool)>,
+}
+
+impl ProjectOrder {
+    pub(in crate::agent::controller) fn applies(&self, projects: &[ProjectSummary]) -> bool {
+        let current: HashSet<_> = projects.iter().map(|p| (&p.id, p.pinned)).collect();
+        self.visible.len() == current.len() && self.visible.iter().all(|(id, pinned)| current.contains(&(id, *pinned)))
+    }
+
+    pub(in crate::agent::controller) fn changed(&self, history: &DrawerHistory, projects: &[ProjectSummary]) -> bool {
+        history.manual != self.manual || self.visible.iter().map(|(id, _)| id).ne(projects.iter().map(|p| &p.id))
+    }
+
+    pub(in crate::agent::controller) fn restore(
+        self,
+        history: &mut DrawerHistory,
+        projects: &mut Arc<[ProjectSummary]>,
+    ) {
+        let positions: HashMap<_, _> = self.visible.iter().enumerate().map(|(i, (id, _))| (id, i)).collect();
+        Arc::make_mut(projects).sort_by_key(|p| positions.get(&p.id).copied());
+        history.manual = self.manual;
+        history.recent = self.recent;
+    }
+}
+
 impl DrawerHistory {
+    pub(in crate::agent::controller) fn current_order(&self, projects: &[ProjectSummary]) -> ProjectOrder {
+        ProjectOrder {
+            manual: self.manual.clone(),
+            recent: self.recent.clone(),
+            visible: projects.iter().map(|p| (p.id.clone(), p.pinned)).collect(),
+        }
+    }
+
     pub(crate) fn manual(&self) -> bool {
         self.manual.is_some()
     }

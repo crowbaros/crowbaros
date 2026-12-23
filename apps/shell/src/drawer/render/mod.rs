@@ -633,7 +633,7 @@ impl Render for AgentSurface {
                         .line_height(p.interface.line(style::BODY_LINE))
                         .text_color(rgb(p.muted))
                         .child(
-                            "Its messages, answers, and acts will be removed. Lever also asks the harness to delete its session. This cannot be undone.",
+                            "This removes the draft, messages, answers, notes, saved attachments and record of acts. Lever asks the harness to delete its session. Project files stay in place. You can’t undo deletion or recall messages already sent.",
                         ),
                 )
                 .child(
@@ -1059,6 +1059,48 @@ impl Render for AgentSurface {
                 |main| main.child(self.project_bar(&controller, column, p, window, cx)),
             )
         });
+        let main = main.when_some(
+            controller.undo.filter(|_| {
+                !showing_project_form && !reviewing && show_thread && matches!(view, View::List | View::Thread)
+            }),
+            |main, label| {
+                main.child(
+                    div()
+                        .id("organization-notice")
+                        .role(Role::Status)
+                        .aria_label(label)
+                        .flex_none()
+                        .px(px(style::GUTTER))
+                        .py(px(4.))
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .bg(rgb(p.elevated()))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_color(rgb(p.text))
+                                .text_size(p.interface.px(style::UI))
+                                .child(label),
+                        )
+                        .child(self.button(
+                            "organization-undo",
+                            "Undo",
+                            ThreadAction::UndoOrganization,
+                            !state.is_busy() && !controller.project.saving,
+                            p,
+                            cx,
+                        ))
+                        .child(activate_button(
+                            style::icon_button("organization-dismiss", "close", "Dismiss Undo", true, p)
+                                .child(tracked(&self.frame, "dismiss-undo".into(), false)),
+                            |this, w, cx| this.action(ThreadAction::DismissUndo, w, cx),
+                            cx,
+                        )),
+                )
+            },
+        );
         let main = main.when(show_thread, |main| {
             main.when(in_thread && !self.picker_open, |main| {
                 main.when(!state.turns().is_empty(), |main| {
@@ -1507,7 +1549,8 @@ impl Render for AgentSurface {
                         (_, "escape") => this.project_back(w, cx),
                         (ProjectStep::Sources, "up" | "down") => {
                             let query = this.project_search.read(cx).text();
-                            let items = project_items(this.model.read(cx).agent.project(), query);
+                            let agent = &this.model.read(cx).agent;
+                            let items = project_items(agent.project(), agent.state().threads(), query);
                             if !items.is_empty() {
                                 this.project_row.step_project(&items, query, key == "up");
                                 cx.notify();
@@ -1541,7 +1584,8 @@ impl Render for AgentSurface {
                         }
                         (ProjectStep::Sources, "enter") if plain => {
                             let query = this.project_search.read(cx).text();
-                            let items = project_items(this.model.read(cx).agent.project(), query);
+                            let agent = &this.model.read(cx).agent;
+                            let items = project_items(agent.project(), agent.state().threads(), query);
                             if let Some(index) = this.project_row.highlighted(&items, query) {
                                 items[index].activate(this, w, cx);
                             }
@@ -1573,6 +1617,8 @@ impl Render for AgentSurface {
                                 && matches!(
                                     this.model.read(cx).agent.project().panel,
                                     agent::controller::ProjectPanel::ReviewMove { .. }
+                                        | agent::controller::ProjectPanel::ReviewArchive { .. }
+                                        | agent::controller::ProjectPanel::ArchivedThread { .. }
                                         | agent::controller::ProjectPanel::Moved(_)
                                         | agent::controller::ProjectPanel::Recover { .. }
                                 ) =>
@@ -1586,6 +1632,23 @@ impl Render for AgentSurface {
                     if taken {
                         cx.stop_propagation();
                     }
+                    return;
+                }
+                if key == "z"
+                    && modifiers.control
+                    && !modifiers.alt
+                    && !modifiers.shift
+                    && !modifiers.platform
+                    && !this.picker_open
+                    && this.renaming.is_none()
+                    && !confirm_delete
+                    && (this.navigation().focused(w).is_some() || this.focus.is_focused(w))
+                    && this.control_anchor("undo-organization").is_some()
+                {
+                    if !event.is_held {
+                        this.action(ThreadAction::UndoOrganization, w, cx);
+                    }
+                    cx.stop_propagation();
                     return;
                 }
                 if !this.picker_open && this.renaming.is_none() && !confirm_delete && this.list_key(event, w, cx) {

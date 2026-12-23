@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+mod archive;
 mod clone;
 mod launch;
 mod mark;
@@ -541,6 +542,22 @@ fn the_person_can_choose_no_project_and_stop_remains_reachable_above_the_folder_
                 {"thread":"first","title":"Choose a folder","cwd":"/work/Books/Notes","working":true,"archived":archived,"project_choices":["one","two"]}
             ]}),
         );
+        assert!(model.read_with(win, |m, _| m.agent.state().list_view()));
+        assert!(!has(win, Role::Button, "Choose project"));
+        if !archived {
+            win.update(|w, cx| {
+                view.update(cx, |v, cx| {
+                    v.action(crate::agent::ThreadAction::Open("first".into()), w, cx);
+                });
+            });
+            deliver(
+                &view,
+                win,
+                json!({"reply":"resumed","thread":"first","cwd":"/work/Books/Notes","turns":[
+                    {"turn":1,"state":"working","message":"Choose a folder"}
+                ]}),
+            );
+        }
         assert_eq!(has(win, Role::Button, "Choose project"), !archived);
     }
     win.simulate_keystrokes("ctrl-shift-p");

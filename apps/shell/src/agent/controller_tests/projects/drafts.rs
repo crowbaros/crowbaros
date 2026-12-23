@@ -471,6 +471,86 @@ fn a_staged_editor_quote_recovers_its_selection_without_a_window_from_the_old_se
 }
 
 #[test]
+fn an_archived_project_puts_its_draft_away_and_restore_leaves_the_share_off() {
+    let mut ctrl = restored();
+    act(&mut ctrl, ThreadAction::NewInProject("one".into()));
+    ctrl.handle_intent(AgentIntent::DraftChanged("Keep for tomorrow".into()));
+    let key = active(&ctrl);
+    act(
+        &mut ctrl,
+        ThreadAction::PickClipboardShare(ClipboardShareMode::Allowance),
+    );
+    assert_eq!(ctrl.current_clipboard_share(), ClipboardShareMode::Allowance);
+    let project = saved("one", "/work/Books");
+    let mut hidden = project.clone();
+    hidden.archive = Some("a1".into());
+    no_replay(&ctrl.handle_event(AgentEvent::Projects(vec![hidden], vec![], None)));
+    assert_eq!(ctrl.current_clipboard_share(), ClipboardShareMode::Off);
+    assert!(ctrl.render_snapshot().unsent_threads.is_empty());
+    no_replay(&ctrl.handle_intent(AgentIntent::Enter));
+    assert!(ctrl.state().error().is_some_and(|text| text.contains("Archived")));
+    no_replay(&ctrl.handle_event(AgentEvent::Projects(vec![], vec![project], None)));
+    assert_eq!(ctrl.current_clipboard_share(), ClipboardShareMode::Off);
+    assert_eq!(ctrl.render_snapshot().unsent_threads[0].id, key);
+    assert_eq!(ctrl.current_draft(), "Keep for tomorrow");
+}
+
+#[test]
+fn undo_of_the_open_draft_has_no_permission_to_share() {
+    let mut ctrl = restored();
+    act(&mut ctrl, ThreadAction::NewInProject("one".into()));
+    ctrl.handle_intent(AgentIntent::DraftChanged("Keep for tomorrow".into()));
+    let key = active(&ctrl);
+    act(
+        &mut ctrl,
+        ThreadAction::PickClipboardShare(ClipboardShareMode::Allowance),
+    );
+    assert_eq!(ctrl.current_clipboard_share(), ClipboardShareMode::Allowance);
+    no_replay(&act(&mut ctrl, ThreadAction::DiscardDraft(key)));
+    assert_eq!(ctrl.current_clipboard_share(), ClipboardShareMode::Off);
+    no_replay(&act(&mut ctrl, ThreadAction::UndoOrganization));
+    let restored = ctrl.render_snapshot().unsent_threads[0].id.clone();
+    no_replay(&act(&mut ctrl, ThreadAction::OpenDraft(restored)));
+    assert_eq!(ctrl.current_draft(), "Keep for tomorrow");
+    assert_eq!(ctrl.current_clipboard_share(), ClipboardShareMode::Off);
+}
+
+#[test]
+fn undo_restores_only_the_discarded_material_with_a_fresh_owner_and_no_replay() {
+    let mut ctrl = restored();
+    act(&mut ctrl, ThreadAction::NewInProject("one".into()));
+    ctrl.handle_intent(AgentIntent::DraftChanged("First\n  Keep spacing ".into()));
+    let first = active(&ctrl);
+    ctrl.handle_intent(quote(first.clone(), "Check the source"));
+    ctrl.handle_intent(attachment(first.clone(), "Plan.pdf"));
+    let before = ctrl.render_snapshot();
+    act(&mut ctrl, ThreadAction::New);
+    ctrl.handle_intent(AgentIntent::DraftChanged("Other work".into()));
+    let current = active(&ctrl);
+    no_replay(&act(&mut ctrl, ThreadAction::DiscardDraft(first.clone())));
+    assert_eq!(ctrl.render_snapshot().undo, Some("Draft discarded"));
+    let undo = act(&mut ctrl, ThreadAction::UndoOrganization);
+    no_replay(&undo);
+    assert_eq!(active(&ctrl), current);
+    assert_eq!(ctrl.current_draft(), "Other work");
+    assert_eq!(ctrl.render_snapshot().undo, None);
+    let stored = archive(&undo);
+    let restored = stored.drafts.iter().find(|draft| draft.id != current).unwrap();
+    assert_ne!(restored.id, first);
+    assert_eq!(stored.drafts.len(), 2);
+    assert!(!stored.images.contains_key(&first));
+    no_replay(&act(&mut ctrl, ThreadAction::OpenDraft(restored.id.clone())));
+    let after = ctrl.render_snapshot();
+    assert_eq!(ctrl.current_draft(), "First\n  Keep spacing ");
+    assert_eq!(ctrl.state().draft_project().unwrap().id, "one");
+    assert_eq!(after.staged_quotes, before.staged_quotes);
+    assert_eq!(after.staged_images, before.staged_images);
+    assert_eq!(after.staged_documents, before.staged_documents);
+    no_replay(&act(&mut ctrl, ThreadAction::UndoOrganization));
+    assert_eq!(ctrl.render_snapshot().unsent_threads.len(), 2);
+}
+
+#[test]
 fn three_started_drafts_recover_once_with_destinations_staging_and_the_first_keystroke_offline() {
     let mut ctrl = restored();
     act(&mut ctrl, ThreadAction::NewInProject("one".into()));

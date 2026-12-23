@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: MIT
+mod preview;
+
 use super::*;
 use crate::{chrome::Bar, drawer::effects::MarkOverlay, model::Model};
 use gpui::{AppContext, DisplayId, Pixels, Point, WindowOptions};

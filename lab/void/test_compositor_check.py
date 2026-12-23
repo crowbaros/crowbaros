@@ -141,6 +141,32 @@ class CompositorOnBase(unittest.TestCase):
         self.assertNotIn('crowbar-lever', '\n'.join(vm.commands))
         self.assertIn("Lever's bridge binds the tree bridge on Lever's own connection", ev.failed())
 
+    def test_calculator_needs_the_named_controls_their_live_states_and_a_place_in_the_window(self):
+        def node(role, name, states=(), value=""):
+            return {"role": role, "name": name, "states": states, "value": value, "rect": [10, 20, 30, 40]}
+
+        rect = {"width": 900, "height": 760}
+        key = node("button", "7")
+        copy = node("button", "Copy result", ["disabled"])
+        field = node("text_input", "Expression", ["editable"])
+        result = node("status", "Result 0")
+        nodes = [node("button", "Standard", ["selected"]), key, field, result, copy]
+        reply = {"ok": True, "nodes": nodes}
+        read = compositor_check.calculator_key
+        self.assertIs(read(reply, rect, ""), key)
+        for missing in nodes:
+            partial = dict(reply, nodes=[n for n in nodes if n != missing])
+            self.assertIsNone(read(partial, rect, ""))
+        for target in ([0, 0, 0, 40], [899, 0, 30, 40], [0, -1, 30, 40]):
+            with patch.dict(key, rect=target):
+                self.assertIsNone(read(reply, rect, ""))
+        field["value"] = "7"
+        self.assertIsNone(read(reply, rect, "7"))
+        result["name"] = "Result 7"
+        self.assertIsNone(read(reply, rect, "7"))
+        copy["states"] = []
+        self.assertIs(read(reply, rect, "7"), key)
+
     def test_calculator_checks_the_first_read_after_each_draw(self):
         window = {"id": "w7", "rect": {"width": 900, "height": 760}}
         root = {"depth": 0, "role": "window"}

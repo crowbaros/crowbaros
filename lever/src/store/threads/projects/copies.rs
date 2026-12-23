@@ -185,6 +185,7 @@ impl Store {
     }
 
     pub(crate) fn copy_plan(&self, request: &CreateProjectCopy) -> Result<CopyPlan, ProjectError> {
+        super::require_unarchived(&self.conn, &request.project)?;
         let source = self.copy_source(&request.project, request.folder.as_deref())?;
         let saved = self
             .conn

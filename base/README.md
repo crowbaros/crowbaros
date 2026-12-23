@@ -166,7 +166,7 @@ running system stays until the next boot.
   to install the Void root travel in the finished root. If that root is
   missing, the build downloads those packages again. The first boot each
   week starts fresh against Void's `current`. After a successful boot of
-  main's newest commit, CI deletes the package and root caches it supersedes.
+  `main`, CI deletes the older package and root caches that boot supersedes.
 - The root, build root, Cargo target, build image, clean disk, SSH key and boot
   logs live in `.lab/base/`, outside git. The build root and the target are
   kept, so the next build starts from them. A persistent boot makes this

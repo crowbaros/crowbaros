@@ -162,7 +162,7 @@ class Changes(unittest.TestCase):
                 before = head
         workflow = WORKFLOW.read_text()
         self.assertIn("if: needs.changes.outputs.interface_packages != '' || needs.changes.outputs.saved_appearance == 'true'", workflow)
-        self.assertIn("if: needs.changes.outputs.saved_appearance == 'true'", workflow)
+        self.assertIn("if: matrix.suite == 'Apps' && needs.changes.outputs.saved_appearance == 'true'", workflow)
         self.assertIn(f'python3 {driver} --interface-packages', step_script('Check saved appearance'))
 
     def test_desktop_spelling_runs_for_its_participants_and_inputs(self):
@@ -184,7 +184,7 @@ class Changes(unittest.TestCase):
         workflow = WORKFLOW.read_text()
         self.assertIn("spelling_desktop: ${{ steps.classify.outputs.spelling_desktop }}", workflow)
         self.assertIn("|| needs.changes.outputs.spelling_desktop == 'true'", workflow)
-        self.assertIn("if: needs.changes.outputs.spelling_desktop == 'true'", workflow)
+        self.assertIn("if: matrix.suite == 'Apps' && needs.changes.outputs.spelling_desktop == 'true'", workflow)
         self.assertIn(f'python3 {driver} --interface-packages', step_script('Check desktop spelling'))
 
     def test_the_root_license_runs_the_theme_notice_checks_and_their_dependents(self):
@@ -686,59 +686,83 @@ class Changes(unittest.TestCase):
                 self.assertEqual(outputs['packages'], full if save else affected)
                 self.assertEqual(outputs.get('save') == 'true', save)
 
-    def test_rust_skips_xtask_and_overlaps_waits_whenever_lever_runs(self):
-        for affected, tested, threads in [
-            ('xtask', [], 'default'),
-            ('crowbar-fs xtask', ['crowbar-fs'], 'default'),
-            ('crowbar-lever', ['crowbar-lever'], '8'),
-            ('crowbar-agent crowbar-lever', ['crowbar-agent', 'crowbar-lever'], '8'),
-            ('crowbar-lever xtask', ['crowbar-lever'], '8'),
-            ('crowbar-lever-ui', ['crowbar-lever-ui'], 'default'),
-            ('crowbar-fs crowbar-lever xtask', ['crowbar-fs', 'crowbar-lever'], '8'),
+    def test_the_rust_legs_together_test_every_package_but_xtask(self):
+        job = WORKFLOW.read_text().split('  rust:\n', 1)[1].split('  shell:\n', 1)[0]
+        self.assertIn("contains(format(' {0} ', needs.changes.outputs.rust_packages), ' crowbar-lever ') "
+                      """&& '["Crates", "Lever"]' || '["Crates"]'""", job)
+        self.assertIn('fail-fast: false', job)
+        for step, leg in [('Lint', 'Crates'), ('Test', 'Crates'), ('Test Lever', 'Lever')]:
+            self.assertIn(f"- name: {step}\n        if: matrix.suite == '{leg}'\n", job)
+        self.assertIn('RUST_TEST_THREADS: "8"', job)
+        cargo = 'cargo() { printf "%s\\n" "$*"; }\n'
+
+        def ran(step, affected):
+            result = subprocess.run(['bash', '-eo', 'pipefail', '-c', cargo + step_script(step)], cwd=REPO_ROOT,
+                                    env=dict(os.environ, AFFECTED=affected), check=True, text=True,
+                                    capture_output=True)
+            return result.stdout.splitlines()
+
+        self.assertEqual(ran('Test Lever', ''), ['test --locked --all-features -p crowbar-lever'])
+        for affected, tested in [
+            ('xtask', []),
+            ('crowbar-fs xtask', ['crowbar-fs']),
+            ('crowbar-lever', []),
+            ('crowbar-agent crowbar-lever', ['crowbar-agent']),
+            ('crowbar-lever-ui', ['crowbar-lever-ui']),
+            ('crowbar-fs crowbar-lever xtask', ['crowbar-fs']),
         ]:
             with self.subTest(affected=affected):
-                env = dict(os.environ, AFFECTED=affected)
-                env.pop('RUST_TEST_THREADS', None)
-                cargo = 'cargo() { printf "%s\\n" "$*" "${RUST_TEST_THREADS:-default}"; }\n'
                 args = ''.join(f' -p {package}' for package in tested)
-                result = subprocess.run(['bash', '-eo', 'pipefail', '-c', cargo + step_script('Test')],
-                                        cwd=REPO_ROOT, env=env, check=True, text=True, capture_output=True)
-                expected = [f'test --locked --all-features{args}', threads] if tested else []
-                self.assertEqual(result.stdout.splitlines(), expected)
+                self.assertEqual(ran('Test', affected), [f'test --locked --all-features{args}'] if tested else [])
 
-    def test_interface_narrows_only_to_complete_binary_suites_on_pull_requests(self):
-        script = step_script('Test Interface')
+    def test_the_interface_legs_together_test_every_target_of_what_changed(self):
+        job = WORKFLOW.read_text().split('  shell:\n', 1)[1].split('  compositor:\n', 1)[0]
+        self.assertIn("(github.event_name != 'pull_request' || contains(format(' {0} ', "
+                      "needs.changes.outputs.interface_packages), ' crowbaros-viewer ')) "
+                      """&& '["Apps", "Viewer"]' || '["Apps"]'""", job)
+        self.assertIn('fail-fast: false', job)
+        self.assertIn("- name: Test Viewer\n        if: matrix.suite == 'Viewer'\n", job)
         packages = ['crowbar-ui', 'crowbaros-shell', 'crowbaros-viewer']
         all_packages = [arg for name in packages for arg in ('-p', name)]
         shell, viewer = packages[1:]
-        targets = [{'name': name, 'targets': [{'name': name, 'kind': [kind], 'test': True}]}
+        targets = [{'name': name, 'targets': [{'name': name.replace('-', '_') if kind == 'lib' else name,
+                                               'kind': [kind], 'test': True}]}
                    for name, kind in zip(packages, ['lib', 'bin', 'bin'])]
+        targets[0]['targets'] += [{'name': 'masks', 'kind': ['test'], 'test': True},
+                                  {'name': 'drawn', 'kind': ['example'], 'test': True},
+                                  {'name': 'demo', 'kind': ['example'], 'test': False}]
+        targets[1]['targets'] += [{'name': 'shell', 'kind': ['lib'], 'test': True},
+                                  {'name': 'masks', 'kind': ['test'], 'test': True}]
+        targets.append({'name': 'crowbar-fs', 'targets': [{'name': 'other', 'kind': ['test'], 'test': True}]})
         cargo = """cargo() {
           if [[ "$1" == metadata ]]; then printf '%s' "$METADATA"; else printf '%s\\n' "$@"; fi
         }
         """
 
-        def selected(affected, event='pull_request'):
+        def ran(step, affected, event='pull_request'):
             env = dict(os.environ, EVENT=event, AFFECTED=affected, INTERFACE_PACKAGES_ALL=' '.join(packages),
                        METADATA=json.dumps({'packages': targets}))
-            result = subprocess.run(['bash', '-eo', 'pipefail', '-c', cargo + script],
-                                    cwd=REPO_ROOT, env=env, text=True, check=True, capture_output=True)
-            argv = result.stdout.splitlines()
+            return subprocess.run(['bash', '-eo', 'pipefail', '-c', cargo + step_script(step)], cwd=REPO_ROOT,
+                                  env=env, text=True, check=True, capture_output=True).stdout.splitlines()
+
+        def selected(affected, event='pull_request'):
+            argv = ran('Test Interface', affected, event)
             prefix = ['test', '--locked', '--all-features', *all_packages]
             self.assertEqual(argv[:len(prefix)], prefix)
             return argv[len(prefix):]
 
-        self.assertEqual(selected(shell), ['--bin', shell])
-        self.assertEqual(selected(f'{shell} {viewer}'), ['--bin', shell, '--bin', viewer])
-        self.assertEqual(selected(shell, 'push'), [])
-        self.assertEqual(selected(shell, 'schedule'), [])
-        self.assertEqual(selected(' '.join(packages)), [])
-        self.assertEqual(selected('unknown'), [])
-        self.assertEqual(selected(''), [])
-        targets[1]['targets'].append({'name': 'journey', 'kind': ['test'], 'test': True})
-        self.assertEqual(selected(shell), [])
-        self.assertEqual(selected(f'{shell} {viewer}'), [])
-        self.assertEqual(selected(viewer), ['--bin', viewer])
+        only_shell = ['--bin', shell, '--lib', '--test', 'masks']
+        every = ['--bin', shell, '--example', 'drawn', '--lib', '--test', 'masks']
+        self.assertEqual(selected(shell), only_shell)
+        self.assertEqual(selected(f'{shell} {viewer}'), only_shell)
+        self.assertEqual(selected(' '.join(packages)), every)
+        for event in ('push', 'schedule'):
+            self.assertEqual(selected(shell, event), every)
+            self.assertEqual(selected('', event), every)
+        self.assertEqual(ran('Test Interface', viewer), ['Only Viewer changed, and its suite runs apart.'])
+        argv = ran('Test Viewer', viewer)
+        self.assertEqual(argv[:4 + len(all_packages)], ['nextest', 'run', '--locked', '--all-features', *all_packages])
+        self.assertEqual(argv[4 + len(all_packages):][:3], ['--bin', viewer, '--no-fail-fast'])
 
     def test_transfer_engine_changes_run_the_service_without_the_desktop_apps(self):
         head = self.commit({'libs/crowbar-transfer/src/writer.rs': 'pub fn ok() {}\n'})
@@ -892,7 +916,8 @@ class Changes(unittest.TestCase):
         text = WORKFLOW.read_text()
         rust = text[text.index('\n  rust:\n'):text.index('\n  shell:\n')]
         self.assertIn("      - name: Install FFmpeg\n"
-                      "        if: contains(steps.selection.outputs.packages, 'crowbar-recorder')\n", rust)
+                      "        if: matrix.suite == 'Crates' && contains(steps.selection.outputs.packages, 'crowbar-recorder')\n",
+                      rust)
         self.assertLess(rust.index('- name: Install FFmpeg'), rust.index('- name: Test\n'))
 
     def test_rust_and_interface_jobs_lint_with_all_features_and_cache(self):
@@ -922,7 +947,8 @@ class Changes(unittest.TestCase):
 
     def test_only_main_clears_incompatible_workspace_builds_before_rebuilding_interface(self):
         job = WORKFLOW.read_text().split('  shell:\n', 1)[1].split('  compositor:\n', 1)[0]
-        guard = ("if: github.event_name != 'pull_request' && steps.cache.outputs.cache-hit != 'true' "
+        guard = ("if: matrix.suite == 'Apps' && github.event_name != 'pull_request' "
+                 "&& steps.cache.outputs.cache-hit != 'true' "
                  "&& steps.cache.outputs.cache-matched-key != '' && steps.align.outputs.reuse != 'true'")
         clean = 'run: cargo clean --workspace --locked'
         self.assertIn(f'{guard}\n        {clean}\n', job)
@@ -1040,7 +1066,8 @@ class Changes(unittest.TestCase):
     def test_the_main_cache_contains_the_lever_only_build_before_recording_its_revision(self):
         job = WORKFLOW.read_text().split('  rust:\n', 1)[1].split('  shell:\n', 1)[0]
         step = 'Prepare the Rust cache'
-        guard = "if: github.event_name != 'pull_request' && steps.selection.outputs.save == 'true'"
+        guard = ("if: matrix.suite == 'Crates' && github.event_name != 'pull_request' "
+                 "&& steps.selection.outputs.save == 'true'")
         for name in (step, 'Save Cargo cache'):
             self.assertIn(f'- name: {name}\n        {guard}\n', job)
         self.assertLess(job.index(step), job.index('Save Cargo cache'))
@@ -1182,7 +1209,7 @@ class Changes(unittest.TestCase):
                 'rows = [c for c in json.load(open(here + "/caches.json")) if c["key"].startswith(key)]\n'
                 'if "--sort" in args:\n'
                 '    rows.sort(key=lambda c: c["created_at"], reverse=True)\n'
-                'rows = [{f: c[f] for f in fields} for c in rows]\n'
+                'rows = [{f: c["created_at" if f == "createdAt" else f] for f in fields} for c in rows]\n'
                 'out = subprocess.run(["jq", "-r", args[args.index("--jq") + 1]], input=json.dumps(rows),\n'
                 '                     capture_output=True, text=True, check=True).stdout\n'
                 'sys.stdout.write(out)\n')
@@ -1211,12 +1238,14 @@ class Changes(unittest.TestCase):
 
         for unusable in ({'ROOT_KEY': '', 'PACKAGES_KEY': ''},
                          {'ROOT_KEY': 'base-root-', 'PACKAGES_KEY': 'base-root-ddd-2026-W50'},
-                         {'ROOT_KEY': 'base-root-fff-2026-W50', 'PACKAGES_KEY': 'base-packages-2026-W50-zzz'},
-                         {**keys, 'TIP': 'newer'},
-                         {**keys, 'TIP': ''}):
+                         {'ROOT_KEY': 'base-root-fff-2026-W50', 'PACKAGES_KEY': 'base-packages-2026-W50-zzz'}):
             ran, deleted = self.run_prune(caches, unusable)
             self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
             self.assertEqual(deleted, [], unusable)
+        for tip in ('newer', ''):
+            ran, deleted = self.run_prune(caches, {**keys, 'TIP': tip})
+            self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
+            self.assertEqual(deleted, [3], tip)
         text = WORKFLOW.read_text()
         self.assertIn('      root-key: ${{ steps.root.outputs.cache-primary-key }}\n', text)
         self.assertIn('      packages-key: ${{ steps.packages.outputs.cache-primary-key }}\n', text)
@@ -1225,7 +1254,7 @@ class Changes(unittest.TestCase):
         self.assertIn('      actions: write\n      contents: read\n', text)
 
     def test_prune_only_replaces_confirmed_rust_and_interface_builds_on_main(self):
-        caches = [{'id': n, 'key': key} for n, key in enumerate((
+        caches = [{'id': n, 'key': key, 'created_at': str(n)} for n, key in enumerate((
             'ci-rust-current', 'ci-rust-old', 'ci-interface-current', 'ci-interface-old',
             'ci-guardrails-old', 'ci-compositor-old', 'base-build-old', 'ci-rustic-other'))]
         keys = {'RUST_KEY': 'ci-rust-current', 'INTERFACE_KEY': 'ci-interface-current'}
@@ -1234,6 +1263,8 @@ class Changes(unittest.TestCase):
             ({'RUST_KEY': 'ci-rust-current'}, [1]),
             ({**keys, 'RUST_KEY': 'ci-rust-missing'}, [3]),
             ({**keys, 'INTERFACE_KEY': 'ci-rust-current'}, [1]),
+            ({'RUST_KEY': 'ci-rust-old', 'INTERFACE_KEY': 'ci-interface-old'}, [0, 2]),
+            ({'RUST_KEY': 'ci-rust-old', 'INTERFACE_KEY': 'ci-interface-old', 'TIP': 'newer'}, [0, 2]),
             ({**keys, 'TIP': 'newer'}, []),
             ({**keys, 'TIP': ''}, []),
             ({}, []),
@@ -1259,10 +1290,14 @@ class Changes(unittest.TestCase):
         self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
         self.assertEqual(deleted, [10, 12])
         for unusable in ({'BUILD_KEY': ''}, {'BUILD_KEY': 'base-build-'},
-                         {'BUILD_KEY': 'base-build-x-missing'}, {'TIP': 'newer'}, {'TIP': ''}):
+                         {'BUILD_KEY': 'base-build-x-missing'}):
             ran, deleted = self.run_prune(builds, {**keys, **unusable})
             self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
             self.assertEqual(deleted, [], unusable)
+        for tip in ('newer', ''):
+            ran, deleted = self.run_prune(builds, {**keys, 'TIP': tip})
+            self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
+            self.assertEqual(deleted, [10], tip)
         text = WORKFLOW.read_text()
         self.assertIn('BUILD_KEY: ${{ needs.boot.outputs.build-key }}', text)
         self.assertIn('build-key: ${{ steps.build.outputs.cache-primary-key }}', text)

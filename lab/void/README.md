@@ -17,7 +17,7 @@ requirements](../../base/README.md#what-the-host-needs). The build replaces
 | --- | --- | --- |
 | [Studio Settings appearance](#review-an-appearance-change) | `lab/void/desktop_check.py --only appearance` | Eleven `appearance-*.png` frames and the saved state checks |
 | Launcher handoff to the Agent | `lab/void/desktop_check.py --only launcher-agent` | `launcher-agent-*.png`, local scripted replies, the unsent draft, completed threads and a saved project action |
-| [Agent drawer](#review-a-drawer-change) | `lab/void/desktop_check.py --only drawer` | 55 `drawer-*.png` frames, projects, cloning, keyboard focus, drafts, first turns, terminal starts, waiting requests and private input |
+| [Agent drawer](#review-a-drawer-change) | `lab/void/desktop_check.py --only drawer` | 60 `drawer-*.png` frames, projects, cloning, keyboard focus, drafts, first turns, terminal starts, waiting requests and private input |
 | [Delegated reviews](#review-delegated-work) | `lab/void/project_gallery.py --reviews` | Failures, evidence, reviewer access and keyboard selection in both themes |
 | [Generated images](#review-generated-images) | `lab/void/project_gallery.py --generated-images` | 24 frames of inline previews, keyboard focus and a missing original in both themes |
 | [Draft recovery](#review-draft-recovery) | `lab/void/desktop_check.py --only drafts` | Ten `drawer-drafts-*.png` frames, staged material, first keystrokes, restarts and interrupted sends |
@@ -29,6 +29,7 @@ requirements](../../base/README.md#what-the-host-needs). The build replaces
 | [Stop a task group](#review-stopping-a-task-group) | `lab/void/desktop_check.py --only group-stop` | Seven `drawer-group-*.png` frames, sibling groups, a restart and an independent reviewer |
 | [Ask in Side](#review-side) | `lab/void/desktop_check.py --only side` | Ten `drawer-side-*.png` frames, quoted text, parent and Side, Stop, promotion, search and a refused start |
 | [Project organization](#review-project-organization) | `lab/void/desktop_check.py --only project-organization` | 12 `organize-*.png` frames, project menus, ordering, search, paging, restart and a request elsewhere |
+| [Project archives](#review-project-archives) | `lab/void/desktop_check.py --only project-archive` | Ten `archive-*.png` frames, Finish, Undo, Cancel, a request, a wait, a schedule and restore |
 | [Project search](#review-project-search) | `lab/void/desktop_check.py --only project-search` | Ten `search-*.png` frames, both scopes, an older reply, reconnect, Back and drafts across project moves |
 | [Fork and Branch from here](#review-a-fork) | `lab/void/desktop_check.py --only forks` | Ten `drawer-forks-*.png` frames, a live source, two pinned histories, a separate copy and both links after restart |
 | [Thread links in answers](#review-a-thread-link) | `lab/void/desktop_check.py --only thread-links` | Four `drawer-links-*.png` frames, the current title, keyboard focus, both jumps and deletion |
@@ -257,11 +258,14 @@ Open `drawer-*.png` in order in the printed run directory.
 | Open the original and let it finish | 16 | Its one answer gives the repository path. Check the message and the absence of Stop. |
 | Ctrl+L, New thread, Close | 17 → 18 | **No project** and the home Model return. Focus goes back to the terminal. |
 | Start a request in each of two projects while the drawer is down | 19 | The terminal keeps the keyboard. The mark shows waiting work. |
+| Hover over **Waiting**, then move away | 19a → 19b | The summary counts two waiting requests and names the keyboard route. It goes when the pointer leaves. The drawer stays down. |
+| Super+Space, type `>agent activity`, Escape | 19c | The launcher shows the same count. The terminal gets the keyboard back. |
 | Super+L, Ctrl+N, type a draft, Ctrl+L | 20 | Both projects are folded. Each shows one waiting request. The count above the list shows two. |
 | Press **2 waiting**, then choose Manuscript | 21 → 22 | Two choices name their sources. The selected thread offers a decision on `echo PROJECT_REQUEST_OK`. |
 | Allow once, Back, type more, Ctrl+Shift+L | 23 | Only Manuscript finished. The remaining request in CrowbarOS opens directly. |
 | Alt+Left, start another request, Ctrl+Shift+L, highlight it, withdraw it and press Enter | 24 → 25 | The outline stays on **No longer waiting**. The other request remains available. |
 | Escape, type more, Ctrl+L, unfold CrowbarOS, Stop the waiting row, Close | 26 → 28 | Check the full draft, **Stopped** on the row that was waiting and the return to the terminal. |
+| Start one more request, hover over **Waiting**, stop it from Lever, then move away | 28a → 28b | The summary shows, then goes with the pointer although the work ended under it. |
 | Ctrl+Shift+L, click Open localhost | 29 → 29a | The reason and scope are legible. The sample reading list opens in the person's Chromium. |
 | Click the page, Ctrl+W, click Login, type the sample login, Tab, type the sample passphrase | 30 | Only the login is visible. Submit becomes available. |
 | Tab, Space twice, Tab, Enter | 31 → 32 | The eye reveals only the sample passphrase. Skipping the optional code leaves a compact **Provided** receipt. |
@@ -369,6 +373,25 @@ The check matches the saved project IDs and working folders, counts
 requests before and after Send, and checks every scripted Model request
 for the unshared terminal line and unselected file contents. It also
 checks the refusal in the tool result and that no share remains active.
+
+### Review project archives
+
+Run `lab/void/desktop_check.py --only project-archive`. The
+[scenario](scenarios/project_archive.py) uses a scripted Model and two
+synthetic projects. Open the ten `archive-*.png` frames in order.
+
+| Input | Frames | What to look for |
+| --- | --- | --- |
+| Choose **Archive project…** on Routes, Down, Enter | 01–02 | The review starts on **Cancel**. This project has no schedule. After confirmation its heading disappears and **Undo** is available. |
+| Ctrl+Z, focus Routes, Shift+F10 on the thread, **Mark finished**, filter by Riverside | 03 | The original thread returns and stays searchable with the **Finished** label. |
+| Open it, send a second question | 04 | Both replies belong to the same thread. The new message clears Finished. |
+| Start a draft and a scripted request in News. Review the project and press Escape | 05–06 | The review names the folder and counts the request, wait and schedule. Cancel keeps the request and both waits active. |
+| Review again, Down, Enter | 07 | The project and its request disappear. The message explains what Undo can restore. |
+| Ctrl+P, Up, Enter, choose News, then Watch the news | 08–09 | Both saved threads are available. Check the original reply and the restore control. |
+| Escape, Enter, expand News | 10 | The draft and stopped thread return. The request stays withdrawn. |
+
+The check compares the saved IDs, turn counts, file contents, wait
+holds, harness starts and scripted Model calls across restore.
 
 ### Review project organization
 
@@ -1116,7 +1139,10 @@ Standard tree with a clickable Scientific button and the named Calculator
 commands, with no bus watch. It sends Alt+2 and Alt+1 through a thread's
 input ops. Each op must report a draw. The first read after each draw
 must show the change in the `sin(` button, first present and then absent,
-without retrying. The check also tries a read before sharing, while locked,
+without retrying. It clicks the reported center of **7**, types **2** and checks
+the expression and result for **7** and then **72**. It checks the selected
+mode and verifies that **Copy result** becomes available.
+The check also tries a read before sharing, while locked,
 after unlocking and after revoking the use share.
 
 For a thread's Chromium (#545), the check verifies that a start

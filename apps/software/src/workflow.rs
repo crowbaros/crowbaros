@@ -412,11 +412,11 @@ impl Packages {
         cx: &mut Context<Self>,
         action: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) -> gpui::Stateful<gpui::Div> {
-        let handle = self.workflow.buttons.handle(id.clone(), cx);
+        let handle = enabled.then(|| self.workflow.buttons.handle(id.clone(), cx));
         let entity = cx.weak_entity();
         action_button(
             gpui::SharedString::from(id),
-            &handle,
+            handle.as_ref(),
             label,
             self.palette,
             w,
@@ -448,7 +448,7 @@ impl Packages {
             .items_center()
             .justify_between()
             .gap(px(8.))
-            .child(div().text_size(p.interface.px(20.)).child(title));
+            .child(text("workflow-title", Role::Heading, title).text_size(p.interface.px(20.)));
         if !matches!(page, Page::Executing | Page::VendorExecuting(_)) {
             header = header.child(self.workflow_button(
                 "installed".into(),
@@ -471,6 +471,8 @@ impl Packages {
             body = body.child(
                 div()
                     .id("xbps-error")
+                    .role(Role::Alert)
+                    .aria_label(diagnostic(error, "Package operation failed."))
                     .max_h(px(180.))
                     .overflow_y_scroll()
                     .text_color(rgb(p.danger))
@@ -489,11 +491,9 @@ impl Packages {
                         .flex()
                         .items_center()
                         .gap(px(8.))
-                        .child(
-                            div()
-                                .flex_1()
-                                .child(crowbar_ui::component_input(&self.workflow.input, w, cx)),
-                        )
+                        .child(div().flex_1().child(
+                            crowbar_ui::component_input(&self.workflow.input, w, cx).aria_label("Search repositories"),
+                        ))
                         .child(self.workflow_button(
                             "search".into(),
                             label,
@@ -515,60 +515,67 @@ impl Packages {
                     String::new()
                 };
                 let entity = cx.entity();
-                body.child(div().text_size(p.interface.px(14.)).child(message)).child(
-                    uniform_list(
-                        "repository-results",
-                        self.workflow.results.len(),
-                        move |range, w, cx| {
-                            entity.update(cx, |app, cx| {
-                                range
-                                    .map(|i| {
-                                        let hit = app.workflow.results[i].clone();
-                                        let id = format!("{}-{}", hit.name, hit.version);
-                                        let state = hit
-                                            .installed_version
-                                            .as_ref()
-                                            .map_or_else(|| "Available".into(), |v| format!("Installed {v}"));
-                                        div()
-                                            .h(p.grow(64.))
-                                            .w_full()
-                                            .flex()
-                                            .items_center()
-                                            .gap(px(8.))
-                                            .border_b_1()
-                                            .border_color(rgb(p.line))
-                                            .child(
-                                                div()
-                                                    .flex_1()
-                                                    .min_w_0()
-                                                    .child(div().truncate().child(id.clone()))
-                                                    .child(
-                                                        div()
-                                                            .truncate()
-                                                            .text_size(p.interface.px(14.))
-                                                            .text_color(rgb(p.muted))
-                                                            .child(hit.description.clone()),
-                                                    ),
-                                            )
-                                            .child(div().text_size(p.interface.px(14.)).child(state))
-                                            .child(app.workflow_button(
-                                                format!("details-{id}-{i}"),
-                                                "Details",
-                                                true,
-                                                w,
-                                                cx,
-                                                move |app, _, cx| app.details(hit.clone(), cx),
-                                            ))
-                                    })
-                                    .collect::<Vec<_>>()
-                            })
-                        },
+                body.child(text("repository-state", Role::Status, message).text_size(p.interface.px(14.)))
+                    .child(
+                        uniform_list(
+                            "repository-results",
+                            self.workflow.results.len(),
+                            move |range, w, cx| {
+                                entity.update(cx, |app, cx| {
+                                    range
+                                        .map(|i| {
+                                            let hit = app.workflow.results[i].clone();
+                                            let id = format!("{}-{}", hit.name, hit.version);
+                                            let state = hit
+                                                .installed_version
+                                                .as_ref()
+                                                .map_or_else(|| "Available".into(), |v| format!("Installed {v}"));
+                                            div()
+                                                .id(("repository", i))
+                                                .role(Role::Group)
+                                                .aria_label(format!("{id} · {} · {state}", hit.description))
+                                                .h(p.grow(64.))
+                                                .w_full()
+                                                .flex()
+                                                .items_center()
+                                                .gap(px(8.))
+                                                .border_b_1()
+                                                .border_color(rgb(p.line))
+                                                .child(
+                                                    div()
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .child(div().truncate().child(id.clone()))
+                                                        .child(
+                                                            div()
+                                                                .truncate()
+                                                                .text_size(p.interface.px(14.))
+                                                                .text_color(rgb(p.muted))
+                                                                .child(hit.description.clone()),
+                                                        ),
+                                                )
+                                                .child(div().text_size(p.interface.px(14.)).child(state))
+                                                .child(
+                                                    app.workflow_button(
+                                                        format!("details-{id}-{i}"),
+                                                        "Details",
+                                                        true,
+                                                        w,
+                                                        cx,
+                                                        move |app, _, cx| app.details(hit.clone(), cx),
+                                                    )
+                                                    .aria_label(format!("Details for {id}")),
+                                                )
+                                        })
+                                        .collect::<Vec<_>>()
+                                })
+                            },
+                        )
+                        .track_scroll(&self.workflow.repository_scroll)
+                        .w_full()
+                        .flex_1()
+                        .min_h_0(),
                     )
-                    .track_scroll(&self.workflow.repository_scroll)
-                    .w_full()
-                    .flex_1()
-                    .min_h_0(),
-                )
             }
             Page::Details(hit) => {
                 let pkg = self.workflow.details.as_ref();
@@ -582,11 +589,16 @@ impl Packages {
                     .map(str::to_owned);
                 let name = pkg.map_or(hit.name.as_str(), |d| d.name.as_str()).to_owned();
                 let details_line = pkg.map(transactions::format_details);
-                body = body.child(description).child(format!("Version {version}")).child(
-                    installed_version
-                        .as_ref()
-                        .map_or_else(|| "Available to install".into(), |v| format!("Installed {v}")),
-                );
+                body = body
+                    .child(text("description", Role::Label, description))
+                    .child(text("version", Role::Label, format!("Version {version}")))
+                    .child(text(
+                        "installed-version",
+                        Role::Label,
+                        installed_version
+                            .as_ref()
+                            .map_or_else(|| "Available to install".into(), |v| format!("Installed {v}")),
+                    ));
                 let mut actions = div().flex().gap(px(8.)).child(self.workflow_button(
                     "back-search".into(),
                     "Repositories",
@@ -605,9 +617,9 @@ impl Packages {
                         move |app, _, cx| app.details(hit.clone(), cx),
                     ));
                 } else if self.workflow.pending {
-                    body = body.child("Reading package details…");
+                    body = body.child(text("details-loading", Role::Status, "Reading package details…"));
                 } else if let Some(details_line) = details_line {
-                    body = body.child(details_line);
+                    body = body.child(text("details", Role::Label, details_line));
                     if installed_version.as_ref() != Some(&version) {
                         let label = if installed_version.is_some() {
                             "Preview update"
@@ -629,7 +641,7 @@ impl Packages {
             }
             Page::Preview(op) => {
                 if self.workflow.pending {
-                    return body.child("Calculating transaction…");
+                    return body.child(text("progress", Role::Status, "Calculating transaction…"));
                 }
                 if self.workflow.error.is_some() {
                     return body.child(self.workflow_button(
@@ -643,24 +655,29 @@ impl Packages {
                 }
                 if let Some(plan) = &self.workflow.preview {
                     if plan.rows.is_empty() {
-                        return body.child("No package changes available.");
+                        return body.child(text("progress", Role::Status, "No package changes available."));
                     }
-                    body = body.child(format!(
-                        "Remote archives up to {} bytes   ·   Installed size change {:+} bytes",
-                        plan.download, plan.disk_change
+                    body = body.child(text(
+                        "transaction-size",
+                        Role::Label,
+                        format!(
+                            "Remote archives up to {} bytes   ·   Installed size change {:+} bytes",
+                            plan.download, plan.disk_change
+                        ),
                     ));
                     let entity = cx.entity();
                     body = body.child(
                         uniform_list("transaction-rows", plan.rows.len(), move |range, _, cx| {
                             let flow = &entity.read(cx).workflow;
                             range
-                                .filter_map(|i| flow.preview.as_ref()?.rows.get(i))
-                                .map(|row| {
-                                    div()
-                                        .h(p.grow(28.))
-                                        .font(p.mono.font())
-                                        .text_size(p.mono.px(14.))
-                                        .child(row.clone())
+                                .filter_map(|i| {
+                                    let row = flow.preview.as_ref()?.rows.get(i)?;
+                                    Some(
+                                        text(("transaction", i), Role::Label, row.clone())
+                                            .h(p.grow(28.))
+                                            .font(p.mono.font())
+                                            .text_size(p.mono.px(14.)),
+                                    )
                                 })
                                 .collect::<Vec<_>>()
                         })
@@ -673,16 +690,20 @@ impl Packages {
                         Operation::Remove(_) => "Remove",
                         Operation::Updates => "Apply updates",
                     };
-                    body =
-                        body.child("Review the list above and confirm in Fulcrum's ask.")
-                            .child(self.workflow_button(
-                                "continue".into(),
-                                action_label,
-                                true,
-                                w,
-                                cx,
-                                move |app, _, cx| app.apply(op.clone(), cx),
-                            ));
+                    body = body
+                        .child(text(
+                            "progress",
+                            Role::Status,
+                            "Review the list above and confirm in Fulcrum's ask.",
+                        ))
+                        .child(self.workflow_button(
+                            "continue".into(),
+                            action_label,
+                            true,
+                            w,
+                            cx,
+                            move |app, _, cx| app.apply(op.clone(), cx),
+                        ));
                 }
                 body
             }
@@ -701,7 +722,11 @@ impl Packages {
                     ));
                 }
                 if matches!(page, Page::Executing) {
-                    body = body.child("Confirm in Fulcrum's ask to run this transaction. Output streams below.");
+                    body = body.child(text(
+                        "progress",
+                        Role::Status,
+                        "Confirm in Fulcrum's ask to run this transaction. Output streams below.",
+                    ));
                 }
                 let log = self.workflow.output.iter().collect::<String>();
                 body.child(
@@ -736,9 +761,10 @@ impl Packages {
                         .items_center()
                         .gap(px(8.))
                         .child(
-                            div()
-                                .flex_1()
-                                .child(crowbar_ui::component_input(&self.workflow.vendor_input, w, cx)),
+                            div().flex_1().child(
+                                crowbar_ui::component_input(&self.workflow.vendor_input, w, cx)
+                                    .aria_label("Filter vendor apps"),
+                            ),
                         )
                         .child(self.workflow_button(
                             "vendor-refresh".into(),
@@ -793,17 +819,20 @@ impl Packages {
                     )
                 };
                 body = body.child(
-                    div()
+                    text("vendor-state", Role::Status, summary)
                         .text_size(p.interface.px(14.))
-                        .text_color(rgb(p.muted))
-                        .child(summary),
+                        .text_color(rgb(p.muted)),
                 );
                 if !self.workflow.vendor_warnings.is_empty() {
+                    let warnings = self.workflow.vendor_warnings.join(" · ");
                     body = body.child(
                         div()
+                            .id("vendor-warnings")
+                            .role(Role::Alert)
+                            .aria_label(diagnostic(&warnings, "Vendor app warning."))
                             .text_size(p.interface.px(12.))
                             .text_color(rgb(p.danger))
-                            .child(self.workflow.vendor_warnings.join(" · ")),
+                            .child(warnings),
                     );
                 }
                 let entity = cx.entity();
@@ -843,9 +872,18 @@ impl Packages {
                                         };
                                         let update_name = check.map(|_| name.clone());
                                         let action_label = if row.installed { "Remove…" } else { "Install" };
-                                        let can_act = row.installed || row.source != "missing";
+                                        let action_name = if row.installed {
+                                            format!("Remove {name}…")
+                                        } else {
+                                            format!("Install {name}")
+                                        };
+                                        let can_act =
+                                            !app.workflow.pending && (row.installed || row.source != "missing");
                                         let is_installed = row.installed;
                                         div()
+                                            .id(("vendor", app.workflow.vendor_visible[i]))
+                                            .role(Role::Group)
+                                            .aria_label(format!("{name} · {} · {meta} · {state}", row.description))
                                             .h(p.grow(68.))
                                             .w_full()
                                             .flex()
@@ -880,48 +918,57 @@ impl Packages {
                                             )
                                             .child(div().font(p.mono.font()).text_size(p.mono.px(12.)).child(state))
                                             .when_some(update_name, |row, update_name| {
-                                                row.child(app.workflow_button(
-                                                    format!("vendor-update-{name}-{i}"),
-                                                    "Update",
-                                                    !app.workflow.pending,
+                                                row.child(
+                                                    app.workflow_button(
+                                                        format!("vendor-update-{name}-{i}"),
+                                                        "Update",
+                                                        !app.workflow.pending,
+                                                        w,
+                                                        cx,
+                                                        move |app, w, cx| {
+                                                            app.run_vendor_op(
+                                                                VendorOperation::Update(update_name.clone()),
+                                                                w,
+                                                                cx,
+                                                            );
+                                                        },
+                                                    )
+                                                    .aria_label(format!("Update {name}")),
+                                                )
+                                            })
+                                            .child(
+                                                app.workflow_button(
+                                                    format!("vendor-details-{name}-{i}"),
+                                                    "Details",
+                                                    true,
+                                                    w,
+                                                    cx,
+                                                    move |app, w, cx| app.vendor_details(detail_name.clone(), w, cx),
+                                                )
+                                                .aria_label(format!("Details for {name}")),
+                                            )
+                                            .child(
+                                                app.workflow_button(
+                                                    format!("vendor-act-{name}-{i}"),
+                                                    action_label,
+                                                    can_act,
                                                     w,
                                                     cx,
                                                     move |app, w, cx| {
-                                                        app.run_vendor_op(
-                                                            VendorOperation::Update(update_name.clone()),
-                                                            w,
-                                                            cx,
-                                                        );
+                                                        if is_installed {
+                                                            // Open Details before removing so one stray list click cannot uninstall immediately.
+                                                            app.vendor_details(op_name.clone(), w, cx);
+                                                        } else {
+                                                            app.run_vendor_op(
+                                                                VendorOperation::Install(op_name.clone()),
+                                                                w,
+                                                                cx,
+                                                            );
+                                                        }
                                                     },
-                                                ))
-                                            })
-                                            .child(app.workflow_button(
-                                                format!("vendor-details-{name}-{i}"),
-                                                "Details",
-                                                true,
-                                                w,
-                                                cx,
-                                                move |app, w, cx| app.vendor_details(detail_name.clone(), w, cx),
-                                            ))
-                                            .child(app.workflow_button(
-                                                format!("vendor-act-{name}-{i}"),
-                                                action_label,
-                                                can_act,
-                                                w,
-                                                cx,
-                                                move |app, w, cx| {
-                                                    if is_installed {
-                                                        // Open Details before removing so one stray list click cannot uninstall immediately.
-                                                        app.vendor_details(op_name.clone(), w, cx);
-                                                    } else {
-                                                        app.run_vendor_op(
-                                                            VendorOperation::Install(op_name.clone()),
-                                                            w,
-                                                            cx,
-                                                        );
-                                                    }
-                                                },
-                                            ))
+                                                )
+                                                .aria_label(action_name),
+                                            )
                                     })
                                     .collect::<Vec<_>>()
                             })
@@ -943,7 +990,7 @@ impl Packages {
                     Self::vendor_apps,
                 ));
                 if self.workflow.pending {
-                    body = body.child("Reading vendor app details…");
+                    body = body.child(text("progress", Role::Status, "Reading vendor app details…"));
                 } else if self.workflow.error.is_some() {
                     let retry_name = name.clone();
                     actions = actions.child(self.workflow_button(
@@ -956,7 +1003,7 @@ impl Packages {
                     ));
                 } else if let Some(details) = self.workflow.vendor_details.clone() {
                     if !details.description.is_empty() {
-                        body = body.child(details.description.clone());
+                        body = body.child(text("vendor-description", Role::Label, details.description.clone()));
                     }
                     let origin = details.origin.as_deref().unwrap_or("Unknown");
                     let format = details.format.as_deref().unwrap_or("Unknown");
@@ -967,33 +1014,49 @@ impl Packages {
                         _ => "CrowbarOS recipe",
                     };
                     body = body
-                        .child(format!("Format {format}   ·   Source {source}"))
+                        .child(text(
+                            "vendor-format",
+                            Role::Label,
+                            format!("Format {format}   ·   Source {source}"),
+                        ))
                         .child(format!("Origin {origin}"))
-                        .child(if details.installed {
-                            match &details.version {
-                                Some(v) => format!("Installed {v}"),
-                                None => "Installed".into(),
-                            }
-                        } else {
-                            "Available to install".into()
-                        });
+                        .child(text(
+                            "vendor-version",
+                            Role::Label,
+                            if details.installed {
+                                match &details.version {
+                                    Some(v) => format!("Installed {v}"),
+                                    None => "Installed".into(),
+                                }
+                            } else {
+                                "Available to install".into()
+                            },
+                        ));
                     if let Some(check) = self
                         .workflow
                         .vendor_checks
                         .get(name.as_str())
                         .filter(|c| details.installed && c.status == VendorAppCheckStatus::Available)
                     {
-                        body = body.child(update_label(check));
+                        body = body.child(text("available-update", Role::Label, update_label(check)));
                         if !check.running.is_empty() {
-                            body = body.child(running_warning(name.as_str(), check));
+                            body = body.child(text(
+                                "running-warning",
+                                Role::Alert,
+                                running_warning(name.as_str(), check),
+                            ));
                         }
                     }
                     if let Some(updates_itself) = details.updates_itself {
-                        body = body.child(if updates_itself {
-                            "Updates itself once installed."
-                        } else {
-                            "Updated through Vendor apps."
-                        });
+                        body = body.child(text(
+                            "vendor-updates",
+                            Role::Label,
+                            if updates_itself {
+                                "Updates itself once installed."
+                            } else {
+                                "Updated through Vendor apps."
+                            },
+                        ));
                     }
                     if details.needs_root {
                         let mut root_lines =
@@ -1013,6 +1076,9 @@ impl Packages {
                                 .bg(rgb(p.surface))
                                 .font(p.mono.font())
                                 .text_size(p.mono.px(12.))
+                                .id("vendor-root")
+                                .role(Role::Label)
+                                .aria_label(root_lines[0].clone())
                                 .child(root_lines.join("\n")),
                         );
                     }
@@ -1055,9 +1121,9 @@ impl Packages {
             }
             Page::VendorExecuting(_) | Page::VendorFinished(_) => {
                 if matches!(page, Page::VendorExecuting(_)) {
-                    body = body.child(
+                    body = body.child(text("vendor-progress", Role::Status,
                         "Running vendor app action. If this recipe declares root acts, confirm in Fulcrum's ask. Output streams below.",
-                    );
+                    ));
                 } else {
                     body = body.child(div().flex().gap(px(8.)).child(self.workflow_button(
                         "back-vendor-apps-done".into(),
@@ -1142,3 +1208,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod tree_tests;

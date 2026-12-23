@@ -6,6 +6,7 @@ use crowbar_protocol::lever::{ForkMessage, ForkPoint, UpdateProject};
 use gpui::{prelude::FluentBuilder as _, *};
 pub(super) use menu::search::SearchHit;
 pub(super) use requests::control_id as request_control;
+pub(super) use requests::visit;
 use std::collections::{HashMap, HashSet};
 
 use super::{
@@ -370,7 +371,7 @@ fn stand_color(stand: &Stand, p: Palette) -> u32 {
         Stand::Failed | Stand::Interrupted => p.danger(),
         Stand::Done => p.success(),
         Stand::Unread => p.text,
-        Stand::Draft | Stand::Stopping | Stand::Stopped | Stand::Ago(_) => p.muted,
+        Stand::Draft | Stand::Finished | Stand::Stopping | Stand::Stopped | Stand::Ago(_) => p.muted,
     }
 }
 
@@ -428,7 +429,9 @@ fn row_label(row: &ThreadRow, place: &RowPlace<'_>, expanded: bool, number: Opti
             .child(status.ml_auto().child(label.to_owned()));
     }
     let label = match &row.stand {
-        Stand::Done | Stand::Stopped | Stand::Interrupted if row.unread => format!("{}, unread", row.stand.label()),
+        Stand::Done | Stand::Finished | Stand::Stopped | Stand::Interrupted if row.unread => {
+            format!("{}, unread", row.stand.label())
+        }
         Stand::Ago(when) if when == "now" => "Updated just now".to_owned(),
         Stand::Ago(when) => format!("Updated {when} ago"),
         stand => stand.label().to_owned(),
@@ -623,7 +626,7 @@ impl AgentSurface {
                         .size(px(6.))
                         .when(expanded, |d| d.mt((line_height - px(6.)) / 2.))
                         .map(|slot| match row.stand {
-                            Stand::Draft | Stand::Ago(_) => slot,
+                            Stand::Draft | Stand::Finished | Stand::Ago(_) if !row.unread => slot,
                             Stand::Stopped | Stand::Interrupted if !row.unread => slot,
                             Stand::Queued => slot.rounded_full().border_1().border_color(rgb(p.muted)),
                             _ => slot.child(style::state_dot(stand_color(&row.stand, p))),

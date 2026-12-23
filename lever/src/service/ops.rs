@@ -2157,6 +2157,7 @@ impl Service {
             Err(err) => return error_outcome(ErrorCode::StorageError, &err),
         };
         if meta.needs_history
+            && self.recorded().in_archived_project(thread_id) == Ok(false)
             && let Some(session_id) = meta.harness_session_id.as_deref().filter(|s| !s.is_empty())
         {
             let Some(instance) = self.history_instance(&meta) else {
@@ -2637,6 +2638,16 @@ impl Service {
             Err(err) => return Err(error_outcome(ErrorCode::StorageError, &err)),
         };
 
+        match self.recorded().archived(tid) {
+            Ok(true) => {
+                return Err(error_outcome(
+                    ErrorCode::Refused,
+                    "Restore this thread before sending a message.",
+                ));
+            }
+            Ok(false) => {}
+            Err(err) => return Err(error_outcome(ErrorCode::StorageError, &err)),
+        }
         let current_target_id = self.resolve_thread_instance(&meta);
         let Some(instance_id) = parsed
             .requested_instance

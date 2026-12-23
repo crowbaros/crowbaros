@@ -114,6 +114,10 @@ impl Kind {
         targets: impl IntoIterator<Item = &'a ActivityTarget>,
     ) -> rows::Activity {
         let ids: HashSet<_> = targets.into_iter().map(ActivityTarget::thread).collect();
+        if matches!(self, Self::Waiting | Self::Working) {
+            let threads = agent.marked_threads().filter(|t| ids.contains(t.thread.as_str()));
+            return rows::Activity::live(threads, agent.stopping_threads());
+        }
         let threads = agent
             .state()
             .threads()
@@ -206,6 +210,16 @@ impl Navigation {
     }
 }
 
+pub(in crate::drawer) fn visit(
+    work: Option<(agent::Mark, rows::Activity)>,
+) -> impl FnOnce(&mut AgentSurface, &mut Window, &mut Context<AgentSurface>) {
+    move |surface, w, cx| {
+        if let Some((mark, activity)) = work {
+            surface.visit_activity(mark, &activity, w, cx);
+        }
+    }
+}
+
 impl AgentSurface {
     pub(in crate::drawer) fn busy_for_activity(&self, cx: &App) -> bool {
         let agent = &self.model.read(cx).agent;
@@ -226,13 +240,7 @@ impl AgentSurface {
             || agent.file_picker_open()
     }
 
-    pub(in crate::drawer) fn visit_activity(
-        &mut self,
-        mark: agent::Mark,
-        activity: &rows::Activity,
-        w: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn visit_activity(&mut self, mark: agent::Mark, activity: &rows::Activity, w: &mut Window, cx: &mut Context<Self>) {
         let state = self.model.read(cx).agent.state();
         let kind = match mark {
             agent::Mark::Waiting if activity.waiting.is_empty() => Kind::Stopping,

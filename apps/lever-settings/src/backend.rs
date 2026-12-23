@@ -1220,6 +1220,7 @@ mod tests {
                 })))
                 .unwrap();
             let book = ProjectSummary {
+                archive: None,
                 id: "p-book".into(),
                 name: "Book".into(),
                 primary: "/projects/book".into(),

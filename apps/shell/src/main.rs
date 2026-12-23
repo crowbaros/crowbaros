@@ -237,13 +237,12 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
             }
             Event::Lock(locked) => {
                 sync_appearance_lock(model, locked, cx);
-                if drawer::reconcile_drawer_window(model, cx) {
-                    refresh = true;
-                }
+                drawer::reconcile_drawer_window(model, cx);
                 record::lock(model, locked, cx);
                 lock::set_lock_screen(model, locked, cx);
                 model.update(cx, |m, _| m.snapshot.locked = locked);
                 drawer::sync_mark_overlay(model, cx);
+                refresh = true;
             }
             Event::Agent(agent_event) => {
                 let scripts_changed = matches!(

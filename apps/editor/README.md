@@ -27,6 +27,7 @@ before staging. Editor keeps the selection and leaves the file alone.
 | Ctrl+Shift+P | Switch between the buffer and Markdown preview |
 | Alt+L, Alt+Z | Toggle line numbers or soft wrap |
 | Esc | Cancel a prompt |
+| Tab or Shift+Tab, then Enter or Space | Choose Cancel or Discard when closing an unsaved document. Cancel starts focused. |
 | Ctrl+Enter | Confirm discarding edits in Editor or replacing an existing name in Files |
 
 Files asks before replacing an existing name. Editor resolves paths on
