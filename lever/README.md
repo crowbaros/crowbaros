@@ -3523,7 +3523,9 @@ The parent can wait in its current turn with
 `task_messages({"group":"group-a","wait_ms":10000})`. Pass `after`
 to read only newer IDs. Omit `wait_ms` for an immediate read. A wait
 lasts up to 30 seconds. Sending starts no turn. The parent can answer
-once, addressing the child that asked and naming that question.
+once, addressing the child that asked and naming that question. Lever
+refuses a question once the parent has finished its turn, so the child
+can put it in its result.
 
 ```json
 {"group":"group-a","key":"section-answer","to":"t-abcdef012345","reply_to":1,"kind":"answer","text":"Check the recovery section."}
@@ -3533,8 +3535,8 @@ No message can approve an action, grant access, forward a share or
 settle a request to the person. **Waiting for you** stays on the child
 that asked. [Open that child and return by keyboard](../lab/void/README.md#review-task-messages).
 
-Lever closes messaging and reports a possible reply loop on an attempt
-to exceed 12 messages in a group or four replies in one chain. **Stop
+Lever closes messaging and reports too many messages or a reply loop on
+an attempt to exceed 12 messages in a group or four replies in one chain. **Stop
 group** ends unfinished attached work and cancels the pending report.
 Promotion ends that child's access to the discussion. The person can
 reopen the record with `crowbar-agent tasks PARENT` or in the drawer.

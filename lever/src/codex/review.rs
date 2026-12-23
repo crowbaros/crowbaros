@@ -103,6 +103,7 @@ impl Review {
         if let [server] = servers {
             let mut bridge = super::events::server_config(server);
             bridge["enabled_tools"] = json!(mcp::DISCUSSION_TOOLS);
+            bridge["default_tools_approval_mode"] = json!("approve");
             config["mcp_servers"][mcp::MCP_SERVER_NAME] = bridge;
         }
         params["model"] = json!(self.session.model);
@@ -141,7 +142,7 @@ impl Review {
         if !result.get("nextCursor").is_some_and(Value::is_null)
             || rows.iter().any(|row| {
                 let permitted = if self.session.collaborate && row["name"] == mcp::MCP_SERVER_NAME {
-                    row["runtimeStatus"] == "ready"
+                    row["runtimeStatus"] == "connected"
                         && row["tools"].as_object().is_some_and(|tools| {
                             tools.len() == mcp::DISCUSSION_TOOLS.len()
                                 && mcp::DISCUSSION_TOOLS

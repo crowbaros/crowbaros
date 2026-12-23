@@ -156,6 +156,11 @@ impl Store {
                 TaskMessageKind::Question if to.as_ref() != Some(&scope.parent) || reply.is_some() => {
                     return refused("Address an ordinary question to the parent.");
                 }
+                TaskMessageKind::Question if !self.turn_working(&scope.parent)? => {
+                    return refused(
+                        "The parent has finished its turn and cannot answer. Continue without an answer, or put the question in your result.",
+                    );
+                }
                 TaskMessageKind::Answer
                     if scope.sender.thread != scope.parent
                         || !reply.is_some_and(|m| {
@@ -229,6 +234,16 @@ impl Store {
             let updated = self.group_tasks(&scope.parent, &scope.group)?.into_iter().next();
             Ok((result, updated))
         })
+    }
+
+    fn turn_working(&self, thread: &str) -> Result<bool, String> {
+        self.conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM turns WHERE thread_id=?1 AND state='working')",
+                [thread],
+                |r| r.get(0),
+            )
+            .map_err(|e| format!("Could not check the parent’s turn: {e}"))
     }
 
     pub(crate) fn research_history(&self, parent: &str, before: u64) -> Result<serde_json::Value, String> {

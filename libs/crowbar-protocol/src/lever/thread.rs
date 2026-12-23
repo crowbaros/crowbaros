@@ -175,7 +175,8 @@ pub struct TaskDiscussion {
 }
 
 impl TaskDiscussion {
-    pub const LIMIT_NOTICE: &'static str = "Possible reply loop. Lever stopped new messages in this group.";
+    pub const LIMIT_NOTICE: &'static str =
+        "Too many messages or a reply loop. Lever stopped new messages in this group.";
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1495,6 +1496,7 @@ mod proofs {
                 ..TaskDiscussion::default()
             })),
             recovery: None,
+            tools: None,
             waiting: false,
             independent: false,
             kind: TaskKind::Research,

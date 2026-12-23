@@ -253,7 +253,7 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   need no action from you. For **Waiting for you**, use
   `crowbar-agent --resume CHILD` with the thread ID on that task. Read
   the question and decide there. To return, use `crowbar-agent --resume PARENT`.
-  A possible reply loop closes the discussion. The listed
+  Too many messages or a reply loop closes the discussion. The listed
   `crowbar-agent stop-group PARENT GROUP` command ends unfinished work.
 - **Effort.** `crowbar-agent efforts M` lists the effort levels of a Model,
   checked in the current folder, and says when it has none. Like `models`,

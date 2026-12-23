@@ -138,7 +138,25 @@ fn a_question_only_accepts_one_parent_answer_and_private_relays_keep_the_origin_
     let store = group();
     let mut q = post(1, "parent");
     q.kind = TaskMessageKind::Question;
+    let set = |state: &str| {
+        store
+            .conn
+            .execute("UPDATE turns SET state=?1 WHERE thread_id='parent'", [state])
+            .unwrap()
+    };
+    set("done");
+    let (PostResult::Refused(reason), None) = store.post_message(&member("one"), &folder(), &q).unwrap() else {
+        panic!("expected a refusal")
+    };
+    assert!(reason.contains("finished its turn"), "{reason}");
+    set("working");
     let first = send(&store, "one", &q);
+    set("done");
+    assert!(matches!(
+        store.post_message(&member("one"), &folder(), &q).unwrap(),
+        (PostResult::Sent(retry), None) if retry == first
+    ));
+    set("working");
     let mut answer = post(2, "one");
     answer.kind = TaskMessageKind::Answer;
     answer.reply_to = Some(first.id);

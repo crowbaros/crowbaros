@@ -318,14 +318,14 @@ for line in sys.stdin:
             assert sorted(listed) == ["task_message", "task_messages"]
             if (home / "extra-discussion-tool").exists():
                 listed.append("read_thread")
-            result["data"].append({"name":"crowbar", "runtimeStatus":"ready", "tools":{n:{"name":n} for n in listed},
+            result["data"].append({"name":"crowbar", "runtimeStatus":"connected", "tools":{n:{"name":n} for n in listed},
                                    "resources":[], "resourceTemplates":[]})
         if (home / "changed-during-check").exists():
             emit("thread/settings/updated", threadSettings={"model":"other", "reasoningEffort":"high"})
         if (home / "helper-during-check").exists():
             emit("thread/started", thread={"id":"unexpected","parentThreadId":sid})
         if (home / "active-tool").exists():
-            result["data"][0]["runtimeStatus"] = "ready"
+            result["data"][0]["runtimeStatus"] = "connected"
         if (home / "missing-server").exists():
             result["data"] = []
         if (home / "unknown-tools").exists():
@@ -447,11 +447,13 @@ for line in sys.stdin:
             assert params["model"] == "fixture" and params["config"]["model_reasoning_effort"] == "high"
             assert params["config"]["mcp_servers"]["example"]["enabled"] is False
             assert "mcp_servers.crowbar" not in params["config"]
+            assert not any(key.startswith("mcp_servers.") for key in params["config"])
             bridge = params["config"]["mcp_servers"].get("crowbar")
             if bridge:
                 assert bridge["enabled_tools"] == ["task_message", "task_messages"]
                 assert bridge["args"] == ["mcp-bridge"] and bridge["env"]["CROWBAR_MCP_SESSION"]
                 assert bridge["enabled"] is True
+                assert bridge["default_tools_approval_mode"] == "approve"
             assert params["sandbox"] == "read-only" and params["approvalPolicy"] == "never"
             with (home / "review-sessions").open("a") as output:
                 print(method, file=output)
