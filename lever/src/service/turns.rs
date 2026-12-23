@@ -2878,7 +2878,7 @@ impl Service {
         self.end_turn_in_fulcrum(thread_id);
         let goes_on = matches!(state, TurnState::Done | TurnState::Failed);
         broadcasts.extend(self.record().turn_ended(thread_id, turn, state, error, log));
-        if goes_on && self.recorded().has_queued(thread_id) && !self.recorded().queue_waits_for_retry(thread_id) {
+        if goes_on && self.recorded().has_queued(thread_id) && !self.recorded().waits_for_retry(thread_id) {
             self.turns.want_drain(thread_id.to_string());
         }
         broadcasts.extend(self.show_settled_videos(thread_id));

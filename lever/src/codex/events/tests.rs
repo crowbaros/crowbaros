@@ -1336,7 +1336,8 @@ fn archive_orphan_session_queues_background_archive_only_when_initialized_and_id
     assert!(codex.protocol.background_archives.is_empty());
     codex.protocol.turn_id = None;
 
-    codex.protocol.child_turns.insert("child-1".into(), "turn-1".into());
+    let helper = crate::codex::HelperTurn::new("turn-1", None);
+    codex.protocol.child_turns.insert("child-1".into(), helper);
     assert!(!codex.archive_orphan_session("orphan-during-child-turn"));
     assert!(codex.protocol.background_archives.is_empty());
     codex.protocol.child_turns.clear();

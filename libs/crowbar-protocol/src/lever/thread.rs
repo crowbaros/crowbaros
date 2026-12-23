@@ -331,6 +331,11 @@ impl TaskSummary {
         !self.independent && self.state.is_active()
     }
 
+    /// Whether the task has ended and its result has yet to reach the parent.
+    pub fn result_waits(&self) -> bool {
+        self.return_pending && !self.state.is_active()
+    }
+
     pub fn can_stop_group(&self) -> bool {
         !self.group_stopped
             && (self.active_and_attached() || self.return_pending || self.recovery.is_some_and(|r| r.state.held()))

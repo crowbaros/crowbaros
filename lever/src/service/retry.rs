@@ -68,7 +68,7 @@ impl Recorded<'_> {
         }
     }
 
-    pub(super) fn queue_waits_for_retry(&self, thread: &str) -> bool {
+    pub(super) fn waits_for_retry(&self, thread: &str) -> bool {
         let newest = self.latest_turn(thread).ok().flatten().map(|(turn, ..)| turn);
         newest
             .and_then(|turn| self.thread_turns(thread, turn, turn).ok().flatten())
@@ -78,6 +78,10 @@ impl Recorded<'_> {
                 };
                 record.turns.last().is_some_and(stopped) && self.offered_retry(&record).is_some()
             })
+    }
+
+    pub(super) fn queue_waits_for_person(&self, thread: &str) -> bool {
+        matches!(self.latest_turn(thread), Ok(Some((_, TurnState::Interrupted, _)))) || self.waits_for_retry(thread)
     }
 
     pub(super) fn offered_retry(&self, thread: &ThreadRecord) -> Option<RetryOffer> {

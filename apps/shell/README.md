@@ -1955,7 +1955,8 @@ exercise the choices and verify which prompts reach the harness.
   nothing. If Lever learned of more work since, the press brings up its
   question. A message that waits for
   [Retry or another message](../../lever/README.md#sending-a-message-again)
-  says so in place of **Queued for a later turn**. **Choose model** opens the picker when the choice is available and
+  says so in place of **Queued for a later turn**. The failed turn also says
+  when the result of an assignment waits behind it. **Choose model** opens the picker when the choice is available and
   applies to the retry.
   While Lever cannot be reached, work pauses on screen and a waiting
   request's answers cannot be picked.

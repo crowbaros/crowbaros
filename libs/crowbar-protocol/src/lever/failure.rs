@@ -9,6 +9,10 @@ use serde::{Deserialize, Serialize};
 pub const CONTINUE_MESSAGE: &str =
     "Continue from where you stopped. Check what already finished, and do not repeat it.";
 
+/// Tells the person that an assignment has ended and what lets its result
+/// reach the parent, whose newest turn waits for a retry.
+pub const RESULT_WAITS: &str = "The result of an assignment waits. It follows once you retry or send another message.";
+
 /// Why a turn was not answered, with the harness it ran on. The harness is
 /// kept with the turn, since the thread can move to another one later.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -40,7 +44,8 @@ impl TurnFailure {
     }
 
     /// Whether the next message would meet the same trouble. Lever then keeps
-    /// the messages queued behind the turn until the person goes on.
+    /// the messages and the results of assignments that wait behind the turn
+    /// until the person goes on.
     pub fn stops_queue(&self) -> bool {
         matches!(
             self.cause,

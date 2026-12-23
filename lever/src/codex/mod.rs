@@ -160,7 +160,26 @@ struct Protocol {
     completed: HashSet<(String, String)>,
     history: SessionHistory,
     cursors: HashSet<String>,
-    child_turns: HashMap<String, String>,
+    child_turns: HashMap<String, HelperTurn>,
+    unclaimed_turns: HashMap<String, HelperTurn>,
+}
+
+struct HelperTurn {
+    id: String,
+    parent_turn: Option<u64>,
+    stopping: bool,
+    offline: failure::Offline,
+}
+
+impl HelperTurn {
+    fn new(id: &str, parent_turn: Option<u64>) -> Self {
+        Self {
+            id: id.into(),
+            parent_turn,
+            stopping: false,
+            offline: failure::Offline::default(),
+        }
+    }
 }
 
 struct BackgroundArchive {
@@ -490,7 +509,6 @@ impl Protocol {
         self.work = None;
         self.launch = None;
         self.stopping = false;
-        self.offline = failure::Offline::default();
         self.withdraw_parent();
         self.events.push(Event::PromptFinished {
             thread_id: self.thread.clone(),
@@ -1003,6 +1021,7 @@ impl Harness for Codex {
         self.protocol.forked = false;
         self.protocol.children.clear();
         self.protocol.child_turns.clear();
+        self.protocol.unclaimed_turns.clear();
         self.protocol.withdraw(None);
         self.protocol.work = None;
         self.protocol.launch = None;
@@ -1052,6 +1071,8 @@ impl Harness for Codex {
         p.turn_id = None;
         p.extras.last_usage_turn = None;
         p.stopping = false;
+        p.offline = failure::Offline::default();
+        p.unclaimed_turns.clear();
         p.streamed.clear();
         p.completed.clear();
         p.items.clear();
@@ -1108,12 +1129,9 @@ impl Harness for Codex {
         );
     }
     fn cancel_session(&mut self, sid: &str) {
-        if let Some(id) = self.protocol.child_turns.get(sid) {
-            self.call(
-                "turn/interrupt",
-                json!({"threadId":sid, "turnId":id}),
-                Pending::Interrupt,
-            );
+        if let Some(helper) = self.protocol.child_turns.get_mut(sid) {
+            helper.stopping = true;
+            self.interrupt_helper(sid);
         } else if self.thread_for_session(sid).is_some() {
             self.protocol.stopping = true;
             self.interrupt();

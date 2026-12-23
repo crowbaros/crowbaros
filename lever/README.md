@@ -883,7 +883,10 @@ ACP today:
   Lever ends a turn in the same way at the fifth try with a sign-in Claude Code's
   provider refuses. The count starts over when the Model answers. What a
   command prints meanwhile does not count as an answer. Other trouble, such as
-  a busy server, stays the harness's to wait out. Antigravity says nothing for about two minutes and then reports
+  a busy server, stays the harness's to wait out. In Codex, each helper has a
+  count of its own. A helper that cannot reach its Model fails alone, and its
+  parent goes on. When Lever ends the parent's turn, it also stops the helpers
+  that turn started. Antigravity says nothing for about two minutes and then reports
   the network trouble as a reply, which Lever records as the failure it is.
   See [what each harness reported](../docs/development/lever-unanswered-turns-2026-12-23.md).
 - **The Model stays the person's choice.** Lever starts Claude Code with
@@ -3355,7 +3358,8 @@ A reviewer cannot request another review or list review targets.
 
 Once the outcome is saved, Lever starts one turn on the parent to sum up
 the review. The person's queued messages go first. Requests, native
-subagents, captures and unsaved endings must finish too. Reviews and
+subagents, captures and unsaved endings must finish too. A parent turn that
+[waits for a retry](#sending-a-message-again) goes before it. Reviews and
 waits take turns when both are ready. If the parent's
 harness is disabled the result waits. Lever holds a result that no longer
 fits the parent's folder, harness or access. A parent Stop or archive
@@ -3884,6 +3888,8 @@ Use `send_thread` with a thread ID and a plain message. Omit `delivery` for
 A restart waits for cancellation. Finish active assignments and pending
 steers and clear the queue before restarting. If delivery is uncertain,
 Lever will not send the message again. Check the thread before retrying.
+A send to an idle thread is refused while its queued messages
+[wait for the person](#sending-a-message-again). The refusal says so.
 
 Pass `instance`, `model`, `effort` or `mode` only when idle or restarting.
 Use IDs from [`list_harnesses`](#list_harnesses). Lever checks the choices
@@ -5640,10 +5646,17 @@ failed as `unreachable`, `not-signed-in`, `usage-limit` or `harness-missing`,
 since the next message would meet the same trouble. The message sent again goes
 before them, and they follow as its turn and theirs end. The person can instead
 send another message, which goes last and lets them all go, or take them back.
-[Waits](#the-harness) and results of assignments come after them. After any
-other failure the next message goes at once, and its turn is then the newest.
-So does what waits behind a failed turn that has no `retry`, such as an
-assignment's own.
+
+[Results of assignments](#review) wait behind such a failed turn too, even when
+no message does, and come after the messages. The drawer and the terminal say
+that a result waits. The person can also drop it with [Stop group](#stop-group).
+A [wait](#the-harness) that comes due follows the queued messages. When none are
+queued it starts its turn at once, since the person set it to run without them.
+Its turn is then the newest, so the failed one can no longer be sent again.
+
+After any other failure the next message or result goes at once, and its turn
+is then the newest. So does what waits behind a failed turn that has no
+`retry`, such as an assignment's own.
 
 A message that would change the thread's mode, Model, or effort while it
 works is refused with `working`: a turn runs in what it began with, and one

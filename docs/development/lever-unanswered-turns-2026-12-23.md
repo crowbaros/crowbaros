@@ -42,7 +42,10 @@ the same way with the half reply kept. When only the stream broke and the
 provider still answered, Codex tried five more times over 8 seconds and failed
 with `codexErrorInfo` `other` and `stream disconnected before completion:
 Transport error: network error`. Each new try sent its text again, so the
-record holds what was said more than once. Antigravity could not be given a
+record holds what was said more than once. When Lever interrupts Claude Code,
+it first hands over the half reply as an ordinary `assistant` message with
+`aborted` set to `true`. That is not an answer, so the turn still fails as
+`unreachable`. Antigravity could not be given a
 scripted provider, so this case was not seen there.
 
 ## No sign-in, or one the provider refuses
@@ -100,7 +103,17 @@ and no text in the reply that the CLI wrote about itself. Claude Code asked for
 the Codex case and is run by hand with `CROWBAR_CODEX`.
 `real_codex_that_loses_its_model_ends_the_turn_though_a_command_keeps_printing`
 is run the same way. Codex 0.177.3 goes on sending a command's output between
-its notices, and Lever ended that turn as `unreachable` too. The
+its notices, and Lever ended that turn as `unreachable` too.
+
+Two more tests run by hand give Codex a helper that asks its Model again every
+second. In `real_codex_that_loses_its_model_ends_its_helper_too_and_can_try_again`
+both lose the Model. Both turns ended within about 15 seconds and the message
+could be sent again. In
+`real_codex_answers_though_its_helper_lost_the_network_meanwhile` the Model
+comes back while the parent runs a command. The helper had failed alone, and
+the parent answered. Codex sometimes reports that a helper's turn began before
+it names the helper to its parent. Lever missed such a turn in 2 of 72 runs,
+and in none of 150 once it kept the turn until the helper was named. The
 [scripted](../../lever/tests/suite/codex/unanswered.rs)
 [harnesses](../../lever/tests/suite/claude_code/unanswered.rs) send the frames
 seen here.
@@ -110,5 +123,4 @@ seen here.
 The providers were scripted, so their refusals have the shape of the public
 APIs and not of any account's. A real network that comes and goes, a captive
 portal and a signed-in session that expires were not tried. Neither was a
-subagent that loses the network while its parent has it, except that Codex's
-notices for a helper count towards the same limit.
+Claude Code or OpenCode subagent that loses the network while its parent has it.

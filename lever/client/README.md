@@ -419,8 +419,8 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   checking whether it did, the client says so and goes on only after you type
   `yes`. It also suggests a message that continues instead. It says when Shares
   are left out. A message that waits behind such a turn may
-  [wait for you](../README.md#sending-a-message-again). The client then says
-  why, and what lets it go.
+  [wait for you](../README.md#sending-a-message-again), and so may the result
+  of an assignment. The client then says why, and what lets it go.
 - **A thread starts with its first message**, in the terminal's current working
   directory. `crowbar-agent` with no argument asks for a line, sends it, writes
   the answer, and asks again. Ctrl-D leaves, and stops nothing: a turn another

@@ -77,6 +77,11 @@ fn an_answer_after_claude_gave_up_forgets_the_network_as_the_cause() {
     assert_eq!(end["message"], "API Error: Request rejected (429)");
 
     let cut = json!({"subtype":"error_during_execution","is_error":true,"errors":["[ede_diagnostic] aborted"]});
+    let (end, _) = answered_late(Some(said["message"].clone()), cut.clone());
+    assert_eq!(
+        end["failure"]["cause"], "usage-limit",
+        "the newest trouble is the cause: {end}"
+    );
     let (end, _) = answered_late(None, cut);
     assert_eq!(end["event"], "failed", "{end}");
     assert!(end.get("failure").is_none(), "{end}");
@@ -84,6 +89,37 @@ fn an_answer_after_claude_gave_up_forgets_the_network_as_the_cause() {
         end["message"],
         "Lever ended this turn after Claude Code tried too many times to reach its Model."
     );
+}
+
+#[test]
+fn half_a_reply_claude_code_hands_over_when_lever_interrupts_it_is_not_an_answer() {
+    let half = json!({"type":"assistant","message":{"id":"msg_cut_m","type":"message","role":"assistant",
+        "model":"claude-opus-5-5","content":[{"type":"text","text":"Half an answer","citations":null}],
+        "stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":1,"output_tokens":1},"context_management":null},
+        "parent_tool_use_id":null,"timestamp":"2026-12-23T17:55:30.273Z","aborted":true});
+    let cut = json!({"subtype":"error_during_execution","is_error":true,"terminal_reason":"aborted_streaming",
+        "errors":["[ede_diagnostic] result_type=user last_content_type=n/a stop_reason=null"]});
+    let stream =
+        |event: Value| json!({"type":"stream_event","event":event,"parent_tool_use_id":null,"api_message_id":"m"});
+    let begun = [
+        stream(json!({"type":"message_start","message":{"id":"m","type":"message","role":"assistant","content":[]}})),
+        stream(json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}})),
+        stream(json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Half an answer"}})),
+        stream(json!({"type":"content_block_stop","index":0})),
+        stream(json!({"type":"message_stop"})),
+    ];
+    let mut steps = vec![json!({"step":"emit","message":begun})];
+    steps.extend((1..=5).map(|n| api_retry(n, Value::Null, "unknown")));
+    steps.push(json!({"step":"emit","message":half}));
+    steps.push(json!({"step":"end_with","result":cut}));
+    let (end, turn) = ended(&json!(steps));
+    assert_eq!(end["event"], "failed", "{end}");
+    assert_eq!(end["failure"]["cause"], "unreachable", "{end}");
+    assert_eq!(
+        end["retry"]["ask"],
+        "This turn had begun its reply. Retry starts it over."
+    );
+    assert_eq!(turn["answer"], "Half an answer", "it is said once: {turn}");
 }
 
 #[test]

@@ -74,6 +74,108 @@ fn what_a_command_prints_is_not_the_model_answering_and_an_answer_after_the_end_
     );
 }
 
+fn helped(steps: &[&str]) -> (TempDir, RunningLever, UnixStream, String) {
+    let dir = TempDir::new();
+    let lever = start_with_instances(&dir.0, vec![]);
+    let mut peer = handshake(&lever.person);
+    let mut thread = None;
+    for step in steps {
+        let (id, turn) = send(&mut peer, thread.as_deref(), &format!("network: {step}"));
+        turn_events(&mut peer, &id, turn);
+        thread = Some(id);
+    }
+    (dir, lever, peer, thread.unwrap())
+}
+
+fn helper_ends(peer: &mut UnixStream, thread: &str) -> Value {
+    let mut helper = Value::Null;
+    crate::common::wait_within(std::time::Duration::from_secs(5), "the helper to end", || {
+        helper = resume(peer, thread)["turns"][0]["subagents"][0].clone();
+        helper["state"] != "working"
+    });
+    helper
+}
+
+fn interrupts(dir: &TempDir) -> String {
+    std::fs::read_to_string(dir.0.join("interrupts")).unwrap_or_default()
+}
+
+#[test]
+fn a_helper_without_a_network_ends_alone_while_its_parent_answers() {
+    let (dir, _lever, mut peer, thread) =
+        helped(&["helper starts, helper offline, parent offline, helper offline, parent says, parent ends"]);
+    let helper = helper_ends(&mut peer, &thread);
+    assert_eq!(helper["state"], "failed", "{helper}");
+    assert_eq!(
+        helper["error"],
+        "Codex could not reach its Model and was still waiting for the network."
+    );
+    let turn = resume(&mut peer, &thread)["turns"][0].clone();
+    assert_eq!(
+        (&turn["state"], &turn["answer"]),
+        (&json!("done"), &json!("Still here. ")),
+        "{turn}"
+    );
+    assert_eq!(interrupts(&dir), "helper\n");
+}
+
+#[test]
+fn a_helper_that_outlives_its_parent_and_loses_the_network_leaves_the_next_turn_alone() {
+    let (_dir, _lever, mut peer, thread) =
+        helped(&["helper starts, parent ends, helper offline, helper offline, helper offline"]);
+    assert_eq!(helper_ends(&mut peer, &thread)["state"], "failed");
+    let (_, turn) = send(&mut peer, Some(&thread), "no network");
+    let events = turn_events(&mut peer, &thread, turn);
+    assert_eq!(events.last().unwrap()["failure"]["cause"], "unreachable", "{events:?}");
+}
+
+#[test]
+fn what_a_helper_says_is_not_the_parents_model_answering_and_retry_does_not_wait_for_it() {
+    let (dir, _lever, mut peer, thread) = helped(&["helper starts, parent offline, helper says, parent offline"]);
+    assert_eq!(helper_ends(&mut peer, &thread)["state"], "stopped");
+    assert_eq!(interrupts(&dir), "helper\nparent\n");
+    let turn = resume(&mut peer, &thread)["turns"][0].clone();
+    assert_eq!(turn["failure"]["cause"], "unreachable", "{turn}");
+    let again = json!({"op":"send","thread":thread,"text":"","retry":{"turn":1,"repeat":true}});
+    assert_eq!(call(&mut peer, again)["turn"], 2);
+}
+
+#[test]
+fn a_helper_that_starts_before_codex_names_it_is_stopped_with_its_parent() {
+    let (dir, _lever, mut peer, thread) = helped(&["helper races, parent offline, parent offline"]);
+    assert_eq!(helper_ends(&mut peer, &thread)["state"], "stopped");
+    assert_eq!(interrupts(&dir), "helper\nparent\n");
+}
+
+#[test]
+fn each_turn_counts_its_own_notices_and_ends_only_the_helpers_it_started() {
+    let (dir, _lever, mut peer, thread) = helped(&[
+        "helper starts, parent offline, parent ends",
+        "parent offline, parent ends",
+        "parent offline, parent offline",
+    ]);
+    let record = resume(&mut peer, &thread);
+    let states: Vec<_> = record["turns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|turn| &turn["state"])
+        .collect();
+    assert_eq!(states, ["done", "done", "failed"], "{record}");
+    assert_eq!(record["turns"][0]["subagents"][0]["state"], "working", "{record}");
+    assert_eq!(interrupts(&dir), "parent\n");
+}
+
+#[test]
+fn a_helper_the_person_stops_is_stopped_even_without_a_network() {
+    let (dir, _lever, mut peer, thread) = helped(&["helper starts, parent ends, helper offline"]);
+    assert_eq!(call(&mut peer, json!({"op":"stop","thread":thread}))["reply"], "ok");
+    let helper = helper_ends(&mut peer, &thread);
+    assert_eq!(helper["state"], "stopped", "{helper}");
+    assert!(helper.get("error").is_none(), "{helper}");
+    assert_eq!(interrupts(&dir), "helper\n");
+}
+
 #[test]
 fn what_codex_reports_about_a_failed_turn_becomes_its_cause_and_its_words_are_kept() {
     let dir = TempDir::new();

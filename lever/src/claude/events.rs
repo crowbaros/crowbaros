@@ -800,7 +800,9 @@ impl ClaudeHarness {
                 self.api_failure.reported(value);
                 return;
             }
-            self.api_failure.heard_from_model();
+            if value["aborted"] != true {
+                self.api_failure.heard_from_model();
+            }
         }
         if let Some(pid) = parent_id
             && !self.launcher_to_task.contains_key(pid)

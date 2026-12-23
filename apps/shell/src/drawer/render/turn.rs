@@ -6,7 +6,9 @@ use super::viewed_images::ViewedRun;
 use super::*;
 use crate::agent::types::pictures_of_run;
 use crowbar_actions::time_format::TimeFormat;
-use crowbar_protocol::lever::{CompactionState, ForkMessage, ForkPoint, RetryOffer, TurnFailure, message_link};
+use crowbar_protocol::lever::{
+    CompactionState, ForkMessage, ForkPoint, RESULT_WAITS, RetryOffer, TurnFailure, message_link,
+};
 
 pub(crate) fn format_message_time(at: i64, now: i64, format: TimeFormat) -> Option<String> {
     agent::types::format_local_time(at, now, format)
@@ -506,6 +508,16 @@ impl AgentSurface {
                     .aria_label(says)
                     .text_color(rgb(p.muted))
                     .child(says),
+            );
+        }
+        if controller.state.result_waits_behind(number) {
+            content = content.child(
+                div()
+                    .id("result-waits")
+                    .role(Role::Status)
+                    .aria_label(RESULT_WAITS)
+                    .text_color(rgb(p.muted))
+                    .child(RESULT_WAITS),
             );
         }
         let mut actions = div()

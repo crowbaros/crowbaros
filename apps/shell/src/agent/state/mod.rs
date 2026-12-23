@@ -612,12 +612,15 @@ impl AgentState {
             || self.subagent_working()
     }
 
-    pub(crate) fn active_tasks(&self) -> impl Iterator<Item = &TaskSummary> {
+    fn tasks(&self) -> impl Iterator<Item = &TaskSummary> {
         self.thread_instance
             .earlier_tasks
             .iter()
             .chain(self.turns.iter().flat_map(|turn| &turn.tasks))
-            .filter(|task| task.state.is_active())
+    }
+
+    pub(crate) fn active_tasks(&self) -> impl Iterator<Item = &TaskSummary> {
+        self.tasks().filter(|task| task.state.is_active())
     }
 
     fn has_active_attached_task(&self) -> bool {
@@ -772,10 +775,21 @@ impl AgentState {
     }
 
     pub(crate) fn queue_waits_for_person(&self) -> bool {
+        self.waits_for_retry()
+            || self
+                .turns
+                .last()
+                .is_some_and(|newest| newest.state == TurnState::Interrupted)
+    }
+
+    fn waits_for_retry(&self) -> bool {
         self.turns.last().is_some_and(|newest| {
-            newest.state == TurnState::Interrupted
-                || newest.retry.is_some() && newest.failure.as_ref().is_some_and(TurnFailure::stops_queue)
+            newest.retry.is_some() && newest.failure.as_ref().is_some_and(TurnFailure::stops_queue)
         })
+    }
+
+    pub(crate) fn result_waits_behind(&self, turn: u64) -> bool {
+        self.retry_offer(turn).is_some() && self.waits_for_retry() && self.tasks().any(TaskSummary::result_waits)
     }
 
     fn unusable(&self, instance: &HarnessInstanceStatus) -> Option<InstanceUnusable> {

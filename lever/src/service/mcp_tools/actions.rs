@@ -3,7 +3,7 @@ use super::super::decode::SendRequest;
 use super::super::instances::{ScopeCheck, ScopeStart};
 use super::super::thread_access::{
     InstanceReadiness, PermissionCheck, PermissionError, ThreadPermit, checking_instances,
-    checking_instances_timed_out, live_mode, stale, unavailable, within,
+    checking_instances_timed_out, live_mode, stale, unavailable, waits_for_person, within,
 };
 use super::super::turns::RequestTarget;
 use super::super::wire::{Effects, ReplyFrame, thread_failure as failure, thread_receipt as receipt};
@@ -295,6 +295,10 @@ impl Action {
             return Err(invalid(
                 "A message is already queued. Let it run or remove it before restarting.",
             ));
+        }
+        if prior.working_turn.is_none() && !target.queue.is_empty() && service.recorded().queue_waits_for_person(thread)
+        {
+            return Err(waits_for_person());
         }
         if prior.working_turn.is_none() && (!service.free_for_machine_turn(thread) || !target.queue.is_empty()) {
             return Err(stale());

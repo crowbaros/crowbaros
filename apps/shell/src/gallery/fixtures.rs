@@ -1200,6 +1200,9 @@ pub(super) fn holds_messages(turn: &mut Turn) {
         documents: Vec::new(),
         delegate: None,
     }];
+    let mut result = subagents_thread().turns.remove(0).tasks.remove(0);
+    result.return_pending = true;
+    turn.tasks = vec![result];
 }
 
 pub(super) fn needs_sign_in(turn: &mut Turn) {

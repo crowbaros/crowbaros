@@ -854,7 +854,9 @@ mod tests {
                     assert_eq!(controller.current_draft(), "Find the largest folders", "{name}");
                 }
                 "failed-ask" => assert!(controller.confirming_retry(), "{name}"),
-                "failed-queued" => assert!(state.queue_waits_for_person(), "{name}"),
+                "failed-queued" => {
+                    assert!(state.queue_waits_for_person() && state.result_waits_behind(1), "{name}");
+                }
                 "first-run-no-harness" => assert!(state.needs_first_run_card() && state.no_harness(), "{name}"),
                 "viewed-image"
                 | "viewed-images"

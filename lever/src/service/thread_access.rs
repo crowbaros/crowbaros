@@ -27,6 +27,13 @@ pub(super) fn stale() -> RequestOutcome {
     )
 }
 
+pub(super) fn waits_for_person() -> RequestOutcome {
+    error_outcome(
+        ErrorCode::Refused,
+        "This thread waits for the person. Its last turn did not finish, and messages are queued behind it. Ask the person to go on there first.",
+    )
+}
+
 pub(super) fn checking_instances() -> RequestOutcome {
     error_outcome(
         ErrorCode::Working,

@@ -4,7 +4,7 @@ use crate::agent::AgentIntent;
 use crate::agent::types::AgentCommand;
 use crate::agent::wire::parse_agent_event;
 use crate::model::Model;
-use crowbar_protocol::lever::{CONTINUE_MESSAGE, SendRetry};
+use crowbar_protocol::lever::{CONTINUE_MESSAGE, RESULT_WAITS, SendRetry};
 use gpui::{Entity, Focusable, Role, TestAppContext, VisualTestContext, px, size};
 use serde_json::{Value, json};
 use std::sync::mpsc::Receiver;
@@ -394,6 +394,29 @@ fn shares_left_out_and_messages_that_wait_are_told(cx: &mut TestAppContext) {
     turn["retry"] = Value::Null;
     drawer.turn(&turn);
     assert!(drawer.shows("Waiting, because the last turn did not finish. Send another message to go on."));
+}
+
+#[gpui::test]
+fn a_result_that_waits_behind_the_turn_is_told_until_the_person_goes_on(cx: &mut TestAppContext) {
+    let mut drawer = Drawer::open(cx, 360.);
+    let task = |state: &str| {
+        json!({"id":"check","group":"group","turn":1,"position":0,"state":state,"instance":"work","model":"example",
+            "independent":true,"return_pending":true,"started":1})
+    };
+    let mut shown = |state: &str, cause: Value, more: bool| {
+        let asked =
+            json!({"turn":1,"message":"Check the count","state":"done","answer":"Checking","tasks":[task(state)]});
+        let mut turns = vec![asked, failed(2, cause, json!({}))];
+        if more {
+            turns.push(json!({"turn":3,"message":"Go on","state":"working"}));
+        }
+        drawer.hear(&json!({"reply":"resumed","thread":"parent","instance":"work","turns":turns}));
+        drawer.shows(RESULT_WAITS)
+    };
+    assert!(shown("done", cause("unreachable"), false));
+    assert!(!shown("working", cause("unreachable"), false), "it has no result yet");
+    assert!(!shown("done", cause("model-unavailable"), false));
+    assert!(!shown("done", cause("unreachable"), true));
 }
 
 #[gpui::test]

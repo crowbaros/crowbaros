@@ -819,3 +819,60 @@ fn a_request_the_person_answered_is_asked_about_though_no_act_followed() {
     let ask = failed["retry"]["ask"].as_str().unwrap_or_else(|| panic!("{failed}"));
     assert!(ask.starts_with("You answered “Deploy it” in this turn"), "{ask}");
 }
+
+#[test]
+fn a_wait_that_comes_due_goes_after_what_waits_for_retry_and_at_once_when_nothing_does() {
+    for queued in [false, true] {
+        let dir = TempDir::new();
+        let mut rig = Rig::new(&dir);
+        if queued {
+            queue_two(&mut rig);
+        }
+        rig.fail(1, unreachable());
+        let thread = rig.thread.clone();
+        drop(rig);
+        crowbar_lever::store::Store::open(&dir.0.join("lever.db"), unix_now())
+            .unwrap()
+            .insert_wait(&crowbar_lever::store::WaitRecord {
+                id: "w-0123456789ac".into(),
+                thread_id: thread.clone(),
+                kind: "time".into(),
+                spec: "{}".into(),
+                what: "The hour".into(),
+                repeat: false,
+                held: None,
+                held_at: None,
+                lifted_at: None,
+                next_at: Some(unix_now() - 1),
+                pending: None,
+                fired: Vec::new(),
+                turns: 0,
+                created_at: unix_now(),
+            })
+            .unwrap();
+        let mut rig = Rig::reopen(&dir, &thread);
+        rig.svc.on_wake(&mut rig.log);
+        if !queued {
+            assert_eq!(
+                rig.turns()[1]["origin"],
+                "wait",
+                "the person set it to run without them"
+            );
+            continue;
+        }
+        assert_eq!(rig.turns().len(), 1);
+        assert_eq!(rig.retry(DRAWER, 1, false)["turn"], 2);
+        drive_init_and_session(&mut rig.svc, &rig.handle, &mut rig.log, &thread, "s-2", "full-access");
+        for turn in 2..=4 {
+            finish_turn(&mut rig.svc, &rig.handle, &mut rig.log, &thread, turn);
+            rig.svc.on_wake(&mut rig.log);
+        }
+        let turns = rig.turns();
+        assert_eq!(turns.len(), 5, "{turns:?}");
+        assert_eq!(turns[4]["origin"], "wait");
+        assert_eq!(
+            messages(&mut rig)[1..4],
+            ["Find the backup", "then list it", "then check it"]
+        );
+    }
+}

@@ -1141,6 +1141,32 @@ fn work_lever_hears_of_only_once_asked_to_send_again_still_needs_a_yes() {
 }
 
 #[test]
+fn a_result_that_waits_behind_an_unanswered_turn_is_told_once_it_is_there() {
+    let says = "The result of an assignment waits. It follows once you retry or send another message.";
+    for (state, cause, waits) in [
+        ("done", "unreachable", true),
+        ("working", "unreachable", false),
+        ("done", "model-unavailable", false),
+    ] {
+        let lab = Lab::empty();
+        let task = json!({"id":"check","group":"group","turn":1,"position":0,"state":state,"instance":"work","model":"example",
+            "independent":true,"return_pending":true,"started":1});
+        let turns = json!([
+            {"turn":1,"message":"Check the count","state":"done","answer":"Checking","tasks":[task]},
+            {"turn":2,"message":"Find the backup","state":"failed","error":"It broke","retry":{},
+             "failure":{"cause":cause,"instance":"work","harness":"Codex"}}
+        ]);
+        let (mut client, lever) = resume_for_links(&lab, turns);
+        client.wait_for_err("Send it again with");
+        drop(client.child.stdin.take());
+        client.ended();
+        drop(lever);
+        let err = client.err.lock().unwrap();
+        assert_eq!(err.contains(says), waits, "{state} {cause}: {err}");
+    }
+}
+
+#[test]
 fn a_line_at_a_time_always_takes_retry_as_the_command() {
     let lab = unanswered_then(
         &json!({"steps":[],"error":{"code":-32603,"message":"It broke"}}),

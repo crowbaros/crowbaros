@@ -6,10 +6,10 @@
 use crate::connection::plain;
 use crate::links::AnswerLinks;
 use crowbar_protocol::lever::{
-    ActWire, ErrorCode, Event, NoteWire, PendingMoveWire, QueuedState, QueuedWire, RecoveryState, Reply, RequestState,
-    RequestWire, RetryOffer, SubagentEventWire, SubagentState, SubagentWire, TAKE_BACK, TOOL_REQUEST_THREAD,
-    TaskDiscussion, TaskParent, TaskState, TaskSummary, ThreadMoveWire, TurnDelegate, TurnFailure, TurnOrigin,
-    TurnState, TurnWire, canonical_mode_name, is_instance_sign_in_hint, steer_offset,
+    ActWire, ErrorCode, Event, NoteWire, PendingMoveWire, QueuedState, QueuedWire, RESULT_WAITS, RecoveryState, Reply,
+    RequestState, RequestWire, RetryOffer, SubagentEventWire, SubagentState, SubagentWire, TAKE_BACK,
+    TOOL_REQUEST_THREAD, TaskDiscussion, TaskParent, TaskState, TaskSummary, ThreadMoveWire, TurnDelegate, TurnFailure,
+    TurnOrigin, TurnState, TurnWire, canonical_mode_name, is_instance_sign_in_hint, steer_offset,
 };
 use std::collections::{HashMap, HashSet};
 use std::io::{IsTerminal, Result, Write, stderr};
@@ -342,6 +342,9 @@ impl ThreadActivity {
             && (*state == TurnState::Interrupted || failure.is_some_and(TurnFailure::stops_queue))
         {
             eprintln!("What waits behind it goes after that, or once you send another message.");
+        }
+        if failure.is_some_and(TurnFailure::stops_queue) && self.tasks.values().any(TaskSummary::result_waits) {
+            eprintln!("{RESULT_WAITS}");
         }
     }
 
