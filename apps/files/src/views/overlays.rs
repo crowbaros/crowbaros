@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
-//! Modal and popover overlays: View menu, Sort menu, Context menu, Delete confirmation,
+//! Modal and popover overlays: View menu, Sort menu, Context menu, Folder menu, Delete confirmation,
 //! Quick Preview, and Keyboard Shortcuts help sheet.
 
-use super::icons::icon_button;
+use super::{folder_menu, icons::icon_button, menu};
 use crate::{
     FilesApp,
     controller::FilesController,
@@ -12,7 +12,7 @@ use crate::{
         archive::{Action, Format},
     },
     layout::{MENU_MARGIN, beside_menu},
-    state::{MenuAnchor, Overlay, QuickPreviewContent, ViewMode},
+    state::{FolderChoices, FolderMenu, MenuAnchor, Overlay, QuickPreviewContent, ViewMode},
 };
 use crowbar_ui::{Icon, TEXT_BODY, TEXT_LABEL, TEXT_SECTION, TEXT_SUPPORTING, TEXT_TECHNICAL, UiPalette};
 use gpui::{
@@ -36,14 +36,13 @@ pub(crate) fn render_overlay(
             let menu = render_context_menu(ctrl, app.picker.is_some(), entry, focus, p, cx);
             open_menu(menu, p.grow(256.), *anchor, w, p, cx)
         }
+        Overlay::FolderMenu(shown) => render_folder_menu(ctrl, *shown, w, focus, p, cx),
         Overlay::Compress(items) => compression_menu(items.len(), focus, p, cx),
         Overlay::ConfirmDelete(entry) => render_confirm_delete(entry, focus, p, cx),
         Overlay::QuickPreview(entry, content) => render_quick_preview(ctrl, entry, content, focus, p, cx),
         Overlay::Help => render_help(focus, p, cx),
     };
-    if !focus.contains_focus(w) {
-        focus.focus_first(w, cx);
-    }
+    focus.settle(w, cx);
     Some(
         overlay
             .key_context("FilesChoices")
@@ -53,7 +52,30 @@ pub(crate) fn render_overlay(
     )
 }
 
-fn render_view_menu(
+fn render_folder_menu(
+    ctrl: &FilesController,
+    shown: FolderMenu,
+    w: &Window,
+    focus: &mut ControlFocus,
+    p: UiPalette,
+    cx: &mut Context<FilesApp>,
+) -> Stateful<Div> {
+    let (card, width) = match shown.choices {
+        None => (folder_menu::render(ctrl, shown, focus, p, cx), 256.),
+        Some(choices) => {
+            let card = menu::card("folder-choices", choices.label(), choices.label(), focus, p);
+            let card = match choices {
+                FolderChoices::View => view_choices(card, ctrl, true, focus, p, cx),
+                FolderChoices::Sort => sort_choices(card, ctrl, focus, p, cx),
+            };
+            (card, 224.)
+        }
+    };
+    open_menu(card, p.grow(width), shown.anchor, w, p, cx)
+}
+
+fn view_choices(
+    mut menu: Stateful<Div>,
     ctrl: &FilesController,
     can_split: bool,
     focus: &mut ControlFocus,
@@ -66,17 +88,6 @@ fn render_view_menu(
         (ViewMode::List, "Ctrl+2"),
         (ViewMode::Grid, "Ctrl+3"),
     ];
-    let mut menu = div()
-        .id("view-popover")
-        .w(p.grow(224.))
-        .p(px(6.))
-        .rounded(px(6.))
-        .bg(rgb(p.surface))
-        .border_1()
-        .border_color(rgb(p.line))
-        .flex()
-        .flex_col()
-        .gap(px(2.));
     for (mode, hint) in modes {
         let active = ctrl.saved.view_mode == mode;
         menu = menu.child(
@@ -87,6 +98,7 @@ fn render_view_menu(
                 .aria_label(mode.label())
                 .aria_toggled(active.into())
                 .h(p.grow(30.))
+                .flex_shrink_0()
                 .px(px(10.))
                 .rounded(px(4.))
                 .flex()
@@ -118,7 +130,7 @@ fn render_view_menu(
         );
     }
     if can_split {
-        menu = menu.child(div().my(px(4.)).h(px(1.)).bg(rgb(p.line))).child(
+        menu = menu.child(menu::divider(focus, p)).child(
             div()
                 .id("view-split-toggle")
                 .map(|d| focus.track("view-split-toggle", d, p, cx))
@@ -126,6 +138,7 @@ fn render_view_menu(
                 .aria_label("Split pane")
                 .aria_toggled(is_split.into())
                 .h(p.grow(30.))
+                .flex_shrink_0()
                 .px(px(10.))
                 .rounded(px(4.))
                 .flex()
@@ -155,7 +168,31 @@ fn render_view_menu(
                 })),
         );
     }
+    menu
+}
 
+fn popover(id: &'static str, p: UiPalette) -> Stateful<Div> {
+    div()
+        .id(id)
+        .w(p.grow(224.))
+        .p(px(6.))
+        .rounded(px(6.))
+        .bg(rgb(p.surface))
+        .border_1()
+        .border_color(rgb(p.line))
+        .flex()
+        .flex_col()
+        .gap(px(2.))
+}
+
+fn render_view_menu(
+    ctrl: &FilesController,
+    can_split: bool,
+    focus: &mut ControlFocus,
+    p: UiPalette,
+    cx: &mut Context<FilesApp>,
+) -> Stateful<Div> {
+    let menu = view_choices(popover("view-popover", p), ctrl, can_split, focus, p, cx);
     div()
         .id("view-backdrop")
         .occlude()
@@ -175,23 +212,13 @@ fn render_view_menu(
         }))
 }
 
-fn render_sort_menu(
+fn sort_choices(
+    mut menu: Stateful<Div>,
     ctrl: &FilesController,
     focus: &mut ControlFocus,
     p: UiPalette,
     cx: &mut Context<FilesApp>,
 ) -> Stateful<Div> {
-    let mut menu = div()
-        .id("sort-popover")
-        .w(p.grow(224.))
-        .p(px(6.))
-        .rounded(px(6.))
-        .bg(rgb(p.surface))
-        .border_1()
-        .border_color(rgb(p.line))
-        .flex()
-        .flex_col()
-        .gap(px(2.));
     let (arrow, order) = ctrl.sort_order.indicator();
     for field in SortField::ALL {
         let active = ctrl.sort_field == field;
@@ -200,6 +227,7 @@ fn render_sort_menu(
                 .id(("sort-opt", field as usize))
                 .map(|d| focus.track(field.label(), d, p, cx))
                 .h(p.grow(30.))
+                .flex_shrink_0()
                 .px(px(10.))
                 .rounded(px(4.))
                 .flex()
@@ -223,35 +251,25 @@ fn render_sort_menu(
                 })),
         );
     }
-    menu = menu.child(div().my(px(4.)).h(px(1.)).bg(rgb(p.line))).child(
-        div()
-            .id("sort-hidden-toggle")
-            .map(|d| focus.track("sort-hidden-toggle", d, p, cx))
-            .role(Role::Switch)
-            .aria_label("Show hidden")
-            .aria_toggled(ctrl.saved.show_hidden.into())
-            .h(p.grow(30.))
-            .px(px(10.))
-            .rounded(px(4.))
-            .flex()
-            .items_center()
-            .justify_between()
-            .cursor_pointer()
-            .hover(move |s| s.bg(rgb(p.canvas)))
-            .text_size(p.interface.px(TEXT_BODY))
-            .text_color(rgb(p.text))
-            .child("Show hidden")
-            .child(
-                div()
-                    .text_size(p.interface.px(TEXT_SUPPORTING))
-                    .text_color(rgb(if ctrl.saved.show_hidden { p.signal_fg() } else { p.muted }))
-                    .child(if ctrl.saved.show_hidden { "On" } else { "Off" }),
-            )
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.toggle_hidden(cx);
-                this.dismiss_overlay(cx);
-            })),
-    );
+    menu
+}
+
+fn render_sort_menu(
+    ctrl: &FilesController,
+    focus: &mut ControlFocus,
+    p: UiPalette,
+    cx: &mut Context<FilesApp>,
+) -> Stateful<Div> {
+    let menu = sort_choices(popover("sort-popover", p), ctrl, focus, p, cx)
+        .child(menu::divider(focus, p))
+        .child(menu::hidden_switch(
+            "sort-hidden-toggle",
+            "Show hidden",
+            ctrl,
+            focus,
+            p,
+            cx,
+        ));
 
     div()
         .id("sort-backdrop")
@@ -283,67 +301,13 @@ fn render_context_menu(
     let entry = entry.clone();
     let in_trash = ctrl.pane().location.is_trash();
     let is_pinned = ctrl.saved.pinned.iter().any(|x| x == &entry.path);
-    let mut menu = div()
-        .id("entry-actions")
-        .overflow_y_scroll()
-        .track_scroll(focus.scroll())
-        .role(Role::Group)
-        .aria_label(format!("Actions for {}", entry.name))
-        .p(px(6.))
-        .rounded(px(6.))
-        .bg(rgb(p.surface))
-        .border_1()
-        .border_color(rgb(p.line))
-        .flex()
-        .flex_col()
-        .gap(px(2.))
-        .child(
-            div()
-                .flex_shrink_0()
-                .px(px(10.))
-                .py(px(6.))
-                .border_b_1()
-                .border_color(rgb(p.line))
-                .mb(px(4.))
-                .truncate()
-                .text_size(p.interface.px(TEXT_LABEL))
-                .font_weight(p.interface.emphasis())
-                .text_color(rgb(p.signal_fg()))
-                .child(entry.name.clone()),
-        );
-
-    focus.skip_label();
+    let label = format!("Actions for {}", entry.name);
+    let mut menu = menu::card("entry-actions", label, entry.name.clone(), focus, p);
     let row = |cx: &mut Context<FilesApp>,
                focus: &mut ControlFocus,
                id: &'static str,
                label: &'static str,
-               hint: &'static str| {
-        div()
-            .id(id)
-            .role(Role::Button)
-            .aria_label(label)
-            .aria_keyshortcuts(hint.replace("Ctrl+", "Control+").replace("Del", "Delete"))
-            .map(|d| focus.track(id, d, p, cx))
-            .h(p.grow(30.))
-            .flex_shrink_0()
-            .px(px(10.))
-            .rounded(px(4.))
-            .flex()
-            .items_center()
-            .justify_between()
-            .cursor_pointer()
-            .hover(move |s| s.bg(rgb(p.canvas)))
-            .text_size(p.interface.px(TEXT_BODY))
-            .text_color(rgb(p.text))
-            .child(label)
-            .child(
-                div()
-                    .font(p.mono.font())
-                    .text_size(p.mono.px(TEXT_TECHNICAL))
-                    .text_color(rgb(p.muted))
-                    .child(hint),
-            )
-    };
+               hint: &'static str| menu::row(id, label, hint, focus, p, cx);
 
     if in_trash {
         let e1 = entry.clone();
@@ -416,10 +380,7 @@ fn render_context_menu(
                         .on_click(cx.listener(|this, _, _, cx| this.send_to_device(cx))),
                 )
             })
-            .map(|menu| {
-                focus.skip_label();
-                menu.child(div().my(px(4.)).h(px(1.)).flex_shrink_0().bg(rgb(p.line)))
-            })
+            .child(menu::divider(focus, p))
             .child(
                 row(cx, focus, "ctx-rename", "Rename", "F2").on_click(cx.listener(move |this, _, w, cx| {
                     this.dismiss_overlay(cx);
@@ -475,14 +436,6 @@ fn render_context_menu(
                     )),
                 )
             })
-            .when(ctrl.pane().location.directory().is_some(), |d| {
-                d.child(
-                    row(cx, focus, "ctx-paste", "Paste here", "Ctrl+V").on_click(cx.listener(|this, _, _, cx| {
-                        this.dismiss_overlay(cx);
-                        this.paste_into_active(cx);
-                    })),
-                )
-            })
             .when(entry.is_dir, |d| {
                 d.child(
                     row(
@@ -498,10 +451,7 @@ fn render_context_menu(
                     })),
                 )
             })
-            .map(|menu| {
-                focus.skip_label();
-                menu.child(div().my(px(4.)).h(px(1.)).flex_shrink_0().bg(rgb(p.line)))
-            })
+            .child(menu::divider(focus, p))
             .child(
                 row(cx, focus, "ctx-term", "Open terminal here", "Ctrl+Shift+T").on_click(cx.listener(
                     |this, _, _, cx| {
@@ -895,7 +845,7 @@ fn render_help(focus: &mut ControlFocus, p: UiPalette, cx: &mut Context<FilesApp
         ("Ctrl+Shift+W", "Pin selected picture as wallpaper"),
         ("Ctrl+Alt+W", "Follow theme wallpaper"),
         ("Ctrl+Alt+N / Tab", "Split pane / Switch pane"),
-        ("Alt+Enter", "Menu beside the selected item"),
+        ("Alt+Enter", "Menu for the selected item, or the folder"),
         ("Ctrl+Shift+S", "Send selection to a device"),
         ("Ctrl+Shift+A", "Ask Agent about selected paths"),
         ("Ctrl+Shift+T / Ctrl+Q", "Open terminal / Quit"),

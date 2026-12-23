@@ -22,8 +22,8 @@ pub(crate) use ops::{
     Moves, copy_entry, create_folder, delete_permanently, duplicate_entry, item_identity, rename_entry,
 };
 pub(crate) use paths::{
-    breadcrumbs, display_path, expand_path, home_dir, miller_ancestors, normalize_path, picker_path, rename_stem_end,
-    validate_entry_name,
+    breadcrumbs, display_path, expand_path, folder_name, home_dir, miller_ancestors, normalize_path, picker_path,
+    rename_stem_end, validate_entry_name,
 };
 pub(crate) use preview::{
     ImageFingerprint, ImageProbeOutcome, ImageSizes, THUMBNAIL_BUDGET_PIXELS, fits_preview, image_fingerprint,

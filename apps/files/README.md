@@ -8,7 +8,9 @@ while open.
 Choose **Ask Agent** from a file or folder's context menu or press
 Ctrl+Shift+A. Check the selected paths and choose a project, draft or
 thread in the [quote window](../shell/README.md#ask-agent). With nothing
-selected the shortcut uses the current folder. Files supplies paths only.
+selected the shortcut uses the current folder. In the
+[folder's own menu](#features) it always asks about that folder. Files
+supplies paths only.
 This action is unavailable in Trash and when picking files for another app.
 
 Choose **Send to device…** from a normal selection or press Ctrl+Shift+S to
@@ -76,6 +78,18 @@ existing file, Studio refuses the name and leaves that file alone.
   menu is open. Right-click another item to open its menu instead. Escape or a
   click outside closes the menu and returns to the file list. The file picker
   has no context menu.
+- **Folder menu**: Right-click empty space in a folder, or press Alt+Enter
+  with nothing selected, for **New folder**, **Paste** while the clipboard
+  holds files, **View**, **Sort**, **Show hidden files**, **Open terminal
+  here** and **Ask Agent**. In a split it opens for the pane you clicked.
+  Every action is for the folder named at the top, even while an item is
+  selected. **View** and **Sort** open the toolbar's choices in the same place,
+  and Escape there goes back to the menu. In Columns, the menu opens from the
+  current folder's column and from the space after the last column. The other
+  columns have no menu. While a folder is loading, or when it can't be opened,
+  the menu has just **View**, **Sort** and **Show hidden files**. Search
+  results have **View** and **Show hidden files**, and Recents and Trash have
+  **View**.
 - **Create theme…** starts an unsaved [Theme Studio draft](../theme-studio/README.md#start-a-draft)
   from one picture. Use the context menu or Ctrl+Shift+P. You can also drag
   the picture into an open editor to replace its selected image. In a narrow
@@ -214,7 +228,7 @@ Pass an optional path or `file://` URI to open directly at that location:
 | Ctrl+Shift+W | Pin one previewed picture as wallpaper, or show the inspector to check it |
 | Ctrl+Alt+W | Follow theme wallpaper |
 | Ctrl+Alt+N, Tab | Split pane, switch active pane |
-| Alt+Enter | Open the context menu beside the selected item |
+| Alt+Enter | Open the menu beside the selected item, or the folder's menu when nothing is selected |
 | Ctrl+Shift+T | Open terminal here |
 | Ctrl+Shift+A | Ask Agent about the selected paths or current folder |
 | Ctrl+Shift+S | Send the selected files or folders to Transfer |

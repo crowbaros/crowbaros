@@ -8,20 +8,20 @@ const AT: MenuAnchor = MenuAnchor::Pointer(gpui::Point {
 });
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum LaunchCall {
+pub(crate) enum LaunchCall {
     File(PathBuf),
     Terminal(PathBuf),
     Theme(String, Vec<String>),
     Transfer(String, Vec<String>),
 }
 
-struct MockLauncher {
+pub(crate) struct MockLauncher {
     calls: Mutex<Vec<LaunchCall>>,
     fail_with: Option<String>,
 }
 
 impl MockLauncher {
-    fn ok() -> Arc<Self> {
+    pub(crate) fn ok() -> Arc<Self> {
         Arc::new(Self {
             calls: Mutex::new(Vec::new()),
             fail_with: None,
@@ -35,7 +35,7 @@ impl MockLauncher {
         })
     }
 
-    fn calls(&self) -> Vec<LaunchCall> {
+    pub(crate) fn calls(&self) -> Vec<LaunchCall> {
         self.calls.lock().unwrap().clone()
     }
 }
@@ -1441,5 +1441,29 @@ fn a_files_quote_names_the_selected_paths_without_opening_or_copying_content() {
     let QuoteRequest::Submit { text, metadata, .. } = ctrl.quote().unwrap();
     assert_eq!(text.unwrap(), format!("{}\n{}", first.display(), second.display()));
     assert_eq!(metadata.file_path, None);
+    ctrl.show_folder_menu(AT, false);
+    let QuoteRequest::Submit { text, metadata, .. } = ctrl.quote_folder().unwrap();
+    assert_eq!(text.as_deref(), dir.path().to_str());
+    assert_eq!(metadata.file_path, text);
     assert!(launcher.calls().is_empty() && ctrl.clipboard.is_empty());
+}
+
+#[test]
+fn pasting_a_dismissed_cut_says_why_nothing_moved() {
+    let dir = temp_dir();
+    fs::write(dir.path().join("notes.txt"), "Text").unwrap();
+    let (mut ctrl, init, _) = FilesController::new(
+        dir.path().to_owned(),
+        SavedState::default(),
+        dir.path().to_owned(),
+        MockLauncher::ok(),
+    );
+    assert!(ctrl.apply_initial_open(init.run()).0);
+    assert!(ctrl.cut_selected());
+    ctrl.dismiss_notice();
+    assert!(ctrl.start_paste(0).is_none());
+    assert_eq!(
+        ctrl.error.as_deref(),
+        Some("The cut was dismissed. Cut the files again to paste them.")
+    );
 }

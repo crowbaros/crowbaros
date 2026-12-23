@@ -10,6 +10,7 @@ pub(crate) struct ControlFocus {
     order: Vec<(FocusHandle, Option<usize>)>,
     scroll: ScrollHandle,
     row: Option<usize>,
+    next: Option<ElementId>,
 }
 
 impl ControlFocus {
@@ -39,6 +40,22 @@ impl ControlFocus {
                 self.scroll.scroll_to_item(0);
             }
             first.focus(w, cx);
+        }
+    }
+
+    pub(super) fn prefer(&mut self, id: impl Into<ElementId>) {
+        self.next = Some(id.into());
+    }
+
+    pub(super) fn settle(&mut self, w: &mut Window, cx: &mut App) {
+        let next = self.next.take().and_then(|id| self.controls.get(&id));
+        if let Some((handle, row)) = self.order.iter().find(|(handle, _)| Some(handle) == next) {
+            if let Some(row) = row {
+                self.scroll.scroll_to_item(*row);
+            }
+            handle.focus(w, cx);
+        } else if !self.contains_focus(w) {
+            self.focus_first(w, cx);
         }
     }
 

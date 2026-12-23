@@ -17,13 +17,14 @@ use crate::{
         archive::{Action as ArchiveAction, Format},
     },
     launcher::SystemLauncher,
-    layout::{self, PaneScroll},
+    layout::{self, PaneScroll, PaneSpot},
     root_key_context,
-    state::{Location, MenuAnchor, Overlay, PromptMode, SavedState, ViewMode},
+    state::{FolderChoices, Location, MenuAnchor, Overlay, PromptMode, SavedState, ViewMode},
     transfer,
 };
 use crowbar_ui::{
-    TEXT_BODY, TextInput, TextInputEvent, TextInputStyle, UiPalette, WindowControlFocus, watch_user_palette,
+    TEXT_BODY, TextInput, TextInputEvent, TextInputStyle, UiPalette, WindowControlFocus, quote::QuoteRequest,
+    watch_user_palette,
 };
 use gpui::{
     Context, Div, Entity, FocusHandle, Focusable, ImgResourceLoader, Pixels, Point, Resource, Subscription, Window,
@@ -621,7 +622,7 @@ impl FilesApp {
         }
     }
 
-    pub(crate) fn on_entry_context_menu(
+    fn on_entry_context_menu(
         &mut self,
         pane_idx: usize,
         row_idx: usize,
@@ -629,9 +630,6 @@ impl FilesApp {
         pointer: Point<Pixels>,
         cx: &mut Context<Self>,
     ) {
-        if self.picker.is_some() {
-            return;
-        }
         self.controller
             .open_context_menu_for(pane_idx, row_idx, entry, MenuAnchor::Pointer(pointer));
         self.sync_caches(cx);
@@ -641,23 +639,50 @@ impl FilesApp {
     pub(crate) fn move_context_menu(&mut self, pointer: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         self.dismiss_overlay(cx);
         self.focus_browser(window, cx);
-        let hit = self.pane_scrolls.iter().enumerate().find_map(|(pane_idx, scroll)| {
-            let row_idx = scroll.item_at(self.controller.columns_folder(pane_idx).is_some(), pointer)?;
-            let entry = self.controller.panes[pane_idx].entries.get(row_idx)?;
-            Some((pane_idx, row_idx, entry.clone()))
-        });
-        if let Some((pane_idx, row_idx, entry)) = hit {
-            self.on_entry_context_menu(pane_idx, row_idx, entry, pointer, cx);
+        self.open_menu_at(pointer, window, cx);
+    }
+
+    pub(crate) fn open_menu_at(&mut self, pointer: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.picker.is_some() {
+            return;
         }
+        let hit = self.pane_scrolls.iter().enumerate().find_map(|(pane_idx, scroll)| {
+            let spot = scroll.spot_at(self.controller.columns_folder(pane_idx).is_some(), pointer)?;
+            Some((pane_idx, spot))
+        });
+        let Some((pane_idx, spot)) = hit else {
+            return;
+        };
+        if let PaneSpot::Item(row_idx) = spot
+            && let Some(entry) = self.controller.panes[pane_idx].entries.get(row_idx).cloned()
+        {
+            self.on_entry_context_menu(pane_idx, row_idx, entry, pointer, cx);
+        } else {
+            self.activate_pane(pane_idx, window, cx);
+            self.open_folder_menu(MenuAnchor::Pointer(pointer), cx);
+        }
+    }
+
+    fn open_folder_menu(&mut self, anchor: MenuAnchor, cx: &mut Context<Self>) {
+        let can_paste = transfer::files_offered(cx.clipboard_mime_types(), || cx.read_from_clipboard());
+        self.controller.show_folder_menu(anchor, can_paste);
+        cx.notify();
+    }
+
+    pub(crate) fn show_folder_choices(&mut self, choices: FolderChoices, cx: &mut Context<Self>) {
+        self.controller.show_folder_choices(choices);
+        cx.notify();
     }
 
     fn on_open_context_menu(&mut self, _: &OpenContextMenu, _: &mut Window, cx: &mut Context<Self>) {
         let pane_idx = self.controller.active_pane;
         let pane = self.controller.pane();
+        let in_columns = self.controller.columns_folder(pane_idx).is_some();
         let (Some(row_idx), Some(entry)) = (pane.selected, pane.selected_entry().cloned()) else {
+            let corner = self.pane_scrolls[pane_idx].reveal_folder(in_columns);
+            self.open_folder_menu(MenuAnchor::Pointer(corner), cx);
             return;
         };
-        let in_columns = self.controller.columns_folder(pane_idx).is_some();
         let item = self.pane_scrolls[pane_idx].reveal(in_columns, row_idx);
         self.controller.show_context_menu(entry, MenuAnchor::Beside(item));
         cx.notify();
@@ -707,7 +732,14 @@ impl FilesApp {
         if self.picker.is_some() || self.controller.prompt.is_some() {
             return;
         }
-        let quote = self.controller.quote();
+        self.submit_quote(self.controller.quote(), cx);
+    }
+
+    pub(crate) fn ask_agent_about_folder(&mut self, cx: &mut Context<Self>) {
+        self.submit_quote(self.controller.quote_folder(), cx);
+    }
+
+    fn submit_quote(&mut self, quote: Result<QuoteRequest, String>, cx: &mut Context<Self>) {
         self.dismiss_overlay(cx);
         crowbar_ui::quote::open(quote, cx, |app, error| {
             app.controller.status = None;
@@ -965,7 +997,7 @@ impl FilesApp {
     }
 
     pub(crate) fn paste_into_active(&mut self, cx: &mut Context<Self>) {
-        for mime in [transfer::FILES_CUT, transfer::GNOME_FILES, transfer::URI_LIST] {
+        for mime in transfer::PASTED {
             if let Some((owned, reader)) = cx.open_clipboard_mime(mime) {
                 let job = if owned && mime == transfer::FILES_CUT {
                     // A completed or dismissed local cut is spent even while we still own the selection.
@@ -1357,7 +1389,10 @@ impl FilesApp {
     }
 
     pub(crate) fn cancel_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.controller.overlay.is_some() {
+        if let Some(choices) = self.controller.leave_folder_choices() {
+            self.menu_focus.prefer(choices.label());
+            cx.notify();
+        } else if self.controller.overlay.is_some() {
             self.dismiss_overlay(cx);
         } else if self.controller.prompt.is_some() {
             self.close_prompt(window, cx);

@@ -31,13 +31,10 @@ pub(super) fn picker_location(app: &FilesApp, p: UiPalette, cx: &mut Context<Fil
     }
     let location = &app.controller.pane().location;
     let title = location.title(&app.controller.home);
-    let name = match location.directory() {
-        Some(path) if path == app.controller.home => "Home".into(),
-        Some(path) => path
-            .file_name()
-            .map_or_else(|| "/".into(), |n| n.to_string_lossy().into_owned()),
-        None => title.clone(),
-    };
+    let name = location.directory().map_or_else(
+        || title.clone(),
+        |path| fs_model::folder_name(path, &app.controller.home),
+    );
     bar.child(
         icon_button(
             "parent-folder",

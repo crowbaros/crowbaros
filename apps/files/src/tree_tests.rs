@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 
+mod folder_menu;
 mod full_path;
 mod menu;
 mod named;

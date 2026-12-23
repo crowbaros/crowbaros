@@ -7,7 +7,7 @@
 
 mod jobs;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 mod wallpaper;
 
 pub(crate) use jobs::*;
@@ -17,8 +17,8 @@ use crate::{
     fs_model::{self, Entry, SidebarEntry, SortField, SortOrder, archive},
     launcher::ExternalLauncher,
     state::{
-        ClipboardOp, FileClipboard, ListingOptions, Location, MenuAnchor, Overlay, Pane, PromptMode,
-        QuickPreviewContent, SavedState, ViewMode,
+        ClipboardOp, FileClipboard, FolderChoices, FolderMenu, ListingOptions, Location, MenuAnchor, Overlay, Pane,
+        PromptMode, QuickPreviewContent, SavedState, ViewMode,
     },
 };
 use jobs::{BUSY_MUTATION_ERROR, LaunchKind, MutationKind};
@@ -201,6 +201,29 @@ impl FilesController {
     pub(crate) fn show_context_menu(&mut self, entry: Entry, anchor: MenuAnchor) {
         self.dismiss_overlay();
         self.overlay = Some(Overlay::ContextMenu(entry, anchor));
+    }
+
+    pub(crate) fn show_folder_menu(&mut self, anchor: MenuAnchor, can_paste: bool) {
+        self.dismiss_overlay();
+        self.overlay = Some(Overlay::FolderMenu(FolderMenu {
+            anchor,
+            in_folder: self.pane().shows_folder(),
+            can_paste,
+            choices: None,
+        }));
+    }
+
+    pub(crate) fn show_folder_choices(&mut self, choices: FolderChoices) {
+        if let Some(Overlay::FolderMenu(menu)) = &mut self.overlay {
+            menu.choices = Some(choices);
+        }
+    }
+
+    pub(crate) fn leave_folder_choices(&mut self) -> Option<FolderChoices> {
+        match &mut self.overlay {
+            Some(Overlay::FolderMenu(menu)) => menu.choices.take(),
+            _ => None,
+        }
     }
 
     pub(crate) fn invalidate_path_resolve(&mut self) {
@@ -657,7 +680,10 @@ impl FilesController {
     }
 
     pub(crate) fn start_paste(&mut self, revision: u64) -> Option<MutationJob> {
-        let op = self.clipboard.first()?.op;
+        let Some(op) = self.clipboard.first().map(|clip| clip.op) else {
+            self.error = Some("The cut was dismissed. Cut the files again to paste them.".into());
+            return None;
+        };
         if self.active_operation.is_some() {
             self.error = Some(BUSY_MUTATION_ERROR.into());
             return None;
@@ -918,6 +944,10 @@ impl FilesController {
         crowbar_ui::quote::paths("com.crowbaros.Files", entries.iter().map(|entry| entry.path.as_path()))
     }
 
+    pub(crate) fn quote_folder(&self) -> Result<crowbar_ui::quote::QuoteRequest, String> {
+        crowbar_ui::quote::paths("com.crowbaros.Files", self.pane().location.directory())
+    }
+
     pub(crate) fn transfer_paths(&self, picker: bool) -> Result<Vec<PathBuf>, String> {
         if picker || self.pane().location.is_trash() || self.pane().loading {
             return Err("Send to device is unavailable here.".into());
@@ -1156,6 +1186,11 @@ impl FilesController {
         let release = fs_model::images_to_release(&self.images_on_screen, &shown, &stale);
         self.images_on_screen = shown;
         release
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_launcher(&mut self, launcher: Arc<dyn ExternalLauncher>) {
+        self.launcher = launcher;
     }
 
     #[cfg(test)]
