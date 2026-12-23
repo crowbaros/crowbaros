@@ -104,6 +104,16 @@ existing file, Studio refuses the name and leaves that file alone.
   directory pane. Copies and moves use a free name when the destination name
   is occupied.
 
+- **Copy full path** puts the absolute path of each selected item on the
+  clipboard as plain text, for a terminal, an editor or a message. Use the
+  context menu or Ctrl+Alt+C. With several items selected, each path starts
+  on its own line, in the order shown. The path is exact: spaces and other
+  characters are not quoted or escaped, and a line break in a name is copied
+  too. Files refuses a path with a name that isn't valid UTF-8 and leaves
+  the clipboard as it was.
+  The text replaces files you copied or cut earlier, so Files no longer
+  offers to paste them. The action is unavailable in Trash and in the picker.
+
 - **Archives**: Select files and folders with Ctrl-click, Shift-click, or
   Shift+Up/Down. Choose **Compress…** and pick ZIP or Zstandard tar. A single
   item keeps its name with the archive extension appended. Multiple items
@@ -183,6 +193,7 @@ Pass an optional path or `file://` URI to open directly at that location:
 | Ctrl+L | Type a path |
 | / | Search in current folder and below |
 | Ctrl+C / Ctrl+X / Ctrl+V | Copy, cut, paste |
+| Ctrl+Alt+C | Copy the full path of each selected item as text |
 | Ctrl+D | Duplicate selected item |
 | Ctrl+Shift+C / Ctrl+Shift+E | Choose archive format (Z for ZIP, T for tar.zst) / Extract here |
 | Ctrl+Esc | Cancel the running archive operation |

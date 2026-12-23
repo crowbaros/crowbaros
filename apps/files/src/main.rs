@@ -50,6 +50,7 @@ actions!(
         FocusPath,
         FocusSearch,
         CopyItem,
+        CopyFullPath,
         CutItem,
         PasteItem,
         DuplicateItem,
@@ -174,6 +175,7 @@ fn key_bindings(picking: bool) -> Vec<KeyBinding> {
     } else {
         keys.extend([
             KeyBinding::new("ctrl-c", CopyItem, Some("FilesBrowser")),
+            KeyBinding::new("ctrl-alt-c", CopyFullPath, Some("FilesBrowser")),
             KeyBinding::new("ctrl-x", CutItem, Some("FilesBrowser")),
             KeyBinding::new("ctrl-v", PasteItem, Some("FilesBrowser")),
             KeyBinding::new("z", ChooseZip, Some("FilesOverlay")),

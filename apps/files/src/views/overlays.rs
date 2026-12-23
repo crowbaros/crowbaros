@@ -429,6 +429,17 @@ fn render_context_menu(
                     this.copy_entry(e_copy.clone(), cx);
                 })),
             )
+            .when(!picking, |menu| {
+                let entry = entry.clone();
+                menu.child(
+                    row(cx, focus, "ctx-copy-path", "Copy full path", "Ctrl+Alt+C").on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            this.dismiss_overlay(cx);
+                            this.copy_full_path(&entry, cx);
+                        },
+                    )),
+                )
+            })
             .child(
                 row(cx, focus, "ctx-cut", "Cut", "Ctrl+X").on_click(cx.listener(move |this, _, _, cx| {
                     this.dismiss_overlay(cx);
@@ -847,6 +858,7 @@ fn render_help(focus: &mut ControlFocus, p: UiPalette, cx: &mut Context<FilesApp
         ("Ctrl+L", "Type a path"),
         ("/", "Search here and below"),
         ("Ctrl+C / X / V", "Copy, cut, paste"),
+        ("Ctrl+Alt+C", "Copy full path"),
         ("Ctrl+D", "Duplicate item"),
         ("Ctrl+Shift+C / E", "Compress / Extract here"),
         ("Ctrl+Esc", "Cancel archive operation"),

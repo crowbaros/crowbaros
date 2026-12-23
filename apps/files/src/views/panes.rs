@@ -712,9 +712,9 @@ pub(crate) fn render_footer_notice(app: &FilesApp, p: UiPalette, cx: &mut Contex
     let ctrl = &app.controller;
     let notice = if let Some(err) = &ctrl.error {
         Some((err.clone(), p.signal_fg()))
-    } else if ctrl.active_operation.is_some() {
-        None
-    } else if let Some(clip) = ctrl.clipboard.first() {
+    } else if ctrl.active_operation.is_none()
+        && let Some(clip) = ctrl.clipboard.first()
+    {
         let verb = if clip.op == ClipboardOp::Copy { "Copied" } else { "Cut" };
         let name = clip.path.file_name().and_then(|n| n.to_str()).unwrap_or("item");
         let subject = if ctrl.clipboard.len() == 1 {
@@ -746,6 +746,7 @@ pub(crate) fn render_footer_notice(app: &FilesApp, p: UiPalette, cx: &mut Contex
                 bar.child(
                     div()
                         .id("file-operation")
+                        .flex_shrink_0()
                         .role(Role::Status)
                         .aria_label(operation)
                         .child(operation),
@@ -756,6 +757,7 @@ pub(crate) fn render_footer_notice(app: &FilesApp, p: UiPalette, cx: &mut Contex
                 bar.child(
                     div()
                         .id("archive-progress")
+                        .flex_shrink_0()
                         .role(Role::Status)
                         .aria_label(size.clone())
                         .child(size),
@@ -763,6 +765,7 @@ pub(crate) fn render_footer_notice(app: &FilesApp, p: UiPalette, cx: &mut Contex
                 .child(
                     div()
                         .id("cancel-archive")
+                        .flex_shrink_0()
                         .role(Role::Button)
                         .aria_label("Cancel archive")
                         .aria_keyshortcuts("Control+Escape")
@@ -783,6 +786,8 @@ pub(crate) fn render_footer_notice(app: &FilesApp, p: UiPalette, cx: &mut Contex
                         })
                         .aria_label(msg.clone())
                         .flex_1()
+                        .min_w_0()
+                        .truncate()
                         .text_color(rgb(color))
                         .child(msg),
                 )
