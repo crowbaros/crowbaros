@@ -30,7 +30,7 @@ fn compact_limit(controller: &AgentRenderSnapshot, height: f32, p: Palette) -> f
     (height - kept).clamp(grown(TRAY_LEAST), grown(100.))
 }
 
-pub(super) fn decision_height(controller: &AgentRenderSnapshot, window: &Window, p: Palette) -> Pixels {
+fn beside_tray(controller: &AgentRenderSnapshot, window: &Window, p: Palette) -> Pixels {
     let height = window.viewport_size().height;
     let asking = controller.pending_ask.as_ref();
     let tray =
@@ -39,12 +39,22 @@ pub(super) fn decision_height(controller: &AgentRenderSnapshot, window: &Window,
         } else {
             px(0.)
         };
-    let notice = if lists_threads(controller) && thread_notice(controller).is_some() {
-        p.grow(48.)
+    height - tray
+}
+
+pub(super) fn notice_beside_threads(controller: &AgentRenderSnapshot, window: &Window, p: Palette) -> bool {
+    lists_threads(controller)
+        && thread_notice(controller).is_some()
+        && beside_tray(controller, window, p) >= p.grow(308.)
+}
+
+pub(super) fn decision_height(controller: &AgentRenderSnapshot, window: &Window, p: Palette) -> Pixels {
+    let height = beside_tray(controller, window, p);
+    if notice_beside_threads(controller, window, p) {
+        height - p.grow(48.)
     } else {
-        px(0.)
-    };
-    height - tray - notice
+        height
+    }
 }
 
 impl Tray<'_, '_> {

@@ -1202,7 +1202,7 @@ impl Render for AgentSurface {
                 )
             },
         );
-        let main = main.children(lone_notice.filter(|_| lists_threads && available >= p.grow(260.)));
+        let main = main.children(lone_notice.filter(|_| attachments::notice_beside_threads(&controller, window, p)));
         let main = main.when(show_thread, |main| {
             main.when(in_thread && !self.picker_open, |main| {
                 main.when(!state.turns().is_empty(), |main| {

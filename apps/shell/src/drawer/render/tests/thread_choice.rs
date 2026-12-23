@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 use super::projects::{control_bounds, deliver, has};
 use super::{click_drawer_control, review_drawer};
+use crate::agent::AgentIntent;
 use crate::drawer::{AgentSurface, ThreadAction};
 use gpui::{Entity, Focusable, Role, TestAppContext, VisualTestContext, Window, px, size};
 use serde_json::{Value, json};
@@ -316,6 +317,50 @@ fn a_chosen_thread_stays_marked_and_in_view_when_the_search_is_cleared_or_the_li
     win.simulate_keystrokes("enter");
     frame(win);
     assert_eq!(sending(&view, win).as_deref(), Some("once"));
+}
+
+#[gpui::test]
+fn the_chosen_thread_stays_in_view_when_the_list_gets_shorter(cx: &mut TestAppContext) {
+    let (view, win) = card(cx, None);
+    deliver(&view, win, chapters(14, 13));
+    for height in [480., 640., 800.] {
+        win.simulate_resize(size(px(427.), px(height)));
+        view.update(win, |v, cx| v.choose_thread("t-3".into(), cx));
+        frame(win);
+        in_view(&view, win, "choose-thread:t-3", "before files");
+        let model = view.read_with(win, |v, _| v.model.clone());
+        model.update(win, |m, _| {
+            let (target, _) = m.agent.attachment_intake_context();
+            m.agent.handle_intent(super::attachments::files(target, 8));
+        });
+        frame(win);
+        frame(win);
+        in_view(&view, win, "choose-thread:t-3", &format!("files at {height}"));
+        win.simulate_resize(size(px(427.), px(440.)));
+        frame(win);
+        frame(win);
+        in_view(&view, win, "choose-thread:t-3", &format!("shorter than {height}"));
+        model.update(win, |m, _| {
+            m.agent.handle_intent(AgentIntent::ClearAttachments);
+        });
+        frame(win);
+    }
+    assert_eq!(chosen(win).as_deref(), Some("Chapter 3"));
+}
+
+#[gpui::test]
+fn the_only_thread_is_whole_beside_a_long_reason(cx: &mut TestAppContext) {
+    let (view, win) = card(cx, None);
+    deliver(&view, win, chapters(1, 0));
+    let mut waiting = request(None);
+    waiting["title"] = json!("Compare it with a draft. ".repeat(41).trim());
+    show(&view, win, &waiting, "working");
+    for height in (8..=24u8).map(|step| f32::from(step) * 40.) {
+        win.simulate_resize(size(px(427.), px(height)));
+        frame(win);
+        frame(win);
+        in_view(&view, win, "choose-thread:t-0", &format!("427x{height}"));
+    }
 }
 
 #[gpui::test]

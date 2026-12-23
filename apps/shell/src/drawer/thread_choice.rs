@@ -4,7 +4,7 @@ use crate::agent::{AgentController, AgentIntent, PendingAskSnapshot};
 use crowbar_protocol::lever::{ThreadOffer, ThreadRequest, thread_offers};
 use crowbar_ui::{TextInput, TextInputEvent, UiPalette};
 use gpui::{prelude::*, *};
-use std::cell::Cell;
+use std::{cell::Cell, rc::Rc};
 
 const THREADS_SHOWN: usize = 50;
 const MAX_SEARCH_BYTES: usize = 256;
@@ -12,7 +12,7 @@ const MAX_SEARCH_BYTES: usize = 256;
 pub(super) struct ThreadForm {
     pub(super) search: Entity<TextInput>,
     pub(super) chosen: Option<String>,
-    placed: Cell<Option<usize>>,
+    pub(super) placed: Rc<Cell<Option<(usize, Pixels)>>>,
     pub(super) reason: FocusHandle,
     pub(super) reason_scroll: ScrollHandle,
     _subscription: Subscription,
@@ -21,7 +21,7 @@ pub(super) struct ThreadForm {
 pub(super) struct ShownThreads<'a> {
     pub(super) rows: Vec<&'a ThreadOffer>,
     pub(super) more: usize,
-    marked: Option<usize>,
+    pub(super) marked: Option<usize>,
 }
 
 impl<'a> ShownThreads<'a> {
@@ -107,7 +107,7 @@ impl ThreadForm {
         Self {
             search,
             chosen: None,
-            placed: Cell::new(None),
+            placed: Rc::default(),
             reason: cx.focus_handle().tab_stop(true),
             reason_scroll: ScrollHandle::new(),
             _subscription: subscription,
@@ -115,11 +115,11 @@ impl ThreadForm {
     }
 
     pub(super) fn shown<'a>(&self, offers: &'a [ThreadOffer], cx: &App) -> ShownThreads<'a> {
-        ShownThreads::of(offers, self.search.read(cx).text(), self.chosen.as_deref())
-    }
-
-    pub(super) fn reveals_chosen(&self, shown: &ShownThreads<'_>) -> bool {
-        self.placed.replace(shown.marked) != shown.marked
+        let shown = ShownThreads::of(offers, self.search.read(cx).text(), self.chosen.as_deref());
+        if shown.marked.is_none() {
+            self.placed.set(None);
+        }
+        shown
     }
 }
 

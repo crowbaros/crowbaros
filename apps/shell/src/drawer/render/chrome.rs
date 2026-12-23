@@ -2763,7 +2763,7 @@ impl AgentSurface {
         let list_open = self.picker_open || controller.share_menu.is_some() || menu.is_some();
         let area = div()
             .when_else(
-                list_open || tight || lists_threads,
+                list_open || tight,
                 |d| d.flex().flex_col().min_h_0(),
                 gpui::Styled::flex_none,
             )

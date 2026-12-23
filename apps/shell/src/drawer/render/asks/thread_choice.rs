@@ -1,12 +1,11 @@
 // SPDX-License-Identifier: MIT
 use super::secret::button;
 use super::*;
-use crate::drawer::focus::reveal_picker_row;
+use crate::drawer::focus::reveal_chosen_row;
 use crate::drawer::render::forks::relation;
 use crate::drawer::thread_choice::{ShownThreads, ThreadForm};
 use crowbar_protocol::lever::{ThreadOffer, thread_receipt};
 
-const AROUND_CARD: f32 = 330.;
 const REASON_LINES: f32 = 5.;
 const SCOPE: &str = "Readable until this turn ends or you take it back.";
 const SHORT_SCOPE: &str = "Readable until this turn ends.";
@@ -84,7 +83,6 @@ impl AgentSurface {
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let now = agent::unix_now();
-        let reveal = form.reveals_chosen(shown);
         let list = div()
             .id("thread-choices")
             .role(Role::ListBox)
@@ -110,12 +108,15 @@ impl AgentSurface {
         shown
             .rows
             .iter()
-            .fold(list, |list, offer| {
+            .enumerate()
+            .fold(list, |list, (place, offer)| {
                 let id = offer.choice.thread.clone();
                 let chosen = form.chosen.as_ref() == Some(&id);
                 let row = thread_row(offer, now, chosen, p)
                     .child(self.control(format!("choose-thread:{id}"), false))
-                    .when(chosen && reveal, |row| row.child(reveal_picker_row(&[scroll])))
+                    .when(chosen, |row| {
+                        row.child(reveal_chosen_row(scroll, place, form.placed.clone()))
+                    })
                     .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
                     .on_click(cx.listener(move |this, _, _, cx| this.choose_thread(id.clone(), cx)));
                 list.child(row)
@@ -225,7 +226,6 @@ impl AgentSurface {
             .min_h_0()
             .overflow_hidden()
             .when(needs_room(ask, available, p), |content| content.flex_grow(1.))
-            .when(!tight, |content| content.max_h(available - p.grow(AROUND_CARD)))
             .child(reason)
             .child(above.px(pad))
             .child(div().flex_none().w_full().px(pad).child(field))
