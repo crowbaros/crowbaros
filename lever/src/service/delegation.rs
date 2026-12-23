@@ -163,11 +163,15 @@ fn excerpt<'a>(text: &'a str, truncated: &mut bool) -> &'a str {
     &text[..end]
 }
 
+fn covers_with_full_access(kind: HarnessKind, mode: &str) -> bool {
+    kind.owns_full_access() && mode == "full-access"
+}
+
 pub(super) fn access_covers_review(kind: HarnessKind, mode: &str) -> bool {
     if kind.configured_access() {
         AccessMode::parse(mode).is_some_and(|mode| REVIEW_ACCESS.within(mode))
     } else {
-        mode == "full-access"
+        covers_with_full_access(kind, mode)
     }
 }
 
@@ -178,7 +182,7 @@ pub(super) fn access_covers_desktop(kind: HarnessKind, mode: &str) -> bool {
                 && mode.review == crowbar_protocol::lever::Review::Never
         })
     } else {
-        mode == "full-access"
+        covers_with_full_access(kind, mode)
     }
 }
 
@@ -633,8 +637,8 @@ impl Service {
         if parent.cwd != cwd {
             return Err(refused("The parent is no longer in the task’s folder."));
         }
-        if !self.review_access_covers(thread, parent, usage).map_err(storage)? {
-            return Err(refused(ReviewStatus::IncompatibleAccess.label()));
+        if let Some(reason) = self.review_access_refusal(thread, parent, usage).map_err(storage)? {
+            return Err(refused(reason));
         }
         self.review_project_limits(cwd, folders, resolved)
     }
@@ -1627,29 +1631,44 @@ impl Service {
     }
 
     fn review_access_fits(&self, thread: &str, parent: &ThreadMeta) -> Result<bool, String> {
-        self.review_access_covers(thread, parent, ReviewUse::Assignment)
+        Ok(self
+            .review_access_refusal(thread, parent, ReviewUse::Assignment)?
+            .is_none())
     }
 
-    fn review_access_covers(&self, thread: &str, parent: &ThreadMeta, usage: ReviewUse) -> Result<bool, String> {
+    fn review_access_refusal(
+        &self,
+        thread: &str,
+        parent: &ThreadMeta,
+        usage: ReviewUse,
+    ) -> Result<Option<&'static str>, String> {
+        let refusal = ReviewStatus::IncompatibleAccess.label();
         if !matches!(usage, ReviewUse::Continuation)
             && (parent.has_pending_move() || self.session_change_pending(thread))
             || self.recorded().archived(thread)?
         {
-            return Ok(false);
+            return Ok(Some(refusal));
         }
         let Some(inst) = self
             .resolve_session_instance(parent)
             .as_deref()
             .and_then(|id| self.instance_config(id))
         else {
-            return Ok(false);
+            return Ok(Some(refusal));
         };
         let mode = match &parent.pending_move {
             Some(source) => source.mode.as_deref().unwrap_or_default(),
             None => &parent.mode,
         };
-        Ok(access_covers_review(inst.kind, mode)
-            && (!inst.kind.configured_access() || self.recorded().source_access(thread, &parent.cwd)?))
+        if !access_covers_review(inst.kind, mode) {
+            return Ok(Some(if inst.kind.owns_full_access() {
+                refusal
+            } else {
+                "Do this work in the parent thread. Lever cannot confirm that this harness’s access covers a task."
+            }));
+        }
+        let confirmed = !inst.kind.configured_access() || self.recorded().source_access(thread, &parent.cwd)?;
+        Ok((!confirmed).then_some(refusal))
     }
 
     fn review_target(
@@ -1851,12 +1870,77 @@ mod tests {
     }
 
     #[test]
+    fn full_access_that_lever_provides_cannot_start_a_task() {
+        use super::ReviewUse;
+        use crate::factory::ProductionHarnessFactory;
+        use crate::harness::HarnessConfig;
+        use crate::service::Service;
+        use crate::store::{NewThread, Store};
+        use std::time::Duration;
+
+        for (kind, task) in [
+            (HarnessKind::OpenCode, None),
+            (
+                HarnessKind::Antigravity,
+                Some(
+                    "Do this work in the parent thread. Lever cannot confirm that this harness’s access covers a task.",
+                ),
+            ),
+        ] {
+            let dir = std::env::temp_dir().join(format!("crowbar-side-{}", crate::sys::random_hex(8)));
+            std::fs::create_dir(&dir).unwrap();
+            let store = Store::open(&dir.join("lever.sqlite"), 1).unwrap();
+            let parent = NewThread {
+                project: None,
+                title: "Dates",
+                cwd: "/project",
+                harness_instance: Some("work"),
+                harness_name: None,
+                mode: "full-access",
+            };
+            store
+                .begin_turn("parent", Some(parent), "Check dates", None, None, 2)
+                .unwrap();
+            let config = HarnessConfig {
+                id: "work".into(),
+                name: "Work".into(),
+                program: "/bin/true".into(),
+                args: Vec::new(),
+                env: Vec::new(),
+                watch_paths: Vec::new(),
+                kind,
+            };
+            let service = Service::new(
+                store,
+                Some(config),
+                Box::new(ProductionHarnessFactory),
+                None,
+                None,
+                dir.join("tools"),
+                Duration::ZERO,
+                Duration::ZERO,
+                Duration::ZERO,
+                Duration::ZERO,
+            );
+            let parent = service.recorded().meta("parent").unwrap().unwrap();
+            let refusal = service.review_access_refusal("parent", &parent, ReviewUse::Assignment);
+            assert_eq!(refusal.unwrap(), task, "{kind:?}");
+            drop(service);
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
+    }
+
+    #[test]
     fn a_mode_name_only_grants_the_access_its_harness_defines() {
         assert!(access_covers_review(HarnessKind::Codex, "read-only+never"));
         assert!(!access_covers_review(HarnessKind::Acp, "read-only+never"));
         assert!(!access_covers_review(HarnessKind::Acp, "unrestricted"));
         assert!(access_covers_review(HarnessKind::Acp, "full-access"));
         assert!(!access_covers_review(HarnessKind::Codex, "full-access"));
+        for mode in crowbar_protocol::lever::ANTIGRAVITY_MODES {
+            assert!(!access_covers_review(HarnessKind::Antigravity, mode), "{mode}");
+            assert!(!access_covers_desktop(HarnessKind::Antigravity, mode), "{mode}");
+        }
     }
 
     #[test]

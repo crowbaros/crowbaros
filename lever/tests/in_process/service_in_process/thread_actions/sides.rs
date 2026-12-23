@@ -167,11 +167,7 @@ impl Beside {
 
     fn queue_states(&self) -> Vec<String> {
         let mut query = self.pair.db.prepare("SELECT state FROM queued ORDER BY seq").unwrap();
-        query
-            .query_map([], |r| r.get(0))
-            .unwrap()
-            .map(Result::unwrap)
-            .collect()
+        query.query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect()
     }
 
     fn saved_read_only(mode: &str) -> Self {
@@ -1005,7 +1001,9 @@ fn the_same_words_in_a_new_side_turn_are_a_new_message() {
         beside
             .pair
             .db
-            .execute_batch("UPDATE turns SET created_at=100; UPDATE steers SET created_at=100; UPDATE queued SET created_at=100")
+            .execute_batch(
+                "UPDATE turns SET created_at=100; UPDATE steers SET created_at=100; UPDATE queued SET created_at=100",
+            )
             .unwrap();
         assert_eq!(tell(&mut beside)["delivered"], delivered, "{steers}");
         assert_eq!(tell(&mut beside)["delivered"], "already");
@@ -1091,7 +1089,10 @@ fn a_message_lever_refuses_leaves_a_saved_read_only_side_as_it_was() {
         beside
             .pair
             .db
-            .execute("UPDATE threads SET archived=?1 WHERE id=?2", rusqlite::params![on, side])
+            .execute(
+                "UPDATE threads SET archived=?1 WHERE id=?2",
+                rusqlite::params![on, side],
+            )
             .unwrap();
     };
     for (request, archived) in [

@@ -509,10 +509,7 @@ fn a_read_only_parent_gives_side_the_same_read_only_access_and_planning_gives_no
     let planned = ask(&mut drawer, &parent, 1, "What next?");
     assert_eq!(text_of(&turn_events(&mut drawer, &planned, 1)), "answered");
     assert_eq!(resume(&mut drawer, &planned)["mode"], "read-only+never");
-    assert_eq!(
-        std::fs::read_to_string(dir.0.join("access")).unwrap(),
-        "readOnly/never"
-    );
+    assert_eq!(std::fs::read_to_string(dir.0.join("access")).unwrap(), "readOnly/never");
     let refused = call(
         &mut drawer,
         json!({"op":"set-mode","thread":planned,"mode":"unrestricted"}),
@@ -590,10 +587,7 @@ fn a_subagent_left_from_a_side_turn_stops_when_the_parent_gets_less_access() {
         assert_eq!(answer["reply"], "error", "{answer}");
         let (_, turn) = send(&mut drawer, Some(&side), "Go on");
         assert_eq!(text_of(&turn_events(&mut drawer, &side, turn)), "answered");
-        assert_eq!(
-            std::fs::read_to_string(dir.0.join("access")).unwrap(),
-            access
-        );
+        assert_eq!(std::fs::read_to_string(dir.0.join("access")).unwrap(), access);
     }
 }
 

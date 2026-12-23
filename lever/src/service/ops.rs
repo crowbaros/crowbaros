@@ -2052,7 +2052,8 @@ impl Service {
 
     fn side_to_release<'a>(&self, client: SendClient, request: &'a SendRequest) -> Option<(&'a str, &'a str)> {
         let (side, mode) = request.thread.as_deref().zip(request.mode.as_deref())?;
-        (client.caller == SendCaller::Person && matches!(self.read_only_side(side), Ok(Some(_)))).then_some((side, mode))
+        (client.caller == SendCaller::Person && matches!(self.read_only_side(side), Ok(Some(_))))
+            .then_some((side, mode))
     }
 
     fn send_client_message(

@@ -110,6 +110,7 @@ struct Inner {
     decline_steer: bool,
     confirm_bridge: bool,
     planning: HashMap<String, bool>,
+    covered_mode: Option<String>,
     initialized: bool,
     probing_models: bool,
     listing_sessions: bool,
@@ -279,6 +280,10 @@ impl FakeHarnessHandle {
 
     pub(crate) fn set_planning(&self, thread: &str, on: bool) {
         self.inner.lock().unwrap().planning.insert(thread.into(), on);
+    }
+
+    pub(crate) fn cover_requests_in(&self, mode: &str) {
+        self.inner.lock().unwrap().covered_mode = Some(mode.into());
     }
 
     pub(crate) fn require_bridge_confirmation(&self) {
@@ -546,6 +551,10 @@ impl Harness for FakeHarness {
     fn planning(&self) -> Option<bool> {
         let owner = self.owner.as_deref()?;
         self.handle.inner.lock().unwrap().planning.get(owner).copied()
+    }
+
+    fn mode_covers_request(&self, _handle: u64, mode: &str) -> bool {
+        self.handle.inner.lock().unwrap().covered_mode.as_deref() == Some(mode)
     }
 
     fn bridge_requires_confirmation(&self) -> Option<bool> {

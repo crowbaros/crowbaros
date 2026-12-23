@@ -3,6 +3,7 @@
 
 use super::format::{ModeSelector, extract_effort, extract_modes, model_option, to_acp_mcp_servers};
 use super::{AcpHarness, PendingRpc};
+use crate::harness::{FULL_ACCESS, STARTING_MODE};
 use crate::mcp::McpServerSpec;
 use agent_client_protocol_schema::v1::{
     AGENT_METHOD_NAMES, CloseSessionRequest, NewSessionRequest, SessionConfigOption, SessionId,
@@ -59,13 +60,33 @@ impl AcpHarness {
         }
     }
 
+    pub(super) fn reported_mode(&mut self, session_id: &str, value: &str) -> Option<&'static str> {
+        if self.dialect.harness_mode(FULL_ACCESS) != Some(value) {
+            self.session_modes.full_access.remove(session_id);
+        } else if self.session_modes.full_access.contains(session_id) {
+            return Some(FULL_ACCESS);
+        }
+        self.dialect.lever_mode(value)
+    }
+
+    pub(super) fn mode_to_save(&self, reported: Option<&str>, had_full_access: bool) -> Option<String> {
+        match reported {
+            Some(FULL_ACCESS) if self.dialect.answers_in_full_access() => None,
+            None if had_full_access && self.dialect.answers_in_full_access() => Some(STARTING_MODE.to_string()),
+            reported => reported.map(str::to_string),
+        }
+    }
+
     pub(super) fn take_modes(
         &mut self,
         session_id: &str,
         options: Option<&[SessionConfigOption]>,
     ) -> Option<ModeSelector> {
         self.invalidate_mode(session_id);
-        let selector = options.and_then(|opts| extract_modes(opts, self.dialect.as_ref()))?;
+        let mut selector = options.and_then(|opts| extract_modes(opts, self.dialect.as_ref()))?;
+        selector.current = self
+            .reported_mode(session_id, &selector.current_value)
+            .map(str::to_string);
         self.mode_config_id = Some(selector.config_id.clone());
         match &selector.current {
             Some(mode) => {
@@ -132,7 +153,7 @@ impl AcpHarness {
         {
             self.session_to_thread.remove(&old);
             self.session_models.remove(&old);
-            self.session_modes.confirmed.remove(&old);
+            self.session_modes.forget(&old);
             self.session_efforts.remove(&old);
             self.session_effort_config_ids.remove(&old);
         }

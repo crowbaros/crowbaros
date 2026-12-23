@@ -4400,6 +4400,12 @@ fn resume_reaches_a_waiting_share_even_when_the_store_has_only_finished_turns() 
 
 #[test]
 fn mcp_clipboard_and_selection_pause_for_inline_share_card_and_resume_same_turn() {
+    for mode in ["ask-first", "full-access"] {
+        clipboard_and_selection_pause_and_resume(mode);
+    }
+}
+
+fn clipboard_and_selection_pause_and_resume(mode: &str) {
     let dir = TempDir::new();
     let fulcrum = FakeShareFulcrum::start(&dir.0);
     let (mut svc, handle, mut log, _) = build_service_with_fulcrum(&dir, full_capabilities(), fulcrum.sock.clone());
@@ -4409,7 +4415,7 @@ fn mcp_clipboard_and_selection_pause_for_inline_share_card_and_resume_same_turn(
             1,
             false,
             false,
-            &json!({ "op": "send", "text": "check clipboard" }),
+            &json!({ "op": "send", "text": "check clipboard", "mode": mode }),
             &mut log,
         )
         .reply
@@ -4417,7 +4423,7 @@ fn mcp_clipboard_and_selection_pause_for_inline_share_card_and_resume_same_turn(
         .as_str()
         .unwrap()
         .to_string();
-    drive_init_and_session(&mut svc, &handle, &mut log, &tid, "s-1", "ask-first");
+    drive_init_and_session(&mut svc, &handle, &mut log, &tid, "s-1", mode);
     handle.take_calls();
     let (auth, session_tok) = mcp_credentials(&handle, &tid);
 
@@ -14578,6 +14584,214 @@ fn a_switch_the_harness_reports_before_answering_is_still_taken_back() {
     });
     svc.on_harness_readable(&mut log);
     assert_eq!(models_asked(&handle), vec!["m/one".to_string()]);
+}
+
+fn command_request(thread: &str, handle: u64) -> HarnessEvent {
+    HarnessEvent::PermissionRequested {
+        thread_id: thread.into(),
+        harness_subagent_id: None,
+        subagent_title: None,
+        handle,
+        harness_call_id: format!("command-{handle}"),
+        kind: Some("command".into()),
+        title: "printf ready".into(),
+        detail: None,
+        path: None,
+        answers: vec![("once".into(), "Allow".into()), ("no".into(), "Deny".into())],
+        questions: Vec::new(),
+    }
+}
+
+fn asks_the_person(effects: &crowbar_lever::service::Effects) -> bool {
+    effects
+        .broadcasts
+        .iter()
+        .any(|event| event.message["event"] == "request")
+}
+
+fn permission_answers(handle: &FakeHarnessHandle) -> Vec<(u64, Option<String>)> {
+    handle
+        .calls()
+        .into_iter()
+        .filter_map(|call| match call {
+            RecordedCall::AnswerPermission { handle, answer } => Some((handle, answer)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn lever_answers_a_request_only_when_the_saved_confirmed_and_chosen_modes_agree() {
+    const FULL: &str = "full-access";
+    for saved in ["ask-first", FULL] {
+        for confirmed in ["ask-first", "accept-edits", FULL] {
+            for covered in ["ask-first", FULL] {
+                for change in [None, Some("mode"), Some("model"), Some("refused")] {
+                    let case = format!("{saved} {confirmed} {covered} {change:?}");
+                    let dir = TempDir::new();
+                    let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+                    handle.cover_requests_in(covered);
+                    let send = json!({"op":"send","text":"go","mode":saved});
+                    let sent = svc.handle_request(1, true, false, &send, &mut log).reply.unwrap();
+                    let thread = sent["thread"].as_str().unwrap().to_owned();
+                    drive_init_and_session(&mut svc, &handle, &mut log, &thread, "main", saved);
+                    handle.push_event(HarnessEvent::PromptFinished {
+                        thread_id: thread.clone(),
+                        turn: 1,
+                        outcome: TurnOutcome::Done,
+                    });
+                    svc.on_harness_readable(&mut log);
+                    let set =
+                        |field: &str, value: &str| json!({"op":format!("set-{field}"),"thread":thread,field:value});
+                    match change {
+                        Some("model") => {
+                            let asked = svc.handle_request(2, true, false, &set("model", "m/two"), &mut log);
+                            assert!(asked.reply.is_none(), "{case} {:?}", asked.reply);
+                        }
+                        Some(change) => {
+                            let asked = svc.handle_request(2, true, false, &set("mode", "plan"), &mut log);
+                            assert!(asked.reply.is_none(), "{case} {:?}", asked.reply);
+                            if change == "refused" {
+                                handle.push_event(HarnessEvent::ModeSetFailed {
+                                    thread_id: thread.clone(),
+                                    turn: None,
+                                    message: "refused".into(),
+                                });
+                                svc.on_harness_readable(&mut log);
+                            }
+                        }
+                        None => {}
+                    }
+                    handle.set_session_mode("main", confirmed);
+                    handle.take_calls();
+                    handle.push_event(command_request(&thread, 5));
+                    let asked = asks_the_person(&svc.on_harness_readable(&mut log));
+                    let answers = permission_answers(&handle);
+                    let allowed = saved == confirmed && saved == covered && matches!(change, None | Some("refused"));
+                    assert_eq!(asked, !allowed, "{case}");
+                    assert_eq!(
+                        answers,
+                        vec![(5, Some("once".to_owned())); usize::from(allowed)],
+                        "{case}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn full_access_answers_only_once_the_turns_session_model_effort_and_mode_are_set() {
+    const FULL: &str = "full-access";
+    for step in ["session", "model", "effort", "mode"] {
+        let dir = TempDir::new();
+        let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+        handle.cover_requests_in(FULL);
+        let send = json!({"op":"send","text":"go","mode":FULL,"model":"m/two","effort":"high"});
+        let sent = svc.handle_request(1, true, false, &send, &mut log).reply.unwrap();
+        let thread = sent["thread"].as_str().unwrap().to_owned();
+        drive_harness_start(&mut svc, &mut log, &thread);
+        let at = |name: &str, before: &'static str, after: &'static str| if step == name { before } else { after };
+        handle.set_session_mode("main", at("mode", "ask-first", FULL));
+        let option = |id: &str| EffortOption {
+            id: id.into(),
+            name: id.into(),
+        };
+        handle.set_session_effort(
+            "main",
+            EffortSelector {
+                current: at("effort", "low", "high").into(),
+                options: vec![option("low"), option("high")],
+            },
+        );
+        handle.push_event(HarnessEvent::Initialized);
+        svc.on_harness_readable(&mut log);
+        let ready = HarnessEvent::SessionReady {
+            thread_id: thread.clone(),
+            session_id: "main".into(),
+            afresh: false,
+            catalog: None,
+            current_model: Some(at("model", "m/one", "m/two").into()),
+        };
+        let confirmed = if step == "session" {
+            ready
+        } else {
+            handle.push_event(ready);
+            svc.on_harness_readable(&mut log);
+            match step {
+                "model" => HarnessEvent::ModelSet {
+                    thread_id: thread.clone(),
+                    turn: Some(1),
+                    model: "m/two".into(),
+                    catalog: None,
+                },
+                "effort" => HarnessEvent::EffortSet {
+                    thread_id: thread.clone(),
+                    turn: 1,
+                },
+                _ => HarnessEvent::ModeSet {
+                    thread_id: thread.clone(),
+                    turn: Some(1),
+                },
+            }
+        };
+        let prompted = |handle: &FakeHarnessHandle| {
+            handle
+                .calls()
+                .iter()
+                .any(|call| matches!(call, RecordedCall::SendPrompt { .. }))
+        };
+        assert!(!prompted(&handle), "{step}");
+        handle.push_events([command_request(&thread, 5), confirmed]);
+        assert!(asks_the_person(&svc.on_harness_readable(&mut log)), "{step}");
+        assert_eq!(permission_answers(&handle), [], "{step}");
+        assert!(prompted(&handle), "{step}");
+        handle.push_event(command_request(&thread, 6));
+        assert!(!asks_the_person(&svc.on_harness_readable(&mut log)), "{step}");
+        assert_eq!(permission_answers(&handle), [(6, Some("once".to_owned()))], "{step}");
+    }
+}
+
+#[test]
+fn a_mode_reported_during_a_move_is_saved_for_the_session_it_came_from() {
+    for (session, target, before_move) in [("fake", "other", "plan"), ("other", "fake", "full-access")] {
+        let dir = TempDir::new();
+        let (mut svc, handle, mut log, db_path) = build_service(&dir, full_capabilities(), None);
+        let send = json!({"op":"send","text":"go","mode":"full-access"});
+        let sent = svc.handle_request(1, true, false, &send, &mut log).reply.unwrap();
+        let thread = sent["thread"].as_str().unwrap().to_owned();
+        drive_init_and_session(&mut svc, &handle, &mut log, &thread, "main", "full-access");
+        handle.push_event(HarnessEvent::PromptFinished {
+            thread_id: thread.clone(),
+            turn: 1,
+            outcome: TurnOutcome::Done,
+        });
+        svc.on_harness_readable(&mut log);
+        let db = rusqlite::Connection::open(&db_path).unwrap();
+        db.execute(
+            "UPDATE threads SET session_instance=?1, harness_instance=?2, mode='ask-first',
+             pre_move_harness_name='Source', pre_move_mode='full-access' WHERE id=?3",
+            [session, target, &thread],
+        )
+        .unwrap();
+        handle.push_event(HarnessEvent::CatalogUpdated {
+            thread_id: thread.clone(),
+            catalog: None,
+            current_model: None,
+            current_mode: Some("plan".into()),
+            effort_changed: false,
+        });
+        svc.on_harness_readable(&mut log);
+        let saved: (String, String) = db
+            .query_row(
+                "SELECT mode, pre_move_mode FROM threads WHERE id=?1",
+                [&thread],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(saved, ("ask-first".into(), before_move.into()), "{session} to {target}");
+        svc.shutdown(&mut log).unwrap();
+    }
 }
 
 #[test]

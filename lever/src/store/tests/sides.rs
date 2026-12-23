@@ -323,7 +323,9 @@ fn a_message_counts_as_sent_until_the_side_turn_that_sent_it_is_done() {
     let send = |turn: u64, queued_id| {
         let attachments = TurnAttachments {
             queued_id,
-            sent_by: queued_id.is_none().then(|| store.turn_id("aside", turn).unwrap().unwrap()),
+            sent_by: queued_id
+                .is_none()
+                .then(|| store.turn_id("aside", turn).unwrap().unwrap()),
             ..TurnAttachments::default()
         };
         store
@@ -380,7 +382,10 @@ fn a_message_counts_as_sent_until_the_side_turn_that_sent_it_is_done() {
     ] {
         store
             .conn
-            .execute("UPDATE queued SET state=?1 WHERE id=?2", params![state.as_str(), again.id])
+            .execute(
+                "UPDATE queued SET state=?1 WHERE id=?2",
+                params![state.as_str(), again.id],
+            )
             .unwrap();
         assert_eq!(prior(3).is_some(), counts, "{}", state.as_str());
     }

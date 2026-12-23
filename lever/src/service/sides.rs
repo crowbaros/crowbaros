@@ -293,7 +293,10 @@ mod tests {
                     }
                 }
                 for unknown in [CHOOSE_ACCESS, CONFIGURED_ACCESS, "unknown"] {
-                    assert!(!within(unknown, &ceiling) && !within(&ceiling, unknown), "{unknown} {ceiling}");
+                    assert!(
+                        !within(unknown, &ceiling) && !within(&ceiling, unknown),
+                        "{unknown} {ceiling}"
+                    );
                     assert!(limited(unknown, &ceiling).is_none() && limited(&ceiling, unknown).is_none());
                 }
             }

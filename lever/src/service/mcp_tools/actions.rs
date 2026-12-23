@@ -550,9 +550,7 @@ impl Action {
             {
                 return Poll::Ready(Err(unavailable()));
             }
-            if !self.permit.base_current(service)
-                || !self.target.unchanged(service, &self.permit)
-            {
+            if !self.permit.base_current(service) || !self.target.unchanged(service, &self.permit) {
                 return Poll::Ready(Err(stale()));
             }
             return Poll::Ready(Err(match self.permit.instance_readiness(service) {
@@ -656,18 +654,14 @@ impl Action {
                     }) {
                         return Poll::Ready(Err(unavailable()));
                     }
-                    if !self.permit.base_current(service)
-                        || !self.target.unchanged(service, &self.permit)
-                    {
+                    if !self.permit.base_current(service) || !self.target.unchanged(service, &self.permit) {
                         return Poll::Ready(Err(stale()));
                     }
                     return Poll::Ready(Err(err));
                 }
             }
         } else {
-            if !self.permit.base_current(service)
-                || !self.target.unchanged(service, &self.permit)
-            {
+            if !self.permit.base_current(service) || !self.target.unchanged(service, &self.permit) {
                 return Poll::Ready(Err(stale()));
             }
             match self.permit.instance_readiness(service) {
