@@ -1433,6 +1433,9 @@ fn a_hard_link_to_a_file_of_levers_is_refused_and_any_other_is_a_picture() {
         viewing.view(&format!("both-{index}"), vec![returned_from(&link, &png(3, 60, 40))]);
     }
     viewing.nothing_kept();
+    let folder = viewing.dir.0.join("attachments").join(&viewing.thread);
+    symlink(viewing.dir.0.join("attachments"), folder.join("loop")).unwrap();
+    symlink("/", folder.join("root")).unwrap();
     let own = viewing.dir.0.join("own.png");
     fs::write(&own, png(4, 60, 40)).unwrap();
     let link = viewing.dir.0.join("own-link.png");
