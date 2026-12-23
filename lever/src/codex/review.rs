@@ -2,6 +2,10 @@ use super::{Model, Value, json};
 use crate::harness::{ReviewSession, review_failure};
 use crate::mcp::{self, McpServerSpec};
 use std::collections::BTreeSet;
+use std::time::{Duration, Instant};
+
+/// Longer than Codex gives a tool server to start.
+pub(super) const BRIDGE_START_TIMEOUT: Duration = Duration::from_secs(60);
 
 const DISABLED: &[&str] = &[
     "multi_agent",
@@ -44,7 +48,7 @@ pub(super) enum Tools {
 pub(super) struct BridgeStart {
     settled: bool,
     asked_again: u8,
-    opened: Option<Box<Value>>,
+    opened: Option<(Box<Value>, Instant)>,
 }
 
 impl BridgeStart {
@@ -53,7 +57,7 @@ impl BridgeStart {
     /// times at most.
     pub(super) fn hold(&mut self, opened: Box<Value>, failure: &str) -> Result<Option<Box<Value>>, String> {
         if !self.settled {
-            self.opened = Some(opened);
+            self.opened = Some((opened, Instant::now() + BRIDGE_START_TIMEOUT));
             return Ok(None);
         }
         if self.asked_again == 3 {
@@ -65,7 +69,23 @@ impl BridgeStart {
 
     pub(super) fn settle(&mut self) -> Option<Box<Value>> {
         self.settled = true;
-        self.opened.take()
+        self.opened.take().map(|(opened, _)| opened)
+    }
+
+    pub(super) fn timeout(&self) -> Option<Duration> {
+        let (_, deadline) = self.opened.as_ref()?;
+        Some(deadline.saturating_duration_since(Instant::now()))
+    }
+
+    pub(super) fn timed_out(&self) -> bool {
+        self.timeout().is_some_and(|left| left.is_zero())
+    }
+
+    #[cfg(test)]
+    pub(super) fn expire(&mut self) {
+        if let Some((_, deadline)) = &mut self.opened {
+            *deadline = Instant::now();
+        }
     }
 }
 

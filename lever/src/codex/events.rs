@@ -428,6 +428,7 @@ impl Codex {
             if checking_review
                 && params["name"] == mcp::MCP_SERVER_NAME
                 && params["status"] != "starting"
+                && (p.loading.is_none() || p.loading.as_deref() == params["threadId"].as_str())
                 && let Some(opened) = p.bridge_start.settle()
             {
                 self.list_review_tools(opened);

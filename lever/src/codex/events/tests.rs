@@ -1900,3 +1900,72 @@ fn forget_session_preserves_background_and_abandoned_fork_archives() {
     );
     Box::new(codex).kill_tree(&[]);
 }
+
+#[test]
+fn a_held_session_lists_its_tools_again_only_for_its_own_bridge_and_fails_when_nothing_is_said() {
+    let held = || {
+        let mut codex = test_codex("cat >/dev/null", None);
+        codex.protocol.review = Some(review::Review::desktop(crate::harness::ReviewSession {
+            collaborate: false,
+            tools: None,
+            cwd: "/tmp".into(),
+            model: "fixture".into(),
+            effort: "high".into(),
+        }));
+        codex.protocol.work = Some(Work::Open {
+            turn: 1,
+            servers: Vec::new(),
+            recovered: false,
+        });
+        codex.protocol.loading = Some("mine".into());
+        codex.list_review_tools(Box::new(json!({"thread":{"id":"mine"}})));
+        let id = *codex.protocol.pending.keys().next().unwrap();
+        codex.receive(Frame {
+            id: Some(json!(id)),
+            method: None,
+            params: Value::Null,
+            result: json!({"nextCursor":null,"data":[{"name":"crowbar","runtimeStatus":"starting",
+                "tools":{},"resources":[],"resourceTemplates":[]}]}),
+            error: None,
+        });
+        assert!(codex.protocol.pending.is_empty());
+        assert!(codex.protocol.events.is_empty());
+        codex
+    };
+    let told = |codex: &mut Codex, thread: &str, name: &str, status: &str| {
+        let params = json!({"threadId":thread,"name":name,"status":status});
+        codex.notification("mcpServer/startupStatus/updated", &params);
+        codex.protocol.pending.len()
+    };
+
+    let mut codex = held();
+    assert_eq!(told(&mut codex, "other", "crowbar", "ready"), 0);
+    assert_eq!(told(&mut codex, "mine", "example", "ready"), 0);
+    assert_eq!(told(&mut codex, "mine", "crowbar", "starting"), 0);
+    assert_eq!(told(&mut codex, "mine", "crowbar", "ready"), 1);
+    assert_eq!(told(&mut codex, "mine", "crowbar", "ready"), 1);
+    finish_departing(Box::new(codex).stop());
+
+    let mut codex = held();
+    codex.forget_session("t-1");
+    codex.protocol.loading = Some("mine".into());
+    codex.protocol.work = Some(Work::Open {
+        turn: 2,
+        servers: Vec::new(),
+        recovered: false,
+    });
+    assert_eq!(told(&mut codex, "mine", "crowbar", "ready"), 0);
+    finish_departing(Box::new(codex).stop());
+
+    let mut codex = held();
+    assert!(codex.next_timeout().is_some_and(|left| left > Duration::from_secs(30)));
+    assert!(!codex.has_pending_events());
+    codex.protocol.bridge_start.expire();
+    assert!(codex.has_pending_events());
+    assert!(matches!(
+        codex.on_readable().as_slice(),
+        [Event::SessionFailed { turn: 1, message, .. }] if message == crate::harness::review_failure::DESKTOP
+    ));
+    assert_eq!(codex.next_timeout(), None);
+    finish_departing(Box::new(codex).stop());
+}

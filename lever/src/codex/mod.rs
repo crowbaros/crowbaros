@@ -581,6 +581,12 @@ impl Harness for Codex {
             self.push_exited();
         } else if self.protocol.discard_timed_out() {
             self.finish_fork_discard(DiscardEnd::TimedOut);
+        } else if self.protocol.bridge_start.timed_out() {
+            self.protocol.bridge_start = review::BridgeStart::default();
+            if let Some(review) = &self.protocol.review {
+                let failure = review.tools_failure();
+                self.protocol.fail(failure);
+            }
         }
         if !matches!(self.protocol.events.last(), Some(Event::Exited)) && self.protocol.background_archive_timed_out() {
             self.finish_fork_discard(DiscardEnd::Exited);
@@ -627,11 +633,13 @@ impl Harness for Codex {
         !self.protocol.events.is_empty()
             || self.protocol.discard_timed_out()
             || self.protocol.background_archive_timed_out()
+            || self.protocol.bridge_start.timed_out()
     }
     fn next_timeout(&self) -> Option<Duration> {
         [
             self.protocol.discard_timeout(),
             self.protocol.background_archive_timeout(),
+            self.protocol.bridge_start.timeout(),
         ]
         .into_iter()
         .flatten()
