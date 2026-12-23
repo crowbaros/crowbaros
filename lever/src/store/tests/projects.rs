@@ -1087,3 +1087,40 @@ fn an_ancestor_symlink_cannot_restore_a_missing_project() {
     store.close().unwrap();
     fs::remove_dir_all(home).unwrap();
 }
+
+#[test]
+fn an_update_drops_the_folder_checks_an_earlier_identity_form_left_on_waiting_work() {
+    let store = store_in_temp("earlier-checks");
+    let path = store.path().to_owned();
+    begin_thread(&store, "moved", "Moved");
+    store
+        .conn
+        .execute(
+            "UPDATE threads SET moved_from_cwd='/work/Old', moved_from_folder=?1 WHERE id='moved'",
+            [[7_u8; 32]],
+        )
+        .unwrap();
+    let checked = serde_json::to_string(&[7_u8; 32]).unwrap();
+    store
+        .conn
+        .execute_batch(&format!(
+            "INSERT INTO meta(key,value) VALUES ('queued_folder:checked','{checked}'),('queued_folder:unchecked','null');
+             UPDATE meta SET value='55' WHERE key='schema_version';"
+        ))
+        .unwrap();
+    store.close().unwrap();
+    let store = Store::open(&path, 2).unwrap();
+    assert!(store.queued_folder("checked").unwrap().is_none());
+    assert!(store.queued_folder("unchecked").unwrap() == Some(crate::store::QueuedFolder::Unchecked));
+    let moved: (String, Option<[u8; 32]>) = store
+        .conn
+        .query_row(
+            "SELECT moved_from_cwd,moved_from_folder FROM threads WHERE id='moved'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(moved, ("/work/Old".to_owned(), None));
+    store.close().unwrap();
+    fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}

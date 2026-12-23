@@ -58,7 +58,7 @@ impl Target {
             record
                 .pending_launch_folder(id, &meta.cwd, instance, &meta.mode)
                 .ok()?
-                .map(|launch| launch.fingerprint)
+                .and_then(|launch| launch.fingerprint)
         } else {
             None
         };

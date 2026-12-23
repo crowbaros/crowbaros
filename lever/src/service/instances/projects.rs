@@ -19,7 +19,9 @@ use crate::store::{ReviewFolder, ReviewGroup, TaskResultPage};
 use crowbar_protocol::lever::{
     ClientRequest, DirectoryIdentity, ErrorCode, ProjectCapabilityPolicy, ProjectCopy, ProjectDelegation,
 };
+use rustix::fs::{Mode, OFlags, open};
 use std::collections::BTreeSet;
+use std::fs::File;
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixStream;
@@ -483,7 +485,7 @@ impl FolderCheck {
             folders = Folder::ancestors(&folder.cwd);
         }
         let current = folders.first()?;
-        (current.path == folder.cwd && current.identity == folder.identity).then_some(folders)
+        current.is(&folder.cwd, &folder.identity).then_some(folders)
     }
 
     fn launch_folders(
@@ -545,7 +547,7 @@ fn verify_copy_destination(
         folders.iter().find(|folder| folder.path == copy.working.path)
     }
     .ok_or_else(invalid)?;
-    if working.path != copy.working.path || working.identity != copy.working.identity {
+    if !copy.working.is(&working.path, &working.identity) {
         return Err(invalid());
     }
     crate::project::copies::verify_launch(copy)?;
@@ -554,7 +556,7 @@ fn verify_copy_destination(
         .verified_folders(home, reserved)
         .and_then(|items| items.into_iter().next())
         .ok_or_else(invalid)?;
-    if root.path != copy.source.path || root.identity != copy.source.identity {
+    if !copy.source.is(&root.path, &root.identity) {
         return Err(invalid());
     }
     if let Some(matches) = matches {
@@ -595,16 +597,23 @@ fn resolve(
     }
     let folder = if require_real || process_cwd.is_some() {
         let path = if require_real { cwd } else { real };
-        let project = path.symlink_metadata().ok().filter(std::fs::Metadata::is_dir)?;
+        let project = open(
+            &path,
+            OFlags::PATH | OFlags::NOFOLLOW | OFlags::DIRECTORY | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map(File::from)
+        .ok()?;
         if let Some(process_cwd) = process_cwd {
             let running = process_cwd.metadata().ok()?;
+            let project = project.metadata().ok()?;
             if running.dev() != project.dev() || running.ino() != project.ino() {
                 return None;
             }
         }
         Some(ReviewFolder {
             cwd: path.into_os_string().into_string().ok()?,
-            identity: DirectoryIdentity::from(&project).0,
+            identity: DirectoryIdentity::of(&project).ok()?.0,
         })
     } else {
         None

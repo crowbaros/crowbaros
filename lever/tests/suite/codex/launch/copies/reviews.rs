@@ -133,9 +133,7 @@ fn restore_folder(saved: &Path, location: &Path, child: Option<&Path>) {
 }
 
 fn folder_identity(path: &Path) -> Value {
-    json!(crowbar_protocol::lever::DirectoryIdentity::from(
-        &fs::metadata(path).unwrap()
-    ))
+    json!(crowbar_protocol::lever::DirectoryIdentity::at(path).unwrap())
 }
 
 #[test]

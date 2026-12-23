@@ -130,7 +130,7 @@ pub(super) fn prepare_run(
                 {
                     return Err(refused(THREAD));
                 }
-                fingerprint = Some(launch.fingerprint);
+                fingerprint = launch.fingerprint;
                 instance = Some(owner);
             }
             request.thread_id.clone()

@@ -237,7 +237,7 @@ pub fn clone_repository(
     if cancelled() {
         return Err(cancelled_error());
     }
-    let identity = DirectoryIdentity::from(&staging.path().symlink_metadata().map_err(|_| unavailable())?);
+    let identity = DirectoryIdentity::at(staging.path()).map_err(|_| unavailable())?;
     let child = git_command(&args.remote, staging.path(), environment)
         .spawn()
         .map_err(|_| ActionError::unavailable("Could not start Git. Check that Git is installed."))?;

@@ -1,5 +1,6 @@
 use super::{CopyFolder, File, Path, ProjectCopy, ProjectError, Result, failure, identity, open_folder, verify};
 use crate::sys;
+use crowbar_protocol::lever::{DirectoryIdentity, same_folder};
 use rustix::fs::{Mode, OFlags, RenameFlags, mkdirat, openat, renameat_with};
 use rustix::io::Errno;
 use std::fs;
@@ -58,7 +59,7 @@ impl Stage {
         let directory = File::from(openat(&parent, name.as_str(), DIRECTORY, Mode::empty())?);
         let working = CopyFolder {
             path,
-            identity: identity(&directory.metadata()?),
+            identity: identity(&directory)?,
         };
         Ok(Self {
             parent,
@@ -76,7 +77,7 @@ impl Stage {
         let name = staging_name(&copy.id);
         let directory = File::from(openat(&parent, name.as_str(), DIRECTORY, Mode::empty())?);
         private(&directory)?;
-        if identity(&directory.metadata()?) != copy.working.identity {
+        if !same_folder(&copy.working.identity, &identity(&directory)?) {
             return Err(failure("The prepared copy was replaced. Check the project's copies."));
         }
         Ok(Self {
@@ -124,10 +125,7 @@ impl Drop for Stage {
     fn drop(&mut self) {
         if self.discard_on_failure {
             let path = pinned(&self.parent).join(&self.name);
-            if path
-                .symlink_metadata()
-                .is_ok_and(|m| m.is_dir() && identity(&m) == self.working.identity)
-            {
+            if DirectoryIdentity::at(&path).is_ok_and(|found| found.0 == self.working.identity) {
                 let _ = fs::remove_dir_all(path);
             }
         }

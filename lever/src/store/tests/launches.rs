@@ -616,7 +616,8 @@ fn upgrade_launch_schema(version: u32) {
             .unwrap();
         assert!(launch.configured_access);
         assert_eq!(launch.project_baseline.as_deref(), project_baseline);
-        assert!(launch.fingerprint == crate::project::FolderFingerprint::checked(std::slice::from_ref(&folder)));
+        assert!(launch.fingerprint.is_none());
+        assert_eq!(launch.identity, folder.identity);
         assert_eq!(store.projects().unwrap()[0].start, start);
         assert_eq!(
             store.project_start(&project).unwrap(),

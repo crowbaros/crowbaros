@@ -2,7 +2,7 @@ use super::{CopyLaunch, LaunchRecord, NewThread, Store, ThreadProject, ThreadSta
 use crate::project::actions::CopySetup;
 use crate::project::{Folder, FolderFingerprint, ProjectError};
 use crowbar_protocol::lever::{
-    CreateProjectCopy, LaunchThread, LaunchWorkspace, ProjectCopy, ThreadCopy, ThreadLaunch,
+    CreateProjectCopy, LaunchThread, LaunchWorkspace, ProjectCopy, ThreadCopy, ThreadLaunch, same_folder,
 };
 use rusqlite::{OptionalExtension, params};
 use sha2::{Digest, Sha256};
@@ -172,19 +172,20 @@ impl Store {
         let row = self
             .conn
             .query_row(
-                "SELECT coalesce(l.folder_fingerprint,f.folder_fingerprint),l.receipt,t.project_id,
+                "SELECT nullif(coalesce(l.folder_fingerprint,f.folder_fingerprint),X''),l.receipt,t.project_id,
                     coalesce(l.configured_access,0),l.project_baseline,
                     t.cwd=?2 AND t.project_state='chosen' AND (t.project_id IS NULL OR t.copy_id IS NOT NULL OR EXISTS(
                         SELECT 1 FROM project_folders f WHERE f.project=t.project_id
-                        AND f.path=t.cwd AND f.identity=l.folder_identity)),
+                        AND f.path=t.cwd AND same_folder(f.identity,l.folder_identity))),
                     t.copy_id, l.thread IS NOT NULL AND NOT EXISTS (
-                        SELECT 1 FROM turns WHERE thread_id=l.thread AND state='done' AND origin IS NOT 'harness')
+                        SELECT 1 FROM turns WHERE thread_id=l.thread AND state='done' AND origin IS NOT 'harness'),
+                    coalesce(l.folder_identity,f.folder_identity)
              FROM threads t LEFT JOIN thread_launches l ON l.thread=t.id LEFT JOIN thread_forks f ON f.thread_id=t.id
              WHERE t.id=?1 AND (l.thread IS NOT NULL OR t.copy_id IS NOT NULL)",
                 params![thread, cwd],
                 |r| {
                     Ok((
-                        FolderFingerprint::from_bytes(r.get(0)?),
+                        r.get::<_, Option<_>>(0)?.map(FolderFingerprint::from_bytes),
                         r.get::<_, Option<String>>(1)?,
                         r.get::<_, Option<String>>(2)?,
                         r.get::<_, bool>(3)?,
@@ -192,12 +193,13 @@ impl Store {
                         r.get::<_, bool>(5)?,
                         r.get::<_, Option<String>>(6)?,
                         r.get::<_, bool>(7)?,
+                        r.get::<_, String>(8)?,
                     ))
                 },
             )
             .optional()
             .map_err(|e| format!("could not check the launch folder: {e}"))?;
-        let Some((fingerprint, receipt, project, configured, baseline, current, copy, first)) = row else {
+        let Some((fingerprint, receipt, project, configured, baseline, current, copy, first, identity)) = row else {
             return Ok(None);
         };
         if !first && copy.is_none() {
@@ -209,6 +211,7 @@ impl Store {
             }
             return Ok(Some(crate::store::LaunchFolder {
                 first: false,
+                identity,
                 fingerprint,
                 access_matches: false,
                 configured_access: false,
@@ -231,6 +234,7 @@ impl Store {
         let access_matches = first && launch.instance == instance && launch.mode == mode;
         Ok(Some(crate::store::LaunchFolder {
             first,
+            identity,
             fingerprint,
             access_matches,
             configured_access: configured && access_matches,
@@ -248,21 +252,29 @@ impl Store {
         let Some(key) = request.request_id.as_deref() else {
             return Ok(None);
         };
-        let cwd = &folders
+        let folder = folders
             .first()
-            .ok_or_else(|| ProjectError::Invalid("Check the launch folder.".into()))?
-            .path;
+            .ok_or_else(|| ProjectError::Invalid("Check the launch folder.".into()))?;
+        let cwd = &folder.path;
         let fingerprint = FolderFingerprint::checked(folders);
         let prior = self
             .conn
             .query_row(
                 "SELECT r.digest,l.receipt,t.id,first.state FROM launch_requests r
-             LEFT JOIN thread_launches l ON l.thread=r.thread AND l.folder_fingerprint=?3
+             LEFT JOIN thread_launches l ON l.thread=r.thread AND (l.folder_fingerprint=?3
+                OR (l.folder_fingerprint=X'' AND same_folder(l.folder_identity,?6)))
              LEFT JOIN threads t ON t.id=l.thread AND t.project_id IS ?4 AND t.cwd=?5
                 AND t.archived=0 AND t.project_state='chosen'
              LEFT JOIN turns first ON first.thread_id=t.id AND first.turn_number=1
              WHERE r.caller=?1 AND r.request_id=?2 AND r.preparing_copy IS NULL",
-                params![source.unwrap_or_default(), key, fingerprint.bytes(), project, cwd],
+                params![
+                    source.unwrap_or_default(),
+                    key,
+                    fingerprint.bytes(),
+                    project,
+                    cwd,
+                    folder.identity
+                ],
                 |row| {
                     Ok((
                         row.get::<_, Vec<u8>>(0)?,
@@ -327,7 +339,7 @@ impl Store {
                     self.check_copy_reservation(&copy.id, source).map_err(|error| error.message().to_owned())?;
                 }
                 if ThreadCopy::from(copy.as_ref()) != **bound || copy.working.path != receipt.cwd
-                    || copy.working.identity != folder.identity || receipt.copy_start.as_ref() != Some(&copy.start)
+                    || !same_folder(&copy.working.identity, &folder.identity) || receipt.copy_start.as_ref() != Some(&copy.start)
                 {
                     return Err("The selected copy no longer matches the launch.".into());
                 }

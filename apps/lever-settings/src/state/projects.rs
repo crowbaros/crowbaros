@@ -146,9 +146,7 @@ impl Projects {
         let next = items.iter().find(|project| Some(&project.id) == self.selected.as_ref());
         if self.current() != next || !self.loaded {
             if self.current().zip(next).is_some_and(|(before, after)| {
-                before.primary == after.primary
-                    && before.folder_identities.get(&before.primary) == after.folder_identities.get(&after.primary)
-                    && same_model(&before.start, &after.start, self.choices.as_ref())
+                before.same_primary_folder(after) && same_model(&before.start, &after.start, self.choices.as_ref())
             }) {
                 self.cancel_pending();
             } else {

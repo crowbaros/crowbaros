@@ -2,7 +2,7 @@ use super::copies::{self, CopyPage};
 use super::{DEFAULT_PROJECTS_DIR, ProjectError, ProjectMaker, expand_tilde_candidate, list_subdirectories};
 use crowbar_protocol::lever::{
     ChooseForkCopy, DirEntry, DirListing, DirectoryIdentity, FolderRecovery, MoveToProject, ProjectCopy,
-    ProjectCopyStatus, RecoverProjectFolder,
+    ProjectCopyStatus, RecoverProjectFolder, same_folder,
 };
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -16,6 +16,7 @@ pub(crate) struct ProjectPaths {
     pub(crate) folders: Vec<Folder>,
     pub(crate) missing: bool,
     pub(crate) missing_paths: BTreeSet<String>,
+    pub(crate) identities: BTreeMap<String, String>,
 }
 
 impl ProjectPaths {
@@ -23,14 +24,18 @@ impl ProjectPaths {
         let mut changed = false;
         for folder in &self.folders {
             let path = Path::new(&folder.path);
-            let matches = path.symlink_metadata().and_then(|info| {
-                if !info.is_dir() || DirectoryIdentity::from(&info).0 != folder.identity {
-                    return Ok(false);
-                }
-                path.canonicalize().map(|real| real == path)
+            let found = DirectoryIdentity::at(path).and_then(|current| {
+                let original = same_folder(&folder.identity, &current.0) && path.canonicalize()? == path;
+                Ok(original.then_some(current.0))
             });
-            match matches {
-                Ok(true) => changed |= self.missing_paths.remove(&folder.path),
+            match found {
+                Ok(Some(identity)) => {
+                    changed |= self.missing_paths.remove(&folder.path);
+                    if identity != folder.identity {
+                        self.identities.insert(folder.path.clone(), identity);
+                        changed = true;
+                    }
+                }
                 Err(error)
                     if !matches!(
                         error.kind(),
@@ -120,7 +125,9 @@ fn resolve_location(path: &Path, reserved: &[Folder]) -> Result<(PathBuf, bool),
                 ),
                 _ => changed(),
             })?;
-            if real != original || Folder::inspect(original).as_ref() != Ok(saved) {
+            if real != original
+                || !Folder::inspect(original).is_ok_and(|current| saved.is(&current.path, &current.identity))
+            {
                 return Err(ProjectError::Filesystem(
                     "The project folder was replaced or redirected. Choose Recover folder to review it.".into(),
                 ));
@@ -218,18 +225,22 @@ impl Folder {
 
     fn inspect(path: &Path) -> Result<Self, ProjectError> {
         let name = checked_text(path)?;
-        let metadata = path.symlink_metadata().map_err(|err| folder_access_error(path, &err))?;
-        if !metadata.is_dir() {
-            return Err(ProjectError::Filesystem(format!("{name} is not a folder.")));
-        }
+        let identity = DirectoryIdentity::at(path).map_err(|err| match err.kind() {
+            std::io::ErrorKind::NotADirectory => ProjectError::Filesystem(format!("{name} is not a folder.")),
+            _ => folder_access_error(path, &err),
+        })?;
         Ok(Self {
             path: name.to_string(),
-            identity: DirectoryIdentity::from(&metadata).0,
+            identity: identity.0,
         })
     }
 
+    pub(crate) fn is(&self, path: &str, identity: &str) -> bool {
+        self.path == path && same_folder(&self.identity, identity)
+    }
+
     pub(crate) fn matches_saved(&self, request: &RecoverProjectFolder) -> bool {
-        self.path == request.path && self.identity == request.identity.0
+        self.is(&request.path, &request.identity.0)
     }
 
     fn recover(request: &RecoverProjectFolder, home: &Path, mut reserved: Vec<Folder>) -> Result<Self, ProjectError> {
@@ -238,7 +249,7 @@ impl Folder {
             FolderRecovery::Locate { path } => (path, &request.identity),
             FolderRecovery::Change { path, identity } => (path, identity),
         };
-        reserved.retain(|saved| saved.path != request.path || saved.identity != request.identity.0);
+        reserved.retain(|saved| !saved.matches_saved(request));
         let folder = Self::open(path, home, &reserved).map_err(|error| match error {
             ProjectError::MissingFolder(_) => {
                 let message = match request.action {
@@ -251,7 +262,7 @@ impl Folder {
             }
             other => other,
         })?;
-        if folder.path != *path || folder.identity != identity.0 {
+        if !folder.is(path, &identity.0) {
             let message = match request.action {
                 FolderRecovery::TryAgain => {
                     "The saved folder was replaced or redirected. Locate the original or choose Change folder."
@@ -379,9 +390,9 @@ fn browse(path: Option<&str>, home: &Path, exact: bool) -> Result<DirListing, Pr
     Ok(DirListing {
         identity: listing
             .path
-            .metadata()
-            .ok()
-            .map(|metadata| DirectoryIdentity::from(&metadata)),
+            .canonicalize()
+            .and_then(|real| DirectoryIdentity::at(&real))
+            .ok(),
         path: checked_text(&listing.path)?.to_owned(),
         home: checked_text(home)?.to_owned(),
         parent: listing
@@ -518,7 +529,7 @@ pub(crate) struct CheckedMove {
 #[derive(Clone)]
 pub(crate) struct CopyReturn {
     pub(crate) copy: Box<ProjectCopy>,
-    pub(crate) fingerprint: FolderFingerprint,
+    pub(crate) fingerprint: Option<FolderFingerprint>,
     pub(crate) other_folders: BTreeSet<String>,
 }
 
@@ -531,12 +542,8 @@ fn verify_copy(
     copies::verify_launch(copy)?;
     let source = Folder::for_start(&copy.source.path, home, reserved)?;
     let working = Folder::for_start(&copy.working.path, home, reserved)?;
-    if source
-        .first()
-        .is_none_or(|f| f.path != copy.source.path || f.identity != copy.source.identity)
-        || working
-            .first()
-            .is_none_or(|f| f.path != copy.working.path || f.identity != copy.working.identity)
+    if source.first().is_none_or(|f| !copy.source.is(&f.path, &f.identity))
+        || working.first().is_none_or(|f| !copy.working.is(&f.path, &f.identity))
         || copies::used_through_alias(copy, other_folders)
     {
         return Err(ProjectError::Filesystem(
@@ -565,7 +572,7 @@ impl ForkChoice {
         if self.previous.is_none()
             && !Folder::for_start(&self.cwd, home, reserved)?
                 .iter()
-                .any(|folder| folder.path == source.path && folder.identity == source.identity)
+                .any(|folder| source.is(&folder.path, &folder.identity))
         {
             return Err(ProjectError::Filesystem(
                 "Choose a copy of this fork’s project folder.".into(),
@@ -665,7 +672,10 @@ impl FolderJob {
             Self::Move(request, reserved, returning) => {
                 let folders = if let Some(target) = &returning {
                     let folders = verify_copy(&target.copy, &target.other_folders, home, &reserved)?;
-                    if target.fingerprint != FolderFingerprint::checked(&folders) {
+                    if target
+                        .fingerprint
+                        .is_some_and(|saved| saved != FolderFingerprint::checked(&folders))
+                    {
                         return Err(ProjectError::Filesystem(
                             "The original copy changed. Check it again.".into(),
                         ));
@@ -713,7 +723,7 @@ impl FolderJob {
             } => {
                 let folder = Folder::open(&path, home, &reserved)?;
                 if let Some(expected) = expected_identity
-                    && (folder.path != path || folder.identity != expected.0)
+                    && !folder.is(&path, &expected.0)
                 {
                     return Err(ProjectError::Filesystem(
                         "The cloned folder moved or was replaced. Restore it here and try again, or go back to choose a folder.".into(),

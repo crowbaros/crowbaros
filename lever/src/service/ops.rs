@@ -4243,7 +4243,7 @@ impl Service {
         if harness_start.is_ok() {
             let folder = launch
                 .as_ref()
-                .map(|start| start.fingerprint)
+                .and_then(|start| start.fingerprint)
                 .or(request.catalog_folder);
             self.note_starting_session_folder(&target.thread_id, folder);
         }

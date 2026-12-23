@@ -5,6 +5,7 @@ use super::{
 };
 use crate::project::FolderFingerprint;
 use crate::store::LaunchRecord;
+use crowbar_protocol::lever::same_folder;
 
 impl Service {
     pub(super) fn launch_prompt(
@@ -22,7 +23,7 @@ impl Service {
         }
         let (fingerprint, revision, first, configured_access, project_baseline) = match origin {
             SendOrigin::Launch { record, revision } => (
-                FolderFingerprint::checked(record.folders),
+                Some(FolderFingerprint::checked(record.folders)),
                 revision,
                 true,
                 record.configured_access,
@@ -52,7 +53,10 @@ impl Service {
                 "Lever could not confirm that the project action has stopped. Check for running commands before sending the first message.",
             ));
         }
-        if catalog_folder.is_some_and(|checked| checked != fingerprint) {
+        if catalog_folder
+            .zip(fingerprint)
+            .is_some_and(|(checked, saved)| checked != saved)
+        {
             return Err(error_outcome(
                 ErrorCode::ProjectError,
                 "The launch folder changed. Restore the original folder before sending the message.",
@@ -77,7 +81,7 @@ impl Service {
             instance: target.instance_id.clone(),
             cwd: target.cwd.clone(),
             session,
-            fingerprint,
+            fingerprint: fingerprint.or(catalog_folder),
             revision,
         })))
     }
@@ -204,17 +208,26 @@ impl Service {
         let record = self.recorded();
         let expected = chosen.session.as_ref();
         let correct_folder = chosen.revision == folders.revision
-            && self.session_catalog_folder(thread) == Some(chosen.fingerprint)
+            && self.session_catalog_folder(thread) == chosen.fingerprint
             && record
                 .pending_launch_folder(thread, &chosen.cwd, instance, &active.mode)
-                .is_ok_and(|f| f.is_some_and(|f| f.fingerprint == chosen.fingerprint))
+                .is_ok_and(|saved| {
+                    saved.is_some_and(|saved| {
+                        saved.fingerprint.is_none_or(|saved| Some(saved) == chosen.fingerprint)
+                            && result
+                                .folder()
+                                .is_some_and(|folder| same_folder(&saved.identity, &folder.identity))
+                    })
+                })
             && chosen.revision == self.project_revision()
             && result.launch_settings_current
             && folders.rules == self.project_delegation()
             && result.folder().is_some_and(|folder| folder.cwd == chosen.cwd)
-            && result
-                .launch_folders()
-                .is_some_and(|checked| FolderFingerprint::checked(checked) == chosen.fingerprint)
+            && result.launch_folders().is_some_and(|checked| {
+                chosen
+                    .fingerprint
+                    .is_none_or(|saved| saved == FolderFingerprint::checked(checked))
+            })
             && record
                 .thread_copy(thread)
                 .is_ok_and(|current| current.as_deref() == result.checked_copy.as_ref().map(|(copy, _)| copy.as_ref()))

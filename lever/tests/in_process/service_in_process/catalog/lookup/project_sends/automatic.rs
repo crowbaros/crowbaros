@@ -616,3 +616,42 @@ fn a_task_result_checks_the_folder_before_claiming_a_return_and_uses_the_parents
         check_offers(&mut svc, &mut log, &book, "org/neon-8", "Neon 8", "low");
     }
 }
+
+#[test]
+fn a_queue_saved_before_folder_identities_changed_form_runs_unless_its_project_was_replaced() {
+    for replaced in [false, true] {
+        let dir = TempDir::new();
+        let book = TempDir::new();
+        let (thread, queued) = saved_queue(&dir, &book, &book);
+        let earlier = serde_json::to_string(&[7_u8; 32]).unwrap();
+        let db = rusqlite::Connection::open(dir.0.join("lever.db")).unwrap();
+        let checks = db
+            .execute(
+                "UPDATE meta SET value=?1 WHERE key='queued_folder:' || ?2",
+                [&earlier, &queued],
+            )
+            .unwrap();
+        let catalogs = db
+            .execute(
+                "UPDATE harness_catalogs SET offers=CAST(json_set(CAST(offers AS TEXT),'$.folder',json(?1)) AS BLOB)
+                 WHERE json_type(CAST(offers AS TEXT),'$.folder')='array'",
+                [&earlier],
+            )
+            .unwrap();
+        assert_eq!((checks, catalogs), (1, 1));
+        db.execute("UPDATE meta SET value='55' WHERE key='schema_version'", [])
+            .unwrap();
+        if replaced {
+            replace_project(&dir, &book);
+        }
+        let (mut svc, handle, mut log, idle) = restart(&dir);
+        if replaced {
+            finish_checks(&mut svc, &mut log, idle);
+            assert_eq!(handle.spawns(), 0);
+            let record = send_reply(&mut svc, &mut log, &json!({"op":"resume","thread":thread}));
+            assert_eq!(record["turns"][0]["queued"][0]["state"], "queued", "{record}");
+        } else {
+            resumed_session(&mut svc, &handle, &mut log, &thread, "low");
+        }
+    }
+}
