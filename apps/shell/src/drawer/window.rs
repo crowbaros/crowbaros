@@ -379,21 +379,16 @@ pub(crate) fn put_agent_surface_away(model: &Entity<Model>, cx: &mut App) {
     let _ = w.update(cx, super::AgentSurface::put_away);
 }
 
-/// The part of a display that the open drawer leaves clear.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// The part of a display that the open drawer leaves clear, which is all to the left of it.
 pub(crate) struct RoomBeside {
-    /// The drawer's display, where it is known.
-    pub(crate) display: Option<DisplayId>,
-    /// From the top left of that display.
-    pub(crate) room: Bounds<Pixels>,
+    pub(crate) output: String,
+    /// Where the drawer begins, from the left of its display.
+    pub(crate) left: Pixels,
 }
 
-/// What the drawer leaves clear of its display, while it is up.
-pub(crate) fn room_beside(model: &Entity<Model>, cx: &mut App) -> Option<RoomBeside> {
-    let drawer = agent_window(model.read(cx))?;
-    drawer
-        .update(cx, |surface, window, cx| surface.room_beside(window, cx))
-        .ok()?
+/// What the drawer leaves clear of its display, while it is up and not a window of its own.
+pub(crate) fn room_beside(model: &Entity<Model>, cx: &App) -> Option<RoomBeside> {
+    agent_window(model.read(cx))?.read(cx).ok()?.room_beside()
 }
 
 /// Whether the popped-out Agent window is currently minimized in Fulcrum's snapshot.

@@ -112,6 +112,8 @@ pub(crate) struct CameraShown {
     pub(crate) spot: Option<Spot>,
     /// Whether the person saw the bubble there. Until then it goes where the drawer leaves room.
     pub(crate) settled: bool,
+    /// Whether the person put it there, or gave it its size.
+    pub(crate) arranged: bool,
     /// Its window, and the display that was opened on.
     pub(crate) window: Option<(AnyWindowHandle, Option<DisplayId>)>,
     /// The camera to turn on, and its turn, once it is known where the recorded window is.
@@ -135,7 +137,8 @@ pub(crate) struct CameraShown {
 impl CameraShown {
     /// Forgets where the bubble and the recorded window were.
     pub(crate) fn forget_place(&mut self) {
-        (self.spot, self.settled, self.window_at) = (None, false, None);
+        (self.spot, self.window_at) = (None, None);
+        (self.settled, self.arranged) = (false, false);
     }
 }
 

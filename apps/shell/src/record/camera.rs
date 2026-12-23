@@ -119,27 +119,35 @@ fn display(m: &Model, cx: &App) -> On {
     }
 }
 
-/// Puts a bubble the person did not see yet in the corner of what is recorded, clear of the drawer
-/// where that is open on its display.
+fn recorded_output(m: &Model) -> Option<&str> {
+    match m.recording.target.as_ref()? {
+        Target::Display { output } | Target::Region { output, .. } => Some(output),
+        Target::Window { .. } => shown_on(m)
+            .map(|(name, _)| name)
+            .or(m.recording.place.as_ref().map(|place| &place.output))
+            .map(String::as_str),
+    }
+}
+
 fn settle(model: &Entity<Model>, cx: &mut App) {
     if model.read(cx).recording.camera.settled {
         return;
     }
     model.update(cx, |m, _| m.recording.camera.spot = None);
+    let beside = drawer::room_beside(model, cx);
     let m = model.read(cx);
     let Some(area) = recorded(m) else { return };
-    let on = display(m, cx);
-    let beside = drawer::room_beside(model, cx)
-        .filter(|beside| match on {
-            On::Display(on) => on.zip(beside.display).is_none_or(|(on, drawer)| on == drawer),
-            On::LookedUp | On::Nowhere => false,
-        })
-        .filter(|beside| area.right() > beside.room.right());
+    let beside = beside
+        .filter(|beside| recorded_output(m) == Some(beside.output.as_str()))
+        .filter(|beside| area.right() > beside.left);
     let spot = beside.map_or_else(
         || Spot::new(area.size),
-        |mut beside| {
-            beside.room.origin -= area.origin;
-            Spot::new_in(beside.room, area.size)
+        |beside| {
+            let display = shown_on(m).map(|(_, bounds)| bounds.size);
+            let display = display.or_else(|| m.recording.area.map(|area| area.display));
+            let height = display.map_or(area.bottom(), |display| display.height);
+            let clear = Bounds::from_corners(Point::default(), point(beside.left, height));
+            Spot::new_in(clear - area.origin, area.size)
         },
     );
     model.update(cx, |m, _| m.recording.camera.spot = Some(spot));
@@ -269,6 +277,7 @@ pub(super) fn unwatch(model: &Entity<Model>, turn: u64, cx: &mut App) {
         camera.waits = None;
         camera.learning = None;
         camera.unsigned = None;
+        camera.settled = camera.arranged;
         if matches!(m.recording.target, Some(Target::Window { .. })) {
             m.compositor.follow_window(None);
         }
@@ -409,9 +418,13 @@ pub(super) fn window_moved(model: &Entity<Model>, window: WindowBounds, cx: &mut
 pub(super) fn arrange(model: &Entity<Model>, change: impl FnOnce(&mut Spot, Size<Pixels>), cx: &mut App) {
     let m = model.read(cx);
     let Some(area) = recorded(m) else { return };
-    let mut spot = spot(m, area.size);
+    let before = spot(m, area.size);
+    let mut spot = before;
     change(&mut spot, area.size);
-    model.update(cx, |m, _| m.recording.camera.spot = Some(spot));
+    model.update(cx, |m, _| {
+        m.recording.camera.spot = Some(spot);
+        m.recording.camera.arranged |= spot != before;
+    });
     place(model, cx);
 }
 
@@ -449,9 +462,9 @@ pub(super) fn bounds(m: &Model) -> Option<Bounds<Pixels>> {
 /// Puts the window and the recorder's bubble where the bubble is now.
 pub(super) fn place(model: &Entity<Model>, cx: &mut App) {
     let m = model.read(cx);
-    let (Some(area), Some(bounds)) = (recorded(m), bounds(m)) else {
+    if recorded(m).is_none() {
         return;
-    };
+    }
     let shows = m.recording.flow.camera() == Some(Watching::On);
     let on = display(m, cx);
     if m.recording.camera.window.map(|(_, on)| On::Display(on)) != Some(on) {
@@ -460,6 +473,10 @@ pub(super) fn place(model: &Entity<Model>, cx: &mut App) {
             return give_up(model, &error, cx);
         }
     }
+    let m = model.read(cx);
+    let (Some(area), Some(bounds)) = (recorded(m), bounds(m)) else {
+        return;
+    };
     let window = model.read(cx).recording.camera.window;
     let scale = window.and_then(|(window, _)| {
         window

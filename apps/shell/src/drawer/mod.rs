@@ -3477,12 +3477,10 @@ impl AgentSurface {
         size(px(width), height)
     }
 
-    /// What the drawer leaves clear of its display. A window of the Agent's own covers no part of it.
-    fn room_beside(&self, window: &Window, cx: &App) -> Option<window::RoomBeside> {
-        let height = self.current_display(window, cx).height;
+    fn room_beside(&self) -> Option<window::RoomBeside> {
         (!self.popped).then(|| window::RoomBeside {
-            display: window.display(cx).map(|display| display.id()),
-            room: Bounds::new(Point::default(), size(px(self.left), height)),
+            output: self.output.clone(),
+            left: px(self.left),
         })
     }
 
