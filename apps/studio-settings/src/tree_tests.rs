@@ -186,7 +186,7 @@ pub(crate) mod tests {
             Ok(self.fetch())
         }
 
-        fn follow(&self, _: &async_channel::Sender<NetworkSnapshot>) {}
+        fn follow(&self, _: &async_channel::Sender<crate::latest::Begun<NetworkSnapshot>>) {}
     }
 
     #[derive(Default)]

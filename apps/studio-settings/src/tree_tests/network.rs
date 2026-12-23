@@ -1,6 +1,7 @@
 use super::compact::{focused, resize, visible};
 use super::tests::{click_control, fake_backends, keypress};
 use crate::Settings;
+use crate::latest::Begun;
 use crate::network::NetworkBackend;
 use async_channel::Sender;
 use crowbar_actions::ActionError;
@@ -27,9 +28,11 @@ struct Interfaces {
     requests: Mutex<Vec<Request>>,
     outcome: Mutex<Option<Result<NetworkSnapshot, String>>>,
     late: Mutex<Option<NetworkSnapshot>>,
-    changes: Mutex<Option<Sender<NetworkSnapshot>>>,
+    changes: Mutex<Option<Sender<Begun<NetworkSnapshot>>>>,
     reads: Mutex<Vec<&'static str>>,
     clock: Mutex<Instant>,
+    /// What becomes of a join under way at the next wait.
+    joining: Mutex<Option<fn(&mut WifiStation)>>,
 }
 
 fn station(snapshot: &mut NetworkSnapshot) -> &mut WifiStation {
@@ -69,7 +72,8 @@ impl Interfaces {
     fn change(&self, cx: &mut VisualTestContext, change: impl FnOnce(&mut WifiStation)) {
         self.update(change);
         let changes = self.changes.lock().unwrap().clone().expect("the page follows changes");
-        changes.try_send(self.snapshot.lock().unwrap().clone()).unwrap();
+        let reading = Begun::read(|| self.snapshot.lock().unwrap().clone());
+        changes.try_send(reading).unwrap();
         cx.run_until_parked();
     }
 }
@@ -122,6 +126,9 @@ impl NetworkPort for Port<'_> {
 
     fn pause(&self, time: Duration) {
         *self.0.clock.lock().unwrap() += time;
+        if let Some(end) = self.0.joining.lock().unwrap().take() {
+            self.0.update(end);
+        }
     }
 
     fn now(&self) -> Instant {
@@ -144,7 +151,7 @@ impl NetworkBackend for Interfaces {
         if let Some(late) = self.late.lock().unwrap().take() {
             *self.snapshot.lock().unwrap() = late.clone();
             let changes = self.changes.lock().unwrap().clone().expect("the page follows changes");
-            changes.try_send(late).unwrap();
+            changes.try_send(Begun::read(|| late)).unwrap();
         }
         result
     }
@@ -157,7 +164,7 @@ impl NetworkBackend for Interfaces {
         network::forget_with(args, Some(shown), &Port(self))
     }
 
-    fn follow(&self, changes: &Sender<NetworkSnapshot>) {
+    fn follow(&self, changes: &Sender<Begun<NetworkSnapshot>>) {
         let mut held = self.changes.lock().unwrap();
         if held.is_none() {
             self.reads.lock().unwrap().push("follow");
@@ -182,6 +189,7 @@ fn open<'a>(
         changes: Mutex::new(None),
         reads: Mutex::new(Vec::new()),
         clock: Mutex::new(Instant::now()),
+        joining: Mutex::new(None),
     });
     backends.network = interfaces.clone();
     app.update(crate::bind_settings_keys);
@@ -739,6 +747,108 @@ fn a_network_being_joined_can_be_disconnected(cx: &mut TestAppContext) {
     click_control(cx, Role::Button, "Disconnect Library");
     assert_eq!(interfaces.requests(), [Request::Disconnect("wlan0".into())]);
     assert_eq!(description(cx, Role::Button, "Library"), "Saved · WPA · -62 dBm · Good");
+}
+
+#[gpui::test]
+fn a_network_joined_elsewhere_is_named_while_it_is_joined(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, interfaces, cx) = open(cx, &dir, saved_and_open);
+    click_control(cx, Role::Button, "StudioNet");
+    click_control(cx, Role::Button, "Disconnect StudioNet");
+    visible(cx, Role::Status, "Wi-Fi disconnected.");
+    interfaces.change(cx, |station| station.networks[2].joining = true);
+    visible(cx, Role::Group, "Connecting to Library…");
+    visible(cx, Role::Status, "Connecting to Library…");
+    assert!(
+        assert_window_tree(cx)
+            .find(Role::Status, "Wi-Fi disconnected.")
+            .is_none()
+    );
+    resize(cx, 213., 133.);
+    visible(cx, Role::Status, "Connecting…");
+}
+
+#[gpui::test]
+fn choosing_a_network_that_is_being_joined_waits_for_it_and_shows_no_error(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, interfaces, cx) = open(cx, &dir, saved_and_open);
+    for (index, name) in [(2, "Library"), (3, "Visitor")] {
+        click_control(cx, Role::Button, name);
+        interfaces.update(|station| {
+            use_network(station, None);
+            station.networks[index].joining = true;
+        });
+        *interfaces.joining.lock().unwrap() = Some(|station| {
+            let name = station.joining().map(WifiNetwork::name);
+            use_network(station, name.as_ref());
+        });
+        click_control(cx, Role::Button, &format!("Connect to {name}"));
+        visible(cx, Role::Status, &format!("Connected to {name}."));
+        assert!(description(cx, Role::Button, name).starts_with("Current"));
+    }
+    assert!(interfaces.requests().is_empty());
+}
+
+#[gpui::test]
+fn a_form_closed_by_a_change_elsewhere_says_why_and_keeps_nothing_typed(cx: &mut TestAppContext) {
+    type Change = fn(&mut WifiStation);
+    let dir = tempfile::tempdir().unwrap();
+    let (view, interfaces, cx) = open(cx, &dir, |_| {});
+    let before = interfaces.snapshot.lock().unwrap().clone();
+    for (change, status, notice) in [
+        (
+            (|st| drop(st.networks.remove(1))) as Change,
+            "CoffeeShop is no longer available.",
+            "Not in range",
+        ),
+        (
+            |st| {
+                let name = st.networks[1].name();
+                use_network(st, Some(&name));
+            },
+            "Wi-Fi is already connected to CoffeeShop.",
+            "Wi-Fi connected",
+        ),
+        (|st| st.powered = false, "Wi-Fi is off.", "Wi-Fi off"),
+        (
+            |st| st.adapter = "wlan1".into(),
+            "The Wi-Fi adapter has changed. Choose the network again.",
+            "Adapter changed",
+        ),
+    ] {
+        click_control(cx, Role::Button, "CoffeeShop");
+        click_control(cx, Role::Button, "Connect to CoffeeShop");
+        cx.simulate_input("example only");
+        interfaces.change(cx, change);
+        assert!(
+            assert_window_tree(cx)
+                .find(Role::PasswordInput, "Wi-Fi passphrase")
+                .is_none()
+        );
+        visible(cx, Role::Status, status);
+        assert!(cx.read(|cx| view.read(cx).pages.network.has_no_passphrase(cx)));
+        resize(cx, 213., 133.);
+        visible(cx, Role::Status, notice);
+        resize(cx, 980., 720.);
+        *interfaces.snapshot.lock().unwrap() = before.clone();
+        keypress(cx, "f5");
+    }
+    assert!(interfaces.requests().is_empty());
+}
+
+#[gpui::test]
+fn a_late_reading_is_not_shown_and_the_page_reads_again(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (view, interfaces, cx) = open(cx, &dir, saved_and_open);
+    let late = Begun::read(|| interfaces.fetch());
+    click_control(cx, Role::Button, "Library");
+    click_control(cx, Role::Button, "Connect to Library");
+    interfaces.update(|station| station.networks[1].signal_dbm = Some(-80));
+    view.update(cx, |settings, cx| settings.sync_network(late, cx));
+    cx.run_until_parked();
+    visible(cx, Role::Status, "Connected to Library.");
+    assert!(description(cx, Role::Button, "Library").starts_with("Current"));
+    assert!(description(cx, Role::Button, "CoffeeShop").contains("-80 dBm"));
 }
 
 fn shows_error(cx: &mut VisualTestContext, message: &str) {

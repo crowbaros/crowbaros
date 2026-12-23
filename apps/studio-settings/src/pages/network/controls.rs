@@ -47,6 +47,7 @@ impl NetworkPage {
             });
         let adapter = station.map(|station| station.adapter.clone());
         let changed = adapter != self.adapter;
+        let closed = self.state.prompt_closed(self.adapter.as_deref());
         let mut old = std::mem::take(&mut self.rows);
         if let Some(st) = station {
             for net in &st.networks {
@@ -81,9 +82,7 @@ impl NetworkPage {
         {
             self.expanded = None;
         }
-        if let Some(prompt) = &self.state.wifi_prompt
-            && (changed || !self.rows.iter().any(|row| same_target(&row.network, prompt)))
-        {
+        if let Some(why) = closed {
             if self.passphrase_input.focus_handle(cx).is_focused(window)
                 || self.show.is_focused(window)
                 || self.cancel.is_focused(window)
@@ -92,6 +91,7 @@ impl NetworkPage {
                 window.focus(fallback, cx);
             }
             self.clear_prompt(None, cx);
+            self.state.close_prompt(why);
         }
     }
 

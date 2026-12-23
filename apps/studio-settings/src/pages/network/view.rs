@@ -101,13 +101,15 @@ pub(super) fn ethernet(links: &[EthernetInterface], p: Palette, window: &Window)
 pub(super) fn wireless(station: &WifiStation, p: Palette) -> impl IntoElement {
     let ssid = station.connected_ssid.as_deref().filter(|_| station.powered);
     let state = if !station.powered {
-        "Wi-Fi off"
+        "Wi-Fi off".into()
     } else if ssid.is_some() {
-        "Wi-Fi connected"
+        "Wi-Fi connected".into()
+    } else if let Some(net) = station.joining() {
+        format!("Connecting to {}…", net.ssid)
     } else if station.scanning {
-        "Scanning for Wi-Fi…"
+        "Scanning for Wi-Fi…".into()
     } else {
-        "Wi-Fi disconnected"
+        "Wi-Fi disconnected".into()
     };
     let summary = ssid.map_or_else(
         || station.adapter.clone(),
@@ -123,12 +125,12 @@ pub(super) fn wireless(station: &WifiStation, p: Palette) -> impl IntoElement {
     div()
         .id("wifi-station")
         .role(Role::Group)
-        .aria_label(state)
+        .aria_label(state.clone())
         .aria_description(details.join(" · "))
         .flex()
         .flex_col()
         .min_w_0()
-        .child(heading(state.into(), p))
+        .child(heading(state, p))
         .child(div().text_size(p.interface.px(TEXT_BODY)).child(summary))
         .when(ssid.is_some(), |d| d.child(addresses(&station.addresses, true, p)))
 }

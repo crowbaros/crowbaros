@@ -799,6 +799,14 @@ current list again, with any new address or wired connection. A change in
 signal strength or list order keeps the same network open. If the network
 disappears or its security changes, choose the network again.
 
+While Wi-Fi joins a network, the page says **Connecting to** and its name.
+Choosing **Connect** on that network waits for it.
+
+A passphrase field closes, and what you typed is wiped, when the network can
+no longer be joined with it. The status says why. The network may have gone
+out of range or changed its security. It may have been joined or saved
+elsewhere. Wi-Fi may be off, or its adapter may have changed.
+
 ![One Light showing example Ethernet and Wi-Fi addresses and a list of five Wi-Fi networks](docs/assets/network-overview.webp)
 
 | Connection status | Current network | Passphrase |
@@ -1093,6 +1101,8 @@ share, `src/displays.rs` holds the page's layout
 arithmetic, `src/network.rs` calls `crowbar_actions::network` for every read and
 change, hands it a typed passphrase in a buffer that is wiped, and reads again
 when `crowbar_actions::dbus_props::watch` reports a change to iwd's objects.
+`src/latest.rs` dates each reading from before it was read, so an older one
+never replaces a newer one on the page.
 `src/bluetooth.rs` speaks to BlueZ (`org.bluez`) with the property helpers of
 `crowbar_actions::dbus_props`, `src/sound.rs`
 calls `crowbar_actions::sound::get` and `set` and listens to `pw-mon` to

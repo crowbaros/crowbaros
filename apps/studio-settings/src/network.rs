@@ -2,6 +2,7 @@
 //! The Network page's way to the network actions, and the words it uses for
 //! what they answer.
 
+use crate::latest::Begun;
 use async_channel::Sender;
 use crowbar_actions::dbus_props::watch::ObjectWatcher;
 use crowbar_actions::network::{
@@ -18,9 +19,9 @@ pub(crate) trait NetworkBackend: Send + Sync {
     fn connect(&self, args: &NetworkConnectArgs, passphrase: Option<Secret>) -> Result<NetworkSnapshot, ActionError>;
     fn disconnect(&self, args: &NetworkDisconnectArgs) -> Result<NetworkSnapshot, ActionError>;
     fn forget(&self, args: &NetworkForgetArgs, shown: &WifiNetwork) -> Result<NetworkSnapshot, ActionError>;
-    /// Sends the network's state after each change to Wi-Fi. A change made
-    /// after this returns is never missed. Does nothing once it follows them.
-    fn follow(&self, changes: &Sender<NetworkSnapshot>);
+    /// Sends a reading after each change to Wi-Fi. A change made after this
+    /// returns is never missed. Does nothing once it follows them.
+    fn follow(&self, changes: &Sender<Begun<NetworkSnapshot>>);
 }
 
 #[derive(Debug, Default)]
@@ -49,11 +50,14 @@ impl NetworkBackend for SystemNetworkBackend {
         network::forget(args, Some(shown))
     }
 
-    fn follow(&self, changes: &Sender<NetworkSnapshot>) {
+    fn follow(&self, changes: &Sender<Begun<NetworkSnapshot>>) {
         let mut watcher = self.watcher.lock().unwrap_or_else(PoisonError::into_inner);
         if watcher.is_none() {
             let changes = changes.clone();
-            *watcher = ObjectWatcher::spawn(iwd::BUS_NAME, move || changes.send_blocking(network::get()).is_ok()).ok();
+            *watcher = ObjectWatcher::spawn(iwd::BUS_NAME, move || {
+                changes.send_blocking(Begun::read(network::get)).is_ok()
+            })
+            .ok();
         }
     }
 }

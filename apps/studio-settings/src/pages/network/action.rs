@@ -21,8 +21,14 @@ pub(super) fn typed_secret(text: String) -> Secret {
     let mut bytes = text.into_bytes();
     let mut secret = Secret::with_capacity(bytes.len());
     secret.extend_from_slice(&bytes);
-    wipe(&mut bytes);
+    wipe_with_room(&mut bytes);
     secret
+}
+
+/// Zeroes the bytes and the room after them, where longer text may have been.
+pub(super) fn wipe_with_room(bytes: &mut Vec<u8>) {
+    bytes.resize(bytes.capacity(), 0);
+    wipe(bytes);
 }
 
 pub(super) enum Action {

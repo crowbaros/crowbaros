@@ -8,7 +8,8 @@ mod view;
 
 use crate::Settings;
 use crate::async_state::AsyncState;
-use crate::network::NetworkBackend;
+use crate::latest::{Begun, Latest};
+use crate::network::{NetworkBackend, security_label};
 use crate::pages::common::{message_card, page_header, tab_focus};
 use crate::pages::{PageId, SettingsPage};
 use crate::theme::Palette;
@@ -17,18 +18,79 @@ use crowbar_actions::network::{LinkState, MAX_PASSPHRASE, NetworkSnapshot, WifiN
 use crowbar_ui::{TextInput, TextInputEvent, TextInputStyle};
 use gpui::{Context, Div, Entity, FocusHandle, Subscription, Window, div, prelude::*};
 use std::sync::Arc;
+use std::time::Instant;
 
-fn outline(net: &NetworkSnapshot) -> (bool, Option<(bool, bool, &str)>) {
+/// What the page says of the connection, which a status may speak of too.
+#[derive(PartialEq)]
+struct Outline<'a> {
+    wired: bool,
+    wifi: Option<Wifi<'a>>,
+}
+
+#[derive(PartialEq)]
+struct Wifi<'a> {
+    powered: bool,
+    scanning: bool,
+    connected: Option<&'a str>,
+    joining: Option<&'a str>,
+}
+
+fn outline(net: &NetworkSnapshot) -> Outline<'_> {
     let wired = net.ethernet.iter().any(|link| link.state == LinkState::Up);
     let wifi = match &net.wifi {
-        WifiState::Available(st) => Some((
-            st.powered,
-            st.scanning,
-            st.connected_ssid.as_deref().unwrap_or_default(),
-        )),
+        WifiState::Available(st) => Some(Wifi {
+            powered: st.powered,
+            scanning: st.scanning,
+            connected: st.connected_ssid.as_deref(),
+            joining: st.joining().map(|net| net.ssid.as_str()),
+        }),
         WifiState::Unavailable { .. } => None,
     };
-    (wired, wifi)
+    Outline { wired, wifi }
+}
+
+/// Why the page closed a passphrase form that nobody canceled.
+#[derive(Debug, PartialEq, Eq)]
+struct Closed {
+    status: String,
+    notice: &'static str,
+}
+
+/// Why a form for `prompt`, opened on `adapter`, can no longer be submitted,
+/// or none while it can.
+fn why_closed(prompt: &WifiNetwork, adapter: Option<&str>, now: &WifiState) -> Option<Closed> {
+    let because = |status: String, notice| Some(Closed { status, notice });
+    let ssid = &prompt.ssid;
+    let station = match now {
+        WifiState::Available(station) => station,
+        WifiState::Unavailable { .. } => {
+            return because("Wi-Fi is no longer available.".into(), "Wi-Fi unavailable");
+        }
+    };
+    if !station.powered {
+        return because("Wi-Fi is off.".into(), "Wi-Fi off");
+    }
+    if adapter != Some(station.adapter.as_str()) {
+        return because(
+            "The Wi-Fi adapter has changed. Choose the network again.".into(),
+            "Adapter changed",
+        );
+    }
+    let same_name = |net: &&WifiNetwork| net.ssid == *ssid;
+    match station.networks.iter().find(|net| net.name() == prompt.name()) {
+        Some(net) if net.connected => because(format!("Wi-Fi is already connected to {ssid}."), "Wi-Fi connected"),
+        Some(net) if net.joining => because(format!("Wi-Fi is already connecting to {ssid}."), "Connecting…"),
+        Some(net) if net.known => because(format!("{ssid} is already saved."), "Already saved"),
+        Some(_) => None,
+        None if station.networks.iter().any(|net| same_name(&net)) => because(
+            format!(
+                "{ssid} is no longer available with {} security.",
+                security_label(&prompt.security)
+            ),
+            "Security changed",
+        ),
+        None => because(format!("{ssid} is no longer available."), "Not in range"),
+    }
 }
 
 /// Pure, GPUI-independent state machine for the Network page.
@@ -36,11 +98,13 @@ pub(crate) struct NetworkState {
     pub(crate) async_state: AsyncState<NetworkSnapshot>,
     wifi_prompt: Option<WifiNetwork>,
     completed: Option<&'static str>,
-    /// Whether Wi-Fi changed while the page read it or changed it itself, so
-    /// which came last is not known.
+    /// Why a form closed while the page read or changed Wi-Fi, to be said once
+    /// that is over.
+    closed: Option<Closed>,
+    /// Whether a reading the page did not ask for came while it read or made
+    /// a change, or came late, so the page has to read again.
     overtaken: bool,
-    /// How many times the page has begun to read or change Wi-Fi.
-    round: u64,
+    latest: Latest,
 }
 
 impl NetworkState {
@@ -49,28 +113,29 @@ impl NetworkState {
             async_state: AsyncState::new(),
             wifi_prompt: None,
             completed: None,
+            closed: None,
             overtaken: false,
-            round: 0,
+            latest: Latest::default(),
         }
     }
 
-    /// The round to read again in, when a change overtook the page.
-    fn take_overtaken(&mut self) -> Option<u64> {
-        std::mem::take(&mut self.overtaken).then_some(self.round)
+    /// Whether to read again, once nothing is under way.
+    fn take_overtaken(&mut self) -> bool {
+        !self.async_state.is_in_flight() && std::mem::take(&mut self.overtaken)
     }
 
-    /// Takes a reading begun in `round`, unless the page has begun something
-    /// newer since.
-    fn apply_read_again(&mut self, round: u64, snapshot: NetworkSnapshot) -> bool {
-        round == self.round && self.apply_synced_snapshot(snapshot)
-    }
-
-    /// Takes a change made elsewhere. It leaves an open prompt, an error and
-    /// a change under way as they are, and ends a status only when what it
-    /// said of the connection may no longer hold.
-    pub(crate) fn apply_synced_snapshot(&mut self, snapshot: NetworkSnapshot) -> bool {
+    /// Takes a reading the page did not ask for. It leaves an open prompt, an
+    /// error and a change under way as they are, and ends a status only when
+    /// what it said of the connection may no longer hold. A reading older than
+    /// what the page shows is dropped, and the page reads again.
+    pub(crate) fn apply_synced(&mut self, reading: Begun<NetworkSnapshot>) -> bool {
         let in_flight = self.async_state.is_in_flight();
-        self.overtaken |= in_flight;
+        let newest = self.latest.take(reading.at);
+        self.overtaken |= in_flight || !newest;
+        if !newest {
+            return false;
+        }
+        let snapshot = reading.value;
         let before = self.async_state.value();
         if before == Some(&snapshot) {
             return false;
@@ -97,31 +162,52 @@ impl NetworkState {
         self.wifi_prompt.take().is_some()
     }
 
+    /// Why the open prompt can no longer be submitted. `adapter` is the one it
+    /// was opened on.
+    fn prompt_closed(&self, adapter: Option<&str>) -> Option<Closed> {
+        why_closed(self.wifi_prompt.as_ref()?, adapter, &self.async_state.value()?.wifi)
+    }
+
+    /// Closes the prompt and says why, once nothing is under way.
+    fn close_prompt(&mut self, why: Closed) {
+        self.clear_prompt();
+        self.closed = Some(why);
+        if !self.async_state.is_in_flight() {
+            self.say_closed();
+        }
+    }
+
+    fn say_closed(&mut self) {
+        if let Some(Closed { status, notice }) = self.closed.take() {
+            self.async_state.status = status;
+            self.completed = Some(notice);
+        }
+    }
+
     pub(crate) fn can_submit_passphrase(&self, is_empty: bool, is_composing: bool) -> bool {
         self.wifi_prompt.is_some() && !self.async_state.is_in_flight() && !is_empty && !is_composing
     }
 
     pub(crate) fn begin_refresh(&mut self) -> bool {
         let begun = self.async_state.begin_refresh();
-        self.start_round(begun)
-    }
-
-    fn start_round(&mut self, begun: bool) -> bool {
-        if begun {
-            self.overtaken = false;
-            self.round += 1;
-        }
+        self.overtaken &= !begun;
         begun
     }
 
-    pub(crate) fn finish_refresh(&mut self, snapshot: NetworkSnapshot) {
+    pub(crate) fn finish_refresh(&mut self, reading: Begun<NetworkSnapshot>) {
         self.completed = None;
-        self.async_state.finish_ready(snapshot);
+        if self.latest.take(reading.at) {
+            self.async_state.finish_ready(reading.value);
+        } else {
+            self.async_state.finish_kept();
+        }
+        self.say_closed();
     }
 
     pub(crate) fn begin_mutation(&mut self, pending_status: impl Into<String>) -> bool {
         let begun = self.async_state.begin_mutation(pending_status);
-        self.start_round(begun)
+        self.overtaken &= !begun;
+        begun
     }
 
     pub(crate) fn finish_mutation(
@@ -133,12 +219,15 @@ impl NetworkState {
     ) -> Result<(), String> {
         match result {
             Ok(snapshot) => {
+                self.latest.take(Instant::now());
                 self.completed = Some(notice);
                 self.async_state.finish_mutation_ok(snapshot, done_status);
+                self.say_closed();
                 Ok(())
             }
             Err(msg) => {
                 self.completed = None;
+                self.closed = None;
                 self.async_state.finish_mutation_err(msg.clone(), fail_status);
                 Err(msg)
             }
@@ -164,6 +253,7 @@ impl NetworkState {
             WifiState::Unavailable { .. } if wired => "Wi-Fi unavailable",
             WifiState::Unavailable { .. } => "Not connected",
             WifiState::Available(st) if !st.powered => "Wi-Fi off",
+            WifiState::Available(st) if st.joining().is_some() => "Connecting…",
             WifiState::Available(st) if st.scanning => "Scanning…",
             WifiState::Available(st) if st.connected_ssid.is_some() => "Wi-Fi connected",
             WifiState::Available(_) => "Wi-Fi ready",
@@ -189,6 +279,7 @@ impl NetworkState {
             WifiState::Available(st) if st.connected_ssid.is_some() => {
                 return format!("Wi-Fi connected · {}", st.connected_ssid.as_deref().unwrap_or_default());
             }
+            WifiState::Available(st) if let Some(net) = st.joining() => return format!("Connecting to {}…", net.ssid),
             WifiState::Available(st) if st.scanning => "Scanning for Wi-Fi networks…",
             WifiState::Available(_) => "Wi-Fi ready",
             WifiState::Unavailable { .. } if wired => "Wi-Fi unavailable",
@@ -205,8 +296,8 @@ impl NetworkState {
 pub(crate) struct NetworkPage {
     pub(crate) state: NetworkState,
     backend: Arc<dyn NetworkBackend>,
-    changes: Sender<NetworkSnapshot>,
-    unread: Option<Receiver<NetworkSnapshot>>,
+    changes: Sender<Begun<NetworkSnapshot>>,
+    unread: Option<Receiver<Begun<NetworkSnapshot>>>,
     scan_focus: FocusHandle,
     adapter: Option<String>,
     rows: Vec<controls::Row>,
@@ -261,6 +352,11 @@ impl NetworkPage {
         });
     }
 
+    #[cfg(test)]
+    pub(crate) fn has_no_passphrase(&self, cx: &gpui::App) -> bool {
+        self.passphrase_input.read(cx).is_empty()
+    }
+
     fn handle_passphrase_event(&mut self, event: TextInputEvent, window: &mut Window, cx: &mut Context<Settings>) {
         match event {
             TextInputEvent::Changed => {
@@ -279,12 +375,11 @@ impl NetworkPage {
 }
 
 impl Settings {
-    pub(crate) fn sync_network(&mut self, snapshot: NetworkSnapshot, cx: &mut Context<Self>) {
-        let shown = self.pages.network.state.apply_synced_snapshot(snapshot);
-        self.network_synced(shown, cx);
-    }
-
-    fn network_synced(&mut self, shown: bool, cx: &mut Context<Self>) {
+    /// Shows a reading that the page did not ask for.
+    pub(crate) fn sync_network(&mut self, reading: Begun<NetworkSnapshot>, cx: &mut Context<Self>) {
+        let page = &mut self.pages.network;
+        let shown = page.state.apply_synced(reading);
+        page.read_if_overtaken(cx);
         if shown {
             if self.page == PageId::Network && !self.navigation.browsing {
                 self.navigation.reveal = true;
@@ -299,8 +394,8 @@ impl NetworkPage {
     fn take_changes(&mut self, cx: &mut Context<Settings>) {
         let Some(unread) = self.unread.take() else { return };
         cx.spawn(async move |this, cx| {
-            while let Ok(snapshot) = unread.recv().await {
-                if this.update(cx, |this, cx| this.sync_network(snapshot, cx)).is_err() {
+            while let Ok(reading) = unread.recv().await {
+                if this.update(cx, |this, cx| this.sync_network(reading, cx)).is_err() {
                     break;
                 }
             }
@@ -309,17 +404,16 @@ impl NetworkPage {
     }
 
     fn read_if_overtaken(&mut self, cx: &mut Context<Settings>) {
-        let Some(round) = self.state.take_overtaken() else {
+        if !self.state.take_overtaken() {
             return;
-        };
+        }
         let backend = Arc::clone(&self.backend);
-        let task = cx.background_executor().spawn(async move { backend.fetch() });
+        let task = cx
+            .background_executor()
+            .spawn(async move { Begun::read(|| backend.fetch()) });
         cx.spawn(async move |this, cx| {
-            let snapshot = task.await;
-            let _ = this.update(cx, |this, cx| {
-                let shown = this.pages.network.state.apply_read_again(round, snapshot);
-                this.network_synced(shown, cx);
-            });
+            let reading = task.await;
+            let _ = this.update(cx, |this, cx| this.sync_network(reading, cx));
         })
         .detach();
     }
@@ -352,11 +446,12 @@ impl SettingsPage for NetworkPage {
         cx.notify();
         let task = cx.background_executor().spawn(async move {
             backend.follow(&changes);
-            backend.fetch()
+            Begun::read(|| backend.fetch())
         });
         cx.spawn(async move |this, cx| {
-            let snapshot = task.await;
+            let reading = task.await;
             let _ = this.update(cx, |this, cx| {
+                let snapshot = &reading.value;
                 let wifi_label = match &snapshot.wifi {
                     WifiState::Available(_) => "available",
                     WifiState::Unavailable { .. } => "unavailable",
@@ -365,7 +460,7 @@ impl SettingsPage for NetworkPage {
                     "STUDIO event=network-loaded ethernet={} wifi={wifi_label}",
                     snapshot.ethernet.len()
                 );
-                this.pages.network.state.finish_refresh(snapshot);
+                this.pages.network.state.finish_refresh(reading);
                 this.pages.network.read_if_overtaken(cx);
                 cx.notify();
             });
@@ -431,6 +526,11 @@ impl SettingsPage for NetworkPage {
 mod tests {
     use super::*;
     use crowbar_actions::network::{EthernetInterface, WifiSecurity, WifiStation};
+    use std::time::Duration;
+
+    fn now(value: NetworkSnapshot) -> Begun<NetworkSnapshot> {
+        Begun::read(|| value)
+    }
 
     fn sample_snapshot(connected: bool) -> NetworkSnapshot {
         NetworkSnapshot {
@@ -475,7 +575,7 @@ mod tests {
             !state.open_prompt(network.clone()),
             "prompt must be blocked while refresh is in flight"
         );
-        state.finish_refresh(sample_snapshot(false));
+        state.finish_refresh(now(sample_snapshot(false)));
         assert_eq!(state.footer_status(), "Ethernet connected · Wi-Fi ready");
 
         assert!(state.open_prompt(network.clone()));
@@ -532,12 +632,12 @@ mod tests {
     fn a_synced_change_ends_only_what_it_makes_untrue_and_marks_what_it_overtakes() {
         let mut state = NetworkState::new();
         assert!(state.begin_refresh());
-        state.finish_refresh(sample_snapshot(false));
-        assert!(!state.apply_synced_snapshot(sample_snapshot(false)));
+        state.finish_refresh(now(sample_snapshot(false)));
+        assert!(!state.apply_synced(now(sample_snapshot(false))));
         assert!(!state.overtaken);
 
         assert!(state.begin_mutation("Connecting to StudioNet…"));
-        assert!(!state.apply_synced_snapshot(sample_snapshot(false)));
+        assert!(!state.apply_synced(now(sample_snapshot(false))));
         assert!(
             state.overtaken,
             "even an unchanged state may be newer than the page's own"
@@ -553,9 +653,9 @@ mod tests {
             station.networks[0].signal_dbm = Some(-70);
             station.addresses.push("192.0.2.20/24".into());
         }
-        assert!(state.apply_synced_snapshot(weaker));
+        assert!(state.apply_synced(now(weaker)));
         assert_eq!(state.footer_status(), "Connected to StudioNet.");
-        assert!(state.apply_synced_snapshot(sample_snapshot(false)));
+        assert!(state.apply_synced(now(sample_snapshot(false))));
         assert_eq!(state.footer_status(), "Ethernet connected · Wi-Fi ready");
 
         assert!(state.begin_mutation("Scanning…"));
@@ -565,29 +665,181 @@ mod tests {
                 .finish_mutation(Err("No".into()), "", "", "Wi-Fi scan failed.")
                 .is_err()
         );
-        assert!(state.apply_synced_snapshot(sample_snapshot(true)));
+        assert!(state.apply_synced(now(sample_snapshot(true))));
         assert_eq!(state.async_state.error(), Some("No"));
         assert_eq!(state.footer_status(), "Wi-Fi scan failed.");
     }
 
     #[test]
-    fn a_read_again_is_dropped_once_the_page_has_begun_something_newer() {
+    fn an_older_reading_never_replaces_a_newer_one_and_is_followed_by_another() {
+        let start = Instant::now();
+        let begun = |after: u64, connected| Begun {
+            at: start + Duration::from_secs(after),
+            value: sample_snapshot(connected),
+        };
         let mut state = NetworkState::new();
         assert!(state.begin_refresh());
-        state.apply_synced_snapshot(sample_snapshot(false));
-        state.finish_refresh(sample_snapshot(false));
-        let round = state.take_overtaken().unwrap();
-        assert_eq!(state.take_overtaken(), None);
+        assert!(state.apply_synced(begun(2, true)));
+        assert!(!state.take_overtaken(), "nothing is read while the page is reading");
+        state.finish_refresh(begun(1, false));
+        assert!(!state.async_state.is_in_flight());
+        assert_eq!(state.async_state.value(), Some(&sample_snapshot(true)));
+        assert!(state.take_overtaken());
 
+        assert!(!state.apply_synced(begun(1, false)));
+        assert_eq!(state.async_state.value(), Some(&sample_snapshot(true)));
+        assert!(state.take_overtaken());
+        assert!(!state.take_overtaken());
+        assert!(state.apply_synced(begun(3, false)));
+        assert!(!state.take_overtaken());
+    }
+
+    #[test]
+    fn a_reading_begun_before_a_change_of_the_pages_own_ended_does_not_undo_it() {
+        let mut state = NetworkState::new();
+        assert!(state.begin_refresh());
+        state.finish_refresh(now(sample_snapshot(false)));
         assert!(state.begin_mutation("Connecting to StudioNet…"));
-        assert!(!state.begin_refresh());
-        assert!(!state.apply_read_again(round, sample_snapshot(false)));
+        let during = now(sample_snapshot(false));
         state
             .finish_mutation(Ok(sample_snapshot(true)), "Connected to StudioNet.", "Connected", "")
             .unwrap();
-        assert!(!state.apply_read_again(round, sample_snapshot(false)));
+        assert!(!state.take_overtaken());
+        assert!(!state.apply_synced(during));
         assert_eq!(state.async_state.value(), Some(&sample_snapshot(true)));
-        assert!(state.apply_read_again(state.round, sample_snapshot(false)));
+        assert_eq!(state.footer_status(), "Connected to StudioNet.");
+        assert!(state.take_overtaken());
+    }
+
+    fn joining() -> NetworkSnapshot {
+        let mut snapshot = sample_snapshot(false);
+        station(&mut snapshot).networks[0].joining = true;
+        snapshot
+    }
+
+    fn station(snapshot: &mut NetworkSnapshot) -> &mut WifiStation {
+        let WifiState::Available(station) = &mut snapshot.wifi else {
+            panic!("the sample has Wi-Fi")
+        };
+        station
+    }
+
+    #[test]
+    fn a_network_being_joined_is_told_and_ends_an_earlier_status() {
+        let mut state = NetworkState::new();
+        assert!(state.begin_refresh());
+        state.finish_refresh(now(sample_snapshot(true)));
+        assert!(state.begin_mutation("Disconnecting Wi-Fi…"));
+        state
+            .finish_mutation(Ok(sample_snapshot(false)), "Wi-Fi disconnected.", "Disconnected", "")
+            .unwrap();
+        assert_eq!(state.footer_status(), "Wi-Fi disconnected.");
+        let mut scanning = joining();
+        station(&mut scanning).scanning = true;
+        for snapshot in [joining(), scanning] {
+            assert!(state.apply_synced(now(snapshot)));
+            assert_eq!(state.footer_status(), "Connecting to StudioNet…");
+            assert_eq!(state.compact_notice(), Some("Connecting…"));
+        }
+        assert!(state.apply_synced(now(sample_snapshot(true))));
+        assert_eq!(state.footer_status(), "Wi-Fi connected · StudioNet");
+    }
+
+    #[test]
+    fn a_form_closes_only_when_it_can_no_longer_be_submitted_and_says_why() {
+        type Change = fn(&mut WifiStation);
+        let prompt = sample_network(false);
+        let why = |adapter, change: Change| {
+            let mut snapshot = sample_snapshot(false);
+            change(station(&mut snapshot));
+            why_closed(&prompt, adapter, &snapshot.wifi).map(|why| why.status)
+        };
+        let here = Some("wlan0");
+        for change in [
+            (|_| {}) as Change,
+            |st| st.scanning = true,
+            |st| st.networks[0].signal_dbm = None,
+        ] {
+            assert_eq!(why(here, change), None);
+        }
+        for (change, status) in [
+            (
+                (|st| st.networks.clear()) as Change,
+                "StudioNet is no longer available.",
+            ),
+            (
+                |st| st.networks[0].security = WifiSecurity::Open,
+                "StudioNet is no longer available with WPA security.",
+            ),
+            (
+                |st| st.networks[0].joining = true,
+                "Wi-Fi is already connecting to StudioNet.",
+            ),
+            (
+                |st| {
+                    st.networks[0].connected = true;
+                    st.networks[0].known = true;
+                },
+                "Wi-Fi is already connected to StudioNet.",
+            ),
+            (|st| st.networks[0].known = true, "StudioNet is already saved."),
+            (
+                |st| {
+                    st.powered = false;
+                    st.networks.clear();
+                },
+                "Wi-Fi is off.",
+            ),
+            (
+                |st| st.adapter = "wlan1".into(),
+                "The Wi-Fi adapter has changed. Choose the network again.",
+            ),
+        ] {
+            assert_eq!(why(here, change).as_deref(), Some(status));
+        }
+        let gone = WifiState::Unavailable {
+            reason: "Wi-Fi service (iwd) is not running.".into(),
+        };
+        assert_eq!(
+            why_closed(&prompt, here, &gone).unwrap().status,
+            "Wi-Fi is no longer available."
+        );
+    }
+
+    #[test]
+    fn a_form_that_closes_during_a_scan_or_a_refresh_says_why_once_that_ends() {
+        type Begin = fn(&mut NetworkState) -> bool;
+        type Finish = fn(&mut NetworkState);
+        let begin_and_finish: [(Begin, Finish); 2] = [
+            (NetworkState::begin_refresh, |state| {
+                state.finish_refresh(now(sample_snapshot(false)));
+            }),
+            (
+                |state| state.begin_mutation("Scanning for Wi-Fi networks…"),
+                |state| {
+                    state
+                        .finish_mutation(Ok(sample_snapshot(false)), "Wi-Fi scan updated.", "Scan updated", "")
+                        .unwrap();
+                },
+            ),
+        ];
+        for (begin, finish) in begin_and_finish {
+            let mut state = NetworkState::new();
+            assert!(state.begin_refresh());
+            state.finish_refresh(now(sample_snapshot(false)));
+            assert!(state.open_prompt(WifiNetwork {
+                ssid: "CoffeeShop".into(),
+                ..sample_network(false)
+            }));
+            assert!(begin(&mut state));
+            let why = state.prompt_closed(Some("wlan0")).unwrap();
+            state.close_prompt(why);
+            assert!(state.async_state.is_in_flight());
+            finish(&mut state);
+            assert_eq!(state.footer_status(), "CoffeeShop is no longer available.");
+            assert_eq!(state.compact_notice(), Some("Not in range"));
+            assert_eq!(state.prompt_closed(Some("wlan0")), None);
+        }
     }
 
     #[test]
@@ -595,5 +847,17 @@ mod tests {
         let secret = action::typed_secret("example only".into());
         assert_eq!(secret.as_bytes(), b"example only");
         assert_eq!(secret.capacity(), secret.len());
+    }
+
+    #[test]
+    fn wiping_what_was_typed_reaches_the_room_after_it() {
+        let mut bytes = Vec::with_capacity(64);
+        bytes.extend_from_slice(b"example only");
+        bytes.truncate(3);
+        let place = bytes.as_ptr();
+        action::wipe_with_room(&mut bytes);
+        assert_eq!(bytes.as_ptr(), place);
+        assert!(bytes.len() >= 64 && bytes.len() == bytes.capacity());
+        assert!(bytes.iter().all(|byte| *byte == 0));
     }
 }
