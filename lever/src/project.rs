@@ -9,12 +9,10 @@ pub(crate) use folders::{
     ProjectPaths, ProjectTarget, RecoveredFolder,
 };
 
+use crowbar_fs::new_folder::{NewFolderError, projects_dir};
 use crowbar_protocol::lever::ErrorCode;
 use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
-
-/// The default parent directory under the person's home for new projects.
-pub(crate) const DEFAULT_PROJECTS_DIR: &str = "Projects";
 
 pub(crate) enum ProjectMaker {
     Person,
@@ -56,6 +54,15 @@ impl ProjectError {
         match self {
             Self::Cancelled => "The copy was cancelled. The original is unchanged.",
             Self::Invalid(msg) | Self::MissingFolder(msg) | Self::Filesystem(msg) | Self::Storage(msg) => msg,
+        }
+    }
+}
+
+impl From<NewFolderError> for ProjectError {
+    fn from(error: NewFolderError) -> Self {
+        match error {
+            NewFolderError::LongName => Self::Invalid(error.to_string()),
+            _ => Self::Filesystem(error.to_string()),
         }
     }
 }
@@ -134,7 +141,7 @@ pub(crate) fn resolve_project_path(name: &str, place: Option<&str>, home: &Path)
     let valid_name = validate_name(name)?;
     let parent = match place.filter(|s| !s.trim().is_empty()) {
         Some(raw) => expand_absolute_path(raw, home, "Project place")?,
-        None => normalize_path(&home.join(DEFAULT_PROJECTS_DIR), "Project place")?,
+        None => normalize_path(&projects_dir(home), "Project place")?,
     };
     normalize_path(&parent.join(valid_name), "Project folder")
 }

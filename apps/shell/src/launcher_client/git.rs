@@ -1,7 +1,7 @@
 use super::LauncherClient;
 use crowbar_actions::ActionError;
 use crowbar_ipc::line::{read_bounded_line, write_json_line};
-use crowbar_protocol::launcher::{GitCloneArgs, GitCloneReply, MAX_REPLY_BYTES, Reply};
+use crowbar_protocol::launcher::{GitCloneArgs, GitClonePlan, GitCloneReply, MAX_REPLY_BYTES, Reply, Request};
 use crowbar_protocol::lever::DirectoryIdentity;
 use std::{
     net::Shutdown,
@@ -9,6 +9,30 @@ use std::{
     sync::{Arc, Mutex, MutexGuard, PoisonError, Weak},
     time::Duration,
 };
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ClonePlan {
+    pub(crate) args: GitCloneArgs,
+    pub(crate) makes_parent: bool,
+}
+
+pub(crate) fn plan_clone(launcher: &LauncherClient, args: GitCloneArgs) -> Result<ClonePlan, ActionError> {
+    let unchecked = || ActionError::io("Could not check the folder with the launcher service. Try again.");
+    let request = Request::CheckClone { args: args.clone() };
+    match launcher
+        .exchange::<GitClonePlan>(&request, MAX_REPLY_BYTES)
+        .map_err(|_| unchecked())?
+    {
+        Reply::Accepted(plan) => Ok(ClonePlan {
+            makes_parent: plan.makes_parent,
+            args: GitCloneArgs {
+                destination: plan.destination,
+                ..args
+            },
+        }),
+        Reply::Refused(error) => Err(serde_json::from_value(error).unwrap_or_else(|_| unchecked())),
+    }
+}
 
 #[derive(Debug, Default)]
 struct Progress {

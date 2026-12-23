@@ -352,6 +352,43 @@ fn making_the_current_folder_a_project_preserves_the_session_and_its_history() {
 }
 
 #[test]
+fn a_person_is_told_about_an_unusable_parent_before_any_folder_is_made() {
+    let dir = TempDir::new();
+    let home = dir.0.join("lever-home");
+    fs::create_dir_all(home.join("Code")).unwrap();
+    fs::write(home.join("file"), "original").unwrap();
+    symlink(home.join("Code"), home.join("Shelf")).unwrap();
+    let script = write_script(&dir.0, &json!({"turns":[{"steps":[{"kind":"text","text":"saved"}]}]}));
+    let lever = RunningLever::start_with_stub(&dir.0, my_uid(), &script, None, None);
+    let mut peer = handshake(&lever.person);
+    let sent = ask_lever(&mut peer, json!({"op":"send","text":"work"}));
+    let thread = sent["thread"].as_str().unwrap();
+    assert_eq!(turn_events(&mut peer, thread, 1).last().unwrap()["event"], "done");
+    for (parent, reason) in [("~/Missing/Deep", "does not exist"), ("~/file", "is not a folder")] {
+        for request in [
+            json!({"op":"make-project","thread":thread,"name":"Book","place":parent}),
+            json!({"op":"open-project","path":format!("{parent}/Book"),"create":true}),
+        ] {
+            let refused = ask_lever(&mut peer, request);
+            assert_eq!(refused["code"], "project-error", "{refused}");
+            assert!(refused["message"].as_str().unwrap().contains(reason), "{refused}");
+        }
+    }
+    assert!(!home.join("Missing").exists());
+    let made = ask_lever(
+        &mut peer,
+        json!({"op":"make-project","thread":thread,"name":"Book","place":"~/Shelf"}),
+    );
+    assert_eq!(made["reply"], "project-made", "{made}");
+    assert!(home.join("Code/Book").is_dir());
+    let occupied = ask_lever(
+        &mut peer,
+        json!({"op":"open-project","path":"~/Code/Book","create":true}),
+    );
+    assert_eq!(occupied["code"], "project-error", "{occupied}");
+}
+
+#[test]
 fn opening_or_creating_rejects_invalid_paths_without_writing_elsewhere() {
     let dir = TempDir::new();
     let home = dir.0.join("lever-home");

@@ -327,3 +327,53 @@ fn a_desktop_clone_gives_the_https_helper_only_the_persons_sign_in_environment()
         );
     }
 }
+
+#[test]
+fn the_default_parent_is_made_with_a_clone_and_leaves_with_a_failed_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut args = fixture(&dir);
+    let home = dir.path().canonicalize().unwrap();
+    let projects = home.join("Projects");
+    args.destination = projects.join("Book").to_str().unwrap().into();
+    let desktop = || GitEnvironment::Desktop {
+        home: &home,
+        runtime_dir: "/nonexistent",
+        session_bus: "unix:path=/nonexistent",
+    };
+    let checked = check_clone_destination(&args, &home).unwrap();
+    assert!(checked.makes_parent && checked.destination == args.destination);
+    assert!(!projects.exists());
+    let source = std::mem::replace(&mut args.remote, "/source/Missing.git".into());
+    assert_eq!(
+        clone_repository(&args, desktop(), &|| false).unwrap_err(),
+        clone_failed()
+    );
+    assert!(!projects.exists());
+    args.remote = source;
+    assert!(clone_repository(&args, desktop(), &|| false).is_ok());
+    assert!(projects.join("Book/book.txt").is_file());
+    args.destination = home.join("Code/Book").to_str().unwrap().into();
+    let missing = clone_repository(&args, desktop(), &|| false).unwrap_err();
+    assert_eq!(missing, check_clone_destination(&args, &home).unwrap_err());
+    assert_eq!(missing.kind, ErrorKind::Unavailable);
+    assert!(!home.join("Code").exists());
+}
+
+#[test]
+fn a_linked_parent_is_shown_as_the_folder_the_clone_will_use() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut args = fixture(&dir);
+    let home = dir.path().canonicalize().unwrap();
+    fs::create_dir(home.join(".shelf")).unwrap();
+    symlink(home.join(".shelf"), home.join("Code")).unwrap();
+    args.destination = home.join("Code/Book").to_str().unwrap().into();
+    let checked = check_clone_destination(&args, &home).unwrap();
+    assert_eq!(Path::new(&checked.destination), home.join(".shelf/Book"));
+    assert!(clone_repository(&args, GitEnvironment::Caller, &|| false).is_err());
+    args.destination = checked.destination;
+    assert!(clone_repository(&args, GitEnvironment::Caller, &|| false).is_ok());
+    assert_eq!(
+        check_clone_destination(&args, &home).unwrap_err().kind,
+        ErrorKind::Conflict
+    );
+}

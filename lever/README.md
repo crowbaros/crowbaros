@@ -4407,8 +4407,9 @@ explains how a choice changes what the Agent can find.
   projects. Other manually removed owners stay hidden.
 - `{"op":"open-project","path":"~/Book"}` opens the existing folder,
   resolving symbolic links. Include `"create":true` to create a new
-  folder under an existing parent. The drawer offers `~/Projects` and
-  prepares it on the first confirmed creation. Creation refuses an occupied name.
+  folder under an existing parent that can be written to. The drawer
+  starts from `~/Projects`, which Lever creates when it is missing.
+  Creation refuses an occupied name.
   If a client disconnects or the reply times out, Lever still registers a
   folder it creates. Check the project list before retrying.
   Reopening a known folder checks its identity. A missing or replaced
@@ -5188,6 +5189,12 @@ choice, making its current folder a new project keeps its session.
 Changing owners retires the session even in the same folder. A project
 created through the Agent's tool during a turn also starts a fresh
 session on the next turn.
+
+With a `name`, a new folder needs a `place` that exists, is a folder and
+can be written to. Lever creates only `~/Projects` when it is missing.
+Any other unusable parent is a `project-error` that says what is wrong,
+and nothing is created. The Agent's `make_project` tool still creates
+missing folders on the way to its `place`.
 
 `make-project` refuses a reserved or owned copy as a destination, even
 for the thread already working there. The thread keeps its copy and

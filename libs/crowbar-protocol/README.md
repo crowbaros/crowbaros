@@ -62,8 +62,9 @@ links none of what is here (`xtask` checks it,
   Its two flags, `available` and `discoverable`, keep device identities and
   transfer contents private to the person's account.
 
-  Only the shell's socket accepts [`clone_repository`](../../base/launcher/README.md#cloning-a-repository).
-  Its `GitCloneArgs` carry the reviewed remote and destination in one
+  Only the shell's socket accepts [`check_clone` and `clone_repository`](../../base/launcher/README.md#cloning-a-repository).
+  `check_clone` changes nothing and returns `Reply<GitClonePlan>`: the resolved
+  destination and whether its parent will be made too. The `GitCloneArgs` of `clone_repository` carry the reviewed remote and destination in one
   bounded line. The shell can close its write half to cancel and still
   read the final `Reply<GitCloneReply>` on that connection. Success
   requires the checkout’s `identity`. The shell sends it to Lever as

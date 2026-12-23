@@ -1,15 +1,19 @@
 use super::{
-    AgentCommand, AgentEffect, AgentState, CloneJob, CloneStep, FocusTarget, GitCloneArgs, ProjectFormState,
-    ProjectPanel,
+    AgentCommand, AgentEffect, AgentState, CloneJob, ClonePlan, CloneStep, FocusTarget, GitCloneArgs, ProjectFormState,
+    ProjectPanel, join_project_place, validate_project_form,
 };
 use crowbar_actions::{
     ActionError, ErrorKind,
     git::{ClonedRepository, repository_name, validate_clone},
 };
+use crowbar_fs::new_folder::MAX_NAME_BYTES;
 use crowbar_protocol::lever::DirectoryIdentity;
 
-fn suggestion(remote: &str) -> String {
-    repository_name(remote).map_or_else(|_| String::new(), |name| format!("~/{name}"))
+fn suggestion(remote: &str) -> &str {
+    repository_name(remote)
+        .ok()
+        .filter(|name| name.len() <= MAX_NAME_BYTES)
+        .unwrap_or_default()
 }
 
 impl ProjectFormState {
@@ -17,18 +21,27 @@ impl ProjectFormState {
         let ProjectPanel::Clone(CloneStep::Edit(previous)) = &mut self.panel else {
             return;
         };
-        let offered = suggestion(&remote);
-        if self.folder.is_empty() || self.folder == suggestion(previous) {
-            self.folder.clone_from(&offered);
-            effects.push(AgentEffect::SetProjectFolderText(self.folder.clone()));
+        let offered = suggestion(&remote).to_owned();
+        let follows = self.name.is_empty() || self.name == suggestion(previous);
+        *previous = if repository_name(&remote).is_ok() {
+            remote
+        } else {
+            String::new()
+        };
+        if follows && self.name != offered {
+            effects.push(AgentEffect::SetProjectNameText(offered.clone()));
+            self.name = offered;
+            if let Some(place) = self.place.as_deref() {
+                self.folder = join_project_place(place, &self.name);
+            }
         }
-        *previous = if offered.is_empty() { String::new() } else { remote };
+        self.checking = None;
         self.clone_notice = None;
         self.error = None;
         effects.push(AgentEffect::NotifyDrawer);
     }
 
-    fn check_destination(&self, args: &GitCloneArgs) -> Result<(), String> {
+    fn check_clone(&self, args: &GitCloneArgs) -> Result<(), String> {
         validate_clone(args).map_err(|e| e.message)?;
         if args.shell_request().is_none() {
             return Err("The remote and destination are too long. Choose shorter paths.".into());
@@ -47,6 +60,7 @@ impl ProjectFormState {
         let ProjectPanel::Clone(CloneStep::Edit(remote)) = &self.panel else {
             return Err("Enter a Git remote.".into());
         };
+        validate_project_form(&self.name, &self.folder, self.place.as_deref())?;
         let destination = if let Some(name) = self.folder.strip_prefix("~/") {
             let home = self
                 .browse_home
@@ -60,28 +74,65 @@ impl ProjectFormState {
             remote: remote.clone(),
             destination,
         };
-        self.check_destination(&args)?;
+        self.check_clone(&args)?;
         Ok(args)
     }
 
     pub(in crate::agent::controller) fn review_clone(&mut self, effects: &mut Vec<AgentEffect>) {
-        if !matches!(self.panel, ProjectPanel::Clone(CloneStep::Edit(_))) || self.saving || self.browse_loading {
+        if !matches!(self.panel, ProjectPanel::Clone(CloneStep::Edit(_)))
+            || self.saving
+            || self.browse_open
+            || self.browse_loading
+            || self.checking.is_some()
+        {
             return;
         }
         self.clone_notice = None;
         match self.clone_request() {
             Ok(args) => {
-                self.panel = ProjectPanel::Clone(CloneStep::Review(args));
                 self.error = None;
-                effects.push(AgentEffect::Focus(FocusTarget::Surface));
+                self.folder_request += 1;
+                self.checking = Some(self.folder_request);
+                effects.push(AgentEffect::CheckClone {
+                    request: self.folder_request,
+                    args,
+                });
             }
             Err(why) => self.error = Some(why),
         }
     }
 
+    pub(in crate::agent::controller) fn clone_checked(
+        &mut self,
+        request: u64,
+        result: Result<ClonePlan, ActionError>,
+        effects: &mut Vec<AgentEffect>,
+    ) {
+        if self.checking != Some(request) {
+            return;
+        }
+        self.checking = None;
+        let (why, field) = match result {
+            Ok(plan) => match self.check_clone(&plan.args) {
+                Ok(()) => {
+                    self.panel = ProjectPanel::Clone(CloneStep::Review(plan));
+                    effects.push(AgentEffect::Focus(FocusTarget::Surface));
+                    return;
+                }
+                Err(why) => (why, FocusTarget::ProjectName),
+            },
+            Err(error) if matches!(error.kind, ErrorKind::Unavailable | ErrorKind::IoError) => {
+                (error.message, FocusTarget::ProjectParent)
+            }
+            Err(error) => (error.message, FocusTarget::ProjectName),
+        };
+        self.error = Some(why);
+        effects.push(AgentEffect::Focus(field));
+    }
+
     pub(in crate::agent::controller) fn edit_clone(&mut self, effects: &mut Vec<AgentEffect>) {
-        if let ProjectPanel::Clone(CloneStep::Review(args)) = &self.panel {
-            self.panel = ProjectPanel::Clone(CloneStep::Edit(args.remote.clone()));
+        if let ProjectPanel::Clone(CloneStep::Review(plan)) = &self.panel {
+            self.panel = ProjectPanel::Clone(CloneStep::Edit(plan.args.remote.clone()));
             self.error = None;
             effects.push(AgentEffect::Focus(FocusTarget::ProjectRemote));
         }
@@ -92,18 +143,18 @@ impl ProjectFormState {
     }
 
     pub(in crate::agent::controller) fn confirm_clone(&mut self, state: &AgentState, effects: &mut Vec<AgentEffect>) {
-        let ProjectPanel::Clone(CloneStep::Review(args)) = &self.panel else {
+        let ProjectPanel::Clone(CloneStep::Review(plan)) = &self.panel else {
             return;
         };
         if !self.clone_available(state) || self.browse_loading {
             return;
         }
-        if let Err(why) = self.check_destination(args) {
+        if let Err(why) = self.check_clone(&plan.args) {
             self.edit_clone(effects);
             self.error = Some(why);
             return;
         }
-        let job = CloneJob::new(args.clone());
+        let job = CloneJob::new(plan.args.clone());
         self.panel = ProjectPanel::Clone(CloneStep::Running(job.clone()));
         self.error = None;
         effects.push(AgentEffect::Focus(FocusTarget::Surface));
@@ -149,7 +200,7 @@ impl ProjectFormState {
                     self.error = Some(error.message);
                 }
                 effects.push(AgentEffect::Focus(if error.kind == ErrorKind::Conflict {
-                    FocusTarget::ProjectFolder
+                    FocusTarget::ProjectName
                 } else {
                     FocusTarget::ProjectRemote
                 }));

@@ -359,7 +359,7 @@ fn dispatch(
             })?;
             Ok(done())
         }
-        Request::CloneRepository { .. } => Err("A clone needs a connection".into()),
+        Request::CloneRepository { .. } | Request::CheckClone { .. } => Err("A clone needs a connection".into()),
         Request::ThemeTrial { .. } => Err("A theme trial needs a connection".into()),
         Request::WatchSpelling {} => Err("A spelling watch needs a connection".into()),
         Request::ChangeSpelling { edit } => spelling::change(person, edit).map(|()| done()),
@@ -794,6 +794,15 @@ impl ShellServer {
             }
             drop(reader);
             let reply = self.clone_project(&connection, &args);
+            let _ = line::write_json_line(&mut connection, &reply);
+            return;
+        }
+        if let Request::CheckClone { args } = parsed {
+            drop(reader);
+            let reply = match crowbar_actions::git::check_clone_destination(&args, &self.person.dir) {
+                Ok(plan) => Reply::Accepted(plan),
+                Err(error) => Reply::Refused(serde_json::json!(error)),
+            };
             let _ = line::write_json_line(&mut connection, &reply);
             return;
         }
@@ -2737,6 +2746,7 @@ mod tests {
             json!({"op": "appearance"}),
             json!({"op": "watch_appearance"}),
             json!({"op":"clone_repository","args":{"remote":"/source/Book.git","destination":"/home/alex/Book"}}),
+            json!({"op":"check_clone","args":{"remote":"/source/Book.git","destination":"/home/alex/Book"}}),
             json!({"op": "drawer_place"}),
             json!({"op": "dock_pins"}),
             json!({"op": "launcher_usage"}),

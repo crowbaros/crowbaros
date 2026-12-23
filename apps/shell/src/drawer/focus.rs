@@ -335,6 +335,20 @@ pub(super) fn reveal_labeled_input(scroll: &ScrollHandle) -> Canvas<()> {
     reveal_row(&[scroll], true)
 }
 
+pub(super) fn reveal_input(
+    row: Div,
+    id: &'static str,
+    input: &FocusHandle,
+    scroll: &ScrollHandle,
+    window: &mut Window,
+    cx: &mut App,
+) -> Div {
+    let seen = window.use_keyed_state(id, cx, |_, _| Cell::new(None));
+    let size = input.is_focused(window).then(|| window.viewport_size());
+    let reveal = seen.read(cx).replace(size) != size && size.is_some();
+    row.when(reveal, |row| row.child(reveal_labeled_input(scroll)))
+}
+
 fn reveal_row(scrolls: &[&ScrollHandle], prefer_bottom: bool) -> Canvas<()> {
     let scrolls = scrolls.iter().copied().cloned().collect::<Vec<_>>();
     canvas(

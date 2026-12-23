@@ -1,8 +1,11 @@
 use super::*;
-use crate::agent::{controller::CloneStep, types::CloneJob};
+use crate::agent::{
+    controller::CloneStep,
+    types::{CloneJob, ClonePlan},
+};
 use crowbar_actions::{ActionError, git::ClonedRepository};
 use crowbar_protocol::{
-    launcher::{FolderApp, FolderLaunch},
+    launcher::{FolderApp, FolderLaunch, GitCloneArgs},
     lever::DirectoryIdentity,
 };
 
@@ -24,14 +27,39 @@ fn editing() -> AgentController {
     act(&mut ctrl, ThreadAction::AddProject);
     assert!(act(&mut ctrl, ThreadAction::CloneProject).contains(&AgentEffect::Focus(FocusTarget::ProjectRemote)));
     ctrl.handle_intent(AgentIntent::ProjectRemoteChanged("/source/Books.git".into()));
-    assert_eq!(ctrl.project().folder, "~/Books");
+    assert_eq!(ctrl.project().name, "Books");
+    assert_eq!(ctrl.project().folder, "~/Projects/Books");
     ctrl
 }
 
-fn review(ctrl: &mut AgentController) {
-    let review = act(ctrl, ThreadAction::ReviewClone);
-    assert!(!has_command(&review, |_| true));
-    assert!(!review.iter().any(|e| matches!(e, AgentEffect::CloneRepository(_))));
+fn check(ctrl: &mut AgentController) -> (u64, GitCloneArgs) {
+    let effects = act(ctrl, ThreadAction::ReviewClone);
+    assert!(!has_command(&effects, |_| true));
+    let checks = effects
+        .into_iter()
+        .filter_map(|effect| match effect {
+            AgentEffect::CheckClone { request, args } => Some((request, args)),
+            AgentEffect::CloneRepository(_) => panic!("A review must not start Git"),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(checks.len(), 1);
+    checks.into_iter().next().unwrap()
+}
+
+fn passed((request, args): (u64, GitCloneArgs)) -> AgentEvent {
+    AgentEvent::CloneChecked(
+        request,
+        Ok(ClonePlan {
+            args,
+            makes_parent: false,
+        }),
+    )
+}
+
+pub(super) fn review(ctrl: &mut AgentController) {
+    let checked = check(ctrl);
+    assert!(!has_command(&ctrl.handle_event(passed(checked)), |_| true));
     assert!(matches!(
         ctrl.project().panel,
         ProjectPanel::Clone(CloneStep::Review(_))
@@ -81,14 +109,15 @@ fn a_reviewed_clone_registers_once_and_lands_on_the_durable_project_before_first
     let premature = act(&mut ctrl, ThreadAction::ConfirmClone);
     assert!(!premature.iter().any(|e| matches!(e, AgentEffect::CloneRepository(_))));
     review(&mut ctrl);
-    ctrl.handle_intent(AgentIntent::ProjectFolderChanged("/other".into()));
+    ctrl.handle_intent(AgentIntent::ProjectPlaceChanged("/other".into()));
+    ctrl.handle_intent(AgentIntent::ProjectNameChanged("Other".into()));
     ctrl.handle_intent(AgentIntent::ProjectRemoteChanged("/other".into()));
     let job = start(&mut ctrl);
     assert_eq!(job.args.remote, "/source/Books.git");
-    assert_eq!(job.args.destination, "/home/person/Books");
+    assert_eq!(job.args.destination, "/home/person/Projects/Books");
     let repeated = act(&mut ctrl, ThreadAction::ConfirmClone);
     assert!(!repeated.iter().any(|e| matches!(e, AgentEffect::CloneRepository(_))));
-    only_opens(&ctrl.handle_event(completed(&job)), "/home/person/Books");
+    only_opens(&ctrl.handle_event(completed(&job)), "/home/person/Projects/Books");
     assert!(!has_command(&ctrl.handle_event(completed(&job)), |_| true));
     assert!(!has_command(&act(&mut ctrl, ThreadAction::OpenClone), |_| true));
     let mut registered = saved("one", &job.args.destination);
@@ -99,7 +128,10 @@ fn a_reviewed_clone_registers_once_and_lands_on_the_durable_project_before_first
     ctrl.handle_event(AgentEvent::ProjectSaved(Some("one".into())));
     assert_eq!(ctrl.project().panel, ProjectPanel::Inspect("one".into()));
     assert_eq!(ctrl.project().saved.len(), 1);
-    assert_eq!(ctrl.project().get("one").unwrap().primary, "/home/person/Books");
+    assert_eq!(
+        ctrl.project().get("one").unwrap().primary,
+        "/home/person/Projects/Books"
+    );
     let open = act(
         &mut ctrl,
         ThreadAction::OpenProjectFolder {
@@ -124,7 +156,8 @@ fn a_reviewed_clone_registers_once_and_lands_on_the_durable_project_before_first
 #[test]
 fn confirmation_rechecks_the_saved_roots_and_preserves_manual_destinations() {
     let mut ctrl = editing();
-    ctrl.handle_intent(AgentIntent::ProjectFolderChanged("/draft/Book".into()));
+    ctrl.handle_intent(AgentIntent::ProjectPlaceChanged("/draft".into()));
+    ctrl.handle_intent(AgentIntent::ProjectNameChanged("Book".into()));
     ctrl.handle_intent(AgentIntent::ProjectRemoteChanged("/source/New".into()));
     review(&mut ctrl);
     act(&mut ctrl, ThreadAction::EditClone);
@@ -156,7 +189,7 @@ fn cancelling_or_closing_a_clone_cannot_open_a_folder_for_a_later_attempt() {
         Err(ActionError::unavailable("Cancelled")),
     ));
     assert!(!has_command(&stopped, |_| true));
-    assert_eq!(ctrl.project().folder, "~/Books");
+    assert_eq!(ctrl.project().folder, "~/Projects/Books");
     assert_eq!(ctrl.project().error.as_deref(), Some("Cancelled"));
     review(&mut ctrl);
     let second = start(&mut ctrl);
@@ -223,10 +256,7 @@ fn the_whole_review_must_fit_one_launcher_request() {
     let mut ctrl = editing();
     let remote = format!("https://example.org/{}/Books.git", "a".repeat(4000));
     ctrl.handle_intent(AgentIntent::ProjectRemoteChanged(remote));
-    ctrl.handle_intent(AgentIntent::ProjectFolderChanged(format!(
-        "~/{}Books",
-        "chapter/".repeat(20)
-    )));
+    ctrl.handle_intent(AgentIntent::ProjectPlaceChanged(format!("~/{}", "chapter/".repeat(20))));
     let effects = act(&mut ctrl, ThreadAction::ReviewClone);
     assert!(ctrl.project().error.as_deref().unwrap().contains("too long"));
     assert!(
@@ -257,6 +287,115 @@ fn an_invalid_remote_cannot_enter_a_review_or_a_saved_project() {
         ProjectPanel::Clone(CloneStep::Edit(String::new()))
     );
     assert!(!format!("{:?}", ctrl.project()).contains("private"));
-    assert!(ctrl.project().folder.is_empty());
+    assert!(ctrl.project().name.is_empty());
     assert!(ctrl.project().error.is_some());
+}
+
+#[test]
+fn only_the_latest_check_of_an_unchanged_form_can_open_the_review() {
+    let edits: [fn(&mut AgentController); 4] = [
+        |ctrl| {
+            ctrl.handle_intent(AgentIntent::ProjectNameChanged("Reading".into()));
+        },
+        |ctrl| {
+            ctrl.handle_intent(AgentIntent::ProjectPlaceChanged("~/Code".into()));
+        },
+        |ctrl| {
+            ctrl.handle_intent(AgentIntent::ProjectRemoteChanged("/source/Notes.git".into()));
+        },
+        |ctrl| {
+            act(ctrl, ThreadAction::AddProject);
+            act(ctrl, ThreadAction::CloneProject);
+            ctrl.handle_intent(AgentIntent::ProjectRemoteChanged("/source/Books.git".into()));
+        },
+    ];
+    for edit in edits {
+        let mut ctrl = editing();
+        let stale = check(&mut ctrl);
+        assert!(
+            !act(&mut ctrl, ThreadAction::ReviewClone)
+                .iter()
+                .any(|effect| matches!(effect, AgentEffect::CheckClone { .. }))
+        );
+        edit(&mut ctrl);
+        ctrl.handle_event(passed(stale));
+        assert!(matches!(ctrl.project().panel, ProjectPanel::Clone(CloneStep::Edit(_))));
+        review(&mut ctrl);
+    }
+}
+
+#[test]
+fn a_refused_folder_keeps_the_form_and_puts_the_keyboard_on_the_field_to_change() {
+    let mut ctrl = editing();
+    ctrl.handle_intent(AgentIntent::ProjectNameChanged("Reading".into()));
+    ctrl.handle_intent(AgentIntent::ProjectPlaceChanged("~/Code".into()));
+    let before = ctrl.project().clone();
+    for (error, field) in [
+        (ActionError::unavailable("No parent"), FocusTarget::ProjectParent),
+        (ActionError::conflict("Taken"), FocusTarget::ProjectName),
+        (ActionError::invalid_input("Too long"), FocusTarget::ProjectName),
+    ] {
+        let (request, _) = check(&mut ctrl);
+        let refused = ctrl.handle_event(AgentEvent::CloneChecked(request, Err(error.clone())));
+        assert!(refused.contains(&AgentEffect::Focus(field)));
+        let after = ctrl.project();
+        assert_eq!(after.error, Some(error.message));
+        assert_eq!(
+            (&after.panel, &after.place, &after.name),
+            (&before.panel, &before.place, &before.name)
+        );
+    }
+    let (request, args) = check(&mut ctrl);
+    ctrl.handle_event(AgentEvent::Projects(vec![], vec![saved("one", "/shelf/Reading")], None));
+    let linked = GitCloneArgs {
+        destination: "/shelf/Reading".into(),
+        ..args
+    };
+    let refused = ctrl.handle_event(passed((request, linked)));
+    assert!(refused.contains(&AgentEffect::Focus(FocusTarget::ProjectName)));
+    assert!(ctrl.project().error.as_deref().unwrap().contains("already uses"));
+}
+
+#[test]
+fn a_name_follows_the_remote_as_it_is_typed_even_past_what_a_folder_can_hold() {
+    let mut ctrl = editing();
+    let remote = format!("https://example.org/{}/Book.git", "book".repeat(80));
+    for end in (20..=remote.len()).step_by(3).chain([remote.len()]) {
+        ctrl.handle_intent(AgentIntent::ProjectRemoteChanged(remote[..end].into()));
+        assert!(ctrl.project().name.len() <= 255);
+    }
+    assert_eq!(ctrl.project().folder, "~/Projects/Book");
+}
+
+#[test]
+fn a_chosen_parent_and_name_outlast_the_remote_and_the_other_ways_to_add() {
+    let mut ctrl = editing();
+    let browse = act(&mut ctrl, ThreadAction::BrowseProjectParent);
+    assert!(has_command(
+        &browse,
+        |cmd| matches!(cmd, AgentCommand::ListDirs { path, exact: false } if path.as_deref() == Some("~/Projects"))
+    ));
+    ctrl.handle_event(listing("/home/person", None));
+    assert!(ctrl.project().can_use_folder());
+    act(&mut ctrl, ThreadAction::BrowseProjectDir("/home/person/.shelf".into()));
+    ctrl.handle_event(listing("/home/person/.shelf", None));
+    let chosen = act(&mut ctrl, ThreadAction::UseProjectFolder("/home/person/.shelf".into()));
+    assert!(!has_command(&chosen, |_| true));
+    assert!(chosen.contains(&AgentEffect::SetProjectPlaceText("~/.shelf".into())));
+    assert!(chosen.contains(&AgentEffect::Focus(FocusTarget::ProjectParent)));
+    ctrl.handle_intent(AgentIntent::ProjectRemoteChanged("/source/Notes.git".into()));
+    assert_eq!(ctrl.project().folder, "~/.shelf/Notes");
+    ctrl.handle_intent(AgentIntent::ProjectNameChanged("Reading".into()));
+    ctrl.handle_intent(AgentIntent::ProjectRemoteChanged(String::new()));
+    ctrl.handle_intent(AgentIntent::ProjectRemoteChanged("/source/Other.git".into()));
+    assert_eq!(ctrl.project().folder, "~/.shelf/Reading");
+    act(&mut ctrl, ThreadAction::BrowseProjectParent);
+    act(&mut ctrl, ThreadAction::ToggleProjectBrowse);
+    assert_eq!(ctrl.project().folder, "~/.shelf/Reading");
+    act(&mut ctrl, ThreadAction::AddProject);
+    assert_eq!(ctrl.project().place.as_deref(), Some("~/.shelf"));
+    act(&mut ctrl, ThreadAction::CancelMakeProject);
+    act(&mut ctrl, ThreadAction::AddProject);
+    act(&mut ctrl, ThreadAction::CloneProject);
+    assert_eq!(ctrl.project().place.as_deref(), Some("~/Projects"));
 }

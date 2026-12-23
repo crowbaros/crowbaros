@@ -1,5 +1,6 @@
 use super::copies::{self, CopyPage};
-use super::{DEFAULT_PROJECTS_DIR, ProjectError, ProjectMaker, expand_tilde_candidate, list_subdirectories};
+use super::{ProjectError, ProjectMaker, expand_tilde_candidate, list_subdirectories};
+use crowbar_fs::new_folder::{NewFolderError, NewFolderParent};
 use crowbar_protocol::lever::{
     ChooseForkCopy, DirEntry, DirListing, DirectoryIdentity, FolderRecovery, MoveToProject, ProjectCopy,
     ProjectCopyStatus, RecoverProjectFolder,
@@ -268,13 +269,11 @@ impl Folder {
 
     fn create(raw: &str, home: &Path, reserved: &[Folder], copies: &Path) -> Result<Self, ProjectError> {
         let path = expand_tilde_candidate(raw, home, "Project folder")?;
-        check_creation(&path, reserved, &ProjectMaker::Person, copies)?;
         let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
             return Err(ProjectError::Invalid("Choose a name for the new folder.".into()));
         };
-        if name.len() > libc::NAME_MAX as usize {
-            return Err(ProjectError::Invalid("Choose a shorter folder name.".into()));
-        }
+        let parent = NewFolderParent::check(parent, home)?;
+        check_creation(&path, reserved, &ProjectMaker::Person, copies)?;
         let check = |target: &Path| {
             let path = checked_text(target)?;
             if reserved.iter().any(|saved| saved.path == path) {
@@ -284,32 +283,16 @@ impl Folder {
             }
             Ok(())
         };
-        let create = |target: &Path| {
-            fs::create_dir(target)
-                .map_err(|err| ProjectError::Filesystem(format!("Could not create {}. {err}", target.display())))
+        let failed = |target: &Path, err: &std::io::Error| {
+            ProjectError::Filesystem(format!("Could not create {}. {err}", target.display()))
         };
-        let parent = match parent.canonicalize() {
-            Ok(real) => real,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound && parent == home.join(DEFAULT_PROJECTS_DIR) => {
-                let real = home
-                    .canonicalize()
-                    .map_err(|err| ProjectError::Filesystem(format!("Could not open the home folder. {err}")))?
-                    .join(DEFAULT_PROJECTS_DIR);
-                check(&real)?;
-                check(&real.join(name))?;
-                create(&real)?;
-                real
-            }
-            Err(err) => {
-                return Err(ProjectError::Filesystem(format!(
-                    "Could not open {}. Check the parent folder. {err}",
-                    parent.display()
-                )));
-            }
-        };
-        let target = parent.join(name);
-        check(&target)?;
-        create(&target)?;
+        if parent.is_missing() {
+            check(parent.path())?;
+        }
+        check(&parent.path().join(name))?;
+        let target = parent.vacant(name)?;
+        parent.create_missing().map_err(|err| failed(parent.path(), &err))?;
+        fs::create_dir(&target).map_err(|err| failed(&target, &err))?;
         Self::inspect(&target)
     }
 
@@ -437,6 +420,7 @@ impl ProjectTarget {
             }
             check_location(&requested, reserved)?;
         }
+        let chosen_parent = name.is_some() && matches!(maker, ProjectMaker::Person);
         let path = match self {
             Self::Exact(path) => super::resolve_exact_path(&path, home)?,
             Self::Named { name, place } => super::resolve_project_path(&name, place.as_deref(), home)?,
@@ -445,7 +429,13 @@ impl ProjectTarget {
         let (created, expected) = match path.canonicalize() {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 let expected = check_creation(&path, reserved, &maker, copies)?;
+                if chosen_parent && let Some(parent) = path.parent() {
+                    NewFolderParent::check(parent, home)?;
+                }
                 (super::ensure_project_dir(&path)?, expected)
+            }
+            Err(error) if chosen_parent && error.kind() == std::io::ErrorKind::NotADirectory => {
+                return Err(NewFolderError::NotAFolder(path.parent().unwrap_or(&path).to_owned()).into());
             }
             _ => (false, None),
         };

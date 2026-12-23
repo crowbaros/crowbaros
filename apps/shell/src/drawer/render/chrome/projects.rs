@@ -9,6 +9,7 @@ use std::collections::HashMap;
 mod archive;
 mod clone;
 mod moves;
+mod new_folder;
 
 const OPEN_TERMINAL: &str = "Open terminal here";
 
@@ -257,7 +258,7 @@ pub(in crate::drawer::render) fn project_items(
                     "new",
                     "folder-plus",
                     "Create folder",
-                    "Start a new folder in ~/Projects",
+                    "Name a new folder and choose where it goes",
                 ),
                 ProjectItem {
                     glyph: "copy",
@@ -713,7 +714,7 @@ impl AgentSurface {
         column: f32,
         p: Palette,
         surface_focus: &FocusHandle,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let state = &controller.state;
@@ -761,6 +762,7 @@ impl AgentSurface {
             (ProjectStep::Folder, ProjectPanel::Inspect(id)) => proj
                 .get(id)
                 .map_or_else(|| "Add folder".into(), |p| format!("Add folder to {}", p.name)),
+            (ProjectStep::Folder, _) if proj.choosing_parent => "Choose parent folder".into(),
             (ProjectStep::Folder, _) => "Open folder".into(),
         };
         let back = step != ProjectStep::Sources
@@ -1111,69 +1113,54 @@ impl AgentSurface {
                 }
             }
             ProjectStep::Name => {
-                let name = proj.name.trim();
                 let checked = validate_project_form(&proj.name, &proj.folder, proj.place.as_deref());
                 let can_confirm = available && !proj.browse_loading && checked.is_ok();
-                let says = match (&checked, name.is_empty()) {
-                    (_, true) => "Choose a name for the folder in ~/Projects.".to_string(),
-                    (Ok(_), _) => "Create folder at".to_string(),
-                    (Err(why), _) => why.clone(),
-                };
-                card = card.child(
-                    div()
-                        .w_full()
-                        .p(px(12.))
-                        .flex()
-                        .flex_col()
-                        .items_start()
-                        .gap(px(8.))
-                        .child(label("Name"))
-                        .child(field(self.project_name_input.clone(), "project-name", None))
-                        .child(
-                            div()
-                                .w_full()
-                                .flex()
-                                .flex_wrap()
-                                .items_center()
-                                .gap(px(6.))
-                                .text_size(p.interface.px(style::UI))
-                                .line_height(p.interface.line(20.))
-                                .text_color(rgb(if checked.is_err() && !name.is_empty() {
-                                    p.danger()
+                let says = checked.as_ref().err().map(String::as_str);
+                let name = self.new_folder_field(&self.project_name_input, "project-name", p, window, cx);
+                let parent = self.parent_row(available, proj, p, window, cx);
+                card = card
+                    .child(
+                        div()
+                            .id("new-folder-body")
+                            .w_full()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .track_scroll(self.project_review_scroll())
+                            .px(px(12.))
+                            .pt(px(12.))
+                            .pb(px(4.))
+                            .flex()
+                            .flex_col()
+                            .items_start()
+                            .gap(px(8.))
+                            .child(label("Name"))
+                            .child(name)
+                            .child(label("Parent folder").mt(px(4.)))
+                            .child(parent)
+                            .child(new_folder::new_folder_line(proj, says, "Create folder at", p)),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .px(px(12.))
+                            .pt(px(8.))
+                            .pb(px(12.))
+                            .flex()
+                            .child(self.primary_button(
+                                "confirm-make-project-btn",
+                                if busy {
+                                    "Saving…"
+                                } else if proj.making() {
+                                    "Make project"
                                 } else {
-                                    p.muted
-                                }))
-                                .child(says)
-                                .when(checked.is_ok() && !name.is_empty(), |d| {
-                                    d.child(
-                                        div()
-                                            .id("project-destination")
-                                            .role(Role::Label)
-                                            .aria_label(format!("Create folder at {}", proj.folder))
-                                            .min_w_0()
-                                            .max_w_full()
-                                            .font(literal_font(p.mono))
-                                            .text_size(p.mono.px(style::SMALL))
-                                            .text_color(rgb(p.text))
-                                            .child(proj.folder.clone()),
-                                    )
-                                }),
-                        )
-                        .child(div().pt(px(2.)).child(self.primary_button(
-                            "confirm-make-project-btn",
-                            if busy {
-                                "Saving…"
-                            } else if proj.making() {
-                                "Make project"
-                            } else {
-                                "Create folder"
-                            },
-                            ThreadAction::ConfirmMakeProject,
-                            can_confirm,
-                            p,
-                            cx,
-                        ))),
-                );
+                                    "Create folder"
+                                },
+                                ThreadAction::ConfirmMakeProject,
+                                can_confirm,
+                                p,
+                                cx,
+                            )),
+                    );
             }
             ProjectStep::Folder => {
                 card = card.child(div().w_full().px(px(12.)).pt(px(12.)).child(field(
@@ -1224,10 +1211,12 @@ impl AgentSurface {
                     let can_use = available && proj.can_use_folder() && query.is_empty();
                     let button = if proj.browse_loading {
                         "Reading folders…"
-                    } else if dir == "/" || Some(dir.as_str()) == home {
+                    } else if dir == "/" || (Some(dir.as_str()) == home && !proj.choosing_parent) {
                         "Choose a subfolder"
                     } else if busy {
                         "Saving…"
+                    } else if proj.choosing_parent {
+                        "Use this folder"
                     } else if matches!(proj.panel, ProjectPanel::Recover { .. }) {
                         "Review folder"
                     } else if inspecting {
@@ -1416,7 +1405,7 @@ impl AgentSurface {
                 ProjectPanel::Clone(CloneStep::Cloned(_)) if proj.clone_available(state) => &["Enter open", "Esc back"],
                 _ => &["Esc back"],
             },
-            ProjectStep::Name => &["Enter confirm", "Esc back"],
+            ProjectStep::Name => &["Tab next", "Enter confirm", "Esc back"],
             ProjectStep::Folder => &["↑↓ move", "Enter open", "Ctrl+Enter use", "Esc back"],
         };
         card = card.child(

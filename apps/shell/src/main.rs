@@ -957,8 +957,9 @@ mod tests {
 
     pub(super) fn start_clone(model: &Entity<Model>, cx: &mut gpui::TestAppContext) -> crate::agent::types::CloneJob {
         use crate::agent::{
-            AgentIntent, ThreadAction,
-            controller::{CloneStep, ProjectPanel},
+            AgentEvent, AgentIntent, ThreadAction,
+            controller::{AgentEffect, CloneStep, ProjectPanel},
+            types::ClonePlan,
         };
 
         cx.update(|cx| crate::drawer::open_to_target(model, None, "Virtual-1".into(), 1280., None, cx));
@@ -967,12 +968,22 @@ mod tests {
                 AgentIntent::Action(ThreadAction::AddProject),
                 AgentIntent::Action(ThreadAction::CloneProject),
                 AgentIntent::ProjectRemoteChanged("/source/Book.git".into()),
-                AgentIntent::ProjectFolderChanged("/work/Book".into()),
-                AgentIntent::Action(ThreadAction::ReviewClone),
-                AgentIntent::Action(ThreadAction::ConfirmClone),
+                AgentIntent::ProjectPlaceChanged("/work".into()),
             ] {
                 m.agent.handle_intent(intent);
             }
+            let review = m.agent.handle_intent(AgentIntent::Action(ThreadAction::ReviewClone));
+            let checked = review.into_iter().find_map(|effect| match effect {
+                AgentEffect::CheckClone { request, args, .. } => Some((request, args)),
+                _ => None,
+            });
+            let (request, args) = checked.expect("Expected a checked destination");
+            let plan = ClonePlan {
+                args,
+                makes_parent: false,
+            };
+            m.agent.handle_event(AgentEvent::CloneChecked(request, Ok(plan)));
+            m.agent.handle_intent(AgentIntent::Action(ThreadAction::ConfirmClone));
             let ProjectPanel::Clone(CloneStep::Running(job)) = &m.agent.project().panel else {
                 panic!("Expected a running clone");
             };

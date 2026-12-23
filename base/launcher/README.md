@@ -303,6 +303,13 @@ the other choice in place.
 
 ## Cloning a repository
 
+`check_clone` takes the same `args` on the shell socket and changes nothing.
+The drawer sends it before its review, since the shell's account cannot
+read the person's folders. The reply is a `GitClonePlan`: the
+`destination` with links resolved, and `makes_parent` when a missing
+`~/Projects` will be created too. A refusal is the structured error the
+clone would give.
+
 Only the shell socket accepts `clone_repository`. Its `args` hold the
 reviewed `remote` and absolute `destination`. The launcher runs the
 [Git action](../../libs/crowbar-actions/README.md#clone-a-git-repository)

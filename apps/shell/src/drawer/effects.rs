@@ -46,6 +46,10 @@ pub(crate) fn yolo_off_from_mark(model: &Entity<Model>, cx: &mut App) {
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum ShellEffect {
+    CheckClone {
+        request: u64,
+        args: crowbar_protocol::launcher::GitCloneArgs,
+    },
     CloneRepository(agent::types::CloneJob),
     SaveDrafts(std::sync::Arc<agent::controller::DraftArchive>),
     SendLeverCommand(agent::types::AgentCommand),
@@ -101,7 +105,7 @@ pub(super) enum ViewEffect {
     SetComposerText(String),
     SetComposerPlaceholder(String),
     SetProjectNameText(String),
-    SetProjectFolderText(String),
+    SetProjectPlaceText(String),
     SyncComposerMenu { list_open: bool, rail_open: bool },
     Focus(FocusTarget),
     OpenFileReferencePicker,
@@ -123,6 +127,9 @@ pub(super) enum RoutedEffect {
 /// `super::AgentSurface` view so adding a new effect is a compile error if unhandled.
 pub(super) fn classify_effect(effect: AgentEffect) -> RoutedEffect {
     match effect {
+        AgentEffect::CheckClone { request, args } => {
+            RoutedEffect::Shell(Box::new(ShellEffect::CheckClone { request, args }))
+        }
         AgentEffect::CloneRepository(job) => RoutedEffect::Shell(Box::new(ShellEffect::CloneRepository(job))),
         AgentEffect::SaveDrafts(drafts) => RoutedEffect::Shell(Box::new(ShellEffect::SaveDrafts(drafts))),
         AgentEffect::SendLeverCommand(cmd) => RoutedEffect::Shell(Box::new(ShellEffect::SendLeverCommand(cmd))),
@@ -180,7 +187,7 @@ pub(super) fn classify_effect(effect: AgentEffect) -> RoutedEffect {
         AgentEffect::SetComposerText(text) => RoutedEffect::View(ViewEffect::SetComposerText(text)),
         AgentEffect::SetComposerPlaceholder(text) => RoutedEffect::View(ViewEffect::SetComposerPlaceholder(text)),
         AgentEffect::SetProjectNameText(text) => RoutedEffect::View(ViewEffect::SetProjectNameText(text)),
-        AgentEffect::SetProjectFolderText(text) => RoutedEffect::View(ViewEffect::SetProjectFolderText(text)),
+        AgentEffect::SetProjectPlaceText(text) => RoutedEffect::View(ViewEffect::SetProjectPlaceText(text)),
         AgentEffect::SyncComposerMenu { list_open, rail_open } => {
             RoutedEffect::View(ViewEffect::SyncComposerMenu { list_open, rail_open })
         }
@@ -318,6 +325,23 @@ fn not_sent(tx: &crate::events::Sender, command: &agent::types::AgentCommand, me
 /// windows should be refreshed.
 pub(super) fn execute_shell_effect(model: &Entity<Model>, effect: ShellEffect, cx: &mut App) -> bool {
     match effect {
+        ShellEffect::CheckClone { request, args } => {
+            let launcher = model.read(cx).launcher_client.clone();
+            let tx = model.read(cx).tx.clone();
+            let checked = move |result| {
+                let _ = tx.send(agent::AgentEvent::CloneChecked(request, result).into());
+            };
+            let report = checked.clone();
+            let worker = std::thread::Builder::new()
+                .name("project-clone-check".into())
+                .spawn(move || report(crate::launcher_client::git::plan_clone(&launcher, args)));
+            if worker.is_err() {
+                checked(Err(crowbar_actions::ActionError::unavailable(
+                    "Could not check the folder. Try again.",
+                )));
+            }
+            false
+        }
         ShellEffect::CloneRepository(job) => {
             let launcher = model.read(cx).launcher_client.clone();
             let tx = model.read(cx).tx.clone();

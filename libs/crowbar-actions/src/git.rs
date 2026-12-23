@@ -1,5 +1,6 @@
 use crate::ActionError;
-pub use crowbar_protocol::launcher::GitCloneArgs;
+use crowbar_fs::new_folder::{NewFolderError, NewFolderParent};
+pub use crowbar_protocol::launcher::{GitCloneArgs, GitClonePlan};
 use crowbar_protocol::lever::DirectoryIdentity;
 use rustix::fs::{Mode, OFlags, RenameFlags, open, renameat_with};
 use rustix::process::{Pid, Signal, kill_process_group};
@@ -8,7 +9,7 @@ use std::fs;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
@@ -24,6 +25,15 @@ pub enum GitEnvironment<'a> {
         runtime_dir: &'a str,
         session_bus: &'a str,
     },
+}
+
+impl GitEnvironment<'_> {
+    fn home(&self) -> PathBuf {
+        match self {
+            Self::Caller => std::env::var_os("HOME").unwrap_or_default().into(),
+            Self::Desktop { home, .. } => home.to_path_buf(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -98,6 +108,41 @@ pub fn validate_clone(args: &GitCloneArgs) -> Result<(), ActionError> {
         return Err(invalid());
     }
     Ok(())
+}
+
+fn refused_folder(error: &NewFolderError) -> ActionError {
+    let message = error.to_string();
+    match error {
+        NewFolderError::Occupied(_) => ActionError::conflict(message),
+        NewFolderError::LongName => ActionError::invalid_input(message),
+        _ => ActionError::unavailable(message),
+    }
+}
+
+/// Checks the destination as [`clone_repository`] does, and changes nothing.
+pub fn check_clone_destination(args: &GitCloneArgs, home: &Path) -> Result<GitClonePlan, ActionError> {
+    let (destination, parent) = destination_in(args, home)?;
+    Ok(GitClonePlan {
+        destination,
+        makes_parent: parent.is_missing(),
+    })
+}
+
+fn destination_in(args: &GitCloneArgs, home: &Path) -> Result<(String, NewFolderParent), ActionError> {
+    validate_clone(args)?;
+    let destination = Path::new(&args.destination);
+    let (Some(parent), Some(name)) = (destination.parent(), destination.file_name()) else {
+        return Err(ActionError::invalid_input("Choose an absolute path for a new folder."));
+    };
+    let parent = NewFolderParent::check(parent, home).map_err(|err| refused_folder(&err))?;
+    let path = parent.vacant(name).map_err(|err| refused_folder(&err))?;
+    let path = path
+        .into_os_string()
+        .into_string()
+        .ok()
+        .filter(|path| displayable(path))
+        .ok_or_else(|| ActionError::invalid_input("Choose a parent folder with a displayable path."))?;
+    Ok((path, parent))
 }
 
 fn cancelled_error() -> ActionError {
@@ -199,14 +244,36 @@ pub fn clone_repository(
     environment: GitEnvironment<'_>,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<ClonedRepository, ActionError> {
-    validate_clone(args)?;
+    let (path, parent) = destination_in(args, &environment.home())?;
     if cancelled() {
         return Err(cancelled_error());
     }
+    if path != args.destination {
+        return Err(ActionError::unavailable(
+            "Choose an existing, writable parent folder at its full path.",
+        ));
+    }
+    parent.create_missing().map_err(|_| {
+        ActionError::unavailable(format!(
+            "Could not create {}. Check free space and try again.",
+            parent.path().display()
+        ))
+    })?;
+    let result = clone_into(args, environment, cancelled);
+    if result.is_err() && parent.is_missing() {
+        let _ = fs::remove_dir(parent.path());
+    }
+    result
+}
+
+fn clone_into(
+    args: &GitCloneArgs,
+    environment: GitEnvironment<'_>,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<ClonedRepository, ActionError> {
     let destination = Path::new(&args.destination);
     let unavailable = || ActionError::unavailable("Choose an existing, writable parent folder at its full path.");
-    let occupied =
-        || ActionError::conflict("The destination already exists. Choose a new folder or open the existing one.");
+    let occupied = || refused_folder(&NewFolderError::Occupied(destination.to_owned()));
     let parent = destination.parent().ok_or_else(unavailable)?;
     let name = destination.file_name().ok_or_else(unavailable)?;
     let directory = open(
@@ -224,11 +291,6 @@ pub fn clone_repository(
         }
     };
     check_parent()?;
-    match destination.symlink_metadata() {
-        Ok(_) => return Err(occupied()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(_) => return Err(unavailable()),
-    }
     let staging = tempfile::Builder::new()
         .prefix(".crowbar-clone-")
         .permissions(fs::Permissions::from_mode(0o700))

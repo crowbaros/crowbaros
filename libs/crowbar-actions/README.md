@@ -598,7 +598,8 @@ a known host and noninteractive access. Git prompts, hooks, templates
 and recursive submodule checkout are disabled.
 
 Give the full path of a new folder under an existing, writable parent,
-without symbolic links. The action clones in a private folder beside the
+without symbolic links. A missing `~/Projects` is created with the clone and
+removed again if the clone fails. The action clones in a private folder beside the
 destination, then renames it without replacing anything. An existing file,
 folder or symbolic link wins even if it appears during the clone.
 Cancellation stops the Git process group. Failure and cancellation clean

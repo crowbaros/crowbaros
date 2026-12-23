@@ -7,13 +7,12 @@ impl AgentSurface {
         controller: &AgentRenderSnapshot,
         stage: &CloneStep,
         p: Palette,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> (Stateful<Div>, Div) {
         let proj = &controller.project;
         let available = proj.clone_available(&controller.state);
         let label = |text| project_label(text, p);
-        let field = |input, control| project_field(&self.frame, input, control, None, p, window, cx).flex_none();
         let mut body = div()
             .id("clone-body")
             .w_full()
@@ -21,7 +20,8 @@ impl AgentSurface {
             .overflow_y_scroll()
             .track_scroll(&self.clone_fields().review_scroll)
             .px(px(14.))
-            .py(px(12.))
+            .pt(px(12.))
+            .pb(px(4.))
             .flex()
             .flex_col()
             .items_start()
@@ -64,7 +64,7 @@ impl AgentSurface {
             .w_full()
             .flex_none()
             .px(px(14.))
-            .pb(px(8.))
+            .py(px(8.))
             .flex()
             .flex_wrap()
             .gap(px(8.));
@@ -92,11 +92,21 @@ impl AgentSurface {
         }
         match stage {
             CloneStep::Edit(remote) => {
-                let checked = proj.clone_request();
+                let checked = proj.clone_request().map(|_| ());
+                let says = match &checked {
+                    Err(_) if remote.is_empty() => {
+                        validate_project_form(&proj.name, &proj.folder, proj.place.as_deref()).map(|_| ())
+                    }
+                    checked => checked.clone(),
+                };
+                let parent = self.parent_row(available && proj.checking.is_none(), proj, p, window, cx);
+                let remote_field =
+                    self.new_folder_field(&self.clone_fields().remote, "project-clone-remote", p, window, cx);
+                let name_field = self.new_folder_field(&self.project_name_input, "project-name", p, window, cx);
                 let invalid = remote.is_empty() && !self.clone_fields().remote.read(cx).is_empty();
                 body = body
                     .child(label("Git remote"))
-                    .child(field(self.clone_fields().remote.clone(), "project-clone-remote"))
+                    .child(remote_field)
                     .when(proj.error.is_none(), |body| {
                         body.child(help(if invalid {
                             "Enter the full address without passwords, tokens or query parameters.".into()
@@ -104,30 +114,48 @@ impl AgentSurface {
                             "Use HTTPS, Git over SSH or a local path. Leave out credentials.".into()
                         }))
                     })
-                    .child(label("Destination folder").mt(px(4.)))
-                    .child(field(
-                        self.clone_fields().destination.clone(),
-                        "project-clone-destination",
-                    ))
+                    .child(label("Parent folder").mt(px(4.)))
+                    .child(parent)
+                    .child(label("Name").mt(px(4.)))
+                    .child(name_field)
                     .when(proj.error.is_none(), |body| {
-                        body.child(help(match &checked {
-                            Err(message) if !remote.is_empty() && !proj.folder.is_empty() => message.clone(),
-                            _ => "Name a new folder inside an existing one.".into(),
-                        }))
+                        body.child(new_folder::new_folder_line(
+                            proj,
+                            says.as_ref().err().map(String::as_str),
+                            "Clone to",
+                            p,
+                        ))
                     });
                 actions = actions.child(self.primary_button(
                     "clone-review",
-                    "Review clone",
+                    if proj.checking.is_some() {
+                        "Checking…"
+                    } else {
+                        "Review clone"
+                    },
                     ThreadAction::ReviewClone,
-                    !proj.saving && !proj.browse_loading && checked.is_ok(),
+                    !proj.saving && !proj.browse_loading && proj.checking.is_none() && checked.is_ok(),
                     p,
                     cx,
                 ));
             }
-            CloneStep::Review(args) => {
-                body = body.child(summary(args)).child(help(
-                    "Git will create this folder and open it as a project. No thread will start.".into(),
-                ));
+            CloneStep::Review(plan) => {
+                let parent = std::path::Path::new(&plan.args.destination)
+                    .parent()
+                    .filter(|_| plan.makes_parent)
+                    .map(|parent| display_folder_path(&parent.to_string_lossy(), proj.browse_home.as_deref()));
+                body = body
+                    .child(summary(&plan.args))
+                    .child(help(
+                        "Git will create this folder and open it as a project. No thread will start.".into(),
+                    ))
+                    .children(parent.map(|parent| {
+                        let says = format!("{parent} does not exist yet, so it will be created too.");
+                        help(says.clone())
+                            .id("clone-makes-parent")
+                            .role(Role::Label)
+                            .aria_label(says)
+                    }));
                 actions = actions
                     .child(
                         self.primary_button(

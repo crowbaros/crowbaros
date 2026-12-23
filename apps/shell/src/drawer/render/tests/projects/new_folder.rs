@@ -1,0 +1,224 @@
+use super::*;
+use crate::agent::{CommandSender, ThreadAction, types::AgentCommand};
+
+fn listed(view: &Entity<AgentSurface>, win: &mut VisualTestContext, path: &str) {
+    deliver(
+        view,
+        win,
+        json!({"reply":"dirs","path":path,"parent":"/home","home":"/home/person",
+            "entries":[{"name":"Code","path":"/home/person/Code"}]}),
+    );
+}
+
+fn parent_focused(view: &Entity<AgentSurface>, win: &mut VisualTestContext) -> bool {
+    win.update(|w, cx| view.read(cx).clone_fields().parent.focus_handle(cx).is_focused(w))
+}
+
+fn tab_to_browse(win: &mut VisualTestContext) {
+    win.simulate_keystrokes("tab");
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    let focus = &tree.nodes.iter().find(|(id, _)| *id == tree.focus).unwrap().1;
+    assert_eq!(focus.label(), Some("Browse for a parent folder"));
+}
+
+#[gpui::test]
+fn backing_out_of_the_browser_keeps_a_hidden_remote_and_every_other_field(cx: &mut TestAppContext) {
+    bind(cx);
+    let model = new_thread_before_inventory(cx);
+    let (view, win) =
+        cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 360., false, cx));
+    win.simulate_resize(size(px(360.), px(540.)));
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    deliver(
+        &view,
+        win,
+        json!({"reply":"projects","home":"/home/person","projects":[]}),
+    );
+    win.simulate_keystrokes("ctrl-p down down enter");
+    let secret = "https://name:private@example.org/Book";
+    win.simulate_input(secret);
+    win.simulate_keystrokes("tab tab tab");
+    win.simulate_input("Reading");
+    win.simulate_keystrokes("shift-tab shift-tab ctrl-a");
+    win.simulate_input("~/Writing");
+    for leave in ["escape", "back"] {
+        tab_to_browse(win);
+        win.simulate_keystrokes("enter");
+        assert!(has(win, Role::Dialog, "Choose parent folder"));
+        win.update(|w, cx| assert!(view.read(cx).project_search.focus_handle(cx).is_focused(w)));
+        listed(&view, win, "/home/person");
+        assert!(has(win, Role::Button, "Use this folder: /home/person"));
+        win.simulate_input("Co");
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        assert!(!tree.nodes.iter().any(|(_, n)| {
+            [n.label(), n.value()]
+                .into_iter()
+                .flatten()
+                .any(|s| s.contains("private"))
+        }));
+        if leave == "escape" {
+            win.simulate_keystrokes("escape");
+        } else {
+            click_drawer_control(&view, win, "project-back");
+        }
+        assert!(has(win, Role::Dialog, "Clone a Git repository"));
+        assert!(has(win, Role::PasswordInput, "Git remote"));
+        assert!(parent_focused(&view, win));
+        view.read_with(win, |v, cx| {
+            let remote = v.clone_fields().remote.read(cx);
+            assert!(remote.is_masked() && remote.text() == secret);
+            assert_eq!(v.clone_fields().parent.read(cx).text(), "~/Writing");
+            assert_eq!(v.project_name_input.read(cx).text(), "Reading");
+            assert!(!format!("{:?}", v.model.read(cx).agent.project()).contains("private"));
+        });
+    }
+}
+
+#[gpui::test]
+fn every_new_folder_form_takes_the_browsed_parent_and_shows_the_whole_destination(cx: &mut TestAppContext) {
+    bind(cx);
+    for form in ["create", "make", "clone"] {
+        let model = new_thread_before_inventory(cx);
+        let (tx, commands) = CommandSender::capture_commands();
+        model.update(cx, |m, _| m.agent_tx = Some(tx));
+        let (view, win) =
+            cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 360., false, cx));
+        win.simulate_resize(size(px(360.), px(540.)));
+        win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+        deliver(
+            &view,
+            win,
+            json!({"reply":"projects","home":"/home/person","projects":[]}),
+        );
+        match form {
+            "create" => win.simulate_keystrokes("ctrl-p down enter"),
+            "clone" => win.simulate_keystrokes("ctrl-p down down enter"),
+            _ => {
+                deliver_event(
+                    &view,
+                    win,
+                    AgentEvent::Sent {
+                        thread: "t-1".into(),
+                        turn: 1,
+                    },
+                );
+                deliver_event(
+                    &view,
+                    win,
+                    AgentEvent::Done {
+                        thread: "t-1".into(),
+                        turn: 1,
+                    },
+                );
+                win.update(|w, cx| {
+                    view.update(cx, |v, cx| {
+                        v.action(ThreadAction::AskMakeProject, w, cx);
+                        v.project_pick("new", w, cx);
+                    });
+                });
+                win.run_until_parked();
+            }
+        }
+        if form == "clone" {
+            win.simulate_input("https://example.org/Book.git");
+        } else {
+            win.simulate_input("Book");
+        }
+        win.simulate_keystrokes("tab");
+        assert!(parent_focused(&view, win), "{form}");
+        let verb = if form == "clone" {
+            "Clone to"
+        } else {
+            "Create folder at"
+        };
+        assert!(has(win, Role::Label, &format!("{verb} ~/Projects/Book")), "{form}");
+        tab_to_browse(win);
+        win.simulate_keystrokes("enter");
+        listed(&view, win, "/home/person");
+        win.simulate_keystrokes("down enter");
+        listed(&view, win, "/home/person/Code");
+        win.simulate_keystrokes("ctrl-enter");
+        assert!(parent_focused(&view, win), "{form}");
+        assert!(has(win, Role::Label, &format!("{verb} ~/Code/Book")), "{form}");
+        let asked: Vec<_> = commands
+            .try_iter()
+            .filter(|cmd| matches!(cmd, AgentCommand::ListDirs { .. }))
+            .collect();
+        assert_eq!(asked.len(), 2, "{form}");
+        if form == "clone" {
+            continue;
+        }
+        win.simulate_keystrokes("enter");
+        let sent = commands.try_iter().collect::<Vec<_>>();
+        assert!(
+            sent.iter().any(|cmd| match cmd {
+                AgentCommand::OpenProject { path, create, .. } => form == "create" && *create && path == "~/Code/Book",
+                AgentCommand::MakeProject { name, place, path, .. } =>
+                    form == "make"
+                        && name.as_deref() == Some("Book")
+                        && place.as_deref() == Some("~/Code")
+                        && path.is_none(),
+                _ => false,
+            }),
+            "{form}"
+        );
+    }
+}
+
+#[gpui::test]
+fn new_folder_controls_stay_apart_and_in_view_with_larger_text_in_a_narrow_drawer(cx: &mut TestAppContext) {
+    bind(cx);
+    let create = ["project-name", "project-parent", "project-parent-browse"].as_slice();
+    let clone = [
+        "project-clone-remote",
+        "project-parent",
+        "project-parent-browse",
+        "project-name",
+    ]
+    .as_slice();
+    for (keys, stops, last) in [
+        ("ctrl-p down enter", create, "confirm-make-project"),
+        ("ctrl-p down down enter", clone, "project-clone-review"),
+    ] {
+        for (text, height) in [(13, 720.), (20, 720.), (13, 480.), (20, 540.)] {
+            let model = new_thread_before_inventory(cx);
+            model.update(cx, |m, _| {
+                let mut catalog = crate::theme_catalog::fallback(false, None).saved.catalog;
+                catalog.active = crate::theme::embedded(&m.preferences);
+                catalog.active.text_size = super::super::text_size(text);
+                m.themes = Some(catalog);
+            });
+            let (view, win) =
+                cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 320., false, cx));
+            win.simulate_resize(size(px(320.), px(height)));
+            win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+            deliver(
+                &view,
+                win,
+                json!({"reply":"projects","home":"/home/person","projects":[]}),
+            );
+            win.simulate_keystrokes(keys);
+            win.run_until_parked();
+            let bounds = |win: &mut VisualTestContext, id: &str| {
+                control_bounds(&view, win, id).unwrap_or_else(|| panic!("{id} at {text} in {height}"))
+            };
+            for stop in stops {
+                let stop = bounds(win, stop);
+                let confirm = bounds(win, last);
+                assert!(stop.left() >= px(0.) && stop.right() <= px(320.), "{text} {stop:?}");
+                assert!(stop.top() >= px(0.), "{text} {height} {stop:?}");
+                assert!(stop.bottom() <= confirm.top(), "{text} {height} {stop:?} {confirm:?}");
+                assert!(confirm.bottom() <= px(height), "{text} {height} {confirm:?}");
+                win.simulate_keystrokes("tab");
+                win.update(gpui::Window::simulate_next_frame);
+                win.run_until_parked();
+            }
+            let field = bounds(win, "project-parent");
+            assert!(field.size.width >= px(150.), "{text} {field:?}");
+            assert!(
+                !field.intersects(&bounds(win, "project-parent-browse")),
+                "{text} {field:?}"
+            );
+        }
+    }
+}

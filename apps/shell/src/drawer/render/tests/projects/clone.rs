@@ -40,7 +40,7 @@ fn launcher(
     (listener, rx)
 }
 
-fn launcher_request(listener: &UnixListener, remote: &Path, destination: &Path) -> UnixStream {
+fn accepted(listener: &UnixListener) -> (UnixStream, Value) {
     use rustix::event::{PollFd, PollFlags, Timespec, poll};
 
     let timeout = Timespec::try_from(Duration::from_secs(4)).unwrap();
@@ -51,8 +51,13 @@ fn launcher_request(listener: &UnixListener, remote: &Path, destination: &Path) 
     let (socket, _) = listener.accept().unwrap();
     socket.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
     let line = read_bounded_line(&socket, MAX_SHELL_REQUEST_BYTES).unwrap();
+    (socket, serde_json::from_str(&line).unwrap())
+}
+
+fn launcher_request(listener: &UnixListener, remote: &Path, destination: &Path) -> UnixStream {
+    let (socket, request) = accepted(listener);
     assert_eq!(
-        serde_json::from_str::<Value>(&line).unwrap(),
+        request,
         json!({"op":"clone_repository","args":{"remote":remote,"destination":destination}})
     );
     socket
@@ -62,17 +67,48 @@ fn refuse(socket: &mut UnixStream, error: ActionError) {
     write_json_line(socket, &Reply::<GitCloneReply>::Refused(json!(error))).unwrap();
 }
 
-fn finish_worker(view: &Entity<AgentSurface>, win: &mut VisualTestContext, rx: &events::Receiver) {
+fn worker_event(rx: &events::Receiver) -> AgentEvent {
     let deadline = Instant::now() + Duration::from_secs(8);
-    let event = loop {
+    loop {
         if let Ok(Event::Agent(event)) = rx.try_recv() {
-            break *event;
+            return *event;
         }
-        assert!(Instant::now() < deadline, "Git did not finish");
+        assert!(Instant::now() < deadline, "The clone worker did not finish");
         std::thread::sleep(Duration::from_millis(5));
-    };
+    }
+}
+
+fn finish_worker(view: &Entity<AgentSurface>, win: &mut VisualTestContext, rx: &events::Receiver) {
+    let event = worker_event(rx);
     assert!(matches!(event, AgentEvent::CloneFinished(..)));
     apply_event(view, win, event);
+}
+
+fn finish_check(
+    view: &Entity<AgentSurface>,
+    win: &mut VisualTestContext,
+    (listener, rx): (&UnixListener, &events::Receiver),
+) {
+    let (mut socket, mut request) = accepted(listener);
+    assert_eq!(request["op"], "check_clone");
+    let home = view.read_with(win, |v, cx| {
+        v.model.read(cx).agent.project().browse_home.clone().unwrap()
+    });
+    let args = serde_json::from_value(request["args"].take()).unwrap();
+    let reply = match crowbar_actions::git::check_clone_destination(&args, Path::new(&home)) {
+        Ok(plan) => Reply::Accepted(plan),
+        Err(error) => Reply::Refused(json!(error)),
+    };
+    write_json_line(&mut socket, &reply).unwrap();
+    let event = worker_event(rx);
+    assert!(matches!(event, AgentEvent::CloneChecked(..)));
+    apply_event(view, win, event);
+}
+
+fn home() -> (tempfile::TempDir, std::path::PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().canonicalize().unwrap();
+    (dir, home)
 }
 
 fn apply_event(view: &Entity<AgentSurface>, win: &mut VisualTestContext, event: AgentEvent) {
@@ -88,27 +124,27 @@ fn apply_event(view: &Entity<AgentSurface>, win: &mut VisualTestContext, event: 
 #[gpui::test]
 fn clone_validates_remote_privately_before_showing_the_exact_destination(cx: &mut TestAppContext) {
     bind(cx);
+    let (_dir, home) = home();
+    std::fs::create_dir(home.join("Writing")).unwrap();
     let model = new_thread_before_inventory(cx);
+    let (listener, rx) = launcher(&model, &home, cx);
     let (view, win) =
         cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 360., false, cx));
     win.simulate_resize(size(px(360.), px(540.)));
     win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
-    deliver(
-        &view,
-        win,
-        json!({"reply":"projects","home":"/home/person","projects":[]}),
-    );
+    deliver(&view, win, json!({"reply":"projects","home":home,"projects":[]}));
     win.simulate_input("Keep this");
     win.simulate_keystrokes("ctrl-p down down enter");
     assert!(has(win, Role::Dialog, "Clone a Git repository"));
     assert!(has(win, Role::PasswordInput, "Git remote"));
-    assert!(has(win, Role::TextInput, "Destination folder"));
+    assert!(has(win, Role::TextInput, "Parent folder"));
+    assert!(has(win, Role::TextInput, "Project name"));
     win.update(|w, cx| assert!(view.read(cx).clone_fields().remote.focus_handle(cx).is_focused(w)));
     win.simulate_input("https://name:private@example.org/Book");
     win.simulate_keystrokes("enter");
     win.update(|_, cx| {
         assert!(view.read(cx).clone_fields().remote.read(cx).is_masked());
-        assert!(model.read(cx).agent.project().folder.is_empty());
+        assert!(model.read(cx).agent.project().name.is_empty());
         assert!(!format!("{:?}", model.read(cx).agent.project()).contains("private"));
     });
     let tree = crowbar_ui::capture_window_tree(win).unwrap();
@@ -128,19 +164,28 @@ fn clone_validates_remote_privately_before_showing_the_exact_destination(cx: &mu
     win.simulate_input("https://example.org/team/Book.git");
     win.update(|_, cx| {
         assert!(!view.read(cx).clone_fields().remote.read(cx).is_masked());
-        assert_eq!(view.read(cx).clone_fields().destination.read(cx).text(), "~/Book");
+        assert_eq!(view.read(cx).clone_fields().parent.read(cx).text(), "~/Projects");
+        assert_eq!(view.read(cx).project_name_input.read(cx).text(), "Book");
     });
+    assert!(has(win, Role::Label, "Clone to ~/Projects/Book"));
     win.simulate_keystrokes("tab");
-    win.update(|w, cx| assert!(view.read(cx).clone_fields().destination.focus_handle(cx).is_focused(w)));
+    win.update(|w, cx| assert!(view.read(cx).clone_fields().parent.focus_handle(cx).is_focused(w)));
     win.simulate_keystrokes("ctrl-a");
-    win.simulate_input("~/Writing/Reading copy");
+    win.simulate_input("~/Writing");
+    win.simulate_keystrokes("tab tab");
+    win.update(|w, cx| assert!(view.read(cx).project_name_input.focus_handle(cx).is_focused(w)));
+    win.simulate_keystrokes("ctrl-a");
+    win.simulate_input("Reading copy");
+    assert!(has(win, Role::Label, "Clone to ~/Writing/Reading copy"));
     win.simulate_keystrokes("enter enter");
+    finish_check(&view, win, (&listener, &rx));
+    assert!(rx.is_empty());
     assert!(has(win, Role::Button, "Clone and open"));
     assert!(has(win, Role::Label, "Git remote: https://example.org/team/Book.git"));
     assert!(has(
         win,
         Role::Label,
-        "Destination folder: /home/person/Writing/Reading copy"
+        &format!("Destination folder: {}", home.join("Writing/Reading copy").display())
     ));
     win.simulate_keystrokes("escape");
     win.update(|w, cx| assert!(view.read(cx).clone_fields().remote.focus_handle(cx).is_focused(w)));
@@ -173,14 +218,34 @@ fn the_drawer_never_clones_as_the_shell_when_the_launcher_is_unavailable(cx: &mu
     deliver(&view, win, json!({"reply":"projects","home":dir.path(),"projects":[]}));
     win.simulate_keystrokes("ctrl-p down down enter");
     win.simulate_input(source.to_str().unwrap());
-    win.simulate_keystrokes("enter ctrl-enter");
+    win.simulate_keystrokes("enter");
+    let unchecked = worker_event(&rx);
+    assert!(matches!(unchecked, AgentEvent::CloneChecked(..)));
+    apply_event(&view, win, unchecked);
+    assert!(has(
+        win,
+        Role::Alert,
+        "Could not check the folder with the launcher service. Try again."
+    ));
+    assert!(has(win, Role::Button, "Review clone"));
+    let model = view.read_with(win, |v, _| v.model.clone());
+    let (listener, rx) = launcher(&model, dir.path(), win);
+    win.simulate_keystrokes("enter");
+    finish_check(&view, win, (&listener, &rx));
+    drop(listener);
+    assert!(has(
+        win,
+        Role::Label,
+        "~/Projects does not exist yet, so it will be created too."
+    ));
+    win.simulate_keystrokes("ctrl-enter");
     finish_worker(&view, win, &rx);
-    assert!(!dir.path().join("Book").exists());
+    assert!(!dir.path().join("Projects").exists());
     assert!(model.read_with(win, |m, _| {
         let project = m.agent.project();
         !project.saving
             && project.error.as_deref().is_some_and(|s| s.contains("launcher"))
-            && project.folder == "~/Book"
+            && project.folder == "~/Projects/Book"
             && project.saved.is_empty()
     }));
 }
@@ -190,7 +255,7 @@ fn clone_retries_through_the_launcher_and_opens_the_reviewed_folder(cx: &mut Tes
     bind(cx);
     let dir = tempfile::tempdir().unwrap();
     let source = dir.path().join("Book.git");
-    let target = dir.path().join("Book");
+    let target = dir.path().join("Projects/Book");
     let model = new_thread_before_inventory(cx);
     let (listener, rx) = launcher(&model, dir.path(), cx);
     let (view, win) =
@@ -203,6 +268,7 @@ fn clone_retries_through_the_launcher_and_opens_the_reviewed_folder(cx: &mut Tes
     click_drawer_control(&view, win, "project-source:clone");
     win.simulate_input(source.to_str().unwrap());
     click_drawer_control(&view, win, "project-clone-review");
+    finish_check(&view, win, (&listener, &rx));
     assert!(has(
         win,
         Role::Label,
@@ -218,8 +284,10 @@ fn clone_retries_through_the_launcher_and_opens_the_reviewed_folder(cx: &mut Tes
     finish_worker(&view, win, &rx);
     assert!(!target.exists());
     assert!(model.read_with(win, |m, _| m.agent.project().error.is_some()
-        && m.agent.project().folder == "~/Book"));
-    win.simulate_keystrokes("enter ctrl-enter");
+        && m.agent.project().folder == "~/Projects/Book"));
+    win.simulate_keystrokes("enter");
+    finish_check(&view, win, (&listener, &rx));
+    win.simulate_keystrokes("ctrl-enter");
     let mut retry = launcher_request(&listener, &source, &target);
     write_json_line(
         &mut retry,
@@ -269,16 +337,14 @@ fn clone_retries_through_the_launcher_and_opens_the_reviewed_folder(cx: &mut Tes
 #[gpui::test]
 fn clone_review_offers_confirmation_only_when_lever_is_available(cx: &mut TestAppContext) {
     bind(cx);
+    let (_dir, home) = home();
     let model = before_first_model(cx);
+    let (listener, rx) = launcher(&model, &home, cx);
     let (view, win) =
         cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 360., false, cx));
     win.simulate_resize(size(px(360.), px(480.)));
     win.update(|w, cx| w.focus(&view.read(cx).focus.clone(), cx));
-    deliver(
-        &view,
-        win,
-        json!({"reply":"projects","home":"/home/person","projects":[]}),
-    );
+    deliver(&view, win, json!({"reply":"projects","home":home,"projects":[]}));
     win.simulate_keystrokes("ctrl-p down down enter");
     win.simulate_input("https://example.org/Book.git");
     apply_event(&view, win, AgentEvent::Disconnected);
@@ -290,6 +356,7 @@ fn clone_review_offers_confirmation_only_when_lever_is_available(cx: &mut TestAp
         .unwrap();
     assert!(!review.is_disabled());
     win.simulate_keystrokes("enter");
+    finish_check(&view, win, (&listener, &rx));
     let check = |win: &mut VisualTestContext, enabled: bool| {
         let tree = crowbar_ui::capture_window_tree(win).unwrap();
         let (_, button) = tree
@@ -318,7 +385,7 @@ fn the_cloned_folder_offers_enter_only_when_lever_can_open_it(cx: &mut TestAppCo
     bind(cx);
     let dir = tempfile::tempdir().unwrap();
     let source = dir.path().join("Book.git");
-    let target = dir.path().join("Book");
+    let target = dir.path().join("Projects/Book");
     let model = before_first_model(cx);
     let (listener, rx) = launcher(&model, dir.path(), cx);
     let (view, win) =
@@ -328,7 +395,9 @@ fn the_cloned_folder_offers_enter_only_when_lever_can_open_it(cx: &mut TestAppCo
     deliver(&view, win, json!({"reply":"projects","home":dir.path(),"projects":[]}));
     win.simulate_keystrokes("ctrl-p down down enter");
     win.simulate_input(source.to_str().unwrap());
-    win.simulate_keystrokes("enter ctrl-enter");
+    win.simulate_keystrokes("enter");
+    finish_check(&view, win, (&listener, &rx));
+    win.simulate_keystrokes("ctrl-enter");
     let mut socket = launcher_request(&listener, &source, &target);
     apply_event(&view, win, AgentEvent::Disconnected);
     write_json_line(&mut socket, &json!({"ok":true,"identity":"2:8:42"})).unwrap();
@@ -388,9 +457,11 @@ fn clone_before_model_setup_cancels_running_git_and_leaves_an_occupied_folder_al
     win.simulate_keystrokes("ctrl-p down down enter");
     click_drawer_control(&view, win, "project-clone-remote");
     win.simulate_input(source.to_str().unwrap());
-    win.simulate_keystrokes("enter ctrl-enter");
-    let mut running = launcher_request(&listener, &source, &dir.path().join("Wait"));
-    assert!(!dir.path().join("Wait").exists());
+    win.simulate_keystrokes("enter");
+    finish_check(&view, win, (&listener, &rx));
+    win.simulate_keystrokes("ctrl-enter");
+    let mut running = launcher_request(&listener, &source, &dir.path().join("Projects/Wait"));
+    assert!(!dir.path().join("Projects").exists());
     assert!(has(win, Role::Status, "Cloning repository…"));
     click_drawer_control(&view, win, "project-clone-cancel");
     assert!(has(win, Role::Status, "Cancelling…"));
@@ -406,21 +477,18 @@ fn clone_before_model_setup_cancels_running_git_and_leaves_an_occupied_folder_al
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
     win.update(|w, cx| assert!(view.read(cx).clone_fields().remote.focus_handle(cx).is_focused(w)));
     win.simulate_keystrokes("tab ctrl-a");
-    win.simulate_input(occupied.to_str().unwrap());
+    win.simulate_input(dir.path().to_str().unwrap());
+    win.simulate_keystrokes("tab tab ctrl-a");
+    win.simulate_input("Occupied");
     assert!(!has(win, Role::Status, "Clone cancelled. You can try again."));
     win.simulate_keystrokes("enter");
-    click_drawer_control(&view, win, "project-clone-confirm");
-    refuse(
-        &mut launcher_request(&listener, &source, &occupied),
-        ActionError::conflict("The destination already exists. Choose a new folder or open the existing one."),
+    finish_check(&view, win, (&listener, &rx));
+    let taken = format!(
+        "{} already exists. Choose another name or open the existing folder.",
+        occupied.display()
     );
-    finish_worker(&view, win, &rx);
-    assert!(has(
-        win,
-        Role::Alert,
-        "The destination already exists. Choose a new folder or open the existing one."
-    ));
-    win.update(|w, cx| assert!(view.read(cx).clone_fields().destination.focus_handle(cx).is_focused(w)));
+    assert!(has(win, Role::Alert, &taken));
+    win.update(|w, cx| assert!(view.read(cx).project_name_input.focus_handle(cx).is_focused(w)));
     assert!(model.read_with(win, |m, _| {
         let agent = &m.agent;
         agent.project().error.as_deref().unwrap().contains("already exists")
@@ -434,7 +502,7 @@ fn clone_before_model_setup_cancels_running_git_and_leaves_an_occupied_folder_al
         let bounds = |id| frame.controls.iter().find(|(name, _, _)| name == id).unwrap().1;
         let error = bounds("project-clone-error");
         let remote = bounds("project-clone-remote");
-        let destination = bounds("project-clone-destination");
+        let destination = bounds("project-parent");
         let review = bounds("project-clone-review");
         assert!(error.bottom() <= remote.top(), "{error:?} {remote:?}");
         assert!(remote.bottom() <= destination.top(), "{remote:?} {destination:?}");
@@ -451,24 +519,31 @@ fn clone_before_model_setup_cancels_running_git_and_leaves_an_occupied_folder_al
 #[gpui::test]
 fn the_short_drawer_can_review_long_addresses_by_keyboard_and_return_to_the_editable_fields(cx: &mut TestAppContext) {
     bind(cx);
+    let (_dir, home) = home();
     let model = before_first_model(cx);
+    let (listener, rx) = launcher(&model, &home, cx);
     let (view, win) =
         cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 360., false, cx));
     win.simulate_resize(size(px(360.), px(480.)));
     win.update(|w, cx| w.focus(&view.read(cx).focus.clone(), cx));
-    deliver(
-        &view,
-        win,
-        json!({"reply":"projects","home":"/home/person","projects":[]}),
-    );
+    deliver(&view, win, json!({"reply":"projects","home":home,"projects":[]}));
     let remote = format!("https://example.org/{}/Book.git", "book".repeat(250));
-    let folder = format!("/work/{}Book", "drawings/".repeat(50));
+    let parent = home.join("drawings/".repeat(50));
+    std::fs::create_dir_all(&parent).unwrap();
+    let parent = parent.to_str().unwrap().trim_end_matches('/');
+    let folder = format!("{parent}/Book");
     win.simulate_keystrokes("ctrl-p down down enter");
     win.simulate_input(&remote);
     win.simulate_keystrokes("tab ctrl-a");
-    win.simulate_input(&folder);
+    win.simulate_input(parent);
     win.simulate_keystrokes("enter");
+    finish_check(&view, win, (&listener, &rx));
     assert!(has(win, Role::Label, &format!("Git remote: {remote}")));
+    let shown = model.read_with(win, |m, _| match &m.agent.project().panel {
+        ProjectPanel::Clone(CloneStep::Review(plan)) => plan.args.destination.clone(),
+        _ => String::new(),
+    });
+    assert_eq!(shown, folder);
     assert!(has(win, Role::Label, &format!("Destination folder: {folder}")));
     let scroll = view.read_with(win, |v, _| v.clone_fields().review_scroll.clone());
     assert!(scroll.max_offset().y > scroll.bounds().size.height);
@@ -484,7 +559,7 @@ fn the_short_drawer_can_review_long_addresses_by_keyboard_and_return_to_the_edit
         let fields = view.read(cx).clone_fields();
         assert!(fields.remote.focus_handle(cx).is_focused(w));
         assert_eq!(fields.remote.read(cx).text(), remote);
-        assert_eq!(fields.destination.read(cx).text(), folder);
+        assert_eq!(fields.parent.read(cx).text(), parent);
     });
     assert!(!model.read_with(win, |m, _| m.agent.project().saving));
 }

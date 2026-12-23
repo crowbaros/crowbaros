@@ -78,6 +78,43 @@ fn clone_refusals_keep_the_remote_private_and_allow_retry() {
 }
 
 #[test]
+fn a_check_answers_from_the_persons_folders_and_changes_nothing() {
+    use std::os::unix::fs::symlink;
+
+    let home = Home::new();
+    let shelf = home.path().join(".shelf");
+    fs::create_dir(&shelf).unwrap();
+    symlink(&shelf, home.path().join("Code")).unwrap();
+    let dir = TempDir::new().unwrap();
+    let socket = dir.path().join("shell.sock");
+    let server = test_shell_server(&home, &dir, MAX_IN_FLIGHT);
+    let accept = accept_shell_connections(server.clone(), UnixListener::bind(&socket).unwrap(), 4, FakeRunner::new);
+    let check = |parent: &str| {
+        let source = Path::new("/source/Books.git");
+        let mut ask = request(source, &home.path().join(parent).join("Reading"));
+        ask["op"] = json!("check_clone");
+        exchange_json(&socket, &ask)
+    };
+    let projects = home.path().join("Projects/Reading");
+    assert_eq!(
+        check("Projects"),
+        json!({"ok":true,"destination":projects,"makes_parent":true})
+    );
+    assert_eq!(
+        check("Code"),
+        json!({"ok":true,"destination":shelf.join("Reading"),"makes_parent":false})
+    );
+    assert_eq!(check("Missing")["error"]["kind"], "unavailable");
+    fs::create_dir(shelf.join("Reading")).unwrap();
+    let occupied = check("Code");
+    assert_eq!(occupied["error"]["kind"], "conflict");
+    assert!(!occupied.to_string().contains("Books.git"));
+    assert!(!home.path().join("Projects").exists());
+    assert_eq!(fs::read_dir(&shelf).unwrap().count(), 1);
+    accept.join().unwrap();
+}
+
+#[test]
 fn a_running_clone_uses_one_slot_and_stops_on_cancellation_or_disconnect() {
     for cancel in [true, false] {
         let home = Home::new();
