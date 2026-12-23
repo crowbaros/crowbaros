@@ -367,7 +367,7 @@ On hover, show how many requests wait and how many other threads work in a card 
 
 ### Lever and Lever Settings
 
-Group related controls with space, aligned labels and a quiet fill for the current choice. Let more space separate groups. Keep the Model picker, menus and lists free of rules between rows or columns. Reserve visible edges for a field, a floating panel, a resize handle or a focus indicator. Keep keyboard focus distinct from selection.
+Group related controls with space, aligned labels and a quiet fill for the current choice. Let more space separate groups. Keep the Model picker, menus and lists free of rules between rows or columns. Reserve visible edges for a field, a floating panel, a resize handle or a focus indicator. Keep keyboard focus distinct from selection. In the Model picker, give each switch of the current Model a full-width row under Effort with its name, what it costs in a sentence, On or Off and the switch. Leave the row out when the Model has no such switch, unless it is on: then keep the row until the person turns it off. Name each one that is on after the effort in the message box, so that a costly choice stays in sight.
 
 For a named project action, show the project, folder and whole command before **Run action**. Keep the state and elapsed time above the output and the actions below it, both in view while the output scrolls. Follow new output until the person scrolls back. Say that the output isn't saved. When no panel is open, one line above the message box names the run and offers **Details** and Stop.
 

@@ -10,14 +10,14 @@ mod setup;
 use crate::harness::{
     Departing, EffortOption, EffortSelector, EffortTarget, Harness, HarnessCapabilities, HarnessConfig,
     HarnessEvent as Event, HarnessLaunchOptions, HarnessSpawnError, LaunchSession, MAX_IMAGES_IN_ACT, ModelCatalog,
-    ModelOption, PromptAttachments, PromptCheck, SessionHistory, TurnOutcome, ViewedImage,
+    ModelOption, PromptAttachments, PromptCheck, SessionHistory, Switches, TurnOutcome, ViewedImage,
 };
 use crate::harness_process::HarnessProcess;
 use crate::mcp::{self, McpServerSpec};
 use access::Access;
 use crowbar_protocol::lever::CODEX_HOME_ENV;
 pub(crate) use discovery::discoverer;
-use extras::{Ability, Control, Extras};
+use extras::{Ability, Control, Extras, SettingsChange};
 use requests::Request;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -318,6 +318,12 @@ impl Protocol {
                 .filter(|m| !m.hidden)
                 .map(|m| (m.id.clone(), m.efforts()))
                 .collect(),
+            switches: self
+                .models
+                .iter()
+                .filter(|m| !m.hidden)
+                .filter_map(|m| Some((m.id.clone(), self.extras.offers(&m.id)?)))
+                .collect(),
             models: self
                 .models
                 .iter()
@@ -518,6 +524,20 @@ impl Protocol {
         }
         if self.review.is_none() {
             self.events.push(self.extras.commands(Some(&self.thread)));
+        }
+        if ability == Ability::Fast {
+            self.events.push(Event::CatalogUpdated {
+                thread_id: self.thread.clone(),
+                catalog: Some(self.catalog()),
+                current_model: None,
+                current_mode: None,
+                effort_changed: false,
+            });
+            self.events.push(Event::SwitchesChanged {
+                thread_id: self.thread.clone(),
+                typed: false,
+                note: None,
+            });
         }
         if ability.silent() {
             self.events.push(Event::NoteOnce {
@@ -738,6 +758,10 @@ impl Harness for Codex {
     }
     fn session_effort(&self, sid: &str) -> Option<&EffortSelector> {
         self.thread_for_session(sid).and(self.protocol.effort.as_ref())
+    }
+    fn session_switches(&self, sid: &str) -> Switches {
+        self.thread_for_session(sid)
+            .map_or_default(|_| self.protocol.extras.switches())
     }
     fn prepare_access(&mut self, mode: &str, launch: Option<LaunchSession>) {
         self.protocol.requested = if launch.as_ref().is_some_and(|s| s.configured_access) {
@@ -1226,6 +1250,15 @@ impl Harness for Codex {
             }
         };
         self.protocol.events.push(event);
+    }
+    fn set_session_switches(&mut self, tid: &str, turn: u64, _: &str, switches: &Switches) {
+        let p = &mut self.protocol;
+        p.extras.set_switches(switches);
+        p.events.push(Event::SwitchesSet {
+            thread_id: tid.into(),
+            turn,
+        });
+        p.events.push(p.extras.commands(Some(tid)));
     }
     fn is_listing_sessions(&self) -> bool {
         false

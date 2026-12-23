@@ -237,7 +237,7 @@ fn folder_choice(
         }
         list
     });
-    let focus = view.focus_for(key, cx);
+    let focus = view.focus_for(key.clone(), cx);
     let trigger = select_trigger(
         key,
         "Folder",

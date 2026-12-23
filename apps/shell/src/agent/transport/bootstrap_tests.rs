@@ -402,7 +402,7 @@ const EXPECTED_OF_RESUME: [&str; 21] = [
     "fatal: Unexpected resume reply from Lever: None",
     "fatal: Unexpected resume reply from Lever: None",
     "fatal: Unexpected resume reply from Lever: None",
-    "fatal: Unexpected resume reply from Lever: Some(Status(StatusInfo { lever_version: \"0.1.0\", harness_started: false, harnesses: [\"OpenCode\"], harness_ids: [\"h1\"], free_hosted_models: false, models_chosen: true, default_mode: None, new_thread: NewThreadStart { instance: None, model: None, effort: None, mode: None }, last_pick: LastPick { instance: None, model: None, effort: None }, settings_error: None }))",
+    "fatal: Unexpected resume reply from Lever: Some(Status(StatusInfo { lever_version: \"0.1.0\", harness_started: false, harnesses: [\"OpenCode\"], harness_ids: [\"h1\"], free_hosted_models: false, models_chosen: true, default_mode: None, new_thread: NewThreadStart { instance: None, model: None, effort: None, mode: None, switches: {} }, last_pick: LastPick { instance: None, model: None, effort: None }, settings_error: None }))",
     "connected to 0.1.0 resumed=None preserved=None error=None then watch",
     "connected to 0.1.0 resumed=None preserved=Some(\"t-1\") error=Some(\"Could not load the previous thread right now. Try again in a moment.\") then watch",
     "connected to 0.1.0 resumed=None preserved=Some(\"t-1\") error=Some(\"No.\") then watch",

@@ -636,6 +636,7 @@ impl Composer {
         draft.instance = state.active_instance().map(str::to_owned);
         draft.model = picks.model;
         draft.effort = picks.effort;
+        draft.switches = picks.switches;
         draft.mode = picks.mode;
     }
 

@@ -149,6 +149,7 @@ impl Rig {
             HarnessEvent::ModelsProbed {
                 cwd: cwd.clone(),
                 result: Ok(ModelCatalog {
+                    switches: Default::default(),
                     supported: true,
                     models: vec![ModelOption {
                         id: model.into(),

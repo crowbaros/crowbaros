@@ -13,7 +13,7 @@ use crowbar_protocol::lever::{
     InstanceModelsConfig, InstanceState, InstancesSnapshot, LastPick, ModelInfo, NewThreadStart, Offer,
     ProjectCapabilityPolicy, ProjectCapabilityRule, ProjectCapabilityStatus, ProjectDelegation, ProjectInfo,
     ProjectScript, ProjectSetupTrust, ProjectSummary, ProviderKeyStatus, ProviderKind, ProviderStatusWire, Route,
-    RouteCandidate, SecretValue, StatusInfo, TitleModel, UpdateProject, resolve_image_route,
+    RouteCandidate, SecretValue, StatusInfo, SwitchInfo, TitleModel, UpdateProject, resolve_image_route,
 };
 use crowbar_vendor_apps::RecipeRevision;
 use std::collections::BTreeMap;
@@ -33,6 +33,7 @@ pub(crate) const SCENES: &[&str] = &[
     "add-step-3",
     "threads",
     "threads-titles",
+    "threads-switches",
     "project-limits",
     "project-actions",
     "project-actions-empty",
@@ -753,6 +754,7 @@ fn sample_snapshot() -> InstancesSnapshot {
             instance: Some("opencode".into()),
             model: Some("anthropic/claude-sonnet-4".into()),
             effort: Some("high".into()),
+            switches: Default::default(),
             mode: Some("ask-first".into()),
         },
         last_pick: LastPick {
@@ -787,6 +789,28 @@ fn titles_snapshot() -> InstancesSnapshot {
     snapshot
 }
 
+fn claude_switches() -> Vec<SwitchInfo> {
+    [
+        (
+            "fast",
+            "Fast",
+            "Faster replies that use credits at a higher rate, even when your plan has usage left.",
+        ),
+        (
+            "ultracode",
+            "Ultracode",
+            "Can start many subagents on each task and use many more tokens.",
+        ),
+    ]
+    .into_iter()
+    .map(|(id, name, description)| SwitchInfo {
+        id: id.into(),
+        name: name.into(),
+        description: description.into(),
+    })
+    .collect()
+}
+
 fn claude_code_offer(instance: &str) -> Offer {
     let model = |id: &str, name: &str| ModelInfo {
         id: id.into(),
@@ -795,12 +819,16 @@ fn claude_code_offer(instance: &str) -> Offer {
         provider_name: None,
         starred: false,
         added: false,
+        switches: Some(Vec::new()),
     };
     Offer {
         instance: Some(instance.into()),
         supported: true,
         models: vec![
-            model("opus", "Opus"),
+            ModelInfo {
+                switches: Some(claude_switches()),
+                ..model("opus", "Opus")
+            },
             model("sonnet", "Sonnet"),
             model("haiku", "Haiku"),
         ],
@@ -833,6 +861,7 @@ fn sample_offer(instance: &str) -> Offer {
                 provider_name: Some("Anthropic".into()),
                 starred: true,
                 added: false,
+                switches: Some(Vec::new()),
             },
             ModelInfo {
                 id: "openai/gpt-5".into(),
@@ -841,6 +870,7 @@ fn sample_offer(instance: &str) -> Offer {
                 provider_name: Some("OpenAI".into()),
                 starred: false,
                 added: false,
+                switches: Some(Vec::new()),
             },
             ModelInfo {
                 id: "openai/gpt-4o-mini".into(),
@@ -849,6 +879,7 @@ fn sample_offer(instance: &str) -> Offer {
                 provider_name: Some("OpenAI".into()),
                 starred: false,
                 added: false,
+                switches: Some(Vec::new()),
             },
             ModelInfo {
                 id: "local/qwen-coder".into(),
@@ -857,6 +888,7 @@ fn sample_offer(instance: &str) -> Offer {
                 provider_name: Some("Ollama".into()),
                 starred: false,
                 added: true,
+                switches: Some(Vec::new()),
             },
         ],
         default_model: Some("anthropic/claude-sonnet-4".into()),
@@ -948,6 +980,7 @@ pub(crate) fn state_for_scene(scene: &str) -> Result<LeverSettingsState, String>
                         provider_name: None,
                         starred: false,
                         added: false,
+                        switches: Default::default(),
                     }));
                     s.apply_offer(offer);
                 }
@@ -1058,10 +1091,19 @@ pub(crate) fn state_for_scene(scene: &str) -> Result<LeverSettingsState, String>
             s.set_page(PageId::Threads, &backend);
             Ok(s)
         }
-        "threads-titles" | "project-limits" => {
+        "threads-titles" | "threads-switches" | "project-limits" => {
             let mut s = LeverSettingsState::new(PageId::Threads);
             s.load_initial(&backend);
             let mut snapshot = titles_snapshot();
+            if scene == "threads-switches" {
+                snapshot.new_thread = NewThreadStart {
+                    instance: Some("claude-code".into()),
+                    model: Some("opus".into()),
+                    effort: Some("high".into()),
+                    switches: [("ultracode".to_owned(), true)].into(),
+                    mode: Some("ask-first".into()),
+                };
+            }
             if scene == "project-limits" {
                 snapshot.project_delegation = vec![
                     ProjectDelegation {

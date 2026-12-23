@@ -1067,6 +1067,7 @@ mod tests {
                 "picker-claude" => {
                     assert_eq!(state.active_instance(), Some("claude-code"), "{name}");
                     assert_eq!(state.modes().len(), 5, "{name}");
+                    assert_eq!(state.switches_on().collect::<Vec<_>>(), ["Ultracode"], "{name}");
                 }
                 "picker-move" => {
                     assert_eq!(state.active_instance(), Some("claude-code"), "{name}");
