@@ -1716,8 +1716,8 @@ pub(super) fn guidance(thread: &str) -> AgentEvent {
     let sources = [
         ("global/instructions/style.md", InstructionState::Replaced),
         ("global/instructions/checks.md", InstructionState::Applies),
-        ("project/site/instructions/style.md", InstructionState::Applies),
-        ("project/site/instructions/project.md", InstructionState::Applies),
+        ("harness/claude-work/instructions/style.md", InstructionState::Applies),
+        ("harness/claude-work/instructions/reviews.md", InstructionState::Applies),
     ];
     let skill = |name: &str, description: &str, state| GuidanceSkill {
         name: name.into(),
