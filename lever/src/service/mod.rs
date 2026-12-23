@@ -1947,6 +1947,7 @@ impl Service {
             store_failed(log, &err);
         }
         self.record().save_endings();
+        self.save_shared_pictures();
         self.store.close()
     }
 }

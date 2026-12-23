@@ -173,6 +173,12 @@ impl Viewed {
             .collect()
     }
 
+    /// Drops what the turn's own acts held. A subagent can outlast the turn.
+    pub(in crate::service) fn turn_ended(&mut self, thread: &str) {
+        self.held
+            .retain(|(call, _)| call.thread != thread || call.subagent.is_some());
+    }
+
     pub(in crate::service) fn drop_held(&mut self, thread: &str) {
         self.held.retain(|(call, _)| call.thread != thread);
     }

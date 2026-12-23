@@ -598,6 +598,24 @@ fn pictures_of_a_failed_unknown_or_unfinished_act_are_dropped() {
 }
 
 #[test]
+fn a_subagent_that_outlasts_the_turn_keeps_the_picture_it_reported_before() {
+    let mut viewing = Viewing::new();
+    let events = [
+        viewing.helper_act("late", "working"),
+        viewing.images(Some(HELPER), "late", vec![returned(&png(1, 60, 40))]),
+        HarnessEvent::PromptFinished {
+            thread_id: viewing.thread.clone(),
+            turn: 1,
+            outcome: TurnOutcome::Done,
+        },
+    ];
+    viewing.tell(events);
+    let done = [viewing.helper_act("late", "done")];
+    viewing.tell(done);
+    assert_eq!(viewing.next_with_pictures()["viewed_images"][0]["width"], 60);
+}
+
+#[test]
 fn the_last_picture_of_a_turn_is_kept_after_the_turn_ends() {
     let mut viewing = Viewing::new();
     let events = [
@@ -1311,6 +1329,38 @@ fn a_shared_pictures_copy_read_by_relative_path_in_a_later_turn_is_refused() {
         viewing.view(path, vec![returned_from(Path::new(path), &reencoded)]);
     }
     viewing.nothing_kept();
+}
+
+#[test]
+fn a_picture_shared_with_a_queued_message_is_on_record_once_the_harness_has_it() {
+    let dir = TempDir::new();
+    let fulcrum = shared_desktop(&dir);
+    let send = json!({"op":"send","text":"Start"});
+    let caps = HarnessCapabilities {
+        supports_prompt_images: true,
+        ..full_capabilities()
+    };
+    let mut viewing = Viewing::over(dir, caps, Some(&fulcrum), &send);
+    let thread = viewing.thread.clone();
+    viewing.handle.set_decline_steer(true);
+    fulcrum.grant(&thread, "allowance");
+    let share = json!([{"kind":"clipboard","scope":"allowance"}]);
+    let queued = viewing.ask(&json!({"op":"send","thread":thread,"text":"Then this","shares":share}));
+    assert_eq!(queued["reply"], "queued", "{queued}");
+    let known = |viewing: &Viewing| -> i64 {
+        let count = "SELECT count(*) FROM shared_pictures";
+        viewing.db.query_row(count, [], |row| row.get(0)).unwrap()
+    };
+    assert_eq!(known(&viewing), 0);
+    let _ = viewing.handle.take_calls();
+    finish_turn(&mut viewing.svc, &viewing.handle, &mut viewing.log, &thread, 1);
+    let sent = viewing.handle.take_calls();
+    assert!(
+        sent.iter()
+            .any(|call| matches!(call, RecordedCall::SendPrompt { images, .. } if !images.is_empty())),
+        "{sent:?}"
+    );
+    assert_eq!(known(&viewing), 1);
 }
 
 #[test]

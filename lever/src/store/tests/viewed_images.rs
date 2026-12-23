@@ -132,13 +132,14 @@ fn threads_from_before_viewed_images_are_unchanged() {
     store
         .conn
         .execute_batch(
-            "DROP TABLE act_images; DROP TABLE viewed_images; UPDATE meta SET value='53' WHERE key='schema_version';",
+            "DROP TABLE act_images; DROP TABLE viewed_images; DROP TABLE shared_pictures; UPDATE meta SET value='53' WHERE key='schema_version';",
         )
         .unwrap();
     store.close().unwrap();
     let store = Store::open(&path, 14).unwrap();
     let after = store.get_thread("thread").unwrap().unwrap();
     assert_eq!(format!("{:?}", after.turns), format!("{:?}", before.turns));
+    assert!(store.shared_pictures().unwrap().is_empty());
     let place = act(&store, turn, "view");
     let live = store
         .record_viewed_images("thread", &place, vec![(0, picture("a"))])

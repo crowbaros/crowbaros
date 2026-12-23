@@ -304,6 +304,7 @@ impl Service {
             self.share_cards()
                 .image_attached(thread_id, &img.kind, &img.image.data_base64);
         }
+        self.save_shared_pictures();
         let supports_images = self
             .thread_harness(thread_id)
             .is_some_and(|h| h.capabilities().supports_prompt_images);
