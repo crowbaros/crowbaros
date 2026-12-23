@@ -5,7 +5,7 @@ mod system_copy;
 mod time_zone;
 mod transfer;
 
-use crate::appearance::drafts::{DraftInfo, DraftPage, SavedTheme, SuggestionResult};
+use crate::appearance::drafts::{DraftInfo, DraftPage, DraftReceipt, SavedTheme, SuggestionResult};
 use crate::bluetooth::BluetoothSnapshot;
 use crate::displays::{DisplayConfigured, DisplayDecided, DisplayList};
 
@@ -70,6 +70,29 @@ fn placement_report(report: PlacementReport) -> String {
         let _ = write!(text, "\n{app_id}: {value}");
     }
     text
+}
+
+fn saved_draft(receipt: &DraftReceipt) -> String {
+    let mut text = format!("Saved draft {}. Desktop unchanged.", draft(&receipt.info));
+    let contrast = &receipt.contrast;
+    if contrast.failing > 0 {
+        text.push('\n');
+        text.push_str(&below_target(contrast.failing, contrast.remaining));
+    }
+    for pair in &contrast.pairs {
+        let row = if pair.selected { "selected " } else { "" };
+        let _ = write!(
+            text,
+            "\n{} on {row}{} · {:.2}:1 (target {:.1}:1)",
+            pair.foreground, pair.background, pair.ratio, pair.minimum
+        );
+    }
+    text
+}
+
+fn below_target(failing: usize, remaining: usize) -> String {
+    let pairs = if failing == 1 { "pair" } else { "pairs" };
+    format!("Below target · {failing} {pairs} · {remaining} after correction")
 }
 
 fn draft(info: &DraftInfo) -> String {
@@ -301,10 +324,8 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
                     }
                 },
             ),
-        ActionId::ThemeCreate | ActionId::ThemeEdit => serde_json::from_value::<DraftInfo>(output.clone()).map_or_else(
-            |_| output.to_string(),
-            |info| format!("Saved draft {}. Desktop unchanged.", draft(&info)),
-        ),
+        ActionId::ThemeCreate | ActionId::ThemeEdit => serde_json::from_value::<DraftReceipt>(output.clone())
+            .map_or_else(|_| output.to_string(), |receipt| saved_draft(&receipt)),
         ActionId::ThemeArtwork => serde_json::from_value::<crate::appearance::drafts::ArtworkResult>(output.clone())
             .map_or_else(|_| output.to_string(), |result| result.message()),
         ActionId::ThemeSuggest => {
@@ -376,10 +397,7 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
                             info.link.label()
                         ));
                     }
-                    lines.push(format!(
-                        "Below target · {} pairs · {} after correction",
-                        colors.failing, colors.remaining
-                    ));
+                    lines.push(below_target(colors.failing, colors.remaining));
                 }
                 if let Some(offset) = page.next_offset {
                     lines.push(format!("More drafts · crowbar theme drafts --offset {offset}"));

@@ -1229,6 +1229,14 @@ class Desktop(BuildFixture):
         for phrase in ('Inspect in Viewer', '"for":"person"', 'offered', 'focus alone', 'Space', 'blink'):
             self.assertIn(phrase, ' '.join(section.split()))
 
+    def test_installed_guide_says_when_to_use_a_tool_instead_of_the_command(self):
+        self.install_skills()
+        guide = self.work / 'staging/usr/share/crowbaros/skills/crowbaros/system.md'
+        opening = ' '.join(guide.read_text().split('\n## ', 1)[0].split())
+        for phrase in ('Use the Crowbar tool, not the command', '`theme_drafts`', 'Antigravity', 'hides those settings',
+                       '`unavailable`', 'names the tool to call', 'do not report them as empty'):
+            self.assertIn(phrase, opening)
+
     def test_wallpaper_guide_uses_the_threads_generator_and_returns_one_result_for_review(self):
         self.install_skills()
         guide = self.work / 'staging/usr/share/crowbaros/skills/crowbaros/system.md'

@@ -29,6 +29,7 @@ use crowbar_actions::windows::SocketWindows;
 use crowbar_actions::windows::placement::WindowsPaths;
 use crowbar_actions::zone_suggestions::ZoneSuggestionsPaths;
 use crowbar_ipc::root_helper::OutputStream;
+use crowbar_protocol::lever::action_tool_name;
 use serde_json::{Value, json};
 use std::io::{self, Read, Write};
 use std::process::ExitCode;
@@ -41,6 +42,17 @@ fn action_parts(positionals: &[String]) -> (&str, &str) {
         [thing, act] => (thing, act),
         _ => ("", ""),
     }
+}
+
+fn naming_the_tool(id: ActionId, error: ActionError) -> ActionError {
+    if error != ActionError::settings_hidden() {
+        return error;
+    }
+    let tool = action_tool_name(id.thing(), id.act());
+    ActionError::new(
+        error.kind,
+        format!("This command cannot see the person's settings here, so use the Crowbar tool {tool} instead."),
+    )
 }
 
 fn read_stdin_json() -> Result<Value, ActionError> {
@@ -221,6 +233,7 @@ fn run(raw_args: &[String]) -> Result<(String, bool), (ActionError, bool)> {
         parse_action_flags(id, &rest).map_err(|e| (e, json_requested))?
     };
 
+    let refused = |error| (naming_the_tool(id, error), json_requested);
     let appearance_paths = match id {
         ActionId::AppearanceGet
         | ActionId::AppearanceSet
@@ -253,51 +266,47 @@ fn run(raw_args: &[String]) -> Result<(String, bool), (ActionError, bool)> {
         | ActionId::AppearancePin
         | ActionId::AppearanceRemove
         | ActionId::AppearanceRestore
-        | ActionId::ThemeUndo => Some(AppearancePaths::for_user().map_err(|e| (e, json_requested))?),
+        | ActionId::ThemeUndo => Some(AppearancePaths::for_user().map_err(refused)?),
         _ => None,
     };
     let default_apps_paths = match id {
-        ActionId::DefaultAppsGet | ActionId::DefaultAppsSet => {
-            Some(FolderApps::for_user().map_err(|e| (e, json_requested))?)
-        }
+        ActionId::DefaultAppsGet | ActionId::DefaultAppsSet => Some(FolderApps::for_user().map_err(refused)?),
         _ => None,
     };
     let spelling_paths = match id {
         ActionId::SpellingGet | ActionId::SpellingSet | ActionId::SpellingAdd | ActionId::SpellingRemove => {
-            Some(SpellingPaths::for_user().map_err(|e| (e, json_requested))?)
+            Some(SpellingPaths::for_user().map_err(refused)?)
         }
         _ => None,
     };
     let time_format_paths = match id {
-        ActionId::TimeFormatGet | ActionId::TimeFormatSet => {
-            Some(TimeFormatPaths::for_user().map_err(|e| (e, json_requested))?)
-        }
+        ActionId::TimeFormatGet | ActionId::TimeFormatSet => Some(TimeFormatPaths::for_user().map_err(refused)?),
         _ => None,
     };
     let zone_suggestions_paths = match id {
         ActionId::ZoneSuggestionsGet | ActionId::ZoneSuggestionsSet => {
-            Some(ZoneSuggestionsPaths::for_user().map_err(|e| (e, json_requested))?)
+            Some(ZoneSuggestionsPaths::for_user().map_err(refused)?)
         }
         _ => None,
     };
     let input_paths = match id {
-        ActionId::InputGet | ActionId::InputSet => Some(InputPaths::for_user().map_err(|e| (e, json_requested))?),
+        ActionId::InputGet | ActionId::InputSet => Some(InputPaths::for_user().map_err(refused)?),
         _ => None,
     };
     let power_paths = match id {
-        ActionId::PowerGet | ActionId::PowerSet => Some(PowerPaths::for_user().map_err(|e| (e, json_requested))?),
+        ActionId::PowerGet | ActionId::PowerSet => Some(PowerPaths::for_user().map_err(refused)?),
         _ => None,
     };
     let windows_paths = match id {
         ActionId::WindowsPlacementGet
         | ActionId::WindowsPlacementSet
         | ActionId::WindowsPlacementCapture
-        | ActionId::WindowsPlacementReset => Some(WindowsPaths::for_user().map_err(|e| (e, json_requested))?),
+        | ActionId::WindowsPlacementReset => Some(WindowsPaths::for_user().map_err(refused)?),
         _ => None,
     };
     let idle_art_paths = match id {
         ActionId::IdleArtGet | ActionId::IdleArtSet | ActionId::IdleArtDisable => {
-            Some(IdleArtPaths::for_user().map_err(|e| (e, json_requested))?)
+            Some(IdleArtPaths::for_user().map_err(refused)?)
         }
         _ => None,
     };
@@ -307,7 +316,7 @@ fn run(raw_args: &[String]) -> Result<(String, bool), (ActionError, bool)> {
         | ActionId::SystemCopyRun
         | ActionId::SystemCopyChanges
         | ActionId::SystemCopyApply
-        | ActionId::SystemCopyDiscard => Some(SystemCopies::for_caller().map_err(|e| (e, json_requested))?),
+        | ActionId::SystemCopyDiscard => Some(SystemCopies::for_caller().map_err(refused)?),
         _ => None,
     };
     let fulcrum = SocketFulcrumBridge::from_env();
@@ -355,7 +364,7 @@ fn run(raw_args: &[String]) -> Result<(String, bool), (ActionError, bool)> {
         root_helper_socket: &socket,
     };
     if want_prepared {
-        let act = prepare_json(id, args_value, &ctx).map_err(|e| (e, json_requested))?;
+        let act = prepare_json(id, args_value, &ctx).map_err(refused)?;
         return Ok((act.to_string(), true));
     }
     let mut json_log_tail = String::new();
@@ -390,7 +399,7 @@ fn run(raw_args: &[String]) -> Result<(String, bool), (ActionError, bool)> {
                 e.message = format!("{}\n\nLast output:\n{tail}", e.message);
             }
         }
-        (e, json_requested)
+        refused(e)
     })?;
     if json_requested {
         let mut encoded = serde_json::to_string_pretty(&output)

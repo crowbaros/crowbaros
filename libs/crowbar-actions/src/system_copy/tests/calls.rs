@@ -67,7 +67,7 @@ fn answer(fixture: &Fixture, id: &str, enter: [u8; 2], call: libc::c_long, words
 
 #[test]
 fn a_command_in_a_copy_is_refused_the_calls_no_namespace_holds() {
-    if !cfg!(target_arch = "x86_64") || !alone("calls::a_command_in_a_copy_is_refused_the_calls_no_namespace_holds") {
+    if !alone("calls::a_command_in_a_copy_is_refused_the_calls_no_namespace_holds") {
         return;
     }
     let fixture = Fixture::with_programs();
@@ -105,7 +105,7 @@ fn a_command_in_a_copy_is_refused_the_calls_no_namespace_holds() {
 
 #[test]
 fn a_command_in_a_copy_is_refused_the_calls_that_load_a_module() {
-    if !cfg!(target_arch = "x86_64") || !alone("calls::a_command_in_a_copy_is_refused_the_calls_that_load_a_module") {
+    if !alone("calls::a_command_in_a_copy_is_refused_the_calls_that_load_a_module") {
         return;
     }
     const FLAGS: u64 = (libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK) as u64;
@@ -288,6 +288,7 @@ fn arguments() -> impl Strategy<Value = [u64; 3]> {
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(16384))]
     #[test]
+    #[cfg_attr(not(target_arch = "x86_64"), ignore = "the system call filter is only for x86_64")]
     fn the_filter_refuses_what_it_names_and_nothing_else(
         call in prop_oneof![
             2 => 0_u32..512, 2 => Just(libc::SYS_ioctl as u32), 2 => Just(libc::SYS_setsockopt as u32),
@@ -299,7 +300,6 @@ proptest! {
         [first, second, third] in arguments(),
         rest in any::<[u64; 3]>(),
     ) {
-        prop_assume!(cfg!(target_arch = "x86_64"));
         let words = [first, second, third, rest[0], rest[1], rest[2]];
         let program = filter::program().unwrap();
         prop_assert_eq!(verdict(&program, call, architecture, words), expected(call, architecture, words));
@@ -308,8 +308,7 @@ proptest! {
 
 #[test]
 fn bubblewrap_runs_nothing_when_the_end_of_the_filter_never_comes() {
-    if !cfg!(target_arch = "x86_64") || !alone("calls::bubblewrap_runs_nothing_when_the_end_of_the_filter_never_comes")
-    {
+    if !alone("calls::bubblewrap_runs_nothing_when_the_end_of_the_filter_never_comes") {
         return;
     }
     let whole = filter::program().unwrap();

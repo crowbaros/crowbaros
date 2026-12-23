@@ -392,7 +392,7 @@ fn editable_theme_drafts_cross_command_invocations_without_replacing_a_theme() {
     let input = home.root.join("Picture with spaces.png");
     fs::copy(file, &input).unwrap();
     let path = input.to_str().unwrap();
-    let edit = run(&[
+    let mut edit = run(&[
         "theme",
         "edit",
         "sea-glass",
@@ -409,6 +409,7 @@ fn editable_theme_drafts_cross_command_invocations_without_replacing_a_theme() {
     assert_eq!(edit["revision"], 2);
     fs::remove_file(input).unwrap();
     let listed = run(&["theme", "drafts", "--offset=0", "--json"]);
+    edit.as_object_mut().unwrap().remove("contrast").unwrap();
     assert_eq!(listed["drafts"], json!([edit]));
     assert!(!store.user_themes_dir().exists());
     let installed = run(&[
@@ -506,6 +507,56 @@ fn theme_commands_inspect_and_edit_draft_roles_without_switching_the_desktop() {
     let summary = String::from_utf8(summary.stdout).unwrap();
     assert!(summary.contains("Keyword") && summary.contains("Linked"));
     assert_eq!(run(&["appearance", "get", "--json"]), before);
+}
+
+#[test]
+fn repeated_color_flags_set_the_roles_a_json_list_sets() {
+    let home = TempHome::new("palette-flags");
+    let run = |args: &[&str]| {
+        let result = home.run(args, None);
+        assert!(
+            result.status.success(),
+            "{args:?} {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        serde_json::from_slice::<Value>(&result.stdout).unwrap()
+    };
+    let flags = ["--color", "canvas=#0c161c", "--color=text=#e8f1f2"];
+    let list = r##"[{"role":"text","value":"#e8f1f2"},{"role":"canvas","value":"#0c161c"}]"##;
+    let created = run(&[&["theme", "create", "Flags", "--json"], &flags[..]].concat());
+    assert_eq!(created["revision"], 1);
+    run(&[
+        "theme",
+        "create",
+        "--json",
+        "--input",
+        &format!(r#"{{"name":"List","colors":{list}}}"#),
+    ]);
+    run(&["theme", "create", "Edited", "--json"]);
+    let edited = run(&[
+        &["theme", "edit", "edited", "--expected-revision=1", "--json"],
+        &flags[..],
+    ]
+    .concat());
+    assert_eq!(edited["revision"], 2);
+    let colors = |id: &str| run(&["theme", "drafts", "--colors", id, "--json"])["colors"].clone();
+    assert_eq!(colors("flags")["roles"]["canvas"]["value"], "#0c161c");
+    for id in ["list", "edited"] {
+        assert_eq!(colors(id), colors("flags"), "{id}");
+    }
+    for (args, named) in [
+        (vec!["--color=muted=#93a4b3", "--color=muted=#93a4b3"], "muted: "),
+        (vec!["--color=muted=#93a4b3", "--color=mutde=#93a4b3"], "mutde"),
+        (vec!["--color=muted=#93a4b3", "--companion"], "one color operation"),
+        (vec!["--color=muted"], "Usage: crowbar theme edit"),
+    ] {
+        let edit = [vec!["theme", "edit", "edited", "--expected-revision=2"], args].concat();
+        let refused = home.run(&edit, None);
+        assert!(!refused.status.success(), "{edit:?}");
+        let message = String::from_utf8(refused.stderr).unwrap();
+        assert!(message.contains(named), "{message}");
+    }
+    assert_eq!(colors("edited"), colors("flags"));
 }
 
 #[test]

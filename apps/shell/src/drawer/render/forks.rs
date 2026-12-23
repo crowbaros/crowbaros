@@ -238,6 +238,7 @@ impl AgentSurface {
     pub(super) fn fork_origin(
         &self,
         controller: &AgentRenderSnapshot,
+        column: f32,
         p: Palette,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
@@ -262,7 +263,8 @@ impl AgentSurface {
         Some(
             div()
                 .flex_none()
-                .w_full()
+                .w(px(column))
+                .mx_auto()
                 .flex()
                 .items_center()
                 .gap(px(6.))
