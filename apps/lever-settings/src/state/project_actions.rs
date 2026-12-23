@@ -16,6 +16,7 @@ pub(crate) struct ProjectActions {
     failed: Option<String>,
     generation: u64,
     pub(crate) form: Option<ActionForm>,
+    forms_opened: u64,
     pub(crate) saving: bool,
     pub(crate) error: Option<String>,
     removed: Option<(String, usize, ProjectScript)>,
@@ -24,6 +25,7 @@ pub(crate) struct ProjectActions {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ActionForm {
+    number: u64,
     pub(crate) project: String,
     pub(crate) script: ProjectScript,
     base: Option<ProjectScript>,
@@ -41,7 +43,7 @@ pub(crate) struct Change {
     generation: u64,
     request: UpdateProject,
     removed: Option<(String, usize, ProjectScript)>,
-    from_form: Option<ProjectScript>,
+    from_form: Option<(u64, ProjectScript)>,
 }
 
 pub(crate) struct Saved {
@@ -185,11 +187,15 @@ impl ProjectActions {
     }
 
     fn settle(&mut self, change: Change, info: &ProjectInfo) {
-        self.removed = change.removed;
-        self.error = None;
-        let (Some(saved), Some(form)) = (change.from_form, &mut self.form) else {
+        let Some((number, saved)) = change.from_form else {
+            self.removed = change.removed;
+            self.error = None;
             return;
         };
+        let Some(form) = self.form.as_mut().filter(|form| form.number == number) else {
+            return;
+        };
+        self.error = None;
         let typed = ProjectScript {
             id: saved.id.clone(),
             ..form.trimmed()
@@ -250,7 +256,9 @@ impl ProjectActions {
         let Some(info) = self.info.as_ref().filter(|_| !self.saving && self.form.is_none()) else {
             return false;
         };
+        self.forms_opened = self.forms_opened.wrapping_add(1);
         self.form = Some(ActionForm {
+            number: self.forms_opened,
             project: info.id.clone(),
             script,
             base,
@@ -308,8 +316,8 @@ impl ProjectActions {
                 scripts.push(script.clone());
             }
         }
-        let project = form.project.clone();
-        self.replace(&project, scripts, None, Some(script))
+        let (project, number) = (form.project.clone(), form.number);
+        self.replace(&project, scripts, None, Some((number, script)))
     }
 
     pub(crate) fn remove(&mut self, project: &str, id: &str) -> Option<Change> {
@@ -366,7 +374,7 @@ impl ProjectActions {
         project: &str,
         scripts: Vec<ProjectScript>,
         removed: Option<(String, usize, ProjectScript)>,
-        from_form: Option<ProjectScript>,
+        from_form: Option<(u64, ProjectScript)>,
     ) -> Option<Change> {
         if scripts.len() > MAX_PROJECT_ACTIONS {
             self.error = Some("A project can have 16 actions. Remove one before adding another.".into());
@@ -393,7 +401,7 @@ impl ProjectActions {
         project: &str,
         change: UpdateProject,
         removed: Option<(String, usize, ProjectScript)>,
-        from_form: Option<ProjectScript>,
+        from_form: Option<(u64, ProjectScript)>,
     ) -> Option<Change> {
         if self.saving || self.form.is_some() && from_form.is_none() {
             return None;
@@ -468,7 +476,7 @@ impl Load {
 
 impl Change {
     fn holds(&self, info: &ProjectInfo) -> bool {
-        if let Some(script) = &self.from_form {
+        if let Some((_, script)) = &self.from_form {
             return info.scripts.contains(script);
         }
         let UpdateProject {
@@ -597,6 +605,59 @@ mod tests {
     }
 
     #[test]
+    fn a_save_from_a_cancelled_form_leaves_the_form_open_now_alone() {
+        let (tests, pdf) = (
+            script("tests", "Run tests", "check"),
+            script("action-1", "Build PDF", "make"),
+        );
+        for editing in [false, true] {
+            for save_before_the_read in [false, true] {
+                let mut actions = ProjectActions::default();
+                read(&mut actions, info("one", std::slice::from_ref(&tests)));
+                assert!(actions.add("book"));
+                let form = actions.form.as_mut().unwrap();
+                (form.script.name, form.script.command) = ("Build PDF".into(), "make".into());
+                assert!(actions.save_form().is_some());
+                actions.disconnected();
+                actions.form = None;
+                assert!(if editing {
+                    actions.edit("book", "tests")
+                } else {
+                    actions.add("book")
+                });
+                let form = actions.form.as_mut().unwrap();
+                (form.script.name, form.script.command) = ("Deploy".into(), "deploy".into());
+                let now = info("two", &[tests.clone(), pdf.clone()]);
+                if save_before_the_read {
+                    let change = actions.save_form().unwrap();
+                    let refused = Saved {
+                        revision: Err(BackendError::Refused {
+                            code: "project-changed".into(),
+                            message: "The project changed.".into(),
+                        }),
+                        current: Ok(now),
+                    };
+                    assert!(!actions.saved(change, refused));
+                } else {
+                    read(&mut actions, now);
+                }
+                let form = actions.form.as_ref().unwrap();
+                assert_eq!(form.base, editing.then(|| tests.clone()));
+                assert!(form.changed);
+                let next = actions.save_form().unwrap().request.scripts.unwrap();
+                if editing {
+                    assert_eq!(next, [script("tests", "Deploy", "deploy"), pdf.clone()]);
+                } else {
+                    assert_eq!(
+                        next,
+                        [tests.clone(), pdf.clone(), script("action-2", "Deploy", "deploy")]
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn a_save_lever_never_received_keeps_the_form_for_another_try() {
         let mut actions = ProjectActions::default();
         read(&mut actions, info("one", &[]));
@@ -657,6 +718,7 @@ mod tests {
     #[test]
     fn limits_are_named_beside_the_field_before_anything_is_sent() {
         let form = |name: &str, command: &str| ActionForm {
+            number: 1,
             project: "book".into(),
             script: script("pdf", name, command),
             base: None,

@@ -502,9 +502,9 @@ pub(super) fn check(surface: &AgentSurface, cx: &App) {
         .send(crate::events::Event::CheckProjectActions);
 }
 
-pub(super) fn stop(surface: &mut AgentSurface, key: u64, w: &Window, cx: &mut Context<AgentSurface>) {
-    let sheet = sheet(surface, w, cx);
-    if surface.project_row.gate.release(&sheet) != Reading::Unmeasured {
+pub(super) fn stop(surface: &mut AgentSurface, key: u64, cx: &mut Context<AgentSurface>) {
+    let panel = &surface.model.read(cx).agent.project().panel;
+    if surface.project_row.gate.release_stop(panel) {
         stop_action(&surface.model, key, cx);
         cx.notify();
     }

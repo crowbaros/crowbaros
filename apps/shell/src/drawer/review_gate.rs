@@ -22,13 +22,23 @@ pub(super) enum Reading {
 
 #[derive(Default)]
 pub(super) struct ReviewGate {
+    opened: Option<(ProjectPanel, Instant)>,
     shown: Option<(Sheet, Reading)>,
     busy_since: Option<Instant>,
     pressed: Option<Reading>,
+    pressed_after_opening: bool,
+}
+
+fn rested(since: Instant, now: Instant) -> bool {
+    now.saturating_duration_since(since) >= SAME_GESTURE
 }
 
 impl ReviewGate {
     pub(super) fn laid_out(&mut self, sheet: Sheet, end_in_view: bool, now: Instant) -> bool {
+        if self.opened.as_ref().is_none_or(|(panel, _)| *panel != sheet.panel) {
+            self.opened = Some((sheet.panel.clone(), now));
+            self.pressed_after_opening = false;
+        }
         let fresh = self.reading(&sheet) == Reading::Unmeasured;
         if fresh {
             self.busy_since = Some(now);
@@ -49,18 +59,27 @@ impl ReviewGate {
     }
 
     pub(super) fn press(&mut self, sheet: &Sheet, now: Instant) {
-        let rested = self
-            .busy_since
-            .is_some_and(|since| now.saturating_duration_since(since) >= SAME_GESTURE);
-        self.pressed = rested.then_some(self.reading(sheet));
+        let at_rest = self.busy_since.is_some_and(|since| rested(since, now));
+        self.pressed = at_rest.then_some(self.reading(sheet));
         self.busy_since = Some(now);
+        self.pressed_after_opening = self
+            .opened
+            .as_ref()
+            .is_some_and(|(panel, since)| *panel == sheet.panel && rested(*since, now));
     }
 
     pub(super) fn release(&mut self, sheet: &Sheet) -> Reading {
+        self.pressed_after_opening = false;
         let pressed = self.pressed.take();
         pressed
             .filter(|_| self.reading(sheet) != Reading::Unmeasured)
             .unwrap_or(Reading::Unmeasured)
+    }
+
+    pub(super) fn release_stop(&mut self, panel: &ProjectPanel) -> bool {
+        self.pressed = None;
+        std::mem::take(&mut self.pressed_after_opening)
+            && self.opened.as_ref().is_some_and(|(opened, _)| opened == panel)
     }
 }
 
@@ -77,6 +96,7 @@ mod tests {
         Lay(bool),
         Down,
         Up,
+        UpOnStop,
         Wait(u64),
     }
 
@@ -88,6 +108,7 @@ mod tests {
             Just(Step::Lay(true)),
             Just(Step::Down),
             Just(Step::Up),
+            Just(Step::UpOnStop),
             (0..900_u64).prop_map(Step::Wait),
             Just(Step::Wait(500)),
         ]
@@ -105,7 +126,7 @@ mod tests {
     fn shown_whole_and_rested(past: &[(u64, Sheet, Step)], now: &Sheet) -> bool {
         let Some(down) = past
             .iter()
-            .rposition(|(_, _, step)| matches!(step, Step::Down | Step::Up))
+            .rposition(|(_, _, step)| matches!(step, Step::Down | Step::Up | Step::UpOnStop))
         else {
             return false;
         };
@@ -135,10 +156,27 @@ mod tests {
                 .all(|(at, _, _)| rested(*at))
     }
 
+    fn began_half_a_second_after_opening(past: &[(u64, Sheet, Step)]) -> bool {
+        let opened = past
+            .iter()
+            .rposition(|(_, _, step)| matches!(step, Step::Open(_)))
+            .map_or(0, |open| open + 1);
+        let mut since = past[opened..]
+            .iter()
+            .skip_while(|(_, _, step)| !matches!(step, Step::Lay(_)));
+        let Some((shown_at, _, _)) = since.next() else {
+            return false;
+        };
+        since
+            .filter(|(_, _, step)| matches!(step, Step::Down | Step::Up | Step::UpOnStop))
+            .last()
+            .is_some_and(|(at, _, step)| matches!(step, Step::Down) && at - shown_at >= 500)
+    }
+
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(4000))]
         #[test]
-        fn a_press_counts_exactly_when_it_began_at_rest_on_a_review_shown_to_its_end(
+        fn run_needs_a_rested_press_on_a_review_shown_to_its_end_and_stop_only_a_panel_open_long_enough(
             steps in prop::collection::vec(step(), 0..24)
         ) {
             let start = Instant::now();
@@ -159,6 +197,10 @@ mod tests {
                     Step::Up => {
                         let expected = shown_whole_and_rested(&past, &current);
                         prop_assert_eq!(gate.release(&current) == Reading::Whole, expected);
+                    }
+                    Step::UpOnStop => {
+                        let expected = began_half_a_second_after_opening(&past);
+                        prop_assert_eq!(gate.release_stop(&current.panel), expected);
                     }
                     Step::Wait(more) => at += more,
                 }

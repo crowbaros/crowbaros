@@ -1977,7 +1977,8 @@ exercise the choices and verify which prompts reach the harness.
   If the action or its project changes, review it again. A run refused
   for that reason checks the actions again by itself.
   While it runs, the drawer shows the elapsed time, the output so far
-  and **Stop action**. Afterwards it shows the exit code or signal, what
+  and **Stop action**, which takes a press once this view has been open
+  for half a second. Afterwards it shows the exit code or signal, what
   went wrong and **Run again**, which opens the review. Nothing starts
   again on its own or moves to another folder. The first 32 KB of each
   stream is kept in memory. It isn't saved as a log.

@@ -134,7 +134,7 @@ impl ProjectItem {
     ) {
         let agent = &surface.model.read(cx).agent;
         if let Pick::Stop(key) = self.pick {
-            actions::stop(surface, key, w, cx);
+            actions::stop(surface, key, cx);
             return;
         }
         if agent.project().saving

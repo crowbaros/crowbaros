@@ -724,6 +724,39 @@ fn a_second_press_of_run_never_stops_what_the_first_one_started(cx: &mut TestApp
 }
 
 #[gpui::test]
+fn pressing_stop_again_and_again_stops_the_run_half_a_second_after_it_opens(cx: &mut TestAppContext) {
+    for pointer in [false, true] {
+        for gap in [50, 150, 300, 450] {
+            let (mut d, service) = drawer(cx, saved(), vec![Reply::ProjectScript(Box::new(failed()))]);
+            d.keys("ctrl-l shift-f10 down enter enter");
+            d.enter(false);
+            service.join().unwrap();
+            d.report_now(run(Status::Running));
+            for press in 0_usize.. {
+                if pointer {
+                    d.click("stop-action:1", press + 1);
+                } else {
+                    d.enter(false);
+                }
+                d.frame();
+                let since = press as u64 * gap;
+                let stopping = has(d.win, Role::Status, "Stopping · 1m 05s");
+                assert_eq!(
+                    stopping,
+                    since >= 500,
+                    "pointer {pointer}, every {gap} ms, after {since} ms"
+                );
+                if stopping {
+                    break;
+                }
+                d.wait(gap);
+            }
+            d.win.update(|w, _| w.remove_window());
+        }
+    }
+}
+
+#[gpui::test]
 fn a_run_refused_for_an_old_view_reads_the_actions_again_before_another_review(cx: &mut TestAppContext) {
     let refusal =
         "The project changed after this action was reviewed. Review its command and folder, then run it again.";
