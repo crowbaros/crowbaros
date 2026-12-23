@@ -391,10 +391,11 @@ reads them too.
   in all.
 - An absolute path below `/etc`, of at most 256 bytes, with no `.`, `..` or
   empty part.
-- None on the list of files for accounts, sign-in, SSH or startup, those root
-  runs or loads, and CrowbarOS's own. Those are `permission-denied`. Every other
-  refusal here is `invalid-input`. The list holds those known in what Base ships
-  and in some common software, and cannot be complete. For the settings of any
+- None on the list of files for accounts, sign-in, SSH or startup, those that
+  root, Fulcrum or the shell runs or loads, and CrowbarOS's own. Those are
+  `permission-denied`. Every other refusal here is `invalid-input`. The list
+  holds those known in what Base ships and in some common software, and cannot be
+  complete. For the settings of any
   other program, which may name something it runs, the ask shows every line and is
   what the person has to go by.
 - Permissions that let everyone read and root alone write, with no set-user-ID,

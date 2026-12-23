@@ -199,18 +199,22 @@ impl Files {
             }
         }
         if back.is_empty() {
-            let left = match left.as_slice() {
-                [] if !again.is_empty() => format!(
-                    "What it changed was taken back, and these have it again: {}. If a newer record applied it, undo that one. List them with: crowbar system-copy applied",
-                    listed(again.iter().map(String::as_str))
-                ),
-                [] => "What it changed was already taken back, or never took effect.".to_owned(),
-                left => format!(
-                    "Something else changed these since: {}.",
-                    listed(left.iter().map(String::as_str))
-                ),
-            };
-            return Err((RootErrorCode::Conflict, format!("Nothing to undo in {record}. {left}")));
+            let named = |paths: &[String]| listed(paths.iter().map(String::as_str));
+            let mut why = Vec::new();
+            if !left.is_empty() {
+                why.push(format!("Something else changed these since: {}.", named(&left)));
+            }
+            if !again.is_empty() {
+                why.push(format!(
+                    "These were taken back and have the change again: {}. If a newer record applied it, undo that one. List them with: crowbar system-copy applied",
+                    named(&again)
+                ));
+            }
+            if why.is_empty() {
+                why.push("What it changed was already taken back, or never took effect.".to_owned());
+            }
+            let why = why.join(" ");
+            return Err((RootErrorCode::Conflict, format!("Nothing to undo in {record}. {why}")));
         }
         left.append(&mut again);
         left.sort();
@@ -311,7 +315,7 @@ impl Files {
     /// `kept`, with what each file is now if its act, or the one that has
     /// `undone` it, ended and could not say so.
     fn as_it_stands(&self, mut kept: Kept, undone: bool) -> Kept {
-        if undone || (kept.state() == AppliedState::Applying && !self.running.load(Ordering::SeqCst)) {
+        if (undone || kept.state() == AppliedState::Applying) && !self.running.load(Ordering::SeqCst) {
             let _ = kept.compare(&self.tree);
         }
         kept

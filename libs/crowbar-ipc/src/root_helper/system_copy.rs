@@ -67,7 +67,7 @@ impl AppliedFileRule {
                 "Only files under /etc can be applied. Use the software actions to install or remove software."
             }
             Self::Protected => {
-                "Files for accounts, sign-in, SSH and startup, files root runs or loads, and CrowbarOS's own files cannot be changed from a copy."
+                "Files for accounts, sign-in, SSH and startup, files root or the desktop runs or loads, and CrowbarOS's own files cannot be changed from a copy."
             }
             Self::Name => {
                 "Its path is longer than 256 bytes, has a . or .. in it, or has characters that cannot be shown."
@@ -85,11 +85,12 @@ impl AppliedFileRule {
     }
 }
 
-/// What stands first below `/etc` in a file that must not be changed, whole or
+/// What stands first below `/etc` or `/etc/xdg` in a file that must not be changed, whole or
 /// up to its first dot. These are the ones known in what Base ships and in some
 /// common software. Such a list cannot be complete.
 const PROTECTED: &[&str] = &[
     "NetworkManager",
+    "OpenCL",
     "acpi",
     "anacrontab",
     "bash",
@@ -108,6 +109,7 @@ const PROTECTED: &[&str] = &[
     "doas",
     "dracut",
     "e2scrub",
+    "egl",
     "elogind",
     "environment",
     "fish",
@@ -115,6 +117,7 @@ const PROTECTED: &[&str] = &[
     "fuse",
     "gdb",
     "gitconfig",
+    "glvnd",
     "gnupg",
     "group",
     "grub",
@@ -128,6 +131,7 @@ const PROTECTED: &[&str] = &[
     "krb5",
     "ld",
     "ldap",
+    "libva",
     "locale",
     "login",
     "logrotate",
@@ -185,9 +189,12 @@ const PROTECTED: &[&str] = &[
     "ufw",
     "vconsole",
     "vi",
+    "vulkan",
+    "vulkansc",
     "wgetrc",
     "wireguard",
     "xbps",
+    "xkb",
     "zfs",
     "zprofile",
     "zsh",
@@ -197,7 +204,8 @@ const PROTECTED: &[&str] = &[
 ];
 
 fn is_protected(below_etc: &str) -> bool {
-    let first = below_etc.split('/').next().unwrap_or_default();
+    let settings = below_etc.strip_prefix("xdg/").unwrap_or(below_etc);
+    let first = settings.split('/').next().unwrap_or_default();
     let name = first.split_once('.').map_or(first, |(name, _)| name);
     PROTECTED.contains(&name.trim_end_matches('-'))
         || PROTECTED.contains(&first)
@@ -527,6 +535,11 @@ mod tests {
             "sysconfig/dkms",
             "vconsole.conf",
             "hosts.equiv",
+            "egl/egl_external_platform.d/mine.json",
+            "glvnd/egl_vendor.d/mine.json",
+            "vulkan/icd.d/mine.json",
+            "xdg/vulkan/implicit_layer.d/mine.json",
+            "xkb/symbols/us",
             "skel/.bashrc",
             "slsh.rc",
             "wgetrc",

@@ -617,8 +617,8 @@ be applied has its whole text and permissions in `before` and `after`. Either
 is absent when there was no file. Everything else has a `reason`:
 
 - it is outside `/etc`, or is a folder, a link or a special file;
-- it is a file for accounts, sign-in, SSH or startup, one root runs or loads,
-  or CrowbarOS's own;
+- it is a file for accounts, sign-in, SSH or startup, one root or the desktop runs
+  or loads, or CrowbarOS's own;
 - it is larger than 32 KiB, or is not plain text;
 - its name or text has invisible characters or unusual spaces, so it would not
   look like what it is;

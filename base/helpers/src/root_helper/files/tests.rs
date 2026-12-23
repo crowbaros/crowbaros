@@ -646,7 +646,7 @@ fn an_undo_takes_back_only_what_is_still_as_it_was_applied_and_can_itself_be_und
     machine.put("/etc/two", "2\n", 0o644);
     let (code, message) = machine.undo(&changed.record).unwrap_err();
     assert_eq!(code, RootErrorCode::Conflict);
-    assert!(message.contains("these have it again: /etc/one."), "{message}");
+    assert!(message.contains("have the change again: /etc/one."), "{message}");
     for record in ["", "a-0000000", "a-00000000", "../../etc/shadow"] {
         let (code, message) = machine.undo(record).unwrap_err();
         assert_eq!(code, RootErrorCode::InvalidInput, "{record}");
@@ -1012,8 +1012,11 @@ fn an_undo_names_a_file_that_has_the_change_again() {
     let first = machine.change(&both).record;
     machine.put("/etc/two", "edited since\n", 0o644);
     machine.files.run(&machine.undo(&first).unwrap()).unwrap();
-    machine.put("/etc/two", "two\n", 0o644);
     machine.change(&both[..1]);
+    let (_, message) = machine.undo(&first).unwrap_err();
+    assert!(message.contains("changed these since: /etc/two."), "{message}");
+    assert!(message.contains("have the change again: /etc/one."), "{message}");
+    machine.put("/etc/two", "two\n", 0o644);
     let undone = machine.files.run(&machine.undo(&first).unwrap()).unwrap();
     assert_eq!(
         (undone.changed, undone.left),
