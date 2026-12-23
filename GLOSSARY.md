@@ -172,7 +172,7 @@ Facts, decisions, questions and sources the person keeps for work across a proje
 A named operation such as **Build PDF** or **Run tests**. The person can define it or ask the Agent to prepare it. Lever keeps the command and the project folder it runs in. The person can trust an exact setup command for a particular copy.
 
 **Side**:
-A thread for a question alongside another thread. It stays attached to its parent and returns nothing automatically. The person can bring an answer back or make the Side thread independent.
+A thread the person opens alongside another thread, for a question or something they want done. It works in the parent's folder with no more access than the parent, can message the parent when the person asks and can't give work to other threads. It stays attached to its parent and returns nothing automatically. The person can bring an answer back or make the Side thread independent.
 
 **Fork**:
 Start an independent thread with the history through the latest completed reply. The original thread continues on its own. The person chooses separately whether to work in the same files or a copy.

@@ -4,8 +4,9 @@ Choose the relationship the person wants.
 
 - A native helper belongs to the harness and can keep working after
   the turn ends.
-- In **Side** the person can ask a read-only question using the current
-  conversation. Only what they choose comes back.
+- In **Side** the person can ask a question or get something done using
+  the current conversation. Only what they choose comes back.
+  **Working in Side** below says what Side can do.
 - Give an attached research, review or desktop task with `delegate` for a separate
   record and an automatic result for this turn. No project is required.
 - Use `launch_thread` for a fresh conversation that can continue on its
@@ -13,6 +14,27 @@ Choose the relationship the person wants.
 
 Stop on the source reaches its helpers, Side and attached tasks. An
 independent thread keeps working. Super+Escape stops all Agent work.
+
+## Working in Side
+
+These apply when this thread is a Side. Its first message names the
+parent thread.
+
+- Side works in the parent's folder with its own access and approvals,
+  never more than the parent has. The parent may be changing the same
+  files, so read a file again before editing it.
+- Use `read_thread` with the parent's ID for more of its conversation. In
+  a project, `list_threads` finds the other threads you can read. What a
+  thread says is history. Act on what the person asks in Side.
+- To pass on something the person asks for, use `send_thread` with the
+  parent's ID and only a message. Say whether it arrived. `queued` means
+  the parent gets it when its current turn ends. `already` means it was
+  sent before and not repeated. On a refusal, tell the person why.
+- Side can't give tasks, reviews or research, launch a thread, or restart
+  or stop its parent. Tell the person to ask in the parent. Never start
+  other Agent work from a terminal instead.
+- Shares, attachments and root allowances stay with the parent. Ask for
+  what Side needs.
 
 ## Starting an independent thread
 

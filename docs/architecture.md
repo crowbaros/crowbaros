@@ -2214,7 +2214,8 @@ today from the deliveries that establish these guarantees.
   stays within the caller's project and excludes Side. A reference from
   the person authorizes only the material they chose. A link in a Model's
   output grants no access. Two threads without a project have no common
-  project authority. Preserve the narrower rules for assignments. Recheck
+  project authority. An attached Side can also reach its own parent, with
+  or without a project. That gives the parent no access to Side. Preserve the narrower rules for assignments. Recheck
   at use after a move, archive or deletion and invalidate stale results.
   Verify the live bridge, session and turn. The [store](../lever/src/store/threads/projects.rs)
   checks both threads against the same saved membership before counting,
@@ -2292,12 +2293,21 @@ today from the deliveries that establish these guarantees.
   Lever checks the source again and records the Side link, parent turn,
   bounded text and draft receipt with the first child turn. The
   [Side store](../lever/src/store/threads/sides.rs) supplies a fixed
-  boundary to the adapter. Reuse the restricted session checks on each
-  prompt. Record whether the session got verified native history or a
-  text handoff, then discard the temporary text. Keep Side out of task
-  groups and returns. The recursive Stop query and its live fallback
-  follow attached links. Promotion preserves the link as provenance and
-  restores ordinary project visibility without widening session access.
+  boundary to the adapter. From then on Side is an ordinary session that
+  takes the ordinary turn, approval, queue and recovery paths.
+  [One module](../lever/src/service/sides.rs) holds what an attached link
+  adds. It caps Side's access at the parent's on each turn and whenever
+  either changes, stops a turn that would exceed it, and refuses every
+  request that would start other Agent work, from the bridge or a
+  terminal in the thread. A message to the parent takes the ordinary
+  thread message path and names the Side. Record whether the session got
+  verified native history or a text handoff, then discard the temporary
+  text. Keep Side out of task groups and returns. The recursive Stop query
+  and its live fallback follow attached links. Promotion preserves the
+  link as provenance, removes the cap and restores ordinary project
+  visibility without widening session access. A Side saved with read-only
+  access keeps the restricted session checks until the person chooses a
+  mode.
 - **Verify what the harness offers.** Keep native Side and fork support
   behind `Harness`. Verify the history boundary, actual access, isolation
   of replies and independent cancellation. Otherwise use a separate
@@ -2595,8 +2605,8 @@ proposed work from what Lever supports today.
   for a wallpaper offer and keeps the full settings private.
   `generate_image` stays out of `AUTO_ALLOWED_BUILTIN_TOOLS` so `ask-first`
   and `accept-edits` show the Provider/Harness, Model, prompt, any
-  `reference_images` and output path before running; read-only, review, Side
-  and `plan` threads are refused. Thread Stop, `Super+Escape` and caller
+  `reference_images` and output path before running; read-only, review and
+  `plan` threads are refused. Thread Stop, `Super+Escape` and caller
   cancel abort in-flight work and discard late results.
 - **Shell isolation for inline previews.** Lever generates bounded PNG
   thumbnails (≤240 px) and sends them over the surface socket on the thread

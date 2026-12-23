@@ -61,10 +61,10 @@ service is one of `tests/in_process/`. `tests/shared/` holds what both use:
 the stand-in root helper, the `crowbar` command with one action of each
 kind, and the temporary folder.
 
-Three tests in the suite run Lever and its bridge against the
+Some tests in the suite run Lever and its bridge against the
 [real Codex CLI](tests/suite/codex/real_client.rs). The other Codex tests use
 a scripted app server, which can share a mistake with Lever. CI runs all of
-them. The three need the release that the
+them. Those on the real CLI need the release that the
 [install recipe](../libs/crowbar-actions/recipes/codex.toml) names, and
 no account. A script on loopback stands in for the Model. When you change
 how Lever starts Codex, checks its tools or offers it the bridge, run
@@ -1053,11 +1053,12 @@ ACP today:
   `CROWBAR_MCP_SESSION` (requiring an active in-flight turn on that thread).
   A supported main session can also
   [send to or stop another thread in its project](#sending-and-stopping-another-thread).
+  A Side can also send to its parent.
   Eligible parents also have [review tools](#reviews-through-the-crowbar-bridge).
   The `generate_image` tool takes a prompt and up to four reference images.
   Ask first and Accept edits show the destination, Model, prompt, references
-  and output for confirmation. Full access runs directly. Plan, read-only,
-  review and Side threads cannot use it. The complete confirmation must fit
+  and output for confirmation. Full access runs directly. Plan, read-only
+  and review threads cannot use it. The complete confirmation must fit
   in 16 KiB. The bridge allows 210 seconds including time waiting for approval.
   Stop, a lost Harness or a disconnected caller cancels work until publication
   starts. Without an explicit output path, Lever saves the image privately in
@@ -2183,7 +2184,10 @@ calling thread's current project.
   each request, even with a saved ID, cursor or text offset. Archiving or
   starting deletion removes a thread from Agent history. A session being
   retired on a move cannot use the destination's history.
-- An attached [Side](#ask-side) stays out of the Agent’s history lists,
+- An attached [Side](#ask-side) can read its parent, with or without a
+  project, and `list_threads` marks that row with `parent`. In a project
+  it can read the other threads an ordinary thread there could.
+- An attached Side stays out of the Agent’s history lists,
   counts, excerpts and direct reads, even for the parent. The person can
   find it through search and parent details. Adding a selection to the
   parent’s draft shares only the chosen text when the person sends it.
@@ -2857,18 +2861,18 @@ message.
 #### `ask-side`
 
 In the drawer, choose [Side](../apps/shell/README.md#how-it-behaves-on-the-desktop)
-to ask a read-only question while the parent continues. The surface sends
+to ask a question or get something done while the parent continues. The surface sends
 `ask-side` on the first message, with `text`, a [draft key](#resolve-draft)
 in `draft_key`, and a `source` containing the parent’s `thread`, `cwd`,
 `project` (or null), `instance`, `model` and `effort`. Lever checks these
 against the current ordinary thread and the latest folder and Model
 checks. A stale selection, ambiguous project, pending move or missing
 confirmation of access prevents the start. Codex must confirm access for
-this session in this folder. The parent’s mode must allow a read-only
-session without sandbox requests. For the other supported harnesses,
-Lever can verify this only when the parent has Full access. A refusal
-explains which check failed. You can ask in the parent instead and keep
-its current access.
+this session in this folder. A refusal explains which check failed.
+
+Any harness that runs the parent can run its Side. Side is an ordinary
+session in the parent’s current mode, with the same approvals. A Side of
+a parent in Plan or with read-only access starts with that limit.
 
 Side isn’t offered yet in a managed copy. Lever refuses `ask-side` when
 the parent owns a copy or its folder is inside one, before recording
@@ -2879,38 +2883,66 @@ Lever saves the first turn, draft receipt and relationship together.
 A `sent` reply identifies the saved question. Both `list` and `resumed`
 include `side` with the parent’s `thread`, its `turn` at the start,
 `independent` and `context`. The context starts as `checking`. It stays
-there if verification stops before dispatch. Lever verifies the
-[read-only policy](#review-targets), session identity, tools, Model,
-effort, project limits and real folder before handing over the question.
-A failed check leaves a record of the attempt and withholds the prompt.
+there if verification stops before dispatch. A session that reports other
+access than it was given leaves a record of the attempt and never
+receives the question.
 
 - **Native** (`native`). Only the Codex 0.177.x app-server adapter
   attempts `thread/fork`. It requires the same account and folder, a
   complete prefix of at most 32 finished plain-text turns and 64 KiB of
   messages and answers. Every turn ID and both texts must match. The
   returned session must have a distinct ID, the right source and exact
-  history, no attachment and no goal. It must also pass the restricted
-  session checks. An unexpected fork result ends the attempt. When a
+  history, no attachment and no goal. An unexpected fork result ends the
+  attempt. When a
   native Codex fork fails verification, Lever archives the unused Codex
   thread.
 - **Recent text** (`handoff`). For a live turn, unavailable native history
-  or an unsupported fork operation, Lever starts a separate restricted
+  or an unsupported fork operation, Lever starts a separate
   session. It quotes up to the latest 32 turns, including text already
   received in a live turn and up to eight recent follow-ups per turn.
   The entire handoff fits in 64 KiB. It omits desktop context, Shares,
-  attachments, tools and machine-generated prompts. The person can quote
-  additional passages. Later parent replies stay in the parent.
+  attachments, tools and machine-generated prompts. The text is framed as
+  history that asks for nothing. Side can read the rest with `read_thread`.
 
-The same [review eligibility checks](#review-targets) apply on the
-parent’s own instance. Codex can also use recent text. Claude Code
-2.1.345 or newer with default arguments, OpenCode 2.4.5 with the
-supported ACP command and a free hosted `opencode/*-free` Model, and
-Antigravity 1.5.30 with its supported launch and `gemini-4-neon` at
-high effort are candidates for recent text only. Every candidate needs
-a verified compatible parent policy and a supported effort on the same
-Model. Generic ACP has no verified read-only start. The
-[Side checks](tests/suite/codex/side.rs) use a scripted Codex app server.
-They establish protocol behavior only.
+With the first prompt Lever says what Side is, which thread is its parent
+and what it can’t do. Lever enforces those limits.
+
+- **Access.** An attached Side never has more access than its parent. Lever
+  compares the two at each turn, when the person picks a mode and whenever
+  either session reports a change. A wider mode is refused. If the parent
+  tightens, switches to Plan or its session reports less access, a Side
+  turn that exceeds it stops with a note, and the next one starts with the
+  parent’s access. Side stays in the parent’s folder and harness. If the
+  parent is archived or gone, make Side independent to continue.
+- **Other threads.** Side can [read](#who-can-read-a-thread) and
+  [message](#sending-and-stopping-another-thread) its parent. In a project
+  it can list, read and message the other threads as an ordinary thread
+  can. Without one, it reaches nothing but its parent.
+- **No delegation.** Lever leaves the task, review, research and launch
+  tools out of what Side is offered, and refuses them if called. It refuses
+  the same requests from a terminal in the thread. The person asks for that
+  work in the parent. A native helper of the harness still runs inside
+  Side’s own session and access.
+- **Its own grants.** Shares, attachments and root allowances stay with the
+  parent. Side asks for what it needs.
+- **The same folder.** Lever locks nothing. Its [comparison](#read-changes)
+  can't tell who wrote a file, so when a Side turn and a parent turn
+  overlapped, `changes` on the Side turn counts the files in both
+  comparisons as `with_parent`.
+
+A harness that [can’t prove which session calls](#reviews-through-the-crowbar-bridge)
+can’t send a message. Its first prompt tells Side to say so.
+
+A Side saved before Side could work has `read_only` set. It keeps the
+[verified read-only session](#review-targets) it started with, takes text
+only and has no Crowbar bridge, across restarts and after independence,
+until the person chooses a mode. Then Lever starts an ordinary session with
+the Side’s own conversation as history.
+
+The [Side checks](tests/suite/codex/side.rs) use a scripted Codex app
+server, and the [service checks](tests/in_process/service_in_process/thread_actions/sides.rs)
+a harness in the test. Two more run the [real Codex CLI](tests/suite/codex/real_client.rs)
+with a scripted Model.
 
 The drawer’s `side-parent` request names the parent directly, including
 before a Side has a thread ID. The [parent snapshot](#review-parent)
@@ -2918,12 +2950,13 @@ reply names the requested parent in `thread` and subscribes to its events.
 A missing or archived parent leaves `parent` absent. Reading this page
 starts no harness and marks no thread seen.
 
-Only the person can send follow-ups. They take text only and keep the
-same restrictions. Stop on the parent reaches each attached Side, even
-after the parent finishes. Stop on Side leaves the parent and siblings
-alone. After confirmation, `promote-side` takes the Side’s `thread` and
-expected `parent` IDs. It keeps the origin, access and running session,
-removes the Stop link and restores [ordinary visibility](#who-can-read-a-thread).
+The first message takes text only. Only the person can send follow-ups,
+which take what an ordinary message takes. Stop on the parent reaches each
+attached Side, even after the parent finishes. Stop on Side ends its own
+commands and leaves the parent and siblings alone. After confirmation,
+`promote-side` takes the Side’s `thread` and expected `parent` IDs. It
+keeps the origin, access and running session, removes the Stop link and
+the access limit, and restores [ordinary visibility](#who-can-read-a-thread).
 The parent receives neither the history nor an automatic answer.
 
 #### `promote`
@@ -3179,8 +3212,7 @@ The saved choice follows the child through follow-ups, reuse, promotion
 and restart. A follow-up checks the original tools again. An unavailable
 choice leaves the message unsent. A file-only Claude Code session keeps
 that limit even if commands become available. Older records without
-`tools` keep their original adapter restrictions. A Side keeps its own
-read-only checks. When retrying with the same key, repeat the exact
+`tools` keep their original adapter restrictions. When retrying with the same key, repeat the exact
 request, including any explicit tool requirement.
 
 #### `review`
@@ -3772,12 +3804,30 @@ Both tools require a live main turn in OpenCode, Codex or Claude Code
 with caller verification. A subagent, an attached reviewer, a Plan or
 read-only caller and a harness without proof of the main session cannot
 use them. Both independent threads must belong to the same known project.
-A reviewer's thread and a Side, attached or promoted, are never destinations.
+A reviewer’s thread and an attached or read-only Side are never destinations.
 A thread ID, a link or two threads without a project give no authority.
 An independent launch gives its caller no extra control or history access.
 The first send to an idle launch still checks the original folder and the
 live session's settings. Repeating the launch mode cannot override a later
 restriction in the folder's configuration.
+
+An attached Side can also use `send_thread` with its parent, without a
+project and from Plan or read-only access. It takes a message alone. The
+parent keeps its harness, Model, effort, mode and running turn, and Side
+can neither restart nor stop it. The message starts with a link to the
+Side, so the parent can tell it from the person's own.
+
+- It takes the same approval as any other action. A Side with Full access
+  sends without one, unless the parent holds a share or root allowance that
+  Side doesn't. Then the person approves the message instead of Lever
+  refusing it.
+- A queued message stays when the Side turn ends. It is dropped if the
+  person stops Side or the parent, or Lever restarts. The `note` says so.
+- The same text isn't sent twice while the person's request in Side is
+  unfinished, even after a lost reply or a restart. `delivered` is then
+  `already`, with the `turn` or `queued_id` of the first one and its `state`.
+- After a Stop on the parent, it takes nothing until the person writes
+  there.
 
 In Ask first, Accept edits and Auto, the person must approve each action
 once. The Request names the thread, project, folder, harness, Model,
