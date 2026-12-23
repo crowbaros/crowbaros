@@ -4,8 +4,9 @@
 Usage: responses_stub.py plain|code-mode CALLS
 
 Prints its loopback port, then answers each request with the next tool call in
-CALLS, a JSON list of `{"name", "arguments"}` for the Crowbar bridge. After the
-last one, its answer is a JSON list of what each tool said. Codex lists no
+CALLS, a JSON list of `{"name", "arguments"}` for the Crowbar bridge, or for
+Codex itself with `"native": true`. After the last one, its answer is a JSON
+list of what each tool said. Codex lists no
 tools in the request of a Model that calls them through code mode. The answer
 says so when Codex and the wanted style differ.
 """
@@ -20,7 +21,7 @@ OUTPUTS = ("function_call_output", "custom_tool_call_output")
 
 def said(item):
     output = item["output"]
-    text = output if isinstance(output, str) else output[-1]["text"]
+    text = output if isinstance(output, str) else output[-1].get("text", output[-1]["type"])
     if item["type"] == "custom_tool_call_output":
         try:
             return json.loads(text)["content"][0]["text"]
@@ -43,10 +44,12 @@ def reply(request):
         return message(json.dumps([said(item) for item in outputs]))
     call = CALLS[turn]
     arguments = json.dumps(call["arguments"])
+    native = call.get("native", False)
     if not CODE_MODE:
         return {"type": "function_call", "id": f"item-{turn}", "call_id": f"call-{turn}",
-                "namespace": "mcp__crowbar", "name": call["name"], "arguments": arguments}
-    script = f"text(JSON.stringify(await tools.mcp__crowbar__{call['name']}({arguments})));"
+                **({} if native else {"namespace": "mcp__crowbar"}), "name": call["name"], "arguments": arguments}
+    tool = call["name"] if native else f"mcp__crowbar__{call['name']}"
+    script = f"text(JSON.stringify(await tools.{tool}({arguments})));"
     return {"type": "custom_tool_call", "id": f"item-{turn}", "call_id": f"call-{turn}",
             "name": "exec", "input": script}
 

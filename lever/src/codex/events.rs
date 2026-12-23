@@ -803,6 +803,11 @@ impl Protocol {
         } else {
             "done"
         };
+        let images = if state == "done" {
+            viewed_images(item, &self.cwd)
+        } else {
+            Vec::new()
+        };
         let thread_id = self.thread.clone();
         self.events.push(if child {
             Event::SubagentAct {
@@ -826,7 +831,52 @@ impl Protocol {
                 detail,
             }
         });
+        if !images.is_empty() {
+            self.events.push(Event::ActImages {
+                thread_id: self.thread.clone(),
+                harness_subagent_id: child.then(|| sid.into()),
+                harness_call_id: id.into(),
+                images,
+            });
+        }
     }
+}
+
+fn viewed_images(item: &Value, cwd: &str) -> Vec<ViewedImage> {
+    if item["type"] == "imageView" {
+        return item["path"]
+            .as_str()
+            .map(|path| Path::new(cwd).join(path))
+            .filter(|path| path.is_absolute())
+            .map(|path| ViewedImage {
+                path: Some(path),
+                data_base64: None,
+            })
+            .into_iter()
+            .collect();
+    }
+    let returned: fn(&Value) -> Option<&str> = match item["type"].as_str() {
+        Some("mcpToolCall") if item["server"].as_str().is_some_and(|name| name != mcp::MCP_SERVER_NAME) => {
+            |block| block["data"].as_str().filter(|_| block["type"] == "image")
+        }
+        Some("dynamicToolCall") => |block| {
+            let url = block["imageUrl"].as_str().filter(|_| block["type"] == "inputImage")?;
+            Some(url.strip_prefix("data:")?.split_once(";base64,")?.1)
+        },
+        _ => return Vec::new(),
+    };
+    [&item["result"]["content"], &item["contentItems"]]
+        .into_iter()
+        .filter_map(Value::as_array)
+        .flatten()
+        .filter_map(returned)
+        .filter(|data| !data.is_empty())
+        .take(MAX_IMAGES_IN_ACT)
+        .map(|data| ViewedImage {
+            path: None,
+            data_base64: Some(data.to_owned()),
+        })
+        .collect()
 }
 
 impl Codex {

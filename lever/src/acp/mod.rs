@@ -18,6 +18,7 @@ mod dialect;
 mod discovery;
 mod format;
 mod history;
+mod pictures;
 mod responses;
 mod review;
 mod sessions;
@@ -39,6 +40,14 @@ pub(crate) use review::{AcpReview, ReviewProbe};
 pub(crate) mod testing {
     pub(crate) use super::format::{extract_effort, extract_model_catalog, extract_modes};
     pub(crate) use super::history::HistoryBuilder;
+
+    pub(crate) fn handle_message(
+        harness: &mut super::AcpHarness,
+        value: serde_json::Value,
+        events: &mut Vec<crate::harness::HarnessEvent>,
+    ) {
+        harness.handle_message(value, events);
+    }
 }
 
 use crate::discovery::{SessionDiscoverer, watch_specs_from_paths};
@@ -336,11 +345,11 @@ pub(crate) struct AcpHarness {
     dialect: Box<dyn AcpDialect>,
     initialized: bool,
     caps: AcpCapabilities,
-    /// Tool call IDs known to be clipboard/selection share pulls whose raw
-    /// output must never be persisted into SQLite `acts.detail`.
-    /// Tool calls classified as Share reads (`(thread_id, session_id, call_id)`),
-    /// kept scoped to their session so root and subagent call IDs cannot collide.
-    share_tool_calls: HashSet<(String, String, String)>,
+    /// What each tool call has said, by `(thread_id, session_id, call_id)`: kept
+    /// scoped to its session so root and subagent call IDs cannot collide. The
+    /// raw output of a Share read must never be persisted into SQLite
+    /// `acts.detail`, and pictures from Lever's own tools are never reported.
+    share_tool_calls: HashMap<(String, String, String), pictures::CallFacts>,
     /// The working directories whose Models a probe session is being read for.
     probing_models: HashSet<String>,
     listing_sessions: bool,
@@ -490,7 +499,7 @@ impl AcpHarness {
             dialect,
             initialized: false,
             caps: AcpCapabilities::default(),
-            share_tool_calls: HashSet::new(),
+            share_tool_calls: HashMap::new(),
             probing_models: HashSet::new(),
             listing_sessions: false,
             live_sessions_acc: Vec::new(),
@@ -998,7 +1007,7 @@ impl Harness for AcpHarness {
         self.retired_root_to_thread.retain(|_, (owner, _)| owner != thread_id);
         self.pending_subagent_calls
             .retain(|_, call| call.thread_id != thread_id);
-        self.share_tool_calls.retain(|(tid, _, _)| tid != thread_id);
+        self.share_tool_calls.retain(|(tid, _, _), _| tid != thread_id);
     }
 
     fn delete_session(&mut self, thread_id: &str, session_id: &str) -> bool {
