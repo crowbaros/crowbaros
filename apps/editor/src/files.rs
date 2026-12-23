@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 use super::{Editor, FileTarget, document};
+use crowbar_ui::spelling::MenuHost;
 use gpui::{Context, Window};
 use std::path::{Path, PathBuf};
 
@@ -11,11 +12,16 @@ pub(super) enum FileWork {
 }
 
 impl Editor {
+    fn start_work(&mut self, work: FileWork) {
+        self.working = Some(work);
+        self.dismiss_edit_menu();
+    }
+
     pub(super) fn choose_open(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.working.is_some() {
             return;
         }
-        self.working = Some(FileWork::Choosing);
+        self.start_work(FileWork::Choosing);
         let request = crowbar_ui::choose_file("Open", cx);
         cx.notify();
         cx.spawn_in(w, async move |this, cx| {
@@ -35,7 +41,7 @@ impl Editor {
     }
 
     pub(super) fn load(&mut self, paths: Vec<PathBuf>, w: &mut Window, cx: &mut Context<Self>) {
-        self.working = Some(FileWork::Loading);
+        self.start_work(FileWork::Loading);
         self.message = "Opening…".into();
         cx.notify();
         cx.spawn_in(w, async move |this, cx| {
@@ -96,7 +102,7 @@ impl Editor {
             .unwrap_or_else(|| PathBuf::from("/"));
         let picker = cx.prompt_for_new_path(&dir, Some(name));
         let owner = self.tab().buffer.entity_id();
-        self.working = Some(FileWork::Choosing);
+        self.start_work(FileWork::Choosing);
         cx.notify();
         cx.spawn_in(w, async move |this, cx| {
             let result = match picker.await {
@@ -146,7 +152,7 @@ impl Editor {
         let tab = self.tab();
         let owner = tab.buffer.entity_id();
         let saved = tab.buffer.read(cx).text().clone();
-        self.working = Some(FileWork::Writing);
+        self.start_work(FileWork::Writing);
         self.message = "Saving…".into();
         self.prompt = None;
         self.focus_buffer(w, cx);

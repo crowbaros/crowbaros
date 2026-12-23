@@ -134,6 +134,16 @@ impl Media {
         self.strip.as_deref().unwrap_or_default()
     }
 
+    pub(crate) fn playback_label(&self) -> &'static str {
+        if self.latest.state.ended {
+            "Replay"
+        } else if self.latest.state.paused {
+            "Play"
+        } else {
+            "Pause"
+        }
+    }
+
     pub(crate) fn ended(&self) -> bool {
         self.latest.state.ended
     }
@@ -970,6 +980,7 @@ pub(crate) fn surface(view: &Viewer, media: &Media, w: &Window, cx: &mut Context
                 }
             }),
         )
+        .on_mouse_down(MouseButton::Right, cx.listener(Viewer::shown_pointer))
         .child(if let Some(image) = &media.latest.image {
             img(image.clone())
                 .size_full()
@@ -1120,20 +1131,8 @@ pub(crate) fn surface(view: &Viewer, media: &Media, w: &Window, cx: &mut Context
                 .aria_keyshortcuts("ArrowLeft"),
         )
         .child(
-            view.button(
-                "play",
-                if state.ended {
-                    "Replay"
-                } else if state.paused {
-                    "Play"
-                } else {
-                    "Pause"
-                },
-                TogglePlayback,
-                true,
-                w,
-            )
-            .aria_keyshortcuts("Space"),
+            view.button("play", media.playback_label(), TogglePlayback, true, w)
+                .aria_keyshortcuts("Space"),
         )
         .child(
             view.button("ahead-five", "Forward 5 s", Next, true, w)
