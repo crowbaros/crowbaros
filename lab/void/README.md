@@ -898,6 +898,7 @@ ends in `frame` comes from the video. The others show the display.
 | The bubble dragged onto the mark, and Stop | `camera-under-the-mark` | The mark is over the bubble, and Stop saves |
 | The display's scale from 100% to 150% while it is recorded | `camera-at-100`, `camera-at-150` | The bubble stays on the display, and each `-frame` has it at the same place |
 | The countdown on a display of 320 by 240 | `camera-narrow-count`, `camera-narrow-waits` | The words fit, and the second says that it waits for the camera |
+| Super+Print with the drawer open, at its usual width and wider, then the drawer away | `camera-beside-drawer-*` | The whole bubble is left of the drawer from the countdown on, and stays there once the drawer goes. Each `-frame` has it at the same place |
 | The drawer over the bubble, and a thread's ask | `camera-drawer`, `camera-ask` | The ask is drawn on the drawer |
 | A thread that captures the display while the camera is on | `camera-share-asked`, `camera-shared` | The second is what the thread was given. It has the dock and no bubble |
 | A lock in the countdown and in a recording, with a camera | `camera-locked-*` | The camera's own log says it was let go of |
