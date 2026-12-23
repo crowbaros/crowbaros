@@ -19,6 +19,7 @@ pub(crate) mod rows;
 mod secret;
 pub(crate) mod selection;
 mod style;
+mod thread_choice;
 mod thread_list;
 mod waits;
 mod web_link;
@@ -791,6 +792,9 @@ impl AgentSurface {
         if let Some(form) = self.decision_focus().and_then(|focus| focus.secret.as_ref()) {
             form.set_palette(ui_p, cx);
         }
+        if let Some(form) = self.decision_focus().and_then(|focus| focus.threads.as_ref()) {
+            form.search.clone().update(cx, |input, _| input.set_palette(ui_p));
+        }
         for field in [
             &self.project_name_input,
             &self.filter_input,
@@ -958,6 +962,14 @@ impl AgentSurface {
         self.scroll.decision.as_mut()?.secret.as_mut()
     }
 
+    fn thread_form_mut(&mut self) -> Option<&mut thread_choice::ThreadForm> {
+        self.scroll.decision.as_mut()?.threads.as_mut()
+    }
+
+    fn thread_offers(&self, cx: &App) -> thread_choice::Offers {
+        thread_choice::Offers::of(&self.model.read(cx).agent)
+    }
+
     fn focus_after_interruption(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
         self.scroll.guard_request_keys = true;
@@ -1040,8 +1052,7 @@ impl AgentSurface {
         let ask = self.model.read(cx).agent.pending_ask();
         if let Some(ask) = ask.filter(|ask| !matches!(ask.kind, agent::PendingAskKind::Question(_))) {
             if let Some(focus) = self.decision_focus()
-                && focus.secret.is_some()
-                && ask.private_request().is_some()
+                && (focus.threads.is_some() || focus.secret.is_some() && ask.private_request().is_some())
                 && focus.shown.same_request(&ask)
             {
                 window.focus(&focus.heading, cx);

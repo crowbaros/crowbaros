@@ -204,11 +204,12 @@ pub(super) struct DecisionFocus {
     pub(super) shown: Arc<PendingAskSnapshot>,
     pub(super) panel: FocusHandle,
     pub(super) secret: Option<super::secret::SecretForm>,
+    pub(super) threads: Option<super::thread_choice::ThreadForm>,
     pub(super) heading: FocusHandle,
     pub(super) review: FocusHandle,
     pub(super) details: FocusHandle,
     buttons: RefCell<HashMap<DecisionButton, FocusHandle>>,
-    displayed: Option<Rc<Cell<bool>>>,
+    displayed: Option<std::rc::Rc<Cell<bool>>>,
 }
 
 impl DecisionFocus {
@@ -217,6 +218,7 @@ impl DecisionFocus {
             shown,
             panel: cx.focus_handle(),
             secret: None,
+            threads: None,
             heading: cx.focus_handle().tab_stop(true),
             review: cx.focus_handle().tab_stop(true),
             details: cx.focus_handle().tab_stop(true),
@@ -335,11 +337,23 @@ pub(super) fn reveal_on_focus(
 }
 
 pub(super) fn reveal_picker_row(scrolls: &[&ScrollHandle]) -> Canvas<()> {
-    reveal_row(scrolls, false)
+    reveal_row(scrolls, false, || true)
+}
+
+pub(super) fn reveal_chosen_row(
+    scroll: &ScrollHandle,
+    place: usize,
+    seen: std::rc::Rc<Cell<Option<(usize, Pixels)>>>,
+) -> Canvas<()> {
+    let list = scroll.clone();
+    reveal_row(&[scroll], false, move || {
+        let now = Some((place, list.bounds().size.height));
+        seen.replace(now) != now
+    })
 }
 
 pub(super) fn reveal_labeled_input(scroll: &ScrollHandle) -> Canvas<()> {
-    reveal_row(&[scroll], true)
+    reveal_row(&[scroll], true, || true)
 }
 
 pub(super) fn reveal_group(
@@ -361,10 +375,13 @@ pub(super) fn reveal_group(
         .when(reveal, |group| group.child(reveal_picker_row(&[scroll])))
 }
 
-fn reveal_row(scrolls: &[&ScrollHandle], prefer_bottom: bool) -> Canvas<()> {
+fn reveal_row(scrolls: &[&ScrollHandle], prefer_bottom: bool, moved: impl FnOnce() -> bool + 'static) -> Canvas<()> {
     let scrolls = scrolls.iter().copied().cloned().collect::<Vec<_>>();
     canvas(
         move |mut target, window, _| {
+            if !moved() {
+                return;
+            }
             for scroll in scrolls {
                 let clip = scroll.bounds();
                 let top = clip.top() + px(2.);

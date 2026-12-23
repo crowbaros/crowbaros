@@ -18,6 +18,7 @@ mod render;
 )]
 mod sys;
 mod talk;
+mod thread_choice;
 
 use cli::{Command, USAGE, command};
 use connection::{Connection, FellBehind, Unconnected};

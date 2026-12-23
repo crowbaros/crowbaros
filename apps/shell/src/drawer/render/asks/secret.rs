@@ -32,7 +32,7 @@ pub(super) fn receipt(req: &agent::Request, view: &agent::RequestView, p: Palett
         .child(div().flex_none().text_color(rgb(p.muted)).child(status))
 }
 
-fn button(id: String, label: &str, primary: bool, enabled: bool, p: Palette) -> Stateful<Div> {
+pub(super) fn button(id: String, label: &str, primary: bool, enabled: bool, p: Palette) -> Stateful<Div> {
     controls::button_frame(
         SharedString::from(id).into(),
         label.to_owned().into(),

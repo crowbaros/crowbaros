@@ -76,7 +76,7 @@ pub(crate) use dock::run_dock;
 use dock::{DOCK_SCENES, dock_apps, dock_options, dock_snapshot};
 pub(crate) use record::run_record;
 
-pub(crate) const SCENES: [&str; 107] = [
+pub(crate) const SCENES: [&str; 110] = [
     "thread",
     "thread-more",
     "generated-image",
@@ -116,6 +116,9 @@ pub(crate) const SCENES: [&str; 107] = [
     "request-question",
     "request-question-multi",
     "request-plan",
+    "request-thread",
+    "request-thread-chosen",
+    "request-thread-read",
     "share",
     "share-menu",
     "share-clipboard-menu",
@@ -219,6 +222,7 @@ pub(super) enum Then {
     /// Open one of the staged quotes, by its place in the tray, to edit it.
     EditQuote(usize),
     CommentQuote(&'static str),
+    ChooseThread(&'static str),
     /// Show every staged quote, not the newest few.
     UnfoldQuotes,
     /// Remove one of the staged quotes, by its place in the tray.
@@ -605,6 +609,13 @@ pub(crate) fn run(args: Vec<String>) -> anyhow::Result<()> {
                         });
                     }
                 }
+                Then::ChooseThread(thread) => {
+                    let _ = window.update(cx, |_, window, cx| {
+                        cx.on_next_frame(window, move |_, window, cx| {
+                            cx.on_next_frame(window, move |view, _, cx| view.choose_thread(thread.into(), cx));
+                        });
+                    });
+                }
                 Then::CommentQuote(words) => {
                     let _ = window.update(cx, |_, window, cx| {
                         cx.on_next_frame(window, move |view, window, cx| {
@@ -800,6 +811,13 @@ mod tests {
                         assert!(
                             controller.render_snapshot().staged_quotes.len() > place,
                             "{name}: quote {place} is staged"
+                        );
+                        continue;
+                    }
+                    Then::ChooseThread(thread) => {
+                        assert!(
+                            controller.state().threads().iter().any(|row| row.thread == thread),
+                            "{name}: {thread} is listed"
                         );
                         continue;
                     }
@@ -1113,6 +1131,11 @@ mod tests {
                 "request-plan" => {
                     let req = &state.turns()[0].requests[0];
                     assert_eq!(req.kind, "plan", "{name}");
+                }
+                "request-thread" | "request-thread-chosen" | "request-thread-read" => {
+                    let ask = controller.render_snapshot().pending_ask;
+                    let waits = ask.is_some_and(|ask| ask.thread_request().is_some());
+                    assert_eq!(waits, name != "request-thread-read", "{name}");
                 }
                 "request-act" => {
                     let req = &state.turns()[0].requests[0];

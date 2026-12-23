@@ -293,6 +293,26 @@ impl AgentSurface {
     }
 }
 
+fn thread_notice(controller: &AgentRenderSnapshot) -> Option<String> {
+    let state = &controller.state;
+    controller
+        .destination_warning()
+        .or_else(|| state.error())
+        .map(str::to_string)
+        .or_else(|| state.draft_problem().filter(|_| !state.no_harness()))
+        .or_else(|| {
+            if state.turns().is_empty() {
+                None
+            } else if !state.configured() || !state.connected() {
+                Some("The Agent is not reachable. Reconnecting automatically.".into())
+            } else if state.no_harness() || state.instance_unusable().is_some() {
+                None
+            } else {
+                state.missing_model().map(str::to_string)
+            }
+        })
+}
+
 impl Render for AgentSurface {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !self.focus.is_focused(window) {
@@ -586,13 +606,26 @@ impl Render for AgentSurface {
                 && controller.fork_folders.is_none()
                 && (!subagent_narrow
                     || open_subagent.is_some_and(|(turn, sub)| subagent_pane::subagent_owns_ask(turn, &sub.id, ask)));
-            let was_visible = focus.secret.is_some() || !previous.decision_choices.is_empty();
+            let was_visible =
+                focus.secret.is_some() || focus.threads.is_some() || !previous.decision_choices.is_empty();
             if let Some(secret) = ask.private_request().filter(|_| visible && self.reachable) {
                 if focus.secret.is_none() {
                     focus.secret = super::secret::SecretForm::new(secret, p.to_ui_palette(), cx);
                 }
             } else if let Some(form) = focus.secret.take() {
                 form.clear(cx);
+            }
+            if focus.threads.is_none()
+                && visible
+                && let Some(request) = ask.thread_request()
+            {
+                let offers = super::thread_choice::Offers::of(&self.model.read(cx).agent);
+                focus.threads = Some(super::thread_choice::ThreadForm::new(
+                    request,
+                    &offers.list,
+                    p.to_ui_palette(),
+                    cx,
+                ));
             }
             focus.show_choices(visible, was_visible, window);
         }
@@ -997,22 +1030,7 @@ impl Render for AgentSurface {
         let error = if showing_project_form {
             None
         } else {
-            controller
-                .destination_warning()
-                .or_else(|| state.error())
-                .map(str::to_string)
-                .or_else(|| state.draft_problem().filter(|_| !state.no_harness()))
-                .or_else(|| {
-                    if state.turns().is_empty() {
-                        None
-                    } else if !state.configured() || !state.connected() {
-                        Some("The Agent is not reachable. Reconnecting automatically.".into())
-                    } else if state.no_harness() || state.instance_unusable().is_some() {
-                        None
-                    } else {
-                        state.missing_model().map(str::to_string)
-                    }
-                })
+            thread_notice(&controller)
         };
         let composer_focused = self.input.focus_handle(cx).is_focused(window);
         if !self.browsing_threads(window, cx) {
@@ -1048,6 +1066,57 @@ impl Render for AgentSurface {
             !tucked || !attachments::has_material(&controller)
         };
         let show_thread = !reviewing && !tucked;
+        let lists_threads = ask.is_some_and(|ask| ask.thread_request().is_some());
+        let notice = error.map(|err| {
+            div().flex_none().w_full().pb(px(4.)).child(
+                div()
+                    .debug_selector(|| "thread-notice".into())
+                    .w(px(column - 2. * style::GUTTER))
+                    .mx_auto()
+                    .px(px(12.))
+                    .py(px(8.))
+                    .rounded(px(style::RADIUS_M))
+                    .bg(rgb(style::block_fill(p)))
+                    .flex()
+                    .items_start()
+                    .gap(px(8.))
+                    .child(div().flex_none().pt(px(1.)).child(icon(
+                        "alert",
+                        if self.reachable { p.muted } else { p.warning() },
+                        16.,
+                    )))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .items_start()
+                            .gap(px(6.))
+                            .child(
+                                div()
+                                    .id("agent-thread-error")
+                                    .role(Role::Alert)
+                                    .aria_label(err.clone())
+                                    .w_full()
+                                    .max_h(p.grow(if controller.pending_question.is_some() || lists_threads {
+                                        36.
+                                    } else {
+                                        90.
+                                    }))
+                                    .overflow_y_scroll()
+                                    .text_size(p.interface.px(style::SMALL))
+                                    .line_height(p.interface.line(18.))
+                                    .text_color(rgb(p.text))
+                                    .child(err),
+                            )
+                            .when_some(controller.draft_recovery.clone(), |body, recovery| {
+                                body.child(self.recovery_button(recovery, p, cx))
+                            }),
+                    ),
+            )
+        });
+        let (notice, lone_notice) = if show_thread { (notice, None) } else { (None, notice) };
         let main_column = div().relative().flex_1().min_w_0().h_full().flex().flex_col();
         let main = main_column.when(show_header, |main| {
             main.child(self.header(
@@ -1085,7 +1154,7 @@ impl Render for AgentSurface {
                     && (!state.in_side() || !in_thread)
                     && !self.picker_open
                     && !self.scroll.composer_tools
-                    && (!reviewing || available >= p.grow(224.))
+                    && (!reviewing || available >= p.grow(if lists_threads { 320. } else { 224. }))
                     && !(tucked && ask.is_some_and(|a| matches!(a.kind, agent::PendingAskKind::QuestionPrompt { .. })))
                     && !(chrome::short_display(window, p) && controller.menu.is_some()),
                 |main| main.child(self.project_bar(&controller, column, p, window, cx)),
@@ -1096,7 +1165,7 @@ impl Render for AgentSurface {
         let shown = waiting.and_then(|row| Some((row.thread.as_str(), row.closing.as_ref()?.revision.as_str())));
         self.follow_closing_notice(shown, window, cx);
         let mut closing_notice = waiting.and_then(|row| self.closing_notice(&controller, row, thread_width, p, cx));
-        let thread_notice = closing_notice.take_if(|_| show_thread);
+        let closing_in_thread = closing_notice.take_if(|_| show_thread);
         let main = main.when_some(
             controller.undo.filter(|_| {
                 !showing_project_form && !reviewing && show_thread && matches!(view, View::List | View::Thread)
@@ -1140,6 +1209,7 @@ impl Render for AgentSurface {
                 )
             },
         );
+        let main = main.children(lone_notice.filter(|_| attachments::notice_beside_threads(&controller, window, p)));
         let main = main.when(show_thread, |main| {
             main.when(in_thread && !self.picker_open, |main| {
                 main.when(!state.turns().is_empty(), |main| {
@@ -1237,58 +1307,8 @@ impl Render for AgentSurface {
                         )
                     })
             })
-            .when_some(error, |d, err| {
-                d.child(
-                    div().flex_none().w_full().pb(px(4.)).child(
-                        div()
-                            .debug_selector(|| "thread-notice".into())
-                            .w(px(column - 2. * style::GUTTER))
-                            .mx_auto()
-                            .px(px(12.))
-                            .py(px(8.))
-                            .rounded(px(style::RADIUS_M))
-                            .bg(rgb(style::block_fill(p)))
-                            .flex()
-                            .items_start()
-                            .gap(px(8.))
-                            .child(div().flex_none().pt(px(1.)).child(icon(
-                                "alert",
-                                if self.reachable { p.muted } else { p.warning() },
-                                16.,
-                            )))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .flex()
-                                    .flex_col()
-                                    .items_start()
-                                    .gap(px(6.))
-                                    .child(
-                                        div()
-                                            .id("agent-thread-error")
-                                            .role(Role::Alert)
-                                            .aria_label(err.clone())
-                                            .w_full()
-                                            .max_h(p.grow(if controller.pending_question.is_some() {
-                                                36.
-                                            } else {
-                                                90.
-                                            }))
-                                            .overflow_y_scroll()
-                                            .text_size(p.interface.px(style::SMALL))
-                                            .line_height(p.interface.line(18.))
-                                            .text_color(rgb(p.text))
-                                            .child(err),
-                                    )
-                                    .when_some(controller.draft_recovery.clone(), |body, recovery| {
-                                        body.child(self.recovery_button(recovery, p, cx))
-                                    }),
-                            ),
-                    ),
-                )
-            })
-            .children(thread_notice)
+            .children(notice)
+            .children(closing_in_thread)
             .when(in_thread, |main| main.children(self.link_notice(column, p, cx)))
             .when(!split && view == View::List, |main| {
                 main.children(below)
@@ -1418,6 +1438,7 @@ impl Render for AgentSurface {
                 if this.request_key(key, w, cx)
                     || (key == "escape" && this.cancel_column_drag(cx))
                     || this.private_key(event, w, cx)
+                    || this.thread_choice_key(event, w, cx)
                 {
                     cx.stop_propagation();
                     return;

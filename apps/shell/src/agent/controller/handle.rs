@@ -1179,6 +1179,7 @@ impl AgentController {
                     | AgentIntent::AnswerWaiting(_)
                     | AgentIntent::AnswerSecret { .. }
                     | AgentIntent::OpenSecretUrl(_)
+                    | AgentIntent::AnswerThread { .. }
                     | AgentIntent::AnswerRequest { .. }
                     | AgentIntent::AnswerShare { .. }
                     | AgentIntent::QuestionAdvance { .. }
@@ -1546,6 +1547,10 @@ impl AgentController {
                     effects.push(AgentEffect::OpenUrl(url.to_owned()));
                 }
             }
+            AgentIntent::AnswerThread { request, chosen } => {
+                self.answer_thread(request, chosen, &mut effects);
+            }
+            AgentIntent::TakeBackThread(request) => self.take_back_thread(request, &mut effects),
             AgentIntent::AnswerRequest { request, answer } => {
                 self.answer_request(request, answer, &mut effects);
                 self.sync_pending_question(&mut effects);

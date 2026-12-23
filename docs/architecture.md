@@ -2247,8 +2247,14 @@ today from the deliveries that establish these guarantees.
   to lists, counts, snippets, direct reads, links, search and handoffs.
   A person's search can find their Side threads. General Agent discovery
   stays within the caller's project and excludes Side. A reference from
-  the person authorizes only the material they chose. A link in a Model's
-  output grants no access. Two threads without a project have no common
+  the person authorizes only the material they chose. For a thread outside
+  the project, the Agent raises a request and the
+  [person chooses the thread](../lever/README.md#a-thread-the-person-chooses).
+  The request carries no title, project or count. Clients list the threads
+  the person already sees. Keep that access with the working turn, in
+  memory, for reading alone, and recheck both threads on every page. A
+  refusal is the same for a thread that is missing and one that is
+  withheld. A link in a Model's output grants no access. Two threads without a project have no common
   project authority. Preserve the narrower rules for assignments. Recheck
   at use after a move, archive or deletion and invalidate stale results.
   Verify the live bridge, session and turn. The [store](../lever/src/store/threads/projects.rs)

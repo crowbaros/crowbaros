@@ -2547,6 +2547,66 @@ fn claude_private_requests_distinguish_the_native_helper_and_parent_with_the_sam
 }
 
 #[test]
+fn claude_lets_only_the_parent_ask_for_a_thread_and_reads_the_one_the_person_chose() {
+    let dir = TempDir::new();
+    let step = |id: &str, tool: &str, arguments: Value| json!({"step":"call_mcp","id":id,"server":"crowbar","tool":tool,"arguments":arguments});
+    let ask = |id: &str| {
+        step(
+            id,
+            "request_thread",
+            json!({"reason":"Review the draft","search":"draft"}),
+        )
+    };
+    let (lever, mut peer, other) = scripted_parent(&dir.0, json!([]));
+    let mut person = handshake(&lever.person);
+    let read = |id: &str| step(id, "read_thread", json!({"thread_id":other}));
+    common::write_script(
+        &dir.0,
+        &json!({"version":"2.1.345","rules":[{"contains":"Review the other thread","steps":[
+            {"step":"subagent","task_id":"worker","tool_use_id":"worker-step","description":"Check","prompt":"Help","steps":[
+                ask("worker-call"),{"step":"text","text":"Native reply"}
+            ]},
+            read("before"),ask("main-call"),read("after"),{"step":"text","text":"Parent reply"}
+        ]}]}),
+    );
+    let elsewhere = dir.0.join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    let (parent, turn) = send_to(
+        &mut peer,
+        None,
+        Some("claude-code"),
+        "Review the other thread",
+        &elsewhere,
+    );
+    let event = read_until(&mut peer, |v| {
+        (v["event"] == "request" && v["state"] == "waiting") || matches!(v["event"].as_str(), Some("failed" | "done"))
+    });
+    assert_eq!(event["kind"], "request_thread", "{event}");
+    assert!(event["subagent"].is_null(), "{event}");
+    assert!(!event.to_string().contains("Parent only"), "{event}");
+    let allowed = call(
+        &mut person,
+        json!({"op":"answer","thread":parent,"request":event["request"],"answer":"once","responses":{"thread":other}}),
+    );
+    assert_eq!(allowed["reply"], "ok", "{allowed}");
+    assert_eq!(turn_events(&mut peer, &parent, turn).last().unwrap()["event"], "done");
+    let calls: Vec<_> = live_log_entries(&dir.0.join("log"))
+        .into_iter()
+        .filter(|v| v["event"] == "mcp")
+        .map(|v| json!([v["id"], v["ok"]]))
+        .collect();
+    assert_eq!(
+        json!(calls),
+        json!([
+            ["worker-call", false],
+            ["before", false],
+            ["main-call", true],
+            ["after", true]
+        ])
+    );
+}
+
+#[test]
 fn claude_launches_from_an_observed_main_call_and_rejects_the_native_helpers_call() {
     let dir = TempDir::new();
     let launch = |id: &str| {

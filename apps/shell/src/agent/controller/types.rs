@@ -994,6 +994,15 @@ impl PendingAskSnapshot {
         }
     }
 
+    pub(crate) fn thread_request(&self) -> Option<&crowbar_protocol::lever::ThreadRequest> {
+        match &self.kind {
+            PendingAskKind::Request {
+                request, sending: None, ..
+            } if request.chooses_thread() && !self.collapsed => request.choice.as_deref(),
+            _ => None,
+        }
+    }
+
     pub(crate) fn same_request(&self, other: &Self) -> bool {
         self.link == other.link && self.kind == other.kind
     }
@@ -1087,6 +1096,11 @@ pub(crate) enum AgentIntent {
         values: Option<BTreeMap<String, crowbar_protocol::lever::SecretValue>>,
     },
     OpenSecretUrl(String),
+    AnswerThread {
+        request: String,
+        chosen: Option<String>,
+    },
+    TakeBackThread(String),
     AnswerRequest {
         request: String,
         answer: String,

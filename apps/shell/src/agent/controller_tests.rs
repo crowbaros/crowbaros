@@ -13,6 +13,7 @@ mod recovery;
 mod requests;
 mod secrets;
 mod side;
+mod thread_choice;
 mod visibility;
 
 use super::controller::{AgentController, AgentEffect, AgentIntent, CopyWhat, FocusTarget, ThreadAction};
@@ -690,6 +691,7 @@ fn thread_switching_preserves_drafts_and_alt_digit_answers_waiting_request() {
                     },
                 ],
                 secret: None,
+                choice: None,
                 questions: Vec::new(),
                 state: RequestState::Waiting,
                 answer: None,
@@ -1610,6 +1612,7 @@ fn inline_share_card_grants_before_answering_handles_alt_digits_and_surfaces_fai
                 name: "Once".into(),
             }],
             secret: None,
+            choice: None,
             questions: Vec::new(),
             state: RequestState::Waiting,
             answer: None,
@@ -5232,6 +5235,7 @@ fn answering_structured_question_emits_answer_question_command() {
                 name: "Skip".into(),
             }],
             secret: None,
+            choice: None,
             questions: vec![RequestQuestion {
                 id: "q-1".into(),
                 header: Some("Scope".into()),
@@ -5352,6 +5356,7 @@ fn pending_question_docks_over_composer_stashes_draft_steps_and_submits() {
                 name: "Skip".into(),
             }],
             secret: None,
+            choice: None,
             questions: vec![
                 RequestQuestion {
                     id: "q-1".into(),
@@ -5481,6 +5486,7 @@ fn pending_question_docks_over_composer_stashes_draft_steps_and_submits() {
             path: None,
             answers: vec![],
             secret: None,
+            choice: None,
             questions: vec![],
             state: RequestState::Answered,
             answer: Some("PostgreSQL".into()),
@@ -5650,6 +5656,7 @@ fn waiting_permission_and_share_requests_dock_in_pending_ask_queue_without_hijac
                 },
             ],
             secret: None,
+            choice: None,
             questions: Vec::new(),
             state: RequestState::Waiting,
             answer: None,
@@ -5709,6 +5716,7 @@ fn waiting_permission_and_share_requests_dock_in_pending_ask_queue_without_hijac
                 name: "Skip".into(),
             }],
             secret: None,
+            choice: None,
             questions: vec![RequestQuestion {
                 id: "q-1".into(),
                 header: Some("Scope".into()),
@@ -5744,6 +5752,7 @@ fn waiting_permission_and_share_requests_dock_in_pending_ask_queue_without_hijac
             path: None,
             answers: vec![],
             secret: None,
+            choice: None,
             questions: Vec::new(),
             state: RequestState::Answered,
             answer: Some("once".into()),
@@ -5779,6 +5788,7 @@ fn waiting_permission_and_share_requests_dock_in_pending_ask_queue_without_hijac
             path: None,
             answers: vec![],
             secret: None,
+            choice: None,
             questions: Vec::new(),
             state: RequestState::Answered,
             answer: Some("no".into()),
@@ -5810,6 +5820,7 @@ fn custom_question_answer_clears_composer_and_does_not_leak_when_no_prior_draft(
             name: "Skip".into(),
         }],
         secret: None,
+        choice: None,
         questions: vec![RequestQuestion {
             id: "q-1".into(),
             header: Some("Q".into()),
@@ -6000,6 +6011,7 @@ fn multi_question_progress_persists_across_drawer_close_and_thread_list() {
             name: "Skip".into(),
         }],
         secret: None,
+        choice: None,
         questions: vec![
             RequestQuestion {
                 id: "q-1".into(),
