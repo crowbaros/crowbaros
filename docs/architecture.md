@@ -3263,6 +3263,14 @@ cargo test --locked --all-features -p <package>
 Fulcrum is its own Cargo project, so run the same three from inside
 `compositor/`.
 
+Viewer renders one page at a time in each process, so its whole suite finishes
+much sooner under [nextest](https://nexte.st), as CI runs it, which gives each
+test a process of its own:
+
+```sh
+cargo nextest run --locked --all-features -p crowbaros-viewer
+```
+
 The lint above takes the test targets, which turn `test-support` on. To lint
 a crate as it ships, as CI also does ([test hooks](#test-hooks)):
 
@@ -3296,4 +3304,5 @@ the code still gives.
 CI is [`.github/workflows/ci.yml`](../.github/workflows/ci.yml). Its jobs are
 `Lab scripts`, `Guardrails`, `Rust`, `Interface`, `Compositor`, `Verify`, and,
 on `main` alone, `Base boots`. `CI passed` passes when the jobs a change needs
-do.
+do. `Rust` tests Lever on a runner of its own, and `Interface` does the same for
+Viewer. The other leg of each job lints every crate and saves the build cache.
