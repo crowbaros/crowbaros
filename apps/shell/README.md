@@ -337,6 +337,11 @@ exercise the choices and verify which prompts reach the harness.
   skipped (`stset` finds Studio Settings) and words can be in any order.
   Highlighted letters show matches in the name. A keyword such as
   `snip` also finds Screenshot.
+- While the Agent shows **Waiting** or **Working**, type
+  `>agent activity` to see how many requests are waiting and how many
+  other threads are working. Press Escape to leave the drawer as it is,
+  or Enter to review the work. If the activity changes, use an arrow key
+  to select the updated result before pressing Enter.
 - Start with `>` for commands or `@` for Agent threads, projects and
   their named actions. Typing `@` alone keeps the waiting requests
   first, followed by work in progress. Search by thread title, project,
@@ -822,8 +827,11 @@ exercise the choices and verify which prompts reach the harness.
   to see the current order.
 - Type `@` to reference files or name a delegate. **Reference files**
   stays beside the message box while the delegates load. Down moves
-  from it to the first delegate. Each choice shows its effort. If two
-  harnesses have the same name, the drawer shows their instance IDs.
+  from it to the first delegate. Each choice shows its effort and
+  [review tools](../../lever/README.md#review-tools). The heading shows
+  free places when known. A choice whose tools change stays unavailable
+  under the pointer or keyboard highlight. Select the new choice to use it.
+  If two harnesses have the same name, the drawer shows their instance IDs.
   Enter on an unavailable delegate explains why. Removing a delegate
   returns the keyboard to the draft. Type `$` to look for a skill. Both lists
   keep the highlighted choice as results arrive. If it disappears or
@@ -1261,12 +1269,17 @@ exercise the choices and verify which prompts reach the harness.
   readable. Other groups and threads marked **Independent** beside the timer
   keep working.
   Each assignment renders inline at its chronological place as a row
-  (`task:<id>`) showing the harness mark (with a tooltip naming the Model and assigned turn),
+  (`task:<id>`) showing the harness mark (with a tooltip naming the Model,
+  effort, assigned turn and tools when recorded),
   purpose or title, optional **Waiting for you** badge, live activity or settled excerpt,
-  optional `Draft` / `May be stale` indicators, and elapsed time or completion time. Clicking
-  a delegated row opens the child thread in the right-side pane beside the parent (at 760 pixels
-  wide or more) or full-width on narrow screens; **Back** (`review-back`) or Escape returns to
-  the parent. A refusal or deleted child has no thread to open.
+  optional `Draft` / `May be stale` indicators, and elapsed time or completion time.
+  A failure, interruption or refusal can add a reason and next step
+  within the same keyboard target. Clicking a delegated row opens the
+  child thread in the right-side pane beside the parent (at 760 pixels
+  wide or more) or full-width on narrow screens. **Back** (`review-back`)
+  or Escape returns to the parent. When you open a review by keyboard,
+  focus returns to its row if still visible. A refusal or deleted child
+  has no thread to open.
   A [collaborating group](../../lever/README.md#task-messages) shows
   messages below its rows. **Question for parent** and the parent's answer
   belong to that discussion. Only **Waiting for you** calls for a decision.
@@ -1311,7 +1324,8 @@ exercise the choices and verify which prompts reach the harness.
   **Stop thread** reaches this branch. Stopping the former parent leaves
   the branch running. Super+Escape still stops everything.
 - **Show evidence** opens the [local comparison](../../lever/README.md#review-evidence)
-  for the latest assigned turn. A change to the revision, folder or Lever settings
+  for the latest assigned turn and describes its tools when recorded.
+  A change to the revision, folder or Lever settings
   can make the answer stale. **Refresh** checks again without contacting a
   Model. A missing observation stays unknown. Choose the revision to copy
   it, or a turn to inspect its work. When the assigned turn has an
@@ -1369,8 +1383,14 @@ exercise the choices and verify which prompts reach the harness.
   once the last working thread ends with the drawer put away, until the drawer
   is summoned or put away. It is shown in the bar and, whenever a fullscreen
   window covers the bar while the drawer is put away, in a floating overlay
-  surface (`crowbaros-mark`) at the top right. Click **Waiting** to review a
-  request or **Working** to visit a running thread. When a turn ends
+  surface (`crowbaros-mark`) at the top right. Hover over **Waiting** or
+  **Working** for a count of waiting requests and other working threads.
+  Move away to dismiss it. Super+Space, then `>agent activity`, shows
+  the same counts by keyboard. Neither preview opens the drawer.
+  Click **Waiting** to review a request or **Working** to visit a
+  running thread. If the work changes under the pointer, the first click
+  refreshes the preview. With several requests, the chooser names the
+  project, parent, child and turn. When a turn ends
   with the drawer put away, click **Done**, **Failed**, **Stopped** or
   **Review** (an interrupted turn) to open that thread. **Results** lists
   the threads that finished while the drawer was away, with the outcome
@@ -1402,7 +1422,8 @@ exercise the choices and verify which prompts reach the harness.
 - **YOLO mode and a thread's root allowance.**
   YOLO mode's switch is a shield in the bar, just left of the clock, so it
   reads as the whole machine's: muted while YOLO mode is off, amber while it
-  is on. While YOLO mode is on, nothing asks and `sudo` takes no password.
+  is on. While YOLO mode is on, only the Agent’s wish to record with the
+  microphone asks, and `sudo` takes no password.
   Press the muted shield to choose **15 minutes**, **1 hour**, **1 day**
   or **Until I turn it off**. No duration has focus at first. Tab and
   Shift+Tab or Down and Up cycle through the choices. Home and End go
@@ -2606,8 +2627,9 @@ Press **Super+Print**, or choose **Record Screen** in the launcher. The
 **Window** and **Display**. Drag a region, or press `W` or `D`, then press
 Enter or **Record**. `Ctrl+A` records the display at once. **Show pointer**
 (`P`) and **Desktop sound** (`S`) start on. **Microphone** (`V`) starts off
-every time. The other keys aim as they do for a screenshot, and `?`
-lists them.
+every time, and so does **Camera** (`B`), which is there when the machine has
+a camera. With more than one, the button beside it or `Shift+B` opens the
+choice. The other keys aim as they do for a screenshot, and `?` lists them.
 
 A 3-second countdown follows in a small card (layer
 `crowbaros-recording-countdown`). It sits beside the region or window where
@@ -2625,7 +2647,8 @@ window it becomes a small floating mark
 (`crowbaros-recording-floating-mark`), on an Agent's workspace too while
 you visit it. Neither takes the keyboard, as the bar does not:
 Super+Print stops the recording from any window, and the launcher's
-command reads **Stop Recording**.
+command reads **Stop Recording**. For the Agent's it names the thread, which
+the recording stays with.
 
 A microphone takes the place of the mark's dot while the microphone hears.
 The time opens a menu under the mark (layer `crowbaros-recording-menu`), and
@@ -2638,13 +2661,59 @@ moves the file to the Trash and says so in the notice above the dock. When
 something else ended the recording first, as a lock can, it is saved, and its
 card says so and keeps **Delete**.
 
+With **Camera** on you see yourself in a round bubble (layer
+`crowbaros-recording-camera`) as soon as the countdown begins and the camera is
+ready. The recorder draws the same bubble into the video, at the same place and
+size, and Fulcrum leaves the one on the desktop out. You see yourself mirrored,
+and the video does not. Drag the bubble to move it, and drag its edge or scroll
+over it to resize it. From the keyboard, choose **Move camera** in the menu:
+the arrows move it, with Shift further, `+` and `-` resize it, and Enter or
+Escape is done. It stays inside the region or window you record, and goes along
+with a window that moves.
+
+A camera takes the place of the mark's dot from before the camera is opened
+until the recorder says that it is closed, and the mark says **Camera on** in
+the countdown. If the count ends before the camera is ready, the card says
+**Waiting for the camera** for up to five seconds. `Enter` starts at once. A
+pause, the lock, the switch in the menu and the end of the recording each turn
+the camera off. A camera that is unplugged takes the bubble along, and **Camera
+lost. Try again** in the menu looks for the same one again. If that one is gone,
+the next press takes a camera that is there. If the bubble cannot be shown, the
+shell turns the camera off and says so. The mark stays over a bubble that is
+dragged onto it. On a window that lies across two displays the bubble is on the
+one with its middle: when you let go of it, it moves off the edge between them.
+While you drag it, move it by keyboard or move the window, the part past the
+edge is not shown. The shell holds the camera through a connection to the
+recorder, so the recorder closes it if the shell goes.
+
 **Stop** takes a click in at least 24
 by 24 pixels, past the pill it is drawn as. In the bar it takes the
 whole height of the strip the bar reserves, however low the bar. The
 mark says **Starting…** and **Saving…** in words, on a plain ground with
-a red edge. While the last recording is saved, Super+Print and **Record
-Screen** say so in the notice above the dock. Super+Print and **Stop**
+a red edge. While the person's last recording is saved, Super+Print and
+**Record Screen** say so in the notice above the dock. Super+Print and **Stop**
 also end a recording that is still starting, without a message.
+
+A recording the Agent makes has the same mark, with its thread's title
+before the time where the bar has room for it. Its menu says which thread it
+is for, and has no pause and no way to turn the microphone on. Super+Print
+stops it and says so in the notice above the dock, and starts the person's
+own at the next press, also while the Agent's is still saved. One that begins
+while the picker or the countdown is up leaves it open. The picker covers the whole display and so the mark, but
+not the outline of what is recorded. The mark shows during the countdown, on
+the display of the Agent's recording. When the person's own then starts, the
+recorder saves the Agent's first and the notice says that it was stopped. If
+theirs is refused, the Agent's has its mark back. When the microphone goes
+while its row in the menu has the keyboard, **Stop and save** takes it.
+
+The Agent's recording never has the camera, and its menu has no row for one.
+**Camera** chosen in the picker while the Agent records shows nothing in the
+countdown. It comes on once the person's own recording runs. The Agent cannot
+begin a recording while the person sees themselves in a countdown.
+
+The [card that asks](../../lever/README.md#recording) for a recording says
+every sound it is to have, also one the thread may record already. A share for
+once given there goes to Fulcrum as one for a recording.
 
 The shell follows the recorder service at `/run/crowbar-recorder/surface`,
 or the socket `CROWBAR_RECORDER_SOCKET` names, so a recording that
@@ -2662,6 +2731,8 @@ and why the recording ended when you did not stop it.
 - **Open** shows the file in your default video app, which is Viewer until
   you choose another. Viewer starts paused. Press Space to play.
 - **Copy** puts the file on the clipboard, to paste in Files or a web page.
+- **Trim** opens the file in [Viewer](../viewer/README.md#trim-a-video) to cut
+  off its start and end.
 - **Ask** opens Quote for review with the file's path, its length and up to
   four stills. Nothing reaches the Agent before you confirm.
 - **Delete** moves the file to Trash.
@@ -2683,8 +2754,9 @@ cargo run --release --locked --features gallery -- --record-gallery recording \
 ```
 
 Its scenes are `picker`, `picker-window`, `picker-modes`, `countdown`,
-`starting`, `recording`, `microphone`, `paused`, `menu`, `saving` and
-`floating`.
+`countdown-camera`, `starting`, `recording`, `microphone`, `paused`, `menu`,
+`saving`, `floating`, `agent`, `agent-menu`, `picker-cameras`, `camera`,
+`camera-menu` and `camera-keys`.
 
 ## Clipboard history and characters
 

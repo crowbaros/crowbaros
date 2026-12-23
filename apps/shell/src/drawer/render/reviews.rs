@@ -296,12 +296,16 @@ impl AgentSurface {
                     state.shown_mode().map(|mode| agent::mode_name(&mode, state.modes()))
                 },
                 |line, name| {
+                    let description = state
+                        .task_parent()
+                        .and_then(|parent| parent.tools)
+                        .map_or("Access to this folder", |tools| tools.description());
                     line.child(
                         div()
                             .id("review-access")
                             .role(Role::Label)
                             .aria_label(name.clone())
-                            .aria_description("Access to this folder")
+                            .aria_description(description)
                             .flex_none()
                             .flex()
                             .items_center()
@@ -310,7 +314,7 @@ impl AgentSurface {
                             .h(p.grow(22.))
                             .child(icon("shield", p.muted, 13.))
                             .child(name)
-                            .tooltip(move |_, cx| cx.new(|_| style::Tip::new("Access to this folder", p)).into()),
+                            .tooltip(move |_, cx| cx.new(|_| style::Tip::new(description, p)).into()),
                     )
                 },
             );
@@ -540,8 +544,8 @@ impl AgentSurface {
             },
             None => ThreadAction::Open(thread.to_owned()),
         };
-        let click = target.clone();
-        div()
+        let saved = self.review_link_focus(&id, thread, state).filter(|_| enabled);
+        let button = div()
             .id(SharedString::from(id.clone()))
             .role(Role::Button)
             .relative()
@@ -549,6 +553,7 @@ impl AgentSurface {
             .aria_disabled(!enabled)
             .when(selected, |row| row.aria_description("Shown beside the parent"))
             .when(enabled, |row| row.tab_index(0))
+            .when_some(saved, InteractiveElement::track_focus)
             .border_1()
             .border_color(transparent_black())
             .focus(style::button_focus(p))
@@ -574,19 +579,21 @@ impl AgentSurface {
             .when(enabled && !matches!(link, ReviewLink::Task(_)), |row| {
                 row.child(div().flex_none().child(icon("chevron-right", p.muted, 14.)))
             })
-            .child(self.control(id, scrolls))
-            .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
-            .on_click(cx.listener(move |this, _, w, cx| {
+            .child(self.control(id.clone(), scrolls))
+            .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default());
+        let child = thread.to_owned();
+        activate_with_source(
+            button,
+            move |this, keyboard, w, cx| {
                 if enabled {
-                    this.action(click.clone(), w, cx);
-                }
-            }))
-            .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
-                cx.stop_propagation();
-                if enabled {
+                    if keyboard {
+                        this.remember_review_focus(&id, &child, w, cx);
+                    }
                     this.action(target.clone(), w, cx);
                 }
-            }))
+            },
+            cx,
+        )
     }
 
     pub(super) fn earlier_review_links(
@@ -996,7 +1003,6 @@ impl AgentSurface {
                 task.kind.label().to_owned()
             }
         });
-        let preview = task_preview(task, child, state.connected());
         let warning = task.dispatch_warning().map(|text| {
             if task.child.is_none() {
                 format!("Child unavailable. {text}")
@@ -1004,6 +1010,15 @@ impl AgentSurface {
                 text.to_owned()
             }
         });
+        let preview = task_preview(task, child, state.connected());
+        let reason = task
+            .error
+            .as_deref()
+            .filter(|_| {
+                warning.is_some() || matches!(activity, Activity::Failed | Activity::Refused | Activity::Interrupted)
+            })
+            .and_then(|text| agent::single_line_excerpt(text, 160));
+        let preview = preview.filter(|text| reason.as_ref() != Some(text));
         let right_text = match activity {
             Activity::Waiting if task.ended.is_some() => String::new(),
             Activity::Independent => format!("Independent · {elapsed}"),
@@ -1015,6 +1030,7 @@ impl AgentSurface {
                 }
             }
             Activity::Done if task.recovery.is_some() => "Answer saved".into(),
+            Activity::Done if stale || has_draft => "Done".into(),
             Activity::Done => task
                 .ended
                 .and_then(|ended| agent::format_finished_time(ended, now, crowbar_ui::time_format::current(cx)))
@@ -1028,10 +1044,16 @@ impl AgentSurface {
         };
         let is_active = matches!(activity, Activity::Working | Activity::Waiting | Activity::Independent);
         let turn = task.child.as_ref().map(|link| format!("Assigned turn {}", link.turn));
-        let details = turn.as_ref().map_or_else(
+        let mut details = turn.as_ref().map_or_else(
             || format!("{} · {model}", mark.name),
             |turn| format!("{} · {model} · {turn}", mark.name),
         );
+        if let Some(effort) = &task.effort {
+            let _ = write!(details, " · {effort}");
+        }
+        if let Some(tools) = task.tools {
+            let _ = write!(details, "\n{}", tools.description());
+        }
         let aria_status = match activity {
             Activity::Waiting => "Waiting for you",
             Activity::Working if task.state == TaskState::Done => "Working",
@@ -1042,6 +1064,9 @@ impl AgentSurface {
         if let Some(warning) = &warning {
             let _ = write!(label, " · {warning}");
         }
+        if let Some(reason) = &reason {
+            let _ = write!(label, " · {reason}");
+        }
         if let Some(ref excerpt) = preview {
             let _ = write!(label, " · {excerpt}");
         }
@@ -1049,6 +1074,12 @@ impl AgentSurface {
             let _ = write!(label, " · {right_text}");
         }
         let _ = write!(label, " · {} · {model}", mark.name);
+        if let Some(effort) = &task.effort {
+            let _ = write!(label, " · {effort}");
+        }
+        if let Some(tools) = task.tools {
+            let _ = write!(label, " · {}", tools.description());
+        }
         if has_draft {
             label.push_str(" · Draft");
         }
@@ -1057,6 +1088,7 @@ impl AgentSurface {
         }
 
         let (inline, progress) = if warning.is_some()
+            || reason.is_some()
             || task.recovery.is_some()
                 && matches!(activity, Activity::Working | Activity::Interrupted | Activity::Waiting)
         {
@@ -1157,7 +1189,7 @@ impl AgentSurface {
                         .when(is_active, |right| right.child(style::state_dot(activity.colour(p)))),
                 )
             });
-        let body = if warning.is_some() || progress.is_some() {
+        let body = if warning.is_some() || reason.is_some() || progress.is_some() {
             div().w_full().min_w_0().flex().flex_col().child(body).child(
                 div()
                     .pl(px(26.))
@@ -1168,6 +1200,7 @@ impl AgentSurface {
                     .line_height(p.interface.line(18.))
                     .text_color(rgb(p.muted))
                     .children(warning.map(|text| div().text_color(rgb(p.warning())).child(text)))
+                    .children(reason)
                     .children(progress),
             )
         } else {

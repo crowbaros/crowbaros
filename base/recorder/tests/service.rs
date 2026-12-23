@@ -3,11 +3,15 @@
 //! a stand-in for it.
 
 #[cfg(test)]
+mod camera;
+#[cfg(test)]
 mod fulcrum;
 #[cfg(test)]
 mod program;
 #[cfg(test)]
 mod sound;
+#[cfg(test)]
+mod threads;
 #[cfg(test)]
 mod tools;
 

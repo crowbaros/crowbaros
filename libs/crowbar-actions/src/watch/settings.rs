@@ -7,6 +7,7 @@ use crowbar_theme::{ActiveTheme, ThemeWatcher};
 
 use super::inotify::DirFileWatcher;
 use crate::appearance::{self, Appearance, AppearancePaths, AppearancePreferences, AppearanceRevision};
+use crate::apps::FolderApps;
 use crate::error::ActionError;
 use crate::idle_art::{self, IDLE_ART_FILE_NAME, IdleArtPaths, IdleArtSettings};
 use crate::input::{self, INPUT_FILE_NAME, InputPaths, InputSettings};
@@ -165,6 +166,32 @@ impl AppearanceWatcher {
     /// Block until an appearance change occurs or `timeout` elapses.
     pub fn wait_change(&mut self, timeout: Duration) -> Option<AppearanceSnapshot> {
         self.wait_for_change(timeout).ok().flatten()
+    }
+}
+
+/// Reports changes to the personal and system default app lists. Subscribe before the first read.
+pub struct DefaultAppsWatcher(DirFileWatcher);
+
+impl SnapshotWatcher for DefaultAppsWatcher {
+    type Snapshot = ();
+
+    fn watcher_mut(&mut self) -> &mut impl ChangeSource {
+        &mut self.0
+    }
+
+    fn capture_if_changed(&mut self) -> Option<()> {
+        Some(())
+    }
+}
+
+impl DefaultAppsWatcher {
+    pub fn spawn_with(
+        paths: &FolderApps,
+        mut on_change: impl FnMut() -> bool + Send + 'static,
+    ) -> Result<WatchHandle, ActionError> {
+        let watcher = DirFileWatcher::for_files(&[paths.personal_mimeapps(), paths.system_mimeapps.clone()])
+            .map_err(|e| ActionError::io(format!("Could not watch default apps: {e}")))?;
+        spawn_watcher("crowbar-default-apps-watch", Self(watcher), move |()| on_change())
     }
 }
 

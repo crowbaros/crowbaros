@@ -7,7 +7,7 @@ use crate::observation::Observation;
 use crate::sys;
 use crowbar_protocol::lever::{
     MAX_ACTIVE_REVIEWS, REVIEW_EXCERPT_BYTES, ReviewAssignment, ReviewEvidence, ReviewMember, ReviewMembers,
-    ReviewReceipt, ReviewTurn, TaskChild, TaskState, TaskSummary,
+    ReviewReceipt, ReviewTools, ReviewTurn, TaskChild, TaskState, TaskSummary,
 };
 use rusqlite::{OptionalExtension, params};
 use sha2::{Digest, Sha256};
@@ -42,6 +42,10 @@ fn request_hash(request: &ReviewGroup) -> String {
     if conditions {
         hash.update(b"assignment conditions");
     }
+    let tools = request.assignments.iter().any(|a| a.tools.is_some());
+    if tools {
+        hash.update(b"assignment tools");
+    }
     let mut field = |value: &str| {
         hash.update((value.len() as u64).to_le_bytes());
         hash.update(value);
@@ -51,6 +55,9 @@ fn request_hash(request: &ReviewGroup) -> String {
         field(&choice.model);
         field(&choice.effort);
         field(&choice.brief);
+        if tools {
+            field(choice.tools.map_or("", ReviewTools::id));
+        }
         if conditions {
             field(choice.done_when.as_deref().unwrap_or_default());
             field(choice.stop_when.as_deref().unwrap_or_default());
@@ -113,9 +120,7 @@ fn review_result(row: &rusqlite::Row<'_>, offset: u32) -> rusqlite::Result<Revie
             task: task.id.clone(),
             offset: offset + text.len() as u32,
         });
-    if task.state != TaskState::Refused {
-        task.error = None;
-    }
+    task.activity = None;
     task.recovery = None;
     task.discussion = None;
     task.excerpt = None;
@@ -441,27 +446,32 @@ impl Store {
         self.conn
             .query_row(
                 &format!(
-                    "{REVIEW_THREADS} SELECT instance,model,effort,cwd,access,discussion_profile
-                      FROM reviews WHERE child_thread=?1
-                      UNION ALL SELECT instance,model,effort,cwd,access,0 FROM thread_sides WHERE child=?1"
+                    "{REVIEW_THREADS} SELECT instance,model,effort,cwd,access,
+                      (SELECT review_tools FROM threads WHERE id=?1),discussion_profile FROM reviews WHERE child_thread=?1
+                      UNION ALL SELECT instance,model,effort,cwd,access,NULL,0 FROM thread_sides WHERE child=?1"
                 ),
                 [thread],
                 |row| {
                     Ok((
                         row.get::<_, String>(0)?,
                         ReviewSession {
-                            collaborate: row.get(5)?,
+                            collaborate: row.get(6)?,
+                            tools: None,
                             model: row.get(1)?,
                             effort: row.get(2)?,
                             cwd: row.get(3)?,
                         },
                         row.get::<_, String>(4)?,
+                        row.get::<_, Option<String>>(5)?,
                     ))
                 },
             )
             .optional()
             .map_err(|e| format!("could not check the review assignment: {e}"))?
-            .map(|(id, session, access)| {
+            .map(|(id, mut session, access, tools)| {
+                if let Some(tools) = tools {
+                    session.tools = Some(ReviewTools::parse(&tools).ok_or("The saved review tools are unknown.")?);
+                }
                 if id != instance || access != crate::harness::REVIEW_ACCESS.id() {
                     return Err("The harness or access does not match the review.".into());
                 }
@@ -549,6 +559,7 @@ impl Store {
                 let id = format!("task-{}", sys::random_hex(12));
                 let (state, child, turn, ended, error) = match plan {
                     ReviewPlan::Launch {
+                        tools,
                         child,
                         name,
                         continuation_key,
@@ -569,6 +580,12 @@ impl Store {
                             mode: &mode,
                         };
                         self.create_thread(child, &thread, now)?;
+                        self.conn
+                            .execute(
+                                "UPDATE threads SET review_tools=?2 WHERE id=?1",
+                                params![child, tools.id()],
+                            )
+                            .map_err(|e| format!("could not save the review tools: {e}"))?;
                         if let Some(key) = continuation_key {
                             self.set_thread_session_continuation_key(child, Some(key))?;
                         }

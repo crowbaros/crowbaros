@@ -151,7 +151,28 @@ impl Picker {
                     *mode = next;
                 }
             }
+            Some(Sheet::Choice(index, highlighted)) => {
+                let (index, chosen) = (*index, *highlighted);
+                let names = self.offers.get(index).and_then(Option::as_ref);
+                let rows: Vec<Vec<usize>> = (0..names.map_or(0, |offer| offer.names.len()))
+                    .map(|at| vec![at])
+                    .collect();
+                if crowbar_ui::is_activate_key(event) {
+                    self.choose(index, chosen);
+                } else if let Some(next) = navigate(&rows, Some(chosen), key, mods.shift) {
+                    *highlighted = next;
+                }
+            }
             None => {}
+        }
+    }
+
+    pub(super) fn show_choice(&mut self, index: usize) {
+        if let Some(Some(offer)) = self.offers.get(index)
+            && !self.dragging()
+        {
+            let chosen = offer.chosen;
+            self.set_sheet(Some(Sheet::Choice(index, chosen)));
         }
     }
 
@@ -184,9 +205,15 @@ impl Picker {
             return Reply::Handled;
         }
         if !event.is_held
-            && let Some(index) = self.setup.switches.iter().position(|s| (s.pressed)(stroke))
+            && let Some(index) = self.offered_where(|switch, _| (switch.pressed)(stroke))
         {
             return self.switch(index).into();
+        }
+        let menu = self
+            .offered_where(|switch, offer| Self::choice(switch, offer).is_some_and(|choice| (choice.pressed)(stroke)));
+        if let Some(index) = menu.filter(|_| !event.is_held) {
+            self.show_choice(index);
+            return Reply::Handled;
         }
         if key == "enter" && plain {
             return self.enter().into();

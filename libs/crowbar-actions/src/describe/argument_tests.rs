@@ -4,12 +4,14 @@ use crate::appearance::drafts::{
 };
 use crate::appearance::export::ThemeExportArgs;
 use crate::appearance::install::{ThemeDownloadArgs, ThemeInstallArgs, ThemeUpdateArgs};
+use crate::appearance::profiles::{ProfileApplyArgs, ProfileCompareArgs, ProfileListArgs, ProfileSaveArgs};
 use crate::appearance::{
     AppearanceGetArgs, AppearanceHistoryArgs, AppearancePinArgs, AppearanceResetArgs, AppearanceSetArgs,
     AppearanceSyncArgs, HistoryTargetArgs, ThemeApplyArgs, ThemeCancelArgs, ThemeFavoriteArgs, ThemeListArgs,
     ThemePreviewArgs, ThemeUndoArgs, WallpaperFollowArgs, WallpaperNextArgs, WallpaperPinArgs, WallpaperSetArgs,
 };
 use crate::apps::{AppsListArgs, AppsStartArgs};
+use crate::default_apps::{DefaultAppsGetArgs, DefaultAppsSetArgs};
 use crate::diagnostics::CoreNameArgs;
 use crate::displays::{DisplayTrialArgs, DisplaysConfigureArgs, DisplaysListArgs};
 use crate::git::GitCloneArgs;
@@ -61,6 +63,8 @@ fn args_type_of(id: ActionId) -> ArgsType {
         ActionId::AppearanceRestore | ActionId::AppearanceRemove => args_type::<HistoryTargetArgs>(),
         ActionId::ThemeUndo => args_type::<ThemeUndoArgs>(),
         ActionId::AppsList => args_type::<AppsListArgs>(),
+        ActionId::DefaultAppsGet => args_type::<DefaultAppsGetArgs>(),
+        ActionId::DefaultAppsSet => args_type::<DefaultAppsSetArgs>(),
         ActionId::AppsStart => args_type::<AppsStartArgs>(),
         ActionId::AppsOpenFolder => args_type::<crate::apps::OpenFolderArgs>(),
         ActionId::TransferStatus => args_type::<TransferStatusArgs>(),
@@ -136,6 +140,10 @@ fn args_type_of(id: ActionId) -> ArgsType {
         ActionId::ThemeValidate => args_type::<ThemeValidateArgs>(),
         ActionId::AppearanceSync => args_type::<AppearanceSyncArgs>(),
         ActionId::ThemeList => args_type::<ThemeListArgs>(),
+        ActionId::ProfileList => args_type::<ProfileListArgs>(),
+        ActionId::ProfileSave => args_type::<ProfileSaveArgs>(),
+        ActionId::ProfileCompare => args_type::<ProfileCompareArgs>(),
+        ActionId::ProfileApply => args_type::<ProfileApplyArgs>(),
         ActionId::ThemeDrafts => args_type::<ThemeDraftsArgs>(),
         ActionId::ThemeCreate => args_type::<ThemeCreateArgs>(),
         ActionId::ThemeEdit => args_type::<ThemeEditArgs>(),

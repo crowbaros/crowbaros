@@ -9,6 +9,7 @@ mod history;
 pub mod install;
 mod pictures;
 mod preferences;
+pub mod profiles;
 mod projection;
 mod report;
 mod revision;

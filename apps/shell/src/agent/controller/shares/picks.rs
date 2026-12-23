@@ -54,6 +54,7 @@ impl Shares {
                     target: None,
                     scope: ShareScope::Allowance,
                     token: None,
+                    for_recording: false,
                 }));
             }
         }
@@ -74,6 +75,30 @@ impl Shares {
             Some(tid) => {
                 self.clear_clipboard_share_for_thread(state, tid, effects);
             }
+        }
+        effects.push(AgentEffect::Focus(FocusTarget::Composer));
+    }
+
+    pub(in crate::agent::controller) fn clear_desktop_sound_share(
+        &mut self,
+        state: &mut AgentState,
+        effects: &mut Vec<AgentEffect>,
+    ) {
+        state.clear_error();
+        if let Some(thread) = state.thread().map(str::to_string) {
+            let key = AllowanceKey {
+                thread: thread.clone(),
+                kind: ShareKind::DesktopSound,
+                target: None,
+            };
+            self.allowance_holders.remove(&key);
+            self.orphaned_allowances.remove(&key);
+            effects.push(AgentEffect::RevokeShare {
+                thread,
+                kind: Some(ShareKind::DesktopSound),
+                target: None,
+                token: None,
+            });
         }
         effects.push(AgentEffect::Focus(FocusTarget::Composer));
     }
@@ -172,6 +197,7 @@ impl Shares {
                         target: Some(target.target().to_string()),
                         scope: ShareScope::Allowance,
                         token: None,
+                        for_recording: false,
                     }));
                 }
             }
@@ -333,6 +359,7 @@ impl Shares {
                         target: Some(target.target().to_string()),
                         scope: ShareScope::Allowance,
                         token: None,
+                        for_recording: false,
                     }));
                 }
             }

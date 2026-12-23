@@ -677,7 +677,17 @@ impl AgentController {
             event,
             AgentEvent::Message { .. } | AgentEvent::Request { .. } | AgentEvent::ShareRequest { .. }
         );
+        let place_changed = self.drawer_up
+            && self.slash_menu.last_menu_kind == Some(crate::agent::slash::MenuKind::Targets)
+            && matches!(&event, AgentEvent::Task { task, .. }
+                if (task.state.is_active() && !task.independent)
+                    != self.state.active_tasks().any(|old| old.id == task.id && !old.independent));
         let changed = self.state.apply(event, self.drawer_up);
+        if changed && place_changed && self.state.connected() {
+            effects.push(AgentEffect::SendLeverCommand(AgentCommand::FetchReviewTargets {
+                key: self.state.review_targets_key(),
+            }));
+        }
         if missing_thread {
             self.state.enter_list_view();
         }
@@ -1458,6 +1468,7 @@ impl AgentController {
                 let changed = self.state.set_ask_threads(threads);
                 self.tell_thread_titles(None, &mut effects);
                 if changed {
+                    self.in_hand.live_revision += 1;
                     effects.push(AgentEffect::SyncMarkOverlay);
                     effects.push(AgentEffect::NotifyMarkOverlay);
                     effects.push(AgentEffect::RefreshWindows);

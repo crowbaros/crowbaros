@@ -1,5 +1,6 @@
 use super::{ClaudeTransport, new_uuid_v4, parse_initialize_catalog, user_message_line};
-use crate::harness::ReviewSession;
+use crate::harness::{ReviewSession, review_failure};
+use crowbar_protocol::lever::ReviewTools;
 use serde_json::{Value, json};
 
 pub(crate) fn supports_review(version: Option<&str>) -> bool {
@@ -8,16 +9,24 @@ pub(crate) fn supports_review(version: Option<&str>) -> bool {
         .is_some_and(|v| v >= (2, 1, 345))
 }
 
-pub(super) fn restrict(args: &mut Vec<String>, session: &ReviewSession) {
+fn allowed_tools(session: &ReviewSession) -> &'static [&'static str] {
+    if session.tools == Some(ReviewTools::CommandsWithScratch) {
+        &["Read", "Glob", "Grep", "Bash"]
+    } else {
+        &["Read", "Glob", "Grep"]
+    }
+}
+
+pub(super) fn restrict(args: &mut Vec<String>, session: &ReviewSession, settings: &Value) {
     args.extend([
         "--restricted".into(),
         "--safe-mode".into(),
         "--strict-mcp-config".into(),
         "--disable-slash-commands".into(),
         "--settings".into(),
-        r#"{"disableAllHooks":true}"#.into(),
+        settings.to_string(),
         "--tools".into(),
-        "Read,Glob,Grep".into(),
+        allowed_tools(session).join(","),
         "--permission-mode=dontAsk".into(),
         format!("--model={}", session.model),
         format!("--effort={}", session.effort),
@@ -47,6 +56,7 @@ pub(super) enum Progress {
 
 pub(super) struct Review {
     session: ReviewSession,
+    settings: Value,
     id: String,
     request: String,
     resolved: String,
@@ -55,8 +65,9 @@ pub(super) struct Review {
 }
 
 impl Review {
-    pub(super) fn new(session: ReviewSession, id: String, request: String) -> Self {
+    pub(super) fn new(session: ReviewSession, id: String, request: String, settings: Value) -> Self {
         Self {
+            settings,
             session,
             id,
             request,
@@ -76,14 +87,20 @@ impl Review {
     }
 
     fn initialize(&mut self, body: &Value) -> Result<(), &'static str> {
+        if self.commands()
+            && (body["sandbox_enabled"] != true
+                || !super::sandbox::supported_version(body["claude_code_version"].as_str()))
+        {
+            return Err(review_failure::SANDBOX);
+        }
         if !supports_review(body["claude_code_version"].as_str())
             || body["current_permission_mode"] != "dontAsk"
             || body["commands"] != json!([])
             || body["session_state"] != "idle"
         {
-            return Err("Claude Code did not confirm a restricted read-only session.");
+            return Err(review_failure::ACCESS);
         }
-        let error = "Claude Code did not offer the requested Model and effort.";
+        let error = review_failure::MODEL;
         let mut models = body["models"]
             .as_array()
             .ok_or(error)?
@@ -107,6 +124,10 @@ impl Review {
         Ok(())
     }
 
+    pub(super) fn commands(&self) -> bool {
+        self.session.tools == Some(ReviewTools::CommandsWithScratch)
+    }
+
     fn rules(&self, state: &Value) -> bool {
         let Some(rules) = state["rules"].as_array() else {
             return false;
@@ -122,10 +143,15 @@ impl Review {
                     && r["editability"] == "readonly"
                     && r.get("notInEffect").is_none()
             })
+            && rules.iter().all(|r| {
+                r["rule"]
+                    .as_str()
+                    .is_some_and(|rule| !allowed_tools(&self.session).contains(&rule))
+            })
+            && (self.commands() || rules.iter().any(|r| r["rule"] == "Bash"))
             && [
                 "Agent",
                 "AskUserQuestion",
-                "Bash",
                 "PowerShell",
                 "Edit",
                 "Write",
@@ -153,26 +179,59 @@ impl Review {
                 .as_array()
                 .is_some_and(|plugins| plugins.iter().all(|p| p["path"] == "builtin"))
             && msg["tools"].as_array().is_some_and(|tools| {
-                tools.len() == 3
-                    && ["Glob", "Grep", "Read"]
-                        .iter()
-                        .all(|name| tools.iter().any(|t| t == name))
+                let expected = allowed_tools(&self.session);
+                tools.len() == expected.len() && expected.iter().all(|name| tools.iter().any(|t| t == name))
             })
     }
 
-    pub(super) fn check(&mut self, msg: &Value, transport: &mut ClaudeTransport) -> Result<Progress, &'static str> {
+    fn verify_settings(&self, body: &Value) -> Result<(), &'static str> {
+        let applied = &body["applied"];
+        if self.commands()
+            && (body["effective"] != self.settings
+                || applied["outsideFileToolReadsBlocked"] != true
+                || applied.get("sandboxEnabled").is_some_and(|enabled| enabled != true))
+        {
+            return Err(review_failure::SANDBOX);
+        }
+        if body["effective"] != self.settings
+            || body.get("errors").is_some_and(|e| e != &json!([]))
+            || applied["model"] != self.resolved
+            || applied["effort"] != self.session.effort
+            || applied["ultracode"] != false
+            || !applied.get("advisor").is_some_and(Value::is_null)
+        {
+            return Err(review_failure::SETTINGS);
+        }
+        Ok(())
+    }
+
+    fn verify_event(&self, msg: &Value) -> Result<(), &'static str> {
+        if self.commands()
+            && msg["type"] == "system"
+            && msg.get("sandbox_enabled").is_some_and(|enabled| enabled != true)
+        {
+            return Err(review_failure::SANDBOX);
+        }
         if !msg["parent_tool_use_id"].is_null()
             || msg["type"] == "system"
-                && (msg["subtype"]
-                    .as_str()
-                    .is_some_and(|s| s.starts_with("task_") || s == "commands_changed")
-                    || msg.get("permissionMode").is_some_and(|mode| mode != "dontAsk"))
+                && (msg["subtype"].as_str().is_some_and(|s| {
+                    s.starts_with("task_")
+                        || matches!(
+                            s,
+                            "commands_changed" | "settings_changed" | "tools_changed" | "mcp_servers_changed"
+                        )
+                }) || msg.get("permissionMode").is_some_and(|mode| mode != "dontAsk"))
         {
-            return Err("Claude Code changed access or started a helper during the read-only session.");
+            return Err(review_failure::CHANGED);
         }
+        Ok(())
+    }
+
+    pub(super) fn check(&mut self, msg: &Value, transport: &mut ClaudeTransport) -> Result<Progress, &'static str> {
+        self.verify_event(msg)?;
         if msg["type"] == "system" && msg["subtype"] == "init" {
             if !self.tools(msg) {
-                return Err("Claude Code did not confirm the session’s folder, Model and read-only tools.");
+                return Err(review_failure::TOOLS);
             }
             if matches!(self.step, Step::Tools) {
                 self.step = Step::Result;
@@ -210,7 +269,7 @@ impl Review {
         }
         let response = &msg["response"];
         if response["request_id"] != self.request || response["subtype"] != "success" {
-            return Err("Claude Code could not verify the read-only settings.");
+            return Err(review_failure::SETTINGS);
         }
         let body = &response["response"];
         match self.step {
@@ -220,7 +279,7 @@ impl Review {
             }
             Step::Rules => {
                 if !self.rules(&body["state"]) {
-                    return Err("Claude Code did not confirm the session’s folder and tool restrictions.");
+                    return Err(review_failure::TOOLS);
                 }
                 self.ask(transport, Step::Hooks, "get_hooks_listing");
             }
@@ -229,28 +288,19 @@ impl Review {
                     || body["policy"]["allDisabled"] != true
                     || body["safeMode"]["managedHooksStillApply"] != false
                 {
-                    return Err("Claude Code did not confirm that hooks are disabled.");
+                    return Err(review_failure::HOOKS);
                 }
                 self.ask(transport, Step::Servers, "mcp_status");
             }
             Step::Servers => {
                 if body["mcpServers"] != json!([]) {
-                    return Err("Claude Code did not confirm that tool servers are disabled.");
+                    return Err(review_failure::SERVERS);
                 }
                 self.step = Step::Tools;
                 transport.send_json(&user_message_line(&self.id, &new_uuid_v4(), None, &[], &[], "/cost"));
             }
             Step::Settings => {
-                let applied = &body["applied"];
-                if body["effective"] != json!({"disableAllHooks":true})
-                    || body.get("errors").is_some_and(|e| e != &json!([]))
-                    || applied["model"] != self.resolved
-                    || applied["effort"] != self.session.effort
-                    || applied["ultracode"] != false
-                    || !applied.get("advisor").is_some_and(Value::is_null)
-                {
-                    return Err("Claude Code did not confirm the session’s Model, effort and settings.");
-                }
+                self.verify_settings(body)?;
                 let catalog = self
                     .catalog
                     .take()
@@ -265,5 +315,75 @@ impl Review {
             _ => return Err("Unexpected reply during the Claude Code read-only check."),
         }
         Ok(Progress::Checking)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn commands() -> Review {
+        let session = ReviewSession {
+            tools: Some(ReviewTools::CommandsWithScratch),
+            cwd: "/work".into(),
+            model: "sonnet".into(),
+            effort: "high".into(),
+            collaborate: false,
+        };
+        Review::new(
+            session,
+            "session".into(),
+            "request".into(),
+            json!({
+                "disableAllHooks":true,
+                "sandbox":{"enabled":true,"allowUnsandboxedCommands":false},
+            }),
+        )
+    }
+
+    #[test]
+    fn a_command_review_needs_live_isolation_evidence_even_after_initialization() {
+        let mut review = commands();
+        let init = json!({
+            "claude_code_version":"2.1.353", "current_permission_mode":"dontAsk",
+            "commands":[], "session_state":"idle", "sandbox_enabled":true,
+            "models":[{"value":"sonnet","supportsEffort":true,"supportedEffortLevels":["high"],"resolvedModel":"resolved"}]
+        });
+        for change in [
+            json!({"sandbox_enabled":null}),
+            json!({"sandbox_enabled":false}),
+            json!({"claude_code_version":"2.1.352"}),
+        ] {
+            let mut bad = init.clone();
+            bad.as_object_mut().unwrap().extend(change.as_object().unwrap().clone());
+            assert_eq!(review.initialize(&bad), Err(review_failure::SANDBOX));
+        }
+        review.initialize(&init).unwrap();
+        let settings = json!({
+            "effective":review.settings,
+            "applied":{"outsideFileToolReadsBlocked":true, "model":"resolved", "effort":"high", "ultracode":false, "advisor":null}
+        });
+        review.verify_settings(&settings).unwrap();
+        for (key, value) in [
+            ("/effective/sandbox/allowUnsandboxedCommands", json!(true)),
+            ("/effective/sandbox/enabled", json!(false)),
+            ("/applied/outsideFileToolReadsBlocked", json!(false)),
+            ("/applied/outsideFileToolReadsBlocked", Value::Null),
+        ] {
+            let mut changed = settings.clone();
+            *changed.pointer_mut(key).unwrap() = value;
+            assert_eq!(review.verify_settings(&changed), Err(review_failure::SANDBOX));
+        }
+        let mut changed = settings;
+        changed["applied"]["sandboxEnabled"] = json!(false);
+        assert_eq!(review.verify_settings(&changed), Err(review_failure::SANDBOX));
+        for event in ["init", "status"] {
+            let message = json!({"type":"system","subtype":event,"sandbox_enabled":false});
+            assert_eq!(review.verify_event(&message), Err(review_failure::SANDBOX));
+        }
+        assert_eq!(
+            review.verify_event(&json!({"type":"system","subtype":"settings_changed"})),
+            Err(review_failure::CHANGED)
+        );
     }
 }

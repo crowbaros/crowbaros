@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 use super::*;
 use crate::drawer::focus::reveal_on_focus;
-use crowbar_protocol::viewer::Presentation;
+use crowbar_protocol::lever::ThreadRecording;
+use crowbar_protocol::viewer::{OpenArgs, Presentation};
 
 fn description(presentation: &Presentation) -> String {
     let location = |page: Option<u32>, at: Option<&str>| {
@@ -21,6 +22,22 @@ fn description(presentation: &Presentation) -> String {
     }
 }
 
+/// Something of a turn that opens in Viewer.
+struct Offer<'a> {
+    id: &'a str,
+    name: &'static str,
+    detail: String,
+    presentation: Presentation,
+}
+
+/// What a recording is of, how long it is and what is heard in it.
+fn recorded(recording: &ThreadRecording) -> String {
+    let mut words = vec![format!("Recorded {}", recording.what)];
+    words.extend(recording.length_words());
+    words.extend(recording.sound_words().map(str::to_owned));
+    words.join(" · ")
+}
+
 #[derive(Default)]
 pub(super) enum Launch {
     #[default]
@@ -29,7 +46,12 @@ pub(super) enum Launch {
     Failed(String),
 }
 
-fn inspect(state: &Entity<Launch>, presentation: &Presentation, cx: &mut Context<AgentSurface>) {
+fn inspect(
+    surface: &AgentSurface,
+    state: &Entity<Launch>,
+    presentation: &Presentation,
+    cx: &mut Context<AgentSurface>,
+) {
     if matches!(state.read(cx), Launch::Opening) {
         return;
     }
@@ -37,9 +59,10 @@ fn inspect(state: &Entity<Launch>, presentation: &Presentation, cx: &mut Context
     cx.notify();
     let state = state.clone();
     let presentation = presentation.clone();
+    let launcher = surface.launcher_socket(cx);
     let task = cx
         .background_executor()
-        .spawn(async move { crowbar_actions::viewer::inspect(presentation) });
+        .spawn(async move { crowbar_actions::viewer::inspect(&launcher, presentation) });
     cx.spawn(async move |this, cx| {
         let result = task.await;
         let _ = this.update(cx, |_, cx| {
@@ -65,7 +88,53 @@ impl AgentSurface {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let detail = description(&presentation);
+        let offer = Offer {
+            id,
+            name: "Inspect in Viewer",
+            detail: description(&presentation),
+            presentation,
+        };
+        self.offer(offer, scroll, p, window, cx)
+    }
+
+    /// A recording made for the thread, with how long it is and what is heard in it.
+    pub(super) fn recording_offer(
+        &self,
+        id: &str,
+        recording: &ThreadRecording,
+        scroll: &ScrollHandle,
+        p: Palette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let presentation = Presentation::Open(OpenArgs {
+            paths: recording.path.iter().cloned().collect(),
+            page: None,
+            at: None,
+            target: None,
+        });
+        let offer = Offer {
+            id,
+            name: "Open recording",
+            detail: recorded(recording),
+            presentation,
+        };
+        self.offer(offer, scroll, p, window, cx)
+    }
+
+    fn offer(
+        &self,
+        Offer {
+            id,
+            name,
+            detail,
+            presentation,
+        }: Offer<'_>,
+        scroll: &ScrollHandle,
+        p: Palette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let control = format!("viewer-inspect:{id}");
         let tip = detail.clone();
         let state = window.use_keyed_state(format!("viewer-launch:{id}"), cx, |_, _| Launch::Ready);
@@ -80,7 +149,7 @@ impl AgentSurface {
         let button = div()
             .id(SharedString::from(control.clone()))
             .role(Role::Button)
-            .aria_label(format!("Inspect in Viewer, {detail}"))
+            .aria_label(format!("{name}, {detail}"))
             .aria_disabled(!enabled)
             .tooltip(move |_, cx| cx.new(|_| style::Tip::new(tip.clone(), p)).into())
             .relative()
@@ -97,26 +166,26 @@ impl AgentSurface {
             .font_weight(FontWeight::MEDIUM)
             .focus(move |s| s.border_dashed().border_color(rgb(p.focus)))
             .child(self.thread_control(control))
-            .child("Inspect in Viewer")
+            .child(name)
             .when(enabled, |button| {
                 button
                     .cursor_pointer()
                     .hover(move |s| s.bg(rgb(style::hover_fill(p))).underline())
-                    .on_click(cx.listener(move |_, _, _, cx| inspect(&click.0, &click.1, cx)))
+                    .on_click(cx.listener(move |this, _, _, cx| inspect(this, &click.0, &click.1, cx)))
             })
-            .on_action(cx.listener(move |_, _: &SendMessage, _, cx| {
+            .on_action(cx.listener(move |this, _: &SendMessage, _, cx| {
                 cx.stop_propagation();
                 if enabled {
-                    inspect(&enter.0, &enter.1, cx);
+                    inspect(this, &enter.0, &enter.1, cx);
                 }
             }))
-            .on_key_down(cx.listener(move |_, event: &KeyDownEvent, _, cx| {
+            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
                 if matches!(event.keystroke.key.as_str(), "space" | "enter")
                     && event.keystroke.modifiers == Modifiers::default()
                 {
                     cx.stop_propagation();
                     if enabled && !event.is_held {
-                        inspect(&key.0, &key.1, cx);
+                        inspect(this, &key.0, &key.1, cx);
                     }
                 }
             }));

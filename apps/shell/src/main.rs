@@ -97,6 +97,7 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
             Event::RecordScreen => record::toggle(model, cx),
             Event::RecordingMenu => record::toggle_menu(model, cx),
             Event::Recorder(event) => record::heard(model, event, cx),
+            Event::WindowBounds(bounds) => record::window_moved(model, bounds, cx),
             Event::DevicesChanged => launcher::refresh_entries(model, cx),
             Event::YoloSwitch(on) => {
                 let m = model.read(cx);
@@ -236,13 +237,12 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
             }
             Event::Lock(locked) => {
                 sync_appearance_lock(model, locked, cx);
-                if drawer::reconcile_drawer_window(model, cx) {
-                    refresh = true;
-                }
+                drawer::reconcile_drawer_window(model, cx);
                 record::lock(model, locked, cx);
                 lock::set_lock_screen(model, locked, cx);
                 model.update(cx, |m, _| m.snapshot.locked = locked);
                 drawer::sync_mark_overlay(model, cx);
+                refresh = true;
             }
             Event::Agent(agent_event) => {
                 let scripts_changed = matches!(

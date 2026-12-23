@@ -133,22 +133,13 @@ impl Exception {
 }
 
 /// Every bypass that stays for now.
-const EXCEPTIONS: &[Exception] = &[
-    Exception {
-        surface: "Packages",
-        rule: "Software — Packages",
-        file: "apps/software/src/lib.rs",
-        token: "InventoryQuery",
-        bypasses: "It lists the installed packages, and the ones installed by hand, by running the two commands `crowbar_actions::software::InventoryQuery` builds. No action lists what is installed. The rule lets the file build no command of its own and spell no command-line option, and lets no file of the app name the query program.",
-    },
-    Exception {
-        surface: "Studio Settings",
-        rule: "Launcher entries",
-        file: "apps/studio-settings/src/default_apps.rs",
-        token: "[Desktop Entry]",
-        bypasses: "Its Default Apps page finds the apps that may open a kind of file with a reader of its own. `parse_desktop_entry_with` answers otherwise: it leaves out an entry by its `Type`, `TryExec`, `Exec`, `OnlyShowIn`, and `NotShowIn`, which the page does not read, gives no `Categories`, and counts the last of a repeated key where the page keeps the first `Name` and every `MimeType`. The page takes `Hidden` and `NoDisplay` in any case and from any line, names an entry with no `Name` by its ID, and stays in the main group past a line that opens a bracket and never closes it.",
-    },
-];
+const EXCEPTIONS: &[Exception] = &[Exception {
+    surface: "Packages",
+    rule: "Software — Packages",
+    file: "apps/software/src/lib.rs",
+    token: "InventoryQuery",
+    bypasses: "It lists the installed packages, and the ones installed by hand, by running the two commands `crowbar_actions::software::InventoryQuery` builds. No action lists what is installed. The rule lets the file build no command of its own and spell no command-line option, and lets no file of the app name the query program.",
+}];
 
 /// A forbidden token found in the production source of a file a rule scans.
 struct Bypass {
@@ -168,10 +159,6 @@ impl std::fmt::Display for Bypass {
 }
 
 /// Single source of truth listing every page or app covered by OS actions.
-///
-/// Each later settings or app slice (#581 default apps,
-/// #582 sound, #583 network, #584 Bluetooth, #585-#589 apps/windows/services/
-/// software) appends its entry here.
 const COVERED_SURFACES: &[ParityRule] = &[
     ParityRule {
         surface: "Viewer",
@@ -284,6 +271,10 @@ const COVERED_SURFACES: &[ParityRule] = &[
             "AppearancePin",
             "AppearanceRemove",
             "AppearanceRestore",
+            "ProfileList",
+            "ProfileSave",
+            "ProfileCompare",
+            "ProfileApply",
             "ThemeUndo",
             "ThemeList",
             "ThemeApply",
@@ -297,6 +288,15 @@ const COVERED_SURFACES: &[ParityRule] = &[
                     "crowbar_actions::appearance::save_checked",
                     "crowbar_actions::appearance::theme_catalog",
                     "crowbar_actions::appearance::save_catalog_checked",
+                ],
+            ),
+            (
+                "apps/studio-settings/src/pages/appearance/profiles.rs",
+                &[
+                    "crowbar_actions::appearance::profiles::list",
+                    "crowbar_actions::appearance::profiles::save",
+                    "crowbar_actions::appearance::profiles::compare",
+                    "crowbar_actions::appearance::profiles::apply",
                 ],
             ),
             (
@@ -332,6 +332,10 @@ const COVERED_SURFACES: &[ParityRule] = &[
                     "APPEARANCE_LOCK",
                     "active.json",
                     "appearance.lock",
+                    "appearance-profiles.json",
+                    "save_profile(",
+                    "apply_profile(",
+                    "ThemeStore::appearance_profiles",
                 ],
             ),
             (
@@ -579,6 +583,41 @@ const COVERED_SURFACES: &[ParityRule] = &[
             ),
         ],
         forbidden_files: &["apps/studio-settings/src/power_config.rs"],
+        only_options: &[],
+    },
+    ParityRule {
+        surface: "Studio Settings — Default Apps",
+        actions: &["DefaultAppsGet", "DefaultAppsSet"],
+        required_calls: &[(
+            "apps/studio-settings/src/pages/default_apps.rs",
+            &[
+                "crowbar_actions::default_apps::get",
+                "crowbar_actions::default_apps::set",
+                "crowbar_actions::watch::DefaultAppsWatcher::spawn_with",
+            ],
+        )],
+        forbidden_writes: &[
+            (
+                Scan::EveryDesktopSurface,
+                &[
+                    "\"mimeapps.list\"",
+                    "\".config/mimeapps.list\"",
+                    "personal_mimeapps(",
+                    "FolderApps::personal_mimeapps",
+                    "[Default Applications]",
+                ],
+            ),
+            (
+                Scan::Only(&["apps/studio-settings/src"]),
+                &[
+                    "mimeapps.list",
+                    "PERSONAL_MIMEAPPS",
+                    "SYSTEM_MIMEAPPS",
+                    "default_apps_for(",
+                ],
+            ),
+        ],
+        forbidden_files: &["apps/studio-settings/src/default_apps.rs"],
         only_options: &[],
     },
     ParityRule {
@@ -1837,6 +1876,13 @@ mod tests {
             "fn browse() { appearance::history(); appearance::history_scene(); }\n",
             "fn edit() { appearance::pin(); appearance::remove_history(); appearance::restore(); appearance::undo(); }\n",
         );
+        let profiles = "apps/studio-settings/src/pages/appearance/profiles.rs";
+        let profile_calls = concat!(
+            "use crowbar_actions::appearance::profiles;\n",
+            "fn browse() { profiles::list(); profiles::compare(); }\n",
+            "fn edit() { profiles::save(); profiles::apply(); }\n",
+        );
+        fake.write(profiles, profile_calls);
         fake.write(history, history_calls);
         fake.write(page, delegating);
         fake.write(
@@ -1849,6 +1895,14 @@ mod tests {
         fake.write(&format!("{LAUNCHER_SOURCE}/app.rs"), "pub fn run() {}\n");
         let rule = rule_for("AppearanceSet");
         assert_eq!(fake.check(rule), Vec::<String>::new());
+        for call in ["list", "compare", "save", "apply"] {
+            let token = format!("profiles::{call}()");
+            fake.write(profiles, &profile_calls.replace(&token, "local_change()"));
+            let violations = fake.check(rule);
+            assert_eq!(violations.len(), 1, "{call}: {violations:?}");
+            assert!(violations[0].contains(&format!("crowbar_actions::appearance::profiles::{call}")));
+        }
+        fake.write(profiles, profile_calls);
         for call in ["history", "history_scene", "pin", "remove_history", "restore", "undo"] {
             let token = format!("appearance::{call}()");
             fake.write(history, &history_calls.replace(&token, "local_change()"));
@@ -2061,6 +2115,45 @@ mod tests {
                     .any(|v| v.contains("apps/shell/src/main.rs") && v.contains(token)),
                 "the windows rule must fail when the shell says {token}: {violations:?}"
             );
+        }
+    }
+
+    #[test]
+    fn default_apps_requires_both_actions_and_the_watch_and_forbids_a_second_writer() {
+        let mut fake = FakeRepo::new();
+        let rule = rule_for("DefaultAppsSet");
+        let page = "apps/studio-settings/src/pages/default_apps.rs";
+        let calls = "use crowbar_actions::default_apps;\nuse crowbar_actions::watch::DefaultAppsWatcher;\n\
+                     fn page() { default_apps::get(p); default_apps::set(p, a); DefaultAppsWatcher::spawn_with(p, f); }\n";
+        for app in FAKE_APPS {
+            fake.write(&format!("{app}/src/main.rs"), "fn main() {}\n");
+        }
+        fake.write("base/launcher/src/main.rs", "fn main() {}\n");
+        fake.write(page, calls);
+        fake.write(
+            "apps/monitor/src/main.rs",
+            "fn main() { print!(\"Read ~/.config/mimeapps.list here.\"); }",
+        );
+        assert!(fake.check(rule).is_empty());
+        for call in ["get", "set", "spawn_with"] {
+            fake.write(page, &calls.replace(&format!("::{call}("), "::local("));
+            let errors = fake.check(rule);
+            assert_eq!(errors.len(), 1, "{errors:?}");
+            assert!(errors[0].contains(&format!("::{call}")));
+        }
+        fake.write(page, calls);
+        for path in [
+            "\"mimeapps.list\"",
+            "\".config/mimeapps.list\"",
+            "p.personal_mimeapps()",
+        ] {
+            fake.write(
+                "apps/monitor/src/main.rs",
+                &format!("fn save() {{ std::fs::write({path}, []); }}"),
+            );
+            let errors = fake.check(rule);
+            assert_eq!(errors.len(), 1, "{errors:?}");
+            assert!(errors[0].contains("apps/monitor/src/main.rs"));
         }
     }
 

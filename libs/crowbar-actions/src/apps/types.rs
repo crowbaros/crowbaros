@@ -19,6 +19,8 @@ pub struct DesktopEntry {
     pub icon_name: String,
     pub mime_types: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub categories: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub actions: Vec<DesktopAction>,
 }
 

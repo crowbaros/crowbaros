@@ -52,13 +52,28 @@ impl ClaudeHarness {
             self.options.wayland_display.as_deref(),
             unsaved || review.is_some(),
         );
+        let sandbox = review
+            .filter(|session| session.tools == Some(crowbar_protocol::lever::ReviewTools::CommandsWithScratch))
+            .map(|session| super::sandbox::Sandbox::prepare(session, &self.config, &self.home, env_set.clone()))
+            .transpose()?;
+        let settings = sandbox.as_ref().map_or_else(
+            || serde_json::json!({"disableAllHooks":true}),
+            |sandbox| sandbox.settings.clone(),
+        );
         let cwd_path = PathBuf::from(&spawn.cwd);
         let cwd_arg = (review.is_some() || cwd_path.is_dir()).then_some(cwd_path.as_path());
         let launch = |cgroup| {
-            let mcp_cfg = write_private_mcp_config(&spawn.mcp_servers)?;
-            let mut args = thread_args(&session_id, resume, mcp_cfg.path());
+            let mcp_cfg = review
+                .is_none()
+                .then(|| write_private_mcp_config(&spawn.mcp_servers))
+                .transpose()?;
+            let mut args = thread_args(
+                &session_id,
+                resume,
+                mcp_cfg.as_ref().map(transport::TempMcpConfigFile::path),
+            );
             if let Some(session) = review {
-                super::review::restrict(&mut args, session);
+                super::review::restrict(&mut args, session, &settings);
             } else {
                 args.extend([
                     "--allow-dangerously-skip-permissions".into(),
@@ -69,29 +84,45 @@ impl ClaudeHarness {
                 }
                 args.extend(self.config.args.iter().cloned());
             }
+            let program = sandbox
+                .as_ref()
+                .map_or(self.config.program.as_str(), |sandbox| sandbox.wrap(&mut args));
             ClaudeTransport::spawn(
                 &self.config.name,
-                &self.config.program,
+                program,
                 &args,
                 transport::SpawnEnv {
-                    set: &env_set,
+                    clear: sandbox.is_some(),
+                    set: sandbox.as_ref().map_or(&env_set, |sandbox| &sandbox.env),
                     remove: &env_remove,
                 },
                 cwd_arg,
                 cgroup,
-                Some(mcp_cfg),
+                mcp_cfg,
             )
         };
         let transport = match launch(self.options.cgroup_dir.as_deref()) {
-            Err(HarnessSpawnError::Cgroup(_)) => launch(None)?,
-            result => result?,
-        };
+            Err(HarnessSpawnError::Cgroup(_)) => launch(None),
+            result => result,
+        }
+        .map_err(|err| {
+            if sandbox.is_some() {
+                HarnessSpawnError::Harness(crate::harness::review_failure::SANDBOX.into())
+            } else {
+                err
+            }
+        })?;
         self.in_cgroup = transport.is_in_cgroup();
         let mut transport = transport;
         let req_id = transport.next_request_id();
         if let Some(session) = review {
             transport.send_json(&super::protocol::review_initialize_request(&req_id));
-            self.review = Some(super::review::Review::new(session.clone(), session_id, req_id));
+            self.review = Some(super::review::Review::new(
+                session.clone(),
+                session_id,
+                req_id,
+                settings,
+            ));
             self.transport = Some(transport);
             return Ok(());
         }

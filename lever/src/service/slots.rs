@@ -2450,6 +2450,7 @@ mod tests {
         ManagedHarness {
             review: review.then(|| ReviewSession {
                 collaborate: false,
+                tools: None,
                 cwd: "/tmp".into(),
                 model: "m".into(),
                 effort: "high".into(),

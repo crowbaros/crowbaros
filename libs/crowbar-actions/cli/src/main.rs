@@ -13,6 +13,7 @@ mod terminal;
 use cli_flags::{parse_action_flags, split_flag};
 use cli_help::{action_help, usage};
 use crowbar_actions::appearance::AppearancePaths;
+use crowbar_actions::apps::FolderApps;
 use crowbar_actions::describe::{ActionId, describe};
 use crowbar_actions::dispatch::{DispatchContext, format_human, run_json_streaming_in};
 use crowbar_actions::error::ActionError;
@@ -225,6 +226,10 @@ fn run(raw_args: &[String]) -> Result<(String, bool), (ActionError, bool)> {
         | ActionId::ThemeSuggest
         | ActionId::ThemeArtwork
         | ActionId::ThemeList
+        | ActionId::ProfileList
+        | ActionId::ProfileSave
+        | ActionId::ProfileCompare
+        | ActionId::ProfileApply
         | ActionId::ThemeFavorite
         | ActionId::ThemeApply
         | ActionId::ThemePreview
@@ -238,6 +243,12 @@ fn run(raw_args: &[String]) -> Result<(String, bool), (ActionError, bool)> {
         | ActionId::AppearanceRemove
         | ActionId::AppearanceRestore
         | ActionId::ThemeUndo => Some(AppearancePaths::for_user().map_err(|e| (e, json_requested))?),
+        _ => None,
+    };
+    let default_apps_paths = match id {
+        ActionId::DefaultAppsGet | ActionId::DefaultAppsSet => {
+            Some(FolderApps::for_user().map_err(|e| (e, json_requested))?)
+        }
         _ => None,
     };
     let spelling_paths = match id {
@@ -303,6 +314,7 @@ fn run(raw_args: &[String]) -> Result<(String, bool), (ActionError, bool)> {
     let ctx = DispatchContext {
         cancelled: &|| terminal::caught_signal().is_some(),
         appearance_paths: appearance_paths.as_ref(),
+        default_apps_paths: default_apps_paths.as_ref(),
         input_paths: input_paths.as_ref(),
         spelling_paths: spelling_paths.as_ref(),
         time_format_paths: time_format_paths.as_ref(),

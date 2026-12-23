@@ -1,5 +1,5 @@
 use super::super::decode::MainCaller;
-use super::super::delegation::{NO_ELIGIBLE_HARNESS, ReviewCapacity, ReviewRequester, ReviewTargetsQuery};
+use super::super::delegation::{NO_ELIGIBLE_HARNESS, ReviewRequester, ReviewTargetsQuery};
 use super::super::instances::ProjectCheck;
 use super::super::wire::ReplyFrame;
 use super::{McpCall, RequestOutcome, Service, WireReply, error_outcome, mcp, mcp_result};
@@ -19,7 +19,6 @@ struct Discovery {
 struct DiscoveryReply<'a> {
     #[serde(flatten)]
     choices: &'a WireReply,
-    capacity: ReviewCapacity,
     collaborators: Vec<&'a str>,
 }
 
@@ -95,7 +94,7 @@ pub(in super::super) fn review_reply(mut outcome: RequestOutcome) -> RequestOutc
 
 impl Service {
     pub(in super::super) fn review_targets_reply(&self, mut outcome: RequestOutcome) -> RequestOutcome {
-        let Some(choices @ WireReply::ReviewTargets { thread, targets, .. }) =
+        let Some(choices @ WireReply::ReviewTargets { capacity, targets, .. }) =
             outcome.reply.as_ref().and_then(ReplyFrame::as_reply)
         else {
             return review_reply(outcome);
@@ -113,10 +112,9 @@ impl Service {
             outcome.reply = Some(tool_json(&serde_json::json!({"targets": [], "message": message})));
             return outcome;
         }
-        outcome.reply = Some(match self.review_capacity(thread) {
-            Ok(capacity) => tool_json(&DiscoveryReply {
+        outcome.reply = Some(if capacity.is_some() {
+            tool_json(&DiscoveryReply {
                 choices,
-                capacity,
                 collaborators: targets
                     .iter()
                     .filter(|t| {
@@ -127,8 +125,9 @@ impl Service {
                     })
                     .map(|t| t.instance.as_str())
                     .collect(),
-            }),
-            Err(_) => mcp_result(false, "Could not check this thread’s task capacity.".into(), None),
+            })
+        } else {
+            mcp_result(false, "Could not check this thread’s task capacity.".into(), None)
         });
         outcome
     }

@@ -16,6 +16,7 @@ pub(in crate::launcher) enum Command {
     Record(bool),
     Clipboard,
     Characters,
+    AgentActivity(u64),
     QuickThemes,
     Yolo(bool),
     Wifi(bool),
@@ -85,6 +86,12 @@ impl Command {
                 "Character Picker",
                 "characters emoji symbols unicode",
                 Icon::Text,
+            ),
+            Self::AgentActivity(_) => (
+                "agent-activity",
+                "Agent Activity",
+                "review waiting requests working threads",
+                Icon::PanelRight,
             ),
             Self::QuickThemes => ("quick-themes", "Quick Themes", "theme switcher", Icon::Palette),
             Self::Yolo(on) => (
@@ -165,13 +172,11 @@ impl Command {
 
     fn item(self, subtitle: impl Into<String>) -> LauncherItem {
         let (id, title, aliases, _) = self.details();
-        LauncherItem::new(
-            format!("crowbaros:{id}"),
-            title.into(),
-            subtitle.into(),
-            aliases,
-            ItemKind::Command(self),
-        )
+        let id = match self {
+            Self::AgentActivity(revision) => format!("crowbaros:{id}/{revision}"),
+            _ => format!("crowbaros:{id}"),
+        };
+        LauncherItem::new(id, title.into(), subtitle.into(), aliases, ItemKind::Command(self))
     }
 
     pub(in crate::launcher) fn matches_intent(self, phrase: &str) -> bool {
@@ -299,6 +304,9 @@ impl Command {
 }
 
 pub(super) fn provide(model: &Model, items: &mut Vec<LauncherItem>) {
+    if let Some(summary) = crate::drawer::activity_summary(model) {
+        items.push(Command::AgentActivity(model.agent.mark_revision()).item(summary));
+    }
     if let Some(window) = model
         .snapshot
         .clients
@@ -314,6 +322,7 @@ pub(super) fn provide(model: &Model, items: &mut Vec<LauncherItem>) {
     let yolo = model.agent.state().yolo_mode();
     let mark = model.recording.flow.mark();
     let recording = model.recording.flow.stops();
+    let thread = model.recorded_thread();
     items.extend([
         Command::Lock.item("Require your password to return"),
         Command::Screensaver.item("Play The Fjord once · Press any key to return"),
@@ -322,12 +331,11 @@ pub(super) fn provide(model: &Model, items: &mut Vec<LauncherItem>) {
         Command::Power(PowerAct::Off).item("Power off this machine after confirmation"),
         Command::Screenshot.item("Capture and edit a region, window, or display"),
         Command::EditLastScreenshot.item("Reopen the latest capture from this session"),
-        Command::Record(recording).item(if recording {
-            "Save it to Videos/Recordings"
-        } else if mark.is_some() {
-            "The last recording is still being saved"
-        } else {
-            "Record a region, window, or display"
+        Command::Record(recording).item(match (recording, thread, mark) {
+            (true, Some(thread), _) => format!("The Agent's for {thread}. It stays with that thread"),
+            (true, None, _) => "Save it to Videos/Recordings".to_owned(),
+            (false, None, Some(_)) => "The last recording is still being saved".to_owned(),
+            (false, ..) => "Record a region, window, or display".to_owned(),
         }),
         Command::Clipboard.item("Choose a recent copy to paste"),
         Command::Characters.item("Insert emoji, symbols and other characters"),

@@ -292,6 +292,39 @@ impl Nodes {
     }
 }
 
+#[test]
+fn the_reviewer_picker_keeps_keyboard_help_in_a_narrow_drawer_at_large_text() {
+    let (mut cx, model) = super::large_text_drawer(new_thread_before_inventory);
+    cx.update(crate::ui::bind_keys);
+    cx.update(crate::composer::bind);
+    let (view, win) = cx.add_window_view(|_, cx| AgentSurface::new(model, "Virtual-1".into(), 0., 1080., false, cx));
+    win.simulate_resize(size(px(360.), px(960.)));
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    win.simulate_input("Review @");
+    win.run_until_parked();
+    let nodes = Nodes::shown(win);
+    let (_, hint, bounds) = nodes
+        .0
+        .iter()
+        .find(|(role, text, _)| *role == Role::Label && text.contains("Enter") && text.contains("Esc"))
+        .expect("keyboard help for picking and closing");
+    let mono = view.read_with(win, |v, cx| v.palette(cx).mono);
+    let width = win.update(|w, _| {
+        let run = TextRun {
+            len: hint.len(),
+            font: crate::theme::literal_font(mono),
+            ..Default::default()
+        };
+        w.text_system()
+            .shape_line(hint.clone().into(), mono.px(style::META), &[run], None)
+            .width()
+    });
+    assert!(
+        width <= bounds.size.width + px(1.),
+        "{hint} needs {width:?} in {bounds:?}"
+    );
+}
+
 fn staged(
     cx: &mut TestAppContext,
     stop: u8,
@@ -330,6 +363,7 @@ fn staged(
                 AgentIntent::Pick(Run::PickDelegate {
                     prefix: String::new(),
                     delegate: TurnDelegate {
+                        tools: None,
                         instance: "work".into(),
                         name: "Claude Code".into(),
                         model: "claude-collection-04".into(),

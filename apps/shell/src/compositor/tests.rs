@@ -772,6 +772,9 @@ fn each_request_is_written_with_its_op_first_and_its_fields_in_the_contracts_ord
                     visual_target: Some("DP-1"),
                     visual_scope: Some(ShareScope::Once),
                     visual_token: Some("tok:v"),
+                    for_recording: true,
+                    desktop_sound_scope: Some(ShareScope::Once),
+                    desktop_sound_token: Some("tok:s"),
                     use_kind: Some(ShareKind::UseDisplay),
                     use_target: Some("DP-1"),
                     use_scope: Some(ShareScope::Once),
@@ -862,7 +865,8 @@ fn each_request_is_written_with_its_op_first_and_its_fields_in_the_contracts_ord
             r#"{"op":"grant_shares","thread":"t-1"}"#,
             concat!(
                 r#"{"op":"grant_shares","thread":"t-1","clipboard_scope":"once","clipboard_token":"tok:c","#,
-                r#""visual_kind":"display","visual_target":"DP-1","visual_scope":"once","visual_token":"tok:v","#,
+                r#""visual_kind":"display","visual_target":"DP-1","visual_scope":"once","visual_token":"tok:v","recording":true,"#,
+                r#""desktop_sound_scope":"once","desktop_sound_token":"tok:s","#,
                 r#""use_kind":"use_display","use_target":"DP-1","use_scope":"once","use_token":"tok:u"}"#,
             ),
             concat!(
@@ -1004,6 +1008,7 @@ fn assert_event_eq(actual: Option<Event>, expected: Option<Event>, context: &str
         (Some(Event::AsksWaiting(a)), Some(Event::AsksWaiting(b))) => a == b,
         (Some(Event::RootState(a)), Some(Event::RootState(b))) => a == b,
         (Some(Event::ShareTake(a)), Some(Event::ShareTake(b))) => a == b,
+        (Some(Event::WindowBounds(a)), Some(Event::WindowBounds(b))) => a == b,
         _ => false,
     };
     assert!(matches, "{context}: got {actual:?}, expected {expected:?}");
@@ -1118,6 +1123,18 @@ fn every_event_fixture_and_its_extra_field_form_is_read_over_the_channel() {
             Event::Displays(vec!["DP-1".into(), "HDMI-A-1".into()]),
         ),
         ("put_agent_away.event.json", Event::PutAgentAway),
+        (
+            "window_bounds.event.json",
+            Event::WindowBounds(WindowBounds {
+                id: "0x1".into(),
+                output: "DP-1".into(),
+                bounds: Some([48, 48, 400, 300]),
+                displays: vec![DisplayBounds {
+                    output: "DP-1".into(),
+                    bounds: [0, 0, 1280, 800],
+                }],
+            }),
+        ),
         (
             "quote.event.json",
             Event::Quote(QuoteGesture {
@@ -1346,6 +1363,9 @@ fn every_reply_fixture_is_read_with_its_exact_outcome() {
         ("lock.reply.json", |c| c.lock(true).map(|()| String::new())),
         ("minimize_window.reply.json", |c| {
             c.minimize_window("0x1").map(|()| String::new())
+        }),
+        ("follow_window.reply.json", |c| {
+            c.follow_window(Some("0x1")).map(|()| String::new())
         }),
         ("move_window.reply.json", |c| {
             c.move_window("0x1", 2).map(|()| String::new())
@@ -1940,4 +1960,20 @@ fn a_window_has_an_id_only_when_fulcrum_named_every_one() {
         assert_eq!(target.windows.len(), 2);
         assert_eq!([0, 1].map(|at| target.window_id(at)), [None, None]);
     }
+}
+
+#[test]
+fn the_window_followed_is_the_one_asked_for_last() {
+    let said =
+        |id: Option<&str>| -> &'static str { serde_json::json!({"op": "follow_window", "id": id}).to_string().leak() };
+    let addresses: Vec<Option<String>> = (0..60)
+        .map(|turn| (turn % 3 > 0).then(|| format!("0x{turn:x}")))
+        .collect();
+    const DONE: &[&str] = &[r#"{"reply":"ok"}"#];
+    let (compositor, peer) = scripted(addresses.iter().map(|id| (said(id.as_deref()), DONE)).collect());
+    let client = CompositorClient::from_adapter(Arc::new(compositor));
+    for address in addresses {
+        client.follow_window(address);
+    }
+    peer.join().unwrap();
 }

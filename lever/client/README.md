@@ -51,10 +51,10 @@ crowbar-agent promote THREAD           # make a child and its attached work inde
 crowbar-agent reviewers THREAD [--harness ID]
                                        # check which harnesses can review for this thread
 crowbar-agent review THREAD TURN --harness ID --model MODEL --effort LEVEL
-              [--key KEY] [--done-when TEXT] [--stop-when TEXT] BRIEF
+              [--key KEY] [--tools TOOLS] [--done-when TEXT] [--stop-when TEXT] BRIEF
 crowbar-agent research THREAD TURN --harness ID --model MODEL --effort LEVEL
               [--key KEY] [--context TEXT] [--reuse-child ID]
-              [--done-when TEXT] [--stop-when TEXT] BRIEF
+              [--tools TOOLS] [--done-when TEXT] [--stop-when TEXT] BRIEF
 crowbar-agent efforts [--harness ID] M # list the effort levels of Model M
 crowbar-agent commands [--harness ID]  # list the commands and skills an instance offers
 crowbar-agent commands --resume ID     # list this thread’s controls and reported usage
@@ -141,7 +141,8 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   assignments given by a thread and shows who gave it work. When the
   parent names a group or a review, the label precedes its ID. The
   terminal shows a `[task]` line on standard error with the parent turn number for
-  each assignment and when its status changes. Use `--resume ID` on the
+  each assignment and when its status changes. Check the assigned tools
+  and any failure explanation there. Use `--resume ID` on the
   child to see the parent link and read the child's answer. Use
   `--stop CHILD` to stop just that thread or `--stop PARENT` to stop the
   parent and all its attached work, even if the parent is idle.
@@ -154,8 +155,8 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   The original task keeps its answer. `tasks` shows the source and marks
   the child independent. `--list` marks it independent too.
 - **Reviewers.** `crowbar-agent reviewers THREAD` shows the thread's mode,
-  when the Agent may delegate, the access a review requires, and each
-  harness's cached Models, efforts and reason it cannot review.
+  when the Agent may delegate, the free places when known and each
+  harness's cached Models, efforts and tools or reason it cannot review.
   A harness excluded in Lever Settings or by a project limit offers no
   Models for review. Lever checks the thread's saved folder.
   Add `--harness ID` to check one instance.
@@ -166,7 +167,7 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
 
   ```sh
   crowbar-agent reviewers t-example
-  crowbar-agent review t-example 2 --harness codex --model gpt-5.5 --effort high 'Check the change for missing tests.'
+  crowbar-agent review t-example 2 --harness codex --model gpt-5.5 --effort high --tools commands 'Check the staged diff for missing tests.'
   crowbar-agent tasks t-example
   ```
 
@@ -180,7 +181,14 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   messages or desktop context. See the [verified harnesses](../../docs/development/lever-plan.md#what-works-today).
   The parent folder must be a real path without symbolic links.
 
-  For reviews and research, the brief alone is enough. Optionally give
+  For reviews and research, the brief alone is enough. To require
+  [specific tools](../README.md#review-tools), pass `--tools commands`
+  for Git and other offline commands or `--tools commands-with-scratch`
+  for tests that need private temporary storage. Use `--tools files-only`
+  to prohibit commands. Lever refuses an incompatible choice before
+  dispatch. The Model provider can still receive file contents.
+
+  Optionally give
   [`--done-when`](../README.md#assignment-conditions) to describe the
   result you need or `--stop-when` to say where to stop. Each takes up
   to 4 KiB of text. The full message, including any selected text and
@@ -189,7 +197,7 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
 
   The client prints a retry key on standard error before it sends the
   request. On a lost connection, repeat the command with `--key KEY`
-  and keep the brief and conditions unchanged. The key identifies the same
+  and keep the tools, brief and conditions unchanged. The key identifies the same
   review on that turn, even after a restart. Use a new key for a new review.
   Exit status 0 means Lever saved the assignment. Check `tasks` for the
   outcome and open the child with the printed `--resume` command to

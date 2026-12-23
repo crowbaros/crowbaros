@@ -1020,6 +1020,7 @@ fn pre_fork_reply_access_violation_awaits_fork_reply_then_checks_and_archives() 
     let mut codex = test_codex("cat >/dev/null", None);
     codex.protocol.review = Some(review::Review::new(crate::harness::ReviewSession {
         collaborate: false,
+        tools: None,
         cwd: "/tmp".into(),
         model: "fixture".into(),
         effort: "high".into(),
@@ -1257,6 +1258,7 @@ fn resolve_fork_discard_preserves_original_discard_deadline() {
 
     codex.protocol.review = Some(review::Review::new(crate::harness::ReviewSession {
         collaborate: false,
+        tools: None,
         cwd: "/tmp".into(),
         model: "fixture".into(),
         effort: "high".into(),

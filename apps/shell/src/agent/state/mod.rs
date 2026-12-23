@@ -156,6 +156,7 @@ struct CatalogError {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct ReviewTargetsCache {
+    capacity: Option<crowbar_protocol::lever::ReviewCapacity>,
     key: ReviewTargetsKey,
     targets: Vec<LeverReviewTarget>,
     error: Option<String>,
@@ -187,17 +188,25 @@ impl InstanceCatalog {
     }
 
     fn clear_review_targets(&mut self) {
+        self.review_targets.capacity = None;
         self.review_targets.targets.clear();
         self.review_targets.error = None;
         self.review_targets.known = false;
     }
 
-    fn set_review_targets(&mut self, key: ReviewTargetsKey, targets: Vec<LeverReviewTarget>) -> bool {
+    fn set_review_targets(
+        &mut self,
+        key: ReviewTargetsKey,
+        capacity: Option<crowbar_protocol::lever::ReviewCapacity>,
+        targets: Vec<LeverReviewTarget>,
+    ) -> bool {
         let changed = !self.review_targets.known
             || self.review_targets.key != key
+            || self.review_targets.capacity != capacity
             || self.review_targets.targets != targets
             || self.review_targets.error.is_some();
         self.review_targets.key = key;
+        self.review_targets.capacity = capacity;
         self.review_targets.targets = targets;
         self.review_targets.error = None;
         self.review_targets.known = true;
@@ -211,6 +220,7 @@ impl InstanceCatalog {
             || self.review_targets.known;
         self.review_targets.key = key;
         self.review_targets.targets.clear();
+        self.review_targets.capacity = None;
         self.review_targets.error = Some(message);
         self.review_targets.known = false;
         changed
@@ -1146,6 +1156,12 @@ impl AgentState {
         self.instances.review_targets_error_for(&self.review_targets_key())
     }
 
+    pub(crate) fn review_capacity(&self) -> Option<crowbar_protocol::lever::ReviewCapacity> {
+        self.review_targets_known()
+            .then_some(self.instances.review_targets.capacity)
+            .flatten()
+    }
+
     /// Cached `review_targets` for the current thread/draft context, if loaded.
     pub(crate) fn review_targets(&self) -> &[LeverReviewTarget] {
         self.instances
@@ -1397,12 +1413,13 @@ impl AgentState {
     }
 
     pub(crate) fn request_waits(&self, link: &crowbar_protocol::lever::RequestLink) -> bool {
-        self.threads.iter().any(|row| {
-            !row.archived
-                && row.thread == link.thread
-                && row.waiting
-                && row.pending.iter().any(|request| request.link == *link)
-        })
+        (!self.watching || self.waiting_threads.contains(&link.thread))
+            && self.threads.iter().any(|row| {
+                !row.archived
+                    && row.thread == link.thread
+                    && row.waiting
+                    && row.pending.iter().any(|request| request.link == *link)
+            })
     }
 
     pub(crate) fn working_threads(&self) -> &[String] {

@@ -44,6 +44,12 @@ instance, Model and effort. If access cannot be verified, ask the person
 to choose and confirm a compatible mode. Never widen access or substitute
 a target to work around a refusal.
 
+Match the brief to `capabilities.tools`. Require `commands` for Git or
+tests, `commands-with-scratch` for private temporary output in `$TMPDIR`,
+or `files-only` to prohibit commands. Omit `tools` when any offered
+tools will do. Commands run offline and the original stays read-only.
+The harness can still send file contents to its Model provider.
+
 If `targets` is empty, give the person the returned `message` and stop.
 When delegation cannot start, keep folder paths, internal IDs, access
 details and capacity counts out of the explanation. If all places are
@@ -61,7 +67,7 @@ identical retry in the same turn.
   only explicitly selected context. The formatted message must fit in
   64 KiB. Start fresh unless the work needs this parent's earlier child
   conversation. To continue it, use the idle child's thread ID from the
-  receipt, the same folder, instance, Model and effort, and a new key.
+  receipt, the same folder, instance, Model, effort and tools, and a new key.
 - **Independent reviews.** Omit `research`. Send the assignments together
   with the revision to examine. Each reviewer starts fresh.
 - **Collaborating research.** When the work needs discussion, use
@@ -76,7 +82,8 @@ identical retry in the same turn.
   and mode unchanged. It grants no extra access, skips no confirmation and
   never starts a task group; writing work waits for project copies, and
   several reviewers still use a council. Write the brief yourself and call
-  `delegate` with one assignment for that exact target. If you would replace
+  `delegate` with one assignment for that exact target, including its
+  `tools` when present. If you would replace
   the named target or widen the request, ask the person first.
   - *Applies:* the person stages a delegation target on a message asking to
     check a diff or investigate a question with one named harness, Model and
@@ -102,7 +109,10 @@ request in the child that asked.
 Use research for any remaining work under the person's latest instructions.
 Cite the assigned turn when using its evidence. For reviews, give one answer
 with actionable findings and cite the assigned turns. Flag disagreement,
-missing answers and any limits from truncated evidence.
+missing answers and any limits from truncated evidence. For a failed or
+interrupted task, use its `error` to explain what is known and what to
+do next. Check the child for partial work before trying again. Never
+infer which tool failed from the outcome alone.
 
 Use `task_result` with the task ID for a specific assignment, even after
 a follow-up. If a finding needs evidence beyond the excerpt, follow

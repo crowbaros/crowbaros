@@ -110,20 +110,27 @@ pub fn read_personal_entry_names(root: &Path, relative_dir: &Path, owner_uid: u3
 /// and only if it is a regular file owned by `owner_uid` with one hard link,
 /// no symbolic links along `relative_path`, at most 64 KiB, and valid UTF-8.
 pub fn read_personal_entry_text(root: &Path, relative_path: &Path, owner_uid: u32) -> Option<String> {
+    read_personal_text(root, relative_path, owner_uid).ok()
+}
+
+pub(super) fn read_personal_text(
+    root: &Path,
+    relative_path: &Path,
+    owner_uid: u32,
+) -> Result<String, crowbar_fs::ReadError> {
     let (mut file, info) =
-        crowbar_fs::open_regular_beneath_nofollow(root, relative_path, Some(MAX_DESKTOP_ENTRY_BYTES)).ok()?;
+        crowbar_fs::open_regular_beneath_nofollow(root, relative_path, Some(MAX_DESKTOP_ENTRY_BYTES))?;
     if info.uid() != owner_uid || info.nlink() != 1 {
-        return None;
+        return Err(crowbar_fs::ReadError::NotRegularFile);
     }
     let mut data = Vec::new();
-    (&mut file)
-        .take(MAX_DESKTOP_ENTRY_BYTES + 1)
-        .read_to_end(&mut data)
-        .ok()?;
+    (&mut file).take(MAX_DESKTOP_ENTRY_BYTES + 1).read_to_end(&mut data)?;
     if data.len() as u64 > MAX_DESKTOP_ENTRY_BYTES {
-        return None;
+        return Err(crowbar_fs::ReadError::TooLarge {
+            max_bytes: MAX_DESKTOP_ENTRY_BYTES,
+        });
     }
-    String::from_utf8(data).ok()
+    String::from_utf8(data).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error).into())
 }
 
 fn split_personal_dir(dir: &Path) -> Option<(PathBuf, PathBuf)> {
@@ -213,6 +220,28 @@ pub fn discover_system_in(
             .then_with(|| a.id.cmp(&b.id))
     });
     apps
+}
+
+/// The files that can supply an app ID, in the order they are tried: the
+/// person's own, then each system directory's.
+pub(crate) fn entry_texts(
+    home: &Path,
+    system_dirs: &[PathBuf],
+    owner_uid: u32,
+    id: &str,
+) -> impl Iterator<Item = (PathBuf, String)> {
+    let file = Path::new(PERSONAL_APPLICATIONS).join(id);
+    let personal = read_personal_entry_text(home, &file, owner_uid).map(|text| (home.join(file), text));
+    personal.into_iter().chain(system_dirs.iter().flat_map(move |root| {
+        let mut entries = Vec::new();
+        collect_desktop_files(root, root, 0, &mut entries);
+        entries.retain(|(name, _)| name == id);
+        entries.sort();
+        entries.into_iter().filter_map(|(_, file)| {
+            let text = crowbar_fs::read_regular_bounded(&file, MAX_DESKTOP_ENTRY_BYTES).ok()?;
+            Some((file, String::from_utf8(text).ok()?))
+        })
+    }))
 }
 
 /// Discovers startable desktop entries across the person's applications

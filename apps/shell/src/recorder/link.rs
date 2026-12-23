@@ -12,9 +12,10 @@ use std::{
 
 use crowbar_ipc::line::{LineError, read_bounded_line, read_buffered_bounded_bytes, write_json_line};
 use crowbar_protocol::recorder::{
-    self, MAX_LINE, Refusal, Reply, Request, SOCKET_ENV, START_ANSWER, SURFACE_SOCKET, Saved, State,
+    self, Camera, MAX_LINE, Refusal, Reply, Request, SOCKET_ENV, START_ANSWER, SURFACE_SOCKET, Saved, State,
 };
 
+use super::{Mirror, Sight};
 use crate::channel::Sender;
 
 const FIRST_WAIT: Duration = Duration::from_millis(200);
@@ -22,6 +23,8 @@ const LONGEST_WAIT: Duration = Duration::from_secs(5);
 /// Longer than the recorder takes to do what it is asked of a recording, or to give up.
 const CHANGE: Duration = Duration::from_secs(10);
 const WRITE: Duration = Duration::from_secs(2);
+/// How long the recorder has to say which cameras there are.
+const CAMERAS: Duration = Duration::from_millis(500);
 
 /// What the link tells the shell.
 #[derive(Clone, Debug, PartialEq)]
@@ -38,11 +41,22 @@ pub(crate) enum Event {
     Discarded,
     /// A recording the shell asked to discard had its file first.
     SavedFirst(Saved),
+    /// What the camera of the [`Mirror`] with this turn does.
+    Camera(u64, Sight),
 }
 
 /// Sends requests to the recorder and never waits for one.
 #[derive(Clone)]
-pub(crate) struct Client(Option<Sender<Request>>);
+pub(crate) struct Client(Option<Link>);
+
+#[derive(Clone)]
+struct Link {
+    requests: Sender<Request>,
+    /// The recorder's socket and who hears of it, or nothing in a test.
+    socket: Option<(PathBuf, Sender<Event>)>,
+    #[cfg(any(test, feature = "gallery"))]
+    cameras: Vec<Camera>,
+}
 
 impl Client {
     pub(crate) fn disconnected() -> Self {
@@ -51,13 +65,65 @@ impl Client {
 
     /// Sends `request`, whose answer comes as an [`Event`]. False if there is nothing to send it to.
     pub(crate) fn send(&self, request: Request) -> bool {
-        self.0.as_ref().is_some_and(|to| to.send(request).is_ok())
+        self.0.as_ref().is_some_and(|link| link.requests.send(request).is_ok())
+    }
+
+    /// Asks for the camera with a [`Request::Camera`], and holds it.
+    pub(crate) fn hold(&self, turn: u64, request: Request) -> Option<Mirror> {
+        let link = self.0.as_ref()?;
+        if let Some((path, events)) = &link.socket {
+            let (path, events) = (path.clone(), events.clone());
+            return Some(Mirror::open(
+                turn,
+                move || connect(&path, &request),
+                move |sight| events.send(Event::Camera(turn, sight)).is_ok(),
+            ));
+        }
+        #[cfg(any(test, feature = "gallery"))]
+        {
+            let _ = link.requests.send(request);
+            Some(Mirror::blank(turn))
+        }
+        #[cfg(not(any(test, feature = "gallery")))]
+        None
+    }
+
+    /// The cameras there are. It waits for the recorder, so never ask on the shell's own thread.
+    pub(crate) fn cameras(&self) -> Vec<Camera> {
+        let Some(link) = &self.0 else { return Vec::new() };
+        #[cfg(any(test, feature = "gallery"))]
+        if link.socket.is_none() {
+            return link.cameras.clone();
+        }
+        match link.socket.as_ref().map(|(path, _)| exchange(path, &Request::Cameras)) {
+            Some(Ok(Reply::Cameras { cameras })) => cameras,
+            Some(Err(error)) => {
+                log::warn!("Recorder: the cameras: {error}");
+                Vec::new()
+            }
+            _ => Vec::new(),
+        }
     }
 
     #[cfg(test)]
     pub(crate) fn capture() -> (Self, crate::channel::Receiver<Request>) {
-        let (to, sent) = crate::channel::channel();
-        (Self(Some(to)), sent)
+        Self::capture_with(&[])
+    }
+
+    /// One whose recorder has these cameras, by ID and name.
+    #[cfg(any(test, feature = "gallery"))]
+    pub(crate) fn capture_with(cameras: &[(&str, &str)]) -> (Self, crate::channel::Receiver<Request>) {
+        let (requests, sent) = crate::channel::channel();
+        let camera = |&(id, name): &(&str, &str)| Camera {
+            id: id.into(),
+            name: name.into(),
+        };
+        let link = Link {
+            requests,
+            socket: None,
+            cameras: cameras.iter().map(camera).collect(),
+        };
+        (Self(Some(link)), sent)
     }
 }
 
@@ -88,8 +154,14 @@ fn start(path: PathBuf, events: Sender<Event>) -> Client {
             });
         }
     });
+    let link = Link {
+        requests: to,
+        socket: Some((path.clone(), events.clone())),
+        #[cfg(any(test, feature = "gallery"))]
+        cameras: Vec::new(),
+    };
     std::thread::spawn(move || follow(&path, &events, &woken));
-    Client(Some(to))
+    Client(Some(link))
 }
 
 /// Ends the wait before the next connection, if there is one.
@@ -130,6 +202,7 @@ fn patience(request: &Request) -> Option<Duration> {
     match request {
         Request::Start { .. } => Some(START_ANSWER),
         Request::Pause { .. } | Request::Resume { .. } | Request::Microphone { .. } => Some(CHANGE),
+        Request::Cameras => Some(CAMERAS),
         _ => None,
     }
 }
@@ -206,6 +279,8 @@ mod tests {
             paused: false,
             desktop_sound: Source::On,
             microphone: Source::Off,
+            camera: Source::Off,
+            thread: None,
         }
     }
 

@@ -185,6 +185,7 @@ fn item_details(
         }
     };
     let (title, number) = match item.kind {
+        ItemKind::Command(Command::AgentActivity(_)) if compact => (subtitle, ""),
         ItemKind::Thread { title_len, .. } => title.split_at(title_len),
         _ => (title, ""),
     };
@@ -528,7 +529,13 @@ impl Launcher {
                 )
             })
             .when(!confirming, |row| {
-                let spans = if satisfied.is_some() { &[][..] } else { &hit.spans };
+                let spans = if satisfied.is_some()
+                    || compact && matches!(item.kind, ItemKind::Command(Command::AgentActivity(_)))
+                {
+                    &[][..]
+                } else {
+                    &hit.spans
+                };
                 row.child(item_details(item, (&name, &detail), spans, self, cx, ink, p))
             })
             .when_some(thread, |d, status| {
@@ -951,6 +958,7 @@ impl Launcher {
             ) => "switch",
             Some(super::ItemKind::App(app)) if self.model.read(cx).recent_window(app).is_some() => "switch",
             Some(ItemKind::Command(Command::Scale | Command::TextSize)) => "choose",
+            Some(ItemKind::Command(Command::AgentActivity(_))) => "review",
             Some(ItemKind::Command(_)) => "run",
             Some(ItemKind::Ask { .. }) if self.ask_sends => "send",
             Some(super::ItemKind::ProjectAction(_)) => "review",

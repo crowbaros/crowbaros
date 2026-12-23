@@ -142,14 +142,16 @@ Agent's, is not the person's own choice in the shell.
 
 `{"op":"open_terminal"}`, on the shell's socket alone, starts the person's
 default terminal for Super+Enter. The launcher reads the default apps for
-`x-scheme-handler/terminal` from the person's `~/.config/mimeapps.list`, which
-Studio Settings writes, and then from `/etc/xdg/mimeapps.list`, and starts the
-first that is among the launcher entries the shell's catalog would list.
-When none is, it starts `foot.desktop`: the system's when the person has
-hidden foot from the launcher. Only `~/.config/mimeapps.list` is read, never a
-file `XDG_CONFIG_HOME` names, and with the same checks as the person's own
-launcher entries: a regular file they own, with no link along its path. A file
-there that fails them is logged and left unread.
+`x-scheme-handler/terminal` from the person's `~/.config/mimeapps.list` and
+then from `/etc/xdg/mimeapps.list`. Studio Settings and `crowbar` share the
+[actions for default apps](../../libs/crowbar-actions/README.md#default-apps)
+that save the person's choice. The launcher starts the first listed app
+that appears in the shell's catalog. If none appears, it starts
+`foot.desktop`, using the system copy if the person has hidden foot.
+The launcher always looks under the person's home for their list, even
+when `XDG_CONFIG_HOME` names another folder. As with personal launcher
+entries, the file must be a regular file they own with no links along its
+path. A file that fails these checks is left unread.
 
 `{"op":"open_browser"}` opens a new window of the person's default browser for
 Super+Shift+Enter. It reads the default for `x-scheme-handler/https` in the
@@ -388,11 +390,12 @@ trial ID and personal paths.
 
 ## What it serves the shell
 
-`find_recording`, `recording_stills` and `trash_recording`
+`find_recording`, `recording_stills`, `trim_recording` and `trash_recording`
 ([`recordings.rs`](src/recordings.rs)) take the file name of a recording in
 `~/Videos/Recordings` and never a path. The first says whether it is still
 there. The second has Viewer read its length and up to four stills, and says
-so when the file is missing. The third moves it to the person's Trash. A
+so when the file is missing. The third opens it in Viewer with Trim on, and the
+last moves it to the person's Trash. A
 refusal is a failure, and never means that the file is gone.
 
 The shell opens one `watch_appearance` connection. The launcher arms a

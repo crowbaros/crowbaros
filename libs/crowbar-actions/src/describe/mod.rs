@@ -5,11 +5,13 @@ mod apps_windows;
 #[cfg(test)]
 mod argument_tests;
 mod cursor;
+mod default_apps;
 mod displays;
 mod drafts;
 mod export;
 mod history;
 mod icons;
+mod profiles;
 mod record;
 mod settings;
 mod spelling;
@@ -151,11 +153,17 @@ pub enum ActionId {
     TimeFormatSet,
     ZoneSuggestionsGet,
     ZoneSuggestionsSet,
+    ProfileList,
+    ProfileSave,
+    ProfileCompare,
+    ProfileApply,
+    DefaultAppsGet,
+    DefaultAppsSet,
 }
 
 impl ActionId {
     /// Number of actions in [`ActionId`]; kept equal to the highest [`Self::index`] + 1.
-    pub const COUNT: usize = 108;
+    pub const COUNT: usize = 114;
 
     /// Every action offered by this crate, in canonical display order.
     pub const ALL: &'static [Self] = &[
@@ -267,6 +275,12 @@ impl ActionId {
         Self::TimeFormatSet,
         Self::ZoneSuggestionsGet,
         Self::ZoneSuggestionsSet,
+        Self::ProfileList,
+        Self::ProfileSave,
+        Self::ProfileCompare,
+        Self::ProfileApply,
+        Self::DefaultAppsGet,
+        Self::DefaultAppsSet,
     ];
 
     /// Exhaustive 0-based index for compile-time coverage checks against [`Self::ALL`].
@@ -380,6 +394,12 @@ impl ActionId {
             Self::TimeFormatSet => 105,
             Self::ZoneSuggestionsGet => 106,
             Self::ZoneSuggestionsSet => 107,
+            Self::ProfileList => 108,
+            Self::ProfileSave => 109,
+            Self::ProfileCompare => 110,
+            Self::ProfileApply => 111,
+            Self::DefaultAppsGet => 112,
+            Self::DefaultAppsSet => 113,
         }
     }
 
@@ -407,6 +427,7 @@ impl ActionId {
             | Self::AppearanceRestore
             | Self::AppearanceRemove => "appearance",
             Self::AppsList | Self::AppsStart | Self::AppsOpenFolder => "apps",
+            Self::DefaultAppsGet | Self::DefaultAppsSet => "default-apps",
             Self::ViewerInfo
             | Self::ViewerFrame
             | Self::ViewerPage
@@ -425,6 +446,7 @@ impl ActionId {
             | Self::RecordDiscard => "record",
             Self::TimeZoneGet | Self::TimeZoneList | Self::TimeZoneSet => "time-zone",
             Self::ClockStatus => "clock",
+            Self::ProfileList | Self::ProfileSave | Self::ProfileCompare | Self::ProfileApply => "profile",
             Self::ZoneSuggestionsGet | Self::ZoneSuggestionsSet => "zone-suggestions",
             Self::SpellingGet | Self::SpellingSet | Self::SpellingAdd | Self::SpellingRemove => "spelling",
             Self::TimeFormatGet | Self::TimeFormatSet => "time-format",
@@ -492,7 +514,8 @@ impl ActionId {
             | Self::ServicesList
             | Self::VendorAppsList
             | Self::DisplaysList
-            | Self::ThemeList => "list",
+            | Self::ThemeList
+            | Self::ProfileList => "list",
             Self::AppsStart | Self::ServicesStart | Self::RecordStart => "start",
             Self::AppsOpenFolder => "open-folder",
             Self::ServicesStop | Self::RecordStop => "stop",
@@ -511,7 +534,7 @@ impl ActionId {
             Self::SnapshotsRestore | Self::AppearanceRestore => "restore",
             Self::SoftwareSearch => "search",
             Self::SoftwareShow | Self::WorkspacesShow | Self::ServicesShow | Self::VendorAppsShow => "show",
-            Self::VendorAppsSave | Self::ThemeSave => "save",
+            Self::VendorAppsSave | Self::ThemeSave | Self::ProfileSave => "save",
             Self::SoftwareInstall | Self::VendorAppsInstall => "install",
             Self::SpellingAdd => "add",
             Self::ViewerInfo => "info",
@@ -519,7 +542,7 @@ impl ActionId {
             Self::ViewerPage => "page",
             Self::ViewerText => "text",
             Self::ViewerOpen => "open",
-            Self::ViewerCompare => "compare",
+            Self::ViewerCompare | Self::ProfileCompare => "compare",
             Self::ViewerJump => "jump",
             Self::GitClone => "clone",
             Self::SpellingRemove | Self::SoftwareRemove | Self::VendorAppsRemove | Self::AppearanceRemove => "remove",
@@ -534,7 +557,7 @@ impl ActionId {
             Self::ThemeValidate => "validate",
             Self::AppearanceSync => "sync",
             Self::AppearanceReset => "reset",
-            Self::ThemeApply => "apply",
+            Self::ThemeApply | Self::ProfileApply => "apply",
             Self::WallpaperNext => "next",
             Self::AppearanceHistory => "history",
             Self::AppearancePin | Self::WallpaperPin => "pin",
@@ -552,8 +575,8 @@ impl ActionId {
             Self::TimeZoneList => "list",
             Self::TransferDevices => "devices",
             Self::TransferSend => "send",
-            Self::IdleArtGet | Self::TimeFormatGet => "get",
-            Self::IdleArtSet | Self::TimeFormatSet => "set",
+            Self::IdleArtGet | Self::TimeFormatGet | Self::DefaultAppsGet => "get",
+            Self::IdleArtSet | Self::TimeFormatSet | Self::DefaultAppsSet => "set",
             Self::IdleArtDisable => "disable",
             Self::DisplaysConfigure => "configure",
             Self::DisplaysKeep => "keep",
@@ -654,12 +677,17 @@ pub fn descriptor_for(id: ActionId) -> ActionDescriptor {
         ActionId::ClockStatus => time_zone::describe(id, time_zone::Action::ClockStatus),
         ActionId::ZoneSuggestionsGet => zone_suggestions::get(id),
         ActionId::ZoneSuggestionsSet => zone_suggestions::set(id),
+        ActionId::ProfileList => profiles::list(id),
+        ActionId::ProfileSave => profiles::save(id),
+        ActionId::ProfileCompare => profiles::compare(id),
+        ActionId::ProfileApply => profiles::apply(id),
         ActionId::PowerGet => settings::describe(id, settings::Action::PowerGet),
         ActionId::PowerSet => settings::describe(id, settings::Action::PowerSet),
         ActionId::IdleArtGet => settings::describe(id, settings::Action::IdleArtGet),
         ActionId::IdleArtSet => settings::describe(id, settings::Action::IdleArtSet),
         ActionId::IdleArtDisable => settings::describe(id, settings::Action::IdleArtDisable),
         ActionId::AppsList => apps_windows::describe(id, apps_windows::Action::AppsList),
+        ActionId::DefaultAppsGet | ActionId::DefaultAppsSet => default_apps::describe(id),
         ActionId::AppsStart => apps_windows::describe(id, apps_windows::Action::AppsStart),
         ActionId::AppsOpenFolder => apps_windows::describe(id, apps_windows::Action::AppsOpenFolder),
         ActionId::TransferStatus => transfer::describe(id, transfer::Action::Status),

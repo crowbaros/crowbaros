@@ -1140,6 +1140,7 @@ fn review_harness() -> AcpHarness {
         "t".into(),
         crate::harness::ReviewSession {
             collaborate: false,
+            tools: None,
             cwd: "/tmp".into(),
             model: "example".into(),
             effort: "high".into(),

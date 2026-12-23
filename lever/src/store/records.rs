@@ -101,6 +101,7 @@ impl From<ResearchRequest> for ReviewGroup {
                 ..Research::default()
             }),
             ..ReviewRequest {
+                tools: task.tools,
                 thread: task.thread,
                 turn: task.turn,
                 key: task.key,
@@ -193,6 +194,7 @@ impl From<ReviewRequest> for ReviewGroup {
             key: request.key,
             purpose: None,
             assignments: vec![ReviewAssignment {
+                tools: request.tools,
                 purpose: None,
                 instance: request.instance,
                 model: request.model,
@@ -207,6 +209,7 @@ impl From<ReviewRequest> for ReviewGroup {
 
 pub(crate) enum ReviewPlan {
     Launch {
+        tools: crowbar_protocol::lever::ReviewTools,
         child: String,
         name: String,
         continuation_key: Option<String>,
@@ -882,6 +885,15 @@ pub(crate) struct GeneratedImageFile {
     pub(crate) path: String,
     pub(crate) sha256: String,
     pub(crate) bytes: u64,
+}
+
+/// An act of Lever's own that was under way when Lever ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LeftAct {
+    pub thread: String,
+    pub turn: u64,
+    pub call_id: String,
+    pub detail: String,
 }
 
 #[derive(Debug, Clone)]

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Recording the screen: the picker in Record mode, the countdown and the mark. What happens when
 //! is [`recorder::Flow`]'s to say. This module does what it asks and shows where it stands.
+mod camera;
 mod card;
 mod choose;
 mod countdown;
@@ -21,7 +22,8 @@ use crowbar_protocol::{
 use gpui::{App, DisplayId, Entity, PlatformDisplay, Task, point, px};
 
 use crate::{
-    chrome::recording_width,
+    chrome::{MarkRoom, recording_width},
+    compositor::WindowBounds,
     model::{Model, close_active_popover},
     recorder::{self, Asked, Effect, Input, Layer, Mark, Place, Started},
     screenshot,
@@ -57,7 +59,10 @@ pub(crate) fn displays_changed(model: &Entity<Model>, cx: &mut App) {
 pub(crate) fn heard(model: &Entity<Model>, event: recorder::Event, cx: &mut App) {
     let input = match event {
         recorder::Event::State(state) => {
-            if let State::Starting { id, target } | State::Recording { id, target, .. } = &state {
+            if let State::Starting { id, target, thread } | State::Recording { id, target, thread, .. } = &state
+                && (thread.is_none() || !model.read(cx).recording.flow.is_asked_for())
+            {
+                record_of(model, target, cx);
                 find(model, *id, target, cx);
             }
             Input::Heard(state)
@@ -66,6 +71,7 @@ pub(crate) fn heard(model: &Entity<Model>, event: recorder::Event, cx: &mut App)
         recorder::Event::Lost => Input::Lost,
         recorder::Event::Discarded => Input::Discarded,
         recorder::Event::SavedFirst(saved) => Input::SavedFirst(saved),
+        recorder::Event::Camera(turn, sight) => return camera::heard(model, turn, sight, cx),
         recorder::Event::Answered(request, answer) => {
             let asked = asked(&request);
             match answer {
@@ -78,11 +84,60 @@ pub(crate) fn heard(model: &Entity<Model>, event: recorder::Event, cx: &mut App)
     tell(model, input, cx);
 }
 
+pub(crate) fn window_moved(model: &Entity<Model>, window: WindowBounds, cx: &mut App) {
+    camera::window_moved(model, window, cx);
+}
+
+/// Keeps what is recorded. What was known of another target is forgotten.
+fn record_of(model: &Entity<Model>, target: &Target, cx: &mut App) {
+    model.update(cx, |m, _| {
+        if m.recording.target.as_ref() != Some(target) {
+            m.recording.target = Some(target.clone());
+            m.recording.area = None;
+            m.recording.camera.window_at = None;
+        }
+    });
+}
+
+/// Asks the recorder which cameras there are, for what shows them.
+fn look_for_cameras(model: &Entity<Model>, cx: &mut App) {
+    let client = model.read(cx).recording.client.clone();
+    let work = cx.background_executor().spawn(async move { client.cameras() });
+    let owner = model.clone();
+    let task = cx.spawn(async move |cx| {
+        let there = work.await;
+        cx.update(|cx| {
+            owner.update(cx, |m, _| m.recording.camera.there = there);
+            menu::sync(&owner, cx);
+        });
+    });
+    model.update(cx, |m, _| m.recording.camera.looking = Some(task));
+}
+
 fn asked(request: &Request) -> Asked {
     match request {
         Request::Start { .. } => Asked::Start,
         Request::Pause { .. } | Request::Resume { .. } | Request::Microphone { .. } => Asked::Change,
-        Request::Stop { .. } | Request::Discard { .. } | Request::Status | Request::Subscribe => Asked::Stop,
+        Request::Stop { .. }
+        | Request::Discard { .. }
+        | Request::Status
+        | Request::Subscribe
+        | Request::Cameras
+        | Request::Camera { .. }
+        | Request::Prepare { .. }
+        | Request::StartForThread { .. }
+        | Request::StopForThread { .. } => Asked::Stop,
+    }
+}
+
+/// Puts the mark back on the display the Agent's recording is of, once the person's is refused.
+fn return_to_the_agents(model: &Entity<Model>, cx: &mut App) {
+    let m = model.read(cx);
+    if m.recording.flow.thread().is_none() {
+        return;
+    }
+    if let Some(Started { id, target, .. }) = m.recording.started.clone() {
+        find(model, id, &target, cx);
     }
 }
 
@@ -91,14 +146,18 @@ pub(crate) fn tell(model: &Entity<Model>, input: Input, cx: &mut App) {
     let now = cx.background_executor().now();
     let marked = |model: &Entity<Model>, cx: &App| model.read(cx).recording.flow.mark().map(Mark::can_stop);
     let before = marked(model, cx);
+    let refused = matches!(input, Input::Refused(Asked::Start, _));
     let effects = model.update(cx, |m, _| {
-        if matches!(input, Input::Refused(Asked::Start, _)) {
+        if refused {
             m.recording.asking = None;
         }
         m.recording.flow.step(input, now)
     });
     for effect in effects {
         run(model, effect, cx);
+    }
+    if refused {
+        return_to_the_agents(model, cx);
     }
     sync(model, cx);
     if marked(model, cx) != before {
@@ -124,12 +183,19 @@ fn run(model: &Entity<Model>, effect: Effect, cx: &mut App) {
                 tell(model, Input::Gone(Layer::Countdown), cx);
             }
         }
+        Effect::Watch(turn, id, stage) => camera::watch(model, turn, id, stage, cx),
+        Effect::Unwatch(turn) => camera::unwatch(model, turn, cx),
         Effect::Send(request) => {
             let asked = asked(&request);
             log::info!("SHELL recording asked={asked:?}");
             if let Request::Start { target, .. } = &request {
                 model.update(cx, |m, _| {
-                    m.recording.asking = m.recording.place.clone().map(|place| (target.clone(), place));
+                    let recording = &mut m.recording;
+                    let (place, area) = recording.chosen.take().unzip();
+                    (recording.place, recording.area) = (place, area);
+                    recording.target = Some(target.clone());
+                    recording.finding = None;
+                    recording.asking = recording.place.clone().map(|place| (target.clone(), place));
                 });
             }
             if !model.read(cx).recording.client.send(request) {
@@ -202,9 +268,17 @@ fn find_late(model: &Entity<Model>, cx: &mut App) {
 fn find(model: &Entity<Model>, id: u64, target: &Target, cx: &mut App) {
     let output = shows(model.read(cx), target);
     keep_start(model, id, target, output.as_deref(), cx);
+    locate(model, output, cx);
+}
+
+/// Looks for GPUI's display of the output that shows what is recorded, unless it is known.
+fn locate(model: &Entity<Model>, output: Option<String>, cx: &mut App) {
     let m = model.read(cx);
+    let looked = |place: &Place| place.display.is_some() || m.recording.finding.is_some();
     if let Some(place) = &m.recording.place
-        && output.as_ref().is_none_or(|output| *output == place.output)
+        && output
+            .as_ref()
+            .is_none_or(|output| *output == place.output && looked(place))
     {
         return;
     }
@@ -236,6 +310,7 @@ fn find(model: &Entity<Model>, id: u64, target: &Target, cx: &mut App) {
                         place.display = display;
                     }
                 });
+                camera::place(&owner, cx);
                 sync(&owner, cx);
             });
         })
@@ -250,20 +325,21 @@ fn find(model: &Entity<Model>, id: u64, target: &Target, cx: &mut App) {
 fn named(outputs: &[OutputInfo], name: &str, cx: &App) -> Option<DisplayId> {
     let output = outputs.iter().find(|output| output.name == name)?;
     let displays = cx.displays();
-    let display = displays.iter().find(|display| is_at(output, display.as_ref()))?;
+    let place = (output.x as f32, output.y as f32);
+    let display = displays.iter().find(|display| is_at(place, display.as_ref()))?;
     Some(display.id())
 }
 
-/// Whether Fulcrum's `output` is GPUI's `display`. Both give its place on the desktop, and GPUI
+/// Whether Fulcrum's output at this place is GPUI's `display`. Both give its place on the desktop, and GPUI
 /// divides it by the display's whole scale.
-fn is_at(output: &OutputInfo, display: &dyn PlatformDisplay) -> bool {
+fn is_at((x, y): (f32, f32), display: &dyn PlatformDisplay) -> bool {
     let bounds = display.bounds();
     let scale = display
         .physical_size()
         .filter(|_| bounds.size.width > px(0.))
         .map_or(1., |size| size.width.0 as f32 / f32::from(bounds.size.width));
     let at = bounds.origin.map(|along| f32::from(along) * scale);
-    let away = at - point(output.x as f32, output.y as f32);
+    let away = at - point(x, y);
     away.x.abs() < 1. && away.y.abs() < 1.
 }
 
@@ -281,10 +357,12 @@ pub(crate) fn sync(model: &Entity<Model>, cx: &mut App) {
     find_late(model, cx);
     menu::sync(model, cx);
     card::show_waiting(model, cx);
+    camera::sync(model, cx);
     let recording = &model.read(cx).recording;
     let marked = recording.flow.mark().is_some();
+    let over = !marked && !recording.flow.waits_for(Layer::Countdown);
     if !marked && recording.marks.is_empty() && !recording.by_bar {
-        if !recording.flow.waits_for(Layer::Countdown) && recording.place.is_some() {
+        if over && recording.place.is_some() {
             forget(model, cx);
         }
         return;
@@ -292,7 +370,7 @@ pub(crate) fn sync(model: &Entity<Model>, cx: &mut App) {
     let display = recording.place.as_ref().and_then(|place| place.display);
     let by_bar = marked && bar_display(cx).is_some_and(|bar| display.is_none_or(|display| display == bar));
     model.update(cx, |m, _| m.recording.by_bar = by_bar);
-    if !marked {
+    if over {
         forget(model, cx);
     }
     mark::sync(model, cx);
@@ -304,10 +382,11 @@ pub(crate) fn sync(model: &Entity<Model>, cx: &mut App) {
 fn make_room(model: &Entity<Model>, cx: &mut App) {
     let changed = model.update(cx, |m, _| {
         let text = m.palette().text_size();
-        let room = m
-            .recording
-            .in_bar()
-            .map(|mark| [false, true].map(|small| recording_width(mark, small, text)));
+        let (named, both) = (m.recording.flow.thread().is_some(), m.recording.flow.has_both_signs());
+        let room = m.recording.in_bar().map(|mark| {
+            let widths = [MarkRoom::Whole, MarkRoom::Small].map(|room| recording_width(mark, both, room, text));
+            (widths, named)
+        });
         std::mem::replace(&mut m.recording.room, room) != room
     });
     if changed {
@@ -320,6 +399,9 @@ fn forget(model: &Entity<Model>, cx: &mut App) {
         m.recording.place = None;
         m.recording.area = None;
         m.recording.finding = None;
+        m.recording.target = None;
+        m.recording.camera.spot = None;
+        m.recording.camera.window_at = None;
     });
 }
 

@@ -3,6 +3,7 @@
 //! person. It takes a copy of the sound and changes no device and no stream.
 
 use super::track::{Frame, RATE, Track};
+use crowbar_protocol::recorder::Microphone;
 use std::fmt;
 use std::io::{self, Read};
 use std::process::{Child, ChildStdout, Command, Stdio};
@@ -12,6 +13,7 @@ use std::time::{Duration, Instant};
 
 const PW_RECORD: &str = "pw-record";
 const PW_METADATA: &str = "pw-metadata";
+const PW_DUMP: &str = "pw-dump";
 /// How long PipeWire has to say which microphone is the default.
 const NAME_TIMEOUT: Duration = Duration::from_secs(2);
 /// How long PipeWire may name no default before there is none. It names none
@@ -30,7 +32,7 @@ const WAITED_FOR: Duration = Duration::from_secs(1);
 pub(super) enum Place<'a> {
     /// What the default output plays, whichever output that becomes.
     Desktop,
-    /// The microphone PipeWire calls by this name, and no other.
+    /// The microphone PipeWire calls by this name or this serial, and no other.
     Microphone(&'a str),
 }
 
@@ -43,27 +45,20 @@ fn named(said: &str) -> Option<String> {
     (!name.is_empty()).then(|| name.to_owned())
 }
 
-/// The name of the microphone that is the default now, if there is one.
-pub(crate) fn default_microphone() -> Option<String> {
-    let by = Instant::now() + NO_DEFAULT_FOR;
-    loop {
-        let name = named_default();
-        if name.is_some() || Instant::now() >= by {
-            return name;
-        }
-        std::thread::sleep(ASK_AGAIN);
-    }
-}
-
-/// The default microphone PipeWire names when it is asked once.
-fn named_default() -> Option<String> {
-    let mut child = Command::new(PW_METADATA)
-        .args(["-n", "default", "0", "default.audio.source"])
+/// What a program of PipeWire's prints, if it does in time.
+fn printed(program: &str, arguments: &[&str]) -> Option<String> {
+    let mut child = Command::new(program)
+        .args(arguments)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
         .ok()?;
+    let mut output = child.stdout.take()?;
+    let reader = std::thread::spawn(move || {
+        let mut said = String::new();
+        output.read_to_string(&mut said).ok().map(|_| said)
+    });
     let by = Instant::now() + NAME_TIMEOUT;
     while matches!(child.try_wait(), Ok(None)) {
         if Instant::now() >= by {
@@ -73,9 +68,46 @@ fn named_default() -> Option<String> {
         }
         std::thread::sleep(Duration::from_millis(2));
     }
-    let mut said = String::new();
-    child.stdout.take()?.read_to_string(&mut said).ok()?;
-    named(&said)
+    reader.join().ok()?
+}
+
+/// The name of the microphone that is the default now, if there is one.
+pub(crate) fn default_microphone() -> Option<String> {
+    let by = Instant::now() + NO_DEFAULT_FOR;
+    loop {
+        let said = printed(PW_METADATA, &["-n", "default", "0", "default.audio.source"]);
+        let name = said.and_then(|said| named(&said));
+        if name.is_some() || Instant::now() >= by {
+            return name;
+        }
+        std::thread::sleep(ASK_AGAIN);
+    }
+}
+
+/// The microphones in what `pw-dump` prints.
+fn microphones(said: &str) -> Vec<Microphone> {
+    let objects: Vec<serde_json::Value> = serde_json::from_str(said).unwrap_or_default();
+    objects
+        .iter()
+        .filter_map(|object| {
+            let about = object.get("info")?.get("props")?;
+            let word = |key: &str| about.get(key)?.as_str().map(str::to_owned);
+            word("media.class").filter(|class| class.starts_with("Audio/Source"))?;
+            let name = word("node.name")?;
+            Some(Microphone {
+                serial: about.get("object.serial")?.as_u64()?.to_string(),
+                description: word("node.description").unwrap_or_else(|| name.clone()),
+                name,
+            })
+        })
+        .collect()
+}
+
+/// Every microphone there is by this name.
+pub(crate) fn named_microphones(name: &str) -> Vec<Microphone> {
+    let mut found = printed(PW_DUMP, &[]).map_or_default(|said| microphones(&said));
+    found.retain(|microphone| microphone.name == name);
+    found
 }
 
 impl fmt::Display for Place<'_> {
@@ -218,6 +250,11 @@ impl Listener {
         !matches!(self.child.try_wait(), Ok(None))
     }
 
+    /// Whether it has given sound up to `upto`.
+    pub(super) fn gives(&self, upto: Instant) -> bool {
+        lock(&self.heard).track.reaches().is_some_and(|end| end >= upto)
+    }
+
     pub(super) fn heard(&self) -> bool {
         lock(&self.heard).last.is_some()
     }
@@ -271,6 +308,38 @@ mod tests {
             prop_assume!(!said.contains("value:'"));
             prop_assert_eq!(named(&said), None);
         }
+    }
+
+    #[test]
+    fn microphones_are_told_apart_by_serial_and_nothing_else_is_one() {
+        let node = |serial: u64, class: &str, name: &str, description: Option<&str>| {
+            serde_json::json!({ "id": serial, "info": { "props": {
+                "object.serial": serial, "media.class": class, "node.name": name, "node.description": description,
+            }}})
+        };
+        let said = serde_json::json!([
+            { "id": 0, "type": "PipeWire:Interface:Core", "info": { "props": { "core.name": "pipewire-0" } } },
+            { "id": 1, "info": null },
+            node(58, "Audio/Source", "desk", Some("Desk Microphone")),
+            node(89, "Audio/Source/Virtual", "desk", Some("Another")),
+            node(90, "Audio/Source", "plain", None),
+            node(91, "Audio/Sink", "desk", Some("Speakers")),
+            node(92, "Stream/Input/Audio", "desk", None),
+        ]);
+        let found = microphones(&said.to_string());
+        let told: Vec<_> = found
+            .iter()
+            .map(|found| (found.serial.as_str(), found.name.as_str(), found.description.as_str()))
+            .collect();
+        assert_eq!(
+            told,
+            [
+                ("58", "desk", "Desk Microphone"),
+                ("89", "desk", "Another"),
+                ("90", "plain", "plain")
+            ]
+        );
+        assert_eq!(microphones("not JSON"), []);
     }
 
     #[test]

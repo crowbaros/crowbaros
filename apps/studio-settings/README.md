@@ -492,6 +492,40 @@ normally. Otherwise, **Undo** or **Reload saved** discards the entire
 draft. To keep your edits, note them first, then choose them again
 against the latest saved appearance and save.
 
+### Appearance profiles
+
+Choose **Profiles** beside the theme search field or press **Ctrl+P**.
+Save or undo a draft first. Type a name in **Profile name** and press
+**Enter** or choose **Save profile**. This saves a copy of your current
+choices. The desktop stays as it is. To save a second combination, return
+to Appearance, save your changes, then open Profiles again.
+
+**From** starts with the current desktop. **To** names the profile you
+can apply. With two or more profiles, choose either name in **To** and
+another in **From**. Press **Enter** in the empty name field to reach
+the comparison. Open a list with **Enter**, move with **Up** or **Down**
+and press **Enter** to choose. The samples show the colors you would
+see, followed by the differences between the two choices. Use
+**Shift+Page Down** or **Shift+Page Up** to scroll. **Esc** closes a
+list, then leaves Profiles. Comparing never starts a desktop preview.
+
+**Apply profile** or **Ctrl+Enter** applies the **To** choice. **Undo**
+or **Ctrl+Z** restores the previous desktop in one step while Profiles
+is open. The profile remains available. You can edit the applied choices
+in Appearance without editing the profile or its theme.
+
+A profile includes the theme and variant, style, theme wallpaper, accent,
+fonts, icons and cursor. Text size, Studio Mode, accessibility, locks,
+pinned pictures, app choices and display settings stay independent.
+If you kept a picture from a different theme, saving a profile leaves
+that picture out. Applying the profile keeps your current picture.
+With a photo pinned, a profile can change the wallpaper underneath.
+Choose **Unpin** to preview it and **Save changes** to release the pin.
+Settings shows a renamed theme under its current name. If a required
+theme or picture is unavailable, restore it and press **F5** to check
+again. The [profile commands](../../libs/crowbar-actions/README.md#appearance-profiles)
+and the Agent use the same choices.
+
 ### Appearance history
 
 Choose **History** or press **Ctrl+H** on Appearance after saving or
@@ -900,6 +934,7 @@ Asia/Calcutta` does, shows by its city.
 
 ## Default Apps
 
+Open this page with `crowbaros-studio-settings --page default-apps`.
 Choose which apps open web links, folders, text files, images, PDFs,
 audio and video. **Terminal** sets the app that opens with
 **Super+Enter**. With no terminal set, the shortcut opens foot.
@@ -915,12 +950,20 @@ move to the next or previous control.
 **Not set** means the category has no default. **Varies by type**
 means its file types or links have different defaults, or only some
 have a default. When apps share a name, the desktop file names tell
-them apart. A default missing from the app list is marked
-**unavailable**. **No apps available** means there is no installed
-choice for the category.
+them apart. A default hidden from the launcher still opens files and
+links, so its name shows although it is not in the list. If none of the
+defaults is installed, the first is marked **unavailable**. **No apps
+available** means there is no installed choice for the category.
 
-Choose **Refresh** or press **F5** to close the list and scan again
-after installing or removing apps.
+The page follows changes from [`crowbar default-apps`](../../libs/crowbar-actions/README.md#default-apps),
+the Agent or an edit to the defaults file. When the choices change,
+an open list closes and focus returns to its row. If the row has no
+other choices, focus moves to **Refresh**.
+
+Choose **Refresh** or press **F5** after installing or removing apps.
+Only apps available in the launcher that declare the category or one
+of its file or link types appear. If an app disappears while the list
+is open, selecting it leaves the defaults alone.
 
 ![Default Apps in One Light](docs/assets/default-apps.webp)
 
@@ -995,7 +1038,9 @@ you requested the restore. Older images that share a subvolume with
 | Tab / Shift+Tab | Move visible focus without choosing a card |
 | Ctrl+L | Focus the sidebar or open and close the compact page list |
 | F11 | Enter or leave full screen |
-| F5 | Refresh a [system page](#system-pages) or the History comparison |
+| F5 | Refresh a [system page](#system-pages), History or Profiles |
+| Ctrl+P | Open or close [Appearance profiles](#appearance-profiles) |
+| Ctrl+Enter | Apply the profile shown under **To** |
 | Ctrl+H | Open or close [Appearance history](#appearance-history) |
 | Ctrl+F | Search the theme gallery |
 | Ctrl+I | Open or close Customize |
@@ -1020,17 +1065,18 @@ you requested the restore. Older images that share a subvolume with
 | Down / Up | Move from a theme to its wallpapers or back to the theme |
 | Page Down / Page Up | Browse more themes or wallpapers without changing the selection |
 | Ctrl+S | Save draft changes on Appearance |
-| Ctrl+Z | Undo draft changes on Appearance |
+| Ctrl+Z | Undo draft changes on Appearance or the last application in Profiles |
 | Ctrl+Q | Close with unsaved-change protection |
 | Escape | Clear a focused search, dismiss details, close a choice list or cancel a prompt |
 | Drag title bar | Move the window |
 | Double-click title bar | Maximize or restore the window |
 
-Appearance, Input, and Power read, change, and watch for external updates
+Appearance, Input, Power and Default Apps read, change and watch for external updates
 through [`crowbar-actions`](../../libs/crowbar-actions/README.md)
 (`save_checked` and `save_catalog_checked` with
 `AppearanceWatcher::spawn_with_catalog`, `input get`/`set` +
-`InputWatcher`, and `power get`/`set` + `PowerWatcher`), so changes made from
+`InputWatcher`, `power get`/`set` + `PowerWatcher` and
+`default-apps get`/`set` + `DefaultAppsWatcher`), so changes made from
 `crowbar` or the Agent appear in an open Studio Settings window without
 polling or restart. `src/fulcrum.rs`
 provides the `FulcrumControl` port for the Displays page, which calls the
@@ -1041,8 +1087,7 @@ helpers between `src/network.rs` (Ethernet via `ip -j` and Wi-Fi via `iwd` D-Bus
 passing passphrases only in memory through an `iwd` Agent callback and never
 logging them) and `src/bluetooth.rs` (BlueZ D-Bus `org.bluez`), `src/sound.rs`
 manages PipeWire sinks/sources through `wpctl` and tracks external changes via
-`pw-mon`, `src/default_apps.rs` reads installed `.desktop` entries and updates
-`$XDG_CONFIG_HOME/mimeapps.list` atomically, `src/system_info.rs` reads live
+`pw-mon`. `src/system_info.rs` reads live
 host, OS, kernel, CPU, memory, GPU, and root disk summaries for the About page,
 `src/async_state.rs` holds the shared async page lifecycle state, `src/theme.rs`
 maps brand tokens, `src/pages/` hosts the page-scoped GPUI modules behind

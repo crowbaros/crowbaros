@@ -123,6 +123,7 @@ fn the_shell_sends_each_request_of_fulcrums_control_contract_and_reads_each_repl
         "clear_window_placement",
         "configure_window_app",
         "minimize_window",
+        "follow_window",
         "move_window",
         "close_window",
         "show_agent_workspace",
@@ -157,7 +158,7 @@ fn the_shell_sends_each_request_of_fulcrums_control_contract_and_reads_each_repl
     read.insert("error.reply.json");
     let (compositor, peer) = scripted(script);
     let copied = vec!["copied text".to_string(), "earlier text".to_string()];
-    let (clipboard, visual, used) = (token("clip"), token("vis"), token("use"));
+    let (clipboard, visual, sound, used) = (token("clip"), token("vis"), token("sound"), token("use"));
 
     assert_eq!(compositor.snapshot().unwrap(), the_desk());
     assert_eq!(
@@ -175,6 +176,7 @@ fn the_shell_sends_each_request_of_fulcrums_control_contract_and_reads_each_repl
         .configure_window_app(serde_json::to_value(opt_out.request()).unwrap())
         .unwrap();
     compositor.minimize_window(PERSONS_WINDOW).unwrap();
+    compositor.follow_window(Some(PERSONS_WINDOW)).unwrap();
     compositor.move_window(PERSONS_WINDOW, 3).unwrap();
     compositor.close_window(PERSONS_WINDOW).unwrap();
     compositor.show_agent_workspace(THREAD).unwrap();
@@ -209,6 +211,9 @@ fn the_shell_sends_each_request_of_fulcrums_control_contract_and_reads_each_repl
                 visual_target: Some(DISPLAY),
                 visual_scope: Some(ShareScope::Once),
                 visual_token: Some(&visual),
+                for_recording: true,
+                desktop_sound_scope: Some(ShareScope::Once),
+                desktop_sound_token: Some(&sound),
                 use_kind: Some(ShareKind::UseDisplay),
                 use_target: Some(DISPLAY),
                 use_scope: Some(ShareScope::Once),
@@ -297,6 +302,18 @@ fn is_the_event_written(event: &str, read: &Event) -> bool {
                     ..QuoteGesture::default()
                 }
         }
+        ("window_bounds", Event::WindowBounds(window)) => {
+            *window
+                == WindowBounds {
+                    id: PERSONS_WINDOW.into(),
+                    output: DISPLAY.into(),
+                    bounds: Some([48, 48, 400, 300]),
+                    displays: vec![DisplayBounds {
+                        output: DISPLAY.into(),
+                        bounds: [0, 0, 1280, 800],
+                    }],
+                }
+        }
         ("outputs", Event::Displays(displays)) => displays == &[DISPLAY, "HDMI-A-1"],
         ("display_scale", Event::DisplayScale(scale)) => {
             *scale
@@ -373,6 +390,7 @@ fn the_shell_reads_each_event_of_fulcrums_control_contract_as_what_it_tells_of()
         "stop_agent",
         "put_agent_away",
         "outputs",
+        "window_bounds",
         "display_scale",
         "shares_changed",
         "share_take",

@@ -8877,6 +8877,7 @@ fn turn_timeline_preserves_equal_offset_seq_mixed_agents_and_cut_answer_order() 
         }],
         tasks: vec![TaskSummary {
             discussion: None,
+            tools: None,
             recovery: None,
             waiting: false,
             group_stopped: false,
@@ -9128,6 +9129,7 @@ fn turn_timeline_property_invariants_hold_across_small_offset_domains() {
                             }],
                             tasks: vec![TaskSummary {
                                 discussion: None,
+                                tools: None,
                                 recovery: None,
                                 waiting: false,
                                 group_stopped: false,
@@ -9192,7 +9194,9 @@ fn turn_timeline_property_invariants_hold_across_small_offset_domains() {
 
                         for item in &items {
                             match item {
-                                TimelineItem::InspectViewer(id, _) => seen_acts.push(*id),
+                                TimelineItem::InspectViewer(id, _) | TimelineItem::Recording(id, _) => {
+                                    seen_acts.push(*id);
+                                }
                                 TimelineItem::GeneratedImage(card) => seen_acts.push(card.image.id.as_str()),
                                 TimelineItem::Compaction(_) => seen_compactions += 1,
                                 TimelineItem::LegacyCompaction(_) => seen_legacy += 1,
@@ -9810,5 +9814,46 @@ fn live_footer_splits_active_rows_from_settled_timeline_without_duplication() {
                 TimelineItem::Thought(t) if t.id == "th-before-task"
             )),
         "thought before a delegated task remains in settled timeline"
+    );
+}
+
+#[test]
+fn a_recordings_acts_read_as_sentences_and_never_as_tool_names_or_json() {
+    let act = |kind: &str, title: &str, state, detail: Option<&str>| Act {
+        generated_image: None,
+        id: "act".into(),
+        kind: kind.into(),
+        title: title.into(),
+        state,
+        detail: detail.map(str::to_owned),
+        at: None,
+        seq: None,
+        cut_bytes: None,
+    };
+    for (tool, words) in [
+        (
+            "start_recording",
+            ["Asking to record", "Began to record", "Did not record"],
+        ),
+        (
+            "stop_recording",
+            ["Saving the recording", "Got the recording", "Found no recording"],
+        ),
+    ] {
+        for (state, words) in [ActState::Working, ActState::Done, ActState::Failed]
+            .into_iter()
+            .zip(words)
+        {
+            for title in [format!("crowbar_{tool}"), format!("mcp__crowbar__{tool}")] {
+                assert_eq!(act("other", &title, state, None).display_title(), words, "{title}");
+            }
+        }
+    }
+    let kind = crowbar_protocol::lever::RECORDING_ACT;
+    let shown = |detail| act(kind, "Recording Files", ActState::Working, Some(detail)).formatted_detail();
+    assert_eq!(shown(r#"{"what":"Files","since":1}"#).as_deref(), Some("Files"));
+    assert_eq!(
+        shown(r#"{"what":"Files","path":"/t/a.mp4"}"#).as_deref(),
+        Some("/t/a.mp4")
     );
 }

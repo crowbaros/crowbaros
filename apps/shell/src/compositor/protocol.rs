@@ -3,7 +3,8 @@ use anyhow::{Result, bail};
 use crowbar_protocol::launcher::ActivationToken;
 pub(crate) use crowbar_protocol::lever::AGENT_WORKSPACE;
 use crowbar_protocol::lever::{
-    SHARE_KIND_CLIPBOARD, SHARE_KIND_DISPLAY, SHARE_KIND_USE_DISPLAY, SHARE_KIND_USE_WINDOW, SHARE_KIND_WINDOW,
+    SHARE_KIND_CLIPBOARD, SHARE_KIND_DESKTOP_SOUND, SHARE_KIND_DISPLAY, SHARE_KIND_USE_DISPLAY, SHARE_KIND_USE_WINDOW,
+    SHARE_KIND_WINDOW,
 };
 use crowbar_protocol::settings_bridge::{self, FrameCapabilities};
 use serde::{Deserialize, Serialize};
@@ -262,6 +263,7 @@ enum WireEvent {
         outputs: Vec<String>,
     },
     DisplayScale(DisplayScale),
+    WindowBounds(WindowBounds),
     #[serde(other)]
     Unknown,
 }
@@ -302,6 +304,7 @@ impl WireEvent {
             Self::ShareTake(take) => Some(Event::ShareTake(take)),
             Self::Outputs { outputs } => Some(Event::Displays(outputs)),
             Self::DisplayScale(scale) => Some(Event::DisplayScale(scale)),
+            Self::WindowBounds(bounds) => Some(Event::WindowBounds(bounds)),
             Self::Unknown => None,
         }
     }
@@ -614,6 +617,27 @@ pub(crate) enum Event {
     AsksWaiting(Vec<String>),
     RootState(RootState),
     ShareTake(ShareTake),
+    WindowBounds(WindowBounds),
+}
+
+/// Where the window the shell follows is.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub(crate) struct WindowBounds {
+    pub(crate) id: String,
+    /// The display it is on, or empty once it is gone.
+    pub(crate) output: String,
+    /// Its left, top, width and height on that display.
+    pub(crate) bounds: Option<[i32; 4]>,
+    /// Every display, wherever the window is.
+    pub(crate) displays: Vec<DisplayBounds>,
+}
+
+/// Where a display is on the desktop.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub(crate) struct DisplayBounds {
+    pub(crate) output: String,
+    /// Its left, top, width and height.
+    pub(crate) bounds: [i32; 4],
 }
 
 fn is_false(b: &bool) -> bool {
@@ -621,7 +645,7 @@ fn is_false(b: &bool) -> bool {
 }
 
 /// What a Share gives a thread: the clipboard, the sight of a window or a
-/// display, or the use of one. Each is written on the control channel as
+/// display, the use of one, or what the desktop plays. Each is written on the control channel as
 /// [`ShareKind::as_str`] gives it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum ShareKind {
@@ -630,6 +654,8 @@ pub(crate) enum ShareKind {
     Display,
     UseWindow,
     UseDisplay,
+    /// What the desktop plays, for a recording.
+    DesktopSound,
 }
 
 impl ShareKind {
@@ -640,6 +666,7 @@ impl ShareKind {
             ShareKind::Display => SHARE_KIND_DISPLAY,
             ShareKind::UseWindow => SHARE_KIND_USE_WINDOW,
             ShareKind::UseDisplay => SHARE_KIND_USE_DISPLAY,
+            ShareKind::DesktopSound => SHARE_KIND_DESKTOP_SOUND,
         }
     }
 
@@ -651,6 +678,7 @@ impl ShareKind {
             SHARE_KIND_DISPLAY => Some(ShareKind::Display),
             SHARE_KIND_USE_WINDOW => Some(ShareKind::UseWindow),
             SHARE_KIND_USE_DISPLAY => Some(ShareKind::UseDisplay),
+            SHARE_KIND_DESKTOP_SOUND => Some(ShareKind::DesktopSound),
             _ => None,
         }
     }
@@ -917,6 +945,13 @@ pub(crate) struct SharesGrantRequest<'a> {
     pub(crate) visual_scope: Option<ShareScope>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) visual_token: Option<&'a str>,
+    /// The share to see is given to a recording, and one for once pays for no capture.
+    #[serde(rename = "recording", skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) for_recording: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) desktop_sound_scope: Option<ShareScope>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) desktop_sound_token: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) use_kind: Option<ShareKind>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -977,6 +1012,9 @@ pub(super) enum ControlRequest<'a> {
     },
     MinimizeWindow {
         id: &'a str,
+    },
+    FollowWindow {
+        id: Option<&'a str>,
     },
     MoveWindow {
         id: &'a str,
@@ -1085,6 +1123,8 @@ pub(crate) trait Adapter: Send + Sync {
     fn focus_window(&self, address: &str) -> Result<()>;
     /// Minimizes a window in-place on its workspace.
     fn minimize_window(&self, address: &str) -> Result<()>;
+    /// Asks to be told where a window is from here on, in place of any other, or of none.
+    fn follow_window(&self, address: Option<&str>) -> Result<()>;
     fn window_icon(&self, address: &str, rgba: &str) -> Result<()>;
     /// Shows a thread's Agent's workspace in place of the person's, on the
     /// display the pointer is on.

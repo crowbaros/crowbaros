@@ -63,7 +63,9 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
         | ActionId::AppearanceReset
         | ActionId::WallpaperNext
         | ActionId::WallpaperFollow
+        | ActionId::ProfileList
         | ActionId::AppsList
+        | ActionId::DefaultAppsGet
         | ActionId::InputGet
         | ActionId::DisplaysList
         | ActionId::PowerGet
@@ -120,6 +122,34 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
             match flag {
                 "--from" | "--cancel" => Ok(json!({(&flag[2..]):value})),
                 _ => Err(usage()),
+            }
+        }
+        ActionId::ProfileSave | ActionId::ProfileCompare | ActionId::ProfileApply => {
+            let usage = || ActionError::invalid_input(super::action_help(id).trim_end());
+            let [first, rest @ ..] = flags else {
+                return Err(usage());
+            };
+            if first.starts_with('-') {
+                return Err(usage());
+            }
+            match (id, rest) {
+                (ActionId::ProfileCompare, []) => Ok(json!({"to":first})),
+                (ActionId::ProfileCompare, [to]) if !to.starts_with('-') => Ok(json!({"from":first, "to":to})),
+                (_, []) => Ok(json!({"name":first})),
+                _ => {
+                    let (flag, value) = match rest {
+                        [flag, value] => (flag.as_str(), value.as_str()),
+                        [flag] => flag.split_once('=').ok_or_else(usage)?,
+                        _ => return Err(usage()),
+                    };
+                    match (id, flag) {
+                        (ActionId::ProfileSave, "--expected-revision") => {
+                            Ok(json!({"name":first,"expected_revision":value.parse::<u64>().map_err(|_| usage())?}))
+                        }
+                        (ActionId::ProfileApply, "--review") => Ok(json!({"name":first,"review":value})),
+                        _ => Err(usage()),
+                    }
+                }
             }
         }
         ActionId::ThemeFavorite => match flags {
@@ -574,6 +604,12 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
             }
             Ok(Value::Object(map))
         }
+        ActionId::DefaultAppsSet => match flags {
+            [category, id] => Ok(json!({"category": category, "id": id})),
+            _ => Err(ActionError::invalid_input(
+                "Provide a category and a desktop entry ID from crowbar default-apps get.",
+            )),
+        },
         ActionId::SpellingGet => match flags {
             [] => Ok(json!({})),
             _ => Err(ActionError::invalid_input("Spelling get takes no arguments.")),
@@ -1508,6 +1544,22 @@ fn viewer_flags(id: ActionId, flags: &[String]) -> Result<Value, ActionError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn default_apps_takes_one_category_and_one_desktop_id_only_for_set() {
+        let get = ActionId::DefaultAppsGet;
+        let set = ActionId::DefaultAppsSet;
+        assert_eq!(parse_action_flags(get, &[]).unwrap(), json!({}));
+        let args = ["terminal".into(), "app.desktop".into(), "extra".into()];
+        assert_eq!(
+            parse_action_flags(set, &args[..2]).unwrap(),
+            json!({"category":"terminal","id":"app.desktop"})
+        );
+        assert!(parse_action_flags(get, &args[..1]).is_err());
+        for invalid in [&args[..0], &args[..1], &args[..]] {
+            assert!(parse_action_flags(set, invalid).is_err());
+        }
+    }
 
     #[test]
     fn viewer_text_queries_accept_a_leading_minus_without_consuming_an_option() {

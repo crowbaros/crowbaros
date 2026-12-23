@@ -108,6 +108,8 @@ fn a_stop_says_where_the_file_is_and_a_status_what_is_recorded() {
         paused: false,
         desktop_sound: Source::On,
         microphone: Source::Lost,
+        camera: Source::On,
+        thread: None,
     };
     let idle = Reply::Status { status: State::Idle };
     let json = text(&exchange(
@@ -120,10 +122,25 @@ fn a_stop_says_where_the_file_is_and_a_status_what_is_recorded() {
         json.contains(r#""state": "idle""#),
         "the suspend hook looks for it: {json}"
     );
+    let agents = State::Recording {
+        id: 1,
+        target: Target::Window { id: "0x2a".into() },
+        elapsed_ms: 5_000,
+        paused: false,
+        desktop_sound: Source::Off,
+        microphone: Source::On,
+        camera: crowbar_protocol::recorder::Source::Off,
+        thread: Some("t-0123456789ab".into()),
+    };
+    assert!(stop(Ending::PersonStopped).starts_with("Saved the Agent's recording: "));
     for (status, said) in [
         (
+            agents,
+            "Recording window 0x2a for 0:05.\nThe Agent records it, for thread t-0123456789ab.\nSound: microphone.",
+        ),
+        (
             status,
-            "Recording DP-1 for 1:23.\nSound: desktop sound, microphone (lost).",
+            "Recording DP-1 for 1:23.\nSound: desktop sound, microphone (lost).\nCamera: on.",
         ),
         (State::Idle, "Nothing is being recorded."),
     ] {
@@ -318,6 +335,8 @@ fn a_pause_and_a_resume_answer_with_what_the_recorder_is_doing() {
             paused,
             desktop_sound: Source::Off,
             microphone: Source::Off,
+            camera: Source::Off,
+            thread: None,
         };
         let output = std::thread::scope(|scope| {
             scope.spawn(|| {

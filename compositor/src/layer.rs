@@ -24,8 +24,8 @@ use crate::{
     model::{
         ids::{ClientId, SurfaceId},
         layer::{
-            CAPTURE_NAMESPACE, CAPTURE_NOTICE_NAMESPACE, CAPTURE_PINS_NAMESPACE, LayerSurface, Placement,
-            ScreenshotOutput, floats_over_fullscreen,
+            CAPTURE_NAMESPACE, CAPTURE_NOTICE_NAMESPACE, CAPTURE_PINS_NAMESPACE, CAPTURE_STATUS_NAMESPACE,
+            LayerSurface, Placement, ScreenshotOutput, floats_over_fullscreen,
         },
         surface::{Role, ShownState},
     },
@@ -33,8 +33,6 @@ use crate::{
 
 /// The `zwlr_layer_shell_v1` version Fulcrum offers.
 pub(crate) const LAYER_SHELL_VERSION: u32 = 4;
-
-const CAPTURE_STATUS_NAMESPACE: &str = "crowbaros-capture-status";
 
 use zwlr_layer_surface_v1::anchor as edge;
 
@@ -111,8 +109,8 @@ impl State {
                 .unwrap_or(0),
             None if namespace == crate::agent::AGENT_NAMESPACE => self.output_for_agent_surface().unwrap_or(0),
             None if floats_over_fullscreen(&namespace) => self.output_for_mark_overlay().unwrap_or(0),
-            None if namespace == crate::clipboard::QUOTE_NAMESPACE
-                || namespace == crate::clipboard::QUOTE_LANDING_NAMESPACE =>
+            None if namespace == crate::model::clipboard::QUOTE_NAMESPACE
+                || namespace == crate::model::clipboard::QUOTE_LANDING_NAMESPACE =>
             {
                 self.output_for_quote_surface().unwrap_or(0)
             }
@@ -560,12 +558,14 @@ mod tests {
     use super::*;
     use crate::{
         agent::{AGENT_NAMESPACE, MARK_NAMESPACE},
-        clipboard::{QUOTE_LANDING_NAMESPACE, QUOTE_NAMESPACE},
         json::{Value, parse_object},
         lock::LOCK_NAMESPACE,
-        model::layer::{
-            LAUNCHER_NAMESPACE, NOTIFICATIONS_NAMESPACE, RECORDING_COUNTDOWN_NAMESPACE,
-            RECORDING_FLOATING_MARK_NAMESPACE, RECORDING_MARK_NAMESPACE, RECORDING_MENU_NAMESPACE,
+        model::{
+            clipboard::{QUOTE_LANDING_NAMESPACE, QUOTE_NAMESPACE},
+            layer::{
+                LAUNCHER_NAMESPACE, NOTIFICATIONS_NAMESPACE, RECORDING_CAMERA_NAMESPACE, RECORDING_COUNTDOWN_NAMESPACE,
+                RECORDING_FLOATING_MARK_NAMESPACE, RECORDING_MARK_NAMESPACE, RECORDING_MENU_NAMESPACE,
+            },
         },
     };
 
@@ -586,6 +586,7 @@ mod tests {
             ("capture_status", CAPTURE_STATUS_NAMESPACE),
             ("capture_pins", CAPTURE_PINS_NAMESPACE),
             ("notifications", NOTIFICATIONS_NAMESPACE),
+            ("recording_camera", RECORDING_CAMERA_NAMESPACE),
             ("recording_countdown", RECORDING_COUNTDOWN_NAMESPACE),
             ("recording_floating_mark", RECORDING_FLOATING_MARK_NAMESPACE),
             ("recording_mark", RECORDING_MARK_NAMESPACE),

@@ -8,6 +8,7 @@
   "capture_status": "crowbaros-capture-status",
   "capture_pins": "crowbaros-capture-pins",
   "notifications": "crowbaros-notifications",
+  "recording_camera": "crowbaros-recording-camera",
   "recording_countdown": "crowbaros-recording-countdown",
   "recording_floating_mark": "crowbaros-recording-floating-mark",
   "recording_mark": "crowbaros-recording-mark",

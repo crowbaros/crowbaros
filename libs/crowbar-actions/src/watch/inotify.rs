@@ -26,6 +26,22 @@ impl AsFd for DirFileWatcher {
 }
 
 impl DirFileWatcher {
+    pub(super) fn for_files(files: &[PathBuf]) -> io::Result<Self> {
+        let mut targets = Vec::new();
+        for file in files {
+            let Some((dir, name)) = file.parent().zip(file.file_name().and_then(|name| name.to_str())) else {
+                return Err(io::Error::other("No settings file to watch."));
+            };
+            targets.push(Target {
+                dir: dir.to_owned(),
+                filenames: vec![name.to_owned()],
+            });
+        }
+        let (watcher, unplaced) = DirWatcher::replacing(targets, TARGET_MASK)?;
+        report(&unplaced);
+        Ok(Self { watcher })
+    }
+
     pub fn new(dir: PathBuf, filenames: Vec<String>) -> io::Result<Self> {
         let (watcher, unplaced) = DirWatcher::keeping(Target { dir, filenames }, TARGET_MASK)?;
         report(&unplaced);
