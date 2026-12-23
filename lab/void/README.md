@@ -33,6 +33,7 @@ requirements](../../base/README.md#what-the-host-needs). The build replaces
 | [Task messages](#review-task-messages) | `lab/void/desktop_check.py --only task-messages` | Four `drawer-messages-*.png` frames, a group discussion, a decision in the child and Back to the parent |
 | [Ask in Side](#review-side) | `lab/void/desktop_check.py --only side` | Ten `drawer-side-*.png` frames, quoted text, parent and Side, Stop, promotion, search and a refused start |
 | [Project organization](#review-project-organization) | `lab/void/desktop_check.py --only project-organization` | 12 `organize-*.png` frames, project menus, ordering, search, paging, restart and a request elsewhere |
+| [Windows of an archived thread](#review-the-windows-of-an-archived-thread) | `lab/void/desktop_check.py --only archive-windows` | 13 `archive-windows-*.png` frames, Editor’s own prompt, Keep thread, End anyway, Undo, a terminal, Delete and the file on disk |
 | [Project archives](#review-project-archives) | `lab/void/desktop_check.py --only project-archive` | Ten `archive-*.png` frames, Finish, Undo, Cancel, a request, a wait, a schedule and restore |
 | [Project search](#review-project-search) | `lab/void/desktop_check.py --only project-search` | Ten `search-*.png` frames, both scopes, an older reply, reconnect, Back and drafts across project moves |
 | [Fork and Branch from here](#review-a-fork) | `lab/void/desktop_check.py --only forks` | Ten `drawer-forks-*.png` frames, a live source, two pinned histories, a separate copy and both links after restart |
@@ -396,6 +397,30 @@ synthetic projects. Open the ten `archive-*.png` frames in order.
 
 The check compares the saved IDs, turn counts, file contents, wait
 holds, harness starts and scripted Model calls across restore.
+
+### Review the windows of an archived thread
+
+Run `lab/void/desktop_check.py --only archive-windows`. In the
+[scenario](scenarios/archive_windows.py) a scripted Model has each thread
+open Editor or a terminal for itself. The window is moved to workspace 1 and
+edited without saving before its thread is archived or deleted from the menu
+of its row. Open the 13 `archive-windows-*.png` frames in order.
+
+| Input | Frames | What to look for |
+| --- | --- | --- |
+| Type in the thread’s Editor, archive the thread | 01–02 | Editor asks about the unsaved text. The notice below the list names Editor and the file, with **Keep thread** and **End anyway**. |
+| Click the prompt, Escape, **Keep thread** | 03–04 | The text, the window and the thread stay. The notice stays until **Keep thread**. |
+| Archive again, Escape, Ctrl+S, Ctrl+W | 05–06 | The window closes and the thread leaves the list with **Undo** on offer. |
+| Archive a second thread, **Discard** | 07 | The same, with the file as it was. |
+| Archive a third thread, **End anyway** | 08–09 | Editor closes with its question open and the thread is archived. |
+| Archive a thread whose Editor is still in the Agent’s workspace | 10 | No notice. **Undo** is on offer. |
+| Delete a thread whose terminal runs a command | 11 | The terminal closes with no notice and the thread is gone. |
+| Delete a thread with unsaved text, **Discard** | 12–13 | The notice says **deleted**. Afterwards there is no **Undo**. |
+
+The check compares Lever’s list, the processes and the bytes on disk at each
+step. `archive-windows-timeline.jsonl` has the time of each change to the
+windows and the threads. The notice must come two to three seconds after the
+request, and the archive about half a second after the last window goes.
 
 ### Review project organization
 
