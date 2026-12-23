@@ -740,6 +740,12 @@ pub enum HarnessEvent {
         thread_id: String,
         title: String,
     },
+    /// Something the person should read once in a thread, however often its
+    /// harness starts.
+    NoteOnce {
+        thread_id: String,
+        text: String,
+    },
     UnknownUpdate {
         thread_id: String,
         raw_json: String,
@@ -1336,7 +1342,6 @@ pub struct HarnessKindSpec {
     pub live_models_imply_signin: bool,
     /// Minimum supported `(major, minor, patch)` version, if enforced.
     pub min_version: Option<(u64, u64, u64)>,
-    pub require_same_minor: bool,
     pub version_args: fn(&HarnessInstanceConfig) -> Option<&[String]>,
     /// Environment variables removed from the inherited environment during `--version` probes.
     pub version_probe_scrub_inherited_env: &'static [&'static str],

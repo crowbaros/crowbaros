@@ -331,6 +331,18 @@ impl Service {
                     replies: Vec::new(),
                 }
             }
+            HarnessEvent::NoteOnce { thread_id, text } => {
+                let after_turn = !self.turns.has_working_turn(&thread_id);
+                let broadcasts = if self.record().has_note(&thread_id, &text) {
+                    Vec::new()
+                } else {
+                    self.record_note(&thread_id, "{}", &text, after_turn, log)
+                };
+                Effects {
+                    broadcasts,
+                    replies: Vec::new(),
+                }
+            }
             HarnessEvent::PromptFinished {
                 thread_id,
                 turn,
