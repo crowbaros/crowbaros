@@ -133,6 +133,12 @@ pub(crate) trait AcpDialect: Send + Sync {
         Ok(())
     }
 
+    fn folder_opened(&mut self, _cwd: &str) {}
+
+    fn keeps_other_instructions(&self, _cwd: &str, _text: Option<&str>) -> bool {
+        false
+    }
+
     fn session_store_key(&self) -> Option<&str> {
         None
     }

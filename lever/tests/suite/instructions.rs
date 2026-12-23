@@ -27,6 +27,8 @@ impl Lab {
         std::fs::write(dir.0.join("record-instructions"), "").unwrap();
         std::fs::write(dir.0.join("workspace"), "example").unwrap();
         std::fs::write(dir.0.join("full"), "").unwrap();
+        std::fs::write(dir.0.join("takes-sessions"), "").unwrap();
+        std::fs::write(dir.0.join("opens-sessions"), "").unwrap();
         std::fs::create_dir(dir.0.join("lever-home")).unwrap();
         Self {
             dir,
@@ -39,11 +41,11 @@ impl Lab {
     fn start(&mut self) {
         let dir = &self.dir.0;
         let script = dir.join("opencode.json");
-        std::fs::write(
-            &script,
-            json!({"load_session":true,"new_session_delay_ms":self.opening_ms,"turns":[{"steps":[{"kind":"text","text":"answered"}]}]}).to_string(),
-        )
-        .unwrap();
+        let opencode = json!({"load_session":true,
+            "new_session_delay_ms":self.opening_ms,"new_session_waits_for":dir.join("opens-sessions"),
+            "new_session_error":{"code":-32603,"message":"Refused."},"new_session_error_until":dir.join("takes-sessions"),
+            "turns":[{"steps":[{"kind":"text","text":"answered"}]}]});
+        std::fs::write(&script, opencode.to_string()).unwrap();
         let claude = dir.join("claude.json");
         std::fs::write(&claude, "{}").unwrap();
         let codex = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/suite/codex_stub.py");
@@ -154,6 +156,13 @@ impl Lab {
             .collect()
     }
 
+    fn opencode_starts(&self) -> usize {
+        live_log_entries(&self.dir.0.join("opencode.log"))
+            .iter()
+            .filter(|entry| entry["method"] == "initialize")
+            .count()
+    }
+
     fn opencode_told(&self, id: &str) -> Vec<Value> {
         live_log_entries(&self.dir.0.join(format!("{id}.log")))
             .into_iter()
@@ -184,7 +193,7 @@ fn each_harness_gets_what_applies_to_it_in_its_own_channel_and_another_project_g
     lab.turn(None, "opencode", &book_folder);
     assert!(lab.codex_told(&empty).is_empty());
     assert_eq!(lab.claude_told(), [Value::Null]);
-    assert!(lab.opencode_told("opencode").is_empty());
+    assert_eq!(lab.opencode_told("opencode"), [Value::Null]);
     let nothing = lab.of(&empty);
     assert_eq!(
         nothing["started"],
@@ -218,7 +227,7 @@ fn each_harness_gets_what_applies_to_it_in_its_own_channel_and_another_project_g
     specific[1] = ("harness/claude/instructions/style.md", "Claude style.");
     assert_eq!(lab.codex_told(&codex), [told(&general)]);
     assert_eq!(lab.claude_told().last().unwrap(), &json!(told(&specific)));
-    assert_eq!(lab.opencode_told("opencode"), [json!(told(&general))]);
+    assert_eq!(lab.opencode_told("opencode"), [Value::Null, json!(told(&general))]);
 
     let elsewhere = lab.turn(None, "fixture", &other_folder);
     assert_eq!(
@@ -352,7 +361,7 @@ fn a_running_thread_keeps_its_instructions_and_its_next_session_gets_each_change
         ["The person's earlier instructions for this thread no longer apply."]
     );
     assert_eq!(lab.claude_told()[3..], [Value::Null]);
-    assert_eq!(lab.opencode_told("opencode").len(), 3);
+    assert_eq!(lab.opencode_told("opencode")[3..], [Value::Null]);
     let files = lab.dir.0.join("lever-runtime/crowbar-lever/instructions");
     let left = || std::fs::read_dir(&files).unwrap().count();
     assert_eq!(left(), 0);
@@ -442,11 +451,7 @@ fn a_thread_that_becomes_a_project_in_place_starts_again_with_its_instructions()
             json!(told(&[(style, "Everywhere."), (&path, "Here.")]))
         ]
     );
-    let starts = live_log_entries(&lab.dir.0.join("opencode.log"))
-        .iter()
-        .filter(|entry| entry["method"] == "initialize")
-        .count();
-    assert_eq!(starts, 2);
+    assert_eq!(lab.opencode_starts(), 2);
 }
 
 #[test]
@@ -910,4 +915,113 @@ fn a_harness_that_cannot_run_offers_nothing_and_the_drawer_asks_only_about_threa
         offered,
         json!({"skills":[],"tools":[],"unavailable":["This thread’s harness is no longer set up."]})
     );
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Ending {
+    BecameAProject,
+    FailedToOpen,
+    StoppedAsItOpened,
+}
+
+impl Lab {
+    fn end_opencode_session(&mut self, ending: Ending, folder: &Path, change: impl FnOnce(&mut Self)) -> String {
+        match ending {
+            Ending::BecameAProject => {
+                let thread = self.turn(None, "opencode", folder);
+                let made = self.ask(json!({"op":"make-project","thread":thread,"path":folder}));
+                assert_eq!(made["reply"], "project-made", "{made}");
+                change(self);
+                thread
+            }
+            Ending::FailedToOpen => {
+                let takes = self.dir.0.join("takes-sessions");
+                std::fs::remove_file(&takes).unwrap();
+                let sent = self.ask(json!({"op":"send","cwd":folder,"instance":"opencode","text":"hello"}));
+                let thread = sent["thread"].as_str().unwrap().to_owned();
+                let events = turn_events(self.peer.as_mut().unwrap(), &thread, 1);
+                assert_eq!(events.last().unwrap()["event"], "failed", "{events:?}");
+                std::fs::write(takes, "").unwrap();
+                change(self);
+                thread
+            }
+            Ending::StoppedAsItOpened => {
+                std::fs::remove_file(self.dir.0.join("opens-sessions")).unwrap();
+                let opened = self.opencode_told("opencode").len();
+                let sent = self.ask(json!({"op":"send","cwd":folder,"instance":"opencode","text":"hello"}));
+                let thread = sent["thread"].as_str().unwrap().to_owned();
+                wait_until("the session to begin opening", || {
+                    self.opencode_told("opencode").len() > opened
+                });
+                self.ask(json!({"op":"stop","thread":thread}));
+                change(self);
+                thread
+            }
+        }
+    }
+}
+
+#[test]
+fn however_an_opencode_session_ended_the_next_one_in_its_folder_gets_what_its_record_says() {
+    std::thread::scope(|scope| {
+        for ending in [Ending::BecameAProject, Ending::FailedToOpen, Ending::StoppedAsItOpened] {
+            scope.spawn(move || the_next_session_gets_what_applies(ending));
+        }
+    });
+}
+
+fn the_next_session_gets_what_applies(ending: Ending) {
+    let mut lab = Lab::new();
+    lab.start();
+    for (at, (before, after)) in [
+        (None, None),
+        (Some("Before."), None),
+        (None, Some("After.")),
+        (Some("Before."), Some("After.")),
+        (Some("Same."), Some("Same.")),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let case = format!("{ending:?} {before:?} {after:?}");
+        let (book, folder) = lab.project(&format!("book-{at}"));
+        let part = folder.join("part");
+        std::fs::create_dir(&part).unwrap();
+        let old = format!("project/{book}/instructions/project.md");
+        let saved = before.map(|text| lab.save(&old, None, text));
+        let mut path = old.clone();
+        let mut starts = 0;
+        let thread = lab.end_opencode_session(ending, &part, |lab| {
+            starts = lab.opencode_starts();
+            if ending == Ending::BecameAProject {
+                let (own, _) = lab.project(&format!("book-{at}/part"));
+                path = format!("project/{own}/instructions/project.md");
+                if let Some(text) = after {
+                    lab.save(&path, None, text);
+                }
+            } else if before != after {
+                match (after, saved) {
+                    (Some(text), saved) => drop(lab.save(&old, saved.as_deref(), text)),
+                    (None, Some(saved)) => lab.remove(&old, &saved),
+                    (None, None) => {}
+                }
+            }
+        });
+        let given_before = before.map(|text| told(&[(&old, text)]));
+        let applies = after.map(|text| told(&[(&path, text)]));
+        let expected_starts = starts + usize::from(given_before != applies);
+        let sent = lab.ask(json!({"op":"send","thread":thread,"text":"hello"}));
+        wait_until("OpenCode to start again if it must", || {
+            lab.opencode_starts() == expected_starts
+        });
+        std::fs::write(lab.dir.0.join("opens-sessions"), "").unwrap();
+        let events = turn_events(lab.peer.as_mut().unwrap(), &thread, sent["turn"].as_u64().unwrap());
+        assert_eq!(events.last().unwrap()["event"], "done", "{case} {events:?}");
+        assert_eq!(lab.opencode_starts(), expected_starts, "{case}");
+        assert_eq!(lab.opencode_told("opencode").last(), Some(&json!(applies)), "{case}");
+        let started = lab.of(&thread)["started"].clone();
+        let expected: Vec<_> = after.iter().map(|_| (path.as_str(), "applies")).collect();
+        assert_eq!(applying(&started), expected, "{case}");
+        assert_eq!(started["changed"], false, "{case}");
+    }
 }

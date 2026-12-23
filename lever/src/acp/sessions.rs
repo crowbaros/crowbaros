@@ -120,6 +120,7 @@ impl AcpHarness {
         mcp_servers: &[McpServerSpec],
         epoch: u64,
     ) {
+        self.dialect.folder_opened(cwd);
         let req = NewSessionRequest::new(PathBuf::from(cwd))
             .mcp_servers(to_acp_mcp_servers(mcp_servers, self.dialect.as_ref()));
         let id = self.transport.send_request(AGENT_METHOD_NAMES.session_new, &req);

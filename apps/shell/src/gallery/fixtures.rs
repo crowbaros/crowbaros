@@ -1722,7 +1722,7 @@ pub(super) fn quote_of_thread(text: &str, comment: &str, code_language: Option<&
     }))
 }
 
-pub(super) fn guidance(thread: &str) -> AgentEvent {
+pub(super) fn guidance(thread: &str, instance: &str, name: &str, off: bool) -> AgentEvent {
     use crowbar_protocol::lever::{
         DefinitionPath, Guidance, GuidanceSkill, GuidanceTarget, HarnessGuidance, InstructionSource, InstructionState,
         RepositoryGuidance, SessionInstructions, SkillState, StartedInstructions, ThreadCapabilities,
@@ -1733,7 +1733,7 @@ pub(super) fn guidance(thread: &str) -> AgentEvent {
             .iter()
             .filter_map(|(path, state)| {
                 Some(InstructionSource {
-                    path: DefinitionPath::try_from((*path).to_owned()).ok()?,
+                    path: DefinitionPath::try_from(path.replace("INSTANCE", instance)).ok()?,
                     state: *state,
                 })
             })
@@ -1743,8 +1743,8 @@ pub(super) fn guidance(thread: &str) -> AgentEvent {
     let sources = [
         ("global/instructions/style.md", InstructionState::Replaced),
         ("global/instructions/checks.md", InstructionState::Applies),
-        ("harness/claude-work/instructions/style.md", InstructionState::Applies),
-        ("harness/claude-work/instructions/reviews.md", InstructionState::Applies),
+        ("harness/INSTANCE/instructions/style.md", InstructionState::Applies),
+        ("harness/INSTANCE/instructions/reviews.md", InstructionState::Applies),
     ];
     let skill = |name: &str, description: &str, state| GuidanceSkill {
         name: name.into(),
@@ -1767,11 +1767,34 @@ pub(super) fn guidance(thread: &str) -> AgentEvent {
         "launch_thread",
         "request_secret",
     ];
+    let capabilities = if off {
+        ThreadCapabilities {
+            unavailable: vec![format!("{name} is turned off.")],
+            ..Default::default()
+        }
+    } else {
+        ThreadCapabilities {
+            skills: vec![
+                skill(
+                    "council",
+                    "Use when the person asks three reviewers to check a change independently.",
+                    SkillState::Missing,
+                ),
+                skill(
+                    "crowbaros",
+                    "Use for CrowbarOS actions, themes, settings and software.",
+                    SkillState::Available,
+                ),
+            ],
+            tools: tools.map(str::to_owned).into(),
+            unavailable: Vec::new(),
+        }
+    };
     AgentEvent::Guidance(Box::new(Guidance {
         target: GuidanceTarget::Thread(thread.into()),
         harnesses: vec![HarnessGuidance {
-            instance: "claude-work".into(),
-            name: "Claude Work".into(),
+            instance: instance.into(),
+            name: name.into(),
             instructions: given('b', &sources),
             repository: vec![
                 RepositoryGuidance {
@@ -1788,22 +1811,7 @@ pub(super) fn guidance(thread: &str) -> AgentEvent {
             given: given('5', &sources[..3]),
             changed: true,
         }),
-        capabilities: Some(ThreadCapabilities {
-            skills: vec![
-                skill(
-                    "council",
-                    "Use when the person asks three reviewers to check a change independently.",
-                    SkillState::Missing,
-                ),
-                skill(
-                    "crowbaros",
-                    "Use for CrowbarOS actions, themes, settings and software.",
-                    SkillState::Available,
-                ),
-            ],
-            tools: tools.map(str::to_owned).into(),
-            unavailable: Vec::new(),
-        }),
+        capabilities: Some(capabilities),
     }))
 }
 

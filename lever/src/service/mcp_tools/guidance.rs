@@ -120,7 +120,7 @@ impl Service {
                 .collect::<Vec<_>>()
         };
         if let Some(tools) = self.assignment_tools(thread) {
-            let desktop = self.desktop_slot(thread).is_some();
+            let desktop = matches!(self.recorded().read_only_thread(thread), Ok(Some((link, _))) if link.desktop);
             return ThreadCapabilities {
                 tools: named(&tools),
                 unavailable: vec![if desktop { DESKTOP } else { READ_ONLY }.into()],

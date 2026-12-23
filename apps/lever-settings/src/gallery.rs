@@ -260,6 +260,8 @@ pub(crate) struct GalleryBackend {
     home: std::sync::Mutex<GalleryHome>,
     #[cfg(test)]
     pub(crate) opened: std::sync::Mutex<Vec<String>>,
+    #[cfg(test)]
+    pub(crate) saved_after_guidance: std::sync::Mutex<Option<AgentHomeRequest>>,
 }
 
 impl GalleryBackend {
@@ -343,6 +345,8 @@ impl GalleryBackend {
             home: std::sync::Mutex::new(GalleryHome::for_scene(scene)),
             #[cfg(test)]
             opened: std::sync::Mutex::default(),
+            #[cfg(test)]
+            saved_after_guidance: std::sync::Mutex::default(),
         };
         (backend, state)
     }
@@ -361,10 +365,16 @@ impl LeverBackend for GalleryBackend {
     }
 
     fn project_guidance(&self, project: &str) -> Result<Guidance, BackendError> {
-        self.home
+        let guidance = self
+            .home
             .lock()
             .map(|home| home.guidance(project))
-            .map_err(|_| BackendError::Transport("The gallery stopped.".into()))
+            .map_err(|_| BackendError::Transport("The gallery stopped.".into()));
+        #[cfg(test)]
+        if let Some(edit) = self.saved_after_guidance.lock().unwrap().take() {
+            self.agent_home(edit)?;
+        }
+        guidance
     }
 
     fn open_file(&self, path: &str) -> Result<(), BackendError> {

@@ -65,6 +65,7 @@ pub(crate) struct Instructions {
     versions_shown: usize,
     stale: bool,
     sources_for: Vec<EnabledHarness>,
+    sources_ask: u64,
     conflict: bool,
     busy: Option<&'static str>,
     error: Option<String>,
@@ -104,6 +105,7 @@ impl Instructions {
             versions_shown: VERSIONS_AT_ONCE,
             stale: false,
             sources_for: Vec::new(),
+            sources_ask: 0,
             conflict: false,
             busy: None,
             error: None,
@@ -172,24 +174,28 @@ impl Instructions {
             return;
         };
         let backend = Arc::clone(&self.backend);
-        let generation = self.generation;
-        let sources_for = self.sources_for.clone();
+        self.sources_ask += 1;
+        let ask = self.sources_ask;
         cx.spawn(async move |this, cx| {
             let read = cx
                 .background_executor()
                 .spawn(async move { backend.project_guidance(&project) })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                if this.generation == generation && this.sources_for == sources_for {
-                    match read {
-                        Ok(guidance) => this.guidance = Some(guidance),
-                        Err(error) => this.error = Some(error.to_string()),
-                    }
-                    cx.notify();
-                }
+                this.sources_answered(ask, read);
+                cx.notify();
             });
         })
         .detach();
+    }
+
+    fn sources_answered(&mut self, ask: u64, read: Result<Guidance, BackendError>) {
+        if ask == self.sources_ask {
+            match read {
+                Ok(guidance) => self.guidance = Some(guidance),
+                Err(error) => self.error = Some(error.to_string()),
+            }
+        }
     }
 
     fn keep_draft(&mut self, cx: &Context<Self>) {
@@ -209,6 +215,7 @@ impl Instructions {
         self.open = file;
         self.saved = None;
         self.guidance = None;
+        self.sources_ask += 1;
         self.versions = Versions::default();
         self.versions_shown = VERSIONS_AT_ONCE;
         self.stale = false;
@@ -279,6 +286,7 @@ impl Instructions {
     fn accept(&mut self, loaded: Loaded) {
         self.saved = loaded.saved;
         self.guidance = Some(loaded.guidance);
+        self.sources_ask += 1;
         self.versions = loaded.versions;
     }
 
@@ -729,5 +737,91 @@ impl Render for Instructions {
             .children(history)
             .child(message("instructions-hint", HINT.into(), palette.muted, palette))
             .child(also)
+    }
+}
+
+#[cfg(all(test, feature = "gallery"))]
+mod tests {
+    use super::*;
+    use crate::backend::LiveEvent;
+    use crate::gallery::{GalleryBackend, sample_project, state_for_scene};
+    use crate::view::LeverSettingsView;
+    use crowbar_protocol::lever::AgentHomeRequest;
+    use gpui::{TestAppContext, VisualTestContext};
+
+    fn open(
+        cx: &mut TestAppContext,
+    ) -> (
+        Arc<GalleryBackend>,
+        async_channel::Sender<LiveEvent>,
+        Entity<LeverSettingsView>,
+        &mut VisualTestContext,
+    ) {
+        cx.update(gpui_component::init);
+        let state = state_for_scene("project-instructions").unwrap();
+        let (backend, providers) = GalleryBackend::for_scene("project-instructions");
+        let backend = Arc::new(backend);
+        let shared = Arc::clone(&backend);
+        let (tx, rx) = async_channel::unbounded();
+        let (view, window) = cx.add_window_view(|w, cx| {
+            let view = LeverSettingsView::new(state, providers, shared, Some(rx), None, w, cx);
+            crate::gallery_view(view, w, cx)
+        });
+        window.run_until_parked();
+        (backend, tx, view, window)
+    }
+
+    #[gpui::test]
+    fn an_older_answer_about_sources_never_replaces_what_a_save_showed(cx: &mut TestAppContext) {
+        let (backend, _tx, view, window) = open(cx);
+        let page = view.read_with(window, |view, _| view.instructions.clone());
+        let older = backend.project_guidance("release").unwrap();
+        let ask = page.update(window, |page, cx| {
+            page.read_sources(cx);
+            page.sources_ask
+        });
+        window.update(|window, cx| page.update(cx, |page, cx| page.ask(Act::Save("Mine.".into()), window, cx)));
+        window.run_until_parked();
+        let current = backend.project_guidance("release").unwrap();
+        assert_ne!(older, current);
+        page.update(window, |page, _| {
+            page.sources_answered(ask, Ok(older));
+            assert_eq!(page.guidance.as_ref(), Some(&current));
+            page.sources_answered(ask, Err(BackendError::Transport("Late.".into())));
+            assert_eq!(page.error, None);
+        });
+    }
+
+    #[gpui::test(iterations = 8)]
+    fn a_harness_changed_during_a_request_is_followed_once_the_request_ends(cx: &mut TestAppContext) {
+        let (backend, tx, view, window) = open(cx);
+        let page = view.read_with(window, |view, _| view.instructions.clone());
+        let mut snapshot = view.read_with(window, |view, _| view.state.snapshot().clone());
+        type Request = fn(&mut Instructions, &mut Window, &mut Context<Instructions>);
+        let requests: [(&str, Request); 3] = [
+            ("save", |page, window, cx| {
+                page.field.update(cx, |field, cx| field.set_value("Mine.", window, cx));
+                page.save(window, cx);
+            }),
+            ("remove", |page, window, cx| page.ask(Act::Remove, window, cx)),
+            ("load", |page, window, cx| page.reset(page.open.clone(), window, cx)),
+        ];
+        for (name, request) in requests {
+            *backend.saved_after_guidance.lock().unwrap() = Some(AgentHomeRequest::Edit {
+                path: DefinitionPath::try_from(format!("global/instructions/{name}.md")).unwrap(),
+                expected: None,
+                text: "Order.".into(),
+            });
+            window.update(|window, cx| page.update(cx, |page, cx| request(page, window, cx)));
+            let config = &mut snapshot.instances[0].config;
+            config.enabled = !config.enabled;
+            tx.try_send(LiveEvent::Instances(Box::new(snapshot.clone()))).unwrap();
+            tx.try_send(LiveEvent::Projects(Ok(vec![sample_project()]))).unwrap();
+            window.run_until_parked();
+            let current = backend.project_guidance("release").unwrap();
+            page.read_with(window, |page, _| {
+                assert_eq!(page.guidance.as_ref(), Some(&current), "{name} {:?}", page.error);
+            });
+        }
     }
 }

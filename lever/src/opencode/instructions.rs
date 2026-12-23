@@ -1,4 +1,6 @@
+use crate::guidance::digest;
 use crate::runtime_dir::{open_lever_runtime_subdir, sweep_regular_files_at};
+use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::os::fd::{AsFd, OwnedFd};
 use std::path::PathBuf;
@@ -17,11 +19,19 @@ pub(super) fn sweep_in(runtime: Option<&OsStr>) {
     }
 }
 
-pub(super) struct InstructionFile(PathBuf);
+pub(super) struct InstructionFile {
+    path: PathBuf,
+    held: String,
+    folders: HashMap<String, String>,
+}
 
 impl InstructionFile {
     pub(super) fn at(path: PathBuf) -> Self {
-        Self(path)
+        Self {
+            path,
+            held: digest(None),
+            folders: HashMap::new(),
+        }
     }
 
     pub(super) fn path_for(thread: &str) -> Option<PathBuf> {
@@ -29,23 +39,37 @@ impl InstructionFile {
         Some(folder.join(format!("{thread}.md")))
     }
 
-    pub(super) fn hold(&self, text: Option<&str>) -> Result<(), String> {
+    pub(super) fn folder_opened(&mut self, folder: &str) {
+        self.folders
+            .entry(folder.to_owned())
+            .or_insert_with(|| self.held.clone());
+    }
+
+    pub(super) fn differs_in(&self, folder: &str, text: Option<&str>) -> bool {
+        self.folders.get(folder).is_some_and(|known| *known != digest(text))
+    }
+
+    pub(super) fn hold(&mut self, text: Option<&str>) -> Result<(), String> {
+        self.held = digest(None);
         let written = match text {
-            Some(text) => crowbar_fs::write_private_atomic(&self.0, text.as_bytes()),
-            None => std::fs::remove_file(&self.0),
+            Some(text) => crowbar_fs::write_private_atomic(&self.path, text.as_bytes()),
+            None => std::fs::remove_file(&self.path),
         };
         match written {
             Err(error) if text.is_some() || error.kind() != std::io::ErrorKind::NotFound => {
-                let _ = std::fs::remove_file(&self.0);
+                let _ = std::fs::remove_file(&self.path);
                 Err("Lever could not write them for OpenCode. Check the free space.".into())
             }
-            _ => Ok(()),
+            _ => {
+                self.held = digest(text);
+                Ok(())
+            }
         }
     }
 }
 
 impl Drop for InstructionFile {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
+        let _ = std::fs::remove_file(&self.path);
     }
 }

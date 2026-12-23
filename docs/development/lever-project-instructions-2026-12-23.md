@@ -33,6 +33,13 @@ file saved before the thread was opened. Its Model got the text once with the
 first message, not again with the second, and the new text after a change and
 a restart.
 
+In another OpenCode run, a thread worked in a subfolder of a project and the
+person then made that subfolder a project of its own. With text in the old
+project, the new one, both or neither, the Model's system prompt held the new
+project's text alone, or none, from the next message on and after a restart.
+A message stopped while its session was opening, a changed file and a second
+message gave the Model only the changed text.
+
 ## What each CLI does by itself
 
 These ran on the CLIs directly, with marked files in a Git repository and

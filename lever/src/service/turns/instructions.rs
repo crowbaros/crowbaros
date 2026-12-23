@@ -73,6 +73,33 @@ impl Service {
         waits
     }
 
+    pub(in crate::service) fn keeps_other_instructions(&self, thread: &str, cwd: &str) -> bool {
+        let read = match self.turns.working_turn(thread).map(|active| &active.instructions) {
+            Some(SessionStart::Read(read)) => read.as_ref().as_ref(),
+            _ => return false,
+        };
+        let text = read.ok().and_then(|read| read.text.as_deref());
+        self.thread_harness(thread)
+            .is_some_and(|harness| harness.keeps_other_instructions(cwd, text))
+    }
+
+    pub(in crate::service) fn restart_for_instructions(
+        &mut self,
+        thread: &str,
+        turn: u64,
+        instance: &str,
+        log: &mut Log,
+    ) -> Vec<Broadcast> {
+        let key = HarnessKey::Thread(thread.to_owned());
+        let folder = self.take_starting_session_folder(thread);
+        self.stop_harness_slot(&key, "so that its next start gives the person's instructions", log);
+        self.note_starting_session_folder(thread, folder);
+        match self.ensure_harness(key, instance, log) {
+            Ok(()) => Vec::new(),
+            Err(error) => self.fail_turn(thread, turn, &error, log),
+        }
+    }
+
     pub(in crate::service) fn give_instructions(
         &mut self,
         thread: &str,

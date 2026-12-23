@@ -2352,6 +2352,9 @@ impl Service {
             if self.awaits_instructions(thread_id, turn) {
                 return Vec::new();
             }
+            if self.keeps_other_instructions(thread_id, &cwd) {
+                return self.restart_for_instructions(thread_id, turn, &slot_instance, log);
+            }
             let thread_key = HarnessKey::Thread(thread_id.to_string());
             self.park_and_clear_pending_fork_discards(&thread_key);
             let fork = self.native_fork_for_turn(thread_id, turn, &slot_instance, effective_existing);

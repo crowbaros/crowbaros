@@ -1135,6 +1135,12 @@ pub trait Harness {
         Ok(())
     }
 
+    /// Whether the running process would give a session it opens in `cwd`
+    /// other instructions than `text`, whatever it is prepared with now.
+    fn keeps_other_instructions(&self, _cwd: &str, _text: Option<&str>) -> bool {
+        false
+    }
+
     fn forked_session(&self, _session: &str) -> bool {
         false
     }

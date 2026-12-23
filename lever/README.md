@@ -871,10 +871,12 @@ there for now.
   change reaches it.
 - **OpenCode** reads them from a private file in Lever's runtime folder
   that its `instructions` setting names. Lever writes the file just before
-  the session opens and removes it with the harness. OpenCode looks for the
-  file once for each folder it opens. When Lever has read the history of a
-  session from a terminal, it therefore starts OpenCode again for the first
-  message if you have an Agent's home.
+  the session opens and removes it with the harness. OpenCode keeps
+  what it finds there for each folder it opens. Lever therefore starts
+  OpenCode again before it opens another session in the same folder with
+  different instructions. This happens when you make a thread's folder its
+  own project, or send the first message to a session from a terminal whose
+  history Lever has read.
 - **Antigravity and other ACP commands** have no channel for them. Lever
   leaves the person's message as it is and says so in the thread's details.
 

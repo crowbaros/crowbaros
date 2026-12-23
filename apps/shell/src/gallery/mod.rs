@@ -76,7 +76,7 @@ pub(crate) use dock::run_dock;
 use dock::{DOCK_SCENES, dock_apps, dock_options, dock_snapshot};
 pub(crate) use record::run_record;
 
-pub(crate) const SCENES: [&str; 108] = [
+pub(crate) const SCENES: [&str; 109] = [
     "thread",
     "thread-more",
     "generated-image",
@@ -135,6 +135,7 @@ pub(crate) const SCENES: [&str; 108] = [
     "list-delete",
     "list-guidance",
     "list-guidance-all",
+    "list-guidance-off",
     "empty",
     "first-run",
     "first-run-no-harness",
@@ -924,11 +925,24 @@ mod tests {
                         "{name}"
                     );
                 }
-                "list-guidance" | "list-guidance-all" => {
-                    let Some(crate::agent::GuidanceRead::Ready { guidance, all }) = controller.guidance("t-long")
-                    else {
+                "list-guidance" | "list-guidance-all" | "list-guidance-off" => {
+                    let thread = if name == "list-guidance-off" {
+                        "t-long"
+                    } else {
+                        "t-image"
+                    };
+                    let Some(crate::agent::GuidanceRead::Ready { guidance, all }) = controller.guidance(thread) else {
                         panic!("{name}")
                     };
+                    let row = controller.state().threads().iter().find(|row| row.thread == thread);
+                    let instance = row.and_then(|row| row.instance.as_deref()).unwrap();
+                    assert_eq!(guidance.harnesses[0].instance, instance, "{name}");
+                    let crate::agent::AgentEvent::Instances(known) = super::fixtures::instances() else {
+                        panic!("{name}")
+                    };
+                    let known = known.instances.iter().find(|known| known.config.id == instance);
+                    let offered = guidance.capabilities.as_ref().unwrap();
+                    assert_eq!(known.unwrap().config.enabled, !offered.tools.is_empty(), "{name}");
                     assert_eq!(*all, name == "list-guidance-all");
                     assert!(guidance.started.as_ref().unwrap().changed);
                 }

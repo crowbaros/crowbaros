@@ -2202,7 +2202,13 @@ fn a_thread_becomes_a_project_by_control_and_continues_in_the_new_folder_with_hi
 
 #[test]
 fn a_session_taken_over_from_a_terminal_starts_again_only_to_get_the_persons_instructions() {
-    for (instructed, opened_first) in [(true, true), (true, false), (false, true)] {
+    let applies = "global/instructions/style.md";
+    for (saved, opened_first) in [
+        (Some(applies), true),
+        (Some(applies), false),
+        (Some("harness/another/instructions/style.md"), true),
+        (None, true),
+    ] {
         let dir = TempDir::new();
         std::fs::create_dir_all(dir.0.join("lever-home")).unwrap();
         let (lever, tid, rpc_log) = one_discovered_thread(
@@ -2216,8 +2222,7 @@ fn a_session_taken_over_from_a_terminal_starts_again_only_to_get_the_persons_ins
             write_frame(&mut peer, &request).unwrap();
             read_until(&mut peer, |f| f.get("reply").is_some())
         };
-        if instructed {
-            let path = "global/instructions/style.md";
+        if let Some(path) = saved {
             let saved = ask(json!({"op":"agent-home","action":"edit","path":path,"text":"Short sentences."}));
             assert_eq!(saved["result"], "saved", "{saved}");
         }
@@ -2231,16 +2236,20 @@ fn a_session_taken_over_from_a_terminal_starts_again_only_to_get_the_persons_ins
         assert_eq!(events.last().unwrap()["event"], "done", "{events:?}");
         let log = live_log_entries(&rpc_log);
         let told: Vec<_> = log.iter().filter_map(|entry| entry["instructions"].as_str()).collect();
-        let loads = log.iter().filter(|entry| entry["method"] == "session/load").count();
+        let is = |entry: &&Value, method: &str| entry["method"] == method;
+        let loads = log.iter().filter(|entry| is(entry, "session/load")).count();
+        let taken = log.iter().skip_while(|entry| !is(entry, "session/load"));
+        let starts_after = taken.filter(|entry| is(entry, "initialize")).count();
         write_frame(&mut peer, &json!({"op":"guidance","thread":tid})).unwrap();
         let seen = read_until(&mut peer, |f| f.get("reply").is_some());
-        if instructed {
-            assert_eq!((told.len(), loads), (1, 2), "{log:?}");
+        if saved == Some(applies) {
+            assert_eq!((told.len(), loads, starts_after), (1, 2, 1), "{log:?}");
             assert!(told[0].ends_with("Short sentences."), "{told:?}");
             assert_eq!(seen["started"]["sources"].as_array().unwrap().len(), 1, "{seen}");
             assert_eq!(seen["started"]["changed"], false, "{seen}");
         } else {
-            assert_eq!((told.len(), loads), (0, 1), "{log:?}");
+            let loads_again = usize::from(saved.is_some());
+            assert_eq!((told.len(), loads, starts_after), (0, 1 + loads_again, 0), "{log:?}");
         }
     }
 }

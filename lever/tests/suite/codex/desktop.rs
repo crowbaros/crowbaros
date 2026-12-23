@@ -297,7 +297,7 @@ fn a_task_waits_for_its_bridge_to_start_and_fails_if_the_bridge_does() {
 #[test]
 fn the_childs_app_wait_pointer_and_keyboard_stay_on_its_socket_and_yield_to_the_person() {
     let dir = TempDir::new();
-    let (fulcrum, lever, mut peer, parent) = start_desktop(
+    let (fulcrum, mut lever, mut peer, parent) = start_desktop(
         &dir.0,
         json!([
             {"name":"apps_start","arguments":{"id":"sample.desktop"}},
@@ -353,6 +353,7 @@ fn the_childs_app_wait_pointer_and_keyboard_stay_on_its_socket_and_yield_to_the_
         working["unavailable"],
         json!(["A desktop task gets no skills and only the tools for its own windows."])
     );
+    assert_eq!(ended["unavailable"], working["unavailable"]);
     assert_eq!(working["skills"], json!([]));
     let replies = &result["replies"];
     assert_eq!(replies[0]["started"], true, "{replies}");
@@ -373,6 +374,11 @@ fn the_childs_app_wait_pointer_and_keyboard_stay_on_its_socket_and_yield_to_the_
         fulcrum.state.lock().unwrap().input,
         vec![(child.into(), "0x3".into()); 3]
     );
+    lever.kill_and_wait();
+    let settings = dir.0.join("settings.json").display().to_string();
+    let lever = RunningLever::start_raw(&dir.0, my_uid(), my_uid(), &["--settings".into(), settings], &[]);
+    let later = call(&mut handshake(&lever.person), json!({"op":"guidance","thread":child}));
+    assert_eq!(later["capabilities"], ended);
 }
 
 #[test]

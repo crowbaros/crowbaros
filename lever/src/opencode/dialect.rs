@@ -124,11 +124,21 @@ impl AcpDialect for OpenCodeAcpDialect {
     }
 
     fn prepare_instructions(&mut self, text: Option<String>) -> Result<(), String> {
-        match self.instructions.get() {
+        match self.instructions.get_mut() {
             Some(file) => file.hold(text.as_deref()),
             None if text.is_none() => Ok(()),
             None => Err("Lever could not prepare a private file for OpenCode to read them from.".into()),
         }
+    }
+
+    fn folder_opened(&mut self, cwd: &str) {
+        if let Some(file) = self.instructions.get_mut() {
+            file.folder_opened(cwd);
+        }
+    }
+
+    fn keeps_other_instructions(&self, cwd: &str, text: Option<&str>) -> bool {
+        self.instructions.get().is_some_and(|file| file.differs_in(cwd, text))
     }
 
     fn prepare_discovery_env(&self, config: &HarnessConfig) -> crate::acp::SpawnEnvResult {

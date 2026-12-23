@@ -1056,6 +1056,10 @@ impl Harness for AcpHarness {
         self.dialect.prepare_instructions(given.text)
     }
 
+    fn keeps_other_instructions(&self, cwd: &str, text: Option<&str>) -> bool {
+        self.dialect.keeps_other_instructions(cwd, text)
+    }
+
     fn ensure_session(
         &mut self,
         thread_id: &str,
@@ -1107,6 +1111,7 @@ impl Harness for AcpHarness {
             return;
         }
         self.loading_sessions.insert(sid.to_string());
+        self.dialect.folder_opened(cwd);
         let req = LoadSessionRequest::new(SessionId::new(sid.to_string()), PathBuf::from(cwd))
             .mcp_servers(to_acp_mcp_servers(mcp_servers, self.dialect.as_ref()));
         let id = self.transport.send_request(AGENT_METHOD_NAMES.session_load, &req);
@@ -1145,6 +1150,7 @@ impl Harness for AcpHarness {
             return false;
         }
         self.history_loads.insert(session_id.to_string(), HistoryBuilder::new());
+        self.dialect.folder_opened(cwd);
         let req = LoadSessionRequest::new(SessionId::new(session_id.to_string()), PathBuf::from(cwd))
             .mcp_servers(to_acp_mcp_servers(mcp_servers, self.dialect.as_ref()));
         let id = self.transport.send_request(AGENT_METHOD_NAMES.session_load, &req);
