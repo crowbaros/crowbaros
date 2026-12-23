@@ -153,6 +153,7 @@ SCRIPT_TEST_SOURCES = {
     b"libs/crowbar-actions/src/idle_art.rs",
     b"libs/crowbar-actions/src/idle_art/edition.rs",
     b"libs/crowbar-actions/src/windows/door.rs",
+    b"libs/crowbar-ipc/src/cgroup.rs",
     b"libs/crowbar-ipc/src/root_helper.rs",
     b"libs/crowbar-ipc/src/settings_bridge.rs",
     b"libs/crowbar-protocol/src/launcher.rs",

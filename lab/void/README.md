@@ -902,6 +902,7 @@ ends in `frame` comes from the video. The others show the display.
 | The drawer over the bubble, and a thread's ask | `camera-drawer`, `camera-ask` | The ask is drawn on the drawer |
 | A thread that captures the display while the camera is on | `camera-share-asked`, `camera-shared` | The second is what the thread was given. It has the dock and no bubble |
 | A lock in the countdown and in a recording, with a camera | `camera-locked-*` | The camera's own log says it was let go of |
+| A program that a process in a thread's group has the person's bus start | None. The log has each reply | The recorder refuses it start, stop, discard, pause, microphone, status and follow. A notification shows, and `crowbar record` works after it |
 | Lock while recording | `locked`, `locked-card`, `lock-last-frame` | The lock screen shows no card. Unlocking does. The last frame is the desktop. |
 | Kill the recorder, fill the disk | `after-kill` | The footage is kept and the mark clears |
 | Copy on the card, Ctrl+V in Files and Chromium | `card-copied`, `pasted-in-files` | The app keeps the keyboard and gets the file |

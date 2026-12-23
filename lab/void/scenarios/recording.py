@@ -221,6 +221,33 @@ def from_the_picker(session, recordings, theme):
     return path, mark
 
 
+def asked_through_the_bus(session, recordings):
+    """A program that a thread has the person's bus start is refused as the thread is, and the person is not."""
+    checks = void_base.boot_checks_mod
+    cards_leave(session)
+    before = recordings.files()
+    try:
+        out = session.run(checks.BUS_ASK_FROM_A_THREAD, timeout=150)
+        session.check('a program the bus started for a thread is refused every request of the recorder',
+                      checks.bus_started_program_refused(out), out)
+        session.check('nothing is recorded for it', recordings.is_in('idle') and recordings.files() == before)
+    finally:
+        recordings.crowbar('discard', check=False)
+        session.run(f'rm -f {recordings.home}/.local/share/dbus-1/services/{checks.BUS_ASK_NAME}.service '
+                    f'{checks.BUS_ASK_PROGRAM} {checks.BUS_ASK_OUT}; '
+                    f'! [ -d {checks.BUS_ASK_CGROUP} ] || rmdir {checks.BUS_ASK_CGROUP}')
+    shown = session.shell_log().count('SHELL notification show')
+    notify(session, 'Started by the bus')
+    session.wait('the notification service, which the bus starts, still shows a card',
+                 lambda: session.shell_log().count('SHELL notification show') > shown)
+    cards_leave(session)
+    recordings.crowbar('start')
+    time.sleep(1.5)
+    recordings.crowbar('stop')
+    recordings.new_file(before, "the person's own crowbar record still saves a recording")
+    cards_leave(session)
+
+
 def with_stop(session, recordings, mark):
     before = recordings.files()
     recordings.crowbar('start')
@@ -1793,6 +1820,7 @@ def records(session, theme):
 def endings(session, mark):
     recordings = Recordings(session)
     shell = shell_process(session)
+    asked_through_the_bus(session, recordings)
     with_stop(session, recordings, mark)
     region(session, recordings)
     windows(session, recordings)

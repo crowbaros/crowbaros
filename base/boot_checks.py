@@ -538,13 +538,109 @@ def session_bus_answers(out):
 
 def session_bus_restarted(out):
     """Whether, after the bus is killed, the launcher, still the same
-    process, starts a new one that answers the person, and logs it."""
+    process, starts a new one that answers the person, in the buses' group
+    again, and logs it."""
     lines = labelled(out)
     before, after = only(lines, "before"), only(lines, "after")
     launcher = only(lines, "launcher-before")
     return bool(before) and bool(after) and before != after and len(after.split()) == 1 \
         and only(lines, "answer") == "1" and bool(launcher) \
-        and only(lines, "launcher-after") == launcher and only(lines, "logged") == "1"
+        and only(lines, "launcher-after") == launcher and only(lines, "logged") == "1" \
+        and only(lines, "group") == BUS_GROUP
+
+
+BUS_CGROUP = "/sys/fs/cgroup/crowbar-bus"
+BUS_GROUP = "0::/crowbar-bus"
+RECORDER_SOCKET = f"/run/user/{image.PERSON_UID}/crowbar-recorder/socket"
+BUS_ASK_NAME = "org.crowbaros.CheckBusAsk"
+BUS_ASK_PROGRAM = "/tmp/crowbar-bus-ask.py"
+BUS_ASK_OUT = "/tmp/crowbar-bus-ask.out"
+BUS_ASK_CGROUP = f"{LEVER_CGROUP}/threads/t-busask000000"
+RECORDER_REQUESTS = {
+    "status": {"op": "status"},
+    "follow": {"op": "subscribe"},
+    "start": {"op": "start", "target": {"kind": "display", "output": "Virtual-1"},
+              "pointer": False, "desktop_sound": False, "microphone": False},
+    "pause": {"op": "pause"},
+    "microphone": {"op": "microphone", "on": True},
+    "discard": {"op": "discard"},
+    "stop": {"op": "stop"},
+}
+# The recorder answers a refused caller before it reads, so a request that no longer goes through still has a reply.
+BUS_ASK_TEXT = f"""import json, os, socket
+said = ["started-cgroup " + open("/proc/self/cgroup").read().strip()]
+for name, request in json.loads({json.dumps(json.dumps(RECORDER_REQUESTS))}).items():
+    try:
+        with socket.socket(socket.AF_UNIX) as s:
+            s.settimeout(15)
+            s.connect("{RECORDER_SOCKET}")
+            try:
+                s.sendall(json.dumps(request).encode() + b"\\n")
+            except OSError:
+                pass
+            reply = json.loads(s.makefile().readline())
+        said.append(f"asked-{{name}} {{reply.get('refusal') or reply}}")
+    except (OSError, ValueError) as error:
+        said.append(f"asked-{{name}} error {{error}}")
+with open("{BUS_ASK_OUT}.tmp", "w") as out:
+    out.write("\\n".join(said) + "\\n")
+os.rename("{BUS_ASK_OUT}.tmp", "{BUS_ASK_OUT}")
+"""
+BUS_ASK_SERVICE = f"[D-BUS Service]\nName={BUS_ASK_NAME}\nExec=/usr/bin/python3 {BUS_ASK_PROGRAM}\n"
+BUS_CALL = "--dest=org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus"
+# What a thread would do, as root plays it: a process in a thread's group writes a service and has the bus start it.
+# The program never takes its name, so the bus's own answer never comes: what the program wrote is the answer.
+BUS_ASK_FROM_A_THREAD = (
+    PERSON_IN_GUEST
+    + "s=\"$h/.local/share/dbus-1/services\"; "
+    f"bus_ask() {{ chpst -u \"$u\" dbus-send --bus={BUS_ADDRESS} --print-reply {BUS_CALL}.\"$@\"; }}; "
+    f"bus_ask_clean() {{ trap - EXIT; rm -f \"$s/{BUS_ASK_NAME}.service\" {BUS_ASK_PROGRAM} {BUS_ASK_OUT} "
+    f"{BUS_ASK_OUT}.tmp; rmdir \"$s\" \"${{s%/*}}\" {BUS_ASK_CGROUP} 2>/dev/null; "
+    "bus_ask ReloadConfig >/dev/null 2>&1; }; "
+    "bus_ask_clean; trap bus_ask_clean EXIT; "
+    f"printf %s {shlex.quote(BUS_ASK_TEXT)} > {BUS_ASK_PROGRAM}; "
+    f"mkdir -p {BUS_ASK_CGROUP}; "
+    f"sh -c 'echo $$ > {BUS_ASK_CGROUP}/cgroup.procs && exec chpst -u \"$1\" sh -c \"$2\" _ \"$3\" \"$4\"' _ \"$u\" "
+    + shlex.quote(
+        "echo \"caller-cgroup $(cat /proc/self/cgroup)\"; "
+        f"mkdir -p \"$1\" && printf %s \"$2\" > \"$1/{BUS_ASK_NAME}.service\"; "
+        f"dbus-send --bus={BUS_ADDRESS} --print-reply {BUS_CALL}.ReloadConfig >/dev/null 2>&1; "
+        f"dbus-send --bus={BUS_ADDRESS} --print-reply --reply-timeout=2000 {BUS_CALL}.StartServiceByName string:{BUS_ASK_NAME} uint32:0 "
+        ">/dev/null 2>&1; true")
+    + f" \"$s\" {shlex.quote(BUS_ASK_SERVICE)}; "
+    + wait_in_guest(f"[ -f {BUS_ASK_OUT} ]")
+    + f"cat {BUS_ASK_OUT} 2>/dev/null; "
+)
+
+
+def bus_started_program_refused(out):
+    """Whether a program that a thread had the person's bus start ran in the
+    buses' group, outside the thread's, and the recorder refused each of its
+    requests as it refuses a thread's."""
+    lines = labelled(out)
+    return (only(lines, "caller-cgroup") == f"0::{BUS_ASK_CGROUP.removeprefix('/sys/fs/cgroup')}"
+            and only(lines, "started-cgroup") == BUS_GROUP
+            and all(only(lines, f"asked-{name}") == "thread" for name in RECORDER_REQUESTS))
+
+
+def buses_in_their_group(out):
+    """Whether both of the person's buses, and the daemon AT-SPI's launcher
+    runs, are in a control group that root owns and nobody else may write to,
+    a program one of them starts for a thread is refused by the recorder, and
+    the person's own `crowbar record status` is answered."""
+    lines = labelled(out)
+    files = ("", "/cgroup.procs", "/cgroup.subtree_control", "/cgroup.threads")
+    owners = dict(reversed(entry.split(" ", 1)) for entry in lines.get("owner", []) if " " in entry)
+    try:
+        status = json.loads(only(lines, "person-status") or "")
+    except ValueError:
+        return False
+    return (all(only(lines, label) == BUS_GROUP for label in ("bus", "a11y", "a11y-daemon"))
+            and owners == {f"{BUS_CGROUP}{file}": "root" for file in files}
+            and only(lines, "writable") == "0"
+            and bus_started_program_refused(out)
+            and only(lines, "person-rc") == "0"
+            and isinstance(status, dict) and status.get("state") == "idle")
 
 
 A11Y_SOCKET = f"/run/user/{image.PERSON_UID}/at-spi/bus"
@@ -2342,6 +2438,19 @@ CHECKS = [
      "echo \"ready $(grep -c 'The accessibility bus answers at' /var/log/crowbar-launcher/current)\"; "
      "tr '\\0' '\\n' < \"/proc/$l/environ\" | sed 's/^/env /'",
      lambda out: accessibility_bus_answers(out)),
+    ("the person's buses are in a group root keeps, and the recorder refuses a program one starts for a thread",
+     PERSON_IN_GUEST + BUS_IN_GUEST + A11Y_IN_GUEST
+     + wait_in_guest("p=$(bus); l=$(a11y); [ -n \"$p\" ] && [ -n \"$l\" ] && d=$(pgrep -P \"$l\" -x dbus-daemon) "
+                     f"&& [ -S {RECORDER_SOCKET} ]")
+     + "echo \"bus $(cat \"/proc/$p/cgroup\")\"; echo \"a11y $(cat \"/proc/$l/cgroup\")\"; "
+     "echo \"a11y-daemon $(cat \"/proc/$d/cgroup\")\"; "
+     f"stat -c 'owner %U %n' {BUS_CGROUP} {BUS_CGROUP}/cgroup.procs {BUS_CGROUP}/cgroup.subtree_control "
+     f"{BUS_CGROUP}/cgroup.threads; "
+     f"echo \"writable $(find {BUS_CGROUP} -perm /022 | wc -l)\"; "
+     + BUS_ASK_FROM_A_THREAD
+     + "status=$(chpst -u \"$u\" env HOME=\"$h\" /usr/local/bin/crowbar record status --json 2>&1); "
+     "echo \"person-rc $?\"; echo \"person-status $(printf '%s' \"$status\" | tr '\\n' ' ')\"",
+     lambda out: buses_in_their_group(out)),
     # Desktop boots locked so the shell logs a drop without displaying it; send once so activation-time drops cannot hide.
     ("an app's notification reaches the shell through the person's notification service",
      PERSON_IN_GUEST + NOTIFY_IN_GUEST
@@ -2438,6 +2547,7 @@ CHECKS = [
      + wait_in_guest("a=$(bus); [ -n \"$a\" ] && [ \"$a\" != \"$b\" ] && [ \"$(ask \"$u\")\" = 1 ]")
      + "echo \"before $b\"; echo \"after $a\"; echo \"answer $(ask \"$u\")\"; "
      "echo \"launcher-before $l\"; echo \"launcher-after $(launcher)\"; "
+     "echo \"group $(cat \"/proc/$a/cgroup\")\"; "
      "echo \"logged $(grep -c \"The session bus, process $b, \" /var/log/crowbar-launcher/current)\"",
      lambda out: session_bus_restarted(out)),
     # Notification IDs reset to 1 after bus restart, so count total dropped lines before/after.
