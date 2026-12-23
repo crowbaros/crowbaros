@@ -466,15 +466,14 @@ fn an_older_client_starts_in_any_project_with_every_switch_off() {
         let projects = ask_lever(&mut peer, json!({"op":"projects"}));
         let mut projects = projects["projects"].as_array().unwrap().iter();
         let listed = projects.find(|listed| listed["id"] == project).unwrap().get("start");
-        let offered = ask_lever(&mut peer, models);
-        let nothing = json!({});
+        let mut listed = listed.cloned().unwrap_or(json!({}));
+        if listed != json!({}) {
+            listed["instance"] = json!("claude-code");
+        }
+        let offered = ask_lever(&mut peer, models).get("project_start").cloned();
         let mut start = json!({"op":"send","cwd":book,"text":"one"});
-        for seen in [
-            None,
-            Some(listed.unwrap_or(&nothing)),
-            Some(offered.get("project_start").unwrap_or(&nothing)),
-        ] {
-            if let Some(seen) = seen {
+        for seen in [None, Some(listed), Some(offered.unwrap_or(json!({})))] {
+            if let Some(seen) = &seen {
                 start["expected_start"] = seen.clone();
             }
             let (thread, events) = say(&mut peer, &start);

@@ -98,7 +98,9 @@ impl Service {
             let mut start = start.clone();
             if request.switches.is_none() {
                 start.switches.clear();
-                start.instance = start.instance.or_else(|| default.clone());
+                if start.is_empty() {
+                    start.instance.clone_from(&default);
+                }
             }
             start
         };
