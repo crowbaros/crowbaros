@@ -444,6 +444,7 @@ impl Protocol {
         self.loading = None;
         self.fork = None;
         self.fork_candidate = None;
+        self.bridge_start = review::BridgeStart::default();
         self.clear_discard();
         let event = match self.work.take() {
             Some(Work::Probe(cwd)) => Event::ModelsProbed {
@@ -581,12 +582,11 @@ impl Harness for Codex {
             self.push_exited();
         } else if self.protocol.discard_timed_out() {
             self.finish_fork_discard(DiscardEnd::TimedOut);
-        } else if self.protocol.bridge_start.timed_out() {
-            self.protocol.bridge_start = review::BridgeStart::default();
-            if let Some(review) = &self.protocol.review {
-                let failure = review.tools_failure();
-                self.protocol.fail(failure);
-            }
+        } else if self.protocol.bridge_start.timed_out()
+            && let Some(review) = &self.protocol.review
+        {
+            let failure = review.tools_failure();
+            self.protocol.fail(failure);
         }
         if !matches!(self.protocol.events.last(), Some(Event::Exited)) && self.protocol.background_archive_timed_out() {
             self.finish_fork_discard(DiscardEnd::Exited);

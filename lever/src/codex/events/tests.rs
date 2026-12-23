@@ -1942,6 +1942,7 @@ fn a_held_session_lists_its_tools_again_only_for_its_own_bridge_and_fails_when_n
     assert_eq!(told(&mut codex, "other", "crowbar", "ready"), 0);
     assert_eq!(told(&mut codex, "mine", "example", "ready"), 0);
     assert_eq!(told(&mut codex, "mine", "crowbar", "starting"), 0);
+    assert_eq!(told(&mut codex, "mine", "crowbar", "unknown"), 0);
     assert_eq!(told(&mut codex, "mine", "crowbar", "ready"), 1);
     assert_eq!(told(&mut codex, "mine", "crowbar", "ready"), 1);
     finish_departing(Box::new(codex).stop());
@@ -1966,6 +1967,11 @@ fn a_held_session_lists_its_tools_again_only_for_its_own_bridge_and_fails_when_n
         codex.on_readable().as_slice(),
         [Event::SessionFailed { turn: 1, message, .. }] if message == crate::harness::review_failure::DESKTOP
     ));
+    assert_eq!(codex.next_timeout(), None);
+    finish_departing(Box::new(codex).stop());
+
+    let mut codex = held();
+    codex.protocol.fail("Another reason.");
     assert_eq!(codex.next_timeout(), None);
     finish_departing(Box::new(codex).stop());
 }

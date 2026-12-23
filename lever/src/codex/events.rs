@@ -427,9 +427,9 @@ impl Codex {
         if method == "mcpServer/startupStatus/updated" {
             if checking_review
                 && params["name"] == mcp::MCP_SERVER_NAME
-                && params["status"] != "starting"
-                && (p.loading.is_none() || p.loading.as_deref() == params["threadId"].as_str())
-                && let Some(opened) = p.bridge_start.settle()
+                && matches!(params["status"].as_str(), Some("ready" | "failed" | "cancelled"))
+                && let Some(thread) = params["threadId"].as_str()
+                && let Some(opened) = p.bridge_start.settle(thread)
             {
                 self.list_review_tools(opened);
             }
@@ -1070,6 +1070,7 @@ impl Codex {
         p.forked = false;
         p.loading = None;
         p.fork_candidate = None;
+        p.bridge_start = review::BridgeStart::default();
         p.pending.retain(|id, task| {
             *id == open_id
                 || !matches!(

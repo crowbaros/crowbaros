@@ -46,7 +46,7 @@ pub(super) enum Tools {
 /// What Codex has said about the bridge of the session being opened.
 #[derive(Default)]
 pub(super) struct BridgeStart {
-    settled: bool,
+    settled: BTreeSet<String>,
     asked_again: u8,
     opened: Option<(Box<Value>, Instant)>,
 }
@@ -56,7 +56,10 @@ impl BridgeStart {
     /// has, gives the session back to ask about its tools again, three
     /// times at most.
     pub(super) fn hold(&mut self, opened: Box<Value>, failure: &str) -> Result<Option<Box<Value>>, String> {
-        if !self.settled {
+        if !opened["thread"]["id"]
+            .as_str()
+            .is_some_and(|id| self.settled.contains(id))
+        {
             self.opened = Some((opened, Instant::now() + BRIDGE_START_TIMEOUT));
             return Ok(None);
         }
@@ -67,9 +70,13 @@ impl BridgeStart {
         Ok(Some(opened))
     }
 
-    pub(super) fn settle(&mut self) -> Option<Box<Value>> {
-        self.settled = true;
-        self.opened.take().map(|(opened, _)| opened)
+    /// Notes that `thread`'s bridge has settled, and gives back its session
+    /// if that is the one held.
+    pub(super) fn settle(&mut self, thread: &str) -> Option<Box<Value>> {
+        self.settled.insert(thread.into());
+        self.opened
+            .take_if(|(opened, _)| opened["thread"]["id"] == thread)
+            .map(|(opened, _)| opened)
     }
 
     pub(super) fn timeout(&self) -> Option<Duration> {
@@ -341,15 +348,17 @@ mod tests {
     fn an_opened_session_waits_for_its_bridge_and_asks_again_a_few_times() {
         let opened = || Box::new(json!({"thread":{"id":"one"}}));
         let mut start = BridgeStart::default();
-        assert_eq!(start.settle(), None);
+        assert_eq!(start.settle("one"), None);
         for _ in 0..3 {
             assert_eq!(start.hold(opened(), "late"), Ok(Some(opened())));
         }
         assert_eq!(start.hold(opened(), "late"), Err("late".into()));
         let mut start = BridgeStart::default();
+        assert_eq!(start.settle("two"), None);
         assert_eq!(start.hold(opened(), "late"), Ok(None));
-        assert_eq!(start.settle(), Some(opened()));
-        assert_eq!(start.settle(), None);
+        assert_eq!(start.settle("two"), None);
+        assert_eq!(start.settle("one"), Some(opened()));
+        assert_eq!(start.settle("one"), None);
     }
 
     #[test]
