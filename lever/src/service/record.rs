@@ -68,6 +68,7 @@ pub(super) struct ReadOnlyLink {
     pub(super) thread: String,
     pub(super) independent: bool,
     pub(super) task: Option<String>,
+    pub(super) desktop: bool,
 }
 
 pub(super) struct RecordedReviews {
@@ -859,6 +860,10 @@ impl<'a> Recorded<'a> {
         self.store.task_for_child(thread)
     }
 
+    pub(super) fn desktop_assignment(&self, child: &str) -> Result<Option<(String, u64)>, String> {
+        self.store.desktop_assignment(child)
+    }
+
     pub(super) fn read_only_thread(&self, thread: &str) -> Result<Option<(ReadOnlyLink, String)>, String> {
         if let Some((parent, instance)) = self.store.review_thread(thread)? {
             return Ok(Some((
@@ -866,6 +871,7 @@ impl<'a> Recorded<'a> {
                     thread: parent.thread,
                     independent: parent.independent,
                     task: Some(parent.task),
+                    desktop: parent.kind == crowbar_protocol::lever::TaskKind::Desktop,
                 },
                 instance,
             )));
@@ -876,6 +882,7 @@ impl<'a> Recorded<'a> {
                     thread,
                     independent,
                     task: None,
+                    desktop: false,
                 },
                 instance,
             )

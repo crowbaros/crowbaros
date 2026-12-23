@@ -266,6 +266,9 @@ impl RunningLever {
             &person_uid.to_string(),
         ]);
         cmd.args(extra);
+        if !extra.iter().any(|arg| arg == "--cgroup-dir") {
+            cmd.arg("--cgroup-dir").arg(dir.join("no-cgroups"));
+        }
         let home = dir.join("lever-home");
         let runtime = dir.join("lever-runtime");
         std::fs::create_dir_all(&runtime).unwrap();

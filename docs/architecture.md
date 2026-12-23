@@ -2215,6 +2215,20 @@ from what [Lever supports today](../lever/README.md#review).
   Sharing context never transfers a protected decision, a credential, a share
   or private reasoning. A parent can replace an automatic choice within the
   same limits. Preserve a person's explicit instance, Model and effort.
+- **Desktop access belongs to one assigned turn.** A [desktop task](../lever/README.md#desktop)
+  needs a fresh attached child, confirmed Full access in the parent
+  and a verified restricted session in the child. Keep commands read-only.
+  Only that session gets the limited Crowbar bridge. Codex approves its
+  calls without asking, so Lever's own checks are the only gate. Reviews
+  and research get no desktop access. Check the assignment, caller, session, workspace
+  and current permissions again on calls and after confirmation. Launch
+  an approved app with the child's own control group and Wayland socket.
+  Refuse a missing placement. Use Fulcrum's thread ownership and input
+  rules for the child's windows, including while locked. Keep the parent's
+  shares, clipboard tools and root allowances out of the assignment.
+  End that access on Stop, detachment, loss of the workspace or authority,
+  or the end of the turn. Apps still run as the same user and their
+  effects can outlast the turn.
 - **A handoff preserves the owner.** When a parent changes harness, keep
   the task origins and the authority to stop attached work with the
   thread. Verify the destination session, folder and access before

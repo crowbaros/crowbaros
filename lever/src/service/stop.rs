@@ -210,14 +210,18 @@ impl Service {
     }
 
     pub(super) fn stop_incompatible_reviews(&mut self, thread: &str, mode: &str, log: &mut Log) -> Vec<Broadcast> {
-        if let Some(id) = self.slot_instance_id(&super::HarnessKey::Thread(thread.to_owned()))
-            && let Some(instance) = self.instance_config(&id)
-            && super::delegation::access_covers_review(instance.kind, mode)
-        {
+        let kind = self
+            .slot_instance_id(&super::HarnessKey::Thread(thread.to_owned()))
+            .and_then(|id| self.instance_config(&id).map(|instance| instance.kind));
+        if kind.is_some_and(|kind| super::delegation::access_covers_desktop(kind, mode)) {
             return Vec::new();
         }
+        let keep_reviews = kind.is_some_and(|kind| super::delegation::access_covers_review(kind, mode));
         let mut events = Vec::new();
         for child in self.recorded().known_children(thread, None) {
+            if keep_reviews && matches!(self.recorded().desktop_assignment(&child), Ok(None)) {
+                continue;
+            }
             if self.has_work_to_stop(&child) {
                 events.extend(self.handle_stop(&child, None, log).broadcasts);
             }

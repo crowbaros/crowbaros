@@ -147,6 +147,9 @@ One assignment from a parent to a child. It names the turn that gave the work an
 **Research task**:
 A read-only task in which a child investigates a question and returns an answer to its parent. The parent chooses which text to send with the question.
 
+**Desktop task**:
+An assignment in which a child can open apps in its own Agent's workspace, use its own windows and wait for its own work. Desktop access ends with the assigned turn.
+
 **Result**:
 How a task ended, with the child's answer or the reason it could not finish, and links to the work behind it.
 

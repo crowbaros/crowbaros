@@ -96,6 +96,14 @@ fn compute_continuation_keys(
 }
 
 impl InstanceCoordinator {
+    pub(super) fn project_revision(&self) -> u64 {
+        self.settings.project_revision()
+    }
+
+    pub(super) fn review_settings_current(&self, revision: u64) -> bool {
+        self.project_revision() == revision && self.settings.error().is_none() && self.settings.backing_file_unchanged()
+    }
+
     pub(super) fn new(
         settings: SettingsManager,
         prober: Box<dyn InstanceProber>,

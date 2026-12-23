@@ -63,6 +63,17 @@ pub struct TaskParent {
     pub task: String,
 }
 
+impl TaskParent {
+    pub fn promotion_explanation(&self) -> &'static str {
+        if self.kind == TaskKind::Desktop {
+            "Making this thread independent stops its active desktop task. Later messages have read-only access. \
+             Stopping the parent will no longer stop this thread. The parent keeps the task and can still receive its result once."
+        } else {
+            PROMOTION_EXPLANATION
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReviewEvidence {
     pub task: String,
@@ -213,6 +224,7 @@ pub fn task_result_heading(message: &str) -> &str {
         .filter(|line| {
             line.strip_prefix("Review results for turn ")
                 .or_else(|| line.strip_prefix("Research results for turn "))
+                .or_else(|| line.strip_prefix("Desktop results for turn "))
                 .is_some_and(|n| n.len() <= 20 && n.bytes().all(|b| b.is_ascii_digit()) && !n.is_empty())
         })
         .unwrap_or("Review results")

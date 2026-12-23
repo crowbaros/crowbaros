@@ -145,6 +145,11 @@ impl Service {
                 super::shares::normalize_window_id(&w.id) == window_id && w.thread.as_deref() == Some(thread_id)
             })
         });
+        if self.desktop_slot(thread_id).is_some() && (!own || !self.desktop_workspace_live(thread_id)) {
+            return Err(FulcrumError::Unavailable(
+                "The desktop task no longer owns this window.".into(),
+            ));
+        }
         if !own && snapshot.as_ref().is_none_or(|s| s.locked) {
             return Err(if snapshot.is_some() {
                 FulcrumError::Locked
@@ -187,7 +192,7 @@ impl Service {
     ) -> Result<TreeSnapshot, FulcrumError> {
         let (path, ephemeral) = match alias {
             None => {
-                let Some(res) = self.fulcrum.ensure_thread_socket(thread_id, fulcrum::SNAPSHOT_TIMEOUT) else {
+                let Some(res) = self.operation_socket(thread_id, fulcrum::SNAPSHOT_TIMEOUT) else {
                     return Err(FulcrumError::Unavailable("Fulcrum is not configured.".to_string()));
                 };
                 (res.map_err(FulcrumError::Unavailable)?, None)

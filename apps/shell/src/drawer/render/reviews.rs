@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 use super::*;
 use crowbar_protocol::lever::{
-    PROMOTION_EXPLANATION, REPEAT_WARNING, RecoveryAction, RecoveryState, SideContext, TaskState, TaskSummary,
-    ThreadState, ThreadSummary,
+    REPEAT_WARNING, RecoveryAction, RecoveryState, SideContext, TaskKind, TaskState, TaskSummary, ThreadState,
+    ThreadSummary,
 };
 use std::fmt::Write as _;
 
@@ -212,6 +212,17 @@ impl AgentSurface {
             .filter(|_| state.task_parent().is_some_and(|parent| !parent.independent) && !controller.confirm_promotion);
         let stop = state.can_stop() && !state.in_side();
         let compact = column < 420.;
+        let description = if state
+            .task_parent()
+            .is_some_and(|parent| parent.kind == TaskKind::Desktop)
+        {
+            "Commands are read-only. Only the assigned turn can use its own app windows."
+        } else {
+            state
+                .task_parent()
+                .and_then(|parent| parent.tools)
+                .map_or("Access to this folder", |tools| tools.description())
+        };
         let metadata = div()
             .min_w_0()
             .flex()
@@ -240,10 +251,6 @@ impl AgentSurface {
                     state.shown_mode().map(|mode| agent::mode_name(&mode, state.modes()))
                 },
                 |line, name| {
-                    let description = state
-                        .task_parent()
-                        .and_then(|parent| parent.tools)
-                        .map_or("Access to this folder", |tools| tools.description());
                     line.child(
                         div()
                             .id("review-access")
@@ -349,6 +356,7 @@ impl AgentSurface {
             }
             return Some(row);
         }
+        let explanation = source.promotion_explanation();
         let panel = div()
             .w_full()
             .mt(px(6.))
@@ -372,9 +380,9 @@ impl AgentSurface {
                 div()
                     .id("promotion-explanation")
                     .role(Role::Label)
-                    .aria_label(PROMOTION_EXPLANATION)
+                    .aria_label(explanation)
                     .text_color(rgb(p.text))
-                    .child(PROMOTION_EXPLANATION),
+                    .child(explanation),
             )
             .child(
                 div()
@@ -392,7 +400,7 @@ impl AgentSurface {
                             p,
                             cx,
                         )
-                        .aria_description(PROMOTION_EXPLANATION),
+                        .aria_description(explanation),
                     ),
             );
         Some(row.child(panel))
@@ -724,7 +732,10 @@ impl AgentSurface {
                     self.task_link(ReviewLink::Result(task), &child.thread, state, body, p, cx)
                         .aria_label(format!(
                             "Read partial result · {}",
-                            task.purpose.as_deref().unwrap_or("Completed review")
+                            task.purpose.as_deref().unwrap_or(match task.kind {
+                                TaskKind::Desktop => "Completed desktop task",
+                                _ => "Completed review",
+                            })
                         )),
                 );
             } else {

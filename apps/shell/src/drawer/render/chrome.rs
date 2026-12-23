@@ -650,6 +650,7 @@ impl AgentSurface {
         let label = match parent.kind {
             crowbar_protocol::lever::TaskKind::Review => "Hide review",
             crowbar_protocol::lever::TaskKind::Research => "Hide research",
+            crowbar_protocol::lever::TaskKind::Desktop => "Hide desktop task",
             crowbar_protocol::lever::TaskKind::Other(_) => "Hide task",
         };
         div()
@@ -2144,6 +2145,7 @@ impl AgentSurface {
             _ if task.independent => "Stop thread",
             crowbar_protocol::lever::TaskKind::Review => "Stop review",
             crowbar_protocol::lever::TaskKind::Research => "Stop research",
+            crowbar_protocol::lever::TaskKind::Desktop => "Stop desktop task",
             crowbar_protocol::lever::TaskKind::Other(_) => "Stop task",
         });
         self.stop_button(
@@ -3193,6 +3195,7 @@ impl AgentSurface {
                     match state.task_parent().map(|parent| &parent.kind) {
                         Some(TaskKind::Review) => "Parent width beside review",
                         Some(TaskKind::Research) => "Parent width beside research",
+                        Some(TaskKind::Desktop) => "Parent width beside desktop task",
                         _ if state.in_side() => "Parent width beside Side",
                         _ => "Parent width beside task",
                     }

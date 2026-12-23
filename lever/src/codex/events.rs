@@ -1,5 +1,17 @@
 use super::*;
 
+pub(super) fn server_config(server: &McpServerSpec) -> Value {
+    let mut env: BTreeMap<_, _> = server.env.iter().cloned().collect();
+    if server.name == mcp::MCP_SERVER_NAME {
+        env.extend([mcp::only_meta_session_key("threadId")]);
+    }
+    json!({
+        "command":server.command,"args":server.args,"env":env,
+        "tool_timeout_sec":mcp::BRIDGE_LONG_CALL_TIMEOUT.as_secs()+5,
+        "enabled":true
+    })
+}
+
 impl Codex {
     pub(super) fn next_probe(&mut self) {
         let p = &mut self.protocol;
@@ -994,10 +1006,7 @@ impl Codex {
         let access = p.access.as_ref().ok_or("No access policy for this session.")?;
         access.apply_thread(&mut params);
         if let Some(review) = &p.review {
-            if !servers.is_empty() {
-                return Err("A read-only session cannot use the Crowbar bridge.".into());
-            }
-            review.apply(&mut params, p.loading.is_none());
+            review.apply(&mut params, p.loading.is_none(), servers)?;
         } else if self.unsaved {
             params["config"] = json!({"mcp_servers":{},"features.hooks":false});
         } else {
@@ -1005,15 +1014,7 @@ impl Codex {
                 params["config"]["features.async_compaction"] = json!(enabled);
             }
             for server in servers {
-                let mut env: BTreeMap<_, _> = server.env.iter().cloned().collect();
-                if server.name == mcp::MCP_SERVER_NAME {
-                    env.extend([mcp::only_meta_session_key("threadId")]);
-                }
-                params["config"][format!("mcp_servers.{}", server.name)] = json!({
-                    "command":server.command,"args":server.args,"env":env,
-                    "tool_timeout_sec":mcp::BRIDGE_LONG_CALL_TIMEOUT.as_secs()+5,
-                    "enabled":true
-                });
+                params["config"][format!("mcp_servers.{}", server.name)] = server_config(server);
             }
         }
         self.call(method, params, Pending::Open);

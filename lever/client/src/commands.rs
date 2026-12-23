@@ -8,9 +8,9 @@ use crate::render::{mode_name, refused, task_line, task_origin};
 use crowbar_protocol::lever::{
     CancelCapabilityRequest, CapabilityAvailability, CapabilityBackend, CapabilityResolvedTarget, CapabilityTarget,
     ClientRequest, ErrorCode, Event, GenerateImageRequest, HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind,
-    InstanceModelsConfig, InstancesSnapshot, LaunchThread, NewThreadStart, PROMOTION_EXPLANATION, ProviderKeyStatus,
-    REPEAT_WARNING, RecoverTasks, RecoveryAction, RecoveryState, Reply, ReviewMembers, ReviewRequest, TaskHistory,
-    TaskSummary, ThreadState,
+    InstanceModelsConfig, InstancesSnapshot, LaunchThread, NewThreadStart, ProviderKeyStatus, REPEAT_WARNING,
+    RecoverTasks, RecoveryAction, RecoveryState, Reply, ReviewMembers, ReviewRequest, TaskHistory, TaskSummary,
+    ThreadState,
 };
 use std::collections::BTreeMap;
 use std::io::{Read, Result};
@@ -816,7 +816,7 @@ pub(crate) fn promote(lever: &mut Connection, thread: &str) -> Result<Ended> {
         return Ok(Ended::Refused);
     };
     eprintln!("{} · {}", plain(thread), task_origin(&source));
-    eprintln!("{PROMOTION_EXPLANATION}");
+    eprintln!("{}", source.promotion_explanation());
     if let Some(ended) = confirm(lever, "Make this thread independent?", None)? {
         return Ok(ended);
     }
@@ -1013,6 +1013,7 @@ pub(crate) fn tasks(lever: &mut Connection, thread: &str) -> Result<Ended> {
 #[derive(Debug, PartialEq)]
 pub(crate) enum Assignment {
     Review,
+    Desktop,
     Research {
         context: Option<String>,
         reuse_child: Option<String>,
@@ -1085,11 +1086,13 @@ pub(crate) fn assign(lever: &mut Connection, mut request: ReviewRequest, task: &
     }
     let noun = match task {
         Assignment::Review => "review",
+        Assignment::Desktop => "desktop task",
         Assignment::Research { .. } => "research task",
     };
     eprintln!("To retry this {noun}, use --key {}", plain(&request.key));
     let request = match task {
         Assignment::Review => ClientRequest::Review(request),
+        Assignment::Desktop => ClientRequest::Desktop(request),
         Assignment::Research { context, reuse_child } => {
             ClientRequest::Research(crowbar_protocol::lever::ResearchRequest {
                 thread: request.thread,
@@ -1110,6 +1113,7 @@ pub(crate) fn assign(lever: &mut Connection, mut request: ReviewRequest, task: &
     let reply = lever.request(&request)?;
     let receipt = match (task, reply) {
         (Assignment::Review, Reply::ReviewAccepted(receipt))
+        | (Assignment::Desktop, Reply::DesktopAccepted(receipt))
         | (Assignment::Research { .. }, Reply::ResearchAccepted(receipt)) => receipt,
         (_, reply) => {
             refused(&reply);

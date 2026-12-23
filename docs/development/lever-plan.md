@@ -95,6 +95,12 @@ can pass one check without passing the other. The person can also
   and any text explicitly chosen for it. The child stays read-only.
   The same harness checks apply in a plain folder. [Research results][L45]
   inform the remaining work under the person's latest instructions.
+- **Give a [desktop task](../../lever/README.md#desktop).** With Full
+  access confirmed in the parent, a fresh Codex child can ask to open
+  an app and use its own windows for one turn. Lever checks the restricted
+  bridge and the child's workspace before sending the brief. Commands
+  stay read-only. The [lab check](../../lab/void/README.md#review-a-desktop-assignment)
+  uses a scripted harness.
 - **[Choose by access][L53].** Check the [tools](../../lever/README.md#review-tools) and free places in
   `review_targets`, `crowbar-agent reviewers` or the `@` menu. Require
   offline commands for a Git diff. [Claude Code][L52] can also run
@@ -120,7 +126,8 @@ can pass one check without passing the other. The person can also
 - **[Make a branch independent][L09].** In the child, choose **Make
   independent…** or run `crowbar-agent promote CHILD`. Confirm to keep
   this branch working when the former parent stops. It keeps the source
-  link, assigned result and read-only access.
+  link, assigned result and read-only access. Making a desktop task
+  independent stops its active assignment.
 - **[Move the parent][L10].** Between turns, choose another Model or
   [change harness](../../lever/README.md#moving-a-parent) while the children
   work. The new session must confirm access in the same folder before
@@ -261,7 +268,7 @@ Keep these numbers stable when updating status.
 | Decision | What the person can expect | Status and evidence |
 | --- | --- | --- |
 | **Q1** | Keep native subagents in their owning thread. Give delegated children their own sessions and records. Show both in the drawer with the controls each supports. | **In use** · The drawer can show a review beside a native helper. [B4] [C4] |
-| **Q2** | A task can be research, writing, troubleshooting or desktop work. It needs no project or Git repository. | **Partial** · Reviews and read-only research work in a plain folder. Writing and desktop assignments remain. [B6] [L07] [L28] [L31] |
+| **Q2** | A task can be research, writing, troubleshooting or desktop work. It needs no project or Git repository. | **Partial** · Reviews, read-only research and desktop tasks work in a plain folder. Writing assignments remain. [B6] [L07] [L28] [L31] |
 | **Q3** | Let the person choose **Only when I ask**, **Ask before delegating** or **Whenever useful**. Default to **Whenever useful**. | **In use** · [Lever Settings](../../apps/lever-settings/README.md#pages-and-live-sync) controls the preference. Harness checks still apply. The bridge asks the person when a stricter preference requires it. [B2] [C2] |
 | **Q4** | Keep attached work under its parent. Let the person make a child independent without losing its history. | **In use** · The drawer and terminal confirm promotion. The [branch checks](lever-promotion-2026-12-15.md) cover Stop, restart and the original result. [C4] [L09] |
 | **Q5** | Show purpose, elapsed time, progress and requests on the turn that asked. Choose **Waiting for you** above the parent conversation to open the child that asked. | **In use** · The child has its own composer and Stop. Open it to inspect, answer or steer. The [desktop walkthrough](lever-drawer-2026-12-14.md) exercises the shortcut from both layouts. [C4] [C5] [L11] |
@@ -283,7 +290,7 @@ Keep these numbers stable when updating status.
 
 | Decision | What the person can expect | Status and evidence |
 | --- | --- | --- |
-| **Q14** | Give a child the processes, windows, workspace, input, waits and copies an ordinary thread can use within the assignment’s permissions. | **Partial** · A review owns its record and process group. Desktop and writable tasks need their own checks. [B6] [L28] [L32] |
+| **Q14** | Give a child the processes, windows, workspace, input, waits and copies an ordinary thread can use within the assignment’s permissions. | **Partial** · A desktop task can open and use its own windows and wait for its own windows and processes. Writable copies remain. [B6] [L28] [L32] |
 | **Q15** | Ask Fulcrum for a live preview only while visible. Visit the workspace, step in or bring a window over. The person’s input takes priority. | **Planned** · First visit an existing workspace. Handle hidden and revoked previews separately. [L29] [L30] |
 | **Q16** | Let collaborators send direct messages across harnesses and share a discussion visible to the parent and the person. | **Planned** · Independent reviews cannot use the Crowbar bridge. Continue to block communication between them when other groups gain it. [L17] |
 | **Q17** | Use declared work and observed file activity to warn about overlapping edits. Explain uncertainty and offer a separate copy. | **Planned** · Keep ordinary filesystem operations available. Never promise isolation in a shared folder. [L31] [L33] |

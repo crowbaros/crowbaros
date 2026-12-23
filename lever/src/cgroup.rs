@@ -78,7 +78,6 @@ impl CgroupManager {
     }
 
     /// Whether new threads will be placed into per-thread control groups.
-    #[cfg(test)]
     pub(crate) fn is_enabled(&self) -> bool {
         self.root_dir.is_some() && !self.placement_disabled
     }

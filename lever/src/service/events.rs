@@ -1731,12 +1731,21 @@ impl Service {
         {
             return Effects::default();
         }
+        let mut outcome = if self.desktop_slot(thread_id).is_some_and(|scope| scope.turn == turn)
+            && self
+                .turns
+                .working_turn(thread_id)
+                .is_some_and(|active| active.stop_asked.is_some())
+        {
+            TurnOutcome::Stopped
+        } else {
+            outcome
+        };
         if matches!(outcome, TurnOutcome::Stopped) && self.review_slot(thread_id).is_some() {
             self.request_kill_for_thread(thread_id, "after the review stopped");
         }
         let mut handoff_broadcasts = Vec::new();
         let key = HarnessKey::Thread(thread_id.into());
-        let mut outcome = outcome;
         let implicit_compaction = self
             .harnesses
             .context_mut(&key)

@@ -21,10 +21,9 @@ use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::io::{Read, Write};
 use std::os::fd::RawFd;
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 pub(crate) use crowbar_ipc::root_helper::ENV_THREAD_ID;
@@ -199,6 +198,23 @@ pub(crate) fn resolve_crowbar_bin() -> Option<PathBuf> {
     Some(default)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct DesktopWorkspace {
+    socket: (u64, u64),
+    procs: (u64, u64),
+}
+
+impl DesktopWorkspace {
+    pub(crate) fn at(display: &Path, group: &Path) -> Option<Self> {
+        let socket = display.symlink_metadata().ok()?;
+        let procs = group.join("cgroup.procs").symlink_metadata().ok()?;
+        (socket.file_type().is_socket() && procs.is_file()).then(|| Self {
+            socket: (socket.dev(), socket.ino()),
+            procs: (procs.dev(), procs.ino()),
+        })
+    }
+}
+
 /// Runs `program` with `args` and optional stdin via [`WorkerChild`] (so
 /// Lever's orphan reaper and harness process-tree tracking never interfere with
 /// it), setting [`ENV_THREAD_ID`] and placing the child in `cgroup_dir` when
@@ -208,7 +224,34 @@ pub(crate) struct ActionRunContext<'a> {
     pub(crate) thread_id: Option<&'a str>,
     pub(crate) cgroup_dir: Option<&'a Path>,
     pub(crate) wayland_display: Option<&'a Path>,
-    pub(crate) cancel: Option<&'a AtomicBool>,
+    pub(crate) workspace: Option<DesktopWorkspace>,
+    pub(crate) cancel: Option<&'a StartGate>,
+}
+
+const CANCELLED: &str = "The crowbar command was cancelled.";
+
+/// Whether an action may still start a program. Once `close` returns, none
+/// starts.
+#[derive(Default)]
+pub(crate) struct StartGate(std::sync::Mutex<bool>);
+
+impl StartGate {
+    fn lock(&self) -> std::sync::MutexGuard<'_, bool> {
+        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub(crate) fn close(&self) {
+        *self.lock() = true;
+    }
+
+    fn closed(&self) -> bool {
+        *self.lock()
+    }
+
+    fn start<T>(&self, start: impl FnOnce() -> T) -> Option<T> {
+        let closed = self.lock();
+        (!*closed).then(start)
+    }
 }
 
 /// (and removing Lever's own otherwise), and collecting bounded stdout and
@@ -222,6 +265,7 @@ fn run_bounded(
     timeout: Duration,
     stdout_limit: usize,
 ) -> Result<(i32, Vec<u8>, Vec<u8>), String> {
+    let unavailable = "The app could not start in this task’s workspace.";
     let build_cmd = || {
         let mut cmd = Command::new(program);
         cmd.args(args);
@@ -239,13 +283,29 @@ fn run_bounded(
         let mut attempt = 0;
         let mut active_cgroup = ctx.cgroup_dir;
         loop {
-            let spawned = active_cgroup
-                .map(cgroup::open_procs_for_exec)
-                .transpose()
-                .map_err(SpawnHarnessError::Cgroup)
-                .and_then(|cgroup_procs| WorkerChild::spawn_in_cgroup(build_cmd(), cgroup_procs));
+            if let Some(workspace) = ctx.workspace {
+                let current = ctx
+                    .wayland_display
+                    .zip(active_cgroup)
+                    .and_then(|(socket, group)| DesktopWorkspace::at(socket, group));
+                if ctx.thread_id.is_none() || current != Some(workspace) {
+                    return Err(unavailable.into());
+                }
+            }
+            let start = || {
+                active_cgroup
+                    .map(cgroup::open_procs_for_exec)
+                    .transpose()
+                    .map_err(SpawnHarnessError::Cgroup)
+                    .and_then(|cgroup_procs| WorkerChild::spawn_in_cgroup(build_cmd(), cgroup_procs))
+            };
+            let spawned = match ctx.cancel {
+                Some(gate) => gate.start(start).ok_or(CANCELLED)?,
+                None => start(),
+            };
             match spawned {
                 Ok(child) => break child,
+                Err(SpawnHarnessError::Cgroup(_)) if ctx.workspace.is_some() => return Err(unavailable.into()),
                 Err(SpawnHarnessError::Cgroup(err)) => {
                     if let (Some(log), Some(dir)) = (log.as_deref_mut(), active_cgroup) {
                         let who = ctx.thread_id.unwrap_or("unknown");
@@ -305,9 +365,9 @@ fn run_bounded(
                 break status;
             }
             Ok(None) => {
-                if ctx.cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+                if ctx.cancel.is_some_and(StartGate::closed) {
                     cleanup(worker, stdin_thread, out_thread, err_thread);
-                    return Err("The crowbar command was cancelled.".to_string());
+                    return Err(CANCELLED.to_string());
                 }
                 if Instant::now() >= deadline {
                     cleanup(worker, stdin_thread, out_thread, err_thread);
@@ -522,6 +582,7 @@ impl ActionCatalog {
                 thread_id: Some(thread_id),
                 cgroup_dir,
                 wayland_display,
+                workspace: None,
                 cancel: None,
             },
             log,
@@ -919,6 +980,76 @@ exit 1
         assert_eq!(tools[2].to_mcp_tool_json()["annotations"]["destructiveHint"], false);
         assert_eq!(tools[3].to_mcp_tool_json()["annotations"]["readOnlyHint"], false);
         assert_eq!(tools[3].to_mcp_tool_json()["annotations"]["destructiveHint"], true);
+    }
+
+    #[test]
+    fn a_desktop_task_never_launches_an_app_without_its_workspace_or_after_stop() {
+        let dir = temp_dir("desktop-launch");
+        let bin = dir.join("app");
+        let ran = dir.join("launched");
+        fs::write(&bin, format!("#!/bin/sh\n: > \"{}\"\n", ran.display())).unwrap();
+        fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+        let socket = dir.join("wayland");
+        let _listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        let procs = dir.join("cgroup.procs");
+        fs::write(&procs, "").unwrap();
+        let stopped = StartGate::default();
+        stopped.close();
+        let ctx = ActionRunContext {
+            thread_id: Some("child"),
+            cgroup_dir: Some(&dir),
+            wayland_display: Some(&socket),
+            workspace: Some(DesktopWorkspace::at(&socket, &dir).unwrap()),
+            cancel: None,
+        };
+        for invalid in [
+            ActionRunContext { thread_id: None, ..ctx },
+            ActionRunContext {
+                cgroup_dir: None,
+                ..ctx
+            },
+            ActionRunContext {
+                wayland_display: None,
+                ..ctx
+            },
+            ActionRunContext {
+                wayland_display: Some(&bin),
+                ..ctx
+            },
+            ActionRunContext {
+                cancel: Some(&stopped),
+                ..ctx
+            },
+        ] {
+            assert!(run_bounded(&bin, &[], None, invalid, None, Duration::from_secs(1), 10).is_err());
+            assert!(!ran.exists());
+        }
+        fs::rename(&procs, dir.join("retired")).unwrap();
+        assert!(run_bounded(&bin, &[], None, ctx, None, Duration::from_secs(1), 10).is_err());
+        fs::write(&procs, "").unwrap();
+        assert!(run_bounded(&bin, &[], None, ctx, None, Duration::from_secs(1), 10).is_err());
+        assert!(!ran.exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn closing_the_gate_waits_for_a_start_under_way_and_lets_none_begin_after() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        for _ in 0..200 {
+            let gate = StartGate::default();
+            let started = AtomicUsize::new(0);
+            std::thread::scope(|scope| {
+                let worker = scope.spawn(
+                    || {
+                        while gate.start(|| started.fetch_add(1, Ordering::SeqCst)).is_some() {}
+                    },
+                );
+                gate.close();
+                let at_close = started.load(Ordering::SeqCst);
+                worker.join().unwrap();
+                assert_eq!(started.load(Ordering::SeqCst), at_close);
+            });
+        }
     }
 
     #[test]

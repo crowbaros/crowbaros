@@ -19,7 +19,10 @@ const HAS_WORKING_ASSIGNMENT: &str = "EXISTS (
 
 fn request_hash(request: &ReviewGroup) -> String {
     let mut hash = Sha256::new();
-    if let Some(research) = &request.research {
+    if matches!(request.assignment, crate::store::AssignmentKind::Desktop) {
+        hash.update(b"desktop");
+    }
+    if let Some(research) = request.research() {
         hash.update(b"research");
         let context = research.context.as_deref().unwrap_or_default();
         hash.update((context.len() as u64).to_le_bytes());
@@ -431,6 +434,28 @@ impl Store {
         }))
     }
 
+    pub(crate) fn desktop_assignment(&self, child: &str) -> Result<Option<(String, u64)>, String> {
+        self.conn
+            .query_row(
+                "SELECT g.parent_thread,t.child_turn FROM tasks t
+             JOIN task_groups g ON g.id=t.group_id
+             JOIN turns a ON a.thread_id=t.child_thread AND a.turn_number=t.child_turn
+             JOIN threads c ON c.id=t.child_thread JOIN threads p ON p.id=g.parent_thread
+             WHERE t.child_thread=?1 AND g.kind='desktop' AND a.origin='desktop'
+               AND a.review_admission IS NOT NULL AND a.state='working'
+               AND t.state='working' AND t.ended_at IS NULL AND t.stop_scope IS NULL
+               AND NOT g.stopped AND NOT p.archived AND NOT p.waits_stopped
+               AND NOT c.archived AND NOT c.waits_stopped AND p.cwd=t.cwd AND c.cwd=t.cwd
+               AND c.harness_instance=t.instance AND c.model=t.model AND c.effort=t.effort
+               AND c.mode=t.access AND t.access=?2
+               AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=c.id)",
+                params![child, REVIEW_ACCESS.id()],
+                |row| Ok((row.get(0)?, row.get::<_, i64>(1)? as u64)),
+            )
+            .optional()
+            .map_err(|e| format!("could not verify the desktop assignment: {e}"))
+    }
+
     pub(crate) fn review_session(&self, thread: &str, instance: &str) -> Result<Option<ReviewSession>, String> {
         self.conn
             .query_row(
@@ -481,7 +506,7 @@ impl Store {
             "SELECT c.harness_session_id FROM threads c
              JOIN tasks t ON t.child_thread=c.id AND t.child_turn=(SELECT max(child_turn) FROM tasks WHERE child_thread=c.id)
              JOIN task_groups g ON g.id=t.group_id
-             WHERE c.id=?1 AND g.parent_thread=?2 AND t.ended_at IS NOT NULL
+             WHERE c.id=?1 AND g.parent_thread=?2 AND t.ended_at IS NOT NULL AND g.kind<>'desktop'
                AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=c.id)
                AND c.archived=0 AND c.waits_stopped=0 AND c.needs_history=0 AND c.needs_handoff=0
                AND (g.folder_id IS NULL OR g.folder_id=?9)
@@ -510,6 +535,8 @@ impl Store {
         let count = plans.iter().filter(|p| !matches!(p, ReviewPlan::Refused(_))).count();
         self.all_or_none("record the review", || {
             if count == 0
+                || matches!(request.assignment, crate::store::AssignmentKind::Desktop)
+                    && !matches!(plans, [ReviewPlan::Launch { .. }])
                 || plans.len() != request.assignments.len()
                 || plans.len() > MAX_ACTIVE_REVIEWS
                 || self.active_reviews(&request.thread)?.len() + count > MAX_ACTIVE_REVIEWS

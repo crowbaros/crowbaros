@@ -311,6 +311,7 @@ pub(in super::super) enum ProjectCheck {
         folders: ReviewFolders,
     },
     Review {
+        desktop: bool,
         caller: Option<Box<MainCaller>>,
         thread: Option<String>,
         parent_instance: Option<String>,
@@ -969,10 +970,6 @@ impl Service {
         }
     }
 
-    pub(in super::super) fn project_revision(&self) -> u64 {
-        self.instances.settings.project_revision()
-    }
-
     pub(in super::super) fn changing_project(&self, scope: &crate::store::ArchiveScope) -> bool {
         let project = scope.project.id.as_str();
         let affected = |id: &str| scope.threads.iter().any(|thread| thread.id == id);
@@ -1037,11 +1034,6 @@ impl Service {
             revision: self.project_revision(),
             rules: self.project_delegation().to_vec(),
         }
-    }
-
-    pub(in super::super) fn review_settings_current(&self, revision: u64) -> bool {
-        let settings = &self.instances.settings;
-        settings.project_revision() == revision && settings.error().is_none() && settings.backing_file_unchanged()
     }
 
     pub(in super::super) fn cancel_recoveries(&mut self, thread: Option<&str>, group: Option<&str>) {

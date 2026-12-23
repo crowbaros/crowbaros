@@ -164,7 +164,10 @@ fn review_targets_show_only_this_parents_capacity_across_groups_and_instances() 
     else {
         panic!("Missing review tool reply: {result}");
     };
-    assert_eq!(denied, &json!({"error":"Give only the optional harness instance."}));
+    assert_eq!(
+        denied,
+        &json!({"error":"Give an optional harness instance and desktop flag."})
+    );
     assert_eq!(partial["targets"][0]["capabilities"]["tools"], "commands");
     assert_eq!(partial["targets"][0]["capabilities"]["command_network"], false);
     let all = call(&mut peer, json!({"op":"review-targets","thread":parent}));
