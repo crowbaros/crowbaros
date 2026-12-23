@@ -204,7 +204,7 @@ impl Store {
                          WHERE thread_id=?1 AND turn_number<?2 AND state='done'),0))
                  SELECT turn_number,NULL,state FROM turns
                   WHERE thread_id=?3 AND message=?4 AND sent_by IN request
-                    AND (state='working' OR prompted AND (state<>'failed' OR answer<>''))
+                    AND (state='working' OR prompted)
                  UNION ALL
                  SELECT turn_number,NULL,'steered' FROM steers
                   WHERE thread_id=?3 AND text=?4 AND sent_by IN request

@@ -2,7 +2,7 @@
 
 use super::ops::PendingTurnInput;
 use super::shares::AttachedSharePayload;
-use super::turns::{PendingSteer, TurnDispatch};
+use super::turns::{PendingSteer, TurnDispatch, Wanted};
 use super::wire::{
     Broadcast, Effects, PeerReply, RequestOutcome, STEER_CHANGES_MESSAGE, error_outcome, error_reply, ok_reply,
     queued_event, store_failed, unix_now,
@@ -219,6 +219,7 @@ impl Service {
                 return error_outcome(ErrorCode::StorageError, &err);
             }
         };
+        self.keep_named_mode(thread_id, &wanted, log);
         let steer = self.turns.next_steer_number();
         let pre_strip_shares = attached.audits.clone();
         let saved_share_images = attached.images.clone();
@@ -317,6 +318,14 @@ impl Service {
         self.turns.working_turn(thread_id).is_some_and(|active| {
             active.stop_asked.is_none() && !matches!(active.dispatch, TurnDispatch::HarnessStarted { .. })
         }) && !self.session_change_pending(thread_id)
+    }
+
+    fn keep_named_mode(&mut self, thread_id: &str, wanted: &Wanted<'_>, log: &mut Log) {
+        if wanted.mode.is_some()
+            && let Err(err) = self.record().forget_side_choice(thread_id)
+        {
+            store_failed(log, &err);
+        }
     }
 
     /// Keeps a message to wait behind the thread's newest turn, and replies
@@ -426,6 +435,7 @@ impl Service {
         } else {
             request.pre_saved_documents.clone()
         };
+        self.keep_named_mode(thread_id, &wanted, log);
         let effects = self.queue(
             QueuedMessage {
                 peer_id: Some(client.peer_id),

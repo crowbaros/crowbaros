@@ -3969,6 +3969,8 @@ Side, so the parent can tell it from the person's own.
 - The same text isn't sent twice while the person's request in Side is
   unfinished, even after a lost reply or a restart. `delivered` is then
   `already`, with the `turn` or `queued_id` of the first one and its `state`.
+  A message the parent got counts as sent also when its turn failed there.
+  The `note` then says that the person can send it again in the parent.
 - After a Stop on the parent, it takes nothing until the person writes
   there.
 

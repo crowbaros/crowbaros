@@ -993,6 +993,60 @@ fn a_mode_the_person_picks_or_independence_ends_the_way_back() {
 }
 
 #[test]
+fn a_waiting_message_that_names_a_mode_keeps_side_in_it() {
+    for promote in [false, true] {
+        let mut beside = Beside::new("full-access");
+        let (side, parent) = (beside.pair.caller.clone(), beside.parent.clone());
+        beside.end(&side, 1);
+        beside.change_parent("plan");
+        beside.run_side(2, "plan");
+        beside.pair.harness.set_decline_steer(true);
+        let sent = beside.person(json!({"op":"send","thread":side,"mode":"plan","text":"Only plan this"}));
+        assert_eq!(sent["reply"], "queued", "{sent}");
+        if promote {
+            let reply = beside.person(json!({"op":"promote-side","thread":side,"parent":parent}));
+            assert_ne!(reply["reply"], "error", "{reply}");
+        }
+        beside.change_parent("full-access");
+        beside.end(&side, 2);
+        assert_eq!(beside.prompts(&side).last().unwrap(), "Only plan this");
+        assert_eq!(beside.mode(), "plan", "independent {promote}");
+    }
+}
+
+#[test]
+fn a_message_the_parent_got_is_not_sent_again_when_its_turn_fails() {
+    for state in ["failed", "interrupted"] {
+        let mut beside = Beside::new("full-access");
+        let parent = beside.parent.clone();
+        beside.queue_message();
+        beside.end(&parent, 2);
+        assert_eq!(beside.prompts(&parent), [beside.attributed("Check the dates.")]);
+        if state == "failed" {
+            beside.pair.harness.push_events([HarnessEvent::PromptFinished {
+                thread_id: parent.clone(),
+                turn: 3,
+                outcome: TurnOutcome::Failed("Out of credit".into()),
+            }]);
+        } else {
+            beside.pair.harness.mark_exited(&parent);
+            beside.pair.harness.close_input(&parent);
+        }
+        beside.pair.service.on_harness_readable(&mut beside.pair.log);
+        beside.wake();
+        assert_eq!(beside.state(&parent), state);
+        let call = beside.say("Check the dates.");
+        let again = result(&beside.pair.response(&call));
+        assert_eq!(again["delivered"], "already", "{again}");
+        assert_eq!(again["state"], state);
+        assert!(
+            again["note"].as_str().unwrap().contains("send it again in the parent"),
+            "{again}"
+        );
+    }
+}
+
+#[test]
 fn a_parents_planning_limits_side_after_a_restart() {
     let mut beside = Beside::new("full-access");
     let side = beside.pair.caller.clone();

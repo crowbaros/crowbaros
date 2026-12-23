@@ -911,6 +911,9 @@ impl Service {
             ("steering" | "confirming" | "uncertain", Some(_)) => {
                 "The parent may already have this message. It was not sent again. Check the parent with read_thread."
             }
+            ("failed" | "interrupted", None) => {
+                "The parent already got this message, but its turn did not finish. It was not sent again. The person can send it again in the parent."
+            }
             _ => "The parent already has this message. It was not sent again.",
         };
         let value = json!({
