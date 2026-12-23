@@ -11,7 +11,7 @@ use crate::store::ActPlace;
 use crowbar_fs::open_regular_nonblock;
 use crowbar_protocol::lever::MAX_OUTPUT_IMAGE_BYTES;
 use sha2::{Digest, Sha256};
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::fs::{File, Metadata};
 use std::io::{Read, Write};
 use std::os::fd::AsRawFd;
@@ -283,6 +283,8 @@ fn look(job: ViewedJob) -> Looked {
             .into_iter()
             .flat_map(|folder| [folder.canonicalize().ok(), Some(folder)])
             .flatten()
+            .collect::<BTreeSet<_>>()
+            .into_iter()
             .collect(),
         only_beneath: sight.only_beneath.map(|folder| folder.canonicalize().unwrap_or(folder)),
         ..sight

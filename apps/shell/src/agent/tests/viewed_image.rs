@@ -240,15 +240,17 @@ fn a_newer_picture_ends_the_read_before_it_which_says_nothing() {
         lever.read(id);
     }
     assert_eq!(first.read(&mut [0]).unwrap(), 0);
+    let mut replaced = Vec::new();
     let mut newest = loop {
         let (mut peer, _) = lever.listener.accept().unwrap();
         peer.set_read_timeout(Some(INIT_DEADLINE)).unwrap();
-        if read_frame(&mut peer).is_err() || peer.write_all(&encode_frame(&json!({"version":1}))).is_err() {
-            continue;
-        }
-        if read_frame(&mut peer).is_ok_and(|asked| asked["id"] == "viewed-3") {
+        let asked = read_frame(&mut peer).is_ok()
+            && peer.write_all(&encode_frame(&json!({"version":1}))).is_ok()
+            && read_frame(&mut peer).is_ok_and(|asked| asked["id"] == "viewed-3");
+        if asked {
             break peer;
         }
+        replaced.push(peer);
     };
     newest
         .write_all(&encode_frame(

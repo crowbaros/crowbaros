@@ -101,6 +101,44 @@ fn a_threads_record_is_read_without_thumbnails_until_they_are_asked_for() {
 }
 
 #[test]
+fn a_turn_carries_the_newest_thumbnails_that_fit_its_limit() {
+    let store = store_in_temp("viewed-within");
+    let turn = begin_thread(&store, "thread", "Look");
+    for call in ["one", "two", "three"] {
+        let place = act(&store, turn, call);
+        store
+            .record_viewed_images("thread", &place, vec![(0, picture(call))])
+            .unwrap();
+    }
+    let unread = store.get_thread("thread").unwrap().unwrap().turns.remove(0);
+    let mut whole = unread.clone();
+    store.fill_viewed_thumbnails("thread", &mut whole);
+    let sizes: Vec<_> = whole
+        .acts
+        .iter()
+        .map(|act| act.viewed_images[0].thumbnail_base64.len())
+        .collect();
+    assert!(sizes.iter().all(|size| *size > 0));
+    let total: usize = sizes.iter().sum();
+    for limit in 0..=total {
+        let mut turn = unread.clone();
+        store.fill_thumbnails_within("thread", &mut turn, limit);
+        let carried: Vec<_> = turn
+            .acts
+            .iter()
+            .map(|act| act.viewed_images[0].thumbnail_base64.len())
+            .collect();
+        let without = carried.iter().take_while(|size| **size == 0).count();
+        assert_eq!(carried[without..], sizes[without..], "{limit}");
+        assert!(carried.iter().sum::<usize>() <= limit);
+        assert!(
+            without == 0 || sizes[without - 1..].iter().sum::<usize>() > limit,
+            "{limit}"
+        );
+    }
+}
+
+#[test]
 fn a_linked_folder_is_neither_written_nor_read() {
     let store = store_in_temp("viewed-linked");
     let turn = begin_thread(&store, "thread", "Look");

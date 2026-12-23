@@ -14,6 +14,10 @@ use std::collections::HashMap;
 /// How many bytes of larger copies Lever keeps for one thread.
 pub(crate) const MAX_VIEWED_COPY_BYTES_PER_THREAD: u64 = 64 * 1024 * 1024;
 
+/// How much base64 of thumbnails one turn carries. A turn goes to the drawer
+/// whole, and the drawer takes no message of more than 64 MiB.
+const MAX_THUMBNAIL_BYTES_IN_TURN: usize = 32 * 1024 * 1024;
+
 const PICTURE: &str = "v.id, i.name, v.width, v.height";
 
 /// Whose act a picture belongs to: the turn's own, or a subagent's.
@@ -394,15 +398,28 @@ impl Store {
     }
 
     /// Reads the thumbnails of a turn's pictures, which a thread's record
-    /// is read without.
+    /// is read without. Past the limit of a turn the oldest go without.
     pub(crate) fn fill_viewed_thumbnails(&self, thread: &str, turn: &mut TurnRecord) {
+        self.fill_thumbnails_within(thread, turn, MAX_THUMBNAIL_BYTES_IN_TURN);
+    }
+
+    pub(in crate::store) fn fill_thumbnails_within(&self, thread: &str, turn: &mut TurnRecord, limit: usize) {
         let mut read = HashMap::new();
+        let mut left = limit;
         let acts = turn
             .acts
             .iter_mut()
             .chain(turn.subagents.iter_mut().flat_map(|sub| &mut sub.acts));
-        for image in acts.flat_map(|act| &mut act.viewed_images) {
+        let images: Vec<_> = acts.flat_map(|act| &mut act.viewed_images).collect();
+        for image in images.into_iter().rev() {
             self.fill_thumbnail(thread, image, &mut read);
+            match left.checked_sub(image.thumbnail_base64.len()) {
+                Some(rest) => left = rest,
+                None => {
+                    image.thumbnail_base64.clear();
+                    left = 0;
+                }
+            }
         }
     }
 

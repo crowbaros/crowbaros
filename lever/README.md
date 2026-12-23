@@ -6102,7 +6102,8 @@ which the examples below leave out:
   Identical pictures in a thread have the same `id`. `name` is the file's name
   without its folder, and is absent when a tool returned the picture. `width`
   and `height` are the original's. The thumbnail is a PNG of at most 240 px and
-  64 KiB, empty when its private file cannot be read. See
+  64 KiB, empty when its private file cannot be read. A saved turn carries at most
+  32 MiB of them as base64, the newest first, and the rest are empty. See
   [Pictures the Agent looks at](#pictures-the-agent-looks-at).
 
 - **`act-output`** — a live stdout/stderr output chunk for an active act while
