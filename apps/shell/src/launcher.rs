@@ -413,6 +413,7 @@ impl Launcher {
         let current = self.selected_item();
         let (thread, missing) = match current.map(|item| &item.kind) {
             Some(ItemKind::Thread { status, .. }) => (Some(*status), Some("Thread unavailable")),
+            Some(ItemKind::Command(Command::AgentActivity(_))) => (None, Some("Activity changed")),
             Some(ItemKind::Project { .. }) => (None, Some("Project unavailable")),
             Some(ItemKind::ProjectAction(_)) => (None, Some("Action unavailable")),
             _ => (None, self.lost_selection()),

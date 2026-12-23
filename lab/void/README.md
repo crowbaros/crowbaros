@@ -17,7 +17,7 @@ requirements](../../base/README.md#what-the-host-needs). The build replaces
 | --- | --- | --- |
 | [Studio Settings appearance](#review-an-appearance-change) | `lab/void/desktop_check.py --only appearance` | Eleven `appearance-*.png` frames and the saved state checks |
 | Launcher handoff to the Agent | `lab/void/desktop_check.py --only launcher-agent` | `launcher-agent-*.png`, local scripted replies, the unsent draft, completed threads and a saved project action |
-| [Agent drawer](#review-a-drawer-change) | `lab/void/desktop_check.py --only drawer` | 55 `drawer-*.png` frames, projects, cloning, keyboard focus, drafts, first turns, terminal starts, waiting requests and private input |
+| [Agent drawer](#review-a-drawer-change) | `lab/void/desktop_check.py --only drawer` | 60 `drawer-*.png` frames, projects, cloning, keyboard focus, drafts, first turns, terminal starts, waiting requests and private input |
 | [Delegated reviews](#review-delegated-work) | `lab/void/project_gallery.py --reviews` | Failures, evidence, reviewer access and keyboard selection in both themes |
 | [Generated images](#review-generated-images) | `lab/void/project_gallery.py --generated-images` | 24 frames of inline previews, keyboard focus and a missing original in both themes |
 | [Draft recovery](#review-draft-recovery) | `lab/void/desktop_check.py --only drafts` | Ten `drawer-drafts-*.png` frames, staged material, first keystrokes, restarts and interrupted sends |
@@ -256,11 +256,14 @@ Open `drawer-*.png` in order in the printed run directory.
 | Open the original and let it finish | 16 | Its one answer gives the repository path. Check the message and the absence of Stop. |
 | Ctrl+L, New thread, Close | 17 → 18 | **No project** and the home Model return. Focus goes back to the terminal. |
 | Start a request in each of two projects while the drawer is down | 19 | The terminal keeps the keyboard. The mark shows waiting work. |
+| Hover over **Waiting**, then move away | 19a → 19b | The summary counts two waiting requests and names the keyboard route. It goes when the pointer leaves. The drawer stays down. |
+| Super+Space, type `>agent activity`, Escape | 19c | The launcher shows the same count. The terminal gets the keyboard back. |
 | Super+L, Ctrl+N, type a draft, Ctrl+L | 20 | Both projects are folded. Each shows one waiting request. The count above the list shows two. |
 | Press **2 waiting**, then choose Manuscript | 21 → 22 | Two choices name their sources. The selected thread offers a decision on `echo PROJECT_REQUEST_OK`. |
 | Allow once, Back, type more, Ctrl+Shift+L | 23 | Only Manuscript finished. The remaining request in CrowbarOS opens directly. |
 | Alt+Left, start another request, Ctrl+Shift+L, highlight it, withdraw it and press Enter | 24 → 25 | The outline stays on **No longer waiting**. The other request remains available. |
 | Escape, type more, Ctrl+L, unfold CrowbarOS, Stop the waiting row, Close | 26 → 28 | Check the full draft, **Stopped** on the row that was waiting and the return to the terminal. |
+| Start one more request, hover over **Waiting**, stop it from Lever, then move away | 28a → 28b | The summary shows, then goes with the pointer although the work ended under it. |
 | Ctrl+Shift+L, click Open localhost | 29 → 29a | The reason and scope are legible. The sample reading list opens in the person's Chromium. |
 | Click the page, Ctrl+W, click Login, type the sample login, Tab, type the sample passphrase | 30 | Only the login is visible. Submit becomes available. |
 | Tab, Space twice, Tab, Enter | 31 → 32 | The eye reveals only the sample passphrase. Skipping the optional code leaves a compact **Provided** receipt. |

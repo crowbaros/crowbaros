@@ -428,19 +428,6 @@ fn status(item: Stateful<Div>, width: f32, compact: bool, p: Palette) -> Statefu
 }
 
 impl Bar {
-    fn reserve(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let viewport = window.viewport_size();
-        let p = display_palette(self.model.read(cx).palette(), viewport.width.into());
-        let strip = px(bar_strip(p.text_size(), viewport.width.into()));
-        if (viewport.height - strip).abs() < px(1.) {
-            return;
-        }
-        cx.defer_in(window, move |_, window, _| {
-            window.resize(size(viewport.width, strip));
-            window.set_exclusive_zone(strip);
-        });
-    }
-
     pub(crate) fn shield_center(m: &Model, width: Pixels) -> Pixels {
         let fit = Workspaces::read(m).layout(m, f32::from(width));
         px(fit.pad + fit.left - SHIELD / 2.)
@@ -458,7 +445,15 @@ impl Bar {
         })
     }
 
-    fn tools(&self, fit: Layout, bar_w: f32, p: Palette, after: Option<Stateful<Div>>, cx: &Context<Self>) -> Div {
+    fn tools(
+        &self,
+        fit: Layout,
+        bar_w: f32,
+        p: Palette,
+        after: Option<Stateful<Div>>,
+        pill: Option<Stateful<Div>>,
+        cx: &Context<Self>,
+    ) -> Div {
         let m = self.model.read(cx);
         let state = m.agent.state();
         let track = || (m.mark_overlay.is_none()).then(|| (m.agent_view.clone(), 0., 0.));
@@ -466,12 +461,6 @@ impl Bar {
         let quick = m.popover::<quick_settings::QuickSettingsPopover>().is_some();
         let themes = m.popover::<appearance::switcher::ThemeSwitcher>().is_some();
         let lock = m.compositor.clone();
-        let pill = activity_mark(
-            &self.model,
-            m.displays.first().map_or("", String::as_str),
-            Some(bar_w),
-            cx,
-        );
         div()
             .flex_1()
             .min_w_0()
@@ -498,13 +487,12 @@ impl Bar {
                 )
             })
             .when_some(pill, |d, pill| {
-                d.child(status(pill, fit.mark, fit.compact_status, p))
-                    .when(state.mark_shows_stop(), |d| {
-                        d.child(
-                            status(render_mark_stop(p, track()), fit.stop, fit.compact_status, p)
-                                .on_click(cx.listener(|this, _, _, cx| drawer::stop_all_from_mark(&this.model, cx))),
-                        )
-                    })
+                d.child(pill).when(state.mark_shows_stop(), |d| {
+                    d.child(
+                        status(render_mark_stop(p, track()), fit.stop, fit.compact_status, p)
+                            .on_click(cx.listener(|this, _, _, cx| drawer::stop_all_from_mark(&this.model, cx))),
+                    )
+                })
             })
             .when(fit.group != Group::All, |d| {
                 d.child(
@@ -539,13 +527,18 @@ impl Bar {
 
 impl Render for Bar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.reserve(window, cx);
-        let m = self.model.read(cx);
         let width = f32::from(window.viewport_size().width);
-        let p = display_palette(m.palette(), width);
+        let p = display_palette(self.model.read(cx).palette(), width);
+        let strip = size(px(width), px(bar_strip(p.text_size(), width)));
+        let fit = {
+            let m = self.model.read(cx);
+            Workspaces::read(m).layout(m, width)
+        };
+        let fit_mark = |pill| status(pill, fit.mark, fit.compact_status, p);
+        let (pill, preview) = activity_mark(&self.model, strip, true, fit_mark, window, cx);
+        let m = self.model.read(cx);
         let mark = ImageSource::Resource(Resource::Embedded(bar_mark_asset(&m.preferences).into()));
         let workspaces = Workspaces::read(m);
-        let fit = workspaces.layout(m, width);
         let title = if m.snapshot.connected {
             m.snapshot.active.title.clone()
         } else {
@@ -718,7 +711,8 @@ impl Render for Bar {
                     )
                     .when_some(below, |d, t| d.child(t.h(half).line_height(half))),
             )
-            .child(self.tools(fit, width, p, after, cx))
+            .child(self.tools(fit, width, p, after, pill, cx))
+            .children(preview)
     }
 }
 
