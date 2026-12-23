@@ -2,7 +2,7 @@
 //! Top header bar: path/search prompt, navigation history buttons, breadcrumbs, drag region,
 //! and view/sort/inspector controls.
 
-use super::icons::icon_button;
+use super::icons::{icon_button, sort_summary};
 use crate::{
     FilesApp, FocusPath, GoBack, GoForward, fs_model,
     state::{Location, Overlay, PromptMode},
@@ -31,13 +31,10 @@ pub(super) fn picker_location(app: &FilesApp, p: UiPalette, cx: &mut Context<Fil
     }
     let location = &app.controller.pane().location;
     let title = location.title(&app.controller.home);
-    let name = match location.directory() {
-        Some(path) if path == app.controller.home => "Home".into(),
-        Some(path) => path
-            .file_name()
-            .map_or_else(|| "/".into(), |n| n.to_string_lossy().into_owned()),
-        None => title.clone(),
-    };
+    let name = location.directory().map_or_else(
+        || title.clone(),
+        |path| fs_model::folder_name(path, &app.controller.home),
+    );
     bar.child(
         icon_button(
             "parent-folder",
@@ -70,7 +67,6 @@ pub(crate) fn render_header(app: &mut FilesApp, window: &Window, p: UiPalette, c
     let in_header_prompt = matches!(ctrl.prompt, Some(PromptMode::Path | PromptMode::Search));
     let view_open = matches!(ctrl.overlay, Some(Overlay::ViewMenu));
     let sort_open = matches!(ctrl.overlay, Some(Overlay::SortMenu));
-    let (_, order) = ctrl.sort_order.indicator();
     let hover_bg = crowbar_theme::mix(p.surface, p.text, 0.09);
 
     let header_btn = |id, name, ic: Icon, active: bool| {
@@ -93,7 +89,7 @@ pub(crate) fn render_header(app: &mut FilesApp, window: &Window, p: UiPalette, c
         )
         .child(
             header_btn("btn-sort", "Sort", Icon::Sort, sort_open)
-                .aria_value(format!("{}, {order}", ctrl.sort_field.label()))
+                .aria_value(sort_summary(ctrl))
                 .map(|d| app.navigation.track("btn-sort", d, p, cx))
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_simple_overlay(Overlay::SortMenu, cx))),
         )

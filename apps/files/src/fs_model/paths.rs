@@ -60,6 +60,14 @@ pub(crate) fn miller_ancestors(current_dir: &Path, home: &Path) -> Vec<PathBuf> 
     ancestors
 }
 
+pub(crate) fn folder_name(path: &Path, home: &Path) -> String {
+    if path == home {
+        return "Home".into();
+    }
+    path.file_name()
+        .map_or_else(|| "/".into(), |name| name.to_string_lossy().into_owned())
+}
+
 pub(crate) fn display_path(path: &Path, home: &Path) -> String {
     if path == home {
         "~".into()

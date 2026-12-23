@@ -31,6 +31,7 @@ libc = { workspace = true }
 image = { workspace = true }
 
 [dev-dependencies]
+crowbar-ipc = { path = "../../libs/crowbar-ipc" }
 crowbar-ui = { path = "../../libs/crowbar-ui", features = ["test-support"] }
 gpui = { workspace = true, features = ["test-support"] }
 rustix = { workspace = true, features = ["process"] }

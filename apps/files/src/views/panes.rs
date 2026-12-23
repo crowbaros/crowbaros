@@ -6,7 +6,7 @@ use super::{elide_end, icons::icon_button, selection::Selection};
 use crate::{
     FilesApp,
     fs_model::{self, Entry},
-    layout::{self, GRID_GAP, GRID_PADDING, GRID_TILE},
+    layout::{self, GRID_GAP, GRID_PADDING, GRID_TILE, ROW_GAP},
     state::{ClipboardOp, Location, PromptMode, ViewMode},
 };
 use crowbar_ui::{Icon, TEXT_BODY, TEXT_LABEL, TEXT_SUPPORTING, TEXT_TECHNICAL, UiPalette};
@@ -66,6 +66,7 @@ fn render_list_pane(
             .id(("pane-error", pane_idx))
             .role(Role::Alert)
             .aria_label(err.clone())
+            .track_scroll(&app.pane_scrolls[pane_idx].items)
             .flex_1()
             .p(px(24.))
             .text_size(p.interface.px(TEXT_BODY))
@@ -91,6 +92,7 @@ fn render_list_pane(
             .id(("pane-empty", pane_idx))
             .role(Role::Status)
             .aria_label(msg)
+            .track_scroll(&app.pane_scrolls[pane_idx].items)
             .flex_1()
             .flex()
             .items_center()
@@ -120,7 +122,7 @@ fn render_list_pane(
         .py(px(10.))
         .flex()
         .flex_col()
-        .gap(px(1.));
+        .gap(px(ROW_GAP));
 
     for (row_idx, entry) in pane.entries.iter().enumerate() {
         let selected = is_active_pane && pane.is_selected(row_idx);
@@ -131,7 +133,6 @@ fn render_list_pane(
         };
         let date_col = fs_model::format_short_date(entry.modified);
         let entry_open = entry.clone();
-        let entry_ctx = entry.clone();
 
         list = list.child(
             div()
@@ -190,12 +191,6 @@ fn render_list_pane(
                     cx.listener(move |this, event: &MouseDownEvent, w, cx| {
                         this.on_entry_click(pane_idx, row_idx, event, entry_open.clone(), w, cx);
                     }),
-                )
-                .on_mouse_down(
-                    MouseButton::Right,
-                    cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                        this.on_entry_context_menu(pane_idx, row_idx, entry_ctx.clone(), event.position, cx);
-                    }),
                 ),
         );
     }
@@ -232,7 +227,6 @@ fn render_grid_pane(
     for (idx, entry) in pane.entries.iter().enumerate() {
         let selected = is_active_pane && pane.is_selected(idx);
         let entry_open = entry.clone();
-        let entry_ctx = entry.clone();
         let thumb = if thumbnails.contains(&entry.path) {
             div()
                 .w_full()
@@ -279,12 +273,6 @@ fn render_grid_pane(
                     MouseButton::Left,
                     cx.listener(move |this, event: &MouseDownEvent, w, cx| {
                         this.on_entry_click(pane_idx, idx, event, entry_open.clone(), w, cx);
-                    }),
-                )
-                .on_mouse_down(
-                    MouseButton::Right,
-                    cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                        this.on_entry_context_menu(pane_idx, idx, entry_ctx.clone(), event.position, cx);
                     }),
                 ),
         );
@@ -401,7 +389,7 @@ fn render_columns_pane(
         .border_color(rgb(p.line))
         .flex()
         .flex_col()
-        .gap(px(1.));
+        .gap(px(ROW_GAP));
 
     if let Some(err) = &pane.error {
         active_col = active_col.child(
@@ -430,7 +418,6 @@ fn render_columns_pane(
     for (row_idx, entry) in pane.entries.iter().enumerate() {
         let selected = is_active_pane && pane.is_selected(row_idx);
         let entry_open = entry.clone();
-        let entry_ctx = entry.clone();
         active_col = active_col.child(
             div()
                 .id(("col-row", pane_idx * 100_000 + row_idx))
@@ -461,12 +448,6 @@ fn render_columns_pane(
                     MouseButton::Left,
                     cx.listener(move |this, event: &MouseDownEvent, w, cx| {
                         this.on_entry_click(pane_idx, row_idx, event, entry_open.clone(), w, cx);
-                    }),
-                )
-                .on_mouse_down(
-                    MouseButton::Right,
-                    cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                        this.on_entry_context_menu(pane_idx, row_idx, entry_ctx.clone(), event.position, cx);
                     }),
                 ),
         );
@@ -578,7 +559,11 @@ pub(crate) fn render_pane(
         .h_full()
         .flex()
         .flex_col()
-        .when(pane_idx > 0, |d| d.border_l_1().border_color(rgb(p.line)));
+        .when(pane_idx > 0, |d| d.border_l_1().border_color(rgb(p.line)))
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(|this, event: &MouseDownEvent, w, cx| this.open_menu_at(event.position, w, cx)),
+        );
 
     if is_split {
         let is_dir_path = matches!(ctrl.panes[pane_idx].location, Location::Directory(_));

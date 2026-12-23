@@ -57,6 +57,19 @@ pub(crate) fn full_paths<'a>(paths: impl IntoIterator<Item = &'a Path>) -> Resul
     Ok(lines.join("\n"))
 }
 
+pub(crate) const PASTED: [&str; 3] = [FILES_CUT, GNOME_FILES, URI_LIST];
+
+pub(crate) fn files_offered(types: Option<Vec<String>>, contents: impl FnOnce() -> Option<ClipboardItem>) -> bool {
+    match types {
+        Some(types) => types.iter().any(|mime| PASTED.contains(&mime.as_str())),
+        None => contents().is_some_and(|item| {
+            item.entries()
+                .iter()
+                .any(|entry| matches!(entry, ClipboardEntry::Mime(mime, _) if PASTED.contains(mime)))
+        }),
+    }
+}
+
 pub(crate) enum Transfer {
     Copy(Vec<PathBuf>),
     Cut(Vec<FileClipboard>),
@@ -262,5 +275,16 @@ mod tests {
             matches!(read(GNOME_FILES, &b"cut\nfile:///one"[..]), Ok(Transfer::ExternalCut(paths)) if paths == [PathBuf::from("/one")])
         );
         assert!(read(GNOME_FILES, &b"cut\nfile:///one\nfile://remote/two"[..]).is_err());
+    }
+
+    #[test]
+    fn files_are_offered_by_any_format_paste_reads_and_the_contents_stay_unread() {
+        let unread = || panic!("the offer names its formats");
+        for mime in PASTED {
+            assert!(files_offered(Some(vec!["text/plain".into(), mime.into()]), unread));
+        }
+        for types in [vec![], vec!["text/plain".into(), KDE_CUT.into()]] {
+            assert!(!files_offered(Some(types), unread));
+        }
     }
 }

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 use crate::{
+    controller::FilesController,
     fs_model::{Entry, FileCategory, SortOrder},
     state::ViewMode,
 };
@@ -51,6 +52,11 @@ impl Entry {
         let (symbol, color) = entry_icon(self.category, &self.name, p, ink);
         p.icon(symbol, color, size)
     }
+}
+
+pub(super) fn sort_summary(ctrl: &FilesController) -> String {
+    let (_, order) = ctrl.sort_order.indicator();
+    format!("{}, {order}", ctrl.sort_field.label())
 }
 
 impl SortOrder {

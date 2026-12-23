@@ -22,10 +22,13 @@ pub(crate) fn grid_columns(width: f32) -> usize {
     ((room / (GRID_TILE + GRID_GAP)).floor() as usize).max(1)
 }
 
+pub(crate) const ROW_GAP: f32 = 1.;
+
 pub(crate) const MENU_MARGIN: f32 = 4.;
 
 const MENU_BESIDE: f32 = 240.;
 const MENU_BESIDE_LEAST: f32 = 80.;
+const MENU_INSET: f32 = 12.;
 
 pub(crate) fn beside_menu(item: Bounds<Pixels>, menu: Pixels, window: Pixels, p: UiPalette) -> Bounds<Pixels> {
     let mut clear = item;
@@ -35,6 +38,12 @@ pub(crate) fn beside_menu(item: Bounds<Pixels>, menu: Pixels, window: Pixels, p:
         clear.size.width = clear.size.width.min(room);
     }
     clear
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PaneSpot {
+    Item(usize),
+    Folder,
 }
 
 #[derive(Default)]
@@ -53,29 +62,42 @@ impl PaneScroll {
         }
     }
 
-    pub(crate) fn item_at(&self, in_columns: bool, at: Point<Pixels>) -> Option<usize> {
-        if !self.view(in_columns).contains(&at) {
-            return None;
+    pub(crate) fn spot_at(&self, in_columns: bool, at: Point<Pixels>) -> Option<PaneSpot> {
+        if self.view(in_columns).contains(&at) {
+            let at = at - self.items.offset();
+            let covers = |row: Bounds<Pixels>| row.dilate(px(ROW_GAP / 2.)).contains(&at);
+            let item = (0..self.items.children_count()).find(|&ix| self.items.bounds_for_item(ix).is_some_and(covers));
+            return Some(item.map_or(PaneSpot::Folder, PaneSpot::Item));
         }
-        let at = at - self.items.offset();
-        (0..self.items.children_count()).find(|&ix| self.items.bounds_for_item(ix).is_some_and(|b| b.contains(&at)))
+        let last = self.columns.children_count().checked_sub(1)?;
+        let end = self.columns.bounds_for_item(last)?.right() + self.columns.offset().x;
+        (in_columns && self.columns.bounds().contains(&at) && at.x >= end).then_some(PaneSpot::Folder)
+    }
+
+    fn reveal_column(&self, in_columns: bool) -> (Bounds<Pixels>, Point<Pixels>) {
+        let mut view = self.items.bounds();
+        if !in_columns {
+            return (view, Point::default());
+        }
+        let strip = self.columns.bounds();
+        let shift = point(
+            into_view(view.left()..view.right(), strip.left()..strip.right()),
+            px(0.),
+        );
+        self.columns.set_offset(self.columns.offset() + shift);
+        view.origin += shift;
+        (view.intersect(&strip), shift)
+    }
+
+    pub(crate) fn reveal_folder(&self, in_columns: bool) -> Point<Pixels> {
+        let (view, _) = self.reveal_column(in_columns);
+        view.origin + point(px(MENU_INSET), px(MENU_INSET))
     }
 
     pub(crate) fn reveal(&self, in_columns: bool, ix: usize) -> Bounds<Pixels> {
-        let mut view = self.items.bounds();
-        let mut item = self.items.bounds_for_item(ix).unwrap_or(view);
-        if in_columns {
-            let strip = self.columns.bounds();
-            let shift = point(
-                into_view(view.left()..view.right(), strip.left()..strip.right()),
-                px(0.),
-            );
-            self.columns.set_offset(self.columns.offset() + shift);
-            view.origin += shift;
-            item.origin += shift;
-            view = view.intersect(&strip);
-        }
-        item.origin += self.items.offset();
+        let mut item = self.items.bounds_for_item(ix).unwrap_or(self.items.bounds());
+        let (view, shift) = self.reveal_column(in_columns);
+        item.origin += shift + self.items.offset();
         let shift = point(px(0.), into_view(item.top()..item.bottom(), view.top()..view.bottom()));
         self.items.set_offset(self.items.offset() + shift);
         item.origin += shift;

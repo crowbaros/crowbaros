@@ -53,6 +53,13 @@ impl Location {
         matches!(self, Self::Trash)
     }
 
+    pub(crate) fn name(&self, home: &Path) -> String {
+        match self {
+            Self::Directory(p) => fs_model::folder_name(p, home),
+            Self::Recents | Self::Trash | Self::Search { .. } => self.title(home),
+        }
+    }
+
     pub(crate) fn title(&self, home: &Path) -> String {
         match self {
             Self::Directory(p) => fs_model::display_path(p, home),
@@ -144,6 +151,29 @@ pub(crate) enum MenuAnchor {
     Beside(Bounds<Pixels>),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FolderChoices {
+    View,
+    Sort,
+}
+
+impl FolderChoices {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::View => "View",
+            Self::Sort => "Sort",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct FolderMenu {
+    pub(crate) anchor: MenuAnchor,
+    pub(crate) in_folder: bool,
+    pub(crate) can_paste: bool,
+    pub(crate) choices: Option<FolderChoices>,
+}
+
 #[derive(Clone, Debug)]
 pub(crate) enum Overlay {
     QuickPreview(Entry, QuickPreviewContent),
@@ -151,6 +181,7 @@ pub(crate) enum Overlay {
     ViewMenu,
     SortMenu,
     ContextMenu(Entry, MenuAnchor),
+    FolderMenu(FolderMenu),
     ConfirmDelete(Entry),
     Compress(Vec<PathBuf>),
 }
@@ -200,6 +231,12 @@ impl Pane {
             load_generation: 0,
             pending_select: None,
         }
+    }
+
+    pub(crate) fn shows_folder(&self) -> bool {
+        matches!(self.location, Location::Directory(_))
+            && self.error.is_none()
+            && !(self.loading && self.entries.is_empty())
     }
 
     pub(crate) fn selected_entry(&self) -> Option<&Entry> {
