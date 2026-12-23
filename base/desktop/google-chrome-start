@@ -45,6 +45,10 @@ person_only() {
     echo "google-chrome: only the person changes the Agent's sign-ins" >&2
     exit 64
   fi
+  if grep -qsE '^0::/crowbar-bus(/| |$)' /proc/self/cgroup; then
+    echo "google-chrome: the session bus started this program, so it can't change the Agent's sign-ins" >&2
+    exit 64
+  fi
   if [ -z "${HOME:-}" ]; then
     echo "google-chrome: no home folder for the Agent's sign-ins" >&2
     exit 64

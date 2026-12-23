@@ -648,16 +648,20 @@ class GoogleChromeStart(unittest.TestCase):
         self.assertEqual(self.start(thread=THREAD).returncode, 0)
         self.assertEqual(self.cookie(), 'good')
 
-    def test_a_thread_is_refused_the_persons_actions(self):
+    def test_a_thread_and_a_program_the_bus_started_are_refused_the_persons_actions(self):
         self.start(SIGN_IN, SITE='good')
         for action in (SIGN_IN, CLEAR):
             result = self.start(action, thread=THREAD, SITE='bad', REPLY='yes')
             self.assertEqual((result.returncode, result.stdout), (64, ''))
         group = self.root / 'cgroup'
-        group.write_text('0::/crowbar-lever/threads/t-0123456789ab\n')
         self.program = self.write_program(('/proc/self/cgroup', str(group)))
-        self.assertEqual(self.start(CLEAR, REPLY='yes').returncode, 64)
-        self.assertEqual((self.agent / 'saved/Default/Cookies').read_text(), 'good')
+        for path in ('/crowbar-lever/threads/t-0123456789ab', '/crowbar-bus', '/crowbar-bus/below',
+                     '/crowbar-bus (deleted)'):
+            group.write_text(f'0::{path}\n')
+            self.assertEqual(self.start(CLEAR, REPLY='yes').returncode, 64, path)
+            self.assertEqual((self.agent / 'saved/Default/Cookies').read_text(), 'good')
+        group.write_text('0::/crowbar-bus-other\n')
+        self.assertEqual(self.start(CLEAR, REPLY='yes').returncode, 0)
 
     def test_a_profile_that_is_a_link_is_not_followed(self):
         elsewhere = self.root / 'elsewhere'

@@ -228,7 +228,8 @@ conventions:
      - `time-zone set` (`mutates: true`, `needs_root: true`) — points
        `/etc/localtime` at a zone the system has, through Base's root helper
        (`crowbar time-zone set Europe/Paris`). The person's own program on the
-       desktop needs no ask. A thread's change goes behind Fulcrum's ask.
+       desktop needs no ask. A thread's change goes behind Fulcrum's ask, as
+       does one from a program the session bus started.
      - `clock status` (`mutates: false`, `needs_root: false`) — whether the
        clock follows a time server and when one last set or confirmed it, as
        [chrony](src/chrony.rs) says.
@@ -377,7 +378,9 @@ conventions:
    - **Person's own program:** any caller outside Lever's control groups while
      `<cgroup-dir>/threads` exists — or any caller with no thread control group
      and `CROWBAR_THREAD_ID` unset/empty — is treated as the person's own
-     program (desktop app, terminal, console, or SSH).
+     program (desktop app, terminal, console, or SSH). One that the person's
+     session bus started is attributed so too, but always waits for Fulcrum's
+     ask, since a thread may have asked the bus for it.
 5. **How a program with a setting on screen learns that it changed.**
    `crowbar_actions::watch` provides an event-driven Linux `inotify` watcher
    (`DirFileWatcher`, `AppearanceWatcher`, `DefaultAppsWatcher`,
@@ -769,7 +772,9 @@ window that is not there is `invalid-input`. A locked desktop, a nearly full
 disk or a missing service is `unavailable`. The catalog has no mark for an
 action only the person may take, so Lever lists these six to the Agent. The
 recorder refuses every one from a thread as `permission-denied`, and their
-summaries say so.
+summaries say so. It refuses a program that the session bus started the same way,
+in a terminal the portal opened for the person too, since the bus does not say
+who asked for it.
 
 ## Services
 

@@ -2810,12 +2810,48 @@ class SessionBusChecks(unittest.TestCase):
 
     def test_a_killed_bus_comes_back_from_the_same_launcher_and_is_logged(self):
         _, ok, _ = self.check('the launcher starts the session bus again after a kill, and logs it')
-        good = 'before 700\nafter 812\nanswer 1\nlauncher-before 650\nlauncher-after 650\nlogged 1\n'
+        good = ('before 700\nafter 812\nanswer 1\nlauncher-before 650\nlauncher-after 650\n'
+                'group 0::/crowbar-bus\nlogged 1\n')
         self.assertTrue(ok(good))
         for before, after in (('after 812', 'after 700'), ('after 812', 'after '),
                               ('after 812', 'after 812 813'), ('answer 1', 'answer 0'),
-                              ('launcher-after 650', 'launcher-after 900'), ('logged 1', 'logged 0')):
+                              ('launcher-after 650', 'launcher-after 900'), ('logged 1', 'logged 0'),
+                              ('group 0::/crowbar-bus', 'group 0::/'), ('group 0::/crowbar-bus\n', '')):
             self.assertFalse(ok(good.replace(before, after)), before)
+
+    def test_the_buses_are_in_roots_group_and_what_one_starts_for_a_thread_is_refused(self):
+        command, ok, as_person = self.check(
+            "the person's buses are in a group root keeps, and the recorder refuses a program one starts for a thread")
+        self.assertFalse(as_person)
+        group = boot_checks.BUS_CGROUP
+        asked = ''.join(f'asked-{name} thread\n' for name in boot_checks.RECORDER_REQUESTS)
+        good = ('bus 0::/crowbar-bus\na11y 0::/crowbar-bus\na11y-daemon 0::/crowbar-bus\n'
+                f'owner root {group}\nowner root {group}/cgroup.procs\nowner root {group}/cgroup.subtree_control\n'
+                f'owner root {group}/cgroup.threads\nwritable 0\n'
+                'caller-cgroup 0::/crowbar-lever/threads/t-busask000000\nstarted-cgroup 0::/crowbar-bus\n'
+                + asked + 'person-rc 0\nperson-status { "state": "idle" }\n')
+        self.assertTrue(ok(good))
+        for line in good.splitlines(keepends=True):
+            self.assertFalse(ok(good.replace(line, '', 1)), line)
+        for name in boot_checks.RECORDER_REQUESTS:
+            for reply in ('locked', "{'reply': 'started'}", 'error [Errno 2] No such file or directory'):
+                self.assertFalse(ok(good.replace(f'asked-{name} thread', f'asked-{name} {reply}')), name)
+        for before, after in (('bus 0::/crowbar-bus\na11y ', 'bus 0::/\na11y '),
+                              ('a11y 0::/crowbar-bus', 'a11y 0::/'),
+                              ('started-cgroup 0::/crowbar-bus', 'started-cgroup 0::/'),
+                              ('caller-cgroup 0::/crowbar-lever/threads/t-busask000000', 'caller-cgroup 0::/'),
+                              (f'owner root {group}/cgroup.procs', f'owner crowbar {group}/cgroup.procs'),
+                              ('writable 0', 'writable 1'), ('person-rc 0', 'person-rc 5'),
+                              ('"idle"', '"recording"')):
+            self.assertFalse(ok(good.replace(before, after, 1)), before)
+        self.assertFalse(ok(''))
+        compile(boot_checks.BUS_ASK_TEXT, 'bus-ask', 'exec')
+        self.assertIn('trap bus_ask_clean EXIT', command)
+
+    def test_the_buses_group_is_the_one_the_launcher_makes_and_the_checks_read(self):
+        source = (rootfs.ROOT / 'libs/crowbar-ipc/src/cgroup.rs').read_text()
+        self.assertIn(f'BUS_CGROUP_DIR: &str = "{boot_checks.BUS_CGROUP}"', source)
+        self.assertIn(f'BUS_CGROUP_PATH: &str = "{boot_checks.BUS_GROUP.removeprefix("0::")}"', source)
 
     def test_a_login_shell_as_the_person_finds_the_bus_and_the_shells_does_not(self):
         command, ok, as_person = self.check(
@@ -2890,9 +2926,9 @@ class SessionBusChecks(unittest.TestCase):
         self.assertEqual(names.index(again),
                          names.index('the launcher starts the session bus again after a kill, and logs it') + 2)
         _, ok, _ = self.check(again)
-        good = f"address ('unix:path=/run/user/{self.UID}/at-spi/bus,guid=ab',)\nenabled (<true>,)\nperson 1\nlauncher 900\n"
+        good = f"address ('unix:path=/run/user/{self.UID}/at-spi/bus,guid=ab',)\nenabled (<true>,)\nperson 1\nlauncher 900\ngroup 0::/crowbar-bus\n"
         self.assertTrue(ok(good))
-        for before, after in (('person 1', 'person 0'), ('launcher 900', 'launcher '),
+        for before, after in (('person 1', 'person 0'), ('launcher 900', 'launcher '), ('0::/crowbar-bus', '0::/'),
                               ('enabled (<true>,)', 'enabled (<false>,)'),
                               (f'/run/user/{self.UID}/at-spi/bus', '/tmp/other')):
             self.assertFalse(ok(good.replace(before, after)), before)

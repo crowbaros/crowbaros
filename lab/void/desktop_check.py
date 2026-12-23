@@ -209,8 +209,9 @@ def run_screenshot(session, built):
 
 def run_recording(session, built):
     unlock_desktop(session)
-    check_programs(session, built, ('crowbar-recorder', 'crowbaros-shell', 'crowbar-compositor', 'crowbar'),
-                   'The recorder, shell, Fulcrum and crowbar match the build')
+    check_programs(session, built, ('crowbar-recorder', 'crowbaros-shell', 'crowbar-compositor', 'crowbar',
+                                    'crowbar-launcher'),
+                   'The recorder, shell, Fulcrum, crowbar and the launcher match the build')
     for theme in ('dark', 'light'):
         notifications.use_theme(session, theme)
         _, mark = recording.records(session, theme)
