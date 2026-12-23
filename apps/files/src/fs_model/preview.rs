@@ -51,6 +51,13 @@ pub(crate) fn still_image_size(path: &Path) -> Option<(u32, u32)> {
         .ok()
 }
 
+pub(crate) fn photo_size(path: &Path) -> Option<(u32, u32)> {
+    let head = crowbar_fs::read_regular_prefix(path, IMAGE_HEADER_BYTES).ok()?;
+    super::heif::still_size(&head)
+        .or_else(|| still_image_size(path))
+        .filter(|&size| fits_preview(size))
+}
+
 #[derive(Debug, PartialEq)]
 enum WebPStart {
     /// `VP8 ` or `VP8L`: a single still image, its size in the first chunk.

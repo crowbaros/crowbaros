@@ -91,6 +91,10 @@ impl Entry {
         )
     }
 
+    pub(crate) fn is_photo(&self) -> bool {
+        !self.is_dir && !self.is_special && extension_lower(&self.path).as_deref() == Some("heic")
+    }
+
     pub(crate) fn is_theme_picture(&self) -> bool {
         !self.is_dir
             && !self.is_special

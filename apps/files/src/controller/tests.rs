@@ -41,6 +41,14 @@ impl MockLauncher {
 }
 
 impl ExternalLauncher for MockLauncher {
+    fn read_photo(
+        &self,
+        _: crowbar_actions::viewer::PreviewArgs,
+        _: &AtomicBool,
+    ) -> Result<crowbar_actions::viewer::Preview, String> {
+        Err("No photo reader here.".into())
+    }
+
     fn open_theme_studio(&self, args: &crowbar_actions::apps::AppsStartArgs) -> Result<(), String> {
         self.calls
             .lock()

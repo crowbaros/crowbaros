@@ -16,8 +16,8 @@ use crate::{
 };
 use crowbar_ui::{Icon, TEXT_BODY, TEXT_LABEL, TEXT_SECTION, TEXT_SUPPORTING, TEXT_TECHNICAL, UiPalette};
 use gpui::{
-    Anchor, AnyElement, Context, Div, FontWeight, MouseButton, MouseDownEvent, ObjectFit, Pixels, Role, Stateful,
-    Window, anchored, div, img, point, prelude::*, px, rgb, rgba, size,
+    Anchor, AnyElement, Context, Div, FontWeight, MouseButton, MouseDownEvent, Pixels, Role, Stateful, Window,
+    anchored, div, point, prelude::*, px, rgb, rgba, size,
 };
 
 pub(crate) fn render_overlay(
@@ -667,7 +667,8 @@ fn render_quick_preview(
     p: UiPalette,
     cx: &mut Context<FilesApp>,
 ) -> Stateful<Div> {
-    let body: AnyElement = if ctrl.can_preview_image(entry) {
+    let body: AnyElement = if let Some(image) = super::preview_image(ctrl, entry, "Quick preview picture", (640., 420.))
+    {
         div()
             .flex_1()
             .min_h(px(0.))
@@ -675,29 +676,13 @@ fn render_quick_preview(
             .flex()
             .items_center()
             .justify_center()
-            .child(
-                img(entry.path.clone())
-                    .max_w(px(640.))
-                    .max_h(px(420.))
-                    .object_fit(ObjectFit::Contain)
-                    .rounded(px(4.)),
-            )
+            .child(image)
             .into_any_element()
     } else if entry.is_previewable_image() && !ctrl.image_probe.is_verified(&entry.path)
+        || ctrl.photo.is_loading(&entry.path)
         || matches!(content, QuickPreviewContent::Loading)
     {
-        div()
-            .id("preview-loading")
-            .role(Role::Status)
-            .aria_label("Loading preview…")
-            .flex_1()
-            .flex()
-            .items_center()
-            .justify_center()
-            .text_size(p.interface.px(TEXT_BODY))
-            .text_color(rgb(p.muted))
-            .child("Loading preview…")
-            .into_any_element()
+        super::loading_preview(p).flex_1().into_any_element()
     } else if let QuickPreviewContent::Ready(Some(text)) = content {
         div()
             .id("preview-text-scroll")

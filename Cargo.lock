@@ -1868,6 +1868,7 @@ dependencies = [
 name = "crowbaros-files"
 version = "0.1.0"
 dependencies = [
+ "base64 0.23.1",
  "chrono",
  "crowbar-actions",
  "crowbar-fs",
@@ -1882,6 +1883,7 @@ dependencies = [
  "image",
  "libc",
  "log",
+ "proptest",
  "rustix",
  "serde",
  "serde_json",

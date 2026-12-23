@@ -4,6 +4,7 @@ mod folder_menu;
 mod full_path;
 mod menu;
 mod named;
+mod photos;
 
 use crate::{FilesApp, SavedState, bootstrap_app, key_bindings, state::Location};
 use crowbar_protocol::picker::Picker;

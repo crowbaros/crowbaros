@@ -1537,6 +1537,15 @@ streams. Rotated crops and spliced regions can request strips separately.
 The clipboard sink refuses any write beyond 128 MiB. Disk exports
 can use libvips directly with a 512 MiB output limit.
 
+A program that shows a picture it cannot decode sends `Read::Preview` to
+`crowbaros-viewer --headless` through `crowbar_actions::viewer::preview`, as
+Files does for HEIC. The reply holds a PNG turned as Viewer shows it, with
+the size of the original. The PNG is at most the edge asked for, and smaller
+when it would not fit in 2 MiB. The caller can cancel. Viewer and the decoder
+it started are then killed, as they are after 20 seconds. Files checks the
+size in the file's header first and the size in the reply after, and runs one
+read at a time in each window.
+
 GIF and animated WebP have separate cursors for frame headers and pixels.
 Opening reads up to 2,048 frame headers for files up to 256 KiB and two
 for larger files. Playback reads ahead by one frame. A backward step

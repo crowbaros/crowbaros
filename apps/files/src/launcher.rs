@@ -1,24 +1,31 @@
 // SPDX-License-Identifier: MIT
-//! External process launching seam (`xdg-open` and terminal spawn) so controller workflows can be
-//! tested without spawning real applications or terminals.
+//! External process launching seam (`xdg-open`, terminal spawn and Viewer's photo reader) so
+//! controller workflows can be tested without spawning real applications or terminals.
 
+use crowbar_actions::viewer::{Preview, PreviewArgs};
 use std::{
     path::Path,
     process::{Child, Command, Stdio},
+    sync::atomic::AtomicBool,
 };
 
-/// Launches an external application or terminal for Files.
+/// Launches an external application, a terminal or Viewer's photo reader for Files.
 pub(crate) trait ExternalLauncher: Send + Sync {
     fn open_file(&self, path: &Path) -> Result<(), String>;
     fn open_terminal(&self, dir: &Path) -> Result<(), String>;
     fn open_theme_studio(&self, args: &crowbar_actions::apps::AppsStartArgs) -> Result<(), String>;
     fn open_transfer(&self, args: &crowbar_actions::apps::AppsStartArgs) -> Result<(), String>;
+    fn read_photo(&self, args: PreviewArgs, cancelled: &AtomicBool) -> Result<Preview, String>;
 }
 
 #[derive(Default)]
 pub(crate) struct SystemLauncher;
 
 impl ExternalLauncher for SystemLauncher {
+    fn read_photo(&self, args: PreviewArgs, cancelled: &AtomicBool) -> Result<Preview, String> {
+        crowbar_actions::viewer::preview(args, cancelled).map_err(|error| error.message)
+    }
+
     fn open_theme_studio(&self, args: &crowbar_actions::apps::AppsStartArgs) -> Result<(), String> {
         crowbar_actions::apps::start(args)
             .map(|_| ())

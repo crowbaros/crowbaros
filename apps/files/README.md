@@ -60,7 +60,8 @@ existing file, Studio refuses the name and leaves that file alone.
   grid with image thumbnails (`Ctrl+3`). Thumbnails are for still images, and
   stop at a budget of 64 megapixels, about 256 MB decoded, a pane. Files learns
   an image's size from the start of its file, and never decodes a GIF or an
-  animated WebP, since every frame would be decoded.
+  animated WebP, since every frame would be decoded. HEIC photos keep their
+  icon in the grid.
 - **Inspector pane**: Live preview of images up to 40 megapixels and of
   text/code files,
   file metadata, and a primary `Open folder` / `Open` / `Restore` action
@@ -71,6 +72,16 @@ existing file, Studio refuses the name and leaves that file alone.
   against its preview before and after decoding. A missing, replaced or
   unverified image leaves the saved choice alone. These actions are
   unavailable in Trash and in the file picker.
+- **HEIC photos** show in the inspector and in quick preview, turned as Viewer
+  shows them. Files reads the size from the start of the file and refuses a
+  photo above 40 megapixels or 16,384 pixels on a side. Then
+  [Viewer](../viewer/README.md) decodes it in a process of its own, within its
+  limits on time and memory, and gives Files a copy of at most 1,280 pixels on
+  the longer side. Files reads one photo at a time, and stops a read when you
+  move to another file or close Files. A damaged or oversized photo and an
+  image sequence keep the icon. Files tries a photo it could not show again
+  when its file changes or you select it again. Pinning a wallpaper and
+  creating a theme take the other formats.
 - **Context menu**: Right-click an item to open its menu at the pointer, or
   press Alt+Enter to scroll the selected item into view and open its menu
   beside it. The menu moves only as far as it must to stay in the window, and

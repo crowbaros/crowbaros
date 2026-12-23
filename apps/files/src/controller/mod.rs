@@ -16,6 +16,7 @@ use crate::{
     cache::{ColumnsCache, ImageProbeCache, TextPreviewCache},
     fs_model::{self, Entry, SidebarEntry, SortField, SortOrder, archive},
     launcher::ExternalLauncher,
+    photo::{PhotoJob, PhotoPreview},
     state::{
         ClipboardOp, FileClipboard, FolderChoices, FolderMenu, ListingOptions, Location, MenuAnchor, Overlay, Pane,
         PromptMode, QuickPreviewContent, SavedState, ViewMode,
@@ -61,6 +62,7 @@ pub(crate) struct FilesController {
     pub(crate) columns_cache: ColumnsCache,
     pub(crate) image_probe: ImageProbeCache,
     pub(crate) inspector_preview: TextPreviewCache,
+    pub(crate) photo: PhotoPreview,
     pub(crate) grid_thumbnails: Vec<HashSet<PathBuf>>,
     images_on_screen: HashSet<PathBuf>,
     quick_preview_gen: u64,
@@ -130,6 +132,7 @@ impl FilesController {
             columns_cache: ColumnsCache::default(),
             image_probe: ImageProbeCache::default(),
             inspector_preview: TextPreviewCache::default(),
+            photo: PhotoPreview::default(),
             grid_thumbnails: Vec::new(),
             images_on_screen: HashSet::new(),
             quick_preview_gen: 0,
@@ -414,6 +417,7 @@ impl FilesController {
         self.columns_cache.invalidate();
         self.image_probe.invalidate();
         self.inspector_preview.invalidate();
+        self.photo.recheck();
         ReloadBatch { pane_jobs, sidebar_job }
     }
 
@@ -1124,6 +1128,21 @@ impl FilesController {
 
     pub(crate) fn apply_inspector_preview_result(&mut self, result: TextPreviewResult) -> bool {
         self.inspector_preview.finish(&result.request, result.text)
+    }
+
+    pub(crate) fn photo_selected(&self) -> bool {
+        self.pane().single_selection().is_some_and(Entry::is_photo)
+    }
+
+    pub(crate) fn sync_photo_job(&mut self) -> Option<PhotoJob> {
+        let entry = match &self.overlay {
+            Some(Overlay::QuickPreview(entry, _)) => Some(entry),
+            _ if self.saved.show_inspector => self.pane().selected_entry(),
+            _ => None,
+        };
+        let wanted = entry.filter(|entry| entry.is_photo()).map(|entry| entry.path.clone());
+        self.photo.set_wanted(wanted.as_deref());
+        self.photo.job(&self.launcher)
     }
 
     /// Pure in-memory check whether the inspector or quick preview may decode this image.

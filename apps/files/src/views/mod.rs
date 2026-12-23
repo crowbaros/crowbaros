@@ -12,8 +12,53 @@ pub(crate) mod panes;
 mod selection;
 pub(crate) mod sidebar;
 
-use crate::FilesApp;
-use gpui::{Context, Render, Window, div, prelude::*, px};
+use crate::{FilesApp, controller::FilesController, fs_model::Entry};
+use crowbar_ui::{TEXT_BODY, UiPalette};
+use gpui::{Context, Div, ImageSource, ObjectFit, Render, Role, Stateful, Window, div, img, prelude::*, px, rgb};
+
+fn preview_image(
+    ctrl: &FilesController,
+    entry: &Entry,
+    place: &'static str,
+    (width, height): (f32, f32),
+) -> Option<Stateful<Div>> {
+    let source = if ctrl.can_preview_image(entry) {
+        ImageSource::from(entry.path.clone())
+    } else {
+        ctrl.photo.picture(&entry.path)?.into()
+    };
+    Some(
+        div()
+            .id("preview-image")
+            .role(Role::Image)
+            .aria_label(format!("Preview of {}", entry.name))
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                img(source)
+                    .debug_selector(|| place.into())
+                    .max_w(px(width))
+                    .max_h(px(height))
+                    .object_fit(ObjectFit::Contain)
+                    .rounded(px(4.)),
+            ),
+    )
+}
+
+fn loading_preview(p: UiPalette) -> Stateful<Div> {
+    div()
+        .id("preview-loading")
+        .role(Role::Status)
+        .aria_label("Loading preview…")
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_size(p.interface.px(TEXT_BODY))
+        .text_color(rgb(p.muted))
+        .child("Loading preview…")
+}
 
 fn elide_end(text: &str, max_chars: usize) -> String {
     let mut chars = text.chars();
