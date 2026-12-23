@@ -58,3 +58,4 @@ pub mod zone_suggestions;
 
 pub use describe::{ActionDescriptor, ActionId, CatalogDescription, DESCRIPTION_SCHEMA_VERSION, describe};
 pub use error::{ActionError, AskRefusal, ErrorKind};
+pub use settings_store::visible as visible_settings;

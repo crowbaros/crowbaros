@@ -18,6 +18,9 @@ vendor app. It links [`crowbar-vendor-apps`](../../crowbar-vendor-apps/README.md
 and supplies that engine for the vendor-app and theme package ports.
 This keeps the HTTP client and archive readers out of the actions library.
 
+Where [a sandbox hides the person's settings](../README.md#settings-a-sandbox-hides),
+a command that needs them exits `4` and names the Crowbar tool to use instead.
+
 [`crowbar git clone`](../README.md#clone-a-git-repository) checks out a
 repository at an unused path. For example,
 `crowbar git clone https://example.org/team/book.git "$HOME/Book" --json`
@@ -133,6 +136,11 @@ exercise [appearance commands](../README.md#history-and-undo) with
 terminal arguments and JSON input, including removal of a reviewed entry.
 They also compare [personal accents](../README.md#personal-accents) in
 the terminal and action replies, including a local edit under a lock.
+
+The [hidden settings tests](tests/suite/cli/hidden_settings.rs) run the command
+under `bwrap` with `~/.config` covered. Where the account has no user
+namespaces they say that they were skipped, and fail only if
+`CROWBAR_ISOLATION_TESTS` is set.
 
 The vendor-app installer's tests are here too, since this is the program
 that installs at a terminal: `tests/suite/vendor_apps_install.rs`,

@@ -6,10 +6,13 @@
 //! - A non-blocking Linux `inotify` instance, with every call into the kernel interface behind it.
 //! - A watcher of directories that may not exist yet, on that instance.
 //! - A new file that has no name in its folder until it is whole.
+//! - Telling a place that is not there from one a sandbox's mount hides.
 //! - The folders and names of the person's captures, and saving one without replacing another.
 
 pub mod capture;
 pub mod config;
+#[cfg(target_os = "linux")]
+mod cover;
 mod destination;
 #[cfg(target_os = "linux")]
 pub mod dir_watcher;
@@ -26,6 +29,8 @@ pub use config::{
     person_config_dir, refuse_symlink_ancestors, sync_parent_dir, write_atomic, write_atomic_preserving_mode,
     write_private_atomic, xdg_config_dir,
 };
+#[cfg(target_os = "linux")]
+pub use cover::is_covered;
 pub use destination::FileTarget;
 pub use read::{
     ReadError, open_dir_beneath_nofollow, open_regular_beneath_nofollow, open_regular_nonblock, read_regular_bounded,

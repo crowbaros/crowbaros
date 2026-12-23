@@ -415,6 +415,73 @@ conventions:
    verifies changed choices in the background before updating a draft.
    Idle windows do no polling.
 
+## Settings a sandbox hides
+
+A harness can run its terminal commands in a sandbox that covers
+`~/.config`. Antigravity does. The person's settings then look like those of
+a new account, which has none. `crowbar` tells the two apart and refuses any
+action that would read or write the hidden settings. Nothing is read or
+changed. The error is `unavailable` (exit `4`) and names the tool to use:
+
+```json
+{"error":{"kind":"unavailable","message":"This command cannot see the person's settings here, so use the Crowbar tool theme_drafts instead."}}
+```
+
+Lever runs the tool outside the harness's sandbox, so it reaches the real
+settings.
+
+`crowbar_fs::is_covered` looks at the mount that holds the settings folder,
+`~/.config/crowbaros`, or would hold it. A whole temporary filesystem without
+that folder hides the settings if it is read-only, or is mounted on the
+folder's own place or on `~/.config`. A read-only mount, or a temporary
+filesystem mounted on either place, also hides them if nothing of its own can
+be seen in it.
+
+Links, the places of other mounts and the folders leading to those are not a
+mount's own, since a sandbox can leave Git's settings readable that way in a
+folder it covers. A link in the settings folder counts if it leads to
+something that can be reached.
+
+An `XDG_CONFIG_HOME` takes the place of `~/.config`. Links to the settings
+folder are followed, even when the cover leaves them leading nowhere. No
+service is asked and no environment variable of Lever's is read. An account
+with no settings yet still gets empty lists and defaults, also when its home
+is read-only and holds files of its own.
+
+If you keep `~/.config` on a temporary filesystem of its own, create
+`~/.config/crowbaros` there, since `crowbar` refuses until it exists.
+`default-apps` looks for `~/.config/mimeapps.list` and `idle-art` for
+`~/.config/murmuration`, each checked by itself.
+
+Limits:
+
+- These look like a new account, and are treated as one: a new writable home
+  folder, a folder from elsewhere over `~/.config` that holds other files or
+  can be written to, and a temporary filesystem where a program has made its
+  own `~/.config/crowbaros`.
+- So does a writable temporary filesystem over a folder higher up than the one
+  the settings folder belongs in, such as one over `~/.config` when
+  `XDG_CONFIG_HOME` is `~/.config/work`, or a sandbox's own writable root when
+  `~/.config` links to a folder it leaves out. A change made there is lost with
+  the sandbox.
+- A cover over only part of the settings still reads as empty. That can be
+  `~/.config/crowbaros/theme-drafts`, or the file a link in the settings
+  folder leads to.
+- A sandbox that also hides `/proc` leaves nothing to tell a cover by, so
+  hidden settings look like a new account's.
+- Where a sandbox hides `~/.config` but mounts `~/.config/crowbaros` back,
+  `appearance set` also reports the GTK and foot files it writes beside it.
+  Those reach only the sandbox.
+
+These actions keep settings: all of `appearance`, `wallpaper`, `profile`,
+`spelling`, `time-format`, `zone-suggestions`, `input`, `idle-art`,
+`default-apps`, `vendor-apps` and `windows placement`, all of `theme` except
+`theme validate`, and `power get` and `power set`. `apps open-folder` is
+refused too when a thread opens a folder for its Agent, since a terminal
+needs the person's default. A new action takes
+its settings folder or file from `settings_store`, or passes it to
+`visible_settings` from another crate, before it uses anything in it.
+
 ## Acts as root off the desktop
 
 An act as root raises Fulcrum's ask on the desktop. At a text console or
