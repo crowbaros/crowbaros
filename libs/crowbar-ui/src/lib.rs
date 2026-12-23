@@ -62,14 +62,30 @@ pub use tree_check::{
 use std::{borrow::Cow, path::PathBuf};
 pub use typography::{FontBook, Typeface};
 
+/// What [`choose_path`] asks for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PathChoice {
+    File,
+    Folder,
+}
+
 /// Ask the desktop for one local file. Cancellation yields no selection.
 pub fn choose_file(
     label: &'static str,
     cx: &gpui::App,
 ) -> impl Future<Output = Result<Option<PathBuf>, &'static str>> + use<> {
+    choose_path(PathChoice::File, label, cx)
+}
+
+/// Ask the desktop for one local file or folder. Cancellation yields no selection.
+pub fn choose_path(
+    choice: PathChoice,
+    label: &'static str,
+    cx: &gpui::App,
+) -> impl Future<Output = Result<Option<PathBuf>, &'static str>> + use<> {
     let picker = cx.prompt_for_paths(gpui::PathPromptOptions {
-        files: true,
-        directories: false,
+        files: choice == PathChoice::File,
+        directories: choice == PathChoice::Folder,
         multiple: false,
         prompt: Some(label.into()),
     });
@@ -77,7 +93,10 @@ pub fn choose_file(
         match picker.await {
             Ok(Ok(Some(mut paths))) if paths.len() == 1 && paths[0].is_absolute() => Ok(paths.pop()),
             Ok(Ok(None)) => Ok(None),
-            _ => Err("Could not choose a file. Try again or open it from Files."),
+            _ => Err(match choice {
+                PathChoice::File => "Could not choose a file. Try again or open it from Files.",
+                PathChoice::Folder => "Could not choose a folder. Try again or enter its path.",
+            }),
         }
     }
 }
