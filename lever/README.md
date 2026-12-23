@@ -241,17 +241,61 @@ Harness instances are never passed on Lever's command line.
 - **Antigravity modes.** Lever shows only recognized modes from the
   session. Ask first maps to `default`, Accept edits to `accept-edits`,
   Auto to `auto` and Plan to `plan`. The CLI enforces its permission settings.
-  Auto can run shell commands without asking. In a live check, Accept
-  edits changed a file without asking and requested permission for a
-  shell command. For a command request Lever shows the full command line
-  when the CLI supplies it. A warning from the CLI appears with the choice
-  it applies to in the drawer and the terminal.
+  Auto runs shell commands without asking, in the CLI's terminal sandbox.
+  Accept edits changes files in the workspace without asking and requests
+  permission for a shell command. For a command request Lever shows the full
+  command line when the CLI supplies it. A warning from the CLI appears with
+  the choice it applies to in the drawer and the terminal.
   Lever waits for the selected mode before sending a prompt. A separate
   session for writing a title must report Ask first or Lever keeps the
-  existing title. New threads inherit Ask first when the global default
-  is Full access. Plan alone gives no OS guarantee of read-only access. See the
+  existing title. Plan alone gives no OS guarantee of read-only access. See the
   [ACP compatibility checks](../docs/development/antigravity-acp-2026-12-11.md)
   and [signed-in checks](../docs/development/antigravity-authenticated-2026-12-12.md).
+- **Antigravity Full access.** The CLI reports no such mode, so Lever
+  provides it. The session runs in `accept-edits`, and Lever answers each of
+  the thread's requests with the CLI's one-time choice. It never picks an
+  "always" choice. A request with no one-time choice, a question from the
+  Agent and the CLI's own image generator still wait for the person. Lever's
+  `generate_image` runs directly, as Full access does elsewhere, and keeps its
+  own checks. Acts as root still ask, and Shares are still required.
+  Each thread keeps its own mode, and a new one follows the default. Lever
+  answers only while the saved mode and the mode the CLI confirmed are both
+  Full access and no change of mode or move is pending. A request that arrives
+  while a turn still sets its session, Model, effort or mode waits for the
+  person. A change of mode decides the next request. It never answers one that is
+  already waiting for the person. If the CLI leaves `accept-edits` by itself,
+  the thread takes the mode the CLI reports, or Ask first when Lever does not
+  recognize it, until the person chooses Full access again. If that happens
+  while a move is pending, the destination keeps its chosen mode, and
+  cancelling the move returns to the mode the CLI reported.
+  Full access also answers a request that an `ask` rule for a command or a file
+  in the CLI's own settings raises. A `deny` rule there still applies and makes
+  no request, except one for `mcp(crowbar/...)`, which does not match Lever's
+  server. See Crowbar tools in Antigravity below. Commands run outside
+  the terminal sandbox unless `--sandbox` is in the launch arguments or the
+  CLI's settings turn it on. With the sandbox on, Lever still allows a command
+  that asks to run outside it. See the
+  [Full access checks](../docs/development/antigravity-full-access-2026-12-23.md).
+- **Crowbar tools in Antigravity.** In Ask first, Accept edits and Auto,
+  Lever answers the CLI's request for a Crowbar tool that only reads or that
+  Fulcrum guards, as it does for Claude Code. Any other Crowbar tool asks, and
+  the request shows its arguments. In Plan they all ask.
+  The CLI lets another server in its settings take the name `crowbar`.
+  Lever therefore names its own `crowbar_` with a suffix for the thread and
+  recognizes only that name. The CLI's rules for `mcp(crowbar/...)` do not
+  match it, and no wildcard for part of the name does. Lever therefore reads
+  the `deny` and `ask` rules in the config folder's
+  `antigravity-cli/settings.json`. When one for `crowbar` or for every server
+  (`mcp(*)`) names a tool, Lever leaves every request for that tool to the
+  person, in Full access too. With no such file there are no rules to follow.
+  If the file is there and Lever cannot read it, every Crowbar tool waits for
+  the person.
+  Lever reads no other rules. The CLI's `/permissions` can also save one in
+  its shared `config/config.json` or in a project. A rule for `crowbar` saved
+  there has no effect: the CLI no longer matches it to Lever's server, and
+  Lever does not see it. Rules for `mcp(*)` do match Lever's server. `deny`
+  stops every MCP tool, `ask` in `settings.json` makes every Crowbar tool wait
+  for the person, and `allow` lets the CLI run them all with no request.
 - **Antigravity questions.** The drawer and terminal can answer the CLI's
   ordinary `ask_question` forms. Pick one or more choices as offered, type
   a different answer or skip the whole request. Stop withdraws the question.
@@ -1032,7 +1076,8 @@ ACP today:
 - **Lever tools over MCP (stdio, no network port).** On every thread session
   Lever starts or loads (and never on probe sessions), Lever gives the ACP
   harness one Model Context Protocol (MCP) server named `crowbar` as a stdio
-  command: `crowbar-lever mcp-bridge`. The bridge opens no network port; it
+  command: `crowbar-lever mcp-bridge`. For Antigravity the name ends in a
+  suffix for the thread. The bridge opens no network port; it
   speaks JSON-RPC 2.0 on standard input and output and forwards tool calls over
   Lever's private Unix domain socket (`<state>/tools.sock`, falling back to a
   unique unoccupied private socket in `<state>` or beside `--person-socket`
@@ -2865,8 +2910,9 @@ against the current ordinary thread and the latest folder and Model
 checks. A stale selection, ambiguous project, pending move or missing
 confirmation of access prevents the start. Codex must confirm access for
 this session in this folder. The parent’s mode must allow a read-only
-session without sandbox requests. For the other supported harnesses,
-Lever can verify this only when the parent has Full access. A refusal
+session without sandbox requests. For OpenCode and Claude Code,
+Lever can verify this only when the parent has Full access. Antigravity's
+own rules and sandbox can limit its Full access, so it does not qualify. A refusal
 explains which check failed. You can ask in the parent instead and keep
 its current access.
 
@@ -3098,7 +3144,8 @@ on the person socket.
 {"reply":"desktop-accepted","thread":"t-01a2b3c4d5e6","turn":1,"key":"sum","group":"group-c","task":"task-c","child":"t-abcdef012347"}
 ```
 
-The parent needs confirmed Full access in the same folder. A plain
+The parent needs confirmed Full access in the same folder. Antigravity's
+Full access does not qualify, so do the work in that thread. A plain
 folder works. The usual [delegation limits](#review), account, Model,
 effort and project checks apply. The child must use Codex with verified
 read-only commands, disabled helpers and only Lever’s restricted Crowbar
@@ -3703,6 +3750,7 @@ uses a saved confirmation only for the session, harness instance and
 folder that confirmed it. Choosing a mode or cancelling a failed move
 cannot transfer another session's confirmation. For a harness
 with named modes alone, only Full access passes this comparison.
+Antigravity's does not, since the CLI can still limit the session.
 An `available` entry offers only Models and efforts the adapter can check
 for a review. See the checks for
 [Codex](../docs/development/lever-codex-review-2026-12-13.md),

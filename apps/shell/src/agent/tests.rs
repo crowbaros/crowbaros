@@ -6700,6 +6700,21 @@ fn an_action_card_shows_its_fields_and_never_a_secret_one() {
         card.fields,
         vec![field("Theme", &["light"]), field("Reduced motion", &["No"])]
     );
+
+    let card = action_request(
+        "crowbar_theme_edit",
+        r##"{"id":"night","expected_revision":3,"color":{"action":"set","role":"accent","value":"#336699"}}"##,
+        |_| None,
+    )
+    .unwrap();
+    let shown: Vec<_> = card.fields.iter().flat_map(|field| &field.lines).collect();
+    assert!(shown.iter().any(|line| *line == "night"), "{shown:?}");
+    assert!(
+        shown
+            .iter()
+            .any(|line| line.contains("accent") && line.contains("#336699")),
+        "{shown:?}"
+    );
 }
 
 #[test]
@@ -7731,7 +7746,7 @@ fn a_missing_model_points_to_the_selected_harness_even_with_opencode_first() {
 }
 
 #[test]
-fn the_drawer_does_not_show_full_access_for_an_antigravity_draft() {
+fn the_drawer_offers_full_access_for_an_antigravity_draft() {
     let mut state = AgentState::new(true);
     state.set_connected_for_test(true);
     state.apply(
@@ -7748,19 +7763,17 @@ fn the_drawer_does_not_show_full_access_for_an_antigravity_draft() {
         }),
         true,
     );
-    state.pick_instance_model("work", "one");
-    assert!(state.modes().is_empty());
-    assert_eq!(state.picker_modes(), ["ask-first"]);
-    assert_eq!(state.pick_mode("full-access"), ModePick::Refused);
-    assert_eq!(state.pending_mode(), None);
-    assert_eq!(state.shown_mode().as_deref(), Some("ask-first"));
-    state.pick_instance_model("other", "two");
-    assert_eq!(state.picker_modes(), ["ask-first", "full-access"]);
-    assert_eq!(state.shown_mode().as_deref(), Some("full-access"));
+    for (instance, model) in [("work", "one"), ("other", "two"), ("work", "one")] {
+        state.pick_instance_model(instance, model);
+        assert!(state.modes().is_empty());
+        assert_eq!(state.picker_modes(), ["ask-first", "full-access"], "{instance}");
+        assert_eq!(state.shown_mode().as_deref(), Some("full-access"), "{instance}");
+    }
+    let offered = ["ask-first", "accept-edits", "auto", "plan", "full-access"];
     state.apply(
         AgentEvent::Offer(Offer {
-            instance: Some("other".into()),
-            modes: ["ask-first", "plan", "full-access"]
+            instance: Some("work".into()),
+            modes: offered
                 .into_iter()
                 .map(|id| ModeInfo {
                     id: id.into(),
@@ -7771,17 +7784,11 @@ fn the_drawer_does_not_show_full_access_for_an_antigravity_draft() {
         }),
         true,
     );
-    for model in [Some("one"), None] {
-        assert_eq!(state.picker_modes(), ["ask-first", "plan", "full-access"]);
-        assert_eq!(state.pick_mode("full-access"), ModePick::Pending);
-        state.restore_new_thread_pick(Some("work"), false, model, None, None);
-        assert!(state.modes().is_empty());
-        assert_eq!(state.picker_modes(), ["ask-first"]);
-        assert_eq!(state.pending_mode(), None);
-        assert_eq!(state.shown_mode().as_deref(), Some("ask-first"));
-        assert_eq!(state.pick_mode("full-access"), ModePick::Refused);
-        state.pick_instance_model("other", "two");
-    }
+    assert_eq!(state.picker_modes(), offered);
+    assert_eq!(state.pick_mode("plan"), ModePick::Pending);
+    assert_eq!(state.shown_mode().as_deref(), Some("plan"));
+    assert_eq!(state.pick_mode("full-access"), ModePick::Pending);
+    assert_eq!(state.shown_mode().as_deref(), Some("full-access"));
 }
 
 #[test]
