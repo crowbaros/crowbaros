@@ -161,7 +161,8 @@ fn describe_prints_the_entries_it_is_asked_for_and_refuses_what_it_does_not_know
     for (args, says) in [
         (vec!["describe", "theme", "paint"], "artwork"),
         (vec!["describe", "them"], "theme"),
-        (vec!["describe", "theme", "edit", "more"], "edit"),
+        (vec!["describe", "theme", "edit", "more"], "artwork"),
+        (vec!["theme", "paint"], "crowbar --help"),
         (vec!["describe", "theme", "--draft"], "describe [<thing> [<act>]]"),
         (vec!["describe", "--input", "{}", "theme"], "describe [<thing> [<act>]]"),
     ] {

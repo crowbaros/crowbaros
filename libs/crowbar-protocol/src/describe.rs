@@ -60,16 +60,18 @@ impl ActionDescriptor {
     }
 }
 
-/// Top-level document printed by `crowbar describe`.
+/// Top-level document printed by `crowbar describe`, of every action or of
+/// only those it was asked for by name.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CatalogDescription {
     /// The document's schema version, [`DESCRIPTION_SCHEMA_VERSION`] when
     /// this crate wrote it.
     pub schema_version: u32,
-    /// Every action the `crowbar` command offers, in display order.
+    /// The actions the document describes, in display order: every action the
+    /// `crowbar` command offers when none was named.
     pub actions: Vec<ActionDescriptor>,
-    /// The actions a thread is always refused, each by its two words. Lever
-    /// makes no tool of them.
+    /// Those of `actions` a thread is always refused, each by its two words.
+    /// Lever makes no tool of them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub person_only: Vec<String>,
 }

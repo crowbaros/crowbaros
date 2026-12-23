@@ -1678,7 +1678,7 @@ fn serve_input(
                         "capabilities": {
                             "tools": {}
                         },
-                        "instructions": format!("CrowbarOS actions for the desktop, apps, settings, software, services and threads. The crowbar describe command gives full OS action details and schemas. {VISIBLE_WORK} See the crowbaros skill's System guide."),
+                        "instructions": format!("CrowbarOS actions for the desktop, apps, settings, software, services and threads. crowbar describe <thing> <act> gives one OS action's details and schemas. {VISIBLE_WORK} See the crowbaros skill's System guide."),
                         "serverInfo": {
                             "name": MCP_SERVER_NAME,
                             "version": LEVER_VERSION

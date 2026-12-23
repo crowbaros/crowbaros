@@ -1518,8 +1518,8 @@ paths relative to the working directory. Supply one source object.
 
 Use `CC-BY-4.0` or `CC0-1.0` for work you can license. V2 bundles keep
 their own terms. Omit unused fields. Explicit nulls, mixing the three
-forms and unknown fields are errors. See `crowbar describe` for both
-schemas.
+forms and unknown fields are errors. See `crowbar describe theme export`
+for both schemas.
 
 ## Appearance files and access preferences
 
@@ -2075,8 +2075,8 @@ desktop revisions separately if the person wants to apply it.
 #### Warmer suggestions
 
 For “Give me three warmer versions of Nord and keep my font”, use
-`theme suggest` from `crowbar describe`. These two forms make the same
-request. Each invocation creates its own set.
+`theme suggest`, which `crowbar describe theme suggest` explains. These
+two forms make the same request. Each invocation creates its own set.
 
 ```sh
 crowbar theme suggest --from nord --json
