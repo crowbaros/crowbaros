@@ -197,6 +197,7 @@ fn an_opened_image_is_named(model: &str) {
     ] {
         assert_eq!(act[field], wanted, "{field}: {record}");
     }
+    crate::common::assert_pictures(&lever, thread, &[(Some("shot.png"), 64, 48)]);
 }
 
 #[test]

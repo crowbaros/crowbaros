@@ -1042,3 +1042,53 @@ fn no_test_here_runs_code_of_levers_that_waits_for_this_programs_children() {
         }
     }
 }
+
+/// A PNG of one color, and the base64 a harness would send of it.
+pub(crate) fn plain_png(width: u32, height: u32, color: [u8; 3]) -> (Vec<u8>, String) {
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbImage::from_pixel(width, height, image::Rgb(color))
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    let png = png.into_inner();
+    let encoded = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &png);
+    (png, encoded)
+}
+
+/// Waits until the drawer's socket gives a thread's first turn exactly the
+/// pictures named, by file and size, and reads the larger copy of each.
+pub(crate) fn assert_pictures(lever: &RunningLever, thread: &str, wanted: &[(Option<&str>, u32, u32)]) {
+    let wanted: Vec<_> = wanted
+        .iter()
+        .map(|(name, width, height)| (name.map(str::to_owned), u64::from(*width), u64::from(*height)))
+        .collect();
+    let mut drawer = handshake(&lever.surface);
+    let mut images = Vec::new();
+    wait_until("the pictures the Agent looked at", || {
+        let record = ask_lever(&mut drawer, json!({"op":"resume","thread":thread}));
+        images = record["turns"][0]["acts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|act| act["viewed_images"].as_array().cloned().unwrap_or_default())
+            .collect();
+        let seen: Vec<_> = images
+            .iter()
+            .map(|image| {
+                let size = |key: &str| image[key].as_u64().unwrap();
+                (image["name"].as_str().map(str::to_owned), size("width"), size("height"))
+            })
+            .collect();
+        seen == wanted
+    });
+    for image in images {
+        assert!(!image["thumbnail_base64"].as_str().unwrap().is_empty());
+        let reply = ask_lever(
+            &mut drawer,
+            json!({"op":"read-viewed-image","thread":thread,"id":image["id"]}),
+        );
+        assert_eq!(reply["reply"], "viewed-image", "{reply}");
+        assert_eq!(reply["copy"]["state"], "kept", "{reply}");
+        assert_eq!(reply["copy"]["width"], image["width"], "{reply}");
+        assert_eq!(reply["original"], json!(!image["name"].is_null()), "{reply}");
+    }
+}

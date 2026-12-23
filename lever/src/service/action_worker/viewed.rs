@@ -521,6 +521,8 @@ mod tests {
     fn levers_own_tools_are_known_by_name() {
         for title in [
             "capture_window",
+            "Run crowbar_capture_window",
+            "Run crowbar_click",
             "crowbar_capture_display",
             "mcp__crowbar__zoom",
             "read_clipboard",

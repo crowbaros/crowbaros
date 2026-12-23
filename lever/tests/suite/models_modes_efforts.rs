@@ -2993,3 +2993,31 @@ fn an_acp_picture_lever_cannot_read_leaves_the_row_and_the_turn_alone() {
     );
     assert!(!json!([events, record]).to_string().contains("UNREADABLE-PICTURE"));
 }
+
+#[test]
+fn an_acp_picture_reaches_the_drawer() {
+    let dir = TempDir::new();
+    let (png, data) = common::plain_png(320, 200, [40, 90, 160]);
+    let file = dir.0.join("shot.png");
+    std::fs::write(&file, png).unwrap();
+    let place = json!([{"path":file}]);
+    let script = write_script(
+        &dir.0,
+        &json!({"agent_info":{"name":"opencode","version":"1"},"turns":[{"steps":[
+            {"kind":"unknown","update":{"sessionUpdate":"tool_call","toolCallId":"r","name":"read","title":"read",
+                "kind":"read","status":"pending","locations":[],"rawInput":{}}},
+            {"kind":"unknown","update":{"sessionUpdate":"tool_call_update","toolCallId":"r","status":"in_progress",
+                "kind":"read","title":"read","locations":place,"rawInput":{"path":file}}},
+            {"kind":"unknown","update":{"sessionUpdate":"tool_call_update","toolCallId":"r","status":"completed",
+                "locations":place,"content":[
+                    {"type":"content","content":{"type":"text","text":"Image read successfully"}},
+                    {"type":"content","content":{"type":"image","mimeType":"image/png","data":data}}]}},
+            {"kind":"text","text":"Seen."}
+        ]}]}),
+    );
+    let lever = RunningLever::start_with_stub(&dir.0, my_uid(), &script, None, None);
+    let mut peer = handshake(&lever.person);
+    let (thread, turn) = send(&mut peer, None, "Look");
+    assert_eq!(text_of(&turn_events(&mut peer, &thread, turn)), "Seen.");
+    common::assert_pictures(&lever, &thread, &[(Some("shot.png"), 320, 200)]);
+}
