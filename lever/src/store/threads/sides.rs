@@ -59,8 +59,7 @@ impl Store {
         self.conn
             .prepare_cached(&format!(
                 "SELECT s.child,s.parent,s.instance,s.independent,s.read_only,coalesce(c.mode,'{STARTING_MODE}'),
-                        CASE WHEN c.mode=s.held THEN s.chosen END,
-                        CASE WHEN p.id IS NOT NULL THEN coalesce(p.mode,'{STARTING_MODE}') END,coalesce(p.archived,0),coalesce(p.cwd=c.cwd,0),c.archived
+                        s.chosen,CASE WHEN p.id IS NOT NULL THEN coalesce(p.mode,'{STARTING_MODE}') END,coalesce(p.archived,0),coalesce(p.cwd=c.cwd,0),c.archived
                  FROM thread_sides s JOIN threads c ON c.id=s.child LEFT JOIN threads p ON p.id=s.parent WHERE {which}"
             ))
             .and_then(|mut q| {
@@ -104,7 +103,7 @@ impl Store {
                 )
                 .and_then(|_| {
                     self.conn.execute(
-                        "UPDATE thread_sides SET chosen=nullif(?1,?2),held=?2 WHERE child=?3",
+                        "UPDATE thread_sides SET chosen=nullif(?1,?2) WHERE child=?3",
                         params![own, mode, child],
                     )
                 })
@@ -459,7 +458,7 @@ impl Store {
 
     pub(crate) fn promote_side(&self, child: &str, parent: &str, mode: &str) -> Result<bool, String> {
         self.conn.execute(
-            "UPDATE thread_sides AS s SET independent=1,(chosen,held)=(SELECT nullif(?4,mode),mode FROM threads WHERE id=s.child)
+            "UPDATE thread_sides AS s SET independent=1,chosen=(SELECT nullif(?4,mode) FROM threads WHERE id=s.child)
              WHERE child=?1 AND parent=?2 AND NOT independent
              AND EXISTS(SELECT 1 FROM threads c WHERE c.id=s.child AND c.archived=0 AND c.cwd=s.cwd AND (NOT s.read_only
                  OR s.access=?3 AND c.mode=s.access AND c.model=s.model AND c.effort=s.effort AND c.harness_instance=s.instance))",

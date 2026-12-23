@@ -59,21 +59,57 @@ impl Beside {
         let pair = &mut self.pair;
         let side = pair.caller.clone();
         drive_init_and_session(&mut pair.service, &pair.harness, &mut pair.log, &side, "aside", mode);
-        for _ in 0..50 {
-            let asked = pair.harness.calls().iter().any(|c| {
-                matches!(c, RecordedCall::SetSessionMode { thread_id, turn: Some(t), .. } if *thread_id == side && *t == turn)
-            });
-            if asked {
-                pair.selected(HarnessEvent::ModeSet {
-                    thread_id: side.clone(),
-                    turn: Some(turn),
-                });
-                break;
-            }
-            pair.service.on_wake(&mut pair.log);
-        }
-        wait_for_project_prompt(&mut pair.service, &pair.harness, &mut pair.log, &side, turn);
+        self.reach_prompt(&side, turn);
         self.act_as(&side);
+    }
+
+    fn reach_prompt(&mut self, thread: &str, turn: u64) -> Option<Value> {
+        let pair = &mut self.pair;
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let (mut answered, mut reply) = (0, None);
+        loop {
+            let calls = pair.harness.calls();
+            let sent = calls.iter().any(
+                |c| matches!(c, RecordedCall::SendPrompt { thread_id, turn: t, .. } if thread_id == thread && *t == turn),
+            );
+            for call in &calls[answered..] {
+                match call {
+                    RecordedCall::SetSessionMode {
+                        thread_id,
+                        turn: Some(t),
+                        ..
+                    } if thread_id == thread && *t == turn => pair.harness.push_event(HarnessEvent::ModeSet {
+                        thread_id: thread.to_owned(),
+                        turn: Some(turn),
+                    }),
+                    RecordedCall::SetSessionModel {
+                        thread_id,
+                        turn: Some(t),
+                        model,
+                        ..
+                    } if thread_id == thread && *t == turn => pair.harness.push_event(HarnessEvent::ModelSet {
+                        thread_id: thread.to_owned(),
+                        turn: Some(turn),
+                        model: model.clone(),
+                        catalog: None,
+                    }),
+                    _ => {}
+                }
+            }
+            answered = calls.len();
+            let read = pair.service.on_harness_readable(&mut pair.log).replies;
+            let woken = pair.service.on_wake(&mut pair.log).replies;
+            reply = reply.or(read
+                .into_iter()
+                .chain(woken)
+                .find(|r| r.peer_id == TOOL)
+                .map(|r| r.message));
+            if sent {
+                return reply;
+            }
+            assert!(Instant::now() < deadline, "missing prompt {turn} on {thread}");
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
 
     fn act_as(&mut self, thread: &str) {
@@ -114,9 +150,8 @@ impl Beside {
         let parent = self.parent.clone();
         let sent = self.person(json!({"op":"send","thread":parent,"text":"Keep writing"}));
         assert_eq!(sent["turn"], turn, "{sent}");
-        let pair = &mut self.pair;
-        wait_for_project_prompt(&mut pair.service, &pair.harness, &mut pair.log, &parent, turn);
-        pair.harness.take_calls();
+        self.reach_prompt(&parent, turn);
+        self.pair.harness.take_calls();
     }
 
     fn end(&mut self, thread: &str, turn: u64) {
@@ -346,9 +381,52 @@ impl Beside {
     }
 
     fn change_parent(&mut self, mode: &str) {
-        self.pair.harness.set_session_mode("main", mode);
+        let parent = self.parent.clone();
+        self.session_reports(&parent, "main", mode);
+    }
+
+    fn side_reports(&mut self, mode: &str) {
+        let side = self.pair.caller.clone();
+        self.session_reports(&side, "aside", mode);
+    }
+
+    fn message_from_parent(&mut self, turn: u64) -> Value {
+        let (side, parent) = (self.pair.caller.clone(), self.parent.clone());
+        self.run_parent(turn);
+        self.act_as(&parent);
+        let mut call = self.tool("send_thread", json!({"thread_id":side,"message":"Check the dates."}));
+        call["meta_session"] = json!("main");
+        let next = self.turns(&side) + 1;
+        let pair = &mut self.pair;
+        let open = pair
+            .service
+            .harness_poll_fds()
+            .iter()
+            .any(|fd| fd.key.thread_id() == Some(side.as_str()));
+        let mut reply = pair.begin(&call);
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while reply.is_none() && self.turns(&side) < next {
+            assert!(Instant::now() < deadline, "the message started no turn");
+            let replies = self.pair.service.on_wake(&mut self.pair.log).replies;
+            reply = replies.into_iter().find(|r| r.peer_id == TOOL).map(|r| r.message);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        if let Some(refused) = reply {
+            return refused;
+        }
+        if !open {
+            let mode = self.mode();
+            let pair = &mut self.pair;
+            drive_init_and_session(&mut pair.service, &pair.harness, &mut pair.log, &side, "aside", &mode);
+        }
+        self.reach_prompt(&side, next as u64)
+            .unwrap_or_else(|| project_reply(&mut self.pair.service, &mut self.pair.log, TOOL))
+    }
+
+    fn session_reports(&mut self, thread: &str, session: &str, mode: &str) {
+        self.pair.harness.set_session_mode(session, mode);
         self.pair.harness.push_event(HarnessEvent::CatalogUpdated {
-            thread_id: self.parent.clone(),
+            thread_id: thread.to_owned(),
             catalog: None,
             current_model: None,
             current_mode: Some(mode.into()),
@@ -1550,6 +1628,92 @@ fn a_side_made_independent_keeps_its_own_mode_as_far_as_its_parent_allows_then()
     }
 }
 
+#[test]
+fn a_mode_the_side_session_reports_ends_the_way_back() {
+    for independent in [false, true] {
+        for (reported, kept) in [("ask-first", "plan"), ("plan", "full-access")] {
+            let mut beside = Beside::new("full-access");
+            let side = beside.pair.caller.clone();
+            beside.end(&side, 1);
+            beside.change_parent("plan");
+            beside.run_side(2, "plan");
+            beside.change_parent("full-access");
+            if independent {
+                beside.promote();
+            }
+            beside.side_reports(reported);
+            beside.side_reports("plan");
+            beside.end(&side, 2);
+            assert_eq!(beside.mode(), kept, "{independent} {reported}");
+            beside.run_side(3, kept);
+            beside.end(&side, 3);
+            beside.wake();
+            assert_eq!(beside.mode(), kept, "{independent} {reported}");
+        }
+    }
+}
+
+#[test]
+fn a_side_made_independent_takes_messages_as_soon_as_it_has_its_own_mode_back() {
+    for working in [false, true] {
+        let mut beside = Beside::new("full-access");
+        let side = beside.pair.caller.clone();
+        beside.end(&side, 1);
+        beside.change_parent("ask-first");
+        beside.run_side(2, "ask-first");
+        beside.change_parent("full-access");
+        if working {
+            beside.promote();
+            beside.end(&side, 2);
+        } else {
+            beside.end(&side, 2);
+            beside.promote();
+        }
+        assert_eq!(beside.mode(), "full-access");
+        let reply = beside.message_from_parent(2);
+        assert_eq!(result(&reply)["delivered"], "started", "{working} {reply}");
+    }
+}
+
+#[test]
+fn a_side_gets_its_own_mode_back_once_its_subagent_has_finished() {
+    for independent in [false, true] {
+        let mut beside = Beside::new("full-access");
+        let side = beside.pair.caller.clone();
+        beside.end(&side, 1);
+        beside.change_parent("ask-first");
+        beside.run_side(2, "ask-first");
+        beside.pair.harness.register_subagent("helper", Some("aside"));
+        beside.pair.harness.push_event(task_helper(&side, "working"));
+        beside.pair.service.on_harness_readable(&mut beside.pair.log);
+        beside.change_parent("full-access");
+        beside.pair.harness.take_calls();
+        beside.end(&side, 2);
+        if independent {
+            beside.promote();
+        }
+        beside.wake();
+        assert_eq!(beside.mode(), "ask-first");
+        let calls = beside.pair.harness.take_calls();
+        assert!(
+            !calls.iter().any(|c| matches!(
+                c,
+                RecordedCall::Stopped | RecordedCall::KilledTree | RecordedCall::CancelSession { .. }
+            )),
+            "{calls:?}"
+        );
+        beside.pair.harness.push_event(task_helper(&side, "done"));
+        beside.pair.service.on_harness_readable(&mut beside.pair.log);
+        beside.wake();
+        assert_eq!(beside.mode(), "full-access");
+        if !independent {
+            beside.promote();
+        }
+        let reply = beside.message_from_parent(2);
+        assert_eq!(result(&reply)["delivered"], "started", "{independent} {reply}");
+    }
+}
+
 const MODES: [&str; 5] = ["plan", "ask-first", "accept-edits", "auto", "full-access"];
 
 #[derive(Clone, Debug)]
@@ -1559,6 +1723,7 @@ enum Change {
     ParentMoves(bool),
     SideMode(&'static str),
     SideTurn(bool),
+    SideReports(&'static str),
 }
 
 fn change() -> impl Strategy<Value = Change> {
@@ -1569,6 +1734,7 @@ fn change() -> impl Strategy<Value = Change> {
         2 => any::<bool>().prop_map(Change::ParentMoves),
         1 => mode().prop_map(Change::SideMode),
         3 => any::<bool>().prop_map(Change::SideTurn),
+        2 => mode().prop_map(Change::SideReports),
     ]
 }
 
@@ -1589,6 +1755,7 @@ fn limited<'a>(own: &'a str, ceiling: &'a str) -> &'a str {
 struct Watched {
     beside: Beside,
     own: &'static str,
+    working: String,
     plans: bool,
     turn: u64,
 }
@@ -1601,6 +1768,7 @@ impl Watched {
         let mut watched = Self {
             beside,
             own: "full-access",
+            working: String::new(),
             plans: false,
             turn: 1,
         };
@@ -1688,8 +1856,15 @@ impl Watched {
             }
             Change::SideTurn(true) if !self.works() => {
                 self.turn += 1;
-                let mode = self.beside.mode();
-                self.beside.run_side(self.turn, &mode);
+                self.working = self.beside.mode();
+                self.beside.run_side(self.turn, &self.working);
+            }
+            Change::SideReports(mode) if self.works() => {
+                if self.beside.mode() != *mode {
+                    self.own = mode;
+                }
+                (*mode).clone_into(&mut self.working);
+                self.beside.side_reports(mode);
             }
             Change::SideTurn(false) if self.works() => self.beside.end(&side, self.turn),
             _ => {}
@@ -1708,7 +1883,6 @@ impl Watched {
 
     fn check(&self) {
         let allowed = self.allowed();
-        let side = &self.beside.pair.caller;
         if !self.works() {
             assert_eq!(
                 self.beside.mode(),
@@ -1718,19 +1892,10 @@ impl Watched {
             );
             return;
         }
-        let working: String = self
-            .beside
-            .pair
-            .db
-            .query_row(
-                "SELECT mode FROM turns WHERE thread_id=?1 AND turn_number=?2",
-                rusqlite::params![side, self.turn as i64],
-                |r| r.get(0),
-            )
-            .unwrap();
         assert!(
-            covers(&allowed, &working) && covers(&allowed, &self.beside.mode()),
-            "{working} {allowed}"
+            covers(&allowed, &self.working) && covers(&allowed, &self.beside.mode()),
+            "{} {allowed}",
+            self.working
         );
     }
 }
@@ -1750,7 +1915,13 @@ proptest! {
         watched.beside.promote();
         watched.change(&Change::SideTurn(false));
         watched.change(&Change::ParentPlans(false));
+        watched.change(&Change::ParentMoves(false));
         watched.change(&Change::ParentMode("full-access"));
         prop_assert_eq!(watched.beside.mode(), kept);
+        if watched.beside.state(&watched.beside.pair.caller) == "done" {
+            let reply = watched.beside.message_from_parent(2);
+            prop_assert_eq!(&reply["ok"], true, "{}", reply);
+            prop_assert_eq!(&result(&reply)["delivered"], "started");
+        }
     }
 }

@@ -275,17 +275,16 @@ fn a_side_saved_before_side_could_work_stays_read_only_until_the_person_changes_
     store
         .conn
         .execute_batch(
-            "ALTER TABLE thread_sides DROP COLUMN read_only;
+            "UPDATE threads SET mode='read-only+never',harness_session_id='restricted',needs_handoff=0,handoff_kind=NULL
+                 WHERE id='aside';
+             ALTER TABLE thread_sides DROP COLUMN read_only;
              ALTER TABLE thread_sides DROP COLUMN chosen;
-             ALTER TABLE thread_sides DROP COLUMN held;
              ALTER TABLE threads DROP COLUMN planning_session;
              ALTER TABLE turns DROP COLUMN sent_by;
              ALTER TABLE turns DROP COLUMN prompted;
              ALTER TABLE steers DROP COLUMN sent_by;
              ALTER TABLE queued DROP COLUMN sent_by;
              UPDATE thread_sides SET access='read-only+never';
-             UPDATE threads SET mode='read-only+never',harness_session_id='restricted',needs_handoff=0,handoff_kind=NULL
-                 WHERE id='aside';
              UPDATE meta SET value='56' WHERE key='schema_version';",
         )
         .unwrap();

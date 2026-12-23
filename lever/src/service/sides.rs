@@ -1,5 +1,5 @@
 use super::thread_access::within;
-use super::wire::{RequestOutcome, ThreadChange, error_outcome, mode_set, thread_updated};
+use super::wire::{Broadcast, RequestOutcome, ThreadChange, error_outcome, mode_set, thread_updated};
 use super::{HarnessKey, Service};
 use crate::factory;
 use crate::handoff::{self, HandoffReason};
@@ -151,6 +151,26 @@ impl Service {
             },
         ));
         Ok(Some(mode))
+    }
+
+    pub(super) fn keep_idle_side(&mut self, link: &SideLink, log: &mut Log) -> Vec<Broadcast> {
+        let Ok(mode) = self.side_mode(link) else {
+            return Vec::new();
+        };
+        let key = HarnessKey::Thread(link.side.clone());
+        let open = self
+            .thread_harness(&link.side)
+            .and_then(|harness| harness.session_current_mode(harness.session_for_thread(&link.side)?));
+        let differs = open.is_some_and(|open| open != mode);
+        let works = self.thread_busy(&link.side) || self.slot_has_active_work(&key);
+        if differs && works && !self.over_parent(link, std::slice::from_ref(&link.mode)) {
+            return Vec::new();
+        }
+        if self.keep_side_mode(link).is_err() || !differs || works {
+            return Vec::new();
+        }
+        self.stop_harness_slot(&key, "to give Side its own access again", log);
+        self.recover_recorded_thread(&link.side, log)
     }
 
     pub(super) fn over_parent(&self, link: &SideLink, modes: &[String]) -> bool {

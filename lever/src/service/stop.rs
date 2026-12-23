@@ -247,7 +247,7 @@ impl Service {
                 broadcasts.extend(self.stop_side_over_parent(&link.side, log));
             }
             if !link.archived {
-                let _ = self.keep_side_mode(&link);
+                broadcasts.extend(self.keep_idle_side(&link, log));
             }
         }
         broadcasts.extend(self.take_deferred_broadcasts());

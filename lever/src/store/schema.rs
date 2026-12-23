@@ -787,7 +787,6 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
         .map_err(|e| format!("could not prepare Side threads: {e}"))?;
     ensure_column(&migration, "thread_sides", "read_only", "INTEGER NOT NULL DEFAULT 1")?;
     ensure_column(&migration, "thread_sides", "chosen", "TEXT")?;
-    ensure_column(&migration, "thread_sides", "held", "TEXT")?;
     ensure_column(&migration, "threads", "planning_session", "TEXT")?;
     for table in ["turns", "steers", "queued"] {
         ensure_column(&migration, table, "sent_by", "INTEGER")?;
@@ -1026,6 +1025,11 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
          BEGIN
              UPDATE task_groups SET recovery_version=recovery_version+1
              WHERE delivery='held' AND parent_thread=NEW.id;
+         END;
+         CREATE TEMP TRIGGER side_choice AFTER UPDATE OF mode ON main.threads
+         WHEN NEW.mode IS NOT OLD.mode
+         BEGIN
+             UPDATE thread_sides SET chosen=NULL WHERE child=NEW.id;
          END;
          CREATE TEMP TRIGGER recovery_child_waits AFTER UPDATE OF waits_stopped ON main.threads
          WHEN NEW.waits_stopped IS NOT OLD.waits_stopped

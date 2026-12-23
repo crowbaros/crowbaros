@@ -2984,12 +2984,14 @@ and what it can’t do. Lever enforces those limits.
   tightens, switches to Plan or its session reports less access, a Side
   turn or subagent that exceeds it stops with a note. Lever also ends an
   idle Side session that is still open with more access. Side goes back to
-  its own mode as far as the parent allows, at once or when its turn ends,
-  unless the person picks a mode in Side. Lever saves which Codex session
-  reported planning. After a restart the limit holds until that session
-  says otherwise or a new one takes its place. Side stays in the parent’s
-  folder and harness. If the parent is archived or gone, make Side
-  independent to continue.
+  its own mode as far as the parent allows, at once or when its turn and
+  subagents are done. Lever then closes a session still open in the earlier
+  mode, and the next message resumes it. A mode the person picks in Side or
+  one its session reports becomes its own mode and ends the way back. Lever
+  saves which Codex session reported planning. After a restart the limit
+  holds until that session says otherwise or a new one takes its place. Side
+  stays in the parent’s folder and harness. If the parent is archived or
+  gone, make Side independent to continue.
 - **Other threads.** Side can [read](#who-can-read-a-thread) and
   [message](#sending-and-stopping-another-thread) its parent. In a project
   it can list, read and message the other threads as an ordinary thread
