@@ -30,7 +30,7 @@ A call to an MCP tool arrives as `call_mcp_tool`, of kind `execute`, titled
 | The same tool on another server | The same title, with that server in `ServerName` |
 | A shell command that prints `MCP Tool list_waits` | `run_command`, titled with the command |
 | Another server's own tool named `call_mcp_tool`, loaded up front | `mcp_pics_call_mcp_tool`, of kind `other`, with the arguments the Model chose, including `ServerName` |
-| A server named `crowbar` in `mcp_config.json` beside Lever's `crowbar` | The configured server kept `crowbar`. The CLI renamed Lever's to `crowbar_b2855a89` and reported that to nobody |
+| A server named `crowbar` in `mcp_config.json` beside Lever's `crowbar` | The configured server kept `crowbar`. The CLI renamed Lever's to `crowbar_b2855a89` and did not report it |
 
 The last row means `crowbar` alone does not identify Lever. Lever now gives
 its server a name of the thread's own, `crowbar_` and part of a digest of the

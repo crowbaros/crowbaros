@@ -67,7 +67,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::Duration;
-use steps::{McpCallSpec, ask, emit_step, run_agy_call, run_mcp_call};
+use steps::{AgyCallSpec, McpCallSpec, ask, emit_step, run_agy_call, run_mcp_call};
 use subagent::run_subagent_step;
 
 struct Options {
@@ -1272,8 +1272,7 @@ fn run(options: Options) -> Result<(), String> {
                                 &asking,
                                 heard,
                                 &servers,
-                                step,
-                                mode_after,
+                                AgyCallSpec { step, mode_after },
                             );
                             if asked == Asked::Ended {
                                 was_cancelled = true;

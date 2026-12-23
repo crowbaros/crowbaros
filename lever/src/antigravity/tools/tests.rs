@@ -118,7 +118,7 @@ fn a_mode_on_its_way_to_the_session_already_decides_a_waiting_request() {
         AcpHarness::spawn_with_dialect(&config, HarnessLaunchOptions::default(), Box::new(dialect(Some("t-1"))))
             .unwrap();
     assert!(harness.bind_session("t-1", "s-1"));
-    let mut tell = |harness: &mut AcpHarness, message: Value| {
+    let tell = |harness: &mut AcpHarness, message: Value| {
         let mut events = Vec::new();
         testing::handle_message(harness, message, &mut events);
         events
@@ -127,7 +127,7 @@ fn a_mode_on_its_way_to_the_session_already_decides_a_waiting_request() {
         json!({"configOptions":[{"id":"mode","category":"mode","name":"Mode","type":"select","currentValue":value,
             "options":[{"value":"default","name":"Default"},{"value":"accept-edits","name":"Accept edits"}]}]})
     };
-    let mut confirm = |harness: &mut AcpHarness, value: &str| {
+    let confirm = |harness: &mut AcpHarness, value: &str| {
         let said = (0..20)
             .flat_map(|id| tell(harness, json!({"jsonrpc":"2.0","id":id,"result":mode(value)})))
             .filter(|event| matches!(event, HarnessEvent::ModeSet { .. }))

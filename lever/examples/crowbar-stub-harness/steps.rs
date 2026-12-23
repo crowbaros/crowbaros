@@ -543,6 +543,11 @@ fn wait_for_answer(
     }
 }
 
+pub(super) struct AgyCallSpec<'a> {
+    pub(super) step: &'a AgyCallStep,
+    pub(super) mode_after: Option<Value>,
+}
+
 pub(super) fn run_agy_call(
     writer: &Writer,
     session_id: &SessionId,
@@ -550,9 +555,9 @@ pub(super) fn run_agy_call(
     asking: &Asking<'_>,
     cancel: &CancelFlag,
     mcp_servers: &[McpServer],
-    step: &AgyCallStep,
-    mode_after: Option<Value>,
+    spec: AgyCallSpec<'_>,
 ) -> Asked {
+    let AgyCallSpec { step, mode_after } = spec;
     let server = |name: &str| {
         mcp_servers.iter().find_map(|server| match server {
             McpServer::Stdio(stdio) if name == "{crowbar}" || stdio.name == name => Some(stdio),
