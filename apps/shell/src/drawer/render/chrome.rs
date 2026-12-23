@@ -2632,7 +2632,9 @@ impl AgentSurface {
         let short = available < p.grow(560.);
         let tight = ask.is_some_and(|ask| !ask.collapsed && asks::is_tight(ask, available, p));
         let compact = tight || short_display(window, p);
+        let lists_threads = ask.is_some_and(|ask| ask.thread_request().is_some());
         let limit_input = (short && ask.is_some_and(|a| !a.collapsed))
+            || (lists_threads && available < p.grow(860.))
             || (controller.share_menu.is_some() && !self.picker_open && available < p.grow(640.))
             || (compact && !state.turns().is_empty() && attachments::has_material(controller));
         let stacked = check_folder || column < 580. + stop_room + quote_room || controller.pending_question.is_some();
@@ -2761,7 +2763,7 @@ impl AgentSurface {
         let list_open = self.picker_open || controller.share_menu.is_some() || menu.is_some();
         let area = div()
             .when_else(
-                list_open || tight,
+                list_open || tight || lists_threads,
                 |d| d.flex().flex_col().min_h_0(),
                 gpui::Styled::flex_none,
             )

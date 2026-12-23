@@ -19,23 +19,32 @@ pub(super) fn has_material(controller: &AgentRenderSnapshot) -> bool {
         || controller.draft_save_failed
 }
 
-fn compact_limit(height: f32, p: Palette) -> f32 {
+fn lists_threads(controller: &AgentRenderSnapshot) -> bool {
+    let ask = controller.pending_ask.as_ref();
+    ask.is_some_and(|ask| ask.thread_request().is_some())
+}
+
+fn compact_limit(controller: &AgentRenderSnapshot, height: f32, p: Palette) -> f32 {
     let grown = |designed: f32| f32::from(p.grow(designed));
-    (height - grown(320.)).clamp(grown(TRAY_LEAST), grown(100.))
+    let kept = grown(if lists_threads(controller) { 480. } else { 320. });
+    (height - kept).clamp(grown(TRAY_LEAST), grown(100.))
 }
 
 pub(super) fn decision_height(controller: &AgentRenderSnapshot, window: &Window, p: Palette) -> Pixels {
     let height = window.viewport_size().height;
-    if has_material(controller)
-        && controller
-            .pending_ask
-            .as_ref()
-            .is_some_and(|a| !matches!(a.kind, agent::PendingAskKind::Question(_)))
-    {
-        height - px(compact_limit(height.into(), p) + 6.)
+    let asking = controller.pending_ask.as_ref();
+    let tray =
+        if has_material(controller) && asking.is_some_and(|a| !matches!(a.kind, agent::PendingAskKind::Question(_))) {
+            px(compact_limit(controller, height.into(), p) + 6.)
+        } else {
+            px(0.)
+        };
+    let notice = if lists_threads(controller) && thread_notice(controller).is_some() {
+        p.grow(48.)
     } else {
-        height
-    }
+        px(0.)
+    };
+    height - tray - notice
 }
 
 impl Tray<'_, '_> {
@@ -385,7 +394,7 @@ impl AgentSurface {
             tray_height(height, self.quote_editing_id().is_some(), p)
         };
         let tallest = if constrained {
-            compact_limit(height, p)
+            compact_limit(controller, height, p)
         } else {
             (height - grown(232.)).clamp(grown(TRAY_LEAST), limit)
         };

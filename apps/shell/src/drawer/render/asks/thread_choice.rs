@@ -7,7 +7,9 @@ use crate::drawer::thread_choice::{ShownThreads, ThreadForm};
 use crowbar_protocol::lever::{ThreadOffer, thread_receipt};
 
 const AROUND_CARD: f32 = 330.;
+const REASON_LINES: f32 = 5.;
 const SCOPE: &str = "Readable until this turn ends or you take it back.";
+const SHORT_SCOPE: &str = "Readable until this turn ends.";
 
 fn note(text: impl Into<SharedString>, ink: u32, p: Palette) -> Div {
     div()
@@ -184,29 +186,27 @@ impl AgentSurface {
                 .role(Role::Status)
                 .aria_label(text)
         });
-        let scope = note(SCOPE, p.muted, p).id("thread-scope");
+        let scope = note(if tight { SHORT_SCOPE } else { SCOPE }, p.muted, p).id("thread-scope");
         let (above, below) = if tight {
             (sent_to.unwrap_or(scope), None)
         } else {
             (scope, sent_to)
         };
         let line = p.interface.line(20.);
-        let row = p.interface.line(18.) * 2. + px(12.);
-        let lines = ((available - p.grow(if tight { 440. } else { 540. })) / line)
-            .floor()
-            .clamp(1., 5.);
         let reason = note(request.title.clone(), p.text, p)
             .text_size(p.interface.px(style::BODY))
             .line_height(line)
+            .flex_shrink(1.)
             .id("thread-reason")
             .role(Role::Group)
             .aria_label("Why the Agent asks")
             .aria_description(request.title.clone())
-            .max_h(line * lines)
+            .max_h(line * REASON_LINES)
             .overflow_y_scroll()
             .px(pad);
-        let reason =
-            controls::scroll_panel(reason, form.reason_scroll.clone(), line, p, Some(&form.reason)).flex_none();
+        let reason = controls::scroll_panel(reason, form.reason_scroll.clone(), line, p, Some(&form.reason))
+            .min_h(line)
+            .flex_shrink(if shown.rows.len() > 1 { 2. } else { 1000. });
         let list = div()
             .id("thread-choice-scroll")
             .aria_description(format!("{} {SCOPE}", request.title))
@@ -223,14 +223,17 @@ impl AgentSurface {
             .flex_col()
             .gap(gap)
             .min_h_0()
+            .overflow_hidden()
+            .when(needs_room(ask, available, p), |content| content.flex_grow(1.))
             .when(!tight, |content| content.max_h(available - p.grow(AROUND_CARD)))
             .child(reason)
             .child(above.px(pad))
             .child(div().flex_none().w_full().px(pad).child(field))
-            .child(request_details(list, scroll, false, p, Some(focus)).min_h(row))
+            .child(request_details(list, scroll, false, p, Some(focus)))
             .children(below.map(|line| line.px(pad)));
         let panel = panel.min_h_0().child(content);
         let mut actions = div()
+            .occlude()
             .w_full()
             .flex_none()
             .flex()

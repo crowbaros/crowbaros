@@ -552,3 +552,113 @@ fn every_control_fits_a_narrow_or_short_drawer_with_larger_text_and_a_long_reaso
         }
     }
 }
+
+#[test]
+fn a_whole_row_stays_in_view_and_nothing_behind_allow_can_be_chosen_beside_files_a_long_draft_or_an_error() {
+    let reason = "Compare it with a draft. ".repeat(41);
+    let mut list = rows();
+    let threads = list["threads"].as_array_mut().unwrap();
+    threads.extend((0..8).map(|n| {
+        json!({"thread":format!("t-{n}"),"title":format!("Chapter {n}"),"instance":"claude",
+            "harness_name":"Claude Code","model":"large","updated":n + 1})
+    }));
+    let failed = "Lever couldn’t save the answer. Try again.";
+    for (text, attached, draft, error) in [
+        (14, 1, false, false),
+        (14, 0, true, false),
+        (14, 8, true, true),
+        (20, 0, false, true),
+        (20, 8, true, false),
+        (20, 8, true, true),
+    ] {
+        let (mut cx, model) = super::large_text_drawer(review_drawer);
+        cx.update(crowbar_ui::bind_text_input_keys);
+        cx.update(crate::ui::bind_keys);
+        model.update(&mut cx, |m, _| {
+            m.themes.as_mut().unwrap().active.text_size = super::text_size(text);
+        });
+        let (view, win) =
+            cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 420., false, cx));
+        show(&view, win, &request(None), "working");
+        if attached > 0 {
+            model.update(win, |m, _| {
+                let (target, _) = m.agent.attachment_intake_context();
+                m.agent.handle_intent(super::attachments::files(target, attached));
+            });
+        }
+        if draft {
+            win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+            win.simulate_input(&"Thoughts on the plan.\n".repeat(12));
+        }
+        let sizes = (4..=24u8).flat_map(|step| [320., 427.].map(|width| (width, f32::from(step) * 40.)));
+        for (width, height) in sizes {
+            let at = format!("{width}x{height}, text {text}, {attached} files, draft {draft}, error {error}");
+            let ask = format!("ask-{width}-{height}");
+            win.simulate_resize(size(px(width), px(height)));
+            deliver(&view, win, list.clone());
+            let mut waiting = request(None);
+            waiting["request"] = json!(ask);
+            waiting["title"] = json!(reason.trim());
+            show(&view, win, &waiting, "working");
+            if error {
+                deliver(
+                    &view,
+                    win,
+                    json!({"reply":"error","code":"storage-error","message":failed,"request":ask}),
+                );
+            }
+            frame(win);
+            frame(win);
+            let bounds = |win: &mut VisualTestContext, name: &str| {
+                control_bounds(&view, win, name).unwrap_or_else(|| panic!("{name} at {at}"))
+            };
+            let allow_id = format!("thread-allow:{ask}");
+            let allow = bounds(win, &allow_id);
+            for _ in 0..2 {
+                win.simulate_click(allow.center(), gpui::Modifiers::default());
+                frame(win);
+                assert_eq!(picked(&view, win), None, "{at}");
+                assert_eq!(sending(&view, win), None, "{at}");
+            }
+            if height < 320. {
+                continue;
+            }
+            assert_eq!(
+                has(win, Role::Alert, failed),
+                error && (attached == 0 || height >= 360.),
+                "{at}"
+            );
+            let tree = crowbar_ui::capture_window_tree(win).unwrap();
+            let why = tree.nodes.iter().find(|(_, n)| n.label() == Some("Why the Agent asks"));
+            let why = why.unwrap().1.bounds().unwrap();
+            let search = bounds(win, &format!("thread-search:{ask}"));
+            let top = win.update(|w, _| search.scale(w.scale_factor())).top();
+            assert!(why.y1 <= f64::from(top.0), "{why:?} {search:?} at {at}");
+            inside(&view, win, &format!("thread-search:{ask}"), &at);
+            inside(&view, win, "choose-thread:trip", &at);
+            in_view(&view, win, "choose-thread:trip", &at);
+            click_drawer_control(&view, win, "choose-thread:trip");
+            assert_eq!(picked(&view, win).as_deref(), Some("trip"), "{at}");
+            for thread in ["trip", "t-0"] {
+                view.update(win, |v, cx| v.choose_thread(thread.into(), cx));
+                frame(win);
+                frame(win);
+                assert_eq!(picked(&view, win).as_deref(), Some(thread), "{at}");
+                assert!(has(win, Role::Status, RECIPIENT), "{at}");
+                inside(&view, win, &format!("choose-thread:{thread}"), &at);
+                in_view(&view, win, &format!("choose-thread:{thread}"), &at);
+            }
+            let composer = win.debug_bounds("composer-surround").unwrap();
+            let allow = bounds(win, &allow_id);
+            assert!(allow.bottom() <= composer.top(), "{allow:?} {composer:?} at {at}");
+            let (stop, send) = (bounds(win, "stop"), bounds(win, "send"));
+            assert!(!stop.intersects(&send), "{stop:?} {send:?} at {at}");
+            for control in [stop, send] {
+                assert!(
+                    control.top() >= composer.top() && control.bottom() <= px(height) && control.right() <= px(width),
+                    "{control:?} {composer:?} at {at}"
+                );
+            }
+        }
+    }
+}

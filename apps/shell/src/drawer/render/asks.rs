@@ -43,7 +43,7 @@ pub(super) fn needs_room(ask: &agent::PendingAskSnapshot, available: Pixels, p: 
             ask.kind,
             agent::PendingAskKind::Request { .. } | agent::PendingAskKind::Share { .. }
         )
-        && available < p.grow(300.)
+        && available < p.grow(if ask.thread_request().is_some() { 408. } else { 300. })
 }
 
 pub(super) fn is_tight(ask: &agent::PendingAskSnapshot, available: Pixels, p: Palette) -> bool {
