@@ -1894,6 +1894,7 @@ impl AgentState {
 
     pub(crate) fn begin_loading(&mut self) {
         self.loading = true;
+        self.sending.answered = None;
         self.error = None;
     }
 

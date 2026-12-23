@@ -149,13 +149,25 @@ fn every_reply_to_an_answer_lets_the_thread_be_used_again() {
 
 #[test]
 fn a_request_that_only_begins_to_wait_holds_the_thread_until_the_list_says_so() {
-    let mut ctrl = controller_with_two_threads();
-    act(&mut ctrl, ThreadAction::Archive);
-    let waits = json!({"reply":"closing","thread":"t-1","revision":"r1","end":"archive","count":1,"asked":true});
-    ctrl.handle_event(crate::agent::wire::agent_event_of_reply(serde_json::from_value(waits).unwrap()).unwrap());
-    assert!(ctrl.state().is_busy());
-    ctrl.handle_event(changes(closing(None)));
-    assert!(!ctrl.state().is_busy());
+    for refused_before in [false, true] {
+        let mut ctrl = controller_with_two_threads();
+        if refused_before {
+            ctrl.handle_event(changes(closing(None)));
+            act(&mut ctrl, answer("r1", true));
+            ctrl.handle_event(AgentEvent::EndRefused {
+                thread: "t-1".into(),
+                code: crowbar_protocol::lever::ErrorCode::Refused,
+                message: "The desktop is not answering.".into(),
+            });
+        }
+        act(&mut ctrl, ThreadAction::Archive);
+        let waits = json!({"reply":"closing","thread":"t-1","revision":"r1","end":"archive","count":1,"asked":true});
+        let event = crate::agent::wire::agent_event_of_reply(serde_json::from_value(waits).unwrap());
+        ctrl.handle_event(event.unwrap());
+        assert!(ctrl.state().is_busy(), "{refused_before}");
+        ctrl.handle_event(changes(closing(None)));
+        assert!(!ctrl.state().is_busy());
+    }
 }
 
 #[test]
