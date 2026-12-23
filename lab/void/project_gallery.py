@@ -274,6 +274,24 @@ def quoted_images(*args):
         capture(7, 'pane-staged')
 
 
+def videos(*args):
+    def back(run, times):
+        run('wtype', '-M', 'shift', *(['-s', '80', '-k', 'Tab'] * times), '-m', 'shift')
+
+    with gallery_scene('video', *args) as (run, capture, _, _):
+        capture(0, 'still')
+        back(run, 3)
+        capture(1, 'still-focus', channels=300)
+    with gallery_scene('video-no-still', *args) as (run, capture, _, _):
+        capture(2, 'no-still')
+        back(run, 4)
+        capture(3, 'no-still-focus', channels=300)
+    with gallery_scene('video-long-name', *args) as (_, capture, _, _):
+        capture(4, 'long-name')
+    with gallery_scene('video-failed', *args) as (_, capture, _, _):
+        capture(5, 'failed')
+
+
 def reviews(*args):
     with gallery_scene('reviews-failed', *args) as (run, capture, _, _):
         capture(0, 'failed')
@@ -312,6 +330,8 @@ def main():
                        help='Check the pictures the Agent looked at, their full-size view and keyboard focus')
     group.add_argument('--quoted-images', action='store_true',
                        help='Check Quote in the full-size view, its limit and the reasons it is off')
+    group.add_argument('--videos', action='store_true',
+                       help='Check the videos a reply embeds, with and without a still, and keyboard focus')
     options = parser.parse_args()
     layouts = LAYOUTS
     if options.reviews:
@@ -323,6 +343,8 @@ def main():
         prefix, check, steps = 'viewed-images', viewed_images, 14
     elif options.quoted_images:
         prefix, check, steps = 'quoted-images', quoted_images, 8
+    elif options.videos:
+        prefix, check, steps = 'videos', videos, 6
     else:
         prefix, check, steps = 'project', exercise, 10
 

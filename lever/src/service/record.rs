@@ -8,9 +8,9 @@ use super::own_act::{ImageRecord, OwnAct};
 use super::turns::{TurnDispatch, TurnTracker, Waiting, WorkingSubagent};
 use super::wire::{
     Broadcast, PeerReply, act_event, act_output_event, compaction_event, queued_event, request_event, store_failed,
-    subagent_act_event, subagent_text_event, text_event, thought_event, thread_moved, unix_now,
+    subagent_act_event, subagent_text_event, text_event, thought_event, thread_moved, unix_now, video_event,
 };
-use crate::attachments::ViewedPicture;
+use crate::attachments::{StillPicture, VideoFile, ViewedPicture};
 use crate::harness::{ReviewSession, SessionHistory};
 use crate::log::{Event, Log};
 use crate::project::actions::{ActionProject, CopySetup};
@@ -18,10 +18,11 @@ use crate::project::copies::{CopyPage, CopyPlan};
 use crate::project::{Folder, ForkChoice, PreparedProject, ProjectError, ProjectPaths};
 use crate::store::{
     ActPatch, ActPlace, ActRecord, ArchiveScope, CommitThreadMove, CopyLaunch, DiscussionPage, DiscussionScope,
-    GroupStop, LeftAct, NewQueuedTurn, NewRequest, NewTaskMessage, NewThread, NewThreadMove, PendingMoveUpdate,
-    PostResult, ProjectStop, QueuedRecord, ReviewFolder, ReviewGroup, ReviewPlan, ReviewResult, ReviewReturn,
-    SameSessionTarget, Store, SubagentActPatch, SubagentPatch, SubagentRecord, TaskEvidence, TaskResultPage,
-    ThreadMeta, ThreadMoveRecord, ThreadRecord, ThreadSummary, TitleBy, TurnRecord, ViewedFiles, WaitRecord,
+    GroupStop, LeftAct, NewQueuedTurn, NewRequest, NewTaskMessage, NewThread, NewThreadMove, NewVideo,
+    PendingMoveUpdate, PostResult, ProjectStop, QueuedRecord, ReviewFolder, ReviewGroup, ReviewPlan, ReviewResult,
+    ReviewReturn, Said, SameSessionTarget, Speaker, Store, SubagentActPatch, SubagentPatch, SubagentRecord,
+    TaskEvidence, TaskResultPage, ThreadMeta, ThreadMoveRecord, ThreadRecord, ThreadSummary, TitleBy, TurnRecord,
+    VideoSource, ViewedFiles, WaitRecord,
 };
 use crowbar_protocol::lever::{ActState, ErrorCode, RECORDING_ACT, TOOL_GENERATE_IMAGE};
 use crowbar_protocol::lever::{
@@ -134,8 +135,59 @@ impl<'a> Recorded<'a> {
         self.store.viewed_files(thread, id)
     }
 
-    pub(super) fn fill_viewed_thumbnails(&self, thread: &str, turn: &mut TurnRecord) {
+    /// Reads the thumbnails and stills of a turn, which a thread's record is
+    /// read without.
+    pub(super) fn fill_pictures(&self, thread: &str, turn: &mut TurnRecord) {
         self.store.fill_viewed_thumbnails(thread, turn);
+        self.store.fill_video_stills(thread, turn);
+    }
+
+    /// Who said something, in a thread or in any, that has yet to be read for
+    /// videos, each with how much of it was.
+    pub(super) fn speakers_to_read(&self, thread: Option<&str>) -> Vec<(Speaker, u64)> {
+        self.turns.speakers_to_read(thread)
+    }
+
+    /// Whether a turn or a subagent still works.
+    pub(super) fn speaks(&self, speaker: &Speaker) -> bool {
+        match &speaker.subagent {
+            Some(subagent) => self.turns.is_working_subagent(subagent),
+            None => self.turns.working_turn_number(&speaker.thread) == Some(speaker.turn),
+        }
+    }
+
+    pub(super) fn asked_to_stop(&self, speaker: &Speaker) -> bool {
+        self.stop_caught(&speaker.thread, speaker.turn)
+            || speaker
+                .subagent
+                .as_deref()
+                .is_some_and(|subagent| self.subagent_stop_asked(subagent))
+    }
+
+    pub(super) fn said(&self, speaker: &Speaker, already: u64) -> Result<Option<Said>, String> {
+        if self.being_deleted(&speaker.thread) {
+            return Ok(None);
+        }
+        self.store.said(speaker, already)
+    }
+
+    /// The folder a relative path in what a speaker said begins at.
+    pub(super) fn folder(&self, speaker: &Speaker) -> Option<String> {
+        let working = self
+            .turns
+            .working_turn(&speaker.thread)
+            .filter(|active| active.turn == speaker.turn);
+        match working {
+            Some(active) => Some(active.cwd.clone()),
+            None => self.meta(&speaker.thread).ok().flatten().map(|meta| meta.cwd),
+        }
+    }
+
+    pub(super) fn video_source(&self, thread: &str, id: &str) -> Result<Option<VideoSource>, String> {
+        if self.being_deleted(thread) {
+            return Ok(None);
+        }
+        self.store.video_source(thread, id)
     }
 
     /// The folder Lever keeps its state in.
@@ -2032,6 +2084,7 @@ impl<'a> Recorder<'a> {
         self.turns.lift_held_stop(thread_id);
         self.turns.drain_done(thread_id);
         self.turns.drop_text_redactors_of(thread_id);
+        self.turns.drop_words_of(thread_id);
         self.turns.take_session_reset(thread_id);
         Ok(assignments
             .into_iter()
@@ -2050,7 +2103,10 @@ impl<'a> Recorder<'a> {
             return broadcasts;
         }
         let lead = match self.store.append_answer(thread_id, turn, &safe_text, unix_now()) {
-            Ok(lead) => lead,
+            Ok(lead) => {
+                self.turns.keep_words_to_read(thread_id, turn, None);
+                lead
+            }
             Err(err) => {
                 self.could_not_save(thread_id, &err, log);
                 ""
@@ -2360,10 +2416,13 @@ impl<'a> Recorder<'a> {
             .store
             .append_subagent_message(thread_id, subagent_id, role, &safe_text, unix_now())
         {
-            Ok(Some(lead)) => Some(Broadcast {
-                thread_id: thread_id.to_string(),
-                message: subagent_text_event(thread_id, turn, subagent_id, role, format!("{lead}{safe_text}")),
-            }),
+            Ok(Some(lead)) => {
+                self.turns.keep_words_to_read(thread_id, turn, Some(subagent_id));
+                Some(Broadcast {
+                    thread_id: thread_id.to_string(),
+                    message: subagent_text_event(thread_id, turn, subagent_id, role, format!("{lead}{safe_text}")),
+                })
+            }
             Ok(None) => None,
             Err(err) => {
                 self.could_not_save(thread_id, &err, log);
@@ -2529,10 +2588,13 @@ impl<'a> Recorder<'a> {
             if !tail.is_empty() {
                 match self.store.append_answer(thread_id, turn, &tail, unix_now()) {
                     Err(err) => store_failed(log, &err),
-                    Ok(lead) => broadcasts.push(Broadcast {
-                        thread_id: thread_id.to_string(),
-                        message: text_event(thread_id, turn, format!("{lead}{tail}")),
-                    }),
+                    Ok(lead) => {
+                        self.turns.keep_words_to_read(thread_id, turn, None);
+                        broadcasts.push(Broadcast {
+                            thread_id: thread_id.to_string(),
+                            message: text_event(thread_id, turn, format!("{lead}{tail}")),
+                        });
+                    }
                 }
             }
         }
@@ -2635,6 +2697,7 @@ impl<'a> Recorder<'a> {
                         .append_subagent_message(thread_id, subagent_id, role, &tail, unix_now())
                     {
                         Ok(Some(lead)) => {
+                            self.turns.keep_words_to_read(thread_id, turn, Some(subagent_id));
                             broadcasts.push(Broadcast {
                                 thread_id: thread_id.to_string(),
                                 message: subagent_text_event(
@@ -3063,6 +3126,63 @@ impl<'a> Recorder<'a> {
         Some(Broadcast {
             thread_id: thread.to_owned(),
             message,
+        })
+    }
+
+    /// Keeps how much of what a speaker said was read for videos, or that all
+    /// of it was.
+    pub(super) fn words_read(&mut self, speaker: &Speaker, settled: Option<u64>) {
+        self.turns.words_read(speaker, settled);
+    }
+
+    /// Keeps a row for each new video whose name and path hold no secret once
+    /// their escapes are read, and gives its ID, the file it
+    /// names and what to tell who watches the thread.
+    pub(super) fn embedded_videos(
+        &mut self,
+        speaker: &Speaker,
+        turn_id: i64,
+        mut videos: Vec<NewVideo>,
+    ) -> Result<Vec<(String, String, Broadcast)>, String> {
+        let secrets = self.turns.secrets();
+        videos.retain(|video| {
+            [&video.path, &video.name]
+                .into_iter()
+                .all(|text| secrets.redact(&speaker.thread, text) == text.as_str())
+        });
+        let added = self.store.add_videos(speaker, turn_id, videos)?;
+        Ok(added
+            .into_iter()
+            .map(|(placed, path)| {
+                let id = placed.video.id.clone();
+                let broadcast = Broadcast {
+                    thread_id: speaker.thread.clone(),
+                    message: video_event(&speaker.thread, placed),
+                };
+                (id, path, broadcast)
+            })
+            .collect())
+    }
+
+    /// Keeps the file a video was found to be, unless its real path holds a
+    /// secret.
+    pub(super) fn video_file(&mut self, thread: &str, id: &str, file: &VideoFile) {
+        if self.turns.secrets().redact(thread, &file.path) == file.path {
+            let _ = self.store.set_video_file(thread, id, file);
+        }
+    }
+
+    /// Keeps a video's still and tells who watches the thread, unless the
+    /// thread is gone or going. When the store does not take it the drawer
+    /// keeps the video's name.
+    pub(super) fn video_still(&mut self, thread: &str, id: &str, still: &StillPicture) -> Option<Broadcast> {
+        if self.turns.deleting(thread) {
+            return None;
+        }
+        let placed = self.store.record_video_still(thread, id, still).ok().flatten()?;
+        Some(Broadcast {
+            thread_id: thread.to_owned(),
+            message: video_event(thread, placed),
         })
     }
 

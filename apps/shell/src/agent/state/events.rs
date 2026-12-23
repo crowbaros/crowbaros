@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 use super::super::types::{
-    AgentEvent, DISCONNECTED, ErrorCode, GeneratedImageCard, ImageLaunch, LastPick, Mark, QueuedState, RequestState,
-    SubagentMessage, SubagentState, Thought, Turn, TurnState, calm_turn_error, unix_now,
+    Act, AgentEvent, DISCONNECTED, ErrorCode, ImageLaunch, LastPick, Mark, QueuedState, RequestState, SubagentMessage,
+    SubagentState, SubagentVideo, Thought, Turn, TurnState, VideoCard, calm_turn_error, unix_now,
 };
 use super::{AgentState, FolderChoice};
 use crowbar_protocol::lever::{CompactionState, InstanceState, ThreadSummary, TurnOrigin};
@@ -10,25 +10,35 @@ use std::sync::Arc;
 const MAX_LIVE_ACT_OUTPUT_BYTES: usize = 64 * 1024;
 
 impl AgentState {
-    fn generated_images_mut(&mut self) -> impl Iterator<Item = &mut GeneratedImageCard> {
-        self.turns
-            .iter_mut()
-            .flat_map(|turn| {
-                turn.acts
-                    .iter_mut()
-                    .chain(turn.subagents.iter_mut().flat_map(|sub| &mut sub.acts))
-            })
-            .filter_map(|act| act.generated_image.as_mut())
+    /// The generated images and embedded videos of every reply, by ID, with
+    /// how the last opening of each went.
+    fn launches_mut(&mut self) -> impl Iterator<Item = (&str, &mut ImageLaunch)> {
+        self.turns.iter_mut().flat_map(|turn| {
+            let mut acts: Vec<&mut Act> = turn.acts.iter_mut().collect();
+            let mut videos: Vec<&mut VideoCard> = turn.videos.iter_mut().collect();
+            for sub in &mut turn.subagents {
+                acts.extend(&mut sub.acts);
+                videos.extend(sub.videos.iter_mut().map(|video| &mut video.card));
+            }
+            let images = acts
+                .into_iter()
+                .filter_map(|act| act.generated_image.as_mut())
+                .map(|card| (card.image.id.as_str(), &mut card.launch));
+            let videos = videos
+                .into_iter()
+                .map(|card| (card.video.id.as_str(), &mut card.launch));
+            images.chain(videos)
+        })
     }
 
-    pub(crate) fn begin_image_launch(&mut self, id: &str, started: std::time::Instant) -> bool {
-        let Some(card) = self.generated_images_mut().find(|card| card.image.id == id) else {
+    pub(crate) fn begin_launch(&mut self, id: &str, started: std::time::Instant) -> bool {
+        let Some((_, launch)) = self.launches_mut().find(|(known, _)| *known == id) else {
             return false;
         };
-        if matches!(card.launch, ImageLaunch::Opening(_)) {
+        if matches!(launch, ImageLaunch::Opening(_)) {
             return false;
         }
-        card.launch = ImageLaunch::Opening(started);
+        *launch = ImageLaunch::Opening(started);
         true
     }
 
@@ -105,6 +115,7 @@ impl AgentState {
             tasks: Vec::new(),
             mode: self.mode.clone(),
             answer: String::new(),
+            videos: Vec::new(),
             state: TurnState::Working,
             started: Some(unix_now()),
             ended: None,
@@ -368,9 +379,9 @@ impl AgentState {
                 changed
             }
             AgentEvent::Disconnected => {
-                for card in self.generated_images_mut() {
-                    if matches!(card.launch, ImageLaunch::Opening(_)) {
-                        card.launch = ImageLaunch::Unavailable;
+                for (_, launch) in self.launches_mut() {
+                    if matches!(launch, ImageLaunch::Opening(_)) {
+                        *launch = ImageLaunch::Unavailable;
                     }
                 }
                 self.loading = false;
@@ -683,17 +694,54 @@ impl AgentState {
                 id,
                 started,
                 status,
+            }
+            | AgentEvent::VideoLaunch {
+                thread,
+                id,
+                started,
+                status,
             } => {
                 if self.thread() != Some(&thread) {
                     return false;
                 }
-                let Some(card) = self
-                    .generated_images_mut()
-                    .find(|card| card.image.id == id && card.launch == ImageLaunch::Opening(started))
+                let Some((_, launch)) = self
+                    .launches_mut()
+                    .find(|(known, launch)| *known == id && **launch == ImageLaunch::Opening(started))
                 else {
                     return false;
                 };
-                card.launch = status.into();
+                *launch = status.into();
+                true
+            }
+            AgentEvent::Video {
+                thread,
+                turn,
+                message,
+                video,
+            } => {
+                if self.thread() != Some(&thread) {
+                    return false;
+                }
+                let Some(turn) = self.turns.iter_mut().find(|t| t.turn == turn) else {
+                    return false;
+                };
+                let Some((subagent, message)) = message else {
+                    match turn.videos.iter_mut().find(|card| card.video.id == video.id) {
+                        Some(card) => card.video = Arc::new(*video),
+                        None => turn.videos.push((*video).into()),
+                    }
+                    return true;
+                };
+                let Some(sub) = turn.subagents.iter_mut().find(|sub| sub.id == subagent) else {
+                    return false;
+                };
+                match sub.videos.iter_mut().find(|known| known.card.video.id == video.id) {
+                    Some(known) => known.card.video = Arc::new(*video),
+                    None => sub.videos.push(SubagentVideo {
+                        message,
+                        card: (*video).into(),
+                    }),
+                }
                 true
             }
             AgentEvent::Act { thread, turn, mut act } => {
@@ -968,7 +1016,11 @@ impl AgentState {
                     }
                     last.text.push_str(&text);
                 } else {
-                    existing_sub.messages.push(SubagentMessage { role, text });
+                    existing_sub.messages.push(SubagentMessage {
+                        role,
+                        text,
+                        videos: Vec::new(),
+                    });
                 }
                 true
             }

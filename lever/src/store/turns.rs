@@ -3,6 +3,7 @@
 mod changes;
 mod generated_images;
 mod shared_pictures;
+mod videos;
 mod viewed_images;
 
 pub(crate) use shared_pictures::{MAX_SHARED_PICTURES, PictureDigest};
@@ -437,8 +438,8 @@ impl Store {
     }
 
     /// Adds words to a turn's answer, and gives back what it put before
-    /// them. Words that follow an act begin a paragraph of their own, so
-    /// what the Agent says between its acts does not run together: the
+    /// them. Words that follow an act or a thought begin a paragraph of their
+    /// own, so what the Agent says between them does not run together: the
     /// break is given back for who watches the thread to add as well.
     pub fn append_answer(
         &self,
@@ -448,12 +449,15 @@ impl Store {
         now: i64,
     ) -> Result<&'static str, String> {
         let safe_chunk = super::strip_base64_png_payloads(chunk);
-        let follows_act: bool = self
+        let begins_anew: bool = self
             .conn
             .query_row(
                 "SELECT length(t.answer) > 0 AND substr(t.answer, -2) != char(10, 10) AND EXISTS (\
                      SELECT 1 FROM acts a WHERE a.thread_id = t.thread_id AND a.turn_number = t.turn_number \
-                     AND a.at = length(CAST(t.answer AS BLOB))) \
+                     AND a.at = length(CAST(t.answer AS BLOB)) \
+                     UNION ALL \
+                     SELECT 1 FROM thoughts h WHERE h.thread_id = t.thread_id AND h.turn_number = t.turn_number \
+                     AND h.at = length(CAST(t.answer AS BLOB))) \
                  FROM turns t WHERE t.thread_id = ?1 AND t.turn_number = ?2",
                 params![thread_id, turn_number as i64],
                 |r| r.get(0),
@@ -461,7 +465,7 @@ impl Store {
             .optional()
             .map_err(|e| format!("could not read where the answer stands: {e}"))?
             .unwrap_or(false);
-        let lead = if follows_act && !safe_chunk.starts_with("\n\n") {
+        let lead = if begins_anew && !safe_chunk.starts_with("\n\n") {
             ANSWER_BREAK
         } else {
             ""

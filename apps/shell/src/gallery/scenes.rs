@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 use super::fixtures::*;
-use super::{Scene, Then, viewed};
+use super::{Scene, Then, videos, viewed};
 use crate::{
     agent::{
         AgentEvent, AgentIntent, ShareAudit, ShareRequest, ThreadAction,
@@ -119,13 +119,21 @@ pub(super) fn scene(name: &str) -> Scene {
         | "viewed-image-removed"
         | "viewed-image-full"
         | "viewed-image-side"
-        | "viewed-images-subagent" => {
+        | "viewed-images-subagent"
+        | "video"
+        | "video-no-still"
+        | "video-long-name"
+        | "video-failed" => {
             let thread = match name {
                 "viewed-image" | "viewed-image-full" => viewed::one(),
                 "viewed-image-side" => viewed::side(),
                 "viewed-images" => viewed::many(),
                 "viewed-image-removed" => viewed::removed(),
                 "viewed-images-subagent" => viewed::subagent(),
+                "video" => videos::one(),
+                "video-no-still" => videos::no_still(),
+                "video-long-name" => videos::long_name(),
+                "video-failed" => videos::failed(),
                 _ => generated_image_thread(name == "generated-image-missing"),
             };
             let mut row = summary(&thread.thread, &thread.title, HOME, "done", 24, 0);

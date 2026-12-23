@@ -270,6 +270,20 @@ pub(crate) enum AgentEvent {
         started: std::time::Instant,
         status: crowbar_protocol::lever::GeneratedImageLaunchStatus,
     },
+    /// A local video a reply embeds. It takes the place of the one with its ID.
+    Video {
+        thread: String,
+        turn: u64,
+        /// The subagent and which of its messages, when a message of its embeds it.
+        message: Option<(String, usize)>,
+        video: Box<crowbar_protocol::lever::VideoWire>,
+    },
+    VideoLaunch {
+        thread: String,
+        id: String,
+        started: std::time::Instant,
+        status: crowbar_protocol::lever::GeneratedImageLaunchStatus,
+    },
     ActOutput {
         thread: String,
         turn: u64,
@@ -485,6 +499,10 @@ pub(crate) enum AgentCommand {
     ReadViewedImage(crowbar_protocol::lever::ViewedImageRequest),
     OpenViewedImage {
         request: crowbar_protocol::lever::ViewedImageRequest,
+        started: std::time::Instant,
+    },
+    OpenVideo {
+        request: crowbar_protocol::lever::VideoRequest,
         started: std::time::Instant,
     },
     AskSide(Box<crowbar_protocol::lever::AskSide>),
@@ -774,6 +792,8 @@ impl AgentEvent {
             | Self::Text { thread, .. }
             | Self::Act { thread, .. }
             | Self::GeneratedImageLaunch { thread, .. }
+            | Self::Video { thread, .. }
+            | Self::VideoLaunch { thread, .. }
             | Self::ActOutput { thread, .. }
             | Self::Thought { thread, .. }
             | Self::Compaction { thread, .. }

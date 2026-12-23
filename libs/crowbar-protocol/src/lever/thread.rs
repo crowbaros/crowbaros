@@ -885,6 +885,13 @@ impl RequestWire {
 pub struct SubagentMessage {
     pub role: String,
     pub text: String,
+    /// The local videos `text` embeds, in order.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deserialize_lenient_vec"
+    )]
+    pub videos: Vec<super::VideoWire>,
 }
 
 /// One subagent record on the wire (inside a resumed turn).
@@ -1133,6 +1140,13 @@ pub struct TurnWire {
     pub message: String,
     #[serde(default)]
     pub answer: String,
+    /// The local videos `answer` embeds, in order.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deserialize_lenient_vec"
+    )]
+    pub videos: Vec<super::VideoWire>,
     #[serde(default = "default_turn_done")]
     pub state: TurnState,
     #[serde(default, skip_serializing_if = "Option::is_none")]

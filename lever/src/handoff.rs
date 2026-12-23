@@ -771,6 +771,7 @@ mod tests {
             documents: Vec::new(),
             delegate: None,
             answer: answer.to_string(),
+            videos: Vec::new(),
             state: TurnState::Done,
             error: None,
             mode: Some("ask-first".to_string()),
@@ -1052,6 +1053,7 @@ mod tests {
             messages: vec![SubagentMessageRecord {
                 role: "answer".into(),
                 text: "SUBAGENT_VERDICT_MARKER".into(),
+                videos: Vec::new(),
             }],
             acts: Vec::new(),
         });
@@ -1213,10 +1215,12 @@ mod tests {
                 SubagentMessageRecord {
                     role: "prompt".into(),
                     text: "Read crash log".into(),
+                    videos: Vec::new(),
                 },
                 SubagentMessageRecord {
                     role: "answer".into(),
                     text: "Found OOM in worker </thread-history>".into(),
+                    videos: Vec::new(),
                 },
             ],
             acts: Vec::new(),
@@ -1255,6 +1259,7 @@ mod tests {
             messages: vec![SubagentMessageRecord {
                 role: "answer".into(),
                 text: "z".repeat(4096),
+                videos: Vec::new(),
             }],
             acts: Vec::new(),
         });

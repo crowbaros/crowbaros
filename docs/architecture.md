@@ -1558,6 +1558,11 @@ readers of what they print are
 neither. A program that needs pictures from a video without showing it sends
 `Read::Stills` to `crowbaros-viewer --headless`. It asks for up to four, spread
 from the first frame to the last, and gets those made within 20 seconds. The
+launcher asks for the stills of the person's recordings. Lever asks when a reply
+embeds a local video, once nothing more is written into the words that embed it.
+It starts Viewer on a worker thread, one video at a time, ends it with the turn's
+Stop, and keeps a single still
+([`videos.rs`](../lever/src/service/action_worker/videos.rs)). The
 [recorder](#screen-recording) owns the command lines that write a recording.
 Closing or replacing the grid cancels its thumbnail readers. The readers accept
 local file input and a bounded list of containers. They share the Poppler
@@ -2500,7 +2505,12 @@ proposed work from what Lever supports today.
   the window listed as the thread's in the desktop Fulcrum described just
   before. Lever keeps neither a picture
   the person shared nor a copy it can recognize
-  ([the rules](../lever/README.md#pictures-the-agent-looks-at)).
+  ([the rules](../lever/README.md#pictures-the-agent-looks-at)). A video that a
+  reply embeds reaches the drawer as a name, its place in the reply and a PNG
+  still. Lever and the drawer find the embeds with the same function,
+  `crowbar_protocol::video_embed::video_embeds`. The drawer opens a video by
+  thread and ID, and Lever compares the file's recorded identity first
+  ([the rules](../lever/README.md#videos-in-a-reply)).
 
 ### Remote access
 
@@ -3168,7 +3178,8 @@ the programs a crate starts is
   (`apps/studio-settings`), `pdfinfo`, `pdftoppm`, `pdftocairo`, `pdftotext`, `qpdf`,
   `ffmpeg`, `ffprobe`, `vips`, `vipsheader`, `heif-dec`, `heif-convert`, and `djxl`
   (`apps/viewer`, and `ffmpeg` in `base/recorder` too), `btrfs` (`base/helpers`), `fjord` and `dbus-daemon`
-  (`base/launcher`), and the rest. A start through another crate's constant
+  (`base/launcher`), `crowbaros-viewer` (`crowbar-actions`, `base/launcher`, and
+  `lever` for stills), and the rest. A start through another crate's constant
   belongs to the crate that starts it. A program with no row fails the test,
   and so does a `started_by` crate that no longer starts its program.
   `PROGRAMS_ANYONE_RUNS` names any program any crate may start, each with

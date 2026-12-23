@@ -377,6 +377,8 @@ Show the pictures the Agent looked at as 96 × 68px tiles, 8px apart, in a wrapp
 
 Open a picture full size over the drawer on a dimmed ground. Put its name, **Open in Viewer**, the arrows with a count such as `3 / 16`, **Quote** and Close in one row above it, and its size or what went wrong in one line below. Size the frame for the largest picture of the row, so the arrows and Close hold their place. Show the thumbnail while the larger picture loads. Keep Tab inside the view, and return the keyboard to the thumbnail that opened it. **Quote** closes the view and moves the keyboard to the message box instead. Leave it out for a picture already waiting there. While it is off, keep it in the keyboard order with its focus ring at full strength, dim its icon alone, and give the reason in its tooltip and, while it has the keyboard, in the line below.
 
+Show a video a reply embeds in the place where the reply put it, in line with its words. Fit the still whole within 320 × 240px and never enlarge it, with a round play mark in its middle and the file's name below. Without a still, show the video icon, the name and **Open in Viewer** on a quiet fill. Cut a long name in its middle, so its extension stays. Make the card one button, and say below it when the file could not be opened.
+
 ### Screenshot controls
 
 Keep capture mode, **Edit first**, **Ask Agent**, Shortcuts and Cancel in a fixed order along one edge of the frozen display. Give **Edit first** its own checkbox. Show the effect of a quick capture and reserve the filled button for confirming a selection. Space moves the controls to the opposite edge. Hide the controls during a drag. Holding Space during a drag moves the whole region.

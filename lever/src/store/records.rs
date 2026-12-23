@@ -756,6 +756,9 @@ pub struct TurnRecord {
     /// Persisted delegate target named by the person on this turn.
     pub delegate: Option<TurnDelegate>,
     pub answer: String,
+    /// The local videos `answer` embeds. A thread's record is read without
+    /// their stills.
+    pub videos: Vec<crowbar_protocol::lever::VideoWire>,
     pub state: TurnState,
     pub error: Option<String>,
     /// The mode the turn began in, absent for turns recorded before modes.
@@ -839,6 +842,8 @@ pub struct SteerRecord {
 pub struct SubagentMessageRecord {
     pub role: String,
     pub text: String,
+    /// The local videos `text` embeds, as [`TurnRecord::videos`] has them.
+    pub videos: Vec<crowbar_protocol::lever::VideoWire>,
 }
 
 /// A subagent started by a thread's harness, kept in Lever's record with the
@@ -953,6 +958,67 @@ pub(crate) struct ActPlace {
 pub(crate) struct ViewedFiles {
     pub(crate) copy_sha256: Option<Vec<u8>>,
     pub(crate) originals: Vec<PictureFile>,
+}
+
+/// Whose words a video is embedded in: a turn's answer, or what a subagent of
+/// the turn said.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Speaker {
+    pub(crate) thread: String,
+    pub(crate) turn: u64,
+    pub(crate) subagent: Option<String>,
+}
+
+/// One text of a speaker's as the record has it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Passage {
+    /// The subagent's message it is, and its place among the subagent's
+    /// messages. A turn's answer is none.
+    pub(crate) message: Option<(i64, u64)>,
+    pub(crate) text: String,
+    /// How much of it, in bytes, nothing more is written into.
+    pub(crate) settled: usize,
+}
+
+/// What a speaker has said that has yet to be read for videos.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Said {
+    pub(crate) turn_id: i64,
+    pub(crate) passages: Vec<Passage>,
+    /// How much of all the speaker said is settled, in bytes.
+    pub(crate) settled: u64,
+    /// Whether that is all of it.
+    pub(crate) whole: bool,
+    /// Whether the person stopped the turn or the subagent.
+    pub(crate) stopped: bool,
+}
+
+/// A video a reply embeds, before it has a row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct NewVideo {
+    pub(crate) message: Option<(i64, u64)>,
+    pub(crate) at: u64,
+    pub(crate) name: String,
+    pub(crate) path: String,
+}
+
+/// Where a video is embedded, with what the drawer is told of it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PlacedVideo {
+    pub(crate) turn: u64,
+    pub(crate) subagent: Option<String>,
+    pub(crate) index: Option<u64>,
+    pub(crate) video: crowbar_protocol::lever::VideoWire,
+}
+
+/// The file a video's row names.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum VideoSource {
+    /// The one Lever found when the reply came.
+    Found(crate::attachments::VideoFile),
+    /// Named by the reply, with no video there that Lever could keep the
+    /// identity of.
+    Named(std::path::PathBuf),
 }
 
 /// An act of Lever's own that was under way when Lever ended.

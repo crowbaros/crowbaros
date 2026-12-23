@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 use super::super::selection::SelectionRenderCtx;
 use super::markdown_view::{answer_blocks, message_bubble, message_bubble_with, parse_bubble_blocks, quote_pictures};
+use super::videos::VideoView;
 use super::viewed_images::ViewedRun;
 use super::*;
 use crate::agent::types::pictures_of_run;
@@ -2042,6 +2043,11 @@ impl AgentSurface {
             .rposition(|item| matches!(item, agent::TimelineItem::Prose(_)));
 
         let mut fence = None;
+        let videos = VideoView {
+            videos: turn.reply_videos(),
+            thread: self.connected_thread(&controller.state),
+            scroll: &reading.handle,
+        };
         let mut prose_idx = 0usize;
         let emit_requests_and_answer_heading = |mut col: Div| -> Div {
             if !working && subagent_working {
@@ -2161,13 +2167,8 @@ impl AgentSurface {
                     };
                     sel.mark_message(&prefix, controller.state.thread(), point);
                     sel.mark_prose(&prefix, point, &turn.answer, text);
-                    let answer = answer_blocks(
-                        &prefix,
-                        markdown::answer_part(text, &mut fence),
-                        p,
-                        &self.code_view(cx),
-                        sel,
-                    );
+                    let part = self.reply_part(text, &mut fence, &videos, p, window, cx);
+                    let answer = answer_blocks(&prefix, part, p, &self.code_view(cx), sel);
                     if completed_reply && last_prose == Some(item_ix) {
                         branch(answer, ForkMessage::Reply, window, cx).into_any_element()
                     } else {

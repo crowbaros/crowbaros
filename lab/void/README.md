@@ -22,6 +22,7 @@ requirements](../../base/README.md#what-the-host-needs). The build replaces
 | [Generated images](#review-generated-images) | `lab/void/project_gallery.py --generated-images` | 24 frames of inline previews, keyboard focus and a missing original in both themes |
 | [Images the Agent looked at](#review-the-images-the-agent-looked-at) | `lab/void/project_gallery.py --viewed-images` | 84 frames of thumbnail rows, the full-size view, keyboard focus, a missing larger picture and a subagent in both themes |
 | [Quote from the full-size view](#review-quote-in-the-full-size-view) | `lab/void/project_gallery.py --quoted-images` | 48 frames of the Quote button, the staged picture, a full message, the reasons Quote is off and a subagent's picture in both themes |
+| [Videos in a reply](#review-videos-in-a-reply) | `lab/void/project_gallery.py --videos` | 36 frames of recordings with and without a still, a long name, keyboard focus and a failed opening in both themes |
 | [Draft recovery](#review-draft-recovery) | `lab/void/desktop_check.py --only drafts` | Ten `drawer-drafts-*.png` frames, staged material, first keystrokes, restarts and interrupted sends |
 | [Assignment recovery](#review-assignment-recovery) | `lab/void/desktop_check.py --only assignment-recovery` | Eight `drawer-recovery-*.png` frames, one assignment, the rest of its group, a repeat warning, Stop group and restart |
 | [Desktop assignment](#review-a-desktop-assignment) | `lab/void/desktop_check.py --only desktop-assignment` | Three `drawer-desktop-*.png` frames, an app request, lock and the child's Calculator |
@@ -576,6 +577,32 @@ text sizes are those of the check above.
 The shell's `viewed_images::quote` tests check Tab, Enter and Space, a held
 key, the tooltip, the comment and removal of a staged picture, pictures from
 earlier messages, a waiting question and a picture that is still loading.
+
+### Review videos in a reply
+
+Run `lab/void/project_gallery.py --videos` with the
+[project gallery prerequisites](#review-the-project-list-in-both-themes).
+It uses fixed records on a private headless display. It runs without a
+Provider, a guest, a video file or a connection to Lever.
+
+Inspect the 36 numbered captures in order, six to a group:
+
+1. `still` shows a recording between two paragraphs, with a play mark and
+   the file's name. Shift+Tab three times from the composer outlines it
+   (`still-focus`).
+2. `no-still` shows a list with a recording that has no still and a tall
+   one that has. Shift+Tab four times reaches the first (`no-still-focus`).
+3. `long-name` cuts the middle of a name and keeps its extension.
+4. `failed` shows a missing and a changed file, each with a notice below.
+
+Check that the cards line up with the words around them, that the play mark
+reads on both stills and that nothing is clipped. The check covers a 360 px
+drawer, a 760 px drawer with the thread list visible and a 1024 px window,
+in Dark and Light. The two wider layouts use larger interface text.
+
+The shell's `videos` tests check the accessible names, pointer, Enter and
+Space, each notice, a still that comes late or cannot be read, a subagent's
+pane, a parent beside its child and copying across a video.
 
 ### Review the project list in both themes
 

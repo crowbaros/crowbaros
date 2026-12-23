@@ -55,6 +55,7 @@ mod dock;
 mod fixtures;
 mod record;
 mod scenes;
+mod videos;
 mod viewed;
 
 /// A view that draws nothing.
@@ -75,7 +76,7 @@ pub(crate) use dock::run_dock;
 use dock::{DOCK_SCENES, dock_apps, dock_options, dock_snapshot};
 pub(crate) use record::run_record;
 
-pub(crate) const SCENES: [&str; 97] = [
+pub(crate) const SCENES: [&str; 101] = [
     "thread",
     "thread-more",
     "generated-image",
@@ -86,6 +87,10 @@ pub(crate) const SCENES: [&str; 97] = [
     "viewed-image-full",
     "viewed-image-side",
     "viewed-images-subagent",
+    "video",
+    "video-no-still",
+    "video-long-name",
+    "video-failed",
     "timeline",
     "timeline-expanded",
     "live-reasoning",
@@ -642,7 +647,10 @@ mod tests {
         dock_snapshot, options,
     };
     use crate::{
-        agent::{AgentController, AgentIntent, ThreadAction, TimelineItem, types::pictures_of_run},
+        agent::{
+            AgentController, AgentIntent, ThreadAction, TimelineItem,
+            types::{ImageLaunch, pictures_of_run},
+        },
         theme::Theme,
     };
     use crowbar_protocol::lever::{ViewedImageCopy, ViewedImageRequest};
@@ -818,6 +826,30 @@ mod tests {
                     assert_eq!(full, name == "viewed-image-full", "{name}");
                     let refused = controller.pictures_refused_in_view().is_some();
                     assert_eq!(refused, name == "viewed-image-side", "{name}");
+                }
+                "video" | "video-no-still" | "video-long-name" | "video-failed" => {
+                    let turn = &state.turns()[0];
+                    let timeline = turn.timeline();
+                    let [TimelineItem::WorkBurst { .. }, TimelineItem::Prose(answer)] = timeline[..] else {
+                        panic!("{name}: {timeline:?}")
+                    };
+                    let videos = turn.reply_videos();
+                    let shown = videos.within(answer);
+                    assert_eq!(shown.len(), turn.videos.len(), "{name}");
+                    let stills = shown.iter().filter_map(|video| video.card.video.still.as_ref());
+                    for still in stills.clone() {
+                        assert!(
+                            crate::drawer::selection::video_still(&still.png_base64).is_some(),
+                            "{name}"
+                        );
+                    }
+                    assert_eq!(
+                        (shown.len(), stills.count()),
+                        (if name == "video" { 1 } else { 2 }, 1),
+                        "{name}"
+                    );
+                    let ready = shown.iter().all(|video| video.card.launch == ImageLaunch::Ready);
+                    assert_eq!(ready, name != "video-failed", "{name}");
                 }
                 "viewed-images-subagent" => {
                     let turn = &state.turns()[0];

@@ -160,6 +160,37 @@ class ProjectGallery(unittest.TestCase):
                     ('pane', 'quote', None), ('pane-staged', 'quote', 'quote'),
                 ])
 
+    def test_video_captures_stop_at_the_only_still_and_at_the_first_of_two_videos(self):
+        scenes = {
+            'video': ['reply-menu', 'copy-reply', 'video-0'],
+            'video-no-still': ['reply-menu', 'copy-reply', 'video-1', 'video-0'],
+            'video-long-name': [],
+            'video-failed': [],
+        }
+        shots = []
+
+        def gallery_scene(scene, *_):
+            tabs = []
+
+            def run(tool, *args):
+                self.assertEqual((tool, args[:2], args[-2:]), ('wtype', ('-M', 'shift'), ('-m', 'shift')))
+                tabs.extend(arg for arg in args if arg == 'Tab')
+
+            def capture(number, name, **options):
+                self.assertEqual(number, len(shots))
+                shots.append((name, scenes[scene][len(tabs) - 1] if tabs else None))
+
+            context = MagicMock()
+            context.__enter__.return_value = run, capture, 0, 0
+            return context
+
+        with patch.object(project_gallery, 'gallery_scene', gallery_scene):
+            project_gallery.videos()
+        self.assertEqual(shots, [
+            ('still', None), ('still-focus', 'video-0'), ('no-still', None), ('no-still-focus', 'video-0'),
+            ('long-name', None), ('failed', None),
+        ])
+
     def test_paging_requires_three_new_thread_labels_and_their_detail_controls(self):
         for theme, width in [('light', 360), ('dark', 760), ('light', 1024)]:
             edge = 360 if width == 360 else 288

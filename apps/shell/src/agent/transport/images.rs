@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! Reads and launches of the pictures Lever keeps, each on a connection of
+//! Reads and launches of the pictures and videos Lever keeps, each on a connection of
 //! its own so that a slow file never holds up the thread's messages.
 
 use std::{
@@ -11,8 +11,8 @@ use std::{
 
 use crowbar_ipc::frames::FramedStream;
 use crowbar_protocol::lever::{
-    ClientRequest, GeneratedImageLaunchStatus, OpenGeneratedImage, Reply, ViewedImageCopy, ViewedImageReply,
-    ViewedImageRequest, read_reply,
+    ClientRequest, GeneratedImageLaunchStatus, OpenGeneratedImage, Reply, VideoRequest, ViewedImageCopy,
+    ViewedImageReply, ViewedImageRequest, read_reply,
 };
 
 use super::super::wire::{MAX_FRAME, SURFACE_VERSION};
@@ -25,18 +25,20 @@ pub(super) const VIEWED_IMAGE_DEADLINE: Duration = Duration::from_secs(15);
 /// How long Lever may take to answer a connection. A newer read waits for it.
 const CONNECT_LIMIT: Duration = Duration::from_secs(2);
 
-/// A picture whose original file the person asked to open.
+/// A picture or a video whose original file the person asked to open.
 #[derive(Clone)]
-pub(super) enum OriginalImage {
+pub(super) enum OriginalFile {
     Generated(OpenGeneratedImage),
     Viewed(ViewedImageRequest),
+    Video(VideoRequest),
 }
 
-impl OriginalImage {
+impl OriginalFile {
     fn request(&self) -> ClientRequest {
         match self {
             Self::Generated(request) => ClientRequest::OpenGeneratedImage(request.clone()),
             Self::Viewed(request) => ClientRequest::OpenViewedImage(request.clone()),
+            Self::Video(request) => ClientRequest::OpenVideo(request.clone()),
         }
     }
 
@@ -48,6 +50,11 @@ impl OriginalImage {
                 Some(status)
             }
             (Self::Viewed(request), Reply::ViewedImageLaunch(launch))
+                if launch.thread == request.thread && launch.id == request.id =>
+            {
+                Some(launch.status)
+            }
+            (Self::Video(request), Reply::VideoLaunch(launch))
                 if launch.thread == request.thread && launch.id == request.id =>
             {
                 Some(launch.status)
@@ -70,11 +77,17 @@ impl OriginalImage {
                 started,
                 status,
             },
+            Self::Video(VideoRequest { thread, id }) => AgentEvent::VideoLaunch {
+                thread,
+                id,
+                started,
+                status,
+            },
         }
     }
 }
 
-fn launch_reply(path: &Path, image: &OriginalImage, started: Instant) -> Option<GeneratedImageLaunchStatus> {
+fn launch_reply(path: &Path, image: &OriginalFile, started: Instant) -> Option<GeneratedImageLaunchStatus> {
     let deadline = started + crowbar_protocol::launcher::LAUNCH_TIMEOUT + INIT_DEADLINE;
     let mut stream = FramedStream::connect_before(path, 4096, deadline).ok()?;
     stream.handshake_before(SURFACE_VERSION, deadline).ok()?;
@@ -82,9 +95,9 @@ fn launch_reply(path: &Path, image: &OriginalImage, started: Instant) -> Option<
     image.status(stream.read_frame_before::<Reply>(deadline).ok()?)
 }
 
-pub(super) fn launches(path: PathBuf, events: Sender<AgentEvent>) -> impl Fn(OriginalImage, Instant) {
-    let (tx, rx) = mpsc::sync_channel::<(OriginalImage, Instant)>(1);
-    let report = move |image: OriginalImage, started, status| {
+pub(super) fn launches(path: PathBuf, events: Sender<AgentEvent>) -> impl Fn(OriginalFile, Instant) {
+    let (tx, rx) = mpsc::sync_channel::<(OriginalFile, Instant)>(1);
+    let report = move |image: OriginalFile, started, status| {
         let _ = events.send(image.launched(started, status));
     };
     let completed = report.clone();

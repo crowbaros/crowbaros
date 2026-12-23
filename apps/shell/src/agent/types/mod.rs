@@ -21,12 +21,14 @@ mod formatting;
 mod mark;
 mod requests;
 mod turn;
+mod video;
 
 pub(crate) use events::*;
 pub(crate) use formatting::*;
 pub(crate) use mark::*;
 pub(crate) use requests::*;
 pub(crate) use turn::*;
+pub(crate) use video::*;
 
 pub(crate) fn attached_to(thread: &ThreadSummary) -> Option<&str> {
     thread

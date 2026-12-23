@@ -204,6 +204,7 @@ pub(super) fn turn(number: u64, message: &str, answer: &str, state: TurnState, a
         changes: None,
         cut_message: None,
         cut_answer: None,
+        videos: Vec::new(),
         steered: Vec::new(),
         queued: Vec::new(),
     }
@@ -534,14 +535,17 @@ pub(super) fn trouble_thread() -> ResumedThread {
         ended: None,
         at: None,
         seq: None,
+        videos: Vec::new(),
         messages: vec![
             SubagentMessage {
                 role: "prompt".into(),
                 text: "Read /var/log/socklog/cron and say when the backup job last ran, and how it ended.".into(),
+                videos: Vec::new(),
             },
             SubagentMessage {
                 role: "answer".into(),
                 text: format!("{SUBAGENT_LOOKING}\n\n{SUBAGENT_FOUND}"),
+                videos: Vec::new(),
             },
         ],
         acts: vec![
@@ -579,6 +583,7 @@ pub(super) fn subagents_thread() -> ResumedThread {
     let asked = |role: &str, text: &str| SubagentMessage {
         role: role.into(),
         text: text.into(),
+        videos: Vec::new(),
     };
     let mut review = turn(
         1,
@@ -597,6 +602,7 @@ pub(super) fn subagents_thread() -> ResumedThread {
             ended: None,
             at: None,
             seq: None,
+            videos: Vec::new(),
             messages: vec![
                 asked(
                     "prompt",
@@ -632,6 +638,7 @@ pub(super) fn subagents_thread() -> ResumedThread {
             ended: Some(now - 72),
             at: None,
             seq: None,
+            videos: Vec::new(),
             messages: vec![
                 asked(
                     "prompt",
@@ -662,6 +669,7 @@ pub(super) fn subagents_thread() -> ResumedThread {
             ended: Some(now - 96),
             at: None,
             seq: None,
+            videos: Vec::new(),
             messages: vec![asked(
                 "prompt",
                 "Run lab/void/compositor_check.py and report what fails.",
@@ -689,6 +697,7 @@ pub(super) fn timeline_thread() -> ResumedThread {
     let asked = |role: &str, text: &str| SubagentMessage {
         role: role.into(),
         text: text.into(),
+        videos: Vec::new(),
     };
 
     let t1_intro = "I'm checking the retry worker and collecting two reviews on the branch.";
@@ -877,6 +886,7 @@ pub(super) fn timeline_thread() -> ResumedThread {
         ended: Some(now - 50),
         at: Some(0),
         seq: Some(2),
+        videos: Vec::new(),
         messages: vec![
             asked("prompt", "Check whether interrupted retries persist attempt counts."),
             asked(

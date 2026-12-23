@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 mod generated_image;
+mod video;
 mod viewed_image;
 
 use super::state::*;
@@ -692,6 +693,7 @@ fn rapid_send_guard_stopped_interrupted_failed_and_no_thread_recovery() {
         changes: None,
         cut_message: None,
         cut_answer: None,
+        videos: Vec::new(),
         steered: Vec::new(),
         queued: Vec::new(),
         turn: 1,
@@ -722,6 +724,7 @@ fn rapid_send_guard_stopped_interrupted_failed_and_no_thread_recovery() {
         changes: None,
         cut_message: None,
         cut_answer: None,
+        videos: Vec::new(),
         steered: Vec::new(),
         queued: Vec::new(),
         turn: 2,
@@ -1723,6 +1726,7 @@ fn turn_finishing_during_disconnect_lights_done_on_reconnect() {
                     changes: None,
                     cut_message: None,
                     cut_answer: None,
+                    videos: Vec::new(),
                     steered: Vec::new(),
                     queued: Vec::new(),
                     turn: 1,
@@ -1933,6 +1937,7 @@ fn preserved_thread_reconnect_unwedges_working_turn_and_keeps_done_memory() {
                     changes: None,
                     cut_message: None,
                     cut_answer: None,
+                    videos: Vec::new(),
                     steered: Vec::new(),
                     queued: Vec::new(),
                     turn: 1,
@@ -2480,6 +2485,7 @@ fn a_request_comes_back_with_its_thread_after_a_restart() {
                     changes: None,
                     cut_message: None,
                     cut_answer: None,
+                    videos: Vec::new(),
                     steered: Vec::new(),
                     queued: Vec::new(),
                     turn: 1,
@@ -3727,6 +3733,7 @@ fn how_long_a_turn_worked_reads_as_seconds_minutes_and_hours() {
         changes: None,
         cut_message: None,
         cut_answer: None,
+        videos: Vec::new(),
         steered: Vec::new(),
         queued: Vec::new(),
     };
@@ -8552,6 +8559,7 @@ fn turn_timeline_interleaves_compactions_thoughts_bursts_prose_and_steers() {
         changes: None,
         cut_message: None,
         cut_answer: None,
+        videos: Vec::new(),
         state: TurnState::Done,
         started: Some(10),
         ended: Some(20),
@@ -8889,6 +8897,7 @@ fn turn_timeline_preserves_equal_offset_seq_mixed_agents_and_cut_answer_order() 
             ended: Some(15),
             at: Some(at_p2),
             seq: Some(4),
+            videos: Vec::new(),
             messages: Vec::new(),
             acts: Vec::new(),
         }],
@@ -8927,6 +8936,7 @@ fn turn_timeline_preserves_equal_offset_seq_mixed_agents_and_cut_answer_order() 
         changes: None,
         cut_message: None,
         cut_answer: None,
+        videos: Vec::new(),
         state: TurnState::Done,
         started: Some(10),
         ended: Some(25),
@@ -9032,6 +9042,7 @@ fn turn_timeline_preserves_equal_offset_seq_mixed_agents_and_cut_answer_order() 
                 ended: None,
                 at: None,
                 seq: None,
+                videos: Vec::new(),
                 messages: Vec::new(),
                 acts: Vec::new(),
             },
@@ -9145,6 +9156,7 @@ fn turn_timeline_property_invariants_hold_across_small_offset_domains() {
                                 ended: Some(2),
                                 at: sub_at,
                                 seq: Some(6),
+                                videos: Vec::new(),
                                 messages: Vec::new(),
                                 acts: Vec::new(),
                             }],
@@ -9183,6 +9195,7 @@ fn turn_timeline_property_invariants_hold_across_small_offset_domains() {
                             changes: None,
                             cut_message: None,
                             cut_answer: None,
+                            videos: Vec::new(),
                             state: TurnState::Done,
                             started: Some(1),
                             ended: Some(5),

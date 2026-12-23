@@ -34,6 +34,7 @@ impl Store {
                 Ok(SubagentMessageRecord {
                     role: r.get(0)?,
                     text: r.get(1)?,
+                    videos: Vec::new(),
                 })
             })
             .map_err(|e| format!("could not query subagent messages: {e}"))?;

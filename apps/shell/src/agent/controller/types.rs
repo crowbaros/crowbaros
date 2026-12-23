@@ -345,6 +345,7 @@ pub(crate) enum ThreadAction {
         thought: String,
     },
     OpenGeneratedImage(crowbar_protocol::lever::OpenGeneratedImage),
+    OpenVideo(crowbar_protocol::lever::VideoRequest),
     /// Load the next page of a truncated act detail from Lever.
     ReadAct {
         thread: String,

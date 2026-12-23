@@ -211,6 +211,7 @@ impl AssetSource for Assets {
             "chevron-down" => include_bytes!("../assets/chevron-down.svg"),
             "chevron-up" => crowbar_ui::Icon::ChevronUp.svg(crowbar_theme::icons::Treatment::Outline),
             "arrow-up" => include_bytes!("../assets/arrow-up.svg"),
+            "play" => include_bytes!("../assets/play.svg"),
             "stop" => include_bytes!("../assets/stop.svg"),
             "pop-out" => include_bytes!("../assets/pop-out.svg"),
             "dock-right" => include_bytes!("../assets/dock-right.svg"),

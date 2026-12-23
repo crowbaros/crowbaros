@@ -2340,7 +2340,7 @@ impl Service {
         let from = keep_from.map_or(recent, |live| live.min(recent));
         let more = !record.turns.iter_mut().rev().all(|turn| {
             turn.turn >= from && {
-                recorded.fill_viewed_thumbnails(thread_id, turn);
+                recorded.fill_pictures(thread_id, turn);
                 part.take(turn)
             }
         }) || recorded.turn_before(thread_id, first)?.is_some();
@@ -2419,7 +2419,7 @@ impl Service {
                 Err(err) => return error_outcome(ErrorCode::StorageError, &err),
             };
             more = !record.turns.iter_mut().rev().all(|turn| {
-                self.recorded().fill_viewed_thumbnails(thread_id, turn);
+                self.recorded().fill_pictures(thread_id, turn);
                 part.take(turn)
             });
             below = first;

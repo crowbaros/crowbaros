@@ -1383,9 +1383,24 @@ fn code_block(spec: CodeBlockSpec<'_>, view: &CodeView, sel: &SelectionRenderCtx
         )
 }
 
+/// A part of a reply as blocks, with a card for each of its videos.
+pub(super) struct ReplyPart {
+    pub(super) blocks: Vec<markdown::Block>,
+    pub(super) cards: Vec<Div>,
+}
+
+impl From<Vec<markdown::Block>> for ReplyPart {
+    fn from(blocks: Vec<markdown::Block>) -> Self {
+        Self {
+            blocks,
+            cards: Vec::new(),
+        }
+    }
+}
+
 pub(super) fn answer_blocks(
     prefix: &str,
-    blocks: Vec<markdown::Block>,
+    blocks: impl Into<ReplyPart>,
     p: Palette,
     code: &CodeView,
     sel: &SelectionRenderCtx<'_>,
@@ -1397,7 +1412,7 @@ pub(super) fn answer_blocks(
 /// and quieter than the answer, so the two read apart.
 pub(super) fn said_blocks(
     prefix: &str,
-    blocks: Vec<markdown::Block>,
+    blocks: impl Into<ReplyPart>,
     p: Palette,
     code: &CodeView,
     sel: &SelectionRenderCtx<'_>,
@@ -1412,13 +1427,15 @@ const SAID_LINE: f32 = 18.;
 
 pub(super) fn answer_blocks_at(
     prefix: &str,
-    blocks: Vec<markdown::Block>,
+    blocks: impl Into<ReplyPart>,
     p: Palette,
     size: f32,
     line: f32,
     code: &CodeView,
     sel: &SelectionRenderCtx<'_>,
 ) -> Div {
+    let ReplyPart { blocks, cards } = blocks.into();
+    let mut cards: Vec<Option<Div>> = cards.into_iter().map(Some).collect();
     let mut out = div()
         .w_full()
         .flex()
@@ -1594,6 +1611,18 @@ pub(super) fn answer_blocks_at(
                 table
             }
             markdown::Block::Rule => div().w_full().h(px(1.)).bg(rgb(style::hairline(p))),
+            markdown::Block::Video { index, embed } => div()
+                .relative()
+                .w_full()
+                .child(
+                    div()
+                        .absolute()
+                        .size_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .child(sel.selectable_plain(prefix, embed, join)),
+                )
+                .children(cards.get_mut(index).and_then(Option::take)),
         });
     }
     out

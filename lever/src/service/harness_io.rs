@@ -142,7 +142,12 @@ impl Service {
         }
         let mut effects = wire::Effects::default();
         self.in_harness_batch = true;
+        let mut only_words = true;
         for ev in events {
+            only_words &= matches!(
+                ev,
+                HarnessEvent::TextChunk { .. } | HarnessEvent::SubagentMessage { .. }
+            );
             match ev {
                 HarnessEvent::Exited => {
                     effects.extend(self.on_harness_exited_for(key, log));
@@ -163,6 +168,9 @@ impl Service {
         if let Some(thread) = key.thread_id() {
             self.look_at_reported_pictures(thread);
             self.settle_captures(thread, None, false);
+            if !only_words {
+                effects.broadcasts.extend(self.show_settled_videos(thread));
+            }
         }
         effects
     }

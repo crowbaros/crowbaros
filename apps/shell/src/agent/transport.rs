@@ -13,7 +13,7 @@ use crate::agent::controller::{AgentController, DraftArchive};
 use crowbar_ipc::frames::{FrameError, FramedStream, encode_frame};
 use crowbar_protocol::lever::{ClientRequest, LEVER_SOCKET_ENV, Reply, ServerMessage, read_reply};
 use drafts::DraftWriter;
-use images::OriginalImage;
+use images::OriginalFile;
 #[cfg(test)]
 pub(super) use images::viewed_reads;
 use project_actions::LaunchControl;
@@ -398,7 +398,7 @@ pub(super) fn start_with_stream_clone(
     let launch_projects = projects.clone();
     let catalog = catalog_requests(path.clone(), events.clone());
     let review_targets = review_targets_requests(path.clone(), events.clone());
-    let open_image = images::launches(path.clone(), events.clone());
+    let open_original = images::launches(path.clone(), events.clone());
     let read_viewed_image = images::viewed_reads(path.clone(), events.clone(), images::VIEWED_IMAGE_DEADLINE);
     let writer_for_cmds = writer.clone();
     let events_for_cmds = events.clone();
@@ -432,6 +432,7 @@ pub(super) fn start_with_stream_clone(
                 AgentCommand::OpenRequest(_) => "open-request",
                 AgentCommand::OpenGeneratedImage { .. } => "open-generated-image",
                 AgentCommand::OpenViewedImage { .. } => "open-viewed-image",
+                AgentCommand::OpenVideo { .. } => "open-video",
                 AgentCommand::ReadViewedImage(_) => "read-viewed-image",
                 AgentCommand::EarlierTurns { .. } => "read-turns",
                 AgentCommand::SideParent { .. } => "side-parent",
@@ -572,11 +573,15 @@ pub(super) fn start_with_stream_clone(
                     index: None,
                 },
                 AgentCommand::OpenGeneratedImage { request, started } => {
-                    open_image(OriginalImage::Generated(request), started);
+                    open_original(OriginalFile::Generated(request), started);
                     continue;
                 }
                 AgentCommand::OpenViewedImage { request, started } => {
-                    open_image(OriginalImage::Viewed(request), started);
+                    open_original(OriginalFile::Viewed(request), started);
+                    continue;
+                }
+                AgentCommand::OpenVideo { request, started } => {
+                    open_original(OriginalFile::Video(request), started);
                     continue;
                 }
                 AgentCommand::ReadViewedImage(request) => {

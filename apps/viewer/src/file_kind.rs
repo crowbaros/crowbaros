@@ -15,17 +15,15 @@ pub(crate) fn kind(path: &Path) -> Kind {
     if image_document::is_image_path(path) {
         return Kind::Photo;
     }
+    if crowbar_actions::viewer::is_video(path) {
+        return Kind::Video;
+    }
     match path
         .extension()
         .and_then(|s| s.to_str())
         .map(str::to_ascii_lowercase)
         .as_deref()
     {
-        Some(
-            "mp4" | "f4v" | "lrf" | "lrv" | "mov" | "qt" | "moov" | "qtvr" | "mkv" | "avi" | "divx" | "avf" | "webm"
-            | "m4v" | "mpeg" | "mpg" | "mpe" | "vob" | "vdr" | "ogv" | "3gp" | "3gpp" | "mts" | "m2ts" | "m2t" | "ts"
-            | "wmv",
-        ) => Kind::Video,
         Some(
             "mp3" | "mp2" | "mpga" | "flac" | "wav" | "ogg" | "oga" | "opus" | "aac" | "adts" | "m4a" | "f4a" | "aif"
             | "aiff" | "wma" | "mka" | "weba" | "spx" | "3ga",

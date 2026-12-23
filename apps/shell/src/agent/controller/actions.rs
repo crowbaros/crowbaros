@@ -13,6 +13,20 @@ impl AgentController {
         }
     }
 
+    /// Marks a picture or a video of `thread` as opening, unless it is already.
+    fn begin_launch(&mut self, thread: &str, id: &str) -> Option<std::time::Instant> {
+        if self.state.list_view() || !self.state.connected() {
+            return None;
+        }
+        let started = std::time::Instant::now();
+        let accepted = if self.state.thread() == Some(thread) {
+            self.state.begin_launch(id, started)
+        } else {
+            self.in_hand.review.begin_launch(&self.state, thread, id, started)
+        };
+        accepted.then_some(started)
+    }
+
     /// Applies a `ThreadAction`. Returns `true` when it ran reconciliation and
     /// drawer notification, or `false` if it returned early without doing so.
     pub(super) fn apply_action(&mut self, action: ThreadAction, effects: &mut Vec<AgentEffect>) -> bool {
@@ -26,6 +40,7 @@ impl AgentController {
                 | ThreadAction::ReadThought { .. }
                 | ThreadAction::ReadAct { .. }
                 | ThreadAction::OpenGeneratedImage(_)
+                | ThreadAction::OpenVideo(_)
                 | ThreadAction::Context(_)
                 | ThreadAction::ChangeView
                 | ThreadAction::Changes { .. }
@@ -1015,21 +1030,19 @@ impl AgentController {
                 }));
             }
             ThreadAction::OpenGeneratedImage(request) => {
-                if self.state.list_view() || !self.state.connected() {
+                let Some(started) = self.begin_launch(&request.thread, &request.id) else {
                     return false;
-                }
-                let started = std::time::Instant::now();
-                let accepted = if self.state.thread() == Some(&request.thread) {
-                    self.state.begin_image_launch(&request.id, started)
-                } else {
-                    self.in_hand
-                        .review
-                        .begin_image_launch(&self.state, &request.thread, &request.id, started)
                 };
-                if !accepted {
-                    return false;
-                }
                 effects.push(AgentEffect::SendLeverCommand(AgentCommand::OpenGeneratedImage {
+                    request,
+                    started,
+                }));
+            }
+            ThreadAction::OpenVideo(request) => {
+                let Some(started) = self.begin_launch(&request.thread, &request.id) else {
+                    return false;
+                };
+                effects.push(AgentEffect::SendLeverCommand(AgentCommand::OpenVideo {
                     request,
                     started,
                 }));

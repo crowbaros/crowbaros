@@ -67,6 +67,7 @@ mod subagent_pane;
 mod tests;
 mod tray;
 mod turn;
+mod videos;
 mod viewed_images;
 mod viewer;
 

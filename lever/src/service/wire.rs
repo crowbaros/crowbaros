@@ -5,8 +5,8 @@ pub(super) use crate::channel::{Broadcast, Effects, EventFrame, PeerReply, Reply
 use crate::harness::{self, EffortOption, HarnessCommand, ModelCatalog};
 use crate::log::{Event, Log};
 use crate::store::{
-    ActRecord, CompactionRecord, NoteRecord, QueuedRecord, RequestRecord, SteerRecord, SubagentRecord, ThoughtRecord,
-    ThreadMoveRecord, ThreadRecord, ThreadSummary, TurnRecord,
+    ActRecord, CompactionRecord, NoteRecord, PlacedVideo, QueuedRecord, RequestRecord, SteerRecord, SubagentRecord,
+    ThoughtRecord, ThreadMoveRecord, ThreadRecord, ThreadSummary, TurnRecord,
 };
 use crowbar_protocol::lever::{
     self as wire, ActWire, CommandInfo, CompactionWire, EffortInfo, ErrorCode, ModeInfo, ModelInfo, NoteWire, Offer,
@@ -561,6 +561,7 @@ pub(super) fn turn_wire(t: &TurnRecord) -> TurnWire {
         changes: t.changes,
         message: t.message.clone(),
         answer: t.answer.clone(),
+        videos: t.videos.clone(),
         state: t.state.clone(),
         error: t.error.clone(),
         started: Some(t.started),
@@ -673,6 +674,7 @@ fn subagent_wire(s: &SubagentRecord) -> SubagentWire {
             .map(|m| SubagentMessage {
                 role: m.role.clone(),
                 text: m.text.clone(),
+                videos: m.videos.clone(),
             })
             .collect(),
         acts: s.acts.iter().map(act_wire).collect(),
@@ -705,6 +707,24 @@ pub(super) fn subagent_act_event(thread_id: &str, turn: u64, subagent_id: &str, 
         turn,
         subagent: subagent_id.to_string(),
         act: act_wire(a),
+    }
+    .into()
+}
+
+/// A `video` event: a video a reply embeds, and the same again with its still.
+pub(super) fn video_event(thread_id: &str, placed: PlacedVideo) -> EventFrame {
+    let PlacedVideo {
+        turn,
+        subagent,
+        index,
+        video,
+    } = placed;
+    wire::Event::Video {
+        thread: thread_id.to_string(),
+        turn,
+        subagent,
+        index,
+        video,
     }
     .into()
 }

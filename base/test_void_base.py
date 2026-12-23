@@ -1150,7 +1150,7 @@ class Desktop(BuildFixture):
                 installed = shipped / name / path.name
                 self.assertEqual(installed.read_bytes(), path.read_bytes())
                 self.assertEqual(installed.stat().st_mode & 0o777, 0o644)
-                for link in re.findall(r'\]\(([^)]+)\)', installed.read_text()):
+                for link in re.findall(r'(?<!!)\[[^]]*\]\(([^)]+)\)', installed.read_text()):
                     self.assertTrue((installed.parent / link).is_file(), f'{installed.name} links to {link}')
 
         guide = shipped / 'crowbaros'
@@ -1214,6 +1214,10 @@ class Desktop(BuildFixture):
                        'cannot see images', 'access is denied', 'dimensions', 'text bounds', 'visually unverified',
                        'widen access', 'switch Models'):
             self.assertIn(phrase, text)
+        embed = re.search(r'`!\[[^]]+\]\(<(/[^>]+)>\)`', section)
+        self.assertEqual(Path(embed[1]).suffix, '.mp4')
+        for phrase in ('alone on its line', 'absolute path', 'a still that opens it in Viewer'):
+            self.assertIn(phrase, text[text.index('To show the person a video'):])
 
     def test_installed_viewer_guide_pairs_every_tool_with_its_command_and_explains_offers(self):
         self.install_skills()

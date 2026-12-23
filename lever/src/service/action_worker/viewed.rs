@@ -294,6 +294,13 @@ impl Viewed {
         self.captures.retain(|held| held.place.thread != thread);
     }
 
+    /// The threads whose pictures the worker still has.
+    pub(in crate::service) fn threads(&self) -> impl Iterator<Item = &String> {
+        self.outstanding
+            .iter()
+            .filter_map(|(call, _)| call.as_ref().map(|call| &call.thread))
+    }
+
     /// Has the worker look at an act's pictures. When too much waits already
     /// the act keeps its text alone.
     pub(in crate::service) fn look_at(&mut self, job: ViewedJob) {
@@ -374,18 +381,7 @@ fn look(job: ViewedJob) -> Looked {
         sight,
     } = job;
     let load = Load::of(&images);
-    let sight = Sight {
-        refused: sight
-            .refused
-            .into_iter()
-            .flat_map(|folder| [folder.canonicalize().ok(), Some(folder)])
-            .flatten()
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect(),
-        only_beneath: sight.only_beneath.map(|folder| folder.canonicalize().unwrap_or(folder)),
-        ..sight
-    };
+    let sight = sight.resolved();
     let mut seen = Vec::new();
     let mut refused = false;
     for (position, image) in images.into_iter().enumerate() {
@@ -549,7 +545,30 @@ fn led_to_folder(folder: &Path) -> PathBuf {
         .map_or_else(|| folder.to_owned(), |(real, gone)| real.join(gone))
 }
 
+/// What came of opening a path.
+pub(super) enum Opening {
+    Refused,
+    Unread,
+    Opened { path: PathBuf, file: File },
+}
+
 impl Sight {
+    /// With its folders by their real paths too.
+    pub(super) fn resolved(self) -> Self {
+        Self {
+            refused: self
+                .refused
+                .into_iter()
+                .flat_map(|folder| [folder.canonicalize().ok(), Some(folder)])
+                .flatten()
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect(),
+            only_beneath: self.only_beneath.map(|folder| folder.canonicalize().unwrap_or(folder)),
+            ..self
+        }
+    }
+
     fn refuses(&self, path: &Path) -> bool {
         self.refused.iter().any(|folder| path.starts_with(folder))
     }
@@ -572,6 +591,32 @@ impl Sight {
             .is_ok_and(|file| file.nlink() > 1 && self.refused.iter().any(|folder| holds(folder, &file)))
     }
 
+    /// Opens a regular file by its real path, unless it is in a folder nothing
+    /// is taken from.
+    pub(super) fn open(&self, path: &Path, max_bytes: Option<u64>) -> Opening {
+        if !path.is_absolute() {
+            return Opening::Unread;
+        }
+        let Some((opened, file)) = open(path, max_bytes) else {
+            return if self.refuses(&led_to(path)) {
+                Opening::Refused
+            } else {
+                Opening::Unread
+            };
+        };
+        if self.refuses(path) || self.refuses(&opened) || self.is_linked_from_refused(&file) {
+            return Opening::Refused;
+        }
+        if self
+            .only_beneath
+            .as_ref()
+            .is_some_and(|folder| !opened.starts_with(folder))
+        {
+            return Opening::Unread;
+        }
+        Opening::Opened { path: opened, file }
+    }
+
     fn read(&self, path: &Path) -> FileSeen {
         if !path.is_absolute() {
             if self.refuses_relative(path) {
@@ -588,23 +633,11 @@ impl Sight {
                 _ => FileSeen::Unread,
             };
         }
-        let Some((opened, file)) = open(path) else {
-            return if self.refuses(&led_to(path)) {
-                FileSeen::Refused
-            } else {
-                FileSeen::Unread
-            };
+        let (opened, file) = match self.open(path, Some(MAX_FILE_BYTES)) {
+            Opening::Refused => return FileSeen::Refused,
+            Opening::Unread => return FileSeen::Unread,
+            Opening::Opened { path, file } => (path, file),
         };
-        if self.refuses(&opened) || self.is_linked_from_refused(&file) {
-            return FileSeen::Refused;
-        }
-        if self
-            .only_beneath
-            .as_ref()
-            .is_some_and(|folder| !opened.starts_with(folder))
-        {
-            return FileSeen::Unread;
-        }
         let mut bytes = Vec::new();
         match file.take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes) {
             Ok(_) if bytes.len() as u64 <= MAX_FILE_BYTES => FileSeen::Read { path: opened, bytes },
@@ -624,8 +657,8 @@ fn holds(folder: &Path, file: &Metadata) -> bool {
     })
 }
 
-fn open(path: &Path) -> Option<(PathBuf, File)> {
-    let (file, _) = open_regular_nonblock(path, Some(MAX_FILE_BYTES)).ok()?;
+fn open(path: &Path, max_bytes: Option<u64>) -> Option<(PathBuf, File)> {
+    let (file, _) = open_regular_nonblock(path, max_bytes).ok()?;
     let opened = std::fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd())).ok()?;
     Some((opened, file))
 }
