@@ -1001,6 +1001,47 @@ fn a_record_that_could_not_be_marked_undone_is_still_told_as_undone() {
 }
 
 #[test]
+fn an_undo_names_a_file_that_has_the_change_again() {
+    let machine = Machine::new();
+    machine.put("/etc/one", "1\n", 0o644);
+    machine.put("/etc/two", "2\n", 0o644);
+    let both = [
+        to("/etc/one", file("1\n"), file("one\n")),
+        to("/etc/two", file("2\n"), file("two\n")),
+    ];
+    let first = machine.change(&both).record;
+    machine.put("/etc/two", "edited since\n", 0o644);
+    machine.files.run(&machine.undo(&first).unwrap()).unwrap();
+    machine.put("/etc/two", "two\n", 0o644);
+    machine.change(&both[..1]);
+    let undone = machine.files.run(&machine.undo(&first).unwrap()).unwrap();
+    assert_eq!(
+        (undone.changed, undone.left),
+        (vec!["/etc/two".into()], vec!["/etc/one".into()])
+    );
+}
+
+#[test]
+fn a_record_of_a_file_that_is_protected_since_is_still_settled() {
+    let machine = Machine::new();
+    let act = machine.apply(&[to("/etc/new", None, file("new\n"))]).unwrap();
+    let mut kept = machine.files.records.begin(&act, &machine.files.tree).unwrap();
+    for step in [Step::Write, Step::Place] {
+        machine.files.step(step, 0, &act.edits[0], &mut kept).unwrap();
+    }
+    fs::rename(machine.at("/etc/new"), machine.at("/etc/passwd")).unwrap();
+    let named = machine.dir.path().join(format!("state/records/{}.json", kept.record));
+    let text = fs::read_to_string(&named).unwrap();
+    fs::write(&named, text.replace("/etc/new", "/etc/passwd")).unwrap();
+    machine.files.recover();
+    assert_eq!(machine.state_of(&kept.record).0, AppliedState::Applied);
+    assert_eq!(
+        machine.undo(&kept.record).unwrap_err().0,
+        RootErrorCode::PermissionDenied
+    );
+}
+
+#[test]
 fn an_undo_keeps_the_record_it_takes_back_when_the_store_is_full() {
     let machine = Machine::new();
     machine.put("/etc/one", "1\n", 0o644);

@@ -636,9 +636,9 @@ as root or keep the machine from starting: `sv`, `rc.*`, `fstab`, `crypttab`,
 [the others by name](../crowbar-ipc/src/root_helper/system_copy.rs). `sysctl` is among them
 because `kernel.core_pattern` names a program the kernel runs as root. The
 settings of a program can be applied, such as `hosts`, `hostname`,
-`resolv.conf` and `chrony.conf`. The list knows what Base ships and some common
-software. The settings of a program added later may name something it runs, so
-read the text before you apply it.
+`resolv.conf` and `chrony.conf`. The list holds those known in what Base ships
+and in some common software, and cannot be complete. The settings of any other
+program may name something it runs, so read the text before you apply it.
 
 A folder that was added or removed stands for all it `holds`. The answer comes
 in pages. Pass `next` as `--from` for the following one. `digest` is the

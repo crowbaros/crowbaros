@@ -393,9 +393,10 @@ reads them too.
   empty part.
 - None on the list of files for accounts, sign-in, SSH or startup, those root
   runs or loads, and CrowbarOS's own. Those are `permission-denied`. Every other
-  refusal here is `invalid-input`. The list knows what Base ships and some common
-  software. A program added later may run something its own settings name, and
-  then the ask, which shows every line, is what the person has to go by.
+  refusal here is `invalid-input`. The list holds those known in what Base ships
+  and in some common software, and cannot be complete. For the settings of any
+  other program, which may name something it runs, the ask shows every line and is
+  what the person has to go by.
 - Permissions that let everyone read and root alone write, with no set-user-ID,
   set-group-ID or sticky bit.
 - Text whose only control characters are line breaks and tabs.
@@ -441,7 +442,8 @@ next starts, and removes its own temporary files (`.crowbar-<record>-<number>`).
 It neither goes on nor takes anything back. The caller gets no answer then, so
 `crowbar` points to `system-copy applied`. If the record could not be saved
 when the act stopped, `system-copy applied` and `system-copy undo` compare the
-files themselves, with no restart.
+files themselves, with no restart. A record is compared whatever the rules say of
+its files now, but an undo is held to them.
 
 **Records.** They are in `/var/lib/crowbar-root-helper/applied`, which only root
 opens, one file for each act with both sides of every file and who asked. The

@@ -4,7 +4,7 @@
 //! A record is written before the first file is touched and again after each
 //! one, so a restart finds in it all it needs to say what took effect.
 
-use super::edits::{Edit, checked};
+use super::edits::{Edit, checked, recorded};
 use super::tree::Tree;
 use super::{FilesAct, Refusal};
 use crowbar_ipc::root_helper::{
@@ -78,8 +78,8 @@ impl Kept {
 
     /// Says of each file what `tree` holds there now.
     pub(super) fn compare(&mut self, tree: &Tree) -> Result<(), Refusal> {
-        let edits = self.edits()?;
-        for (file, edit) in self.files.iter_mut().zip(&edits) {
+        for file in &mut self.files {
+            let edit = recorded(&file.change).ok_or_else(|| failed("The record could not be read", "a wrong mode"))?;
             file.state = if tree.holds(&edit.path, edit.after.as_ref()) {
                 match file.state {
                     AppliedFileState::NotApplied | AppliedFileState::Undone => file.state,

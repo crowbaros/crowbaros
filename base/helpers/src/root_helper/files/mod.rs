@@ -212,6 +212,8 @@ impl Files {
             };
             return Err((RootErrorCode::Conflict, format!("Nothing to undo in {record}. {left}")));
         }
+        left.append(&mut again);
+        left.sort();
         Ok(FilesAct {
             edits: checked(back.iter().map(Edit::written).collect())?,
             undoes: Some(record.to_owned()),

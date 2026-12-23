@@ -88,6 +88,23 @@ fn edit(change: SystemCopyEdit) -> Result<Edit, Refusal> {
     Ok(Edit { path, before, after })
 }
 
+/// The change a record holds, whatever today's rules say of it. It is for
+/// comparing and never for an ask.
+pub(super) fn recorded(change: &SystemCopyEdit) -> Option<Edit> {
+    let side = |file: &Option<SystemCopyFile>| match file {
+        None => Some(None),
+        Some(file) => Some(Some(Held {
+            mode: octal(&file.mode)?,
+            text: file.text.clone(),
+        })),
+    };
+    Some(Edit {
+        path: change.path.clone(),
+        before: side(&change.before)?,
+        after: side(&change.after)?,
+    })
+}
+
 /// The changes an ask may show, or why not. Nothing here looks at the system.
 pub(super) fn checked(changes: Vec<SystemCopyEdit>) -> Result<Vec<Edit>, Refusal> {
     if changes.is_empty() || changes.len() > MAX_APPLIED_FILES {
