@@ -406,3 +406,21 @@ impl State {
         Some(serial)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::State;
+
+    #[test]
+    fn the_pointer_is_kept_on_a_display_at_the_end_of_the_coordinate_range() {
+        let mut state = State::new().unwrap();
+        let output = state.add_output("TEST-1", (1920, 1080), 60_000);
+        state.set_output_position(output, (i32::MAX, i32::MAX));
+        let corner = f64::from(i32::MAX);
+        assert_eq!(state.clamp_to_outputs(0.0, 0.0), (corner, corner));
+        assert_eq!(
+            state.clamp_to_outputs(f64::MAX, f64::MAX),
+            (corner + 1919.0, corner + 1079.0)
+        );
+    }
+}
