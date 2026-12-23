@@ -1,3 +1,5 @@
+mod quote;
+
 use super::{click_drawer_control, drawer_test_model, focus_button, projects::has};
 use crate::{
     agent::{
@@ -278,14 +280,20 @@ fn the_keyboard_opens_steps_through_and_leaves_the_full_size_view(cx: &mut TestA
             view.image.is_some() && view.data_base64.is_some()
         }));
 
-        let round = ["Open in Viewer", "Previous image", "Next image", "Close"];
+        let round = ["Open in Viewer", "Previous image", "Next image", "Quote", "Close"];
         for name in round.iter().chain(&round) {
             assert_eq!(drawer.keys("tab").as_deref(), Some(*name), "{width}");
         }
         for name in round.iter().rev().skip(1) {
             assert_eq!(drawer.keys("shift-tab").as_deref(), Some(*name), "{width}");
         }
-        for control in ["lightbox-viewer", "lightbox-prev", "lightbox-next", "lightbox-close"] {
+        for control in [
+            "lightbox-viewer",
+            "lightbox-prev",
+            "lightbox-next",
+            "lightbox-quote",
+            "lightbox-close",
+        ] {
             let bounds = super::projects::control_bounds(&drawer.view, drawer.win, control).unwrap();
             assert!(
                 bounds.right() <= px(width) && bounds.size.width >= px(24.),
@@ -296,9 +304,11 @@ fn the_keyboard_opens_steps_through_and_leaves_the_full_size_view(cx: &mut TestA
         assert_eq!(drawer.keys("right").as_deref(), Some("Image, 3 of 3"));
         assert_eq!(drawer.keys("right").as_deref(), Some("Image, 3 of 3"));
         assert_eq!(drawer.asked(), ["viewed-c"]);
-        assert_eq!(drawer.keys("tab").as_deref(), Some("Previous image"));
-        assert_eq!(drawer.keys("tab").as_deref(), Some("Close"));
+        for name in ["Previous image", "Quote", "Close"] {
+            assert_eq!(drawer.keys("tab").as_deref(), Some(name), "{width}");
+        }
         drawer.keys("shift-tab");
+        assert_eq!(drawer.keys("shift-tab").as_deref(), Some("Previous image"));
         drawer.keys("enter");
         assert!(drawer.has(Role::Status, "2 of 3"));
         assert_eq!(

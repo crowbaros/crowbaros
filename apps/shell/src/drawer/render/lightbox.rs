@@ -2,7 +2,7 @@
 use super::generated_image::image_notice;
 use super::*;
 use crate::agent::types::ImageLaunch;
-use crate::drawer::lightbox::{LargerPicture, LightboxSource, LightboxState};
+use crate::drawer::lightbox::{LargerPicture, LightboxSource, LightboxState, PICTURE_REMOVED};
 use crowbar_protocol::lever::{THUMBNAIL_MAX_EDGE, VIEWED_COPY_MAX_EDGE};
 
 const PADDING: f32 = 12.;
@@ -90,7 +90,40 @@ impl AgentSurface {
             )
     }
 
-    fn lightbox_header(&self, view: &LightboxState, item: &LightboxSource, p: Palette, cx: &mut Context<Self>) -> Div {
+    /// Puts the picture in front in the message box. While it cannot, the
+    /// button stays in reach and says why.
+    fn lightbox_quote(
+        &self,
+        view: &LightboxState,
+        p: Palette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let refusal = self.lightbox_quote_refusal(cx);
+        let tip = refusal
+            .as_ref()
+            .map_or_else(|| "Quote".into(), |reason| format!("Quote\n{reason}"));
+        let tip = style::Tip::new(tip, p).live("lightbox-quote-tip", window, cx);
+        let off = refusal.is_some();
+        let button = style::icon_control("lightbox-quote", "Quote".into(), !off, p)
+            .aria_disabled(off)
+            .when_some(refusal, StatefulInteractiveElement::aria_description)
+            .track_focus(&view.focus.quote)
+            .tooltip(move |_, _| tip.clone().into())
+            .opacity(1.)
+            .child(icon("quote", p.muted, 16.).when(off, |glyph| glyph.opacity(0.4)))
+            .child(self.visible_control("lightbox-quote".into()));
+        activate_once(button, Self::quote_lightbox, cx)
+    }
+
+    fn lightbox_header(
+        &self,
+        view: &LightboxState,
+        item: &LightboxSource,
+        p: Palette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let total = view.items.len();
         let place = view.index + 1;
         let title = item.title();
@@ -173,6 +206,9 @@ impl AgentSurface {
                         .child(activate_button(next, |this, w, cx| this.step_lightbox(1, w, cx), cx)),
                 )
             })
+            .when(view.offers_quote(), |header| {
+                header.child(self.lightbox_quote(view, p, window, cx))
+            })
             .child(activate_button(
                 button("lightbox-close", "close", "Close", true, &view.focus.close),
                 AgentSurface::close_lightbox,
@@ -182,16 +218,36 @@ impl AgentSurface {
 
     /// One line under the picture: what is wrong or under way, or else the
     /// picture's size.
-    fn lightbox_footer(&self, view: &LightboxState, item: &LightboxSource, p: Palette, cx: &mut Context<Self>) -> Div {
+    fn lightbox_footer(
+        &self,
+        view: &LightboxState,
+        item: &LightboxSource,
+        p: Palette,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let (width, height) = item.size();
-        let notice: Option<SharedString> = match (image_notice(view.launch), &view.larger) {
-            (Some(notice), _) => Some(notice.into()),
-            (None, LargerPicture::Loading) => Some("Loading full resolution…".into()),
-            (None, LargerPicture::Removed) => Some("The larger picture is no longer kept.".into()),
-            (None, LargerPicture::Failed(message)) => Some(message.clone()),
-            (None, LargerPicture::Shown) => None,
-        };
+        let refused = view
+            .focus
+            .quote
+            .is_focused(window)
+            .then(|| match view.larger {
+                LargerPicture::Shown => self.lightbox_quote_refusal(cx),
+                _ => self.pictures_refused_here(cx),
+            })
+            .flatten();
+        let about_quote = view.notice.clone().or(refused);
+        let told = about_quote.is_some();
+        let notice: Option<SharedString> =
+            match (about_quote.or(image_notice(view.launch).map(Into::into)), &view.larger) {
+                (Some(notice), _) => Some(notice),
+                (None, LargerPicture::Loading) => Some("Loading full resolution…".into()),
+                (None, LargerPicture::Removed) => Some(PICTURE_REMOVED.into()),
+                (None, LargerPicture::Failed(message)) => Some(message.clone()),
+                (None, LargerPicture::Shown) => None,
+            };
         let quiet = match view.launch {
+            _ if told => false,
             ImageLaunch::Ready => matches!(view.larger, LargerPicture::Loading | LargerPicture::Shown),
             ImageLaunch::Opening(_) => true,
             ImageLaunch::Missing | ImageLaunch::Changed | ImageLaunch::Unavailable => false,
@@ -245,7 +301,7 @@ impl AgentSurface {
 
     /// The full-size view of a picture in the thread or the message box. The
     /// keyboard stays inside it until it closes.
-    pub(super) fn lightbox_layer(&self, p: Palette, window: &Window, cx: &mut Context<Self>) -> Option<Deferred> {
+    pub(super) fn lightbox_layer(&self, p: Palette, window: &mut Window, cx: &mut Context<Self>) -> Option<Deferred> {
         let view = self.lightbox()?;
         let item = view.item()?;
         let viewport = window.viewport_size();
@@ -297,9 +353,9 @@ impl AgentSurface {
                     _ => {}
                 }
             }))
-            .child(self.lightbox_header(view, item, p, cx))
+            .child(self.lightbox_header(view, item, p, window, cx))
             .child(self.lightbox_picture(view, item, room, p))
-            .child(self.lightbox_footer(view, item, p, cx));
+            .child(self.lightbox_footer(view, item, p, window, cx));
         let layer = div()
             .id("image-lightbox-backdrop")
             .absolute()

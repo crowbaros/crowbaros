@@ -21,8 +21,9 @@ pub enum Identity {
     /// listening socket's internal ID.
     Thread(u64),
     /// The person's `crowbar` command on the person's actions socket, offered
-    /// the actions on windows and workspaces alone. A caller whose
-    /// control group is a thread's is held to that thread's rules.
+    /// the actions on windows and workspaces alone. A caller in Lever's
+    /// control group, or whose group cannot be read, is held to a thread's
+    /// rules.
     Person,
     /// The person's screen recorder on the recorder's socket, offered capture
     /// of displays, regions, and windows, and nothing it could act with. No

@@ -52,11 +52,13 @@ required:
 
   --thread-cgroups PATH  The control group of Lever's threads, as
                          /proc/PID/cgroup names it. A caller on the person's
-                         actions socket in a thread's group under it acts for
-                         that thread. The recorder's socket refuses a
-                         caller anywhere in the group this one is in, which
-                         is Lever's. Without it, every caller there is the
-                         person.
+                         actions socket in a thread's group under it is held
+                         to that thread's rules. One anywhere else in the
+                         group this one is in, which is Lever's, or whose
+                         group cannot be read, is held to a thread's rules
+                         under no thread's name. The recorder's socket
+                         refuses them all. Without it, every caller on
+                         either socket is the person.
 
   --lock-after SECONDS   Locks the session after this long without input,
                          unless a shown surface inhibits idle. Without it,

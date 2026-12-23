@@ -65,6 +65,16 @@ impl Rect {
         !self.intersection(other).is_empty()
     }
 
+    /// The point nearest to a place, no farther right or down than the
+    /// corner of the last pixel. A side with no length counts as one pixel.
+    pub(crate) fn nearest_point(&self, x: f64, y: f64) -> (f64, f64) {
+        let within = |at: f64, start: i32, length: i32| {
+            let last = i64::from(start) + i64::from(length.max(1)) - 1;
+            at.clamp(f64::from(start), last as f64)
+        };
+        (within(x, self.x, self.width), within(y, self.y, self.height))
+    }
+
     pub fn translated(&self, dx: i32, dy: i32) -> Rect {
         Rect::new(
             self.x.saturating_add(dx),
@@ -237,6 +247,29 @@ pub(crate) fn subtract_rect(piece: Rect, cover: Rect, out: &mut Vec<Rect>) {
     }
 }
 
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    /// Contract: on the horizontal axis, whose sum the vertical one shares,
+    /// the nearest point is computed without a panic, is on a pixel of the
+    /// rectangle, and is the place itself where the rectangle holds it.
+    /// Domain: every start and positive length, and every place that is a
+    /// number, on that axis.
+    /// Assumptions / bounds: a positive length; no unwind bounds or stubs.
+    #[kani::proof]
+    fn nearest_point_is_inside() {
+        let (start, length): (i32, i32) = kani::any();
+        let at: f64 = kani::any();
+        kani::assume(length > 0 && !at.is_nan());
+        let (near, _) = Rect::new(start, 0, length, 1).nearest_point(at, 0.0);
+        let first = f64::from(start);
+        let last = (i64::from(start) + i64::from(length) - 1) as f64;
+        assert!(first <= near && near <= last);
+        assert!(near == at || at < first || at > last);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -288,6 +321,31 @@ mod tests {
         let union = Rect::new(0, 0, 10, 10).union(&Rect::new(20, 5, 10, 10));
         assert_eq!(union, Rect::new(0, 0, 30, 15));
         assert_eq!(Rect::default().union(&Rect::new(1, 2, 3, 4)), Rect::new(1, 2, 3, 4));
+    }
+
+    #[test]
+    fn a_point_is_kept_on_the_displays_wherever_they_are_placed() {
+        let places = [i32::MIN, -1_000_000, 0, 1_000_000, i32::MAX - 1919, i32::MAX];
+        let rects = || {
+            places
+                .into_iter()
+                .flat_map(move |x| places.map(|y| Rect::new(x, y, 1920, 1080)))
+        };
+        for (a, b) in rects().flat_map(|a| rects().map(move |b| (a, b))) {
+            for (x, y) in [(f64::MIN, f64::MAX), (0.0, 0.5), (f64::MAX, f64::MIN)] {
+                let (x, y) = a.union(&b).nearest_point(x, y);
+                let end = |at: i32, length: i32| f64::from(at) + f64::from(length);
+                assert!(
+                    f64::from(a.x.min(b.x)) <= x && x < end(a.x.max(b.x), 1920),
+                    "{a:?} {b:?}"
+                );
+                assert!(
+                    f64::from(a.y.min(b.y)) <= y && y < end(a.y.max(b.y), 1080),
+                    "{a:?} {b:?}"
+                );
+            }
+        }
+        assert_eq!(Rect::new(3, 4, 0, 0).nearest_point(9.0, 9.0), (3.0, 4.0));
     }
 
     #[test]

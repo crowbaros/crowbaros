@@ -439,6 +439,54 @@ fn a_threads_process_on_the_persons_actions_socket_is_held_to_that_threads_rules
 }
 
 #[test]
+fn a_caller_in_levers_control_group_but_no_threads_is_held_to_a_threads_rules() {
+    let Some((parent, last)) = own_cgroup() else {
+        fulcrum_sys::skip::skipped("this process sits at the top of its control group tree");
+        return;
+    };
+    let compositor = Compositor::start();
+    compositor.with(|state| state.set_typing_quiet(QUIET));
+    let mut app = compositor.app();
+    let _one = app.open_toplevel("one", "foot", (200, 120), 0xff20_4080).unwrap();
+    let _two = app.open_toplevel("two", "editor", (200, 120), 0xff40_2080).unwrap();
+    app.roundtrip().unwrap();
+    let one_id = id_of(&mut person(&compositor), "one");
+
+    let mut shorter = parent.clone();
+    shorter.pop();
+    compositor.with(move |state| state.set_thread_cgroups(Some(format!("{shorter}/threads"))));
+    let mut outside = person(&compositor);
+
+    let beside = format!("{parent}/{last}-threads");
+    compositor.with(move |state| state.set_thread_cgroups(Some(beside)));
+    let mut under_lever = person(&compositor);
+    let mut lever = compositor.lever_wayland();
+    let socket = lever.create_thread_socket("t-1").unwrap();
+    let mut thread = WindowsClient::connect(&socket.path).unwrap();
+
+    compositor.key(KEY_A, true);
+    for refused in [
+        under_lever.focus_window(&one_id).unwrap(),
+        under_lever.show_workspace(2).unwrap(),
+        thread.focus_window(&one_id).unwrap(),
+    ] {
+        assert_eq!(
+            refused.name(),
+            "typing",
+            "a process in Lever's control group was taken for the person: {refused:?}"
+        );
+    }
+    assert_eq!(under_lever.move_window(&one_id, 1).unwrap(), Answer::Done);
+    assert_eq!(thread.move_window(&one_id, 1).unwrap(), Answer::Done);
+    assert_eq!(
+        outside.focus_window(&one_id).unwrap(),
+        Answer::Done,
+        "a group whose name only begins as Lever's does was taken for Lever's"
+    );
+    compositor.key(KEY_A, false);
+}
+
+#[test]
 fn a_thread_never_hides_the_window_the_keys_go_back_to_while_the_person_types_in_a_layer() {
     let compositor = Compositor::start();
     compositor.with(|state| state.set_typing_quiet(QUIET));

@@ -94,6 +94,21 @@ pub(crate) fn valid_scale_120(scale_120: u32) -> bool {
     (SCALE_ONE..=SCALE_MAX).contains(&scale_120) && scale_120.is_multiple_of(SCALE_STEP)
 }
 
+/// The farthest a display's top-left corner may be from the desktop's origin
+/// on either axis, in logical pixels.
+pub(crate) const PLACE_LIMIT: i32 = 1_000_000;
+
+/// The place `x` and `y` name, or `None` where either is past
+/// [`PLACE_LIMIT`].
+pub(crate) fn valid_place(x: i64, y: i64) -> Option<(i32, i32)> {
+    let axis = |at: i64| {
+        i32::try_from(at)
+            .ok()
+            .filter(|at| (-PLACE_LIMIT..=PLACE_LIMIT).contains(at))
+    };
+    Some((axis(x)?, axis(y)?))
+}
+
 impl Output {
     pub(crate) fn set_scale(&mut self, scale_120: u32, explicit: bool) {
         self.scale_120 = scale_120;

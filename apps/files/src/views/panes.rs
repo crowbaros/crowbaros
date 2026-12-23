@@ -115,7 +115,7 @@ fn render_list_pane(
         .flex_1()
         .min_h(px(0.))
         .overflow_y_scroll()
-        .track_scroll(&app.pane_scrolls[pane_idx])
+        .track_scroll(&app.pane_scrolls[pane_idx].items)
         .px(px(12.))
         .py(px(10.))
         .flex()
@@ -193,8 +193,8 @@ fn render_list_pane(
                 )
                 .on_mouse_down(
                     MouseButton::Right,
-                    cx.listener(move |this, _, _, cx| {
-                        this.on_entry_context_menu(pane_idx, row_idx, entry_ctx.clone(), cx);
+                    cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                        this.on_entry_context_menu(pane_idx, row_idx, entry_ctx.clone(), event.position, cx);
                     }),
                 ),
         );
@@ -222,7 +222,7 @@ fn render_grid_pane(
         .flex_1()
         .min_h(px(0.))
         .overflow_y_scroll()
-        .track_scroll(&app.pane_scrolls[pane_idx])
+        .track_scroll(&app.pane_scrolls[pane_idx].items)
         .p(px(GRID_PADDING))
         .flex()
         .flex_wrap()
@@ -283,8 +283,8 @@ fn render_grid_pane(
                 )
                 .on_mouse_down(
                     MouseButton::Right,
-                    cx.listener(move |this, _, _, cx| {
-                        this.on_entry_context_menu(pane_idx, idx, entry_ctx.clone(), cx);
+                    cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                        this.on_entry_context_menu(pane_idx, idx, entry_ctx.clone(), event.position, cx);
                     }),
                 ),
         );
@@ -310,7 +310,8 @@ fn render_columns_pane(
         .flex_1()
         .min_h(px(0.))
         .flex()
-        .overflow_x_scroll();
+        .overflow_x_scroll()
+        .track_scroll(&app.pane_scrolls[pane_idx].columns);
 
     for (col_i, anc_dir) in ancestors.iter().enumerate() {
         let next_in_chain = ancestors
@@ -394,7 +395,7 @@ fn render_columns_pane(
         .flex_shrink_0()
         .h_full()
         .overflow_y_scroll()
-        .track_scroll(&app.pane_scrolls[pane_idx])
+        .track_scroll(&app.pane_scrolls[pane_idx].items)
         .p(px(6.))
         .border_r_1()
         .border_color(rgb(p.line))
@@ -464,8 +465,8 @@ fn render_columns_pane(
                 )
                 .on_mouse_down(
                     MouseButton::Right,
-                    cx.listener(move |this, _, _, cx| {
-                        this.on_entry_context_menu(pane_idx, row_idx, entry_ctx.clone(), cx);
+                    cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                        this.on_entry_context_menu(pane_idx, row_idx, entry_ctx.clone(), event.position, cx);
                     }),
                 ),
         );
@@ -566,9 +567,9 @@ pub(crate) fn render_pane(
     let is_active = pane_idx == ctrl.active_pane;
     let selection = Selection::new(app, pane_idx, window);
     let pane = &ctrl.panes[pane_idx];
-    let content = match (ctrl.saved.view_mode, &pane.location) {
+    let content = match (ctrl.saved.view_mode, ctrl.columns_folder(pane_idx)) {
         (ViewMode::Grid, _) if !pane.entries.is_empty() => render_grid_pane(app, pane_idx, p, &selection, cx),
-        (ViewMode::Columns, Location::Directory(dir)) => render_columns_pane(app, dir, pane_idx, p, &selection, cx),
+        (_, Some(dir)) => render_columns_pane(app, dir, pane_idx, p, &selection, cx),
         _ => render_list_pane(app, window, pane_idx, p, &selection, cx),
     };
     let mut wrap = div()

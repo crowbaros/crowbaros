@@ -210,6 +210,16 @@ impl Composer {
         self.attached_images.get(&key).cloned().unwrap_or_default()
     }
 
+    /// The images the message in view would send: its quotes' and its own.
+    pub(super) fn current_image_count(&self, state: &AgentState) -> usize {
+        let key = self.active_key(state);
+        let quoted: usize = self
+            .quotes
+            .get(&key)
+            .map_or(0, |list| list.iter().map(|quote| quote.images.len()).sum());
+        quoted + self.attached_images.get(&key).map_or(0, Vec::len)
+    }
+
     pub(super) fn current_documents(&self, state: &AgentState) -> Vec<StagedDocument> {
         let key = self.active_key(state);
         self.attached_documents.get(&key).cloned().unwrap_or_default()

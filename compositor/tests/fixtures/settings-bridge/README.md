@@ -47,7 +47,10 @@ channel](../shell-control/README.md#window-frames). The tests
 and `cursor_support_requires_an_advertised_capability_in_a_known_reply`
 cover both ends of the bridge.
 
-`refresh` is in millihertz and `scale` in 120ths.
+`refresh` is in millihertz and `scale` in 120ths. `x` and `y` are a display's
+top-left corner in logical pixels, each from -1000000 to 1000000. Fulcrum
+answers a `configure_output` with a place out of that range with an error, and
+applies nothing in it.
 
 `trial_output` asks to try an exact resolution and refresh rate for
 15 seconds. Fulcrum returns the output name and `deadline_ns`, an absolute

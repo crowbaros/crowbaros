@@ -2,11 +2,17 @@
 //!
 //! `crowbar_windows_v1` is offered on each thread's Wayland socket, where a
 //! call is that thread's, and on the person's actions socket, where a call is
-//! the person's own unless the caller's control group is a thread's. It lists
+//! the person's own unless the caller is in Lever's control group. It lists
 //! windows, shows a workspace, moves a window to one, gives a window the
 //! keyboard, asks a window to close, and hears that a thread is starting an
 //! app.
 //!
+//! - **A caller in Lever's control group is held to a thread's rules**, on
+//!   the person's actions socket too: to those of the thread whose group it is
+//!   in, or, in any other group there, as [`UNATTRIBUTED`]. The groups belong
+//!   to the person's account, so a thread's process can move between them, but
+//!   not out of them. It can still have a program outside them call for it, so
+//!   this is no wall.
 //! - **Arranging needs no share.** It uses nothing a window holds.
 //! - **The shell's surfaces are out of reach.** The shell's windows, the
 //!   Agent's surface among them, are never listed, and a request that names
@@ -133,29 +139,38 @@ fn cap(text: &str) -> String {
     text[..end].to_string()
 }
 
-/// The thread a control group line from `/proc/<pid>/cgroup` names, when it
-/// is under `threads`: `0::/crowbar-lever/threads/t-1` under
-/// `/crowbar-lever/threads` is `t-1`, and so is a subagent's group inside it.
+/// The thread a `/proc/<pid>/cgroup` file names, when its process is under
+/// `threads`: `0::/crowbar-lever/threads/t-1` under `/crowbar-lever/threads`
+/// is `t-1`, and so is a subagent's group inside it.
 pub fn thread_of_cgroup(cgroup_file: &str, threads: &str) -> Option<String> {
+    thread_of_group(unified_group(cgroup_file.as_bytes())?, threads)
+}
+
+/// The thread whose control group a path is, or is inside.
+fn thread_of_group(group: &[u8], threads: &str) -> Option<String> {
     let threads = threads.trim_end_matches('/');
     if threads.is_empty() {
         return None;
     }
-    let path = cgroup_file.lines().find_map(|line| line.strip_prefix("0::"))?;
-    let rest = path.trim().strip_prefix(threads)?.strip_prefix('/')?;
-    let thread = rest.split('/').next()?;
+    let rest = without_deleted(group)
+        .strip_prefix(threads.as_bytes())?
+        .strip_prefix(b"/")?;
+    let thread = rest.split(|byte| *byte == b'/').next()?;
+    let thread = std::str::from_utf8(thread).ok()?;
     (!thread.is_empty()).then(|| thread.to_string())
 }
 
 /// The thread a caller on the person's actions socket acts for, from its
-/// `/proc/<pid>/cgroup` file. A caller whose control group cannot be read is
-/// held to a thread's rules, so that a failed read never gives a thread the
-/// person's hand.
-fn attribute(cgroup_file: Option<&str>, threads: &str) -> Option<String> {
-    match cgroup_file {
-        Some(file) => thread_of_cgroup(file, threads),
-        None => Some(UNATTRIBUTED.to_string()),
-    }
+/// `/proc/<pid>/cgroup` file, or `None` where it is the person's own. A caller
+/// under Lever's control group that is in no thread's, or whose control group
+/// cannot be read or understood, is held to a thread's rules as
+/// [`UNATTRIBUTED`], so that neither a move nor a failed read gives a thread
+/// the person's hand.
+fn attribute(cgroup_file: Option<&[u8]>, threads: &str) -> Option<String> {
+    cgroup_file
+        .and_then(unified_group)
+        .and_then(|group| thread_of_group(group, threads))
+        .or_else(|| is_under_lever(cgroup_file, threads).then(|| UNATTRIBUTED.to_string()))
 }
 
 /// Lever's control group, which holds the group of its threads: every group
@@ -190,6 +205,12 @@ fn unified_group(cgroup_file: &[u8]) -> Option<&[u8]> {
     unified
 }
 
+/// A control group's path without the mark the kernel puts on one that has
+/// been removed.
+fn without_deleted(group: &[u8]) -> &[u8] {
+    group.strip_suffix(b" (deleted)").unwrap_or(group)
+}
+
 /// Whether a `/proc/<pid>/cgroup` file puts its process in Lever's control
 /// group or anywhere under it, given the group of Lever's threads. A file
 /// that could not be read or understood counts as under it.
@@ -197,9 +218,7 @@ fn is_under_lever(cgroup_file: Option<&[u8]>, threads: &str) -> bool {
     let Some(group) = cgroup_file.and_then(unified_group) else {
         return true;
     };
-    group
-        .strip_suffix(b" (deleted)")
-        .unwrap_or(group)
+    without_deleted(group)
         .strip_prefix(levers_group(threads).as_bytes())
         .is_some_and(|rest| rest.is_empty() || rest.starts_with(b"/"))
 }
@@ -213,13 +232,15 @@ fn is_levers_own(cgroup_file: Option<&[u8]>, threads: &str) -> bool {
         .is_some_and(|rest| rest == b"/lever")
 }
 
-/// What a caller whose control group could not be read is called.
+/// What a caller held to a thread's rules is called where its control group
+/// names no thread.
 const UNATTRIBUTED: &str = "(unattributed)";
 
 impl State {
     /// Says where Lever's threads' control groups are, as
-    /// `/proc/<pid>/cgroup` names them, so that a thread's process on the
-    /// person's actions socket is held to that thread's rules.
+    /// `/proc/<pid>/cgroup` names them, so that a caller from Lever's
+    /// control group on the person's actions socket is held to a thread's
+    /// rules.
     pub fn set_thread_cgroups(&mut self, path: Option<String>) {
         self.window_actions.set_thread_cgroups(path);
     }
@@ -255,7 +276,7 @@ impl State {
     }
 
     /// The thread a client acts for: the thread of its socket, or, on the
-    /// person's actions socket, the thread its control group says.
+    /// person's actions socket, what its control group says ([`attribute`]).
     pub(crate) fn window_actions_thread(&self, client_id: ClientId) -> Option<String> {
         let client = self.client(client_id)?;
         match client.identity {
@@ -287,17 +308,18 @@ impl State {
         })
     }
 
-    /// The thread whose control group holds a process of the person's, or
-    /// whose control group could not be read. `None` where the process is the
-    /// person's own, or nothing says where threads' groups are.
+    /// The thread a process of the person's acts for ([`attribute`]). `None`
+    /// where the process is the person's own, or nothing says where threads'
+    /// groups are.
     fn thread_of_process(&self, pid: Option<u32>) -> Option<String> {
         let threads = self.window_actions.thread_cgroups()?;
-        let file = pid.and_then(|pid| std::fs::read_to_string(format!("/proc/{pid}/cgroup")).ok());
+        let file = pid.and_then(|pid| std::fs::read(format!("/proc/{pid}/cgroup")).ok());
         attribute(file.as_deref(), &threads)
     }
 
     /// Reads the control group of a new client on the person's actions
-    /// socket, and holds it to a thread's rules where it is a thread's.
+    /// socket, and holds it to a thread's rules where it is not the person's
+    /// own.
     pub(crate) fn attribute_person_client(&mut self, client_id: ClientId) {
         let thread = self
             .client(client_id)
@@ -841,8 +863,36 @@ mod tests {
         assert_eq!(thread_of_cgroup("0::/crowbar-lever/threads/t-1\n", ""), None);
     }
 
-    #[test]
-    fn a_process_is_under_lever_exactly_where_its_path_begins_with_levers_segments() {
+    struct Layout {
+        threads: &'static str,
+        threads_segments: &'static [&'static str],
+        lever_segments: &'static [&'static str],
+    }
+
+    const LAYOUTS: [Layout; 4] = [
+        Layout {
+            threads: "/crowbar-lever/threads",
+            threads_segments: &["crowbar-lever", "threads"],
+            lever_segments: &["crowbar-lever"],
+        },
+        Layout {
+            threads: "/crowbar-lever/threads/",
+            threads_segments: &["crowbar-lever", "threads"],
+            lever_segments: &["crowbar-lever"],
+        },
+        Layout {
+            threads: "/x/crowbar-lever/threads",
+            threads_segments: &["x", "crowbar-lever", "threads"],
+            lever_segments: &["x", "crowbar-lever"],
+        },
+        Layout {
+            threads: "/threads",
+            threads_segments: &["threads"],
+            lever_segments: &["threads"],
+        },
+    ];
+
+    fn for_each_path_and_file(mut check: impl FnMut(&Layout, &[&str], &str)) {
         const SEGMENTS: [&str; 6] = ["crowbar-lever", "crowbar-lever-other", "threads", "lever", "t-1", "x"];
         let mut paths = vec![Vec::new()];
         for depth in 0..4 {
@@ -853,12 +903,7 @@ mod tests {
                 .collect();
             paths.extend(longer);
         }
-        for (threads, lever) in [
-            ("/crowbar-lever/threads", &["crowbar-lever"][..]),
-            ("/crowbar-lever/threads/", &["crowbar-lever"][..]),
-            ("/x/crowbar-lever/threads", &["x", "crowbar-lever"][..]),
-            ("/threads", &["threads"][..]),
-        ] {
+        for layout in &LAYOUTS {
             for path in &paths {
                 let written = format!("/{}", path.join("/"));
                 for file in [
@@ -866,14 +911,39 @@ mod tests {
                     format!("0::{written} (deleted)\n"),
                     format!("12:cpu,cpuacct:/crowbar-lever\n1:name=systemd:/\n0::{written}\n"),
                 ] {
-                    assert_eq!(
-                        is_under_lever(Some(file.as_bytes()), threads),
-                        path.starts_with(lever),
-                        "{file:?} beside {threads}"
-                    );
+                    check(layout, path, &file);
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_process_is_under_lever_exactly_where_its_path_begins_with_levers_segments() {
+        for_each_path_and_file(|layout, path, file| {
+            assert_eq!(
+                is_under_lever(Some(file.as_bytes()), layout.threads),
+                path.starts_with(layout.lever_segments),
+                "{file:?} beside {}",
+                layout.threads
+            );
+        });
+    }
+
+    #[test]
+    fn a_caller_is_a_thread_unattributed_or_the_person_exactly_by_its_paths_segments() {
+        for_each_path_and_file(|layout, path, file| {
+            let expected = match path.strip_prefix(layout.threads_segments) {
+                Some([thread, ..]) => Some(*thread),
+                _ if path.starts_with(layout.lever_segments) => Some(UNATTRIBUTED),
+                _ => None,
+            };
+            assert_eq!(
+                attribute(Some(file.as_bytes()), layout.threads).as_deref(),
+                expected,
+                "{file:?} beside {}",
+                layout.threads
+            );
+        });
     }
 
     #[test]
@@ -896,19 +966,35 @@ mod tests {
                 "{:?}",
                 String::from_utf8_lossy(file)
             );
+            assert_eq!(
+                attribute(Some(file), threads).as_deref(),
+                Some(UNATTRIBUTED),
+                "{:?}",
+                String::from_utf8_lossy(file)
+            );
         }
         assert!(!is_under_lever(Some(b"0::/user.slice/\xff\n"), threads));
     }
 
     #[test]
     fn a_caller_whose_control_group_cannot_be_read_is_held_to_a_threads_rules() {
-        let threads = "/crowbar-lever/threads";
-        assert_eq!(attribute(None, threads).as_deref(), Some(UNATTRIBUTED));
-        assert_eq!(attribute(Some("0::/user.slice\n"), threads), None);
-        assert_eq!(
-            attribute(Some("0::/crowbar-lever/threads/t-1\n"), threads).as_deref(),
-            Some("t-1")
-        );
+        assert_eq!(attribute(None, "/crowbar-lever/threads").as_deref(), Some(UNATTRIBUTED));
+    }
+
+    #[test]
+    fn a_control_group_that_is_not_utf_8_counts_by_where_it_is() {
+        for (file, expected) in [
+            (&b"0::/crowbar-lever/threads/\xff\n"[..], Some(UNATTRIBUTED)),
+            (b"0::/crowbar-lever/threads/t-1/\xff\n", Some("t-1")),
+            (b"0::/user.slice/\xff\n", None),
+        ] {
+            assert_eq!(
+                attribute(Some(file), "/crowbar-lever/threads").as_deref(),
+                expected,
+                "{:?}",
+                String::from_utf8_lossy(file)
+            );
+        }
     }
 
     #[test]

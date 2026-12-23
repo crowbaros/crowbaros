@@ -117,15 +117,20 @@ pub(super) fn scene(name: &str) -> Scene {
         | "viewed-image"
         | "viewed-images"
         | "viewed-image-removed"
+        | "viewed-image-full"
+        | "viewed-image-side"
         | "viewed-images-subagent" => {
             let thread = match name {
-                "viewed-image" => viewed::one(),
+                "viewed-image" | "viewed-image-full" => viewed::one(),
+                "viewed-image-side" => viewed::side(),
                 "viewed-images" => viewed::many(),
                 "viewed-image-removed" => viewed::removed(),
                 "viewed-images-subagent" => viewed::subagent(),
                 _ => generated_image_thread(name == "generated-image-missing"),
             };
-            let row = summary(&thread.thread, &thread.title, HOME, "done", 24, 0);
+            let mut row = summary(&thread.thread, &thread.title, HOME, "done", 24, 0);
+            row.side.clone_from(&thread.side);
+            let id = thread.thread.clone();
             let mut events = with(thread);
             for event in &mut events {
                 if let AgentEvent::Threads { threads, .. } = event {
@@ -135,6 +140,15 @@ pub(super) fn scene(name: &str) -> Scene {
             let mut then = Vec::new();
             if name.starts_with("viewed") {
                 then.push(Then::AnswerViewedImages);
+            }
+            if name == "viewed-image-full" {
+                then.push(Then::Intent(quote(
+                    &id,
+                    "",
+                    "Keep these in mind",
+                    from_window("org.gnome.Loupe", "Settings before the change"),
+                    &["window", "chart", "dusk", "window", "chart", "dusk"],
+                )));
             }
             if name == "viewed-images-subagent" {
                 then.push(action(ThreadAction::Subagent("sub-captures".into())));

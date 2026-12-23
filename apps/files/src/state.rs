@@ -5,6 +5,7 @@
 //! and return a load token for a background worker, and `apply_load` discards stale completions.
 
 use crate::fs_model::{self, Entry, SortField, SortOrder};
+use gpui::{Bounds, Pixels, Point};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashSet,
@@ -137,13 +138,19 @@ pub(crate) enum QuickPreviewContent {
     Ready(Option<String>),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum MenuAnchor {
+    Pointer(Point<Pixels>),
+    Beside(Bounds<Pixels>),
+}
+
 #[derive(Clone, Debug)]
 pub(crate) enum Overlay {
     QuickPreview(Entry, QuickPreviewContent),
     Help,
     ViewMenu,
     SortMenu,
-    ContextMenu(Entry),
+    ContextMenu(Entry, MenuAnchor),
     ConfirmDelete(Entry),
     Compress(Vec<PathBuf>),
 }

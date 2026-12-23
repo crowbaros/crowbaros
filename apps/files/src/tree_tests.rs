@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 mod full_path;
+mod menu;
 mod named;
 
 use crate::{FilesApp, SavedState, bootstrap_app, key_bindings, state::Location};

@@ -291,10 +291,7 @@ impl State {
         let Some(bounds) = self.outputs().iter().map(Output::rect).reduce(|a, b| a.union(&b)) else {
             return (x, y);
         };
-        (
-            x.clamp(f64::from(bounds.x), f64::from(bounds.x + bounds.width - 1)),
-            y.clamp(f64::from(bounds.y), f64::from(bounds.y + bounds.height - 1)),
-        )
+        bounds.nearest_point(x, y)
     }
 
     pub(crate) fn update_pointer_focus(&mut self, time: u32) {
@@ -407,5 +404,23 @@ impl State {
             }
         }
         Some(serial)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::State;
+
+    #[test]
+    fn the_pointer_is_kept_on_a_display_at_the_end_of_the_coordinate_range() {
+        let mut state = State::new().unwrap();
+        let output = state.add_output("TEST-1", (1920, 1080), 60_000);
+        state.set_output_position(output, (i32::MAX, i32::MAX));
+        let corner = f64::from(i32::MAX);
+        assert_eq!(state.clamp_to_outputs(0.0, 0.0), (corner, corner));
+        assert_eq!(
+            state.clamp_to_outputs(f64::MAX, f64::MAX),
+            (corner + 1919.0, corner + 1079.0)
+        );
     }
 }
