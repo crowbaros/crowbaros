@@ -176,7 +176,7 @@ pub(super) fn spawn(
         thread,
         target,
         "OpenCode",
-        VERSION,
+        |version| version == (2, 4, 5),
         AGENT,
         Box::new(move |existing, cancel| review.prepare(existing, cancel)),
     );

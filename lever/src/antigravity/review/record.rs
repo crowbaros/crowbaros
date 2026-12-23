@@ -115,6 +115,32 @@ fn read_only(policy: Message<'_>, cwd: &str) -> Option<()> {
     .then_some(())
 }
 
+/// Whether the agent's own definition decides what it can do. Refuses the
+/// CLI's other planners (2, 26, 36, 44), another agent or its settings
+/// (39, 40, 41, 42), an autonomous run (55) and planned execution (60).
+fn own_agent(planner: &Message<'_>) -> bool {
+    let others = [2, 26, 36, 39, 40, 41, 42, 44, 60];
+    planner.0.iter().all(|(tag, _)| !others.contains(tag)) && planner.values(55).all(|value| value == Value::Int(0))
+}
+
+/// Whether a read outside the folder still asks. Refuses automatic answers
+/// (46, and 53 unless it denies), folders that need no request (10.16) and
+/// a message tool added to the agent's own (50).
+fn asks(tools: &Message<'_>) -> Option<bool> {
+    for file in tools.values(10) {
+        let Value::Bytes(file) = file else { return None };
+        if Message::parse(file)?.values(16).next().is_some() {
+            return Some(false);
+        }
+    }
+    Some(
+        [46, 50]
+            .iter()
+            .all(|&tag| tools.values(tag).all(|value| value == Value::Int(0)))
+            && tools.values(53).all(|value| matches!(value, Value::Int(0 | 2))),
+    )
+}
+
 fn read_tool(tools: Message<'_>) -> Option<()> {
     let sections = [
         "user_information",
@@ -234,8 +260,18 @@ impl Review {
                 return None;
             }
         }
+        if sources.values(3).next().is_some() && sources.child(3)?.0 != [(1, Value::Int(0))]
+            || sources.values(6).next().is_some()
+            || !sources.values(14).all(|value| value == Value::Int(0))
+        {
+            return None;
+        }
+        let tools = settings.child(13)?;
+        if !own_agent(&settings) || !asks(&tools)? {
+            return None;
+        }
         read_tool(settings.child(46)?)?;
-        read_only(settings.child(13)?.child(42)?, cwd)
+        read_only(tools.child(42)?, cwd)
     }
 
     fn database(&self, session: &str) -> Option<Connection> {

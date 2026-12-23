@@ -8,7 +8,8 @@ use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-pub(crate) const VERSION: &str = "1.5.30";
+/// The oldest CLI whose session record Lever has checked.
+pub(crate) const MIN_VERSION: (u64, u64, u64) = (1, 5, 30);
 pub(crate) const MODEL: &str = "gemini-4-neon";
 const DENY: [&str; 6] = [
     "write_file(*)",
@@ -34,9 +35,8 @@ tools:
 {instructions}
 "#;
 
-pub(crate) fn supported(instance: &HarnessInstanceConfig, version: Option<&str>) -> bool {
-    version == Some(VERSION)
-        && instance.config_dir.is_none()
+pub(crate) fn supported(instance: &HarnessInstanceConfig) -> bool {
+    instance.config_dir.is_none()
         && instance.env.is_empty()
         && instance.sensitive_env.is_empty()
         && instance.validate_launch().is_ok()
@@ -198,7 +198,7 @@ pub(super) fn spawn(
         thread,
         target,
         "Antigravity ACP Server",
-        VERSION,
+        |version| version >= MIN_VERSION,
         "default",
         Box::new(move |session, _| {
             let session = session?;
