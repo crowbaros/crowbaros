@@ -1,7 +1,7 @@
 use super::compact::{focused, resize, visible};
 use super::tests::{click_control, fake_backends, keypress, studio_bluetooth};
 use crate::Settings;
-use crate::bluetooth::{BluetoothBackend, Reading, Scan, reading};
+use crate::bluetooth::{BluetoothBackend, Reading, Scan, reading, tell};
 use crate::pages::bluetooth::action::SCAN_LIMIT;
 use async_channel::Sender;
 use crowbar_actions::ActionError;
@@ -36,7 +36,7 @@ impl Radio {
     /// Sends the page a reading, as a signal from BlueZ does.
     fn tell(&self, cx: &mut VisualTestContext) {
         let readings = self.readings.lock().unwrap().clone().expect("the page follows BlueZ");
-        readings.send_blocking(reading(self.fetch())).unwrap();
+        assert!(tell(self.fetch(), &readings));
         cx.run_until_parked();
     }
 
@@ -1004,6 +1004,19 @@ fn a_change_made_elsewhere_during_the_pages_own_is_read_again_after_it(cx: &mut 
     assert_eq!(radio.asked(), [Asked::Call(DeviceCall::Connect, HEADPHONES.into())]);
     assert!(description(cx, Role::Button, "Studio Headphones").contains("Connected"));
     assert!(description(cx, Role::Button, "Desk Mouse").contains("15%"));
+}
+
+#[gpui::test]
+fn a_device_that_drops_right_after_the_page_connects_it_is_shown_as_it_was_last_told(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, radio, cx) = open(cx, &dir, |_| {});
+    radio.tell(cx);
+    click_control(cx, Role::Button, "Studio Headphones");
+    click_control(cx, Role::Button, "Connect to Studio Headphones");
+    visible(cx, Role::Button, "Disconnect Studio Headphones");
+    radio.change(|_, devices| devices[0].connected = false);
+    radio.tell(cx);
+    visible(cx, Role::Button, "Connect to Studio Headphones");
 }
 
 #[gpui::test]

@@ -31,8 +31,8 @@ pub(crate) trait BluetoothBackend: Send + Sync {
     fn connect(&self, args: &BluetoothDeviceArgs) -> Result<BluetoothSnapshot, ActionError>;
     fn disconnect(&self, args: &BluetoothDeviceArgs) -> Result<BluetoothSnapshot, ActionError>;
     fn remove(&self, args: &BluetoothDeviceArgs) -> Result<BluetoothSnapshot, ActionError>;
-    /// Sends a reading after each change to what the page shows, until the
-    /// value returned is dropped.
+    /// Sends a reading after each change to BlueZ's objects, until the value
+    /// returned is dropped. The page tells whether it shows anything new.
     fn watch(&self, readings: Sender<Reading>) -> Option<Box<dyn Send>>;
 }
 
@@ -72,13 +72,12 @@ impl BluetoothBackend for SystemBluetoothBackend {
 
     fn watch(&self, readings: Sender<Reading>) -> Option<Box<dyn Send>> {
         let mut reader = Reader::default();
-        let mut told = None;
         let watcher = ObjectWatcher::spawn(bluez::BUS_NAME, move || {
             let read = reader.read();
             if read.is_err() {
                 reader = Reader::default();
             }
-            tell(&mut told, reading(read), &readings)
+            tell(read, &readings)
         });
         match watcher {
             Ok(watcher) => Some(Box::new(watcher)),
@@ -102,60 +101,8 @@ pub(crate) fn reading(read: Result<BluetoothSnapshot, ActionError>) -> Reading {
     Ok(snapshot)
 }
 
-/// Sends `reading` unless the last one sent shows the same devices, in any
-/// order. Returns false once nobody listens.
-fn tell(told: &mut Option<Reading>, reading: Reading, readings: &Sender<Reading>) -> bool {
-    let mut shown = reading.clone();
-    if let Ok(snapshot) = &mut shown {
-        snapshot.devices.sort_by(|a, b| a.address.cmp(&b.address));
-    }
-    if told.as_ref() == Some(&shown) {
-        return !readings.is_closed();
-    }
-    *told = Some(shown);
-    readings.send_blocking(reading).is_ok()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crowbar_actions::bluetooth::BluetoothDevice;
-
-    fn device(last: u8, signal_dbm: i16) -> BluetoothDevice {
-        BluetoothDevice {
-            address: format!("02:00:00:00:00:{last:02X}"),
-            name: format!("Device {last}"),
-            icon: None,
-            paired: false,
-            trusted: false,
-            connected: false,
-            signal_dbm: Some(signal_dbm),
-            battery_percent: None,
-        }
-    }
-
-    #[test]
-    fn a_signal_that_moves_or_reorders_the_devices_is_not_told_and_a_new_battery_level_is() {
-        let (tx, rx) = async_channel::unbounded();
-        let mut told = None;
-        let mut snapshot = BluetoothSnapshot {
-            adapter: None,
-            devices: vec![device(1, -40), device(2, -60)],
-        };
-        assert!(tell(&mut told, reading(Ok(snapshot.clone())), &tx));
-        for signal in -90..-60 {
-            snapshot.devices.reverse();
-            snapshot.devices[0].signal_dbm = Some(signal);
-            assert!(tell(&mut told, reading(Ok(snapshot.clone())), &tx));
-        }
-        assert_eq!(rx.len(), 1);
-        snapshot.devices[0].battery_percent = Some(80);
-        assert!(tell(&mut told, reading(Ok(snapshot.clone())), &tx));
-        let stopped = || reading(Err(ActionError::unavailable("Bluetooth stopped.")));
-        assert!(tell(&mut told, stopped(), &tx));
-        assert!(tell(&mut told, stopped(), &tx));
-        assert_eq!(rx.len(), 3);
-        drop(rx);
-        assert!(!tell(&mut told, stopped(), &tx));
-    }
+/// Sends every reading, even one like the last, since the page's own actions
+/// change what it shows in between. Returns false once nobody listens.
+pub(crate) fn tell(read: Result<BluetoothSnapshot, ActionError>, readings: &Sender<Reading>) -> bool {
+    readings.send_blocking(reading(read)).is_ok()
 }

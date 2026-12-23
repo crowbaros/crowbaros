@@ -67,6 +67,7 @@ impl BluetoothPageState {
     /// Shows a reading the page did not ask for, and keeps an error and a
     /// change under way. Returns false when it shows nothing new.
     pub(crate) fn apply_synced(&mut self, mut reading: Reading) -> bool {
+        self.overtaken |= self.async_state.is_in_flight();
         if let Ok(next) = &mut reading {
             keep_order(self.devices(), next);
         }
@@ -76,7 +77,6 @@ impl BluetoothPageState {
         if !self.async_state.is_in_flight() && self.async_state.error().is_none() {
             self.async_state.status.clear();
         }
-        self.overtaken |= self.async_state.is_in_flight();
         self.async_state.sync_value(reading);
         true
     }
@@ -561,7 +561,9 @@ mod tests {
         assert_eq!(state.compact_notice().as_deref(), Some("Unavailable"));
         assert!(!state.take_overtaken());
         assert!(state.begin_mutation("Turning Bluetooth on…"));
+        assert!(!state.apply_synced(Err("Bluetooth stopped.".into())));
         assert!(state.finish_mutation(Ok(snapshot(true, Vec::new())), "Done.").is_ok());
+        assert!(state.take_overtaken());
         assert!(state.apply_synced(Ok(snapshot(false, Vec::new()))));
         assert_eq!(state.footer_status(), "Bluetooth is off");
     }
