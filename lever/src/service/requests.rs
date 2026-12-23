@@ -288,9 +288,9 @@ impl Service {
                 };
                 self.record()
                     .subagent_harness_act(&patch, sub_turn, log)
-                    .map(|(act_id, event)| {
+                    .map(|(act, event)| {
                         effects.broadcasts.push(event);
-                        act_id
+                        act.id
                     })
             };
             (sub_turn, Some(sub.id), act)
@@ -310,9 +310,9 @@ impl Service {
                     detail: None,
                     replace_detail: false,
                 };
-                self.record().harness_act(&patch, log).map(|(act_id, event)| {
+                self.record().harness_act(&patch, log).map(|(act, event)| {
                     effects.broadcasts.push(event);
-                    act_id
+                    act.id
                 })
             };
             (turn, None, act)

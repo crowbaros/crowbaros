@@ -245,6 +245,60 @@ fn pictures_show_while_the_agent_works_and_a_broken_thumbnail_keeps_its_place(cx
 }
 
 #[gpui::test]
+fn captures_of_the_agents_own_windows_show_under_the_folded_run_live_and_resumed(cx: &mut TestAppContext) {
+    let audit = json!({"kind":"window","target":"0x7","title":"Build","app_id":"foot","width":640,"height":400,
+        "scale":120,"mime":"image/png","bytes":900,"truncated":false,"timestamp":1});
+    let act = |at: usize, kind: &str, title: &str, detail: Option<String>, picture: &str| {
+        let mut act = look(at, picture, None);
+        act["kind"] = json!(kind);
+        act["title"] = json!(title);
+        act["detail"] = json!(detail);
+        act
+    };
+    let acts = [
+        act(
+            1,
+            "other",
+            "crowbar_capture_window",
+            Some(audit.to_string()),
+            "viewed-a",
+        ),
+        act(2, "input", "Clicked Build (30, 40)", None, "viewed-b"),
+        act(3, "input", "Typed in Build", Some("cargo test".into()), "viewed-c"),
+    ];
+    let tiles = [1, 2, 3].map(|at| format!("View full size, Image, {at} of 3"));
+    let bare = acts.clone().map(|mut act| {
+        act.as_object_mut().unwrap().remove("viewed_images");
+        act
+    });
+
+    let mut live = open(
+        cx,
+        360.,
+        &json!({"turn":1,"state":"working","message":"Check it","acts":bare}),
+    );
+    assert!(live.thumbnails().is_empty());
+    for mut act in acts.clone() {
+        act["event"] = json!("act");
+        act["thread"] = json!("thread");
+        act["turn"] = json!(1);
+        live.event(parse_agent_event(&act).unwrap());
+    }
+    assert_eq!(live.thumbnails(), tiles);
+
+    let mut resumed = open(
+        cx,
+        360.,
+        &json!({"turn":1,"state":"done","ended":2,"message":"Check it","answer":"It works.","acts":acts}),
+    );
+    assert_eq!(resumed.thumbnails(), tiles);
+    let folded = resumed.view.read_with(resumed.win, |v, cx| {
+        v.model.read(cx).agent.render_snapshot().expanded_bursts.is_empty()
+    });
+    assert!(folded);
+}
+
+#[gpui::test]
 fn the_keyboard_opens_steps_through_and_leaves_the_full_size_view(cx: &mut TestAppContext) {
     for width in [360., 1024.] {
         let mut drawer = open(cx, width, &three());

@@ -54,6 +54,7 @@ pub(super) struct CaptureSite<'a> {
     pub(super) peer_id: u64,
     pub(super) thread_id: &'a str,
     pub(super) turn: u64,
+    pub(super) subagent_id: Option<&'a str>,
 }
 
 pub(super) struct VisualCaptureRequest<'a> {
@@ -72,7 +73,6 @@ pub(super) struct ZoomRegion {
 }
 
 pub(super) struct PostInputOutcome {
-    pub(super) subagent_id: Option<String>,
     pub(super) op: PendingInputOp,
     pub(super) drawn: bool,
 }
@@ -257,6 +257,7 @@ impl Service {
                             peer_id: waiting_peer_id,
                             thread_id,
                             turn,
+                            subagent_id: subagent_id.as_deref(),
                         },
                         id,
                         ZoomRegion { x, y, width, height },
@@ -284,9 +285,9 @@ impl Service {
                                 peer_id: waiting_peer_id,
                                 thread_id,
                                 turn,
+                                subagent_id: subagent_id.as_deref(),
                             },
                             PostInputOutcome {
-                                subagent_id,
                                 op,
                                 drawn: done.drawn,
                             },
@@ -369,6 +370,7 @@ impl Service {
                         peer_id: waiting_peer_id,
                         thread_id,
                         turn,
+                        subagent_id: subagent_id.as_deref(),
                     },
                     VisualCaptureRequest {
                         tool: &tool,

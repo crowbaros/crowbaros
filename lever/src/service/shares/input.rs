@@ -428,13 +428,17 @@ impl Service {
     /// `share-request` card.
     pub(in super::super) fn handle_mcp_share_tool(
         &mut self,
-        peer_id: u64,
-        thread_id: &str,
-        turn: u64,
+        site: CaptureSite<'_>,
         tool: &str,
         target: Option<String>,
         fresh: bool,
     ) -> RequestOutcome {
+        let CaptureSite {
+            peer_id,
+            thread_id,
+            turn,
+            subagent_id,
+        } = site;
         let kind = match tool {
             mcp::TOOL_READ_SELECTION => SHARE_KIND_SELECTION,
             mcp::TOOL_CAPTURE_WINDOW | mcp::TOOL_CAPTURE | mcp::TOOL_READ_TREE => SHARE_KIND_WINDOW,
@@ -461,11 +465,7 @@ impl Service {
                 };
             };
             return self.start_mcp_visual_capture(
-                CaptureSite {
-                    peer_id,
-                    thread_id,
-                    turn,
-                },
+                site,
                 VisualCaptureRequest {
                     tool,
                     kind,
@@ -563,7 +563,7 @@ impl Service {
                     peer_id,
                     thread_id: thread_id.to_string(),
                     turn,
-                    subagent_id: None,
+                    subagent_id: subagent_id.map(str::to_owned),
                     kind: kind.to_string(),
                     target,
                     tool: tool.to_string(),
@@ -792,6 +792,7 @@ impl Service {
                     peer_id,
                     thread_id,
                     turn,
+                    subagent_id: subagent_id.as_deref(),
                 },
                 id,
                 ZoomRegion { x, y, width, height },
@@ -838,12 +839,9 @@ impl Service {
                             peer_id,
                             thread_id,
                             turn,
+                            subagent_id: subagent_id.as_deref(),
                         },
-                        PostInputOutcome {
-                            subagent_id,
-                            op,
-                            drawn: done.drawn,
-                        },
+                        PostInputOutcome { op, drawn: done.drawn },
                         None,
                     );
                 }

@@ -1,5 +1,6 @@
 use super::super::Service;
 use super::super::ops::CapturedSend;
+use super::super::share_audit_state::Waits;
 use super::super::shares::{
     AnswerShareCtx, AttachedShareImage, CaptureSite, PendingInputOp, PostInputOutcome, WaitingShare, ZoomRegion,
     act_failed_text, format_input_refusal, format_mcp_capture, format_mcp_unchanged, share_kind_noun,
@@ -16,8 +17,8 @@ use crate::harness::PromptImage;
 use crate::sys;
 use crate::wayland::{CaptureOutcome, CaptureTarget};
 use crowbar_protocol::lever::{
-    ErrorCode, SHARE_KIND_DISPLAY, SHARE_KIND_USE_DISPLAY, SHARE_KIND_WINDOW, ShareAudit, ShareRequestState,
-    ShareRequestWire, share_kind_is_of_display, share_kind_is_use,
+    ErrorCode, McpImageBlock, SHARE_KIND_DISPLAY, SHARE_KIND_USE_DISPLAY, SHARE_KIND_WINDOW, ShareAudit,
+    ShareRequestState, ShareRequestWire, share_kind_is_of_display, share_kind_is_use,
 };
 use std::time::Instant;
 
@@ -55,6 +56,7 @@ impl Service {
                     peer_id,
                     thread_id,
                     turn,
+                    subagent_id,
                     tool,
                     kind,
                     target,
@@ -79,6 +81,7 @@ impl Service {
                             peer_id,
                             thread_id: &thread_id,
                             turn,
+                            subagent_id: subagent_id.as_deref(),
                         },
                         ShareCaptureTarget {
                             tool: &tool,
@@ -94,6 +97,7 @@ impl Service {
                     peer_id,
                     thread_id,
                     turn,
+                    subagent_id,
                     id,
                     x,
                     y,
@@ -116,6 +120,7 @@ impl Service {
                             peer_id,
                             thread_id: &thread_id,
                             turn,
+                            subagent_id: subagent_id.as_deref(),
                         },
                         id,
                         ZoomRegion { x, y, width, height },
@@ -150,8 +155,9 @@ impl Service {
                             peer_id,
                             thread_id: &thread_id,
                             turn,
+                            subagent_id: subagent_id.as_deref(),
                         },
-                        PostInputOutcome { subagent_id, op, drawn },
+                        PostInputOutcome { op, drawn },
                         res,
                         answer_share.clone(),
                     );
@@ -383,6 +389,29 @@ impl Service {
         }
     }
 
+    /// Notes what a capture gave the harness. A picture of a window the
+    /// thread opened waits for the act that shows it. Any other is a share.
+    fn capture_shown(
+        &mut self,
+        site: CaptureSite<'_>,
+        kind: &str,
+        own: bool,
+        audit: ShareAudit,
+        text: &str,
+        image: Option<&McpImageBlock>,
+    ) {
+        let data = image.map(|image| image.data.as_str());
+        let waits = Waits {
+            subagent: site.subagent_id.map(str::to_owned),
+            capture: data
+                .filter(|_| own)
+                .map(|data| self.hold_capture(site, data.to_owned())),
+            of_input: false,
+        };
+        self.share_cards()
+            .captured_shown(site.thread_id, kind, audit, text, data, waits);
+    }
+
     fn complete_mcp_share_capture(
         &mut self,
         site: CaptureSite<'_>,
@@ -395,12 +424,14 @@ impl Service {
             peer_id,
             thread_id,
             turn,
+            subagent_id,
         } = site;
         let ShareCaptureTarget { tool, kind, target } = share;
         let now = unix_now();
         if let Some(ctx) = answer_share {
             match res {
                 Ok(outcome) => {
+                    let own = matches!(&outcome, CaptureOutcome::Captured(cap) if cap.owned);
                     let (text, image, audit) = match outcome {
                         CaptureOutcome::Captured(cap) => {
                             if kind == SHARE_KIND_WINDOW {
@@ -411,9 +442,7 @@ impl Service {
                         CaptureOutcome::Unchanged(unchanged) => format_mcp_unchanged(unchanged, now),
                     };
                     if let Some(waiting) = self.share_cards().take(&ctx.request_id) {
-                        let extra_payload = image.as_ref().map(|img| img.data.as_str());
-                        self.share_cards()
-                            .shown(thread_id, kind, audit, Some(text.as_str()), extra_payload);
+                        self.capture_shown(site, kind, own, audit, &text, image.as_ref());
                         effects.replies.push(PeerReply {
                             peer_id: waiting.peer_id,
                             message: mcp_result(true, text, image),
@@ -472,6 +501,7 @@ impl Service {
 
         match res {
             Ok(outcome) => {
+                let own = matches!(&outcome, CaptureOutcome::Captured(cap) if cap.owned);
                 let (text, image, audit) = match outcome {
                     CaptureOutcome::Captured(cap) => {
                         if kind == SHARE_KIND_WINDOW {
@@ -481,9 +511,7 @@ impl Service {
                     }
                     CaptureOutcome::Unchanged(unchanged) => format_mcp_unchanged(unchanged, now),
                 };
-                let extra_payload = image.as_ref().map(|img| img.data.as_str());
-                self.share_cards()
-                    .shown(thread_id, kind, audit, Some(text.as_str()), extra_payload);
+                self.capture_shown(site, kind, own, audit, &text, image.as_ref());
                 effects.replies.push(PeerReply {
                     peer_id,
                     message: mcp_result(true, text, image),
@@ -556,7 +584,7 @@ impl Service {
                     peer_id,
                     thread_id: thread_id.to_string(),
                     turn,
-                    subagent_id: None,
+                    subagent_id: subagent_id.map(str::to_owned),
                     kind: kind.to_string(),
                     target: Some(target),
                     tool: tool.to_string(),
@@ -586,6 +614,7 @@ impl Service {
             peer_id,
             thread_id,
             turn,
+            subagent_id,
         } = site;
         let ZoomRegion { x, y, width, height } = region;
         let res = res.and_then(|outcome| match outcome {
@@ -598,17 +627,11 @@ impl Service {
         if let Some(ctx) = answer_share {
             match res {
                 Ok(cap) => {
+                    let own = cap.owned;
                     let (base_text, image, audit) = format_mcp_capture(cap, now);
                     let text = format!("Zoomed region ({x}, {y}, {width}x{height}): {base_text}");
                     if let Some(waiting) = self.share_cards().take(&ctx.request_id) {
-                        let extra_payload = image.as_ref().map(|img| img.data.as_str());
-                        self.share_cards().shown(
-                            thread_id,
-                            SHARE_KIND_WINDOW,
-                            audit,
-                            Some(text.as_str()),
-                            extra_payload,
-                        );
+                        self.capture_shown(site, SHARE_KIND_WINDOW, own, audit, &text, image.as_ref());
                         effects.replies.push(PeerReply {
                             peer_id: waiting.peer_id,
                             message: mcp_result(true, text, image),
@@ -662,11 +685,10 @@ impl Service {
 
         match res {
             Ok(cap) => {
+                let own = cap.owned;
                 let (base_text, image, audit) = format_mcp_capture(cap, now);
                 let text = format!("Zoomed region ({x}, {y}, {width}x{height}): {base_text}");
-                let extra_payload = image.as_ref().map(|img| img.data.as_str());
-                self.share_cards()
-                    .shown(thread_id, SHARE_KIND_WINDOW, audit, Some(text.as_str()), extra_payload);
+                self.capture_shown(site, SHARE_KIND_WINDOW, own, audit, &text, image.as_ref());
                 effects.replies.push(PeerReply {
                     peer_id,
                     message: mcp_result(true, text, image),
@@ -700,7 +722,7 @@ impl Service {
                     peer_id,
                     thread_id: thread_id.to_string(),
                     turn,
-                    subagent_id: None,
+                    subagent_id: subagent_id.map(str::to_owned),
                     kind: SHARE_KIND_WINDOW.to_string(),
                     target: Some(id.clone()),
                     tool: crate::mcp::TOOL_ZOOM.to_string(),

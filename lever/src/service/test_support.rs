@@ -403,6 +403,11 @@ impl Service {
         self.probe_ready(log).into()
     }
 
+    /// How many captures wait for an act to show them.
+    pub fn waiting_captures_for_test(&mut self) -> usize {
+        self.waiting_captures()
+    }
+
     /// As [`Service::frames_on_capture_ready`].
     pub fn on_capture_ready(&mut self, log: &mut Log) -> Effects {
         self.capture_ready(log).into()

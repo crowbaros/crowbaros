@@ -16,13 +16,8 @@ pub(super) fn limit_context(snapshot: &mut fulcrum::DesktopContext, child: &str)
 }
 
 fn owns_window(snapshot: &fulcrum::DesktopContext, child: &str, id: &str) -> bool {
-    let id = fulcrum::normalize_window_id(id);
-    super::super::coords::is_valid_window_id(&id)
-        && snapshot
-            .windows
-            .iter()
-            .find(|window| fulcrum::normalize_window_id(&window.id) == id)
-            .is_some_and(|window| window.thread.as_deref() == Some(child))
+    super::super::coords::is_valid_window_id(&fulcrum::normalize_window_id(id))
+        && fulcrum::window_of_thread(snapshot, id, child).is_some()
 }
 
 impl Service {

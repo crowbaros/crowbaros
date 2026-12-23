@@ -8,7 +8,7 @@ mod viewed;
 
 pub(super) use capabilities::CapabilityJob;
 pub(super) use images::viewed_reply;
-pub(super) use viewed::{Sight, ViewedCall, ViewedJob, is_own_tool, runs_code};
+pub(super) use viewed::{CapturePlace, Sight, ViewedCall, ViewedJob, is_own_tool, runs_code, share_out};
 
 use super::slots::HarnessSlots;
 use super::wire::{PeerReply, mcp_result};

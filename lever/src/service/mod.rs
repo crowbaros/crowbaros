@@ -577,8 +577,8 @@ pub use test_support::{Broadcast, Effects, PeerReply, RequestOutcome};
 pub use wire::{DRAWER_LIST_SUBSCRIPTION, THREAD_LIST_SUBSCRIPTION, names_a_thread, unix_now};
 
 use action_worker::{
-    ActionInvocationRequest, PendingActions, Sight, ViewedCall, ViewedJob, is_own_tool, refresh_actions_catalog,
-    runs_code,
+    ActionInvocationRequest, CapturePlace, PendingActions, Sight, ViewedCall, ViewedJob, is_own_tool,
+    refresh_actions_catalog, runs_code, share_out,
 };
 use captures::CaptureCoordinator;
 use catalog::CatalogState;
@@ -587,6 +587,7 @@ use fulcrum_link::FulcrumLink;
 use journal::WriteBehindJournal;
 use mcp_tools::McpTools;
 use record::{Recorded, Recorder};
+use share_audit_state::CaptureId;
 use share_cards::ShareCards;
 use shares::short_app_label;
 use turns::{TurnDispatch, TurnTracker};
@@ -1123,6 +1124,22 @@ impl Service {
         ok: bool,
         error_text: Option<&str>,
     ) -> Vec<wire::Broadcast> {
+        self.placed_input_act(thread_id, turn, subagent_id, op, ok, error_text)
+            .map(|(_, event)| event)
+            .into_iter()
+            .collect()
+    }
+
+    /// As [`Self::record_input_act`], with the act's place in the record.
+    fn placed_input_act(
+        &mut self,
+        thread_id: &str,
+        turn: u64,
+        subagent_id: Option<&str>,
+        op: &shares::PendingInputOp,
+        ok: bool,
+        error_text: Option<&str>,
+    ) -> Option<(ActPlace, wire::Broadcast)> {
         let win_label = self
             .resolve_share_request_label(thread_id, SHARE_KIND_USE_WINDOW, Some(op.window_id()))
             .unwrap_or_else(|| op.window_id().to_string());
@@ -1133,7 +1150,7 @@ impl Service {
         } else {
             crowbar_protocol::lever::ActState::Failed
         };
-        self.record().own_act(
+        self.record().placed_own_act(
             thread_id,
             turn,
             subagent_id,
@@ -1492,7 +1509,7 @@ impl Service {
             let call = ViewedCall { thread, subagent, call };
             if images.is_empty() {
                 self.pending_actions.viewed().withdraw(&call);
-                self.take_back_pictures(&call.thread, &act);
+                self.take_back_pictures(&call, &act);
             }
             self.pending_actions.viewed().hold(call, images);
         }
@@ -1516,7 +1533,7 @@ impl Service {
                 continue;
             };
             if !self.shows_pictures(&call, &act) {
-                self.take_back_pictures(thread, &act);
+                self.take_back_pictures(&call, &act);
                 continue;
             }
             images.retain(|image| image.data_base64.is_some() || act.kind == "read");
@@ -1525,11 +1542,96 @@ impl Service {
             }
             let sight = self.sight_of(&act, thread);
             self.pending_actions.viewed().look_at(ViewedJob {
-                call,
+                thread: thread.to_owned(),
+                reported: Some(call),
                 act,
                 images,
                 sight,
             });
+        }
+    }
+
+    /// Holds a picture of a window the thread opened for the act the harness
+    /// reports for the capture.
+    fn hold_capture(&mut self, site: shares::CaptureSite<'_>, data_base64: String) -> CaptureId {
+        let place = CapturePlace {
+            thread: site.thread_id.to_owned(),
+            turn: site.turn,
+            subagent: site.subagent_id.map(str::to_owned),
+        };
+        self.pending_actions.viewed().hold_capture(place, data_base64)
+    }
+
+    /// Has an act show pictures Lever captured of windows its thread opened.
+    fn show_captures(&mut self, thread: &str, act: ActPlace, images: Vec<crate::harness::ViewedImage>) {
+        self.pending_actions.viewed().look_at(ViewedJob {
+            thread: thread.to_owned(),
+            reported: None,
+            act,
+            images,
+            sight: Sight::default(),
+        });
+    }
+
+    /// Has an act that took a capture's audit show its picture.
+    fn show_capture_of_act(&mut self, thread: &str, harness_call_id: &str, act: ActPlace) {
+        let call = (
+            thread.to_owned(),
+            act.subagent.clone().unwrap_or_default(),
+            harness_call_id.to_owned(),
+        );
+        let Some((id, named)) = self.turns.shares_mut().take_capture_of_act(&call) else {
+            return;
+        };
+        if let Some(image) = self.pending_actions.viewed().take_capture(id, &act, named) {
+            self.turns.shares_mut().act_shows_capture(&call);
+            self.show_captures(thread, act, vec![image]);
+        }
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    fn waiting_captures(&mut self) -> usize {
+        self.pending_actions.viewed().waiting_captures()
+    }
+
+    /// Gives the captures no act took to the acts of their turn, and agent,
+    /// that may have made them, once those no longer work. An act known to have
+    /// captured something else gets none. `ended` is a turn that ends now. A
+    /// capture no act can show is dropped, unless there is `more_to_hear` of
+    /// what the harness said at once or the turn still works, since a
+    /// subagent's last act can come after its end.
+    fn settle_captures(&mut self, thread: &str, ended: Option<u64>, more_to_hear: bool) {
+        for place in self.pending_actions.viewed().capture_places(thread) {
+            let turn_works = ended != Some(place.turn)
+                && self
+                    .turns
+                    .working_turn(thread)
+                    .is_some_and(|active| active.turn == place.turn);
+            let works = match &place.subagent {
+                Some(subagent) => self.recorded().working_subagent(subagent).is_some(),
+                None => turn_works,
+            };
+            if works {
+                continue;
+            }
+            let acts: Vec<_> = self
+                .recorded()
+                .done_acts(thread, place.turn, place.subagent.as_deref())
+                .into_iter()
+                .filter_map(|(call, act)| {
+                    let call = (thread.to_owned(), place.subagent.clone().unwrap_or_default(), call);
+                    let may = self.turns.shares().may_have_captured(&call, place.turn);
+                    may.then_some((call, act))
+                })
+                .collect();
+            if acts.is_empty() && (more_to_hear || turn_works) {
+                continue;
+            }
+            let captures = self.pending_actions.viewed().take_captures(&place);
+            for ((call, act), images) in share_out(acts, captures) {
+                self.turns.shares_mut().act_shows_capture(&call);
+                self.show_captures(thread, act, images);
+            }
         }
     }
 
@@ -1570,17 +1672,35 @@ impl Service {
     }
 
     /// Removes the pictures an act already shows, after a later word of it
-    /// said that they may not be kept.
-    fn take_back_pictures(&mut self, thread: &str, act: &ActPlace) {
-        if self.store.has_viewed_images(act).unwrap_or(true) {
-            let act = self.record().viewed_images(thread, act, Vec::new());
+    /// said that they may not be kept. Lever's own captures of the thread's
+    /// windows are no harness's to take back.
+    fn take_back_pictures(&mut self, call: &ViewedCall, act: &ActPlace) {
+        let key = (
+            call.thread.clone(),
+            act.subagent.clone().unwrap_or_default(),
+            call.call.clone(),
+        );
+        if !self.turns.shares().shows_capture(&key) && self.store.has_viewed_images(act).unwrap_or(true) {
+            let act = self.record().viewed_images(&call.thread, act, Vec::new());
             self.defer_broadcasts(act);
         }
     }
 
     fn take_viewed_broadcasts(&mut self) -> Vec<wire::Broadcast> {
         for looked in self.pending_actions.viewed().take_looked_at() {
-            let call = &looked.call;
+            let Some(call) = &looked.reported else {
+                let act = looked.act;
+                if self.recorded().act_stands(&looked.thread, &act) && !looked.seen.is_empty() {
+                    let pictures = looked
+                        .seen
+                        .into_iter()
+                        .map(|seen| (seen.position, seen.picture))
+                        .collect();
+                    let act = self.record().viewed_images(&looked.thread, &act, pictures);
+                    self.defer_broadcasts(act);
+                }
+                continue;
+            };
             let Some(act) = self
                 .recorded()
                 .act_of_call(&call.thread, call.subagent.as_deref(), &call.call)
@@ -1605,7 +1725,7 @@ impl Service {
                 let act = self.record().viewed_images(&call.thread, &act, pictures);
                 self.defer_broadcasts(act);
             } else if refused {
-                self.take_back_pictures(&call.thread, &act);
+                self.take_back_pictures(call, &act);
             }
         }
         self.peers.take_broadcasts()
