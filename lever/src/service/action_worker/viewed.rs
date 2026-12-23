@@ -21,6 +21,8 @@ use std::sync::mpsc;
 const MAX_WAITING_PICTURES: usize = 256;
 const MAX_WAITING_BYTES: usize = 64 * 1024 * 1024;
 const MAX_FILE_BYTES: u64 = MAX_OUTPUT_IMAGE_BYTES as u64;
+/// The longest path a program can open.
+const MAX_PATH_BYTES: usize = 4096;
 const MAX_BASE64_BYTES: usize = MAX_OUTPUT_IMAGE_BYTES.div_ceil(3) * 4;
 
 /// A harness's call, by the harness's own IDs.
@@ -74,15 +76,19 @@ struct Load {
     bytes: usize,
 }
 
+fn path_bytes(image: &ViewedImage) -> usize {
+    image.path.as_ref().map_or(0, |path| path.as_os_str().len())
+}
+
+fn data_bytes(image: &ViewedImage) -> usize {
+    image.data_base64.as_ref().map_or(0, String::len)
+}
+
 impl Load {
     fn of(images: &[ViewedImage]) -> Self {
         Self {
             pictures: images.len(),
-            bytes: images
-                .iter()
-                .filter_map(|image| image.data_base64.as_ref())
-                .map(String::len)
-                .sum(),
+            bytes: images.iter().map(|image| path_bytes(image) + data_bytes(image)).sum(),
         }
     }
 
@@ -135,10 +141,9 @@ impl Viewed {
         self.take_held(&call);
         images.truncate(MAX_IMAGES_IN_ACT);
         images.retain(|image| {
-            image
-                .data_base64
-                .as_ref()
-                .map_or(image.path.is_some(), |data| data.len() <= MAX_BASE64_BYTES)
+            (image.path.is_some() || image.data_base64.is_some())
+                && path_bytes(image) <= MAX_PATH_BYTES
+                && data_bytes(image) <= MAX_BASE64_BYTES
         });
         if images.is_empty() {
             return;
@@ -484,6 +489,13 @@ mod tests {
         assert!(viewed.held.is_empty());
         viewed.hold(call(3), vec![data(MAX_BASE64_BYTES + 1), data(4)]);
         assert_eq!(viewed.take_held(&call(3)), Some(vec![data(4)]));
+        let named = |bytes: usize| ViewedImage {
+            path: Some("a".repeat(bytes).into()),
+            ..data(4)
+        };
+        assert_eq!(Load::of(&[named(30)]), Load { pictures: 1, bytes: 34 });
+        viewed.hold(call(4), vec![named(MAX_PATH_BYTES + 1), named(MAX_PATH_BYTES)]);
+        assert_eq!(viewed.take_held(&call(4)), Some(vec![named(MAX_PATH_BYTES)]));
     }
 
     #[test]

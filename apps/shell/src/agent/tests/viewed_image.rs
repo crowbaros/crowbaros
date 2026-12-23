@@ -260,6 +260,33 @@ fn a_newer_picture_ends_the_read_before_it_which_says_nothing() {
 }
 
 #[test]
+fn a_lever_that_takes_no_connection_does_not_hold_up_the_reads() {
+    let dir = short_temp_dir("cs-full");
+    let sock = dir.join("surface");
+    let listener = UnixListener::bind(&sock).unwrap();
+    rustix::net::listen(&listener, 0).unwrap();
+    let mut waiting = Vec::new();
+    while let Ok(stream) = crowbar_ipc::frames::FramedStream::connect_before(
+        &sock,
+        4096,
+        std::time::Instant::now() + Duration::from_millis(50),
+    ) {
+        waiting.push(stream);
+    }
+    let (tx, mut rx) = events::channel();
+    let read = super::super::transport::viewed_reads(sock, tx.carrying(), Duration::from_millis(80));
+    read(request("viewed-1"));
+    run_with_deadline(
+        &mut rx,
+        &tx,
+        INIT_DEADLINE,
+        |event| matches!(event, AgentEvent::ViewedImage(reply) if reply.copy == ViewedImageCopy::Unavailable),
+    );
+    assert!(!waiting.is_empty());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn a_picture_that_never_comes_ends_at_the_deadline() {
     let dir = short_temp_dir("cs-late");
     let sock = dir.join("surface");

@@ -3,7 +3,7 @@
 //! its own so that a slow file never holds up the thread's messages.
 
 use std::{
-    os::unix::net::UnixStream,
+    os::{fd::AsFd, unix::net::UnixStream},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, mpsc},
     time::{Duration, Instant},
@@ -21,6 +21,9 @@ use crate::channel::Sender;
 
 /// How long the larger copy of a picture may take to come.
 pub(super) const VIEWED_IMAGE_DEADLINE: Duration = Duration::from_secs(15);
+
+/// How long Lever may take to answer a connection. A newer read waits for it.
+const CONNECT_LIMIT: Duration = Duration::from_secs(2);
 
 /// A picture whose original file the person asked to open.
 #[derive(Clone)]
@@ -113,15 +116,15 @@ fn viewed_image_reply(
     newest: &Mutex<NewestRead>,
     deadline: Instant,
 ) -> Option<ViewedImageReply> {
-    let peer = UnixStream::connect(path).ok()?;
+    let mut stream =
+        FramedStream::connect_before(path, MAX_FRAME, deadline.min(Instant::now() + CONNECT_LIMIT)).ok()?;
     {
         let mut newest = newest.lock().ok()?;
         if newest.number != number {
             return None;
         }
-        newest.peer = Some(peer.try_clone().ok()?);
+        newest.peer = Some(stream.as_fd().try_clone_to_owned().ok()?.into());
     }
-    let mut stream = FramedStream::from_stream(peer, MAX_FRAME);
     stream.handshake_before(SURFACE_VERSION, deadline).ok()?;
     stream
         .write_frame_before(&ClientRequest::ReadViewedImage(request.clone()), deadline)
