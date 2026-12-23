@@ -17,7 +17,7 @@ held() {
 }
 
 others() {
-    find /etc -xdev ! -path '/etc/resolv.conf*' ! -path /etc ! -path "$ONE" ! -path "$TWO" ! -path "$THREE" \
+    find /etc -xdev ! -path '/etc/resolv.conf*' ! -path '/etc/sv/*/supervise*' ! -path /etc ! -path "$ONE" ! -path "$TWO" ! -path "$THREE" \
         -printf '%p %m %u %g %s %C@ %l\n' 2>/dev/null | sort | sha256sum | cut -d ' ' -f 1
 }
 
