@@ -2,6 +2,7 @@ use super::super::turns::TurnDispatch;
 use super::{McpCall, RequestOutcome, Service, WireReply, fulcrum, mcp};
 use crate::harness::REVIEW_ACCESS;
 
+pub(super) const STARTING: &str = "The parent thread is starting. Wait a moment, then make the same call again.";
 pub(super) const UNAVAILABLE: &str = "The desktop task lost its workspace or access. Stop and report what remains.";
 const OWN_WINDOW: &str = "Choose a window this task opened. Other windows are outside the assignment.";
 
@@ -81,15 +82,23 @@ impl Service {
             && self.desktop_current(child)
     }
 
+    fn desktop_refusal(&self, child: &str) -> &'static str {
+        if self.desktop_parent_starting(child) {
+            STARTING
+        } else {
+            UNAVAILABLE
+        }
+    }
+
     pub(super) fn check_desktop_call(&mut self, child: &str, call: &McpCall<'_>) -> Result<(), &'static str> {
         self.drain_fulcrum_events();
         if !self.desktop_caller(child, call) {
-            return Err(UNAVAILABLE);
+            return Err(self.desktop_refusal(child));
         }
         if let Some(id) = mcp::desktop::window(call.tool, call.arguments)? {
             let snapshot = self.fetch_fulcrum_snapshot().ok_or(UNAVAILABLE)?;
             if !self.desktop_current(child) {
-                return Err(UNAVAILABLE);
+                return Err(self.desktop_refusal(child));
             }
             if !owns_window(&snapshot, child, id) {
                 return Err(OWN_WINDOW);

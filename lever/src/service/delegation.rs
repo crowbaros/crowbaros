@@ -580,11 +580,12 @@ impl Service {
     /// Whether the parent of a live desktop task is starting its session, or
     /// changing its Model or effort. The task can do nothing until the
     /// parent's access is confirmed, and ends if it is not.
-    fn desktop_parent_starting(&self, child: &str) -> bool {
+    pub(super) fn desktop_parent_starting(&self, child: &str) -> bool {
         let Some(scope) = self.desktop_slot(child) else {
             return false;
         };
-        self.desktop_workspace_live(child)
+        !self.desktop_current(child)
+            && self.desktop_workspace_live(child)
             && !self.machine_turns_stopped(child)
             && !self.machine_turns_stopped(&scope.parent)
             && (self.turn_starting(&scope.parent) || self.session_change_pending(&scope.parent))
@@ -598,14 +599,12 @@ impl Service {
             })
     }
 
-    /// Stops the launches of desktop tasks that have lost their access, before
-    /// the change that took it is answered.
-    pub(super) fn cancel_expired_launches(&mut self) {
+    /// Cancels the launches and captures of desktop tasks that have lost their
+    /// access, before the change that took it is answered.
+    pub(super) fn cancel_expired_desktop_work(&mut self) {
         for (child, turn) in self.expired_desktop_tasks() {
-            let replies =
-                self.pending_actions
-                    .cancel_for_turn(&child, Some(turn), crate::harness::review_failure::WORKSPACE);
-            self.reply_later_all(replies);
+            let why = "The desktop task lost its workspace or access.";
+            self.cancel_turn_work(&child, turn, why, why);
         }
     }
 

@@ -3819,7 +3819,7 @@ impl Service {
         }) else {
             return Vec::new();
         };
-        if self.recovery_parent_starting(active) {
+        if self.recovery_parent_starting(active) || self.desktop_parent_starting(child) {
             if let Some(active) = self.turns.working_turn_mut(child) {
                 active.dispatch = TurnDispatch::ReadyForFolderCheck;
             }

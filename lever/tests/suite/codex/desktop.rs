@@ -363,11 +363,20 @@ fn a_message_that_wakes_an_idle_parent_leaves_the_childs_request_waiting() {
     let child = receipt["child"].as_str().unwrap();
     let answer = ask_to_start(&mut peer, child);
     std::thread::sleep(std::time::Duration::from_millis(600));
+    fs::write(dir.0.join("opened"), "").unwrap();
+    fs::write(dir.0.join("hold-check"), "").unwrap();
     let sent = call(
         &mut peer,
         json!({"op":"send","thread":parent,"text":"Another question"}),
     );
     assert_eq!(sent["reply"], "sent", "{sent}");
+    for _ in 0..5 {
+        let early = call(&mut peer, answer.clone());
+        assert_eq!(early["code"], "working", "{early}");
+        std::thread::sleep(std::time::Duration::from_millis(40));
+    }
+    assert!(!dir.0.join("launched").exists());
+    fs::remove_file(dir.0.join("hold-check")).unwrap();
     assert_eq!(text_of(&turn_events(&mut peer, &parent, 2)), "answered");
     let record = resume(&mut peer, child);
     assert_eq!(record["turns"][0]["requests"][0]["state"], "waiting", "{record}");

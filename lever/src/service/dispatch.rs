@@ -125,7 +125,7 @@ impl Service {
         }
         self.peers.request_sender = None;
         self.peers.request_process = None;
-        self.cancel_expired_launches();
+        self.cancel_expired_desktop_work();
         outcome.broadcasts.extend(self.take_deferred_broadcasts());
         if outcome.broadcasts.iter().any(|broadcast| {
             matches!(&broadcast.message, wire::EventFrame::Event(event) if matches!(event.as_ref(), WireEvent::Instances(_)))
