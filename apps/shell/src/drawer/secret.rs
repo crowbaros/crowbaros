@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-use super::AgentSurface;
+use super::{AgentSurface, web_link};
 use crowbar_protocol::lever::{
     MAX_SECRET_FIELD_BYTES, MAX_SECRET_FIELDS, SecretRequest, SecretValue, valid_secret_field,
 };
@@ -24,18 +24,17 @@ impl SecretForm {
     ) {
         self.link_failed = false;
         self.last_focus.set(None);
-        let launch = cx.background_executor().spawn(async move { launcher.open_url(url) });
-        self.opening = Some(cx.spawn(async move |this, cx| {
-            if launch.await.is_err() {
-                let _ = this.update(cx, |this, cx| {
-                    if let Some(form) = this.private_form_mut() {
-                        form.link_failed = true;
-                        form.last_focus.set(None);
-                        cx.notify();
-                    }
-                });
-            }
-        }));
+        self.opening = Some(web_link::open(
+            launcher,
+            url,
+            |this| {
+                if let Some(form) = this.private_form_mut() {
+                    form.link_failed = true;
+                    form.last_focus.set(None);
+                }
+            },
+            cx,
+        ));
         cx.notify();
     }
 
