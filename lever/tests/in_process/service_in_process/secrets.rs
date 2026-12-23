@@ -712,6 +712,58 @@ fn a_video_whose_escaped_address_holds_a_private_answer_is_not_kept() {
 }
 
 #[test]
+fn a_private_answer_is_known_until_the_videos_of_a_stopped_turn_were_looked_at() {
+    for all in [false, true] {
+        let mut s = Session::new("ask-first");
+        s.supply();
+        s.service
+            .set_viewer_for_test(s.dir.0.join("no-viewer"), Duration::from_secs(1));
+        let films = s.dir.0.join("films");
+        fs::create_dir(&films).unwrap();
+        let real = films.join(format!("{SAMPLE}.mp4"));
+        fs::write(&real, "film").unwrap();
+        std::os::unix::fs::symlink(&real, s.dir.0.join("public.mp4")).unwrap();
+        fs::write(s.dir.0.join("plain.mp4"), "film").unwrap();
+        let escaped: String = SAMPLE.bytes().map(|byte| format!("%{byte:02X}")).collect();
+        let stop = if all {
+            json!({"op":"stop-all"})
+        } else {
+            json!({"op":"stop","thread":s.thread})
+        };
+        s.send(stop);
+        s.handle.push_event(HarnessEvent::TextChunk {
+            thread_id: s.thread.clone(),
+            text: format!("![One](file:///films/{escaped}.mp4)\n\n![Two](public.mp4)\n\n![Three](plain.mp4)"),
+        });
+        s.handle.push_event(HarnessEvent::PromptFinished {
+            thread_id: s.thread.clone(),
+            turn: 1,
+            outcome: TurnOutcome::Stopped,
+        });
+        s.service.on_harness_readable(&mut s.log);
+        let db = rusqlite::Connection::open(s.dir.0.join("lever.db")).unwrap();
+        let found = |name: &str| -> bool {
+            db.query_row("SELECT identity IS NOT NULL FROM videos WHERE name=?1", [name], |row| {
+                row.get(0)
+            })
+            .unwrap()
+        };
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while !found("plain.mp4") {
+            assert!(std::time::Instant::now() < deadline, "the files were never looked for");
+            s.service.on_wake(&mut s.log);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(!found("public.mp4"));
+        let rows: i64 = db
+            .query_row("SELECT count(*) FROM videos", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(rows, 2, "all: {all}");
+        s.check_storage();
+    }
+}
+
+#[test]
 fn a_video_whose_real_path_holds_a_private_answer_is_kept_by_the_path_the_reply_gave() {
     let mut s = Session::new("ask-first");
     s.supply();

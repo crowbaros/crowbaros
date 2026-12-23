@@ -294,6 +294,13 @@ impl Viewed {
         self.captures.retain(|held| held.place.thread != thread);
     }
 
+    /// The threads whose pictures the worker still has.
+    pub(in crate::service) fn threads(&self) -> impl Iterator<Item = &String> {
+        self.outstanding
+            .iter()
+            .filter_map(|(call, _)| call.as_ref().map(|call| &call.thread))
+    }
+
     /// Has the worker look at an act's pictures. When too much waits already
     /// the act keeps its text alone.
     pub(in crate::service) fn look_at(&mut self, job: ViewedJob) {
@@ -597,7 +604,7 @@ impl Sight {
                 Opening::Unread
             };
         };
-        if self.refuses(&opened) || self.is_linked_from_refused(&file) {
+        if self.refuses(path) || self.refuses(&opened) || self.is_linked_from_refused(&file) {
             return Opening::Refused;
         }
         if self

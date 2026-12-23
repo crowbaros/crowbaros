@@ -39,6 +39,9 @@ impl VideoEmbed {
 /// paragraph never changes what was found before it.
 pub fn video_embeds(reply: &str) -> Vec<VideoEmbed> {
     let mut found = Vec::new();
+    if !reply.contains("![") {
+        return found;
+    }
     let mut passage = Passage::default();
     let mut fenced: Option<&str> = None;
     let mut indented: Option<&str> = None;

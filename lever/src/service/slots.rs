@@ -3498,6 +3498,21 @@ mod tests {
                     "{kind:?}"
                 );
             }
+            service.harnesses.slots.clear();
+            assert_eq!(service.sight("thread", 1).only_beneath, None, "{kind:?}");
+            let db = rusqlite::Connection::open(dir.join("lever.sqlite")).unwrap();
+            db.execute_batch(
+                "PRAGMA foreign_keys=OFF;
+                 INSERT INTO threads (id, title, cwd, created_at, updated_at) VALUES ('thread', 'Review', '/work', 1, 1);
+                 INSERT INTO thread_sides (child, parent, parent_turn, instance, model, effort, cwd, folder_id, access)
+                 VALUES ('thread', 'parent', 1, 'one', '', '', '/work', '', '');",
+            )
+            .unwrap();
+            assert_eq!(
+                service.sight("thread", 1).only_beneath,
+                (kind == HarnessKind::ClaudeCode).then(|| "/work".into()),
+                "after its harness ended, {kind:?}"
+            );
             drop(service);
             let _ = std::fs::remove_dir_all(&dir);
         }

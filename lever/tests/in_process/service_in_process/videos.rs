@@ -801,6 +801,8 @@ fn a_video_in_levers_own_folders_is_neither_shown_nor_opened() {
     let attachments = showing.dir.0.join("attachments").join(&showing.thread);
     let outside = showing.dir.0.join("elsewhere");
     fs::create_dir_all(&outside).unwrap();
+    let theirs = outside.join("theirs.mp4");
+    fs::write(&theirs, "their film").unwrap();
     let mut paths = Vec::new();
     for (index, folder) in [captures, attachments].into_iter().enumerate() {
         fs::create_dir_all(&folder).unwrap();
@@ -818,7 +820,9 @@ fn a_video_in_levers_own_folders_is_neither_shown_nor_opened() {
             outside
                 .join("..")
                 .join(folder.join("kept.mp4").strip_prefix(&showing.dir.0).unwrap()),
+            folder.join("away.mp4"),
         ]);
+        symlink(&theirs, folder.join("away.mp4")).unwrap();
     }
     let disguised = outside.join("notes.mp4");
     fs::write(outside.join("notes.txt"), "words").unwrap();

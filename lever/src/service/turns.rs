@@ -347,6 +347,8 @@ pub(super) struct TurnTracker {
     /// What was said that has yet to be read for videos: by whom, and how much
     /// of it, in bytes, was.
     words_to_read: BTreeMap<Speaker, u64>,
+    /// The threads whose files are being looked for, for a video or a picture.
+    files_sought: HashSet<String>,
     thought_redactors: HashMap<(String, String), OutputRedactor>,
     act_output_redactors: HashMap<(String, String), OutputRedactor>,
     act_output_fences: HashMap<(String, String), crate::fulcrum::StreamingShareFenceStripper>,
@@ -391,11 +393,20 @@ impl TurnTracker {
         self.forget_stopped_secrets();
     }
 
+    /// Forgets the private answers of threads that nothing works for, once
+    /// their words were read and their files found, which can hold one too.
     pub(super) fn forget_stopped_secrets(&mut self) {
         self.secrets.forget_stopped(|thread| {
             self.working_turns.contains_key(thread)
                 || self.working_subagents.values().any(|child| child.thread_id == thread)
+                || self.words_to_read.keys().any(|speaker| speaker.thread == thread)
+                || self.files_sought.contains(thread)
         });
+    }
+
+    pub(super) fn seek_files_of(&mut self, threads: HashSet<String>) {
+        self.files_sought = threads;
+        self.forget_stopped_secrets();
     }
 
     pub(super) fn secrets(&self) -> &Secrets {

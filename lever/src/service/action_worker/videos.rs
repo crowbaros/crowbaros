@@ -13,7 +13,7 @@ use crowbar_protocol::viewer::{
 };
 use serde::Deserialize;
 use serde::de::IgnoredAny;
-use std::io::Write;
+use std::io::{Read as _, Write};
 use std::os::fd::AsFd;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -158,6 +158,11 @@ impl Videos {
         }
     }
 
+    /// The threads whose videos are looked for or have a still made.
+    pub(in crate::service) fn threads(&self) -> impl Iterator<Item = &String> {
+        self.waiting.iter().map(|entry| &entry.place.thread)
+    }
+
     /// Ends every still being made or waiting, as Stop all does.
     pub(in crate::service) fn cancel_all(&mut self) {
         for entry in &mut self.waiting {
@@ -255,7 +260,7 @@ impl Worker {
                         sight,
                         cancelled,
                     } = job;
-                    let news = may_open(&file, &sight)
+                    let news = (!is_over(&cancelled) && may_open(&file, &sight))
                         .then(|| viewer.still(file.path, &cancelled))
                         .flatten()
                         .map(VideoNews::Still);
@@ -275,6 +280,11 @@ impl Worker {
             .ok()?;
         Some(Self { jobs, told })
     }
+}
+
+/// Whether nobody wants a still any more: the other end is gone.
+fn is_over(mut cancelled: &UnixStream) -> bool {
+    cancelled.set_nonblocking(true).is_err() || matches!(cancelled.read(&mut [0]), Ok(0))
 }
 
 fn report(tell: &mpsc::Sender<Told>, mut wake: &UnixStream, told: Told) -> bool {

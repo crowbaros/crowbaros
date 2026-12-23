@@ -92,6 +92,7 @@ impl Service {
             self.record()
                 .words_read(&speaker, (!said.whole).then_some(said.settled));
         }
+        self.note_files_sought();
         broadcasts
     }
 
@@ -106,6 +107,7 @@ impl Service {
                 VideoNews::Still(still) => broadcasts.extend(self.record().video_still(&thread, &id, &still)),
             }
         }
+        self.note_files_sought();
         broadcasts
     }
 
