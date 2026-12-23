@@ -817,7 +817,9 @@ points. Right and Up raise it by five, up to 100%. Home sets it to 0%
 and End to 100%. Sound shows levels set elsewhere up to 150%. Tab to
 a switch or **Set default** and press Enter or Space to use it.
 
-Sound follows changes made with media keys or in Quick Settings. In a
+Sound follows changes made with media keys, in Quick Settings or through
+the [sound actions](../../libs/crowbar-actions/README.md#sound) the Agent
+and `crowbar` use. Try `crowbar sound get` to see the same devices. In a
 short window, the footer can show the start of a long device name
 while you use its controls. If the device disappears, focus returns to
 **Refresh** or, during a close confirmation, **Keep editing**. Press F5
@@ -1086,8 +1088,8 @@ arithmetic, `src/dbus_props.rs` shares D-Bus `ObjectManager` property
 helpers between `src/network.rs` (Ethernet via `ip -j` and Wi-Fi via `iwd` D-Bus,
 passing passphrases only in memory through an `iwd` Agent callback and never
 logging them) and `src/bluetooth.rs` (BlueZ D-Bus `org.bluez`), `src/sound.rs`
-manages PipeWire sinks/sources through `wpctl` and tracks external changes via
-`pw-mon`. `src/system_info.rs` reads live
+calls `crowbar_actions::sound::get` and `set` and listens to `pw-mon` to
+read the devices again after an external change. `src/system_info.rs` reads live
 host, OS, kernel, CPU, memory, GPU, and root disk summaries for the About page,
 `src/async_state.rs` holds the shared async page lifecycle state, `src/theme.rs`
 maps brand tokens, `src/pages/` hosts the page-scoped GPUI modules behind

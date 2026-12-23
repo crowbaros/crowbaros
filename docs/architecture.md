@@ -2710,7 +2710,11 @@ record.
   markers and inventory row split included).
   `crowbar_actions::wpctl` holds every command line of `wpctl` and the
   readers of a volume and of its status, with the volume's ceiling a
-  parameter each caller passes. `crowbar_actions::pw_mon` holds the name and
+  parameter each caller passes. [Sound](../libs/crowbar-actions/README.md#sound)
+  in `crowbar_actions::sound` reads the device lists and checks a device's
+  kind, ID and name before changing it for Studio Settings or `crowbar`.
+  The launcher keeps the shell's controls for the default devices.
+  `crowbar_actions::pw_mon` holds the name and
   the arguments of PipeWire's monitor and tells which of its lines name a
   change. `crowbar_protocol::service_report` reads the service report, and
   `crowbar_actions::meminfo` reads `/proc/meminfo`.
@@ -3050,7 +3054,7 @@ the programs a crate starts is
   by a string or constant is listed with its starters in `started_by`:
   `xbps-query` (`base/helpers`, `crowbar-actions`, `crowbar-vendor-apps`),
   `curl` (`crowbar-actions`),
-  `wpctl` (`apps/studio-settings`, `base/launcher`), `pw-mon`
+  `wpctl` (`crowbar-actions`, `base/launcher`), `pw-mon`
   (`apps/studio-settings`), `pdfinfo`, `pdftoppm`, `pdftocairo`, `pdftotext`, `qpdf`,
   `ffmpeg`, `ffprobe`, `vips`, `vipsheader`, `heif-dec`, `heif-convert`, and `djxl`
   (`apps/viewer`, and `ffmpeg` in `base/recorder` too), `btrfs` (`base/helpers`), `fjord` and `dbus-daemon`
