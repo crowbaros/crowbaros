@@ -710,7 +710,7 @@ class Changes(unittest.TestCase):
         self.assertIn(f'          CODEX_RELEASES: |\n            {oldest} ', job)
         with tempfile.TemporaryDirectory() as temp, \
                 patch.dict(os.environ, RUNNER_TEMP=temp, CODEX_RELEASES='1.0.0 old\n2.0.0 new\n'):
-            cargo += 'curl() { printf "%s\\n" "$4"; }\nsha256sum() { cat; }\ntar() { :; }\n'
+            cargo += 'sudo() { :; }\ncurl() { printf "%s\\n" "$4"; }\nsha256sum() { cat; }\ntar() { :; }\n'
             self.assertEqual(ran('Test Lever on real Codex', ''), [
                 line for version, sha in [('1.0.0', 'old'), ('2.0.0', 'new')] for line in (
                     f'https://github.com/openai/codex/releases/download/rust-v{version}/{asset}',

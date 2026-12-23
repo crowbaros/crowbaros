@@ -351,6 +351,7 @@ jobs:
             0.180.0 2cb8bcc392ab7d5a18e767bbd7350fbd88d499ada25d6ba7baaf33dc10b70cb2
         run: |
           set -o pipefail
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           asset=$(sed -n 's/^x86_64 = "\(.*\)"$/\1/p' libs/crowbar-actions/recipes/codex.toml)
           while read -r version sha; do
             codex="$RUNNER_TEMP/codex-$version"
