@@ -29,6 +29,7 @@ turn = len(turns)
 ready = False
 review = "agents.enabled=false" in sys.argv
 desktop = review and (home / "desktop-calls").exists()
+bridge = None
 if review:
     assert owner and not any(k.startswith("CROWBAR_MCP_") for k in os.environ)
     (home / "review-opened").touch()
