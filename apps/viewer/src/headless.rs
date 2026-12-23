@@ -6,7 +6,7 @@ use crate::{
 };
 use crowbar_actions::{
     ActionError,
-    viewer::{self, Bookmark, Chapter, Hit, PageText, Read, Report, Still, Stills, Stream, Word},
+    viewer::{self, Bookmark, Chapter, Hit, PageText, Preview, Read, Report, Still, Stills, Stream, Word},
 };
 use std::{
     io::{self, Read as _, Write},
@@ -44,10 +44,10 @@ fn reply(result: &Result<Report, ActionError>, limit: usize) -> serde_json::Resu
     if reply.len() <= limit {
         return Ok(reply);
     }
-    let advice = if matches!(result, Ok(Report::Stills(_))) {
-        "Ask for fewer or smaller stills."
-    } else {
-        "Choose one page or a narrower search."
+    let advice = match result {
+        Ok(Report::Stills(_)) => "Ask for fewer or smaller stills.",
+        Ok(Report::Preview(_)) => "Ask for a smaller preview.",
+        _ => "Choose one page or a narrower search.",
     };
     let message = format!("Viewer result exceeds {} KiB. {advice}", limit / 1024);
     serde_json::to_vec(&Err::<Report, _>(ActionError::invalid_input(message)))
@@ -64,6 +64,7 @@ fn execute(request: Read) -> Result<Report, ActionError> {
             let source = Source::open_before(Path::new(&a.path), deadline, &Default::default()).map_err(read)?;
             return Ok(Report::Stills(stills(&source, a.count, a.edge, deadline)));
         }
+        Read::Preview(a) => return preview(Path::new(&a.path), a.edge).map(Report::Preview).map_err(read),
         Read::Page(a) => {
             let pdf = PdfDocument::open(Path::new(&a.path)).map_err(read)?;
             let index = (a.page - 1) as usize;
@@ -111,6 +112,19 @@ fn stills(source: &Source, count: u8, edge: u32, deadline: Instant) -> Stills {
         duration_ms: source.info.duration(),
         stills: moments.into_iter().filter_map(|at_ms| made(at_ms).ok()).collect(),
     }
+}
+
+fn preview(path: &Path, edge: u32) -> Result<Preview, String> {
+    let image = image_document::load_image(path)?;
+    let (width, height) = image.dimensions();
+    let (across, down) = crate::large_image::fit((image.width, image.height), edge);
+    let pixels = image::RgbaImage::from_raw(image.width, image.height, image.rgba).ok_or("Incomplete picture.")?;
+    let small = image::imageops::thumbnail(&pixels, across, down);
+    Ok(Preview {
+        width,
+        height,
+        png_base64: crowbar_ui::quote::png(&small, "Preview")?.data_base64,
+    })
 }
 
 fn info(path: &Path) -> Result<Report, String> {
@@ -356,9 +370,57 @@ mod tests {
         );
     }
 
-    fn seen(still: &viewer::Still) -> image::RgbImage {
-        let bytes = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, &still.png_base64).unwrap();
+    fn png(data: &str) -> image::RgbImage {
+        let bytes = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, data).unwrap();
         image::load_from_memory(&bytes).unwrap().to_rgb8()
+    }
+
+    fn seen(still: &viewer::Still) -> image::RgbImage {
+        png(&still.png_base64)
+    }
+
+    #[test]
+    fn a_preview_of_a_photo_is_turned_once_and_as_viewer_shows_it() {
+        let root = tempfile::tempdir().unwrap();
+        let photo = root.path().join("photo.HEIC");
+        let turned: &[u8] = include_bytes!("testdata/turned.heic");
+        let tiled: &[u8] = include_bytes!("testdata/tiled.heic");
+        for (file, whole, edge, size) in [
+            (turned, (48, 64), 1280, (48, 64)),
+            (turned, (48, 64), 64, (48, 64)),
+            (turned, (48, 64), 32, (24, 32)),
+            (tiled, (760, 1000), 1280, (760, 1000)),
+            (tiled, (760, 1000), 500, (380, 500)),
+        ] {
+            fs::write(&photo, file).unwrap();
+            let shown = image_document::load_image(&photo).unwrap();
+            assert_eq!((shown.width, shown.height), whole);
+            let opened = image::RgbaImage::from_raw(whole.0, whole.1, shown.rgba).unwrap();
+            let request = json!({"preview":{"path":photo,"edge":edge}});
+            let Report::Preview(found) = execute(serde_json::from_value(request).unwrap()).unwrap() else {
+                panic!("Expected a preview");
+            };
+            assert_eq!((found.width, found.height), whole);
+            let picture = png(&found.png_base64);
+            assert_eq!(picture.dimensions(), size);
+            for (right, below, color) in [
+                (false, false, [40, 60, 210]),
+                (true, false, [220, 40, 40]),
+                (false, true, [235, 205, 40]),
+                (true, true, [40, 170, 60]),
+            ] {
+                let at = |far: bool, side: u32| if far { side * 3 / 4 } else { side / 4 };
+                let near = |found: &[u8]| found.iter().zip(color).all(|(a, b)| a.abs_diff(b) <= 12);
+                let small = picture.get_pixel(at(right, size.0), at(below, size.1));
+                let large = opened.get_pixel(at(right, whole.0), at(below, whole.1));
+                assert!(near(&small.0) && near(&large.0[..3]), "{edge} {small:?} {large:?}");
+            }
+        }
+        fs::write(&photo, &turned[..400]).unwrap();
+        for (path, edge) in [(photo.as_path(), 64), (photo.as_path(), 0), (root.path(), 64)] {
+            let request = json!({"preview":{"path":path,"edge":edge}});
+            assert!(execute(serde_json::from_value(request).unwrap()).is_err(), "{edge}");
+        }
     }
 
     #[test]
@@ -481,8 +543,14 @@ mod tests {
                 words: vec![],
             }],
         };
+        let preview = Report::Preview(Preview {
+            width: 4,
+            height: 3,
+            png_base64: "A".repeat(viewer::MAX_PREVIEW_REPLY),
+        });
         for (report, limit, named) in [
             (stills, viewer::MAX_STILLS_REPLY, ["10926 KiB", "smaller stills"]),
+            (preview, viewer::MAX_PREVIEW_REPLY, ["2734 KiB", "smaller preview"]),
             (search, viewer::MAX_REPLY, ["255 KiB", "narrower search"]),
         ] {
             let written = reply(&Ok(report), limit).unwrap();
@@ -578,6 +646,7 @@ mod tests {
                 json!({"page":{"path":path,"page":1,"output":output}}),
                 json!({"text":{"path":path}}),
                 json!({"stills":{"path":path,"count":1,"edge":48}}),
+                json!({"preview":{"path":path,"edge":48}}),
             ] {
                 assert!(execute(serde_json::from_value(value).unwrap()).is_err());
                 assert!(!output.exists());

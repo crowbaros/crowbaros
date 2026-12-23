@@ -1080,6 +1080,10 @@ resolution and return its path, width and height.
 small PNGs spread across a video, with its length, for a program that shows or
 hands on the file. The launcher service uses it for the shell's
 [recording card](../../apps/shell/README.md#screen-recording).
+`crowbar_actions::viewer::preview` is no action either. It has Viewer give one
+picture as a small PNG, turned as Viewer shows it, and stops when the caller
+cancels. Files uses it for
+[HEIC photos](../../apps/files/README.md#features).
 [`crowbar_actions::ffmpeg`](src/ffmpeg.rs) holds the command lines Viewer reads
 media with, and [`ffmpeg::trim`](src/ffmpeg/trim.rs) those it writes a
 [trimmed video](../../docs/architecture.md#trim) with.

@@ -13,12 +13,14 @@ pub const MAX_REPLY: usize = 255 * 1024;
 pub const MAX_VARIANTS: usize = 12;
 /// The most stills one [`Read::Stills`] gives.
 pub const MAX_STILLS: u8 = 4;
-/// The longest edge of a still, in pixels.
+/// The longest edge of a still or a preview, in pixels.
 pub const MAX_STILL_EDGE: u32 = 1920;
 /// How long Viewer takes over [`Read::Stills`] before it answers with what it has.
 pub const STILLS_LIMIT: Duration = Duration::from_secs(20);
 /// The longest reply to [`Read::Stills`].
 pub const MAX_STILLS_REPLY: usize = MAX_STILLS as usize * crate::quote::MAX_IMAGE_BASE64_BYTES + 4096;
+/// The longest reply to [`Read::Preview`].
+pub const MAX_PREVIEW_REPLY: usize = crate::quote::MAX_IMAGE_BASE64_BYTES + 4096;
 
 const VIDEO_EXTENSIONS: &[&str] = &[
     "mp4", "f4v", "lrf", "lrv", "mov", "qt", "moov", "qtvr", "mkv", "avi", "divx", "avf", "webm", "m4v", "mpeg", "mpg",
@@ -79,6 +81,15 @@ pub struct StillsArgs {
     pub edge: u32,
 }
 
+/// A picture made smaller, for a program that shows it beside other things.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PreviewArgs {
+    pub path: String,
+    /// The most pixels along the longer edge.
+    pub edge: u32,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Read {
@@ -87,6 +98,7 @@ pub enum Read {
     Page(PageArgs),
     Text(TextArgs),
     Stills(StillsArgs),
+    Preview(PreviewArgs),
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -121,6 +133,7 @@ pub enum Report {
         matches: Vec<Hit>,
     },
     Stills(Stills),
+    Preview(Preview),
 }
 
 /// What [`Read::Stills`] found. A still that could not be made in time is
@@ -135,6 +148,15 @@ pub struct Stills {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Still {
     pub at_ms: u64,
+    pub png_base64: String,
+}
+
+/// What [`Read::Preview`] found: a picture turned the way Viewer shows it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Preview {
+    /// The size of the picture in the file, turned the same way.
+    pub width: u32,
+    pub height: u32,
     pub png_base64: String,
 }
 

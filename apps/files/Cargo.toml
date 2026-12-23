@@ -8,6 +8,7 @@ publish = false
 description = "CrowbarOS Files — quiet, keyboard-first file manager"
 
 [dependencies]
+base64 = { workspace = true }
 crowbar-actions = { path = "../../libs/crowbar-actions" }
 crowbar-protocol = { path = "../../libs/crowbar-protocol" }
 gpui = { workspace = true }
@@ -28,12 +29,13 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 libc = { workspace = true }
 # GPUI's own image crate, to read an image's size from its header before anything decodes it.
-image = { workspace = true }
+image = { workspace = true, features = ["png"] }
 
 [dev-dependencies]
 crowbar-ipc = { path = "../../libs/crowbar-ipc" }
 crowbar-ui = { path = "../../libs/crowbar-ui", features = ["test-support"] }
 gpui = { workspace = true, features = ["test-support"] }
+proptest = { workspace = true }
 rustix = { workspace = true, features = ["process"] }
 
 [lints]

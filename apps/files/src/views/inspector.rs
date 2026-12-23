@@ -3,7 +3,7 @@
 
 use crate::{FilesApp, fs_model};
 use crowbar_ui::{Icon, TEXT_BODY, TEXT_LABEL, TEXT_SECTION, TEXT_SUPPORTING, TEXT_TECHNICAL, UiPalette};
-use gpui::{Context, Div, FontWeight, ObjectFit, div, img, prelude::*, px, rgb};
+use gpui::{Context, Div, FontWeight, div, prelude::*, px, rgb};
 
 pub(crate) fn render_inspector(app: &FilesApp, window: &gpui::Window, p: UiPalette, cx: &mut Context<FilesApp>) -> Div {
     let ctrl = &app.controller;
@@ -36,7 +36,7 @@ pub(crate) fn render_inspector(app: &FilesApp, window: &gpui::Window, p: UiPalet
         );
     };
 
-    let preview_stage = if ctrl.can_preview_image(&entry) {
+    let preview_stage = if let Some(image) = super::preview_image(ctrl, &entry, "Inspector picture", (244., 164.)) {
         div()
             .h(px(200.))
             .flex_shrink_0()
@@ -44,13 +44,7 @@ pub(crate) fn render_inspector(app: &FilesApp, window: &gpui::Window, p: UiPalet
             .flex()
             .items_center()
             .justify_center()
-            .child(
-                img(entry.path.clone())
-                    .max_w(px(244.))
-                    .max_h(px(164.))
-                    .object_fit(ObjectFit::Contain)
-                    .rounded(px(4.)),
-            )
+            .child(image)
     } else if let Some(snippet) = ctrl.inspector_preview.text_for(&entry.path) {
         div().h(px(200.)).flex_shrink_0().p(px(16.)).flex().child(
             div()
@@ -66,6 +60,12 @@ pub(crate) fn render_inspector(app: &FilesApp, window: &gpui::Window, p: UiPalet
                 .text_color(rgb(p.muted))
                 .child(snippet.to_string()),
         )
+    } else if ctrl.photo.is_loading(&entry.path) {
+        div()
+            .h(px(200.))
+            .flex_shrink_0()
+            .flex()
+            .child(super::loading_preview(p).flex_1())
     } else {
         div()
             .h(px(200.))
@@ -143,7 +143,7 @@ pub(crate) fn render_inspector(app: &FilesApp, window: &gpui::Window, p: UiPalet
                 }),
         );
 
-    if entry.is_previewable_text() || entry.is_previewable_image() {
+    if entry.is_previewable_text() || entry.is_previewable_image() || entry.is_photo() {
         details = details.child(
             div()
                 .mt(px(12.))

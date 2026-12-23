@@ -6,6 +6,7 @@ mod focus;
 mod fs_model;
 mod launcher;
 mod layout;
+mod photo;
 mod picker;
 mod save;
 mod state;

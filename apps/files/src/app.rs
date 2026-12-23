@@ -18,6 +18,7 @@ use crate::{
     },
     launcher::SystemLauncher,
     layout::{self, PaneScroll, PaneSpot},
+    photo::PhotoOutcome,
     root_key_context,
     state::{FolderChoices, Location, MenuAnchor, Overlay, PromptMode, SavedState, ViewMode},
     transfer,
@@ -27,8 +28,8 @@ use crowbar_ui::{
     watch_user_palette,
 };
 use gpui::{
-    Context, Div, Entity, FocusHandle, Focusable, ImgResourceLoader, Pixels, Point, Resource, Subscription, Window,
-    div, prelude::*, rgb,
+    App, Context, Div, Entity, FocusHandle, Focusable, ImgResourceLoader, Pixels, Point, Resource, Subscription,
+    Window, div, prelude::*, rgb,
 };
 use std::{
     path::{Path, PathBuf},
@@ -139,6 +140,12 @@ impl FilesApp {
             pane_loads: PaneLoadQueue::default(),
             quick_preview_loads: PaneLoadQueue::default(),
         };
+        let photos = app.controller.photo.worker();
+        App::on_app_quit(cx, move |_| {
+            photos.close();
+            std::future::ready(())
+        })
+        .detach();
         app.sync_title(window);
         // Enqueue initial_job before sidebar_job so a hung mount in drive discovery cannot delay opening.
         let picking = app.picker.is_some();
@@ -211,6 +218,9 @@ impl FilesApp {
                 cx.drop_image(image, Some(window));
             }
             cx.remove_asset::<ImgResourceLoader>(&resource);
+        }
+        for picture in self.controller.photo.take_released() {
+            cx.drop_image(picture, Some(window));
         }
     }
 
@@ -418,7 +428,7 @@ impl FilesApp {
 
     fn sync_caches(&mut self, cx: &mut Context<Self>) {
         self.schedule_columns(cx);
-        self.schedule_image_probe(cx);
+        self.schedule_pictures(cx);
         self.schedule_inspector_preview(cx);
     }
 
@@ -426,7 +436,7 @@ impl FilesApp {
         self.controller.unverify_offscreen_selected_image();
         self.schedule_columns(cx);
         if self.controller.saved.show_inspector || self.controller.overlay.is_some() {
-            self.schedule_image_probe(cx);
+            self.schedule_pictures(cx);
         }
         self.schedule_inspector_preview(cx);
     }
@@ -448,6 +458,30 @@ impl FilesApp {
                 };
                 this.schedule_columns(cx);
                 if applied {
+                    cx.notify();
+                }
+            },
+            cx,
+        );
+    }
+
+    fn schedule_pictures(&mut self, cx: &mut Context<Self>) {
+        self.schedule_image_probe(cx);
+        self.schedule_photo(cx);
+    }
+
+    fn schedule_photo(&mut self, cx: &mut Context<Self>) {
+        let Some(job) = self.controller.sync_photo_job() else {
+            return;
+        };
+        let serial = job.serial;
+        self.run_bg(
+            move || job.run(),
+            move |this, result, cx| {
+                let outcome = result.unwrap_or(PhotoOutcome::Unknown);
+                let changed = this.controller.photo.finish(serial, outcome);
+                this.schedule_photo(cx);
+                if changed {
                     cx.notify();
                 }
             },
@@ -903,7 +937,11 @@ impl FilesApp {
             && self.controller.overlay.is_none()
             && self.controller.active_operation.is_none()
         {
-            self.controller.error = Some("Select one local picture outside Trash to create a theme.".into());
+            self.controller.error = Some(if self.controller.photo_selected() {
+                "HEIC photos cannot be made into a theme. Choose a JPEG or PNG picture.".into()
+            } else {
+                "Select one local picture outside Trash to create a theme.".into()
+            });
             cx.notify();
         }
     }
@@ -925,8 +963,11 @@ impl FilesApp {
                     self.toggle_inspector(cx);
                     self.controller.status = Some("Check the preview, then choose Pin as wallpaper.".into());
                 } else {
-                    self.controller.error =
-                        Some("Choose one still picture outside Trash and wait for its preview.".into());
+                    self.controller.error = Some(if self.controller.photo_selected() {
+                        "HEIC photos cannot be pinned as wallpaper. Choose a JPEG or PNG picture.".into()
+                    } else {
+                        "Choose one still picture outside Trash and wait for its preview.".into()
+                    });
                 }
                 cx.notify();
             }
@@ -1032,7 +1073,7 @@ impl FilesApp {
         } else {
             self.quick_preview_loads.cancel_slot(0);
         }
-        self.schedule_image_probe(cx);
+        self.schedule_pictures(cx);
         cx.notify();
     }
 
@@ -1042,14 +1083,14 @@ impl FilesApp {
         } else {
             self.quick_preview_loads.cancel_slot(0);
         }
-        self.schedule_image_probe(cx);
+        self.schedule_pictures(cx);
         cx.notify();
     }
 
     pub(crate) fn toggle_simple_overlay(&mut self, target: Overlay, cx: &mut Context<Self>) {
         self.quick_preview_loads.cancel_slot(0);
         self.controller.toggle_simple_overlay(target);
-        self.schedule_image_probe(cx);
+        self.schedule_pictures(cx);
         cx.notify();
     }
 
@@ -1062,7 +1103,7 @@ impl FilesApp {
     pub(crate) fn dismiss_overlay(&mut self, cx: &mut Context<Self>) {
         self.quick_preview_loads.cancel_slot(0);
         self.controller.dismiss_overlay();
-        self.schedule_image_probe(cx);
+        self.schedule_pictures(cx);
         cx.notify();
     }
 

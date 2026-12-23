@@ -5,6 +5,7 @@
 pub(crate) mod archive;
 mod browse;
 mod entry;
+mod heif;
 mod ops;
 mod paths;
 mod preview;
@@ -27,7 +28,7 @@ pub(crate) use paths::{
 };
 pub(crate) use preview::{
     ImageFingerprint, ImageProbeOutcome, ImageSizes, THUMBNAIL_BUDGET_PIXELS, fits_preview, image_fingerprint,
-    images_to_release, probe_image_with_fingerprint, read_text_preview, thumbnail_choices,
+    images_to_release, photo_size, probe_image_with_fingerprint, read_text_preview, thumbnail_choices,
 };
 pub(crate) use trash::{move_to_trash, move_to_trash_in, read_trash, restore_from_trash, restore_from_trash_in};
 

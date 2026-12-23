@@ -87,7 +87,7 @@ pub(crate) fn is_modern_extension(ext: &str) -> bool {
 }
 
 fn heif_arguments(decoder: Decoder, input: &Path, output: &Path) -> Vec<OsString> {
-    let mut args = vec!["--quiet".into()];
+    let mut args = Vec::from(["--quiet", "--png-compression-level", "1"].map(OsString::from));
     if decoder == Decoder::HeifDec {
         args.extend(["--codec-threads", "2", "--tile-threads", "2"].map(OsString::from));
     }
@@ -259,15 +259,29 @@ mod tests {
         assert!(whitelist < at, "the whitelist must apply to the input");
         assert_eq!(
             heif_arguments(Decoder::HeifDec, input, output),
-            ["--quiet", "--codec-threads", "2", "--tile-threads", "2"]
-                .map(OsString::from)
-                .into_iter()
-                .chain([input.into(), output.into()])
-                .collect::<Vec<_>>()
+            [
+                "--quiet",
+                "--png-compression-level",
+                "1",
+                "--codec-threads",
+                "2",
+                "--tile-threads",
+                "2"
+            ]
+            .map(OsString::from)
+            .into_iter()
+            .chain([input.into(), output.into()])
+            .collect::<Vec<_>>()
         );
         assert_eq!(
             heif_arguments(Decoder::HeifConvert, input, output),
-            [OsString::from("--quiet"), input.into(), output.into()]
+            [
+                OsString::from("--quiet"),
+                "--png-compression-level".into(),
+                "1".into(),
+                input.into(),
+                output.into()
+            ]
         );
         assert_eq!(
             djxl_arguments(input, output),
