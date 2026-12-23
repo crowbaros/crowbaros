@@ -1,8 +1,12 @@
 # System actions and settings
 
 CrowbarOS runs on Void Linux with runit, the Fulcrum Wayland compositor
-and Lever (`crowbar-lever`). Use `crowbar describe` or Lever's Crowbar tools
+and Lever (`crowbar-lever`). Use `crowbar --help` or Lever's Crowbar tools
 to find actions for windows, apps, settings, services and snapshots.
+`crowbar describe <thing> <act>`, such as `crowbar describe theme edit`,
+gives one action's arguments and answer. `crowbar describe <thing>` gives
+all of a thing's. Without a name it prints the whole catalog, which is
+too long to read.
 Prefer the named action so the OS can apply its permissions and record
 the act. Acts as root go through the root helper and Fulcrum's ask
 unless an allowance or YOLO mode applies.

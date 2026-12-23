@@ -1070,7 +1070,8 @@ Three callers reach the same action:
 - **The `crowbar` command** (`crowbar-cli`, in
   [`libs/crowbar-actions/cli/`](../libs/crowbar-actions/cli/README.md)) is the
   library at a terminal, at a console, and over SSH. `crowbar describe` prints
-  the catalog of every action.
+  the catalog of every action, and `crowbar describe <thing> [<act>]` prints
+  only the entries named.
 - **The Agent** gets each action as a tool. Lever links no action: it runs
   `crowbar describe` and makes a tool from each entry. It runs the `crowbar`
   command to carry out one that needs no root, as the thread that called it,

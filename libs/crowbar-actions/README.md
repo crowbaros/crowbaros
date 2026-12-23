@@ -310,6 +310,17 @@ conventions:
    }
    ```
 
+   - `crowbar describe <thing> <act>` prints the same document with only that
+     action, and `crowbar describe <thing>` with every action of the thing:
+
+     ```sh
+     crowbar describe theme edit
+     crowbar describe theme
+     ```
+
+     Each entry is the one the full catalog has. An unknown name exits `2`
+     and lists the names there are. Use these forms to look an action up.
+     The full catalog is for a program, such as Lever, that reads all of it.
    - The document's types, `CatalogDescription` and `ActionDescriptor`, and
      `DESCRIPTION_SCHEMA_VERSION` are defined once, in
      `crowbar_protocol::describe`. This crate builds and prints them and offers
@@ -950,7 +961,7 @@ or replaced while the page is open.
 
 ## Viewer
 
-Use `crowbar describe` to discover the same actions Lever exposes as
+Use `crowbar describe viewer` to discover the same actions Lever exposes as
 `viewer_info`, `viewer_frame`, `viewer_page`, `viewer_text`, `viewer_open`,
 `viewer_compare` and `viewer_jump`. Command-line paths resolve from the
 working directory. Give absolute paths with `--input` and through the tools.

@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 pub(crate) fn usage() -> String {
     let mut out = String::from(
         "Usage:\n\
-         \x20 crowbar describe\n\
+         \x20 crowbar describe [<thing> [<act>]]\n\
          \x20 crowbar quote [text] [options]\n\
          \x20 crowbar <thing> <act> [--json] [--input <json|->] [options]\n\
          \x20 crowbar --version | --help\n\n\
