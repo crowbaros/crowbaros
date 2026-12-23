@@ -223,6 +223,15 @@ fn a_launch_reuses_saved_models_and_efforts_only_with_the_same_folder_and_ancest
 
 #[test]
 fn stop_reaches_a_reserved_thread_while_its_next_setup_command_is_being_checked() {
+    assert!(
+        (0..50).any(|_| stopped_between_setup_commands()),
+        "the second command always started before Stop"
+    );
+}
+
+/// Stops a launch after its first setup command. False when Lever finished
+/// checking the second command in the same wake and had already started it.
+fn stopped_between_setup_commands() -> bool {
     use crowbar_lever::channel::PeerProcess;
     use std::fs;
 
@@ -303,11 +312,19 @@ fn stop_reaches_a_reserved_thread_while_its_next_setup_command_is_being_checked(
         if let Some(reply) = effects.replies.first() {
             panic!("unexpected launch reply: {}", reply.message);
         }
-        if effects.broadcasts.iter().any(|event| {
-            event.message["event"] == "project-script"
-                && event.message["script_id"] == "first"
-                && event.message["status"] == "succeeded"
-        }) {
+        let ran = |id: &str| {
+            effects
+                .broadcasts
+                .iter()
+                .filter(|event| event.message["event"] == "project-script" && event.message["script_id"] == id)
+                .map(|event| event.message["status"].clone())
+                .collect::<Vec<_>>()
+        };
+        if ran("first").contains(&json!("succeeded")) {
+            if !ran("second").is_empty() {
+                svc.shutdown(&mut log).unwrap();
+                return false;
+            }
             break;
         }
         assert!(Instant::now() < deadline, "first command did not finish");
@@ -329,6 +346,7 @@ fn stop_reaches_a_reserved_thread_while_its_next_setup_command_is_being_checked(
             .iter()
             .any(|call| matches!(call, RecordedCall::SendPrompt { .. }))
     );
+    true
 }
 
 #[test]
