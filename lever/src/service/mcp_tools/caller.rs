@@ -190,14 +190,25 @@ impl MainCaller {
 }
 
 impl Service {
+    /// The refusal for a call [`Self::claim_main_call`] did not accept.
+    pub(super) fn not_main(&self, thread: &str, otherwise: &str) -> RequestOutcome {
+        let unknown = self
+            .thread_harness(thread)
+            .and_then(|harness| harness.callers_unknown());
+        error_outcome(ErrorCode::Unauthorized, unknown.unwrap_or(otherwise))
+    }
+
     pub(super) fn claim_main_call(
         &mut self,
         thread: &str,
         call: &McpCall<'_>,
         confirmed: Option<u64>,
     ) -> Option<Box<MainCaller>> {
-        let evidence = call.meta_session.filter(|id| !id.is_empty())?;
         let harness = self.thread_harness_mut(thread)?;
+        let Some(evidence) = call.meta_session.filter(|id| !id.is_empty()) else {
+            harness.caller_not_named();
+            return None;
+        };
         if confirmed.is_none()
             && !harness.claim_review_call(evidence, call.tool, call.arguments, !call.session.is_empty())
         {

@@ -186,7 +186,9 @@ impl Action {
     }
 
     fn start(service: &mut Service, owner: &str, call: &McpCall<'_>) -> Result<Started, RequestOutcome> {
-        let caller = service.claim_main_call(owner, call, None).ok_or_else(stale)?;
+        let Some(caller) = service.claim_main_call(owner, call, None) else {
+            return Err(service.not_main(owner, super::caller::STALE));
+        };
         let mut args = ThreadAction::parse(call.tool, call.arguments).map_err(invalid)?;
         let to_parent = service
             .recorded()

@@ -673,7 +673,10 @@ fn check_swarm_bridge(dir: &TempDir, live: bool) {
     let auth = field("CROWBAR_MCP_AUTH");
     let token = field("CROWBAR_MCP_SESSION");
     assert!(!token.is_empty());
-    assert!(!env.iter().any(|v| v["name"] == "CROWBAR_MCP_META_SESSION_KEY"));
+    assert_eq!(
+        field("CROWBAR_MCP_META_SESSION_KEY"),
+        "conversation:antigravity.google/"
+    );
     let list = ask_lever(&mut bridge, json!({"op":"mcp-list-tools","auth":auth}));
     let tools = list["tools"].as_array().unwrap();
     let waits = ask_lever(
@@ -700,8 +703,8 @@ fn check_swarm_bridge(dir: &TempDir, live: bool) {
         ("task_result", json!({"task":"one"})),
         ("cancel_task", json!({"task":"one"})),
     ] {
-        assert!(!tools.iter().any(|t| t["name"] == tool), "{tool}");
-        for evidence in [None, Some(ROOT), Some(OAK), Some("oak")] {
+        assert!(tools.iter().any(|t| t["name"] == tool), "{tool}");
+        for evidence in [Some(OAK), Some("other-agent"), Some("oak")] {
             let reply = ask_lever(
                 &mut bridge,
                 json!({
@@ -715,7 +718,7 @@ fn check_swarm_bridge(dir: &TempDir, live: bool) {
 }
 
 #[test]
-fn antigravity_keeps_delegation_closed_for_the_coordinator_and_new_and_returning_workers() {
+fn antigravity_keeps_delegation_closed_for_new_and_returning_workers() {
     let dir = TempDir::new();
     let args = json!({"action":"add","name":"oak","tasks":["Check."]});
     worker(&dir, OAK, "Swarm Worker (oak)", "swarm", &args);

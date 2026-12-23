@@ -149,6 +149,14 @@ pub(crate) trait AcpDialect: Send + Sync {
         false
     }
 
+    /// See [`crate::harness::Harness::caller_not_named`].
+    fn caller_not_named(&mut self) {}
+
+    /// See [`crate::harness::Harness::callers_unknown`].
+    fn callers_unknown(&self) -> Option<&'static str> {
+        None
+    }
+
     fn lever_call<'a>(&self, _update: &'a Value) -> Option<LeverCall<'a>> {
         None
     }

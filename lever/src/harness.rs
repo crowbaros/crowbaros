@@ -1099,6 +1099,15 @@ pub trait Harness {
         std::task::Poll::Ready(true)
     }
 
+    /// A call that only the main session may make came without saying who
+    /// made it.
+    fn caller_not_named(&mut self) {}
+
+    /// Why the main session cannot be told from its helpers, if it cannot.
+    fn callers_unknown(&self) -> Option<&'static str> {
+        None
+    }
+
     /// Adapters that identify individual calls must reserve each one once.
     /// The default relies on a main session ID checked by `review_call_current`.
     fn claim_review_call(

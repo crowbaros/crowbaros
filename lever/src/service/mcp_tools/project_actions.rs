@@ -251,8 +251,8 @@ impl Service {
     }
 
     pub(super) fn agent_change_project(&mut self, peer: u64, thread: String, call: &McpCall<'_>) -> RequestOutcome {
-        let Some(source) = self.main_source(thread, call) else {
-            return respond(error_outcome(ErrorCode::Unauthorized, STALE), true);
+        let Some(source) = self.main_source(thread.clone(), call) else {
+            return respond(self.not_main(&thread, STALE), true);
         };
         if !mcp::valid_project_arguments(call.arguments) {
             return respond(invalid("Omit unused project choices."), true);
