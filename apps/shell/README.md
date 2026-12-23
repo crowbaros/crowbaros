@@ -1755,7 +1755,8 @@ exercise the choices and verify which prompts reach the harness.
   [given when it started](../../lever/README.md#what-a-session-is-given),
   the saved revision and whether it has changed since. It also names the
   guidance files in the folder and the skills and tools Lever offers this
-  thread, with the unavailable ones marked. It does not say what a Model
+  thread, with the unavailable ones marked. An open section follows the
+  thread and is checked again when you come back to the drawer. It does not say what a Model
   used. In a project, **Edit this project’s instructions** opens them in
   Lever Settings. Press the square
   beside an active row to stop that work without opening it. Up and

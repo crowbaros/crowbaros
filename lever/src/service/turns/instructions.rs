@@ -3,8 +3,7 @@ use crate::agent_home::Instructions;
 use crate::guidance::{digest, no_channel};
 use crate::harness::{GivenInstructions, InstructionChannel};
 use crate::log::Log;
-use crate::service::action_worker::InstructionsRead;
-use crate::service::wire::{Broadcast, NEW_SESSION_SOURCE, store_failed};
+use crate::service::wire::{Broadcast, NEW_SESSION_SOURCE, ThreadChange, store_failed, thread_updated};
 use crowbar_protocol::lever::SessionInstructions;
 use std::task::Poll;
 
@@ -13,11 +12,11 @@ pub(in crate::service) enum SessionStart {
     #[default]
     Unread,
     Reading,
-    Read(Box<InstructionsRead>),
+    Read(Box<Result<Instructions, String>>),
 }
 
-impl From<InstructionsRead> for SessionStart {
-    fn from(read: InstructionsRead) -> Self {
+impl From<Result<Instructions, String>> for SessionStart {
+    fn from(read: Result<Instructions, String>) -> Self {
         Self::Read(Box::new(read))
     }
 }
@@ -122,19 +121,22 @@ impl Service {
         let Some(given) = self.harnesses.given_mut(thread).and_then(Option::take) else {
             return Vec::new();
         };
+        let mut broadcasts = Vec::new();
+        let earlier = self.recorded().started_instructions(thread).unwrap_or_default();
+        if (&earlier.0, &earlier.1) != (&given.summary, &given.digest) {
+            broadcasts.push(thread_updated(thread, ThreadChange::default()));
+        }
         if let Err(err) =
             self.record()
                 .save_session_instructions(thread, given.turn, session, &given.digest, &given.summary)
         {
             store_failed(log, &err);
         }
-        match given.summary.withheld {
-            Some(reason) if given.failed => {
-                let note = format!("Lever could not give this session your instructions. {reason}");
-                let after_turn = !self.turns.has_working_turn(thread);
-                self.record_note(thread, NEW_SESSION_SOURCE, &note, after_turn, log)
-            }
-            _ => Vec::new(),
+        if let Some(reason) = given.summary.withheld.filter(|_| given.failed) {
+            let note = format!("Lever could not give this session your instructions. {reason}");
+            let after_turn = !self.turns.has_working_turn(thread);
+            broadcasts.extend(self.record_note(thread, NEW_SESSION_SOURCE, &note, after_turn, log));
         }
+        broadcasts
     }
 }

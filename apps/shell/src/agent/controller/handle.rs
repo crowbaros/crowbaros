@@ -111,6 +111,14 @@ impl AgentController {
         self.fetches.guidance(thread)
     }
 
+    pub(crate) fn refresh_guidance(&mut self) -> Vec<AgentEffect> {
+        let mut effects = Vec::new();
+        if self.state.connected() {
+            self.fetches.refresh_guidance(None, &mut effects);
+        }
+        effects
+    }
+
     /// Handles an event arriving from Lever's surface socket.
     pub(crate) fn handle_event(&mut self, event: AgentEvent) -> Vec<AgentEffect> {
         if let AgentEvent::History(delivery) = event {
@@ -118,8 +126,7 @@ impl AgentController {
         }
         let event = match event {
             AgentEvent::Guidance(guidance) => {
-                let shown = self.fetches.guidance_arrived(*guidance);
-                return shown.then_some(AgentEffect::NotifyDrawer).into_iter().collect();
+                return self.fetches.guidance_arrived(*guidance);
             }
             AgentEvent::Error { .. } | AgentEvent::Disconnected => {
                 self.fetches.guidance_refused();
@@ -127,6 +134,14 @@ impl AgentController {
             }
             _ => event,
         };
+        let mut guidance = Vec::new();
+        match &event {
+            AgentEvent::Connected { .. } => self.fetches.refresh_guidance(None, &mut guidance),
+            AgentEvent::Threads { threads, .. } | AgentEvent::ThreadChanges { threads, .. } => {
+                self.fetches.refresh_guidance(Some(threads), &mut guidance);
+            }
+            _ => {}
+        }
         let selection_changed = matches!(
             event,
             AgentEvent::Threads { .. }
@@ -306,6 +321,7 @@ impl AgentController {
         }
         self.mark_visible_thread_seen(&mut effects);
         self.composer.save_changes(&self.state, &self.in_hand, &mut effects);
+        effects.append(&mut guidance);
         effects
     }
 

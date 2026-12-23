@@ -56,15 +56,23 @@ pub(crate) enum Answer {
 fn versions(
     backend: &dyn LeverBackend,
     path: &DefinitionPath,
-    before: Option<String>,
+    mut before: Option<String>,
 ) -> Result<Versions, BackendError> {
-    let request = Request::History {
-        path: path.clone(),
-        before,
-    };
-    match backend.agent_home(request)? {
-        AgentHomeReply::History { versions, before } => Ok(Versions { list: versions, before }),
-        _ => Err(BackendError::Transport(UNEXPECTED.into())),
+    loop {
+        let request = Request::History {
+            path: path.clone(),
+            before,
+        };
+        let AgentHomeReply::History { versions, before: next } = backend.agent_home(request)? else {
+            return Err(BackendError::Transport(UNEXPECTED.into()));
+        };
+        if !versions.is_empty() || next.is_none() {
+            return Ok(Versions {
+                list: versions,
+                before: next,
+            });
+        }
+        before = next;
     }
 }
 

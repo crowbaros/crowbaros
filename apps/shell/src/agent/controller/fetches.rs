@@ -6,7 +6,7 @@ use super::types::AgentEffect;
 use crate::agent::slash::{Menu, MenuKind, Wants};
 use crate::agent::state::{AgentState, ReviewTargetsKey};
 use crate::agent::types::{AgentCommand, CatalogScope};
-use crowbar_protocol::lever::{Guidance, GuidanceTarget};
+use crowbar_protocol::lever::{Guidance, GuidanceTarget, ThreadSummary};
 
 #[derive(Clone, Debug, Default)]
 pub(crate) enum GuidanceRead {
@@ -19,9 +19,16 @@ pub(crate) enum GuidanceRead {
     Unavailable,
 }
 
+#[derive(Debug, Default)]
+struct OpenGuidance {
+    read: GuidanceRead,
+    asking: bool,
+    outdated: bool,
+}
+
 #[derive(Debug)]
 pub(super) struct CatalogFetches {
-    guidance: HashMap<String, GuidanceRead>,
+    guidance: HashMap<String, OpenGuidance>,
     pub(super) reading_history: bool,
     seen_catalog_epoch: u64,
     checking_start: Option<CatalogScope>,
@@ -65,16 +72,36 @@ impl CatalogFetches {
     }
 
     pub(super) fn guidance(&self, thread: &str) -> Option<&GuidanceRead> {
-        self.guidance.get(thread)
+        self.guidance.get(thread).map(|open| &open.read)
     }
 
     pub(super) fn ask_guidance(&mut self, thread: String, effects: &mut Vec<AgentEffect>) {
-        self.guidance.insert(thread.clone(), GuidanceRead::Loading);
-        effects.push(AgentEffect::SendLeverCommand(AgentCommand::Guidance { thread }));
+        let open = self.guidance.entry(thread.clone()).or_default();
+        if matches!(open.read, GuidanceRead::Unavailable) {
+            open.read = GuidanceRead::Loading;
+        }
+        if open.asking {
+            open.outdated = true;
+        } else {
+            open.asking = true;
+            effects.push(AgentEffect::SendLeverCommand(AgentCommand::Guidance { thread }));
+        }
+    }
+
+    pub(super) fn refresh_guidance(&mut self, changed: Option<&[ThreadSummary]>, effects: &mut Vec<AgentEffect>) {
+        let open: Vec<_> = self
+            .guidance
+            .keys()
+            .filter(|id| changed.is_none_or(|rows| rows.iter().any(|row| row.thread == **id)))
+            .cloned()
+            .collect();
+        for thread in open {
+            self.ask_guidance(thread, effects);
+        }
     }
 
     pub(super) fn show_all_guidance(&mut self, thread: &str, shown: bool) {
-        if let Some(GuidanceRead::Ready { all, .. }) = self.guidance.get_mut(thread) {
+        if let Some(GuidanceRead::Ready { all, .. }) = self.guidance.get_mut(thread).map(|open| &mut open.read) {
             *all = shown;
         }
     }
@@ -83,24 +110,31 @@ impl CatalogFetches {
         self.guidance.remove(thread);
     }
 
-    pub(super) fn guidance_arrived(&mut self, guidance: Guidance) -> bool {
-        let GuidanceTarget::Thread(thread) = &guidance.target else {
-            return false;
+    pub(super) fn guidance_arrived(&mut self, guidance: Guidance) -> Vec<AgentEffect> {
+        let GuidanceTarget::Thread(thread) = guidance.target.clone() else {
+            return Vec::new();
         };
-        let Some(read) = self.guidance.get_mut(thread) else {
-            return false;
+        let Some(open) = self.guidance.get_mut(&thread) else {
+            return Vec::new();
         };
-        *read = GuidanceRead::Ready {
+        open.asking = false;
+        open.read = GuidanceRead::Ready {
+            all: matches!(open.read, GuidanceRead::Ready { all: true, .. }),
             guidance: Arc::new(guidance),
-            all: false,
         };
-        true
+        let mut effects = vec![AgentEffect::NotifyDrawer];
+        if std::mem::take(&mut open.outdated) {
+            self.ask_guidance(thread, &mut effects);
+        }
+        effects
     }
 
     pub(super) fn guidance_refused(&mut self) {
-        for read in self.guidance.values_mut() {
-            if matches!(read, GuidanceRead::Loading) {
-                *read = GuidanceRead::Unavailable;
+        for open in self.guidance.values_mut() {
+            open.asking = false;
+            open.outdated = false;
+            if matches!(open.read, GuidanceRead::Loading) {
+                open.read = GuidanceRead::Unavailable;
             }
         }
     }

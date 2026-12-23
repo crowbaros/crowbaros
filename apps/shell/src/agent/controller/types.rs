@@ -189,7 +189,6 @@ pub(crate) enum DraftRecovery {
     ChooseDestination(String),
 }
 
-/// Actions triggered by the person from the Agent drawer's controls and shortcuts.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ShowGuidance {
     Hidden,
@@ -197,6 +196,7 @@ pub(crate) enum ShowGuidance {
     Everything,
 }
 
+/// Actions triggered by the person from the Agent drawer's controls and shortcuts.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ThreadAction {
     BackFromSide,

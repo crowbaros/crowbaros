@@ -851,8 +851,9 @@ there for now.
 - **Codex** gets them as developer instructions, after any the person set
   in Codex's own configuration. A resumed or forked Codex thread keeps
   what its history says, so Lever adds a developer message when the text
-  has changed or no longer applies. The session opens only once Codex has
-  taken it.
+  has changed or no longer applies. A fork from an earlier reply is compared
+  with what the thread had been told by then. The session opens only once
+  Codex has taken the message.
 - **Claude Code** gets them as `appendSystemPrompt` at initialization.
   Claude Code records a session's system prompt and sends the recorded one
   on resume. Lever turns that off for a session with instructions, so a
@@ -871,6 +872,13 @@ without them and a note in the thread gives the reason.
 
 The text grants nothing. Permissions, folder limits, delegation and asks
 stay with Lever, the harness and the OS whatever the instructions say.
+
+Lever uses what is committed on `main` in the Agent's home, whoever
+committed it. Its socket refuses an Agent, but the folder is as open as the
+rest of your home folder. A session that can write there could change your
+instructions, along with your shell's startup files and other harnesses'
+guidance. A thread limited to its project's folder cannot. Lever does not
+mark a commit made outside it. The file's history lists the commit.
 
 #### `guidance`
 
@@ -891,10 +899,15 @@ The person or the drawer can ask what applies to a `thread`, or to a
 - `repository` lists `AGENTS.md`, `CLAUDE.md` and similar files in the
   working folder and the folders above it, up to the project's. Lever never
   reads, copies or changes them. `read_by_harness` is true where that
-  harness is known to read the file itself.
+  harness is known to read that file in that folder. Claude Code reads its
+  files in every folder above. Codex and OpenCode look no higher than the
+  Git repository around the working folder, and only in the working folder
+  when there is none.
 - `started` is what the thread's latest session was given. `changed` says
   that the next one would get something else. It is absent for a thread
-  with no recorded start.
+  with no recorded start. A `thread-updated` event follows a start that was
+  given something else than the last, so a client that shows this can ask
+  again.
 - `capabilities` names the shipped skills with a `state` of `available`,
   `personal` or `missing`, and the tools Lever registers for the thread.
   `unavailable` says what the thread cannot have now and why.

@@ -3915,6 +3915,71 @@ fn a_project_starts_without_instructions_and_the_keyboard_can_write_remove_and_r
     assert_eq!(field_text(window, INSTRUCTIONS), text);
 }
 
+#[test]
+fn history_finds_a_removed_file_behind_any_number_of_other_saves() {
+    use crate::backend::LeverBackend;
+    use crate::state::instructions::{Act, Answer, Ask, project_file};
+    use crowbar_protocol::lever::{AgentHomeReply, AgentHomeRequest, DefinitionChange};
+    let (backend, _) = GalleryBackend::for_scene("project-instructions-empty");
+    let saved = |request| match backend.agent_home(request).unwrap() {
+        AgentHomeReply::Saved { revision, .. } => revision,
+        other => panic!("{other:?}"),
+    };
+    let path = project_file("release").unwrap();
+    let written = saved(AgentHomeRequest::Edit {
+        path: path.clone(),
+        expected: None,
+        text: "Mine.".into(),
+    });
+    let removed = saved(AgentHomeRequest::Remove {
+        path: path.clone(),
+        expected: written.clone(),
+    });
+    let other = project_file("other").unwrap();
+    let mut expected = None;
+    for count in 0..12 {
+        expected = Some(saved(AgentHomeRequest::Edit {
+            path: other.clone(),
+            expected,
+            text: count.to_string(),
+        }));
+    }
+    let versions = |project: &str, act| {
+        let ask = Ask {
+            project: project.into(),
+            path: project_file(project).unwrap(),
+            expected: None,
+            act,
+        };
+        match ask.run(&backend).unwrap() {
+            Answer::Loaded(loaded) => loaded.versions,
+            Answer::Older(versions) => versions,
+            Answer::Conflict(_) => panic!("nothing was written"),
+        }
+    };
+    let mut found = versions("release", Act::Load);
+    assert!(!found.list.is_empty());
+    while let Some(before) = found.before.take() {
+        let older = versions("release", Act::Older(before));
+        found.list.extend(older.list);
+        found.before = older.before;
+    }
+    let found: Vec<_> = found
+        .list
+        .into_iter()
+        .map(|version| (version.revision, version.change))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            (removed, DefinitionChange::Removed),
+            (written, DefinitionChange::Created)
+        ]
+    );
+    let never = versions("never", Act::Load);
+    assert!(never.list.is_empty() && never.before.is_none());
+}
+
 #[gpui::test]
 fn a_change_made_elsewhere_keeps_the_persons_text_and_a_second_save_replaces_it(cx: &mut TestAppContext) {
     use crowbar_protocol::lever::AgentHomeRequest;

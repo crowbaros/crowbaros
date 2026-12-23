@@ -24,6 +24,10 @@ The Codex row is a [test in the suite](../../lever/tests/suite/codex/real_client
 that CI runs. The other two rows came from a temporary test. The stand-ins
 that CI uses for Claude Code and OpenCode now follow what these CLIs did.
 
+On Codex, a fork after the first reply of a thread that had since been given
+a change was told the change as well. Without that message its Model heard
+only the first text.
+
 ## What each CLI does by itself
 
 These ran on the CLIs directly, with marked files in a Git repository and
@@ -51,6 +55,11 @@ a subfolder as the working folder.
   `AGENTS.md`, or `CLAUDE.md` in a folder without one. Claude Code read
   `CLAUDE.md`, `CLAUDE.local.md` and `.claude/CLAUDE.md`, and never
   `AGENTS.md`.
+- **How far up they look.** With a repository inside a larger folder, Codex
+  and OpenCode read only the repository's own file. Outside Git they read
+  only the working folder's. Claude Code read the folder above in both cases.
+- **Forks.** `thread/fork` with `lastTurnId` leaves out a developer message
+  added after that turn, and ignores a different `developerInstructions`.
 
 ## Not covered
 

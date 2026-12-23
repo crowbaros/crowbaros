@@ -11,7 +11,12 @@ mod search;
 
 use super::{click_drawer_control, drawer_test_model, new_thread_before_inventory};
 use crate::{
-    agent::{AgentEvent, AgentIntent, controller::ProjectPanel, types::StatusInfo, wire::parse_agent_event},
+    agent::{
+        AgentEvent, AgentIntent, CommandSender, ShowGuidance, ThreadAction,
+        controller::ProjectPanel,
+        types::{AgentCommand, StatusInfo},
+        wire::parse_agent_event,
+    },
     drawer::{AgentSurface, ProjectStep, style},
 };
 use crowbar_actions::time_format::TimeFormat;
@@ -1752,6 +1757,48 @@ fn a_threads_details_say_what_its_session_was_given_without_claiming_it_was_used
         assert!(!has(win, Role::Button, "Show fewer skills and tools"));
         assert!(has(win, Role::Label, "/work/Books") || has(win, Role::Button, "Inspect project Books, /work/Books"));
     }
+}
+
+#[gpui::test]
+fn open_guidance_is_checked_again_when_the_person_comes_back_to_the_drawer(cx: &mut TestAppContext) {
+    bind(cx);
+    let model = new_thread_before_inventory(cx);
+    let (tx, sent) = CommandSender::capture_commands();
+    model.update(cx, |m, _| m.agent_tx = Some(tx));
+    let (view, win) = cx.add_window_view(|window, cx| {
+        AgentSurface::follow_activation(window, cx);
+        AgentSurface::new(model, "Virtual-1".into(), 0., 760., false, cx)
+    });
+    win.simulate_resize(size(px(760.), px(900.)));
+    let thread = json!({"thread":"chapter","title":"Footnotes","cwd":"/work/Books","instance":"codex"});
+    deliver(&view, win, json!({"event":"threads","threads":[thread]}));
+    let asked = || {
+        let asks = |command: &AgentCommand| matches!(command, AgentCommand::Guidance { thread } if thread == "chapter");
+        sent.try_iter().filter(asks).count()
+    };
+    let leave_and_return = |win: &mut VisualTestContext| {
+        win.deactivate_window();
+        win.run_until_parked();
+        win.update(|w, _| w.activate_window());
+        win.run_until_parked();
+    };
+    leave_and_return(win);
+    assert_eq!(asked(), 0);
+    view.update_in(win, |view, window, cx| {
+        let action = ThreadAction::Guidance {
+            thread: "chapter".into(),
+            show: ShowGuidance::Summary,
+        };
+        view.dispatch_intent(AgentIntent::Action(action), window, cx);
+    });
+    assert_eq!(asked(), 1);
+    deliver(
+        &view,
+        win,
+        json!({"reply":"guidance","thread":"chapter","harnesses":[]}),
+    );
+    leave_and_return(win);
+    assert_eq!(asked(), 1);
 }
 
 #[gpui::test]

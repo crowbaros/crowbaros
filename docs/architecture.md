@@ -2366,11 +2366,12 @@ today from the deliveries that establish these guarantees.
   once for each session, just before it opens, and hand them to
   `Harness::prepare_instructions`. The adapter puts them where that harness
   reads added instructions and makes a later change reach a resumed
-  session. Where there is no such place, set `takes_instructions` to false
-  and [say so](../lever/README.md#what-a-session-is-given). Keep them out of
+  session. Its `InstructionChannel` says whether a session's history keeps
+  the earlier text. Where there is no such place, use `Missing` and [say so](../lever/README.md#what-a-session-is-given). Keep them out of
   the person's message. Record the revision and paths a session was given,
   never the text. Describe a harness's own guidance files in
-  `guidance_files` only after checking that it reads them.
+  `guidance_files` only after checking which ones it reads and in which
+  folders.
 
 ### Delegation between threads
 

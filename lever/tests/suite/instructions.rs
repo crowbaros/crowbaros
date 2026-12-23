@@ -531,7 +531,10 @@ fn a_session_that_opens_after_its_turn_was_stopped_still_records_what_it_was_giv
     });
     lab.ask(json!({"op":"stop","thread":thread}));
     assert!(lab.of(&thread).get("started").is_none());
-    wait_until("the session to open", || lab.of(&thread).get("started").is_some());
+    read_until(lab.peer.as_mut().unwrap(), |frame| {
+        frame["event"] == "thread-updated" && frame["thread"] == json!(thread)
+    });
+    assert_eq!(lab.of(&thread)["started"]["revision"], json!(first));
     lab.save(style, Some(&first), "Second.");
     lab.turn(Some(&thread), "opencode", &folder);
     let seen = lab.of(&thread);

@@ -21,6 +21,7 @@ use crowbar_vendor_apps::RecipeRevision;
 use std::collections::BTreeMap;
 use std::path::Path;
 
+const COMMITS_IN_A_PAGE: usize = 4;
 pub(crate) const SCENES: &[&str] = &[
     "harnesses",
     "many-models",
@@ -176,7 +177,8 @@ impl GalleryHome {
                         .find(|index| Self::revision(*index) == before)
                         .unwrap_or(0)
                 });
-                let versions = (0..end)
+                let start = end.saturating_sub(COMMITS_IN_A_PAGE);
+                let versions = (start..end)
                     .rev()
                     .filter(|index| self.0[*index].0 == path)
                     .map(|index| DefinitionVersion {
@@ -189,7 +191,10 @@ impl GalleryHome {
                         },
                     })
                     .collect();
-                Some(AgentHomeReply::History { versions, before: None })
+                Some(AgentHomeReply::History {
+                    versions,
+                    before: (start > 0).then(|| Self::revision(start)),
+                })
             }
             AgentHomeRequest::Resolve { .. } => None,
         }
