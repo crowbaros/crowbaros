@@ -321,6 +321,14 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   other that waits outside that turn, and brings the prompt back, after a
   turn being followed ends. Otherwise the prompt comes back once nothing
   waits.
+- **A thread for the Agent to read.** When the Agent asks for one of your
+  threads, the terminal lists up to nine, the most recent first. Type words
+  from a title or project to search, a number to allow that thread or `no`.
+  A `*` marks a thread written with another harness or Model, and the line
+  below names the one that will receive its text. Down a pipe, choose in
+  the drawer or pass the ID:
+  `--resume ID --answer R '{"thread":"t-51c79fa368ab"}'`. The settled
+  request prints the command that ends the access before the turn does.
 - **External credentials.** On a terminal, `crowbar-agent --resume ID`
   shows the service, purpose and any sign-in link. The terminal hides
   input for fields marked hidden. Enter skips an optional field. Ctrl-D

@@ -3044,6 +3044,123 @@ fn private_terminal_answers_do_not_echo_or_enter_the_next_message() {
     }
 }
 
+fn thread_request(id: &str, search: &str) -> Value {
+    json!({"request":id,"kind":"request_thread","title":"Review the draft","state":"waiting",
+        "choice":{"search":search}})
+}
+
+#[test]
+fn a_terminal_offers_the_persons_threads_and_sends_only_the_one_they_choose() {
+    let lab = Lab::empty();
+    let socket = lab.directory.join("runtime/crowbar-lever");
+    fs::create_dir_all(&socket).unwrap();
+    let listener = std::os::unix::net::UnixListener::bind(socket.join("person")).unwrap();
+    let (mut keys, screen) = terminal();
+    let mut child = lab
+        .agent(&["--resume", "t-1"])
+        .stdin(screen.try_clone().unwrap())
+        .stderr(screen)
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let (mut stream, _) = listener.accept().unwrap();
+    stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    assert_eq!(read_framed(&mut stream), json!({"version":1}));
+    write_framed(&mut stream, &json!({"version":1}));
+    assert_eq!(read_framed(&mut stream), json!({"op":"resume","thread":"t-1"}));
+    write_framed(
+        &mut stream,
+        &json!({"reply":"resumed","thread":"t-1","working":true,"turns":[
+            {"turn":1,"state":"working","message":"Review it","answer":"",
+             "requests":[thread_request("r-1", "draft"), thread_request("r-2", "nowhere")]}
+        ]}),
+    );
+    let offer = |stream: &mut UnixStream| {
+        assert_eq!(read_framed(stream)["op"], "list");
+        let row = |id: &str, title: &str, updated: i64, model: &str| json!({"thread":id,"title":title,"updated":updated,"harness_name":"Codex","instance":"codex","model":model});
+        let mut book = row("t-2", "First draft", 10, "large");
+        book["project"] = json!("p-book");
+        let mut old = row("t-4", "Archived draft", 40, "small");
+        old["archived"] = json!(true);
+        write_framed(
+            stream,
+            &json!({"reply":"list","threads":[row("t-1", "Review", 50, "small"), book, row("t-3", "Trip\u{1b}[2J", 30, "small"), old]}),
+        );
+        assert_eq!(read_framed(stream)["op"], "projects");
+        write_framed(
+            stream,
+            &json!({"reply":"projects","projects":[{"id":"p-book","name":"Book","primary":"/book"}]}),
+        );
+    };
+    let mut shown = Vec::new();
+    offer(&mut stream);
+    screen_until(&mut keys, &mut shown, "Thread [1 to allow / words to search / no]: ");
+    let text = String::from_utf8_lossy(&shown).into_owned();
+    assert!(
+        text.contains("Let the Agent read one of your threads? Review the draft"),
+        "{text}"
+    );
+    assert!(text.contains("1. First draft · Book · "), "{text}");
+    assert!(text.contains("Its text goes to Codex · small."), "{text}");
+    assert!(!text.contains("Archived draft") && !text.contains("Trip"), "{text}");
+    shown.clear();
+    keys.write_all(b"trip\n").unwrap();
+    screen_until(&mut keys, &mut shown, "Thread [1 to allow");
+    let text = String::from_utf8_lossy(&shown).into_owned();
+    assert!(text.contains("1. Trip") && text.contains(" · No project · "), "{text}");
+    assert!(
+        !text.contains("\u{1b}[2J") && !text.contains("Its text goes to"),
+        "{text}"
+    );
+    keys.write_all(b"1\n").unwrap();
+    assert_eq!(
+        read_framed(&mut stream),
+        json!({"op":"answer","thread":"t-1","request":"r-1","answer":"once","responses":{"thread":"t-3"}})
+    );
+    write_framed(&mut stream, &json!({"reply":"ok"}));
+    let chosen = json!({"thread_id":"t-3","title":"Trip"});
+    let settled = |choice: Value| {
+        json!({"event":"request","thread":"t-1","turn":1,"request":"r-1","kind":"request_thread",
+            "title":"Review the draft","state":"answered","answer":"once","choice":choice})
+    };
+    write_framed(&mut stream, &settled(json!({"chosen":chosen,"readable":true})));
+    offer(&mut stream);
+    shown.clear();
+    screen_until(&mut keys, &mut shown, "Thread [1..2 to allow / words to search / no]: ");
+    let text = String::from_utf8_lossy(&shown).into_owned();
+    assert!(text.contains("Trip (t-3) · No project · Readable this turn"), "{text}");
+    assert!(
+        text.contains("crowbar-agent --resume t-1 --answer r-1 take-back"),
+        "{text}"
+    );
+    assert!(
+        text.find("1. Trip").unwrap() < text.find("2. First draft").unwrap(),
+        "{text}"
+    );
+    keys.write_all(b"no\n").unwrap();
+    assert_eq!(
+        read_framed(&mut stream),
+        json!({"op":"answer","thread":"t-1","request":"r-2","answer":"no"})
+    );
+    write_framed(&mut stream, &json!({"reply":"ok"}));
+    let mut declined = thread_request("r-2", "nowhere");
+    declined["event"] = json!("request");
+    declined["thread"] = json!("t-1");
+    declined["turn"] = json!(1);
+    declined["state"] = json!("answered");
+    declined["answer"] = json!("no");
+    write_framed(&mut stream, &declined);
+    write_framed(&mut stream, &settled(json!({"chosen":chosen})));
+    write_framed(&mut stream, &json!({"event":"done","thread":"t-1","turn":1}));
+    shown.clear();
+    screen_until(&mut keys, &mut shown, "> ");
+    let text = String::from_utf8_lossy(&shown).into_owned();
+    assert!(text.contains("Review the draft · Not allowed"), "{text}");
+    assert!(text.contains("Trip (t-3) · No project · Access ended"), "{text}");
+    keys.write_all(&[4]).unwrap();
+    assert!(child.wait().unwrap().success());
+}
+
 #[test]
 fn a_pipe_cannot_supply_a_private_answer_or_forward_it_to_chat_afterwards() {
     let lab = Lab::empty();
