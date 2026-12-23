@@ -1347,6 +1347,87 @@ fn review_sessions_cannot_list_or_change_ordinary_sessions_and_stop_at_a_violati
     Box::new(harness).kill_tree(&[]);
 }
 
+#[test]
+fn a_review_ignores_only_a_refresh_that_keeps_its_own_selections() {
+    let option = |id: &str, category: &str, value: &str, offered: &[&str]| {
+        let offered: Vec<_> = offered.iter().map(|value| json!({"value":value})).collect();
+        json!({"id":id,"category":category,"type":"select","currentValue":value,"options":offered})
+    };
+    let model = || option("model", "model", "example", &["example", "new"]);
+    let effort = || option("effort", "thought_level", "high", &["high"]);
+    let mode = || option("mode", "mode", "review", &["review"]);
+    let refresh = |options: Vec<Value>| json!({"sessionUpdate":"config_option_update","configOptions":options});
+    let cases = [
+        ("s", refresh(vec![model(), effort(), mode()]), true),
+        ("other", refresh(vec![model(), effort(), mode()]), false),
+        (
+            "s",
+            refresh(vec![
+                option("model", "model", "new", &["example", "new"]),
+                effort(),
+                mode(),
+            ]),
+            false,
+        ),
+        (
+            "s",
+            refresh(vec![option("model", "model", "example", &["new"]), effort(), mode()]),
+            false,
+        ),
+        (
+            "s",
+            refresh(vec![
+                model(),
+                option("effort", "thought_level", "low", &["low", "high"]),
+                mode(),
+            ]),
+            false,
+        ),
+        (
+            "s",
+            refresh(vec![
+                model(),
+                effort(),
+                option("mode", "mode", "build", &["review", "build"]),
+            ]),
+            false,
+        ),
+        ("s", refresh(vec![model(), effort()]), false),
+        (
+            "s",
+            json!({"sessionUpdate":"current_mode_update","currentModeId":"review"}),
+            false,
+        ),
+    ];
+    for (session, update, ignored) in cases {
+        for (checking, resuming) in [(false, false), (true, false), (false, true)] {
+            let mut harness = review_harness();
+            if resuming {
+                harness.pending.insert(
+                    7,
+                    PendingRpc::ResumeReview {
+                        thread_id: "t".into(),
+                        turn: 1,
+                        session_id: "s".into(),
+                    },
+                );
+            } else {
+                assert!(harness.bind_session("t", "s"));
+            }
+            let message = json!({"method":"session/update","params":{"sessionId":session,"update":update}});
+            let mut events = Vec::new();
+            let passed_on = harness.review_notification(&message, checking, &mut events);
+            Box::new(harness).kill_tree(&[]);
+            assert!(!passed_on);
+            assert_eq!(
+                events.is_empty(),
+                ignored,
+                "{message} checking={checking} resuming={resuming}"
+            );
+        }
+    }
+}
+
 fn compaction_harness() -> AcpHarness {
     let cfg = HarnessConfig {
         id: "cat-test".into(),
