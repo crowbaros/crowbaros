@@ -131,9 +131,7 @@ impl Recorded<'_> {
                 "That source is not a message in this project you can read. Give another or leave it out.",
             ));
         }
-        let draft = self.store.check_note(project, draft)?;
-        let kept = self.store.same_note(project, &draft)?.is_some();
-        Ok((draft, kept))
+        self.store.check_new_note(project, draft)
     }
 }
 

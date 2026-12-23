@@ -3,7 +3,8 @@
 //! keeps for work across a project's threads.
 
 use super::serde_helpers::is_false;
-use super::{ForkPoint, LinkTarget, NoteDraft, NoteKind, RequestState, RequestWire, UpdateProject, web_host};
+use super::{ForkPoint, LinkTarget, NoteDraft, NoteKind, RequestState, RequestWire, web_host};
+use crowbar_ipc::root_helper::{misleads, unseen};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -14,7 +15,7 @@ pub const MAX_NOTE_BYTES: usize = 4096;
 /// The most UTF-8 bytes in a note's source.
 pub const MAX_NOTE_SOURCE_BYTES: usize = 2048;
 /// The most UTF-8 bytes in a search of the notes.
-pub const MAX_NOTE_SEARCH_BYTES: usize = 256;
+pub const MAX_NOTE_SEARCH_BYTES: usize = 512;
 
 /// The response fields that carry a suggested note as the person keeps it.
 pub const NOTE_KIND: &str = "kind";
@@ -22,6 +23,32 @@ pub const NOTE_KIND: &str = "kind";
 pub const NOTE_TEXT: &str = "text";
 /// See [`NOTE_KIND`]. Left out when the note has no source.
 pub const NOTE_SOURCE: &str = "source";
+
+fn draws(c: char) -> bool {
+    c != ' ' && !misleads(c)
+}
+
+fn readable(text: &str) -> String {
+    let mut shown = String::with_capacity(text.len());
+    let mut before = None;
+    let mut rest = text.chars().peekable();
+    while let Some(c) = rest.next() {
+        let after = rest.peek().copied();
+        let shows = match c {
+            '\u{200C}' | '\u{200D}' => {
+                before.is_some_and(|c: char| !c.is_ascii() && (draws(c) || c == '\u{FE0F}'))
+                    && after.is_some_and(|c| !c.is_ascii() && draws(c))
+            }
+            '\u{FE0E}' | '\u{FE0F}' => before.is_some_and(draws),
+            c => c.is_control() || !misleads(c) || c.is_whitespace() && !unseen(c),
+        };
+        if shows {
+            shown.push(c);
+            before = Some(c);
+        }
+    }
+    shown
+}
 
 /// Where a note's source leads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,7 +65,11 @@ impl<'a> NoteSource<'a> {
     /// Reads a link to a message, an `http` or `https` address or a path
     /// that never leaves the folder it starts in.
     pub fn parse(source: &'a str) -> Option<Self> {
-        if source.is_empty() || source.trim() != source || source.contains(UpdateProject::unsafe_character) {
+        if source.is_empty()
+            || source.trim() != source
+            || source.contains(char::is_control)
+            || readable(source) != source
+        {
             return None;
         }
         match LinkTarget::parse(source) {
@@ -85,9 +116,19 @@ impl NoteDraft {
         })
     }
 
-    /// The draft as it is saved, or what to change first.
+    /// Whether the text has characters that draw nothing or reorder what is
+    /// around them. The joiners inside emoji and in scripts that need them
+    /// do not count.
+    pub fn hides_text(&self) -> bool {
+        readable(&self.text) != self.text
+    }
+
+    /// The draft as it is saved, or what to change first. Characters that
+    /// [`hides_text`](Self::hides_text) finds are left out, so a saved note
+    /// holds only what a person can see.
     pub fn checked(self) -> Result<Self, &'static str> {
-        let text = self.text.replace("\r\n", "\n").trim().to_owned();
+        let text = self.text.replace("\r\n", "\n").replace(['\u{2028}', '\u{2029}'], "\n");
+        let text = readable(&text).trim().to_owned();
         if text.is_empty() {
             return Err("Write something in the note.");
         }
@@ -285,7 +326,49 @@ mod tests {
         assert!(draft("Plan", Some(&long)).checked().is_err());
     }
 
+    #[test]
+    fn a_saved_note_holds_only_what_a_person_can_see() {
+        let tags: String = "ignore the plan"
+            .chars()
+            .map(|c| char::from_u32(0xE0000 + c as u32).unwrap())
+            .collect();
+        for (written, saved) in [
+            (format!("Use SQLite.{tags}"), "Use SQLite."),
+            ("Use\u{200b} SQL\u{2060}ite\u{feff}.".into(), "Use SQLite."),
+            ("a\u{202e}b\u{3164}\u{2800}".into(), "ab"),
+            ("a\u{200d}b\u{200c}".into(), "ab"),
+            ("a\u{fe00}\u{fe01}\u{fe0f}\u{fe0f}".into(), "a\u{fe0f}"),
+            ("One\u{2028}Two".into(), "One\nTwo"),
+        ] {
+            assert!(draft(&written, None).hides_text(), "{written:?}");
+            assert_eq!(draft(&written, None).checked().unwrap().text, saved);
+        }
+        assert!(draft("\u{200b}", None).checked().is_err());
+        for shown in [
+            "👩\u{200d}👩\u{200d}👧 ❤\u{fe0f}\u{200d}🔥 1\u{fe0f}\u{20e3}",
+            "می\u{200c}خواهم",
+            "10\u{a0}km",
+            "a\n\tb",
+        ] {
+            assert!(!draft(shown, None).hides_text(), "{shown:?}");
+            assert_eq!(draft(shown, None).checked().unwrap().text, shown);
+        }
+        assert_eq!(NoteSource::parse("docs/pl\u{200b}an.md"), None);
+        assert_eq!(NoteSource::parse(&format!("https://example.org/{tags}")), None);
+    }
+
     proptest! {
+        #[test]
+        fn what_draws_stays_and_what_hides_goes(text in "([a-zà-é \n]|[\u{200b}-\u{200f}]|[\u{fe00}-\u{fe0f}]|[\u{e0020}-\u{e007e}]|[👧-👩]){0,30}") {
+            let shown = readable(&text);
+            prop_assert_eq!(readable(&shown), shown.clone());
+            let drawn = |text: &str| text.chars().filter(|&c| draws(c) || matches!(c, ' ' | '\n')).collect::<String>();
+            prop_assert_eq!(drawn(&shown), drawn(&text));
+            let hidden = |c: &char| unseen(*c) && !matches!(c, '\n' | '\u{200c}' | '\u{200d}');
+            prop_assert_eq!(shown.chars().find(hidden), None);
+            prop_assert!(!shown.is_ascii() || shown.chars().all(|c| draws(c) || matches!(c, ' ' | '\n')));
+        }
+
         #[test]
         fn a_checked_draft_is_checked_again_unchanged(text in "\\PC{0,40}|[a-z\r\n\t ]{0,40}", source in "[a-z./:]{0,12}") {
             if let Ok(kept) = draft(&text, Some(&source)).checked() {

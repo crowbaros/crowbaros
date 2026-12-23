@@ -28,7 +28,7 @@ impl Service {
             .as_ref()
             .is_some_and(|words| words.len() > MAX_NOTE_SEARCH_BYTES)
         {
-            return error_outcome(ErrorCode::InvalidRequest, "Shorten the search to 256 bytes.");
+            return error_outcome(ErrorCode::InvalidRequest, "Shorten the search to 512 bytes.");
         }
         match self.recorded().person_notes(query) {
             Ok(found) => answer(Reply::ProjectNotes(found)),

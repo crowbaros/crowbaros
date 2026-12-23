@@ -731,9 +731,8 @@ pub(crate) fn image_tool_act(kind: &str, title: &str) -> bool {
 pub(crate) fn private_tool_detail(kind: &str, title: &str) -> bool {
     DISCUSSION_TOOLS
         .iter()
+        .chain(&[TOOL_REQUEST_SECRET, TOOL_FIND_NOTES, TOOL_KEEP_NOTE])
         .any(|&name| kind == name || tool_title(title, name))
-        || kind == TOOL_REQUEST_SECRET
-        || tool_title(title, TOOL_REQUEST_SECRET)
         || crowbar_protocol::lever::is_personal_word_action(title)
         || (can_be_image_tool(kind)
             && (image_tool_title(title)

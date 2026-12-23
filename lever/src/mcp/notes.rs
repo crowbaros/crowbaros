@@ -1,4 +1,4 @@
-use super::{MAX_PERSON_WAIT_MS, TOOL_FIND_NOTES, TOOL_KEEP_NOTE, unsafe_launch_character};
+use super::{MAX_PERSON_WAIT_MS, TOOL_FIND_NOTES, TOOL_KEEP_NOTE};
 use crowbar_protocol::lever::{MAX_NOTE_BYTES, MAX_NOTE_SEARCH_BYTES, MAX_NOTE_SOURCE_BYTES, NoteDraft, NoteKind};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -60,22 +60,17 @@ pub(crate) fn parse_search(value: &Value) -> Result<NoteSearch, &'static str> {
     NoteSearch::deserialize(value)
         .ok()
         .filter(|query| query.search.as_ref().is_none_or(|words| words.len() <= MAX_NOTE_SEARCH_BYTES))
-        .ok_or("Give find_notes a search of up to 256 bytes, a kind (decision, fact, question or reference) or a cursor, or nothing.")
+        .ok_or("Give find_notes a search of up to 512 bytes, a kind (decision, fact, question or reference) or a cursor, or nothing.")
 }
 
 pub(crate) fn parse_suggestion(value: &Value) -> Result<NoteDraft, &'static str> {
-    let draft = NoteDraft::deserialize(value)
-        .map_err(
-            |_| "Give keep_note a kind (decision, fact, question or reference), a text and, if there is one, a source.",
-        )?
-        .checked()?;
-    if draft
-        .text
-        .contains(|ch| ch != '\n' && ch != '\t' && unsafe_launch_character(ch))
-    {
+    let draft = NoteDraft::deserialize(value).map_err(
+        |_| "Give keep_note a kind (decision, fact, question or reference), a text and, if there is one, a source.",
+    )?;
+    if draft.hides_text() {
         return Err("Remove the characters that hide or reorder text from the note.");
     }
-    Ok(draft)
+    draft.checked()
 }
 
 #[cfg(test)]
@@ -93,6 +88,10 @@ mod tests {
             json!({"kind":"rule","text":"One"}),
             json!({"kind":"fact","text":" "}),
             json!({"kind":"fact","text":"a\u{202e}b"}),
+            json!({"kind":"fact","text":"Use\u{200b} SQLite."}),
+            json!({"kind":"fact","text":"Use SQLite.\u{feff}"}),
+            json!({"kind":"fact","text":"Use SQLite.\u{e0049}\u{e0067}"}),
+            json!({"kind":"fact","text":"One","source":"docs/\u{200b}plan.md"}),
             json!({"kind":"fact","text":"x".repeat(MAX_NOTE_BYTES + 1)}),
             json!({"kind":"fact","text":"One","source":"../plan.md"}),
             json!({"kind":"fact","text":"One","project":"p-1"}),

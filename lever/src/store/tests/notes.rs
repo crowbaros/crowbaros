@@ -264,6 +264,11 @@ fn the_same_note_is_kept_once_and_a_full_project_says_so() {
     }
     let first = store.add_note("p-book", numbered(0), true, 2).unwrap();
     assert_eq!((first.created, first.from_agent), (1, false));
+    assert_eq!(store.check_new_note("p-book", numbered(0)), Ok((numbered(0), true)));
+    assert!(matches!(
+        store.check_new_note("p-book", draft(NoteKind::Fact, "One more", None)),
+        Err(NoteError::Refused(_))
+    ));
     let refused = store.add_note("p-book", draft(NoteKind::Fact, "One more", None), false, 2);
     assert!(matches!(refused, Err(NoteError::Refused(message)) if message.contains(&MAX_PROJECT_NOTES.to_string())));
     assert_eq!(store.count_notes("p-book"), Ok(MAX_PROJECT_NOTES));

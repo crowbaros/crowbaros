@@ -2330,7 +2330,10 @@ no turn or Model call for one.
   source, the times it was kept and last changed, and whether the Agent
   suggested it. The text holds up to 4 KiB and the source up to 2 KiB. A
   project keeps up to 500 notes. When it is full, Lever says to forget one
-  first. The same kind, text and source are kept once.
+  first. The same kind, text and source are kept once. Lever leaves out
+  characters that draw nothing or reorder what is around them, so a saved
+  note holds only what you can see. The joiners inside emoji and in
+  scripts that need them stay.
 - **A source** is a link to a message in the same project, an `http` or
   `https` address, or a file's path from the primary folder. A path inside
   an additional folder stays absolute. Lever refuses a message that is
@@ -2347,6 +2350,9 @@ no turn or Model call for one.
 - **A suggestion is yours to keep.** `keep_note` shows you the exact text
   and source. Change them, keep the note or don't. Lever holds the
   suggestion in memory and saves only that it asked and how you answered.
+  The thread's record says that `find_notes` and `keep_note` ran, without
+  what they were given or returned. Lever refuses a suggestion with
+  characters you could not see.
   A suggestion without a source links to the message the turn answers.
   Only the main session of a turn you started can suggest one. It waits
   up to 200 seconds. After that, or when the turn, the connection or Lever
@@ -4764,7 +4770,7 @@ note holds and the limits.
 {"op":"project-notes","project":"p-book","search":"sqlite","kind":"decision"}
 ```
 
-`search`, up to 256 bytes, and `kind` are optional. The reply has every
+`search`, up to 512 bytes, and `kind` are optional. The reply has every
 match, newest first, repeats what was asked and gives the project's
 `total`:
 

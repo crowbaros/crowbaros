@@ -2623,7 +2623,7 @@ fn claude_suggests_a_note_from_its_parent_alone_and_a_fresh_thread_finds_it_with
                 ]},
                 keep("main-keep"),{"step":"text","text":"Kept"}
             ]},
-            {"contains":"Which format","steps":[find("fresh-find"),{"step":"text","text":"SQLite"}]}
+            {"contains":"Which format","steps":[find("fresh-find"),{"step":"text","text":"Found"}]}
         ]}),
     );
     let mut person = handshake(&lever.person);
@@ -2687,6 +2687,31 @@ fn claude_suggests_a_note_from_its_parent_alone_and_a_fresh_thread_finds_it_with
     );
     assert!(entries.iter().any(|v| v["event"] == "spawn"));
     assert!(!json!(entries).to_string().contains("SQLite"));
+    let notes = call(&mut person, json!({"op":"project-notes","project":project}));
+    let forgotten = call(
+        &mut person,
+        json!({"op":"forget-note","project":project,"note":notes["notes"][0]["note"],"expected_revision":1}),
+    );
+    assert_eq!(forgotten["reply"], "ok", "{forgotten}");
+    let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
+    let mut tables = db.prepare("SELECT name FROM sqlite_master WHERE type='table'").unwrap();
+    let tables: Vec<String> = tables
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert!(tables.contains(&"acts".to_owned()));
+    for table in tables {
+        let mut rows = db.prepare(&format!("SELECT * FROM \"{table}\"")).unwrap();
+        let columns = rows.column_count();
+        let mut rows = rows.query([]).unwrap();
+        while let Some(row) = rows.next().unwrap() {
+            for column in 0..columns {
+                let value = format!("{:?}", row.get_ref(column).unwrap().as_str());
+                assert!(!value.contains("SQLite"), "{table}: {value}");
+            }
+        }
+    }
 }
 
 #[test]

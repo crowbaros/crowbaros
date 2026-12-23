@@ -183,12 +183,16 @@ impl Store {
         Ok(count(&self.conn, project)?)
     }
 
-    pub(crate) fn check_note(&self, project: &str, draft: NoteDraft) -> Result<NoteDraft, NoteError> {
-        check_room(&self.conn, project)?;
-        placed(&self.conn, project, draft)
+    pub(crate) fn check_new_note(&self, project: &str, draft: NoteDraft) -> Result<(NoteDraft, bool), NoteError> {
+        let draft = placed(&self.conn, project, draft)?;
+        let kept = self.same_note(project, &draft)?.is_some();
+        if !kept {
+            check_room(&self.conn, project)?;
+        }
+        Ok((draft, kept))
     }
 
-    pub(crate) fn same_note(&self, project: &str, draft: &NoteDraft) -> Result<Option<ProjectNote>, NoteError> {
+    fn same_note(&self, project: &str, draft: &NoteDraft) -> Result<Option<ProjectNote>, NoteError> {
         Ok(self
             .conn
             .prepare_cached(&format!("{NOTES} AND n.kind=?2 AND n.text=?3 AND n.source IS ?4"))?
