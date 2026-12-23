@@ -1,4 +1,4 @@
-use crate::common::mounted::{mounted_dir, other_mount, parts};
+use crate::common::mounted::{other_mount, parts};
 use crate::common::*;
 use crowbar_protocol::lever::DirectoryIdentity;
 use serde_json::{Value, json};
@@ -882,7 +882,7 @@ fn save_identity(lever: &RunningLever, identity: &str, hidden: bool) {
 fn a_project_stays_listed_and_recoverable_after_its_drive_returns_with_another_device_number() {
     for hidden in [false, true] {
         let dir = TempDir::new();
-        let drive = mounted_dir();
+        let drive = TempDir::mounted();
         let book = drive.0.join("Book");
         fs::create_dir(&book).unwrap();
         let mut lever = RunningLever::start(&dir.0, my_uid(), my_uid());
@@ -925,7 +925,7 @@ fn a_project_stays_listed_and_recoverable_after_its_drive_returns_with_another_d
 #[test]
 fn a_folder_that_replaced_the_original_or_is_on_another_filesystem_is_still_refused() {
     let dir = TempDir::new();
-    let drive = mounted_dir();
+    let drive = TempDir::mounted();
     let book = drive.0.join("Book");
     fs::create_dir(&book).unwrap();
     let mut lever = RunningLever::start(&dir.0, my_uid(), my_uid());

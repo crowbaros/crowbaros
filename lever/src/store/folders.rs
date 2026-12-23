@@ -1,5 +1,19 @@
+use crate::project::SavedFingerprint;
 use rusqlite::Connection;
 use rusqlite::functions::FunctionFlags;
+use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ToSql, ToSqlOutput, ValueRef};
+
+impl FromSql for SavedFingerprint {
+    fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
+        Self::try_from(value.as_blob()?.to_vec()).map_err(|error| FromSqlError::Other(error.into()))
+    }
+}
+
+impl ToSql for SavedFingerprint {
+    fn to_sql(&self) -> rusqlite::Result<ToSqlOutput<'_>> {
+        Ok(Vec::from(*self).into())
+    }
+}
 
 pub(super) fn register(conn: &Connection) -> rusqlite::Result<()> {
     conn.create_scalar_function(

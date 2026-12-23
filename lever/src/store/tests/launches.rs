@@ -11,6 +11,7 @@ fn a_copy_prepared_after_its_caller_was_deleted_cannot_reserve_the_copy_or_reque
     let folder = Folder {
         path: "/work/Book".into(),
         identity: "1:2:3".into(),
+        device: None,
     };
     let project = store.open_project(&folder, None).unwrap();
     let turn = begin_thread(&store, "caller", "Prepare a copy");
@@ -116,6 +117,7 @@ fn check_setup_upgrade(delete: bool) {
     let folder = Folder {
         path: "/work/Book".into(),
         identity: "1:2:3".into(),
+        device: None,
     };
     let project = store.open_project(&folder, None).unwrap();
     save_draft_receipts(&store, &folder, &project);
@@ -185,6 +187,7 @@ fn check_launch_upgrade(version: u32) {
     let folder = Folder {
         path: "/work/Book".into(),
         identity: "1:2:3".into(),
+        device: None,
     };
     let project = store.open_project(&folder, None).unwrap();
     let projects = store.projects().unwrap();
@@ -296,6 +299,7 @@ fn a_launch_owns_one_receipt_and_turn_even_after_an_interrupted_send_or_deletion
     let folder = Folder {
         path: "/work/Book".into(),
         identity: "1:2:3".into(),
+        device: None,
     };
     let id = store.open_project(&folder, None).unwrap();
     let request = LaunchThread {
@@ -346,6 +350,7 @@ fn a_launch_owns_one_receipt_and_turn_even_after_an_interrupted_send_or_deletion
     let replacement = Folder {
         path: folder.path.clone(),
         identity: "replacement".into(),
+        device: None,
     };
     let replaced = LaunchRecord {
         folders: std::slice::from_ref(&replacement),
@@ -425,6 +430,7 @@ fn only_a_current_verified_root_confers_project_membership() {
     let root = Folder {
         path: "/tmp".into(),
         identity: "one".into(),
+        device: None,
     };
     let id = store.open_project(&root, None).unwrap();
     begin_thread(&store, "owner", "Book");
@@ -438,7 +444,8 @@ fn only_a_current_verified_root_confers_project_membership() {
     assert_eq!(
         verify(&[Folder {
             path: "/tmp".into(),
-            identity: "two".into()
+            identity: "two".into(),
+            device: None,
         }]),
         None
     );
@@ -447,6 +454,7 @@ fn only_a_current_verified_root_confers_project_membership() {
             &Folder {
                 path: "/elsewhere/tmp".into(),
                 identity: "other".into(),
+                device: None,
             },
             None,
         )
@@ -486,6 +494,7 @@ fn upgrade_launch_schema(version: u32) {
     let folder = Folder {
         path: "/work/Book".into(),
         identity: "1:2:3".into(),
+        device: None,
     };
     let project = store.open_project(&folder, None).unwrap();
     save_draft_receipts(&store, &folder, &project);
@@ -616,8 +625,7 @@ fn upgrade_launch_schema(version: u32) {
             .unwrap();
         assert!(launch.configured_access);
         assert_eq!(launch.project_baseline.as_deref(), project_baseline);
-        assert!(launch.fingerprint.is_none());
-        assert_eq!(launch.identity, folder.identity);
+        assert!(launch.saved.holds(std::slice::from_ref(&folder)));
         assert_eq!(store.projects().unwrap()[0].start, start);
         assert_eq!(
             store.project_start(&project).unwrap(),

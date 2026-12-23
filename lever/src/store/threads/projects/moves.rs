@@ -1,5 +1,5 @@
 use super::{Folder, Membership, ProjectError, Store, candidates};
-use crate::project::{CheckedMove, CopyReturn, FolderFingerprint, RecoveredFolder};
+use crate::project::{CheckedMove, CopyReturn, FolderFingerprint, RecoveredFolder, SavedFingerprint, SavedFolder};
 use crate::store::{RecoveredThread, WaitRecord};
 use crowbar_protocol::lever::{FolderRecovery, MoveToProject, ProjectSummary, RecoverProjectFolder, ThreadLocation};
 use rusqlite::{OptionalExtension, params};
@@ -33,18 +33,20 @@ impl Store {
             return Ok(None);
         }
         let unavailable = || ProjectError::Filesystem("The original copy changed or is already in use.".into());
-        let (receipt, identity, fingerprint) = self
+        let (receipt, saved) = self
             .conn
             .query_row(
-                "SELECT receipt,folder_identity,nullif(folder_fingerprint,X'') FROM thread_launches WHERE thread=?1
-                 UNION ALL SELECT NULL,folder_identity,nullif(folder_fingerprint,X'') FROM thread_forks
+                "SELECT receipt,folder_identity,folder_fingerprint FROM thread_launches WHERE thread=?1
+                 UNION ALL SELECT NULL,folder_identity,folder_fingerprint FROM thread_forks
                  WHERE thread_id=?1 AND folder_fingerprint IS NOT NULL",
                 [&request.thread],
                 |row| {
                     Ok((
                         row.get::<_, Option<String>>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, Option<_>>(2)?.map(FolderFingerprint::from_bytes),
+                        SavedFolder {
+                            identity: row.get(1)?,
+                            fingerprint: row.get(2)?,
+                        },
                     ))
                 },
             )
@@ -69,13 +71,13 @@ impl Store {
                 .ok_or_else(unavailable)?;
             self.managed_copy(project, id)?
         };
-        if !copy.working.is(&request.to.cwd, &identity) {
+        if !copy.working.is(&request.to.cwd, &saved.identity) {
             return Err(unavailable());
         }
         let other_folders = self.other_working_folders(&copy, None)?.ok_or_else(unavailable)?;
         Ok(Some(Box::new(CopyReturn {
             copy,
-            fingerprint,
+            saved,
             other_folders,
         })))
     }
@@ -84,10 +86,10 @@ impl Store {
         let origin = self.conn.query_row(
             "SELECT moved_from_folder FROM threads WHERE id=?1 AND moved_from_cwd=?2",
             params![thread, cwd],
-            |row| row.get::<_, Option<[u8; 32]>>(0),
+            |row| row.get::<_, Option<SavedFingerprint>>(0),
         );
         Ok(match origin.optional()?.flatten() {
-            Some(saved) => FolderFingerprint::from_bytes(saved) == FolderFingerprint::checked(folders),
+            Some(saved) => saved.matches(&FolderFingerprint::checked(folders), || false),
             None => true,
         })
     }
@@ -162,7 +164,7 @@ impl Store {
             let current = self.copy_for_move(request)?;
             if current.is_none_or(|current| {
                 checked.copy != current.copy
-                    || checked.fingerprint != current.fingerprint
+                    || checked.saved != current.saved
                     || !current.other_folders.is_subset(&checked.other_folders)
             }) {
                 return Err(ProjectError::Filesystem(
@@ -189,7 +191,7 @@ impl Store {
                 request.to.project,
                 copy_id,
                 checked.origin.map(|_| &request.from.cwd),
-                checked.origin.map(FolderFingerprint::bytes)
+                checked.origin.map(FolderFingerprint::saved)
             ],
         )?;
         tx.execute(

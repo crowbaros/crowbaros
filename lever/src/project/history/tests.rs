@@ -15,6 +15,7 @@ fn folder(path: &Path) -> Folder {
     Folder {
         path: path.to_str().unwrap().to_owned(),
         identity: DirectoryIdentity::at(path).unwrap().0,
+        device: None,
     }
 }
 

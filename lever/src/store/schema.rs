@@ -812,18 +812,6 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
     ensure_column(&migration, "thread_forks", "before", "INTEGER NOT NULL DEFAULT 0")?;
     ensure_column(&migration, "thread_forks", "folder_identity", "TEXT")?;
     ensure_column(&migration, "thread_forks", "folder_fingerprint", "BLOB")?;
-    if prev_schema_version.is_some_and(|v| v < 56) {
-        migration
-            .execute_batch(
-                "UPDATE thread_launches SET folder_fingerprint=X'';
-                 UPDATE thread_forks SET folder_fingerprint=X'' WHERE folder_fingerprint IS NOT NULL;
-                 UPDATE threads SET moved_from_folder=NULL;
-                 DELETE FROM meta WHERE key LIKE 'queued_folder:%' AND value<>'null';
-                 UPDATE harness_catalogs SET offers=CAST(json_remove(CAST(offers AS TEXT),'$.folder') AS BLOB)
-                     WHERE json_valid(CAST(offers AS TEXT));",
-            )
-            .map_err(|e| format!("could not renew saved folder checks: {e}"))?;
-    }
     ensure_column(&migration, "threads", "project_id", "TEXT REFERENCES projects(id)")?;
     ensure_column(&migration, "threads", "project_choices", "TEXT")?;
     ensure_column(

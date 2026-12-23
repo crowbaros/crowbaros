@@ -103,7 +103,7 @@ pub(super) fn check_copy_and_actions(store: &Store) {
 }
 
 pub(super) fn check_moved_from(store: &Store) {
-    let moved: (String, Option<[u8; 32]>) = store
+    let moved: (String, [u8; 32]) = store
         .conn
         .query_row(
             "SELECT moved_from_cwd,moved_from_folder FROM threads WHERE id='parent'",
@@ -111,7 +111,7 @@ pub(super) fn check_moved_from(store: &Store) {
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .unwrap();
-    assert_eq!(moved, ("/work/Old".to_owned(), None));
+    assert_eq!(moved, ("/work/Old".to_owned(), MOVED_FROM));
 }
 
 fn check_side_upgrade(version: u32) {

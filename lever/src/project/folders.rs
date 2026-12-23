@@ -1,12 +1,15 @@
 use super::copies::{self, CopyPage};
-use super::{DEFAULT_PROJECTS_DIR, ProjectError, ProjectMaker, expand_tilde_candidate, list_subdirectories};
+use super::{
+    DEFAULT_PROJECTS_DIR, Folder, FolderFingerprint, ProjectError, ProjectMaker, SavedFolder, expand_tilde_candidate,
+    list_subdirectories,
+};
 use crowbar_protocol::lever::{
     ChooseForkCopy, DirEntry, DirListing, DirectoryIdentity, FolderRecovery, MoveToProject, ProjectCopy,
     ProjectCopyStatus, RecoverProjectFolder, same_folder,
 };
-use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -52,40 +55,10 @@ impl ProjectPaths {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Folder {
-    pub(crate) path: String,
-    pub(crate) identity: String,
-}
-
 pub(crate) struct RecoveredFolder {
     pub(crate) folder: Folder,
     pub(crate) enclosing: Vec<Folder>,
     pub(crate) working: BTreeMap<String, PathBuf>,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub(crate) struct FolderFingerprint([u8; 32]);
-
-impl FolderFingerprint {
-    pub(crate) fn from_bytes(bytes: [u8; 32]) -> Self {
-        Self(bytes)
-    }
-
-    pub(crate) fn bytes(self) -> [u8; 32] {
-        self.0
-    }
-
-    pub(crate) fn checked(folders: &[Folder]) -> Self {
-        let mut hash = Sha256::new();
-        for folder in folders {
-            hash.update(&folder.path);
-            hash.update([0]);
-            hash.update(&folder.identity);
-            hash.update([0]);
-        }
-        Self(hash.finalize().into())
-    }
 }
 
 fn checked_text(path: &Path) -> Result<&str, ProjectError> {
@@ -225,18 +198,17 @@ impl Folder {
 
     fn inspect(path: &Path) -> Result<Self, ProjectError> {
         let name = checked_text(path)?;
-        let identity = DirectoryIdentity::at(path).map_err(|err| match err.kind() {
-            std::io::ErrorKind::NotADirectory => ProjectError::Filesystem(format!("{name} is not a folder.")),
-            _ => folder_access_error(path, &err),
-        })?;
+        let (identity, device) = DirectoryIdentity::at(path)
+            .and_then(|identity| Ok((identity, path.symlink_metadata()?.dev())))
+            .map_err(|err| match err.kind() {
+                std::io::ErrorKind::NotADirectory => ProjectError::Filesystem(format!("{name} is not a folder.")),
+                _ => folder_access_error(path, &err),
+            })?;
         Ok(Self {
             path: name.to_string(),
             identity: identity.0,
+            device: Some(device),
         })
-    }
-
-    pub(crate) fn is(&self, path: &str, identity: &str) -> bool {
-        self.path == path && same_folder(&self.identity, identity)
     }
 
     pub(crate) fn matches_saved(&self, request: &RecoverProjectFolder) -> bool {
@@ -529,7 +501,7 @@ pub(crate) struct CheckedMove {
 #[derive(Clone)]
 pub(crate) struct CopyReturn {
     pub(crate) copy: Box<ProjectCopy>,
-    pub(crate) fingerprint: Option<FolderFingerprint>,
+    pub(crate) saved: SavedFolder,
     pub(crate) other_folders: BTreeSet<String>,
 }
 
@@ -672,10 +644,7 @@ impl FolderJob {
             Self::Move(request, reserved, returning) => {
                 let folders = if let Some(target) = &returning {
                     let folders = verify_copy(&target.copy, &target.other_folders, home, &reserved)?;
-                    if target
-                        .fingerprint
-                        .is_some_and(|saved| saved != FolderFingerprint::checked(&folders))
-                    {
+                    if !target.saved.holds(&folders) {
                         return Err(ProjectError::Filesystem(
                             "The original copy changed. Check it again.".into(),
                         ));

@@ -28,19 +28,15 @@ impl InstanceCatalog {
     pub(super) fn matching_offers(&self, dir: &str, folders: Option<&[Folder]>) -> Option<&Arc<DirectoryOffers>> {
         let entry = self.offers.get(dir)?;
         let folder = folders.filter(|_| dir != default_cwd()).map(FolderFingerprint::checked);
-        (entry.folder == folder).then_some(entry)
+        entry.is_for(folder).then_some(entry)
     }
 
     fn select_folder(&mut self, dir: &str, folder: Option<FolderFingerprint>) {
-        if self.offers.get(dir).is_some_and(|entry| entry.folder != folder) {
+        if self.offers.get(dir).is_some_and(|entry| !entry.is_for(folder)) {
             self.offers.remove(dir);
             self.probed_defaults.remove(dir);
         }
-        if self
-            .unverified
-            .get(dir)
-            .is_some_and(|(_, entry)| entry.folder != folder)
-        {
+        if self.unverified.get(dir).is_some_and(|(_, entry)| !entry.is_for(folder)) {
             self.unverified.remove(dir);
         }
     }
@@ -185,16 +181,13 @@ impl Service {
         thread: &str,
         instance: &str,
         dir: &str,
-        folder: FolderFingerprint,
-        queued_folder: Option<FolderFingerprint>,
+        folders: &[Folder],
+        queue_checked: bool,
     ) -> bool {
-        if queued_folder.is_some_and(|expected| expected != folder) {
-            return false;
-        }
         if self.reuses_session(thread, instance) {
-            return self.session_catalog_folder(thread) == Some(folder);
+            return self.session_catalog_folder(thread) == Some(FolderFingerprint::checked(folders));
         }
-        queued_folder.is_some()
+        queue_checked
             || self
                 .catalog
                 .instance(instance)
@@ -203,7 +196,8 @@ impl Service {
                         .get(dir)
                         .or_else(|| slot.unverified.get(dir).map(|(_, entry)| entry))
                 })
-                .is_none_or(|entry| entry.folder.is_none_or(|saved| saved == folder))
+                .and_then(|entry| entry.folder)
+                .is_none_or(|saved| self.recorded().saved_folder_matches(thread, saved, folders))
     }
 
     pub(in super::super) fn select_session_folder(
@@ -289,11 +283,11 @@ impl Service {
                     return None;
                 }
                 if let Some(slot) = self.catalog.instance(instance)
-                    && (slot.offers.get(&dir).is_some_and(|entry| entry.folder != folder)
+                    && (slot.offers.get(&dir).is_some_and(|entry| !entry.is_for(folder))
                         || slot
                             .unverified
                             .get(&dir)
-                            .is_some_and(|(_, entry)| entry.folder != folder))
+                            .is_some_and(|(_, entry)| !entry.is_for(folder)))
                 {
                     return None;
                 }
@@ -321,6 +315,10 @@ impl Service {
         {
             self.catalog.session_folders.insert(thread.to_owned(), folder);
         }
+    }
+
+    pub(in super::super) fn confirm_session_folder(&mut self, thread: &str, folder: FolderFingerprint) {
+        self.catalog.session_folders.entry(thread.to_owned()).or_insert(folder);
     }
 
     pub(in super::super) fn forget_catalogs(&mut self, instance: &str, log: &mut Log) {

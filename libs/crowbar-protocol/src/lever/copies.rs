@@ -81,6 +81,11 @@ impl CopyFolder {
     pub fn is(&self, path: &str, identity: &str) -> bool {
         self.path == path && super::same_folder(&self.identity, identity)
     }
+
+    /// Whether both name one folder at the same path.
+    pub fn same_folder(&self, other: &Self) -> bool {
+        self.is(&other.path, &other.identity)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

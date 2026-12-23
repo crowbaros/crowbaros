@@ -3,7 +3,7 @@ mod ownership;
 mod reviews;
 
 use super::*;
-use crate::common::mounted::{mounted_dir, remount};
+use crate::common::mounted::{other_mount, parts, save_earlier_identities};
 use crate::projects::copies::{git, repo};
 use std::os::unix::fs::symlink;
 
@@ -1287,7 +1287,7 @@ fn stopping_the_caller_before_the_copy_catalog_finishes_leaves_one_recoverable_c
 
 #[test]
 fn threads_saved_before_an_update_keep_their_folders_when_the_drive_has_another_device_number() {
-    let dir = mounted_dir();
+    let dir = TempDir::mounted();
     let root = dir.0.join("Book");
     repo(&root);
     let mut lever = start(&dir.0);
@@ -1305,7 +1305,8 @@ fn threads_saved_before_an_update_keep_their_folders_when_the_drive_has_another_
     );
     let first = waiting["thread_id"].as_str().unwrap();
     lever.kill_and_wait();
-    remount(&lever.state.join("lever.sqlite"), &dir.0);
+    let device = other_mount(parts(&dir.0).0);
+    save_earlier_identities(&lever.state.join("lever.sqlite"), &dir.0, device);
 
     let mut restarted = start(&dir.0);
     let mut peer = handshake(&restarted.person);

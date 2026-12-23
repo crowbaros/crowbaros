@@ -345,6 +345,10 @@ impl Store {
         ))
     }
 
+    pub(crate) fn project_folder_matches(&self, thread: &str, folders: &[Folder]) -> Result<bool, ProjectError> {
+        Ok(Membership::read(&self.conn, thread)?.owner.is_some() && self.catalog_folder_matches(thread, folders)?)
+    }
+
     pub(crate) fn catalog_folder_matches(&self, thread: &str, folders: &[Folder]) -> Result<bool, ProjectError> {
         if let Some(matches) = self.copy_folder_matches(thread, folders)? {
             return Ok(matches);
@@ -388,6 +392,7 @@ impl Store {
             Ok(Folder {
                 path: row.get(0)?,
                 identity: row.get(1)?,
+                device: None,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -424,6 +429,7 @@ impl Store {
             project.folders.push(Folder {
                 path: row.get(1)?,
                 identity: row.get(2)?,
+                device: None,
             });
             project.missing = row.get(3)?;
             if row.get::<_, bool>(4)? {
@@ -516,6 +522,7 @@ impl Store {
             folder: Folder {
                 path: row.get(2)?,
                 identity: row.get(3)?,
+                device: None,
             },
             defaults: read_start(row)?,
             workspace: row.get(8)?,

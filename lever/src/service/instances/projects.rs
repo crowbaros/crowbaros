@@ -1711,6 +1711,7 @@ mod tests {
                 folder: crate::project::Folder {
                     path: "/work/Book".into(),
                     identity: "1:2".into(),
+                    device: None,
                 },
             })),
             ..Default::default()
@@ -1782,6 +1783,7 @@ mod tests {
                     crate::project::Folder {
                         path: "/work/Book".into(),
                         identity: "1:2".into(),
+                        device: None,
                     },
                     None,
                 ))),

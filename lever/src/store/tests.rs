@@ -20,6 +20,7 @@ fn prepared(path: &str) -> crate::project::PreparedProject {
         folder: crate::project::Folder {
             path: path.into(),
             identity: path.into(),
+            device: None,
         },
         enclosing: Vec::new(),
         created: false,

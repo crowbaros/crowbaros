@@ -1,5 +1,6 @@
 use super::*;
-use crate::project::{CheckedFolders, Folder, FolderJob, ProjectMaker, ProjectTarget};
+use crate::project::{CheckedFolders, CheckedMove, Folder, FolderFingerprint, FolderJob, ProjectMaker, ProjectTarget};
+use crowbar_protocol::lever::MoveToProject;
 use std::fs;
 
 fn index(store: &Store, home: &Path) -> usize {
@@ -1088,19 +1089,83 @@ fn an_ancestor_symlink_cannot_restore_a_missing_project() {
     fs::remove_dir_all(home).unwrap();
 }
 
+fn location(path: &str, identity: &str, device: Option<u64>) -> Folder {
+    Folder {
+        path: path.into(),
+        identity: identity.into(),
+        device,
+    }
+}
+
+fn earlier_digest(folder: &Folder) -> Vec<u8> {
+    let saved = Vec::from(FolderFingerprint::checked(std::slice::from_ref(folder)).saved());
+    saved[1..].to_vec()
+}
+
 #[test]
-fn an_update_drops_the_folder_checks_an_earlier_identity_form_left_on_waiting_work() {
-    let store = store_in_temp("earlier-checks");
-    let path = store.path().to_owned();
-    begin_thread(&store, "moved", "Moved");
-    store
-        .conn
-        .execute(
-            "UPDATE threads SET moved_from_cwd='/work/Old', moved_from_folder=?1 WHERE id='moved'",
-            [[7_u8; 32]],
-        )
+fn a_move_made_before_an_update_returns_only_to_the_original_previous_folder() {
+    let disk = "2050:5:9";
+    let drive = "41:5:9";
+    let named = "fs-00000000000000a1:5:9";
+    for (number, (saved, identity, device, returns)) in [
+        (disk, disk, 2050, true),
+        (disk, "2050:5:10", 2050, false),
+        (disk, "2050:6:9", 2050, false),
+        (drive, named, 41, true),
+        (drive, "fs-00000000000000a1:5:10", 41, false),
+        (drive, named, 42, false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let store = store_in_temp(&format!("earlier-move-{number}"));
+        let path = store.path().to_owned();
+        begin_thread(&store, "moved", "Moved");
+        let book = location("/work/Book", "2050:7:9", Some(2050));
+        let project = store.open_project(&book, None).unwrap();
+        store
+            .conn
+            .execute(
+                "UPDATE threads SET cwd=?1,project_id=?2,project_state='chosen',
+                 moved_from_cwd='/work/Old',moved_from_folder=?3 WHERE id='moved'",
+                params![book.path, project, earlier_digest(&location("/work/Old", saved, None))],
+            )
+            .unwrap();
+        store
+            .conn
+            .execute("UPDATE meta SET value='55' WHERE key='schema_version'", [])
+            .unwrap();
+        store.close().unwrap();
+        let store = Store::open(&path, 2).unwrap();
+        let request: MoveToProject = serde_json::from_value(serde_json::json!({
+            "thread":"moved","turns":1,
+            "from":{"project":project,"cwd":book.path,"folder_identity":book.identity},
+            "to":{"project":null,"cwd":"/work/Old"},
+        }))
         .unwrap();
-    let checked = serde_json::to_string(&[7_u8; 32]).unwrap();
+        let checked = CheckedMove {
+            folders: vec![location("/work/Old", identity, Some(device))],
+            origin: None,
+        };
+        let moved = store.move_to_project(&request, &checked, None, None, 3);
+        match moved {
+            Ok(_) => assert!(returns, "{saved} {identity}"),
+            Err(error) => {
+                assert!(!returns, "{saved} {identity}: {error:?}");
+                assert!(error.message().contains("previous folder changed"), "{error:?}");
+            }
+        }
+        store.close().unwrap();
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+}
+
+#[test]
+fn an_update_keeps_the_folder_checks_saved_with_queued_messages() {
+    let store = store_in_temp("earlier-queue");
+    let path = store.path().to_owned();
+    let folder = location("/work/Book", "2050:5:9", Some(2050));
+    let checked = serde_json::to_string(&earlier_digest(&folder)).unwrap();
     store
         .conn
         .execute_batch(&format!(
@@ -1110,17 +1175,16 @@ fn an_update_drops_the_folder_checks_an_earlier_identity_form_left_on_waiting_wo
         .unwrap();
     store.close().unwrap();
     let store = Store::open(&path, 2).unwrap();
-    assert!(store.queued_folder("checked").unwrap().is_none());
+    let Some(crate::store::QueuedFolder::Checked(saved)) = store.queued_folder("checked").unwrap() else {
+        panic!("the queued message lost its folder check");
+    };
+    let matches = |identity| {
+        let now = location("/work/Book", identity, Some(2050));
+        saved.matches(&FolderFingerprint::checked(&[now]), || true)
+    };
+    assert!(matches("2050:5:9"));
+    assert!(!matches("2050:5:10"));
     assert!(store.queued_folder("unchecked").unwrap() == Some(crate::store::QueuedFolder::Unchecked));
-    let moved: (String, Option<[u8; 32]>) = store
-        .conn
-        .query_row(
-            "SELECT moved_from_cwd,moved_from_folder FROM threads WHERE id='moved'",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .unwrap();
-    assert_eq!(moved, ("/work/Old".to_owned(), None));
     store.close().unwrap();
     fs::remove_dir_all(path.parent().unwrap()).unwrap();
 }

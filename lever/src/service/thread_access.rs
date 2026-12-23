@@ -2,7 +2,6 @@ use super::Service;
 use super::decode::MainCaller;
 use super::instances::{ProjectScope, ScopeCheck, ScopeStart, VerifiedScope};
 use super::wire::{RequestOutcome, error_outcome};
-use crate::project::FolderFingerprint;
 use crate::store::{QueuedFolder, ThreadMeta};
 use crate::wayland::AllowanceCheck;
 use crowbar_protocol::lever::ErrorCode;
@@ -249,10 +248,17 @@ impl ThreadPermit {
         let Some(scope) = &self.verified else {
             return false;
         };
-        let folder = FolderFingerprint::checked(&scope.destination);
-        service.recorded().queued_folder(&queued.id) == Ok(Some(QueuedFolder::Checked(folder)))
+        let record = service.recorded();
+        matches!(record.queued_folder(&queued.id), Ok(Some(QueuedFolder::Checked(saved)))
+            if record.saved_folder_matches(&self.target, saved, &scope.destination))
             && (!crate::factory::describe(self.instance.kind).models_follow_cwd
-                || service.automatic_folder_matches(&self.target, &self.instance.id, &meta.cwd, folder, Some(folder)))
+                || service.automatic_folder_matches(
+                    &self.target,
+                    &self.instance.id,
+                    &meta.cwd,
+                    &scope.destination,
+                    true,
+                ))
             && self.accepts_target(service, meta)
             && self.session == meta.harness_session_id
             && self.model == meta.model

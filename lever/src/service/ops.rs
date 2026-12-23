@@ -625,11 +625,11 @@ impl Service {
         self.recorded().outside_projects(folders)
     }
 
-    fn retry_in_folder(&self, queued: &str, folders: Option<&[Folder]>) -> bool {
+    fn retry_in_folder(&self, thread: &str, queued: &str, folders: Option<&[Folder]>) -> bool {
         match self.recorded().queued_folder(queued) {
             Ok(None) => true,
             Ok(Some(QueuedFolder::Checked(saved))) => {
-                folders.is_some_and(|checked| FolderFingerprint::checked(checked) == saved)
+                folders.is_some_and(|checked| self.recorded().saved_folder_matches(thread, saved, checked))
             }
             Ok(Some(QueuedFolder::Unchecked)) => match folders {
                 Some(checked) => self.outside_projects(checked).unwrap_or(false),
@@ -678,16 +678,21 @@ impl Service {
             Err(_) => return StartFolder::Changed,
         }
         let folder = FolderFingerprint::checked(folders);
-        let expected = match expected {
-            Some(QueuedFolder::Checked(saved)) => Some(saved),
+        let queue_checked = match expected {
+            Some(QueuedFolder::Checked(saved)) => {
+                if !self.recorded().saved_folder_matches(thread, saved, folders) {
+                    return StartFolder::Changed;
+                }
+                true
+            }
             Some(QueuedFolder::Unchecked) => match self.outside_projects(folders) {
                 Ok(true) => return StartFolder::Ready(Some(folder)),
                 Ok(false) => return StartFolder::Changed,
                 Err(_) => return StartFolder::Retry,
             },
-            None => None,
+            None => false,
         };
-        if self.automatic_folder_matches(thread, instance, cwd, folder, expected) {
+        if self.automatic_folder_matches(thread, instance, cwd, folders, queue_checked) {
             StartFolder::Ready(Some(folder))
         } else {
             StartFolder::Changed
@@ -907,7 +912,7 @@ impl Service {
                             .as_ref()
                             .and_then(|r| r.as_ref().ok())
                             .map(Vec::as_slice);
-                        if !self.retry_in_folder(&queued.id, checked_folders) {
+                        if !self.retry_in_folder(thread_id, &queued.id, checked_folders) {
                             self.turns.drain_done(thread_id);
                             return;
                         }
@@ -999,7 +1004,7 @@ impl Service {
                         }
                         return;
                     }
-                    if person_retry && !self.retry_in_folder(&queued.id, None) {
+                    if person_retry && !self.retry_in_folder(thread_id, &queued.id, None) {
                         self.turns.drain_done(thread_id);
                         return;
                     }
@@ -1041,7 +1046,7 @@ impl Service {
                     .as_ref()
                     .map(|scope| FolderFingerprint::checked(&scope.destination)),
                 (None, Drain::Person(folders)) => {
-                    if !self.retry_in_folder(&queued.id, folders) {
+                    if !self.retry_in_folder(thread_id, &queued.id, folders) {
                         self.turns.drain_done(thread_id);
                         return;
                     }
@@ -2811,7 +2816,7 @@ impl Service {
             request
                 .catalog_folder
                 .or_else(|| self.session_catalog_folder(tid))
-                .map_or(QueuedFolder::Unchecked, QueuedFolder::Checked)
+                .map_or(QueuedFolder::Unchecked, |folder| QueuedFolder::Checked(folder.saved()))
         });
         let wanted = Wanted {
             mode: parsed.requested_mode,
@@ -3231,7 +3236,9 @@ impl Service {
         }
         let input = PendingTurnInput {
             request,
-            catalog_folder: request.catalog_folder.map(QueuedFolder::Checked),
+            catalog_folder: request
+                .catalog_folder
+                .map(|folder| QueuedFolder::Checked(folder.saved())),
             thread_id,
             meta,
             text: &request.text,

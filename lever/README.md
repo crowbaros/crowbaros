@@ -4675,9 +4675,15 @@ Lever saved the device number for every folder before schema version 56.
 Such an identity still names its folder when the inode and creation time
 match and neither filesystem has a device of its own. The first check of a
 project's folder saves the current form. An identity with no creation time,
-or in a form Lever doesn't know, matches only the same text. The upgrade
-also drops the digests that tied queued messages and earlier launches to
-every enclosing folder. Those check the project and working folder instead.
+or in a form Lever doesn't know, matches only the same text.
+
+Queued messages, launches, forks, cached model catalogs and moves out of
+**No project** also keep a fingerprint of the folder and every folder that
+encloses it. One saved before version 56 still matches while each device
+number is unchanged. If one of those folders now has a filesystem ID and the
+fingerprint differs, Lever checks the saved identity of the project or working
+folder instead. Work with no such identity is refused, as is any mismatch on
+disk filesystems alone.
 
 #### `move-to-project`
 

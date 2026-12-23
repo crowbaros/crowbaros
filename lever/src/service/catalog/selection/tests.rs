@@ -151,6 +151,7 @@ fn validation_joins_one_recheck_per_miss_and_never_changes_a_thread() {
         [crate::project::Folder {
             path: "/project".into(),
             identity: id.into(),
+            device: None,
         }]
     };
     let probe = Probe::models("/project".into());

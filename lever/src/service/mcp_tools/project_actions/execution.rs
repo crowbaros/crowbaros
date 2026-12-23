@@ -23,7 +23,7 @@ pub(super) struct RunPlan {
     pub(super) source: CopyFolder,
     pub(super) destination: CopyFolder,
     pub(super) copy: Option<Box<ProjectCopy>>,
-    fingerprint: Option<crate::project::FolderFingerprint>,
+    launch_folder: Option<crate::project::SavedFolder>,
     thread: Option<String>,
     instance: Option<String>,
     setup: bool,
@@ -70,7 +70,7 @@ pub(super) fn prepare_run(
     };
     if let Some(copy) = &copy
         && (copy.project != project.id
-            || copy.source != source
+            || !copy.source.same_folder(&source)
             || request
                 .copy_path
                 .as_ref()
@@ -83,7 +83,7 @@ pub(super) fn prepare_run(
     }
     let destination = copy.as_ref().map_or(&source, |copy| &copy.working).clone();
     let mut instance = None;
-    let mut fingerprint = None;
+    let mut launch_folder = None;
     let thread = match caller {
         Caller::Main(main) => {
             if request.setup || request.thread_id.as_ref().is_some_and(|thread| thread != &main.thread) {
@@ -130,7 +130,7 @@ pub(super) fn prepare_run(
                 {
                     return Err(refused(THREAD));
                 }
-                fingerprint = launch.fingerprint;
+                launch_folder = Some(launch.saved);
                 instance = Some(owner);
             }
             request.thread_id.clone()
@@ -145,7 +145,7 @@ pub(super) fn prepare_run(
         source,
         destination,
         copy,
-        fingerprint,
+        launch_folder,
         thread,
         instance,
         setup: request.setup,
@@ -190,7 +190,11 @@ impl RunPlan {
         checked: &CheckedActions,
         settings: u64,
     ) -> Result<RequestOutcome, RequestOutcome> {
-        if self.fingerprint.is_some() && self.fingerprint != checked.destination {
+        if self
+            .launch_folder
+            .as_ref()
+            .is_some_and(|saved| checked.destination.as_ref().is_none_or(|folders| !saved.holds(folders)))
+        {
             return Err(refused(THREAD));
         }
         if let Some(instance) = &self.instance

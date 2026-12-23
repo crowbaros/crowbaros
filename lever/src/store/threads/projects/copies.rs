@@ -1,7 +1,7 @@
 use super::Store;
 use crate::project::actions::CopySetup;
 use crate::project::copies::{CopyPage, CopyPlan};
-use crate::project::{Folder, FolderFingerprint, ForkChoice, ProjectError};
+use crate::project::{Folder, FolderFingerprint, ForkChoice, ProjectError, SavedFolder};
 use crowbar_protocol::lever::{ChooseForkCopy, CopyFolder, CreateProjectCopy, ProjectCopies, ProjectCopy, same_folder};
 use rusqlite::{OptionalExtension, params};
 use std::collections::{BTreeSet, HashSet};
@@ -81,7 +81,7 @@ impl Store {
                 (!choice.original || id == &copy.id)
                     && self
                         .thread_copy(&choice.thread)?
-                        .is_some_and(|current| current.source.is(&copy.source.path, &copy.source.identity))
+                        .is_some_and(|current| current.source.same_folder(&copy.source))
             }
             None => !choice.original || cwd == copy.source.path,
         };
@@ -151,7 +151,7 @@ impl Store {
             "UPDATE thread_forks SET folder_identity=?1,folder_fingerprint=?2 WHERE thread_id=?3",
             params![
                 selected.map(|_| &target.identity),
-                selected.map(|_| FolderFingerprint::checked(folders).bytes()),
+                selected.map(|_| FolderFingerprint::checked(folders).saved()),
                 choice.thread
             ],
         )?;
@@ -197,8 +197,7 @@ impl Store {
             .optional()?;
         if let Some((choices, id)) = saved {
             let copy = self.managed_copy(&request.project, &id)?;
-            if choices != encode(request)? || copy.key != request.key || !copy.source.is(&source.path, &source.identity)
-            {
+            if choices != encode(request)? || copy.key != request.key || !copy.source.same_folder(&source) {
                 return Err(invalid(
                     "This key belongs to a different copy. Check the choices or use a new key.",
                 ));
@@ -228,7 +227,7 @@ impl Store {
 
     pub(crate) fn save_copy(&self, request: &CreateProjectCopy, copy: &ProjectCopy) -> Result<(), ProjectError> {
         let source = self.copy_source(&request.project, request.folder.as_deref())?;
-        if !source.is(&copy.source.path, &copy.source.identity) {
+        if !source.same_folder(&copy.source) {
             return Err(invalid(
                 "The project's folders changed. Check the source before trying again.",
             ));
@@ -267,7 +266,7 @@ impl Store {
             || self.copies_directory()?.join(id) != Path::new(&copy.working.path)
             || !self
                 .copy_source(project, Some(&copy.source.path))?
-                .is(&copy.source.path, &copy.source.identity)
+                .same_folder(&copy.source)
             || same_folder(&copy.source.identity, &copy.working.identity)
         {
             return Err(unavailable());
@@ -349,23 +348,19 @@ impl Store {
         copy_id: Option<&str>,
         folders: &[Folder],
     ) -> Result<Option<bool>, ProjectError> {
-        let fingerprint = FolderFingerprint::checked(folders);
-        let folder = folders.first();
         Ok(self
             .conn
             .query_row(
-                "SELECT t.project_state='chosen' AND t.cwd=?2 AND CASE coalesce(l.folder_fingerprint,f.folder_fingerprint)
-                WHEN ?3 THEN 1 WHEN X'' THEN same_folder(coalesce(l.folder_identity,f.folder_identity),?5) ELSE 0 END
+                "SELECT t.project_state='chosen' AND t.cwd IS ?2,
+                    coalesce(l.folder_identity,f.folder_identity),coalesce(l.folder_fingerprint,f.folder_fingerprint)
              FROM threads t LEFT JOIN thread_launches l ON l.thread=t.id LEFT JOIN thread_forks f ON f.thread_id=t.id
-             WHERE t.id=?1 AND t.copy_id IS NOT NULL AND (?4 IS NULL OR t.copy_id=?4)",
-                params![
-                    thread,
-                    folder.map(|folder| &folder.path),
-                    fingerprint.bytes(),
-                    copy_id,
-                    folder.map(|folder| &folder.identity)
-                ],
-                |row| row.get(0),
+             WHERE t.id=?1 AND t.copy_id IS NOT NULL AND (?3 IS NULL OR t.copy_id=?3)",
+                params![thread, folders.first().map(|folder| &folder.path), copy_id],
+                |row| {
+                    let saved = row.get::<_, Option<_>>(1)?.zip(row.get(2)?);
+                    let saved = saved.map(|(identity, fingerprint)| SavedFolder { identity, fingerprint });
+                    Ok(row.get(0)? && saved.is_some_and(|saved| saved.holds(folders)))
+                },
             )
             .optional()?)
     }

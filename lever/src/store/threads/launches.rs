@@ -1,6 +1,6 @@
 use super::{CopyLaunch, LaunchRecord, NewThread, Store, ThreadProject, ThreadState, TurnOrigin};
 use crate::project::actions::CopySetup;
-use crate::project::{Folder, FolderFingerprint, ProjectError};
+use crate::project::{Folder, FolderFingerprint, ProjectError, SavedFolder};
 use crowbar_protocol::lever::{
     CreateProjectCopy, LaunchThread, LaunchWorkspace, ProjectCopy, ThreadCopy, ThreadLaunch, same_folder,
 };
@@ -172,7 +172,7 @@ impl Store {
         let row = self
             .conn
             .query_row(
-                "SELECT nullif(coalesce(l.folder_fingerprint,f.folder_fingerprint),X''),l.receipt,t.project_id,
+                "SELECT coalesce(l.folder_fingerprint,f.folder_fingerprint),l.receipt,t.project_id,
                     coalesce(l.configured_access,0),l.project_baseline,
                     t.cwd=?2 AND t.project_state='chosen' AND (t.project_id IS NULL OR t.copy_id IS NOT NULL OR EXISTS(
                         SELECT 1 FROM project_folders f WHERE f.project=t.project_id
@@ -185,7 +185,10 @@ impl Store {
                 params![thread, cwd],
                 |r| {
                     Ok((
-                        r.get::<_, Option<_>>(0)?.map(FolderFingerprint::from_bytes),
+                        SavedFolder {
+                            fingerprint: r.get(0)?,
+                            identity: r.get(8)?,
+                        },
                         r.get::<_, Option<String>>(1)?,
                         r.get::<_, Option<String>>(2)?,
                         r.get::<_, bool>(3)?,
@@ -193,13 +196,12 @@ impl Store {
                         r.get::<_, bool>(5)?,
                         r.get::<_, Option<String>>(6)?,
                         r.get::<_, bool>(7)?,
-                        r.get::<_, String>(8)?,
                     ))
                 },
             )
             .optional()
             .map_err(|e| format!("could not check the launch folder: {e}"))?;
-        let Some((fingerprint, receipt, project, configured, baseline, current, copy, first, identity)) = row else {
+        let Some((saved, receipt, project, configured, baseline, current, copy, first)) = row else {
             return Ok(None);
         };
         if !first && copy.is_none() {
@@ -211,8 +213,7 @@ impl Store {
             }
             return Ok(Some(crate::store::LaunchFolder {
                 first: false,
-                identity,
-                fingerprint,
+                saved,
                 access_matches: false,
                 configured_access: false,
                 project_baseline: None,
@@ -234,8 +235,7 @@ impl Store {
         let access_matches = first && launch.instance == instance && launch.mode == mode;
         Ok(Some(crate::store::LaunchFolder {
             first,
-            identity,
-            fingerprint,
+            saved,
             access_matches,
             configured_access: configured && access_matches,
             project_baseline: baseline.filter(|_| access_matches),
@@ -252,34 +252,28 @@ impl Store {
         let Some(key) = request.request_id.as_deref() else {
             return Ok(None);
         };
-        let folder = folders
+        let cwd = &folders
             .first()
-            .ok_or_else(|| ProjectError::Invalid("Check the launch folder.".into()))?;
-        let cwd = &folder.path;
-        let fingerprint = FolderFingerprint::checked(folders);
+            .ok_or_else(|| ProjectError::Invalid("Check the launch folder.".into()))?
+            .path;
         let prior = self
             .conn
             .query_row(
-                "SELECT r.digest,l.receipt,t.id,first.state FROM launch_requests r
-             LEFT JOIN thread_launches l ON l.thread=r.thread AND (l.folder_fingerprint=?3
-                OR (l.folder_fingerprint=X'' AND same_folder(l.folder_identity,?6)))
-             LEFT JOIN threads t ON t.id=l.thread AND t.project_id IS ?4 AND t.cwd=?5
+                "SELECT r.digest,l.receipt,t.id,first.state,l.folder_identity,l.folder_fingerprint FROM launch_requests r
+             LEFT JOIN thread_launches l ON l.thread=r.thread
+             LEFT JOIN threads t ON t.id=l.thread AND t.project_id IS ?3 AND t.cwd=?4
                 AND t.archived=0 AND t.project_state='chosen'
              LEFT JOIN turns first ON first.thread_id=t.id AND first.turn_number=1
              WHERE r.caller=?1 AND r.request_id=?2 AND r.preparing_copy IS NULL",
-                params![
-                    source.unwrap_or_default(),
-                    key,
-                    fingerprint.bytes(),
-                    project,
-                    cwd,
-                    folder.identity
-                ],
+                params![source.unwrap_or_default(), key, project, cwd],
                 |row| {
+                    let saved = row.get::<_, Option<_>>(4)?.zip(row.get(5)?);
+                    let saved = saved.map(|(identity, fingerprint)| SavedFolder { identity, fingerprint });
+                    let held = saved.is_some_and(|saved| saved.holds(folders));
                     Ok((
                         row.get::<_, Vec<u8>>(0)?,
                         row.get::<_, Option<String>>(1)?,
-                        row.get::<_, Option<String>>(2)?,
+                        row.get::<_, Option<String>>(2)?.filter(|_| held),
                         row.get::<_, Option<String>>(3)?,
                     ))
                 },
@@ -389,7 +383,7 @@ impl Store {
                         source,
                         turn,
                         folder.identity,
-                        fingerprint.bytes(),
+                        fingerprint.saved(),
                         launch.configured_access,
                         launch.project_baseline,
                         json

@@ -620,8 +620,8 @@ fn a_task_result_checks_the_folder_before_claiming_a_return_and_uses_the_parents
 #[test]
 fn a_queue_saved_before_folder_identities_changed_form_runs_unless_its_project_was_replaced() {
     for replaced in [false, true] {
-        let dir = TempDir::new();
-        let book = TempDir::new();
+        let dir = TempDir::mounted();
+        let book = TempDir::mounted();
         let (thread, queued) = saved_queue(&dir, &book, &book);
         let earlier = serde_json::to_string(&[7_u8; 32]).unwrap();
         let db = rusqlite::Connection::open(dir.0.join("lever.db")).unwrap();
