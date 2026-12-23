@@ -9,7 +9,7 @@ use crowbar_compositor::{
 };
 use crowbar_probe::{KeyEvent, LayerRequest};
 use fulcrum_wire::{
-    ObjectId,
+    Arg, ObjectId,
     protocol::{
         primary_selection_unstable_v1::{
             zwp_primary_selection_device_manager_v1, zwp_primary_selection_device_v1, zwp_primary_selection_source_v1,
@@ -26,6 +26,14 @@ use crate::common::{Compositor, agent_ops::WaylandAgentClient, control::Control}
 
 const OVERLAY: u32 = 3;
 const TOP_LAYER: u32 = 2;
+/// The outline of the Agent's pointer.
+const AGENT_POINTER_OUTLINE: u32 = 0xfff5_fafc;
+
+/// Whether an unscaled picture of an output shows the Agent's pointer with
+/// its tip at `(x, y)`: its outline there, and the black arrow inside it.
+pub(crate) fn shows_agent_pointer(image: &crowbar_compositor::image::Image, (x, y): (i32, i32)) -> bool {
+    image.pixel(x, y) == Some(AGENT_POINTER_OUTLINE) && image.pixel(x + 5, y + 5) == Some(0xff00_0000)
+}
 
 fn agent_connect(compositor: &Compositor) -> WaylandAgentClient {
     WaylandAgentClient::connect(&compositor.agent_wayland_socket())
@@ -1240,12 +1248,14 @@ fn drawn_agent_pointer_and_standing_use_outline_lifecycle() {
     );
 
     let during = compositor.with(|state| state.render_output_with_cursor(state.outputs()[0].number).unwrap());
-    let has_pointer_pixels = (0..20).any(|dy| {
-        (0..20).any(|dx| during.pixel(wx + 80 + dx, wy + 60 + dy) == Some(crowbar_compositor::FRAME_FOCUSED))
-    });
     assert!(
-        has_pointer_pixels,
-        "Agent pointer accent pixels must be drawn at the clicked location"
+        shows_agent_pointer(&during, (wx + 80, wy + 60)),
+        "the Agent pointer's tip must be drawn at the clicked location"
+    );
+    let glow = during.pixel(wx + 76, wy + 56).unwrap();
+    assert!(
+        ![win_colour, crowbar_compositor::FRAME_FOCUSED].contains(&glow),
+        "the glow must blend with the window beneath it: {glow:08x}"
     );
 
     assert_eq!(
@@ -1269,15 +1279,17 @@ fn drawn_agent_pointer_and_standing_use_outline_lifecycle() {
     ));
     assert!(reply2.contains(r#""reply":"input_done""#), "{reply2}");
     let moved = compositor.with(|state| state.render_output_with_cursor(state.outputs()[0].number).unwrap());
-    assert_eq!(
-        moved.pixel(wx + 84, wy + 66),
-        Some(win_colour),
+    let cleared = |image: &crowbar_compositor::image::Image, (x, y): (i32, i32)| {
+        (-20..40).all(|dy| (-20..40).all(|dx| image.pixel(wx + x + dx, wy + y + dy) == Some(win_colour)))
+    };
+    assert!(
+        cleared(&moved, (80, 60)),
         "old Agent pointer position must be cleared after moving"
     );
-    let has_moved_pointer = (0..20).any(|dy| {
-        (0..20).any(|dx| moved.pixel(wx + 180 + dx, wy + 110 + dy) == Some(crowbar_compositor::FRAME_FOCUSED))
-    });
-    assert!(has_moved_pointer, "Agent pointer must appear at the new position");
+    assert!(
+        shows_agent_pointer(&moved, (wx + 180, wy + 110)),
+        "Agent pointer must appear at the new position"
+    );
     assert_eq!(
         compositor.with(|state| state.pointer_position_for_tests()),
         human_before
@@ -1309,11 +1321,7 @@ fn drawn_agent_pointer_and_standing_use_outline_lifecycle() {
         Some(win_colour),
         "standing outline must clear on end_turn"
     );
-    assert_eq!(
-        after_end.pixel(wx + 184, wy + 116),
-        Some(win_colour),
-        "Agent pointer must clear on end_turn"
-    );
+    assert!(cleared(&after_end, (180, 110)), "Agent pointer must clear on end_turn");
 
     let reply3 = agent.ask(&format!(
         r#"{{"op":"input_click","thread":"t-draw","id":"{win_id}","x":90,"y":70}}"#
@@ -1337,9 +1345,8 @@ fn drawn_agent_pointer_and_standing_use_outline_lifecycle() {
         Some(win_colour),
         "standing outline must clear when use share is revoked"
     );
-    assert_eq!(
-        after_revoke.pixel(wx + 94, wy + 76),
-        Some(win_colour),
+    assert!(
+        cleared(&after_revoke, (90, 70)),
         "Agent pointer must clear when use share is revoked"
     );
 
@@ -1391,6 +1398,86 @@ fn drawn_agent_pointer_and_standing_use_outline_lifecycle() {
         cap_disp.pixel_rgba((wx + 84) as u32, (wy + 64) as u32),
         [0x22, 0x33, 0x44, 0xff],
         "display capture must exclude the drawn Agent pointer"
+    );
+}
+
+#[test]
+fn the_agents_click_is_at_the_drawn_tip_at_each_scale_and_the_pointer_takes_no_input() {
+    let compositor = Compositor::start();
+    let mut agent = agent_connect(&compositor);
+    let mut app = compositor.app();
+    app.listen_to_pointer().unwrap();
+    let colour = 0xff22_3344;
+    app.open_toplevel("Clicked", "foot", (300, 200), colour).unwrap();
+    app.roundtrip().unwrap();
+    compositor.with(|state| state.set_yolo_mode(true));
+
+    for (scale, click) in [
+        (120, (81, 61)),
+        (126, (90, 70)),
+        (138, (77, 63)),
+        (180, (83, 65)),
+        (240, (121, 77)),
+    ] {
+        compositor.with(move |state| {
+            let output = state.outputs()[0].number;
+            state.set_output_scale(output, scale).unwrap();
+        });
+        app.roundtrip().unwrap();
+        app.take_pointer_events().unwrap();
+        let snap = agent.ask(r#"{"op":"snapshot"}"#);
+        let window = first_window_id(&snap);
+        let (wx, wy, ..) = parse_window_rect(&snap, &window);
+        let (x, y) = click;
+        let reply = agent.ask(&format!(
+            r#"{{"op":"input_click","thread":"t-tip","id":"{window}","x":{x},"y":{y}}}"#
+        ));
+        assert!(reply.contains(r#""reply":"input_done""#), "{reply}");
+        app.roundtrip().unwrap();
+        let heard = app.take_pointer_events().unwrap();
+        let mut moves = heard.iter().filter(|event| matches!(event.name, "enter" | "motion"));
+        let clicked = moves.next_back().map(|event| match event.args[event.args.len() - 2..] {
+            [Arg::Fixed(x), Arg::Fixed(y)] => (x.to_f64(), y.to_f64()),
+            _ => panic!("{event:?}"),
+        });
+        assert_eq!(
+            clicked,
+            Some((f64::from(x), f64::from(y))),
+            "{scale}: the app heard the click"
+        );
+
+        let screen = compositor.screen(0);
+        let pixel = |at: i32| (f64::from(at) * f64::from(scale) / 120.).round() as i32;
+        let (px, py) = (pixel(wx + x), pixel(wy + y));
+        assert_eq!(screen.pixel(px, py), Some(AGENT_POINTER_OUTLINE), "{scale}: the tip");
+        let past = screen.pixel(px - 1, py - 1).unwrap();
+        assert!(
+            past & 0x00ff_0000 < 0x0080_0000,
+            "{scale}: only glow is past it, not {past:08x}"
+        );
+
+        assert_eq!(agent.ask(r#"{"op":"end_turn","thread":"t-tip"}"#), r#"{"reply":"ok"}"#);
+    }
+    let mut above = compositor.app();
+    above.listen_to_pointer().unwrap();
+    above.open_toplevel("Above", "viewer", (300, 200), 0xff44_5566).unwrap();
+    above.roundtrip().unwrap();
+    let snap = agent.ask(r#"{"op":"snapshot"}"#);
+    let below = (0..2)
+        .map(|index| nth_window_id(&snap, index))
+        .find(|id| parse_window_rect(&snap, id).0 == 48)
+        .unwrap();
+    let reply = agent.ask(&format!(
+        r#"{{"op":"input_click","thread":"t-tip","id":"{below}","x":160,"y":120}}"#
+    ));
+    assert!(reply.contains(r#""reply":"input_done""#), "{reply}");
+    above.take_pointer_events().unwrap();
+    let (wx, wy, ..) = parse_window_rect(&snap, &below);
+    compositor.pointer(wx + 165, wy + 125);
+    let heard = above.take_pointer_events().unwrap();
+    assert!(
+        heard.iter().any(|event| event.name == "enter"),
+        "the window under the Agent's pointer must hear the person's: {heard:?}"
     );
 }
 
@@ -2235,11 +2322,8 @@ fn council_round1_regressions_multiclick_focus_shrink_workspace_lock_and_zorder(
         Some(crowbar_compositor::FRAME_FOCUSED),
         "unfocused window in use must show standing use outline inside bounds"
     );
-    let ptr_visible = (0..20).any(|dy| {
-        (0..20).any(|dx| frame.pixel(wx + 200 + dx, wy + 150 + dy) == Some(crowbar_compositor::FRAME_FOCUSED))
-    });
     assert!(
-        ptr_visible,
+        shows_agent_pointer(&frame, (wx + 200, wy + 150)),
         "Agent pointer must remain visible above a partially overlapping sibling window"
     );
 
@@ -3544,10 +3628,8 @@ fn hidden_workspace_capture_and_input_progress_frames_at_full_speed_and_resume_v
         Some(crowbar_compositor::FRAME_FOCUSED),
         "switching back to W1 must resume drawing the standing use outline"
     );
-    let pointer_drawn = (wy + 118..=wy + 144)
-        .any(|py| (wx + 318..=wx + 344).any(|px| screen.pixel(px, py) == Some(crowbar_compositor::FRAME_FOCUSED)));
     assert!(
-        pointer_drawn,
+        shows_agent_pointer(&screen, (wx + 320, wy + 120)),
         "switching back to W1 must resume drawing the Agent's pointer at its last position"
     );
 

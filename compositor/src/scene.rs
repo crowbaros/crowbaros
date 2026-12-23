@@ -19,7 +19,7 @@ use crate::{
         ids::SurfaceId,
         layer::{LayerSurface, Viewer, kept_from},
         modes::Mode,
-        scene::{AGENT_RING, Audience, Element, FrameStyle, FrameTheme, Glyph, OutputView, Scene},
+        scene::{AGENT_RING, Audience, Element, FrameStyle, FrameTheme, Glyph, OutputView, Scene, agent_pointer},
         windows::Window,
     },
     surface::MAX_SUBSURFACE_DEPTH,
@@ -43,14 +43,6 @@ pub(crate) const USE_OUTLINE_OUTER_WIDTH: i32 = 2;
 pub(crate) const USE_OUTLINE_GAP_WIDTH: i32 = 1;
 /// Inner accent width of the standing use outline, in logical pixels.
 pub(crate) const USE_OUTLINE_INNER_WIDTH: i32 = 2;
-/// Logical width and height of the compositor-drawn Agent's pointer sprite.
-pub(crate) const AGENT_POINTER_SIZE: i32 = 24;
-/// Logical hotspot offset `(x, y)` of the Agent's pointer arrow tip.
-pub(crate) const AGENT_POINTER_HOTSPOT: (i32, i32) = (1, 1);
-/// Dark outer contour colour for the Agent's pointer sprite.
-const AGENT_POINTER_OUTLINE: u32 = 0xff08_0d12;
-/// High-contrast inner rim colour for the Agent's pointer sprite.
-const AGENT_POINTER_RIM: u32 = 0xfff5_fafc;
 
 /// How much of what an output shows a scene of it holds.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -282,16 +274,12 @@ impl State {
                     );
                     elements.extend(clip_cursor_surfaces(elements, output_bounds, icon_elements));
                 }
-                let pointer_rect = Rect::new(
-                    at.0.saturating_sub(AGENT_POINTER_HOTSPOT.0),
-                    at.1.saturating_sub(AGENT_POINTER_HOTSPOT.1),
-                    AGENT_POINTER_SIZE,
-                    AGENT_POINTER_SIZE,
-                );
-                if pointer_rect.overlaps(&output_bounds) {
-                    elements.push(Element::AgentPointer {
-                        rect: pointer_rect,
-                        accent: self.theme_colors.focused(),
+                let rect = agent_pointer::placed(at, crate::model::output::SCALE_ONE);
+                if rect.overlaps(&output_bounds) {
+                    elements.push(Element::Glyph {
+                        rect,
+                        colour: self.theme_colors.focused(),
+                        glyph: Glyph::AgentPointer,
                     });
                 }
             }
@@ -421,7 +409,6 @@ impl State {
             | Element::Cursor { .. }
             | Element::Icon { .. }
             | Element::Glyph { .. }
-            | Element::AgentPointer { .. }
             | Element::Scrim { .. }
             | Element::Ask { .. } => false,
         })
@@ -663,7 +650,6 @@ impl State {
                 | Element::Cursor { rect: r, .. }
                 | Element::Icon { rect: r, .. }
                 | Element::Glyph { rect: r, .. }
-                | Element::AgentPointer { rect: r, .. }
                 | Element::Scrim { rect: r, .. }
                 | Element::Ask { rect: r, .. } => {
                     *r = rescale_rect_i64(*r, map_src_w, map_src_h, map_dst_w, map_dst_h);
@@ -678,7 +664,6 @@ impl State {
                 | Element::Cursor { rect, .. }
                 | Element::Icon { rect, .. }
                 | Element::Glyph { rect, .. }
-                | Element::AgentPointer { rect, .. }
                 | Element::Scrim { rect, .. }
                 | Element::Ask { rect, .. } => rect,
             };
@@ -701,6 +686,17 @@ impl State {
         scene.size = output.size;
         if output.scale_120 != crate::model::output::SCALE_ONE {
             for element in &mut scene.elements {
+                if let Element::Glyph {
+                    rect,
+                    glyph: Glyph::AgentPointer,
+                    ..
+                } = element
+                {
+                    let (x, y) = agent_pointer::tip(*rect);
+                    let tip = scale_rect(Rect::new(x, y, 0, 0), output.scale_120);
+                    *rect = agent_pointer::placed((tip.x, tip.y), output.scale_120);
+                    continue;
+                }
                 if let Element::Surface { clip: Some(clip), .. } = element {
                     *clip = scale_rect(*clip, output.scale_120);
                 }
@@ -714,7 +710,6 @@ impl State {
                     | Element::Cursor { rect, .. }
                     | Element::Icon { rect, .. }
                     | Element::Glyph { rect, .. }
-                    | Element::AgentPointer { rect, .. }
                     | Element::Scrim { rect, .. }
                     | Element::Ask { rect, .. } => {
                         *rect = scale_rect(*rect, output.scale_120);
@@ -988,10 +983,6 @@ impl State {
                         image.draw(piece, (rect.x, rect.y));
                     }
                 }
-                Element::AgentPointer { rect, accent } => {
-                    let sprite = agent_pointer_image(*accent);
-                    image.draw_scaled(&sprite, *rect);
-                }
                 Element::Scrim { rect, colour } => image.fill(*rect, *colour),
                 Element::Ask { rect, .. } => {
                     if let Some((_, card)) = self.ask_rendered_image() {
@@ -1137,7 +1128,6 @@ impl State {
             | Element::Cursor { rect, .. }
             | Element::Icon { rect, .. }
             | Element::Glyph { rect, .. }
-            | Element::AgentPointer { rect, .. }
             | Element::Scrim { rect, .. }
             | Element::Ask { rect, .. } => intersects(rect, &bounds),
         });
@@ -1210,53 +1200,6 @@ impl State {
         }
         remaining.is_empty()
     }
-}
-
-/// Builds the premultiplied ARGB sprite for the compositor-drawn Agent's
-/// pointer, distinct from the person's XCursor in both shape (pointer arrow
-/// plus ringed tail badge) and accent tint.
-pub(crate) fn agent_pointer_image(accent: u32) -> Image {
-    const MASK: [&str; 24] = [
-        ".##.....................",
-        "#WW#....................",
-        "#WAW#...................",
-        "#WAAW#..................",
-        "#WAAAW#.................",
-        "#WAAAAW#................",
-        "#WAAAAAW#...............",
-        "#WAAAAAAW#..............",
-        "#WAAAAAAAW#.............",
-        "#WAAAAAAAAW#............",
-        "#WAAAAAAAAAW#...........",
-        "#WAAAAWWWWWW#...........",
-        "#WAAWW######............",
-        "#WAW##..................",
-        "#WW#...........#####....",
-        ".##...........#WWWWW#...",
-        ".............#WAAAAAW#..",
-        ".............#WAAWAAW#..",
-        ".............#WAAAAAW#..",
-        "..............#WWWWW#...",
-        "...............#####....",
-        "........................",
-        "........................",
-        "........................",
-    ];
-    let mut image = Image::new(AGENT_POINTER_SIZE, AGENT_POINTER_SIZE);
-    let accent = 0xff00_0000 | (accent & 0x00ff_ffff);
-    for (y, row) in MASK.iter().enumerate() {
-        debug_assert_eq!(row.len(), AGENT_POINTER_SIZE as usize);
-        for (x, ch) in row.bytes().enumerate() {
-            let pixel = match ch {
-                b'#' => AGENT_POINTER_OUTLINE,
-                b'W' => AGENT_POINTER_RIM,
-                b'A' => accent,
-                _ => 0,
-            };
-            image.pixels[y * AGENT_POINTER_SIZE as usize + x] = pixel;
-        }
-    }
-    image
 }
 
 /// Pushes one solid ring of thickness `width` inside `bounds` and returns the
@@ -1552,8 +1495,8 @@ fn push_surround(inner: Rect, bounds: Rect, fill: u32, line: u32, elements: &mut
 
 #[cfg(test)]
 mod tests {
-    use super::{FRAME_FOCUSED, FRAME_UNFOCUSED};
-    use crate::{lock::LOCKED_BACKGROUND, model::windows::BACKGROUND, xcursor::POINTER_COLOUR};
+    use super::*;
+    use crate::{lock::LOCKED_BACKGROUND, model::windows::BACKGROUND};
 
     #[test]
     fn nullkeel_palette_colours() {
@@ -1562,5 +1505,30 @@ mod tests {
         assert_eq!(LOCKED_BACKGROUND, 0xff03_0b13);
         assert_eq!(BACKGROUND, 0xff08_0d12);
         assert_eq!(POINTER_COLOUR, 0xffd8_e5ec);
+    }
+
+    #[test]
+    fn the_agents_pointer_keeps_one_size_and_its_tips_pixel_wherever_it_is_at_every_scale() {
+        let mut state = State::new().unwrap();
+        let output = state.add_output("TEST-1", (4000, 3000), 60_000);
+        for scale in (120..=360).step_by(6) {
+            state.set_output_scale(output, scale).unwrap();
+            for at in 0..240 {
+                let tip = (at, 400 - at);
+                let mut scene = state.scene(output).unwrap();
+                scene.elements = vec![Element::Glyph {
+                    rect: agent_pointer::placed(tip, crate::model::output::SCALE_ONE),
+                    colour: FRAME_FOCUSED,
+                    glyph: Glyph::AgentPointer,
+                }];
+                let shown = state.in_pixels(output, scene).elements[0].visible_rect();
+                let marked = scale_rect(Rect::new(tip.0, tip.1, 1, 1), scale);
+                assert_eq!(
+                    shown,
+                    agent_pointer::placed((marked.x, marked.y), scale),
+                    "{scale} {tip:?}"
+                );
+            }
+        }
     }
 }

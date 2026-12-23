@@ -229,8 +229,7 @@ impl State {
             | Element::Ask { rect, .. }
             | Element::Cursor { rect, .. }
             | Element::Icon { rect, .. }
-            | Element::Glyph { rect, .. }
-            | Element::AgentPointer { rect, .. }) = element;
+            | Element::Glyph { rect, .. }) = element;
             *rect = rect.translated(-crop.x, -crop.y);
         }
         self.render_capture(&scene).ok()
