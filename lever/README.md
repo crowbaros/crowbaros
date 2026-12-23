@@ -6498,7 +6498,7 @@ folder for it, and uses the returned bytes.
 A reply embeds a video with `![Name](destination)`, alone on its line and
 outside code. The destination is an absolute path, a `file:///` address or a path
 relative to the thread's folder, in `<...>` when it has spaces, and its extension
-must be one that Viewer opens as a video. `crowbar_protocol::video_embed` finds
+must be one that Viewer opens as a video. `crowbar_protocol::video_embed::video_embeds` finds
 these for Lever and for the drawer. An ordinary link stays a link, and an address
 with another scheme or a host is never touched.
 
