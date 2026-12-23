@@ -1,24 +1,22 @@
-use crowbar_actions::describe::{ActionId, describe, descriptor_for};
+use crowbar_actions::describe::{ActionId, descriptor_for};
 use crowbar_actions::software;
 use std::fmt::Write as _;
 
 pub(crate) fn usage() -> String {
     let mut out = String::from(
         "Usage:\n\
-         \x20 crowbar describe\n\
+         \x20 crowbar describe [<thing> [<act>]]\n\
          \x20 crowbar quote [text] [options]\n\
          \x20 crowbar <thing> <act> [--json] [--input <json|->] [options]\n\
          \x20 crowbar --version | --help\n\n\
          Actions:\n",
     );
-    for action in describe().actions {
-        if action.thing == "windows"
-            && let Some(verb) = action.act.strip_prefix("placement-")
-        {
-            let _ = writeln!(out, "  windows placement {verb:<7} {}", action.summary);
-        } else {
-            let _ = writeln!(out, "  {} {:<12} {}", action.thing, action.act, action.summary);
-        }
+    for id in ActionId::ALL {
+        let summary = descriptor_for(*id).summary;
+        let _ = match id.words()[..] {
+            [thing, group, act] => writeln!(out, "  {thing} {group} {act:<7} {summary}"),
+            _ => writeln!(out, "  {} {:<12} {summary}", id.thing(), id.act()),
+        };
     }
     out
 }

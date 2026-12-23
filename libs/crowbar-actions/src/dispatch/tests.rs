@@ -301,6 +301,7 @@ fn every_described_action_dispatches_and_unknown_action_is_invalid_input() {
 
     let err = run_json("appearance", "bogus", json!({}), &paths).unwrap_err();
     assert_eq!(err.kind, ErrorKind::InvalidInput);
+    assert!(err.message.contains("crowbar --help"), "{}", err.message);
 
     let _ = fs::remove_dir_all(&root);
 }

@@ -123,6 +123,60 @@ fn describe_prints_valid_catalog_covering_every_action_id() {
 }
 
 #[test]
+fn describe_prints_the_entries_it_is_asked_for_and_refuses_what_it_does_not_know() {
+    let home = TempHome::new("describe-one");
+    let full = crowbar_actions::describe();
+    let described = |args: &[&str]| -> CatalogDescription {
+        let out = home.run(args, None);
+        assert!(
+            out.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice(&out.stdout).expect("valid catalog JSON")
+    };
+    let entries = |thing: &str, act: &str| -> Vec<_> {
+        full.actions
+            .iter()
+            .filter(|a| a.thing == thing && a.act.starts_with(act))
+            .cloned()
+            .collect()
+    };
+    for (args, expected) in [
+        (vec!["describe", "theme", "edit"], entries("theme", "edit")),
+        (vec!["describe", "theme", "edit", "--json"], entries("theme", "edit")),
+        (vec!["describe", "theme"], entries("theme", "")),
+        (
+            vec!["describe", "windows", "placement"],
+            entries("windows", "placement-"),
+        ),
+        (
+            vec!["describe", "windows", "placement", "get"],
+            entries("windows", "placement-get"),
+        ),
+    ] {
+        assert!(!expected.is_empty());
+        assert_eq!(described(&args).actions, expected, "{args:?}");
+    }
+    for (args, says) in [
+        (vec!["describe", "theme", "paint"], "artwork"),
+        (vec!["describe", "them"], "theme"),
+        (vec!["describe", "theme", "edit", "more"], "artwork"),
+        (vec!["theme", "paint"], "crowbar --help"),
+        (vec!["describe", "theme", "--draft"], "describe [<thing> [<act>]]"),
+        (vec!["describe", "--input", "{}", "theme"], "describe [<thing> [<act>]]"),
+    ] {
+        let out = home.run(&args, None);
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+        assert!(out.stdout.is_empty(), "{args:?}");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains(says), "{args:?}: {stderr}");
+    }
+    let help = home.run(&["--help"], None);
+    assert!(String::from_utf8_lossy(&help.stdout).contains("crowbar describe [<thing> [<act>]]"));
+}
+
+#[test]
 fn default_apps_explains_the_choices_and_refuses_a_masked_app_from_words_and_json() {
     let home = TempHome::new("default-apps");
     let personal = home.root.join(crowbar_actions::apps::PERSONAL_APPLICATIONS);

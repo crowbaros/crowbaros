@@ -1160,7 +1160,7 @@ class Desktop(BuildFixture):
         topics = {label: guide / target for label, target in re.findall(r'\[([^]]+)\]\(([^)]+)\)', entry)}
         self.assertEqual(set(topics), {'System', 'Software', 'GitHub', 'Delegation'})
         self.assertEqual({'SKILL.md', *(path.name for path in topics.values())}, set(boot_checks.CROWBAROS_GUIDES))
-        self.assertIn('crowbar describe', topics['System'].read_text())
+        self.assertIn('crowbar describe <thing> <act>', topics['System'].read_text())
         github = topics['GitHub'].read_text()
         for guide_text in (entry, topics['System'].read_text(), github):
             self.assertIn('request_secret', guide_text)
