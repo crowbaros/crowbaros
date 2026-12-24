@@ -85,11 +85,15 @@ fn proposed_targets(assignments: &[ReviewAssignment]) -> String {
     }
 }
 
+fn proposed_desktop(assignments: &[ReviewAssignment]) -> String {
+    let targets = proposed_targets(assignments);
+    format!("A desktop task with its own windows and input ({targets})")
+}
+
 fn bad_request(message: &str) -> RequestOutcome {
     error_outcome(ErrorCode::InvalidRequest, message)
 }
 
-const DESKTOP_WORK: &str = "A desktop task with its own windows and input";
 pub(super) const STALE_REVIEW: &str = "A review tool needs the live main session and its current turn.";
 
 pub(in super::super) fn stale_review_caller() -> RequestOutcome {
@@ -394,7 +398,7 @@ impl Service {
                 if matches!(request.assignment, AssignmentKind::Desktop) {
                     return ReviewAsk::Substitution {
                         requested: requested.label(),
-                        proposed: DESKTOP_WORK.into(),
+                        proposed: proposed_desktop(&request.assignments),
                     };
                 }
                 let exact_match = request.assignments.len() == 1
@@ -440,7 +444,7 @@ impl Service {
                                 .collect::<Vec<_>>()
                                 .join(", "),
                             proposed: if desktop {
-                                format!("{DESKTOP_WORK} ({})", proposed_targets(&request.assignments))
+                                proposed_desktop(&request.assignments)
                             } else {
                                 proposed_targets(&request.assignments)
                             },
