@@ -2,7 +2,7 @@
 use super::{AgentEffect, AgentState, FocusTarget};
 use crate::agent::types::{ActState, AgentCommand, AgentEvent, ResumedThread};
 use crowbar_protocol::lever::{
-    OverlapEvidence, RecoverTasks, RecoveryAction, ReviewEvidence, ReviewSource, ReviewTurn, TaskSummary,
+    DelegateEvidence, EvidenceSource, EvidenceTurn, OverlapEvidence, RecoverTasks, RecoveryAction, TaskSummary,
 };
 use std::path::Path;
 use std::sync::Arc;
@@ -34,7 +34,7 @@ impl RecheckState {
     }
 }
 
-pub(crate) fn changed(source: &ReviewSource, evidence: &ReviewEvidence) -> Option<&'static str> {
+pub(crate) fn changed(source: &EvidenceSource, evidence: &DelegateEvidence) -> Option<&'static str> {
     if revision_changed(source, evidence) {
         Some("Revision changed")
     } else {
@@ -42,11 +42,11 @@ pub(crate) fn changed(source: &ReviewSource, evidence: &ReviewEvidence) -> Optio
     }
 }
 
-pub(crate) fn revision_changed(source: &ReviewSource, evidence: &ReviewEvidence) -> bool {
+pub(crate) fn revision_changed(source: &EvidenceSource, evidence: &DelegateEvidence) -> bool {
     source.revision.is_some() && evidence.revision.is_some() && source.revision != evidence.revision
 }
 
-pub(crate) fn metadata_change(source: &ReviewSource) -> Option<&'static str> {
+pub(crate) fn metadata_change(source: &EvidenceSource) -> Option<&'static str> {
     if source.folder_changed == Some(true) && source.settings_changed == Some(true) {
         Some("Files and settings changed")
     } else if source.folder_changed == Some(true) {
@@ -58,12 +58,12 @@ pub(crate) fn metadata_change(source: &ReviewSource) -> Option<&'static str> {
     }
 }
 
-pub(crate) fn recheck_target(record: &ReviewEvidence) -> &ReviewTurn {
+pub(crate) fn recheck_target(record: &DelegateEvidence) -> &EvidenceTurn {
     let assigned = &record.assigned;
     let Some(latest) = record.latest.as_ref().filter(|turn| turn.answer_bytes > 0) else {
         return assigned;
     };
-    let differs = |turn: &ReviewTurn| {
+    let differs = |turn: &EvidenceTurn| {
         turn.source
             .as_ref()
             .is_some_and(|source| changed(source, record).is_some())
@@ -75,7 +75,7 @@ pub(crate) fn recheck_target(record: &ReviewEvidence) -> &ReviewTurn {
     }
 }
 
-pub(super) fn recheck_message(state: &AgentState, target: &ReviewTurn) -> String {
+pub(super) fn recheck_message(state: &AgentState, target: &EvidenceTurn) -> String {
     let turn = target.turn;
     if target.answer_bytes == 0 {
         return format!("Check the assignment from turn {turn} against the current files. What did you find?");
@@ -99,20 +99,20 @@ enum ParentRequest {
 }
 
 #[derive(Debug, Default)]
-pub(super) struct Review {
+pub(super) struct OpenChild {
     pub(super) promotion: Option<String>,
     pub(super) repeat: Option<RecoverTasks>,
     pub(super) recovering: Option<RecoverTasks>,
     waiting: Option<ParentRequest>,
     parent: Option<Arc<AgentState>>,
-    pub(super) evidence: Option<Arc<ReviewEvidence>>,
+    pub(super) evidence: Option<Arc<DelegateEvidence>>,
     pub(super) details: bool,
     pub(super) checking: bool,
     in_flight: Option<String>,
     again: bool,
 }
 
-impl Review {
+impl OpenChild {
     pub(super) fn can_recover(&self, state: &AgentState, request: &RecoverTasks) -> bool {
         if !state.connected()
             || state.is_busy()
@@ -371,7 +371,7 @@ impl Review {
 fn assigned_task<'a>(
     parent: Option<&'a AgentState>,
     state: &AgentState,
-    evidence: &ReviewEvidence,
+    evidence: &DelegateEvidence,
 ) -> Option<&'a TaskSummary> {
     assignment(parent, state, evidence.assigned.turn).filter(|task| task.id == evidence.task)
 }

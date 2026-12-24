@@ -3,7 +3,9 @@ use super::*;
 use crate::agent::controller::DraftArchive;
 use crate::agent::slash::{self, MenuKind, Run};
 use crate::agent::types::{DelegateTargetsKey, Queued};
-use crowbar_protocol::lever::{DelegateAccess, DelegateTarget, QueuedState, ReviewStatus, SendDelegate, TurnDelegate};
+use crowbar_protocol::lever::{
+    DelegateAccess, DelegateStatus, DelegateTarget, QueuedState, SendDelegate, TurnDelegate,
+};
 
 fn sample_delegate_targets() -> Vec<DelegateTarget> {
     [
@@ -55,7 +57,7 @@ fn connected_parent_controller() -> AgentController {
 
 #[test]
 fn delegate_search_finds_the_display_name_before_a_partial_match_in_another_name() {
-    for status in [ReviewStatus::Available, ReviewStatus::IncompatibleAccess] {
+    for status in [DelegateStatus::Available, DelegateStatus::IncompatibleAccess] {
         for reverse in [false, true] {
             let mut ctrl = connected_parent_controller();
             ctrl.handle_intent(AgentIntent::DrawerOpened);
@@ -113,12 +115,12 @@ fn same_named_delegates_remain_distinct_in_the_list_and_on_the_unsent_message() 
 #[test]
 fn blocked_delegates_give_a_short_reason_and_explain_it_without_changing_access() {
     for (status, hint) in [
-        (ReviewStatus::IncompatibleAccess, "Check thread access"),
-        (ReviewStatus::NoModels, "No eligible Models"),
-        (ReviewStatus::Off, "Switched off"),
-        (ReviewStatus::DelegationOff, "Delegation disabled"),
-        (ReviewStatus::UnsupportedVersion, "Check its version"),
-        (ReviewStatus::UnsupportedSettings, "Check its settings"),
+        (DelegateStatus::IncompatibleAccess, "Check thread access"),
+        (DelegateStatus::NoModels, "No eligible Models"),
+        (DelegateStatus::Off, "Switched off"),
+        (DelegateStatus::DelegationOff, "Delegation disabled"),
+        (DelegateStatus::UnsupportedVersion, "Check its version"),
+        (DelegateStatus::UnsupportedSettings, "Check its settings"),
     ] {
         let detail = "Read-only delegates need version 2 or newer.";
         let mut ctrl = connected_parent_controller();
@@ -128,7 +130,7 @@ fn blocked_delegates_give_a_short_reason_and_explain_it_without_changing_access(
         targets[1].status = status;
         let explained = matches!(
             status,
-            ReviewStatus::UnsupportedVersion | ReviewStatus::UnsupportedSettings
+            DelegateStatus::UnsupportedVersion | DelegateStatus::UnsupportedSettings
         );
         targets[1].detail = explained.then(|| detail.into());
         ctrl.handle_event(AgentEvent::DelegateTargets {
@@ -144,7 +146,7 @@ fn blocked_delegates_give_a_short_reason_and_explain_it_without_changing_access(
         assert!(why.contains("Claude Code"));
         assert_eq!(why.contains(detail), explained);
         assert_eq!(row.detail == detail, explained);
-        if status == ReviewStatus::IncompatibleAccess {
+        if status == DelegateStatus::IncompatibleAccess {
             assert!(why.contains("mode") && why.contains("folder"));
         }
         let effects = ctrl.handle_intent(AgentIntent::Enter);
@@ -589,7 +591,7 @@ fn arriving_choices_keep_reference_files_under_the_same_key_and_pointer() {
 
 #[test]
 fn open_delegate_picker_refreshes_capacity_only_when_a_place_changes() {
-    use crowbar_protocol::lever::ReviewCapacity;
+    use crowbar_protocol::lever::DelegateCapacity;
     let mut ctrl = connected_parent_controller();
     ctrl.handle_intent(AgentIntent::DrawerOpened);
     ctrl.handle_event(AgentEvent::Message {
@@ -605,7 +607,7 @@ fn open_delegate_picker_refreshes_capacity_only_when_a_place_changes() {
     let capacity = |active| AgentEvent::DelegateTargets {
         parent_mode: "full-access".into(),
         key: ctrl.state().delegate_targets_key(),
-        capacity: Some(ReviewCapacity {
+        capacity: Some(DelegateCapacity {
             limit: 3,
             active,
             available: 3 - active,

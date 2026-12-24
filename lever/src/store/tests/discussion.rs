@@ -14,7 +14,7 @@ fn group() -> Store {
          UPDATE turns SET origin='assignment' WHERE thread_id<>'parent';",
         )
         .unwrap();
-    let mode = crate::harness::REVIEW_ACCESS.id();
+    let mode = crate::harness::LIMITED_ACCESS.id();
     for statement in [
         "UPDATE tasks SET access=?1",
         "UPDATE threads SET mode=?1 WHERE id<>'parent'",
@@ -25,8 +25,8 @@ fn group() -> Store {
     store
 }
 
-fn folder() -> ReviewFolder {
-    ReviewFolder {
+fn folder() -> CheckedFolder {
+    CheckedFolder {
         cwd: "/tmp".into(),
         identity: "folder".into(),
     }
@@ -443,7 +443,7 @@ fn inherited_turns_fit_the_prompt_after_json_escaping_and_keep_their_order() {
 #[test]
 fn promotion_keeps_the_read_only_profile_after_parent_deletion_but_removes_membership() {
     let store = group();
-    let session = store.review_session("one", "one").unwrap().unwrap();
+    let session = store.limited_session("one", "one").unwrap().unwrap();
     assert!(session.collaborate);
     let post = post(1, "two");
     send(&store, "one", &post);
@@ -452,7 +452,7 @@ fn promotion_keeps_the_read_only_profile_after_parent_deletion_but_removes_membe
         if deleted {
             store.delete_thread("parent", 20).unwrap();
         }
-        assert_eq!(store.review_session("one", "one").unwrap().as_ref(), Some(&session));
+        assert_eq!(store.limited_session("one", "one").unwrap().as_ref(), Some(&session));
         assert!(store.discussion(&member("one"), &folder()).unwrap().is_none());
         assert!(matches!(
             store.post_message(&member("one"), &folder(), &post).unwrap(),
@@ -484,7 +484,7 @@ fn schema_49_keeps_both_attached_and_promoted_children_out_of_discussions() {
         assert!(tasks[0].independent && !tasks[1].independent);
         assert!(tasks.iter().all(|t| t.discussion.is_none()));
         for id in ["one", "two", "three"] {
-            assert!(!store.review_session(id, id).unwrap().unwrap().collaborate);
+            assert!(!store.limited_session(id, id).unwrap().unwrap().collaborate);
             assert!(store.discussion(&member(id), &folder()).unwrap().is_none());
         }
         store.close().unwrap();
@@ -510,7 +510,7 @@ fn assignments_keep_their_folder_when_its_drive_gets_another_device_number() {
         ("fs-00000000000000a1:257:8", false),
         ("2050:257:9", false),
     ] {
-        let folder = ReviewFolder {
+        let folder = CheckedFolder {
             identity: identity.into(),
             ..folder()
         };

@@ -1264,7 +1264,7 @@ fn mode_and_effort_replies_publish_new_choices_without_a_notification() {
     Box::new(harness).kill_tree(&[]);
 }
 
-fn review_harness() -> AcpHarness {
+fn limited_harness() -> AcpHarness {
     let cfg = HarnessConfig {
         id: "review".into(),
         name: "review".into(),
@@ -1282,9 +1282,9 @@ fn review_harness() -> AcpHarness {
     harness.caps.delete_session = true;
     harness.caps.prompt_steering = true;
     assert!(harness.capabilities().supports_list_sessions);
-    harness.session_modes.review = Some(AcpReview::new(
+    harness.session_modes.limited = Some(AcpLimited::new(
         "t".into(),
-        crate::harness::ReviewSession {
+        crate::harness::LimitedSession {
             collaborate: false,
             access: crowbar_protocol::lever::DelegateAccess::ReadOnly,
             cwd: "/tmp".into(),
@@ -1300,28 +1300,28 @@ fn review_harness() -> AcpHarness {
 }
 
 #[test]
-fn stop_treats_a_bound_probe_as_opening_until_the_review_prompt_is_dispatched() {
-    let mut harness = review_harness();
-    let review = harness.session_modes.review.as_mut().unwrap();
-    review.probe(ReviewProbe {
+fn stop_treats_a_bound_probe_as_opening_until_the_delegate_prompt_is_dispatched() {
+    let mut harness = limited_harness();
+    let limited = harness.session_modes.limited.as_mut().unwrap();
+    limited.probe(LimitedProbe {
         prompt: "Check".into(),
         workspace: |_| true,
         recorded: std::sync::Arc::new(|_, _| true),
         effort_id: "effort",
         read_tool: "read",
     });
-    assert!(review.begin("t", 1, "/tmp", None, Vec::new()));
+    assert!(limited.begin("t", 1, "/tmp", None, Vec::new()));
     assert!(harness.bind_session("t", "s"));
     let opening = harness.opening_session();
-    harness.session_modes.review.as_mut().unwrap().prompt_sent();
+    harness.session_modes.limited.as_mut().unwrap().prompt_sent();
     let sent = harness.opening_session();
     Box::new(harness).kill_tree(&[]);
     assert!(opening && !sent);
 }
 
 #[test]
-fn review_sessions_cannot_list_or_change_ordinary_sessions_and_stop_at_a_violation() {
-    let mut harness = review_harness();
+fn limited_sessions_cannot_list_or_change_ordinary_sessions_and_stop_at_a_violation() {
+    let mut harness = limited_harness();
     assert_eq!(harness.capabilities(), HarnessCapabilities::default());
     assert!(!harness.list_sessions());
     assert!(!harness.load_session_history("t", "s", "/tmp", &[]));
@@ -1349,7 +1349,7 @@ fn review_sessions_cannot_list_or_change_ordinary_sessions_and_stop_at_a_violati
 }
 
 #[test]
-fn a_review_ignores_only_a_refresh_that_keeps_its_own_selections() {
+fn a_delegate_ignores_only_a_refresh_that_keeps_its_own_selections() {
     let option = |id: &str, category: &str, value: &str, offered: &[&str]| {
         let offered: Vec<_> = offered.iter().map(|value| json!({"value":value})).collect();
         json!({"id":id,"category":category,"type":"select","currentValue":value,"options":offered})
@@ -1407,9 +1407,9 @@ fn a_review_ignores_only_a_refresh_that_keeps_its_own_selections() {
             (true, false, false),
             (false, true, false),
         ] {
-            let mut harness = review_harness();
+            let mut harness = limited_harness();
             if probed {
-                harness.session_modes.review.as_mut().unwrap().probe(ReviewProbe {
+                harness.session_modes.limited.as_mut().unwrap().probe(LimitedProbe {
                     prompt: "Check".into(),
                     workspace: |_| true,
                     recorded: std::sync::Arc::new(|_, _| true),
@@ -1420,7 +1420,7 @@ fn a_review_ignores_only_a_refresh_that_keeps_its_own_selections() {
             if resuming {
                 harness.pending.insert(
                     7,
-                    PendingRpc::ResumeReview {
+                    PendingRpc::ResumeLimited {
                         thread_id: "t".into(),
                         turn: 1,
                         session_id: "s".into(),
@@ -1431,7 +1431,7 @@ fn a_review_ignores_only_a_refresh_that_keeps_its_own_selections() {
             }
             let message = json!({"method":"session/update","params":{"sessionId":session,"update":update}});
             let mut events = Vec::new();
-            let passed_on = harness.review_notification(&message, checking, &mut events);
+            let passed_on = harness.limited_notification(&message, checking, &mut events);
             Box::new(harness).kill_tree(&[]);
             assert!(!passed_on);
             assert_eq!(

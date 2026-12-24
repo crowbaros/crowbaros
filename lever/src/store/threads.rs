@@ -1,5 +1,6 @@
 //! Thread CRUD, metadata, discovery/history import, project moves, and lifecycle.
 
+mod delegates;
 mod discussion;
 mod forks;
 mod instructions;
@@ -8,7 +9,6 @@ mod projects;
 mod recovery;
 mod retries;
 mod returns;
-mod reviews;
 mod search;
 mod sides;
 
@@ -134,7 +134,7 @@ fn place_in_kept(answer: &str, kept: &str, at: u64) -> u64 {
     place as u64
 }
 
-pub(in crate::store::threads) const REVIEW_THREADS: &str = "WITH reviews AS (
+pub(in crate::store::threads) const DELEGATE_THREADS: &str = "WITH delegates AS (
     SELECT child_thread,parent_thread,parent_turn,group_id,task_id,limited_to,instance,model,effort,cwd,folder_id,access,1 AS independent,
            discussion_profile
       FROM promotions
@@ -333,7 +333,7 @@ fn task_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
                 .get::<_, Option<String>>("turn_failure")?
                 .and_then(|failure| serde_json::from_str(&failure).ok());
             let last_start_failed: bool = r.get("last_start_failed")?;
-            let explanation = crate::harness::review_failure::explanation(
+            let explanation = crate::harness::task_failure::explanation(
                 reason.as_deref(),
                 failure.as_ref(),
                 retry
@@ -473,10 +473,10 @@ impl Store {
             .map_err(|e| format!("could not read the active child task: {e}"))
     }
 
-    pub(crate) fn review_thread(&self, thread: &str) -> Result<Option<(TaskParent, String)>, String> {
+    pub(crate) fn delegate_thread(&self, thread: &str) -> Result<Option<(TaskParent, String)>, String> {
         self.conn
             .query_row(
-                &format!("{REVIEW_THREADS} SELECT * FROM reviews WHERE child_thread=?1"),
+                &format!("{DELEGATE_THREADS} SELECT * FROM delegates WHERE child_thread=?1"),
                 [thread],
                 |row| Ok((task_parent(row)?, row.get("instance")?)),
             )
@@ -485,7 +485,7 @@ impl Store {
     }
 
     pub(crate) fn task_parent(&self, thread: &str) -> Result<Option<TaskParent>, String> {
-        Ok(self.review_thread(thread)?.map(|(parent, _)| parent))
+        Ok(self.delegate_thread(thread)?.map(|(parent, _)| parent))
     }
 
     #[cfg(test)]
@@ -502,18 +502,18 @@ impl Store {
     ) -> Result<Vec<(String, TaskSummary)>, String> {
         self.all_or_none("make the thread independent", || {
             let changed = self.conn.execute(
-                &format!("{REVIEW_THREADS}
+                &format!("{DELEGATE_THREADS}
                  INSERT INTO promotions (child_thread,parent_thread,parent_turn,group_id,task_id,limited_to,instance,model,effort,cwd,access,
                                          child_turn,folder_id,discussion_profile)
                  SELECT r.child_thread,r.parent_thread,r.parent_turn,r.group_id,r.task_id,r.limited_to,r.instance,r.model,r.effort,r.cwd,
                         CASE WHEN r.limited_to='parent' THEN c.mode ELSE r.access END,t.child_turn,g.folder_id,r.discussion_profile
-                 FROM reviews r JOIN threads c ON c.id=r.child_thread JOIN tasks t ON t.id=r.task_id
+                 FROM delegates r JOIN threads c ON c.id=r.child_thread JOIN tasks t ON t.id=r.task_id
                  JOIN task_groups g ON g.id=t.group_id
                  WHERE r.child_thread=?1 AND r.task_id=?2 AND r.independent=0 AND c.archived=0
                    AND (t.ended_at IS NOT NULL OR t.stop_scope IS NULL)
                    AND c.harness_instance=r.instance AND c.cwd=r.cwd
                    AND (r.limited_to='parent' OR c.model=r.model AND c.effort=r.effort AND c.mode=r.access AND r.access=?3)"),
-                params![thread,task,crate::harness::REVIEW_ACCESS.id()],
+                params![thread,task,crate::harness::LIMITED_ACCESS.id()],
             ).map_err(|e| format!("could not make the thread independent: {e}"))?;
             if changed == 0 {
                 return Ok(Vec::new());
@@ -657,7 +657,7 @@ impl Store {
                     .ok_or("The finished task has no parent.".to_string())
             };
             let mut assignment = read()?;
-            let ready = self.finish_review_group(&assignment.0, &assignment.1)?;
+            let ready = self.finish_group(&assignment.0, &assignment.1)?;
             if assignment.1.state == TaskState::Interrupted || ready.is_some() && assignment.1.recovery.is_some() {
                 assignment = read()?;
             }

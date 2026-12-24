@@ -43,8 +43,8 @@ PROGRAMS = {'codex': 'bin/codex', 'opencode': 'opencode', 'claude': 'claude', 'a
 TESTS = {'codex': ('real_codex', 'CROWBAR_CODEX'), 'opencode': ('real_opencode', 'CROWBAR_OPENCODE'),
          'claude': ('real_claude', 'CROWBAR_CLAUDE')}
 OFFERED = {
-    'real_claude_reviews_with_tools_that_only_read': 'Tools of a delegate limited to reading',
-    'real_claude_reviews_with_commands_that_cannot_write_or_connect':
+    'real_claude_limited_delegate_has_tools_that_only_read': 'Tools of a delegate limited to reading',
+    'real_claude_limited_delegate_has_commands_that_cannot_write_or_connect':
         'Tools of a delegate limited to reading, with commands'}
 SYSTEM = ('/usr', '/bin', '/sbin', '/lib', '/lib64', '/etc/alternatives', '/etc/ca-certificates', '/etc/ld.so.cache',
           '/etc/ssl')

@@ -3425,7 +3425,7 @@ fn schema_47_preserves_group_stops_and_queue_boundaries_and_holds_unproven_promp
 }
 
 #[test]
-fn a_saved_review_cancellation_keeps_the_queue_unless_the_person_also_stops_the_thread() {
+fn a_saved_delegate_cancellation_keeps_the_queue_unless_the_person_also_stops_the_thread() {
     let store = three_assignments_with_queued_questions();
     let path = store.path().to_owned();
     for id in ["one", "two", "three"] {
@@ -3503,7 +3503,7 @@ fn check_interrupted_group_recovery(version: u32) {
     let path = store.path().to_owned();
     begin_thread(&store, "parent", "Check a change");
     store.finish_turn("parent", 1, &TurnState::Done, None, 11).unwrap();
-    let mut request = ReviewGroup {
+    let mut request = DelegateGroup {
         messages: false,
         earlier_turns: false,
         history: None,
@@ -3530,23 +3530,23 @@ fn check_interrupted_group_recovery(version: u32) {
             .collect(),
         replaces: Vec::new(),
     };
-    let launch = |name: &str| ReviewPlan::Limited {
+    let launch = |name: &str| DelegatePlan::Limited {
         access: crowbar_protocol::lever::DelegateAccess::FilesOnly,
         session_id: None,
         continuation_key: None,
         child: name.into(),
         name: name.into(),
     };
-    let refused = ReviewPlan::Refused {
+    let refused = DelegatePlan::Refused {
         access: crowbar_protocol::lever::DelegateAccess::ReadOnly,
         reason: "Unavailable".into(),
     };
     let plans = [launch("one"), refused, launch("three")];
-    let folder = crate::store::ReviewFolder {
+    let folder = crate::store::CheckedFolder {
         cwd: "/tmp".into(),
         identity: "1:2".into(),
     };
-    let (mut receipt, tasks) = store.begin_review(&request, &folder, &plans, true, 12).unwrap();
+    let (mut receipt, tasks) = store.begin_group(&request, &folder, &plans, true, 12).unwrap();
     for member in &mut receipt.tasks {
         if let crowbar_protocol::lever::DelegateOutcome::Started { access, .. } = &mut member.outcome {
             *access = crowbar_protocol::lever::DelegateAccess::ReadOnly;
@@ -3554,7 +3554,7 @@ fn check_interrupted_group_recovery(version: u32) {
     }
     assert_eq!(tasks.len(), 3);
     assert_eq!(
-        store.review_session("one", "one").unwrap().unwrap().access,
+        store.limited_session("one", "one").unwrap().unwrap().access,
         crowbar_protocol::lever::DelegateAccess::FilesOnly
     );
     assert_eq!(
@@ -3596,10 +3596,10 @@ fn check_interrupted_group_recovery(version: u32) {
     for now in [14, 15] {
         let store = Store::open(&path, now).unwrap();
         assert_eq!(
-            store.review_session("one", "one").unwrap().unwrap().access,
+            store.limited_session("one", "one").unwrap().unwrap().access,
             crowbar_protocol::lever::DelegateAccess::ReadOnly
         );
-        assert_eq!(store.prior_review(&request).unwrap().unwrap(), (receipt.clone(), true));
+        assert_eq!(store.prior_group(&request).unwrap().unwrap(), (receipt.clone(), true));
         assert!(
             store
                 .task_result("parent", &first)
@@ -3610,7 +3610,7 @@ fn check_interrupted_group_recovery(version: u32) {
         );
         assert!(store.task_parent("one").unwrap().unwrap().access.limited());
         request.assignments.swap(0, 2);
-        assert!(!store.prior_review(&request).unwrap().unwrap().1);
+        assert!(!store.prior_group(&request).unwrap().unwrap().1);
         request.assignments.swap(0, 2);
         let after = store.task_history("parent", None).unwrap().tasks;
         assert_eq!(
@@ -3622,7 +3622,7 @@ fn check_interrupted_group_recovery(version: u32) {
             assert_eq!(task.child, tasks[i].child);
             assert!(task.access.limited());
         }
-        assert!(store.active_reviews("parent").unwrap().is_empty());
+        assert!(store.active_delegates("parent").unwrap().is_empty());
         assert_eq!(
             store
                 .conn

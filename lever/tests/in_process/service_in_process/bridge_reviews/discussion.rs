@@ -219,7 +219,7 @@ fn private_input_and_its_file_stay_out_of_briefs_context_and_messages() {
 }
 
 #[test]
-fn the_parent_cannot_read_a_blind_review_or_use_a_sibling_groups_id() {
+fn the_parent_cannot_read_a_blind_delegate_or_use_a_sibling_groups_id() {
     let dir = TempDir::new();
     let (mut svc, _, mut log, db, parent, auth, _) = caller(&dir, HarnessKind::OpenCode);
     saved_answer(&dir, &db, &parent, "A review.");
@@ -257,9 +257,9 @@ fn the_parent_cannot_read_a_blind_review_or_use_a_sibling_groups_id() {
 }
 
 #[test]
-fn blind_reviewers_cannot_use_a_live_bridge_to_reach_a_peer_in_either_group_of_the_same_project() {
+fn blind_delegates_cannot_use_a_live_bridge_to_reach_a_peer_in_either_group_of_the_same_project() {
     let dir = TempDir::new();
-    let (mut svc, handle, mut log, db, reviewer, auth, token) = caller(&dir, HarnessKind::OpenCode);
+    let (mut svc, handle, mut log, db, child, auth, token) = caller(&dir, HarnessKind::OpenCode);
     for id in ["parent", "sibling", "other"] {
         db.execute(
             "INSERT INTO threads(id,title,cwd,created_at,updated_at) VALUES (?1,'Private draft',?2,1,1)",
@@ -292,7 +292,7 @@ fn blind_reviewers_cannot_use_a_live_bridge_to_reach_a_peer_in_either_group_of_t
     );
     handle.take_calls();
     for (id, group, position) in [
-        (reviewer.as_str(), "first", 0),
+        (child.as_str(), "first", 0),
         ("sibling", "first", 1),
         ("other", "second", 0),
     ] {
@@ -337,7 +337,7 @@ fn blind_reviewers_cannot_use_a_live_bridge_to_reach_a_peer_in_either_group_of_t
                 json!({"op":"tasks","thread":"parent"}),
                 json!({"op":"send","thread":target,"text":"Compare drafts."}),
             ] {
-                let result = svc.handle_thread_request(8, person, &reviewer, &frame, &mut log);
+                let result = svc.handle_thread_request(8, person, &child, &frame, &mut log);
                 assert!(result.subscribe.is_none() && result.broadcasts.is_empty());
                 assert_eq!(result.reply.unwrap()["code"], "refused");
             }

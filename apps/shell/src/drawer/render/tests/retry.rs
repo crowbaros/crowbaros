@@ -22,7 +22,7 @@ impl<'a> Drawer<'a> {
     pub(super) fn open(cx: &'a mut TestAppContext, width: f32) -> Self {
         cx.update(crate::ui::bind_keys);
         cx.update(crate::composer::bind);
-        let model = review_drawer(cx);
+        let model = child_drawer(cx);
         let (tx, commands) = crate::agent::CommandSender::capture_commands();
         model.update(cx, |m, _| m.agent_tx = Some(tx));
         let surface = model.clone();

@@ -27,7 +27,7 @@ fn stopping_the_group_suppresses_the_return_but_keeps_the_stopped_repeat_warning
 
 fn stop_repeat(stop: Stop, public: bool) {
     let dir = TempDir::new();
-    let (mut lever, mut peer, parent) = review_parent(&dir.0);
+    let (mut lever, mut peer, parent) = delegate_parent(&dir.0);
     let fragment = "First line\nAnother step 📘";
     let brief = if public {
         std::fs::write(dir.0.join("partial-finding"), fragment).unwrap();
@@ -35,7 +35,7 @@ fn stop_repeat(stop: Stop, public: bool) {
     } else {
         "Which change?"
     };
-    let receipt = call(&mut peer, review(&parent, "first", brief));
+    let receipt = call(&mut peer, limited_task(&parent, "first", brief));
     let child = receipt["tasks"][0]["child"].as_str().unwrap();
     wait_until("the first attempt", || {
         if public {
@@ -70,7 +70,7 @@ fn stop_repeat(stop: Stop, public: bool) {
         }
     };
     std::fs::remove_file(dir.0.join("hold-review")).unwrap();
-    let event = review_ended(&mut drawer, &receipt);
+    let event = task_ended(&mut drawer, &receipt);
     let check = |task: &Value, summary: bool| {
         assert_eq!(task["state"], "stopped", "{task}");
         assert_eq!(task["child"], json!({"thread":child,"turn":2}));

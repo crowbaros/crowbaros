@@ -770,7 +770,7 @@ fn a_project_result_chooser_does_not_redirect_enter_when_a_reply_is_seen(cx: &mu
 }
 
 #[gpui::test]
-fn a_project_result_shortcut_tracks_the_page_of_an_attached_review(cx: &mut TestAppContext) {
+fn a_project_result_shortcut_tracks_the_page_of_an_attached_delegate(cx: &mut TestAppContext) {
     bind(cx);
     let model = new_thread_before_inventory(cx);
     let (view, win) = cx.add_window_view(|_, cx| AgentSurface::new(model, "Virtual-1".into(), 0., 360., false, cx));

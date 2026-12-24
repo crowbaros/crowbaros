@@ -1,4 +1,4 @@
-use super::review_drawer;
+use super::child_drawer;
 use crate::drawer::live_rows::NAME_AFTER;
 use crate::{
     agent::{AgentIntent, wire::parse_agent_event},
@@ -8,7 +8,7 @@ use gpui::{TestAppContext, px, size};
 use serde_json::{Value, json};
 
 fn check_request(cx: &mut TestAppContext, request: Value, actions: &[&str]) {
-    let model = review_drawer(cx);
+    let model = child_drawer(cx);
     let conversation_height = if request["kind"] == "question" { 20. } else { 44. };
     model.update(cx, |m, _| {
         m.agent.handle_event(
@@ -77,7 +77,7 @@ fn an_incoming_command_can_become_a_request_without_flashing_a_duplicate_row(cx:
             .collect::<Vec<_>>()
     };
     for outcome in ["request", "unconfirmed", "output", "done", "full-access"] {
-        let model = review_drawer(cx);
+        let model = child_drawer(cx);
         let (view, win) =
             cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 428., false, cx));
         win.simulate_resize(size(px(428.), px(960.)));
@@ -175,7 +175,7 @@ fn an_incoming_command_can_become_a_request_without_flashing_a_duplicate_row(cx:
 
 #[gpui::test]
 fn more_shell_starts_do_not_restart_the_preview_delay_or_resume_the_reply(cx: &mut TestAppContext) {
-    let model = review_drawer(cx);
+    let model = child_drawer(cx);
     let (_, win) =
         cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 428., false, cx));
     win.simulate_resize(size(px(428.), px(960.)));
@@ -211,7 +211,7 @@ fn more_shell_starts_do_not_restart_the_preview_delay_or_resume_the_reply(cx: &m
 
 #[gpui::test]
 fn empty_shell_starts_have_one_live_status_and_leave_no_commands_in_history(cx: &mut TestAppContext) {
-    let model = review_drawer(cx);
+    let model = child_drawer(cx);
     let (view, win) =
         cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 428., false, cx));
     win.simulate_resize(size(px(360.), px(720.)));
@@ -300,7 +300,7 @@ fn empty_shell_starts_have_one_live_status_and_leave_no_commands_in_history(cx: 
 
 #[gpui::test]
 fn a_command_before_its_permission_request_has_the_same_neutral_label_open_or_folded(cx: &mut TestAppContext) {
-    let model = review_drawer(cx);
+    let model = child_drawer(cx);
     let (view, win) =
         cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 1080., false, cx));
     win.simulate_resize(size(px(420.), px(780.)));
@@ -346,7 +346,7 @@ fn a_command_before_its_permission_request_has_the_same_neutral_label_open_or_fo
 
 #[gpui::test]
 fn command_details_are_available_before_an_approval_without_claiming_execution(cx: &mut TestAppContext) {
-    let model = review_drawer(cx);
+    let model = child_drawer(cx);
     let (view, win) =
         cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 1080., false, cx));
     win.simulate_resize(size(px(420.), px(780.)));
@@ -403,7 +403,7 @@ fn reviewing_from_the_live_status_reveals_the_right_request_without_answering_it
         (427., Some("enter"), true),
         (960., Some("space"), false),
     ] {
-        let model = review_drawer(cx);
+        let model = child_drawer(cx);
         model.update(cx, |m, _| {
             let mut thread = monitoring_thread(json!([{
                 "request":"ask","kind":"command","state":"waiting","title":"Run a command","detail":"printf HARBOR",
@@ -451,7 +451,7 @@ fn a_press_on_review_cannot_follow_a_replaced_request(cx: &mut TestAppContext) {
     use gpui::{Focusable, MouseButton};
     cx.update(crate::ui::bind_keys);
     for next in ["ask", "other"] {
-        let model = review_drawer(cx);
+        let model = child_drawer(cx);
         let command = |id, detail| {
             let mut thread = monitoring_thread(json!([{
                 "request":id,"kind":"command","state":"waiting","detail":detail,
@@ -496,7 +496,7 @@ fn removing_the_review_button_keeps_the_keyboard_in_the_drawer(cx: &mut TestAppC
     cx.update(crate::ui::bind_keys);
     cx.update(crate::composer::bind);
     for shrink in [false, true] {
-        let model = review_drawer(cx);
+        let model = child_drawer(cx);
         model.update(cx, |m, _| {
             let thread = monitoring_thread(json!([{
                 "request":"ask","kind":"command","state":"waiting","detail":"printf FIRST",
@@ -536,7 +536,7 @@ fn removing_the_review_button_keeps_the_keyboard_in_the_drawer(cx: &mut TestAppC
 
 #[gpui::test]
 fn the_live_line_keeps_its_place_when_a_command_arrives_without_a_thought(cx: &mut TestAppContext) {
-    let model = review_drawer(cx);
+    let model = child_drawer(cx);
     let (_, win) =
         cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 1080., false, cx));
     win.simulate_resize(size(px(427.), px(960.)));
@@ -579,7 +579,7 @@ fn the_live_line_keeps_its_place_when_a_command_arrives_without_a_thought(cx: &m
 
 #[gpui::test]
 fn progress_stays_beside_the_message_when_a_command_needs_permission(cx: &mut TestAppContext) {
-    let model = review_drawer(cx);
+    let model = child_drawer(cx);
     let (view, win) =
         cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 428., false, cx));
     win.simulate_resize(size(px(428.), px(960.)));
@@ -626,7 +626,7 @@ fn progress_stays_beside_the_message_when_a_command_needs_permission(cx: &mut Te
 
 #[gpui::test]
 fn parallel_commands_keep_the_live_status_in_place_through_permission(cx: &mut TestAppContext) {
-    let model = review_drawer(cx);
+    let model = child_drawer(cx);
     let (view, win) =
         cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 428., false, cx));
     win.simulate_resize(size(px(428.), px(960.)));
@@ -681,7 +681,7 @@ fn parallel_commands_keep_the_live_status_in_place_through_permission(cx: &mut T
 
 #[gpui::test]
 fn a_permission_for_an_earlier_command_leaves_other_work_in_place(cx: &mut TestAppContext) {
-    let model = review_drawer(cx);
+    let model = child_drawer(cx);
     let (view, win) =
         cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 428., false, cx));
     win.simulate_resize(size(px(428.), px(960.)));
@@ -739,7 +739,7 @@ fn a_permission_for_an_earlier_command_leaves_other_work_in_place(cx: &mut TestA
 
 #[gpui::test]
 fn an_explicit_permission_takes_priority_over_the_mode_in_expanded_work(cx: &mut TestAppContext) {
-    let model = review_drawer(cx);
+    let model = child_drawer(cx);
     let (view, win) =
         cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 428., false, cx));
     win.simulate_resize(size(px(428.), px(960.)));
@@ -772,7 +772,7 @@ fn an_explicit_permission_takes_priority_over_the_mode_in_expanded_work(cx: &mut
 
 #[gpui::test]
 fn a_command_card_only_replaces_a_matching_preview_of_its_input(cx: &mut TestAppContext) {
-    let model = review_drawer(cx);
+    let model = child_drawer(cx);
     let (view, win) =
         cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 428., false, cx));
     win.simulate_resize(size(px(428.), px(960.)));
@@ -813,7 +813,7 @@ fn a_command_card_only_replaces_a_matching_preview_of_its_input(cx: &mut TestApp
 
 #[gpui::test]
 fn an_approval_keeps_distinct_live_work_visible(cx: &mut TestAppContext) {
-    let model = review_drawer(cx);
+    let model = child_drawer(cx);
     let (_, win) =
         cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 1080., false, cx));
     win.simulate_resize(size(px(420.), px(960.)));
@@ -870,7 +870,7 @@ fn monitoring_thread(requests: Value) -> Value {
 #[test]
 fn two_open_logs_leave_space_for_the_conversation_on_a_short_display() {
     use crate::agent::ThreadAction;
-    let (mut cx, model) = super::large_text_drawer(review_drawer);
+    let (mut cx, model) = super::large_text_drawer(child_drawer);
     model.update(&mut cx, |m, _| {
         m.agent
             .handle_event(parse_agent_event(&monitoring_thread(json!([]))).unwrap());
@@ -924,7 +924,7 @@ fn two_open_logs_leave_space_for_the_conversation_on_a_short_display() {
 #[test]
 fn an_incoming_approval_and_wait_details_can_each_be_opened_with_the_draft_intact() {
     use crate::agent::ThreadAction;
-    let (mut cx, model) = super::large_text_drawer(review_drawer);
+    let (mut cx, model) = super::large_text_drawer(child_drawer);
     let request = json!([{"request":"ask","kind":"command","state":"waiting","title":"Run a command",
         "detail":"git diff --stat","answers":[{"answer":"once","name":"Allow once"},
             {"answer":"always","name":"Always allow"},{"answer":"no","name":"Reject"}]}]);
@@ -986,7 +986,7 @@ fn a_permission_must_be_painted_before_a_shortcut_or_click_can_answer_it(cx: &mu
     cx.update(crate::ui::bind_keys);
     for input in ["release", "click", "shortcut"] {
         for same_id in [true, false] {
-            let model = review_drawer(cx);
+            let model = child_drawer(cx);
             let command = |id, detail| {
                 parse_agent_event(&monitoring_thread(json!([{
                     "request":id,"kind":"command","state":"waiting","detail":detail,
@@ -1063,7 +1063,7 @@ fn a_file_path_picked_for_a_message_cannot_turn_into_a_custom_answer(cx: &mut Te
     use gpui::Focusable;
     cx.update(crate::ui::bind_keys);
     cx.update(crate::composer::bind);
-    let model = review_drawer(cx);
+    let model = child_drawer(cx);
     let (view, win) =
         cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 1080., false, cx));
     win.simulate_resize(size(px(428.), px(720.)));
@@ -1100,7 +1100,7 @@ fn a_delayed_path_cannot_replace_a_new_selection(cx: &mut TestAppContext) {
 
     cx.update(crate::ui::bind_keys);
     cx.update(crate::composer::bind);
-    let model = review_drawer(cx);
+    let model = child_drawer(cx);
     let (view, win) =
         cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 1080., false, cx));
     win.simulate_resize(size(px(428.), px(720.)));
@@ -1136,7 +1136,7 @@ fn a_question_accepts_text_and_references_and_does_not_stage_a_hidden_file(cx: &
     use gpui::{ClipboardItem, Focusable, Image, ImageFormat, Role};
     cx.update(crate::ui::bind_keys);
     cx.update(crate::composer::bind);
-    let model = review_drawer(cx);
+    let model = child_drawer(cx);
     let (view, win) =
         cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 1080., false, cx));
     win.simulate_resize(size(px(428.), px(720.)));
@@ -1188,7 +1188,7 @@ fn a_delayed_text_paste_belongs_only_to_the_message_or_answer_it_started_in(cx: 
         "selection",
         "typing",
     ] {
-        let model = review_drawer(cx);
+        let model = child_drawer(cx);
         let (view, win) =
             cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 1080., false, cx));
         win.simulate_resize(size(px(428.), px(720.)));
@@ -1267,7 +1267,7 @@ fn incoming_questions_leave_the_keyboard_and_the_selection_in_the_note_until_ans
         (760., 720., "keys"),
         (360., 720., "shortcut"),
     ] {
-        let model = review_drawer(cx);
+        let model = child_drawer(cx);
         let (view, win) =
             cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 1080., false, cx));
         win.simulate_resize(size(px(width), px(height)));
@@ -1342,7 +1342,7 @@ fn stopping_a_question_does_not_put_send_under_the_pointer(cx: &mut TestAppConte
     cx.update(crate::ui::bind_keys);
     cx.update(crate::composer::bind);
     for (width, height) in [(213., 133.), (360., 480.), (428., 960.), (720., 820.)] {
-        let model = review_drawer(cx);
+        let model = child_drawer(cx);
         model.update(cx, |m, _| {
             m.agent
                 .handle_event(parse_agent_event(&day_question("Which day?")).unwrap());
@@ -1377,7 +1377,7 @@ fn the_second_click_of_a_double_click_cannot_send_a_draft_or_an_answer(cx: &mut 
     cx.update(crate::ui::bind_keys);
     cx.update(crate::composer::bind);
     for target in ["send", "submit-answer"] {
-        let model = review_drawer(cx);
+        let model = child_drawer(cx);
         if target == "submit-answer" {
             model.update(cx, |m, _| {
                 m.agent
@@ -1432,7 +1432,7 @@ fn stopping_from_a_reviewed_command_closes_the_decision_and_returns_typing_to_th
     use gpui::Focusable;
     cx.update(crate::ui::bind_keys);
     cx.update(crate::composer::bind);
-    let model = review_drawer(cx);
+    let model = child_drawer(cx);
     model.update(cx, |m, _| {
         let mut thread = monitoring_thread(json!([{
             "request":"ask","kind":"command","state":"waiting","title":"Run a command","detail":"printf HARBOR",
@@ -1473,7 +1473,7 @@ fn a_delayed_choice_only_answers_the_question_that_was_shown(cx: &mut TestAppCon
     use gpui::Focusable;
     cx.update(crate::ui::bind_keys);
     cx.update(crate::composer::bind);
-    let model = review_drawer(cx);
+    let model = child_drawer(cx);
     model.update(cx, |m, _| {
         m.agent
             .handle_event(parse_agent_event(&day_question("When do we leave?")).unwrap());
@@ -1506,7 +1506,7 @@ fn a_release_on_a_reworded_question_cannot_submit_the_earlier_answer(cx: &mut Te
     use gpui::{Focusable, MouseButton};
     cx.update(crate::ui::bind_keys);
     cx.update(crate::composer::bind);
-    let model = review_drawer(cx);
+    let model = child_drawer(cx);
     model.update(cx, |m, _| {
         m.agent
             .handle_event(parse_agent_event(&day_question("When do we leave?")).unwrap());
@@ -1552,7 +1552,7 @@ fn declining_a_question_requires_a_fresh_key_press(cx: &mut TestAppContext) {
     use gpui::Focusable;
     cx.update(crate::ui::bind_keys);
     cx.update(crate::composer::bind);
-    let model = review_drawer(cx);
+    let model = child_drawer(cx);
     model.update(cx, |m, _| {
         let thread = monitoring_thread(json!([{
             "request":"ask","kind":"question","state":"waiting",
@@ -1583,7 +1583,7 @@ fn a_key_held_before_focusing_submit_cannot_send_an_answer_or_advance(cx: &mut T
     cx.update(crate::ui::bind_keys);
     cx.update(crate::composer::bind);
     for key in ["enter", "space"] {
-        let model = review_drawer(cx);
+        let model = child_drawer(cx);
         model.update(cx, |m, _| {
             let thread = monitoring_thread(json!([{
                 "request":"ask","kind":"question","state":"waiting",
@@ -1622,7 +1622,7 @@ fn a_key_held_before_focusing_send_leaves_the_draft_alone(cx: &mut TestAppContex
     cx.update(crate::ui::bind_keys);
     cx.update(crate::composer::bind);
     for key in ["enter", "space"] {
-        let model = review_drawer(cx);
+        let model = child_drawer(cx);
         let (view, win) =
             cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 427., false, cx));
         win.simulate_resize(size(px(427.), px(840.)));
@@ -1646,7 +1646,7 @@ fn a_held_key_cannot_answer_a_newly_focused_permission(cx: &mut TestAppContext) 
     cx.update(crate::ui::bind_keys);
     cx.update(crate::composer::bind);
     for key in ["enter", "space"] {
-        let model = review_drawer(cx);
+        let model = child_drawer(cx);
         model.update(cx, |m, _| {
             let thread = monitoring_thread(json!([{
                 "request":"ask","kind":"command","state":"waiting","detail":"printf HARBOR",
@@ -1675,7 +1675,7 @@ fn a_held_key_cannot_answer_a_newly_focused_permission(cx: &mut TestAppContext) 
 fn only_the_advertised_number_shortcuts_answer_permissions_and_sharing(cx: &mut TestAppContext) {
     cx.update(crate::ui::bind_keys);
     for share in [false, true] {
-        let model = review_drawer(cx);
+        let model = child_drawer(cx);
         let mut thread = monitoring_thread(json!([]));
         if share {
             thread["turns"][0]["share_requests"] = json!([{"request":"ask","kind":"clipboard","state":"waiting"}]);
@@ -1729,7 +1729,7 @@ fn only_the_advertised_number_shortcuts_answer_permissions_and_sharing(cx: &mut 
 fn a_shortcut_reveals_a_folded_decision_before_it_can_authorize_anything(cx: &mut TestAppContext) {
     use gpui::Focusable;
     cx.update(crate::ui::bind_keys);
-    let model = review_drawer(cx);
+    let model = child_drawer(cx);
     model.update(cx, |m, _| {
         let request = json!([{"request":"ask","kind":"command","state":"waiting","title":"Run a command",
             "detail":"git diff --stat","answers":[{"answer":"once","name":"Allow once"},{"answer":"no","name":"Reject"}]}]);
@@ -1759,7 +1759,7 @@ fn a_shortcut_reveals_a_folded_decision_before_it_can_authorize_anything(cx: &mu
 #[gpui::test]
 fn a_pending_permission_keeps_the_composer_border_in_step_with_the_caret(cx: &mut TestAppContext) {
     use gpui::Focusable;
-    let model = review_drawer(cx);
+    let model = child_drawer(cx);
     let (view, win) =
         cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 1080., false, cx));
     win.simulate_resize(size(px(427.), px(960.)));
@@ -1807,7 +1807,7 @@ fn a_pending_permission_keeps_the_composer_border_in_step_with_the_caret(cx: &mu
 
 #[gpui::test]
 fn a_one_time_permission_stands_out_without_focusing_or_separating_any_answer(cx: &mut TestAppContext) {
-    let model = review_drawer(cx);
+    let model = child_drawer(cx);
     let request = json!([{"request":"ask","kind":"command","state":"waiting","title":"Run a command",
         "detail":"git diff --stat","answers":[{"answer":"once","name":"Allow once"},
             {"answer":"always","name":"Always allow"},{"answer":"no","name":"Reject"}]}]);
@@ -1877,7 +1877,7 @@ fn consecutive_permissions_require_separate_decisions_and_keep_keyboard_focus(cx
     use gpui::{Focusable, MouseButton, MouseDownEvent, MouseUpEvent};
     cx.update(crate::ui::bind_keys);
     for keyboard in [false, true] {
-        let model = review_drawer(cx);
+        let model = child_drawer(cx);
         let mut first = json!({"request":"first","kind":"command","state":"waiting","title":"Run a command",
             "detail":"printf HARBOR","answers":[{"answer":"once","name":"Allow once"},
                 {"answer":"always","name":"Always allow"},{"answer":"no","name":"Reject"}]});
@@ -1960,7 +1960,7 @@ fn consecutive_permissions_require_separate_decisions_and_keep_keyboard_focus(cx
 
 #[gpui::test]
 fn only_the_same_command_in_the_same_turn_and_scope_is_a_repeat(cx: &mut TestAppContext) {
-    let model = review_drawer(cx);
+    let model = child_drawer(cx);
     let (_, win) =
         cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 1080., false, cx));
     win.simulate_resize(size(px(420.), px(960.)));
@@ -2013,7 +2013,7 @@ fn only_the_same_command_in_the_same_turn_and_scope_is_a_repeat(cx: &mut TestApp
 
 #[gpui::test]
 fn a_command_named_after_a_tool_still_shows_the_exact_command(cx: &mut TestAppContext) {
-    let model = review_drawer(cx);
+    let model = child_drawer(cx);
     let (_, win) =
         cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 428., false, cx));
     win.simulate_resize(size(px(428.), px(960.)));
@@ -2043,7 +2043,7 @@ fn a_command_named_after_a_tool_still_shows_the_exact_command(cx: &mut TestAppCo
 
 #[gpui::test]
 fn a_docked_action_asks_for_permission_in_plain_language(cx: &mut TestAppContext) {
-    let model = review_drawer(cx);
+    let model = child_drawer(cx);
     model.update(cx, |m, _| {
         m.agent.handle_event(parse_agent_event(&json!({
             "reply":"resumed","thread":"parent","working":true,"turns":[{
@@ -2095,7 +2095,7 @@ fn a_long_permission_warning_cannot_push_refusal_or_stop_out_of_reach(cx: &mut T
 #[gpui::test]
 fn a_scoped_decision_shows_the_scope_once_and_keeps_the_full_accessible_name(cx: &mut TestAppContext) {
     let label = "Allow git diff in this folder for the rest of this session";
-    let model = review_drawer(cx);
+    let model = child_drawer(cx);
     model.update(cx, |m, _| {
         m.agent.handle_event(parse_agent_event(&monitoring_thread(json!([{
             "request":"ask","kind":"command","state":"waiting","title":"Run a command",
@@ -2126,7 +2126,7 @@ fn the_entire_command_can_be_reviewed_before_answering_a_long_request(cx: &mut T
     use gpui::Focusable;
     cx.update(crate::ui::bind_keys);
     cx.update(crate::composer::bind);
-    let model = review_drawer(cx);
+    let model = child_drawer(cx);
     let command = format!("{}printf 'last line'  ", "printf 'one line'\n".repeat(449));
     model.update(cx, |m, _| {
         let request = json!([{
@@ -2203,7 +2203,7 @@ fn a_warning_can_be_read_to_the_end_by_keyboard_before_rejecting(cx: &mut TestAp
         (340., 320., "\n"),
         (340., 384., " "),
     ] {
-        let model = review_drawer(cx);
+        let model = child_drawer(cx);
         let warning = format!(
             "Allow during this session{separator}{}Review each rule.",
             "This rule also covers other commands. ".repeat(36)
@@ -2273,7 +2273,7 @@ fn a_narrow_question_keeps_previous_submit_and_stop_reachable(cx: &mut TestAppCo
 
 #[test]
 fn the_command_and_its_choices_follow_the_text_size() {
-    let (mut cx, model) = super::large_text_drawer(review_drawer);
+    let (mut cx, model) = super::large_text_drawer(child_drawer);
     model.update(&mut cx, |m, _| {
         m.agent.handle_event(
             parse_agent_event(&monitoring_thread(json!([{
@@ -2326,7 +2326,7 @@ fn the_command_and_its_choices_follow_the_text_size() {
 
 #[test]
 fn a_harness_warning_leaves_the_requested_command_and_all_answers_reachable() {
-    let (mut cx, model) = super::large_text_drawer(review_drawer);
+    let (mut cx, model) = super::large_text_drawer(child_drawer);
     let warning = "Always allow\nA later command could run without asking.";
     model.update(&mut cx, |m, _| {
         m.agent.handle_event(
@@ -2440,7 +2440,7 @@ fn window_request(m: &mut crate::model::Model, kind: &str, personal: bool, state
 #[test]
 fn a_window_request_can_be_checked_before_sharing_and_explains_how_long_use_lasts() {
     for (kind, personal) in [("window", true), ("use_window", true), ("use_window", false)] {
-        let (mut cx, model) = super::large_text_drawer(review_drawer);
+        let (mut cx, model) = super::large_text_drawer(child_drawer);
         cx.update(crate::ui::bind_keys);
         cx.update(crate::composer::bind);
         model.update(&mut cx, |m, _| {
@@ -2593,7 +2593,7 @@ fn sending_a_share_decision_names_the_choice_without_claiming_it_succeeded() {
 #[test]
 fn declining_a_window_request_keeps_the_target_and_choices_in_place() {
     for (width, height) in [(340., 320.), (360., 480.), (427., 936.)] {
-        let (mut cx, model) = super::large_text_drawer(review_drawer);
+        let (mut cx, model) = super::large_text_drawer(child_drawer);
         cx.update(crate::ui::bind_keys);
         model.update(&mut cx, |m, _| window_request(m, "use_window", true, "waiting", None));
         let (view, win) =
@@ -2645,7 +2645,7 @@ fn a_settled_share_names_its_original_target_even_if_a_different_window_is_there
         ("answered", Some("allowance"), "Allowed for this thread"),
         ("withdrawn", None, "Withdrawn"),
     ] {
-        let model = review_drawer(cx);
+        let model = child_drawer(cx);
         model.update(cx, |m, _| window_request(m, "use_window", true, state, answer));
         let (_, win) = cx.add_window_view(|_, cx| AgentSurface::new(model, "Virtual-1".into(), 0., 427., false, cx));
         win.simulate_resize(size(px(427.), px(936.)));
@@ -2665,7 +2665,7 @@ fn a_settled_share_names_its_original_target_even_if_a_different_window_is_there
 
 #[test]
 fn a_short_share_prompt_identifies_the_window_before_consent() {
-    let (mut cx, model) = super::large_text_drawer(review_drawer);
+    let (mut cx, model) = super::large_text_drawer(child_drawer);
     model.update(&mut cx, |m, _| {
         m.agent.handle_event(
             parse_agent_event(&json!({
@@ -2734,7 +2734,7 @@ fn a_short_share_prompt_identifies_the_window_before_consent() {
 
 #[test]
 fn a_short_drawer_shows_the_first_option_and_its_explanation() {
-    let (mut cx, model) = super::large_text_drawer(review_drawer);
+    let (mut cx, model) = super::large_text_drawer(child_drawer);
     model.update(&mut cx, |m, _| {
         m.agent.handle_event(parse_agent_event(&json!({
             "reply":"resumed","thread":"parent","working":true,"turns":[{
@@ -2824,7 +2824,7 @@ fn revisiting_a_multi_select_question_shows_which_answers_will_be_sent(cx: &mut 
     use gpui::{Focusable, Role};
     cx.update(crate::ui::bind_keys);
     cx.update(crate::composer::bind);
-    let model = review_drawer(cx);
+    let model = child_drawer(cx);
     let (view, win) = cx.add_window_view(|_, cx| AgentSurface::new(model, "Virtual-1".into(), 0., 133., false, cx));
     win.simulate_resize(size(px(213.), px(133.)));
     let mut request = day_question("When?");
@@ -2886,7 +2886,7 @@ fn a_focused_option_has_room_for_its_description_above_the_answer_box(cx: &mut T
     use gpui::{Focusable, Role};
     cx.update(crate::ui::bind_keys);
     cx.update(crate::composer::bind);
-    let model = review_drawer(cx);
+    let model = child_drawer(cx);
     let (view, win) = cx.add_window_view(|_, cx| AgentSurface::new(model, "Virtual-1".into(), 0., 133., false, cx));
     win.simulate_resize(size(px(213.), px(133.)));
     let mut request = day_question("Which size?");
@@ -2930,7 +2930,7 @@ fn a_long_question_scrolls_by_keyboard_without_selecting_an_option(cx: &mut Test
     use gpui::Focusable;
     cx.update(crate::ui::bind_keys);
     cx.update(crate::composer::bind);
-    let model = review_drawer(cx);
+    let model = child_drawer(cx);
     let options: Vec<_> = (1..=14)
         .map(|id| json!({"id":id.to_string(),"label":format!("Step {id}")}))
         .collect();
@@ -3029,7 +3029,7 @@ fn the_smallest_drawer_separates_the_request_from_typing_and_stop() {
     use super::projects::control_bounds;
     use gpui::Focusable;
     for share in [false, true] {
-        let (mut cx, model) = super::large_text_drawer(review_drawer);
+        let (mut cx, model) = super::large_text_drawer(child_drawer);
         cx.update(crate::ui::bind_keys);
         cx.update(crate::composer::bind);
         model.update(&mut cx, |m, _| {
@@ -3134,13 +3134,13 @@ fn the_smallest_drawer_separates_the_request_from_typing_and_stop() {
 
 #[gpui::test]
 fn short_command_choices_keep_their_scope_and_do_not_cover_the_command(cx: &mut TestAppContext) {
-    let model = review_drawer(cx);
+    let model = child_drawer(cx);
     check_short_scopes(cx, model);
 }
 
 #[test]
 fn short_command_choices_fit_with_the_interface_font() {
-    let (mut cx, model) = super::large_text_drawer(review_drawer);
+    let (mut cx, model) = super::large_text_drawer(child_drawer);
     check_short_scopes(&mut cx, model);
 }
 
@@ -3191,7 +3191,7 @@ fn check_short_scopes(cx: &mut TestAppContext, model: gpui::Entity<crate::model:
 #[gpui::test]
 fn a_clipped_decision_cannot_be_answered_by_shortcut(cx: &mut TestAppContext) {
     cx.update(crate::ui::bind_keys);
-    let model = review_drawer(cx);
+    let model = child_drawer(cx);
     model.update(cx, |m, _| {
         m.agent
             .handle_event(parse_agent_event(&compact_permission(false)).unwrap());
@@ -3224,7 +3224,7 @@ fn a_clipped_decision_cannot_be_answered_by_shortcut(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn high_display_scale_keeps_the_command_choices_and_followup_inside_the_drawer(cx: &mut TestAppContext) {
-    let model = review_drawer(cx);
+    let model = child_drawer(cx);
     model.update(cx, |m, _| {
         m.agent.handle_event(
             parse_agent_event(&json!({
@@ -3360,7 +3360,7 @@ fn a_permission_arriving_over_a_slash_list_keeps_the_menu_and_composer_usable(cx
     cx.update(crate::ui::bind_keys);
     cx.update(crate::composer::bind);
     for height in [320., 384., 480., 720., 960.] {
-        let model = review_drawer(cx);
+        let model = child_drawer(cx);
         model.update(cx, |m, _| {
             m.agent
                 .handle_event(parse_agent_event(&monitoring_thread(json!([]))).unwrap());
@@ -3421,7 +3421,7 @@ fn opening_a_slash_menu_over_a_permission_cannot_answer_it_even_before_repaint(c
     cx.update(crate::ui::bind_keys);
     cx.update(crate::composer::bind);
     for activation in ["shortcut", "click", "review", "keyboard"] {
-        let model = review_drawer(cx);
+        let model = child_drawer(cx);
         model.update(cx, |m, _| {
             m.agent.handle_event(
                 parse_agent_event(&monitoring_thread(json!([{
@@ -3491,7 +3491,7 @@ fn a_recordings_card_says_every_sound_it_is_to_have_whatever_is_shared_already(c
             if (missing && !hears_desktop) || (asks_for_sound && !missing) {
                 continue;
             }
-            let model = review_drawer(cx);
+            let model = child_drawer(cx);
             model.update(cx, |m, _| {
                 window_request(m, "window", true, "waiting", None);
                 m.agent.handle_event(
@@ -3594,7 +3594,7 @@ fn a_threads_recording_opens_from_its_turn_and_its_sound_can_be_taken_back(cx: &
             Some("Open recording, Recorded Files"),
         ),
     ] {
-        let model = review_drawer(cx);
+        let model = child_drawer(cx);
         let (launcher, given) = launcher_that_opens();
         model.update(cx, |m, _| {
             m.launcher_client = launcher;

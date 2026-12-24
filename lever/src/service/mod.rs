@@ -896,7 +896,7 @@ impl Service {
         for (side, parent) in service.store.attached_sides().unwrap_or_default() {
             service.turns.remember_side(&side, Some(&parent));
         }
-        for child in service.store.attached_work().unwrap_or_default() {
+        for child in service.store.attached_delegates().unwrap_or_default() {
             let assignment = service.store.task_for_child(&child).ok().flatten();
             service.turns.remember_parent(&child, assignment.as_ref());
         }
@@ -1370,8 +1370,8 @@ impl Service {
         self.instances.project_revision()
     }
 
-    fn review_settings_current(&self, revision: u64) -> bool {
-        self.instances.review_settings_current(revision)
+    fn project_settings_current(&self, revision: u64) -> bool {
+        self.instances.project_settings_current(revision)
     }
 
     fn operation_socket(&mut self, thread: &str, timeout: Duration) -> Option<Result<PathBuf, String>> {
@@ -1654,9 +1654,9 @@ impl Service {
             && !(runs_code(&act.kind, &act.title) && shares.pictures().shown_by(&call.thread, act.turn))
     }
 
-    /// The only folder a review's harness sees, while it runs and after.
-    fn review_sees_only(&self, thread: &str) -> Option<PathBuf> {
-        let (instance, folder) = match self.harnesses.review_folder(thread) {
+    /// The only folder a limited session's harness sees, while it runs and after.
+    fn limited_sees_only(&self, thread: &str) -> Option<PathBuf> {
+        let (instance, folder) = match self.harnesses.limited_folder(thread) {
             Some((instance, folder)) => (instance.to_owned(), folder.to_owned()),
             None => {
                 let (_, instance) = self.recorded().read_only_thread(thread).ok()??;
@@ -1666,7 +1666,7 @@ impl Service {
         self.instances
             .settings()
             .instance(&instance)
-            .is_some_and(|instance| crate::factory::review_sees_only_its_folder(instance.kind))
+            .is_some_and(|instance| crate::factory::limited_sees_only_its_folder(instance.kind))
             .then(|| folder.into())
     }
 
@@ -1681,7 +1681,7 @@ impl Service {
         Sight {
             refused,
             folder: self.recorded().meta(thread).ok().flatten().map(|meta| meta.cwd.into()),
-            only_beneath: self.review_sees_only(thread),
+            only_beneath: self.limited_sees_only(thread),
             shown_a_share: self.turns.shares().pictures().shown_by(thread, turn),
         }
     }

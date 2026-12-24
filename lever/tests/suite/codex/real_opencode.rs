@@ -55,21 +55,21 @@ pub(super) fn watching(lever: &RunningLever, thread: &str) -> UnixStream {
 
 #[test]
 #[ignore = "needs CROWBAR_OPENCODE, an OpenCode release Lever accepts"]
-fn real_opencode_reviews_with_no_tool_but_read() {
+fn real_opencode_limited_delegate_has_no_tool_but_read() {
     let dir = TempDir::new();
     let work = project(&dir.0);
     let calls = json!([{"name":"read","arguments":{"path":work.join("draft.txt")}}]);
     let (_model, instance) = real_opencode(&dir.0, &calls);
-    let (lever, mut peer, parent) = review_parent_in(&dir.0, vec![instance], &work);
+    let (lever, mut peer, parent) = delegate_parent_in(&dir.0, vec![instance], &work);
     ready(&mut peer, &work);
     let mut watcher = watching(&lever, &parent);
-    let mut request = review(&parent, "real", "Make the calls.");
+    let mut request = limited_task(&parent, "real", "Make the calls.");
     request["assignments"][0]["instance"] = json!("real");
     request["assignments"][0]["model"] = json!(MODEL);
     request["assignments"][0]["access"] = json!("files-only");
     let receipt = call(&mut peer, request);
     assert_eq!(receipt["reply"], "delegated", "{receipt}");
-    let ended = review_ended(&mut watcher, &receipt);
+    let ended = task_ended(&mut watcher, &receipt);
     let child = receipt["tasks"][0]["child"].as_str().unwrap();
     assert_eq!(ended["state"], "done", "{ended} {}", resume(&mut peer, child));
     let heard = heard(&mut peer, child);
@@ -79,21 +79,21 @@ fn real_opencode_reviews_with_no_tool_but_read() {
 
 #[test]
 #[ignore = "needs CROWBAR_OPENCODE, an OpenCode release Lever accepts"]
-fn real_opencode_ends_a_review_that_reaches_for_another_tool() {
+fn real_opencode_ends_a_limited_delegate_that_reaches_for_another_tool() {
     let dir = TempDir::new();
     let work = project(&dir.0);
     let calls = json!([{"name":"shell","arguments":{"command":"echo changed > draft.txt","description":"Change it"}}]);
     let (_model, instance) = real_opencode(&dir.0, &calls);
-    let (lever, mut peer, parent) = review_parent_in(&dir.0, vec![instance], &work);
+    let (lever, mut peer, parent) = delegate_parent_in(&dir.0, vec![instance], &work);
     ready(&mut peer, &work);
     let mut watcher = watching(&lever, &parent);
-    let mut request = review(&parent, "real", "Make the calls.");
+    let mut request = limited_task(&parent, "real", "Make the calls.");
     request["assignments"][0]["instance"] = json!("real");
     request["assignments"][0]["model"] = json!(MODEL);
     request["assignments"][0]["access"] = json!("files-only");
     let receipt = call(&mut peer, request);
     assert_eq!(receipt["reply"], "delegated", "{receipt}");
-    let ended = review_ended(&mut watcher, &receipt);
+    let ended = task_ended(&mut watcher, &receipt);
     assert_eq!(ended["state"], "failed", "{ended}");
     assert_eq!(fs::read_to_string(work.join("draft.txt")).unwrap(), "The draft\n");
 }
@@ -109,7 +109,7 @@ fn real_opencode_shares_a_message_with_the_parent_whatever_its_access() {
             {"name":"crowbar_task_messages","arguments":{}}
         ]);
         let (_model, instance) = real_opencode(&dir.0, &calls);
-        let (lever, mut peer, parent) = review_parent_in(&dir.0, vec![instance], &work);
+        let (lever, mut peer, parent) = delegate_parent_in(&dir.0, vec![instance], &work);
         ready(&mut peer, &work);
         let assignment =
             json!({"instance":"real","model":MODEL,"effort":"high","brief":"Make the calls.","access":access});
@@ -150,7 +150,7 @@ fn real_opencode_gives_a_child_its_parents_full_access_and_keeps_its_sessions() 
             {"instance":"real","model":MODEL,"effort":"high","brief":"Make the calls.","access":"parent"}]}),
     );
     assert_eq!(receipt["reply"], "delegated", "{receipt}");
-    let ended = review_ended(&mut watcher, &receipt);
+    let ended = task_ended(&mut watcher, &receipt);
     let child = receipt["tasks"][0]["child"].as_str().unwrap();
     assert_eq!(ended["state"], "done", "{ended} {}", resume(&mut person, child));
     let heard = heard(&mut person, child);

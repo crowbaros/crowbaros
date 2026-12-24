@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-use super::super::reviews::{retry_line, task_preview};
+use super::super::tasks::{retry_line, task_preview};
 use super::*;
 use crate::agent::wire::parse_agent_event;
 use crowbar_protocol::lever::{TaskState, TaskSummary};
@@ -76,7 +76,7 @@ fn labels(win: &mut VisualTestContext) -> Vec<String> {
 
 #[gpui::test]
 fn a_row_and_its_child_follow_each_start_of_an_assignment(cx: &mut TestAppContext) {
-    let model = review_drawer(cx);
+    let model = child_drawer(cx);
     let surface = model.clone();
     let (_, win) =
         cx.add_window_view(|_, cx| super::super::AgentSurface::new(surface, "Virtual-1".into(), 0., 1280., false, cx));

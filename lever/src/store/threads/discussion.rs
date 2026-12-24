@@ -1,4 +1,4 @@
-use super::{DiscussionPage, DiscussionScope, DiscussionSeat, NewTaskMessage, PostResult, ReviewFolder, Store};
+use super::{CheckedFolder, DiscussionPage, DiscussionScope, DiscussionSeat, NewTaskMessage, PostResult, Store};
 use crowbar_protocol::lever::{TaskChild, TaskDiscussion, TaskMessage, TaskMessageKind, TaskSummary};
 use rusqlite::{OptionalExtension, params};
 
@@ -54,7 +54,7 @@ impl Store {
     pub(crate) fn discussion(
         &self,
         scope: &DiscussionScope,
-        folder: &ReviewFolder,
+        folder: &CheckedFolder,
     ) -> Result<Option<DiscussionPage>, String> {
         let Some((open, limited)) = self
             .conn
@@ -87,7 +87,7 @@ impl Store {
              ORDER BY t.position",
             )
             .map_err(failed)?
-            .query_map(params![scope.group, crate::harness::REVIEW_ACCESS.id()], |r| {
+            .query_map(params![scope.group, crate::harness::LIMITED_ACCESS.id()], |r| {
                 Ok(TaskChild {
                     thread: r.get(0)?,
                     turn: r.get::<_, i64>(1)? as u64,
@@ -124,7 +124,7 @@ impl Store {
     pub(crate) fn post_message(
         &self,
         scope: &DiscussionScope,
-        folder: &ReviewFolder,
+        folder: &CheckedFolder,
         post: &NewTaskMessage,
     ) -> Result<(PostResult, Option<TaskSummary>), String> {
         self.all_or_none("send a task message", || {

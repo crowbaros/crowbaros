@@ -1686,7 +1686,7 @@ fn a_receipt_lists_each_task_as_started_or_refused() {
 
 #[test]
 fn a_card_that_gives_work_is_known_by_its_title_and_no_other_is() {
-    for threads in 1..=MAX_ACTIVE_REVIEWS {
+    for threads in 1..=MAX_ACTIVE_DELEGATES {
         assert!(gives_work(&give_work_title(threads)), "{threads}");
     }
     for title in [
@@ -1710,7 +1710,7 @@ fn a_target_shows_what_a_delegate_gets_and_what_it_can_ask_for() {
     });
     let typed: DelegateTarget = serde_json::from_value(matched.clone()).unwrap();
     assert_eq!(serde_json::to_value(&typed).unwrap(), matched);
-    assert_eq!(typed.reason(), ReviewStatus::Available.label());
+    assert_eq!(typed.reason(), DelegateStatus::Available.label());
     let away: DelegateTarget = serde_json::from_value(json!({
         "instance":"opencode","name":"OpenCode","status":"not-signed-in","detail":"Sign in first.","models":[]
     }))
@@ -3058,7 +3058,7 @@ fn group_stop_closes_every_held_choice_even_with_a_stale_summary() {
 
 #[test]
 fn an_overlap_says_which_file_who_else_and_how_sure_lever_is() {
-    let mut overlap: WorkOverlap =
+    let mut overlap: TaskOverlap =
         serde_json::from_value(json!({"thread":"t-1","evidence":"unattributed","files":["a.md"],"count":1})).unwrap();
     assert_eq!(
         overlap.warning(),

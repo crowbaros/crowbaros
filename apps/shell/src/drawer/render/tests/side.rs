@@ -1,4 +1,4 @@
-use super::{click_drawer_control, review_drawer};
+use super::{child_drawer, click_drawer_control};
 use crate::agent::{AgentIntent, ThreadAction, wire::parse_agent_event};
 use crate::drawer::AgentSurface;
 use gpui::{Entity, Focusable, MouseButton, TestAppContext, VisualTestContext, px, size};
@@ -17,7 +17,7 @@ fn setup(cx: &mut TestAppContext, side: bool) -> Entity<crate::model::Model> {
 fn setup_with(cx: &mut TestAppContext, side: bool, record: Value) -> Entity<crate::model::Model> {
     cx.update(crate::ui::bind_keys);
     cx.update(crate::composer::bind);
-    let model = review_drawer(cx);
+    let model = child_drawer(cx);
     model.update(cx, |m, _| {
         let mut source = parent();
         source["reply"] = json!("resumed");
@@ -385,7 +385,7 @@ fn a_quote_from_the_parent_beside_side_names_the_parent_thread_and_its_message(c
 
     cx.update(crate::ui::bind_keys);
     cx.update(crate::composer::bind);
-    let model = review_drawer(cx);
+    let model = child_drawer(cx);
     let parent = json!({"thread":"t-9a","title":"Plan","cwd":"/work","working":false,
         "instance":"work","model":"example","effort":"high",
         "turns":[{"turn":1,"message":"Check dates","answer":"Our meeting is on Monday.","state":"done",

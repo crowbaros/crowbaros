@@ -519,7 +519,7 @@ fn a_shared_session_gets_task_progress_after_a_slash_command_without_repeating_h
         opencode_instance("first", "First", &shared, &script, None, None, json!({})),
         opencode_instance("next", "Next", &shared, &script, Some(&log), None, json!({})),
     ];
-    let (_lever, mut peer, parent) = super::codex::review_parent_with_instances(&dir.0, instances);
+    let (_lever, mut peer, parent) = super::codex::delegate_parent_with_instances(&dir.0, instances);
     write_frame(
         &mut peer,
         &json!({"op":"delegate","thread":parent,"turn":1,"key":"one","assignments":[

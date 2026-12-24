@@ -530,7 +530,7 @@ fn a_return_leaves_the_parents_queued_clipboard_share_with_its_message() {
 }
 
 #[test]
-fn queued_input_and_outliving_helpers_go_before_a_review() {
+fn queued_input_and_outliving_helpers_go_before_a_delegate() {
     let dir = TempDir::new();
     let (mut svc, handle, mut log, db, child) = collecting(&dir);
     working_parent(&mut svc, &handle, &mut log);
@@ -783,9 +783,9 @@ fn a_delayed_stop_of_an_older_turn_preserves_a_newer_return() {
     assert_eq!(stopped["reply"], "ok", "{stopped}");
     assert_eq!(task_delivery(&db), "ready");
     finish_turn(&mut svc, &handle, &mut log, "parent", 2);
-    let reviews = returns(&mut svc, &mut log);
-    assert_eq!(reviews.len(), 1);
-    assert!(reviews[0]["text"].as_str().unwrap().starts_with("Results for turn 2."));
+    let reports = returns(&mut svc, &mut log);
+    assert_eq!(reports.len(), 1);
+    assert!(reports[0]["text"].as_str().unwrap().starts_with("Results for turn 2."));
     svc.shutdown(&mut log).unwrap();
 }
 
@@ -810,7 +810,7 @@ fn a_ready_return_never_follows_the_parent_to_another_folder_or_harness() {
 }
 
 #[test]
-fn an_archived_parent_and_a_manual_review_never_start_a_return() {
+fn an_archived_parent_and_a_message_to_the_child_never_start_a_return() {
     for manual in [true, false] {
         let dir = TempDir::new();
         let (mut svc, handle, mut log, db, child) = collecting(&dir);
@@ -918,7 +918,7 @@ fn a_failed_parent_stop_blocks_a_ready_result_until_it_can_be_suppressed() {
 }
 
 #[test]
-fn a_new_review_cannot_keep_a_wait_from_getting_its_turn() {
+fn a_new_delegate_cannot_keep_a_wait_from_getting_its_turn() {
     let dir = TempDir::new();
     let (mut svc, handle, mut log, db, child) = collecting(&dir);
     working_parent(&mut svc, &handle, &mut log);
@@ -999,9 +999,9 @@ fn stopping_the_current_turn_withdraws_an_earlier_assignment_still_checking_its_
         .reply
         .unwrap();
     assert_eq!(second["turn"], 2, "{second}");
-    let review = json!({"op":"delegate","thread":parent,"turn":1,"key":"early","assignments":[
+    let group = json!({"op":"delegate","thread":parent,"turn":1,"key":"early","assignments":[
         {"instance":"fake","model":"example","effort":"high","brief":"Check this."}]});
-    let pending = svc.handle_request(2, true, false, &review, &mut log);
+    let pending = svc.handle_request(2, true, false, &group, &mut log);
     assert!(pending.reply.is_none(), "{:?}", pending.reply);
     let stop = svc
         .handle_request(1, true, false, &json!({"op":"stop","thread":parent,"turn":2}), &mut log)

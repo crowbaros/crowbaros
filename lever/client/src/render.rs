@@ -8,8 +8,8 @@ use crate::links::AnswerLinks;
 use crowbar_protocol::lever::{
     ActWire, DelegateAccess, ErrorCode, Event, NoteWire, PendingMoveWire, QueuedState, QueuedWire, RESULT_WAITS,
     RecoveryState, Reply, RequestState, RequestWire, RetryOffer, SubagentEventWire, SubagentState, SubagentWire,
-    Switches, TAKE_BACK, TOOL_KEEP_NOTE, TOOL_REQUEST_THREAD, TaskChanges, TaskDiscussion, TaskParent, TaskState,
-    TaskSummary, ThreadMoveWire, TurnDelegate, TurnFailure, TurnOrigin, TurnState, TurnWire, WorkOverlap,
+    Switches, TAKE_BACK, TOOL_KEEP_NOTE, TOOL_REQUEST_THREAD, TaskChanges, TaskDiscussion, TaskOverlap, TaskParent,
+    TaskState, TaskSummary, ThreadMoveWire, TurnDelegate, TurnFailure, TurnOrigin, TurnState, TurnWire,
     canonical_mode_name, is_instance_sign_in_hint, steer_offset,
 };
 use std::collections::{HashMap, HashSet};
@@ -237,7 +237,7 @@ pub(crate) fn task_line(task: &TaskSummary, group_status: Option<RecoveryState>)
     let changes = task.changes.as_deref().map_or_default(TaskChanges::lines);
     for file in changes
         .into_iter()
-        .chain(task.overlaps.iter().map(WorkOverlap::warning))
+        .chain(task.overlaps.iter().map(TaskOverlap::warning))
     {
         line.push_str("\n    ");
         line.push_str(&plain(&file));
@@ -1531,7 +1531,7 @@ mod tests {
         assert!(activity.should_print_task(&finished));
 
         let mut shared = updated.clone();
-        shared.overlaps = vec![crowbar_protocol::lever::WorkOverlap {
+        shared.overlaps = vec![crowbar_protocol::lever::TaskOverlap {
             thread: "c-2".into(),
             title: Some("Notes\u{1b}[2J".into()),
             evidence: crowbar_protocol::lever::OverlapEvidence::Reported,

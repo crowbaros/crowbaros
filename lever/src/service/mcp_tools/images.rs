@@ -384,7 +384,7 @@ impl Service {
             call.subagent.is_some(),
         ) != Some((call.turn, call.subagent.clone()))
             || self.image_mode(&call.thread, call.turn).as_ref() != Some(&call.mode)
-            || !self.review_settings_current(call.revision)
+            || !self.project_settings_current(call.revision)
             || self.store_dir().as_ref() != Some(&call.store_dir)
         {
             return refused(CHANGED);

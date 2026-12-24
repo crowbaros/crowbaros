@@ -63,7 +63,7 @@ independent children.
 assigned turns, a busy parent that reads nothing, an optional queued correction, a possible destination change,
 and repeated Stop and restart. It includes manual records that never
 start a reply. Claiming the reply and saving its turn form one step, as
-in [the SQLite transaction](../../../../src/store/threads/reviews.rs).
+in [the SQLite transaction](../../../../src/store/threads/delegates.rs).
 A restart can occur on either side of it. This model covers automatic
 transitions. The [scripted checks](../../../suite/codex/groups/recovery.rs)
 exercise the person's explicit recovery decisions against Lever itself.

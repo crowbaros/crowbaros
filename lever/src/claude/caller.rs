@@ -72,8 +72,8 @@ impl ParentCalls {
 
     pub(super) fn initialize(&mut self, session: &str, requested_hooks: bool, version: Option<&str>) {
         self.end();
-        self.session =
-            (requested_hooks && self.seen_prompts.is_some() && super::supports_review(version)).then(|| session.into());
+        self.session = (requested_hooks && self.seen_prompts.is_some() && super::supports_limited(version))
+            .then(|| session.into());
     }
 
     pub(super) fn close(&mut self) {
@@ -331,7 +331,7 @@ mod tests {
     }
 
     #[test]
-    fn only_a_supported_cli_initialized_with_hooks_offers_review_tools() {
+    fn only_a_supported_cli_initialized_with_hooks_offers_task_tools() {
         let mut unavailable = ParentCalls::default();
         assert!(!unavailable.ready());
         unavailable.restore(None);
@@ -511,7 +511,7 @@ mod tests {
         harness.caller.observe(&message(), &mut HashSet::new());
         harness.caller.callback(&hook());
         assert!(claim(&mut harness.caller));
-        assert!(harness.review_call_current("owner", "one"));
+        assert!(harness.task_call_current("owner", "one"));
         harness.handle_message(
             json!({"type":"user","parent_tool_use_id":"unknown","message":{"role":"user","content":[
                 {"type":"tool_result","tool_use_id":"one","content":"Done"}
@@ -519,7 +519,7 @@ mod tests {
             &mut Vec::new(),
         );
         assert!(harness.buffered_child_messages.contains_key("unknown"));
-        assert!(!harness.review_call_current("owner", "one"));
+        assert!(!harness.task_call_current("owner", "one"));
     }
 
     #[test]

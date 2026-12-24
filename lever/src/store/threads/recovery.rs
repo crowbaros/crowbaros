@@ -1,8 +1,8 @@
 use super::returns::Arrival;
-use super::{RecoveryPlan, RecoveryTurn, ReviewFolder, ReviewReturn, Store, TASK_COLUMNS, TaskSummary, task_summary};
-use crate::harness::REVIEW_ACCESS;
+use super::{CheckedFolder, RecoveryPlan, RecoveryTurn, Store, TASK_COLUMNS, TaskReturn, TaskSummary, task_summary};
+use crate::harness::LIMITED_ACCESS;
 use crowbar_protocol::lever::{
-    MAX_ACTIVE_REVIEWS, RecoverTasks, RecoveryAction, RecoveryState, TaskRecovery, TurnOrigin,
+    MAX_ACTIVE_DELEGATES, RecoverTasks, RecoveryAction, RecoveryState, TaskRecovery, TurnOrigin,
 };
 use rusqlite::{OptionalExtension, params};
 
@@ -129,7 +129,8 @@ impl Store {
 
     pub(crate) fn recovery_tasks(&self, request: &RecoverTasks) -> Result<Vec<TaskSummary>, String> {
         let tasks = self.group_tasks(&request.thread, &request.group)?;
-        if tasks.len() > MAX_ACTIVE_REVIEWS || request.action.request(&request.thread, &tasks).as_ref() != Some(request)
+        if tasks.len() > MAX_ACTIVE_DELEGATES
+            || request.action.request(&request.thread, &tasks).as_ref() != Some(request)
         {
             return Ok(Vec::new());
         }
@@ -139,7 +140,7 @@ impl Store {
     pub(crate) fn recovery_plan(
         &self,
         request: &RecoverTasks,
-        folder: &ReviewFolder,
+        folder: &CheckedFolder,
     ) -> Result<Option<RecoveryPlan>, String> {
         let failed = |e| format!("could not check the interrupted group: {e}");
         let target = self
@@ -159,7 +160,7 @@ impl Store {
                     folder.cwd
                 ],
                 |row| {
-                    Ok(ReviewReturn {
+                    Ok(TaskReturn {
                         tasks: Vec::new(),
                         recovered: true,
                         parent: request.thread.clone(),
@@ -195,7 +196,7 @@ impl Store {
                        AND NOT EXISTS (SELECT 1 FROM requests WHERE thread_id=h.id AND state='waiting')
                        AND NOT EXISTS (SELECT 1 FROM queued WHERE thread_id=h.id AND state IN ('queued','steering','confirming','uncertain'))
                        AND NOT EXISTS (SELECT 1 FROM subagents WHERE thread_id=h.id AND state='working')",
-                    params![task.id, REVIEW_ACCESS.id()],
+                    params![task.id, LIMITED_ACCESS.id()],
                     |r| Ok(RecoveryTurn {
                         child: child.clone(),
                         task: task.id.clone(),
@@ -224,7 +225,7 @@ impl Store {
     pub(crate) fn recover_assignments(
         &self,
         request: &RecoverTasks,
-        folder: &ReviewFolder,
+        folder: &CheckedFolder,
         plan: &RecoveryPlan,
         now: i64,
     ) -> Result<Vec<TaskSummary>, String> {
@@ -232,7 +233,7 @@ impl Store {
         self.all_or_none("resume the assignments", || {
             if self.recovery_plan(request, folder)?.as_ref() != Some(plan)
                 || !plan.turns.is_empty()
-                    && self.active_reviews(&request.thread)?.len() + plan.turns.len() > MAX_ACTIVE_REVIEWS
+                    && self.active_delegates(&request.thread)?.len() + plan.turns.len() > MAX_ACTIVE_DELEGATES
             {
                 return Err(changed.into());
             }

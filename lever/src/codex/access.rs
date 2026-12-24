@@ -303,9 +303,9 @@ impl Access {
         Ok(title)
     }
 
-    pub(super) fn for_review(&self, cwd: &str) -> Result<Self, String> {
+    pub(super) fn for_limited(&self, cwd: &str) -> Result<Self, String> {
         let mut access = self.clone().for_cwd(cwd);
-        access.selected = crate::harness::REVIEW_ACCESS;
+        access.selected = crate::harness::LIMITED_ACCESS;
         if !Path::new(cwd).is_absolute() || !self.requirements.permits(access.selected) {
             return Err("Codex policy does not allow unattended read-only work.".into());
         }

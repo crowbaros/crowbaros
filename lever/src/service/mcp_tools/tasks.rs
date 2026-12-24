@@ -1,11 +1,11 @@
 use super::super::decode::MainCaller;
-use super::super::delegation::{NO_ELIGIBLE_HARNESS, Proposal, ReviewRequester, TargetsQuery, takes_work};
+use super::super::delegation::{DelegateRequester, NO_ELIGIBLE_HARNESS, Proposal, TargetsQuery, takes_work};
 use super::super::instances::ProjectCheck;
 use super::super::wire::ReplyFrame;
 use super::{Approval, McpCall, RequestOutcome, Service, WireReply, error_outcome, mcp, mcp_result};
 use crate::log::Log;
-use crate::store::{GroupStop, ReviewFolder, ReviewGroup, ReviewResult, TaskEvidence, TaskResultPage};
-use crowbar_protocol::lever::{ErrorCode, ReviewStatus, TaskChild, TaskState};
+use crate::store::{CheckedFolder, DelegateGroup, GroupStop, TaskEvidence, TaskResult, TaskResultPage};
+use crowbar_protocol::lever::{DelegateStatus, ErrorCode, TaskChild, TaskState};
 use serde::Serialize;
 
 #[derive(serde::Deserialize)]
@@ -21,7 +21,7 @@ enum Cancel {
     Group(String),
 }
 
-pub(super) enum ReviewTool {
+pub(super) enum TaskTool {
     Targets { instance: Option<String> },
     Give(Box<Proposal>),
     Result { page: TaskResultPage, cwd: String },
@@ -35,10 +35,10 @@ fn bad_request(message: &str) -> RequestOutcome {
     error_outcome(ErrorCode::InvalidRequest, message)
 }
 
-pub(super) const STALE_REVIEW: &str = "This tool needs the live main session and its current turn.";
+pub(super) const STALE_CALLER: &str = "This tool needs the live main session and its current turn.";
 
-pub(in super::super) fn stale_review_caller() -> RequestOutcome {
-    error_outcome(ErrorCode::Unauthorized, STALE_REVIEW)
+pub(in super::super) fn stale_caller() -> RequestOutcome {
+    error_outcome(ErrorCode::Unauthorized, STALE_CALLER)
 }
 
 pub(super) fn tool_json(value: &impl Serialize) -> ReplyFrame {
@@ -48,7 +48,7 @@ pub(super) fn tool_json(value: &impl Serialize) -> ReplyFrame {
     }
 }
 
-pub(in super::super) fn review_reply(mut outcome: RequestOutcome) -> RequestOutcome {
+pub(in super::super) fn task_reply(mut outcome: RequestOutcome) -> RequestOutcome {
     outcome.reply = outcome.reply.map(|reply| {
         if let Some(reason) = reply.refusal_message() {
             let message = match reply.refusal_code() {
@@ -72,13 +72,13 @@ impl Service {
         let Some(choices @ WireReply::DelegateTargets { capacity, targets, .. }) =
             outcome.reply.as_ref().and_then(ReplyFrame::as_reply)
         else {
-            return review_reply(outcome);
+            return task_reply(outcome);
         };
         outcome.subscribe = None;
         outcome.reply = Some(if !targets.iter().any(takes_work) {
             let message = if targets
                 .iter()
-                .any(|target| target.status == ReviewStatus::IncompatibleAccess)
+                .any(|target| target.status == DelegateStatus::IncompatibleAccess)
             {
                 "Lever can’t confirm this thread’s access, so no harness can take a task. Check its mode with the person or do the work here."
             } else {
@@ -93,15 +93,15 @@ impl Service {
         outcome
     }
 
-    pub(super) fn review_call(
+    pub(super) fn task_call(
         &mut self,
         thread: &str,
         call: &McpCall<'_>,
         approval: Option<Approval>,
-    ) -> Result<(Box<MainCaller>, ReviewTool), RequestOutcome> {
+    ) -> Result<(Box<MainCaller>, TaskTool), RequestOutcome> {
         let confirmed = approval.as_ref().map(|approval| approval.turn);
         let Some(caller) = self.claim_main_call(thread, call, confirmed) else {
-            return Err(self.not_main(thread, STALE_REVIEW));
+            return Err(self.not_main(thread, STALE_CALLER));
         };
         let turn = caller.turn;
         let args = call.arguments.clone();
@@ -112,7 +112,7 @@ impl Service {
                 if instance.as_ref().is_some_and(|id| id.trim().is_empty()) {
                     return Err(bad_request("Choose a harness instance or omit it."));
                 }
-                ReviewTool::Targets { instance }
+                TaskTool::Targets { instance }
             }
             mcp::TOOL_DELEGATE => {
                 let mut args = args;
@@ -127,11 +127,11 @@ impl Service {
                         ));
                     }
                 }
-                let mut request: ReviewGroup = super::super::decode::delegate_request(args)?.into();
+                let mut request: DelegateGroup = super::super::decode::delegate_request(args)?.into();
                 let (allowed, replaces) = approval.map_or_default(|approval| (approval.work, approval.replaces));
                 request.replaces = replaces;
-                super::super::decode::validate_review(&request)?;
-                let parent = self.admit_review(&request)?;
+                super::super::decode::validate_group(&request)?;
+                let parent = self.admit_group(&request)?;
                 if !super::super::requests::task_scope(self.secret_files(), thread, call.arguments) {
                     return Err(bad_request("Keep private input and shares out of assignments."));
                 }
@@ -143,22 +143,22 @@ impl Service {
                     }
                     proposal.allowed = true;
                 }
-                ReviewTool::Give(Box::new(proposal))
+                TaskTool::Give(Box::new(proposal))
             }
             mcp::TOOL_TASK_RESULT => {
                 let page = serde_json::from_value::<TaskResultPage>(args)
                     .ok()
                     .filter(|page| call.arguments.is_object() && !page.task.is_empty())
                     .ok_or_else(|| bad_request("Give a task ID and an optional byte offset from next_task_result."))?;
-                let active = self.turns.working_turn(thread).ok_or_else(stale_review_caller)?;
-                ReviewTool::Result {
+                let active = self.turns.working_turn(thread).ok_or_else(stale_caller)?;
+                TaskTool::Result {
                     page,
                     cwd: active.cwd.clone(),
                 }
             }
             _ => match serde_json::from_value(args).map_err(|_| bad_request("Give one task ID or one group ID."))? {
                 Cancel::Group(group) => {
-                    ReviewTool::StopGroup(self.plan_group_stop(thread, &group, ReviewRequester::Agent)?)
+                    TaskTool::StopGroup(self.plan_group_stop(thread, &group, DelegateRequester::Agent)?)
                 }
                 Cancel::Task(task) => {
                     let result = self.lookup_task_result(thread, &TaskResultPage { task, offset: 0 })?;
@@ -170,14 +170,14 @@ impl Service {
                         .child
                         .filter(|_| result.task.ended.is_none())
                         .ok_or_else(|| bad_request("This task has already ended."))?;
-                    ReviewTool::Stop(child)
+                    TaskTool::Stop(child)
                 }
             },
         };
         Ok((caller, tool))
     }
 
-    fn lookup_task_result(&self, thread: &str, page: &TaskResultPage) -> Result<ReviewResult, RequestOutcome> {
+    fn lookup_task_result(&self, thread: &str, page: &TaskResultPage) -> Result<TaskResult, RequestOutcome> {
         self.recorded()
             .task_result(thread, page)
             .map_err(|_| error_outcome(ErrorCode::StorageError, "Could not look up this task."))?
@@ -189,11 +189,11 @@ impl Service {
         caller: &MainCaller,
         thread: &str,
         page: &TaskResultPage,
-        folder: Option<&ReviewFolder>,
+        folder: Option<&CheckedFolder>,
         log: &mut Log,
     ) -> RequestOutcome {
         let Some(active) = self.turns.working_turn(thread).filter(|_| caller.valid(self, thread)) else {
-            return review_reply(stale_review_caller());
+            return task_reply(stale_caller());
         };
         let turn = active.turn;
         let evidence = TaskEvidence::Result(&page.task);
@@ -201,33 +201,33 @@ impl Service {
             self.verify_task_recipient(thread, active, &caller.session, folder, evidence)
                 .is_ok()
         }) {
-            return review_reply(error_outcome(
+            return task_reply(error_outcome(
                 ErrorCode::Refused,
                 "This session cannot receive task results.",
             ));
         }
         let mut result = match self.lookup_task_result(thread, page) {
             Ok(result) => result,
-            Err(outcome) => return review_reply(outcome),
+            Err(outcome) => return task_reply(outcome),
         };
         let available = match &result.task.child {
-            Some(child) => self.recorded().review_available(thread, &child.thread),
+            Some(child) => self.recorded().delegate_available(thread, &child.thread),
             None => result.task.state == TaskState::Refused,
         };
         if !available {
-            return review_reply(bad_request("This task’s child is unavailable."));
+            return task_reply(bad_request("This task’s child is unavailable."));
         }
         if !result.task.access.limited()
             && let Some(child) = &result.task.child
         {
-            result.files = self.recorded().work_files(&child.thread, child.turn).ok();
+            result.files = self.recorded().task_files(&child.thread, child.turn).ok();
         }
         if page.offset != 0 {
             let Some(answer) = &result.answer else {
-                return review_reply(bad_request("This task has no completed answer to read."));
+                return task_reply(bad_request("This task has no completed answer to read."));
             };
             if answer.is_empty() {
-                return review_reply(bad_request(
+                return task_reply(bad_request(
                     "This offset does not start a character in the assigned answer.",
                 ));
             }
@@ -240,11 +240,11 @@ impl Service {
         let arrives = result.task.ended.is_some() && !comparing;
         if let Err(err) = self.record().result_read(thread, &page.task, turn, arrives) {
             crate::service::wire::store_failed(log, &err);
-            return review_reply(error_outcome(ErrorCode::StorageError, "Could not look up this task."));
+            return task_reply(error_outcome(ErrorCode::StorageError, "Could not look up this task."));
         }
         match self.lookup_task_result(thread, page) {
             Ok(now) => result.task.return_pending = now.task.return_pending,
-            Err(outcome) => return review_reply(outcome),
+            Err(outcome) => return task_reply(outcome),
         }
         RequestOutcome {
             reply: Some(tool_json(&result)),
@@ -253,16 +253,16 @@ impl Service {
         }
     }
 
-    pub(super) fn run_review_tool(
+    pub(super) fn run_task_tool(
         &mut self,
         peer: u64,
         thread: &str,
         caller: Box<MainCaller>,
-        tool: ReviewTool,
+        tool: TaskTool,
         log: &mut Log,
     ) -> RequestOutcome {
-        review_reply(match tool {
-            ReviewTool::Targets { instance } => {
+        task_reply(match tool {
+            TaskTool::Targets { instance } => {
                 let outcome = self.handle_targets(
                     peer,
                     TargetsQuery {
@@ -277,7 +277,7 @@ impl Service {
                 );
                 return Self::targets_reply(outcome);
             }
-            ReviewTool::Give(proposal) => {
+            TaskTool::Give(proposal) => {
                 let Proposal {
                     request,
                     members,
@@ -287,9 +287,9 @@ impl Service {
                 } = *proposal;
                 self.check_assignment(peer, request, members, allowed, cwd, Some(caller))
             }
-            ReviewTool::Stop(child) => self.cancel_review(child, log),
-            ReviewTool::StopGroup(stop) => self.stop_group(stop, log),
-            ReviewTool::Result { page, cwd } => self.check_project_folders(
+            TaskTool::Stop(child) => self.cancel_delegate(child, log),
+            TaskTool::StopGroup(stop) => self.stop_group(stop, log),
+            TaskTool::Result { page, cwd } => self.check_project_folders(
                 peer,
                 ProjectCheck::Result {
                     caller,

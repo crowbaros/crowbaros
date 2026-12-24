@@ -63,7 +63,7 @@ impl AgentSurface {
                             .child({
                                 let mut heading = super::turn::result_heading(&turn.message, p);
                                 if let Some(link) = controller.state.visible_parent()
-                                    && controller.review_evidence.as_deref().is_some_and(|e| {
+                                    && controller.task_evidence.as_deref().is_some_and(|e| {
                                         e.task == link.task && e.return_turn == Some(turn.turn) && evidence::stale(e)
                                     })
                                 {
@@ -583,7 +583,7 @@ impl AgentSurface {
                     )
                     .when(!sidebar, |bar| bar.child(self.new_thread_button(enabled, false, p, cx))),
             )
-            .children(self.waiting_reviews(&controller.state, parent.thread(), reading.width().into(), p, cx))
+            .children(self.waiting_tasks(&controller.state, parent.thread(), reading.width().into(), p, cx))
             .child(
                 div()
                     .relative()

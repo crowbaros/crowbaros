@@ -415,7 +415,7 @@ impl Service {
             );
         }
         if let ClientRequest::RegenerateTitle { thread } = &request
-            && let Err((code, message)) = self.check_review_selection(thread, None, None, None, !from_thread)
+            && let Err((code, message)) = self.check_delegate_selection(thread, None, None, None, !from_thread)
         {
             return error_outcome(code, &message);
         }
@@ -703,7 +703,7 @@ impl Service {
             ),
             ClientRequest::Stop { thread, turn } => self.handle_stop(&thread, turn, log),
             ClientRequest::StopGroup { thread, group } => {
-                match self.plan_group_stop(&thread, &group, super::delegation::ReviewRequester::Person) {
+                match self.plan_group_stop(&thread, &group, super::delegation::DelegateRequester::Person) {
                     Ok(stop) => self.stop_group(stop, log),
                     Err(outcome) => outcome,
                 }
@@ -720,7 +720,7 @@ impl Service {
                 ErrorCode::Unauthorized,
                 "Only the person can give a task from the terminal.",
             ),
-            ClientRequest::Delegate(request) => self.handle_review(peer_id, request.into()),
+            ClientRequest::Delegate(request) => self.handle_delegate(peer_id, request.into()),
             ClientRequest::DelegateTargets {
                 thread,
                 cwd,

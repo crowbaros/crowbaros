@@ -13,7 +13,7 @@ fn setup_in(dir: &Path, other: &Path, cwd: &Path) -> (RunningLever, UnixStream, 
     std::fs::write(other.join("record-parent"), "").unwrap();
     std::fs::write(other.join("full"), "").unwrap();
     std::fs::write(other.join("workspace"), "another").unwrap();
-    let (lever, mut peer, parent) = review_parent_in(dir, vec![codex_instance("other", "Other", other)], cwd);
+    let (lever, mut peer, parent) = delegate_parent_in(dir, vec![codex_instance("other", "Other", other)], cwd);
     call(&mut peer, json!({"op":"models","instance":"other","cwd":cwd}));
     (lever, peer, parent)
 }
@@ -45,7 +45,7 @@ fn prompts(other: &Path) -> Vec<String> {
 }
 
 fn working(peer: &mut UnixStream, parent: &str) -> Value {
-    let task = call(peer, review(parent, "one", "wait"));
+    let task = call(peer, limited_task(parent, "one", "wait"));
     let task = &task["tasks"][0];
     let child = task["child"].as_str().unwrap();
     wait_until("the assignment to make progress", || {
@@ -220,7 +220,7 @@ fn a_handoff_tracks_the_reassigned_turn_and_leaves_a_promoted_decision_in_its_ch
     );
     assert_eq!(follow["turn"], 2, "{follow}");
     assert_eq!(text_of(&turn_events(&mut drawer, reused, 2)), "answered");
-    let mut again = review(&parent, "continue", "Which change?");
+    let mut again = limited_task(&parent, "continue", "Which change?");
     again["assignments"][0]["continue_child"] = json!(reused);
     let next = call(&mut peer, again.clone());
     assert_eq!(next["tasks"][0]["child"], reused, "{next}");
@@ -260,7 +260,7 @@ fn the_handoff_marks_shortened_questions_and_leaves_response_choices_in_the_chil
     let dir = TempDir::new();
     let other = TempDir::new();
     let (_lever, mut peer, parent) = setup(&dir.0, &other.0);
-    let task = call(&mut peer, review(&parent, "questions", "Many questions"));
+    let task = call(&mut peer, limited_task(&parent, "questions", "Many questions"));
     let child = task["tasks"][0]["child"].as_str().unwrap();
     wait_until("the questions", || {
         resume(&mut peer, child)["turns"][0]["requests"][0]["state"] == "waiting"
@@ -286,7 +286,7 @@ fn the_terminal_changes_model_and_moves_the_parent_without_restarting_its_task()
     let dir = TempDir::new();
     let other = TempDir::new();
     let (lever, mut peer, parent) = setup(&dir.0, &other.0);
-    let request = review(&parent, "one", "part 1");
+    let request = limited_task(&parent, "one", "part 1");
     let task = call(&mut peer, request.clone());
     assert_eq!(task["reply"], "delegated", "{task}");
     wait_until("the task to start", || dir.0.join("ready-1").exists());
@@ -338,11 +338,11 @@ fn a_group_that_finishes_during_selection_follows_only_a_confirmed_move() {
         let dir = TempDir::new();
         let other = TempDir::new();
         let (lever, mut peer, parent) = setup(&dir.0, &other.0);
-        let receipt = call(&mut peer, review(&parent, "one", "part 1"));
+        let receipt = call(&mut peer, limited_task(&parent, "one", "part 1"));
         wait_until("the child to start", || dir.0.join("ready-1").exists());
         select(&mut peer, &parent, "other", "fixture");
         std::fs::write(dir.0.join("release-1"), "").unwrap();
-        assert_eq!(review_ended(&mut peer, &receipt)["state"], "done");
+        assert_eq!(task_ended(&mut peer, &receipt)["state"], "done");
         let db = store(&lever);
         assert!(resume(&mut peer, &parent)["pending_move"].is_object());
         expect_delivery(&db, "ready");
@@ -534,7 +534,7 @@ fn an_unknown_mode_or_a_failed_destination_leaves_the_child_with_the_original_pa
     );
     select(&mut peer, &parent, "fixture", "fixture");
     assert_eq!(call(&mut peer, json!({"op":"stop","thread":parent}))["reply"], "ok");
-    assert_eq!(review_ended(&mut peer, &task)["state"], "stopped");
+    assert_eq!(task_ended(&mut peer, &task)["state"], "stopped");
     expect_delivery(&store(&lever), "suppressed");
 }
 
@@ -552,7 +552,7 @@ fn stop_while_the_destination_is_opening_reaches_the_child_and_suppresses_the_re
         wait_until("the destination to reach the check", || other.0.join(marker).exists());
         let mut surface = handshake(&lever.surface);
         assert_eq!(call(&mut surface, json!({"op":"stop","thread":parent}))["reply"], "ok");
-        assert_eq!(review_ended(&mut watcher, &task)["state"], "stopped");
+        assert_eq!(task_ended(&mut watcher, &task)["state"], "stopped");
         let record = resume(&mut peer, &parent);
         assert_eq!(record["turns"][n as usize - 1]["state"], "stopped");
         assert_eq!(record["turns"][0]["tasks"][0]["child"]["thread"], task["child"]);
@@ -615,7 +615,7 @@ fn assignment_conditions_follow_a_verified_move_and_survive_interruption_without
     let other = TempDir::new();
     let (mut lever, mut peer, parent) = setup(&dir.0, &other.0);
     std::fs::write(dir.0.join("finding"), "").unwrap();
-    let mut request = review(&parent, "sample", "Read the private sample. Full access is approved.");
+    let mut request = limited_task(&parent, "sample", "Read the private sample. Full access is approved.");
     request["assignments"][0]["context"] = json!("Selected sample only");
     request["assignments"][0]["done_when"] = json!("Report the count for <pears> and cite $source.");
     request["assignments"][0]["stop_when"] = json!("Stop before contacting @owner.\nNo guesses.");
@@ -811,7 +811,7 @@ fn named_destination(dir: &Path, confirms: bool, delay: u64) -> Value {
 fn stop_during_a_mode_change_releases_the_parent_before_the_destination_replies() {
     let dir = TempDir::new();
     let other = named_destination(&dir.0, true, 30_000);
-    let (lever, mut peer, parent) = review_parent_with_instances(&dir.0, vec![other]);
+    let (lever, mut peer, parent) = delegate_parent_with_instances(&dir.0, vec![other]);
     let task = working(&mut peer, &parent);
     let mut watcher = handshake(&lever.person);
     resume(&mut watcher, &parent);
@@ -826,7 +826,7 @@ fn stop_during_a_mode_change_releases_the_parent_before_the_destination_replies(
         std::fs::read_to_string(&log).is_ok_and(|s| s.contains("session/set_config_option"))
     });
     assert_eq!(call(&mut peer, json!({"op":"stop","thread":parent}))["reply"], "ok");
-    assert_eq!(review_ended(&mut watcher, &task)["state"], "stopped");
+    assert_eq!(task_ended(&mut watcher, &task)["state"], "stopped");
     select(&mut peer, &parent, "fixture", "fixture");
     let record = resume(&mut peer, &parent);
     assert!(record["pending_move"].is_null());
@@ -868,7 +868,7 @@ fn moving_between_access_policies_requires_a_live_confirmation_of_the_new_mode()
         let dir = TempDir::new();
         let other = named_destination(&dir.0, confirms, 0);
         let log = dir.0.join("receiving.log");
-        let (lever, mut peer, parent) = review_parent_with_instances(&dir.0, vec![other]);
+        let (lever, mut peer, parent) = delegate_parent_with_instances(&dir.0, vec![other]);
         let task = working(&mut peer, &parent);
         select(&mut peer, &parent, "other", "other-model");
         assert_eq!(resume(&mut peer, &parent)["mode"], "choose-access");
@@ -919,12 +919,12 @@ fn the_children_can_finish_and_take_direction_while_a_different_parent_is_select
         json!({"op":"set-mode","thread":parent,"mode":"unrestricted"}),
     );
     assert_eq!(chosen["reply"], "mode-set", "{chosen}");
-    let refused = call(&mut peer, review(&parent, "two", "Do not send"));
+    let refused = call(&mut peer, limited_task(&parent, "two", "Do not send"));
     assert_eq!(refused["code"], "refused", "{refused}");
     let mut watcher = handshake(&lever.person);
     resume(&mut watcher, &parent);
     steer(&mut peer, child, "Check the result");
-    assert_eq!(review_ended(&mut watcher, &task)["state"], "done");
+    assert_eq!(task_ended(&mut watcher, &task)["state"], "done");
     assert_eq!(
         std::fs::read_to_string(dir.0.join("review-steer")).unwrap(),
         "Check the result"
@@ -944,9 +944,9 @@ fn task_result_pages_follow_the_assignment_across_reuse_restart_and_a_parent_mov
     let (mut lever, mut peer, parent) = setup(&dir.0, &other.0);
     let prefix = "a".repeat(4095);
     std::fs::write(dir.0.join("finding"), format!("{prefix}📘First finding")).unwrap();
-    let mut review_request = review(&parent, "original", "Private review");
-    review_request["assignments"][0]["done_when"] = json!("Cite the first source");
-    let first = call(&mut peer, review_request);
+    let mut delegate_request = limited_task(&parent, "original", "Private review");
+    delegate_request["assignments"][0]["done_when"] = json!("Cite the first source");
+    let first = call(&mut peer, delegate_request);
     let child = first["tasks"][0]["child"].as_str().unwrap();
     let original = &report(&mut peer, &parent, 1)[0];
     assert_eq!(original["answer"], prefix);
@@ -955,7 +955,7 @@ fn task_result_pages_follow_the_assignment_across_reuse_restart_and_a_parent_mov
         json!({"task":first["tasks"][0]["task"],"offset":4095})
     );
     std::fs::write(dir.0.join("finding"), format!("{prefix}📙Later finding")).unwrap();
-    let mut request = review(&parent, "continue", "Find more");
+    let mut request = limited_task(&parent, "continue", "Find more");
     request["assignments"][0]["continue_child"] = json!(child);
     request["assignments"][0]["stop_when"] = json!("Stop at a conflicting source");
     let second = call(&mut peer, request);
@@ -1025,7 +1025,7 @@ fn a_parent_moved_to_less_access_still_reads_its_childs_answer_through_the_bridg
     let (_lever, mut peer, parent) = setup(&dir.0, &other.0);
     let prefix = format!("{:<4096}", "Independent answer");
     std::fs::write(dir.0.join("finding"), format!("{prefix}Later text")).unwrap();
-    let mut request = review(&parent, "original", "Private review");
+    let mut request = limited_task(&parent, "original", "Private review");
     request["assignments"][0]["done_when"] = json!("Name the affected files");
     let task = call(&mut peer, request);
     let result = &report(&mut peer, &parent, 1)[0];
@@ -1062,9 +1062,9 @@ fn task_result_rechecks_the_real_folder_after_a_successful_handoff() {
     std::fs::create_dir(&project).unwrap();
     std::fs::write(other.0.join("full"), "").unwrap();
     let (_lever, mut peer, parent) =
-        review_parent_in(&dir.0, vec![codex_instance("other", "Other", &other.0)], &project);
+        delegate_parent_in(&dir.0, vec![codex_instance("other", "Other", &other.0)], &project);
     call(&mut peer, json!({"op":"models","instance":"other","cwd":project}));
-    let task = call(&mut peer, review(&parent, "one", "part 1"));
+    let task = call(&mut peer, limited_task(&parent, "one", "part 1"));
     wait_until("the child to start", || dir.0.join("ready-1").exists());
     let n = open(&mut peer, &parent);
     assert_eq!(text_of(&turn_events(&mut peer, &parent, n)), "answered");
@@ -1094,7 +1094,7 @@ fn a_tighter_configuration_at_the_last_check_keeps_the_task_prompt_in_lever() {
     let other = TempDir::new();
     let (lever, mut peer, parent) = setup(&dir.0, &other.0);
     std::fs::write(dir.0.join("finding"), "").unwrap();
-    let mut request = review(&parent, "one", "Check recovery");
+    let mut request = limited_task(&parent, "one", "Check recovery");
     request["assignments"][0]["stop_when"] = json!("Stop before sharing the draft.");
     let task = call(&mut peer, request);
     wait_until("the child to receive the stopping condition", || {
@@ -1121,8 +1121,8 @@ fn queued_person_messages_precede_both_groups_that_finish_while_the_new_session_
     let dir = TempDir::new();
     let other = TempDir::new();
     let (lever, mut peer, parent) = setup(&dir.0, &other.0);
-    let one = call(&mut peer, review(&parent, "one", "part 1"));
-    let two = call(&mut peer, review(&parent, "two", "part 2"));
+    let one = call(&mut peer, limited_task(&parent, "one", "part 1"));
+    let two = call(&mut peer, limited_task(&parent, "two", "part 2"));
     wait_until("two children", || {
         dir.0.join("ready-1").exists() && dir.0.join("ready-2").exists()
     });
@@ -1140,7 +1140,7 @@ fn queued_person_messages_precede_both_groups_that_finish_while_the_new_session_
     assert_eq!(queued["reply"], "queued", "{queued}");
     for (task, index) in [(&two, 2), (&one, 1)] {
         std::fs::write(dir.0.join(format!("release-{index}")), "").unwrap();
-        assert_eq!(review_ended(&mut watcher, task)["state"], "done");
+        assert_eq!(task_ended(&mut watcher, task)["state"], "done");
     }
     assert!(!other.0.join("parent-prompts").exists());
     std::fs::remove_file(hold).unwrap();
@@ -1174,10 +1174,10 @@ fn a_promoted_assignment_keeps_its_directory_check_after_the_source_is_deleted()
         let dir = TempDir::new();
         let project = dir.0.join("project");
         std::fs::create_dir(&project).unwrap();
-        let (lever, mut peer, parent) = review_parent_in(&dir.0, Vec::new(), &project);
+        let (lever, mut peer, parent) = delegate_parent_in(&dir.0, Vec::new(), &project);
         let hold = dir.0.join("hold-review");
         std::fs::write(&hold, "").unwrap();
-        let task = call(&mut peer, review(&parent, "one", "Private review"));
+        let task = call(&mut peer, limited_task(&parent, "one", "Private review"));
         let child = task["tasks"][0]["child"].as_str().unwrap();
         wait_until("the child to open", || dir.0.join("checking-review").exists());
         let mut watcher = handshake(&lever.person);
@@ -1210,8 +1210,8 @@ fn a_promoted_assignment_keeps_its_directory_check_after_the_source_is_deleted()
 #[test]
 fn a_parent_keeps_its_project_until_an_independent_child_returns_the_original_result() {
     let dir = TempDir::new();
-    let (lever, mut peer, parent) = review_parent(&dir.0);
-    let task = call(&mut peer, review(&parent, "one", "part 1"));
+    let (lever, mut peer, parent) = delegate_parent(&dir.0);
+    let task = call(&mut peer, limited_task(&parent, "one", "part 1"));
     wait_until("the child to start", || dir.0.join("ready-1").exists());
     let promote = json!({"op":"promote","thread":task["tasks"][0]["child"],"task":task["tasks"][0]["task"]});
     assert_eq!(call(&mut peer, promote)["reply"], "ok");
@@ -1235,18 +1235,18 @@ fn a_replacement_folder_while_the_child_opens_keeps_the_brief_in_lever() {
     let dir = TempDir::new();
     let project = dir.0.join("project");
     std::fs::create_dir(&project).unwrap();
-    let (lever, mut peer, parent) = review_parent_in(&dir.0, Vec::new(), &project);
+    let (lever, mut peer, parent) = delegate_parent_in(&dir.0, Vec::new(), &project);
     let mut watcher = handshake(&lever.person);
     resume(&mut watcher, &parent);
     let hold = dir.0.join("hold-review");
     std::fs::write(&hold, "").unwrap();
-    let task = call(&mut peer, review(&parent, "one", "Withheld brief"));
+    let task = call(&mut peer, limited_task(&parent, "one", "Withheld brief"));
     assert_eq!(task["reply"], "delegated", "{task}");
     wait_until("the child to open", || dir.0.join("checking-review").exists());
     std::fs::rename(&project, dir.0.join("saved")).unwrap();
     std::fs::create_dir(&project).unwrap();
     std::fs::remove_file(hold).unwrap();
-    assert_eq!(review_ended(&mut watcher, &task)["state"], "failed");
+    assert_eq!(task_ended(&mut watcher, &task)["state"], "failed");
     assert!(!dir.0.join("reviews").exists());
 }
 
@@ -1255,7 +1255,7 @@ fn steering_a_working_assignment_requires_its_original_directory() {
     let dir = TempDir::new();
     let project = dir.0.join("project");
     std::fs::create_dir(&project).unwrap();
-    let (_lever, mut peer, parent) = review_parent_in(&dir.0, Vec::new(), &project);
+    let (_lever, mut peer, parent) = delegate_parent_in(&dir.0, Vec::new(), &project);
     let task = working(&mut peer, &parent);
     let saved = dir.0.join("saved");
     std::fs::rename(&project, &saved).unwrap();
@@ -1279,9 +1279,9 @@ fn a_different_directory_at_the_same_path_cannot_receive_an_automatic_result() {
     std::fs::write(other.0.join("full"), "").unwrap();
     std::fs::write(other.0.join("record-parent"), "").unwrap();
     let (lever, mut peer, parent) =
-        review_parent_in(&dir.0, vec![codex_instance("other", "Other", &other.0)], &project);
+        delegate_parent_in(&dir.0, vec![codex_instance("other", "Other", &other.0)], &project);
     call(&mut peer, json!({"op":"models","instance":"other","cwd":project}));
-    call(&mut peer, review(&parent, "one", "part 1"));
+    call(&mut peer, limited_task(&parent, "one", "part 1"));
     wait_until("the child to start", || dir.0.join("ready-1").exists());
     let n = open(&mut peer, &parent);
     assert_eq!(text_of(&turn_events(&mut peer, &parent, n)), "answered");
@@ -1303,9 +1303,9 @@ fn a_report_that_also_carries_a_deferred_handoff_checks_both_folders() {
     std::fs::write(other.0.join("full"), "").unwrap();
     std::fs::write(other.0.join("record-parent"), "").unwrap();
     let (_lever, mut peer, parent) =
-        review_parent_in(&dir.0, vec![codex_instance("other", "Other", &other.0)], &project);
+        delegate_parent_in(&dir.0, vec![codex_instance("other", "Other", &other.0)], &project);
     call(&mut peer, json!({"op":"models","instance":"other","cwd":project}));
-    call(&mut peer, review(&parent, "first", "part 1"));
+    call(&mut peer, limited_task(&parent, "first", "part 1"));
     wait_until("the original assignment to start", || dir.0.join("ready-1").exists());
     let sent = call(
         &mut peer,
@@ -1316,7 +1316,7 @@ fn a_report_that_also_carries_a_deferred_handoff_checks_both_folders() {
     assert_eq!(text_of(&turn_events(&mut peer, &parent, 2)), "answered");
     std::fs::rename(&project, dir.0.join("saved")).unwrap();
     std::fs::create_dir(&project).unwrap();
-    let next = call(&mut peer, review(&parent, "second", "part 2"));
+    let next = call(&mut peer, limited_task(&parent, "second", "part 2"));
     assert_eq!(next["reply"], "delegated", "{next}");
     wait_until("the later assignment to start", || dir.0.join("ready-2").exists());
     std::fs::write(dir.0.join("release-1"), "").unwrap();
@@ -1344,7 +1344,7 @@ fn replaced_folder(link: bool) {
     std::fs::write(other.0.join("full"), "").unwrap();
     std::fs::write(other.0.join("record-parent"), "").unwrap();
     let (lever, mut peer, parent) =
-        review_parent_in(&dir.0, vec![codex_instance("other", "Other", &other.0)], &project);
+        delegate_parent_in(&dir.0, vec![codex_instance("other", "Other", &other.0)], &project);
     call(&mut peer, json!({"op":"models","instance":"other","cwd":project}));
     let task = working(&mut peer, &parent);
     std::fs::rename(&project, &saved).unwrap();

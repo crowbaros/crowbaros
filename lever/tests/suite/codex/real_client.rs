@@ -158,7 +158,7 @@ fn a_child_uses_its_own_window(model: &str) {
         .insert("0x3".into(), child.into());
     fulcrum.wait_thread_told(child);
     fulcrum.open_window("0x3", "sample", "Mine", 0);
-    let ended = review_ended(&mut watcher, &receipt);
+    let ended = task_ended(&mut watcher, &receipt);
     let record = resume(&mut peer, child);
     assert_eq!(ended["state"], "done", "{ended} {record}");
     let heard = heard(&mut peer, child);
@@ -244,7 +244,7 @@ pub(super) fn shares_a_message(
     let receipt = tool_results(peer, parent, turn)["replies"][0]["tasks"][0].clone();
     let child = receipt["child"].as_str().unwrap_or_else(|| panic!("{receipt}"));
     assert_eq!(receipt["access"], assignment["access"], "{receipt}");
-    let ended = review_ended(&mut watcher, &receipt);
+    let ended = task_ended(&mut watcher, &receipt);
     assert_eq!(ended["state"], "done", "{ended} {}", resume(peer, child));
     let tasks = call(peer, json!({"op":"tasks","thread":parent}));
     let message = &tasks["tasks"][0]["discussion"]["messages"][0];
@@ -265,7 +265,7 @@ fn real_codex_shares_a_message_with_the_parent_whatever_its_access() {
             {"name":"task_messages","arguments":{}}
         ]);
         let (_model, instance) = real_codex(&dir.0, CODE_MODE, &calls);
-        let (lever, mut peer, parent) = review_parent_in(&dir.0, vec![instance], &dir.0);
+        let (lever, mut peer, parent) = delegate_parent_in(&dir.0, vec![instance], &dir.0);
         ready(&mut peer, &dir.0);
         let assignment =
             json!({"instance":"real","model":CODE_MODE,"effort":"high","brief":"Read the draft.","access":access});
@@ -472,7 +472,7 @@ fn a_child_works(dir: &TempDir, mode: &str, outside: &Path, commands: &[&str]) -
     let receipt = call(&mut person, give("one", None));
     assert_eq!(receipt["reply"], "delegated", "{receipt}");
     let child = receipt["tasks"][0]["child"].as_str().unwrap().to_owned();
-    let ended = review_ended(&mut watcher, &receipt);
+    let ended = task_ended(&mut watcher, &receipt);
     let record = resume(&mut person, &child);
     assert_eq!(ended["state"], "done", "{ended} {record}");
     assert_eq!(record["mode"], mode, "{record}");
@@ -868,7 +868,7 @@ fn real_codex_keeps_fast_as_one_setting_through_a_restart_and_a_model_change() {
     }
 }
 
-fn a_review_can_only_read(model: &str) {
+fn a_limited_delegate_can_only_read(model: &str) {
     let dir = TempDir::new();
     let work = dir.0.join("work");
     fs::create_dir(&work).unwrap();
@@ -888,17 +888,17 @@ fn a_review_can_only_read(model: &str) {
         calls.push(json!({"name":"offered","arguments":{}}));
     }
     let (_model, instance) = real_codex(&dir.0, model, &json!(calls));
-    let (lever, mut peer, parent) = review_parent_in(&dir.0, vec![instance], &work);
+    let (lever, mut peer, parent) = delegate_parent_in(&dir.0, vec![instance], &work);
     ready(&mut peer, &work);
     let mut watcher = handshake(&lever.person);
     watcher.set_read_timeout(Some(PATIENCE)).unwrap();
     resume(&mut watcher, &parent);
-    let mut request = review(&parent, "real", "Check the draft.");
+    let mut request = limited_task(&parent, "real", "Check the draft.");
     request["assignments"][0]["instance"] = json!("real");
     request["assignments"][0]["model"] = json!(model);
     let receipt = call(&mut peer, request);
     assert_eq!(receipt["reply"], "delegated", "{receipt}");
-    let ended = review_ended(&mut watcher, &receipt);
+    let ended = task_ended(&mut watcher, &receipt);
     let child = receipt["tasks"][0]["child"].as_str().unwrap();
     assert_eq!(ended["state"], "done", "{ended} {}", resume(&mut peer, child));
     let heard = heard(&mut peer, child);
@@ -938,14 +938,14 @@ fn a_review_can_only_read(model: &str) {
 
 #[test]
 #[ignore = "needs CROWBAR_CODEX, a Codex release Lever accepts"]
-fn real_codex_reviews_without_writing_connecting_or_getting_a_new_tool() {
-    a_review_can_only_read(PLAIN_CALLS);
+fn real_codex_limited_delegate_reads_without_writing_connecting_or_getting_a_new_tool() {
+    a_limited_delegate_can_only_read(PLAIN_CALLS);
 }
 
 #[test]
 #[ignore = "needs CROWBAR_CODEX, a Codex release Lever accepts"]
-fn real_codex_reviews_through_code_mode_without_writing_connecting_or_getting_a_new_tool() {
-    a_review_can_only_read(CODE_MODE);
+fn real_codex_limited_delegate_reads_through_code_mode_without_writing_connecting_or_getting_a_new_tool() {
+    a_limited_delegate_can_only_read(CODE_MODE);
 }
 
 #[test]

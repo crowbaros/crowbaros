@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 use crowbar_fs::{ReadError, open_dir_beneath_nofollow, open_regular_beneath_nofollow};
-use crowbar_protocol::lever::ReviewSource;
+use crowbar_protocol::lever::EvidenceSource;
 use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags, fstat, openat, statat};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -54,8 +54,8 @@ impl Observation {
         observation
     }
 
-    pub(crate) fn compare(self, current: Option<&Self>, access: String) -> ReviewSource {
-        ReviewSource {
+    pub(crate) fn compare(self, current: Option<&Self>, access: String) -> EvidenceSource {
+        EvidenceSource {
             observed: self.at,
             access,
             revision: self.revision,
@@ -202,7 +202,7 @@ mod tests {
     }
 
     #[test]
-    fn review_evidence_excludes_home_with_or_without_a_trailing_separator() {
+    fn task_evidence_excludes_home_with_or_without_a_trailing_separator() {
         let home = Path::new("/home/crowbar/");
         assert!(project_root(Path::new("/home/crowbar"), Some(home)).is_none());
         assert!(project_root(home, Some(Path::new("/home/crowbar"))).is_none());

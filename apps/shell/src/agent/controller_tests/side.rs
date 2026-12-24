@@ -180,13 +180,13 @@ fn ask_in_side_stages_text_keeps_parent_working_and_never_inherits_authority() {
         no_turn(&preview);
         let preview = ctrl.render_snapshot();
         assert_eq!(preview.parent_place, Some(place(false)));
-        assert!(preview.review_parent.unwrap().working());
+        assert!(preview.parent_state.unwrap().working());
         receive(
             &mut ctrl,
             json!({"event":"text","thread":"source","turn":2,"text":" now"}),
         );
         assert_eq!(
-            ctrl.render_snapshot().review_parent.unwrap().turns()[1].answer,
+            ctrl.render_snapshot().parent_state.unwrap().turns()[1].answer,
             "Looking now"
         );
         ctrl.handle_intent(AgentIntent::DraftChanged("Which week?".into()));
@@ -444,7 +444,7 @@ fn attached_sides_make_parent_stop_available_and_promotion_needs_an_explicit_con
     );
     assert_eq!(ctrl.state().listed(false).count(), 2);
     assert!(ctrl.state().side().unwrap().independent);
-    assert!(ctrl.render_snapshot().review_parent.is_none());
+    assert!(ctrl.render_snapshot().parent_state.is_none());
     assert_eq!(ctrl.state().shown_mode().as_deref(), Some("read-only+never"));
 }
 
@@ -776,7 +776,7 @@ fn generated_image_launch_feedback_stays_with_the_parent_beside_a_side_draft() {
     let snapshot = ctrl.render_snapshot();
     assert_eq!(snapshot.state.thread(), None);
     assert!(snapshot.state.error().is_none());
-    let parent = snapshot.review_parent.unwrap();
+    let parent = snapshot.parent_state.unwrap();
     let card = parent.turns()[0].acts[0].generated_image.as_ref().unwrap();
     assert_eq!(card.launch, ImageLaunch::Missing);
 }

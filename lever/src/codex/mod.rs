@@ -48,9 +48,9 @@ const SCRUB: &[&str] = &[
     mcp::ENV_MCP_META_SESSION_KEY,
 ];
 
-fn args(config: &HarnessConfig, review: bool) -> Vec<String> {
+fn args(config: &HarnessConfig, limited: bool) -> Vec<String> {
     let mut args = config.args.clone();
-    if review {
+    if limited {
         review::restrict(&mut args);
     }
     args.extend(["app-server".into(), "--stdio".into()]);
@@ -82,7 +82,7 @@ fn spawn(config: &HarnessConfig, options: HarnessLaunchOptions) -> Result<Box<dy
             env.push(("WAYLAND_DISPLAY".into(), display.to_string_lossy().into_owned()));
         }
     }
-    let cmd = config.command(&args(config, options.review.is_some()), &env, SCRUB);
+    let cmd = config.command(&args(config, options.limited.is_some()), &env, SCRUB);
     let mut process = HarnessProcess::launch(&config.name, cmd, options.cgroup_dir.as_deref())?;
     process.require_json();
     process.queue_line(&initialize());
@@ -92,7 +92,7 @@ fn spawn(config: &HarnessConfig, options: HarnessLaunchOptions) -> Result<Box<dy
         unsaved: options.unsaved,
         protocol: Protocol {
             background_compaction: options.background_compaction,
-            review: options.review.map(review::Review::new),
+            limited: options.limited.map(review::Limited::new),
             instance: config.id.clone(),
             store,
             account: options.session_continuation_key,
@@ -112,7 +112,7 @@ struct Codex {
 #[derive(Default)]
 struct Protocol {
     background_compaction: Option<bool>,
-    review: Option<review::Review>,
+    limited: Option<review::Limited>,
     bridge_start: review::BridgeStart,
     checked_prompt: Option<(String, PromptCheck)>,
     launch: Option<LaunchSession>,
@@ -310,8 +310,8 @@ enum Pending {
     ForkTurns,
     ForkGoal(Box<Value>),
     Open,
-    ReviewFeatures(Box<Value>),
-    ReviewTools(Box<Value>),
+    LimitedFeatures(Box<Value>),
+    LimitedTools(Box<Value>),
     History,
     Turn(u64),
     Instructions(Box<Value>),
@@ -471,8 +471,8 @@ impl Protocol {
                     | Pending::ForkTurns
                     | Pending::ForkGoal(_)
                     | Pending::Instructions(_)
-                    | Pending::ReviewFeatures(_)
-                    | Pending::ReviewTools(_)
+                    | Pending::LimitedFeatures(_)
+                    | Pending::LimitedTools(_)
             )
         });
     }
@@ -494,8 +494,8 @@ impl Protocol {
                     | Pending::ForkTurns
                     | Pending::ForkGoal(_)
                     | Pending::Instructions(_)
-                    | Pending::ReviewFeatures(_)
-                    | Pending::ReviewTools(_)
+                    | Pending::LimitedFeatures(_)
+                    | Pending::LimitedTools(_)
             )
         });
     }
@@ -575,7 +575,7 @@ impl Protocol {
         if !self.extras.lose(ability) || self.thread.is_empty() {
             return;
         }
-        if self.review.is_none() {
+        if self.limited.is_none() {
             self.events.push(self.extras.commands(Some(&self.thread)));
         }
         if ability == Ability::Fast {
@@ -651,7 +651,7 @@ impl Harness for Codex {
             if self.protocol.discarding_fork.is_some() {
                 self.finish_fork_discard(DiscardEnd::Exited);
                 self.push_exited();
-            } else if self.protocol.review.is_some() && !self.protocol.initialized {
+            } else if self.protocol.limited.is_some() && !self.protocol.initialized {
                 self.push_exited();
             }
             return false;
@@ -691,9 +691,9 @@ impl Harness for Codex {
         } else if self.protocol.discard_timed_out() {
             self.finish_fork_discard(DiscardEnd::TimedOut);
         } else if self.protocol.bridge_start.timed_out()
-            && let Some(review) = &self.protocol.review
+            && let Some(limited) = &self.protocol.limited
         {
-            let failure = review.tools_failure();
+            let failure = limited.tools_failure();
             self.protocol.fail(failure);
         }
         if !matches!(self.protocol.events.last(), Some(Event::Exited)) && self.protocol.background_archive_timed_out() {
@@ -1185,7 +1185,7 @@ impl Harness for Codex {
         });
         if (p.launch.is_some() || checked.is_some()) && !matches {
             p.fail("The checked session changed before sending.");
-        } else if p.review.is_some() || matches {
+        } else if p.limited.is_some() || matches {
             if let Err(message) = self.submit() {
                 self.protocol.fail(&message);
             }
@@ -1219,7 +1219,7 @@ impl Harness for Codex {
             return;
         };
         let mut blocks = input(context, attachments, text);
-        if self.protocol.review.is_none() {
+        if self.protocol.limited.is_none() {
             self.protocol.extras.add_skills(text, &mut blocks);
         }
         self.call(

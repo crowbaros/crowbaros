@@ -1,4 +1,4 @@
-use super::{focus_button, large_text_drawer, press_and_hold, review_drawer};
+use super::{child_drawer, focus_button, large_text_drawer, press_and_hold};
 use crate::agent::wire::parse_agent_event;
 use crowbar_protocol::lever::TaskDiscussion;
 use gpui::{Focusable, Role, px, size};
@@ -6,7 +6,7 @@ use serde_json::json;
 
 #[test]
 fn messages_follow_their_group_and_only_the_waiting_child_needs_a_person() {
-    let (mut cx, model) = large_text_drawer(review_drawer);
+    let (mut cx, model) = large_text_drawer(child_drawer);
     cx.update(crate::ui::bind_keys);
     let child = json!({"thread":"child","turn":1});
     let parent = json!({"thread":"parent","turn":1});

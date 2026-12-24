@@ -71,7 +71,7 @@ impl Service {
         let expected = if limited {
             Vec::new()
         } else {
-            record.work_files(child, turn)?.expected
+            record.task_files(child, turn)?.expected
         };
         Ok(Some(
             DelegateGuide {

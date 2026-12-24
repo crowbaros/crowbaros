@@ -29,7 +29,7 @@ fn encode(value: &impl serde::Serialize) -> Result<String, ProjectError> {
     serde_json::to_string(value).map_err(|_| ProjectError::Storage("Could not record the copy choices.".into()))
 }
 
-struct ReviewCopy {
+struct DelegateCopy {
     parent: String,
     cwd: String,
     folder_id: String,
@@ -498,15 +498,15 @@ impl Store {
         self.managed_copy(&project, id)
     }
 
-    fn review_copy_with_owner(&self, thread: &str) -> Result<Option<ReviewCopy>, ProjectError> {
+    fn delegate_copy_with_owner(&self, thread: &str) -> Result<Option<DelegateCopy>, ProjectError> {
         let Some((parent, cwd, folder_id, independent)) = self
             .conn
             .query_row(
                 &format!(
                     "{} SELECT r.parent_thread,r.cwd,r.folder_id,r.independent
-                     FROM reviews r JOIN threads c ON c.id=r.child_thread
+                     FROM delegates r JOIN threads c ON c.id=r.child_thread
                      WHERE r.child_thread=?1 AND c.cwd=r.cwd",
-                    crate::store::threads::REVIEW_THREADS
+                    crate::store::threads::DELEGATE_THREADS
                 ),
                 [thread],
                 |row| {
@@ -543,7 +543,7 @@ impl Store {
         if !matches_copy {
             return Err(copy_mismatch());
         }
-        Ok(Some(ReviewCopy {
+        Ok(Some(DelegateCopy {
             parent,
             cwd,
             folder_id,
@@ -611,26 +611,28 @@ impl Store {
         if let Some(owned) = self.owned_copy_folder_matches(thread, None, folders)? {
             return Ok(Some(owned));
         }
-        if let Some(review) = self.review_copy_with_owner(thread)? {
+        if let Some(delegate) = self.delegate_copy_with_owner(thread)? {
             let working_ok = folders.first().is_some_and(|folder| {
-                Path::new(&folder.path) == Path::new(&review.cwd) && same_folder(&review.folder_id, &folder.identity)
-            }) && if review.exact_root {
+                Path::new(&folder.path) == Path::new(&delegate.cwd)
+                    && same_folder(&delegate.folder_id, &folder.identity)
+            }) && if delegate.exact_root {
                 folders
                     .first()
-                    .is_some_and(|folder| review.copy.working.is(&folder.path, &folder.identity))
+                    .is_some_and(|folder| delegate.copy.working.is(&folder.path, &folder.identity))
             } else {
                 folders
                     .iter()
-                    .any(|folder| review.copy.working.is(&folder.path, &folder.identity))
+                    .any(|folder| delegate.copy.working.is(&folder.path, &folder.identity))
             };
-            let owner_ok =
-                if let Some(owned) = self.owned_copy_folder_matches(&review.parent, Some(&review.copy.id), folders)? {
-                    self.check_direct_folder(folders.iter().skip(1))?;
-                    owned
-                } else {
-                    self.check_direct_folder(folders)?;
-                    review.independent || self.direct_parent_matches(&review.parent, &review.cwd, folders)?
-                };
+            let owner_ok = if let Some(owned) =
+                self.owned_copy_folder_matches(&delegate.parent, Some(&delegate.copy.id), folders)?
+            {
+                self.check_direct_folder(folders.iter().skip(1))?;
+                owned
+            } else {
+                self.check_direct_folder(folders)?;
+                delegate.independent || self.direct_parent_matches(&delegate.parent, &delegate.cwd, folders)?
+            };
             return Ok(Some(working_ok && owner_ok));
         }
         self.check_direct_folder(folders)?;
@@ -660,8 +662,8 @@ impl Store {
         if let Some(copy) = self.thread_copy(thread)? {
             return Ok(Some((copy, true)));
         }
-        if let Some(review) = self.review_copy_with_owner(thread)? {
-            return Ok(Some((review.copy, review.exact_root)));
+        if let Some(delegate) = self.delegate_copy_with_owner(thread)? {
+            return Ok(Some((delegate.copy, delegate.exact_root)));
         }
         self.direct_copy(thread)
     }

@@ -90,7 +90,7 @@ pub(super) fn live_session(service: &Service, thread: &str, meta: &ThreadMeta) -
     let Some(harness) = service.thread_harness(thread) else {
         return meta.working_turn.is_none();
     };
-    let Some(instance) = service.review_parent_slot(thread) else {
+    let Some(instance) = service.ordinary_slot(thread) else {
         return false;
     };
     if Some(instance) != meta.harness_instance.as_deref() {
@@ -294,12 +294,12 @@ impl ThreadPermit {
     pub(super) fn base_current(&self, service: &Service) -> bool {
         let record = service.recorded();
         self.can_report(service)
-            && (self.waits_for_parent() || service.review_settings_current(self.scope.revision))
+            && (self.waits_for_parent() || service.project_settings_current(self.scope.revision))
             && service.instance_config(&self.instance.id) == Some(&self.instance)
             && !record.being_deleted(&self.target)
             && !record.stop_pending(Some(&self.target))
             && record.read_only_thread(&self.target).is_ok_and(|r| r.is_none())
-            && service.review_slot(&self.target).is_none()
+            && service.limited_slot(&self.target).is_none()
             && !service.session_change_pending(&self.target)
             && service.pending_share_alias(&self.target) == self.alias
             && (self.to_parent()

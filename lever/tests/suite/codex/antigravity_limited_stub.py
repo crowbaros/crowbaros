@@ -13,7 +13,7 @@ agent = "crowbar-review-" + Path.home().name
 definition = config / "agents" / agent / "agent.md"
 model = "gemini-4-neon"
 case = (root / "case").read_text() if (root / "case").exists() else ""
-review = "--agent" in sys.argv
+is_limited = "--agent" in sys.argv
 
 
 def note(value):
@@ -31,7 +31,7 @@ def update(event, **body):
 
 def options():
     def select(name, values):
-        current = values[-1] if review and case == "wrong-" + name else values[0]
+        current = values[-1] if is_limited and case == "wrong-" + name else values[0]
         return {"type": "select", "id": name, "name": name, "category": name, "currentValue": current,
                 "options": [{"value": v, "name": v} for v in values]}
     return [select("model", [model, "other"]), select("thought_level", ["high", "low"]),
@@ -143,7 +143,7 @@ if "--version" in sys.argv:
     print(installed)
     sys.exit()
 
-if review:
+if is_limited:
     assert sys.argv[1:] == ["acp", "--disable-telemetry", "--sandbox", "--include-default-customizations=false",
                             "--agent", agent, "--gemini-dir", str(gemini)]
     (root / "pid").write_text(str(os.getpid()))
@@ -154,12 +154,12 @@ for line in sys.stdin:
     method = req.get("method")
     params = req.get("params", {})
     if method == "initialize":
-        version = "1.5.29" if review and case == "version" else installed
+        version = "1.5.29" if is_limited and case == "version" else installed
         result = {"protocolVersion": 1, "agentInfo": {"name": "Antigravity ACP Server", "version": version},
                   "agentCapabilities": {"sessionCapabilities": {"resume": {}}}}
     elif method in ("session/new", "session/resume"):
         sid = params.get("sessionId", str(uuid.uuid4()))
-        if review:
+        if is_limited:
             assert params["cwd"] == os.getcwd() and not params.get("mcpServers") and not params.get("additionalDirectories")
             if method == "session/resume":
                 assert (gemini / "antigravity-cli/conversations" / (sid + ".db")).is_file()
@@ -168,12 +168,12 @@ for line in sys.stdin:
             note(method)
         result = {"sessionId": sid, "configOptions": options()}
     elif method == "session/set_config_option":
-        if review:
+        if is_limited:
             assert params["value"] == {"model": model, "thought_level": "high", "mode": "default"}[params["configId"]]
             assert params["sessionId"] == sid
         result = {"configOptions": options()}
     elif method == "session/prompt":
-        assert review and params["sessionId"] == sid
+        assert is_limited and params["sessionId"] == sid
         prompt = req["id"]
         guide = params["prompt"][:-1]
         assert len(guide) <= 1 and all(block["text"].startswith("<delegated-task>") for block in guide)

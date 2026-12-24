@@ -68,7 +68,7 @@ fn projects() -> Value {
 }
 
 fn small_project_thread(cx: &mut TestAppContext) -> Entity<crate::model::Model> {
-    let model = super::review_drawer(cx);
+    let model = super::child_drawer(cx);
     model.update(cx, |m, _| {
         for message in [
             json!({"event":"projects","projects":[
@@ -2178,7 +2178,7 @@ fn stopping_a_request_never_counts_the_withdrawn_command_as_running(cx: &mut Tes
 #[gpui::test]
 fn a_turn_reports_stopping_until_a_fresh_request_or_an_outcome_arrives(cx: &mut TestAppContext) {
     bind(cx);
-    let model = super::review_drawer(cx);
+    let model = super::child_drawer(cx);
     let (view, win) =
         cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 428., false, cx));
     win.simulate_resize(size(px(428.), px(760.)));
@@ -2960,7 +2960,7 @@ fn back_from_a_request_restores_the_passage_and_keyboard_in_a_thread_with_an_uns
         .collect();
     let history = json!({"reply":"resumed","thread":"parent","turns":turns});
     for width in [360., 760.] {
-        let model = super::review_drawer(cx);
+        let model = super::child_drawer(cx);
         let (view, win) =
             cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., width, false, cx));
         win.simulate_resize(size(px(width), px(720.)));
@@ -4312,7 +4312,7 @@ fn an_unconfirmed_delivery_can_be_checked_after_editing_or_clearing_the_message(
 fn returning_from_the_sidebar_restores_the_caret_or_the_transcript(cx: &mut TestAppContext) {
     bind(cx);
     for (writing, resize) in [(true, false), (false, false), (true, true), (false, true)] {
-        let model = super::review_drawer(cx);
+        let model = super::child_drawer(cx);
         let (view, win) =
             cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 960., false, cx));
         win.simulate_resize(size(px(960.), px(740.)));
@@ -4350,7 +4350,7 @@ fn returning_from_the_sidebar_restores_the_caret_or_the_transcript(cx: &mut Test
 #[gpui::test]
 fn offline_navigation_skips_opening_threads_and_keeps_their_details_available(cx: &mut TestAppContext) {
     bind(cx);
-    let model = super::review_drawer(cx);
+    let model = super::child_drawer(cx);
     let (view, win) =
         cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 960., false, cx));
     win.simulate_resize(size(px(960.), px(740.)));
@@ -4377,7 +4377,7 @@ fn offline_navigation_skips_opening_threads_and_keeps_their_details_available(cx
 fn a_narrowing_sidebar_keeps_a_search_or_rename_visible_and_editable(cx: &mut TestAppContext) {
     bind(cx);
     for rename in [false, true] {
-        let model = super::review_drawer(cx);
+        let model = super::child_drawer(cx);
         let (view, win) =
             cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 960., false, cx));
         win.simulate_resize(size(px(960.), px(740.)));
@@ -4429,7 +4429,7 @@ fn a_narrowing_sidebar_keeps_a_search_or_rename_visible_and_editable(cx: &mut Te
 fn opening_a_thread_keeps_the_composer_in_place_until_its_controls_are_ready(cx: &mut TestAppContext) {
     bind(cx);
     for width in [340., 428., 600., 1080.] {
-        let model = super::review_drawer(cx);
+        let model = super::child_drawer(cx);
         let (view, win) =
             cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., width, false, cx));
         win.simulate_resize(size(px(width), px(740.)));
@@ -4475,7 +4475,7 @@ fn opening_a_thread_keeps_the_composer_in_place_until_its_controls_are_ready(cx:
 #[gpui::test]
 fn a_filtered_sidebar_keeps_the_writers_place_when_they_change_threads(cx: &mut TestAppContext) {
     bind(cx);
-    let model = super::review_drawer(cx);
+    let model = super::child_drawer(cx);
     let (view, win) =
         cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 960., false, cx));
     win.simulate_resize(size(px(960.), px(740.)));
@@ -4517,7 +4517,7 @@ fn a_filtered_sidebar_keeps_the_writers_place_when_they_change_threads(cx: &mut 
 #[gpui::test]
 fn a_sidebar_without_matches_takes_ctrl_l_in_its_filter(cx: &mut TestAppContext) {
     bind(cx);
-    let model = super::review_drawer(cx);
+    let model = super::child_drawer(cx);
     let (view, win) =
         cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 960., false, cx));
     win.simulate_resize(size(px(960.), px(740.)));

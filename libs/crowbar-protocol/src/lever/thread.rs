@@ -78,14 +78,14 @@ impl TaskParent {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ReviewEvidence {
+pub struct DelegateEvidence {
     pub task: String,
     pub outcome: TaskState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub return_turn: Option<u64>,
-    pub assigned: ReviewTurn,
+    pub assigned: EvidenceTurn,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub latest: Option<ReviewTurn>,
+    pub latest: Option<EvidenceTurn>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checked: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -93,15 +93,15 @@ pub struct ReviewEvidence {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ReviewTurn {
+pub struct EvidenceTurn {
     pub turn: u64,
     pub answer_bytes: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub source: Option<ReviewSource>,
+    pub source: Option<EvidenceSource>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ReviewSource {
+pub struct EvidenceSource {
     pub observed: i64,
     pub access: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -114,7 +114,7 @@ pub struct ReviewSource {
     pub settings_changed: Option<bool>,
 }
 
-pub const REVIEW_EXCERPT_BYTES: usize = 4096;
+pub const RESULT_EXCERPT_BYTES: usize = 4096;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskChild {
@@ -317,7 +317,7 @@ pub struct TaskSummary {
     /// Files that a child with its parent's access may share with another
     /// thread that worked at the same time.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub overlaps: Vec<WorkOverlap>,
+    pub overlaps: Vec<TaskOverlap>,
 }
 
 /// How Lever knows that two threads work on the same file.
@@ -335,7 +335,7 @@ pub enum OverlapEvidence {
 
 /// Files of a child that another thread changed too, or may change.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct WorkOverlap {
+pub struct TaskOverlap {
     pub thread: String,
     /// The other thread's title, or none for the parent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -347,7 +347,7 @@ pub struct WorkOverlap {
     pub count: u32,
 }
 
-impl WorkOverlap {
+impl TaskOverlap {
     /// How many files an overlap names at most.
     pub const NAMED: usize = 8;
 
@@ -375,7 +375,7 @@ impl WorkOverlap {
 }
 
 /// Files that changed while a child worked, from the task's folder or whole
-/// when they are outside it. At most [`WorkOverlap::NAMED`] of each kind are
+/// when they are outside it. At most [`TaskOverlap::NAMED`] of each kind are
 /// named, and each count covers them all.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskChanges {

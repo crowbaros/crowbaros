@@ -22,7 +22,7 @@ impl Service {
         self.instances
             .settings()
             .enabled_instances()
-            .filter(|inst| self.review_permission(&inst.id, Some(&[])).is_ok())
+            .filter(|inst| self.delegate_permission(&inst.id, Some(&[])).is_ok())
             .filter_map(|inst| match target {
                 SendDelegate::Exact {
                     instance,
@@ -100,7 +100,7 @@ impl Service {
                 self.catalog.checking.push(waiting);
                 continue;
             }
-            let folders = self.review_folders(std::mem::take(&mut models.cwd));
+            let folders = self.folder_rules(std::mem::take(&mut models.cwd));
             let draft = match &waiting.request {
                 ClientRequest::Send { draft_key, .. } => draft_key.clone(),
                 _ => None,

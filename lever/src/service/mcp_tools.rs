@@ -11,8 +11,8 @@ mod launch;
 mod make_project;
 mod notes;
 mod project_actions;
-mod reviews;
 mod secrets;
+mod tasks;
 mod thread_request;
 
 use super::decode::McpCall;
@@ -30,11 +30,11 @@ use crate::mcp::{self, McpServerSpec};
 use crate::project::ProjectTarget;
 use crate::sys;
 use crowbar_protocol::lever::{ErrorCode, ProjectCapabilityRule, Reply as WireReply};
-pub(super) use reviews::{review_reply, stale_review_caller};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
+pub(super) use tasks::{stale_caller, task_reply};
 
 const NOT_A_HELPERS_PROJECT: &str = "Only the main thread can be made into a project, not a subagent.";
 
@@ -284,11 +284,11 @@ impl Service {
     }
 
     pub(super) fn restricted_bridge(&self, thread: &str) -> bool {
-        self.review_slot(thread).is_some() || !matches!(self.recorded().read_only_thread(thread), Ok(None))
+        self.limited_slot(thread).is_some() || !matches!(self.recorded().read_only_thread(thread), Ok(None))
     }
 
     pub(super) fn discussion_bridge(&self, thread: &str) -> bool {
-        self.review_slot(thread).is_some_and(|(id, session, stale)| {
+        self.limited_slot(thread).is_some_and(|(id, session, stale)| {
             session.collaborate
                 && !stale
                 && self
@@ -303,12 +303,12 @@ impl Service {
     }
 
     pub(super) fn offers_main_tools(&self, thread: &str) -> bool {
-        self.review_parent_slot(thread)
+        self.ordinary_slot(thread)
             .and_then(|instance| self.instance_config(instance))
-            .is_some_and(|config| config.enabled && crate::factory::describe(config.kind).identifies_review_caller)
+            .is_some_and(|config| config.enabled && crate::factory::describe(config.kind).identifies_task_caller)
             && self
                 .thread_harness(thread)
-                .is_some_and(|h| h.review_calls_ready() == std::task::Poll::Ready(true))
+                .is_some_and(|h| h.task_calls_ready() == std::task::Poll::Ready(true))
             && matches!(self.recorded().read_only_thread(thread), Ok(None))
     }
 
@@ -330,7 +330,7 @@ impl Service {
         if let HarnessKey::Thread(thread) = &owner
             && (self
                 .thread_harness(thread)
-                .is_some_and(|h| h.review_calls_ready().is_pending())
+                .is_some_and(|h| h.task_calls_ready().is_pending())
                 || (matches!(self.recorded().read_only_thread(thread), Ok(None))
                     && self.capabilities().provider_keys_busy()))
         {
@@ -380,7 +380,7 @@ impl Service {
         let mut tools = self.actions.mcp_tool_definitions();
         if self.offers_main_tools(thread) {
             if self.may_delegate(thread) {
-                tools.extend(mcp::review_tool_definitions());
+                tools.extend(mcp::task_tool_definitions());
                 tools.push(mcp::launch_tool_definition());
             }
             if self.may_discuss(thread) {
@@ -554,15 +554,15 @@ impl Service {
         if mcp::THREAD_ACTIONS.contains(&tool) {
             return self.thread_action(peer_id, &owner_tid, &call);
         }
-        let review = if mcp::is_review_tool(tool) {
-            match self.review_call(&owner_tid, &call, approval) {
-                Ok(review) => Some(review),
-                Err(err) => return review_reply(err),
+        let task = if mcp::is_task_tool(tool) {
+            match self.task_call(&owner_tid, &call, approval) {
+                Ok(task) => Some(task),
+                Err(err) => return task_reply(err),
             }
         } else {
             None
         };
-        let (thread_id, caller_session_id, is_subagent) = if let Some((caller, _)) = &review {
+        let (thread_id, caller_session_id, is_subagent) = if let Some((caller, _)) = &task {
             (owner_tid, Some(caller.session.clone()), false)
         } else if tool == mcp::TOOL_MAKE_PROJECT && meta_session == Some(mcp::OTHER_AGENT) {
             return mcp_error(NOT_A_HELPERS_PROJECT);
@@ -622,13 +622,13 @@ impl Service {
         if !mcp::is_builtin_tool(tool) {
             self.refresh_actions();
         }
-        if confirmation.is_some() || review.is_some() {
+        if confirmation.is_some() || task.is_some() {
             let changes = matches!(
                 tool,
                 mcp::TOOL_SET_WAIT | mcp::TOOL_END_WAIT | mcp::TOOL_MAKE_PROJECT | mcp::TOOL_CANCEL_TASK
             ) || self.actions.get(tool).is_some_and(|a| a.mutates && !a.needs_root);
-            let proposal = match &review {
-                Some((_, reviews::ReviewTool::Give(proposal))) if confirmed.is_none() => Some(proposal),
+            let proposal = match &task {
+                Some((_, tasks::TaskTool::Give(proposal))) if confirmed.is_none() => Some(proposal),
                 _ => None,
             };
             let card = proposal.and_then(|proposal| self.assignment_card(proposal));
@@ -710,8 +710,8 @@ impl Service {
             }
         }
 
-        if let Some((caller, op)) = review {
-            return self.run_review_tool(peer_id, &thread_id, caller, op, log);
+        if let Some((caller, op)) = task {
+            return self.run_task_tool(peer_id, &thread_id, caller, op, log);
         }
         match tool {
             mcp::TOOL_MAKE_PROJECT => {

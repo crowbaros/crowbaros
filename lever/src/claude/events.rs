@@ -1,7 +1,7 @@
 //! Incoming NDJSON stream-json message handling for [`ClaudeHarness`].
 
 use super::*;
-use crate::harness::REVIEW_ACCESS;
+use crate::harness::LIMITED_ACCESS;
 
 pub(super) fn usable_task_title(value: Option<&str>) -> Option<String> {
     let value = value?.trim();
@@ -56,7 +56,7 @@ impl ClaudeHarness {
     }
 
     fn read_context(&mut self, thread: &str) {
-        if self.options.unsaved || self.review.is_some() {
+        if self.options.unsaved || self.limited.is_some() {
             return;
         }
         let Some(session_id) = self.thread_to_session.get(thread).cloned() else {
@@ -77,7 +77,7 @@ impl ClaudeHarness {
         let Some(msg_type) = value.get("type").and_then(Value::as_str) else {
             return;
         };
-        if self.review.is_some() && self.handle_review(&value, events) {
+        if self.limited.is_some() && self.handle_limited(&value, events) {
             return;
         }
         match msg_type {
@@ -122,11 +122,11 @@ impl ClaudeHarness {
         }
     }
 
-    fn handle_review(&mut self, msg: &Value, events: &mut Vec<HarnessEvent>) -> bool {
-        let (Some(review), Some(transport)) = (&mut self.review, &mut self.transport) else {
+    fn handle_limited(&mut self, msg: &Value, events: &mut Vec<HarnessEvent>) -> bool {
+        let (Some(limited), Some(transport)) = (&mut self.limited, &mut self.transport) else {
             return true;
         };
-        match review.check(msg, transport) {
+        match limited.check(msg, transport) {
             Ok(review::Progress::Forward) => return false,
             Ok(review::Progress::Checking) => {}
             Ok(review::Progress::Verified {
@@ -143,9 +143,9 @@ impl ClaudeHarness {
                         session_id,
                         afresh: false,
                         catalog: *catalog,
-                        mode: REVIEW_ACCESS.id(),
+                        mode: LIMITED_ACCESS.id(),
                     };
-                    let model = self.options.review.as_ref().map(|review| review.model.clone());
+                    let model = self.options.limited.as_ref().map(|limited| limited.model.clone());
                     self.session_ready(start, model, events);
                 }
             }
@@ -605,7 +605,7 @@ impl ClaudeHarness {
             self.send_json(&error_control_response(request_id, "Missing request payload."));
             return;
         };
-        if req["subtype"] == "hook_callback" && self.options.review.is_none() {
+        if req["subtype"] == "hook_callback" && self.options.limited.is_none() {
             if self.stop_requested || (self.active_turn.is_none() && !self.main_session_works()) {
                 self.caller.end();
             } else if self.active_turn.is_none() {
@@ -626,7 +626,7 @@ impl ClaudeHarness {
             }}));
             return;
         }
-        if req["subtype"] == "can_use_tool" && self.options.review.is_none() && !self.caller.permits(req) {
+        if req["subtype"] == "can_use_tool" && self.options.limited.is_none() && !self.caller.permits(req) {
             self.send_json(&deny_control_response(
                 request_id,
                 caller::DENIED,
@@ -642,7 +642,7 @@ impl ClaudeHarness {
             ));
             return;
         };
-        if self.options.review.is_some() {
+        if self.options.limited.is_some() {
             self.send_json(&deny_control_response(
                 request_id,
                 "This session is read-only.",
@@ -1313,7 +1313,8 @@ impl ClaudeHarness {
             }
             "init" => {
                 let prompted = self.active_turn.is_some() && self.prompt_taken;
-                if !prompted && self.own_turn == OwnTurn::None && self.options.review.is_none() && !self.is_probe_slot {
+                if !prompted && self.own_turn == OwnTurn::None && self.options.limited.is_none() && !self.is_probe_slot
+                {
                     self.own_turn = OwnTurn::Starting;
                     self.begin_own_turn(events);
                 }
@@ -1619,7 +1620,7 @@ impl ClaudeHarness {
     pub(super) fn free_step(&mut self) {
         let waits = self.pending_steers.iter().any(|s| s.hurried && !s.cancel_sent)
             || (self.prompt_hurried && !self.prompt_taken && self.active_turn.is_some());
-        if !waits || self.stop_requested || self.review.is_some() {
+        if !waits || self.stop_requested || self.limited.is_some() {
             return;
         }
         let Some(transport) = self.transport.as_mut() else {

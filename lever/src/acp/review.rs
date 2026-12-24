@@ -1,5 +1,5 @@
 use super::{AcpDialect, AcpTransport, PendingRpc};
-use crate::harness::{Failure, HarnessEvent, ReviewSession, review_failure};
+use crate::harness::{Failure, HarnessEvent, LimitedSession, task_failure};
 use agent_client_protocol_schema::v1::{AGENT_METHOD_NAMES, McpServer, ResumeSessionRequest, SessionId};
 use crowbar_protocol::lever::FailureCause;
 use serde_json::{Value, json};
@@ -15,7 +15,7 @@ type Prepare = Box<dyn FnOnce(Option<String>, &UnixStream) -> Option<String> + S
 
 type Recorded = Arc<dyn Fn(&str, &UnixStream) -> bool + Send + Sync>;
 
-pub(crate) struct ReviewProbe {
+pub(crate) struct LimitedProbe {
     pub(crate) prompt: String,
     pub(crate) workspace: fn(&Path) -> bool,
     pub(crate) recorded: Recorded,
@@ -59,22 +59,22 @@ struct Check {
     failure: &'static str,
 }
 
-pub(crate) struct AcpReview {
+pub(crate) struct AcpLimited {
     thread: String,
-    pub(super) target: ReviewSession,
+    pub(super) target: LimitedSession,
     agent: &'static str,
     min_version: (u64, u64, u64),
     mode: &'static str,
     prepare: Option<Prepare>,
     check: Option<Check>,
-    probe: Option<ReviewProbe>,
+    probe: Option<LimitedProbe>,
     state: ProbeState,
     tools: HashMap<String, String>,
     servers: Vec<McpServer>,
 }
 
 pub(super) fn failed(thread: &str, turn: u64) -> HarnessEvent {
-    failed_for(thread, turn, review_failure::TOOLS)
+    failed_for(thread, turn, task_failure::TOOLS)
 }
 
 /// A request of the check that the harness refused. Only a provider it could
@@ -84,7 +84,7 @@ pub(super) fn rejected(thread: &str, turn: u64, cause: Option<FailureCause>) -> 
         thread_id: thread.to_owned(),
         turn,
         failure: Failure::new(
-            review_failure::TOOLS,
+            task_failure::TOOLS,
             cause.filter(|cause| *cause == FailureCause::Unreachable),
         ),
         no_models: false,
@@ -100,7 +100,7 @@ fn failed_for(thread: &str, turn: u64, reason: &str) -> HarnessEvent {
     }
 }
 
-impl Drop for AcpReview {
+impl Drop for AcpLimited {
     fn drop(&mut self) {
         if let Some(check) = self.check.take() {
             drop(check.wake);
@@ -111,10 +111,10 @@ impl Drop for AcpReview {
     }
 }
 
-impl AcpReview {
+impl AcpLimited {
     pub(crate) fn new(
         thread: String,
-        target: ReviewSession,
+        target: LimitedSession,
         agent: &'static str,
         min_version: (u64, u64, u64),
         mode: &'static str,
@@ -135,7 +135,7 @@ impl AcpReview {
         })
     }
 
-    pub(crate) fn probe(&mut self, probe: ReviewProbe) {
+    pub(crate) fn probe(&mut self, probe: LimitedProbe) {
         self.probe = Some(probe);
     }
 
@@ -163,7 +163,7 @@ impl AcpReview {
         }) else {
             return false;
         };
-        if !dialect.review_tool(update, name) {
+        if !dialect.limited_tool(update, name) {
             return false;
         }
         let read = self.probe.as_ref().map_or("read", |probe| probe.read_tool);
@@ -219,7 +219,7 @@ impl AcpReview {
             self.state.pending_turn = Some(turn);
             let workspace = probe.workspace;
             let cwd = self.target.cwd.clone();
-            self.start_check(turn, review_failure::CUSTOMIZED, move |_| {
+            self.start_check(turn, task_failure::CUSTOMIZED, move |_| {
                 workspace(Path::new(&cwd)).then_some(Next::Open(existing))
             })
         } else {
@@ -247,7 +247,7 @@ impl AcpReview {
         };
         pending.insert(
             id,
-            PendingRpc::CheckReview {
+            PendingRpc::CheckLimited {
                 thread_id: self.thread.clone(),
                 turn,
                 step: Step::Open,
@@ -260,9 +260,9 @@ impl AcpReview {
             return false;
         };
         let failure = if self.probe.is_some() {
-            review_failure::RECORD
+            task_failure::RECORD
         } else {
-            review_failure::TOOLS
+            task_failure::TOOLS
         };
         self.start_check(turn, failure, move |cancel| {
             prepare(existing, cancel).map(Next::Prepared)
@@ -377,7 +377,7 @@ impl AcpReview {
                 );
                 let recorded = probe.recorded.clone();
                 let session = session.to_owned();
-                if !self.start_check(turn, review_failure::RECORD, move |cancel| {
+                if !self.start_check(turn, task_failure::RECORD, move |cancel| {
                     recorded(&session, cancel).then_some(Next::Cancel(session))
                 }) {
                     return None;
@@ -391,7 +391,7 @@ impl AcpReview {
         };
         pending.insert(
             id,
-            PendingRpc::CheckReview {
+            PendingRpc::CheckLimited {
                 thread_id: self.thread.clone(),
                 turn,
                 step: next,
@@ -445,7 +445,7 @@ impl AcpReview {
                 let id = transport.send_request(AGENT_METHOD_NAMES.session_resume, &req);
                 pending.insert(
                     id,
-                    PendingRpc::ResumeReview {
+                    PendingRpc::ResumeLimited {
                         thread_id,
                         turn,
                         session_id,

@@ -3,7 +3,7 @@
 //! Fulcrum's connection brings, and its stop. Each is above the parts of the
 //! service it sets going.
 
-use super::delegation::ReviewRequester;
+use super::delegation::DelegateRequester;
 use super::{HarnessKey, Service, wire};
 use crate::log::Log;
 
@@ -245,7 +245,7 @@ impl Service {
         for (peer_id, check, result) in self.checked_projects() {
             let resolved = result.matches();
             use super::instances::ProjectCheck;
-            use super::mcp_tools::{review_reply, stale_review_caller};
+            use super::mcp_tools::{stale_caller, task_reply};
             let outcome = match check {
                 ProjectCheck::SendDelegate {
                     client,
@@ -339,13 +339,13 @@ impl Service {
                 ProjectCheck::Assign(check) => {
                     let Some(peer) = peer_id else { continue };
                     if let Some(caller) = &check.caller {
-                        review_reply(if caller.valid(self, &check.request.thread) {
-                            self.launch_review(peer, check, ReviewRequester::Agent, &result, log)
+                        task_reply(if caller.valid(self, &check.request.thread) {
+                            self.launch_group(peer, check, DelegateRequester::Agent, &result, log)
                         } else {
-                            stale_review_caller()
+                            stale_caller()
                         })
                     } else {
-                        self.launch_review(peer, check, ReviewRequester::Person, &result, log)
+                        self.launch_group(peer, check, DelegateRequester::Person, &result, log)
                     }
                 }
                 ProjectCheck::Steer {
@@ -353,7 +353,7 @@ impl Service {
                     turn,
                     request,
                     folders,
-                } => self.checked_review_steer(client, turn, &request, &folders, &result, log),
+                } => self.checked_task_steer(client, turn, &request, &folders, &result, log),
                 ProjectCheck::Evidence { child, task, cwd } => {
                     self.checked_task_evidence(child, &task, &cwd, result.observation.as_ref())
                 }
@@ -380,7 +380,7 @@ impl Service {
                 ProjectCheck::Prompt { child, turn, folders } => {
                     effects
                         .broadcasts
-                        .extend(self.checked_review_prompt(&child, turn, &folders, &result, log));
+                        .extend(self.checked_task_prompt(&child, turn, &folders, &result, log));
                     continue;
                 }
                 ProjectCheck::Targets {
@@ -412,7 +412,7 @@ impl Service {
                         Self::targets_reply(if thread.as_deref().is_some_and(|id| caller.valid(self, id)) {
                             check()
                         } else {
-                            stale_review_caller()
+                            stale_caller()
                         })
                     } else {
                         check()

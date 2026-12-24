@@ -4,7 +4,7 @@
 
 use super::{HarnessKey, Service, SessionStart, TurnDispatch, TurnTracker};
 use crate::harness::Failure;
-use crate::harness::review_failure::{INDEPENDENT, UNAVAILABLE};
+use crate::harness::task_failure::{INDEPENDENT, UNAVAILABLE};
 use crate::log::Log;
 use crate::service::wire::{Broadcast, store_failed};
 use crate::store::NextStart;
@@ -180,7 +180,7 @@ impl Service {
         let Some(instance) = instance else {
             return self.fail_turn(thread, turn, UNAVAILABLE, log);
         };
-        if let Err(status) = self.review_permission(&instance, Some(&[])) {
+        if let Err(status) = self.delegate_permission(&instance, Some(&[])) {
             return self.fail_turn(thread, turn, status.label(), log);
         }
         let needs_parent = |task: TaskSummary| task.independent && !task.access.limited();

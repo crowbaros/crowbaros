@@ -17,11 +17,11 @@ fn caller(dir: &TempDir, kind: HarnessKind) -> Caller {
     setup_caller(dir, kind, false)
 }
 
-fn setup_caller(dir: &TempDir, kind: HarnessKind, reviewer: bool) -> Caller {
+fn setup_caller(dir: &TempDir, kind: HarnessKind, child: bool) -> Caller {
     let (mut svc, handle, mut log, path) =
         build_with_config(dir, full_capabilities(), None, HarnessConfig { kind, ..fake_config() });
-    if reviewer {
-        super::composer_delegate::add_reviewer(&mut svc, &handle, &mut log, dir.0.to_str().unwrap());
+    if child {
+        super::composer_delegate::add_delegate_instance(&mut svc, &handle, &mut log, dir.0.to_str().unwrap());
     }
     let sent = svc
         .handle_request(
@@ -527,7 +527,7 @@ fn group_stop_requires_one_owned_group_and_the_live_main_session_in_its_folder()
 }
 
 #[test]
-fn review_tools_require_a_verified_adapter_owner_and_live_main_turn() {
+fn task_tools_require_a_verified_adapter_owner_and_live_main_turn() {
     for kind in [HarnessKind::Acp, HarnessKind::OpenCode] {
         let dir = TempDir::new();
         let (mut svc, handle, mut log, db, thread, auth, token) = caller(&dir, kind);
@@ -605,7 +605,7 @@ fn review_tools_require_a_verified_adapter_owner_and_live_main_turn() {
 }
 
 #[test]
-fn a_review_folder_check_cannot_authorize_a_different_turn() {
+fn a_delegate_folder_check_cannot_authorize_a_different_turn() {
     let dir = TempDir::new();
     let (mut svc, handle, mut log, db, thread, auth, _) = caller(&dir, HarnessKind::OpenCode);
     let pending = svc.handle_request(2, false, true, &give(&auth), &mut log);
@@ -635,7 +635,7 @@ fn a_review_folder_check_cannot_authorize_a_different_turn() {
 }
 
 #[test]
-fn review_confirmation_belongs_to_the_person_and_expires_with_the_bridge() {
+fn task_confirmation_belongs_to_the_person_and_expires_with_the_bridge() {
     let dir = TempDir::new();
     let (mut svc, _handle, mut log, db, thread, auth, _) = caller(&dir, HarnessKind::OpenCode);
     let when = json!({"op":"set-delegation","expected":{},"delegation":{"when":"only-when-i-ask"}});

@@ -219,7 +219,7 @@ fn bridge_requires_a_verified_main_session_and_current_project_and_starts_fresh(
     let other = dir.0.join("Other");
     fs::create_dir_all(&chapter).unwrap();
     fs::create_dir(&other).unwrap();
-    let (lever, mut peer, parent) = review_parent_in(&dir.0, Vec::new(), &chapter);
+    let (lever, mut peer, parent) = delegate_parent_in(&dir.0, Vec::new(), &chapter);
     let project = open(&mut peer, &book);
     let private = open(&mut peer, &other);
     wait_for_project(&mut peer, &parent, &project);
@@ -286,7 +286,7 @@ fn a_verified_caller_can_disambiguate_only_its_own_project_by_id() {
     let other = dir.0.join("two/Book");
     fs::create_dir_all(&book).unwrap();
     fs::create_dir_all(&other).unwrap();
-    let (_lever, mut peer, parent) = review_parent_in(&dir.0, Vec::new(), &book);
+    let (_lever, mut peer, parent) = delegate_parent_in(&dir.0, Vec::new(), &book);
     let project = open(&mut peer, &book);
     let private = open(&mut peer, &other);
     wait_for_project(&mut peer, &parent, &project);
@@ -334,7 +334,7 @@ fn a_plain_launch_repeats_the_agents_acceptance_receipt_even_when_the_harness_ca
     std::os::unix::fs::symlink("/usr/bin/python3", &program).unwrap();
     let mut instance = codex_instance("desk", "Desk", &desk);
     instance["program"] = json!(program);
-    let (_lever, mut peer, parent) = review_parent_in(&dir.0, vec![instance], &dir.0);
+    let (_lever, mut peer, parent) = delegate_parent_in(&dir.0, vec![instance], &dir.0);
     let check = call(&mut peer, request(json!({"plain_talk":true, "instance":"desk"})));
     assert_eq!(check["reply"], "thread-launched", "{check}");
     fs::remove_file(&program).unwrap();
@@ -357,7 +357,7 @@ fn a_launch_receipt_does_not_grant_history_or_wait_access_outside_the_callers_pr
     fs::create_dir(dir.0.join("lever-home")).unwrap();
     let book = dir.0.join("Book");
     fs::create_dir(&book).unwrap();
-    let (lever, mut peer, parent) = review_parent_in(&dir.0, Vec::new(), &book);
+    let (lever, mut peer, parent) = delegate_parent_in(&dir.0, Vec::new(), &book);
     let project = open(&mut peer, &book);
     wait_for_project(&mut peer, &parent, &project);
     let shared =
@@ -785,7 +785,7 @@ fn the_agents_model_is_only_carried_when_chosen_and_missing_preferences_fail_clo
     fs::create_dir(&desk).unwrap();
     fs::write(desk.join("second-model"), "").unwrap();
     fs::write(desk.join("full"), "").unwrap();
-    let (lever, mut peer, parent) = review_parent_in(&dir.0, vec![codex_instance("desk", "Desk", &desk)], &book);
+    let (lever, mut peer, parent) = delegate_parent_in(&dir.0, vec![codex_instance("desk", "Desk", &desk)], &book);
     let project = open(&mut peer, &book);
     wait_for_project(&mut peer, &parent, &project);
     let prefs = json!({"instance":"desk","model":"basic","mode":"read-only"});
@@ -975,7 +975,7 @@ fn a_running_session_cannot_adopt_a_replaced_folder_when_the_first_project_is_re
     let chapter = book.join("Chapter");
     fs::create_dir_all(&chapter).unwrap();
     fs::create_dir(dir.0.join("lever-home")).unwrap();
-    let (lever, mut peer, parent) = review_parent_in(&dir.0, Vec::new(), &chapter);
+    let (lever, mut peer, parent) = delegate_parent_in(&dir.0, Vec::new(), &chapter);
     let mut person = handshake(&lever.person);
     let plain = |id| launch(json!({"plain_talk":true,"instance":"fixture","request_id":id}));
     let initial = send_calls(&dir.0, &mut peer, &parent, json!([plain("initial")]));
@@ -1018,7 +1018,7 @@ fn a_pending_catalog_answer_cannot_launch_after_a_stop_or_a_change_to_the_caller
         let notes = book.join("Notes");
         let chapter = notes.join("Chapter");
         fs::create_dir_all(&chapter).unwrap();
-        let (lever, mut peer, parent) = review_parent_in(&dir.0, Vec::new(), &chapter);
+        let (lever, mut peer, parent) = delegate_parent_in(&dir.0, Vec::new(), &chapter);
         let mut person = handshake(&lever.surface);
         let project = open(&mut person, &book);
         wait_for_project(&mut person, &parent, &project);
@@ -1090,7 +1090,7 @@ fn a_list_watcher_sees_the_launch_and_stopping_the_source_leaves_it_running_unti
     let dir = TempDir::new();
     let book = dir.0.join("Book");
     fs::create_dir(&book).unwrap();
-    let (lever, mut peer, parent) = review_parent_in(&dir.0, Vec::new(), &book);
+    let (lever, mut peer, parent) = delegate_parent_in(&dir.0, Vec::new(), &book);
     let project = open(&mut peer, &book);
     wait_for_project(&mut peer, &parent, &project);
     let mut watcher = handshake(&lever.surface);
@@ -1391,7 +1391,7 @@ fn an_agent_can_recover_the_original_receipt_across_turns_and_service_restart() 
     let dir = TempDir::new();
     let book = dir.0.join("Book");
     fs::create_dir(&book).unwrap();
-    let (mut lever, mut peer, parent) = review_parent_in(&dir.0, Vec::new(), &book);
+    let (mut lever, mut peer, parent) = delegate_parent_in(&dir.0, Vec::new(), &book);
     let project = open(&mut peer, &book);
     wait_for_project(&mut peer, &parent, &project);
     let calls = json!([launch(

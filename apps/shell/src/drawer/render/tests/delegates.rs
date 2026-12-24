@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
-use super::super::reviews::access_note;
+use super::super::tasks::access_note;
 use super::retry::Drawer;
-use super::{connected, large_text_drawer, review_drawer};
+use super::{child_drawer, connected, large_text_drawer};
 use crate::agent::AgentEvent;
 use crate::agent::wire::parse_agent_event;
 use crowbar_protocol::lever::{DelegateAccess, give_work_title, mode_can_write};
@@ -166,7 +166,7 @@ fn a_group_with_an_unfinished_answer_links_to_the_one_it_has_whatever_its_access
 
 #[test]
 fn the_status_of_a_waiting_task_stays_inside_its_row_at_large_text() {
-    let (mut cx, model) = large_text_drawer(review_drawer);
+    let (mut cx, model) = large_text_drawer(child_drawer);
     let mut waiting = task("working");
     waiting["purpose"] = json!("Add a test for a restart after two failed attempts");
     waiting["waiting"] = json!(true);
@@ -353,10 +353,10 @@ fn the_card_for_giving_work_fits_every_width_and_keeps_the_whole_brief() {
     for large in [false, true] {
         for threads in [1, 3] {
             let (mut cx, model) = if large {
-                large_text_drawer(review_drawer)
+                large_text_drawer(child_drawer)
             } else {
                 let mut cx = TestAppContext::single();
-                let model = review_drawer(&mut cx);
+                let model = child_drawer(&mut cx);
                 (cx, model)
             };
             model.update(&mut cx, |m, _| {

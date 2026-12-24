@@ -15,7 +15,7 @@ use super::wire::{
     subagent_event, thread_moved, thread_updated, turn_ended, turn_shares_event, unix_now,
 };
 use super::{HarnessKey, Service};
-use crate::harness::{Failure, review_failure};
+use crate::harness::{Failure, task_failure};
 use crate::log::Log;
 use crate::store::{
     CommitThreadMove, HandoffKind, NewThreadMove, QueuedRecord, RequestRecord, RetiredSession, Speaker, SubagentRecord,
@@ -35,7 +35,7 @@ use std::time::{Duration, Instant};
 pub(super) enum TaskContext {
     Handoff,
     Report,
-    Work,
+    Delegate,
 }
 
 pub(super) enum TurnDispatch {
@@ -1661,7 +1661,7 @@ impl Service {
             || self.session_change_pending(thread)
             || self.turns.session_reset_pending(thread)
             || !self.is_thread_instance_runnable(thread)
-            || self.review_slot(thread).is_some()
+            || self.limited_slot(thread).is_some()
         {
             return Vec::new();
         }
@@ -1828,9 +1828,9 @@ impl Service {
             .turns
             .attached_task_children()
             .filter(|child| live(child))
-            .filter_map(|child| self.recorded().work_link(child).ok().flatten())
+            .filter_map(|child| self.recorded().delegate_link(child).ok().flatten())
             .collect();
-        let resting = self.recorded().take_work_to_keep().unwrap_or_default();
+        let resting = self.recorded().take_delegates_to_keep().unwrap_or_default();
         links.extend(resting.into_iter().filter(|link| !live(&link.side)));
         links
     }
@@ -2616,7 +2616,7 @@ impl Service {
         self.turns
             .working_turn(thread_id)
             .filter(|active| {
-                self.review_slot(thread_id).is_none()
+                self.limited_slot(thread_id).is_none()
                     && effective_existing.is_none()
                     && active.handoff_prompt.is_some()
                     && active.move_commit.is_none()
@@ -2636,7 +2636,7 @@ impl Service {
     /// thread's mode, when the harness has modes and it is in another, and
     /// then the prompt is sent.
     pub(super) fn continue_turn(&mut self, thread_id: &str, log: &mut Log) -> Vec<Broadcast> {
-        if self.review_slot(thread_id).is_some() {
+        if self.limited_slot(thread_id).is_some() {
             if let Some(active) = self.turns.working_turn_mut(thread_id)
                 && matches!(
                     active.dispatch,
@@ -2922,7 +2922,7 @@ impl Service {
         if let Some(turn) = self.turns.working_turn_number(thread_id)
             && !matches!(self.recorded().unchecked_assignment(thread_id, turn), Ok(false))
         {
-            return self.fail_turn(thread_id, turn, review_failure::UNCHECKED, log);
+            return self.fail_turn(thread_id, turn, task_failure::UNCHECKED, log);
         }
         if let Some(active) = self.turns.working_turn_mut(thread_id)
             && active.delivery.is_some()

@@ -382,7 +382,7 @@ impl Action {
             return Err(invalid("Steer needs an active turn that can take a message."));
         }
         if self.delivery == Delivery::Restart
-            && (!target.steers.is_empty() || service.recorded().review_count(thread, None) != Ok(0))
+            && (!target.steers.is_empty() || service.recorded().delegate_count(thread, None) != Ok(0))
         {
             return Err(invalid(
                 "Wait for attached tasks and pending steering to finish before restarting.",
@@ -419,7 +419,7 @@ impl Action {
             ));
         }
         service
-            .check_review_selection(
+            .check_delegate_selection(
                 thread,
                 request.instance.as_deref(),
                 request.mode.as_deref(),

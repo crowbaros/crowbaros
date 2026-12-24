@@ -426,27 +426,27 @@ fn stop_promoted_report(group: PromotedGroup) {
 }
 
 #[test]
-fn a_completed_peer_survives_stopping_the_promoted_reviewers_report() {
+fn a_completed_peer_survives_stopping_the_promoted_delegates_report() {
     stop_promoted_report(PromotedGroup::DonePeer);
 }
 
 #[test]
-fn a_refused_peer_survives_stopping_the_promoted_reviewers_report() {
+fn a_refused_peer_survives_stopping_the_promoted_delegates_report() {
     stop_promoted_report(PromotedGroup::RefusedPeer);
 }
 
 #[test]
-fn a_promoted_reviewers_report_can_be_stopped_while_collecting() {
+fn a_promoted_delegates_report_can_be_stopped_while_collecting() {
     stop_promoted_report(PromotedGroup::Alone);
 }
 
 #[test]
-fn a_promoted_reviewers_report_can_be_stopped_when_ready() {
+fn a_promoted_delegates_report_can_be_stopped_when_ready() {
     stop_promoted_report(PromotedGroup::Ready);
 }
 
 #[test]
-fn a_parent_stop_withdraws_the_promoted_reviewers_pending_report_from_live_clients() {
+fn a_parent_stop_withdraws_the_promoted_delegates_pending_report_from_live_clients() {
     let dir = TempDir::new();
     let (mut svc, handle, mut log, db, child) = collecting(&dir);
     promote_check(&db);

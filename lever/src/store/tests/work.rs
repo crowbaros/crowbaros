@@ -1,10 +1,10 @@
 use super::limits::{launch, task, was};
 use super::*;
-use crate::store::{ReviewFolder, ReviewGroup, ReviewPlan};
+use crate::store::{CheckedFolder, DelegateGroup, DelegatePlan};
 use crowbar_protocol::lever::DelegateAccess;
 use rusqlite::Connection;
 
-fn work(key: &str) -> ReviewGroup {
+fn work(key: &str) -> DelegateGroup {
     let mut request = task();
     request.key = key.into();
     request.assignments[0].access = Some(DelegateAccess::Parent);
@@ -12,18 +12,18 @@ fn work(key: &str) -> ReviewGroup {
 }
 
 fn give(store: &Store, child: &str, mode: &str) -> String {
-    let plan = ReviewPlan::Parent {
+    let plan = DelegatePlan::Parent {
         child: child.into(),
         name: "Example".into(),
         mode: mode.into(),
         own_mode: mode.into(),
         session_id: None,
     };
-    let folder = ReviewFolder {
+    let folder = CheckedFolder {
         cwd: "/tmp".into(),
         identity: "folder".into(),
     };
-    let (_, tasks) = store.begin_review(&work(child), &folder, &[plan], true, 12).unwrap();
+    let (_, tasks) = store.begin_group(&work(child), &folder, &[plan], true, 12).unwrap();
     tasks[0].id.clone()
 }
 
@@ -62,7 +62,7 @@ fn every_access_records_who_chose_its_target_and_a_failure_carries_the_choice_on
     for access in [DelegateAccess::Parent, DelegateAccess::Commands] {
         let store = store_in_temp("who-chose");
         begin_thread(&store, "parent", "Check");
-        let folder = ReviewFolder {
+        let folder = CheckedFolder {
             cwd: "/tmp".into(),
             identity: "folder".into(),
         };
@@ -72,7 +72,7 @@ fn every_access_records_who_chose_its_target_and_a_failure_carries_the_choice_on
             request.assignments[0].access = Some(access);
             request.assignments[0].model = model.into();
             let plan = if access == DelegateAccess::Parent {
-                ReviewPlan::Parent {
+                DelegatePlan::Parent {
                     child: child.into(),
                     name: "Example".into(),
                     mode: "full-access".into(),
@@ -80,7 +80,7 @@ fn every_access_records_who_chose_its_target_and_a_failure_carries_the_choice_on
                     session_id: None,
                 }
             } else {
-                ReviewPlan::Limited {
+                DelegatePlan::Limited {
                     access,
                     child: child.into(),
                     name: "Example".into(),
@@ -88,8 +88,8 @@ fn every_access_records_who_chose_its_target_and_a_failure_carries_the_choice_on
                     session_id: None,
                 }
             };
-            store.begin_review(&request, &folder, &[plan], by_person, 12).unwrap();
-            assert!(store.prior_review(&request).unwrap().unwrap().1);
+            store.begin_group(&request, &folder, &[plan], by_person, 12).unwrap();
+            assert!(store.prior_group(&request).unwrap().unwrap().1);
             chose(&store, child)
         };
         let ends = |child: &str, state: &TurnState| {
@@ -166,7 +166,7 @@ fn a_store_from_before_work_keeps_its_tasks_and_takes_work() {
     drop(earlier);
     let store = Store::open(&path, 20).unwrap();
     for kind in ["review", "desktop"] {
-        assert!(store.work_link(kind).unwrap().is_none(), "{kind}");
+        assert!(store.delegate_link(kind).unwrap().is_none(), "{kind}");
     }
     give(&store, "child", "full-access");
     for (child, access, given) in [
@@ -188,23 +188,23 @@ fn a_store_from_before_work_keeps_its_tasks_and_takes_work() {
 }
 
 #[test]
-fn a_work_child_is_held_until_it_is_independent_and_is_never_a_restricted_session() {
+fn a_delegate_is_held_until_it_is_independent_and_is_never_a_restricted_session() {
     let store = store_in_temp("work-link");
     let path = store.path().to_owned();
     begin_thread(&store, "parent", "Check");
     let id = give(&store, "child", "accept-edits");
-    let link = store.work_link("child").unwrap().unwrap();
+    let link = store.delegate_link("child").unwrap().unwrap();
     assert_eq!((link.parent.as_str(), link.mode.as_str()), ("parent", "accept-edits"));
     assert!(link.works_beside() && link.same_folder);
-    assert!(store.review_session("child", &link.instance).unwrap().is_none());
+    assert!(store.limited_session("child", &link.instance).unwrap().is_none());
     store
         .conn
         .execute("UPDATE threads SET cwd='/other' WHERE id='parent'", [])
         .unwrap();
-    assert!(!store.work_link("child").unwrap().unwrap().same_folder);
+    assert!(!store.delegate_link("child").unwrap().unwrap().same_folder);
     assert!(!store.promote("child", &id).unwrap().is_empty());
-    assert!(store.work_link("child").unwrap().is_none());
-    assert!(store.review_session("child", &link.instance).unwrap().is_none());
+    assert!(store.delegate_link("child").unwrap().is_none());
+    assert!(store.limited_session("child", &link.instance).unwrap().is_none());
     store.close().unwrap();
     std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
 }
@@ -218,7 +218,7 @@ fn only_children_of_parents_that_changed_are_checked_again() {
     }
     give(&store, "child", "full-access");
     let checked = |store: &Store| -> Vec<String> {
-        let links = store.take_work_to_keep().unwrap();
+        let links = store.take_delegates_to_keep().unwrap();
         links.into_iter().map(|link| link.side).collect()
     };
     store.set_thread_mode("parent", "ask-first", 13).unwrap();
@@ -254,18 +254,18 @@ impl Family {
     fn give_in(&self, cwd: &str, child: &str, files: &[&str]) {
         let mut request = work(child);
         request.assignments[0].files = files.iter().map(|file| (*file).to_owned()).collect();
-        let plan = ReviewPlan::Parent {
+        let plan = DelegatePlan::Parent {
             child: child.into(),
             name: child.into(),
             mode: "full-access".into(),
             own_mode: "full-access".into(),
             session_id: None,
         };
-        let folder = ReviewFolder {
+        let folder = CheckedFolder {
             cwd: cwd.into(),
             identity: "folder".into(),
         };
-        self.store.begin_review(&request, &folder, &[plan], true, 12).unwrap();
+        self.store.begin_group(&request, &folder, &[plan], true, 12).unwrap();
         self.store.note_overlaps(child, 1).unwrap();
     }
 
@@ -307,12 +307,12 @@ impl Family {
         let (_, task) = self.store.child_assignment(child, Some(1)).unwrap().unwrap();
         task.overlaps
             .iter()
-            .map(crowbar_protocol::lever::WorkOverlap::warning)
+            .map(crowbar_protocol::lever::TaskOverlap::warning)
             .collect()
     }
 
     fn files(&self, child: &str) -> serde_json::Value {
-        serde_json::json!(self.store.work_files(child, 1).unwrap())
+        serde_json::json!(self.store.task_files(child, 1).unwrap())
     }
 
     fn close(self) {
@@ -422,7 +422,7 @@ fn a_change_nobody_reported_is_unattributed_and_a_reported_one_belongs_to_who_sa
         family.warnings("one"),
         ["notes.md changed while “Task with two” worked too. Lever can’t tell who changed it."]
     );
-    let files = serde_json::json!(family.store.work_files("one", 1).unwrap());
+    let files = serde_json::json!(family.store.task_files("one", 1).unwrap());
     assert_eq!(files["reported"], serde_json::json!(["a.rs"]));
     assert_eq!(files["unattributed"], serde_json::json!(["notes.md"]));
     assert_eq!(files["comparison"], "complete");
@@ -451,7 +451,7 @@ fn a_child_in_a_subfolder_is_told_the_files_as_its_parent_named_them() {
         .conn
         .execute("UPDATE turn_changes SET base='/work'", [])
         .unwrap();
-    let files = serde_json::json!(family.store.work_files("one", 1).unwrap());
+    let files = serde_json::json!(family.store.task_files("one", 1).unwrap());
     assert_eq!(files["expected"], serde_json::json!(["src/a.rs"]));
     assert_eq!(files["reported"], serde_json::json!(["src/a.rs", "/work/shared/b.rs"]));
     assert_eq!(files["unattributed"], serde_json::json!(["notes.md"]));
@@ -582,7 +582,7 @@ fn a_folder_added_to_the_project_later_changes_no_earlier_turn() {
         family.compares(child, &["a.md"]);
     }
     let known = |family: &Family| {
-        let files = serde_json::json!(family.store.work_files("one", 1).unwrap());
+        let files = serde_json::json!(family.store.task_files("one", 1).unwrap());
         (files, family.store.shared_counts("one", 1, 1).unwrap())
     };
     let before = known(&family);
@@ -725,7 +725,7 @@ fn a_file_another_thread_edits_again_after_a_child_began_is_not_held_against_the
     family.ends("one", 20);
     family.compares("one", &["early.md"]);
     let unattributed = || {
-        let files = serde_json::json!(family.store.work_files("one", 1).unwrap());
+        let files = serde_json::json!(family.store.task_files("one", 1).unwrap());
         files["unattributed"].clone()
     };
     assert_eq!(unattributed(), serde_json::json!(["early.md"]));
@@ -746,7 +746,7 @@ fn turns_a_harness_goes_on_with_belong_to_the_task_until_the_person_writes() {
     family.store.finish_turn("one", 1, &TurnState::Done, None, 14).unwrap();
     family.compares("one", &["a.md"]);
     let compared = || {
-        let files = serde_json::json!(family.store.work_files("one", 1).unwrap());
+        let files = serde_json::json!(family.store.task_files("one", 1).unwrap());
         (files["reported"].clone(), files["comparison"].clone())
     };
     assert_eq!(compared(), (serde_json::json!(["a.md"]), "complete".into()));

@@ -11,6 +11,7 @@
 
 mod actions;
 mod asks;
+pub(crate) mod child;
 mod composer;
 mod desktop;
 mod fetches;
@@ -23,7 +24,6 @@ mod project;
 mod questions;
 mod quote_targets;
 mod reconcile;
-pub(crate) mod review;
 mod send;
 mod shares;
 mod slash_menu;
@@ -139,7 +139,7 @@ impl AgentController {
         self.state.elapsed_time_running()
             || self
                 .in_hand
-                .review
+                .child
                 .parent(&self.state)
                 .is_some_and(|p| p.elapsed_time_running())
     }
@@ -250,11 +250,11 @@ impl AgentController {
     }
 
     pub(crate) fn confirming_repeat(&self) -> bool {
-        self.in_hand.review.repeat.is_some()
+        self.in_hand.child.repeat.is_some()
     }
 
     pub(crate) fn confirm_promotion(&self) -> bool {
-        self.in_hand.review.confirming_promotion(&self.state)
+        self.in_hand.child.confirming_promotion(&self.state)
     }
 
     /// Whether a composer Share popover is currently open.

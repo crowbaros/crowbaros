@@ -1,5 +1,5 @@
 use super::super::delegate_access::{Giver, UNCONFIRMED};
-use super::super::instances::{ProjectResult, ReviewFolders};
+use super::super::instances::{FolderRules, ProjectResult};
 use super::super::turns::WorkingTurn;
 use super::super::wire::RequestOutcome;
 use super::super::{sides, thread_access};
@@ -57,7 +57,7 @@ impl Service {
 
     /// The access a child's harness is asked for: the parent's own choice when
     /// both use one harness instance, otherwise the mode by name.
-    pub(in crate::service) fn work_access(
+    pub(in crate::service) fn access_for_delegate(
         &self,
         parent: &str,
         instance: &str,
@@ -84,16 +84,16 @@ impl Service {
 
     /// Checks an ordinary delegate's live session against its parent right
     /// before a brief or a recheck is sent, and gives the session that takes it.
-    pub(in crate::service) fn verified_work_session(
+    pub(in crate::service) fn verified_delegate_session(
         &self,
         child: &str,
         active: &WorkingTurn,
-        folders: &ReviewFolders,
+        folders: &FolderRules,
         result: &ProjectResult,
     ) -> Result<String, RequestOutcome> {
         let changed = || refused(CHANGED);
         let record = self.recorded();
-        let link = record.work_link(child).map_err(storage)?.ok_or_else(changed)?;
+        let link = record.delegate_link(child).map_err(storage)?.ok_or_else(changed)?;
         let assigned = record
             .task_for_child(child)
             .map_err(storage)?
@@ -134,8 +134,8 @@ impl Service {
                 "The harness did not confirm the access and Model this work was given. Nothing was sent.",
             ));
         }
-        let limits = self.review_project_limits(&active.cwd, folders, result.matches())?;
-        self.review_permission(&link.instance, Some(&limits))
+        let limits = self.delegate_project_limits(&active.cwd, folders, result.matches())?;
+        self.delegate_permission(&link.instance, Some(&limits))
             .map_err(|status| refused(status.label()))?;
         let folder = result.folder().ok_or_else(changed)?;
         if folder.cwd != active.cwd

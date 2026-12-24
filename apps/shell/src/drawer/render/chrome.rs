@@ -3,7 +3,7 @@ mod projects;
 
 use super::turn::{failure_card, field_fill, yolo_amber};
 use super::*;
-use crate::agent::controller::review::RecheckState;
+use crate::agent::controller::child::RecheckState;
 use crate::drawer::{
     WorkspaceTarget,
     waits::{wait_title, wait_when},
@@ -642,7 +642,7 @@ impl AgentSurface {
             })
     }
 
-    fn hide_review(
+    fn hide_child(
         &self,
         parent: &crowbar_protocol::lever::TaskParent,
         enabled: bool,
@@ -900,7 +900,7 @@ impl AgentSurface {
                                 .gap(px(6.))
                                 .mb(px(-3.))
                                 .child(div().min_w_0().text_ellipsis().child(turn))
-                                .child(self.hide_review(parent, state.connected() && !state.is_busy(), p, cx));
+                                .child(self.hide_child(parent, state.connected() && !state.is_busy(), p, cx));
                         } else {
                             let name = state
                                 .threads()
@@ -2451,7 +2451,7 @@ impl AgentSurface {
             palette: p,
         } = view;
         let state = &controller.state;
-        let review = state.task_parent().is_some();
+        let is_child = state.task_parent().is_some();
         // Enter takes a row of an open list, so the send control is quiet then.
         let has_message = !controller.draft.trim().is_empty()
             || !controller.staged_quotes.is_empty()
@@ -2475,8 +2475,8 @@ impl AgentSurface {
         let single_line = folded || layout.decision();
         let review_draft = layout == ComposerLayout::DecisionWithDraftButton;
         let tools = folded && self.composer_tools_open();
-        let with_children = !review && state.attached_work() && controller.pending_question.is_none();
-        let stop_control = (state.can_stop() && !review).then(|| {
+        let with_children = !is_child && state.attached_work() && controller.pending_question.is_none();
+        let stop_control = (state.can_stop() && !is_child).then(|| {
             let tip = if state.attached_work() {
                 "Stop all work in this thread and its attached threads"
             } else {
@@ -2515,7 +2515,7 @@ impl AgentSurface {
                 "Submitting…"
             } else if !pq.is_last_question {
                 if compact { "Next" } else { "Next question" }
-            } else if answering || (compact && (!review || pq.question_count > 1)) {
+            } else if answering || (compact && (!is_child || pq.question_count > 1)) {
                 "Submit"
             } else if pq.question_count > 1 {
                 "Submit answers"
@@ -2635,7 +2635,7 @@ impl AgentSurface {
             || (controller.share_menu.is_some() && !self.picker_open && available < p.grow(640.))
             || (compact && !state.turns().is_empty() && attachments::has_material(controller));
         let stacked = check_folder || column < 580. + stop_room + quote_room || controller.pending_question.is_some();
-        let fixed = review || state.side_draft().is_some() || state.fixed_harness_problem().is_some();
+        let fixed = is_child || state.side_draft().is_some() || state.fixed_harness_problem().is_some();
         let inline_actions = single_line || (tight && stacked && !fixed);
         let inline_settings = inline_actions && controller.pending_question.is_none();
         let settings = self.settings(
@@ -2678,7 +2678,7 @@ impl AgentSurface {
             toolbar.flex_col().gap(px(2.)).child(settings).children(buttons)
         } else if answering {
             toolbar.px(px(3.)).pt(px(2.)).pb(px(1.)).items_center().child(send)
-        } else if review && let Some(q) = &controller.pending_question {
+        } else if is_child && let Some(q) = &controller.pending_question {
             toolbar
                 .pr(px(12.))
                 .items_center()
@@ -2839,7 +2839,7 @@ impl AgentSurface {
                                 state.error().is_some() || state.missing_model().is_some() || !state.connected();
                             let reserved = if alert {
                                 210.
-                            } else if short && !review {
+                            } else if short && !is_child {
                                 match ask.kind {
                                     agent::PendingAskKind::Request { .. } => 144.,
                                     _ => 120.,

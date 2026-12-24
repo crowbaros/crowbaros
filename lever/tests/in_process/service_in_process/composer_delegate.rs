@@ -19,12 +19,12 @@ fn multi_model_catalog(models: &[(&str, &str)], default: &str) -> ModelCatalog {
     }
 }
 
-fn reviewer_catalog() -> ModelCatalog {
+fn delegate_catalog() -> ModelCatalog {
     multi_model_catalog(&[("gpt-5.4", "GPT 5.4"), ("gpt-5.4-mini", "GPT 5.4 Mini")], "gpt-5.4")
 }
 
-pub(super) fn add_reviewer(svc: &mut Service, handle: &FakeHarnessHandle, log: &mut Log, cwd: &str) {
-    let add_reviewer = svc
+pub(super) fn add_delegate_instance(svc: &mut Service, handle: &FakeHarnessHandle, log: &mut Log, cwd: &str) {
+    let add_delegate_instance = svc
         .handle_request(
             1,
             true,
@@ -42,15 +42,19 @@ pub(super) fn add_reviewer(svc: &mut Service, handle: &FakeHarnessHandle, log: &
         )
         .reply
         .unwrap();
-    assert_eq!(add_reviewer["reply"], "instance", "{add_reviewer}");
+    assert_eq!(add_delegate_instance["reply"], "instance", "{add_delegate_instance}");
 
-    let read_reviewer = json!({"op":"models","instance":"review-codex","cwd":cwd});
-    assert!(svc.handle_request(3, true, false, &read_reviewer, log).reply.is_none());
+    let read_delegate_instance = json!({"op":"models","instance":"review-codex","cwd":cwd});
+    assert!(
+        svc.handle_request(3, true, false, &read_delegate_instance, log)
+            .reply
+            .is_none()
+    );
     handle.push_events([
         HarnessEvent::Initialized,
         HarnessEvent::ModelsProbed {
             cwd: cwd.to_string(),
-            result: Ok(reviewer_catalog()),
+            result: Ok(delegate_catalog()),
         },
         HarnessEvent::EffortsProbed {
             target: EffortTarget::new(cwd, "gpt-5.4"),
@@ -76,7 +80,7 @@ pub(super) fn add_reviewer(svc: &mut Service, handle: &FakeHarnessHandle, log: &
     svc.on_harness_readable(log);
 }
 
-fn setup_review_environment(dir: &TempDir) -> (Service, FakeHarnessHandle, Log, PathBuf, String, String) {
+fn setup_delegate_environment(dir: &TempDir) -> (Service, FakeHarnessHandle, Log, PathBuf, String, String) {
     let cwd = dir.0.to_str().unwrap().to_owned();
     let (mut svc, handle, mut log, db_path) = build_with_config(
         dir,
@@ -89,7 +93,7 @@ fn setup_review_environment(dir: &TempDir) -> (Service, FakeHarnessHandle, Log, 
             ..fake_config()
         },
     );
-    add_reviewer(&mut svc, &handle, &mut log, &cwd);
+    add_delegate_instance(&mut svc, &handle, &mut log, &cwd);
     let sent = svc
         .handle_request(
             1,
@@ -195,7 +199,7 @@ fn task_count(db: &rusqlite::Connection) -> i64 {
 fn a_read_only_child_works_on_under_any_known_mode_and_stops_under_one_lever_cannot_read() {
     for (mode, stops) in [("ask-first", false), ("plan", false), ("custom", true)] {
         let dir = TempDir::new();
-        let (mut svc, handle, mut log, db_path, thread, _) = setup_review_environment(&dir);
+        let (mut svc, handle, mut log, db_path, thread, _) = setup_delegate_environment(&dir);
         let request = json!({"op":"delegate","thread":thread,"turn":1,"key":"one","assignments":[
             {"instance":"review-codex","model":"gpt-5.4","effort":"high",
              "brief":"Check the diff.","access":"commands"}]});
@@ -229,7 +233,7 @@ fn a_read_only_child_works_on_under_any_known_mode_and_stops_under_one_lever_can
 fn composer_delegate_resolves_live_targets_and_refuses_bad_names_without_starting_a_turn() {
     let dir = TempDir::new();
     let cwd = dir.0.to_str().unwrap().to_owned();
-    let (mut svc, handle, mut log, db_path, thread, _) = setup_review_environment(&dir);
+    let (mut svc, handle, mut log, db_path, thread, _) = setup_delegate_environment(&dir);
     let db = rusqlite::Connection::open(&db_path).unwrap();
 
     let threadless = svc
@@ -417,7 +421,7 @@ fn composer_delegate_resolves_live_targets_and_refuses_bad_names_without_startin
 #[test]
 fn scripted_parent_delegates_exact_target_asks_before_substituting_and_keeps_parent_settings() {
     let dir = TempDir::new();
-    let (mut svc, handle, mut log, db_path, thread, auth) = setup_review_environment(&dir);
+    let (mut svc, handle, mut log, db_path, thread, auth) = setup_delegate_environment(&dir);
     let db = rusqlite::Connection::open(&db_path).unwrap();
 
     let whenever = json!({"when":"whenever-useful"});
@@ -645,7 +649,7 @@ fn scripted_parent_delegates_exact_target_asks_before_substituting_and_keeps_par
 fn composer_delegate_enforces_delegation_setting_access_limit_folder_limit_and_capacity() {
     let dir = TempDir::new();
     let cwd = dir.0.to_str().unwrap().to_owned();
-    let (mut svc, handle, mut log, db_path, thread, auth) = setup_review_environment(&dir);
+    let (mut svc, handle, mut log, db_path, thread, auth) = setup_delegate_environment(&dir);
     let db = rusqlite::Connection::open(&db_path).unwrap();
 
     let ask_mode = json!({"when":"ask-before-delegating"});
@@ -878,7 +882,7 @@ fn composer_delegate_enforces_delegation_setting_access_limit_folder_limit_and_c
 #[test]
 fn composer_delegate_persists_across_retry_stop_and_lever_restart_with_one_delivery() {
     let dir = TempDir::new();
-    let (mut svc, handle, mut log, db_path, thread, auth) = setup_review_environment(&dir);
+    let (mut svc, handle, mut log, db_path, thread, auth) = setup_delegate_environment(&dir);
 
     let whenever = json!({"when":"whenever-useful"});
     assert_eq!(
@@ -1069,7 +1073,7 @@ fn queued_delegate_drains_with_project_delegation_rules_and_drops_when_disallowe
     let other_dir = TempDir::new();
     let cwd = dir.0.to_str().unwrap().to_owned();
     let other_cwd = other_dir.0.to_str().unwrap().to_owned();
-    let (mut svc, handle, mut log, db_path, thread, _auth) = setup_review_environment(&dir);
+    let (mut svc, handle, mut log, db_path, thread, _auth) = setup_delegate_environment(&dir);
     let db = rusqlite::Connection::open(&db_path).unwrap();
 
     let unrelated_rule = json!([{"folder": other_cwd, "allowed": ["fake"]}]);
@@ -1225,7 +1229,7 @@ fn retryable_delegate_drain_defers_with_backoff_instead_of_spinning() {
     let dir = TempDir::new();
     let other_dir = TempDir::new();
     let other_cwd = other_dir.0.to_str().unwrap().to_owned();
-    let (mut svc, handle, mut log, db_path, thread, _auth) = setup_review_environment(&dir);
+    let (mut svc, handle, mut log, db_path, thread, _auth) = setup_delegate_environment(&dir);
     let db = rusqlite::Connection::open(&db_path).unwrap();
 
     let unrelated_rule = json!([{"folder": other_cwd, "allowed": ["fake"]}]);
@@ -1333,7 +1337,7 @@ fn retryable_delegate_drain_defers_with_backoff_instead_of_spinning() {
 #[test]
 fn sending_a_message_again_asks_for_the_same_delegate_after_checking_it_afresh() {
     let dir = TempDir::new();
-    let (mut svc, handle, mut log, _, thread, _) = setup_review_environment(&dir);
+    let (mut svc, handle, mut log, _, thread, _) = setup_delegate_environment(&dir);
     let delegate = json!({"kind":"exact","instance":"review-codex","model":"gpt-5.4","effort":"high"});
     let ask = |svc: &mut Service, log: &mut Log, request: &Value| {
         let outcome = svc.handle_request(1, true, false, request, log);
@@ -1387,7 +1391,7 @@ fn target(model: &str) -> Value {
 
 impl Parent {
     fn new(dir: &TempDir) -> Self {
-        let (svc, handle, log, db_path, thread, auth) = setup_review_environment(dir);
+        let (svc, handle, log, db_path, thread, auth) = setup_delegate_environment(dir);
         Self {
             svc,
             handle,
@@ -1501,7 +1505,7 @@ impl Parent {
                 thread_id: child.into(),
                 session_id: session,
                 afresh: false,
-                catalog: Some(reviewer_catalog()),
+                catalog: Some(delegate_catalog()),
                 current_model: Some("gpt-5.4".into()),
             },
         ]);

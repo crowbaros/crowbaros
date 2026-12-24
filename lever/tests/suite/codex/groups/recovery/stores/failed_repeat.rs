@@ -5,16 +5,16 @@ fn repeat(parent: &str, task: &Value) -> Value {
 }
 
 #[test]
-fn a_failed_repeat_reports_the_original_reply_when_the_reviewer_changes_workspace() {
+fn a_failed_repeat_reports_the_original_reply_when_the_delegate_changes_workspace() {
     let dir = TempDir::new();
     let home = dir.0.join("reviewer");
-    let reviewer = parent_instance(&dir.0, &home, false);
-    let (mut lever, mut peer, parent) = review_parent_with_instances(&dir.0, vec![reviewer.clone()]);
+    let delegate_instance = parent_instance(&dir.0, &home, false);
+    let (mut lever, mut peer, parent) = delegate_parent_with_instances(&dir.0, vec![delegate_instance.clone()]);
     wait_for_instance_state(&mut peer, "source", "signed-in");
     call(&mut peer, json!({"op":"models","instance":"source","cwd":"/tmp"}));
     let fragment = format!("First line\n{}📘more", "a".repeat(4084));
     std::fs::write(home.join("partial-finding"), &fragment).unwrap();
-    let mut request = review(&parent, "first", "wait");
+    let mut request = limited_task(&parent, "first", "wait");
     request["assignments"][0]["instance"] = json!("source");
     let receipt = call(&mut peer, request);
     let child = receipt["tasks"][0]["child"].as_str().unwrap();
@@ -22,7 +22,7 @@ fn a_failed_repeat_reports_the_original_reply_when_the_reviewer_changes_workspac
         resume(&mut peer, child)["turns"][0]["answer"] == fragment
     });
     lever.kill_and_wait();
-    let lever = start_with_instances(&dir.0, vec![reviewer]);
+    let lever = start_with_instances(&dir.0, vec![delegate_instance]);
     let mut peer = handshake(&lever.person);
     wait_for_instance_state(&mut peer, "source", "signed-in");
     for id in ["fixture", "source"] {
@@ -39,7 +39,7 @@ fn a_failed_repeat_reports_the_original_reply_when_the_reviewer_changes_workspac
     wait_until("the resumed reviewer", || home.join("checking-review").exists());
     std::fs::write(home.join("workspace"), "other").unwrap();
     std::fs::remove_file(home.join("hold-review")).unwrap();
-    let failed = review_ended(&mut drawer, &receipt);
+    let failed = task_ended(&mut drawer, &receipt);
     assert_eq!(failed["state"], "failed", "{failed}");
     let result = &report(&mut drawer, &parent, 1)[0];
     assert_eq!(std::fs::read_to_string(home.join("reviews")).unwrap(), "wait\n");
@@ -91,7 +91,7 @@ fn a_failed_repeat_preserves_progress_across_earlier_blocked_repeats_and_restart
         std::fs::write(dir.0.join(marker), "").unwrap();
         let again = repeat(&parent, held);
         assert_eq!(call(&mut peer, again.clone())["reply"], "ok");
-        let failed = review_ended(&mut drawer, &receipt);
+        let failed = task_ended(&mut drawer, &receipt);
         assert_eq!(failed["state"], "failed", "{marker} {failed}");
         let result = &report(&mut drawer, &parent, 1)[0];
         assert_eq!(std::fs::read_to_string(dir.0.join("reviews")).unwrap(), "wait\n");
@@ -118,8 +118,8 @@ fn a_failed_repeat_preserves_progress_across_earlier_blocked_repeats_and_restart
 #[test]
 fn a_failed_repeat_without_public_progress_still_warns_about_the_previous_prompt() {
     let dir = TempDir::new();
-    let (mut lever, mut peer, parent) = review_parent(&dir.0);
-    let receipt = call(&mut peer, review(&parent, "first", "Which change?"));
+    let (mut lever, mut peer, parent) = delegate_parent(&dir.0);
+    let receipt = call(&mut peer, limited_task(&parent, "first", "Which change?"));
     wait_until("a private question", || tasks(&mut peer, &parent)[0]["waiting"] == true);
     let (lever, mut peer) = restart(&dir.0, &mut lever);
     let held = &tasks(&mut peer, &parent)[0];
@@ -127,7 +127,7 @@ fn a_failed_repeat_without_public_progress_still_warns_about_the_previous_prompt
     resume(&mut drawer, &parent);
     std::fs::write(dir.0.join("tools-error"), "").unwrap();
     assert_eq!(call(&mut peer, repeat(&parent, held))["reply"], "ok");
-    let failed = review_ended(&mut drawer, &receipt);
+    let failed = task_ended(&mut drawer, &receipt);
     assert_eq!(failed["state"], "failed", "{failed}");
     let result = &report(&mut drawer, &parent, 1)[0];
     assert_eq!(
@@ -186,9 +186,9 @@ fn an_initial_failure_and_a_failure_after_dispatch_have_no_earlier_progress() {
             let request = repeat(&parent, &tasks(&mut peer, &parent)[0]);
             (lever, peer, parent, request)
         } else {
-            let (lever, peer, parent) = review_parent(&dir.0);
+            let (lever, peer, parent) = delegate_parent(&dir.0);
             std::fs::write(dir.0.join("tools-error"), "").unwrap();
-            let request = review(&parent, "first", "wait");
+            let request = limited_task(&parent, "first", "wait");
             (lever, peer, parent, request)
         };
         let mut drawer = handshake(&lever.surface);

@@ -5917,7 +5917,7 @@ fn the_surface_keeps_every_wait_and_follows_each_change_until_lever_is_out_of_re
 }
 
 #[test]
-fn a_review_result_keeps_its_origin_on_resume_and_leaves_the_person_s_send_alone() {
+fn a_delegate_result_keeps_its_origin_on_resume_and_leaves_the_person_s_send_alone() {
     let mut state = AgentState::new(true);
     state.set_thread_for_test(Some("t-1".into()));
     state.set_sending_for_test(true);
@@ -5972,7 +5972,7 @@ fn ending_a_wait_that_already_ended_disturbs_nothing() {
 }
 
 #[test]
-fn review_evidence_keeps_the_cut_marker_out_of_recorded_offsets() {
+fn task_evidence_keeps_the_cut_marker_out_of_recorded_offsets() {
     let text = "Checking café…";
     for gap in 0..=3 {
         let at = text.len() + gap;
@@ -6004,7 +6004,7 @@ fn review_evidence_keeps_the_cut_marker_out_of_recorded_offsets() {
 }
 
 #[test]
-fn review_evidence_orders_messages_and_acts_before_and_after_paging() {
+fn task_evidence_orders_messages_and_acts_before_and_after_paging() {
     let progress = "Checking café…";
     let rest = "1234Found it.";
     let offset = progress.len();
@@ -6056,7 +6056,7 @@ fn review_evidence_orders_messages_and_acts_before_and_after_paging() {
 }
 
 #[test]
-fn review_evidence_waits_for_the_answer_after_an_act_beyond_the_first_page() {
+fn task_evidence_waits_for_the_answer_after_an_act_beyond_the_first_page() {
     let progress = "I will look for the saved count. ";
     let rest = "Opening the worker.";
     let finding = "The count resets after a restart.";
@@ -8260,7 +8260,7 @@ fn task_rows_replay_once_on_their_own_turn_and_follow_the_record_on_reconnect() 
 }
 
 #[test]
-fn opening_earlier_turns_places_an_older_review_once_and_ignores_late_pages() {
+fn opening_earlier_turns_places_an_older_delegate_once_and_ignores_late_pages() {
     use serde_json::json;
     let mut state = connected_state(true);
     let task = json!({"access":"read-only","mode":"read-only+never","id":"old","group":"check","turn":2,"position":0,"state":"working",
@@ -8295,7 +8295,7 @@ fn opening_earlier_turns_places_an_older_review_once_and_ignores_late_pages() {
 }
 
 #[test]
-fn review_children_stay_reachable_through_search_and_without_a_visible_parent() {
+fn delegate_children_stay_reachable_through_search_and_without_a_visible_parent() {
     use serde_json::json;
     let mut state = connected_state(true);
     let list = |archived: bool| {
@@ -8324,7 +8324,7 @@ fn review_children_stay_reachable_through_search_and_without_a_visible_parent() 
 }
 
 #[test]
-fn the_surface_remembers_the_selected_review_after_a_late_resume_parent_reply_and_promotion() {
+fn the_surface_remembers_the_selected_delegate_after_a_late_resume_parent_reply_and_promotion() {
     use serde_json::json;
     let dir = short_temp_dir("cs-review");
     let sock = dir.join("surface");

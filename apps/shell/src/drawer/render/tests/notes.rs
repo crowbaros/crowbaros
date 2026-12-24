@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 use super::projects::{control_bounds, deliver, has};
-use super::{click_drawer_control, connected, review_drawer};
+use super::{child_drawer, click_drawer_control, connected};
 use crate::agent::transport::CommandSender;
 use crate::agent::types::{AgentCommand, NotesCommand};
 use crate::drawer::selection::{SelectionPoint, ThreadSelection};
@@ -57,7 +57,7 @@ impl<'a> Drawer<'a> {
         cx.update(crowbar_ui::bind_text_input_keys);
         cx.update(crate::composer::bind);
         cx.update(crate::ui::bind_keys);
-        let model = review_drawer(cx);
+        let model = child_drawer(cx);
         let (tx, commands) = CommandSender::capture_commands();
         model.update(cx, |m, _| m.agent_tx = Some(tx));
         let (view, win) =

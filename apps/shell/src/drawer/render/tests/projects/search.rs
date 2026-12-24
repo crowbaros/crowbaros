@@ -27,7 +27,7 @@ fn search_projects() -> Value {
 }
 
 fn model(cx: &mut TestAppContext) -> Entity<crate::model::Model> {
-    let model = super::super::review_drawer(cx);
+    let model = super::super::child_drawer(cx);
     model.update(cx, |m, _| {
         for message in [search_projects(), threads()] {
             m.agent.handle_event(parse_agent_event(&message).unwrap());

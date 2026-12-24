@@ -1,10 +1,10 @@
 use super::*;
 
-fn reviewer(dir: &TempDir, book: &TempDir, chapter: &TempDir) -> (Service, FakeHarnessHandle, Log, String) {
-    start_review(dir, Some(book), chapter)
+fn delegate(dir: &TempDir, book: &TempDir, chapter: &TempDir) -> (Service, FakeHarnessHandle, Log, String) {
+    start_delegate(dir, Some(book), chapter)
 }
 
-pub(super) fn start_review(
+pub(super) fn start_delegate(
     dir: &TempDir,
     book: Option<&TempDir>,
     chapter: &TempDir,
@@ -32,9 +32,9 @@ pub(super) fn start_review(
     svc.on_harness_readable(&mut log);
     handle.take_calls();
     read_neon(&mut svc, &handle, &mut log, chapter);
-    let review = json!({"op":"delegate","thread":parent,"turn":1,"key":"chapter","assignments":[
+    let request = json!({"op":"delegate","thread":parent,"turn":1,"key":"chapter","assignments":[
         {"instance":"fake","model":"org/neon-8","effort":"high","brief":"Check the ending.","access":"commands"}]});
-    let assigned = send_reply(&mut svc, &mut log, &review);
+    let assigned = send_reply(&mut svc, &mut log, &request);
     assert_eq!(assigned["reply"], "delegated", "{assigned}");
     let child = assigned["tasks"][0]["child"].as_str().unwrap();
     drive_harness_start(&mut svc, &mut log, child);
@@ -83,8 +83,8 @@ pub(super) fn ready(svc: &mut Service, handle: &FakeHarnessHandle, log: &mut Log
     finish_checks(svc, log, idle);
 }
 
-fn finished_review(dir: &TempDir, book: &TempDir) -> (Service, FakeHarnessHandle, Log, Value) {
-    let (mut svc, handle, mut log, child) = reviewer(dir, book, book);
+fn finished_delegate(dir: &TempDir, book: &TempDir) -> (Service, FakeHarnessHandle, Log, Value) {
+    let (mut svc, handle, mut log, child) = delegate(dir, book, book);
     ready(&mut svc, &handle, &mut log, &child, neon());
     assert!(
         handle
@@ -102,10 +102,10 @@ fn finished_review(dir: &TempDir, book: &TempDir) -> (Service, FakeHarnessHandle
 }
 
 #[test]
-fn rechecking_a_review_refreshes_the_verified_catalog_and_sends_the_prompt_once() {
+fn rechecking_a_delegate_refreshes_the_verified_catalog_and_sends_the_prompt_once() {
     let dir = TempDir::new();
     let book = TempDir::new();
-    let (mut svc, handle, mut log, recheck) = finished_review(&dir, &book);
+    let (mut svc, handle, mut log, recheck) = finished_delegate(&dir, &book);
     let child = recheck["thread"].as_str().unwrap();
     let sent = svc
         .handle_request(4, false, false, &recheck, &mut log)
@@ -137,7 +137,7 @@ fn a_recheck_revalidates_the_assignment_and_obeys_stop_and_disconnect_during_the
     for action in ["stop", "stop-all", "disconnect", "archive-parent"] {
         let dir = TempDir::new();
         let book = TempDir::new();
-        let (mut svc, handle, mut log, recheck) = finished_review(&dir, &book);
+        let (mut svc, handle, mut log, recheck) = finished_delegate(&dir, &book);
         let child = recheck["thread"].as_str().unwrap();
         let idle = svc.wait_poll_fds().len();
         assert!(svc.handle_request(4, false, false, &recheck, &mut log).reply.is_none());
@@ -177,7 +177,7 @@ fn a_recheck_revalidates_the_assignment_and_obeys_stop_and_disconnect_during_the
 fn two_concurrent_rechecks_cannot_steer_each_other() {
     let dir = TempDir::new();
     let book = TempDir::new();
-    let (mut svc, handle, mut log, recheck) = finished_review(&dir, &book);
+    let (mut svc, handle, mut log, recheck) = finished_delegate(&dir, &book);
     for peer in [4, 5] {
         assert!(
             svc.handle_request(peer, false, false, &recheck, &mut log)
@@ -203,10 +203,10 @@ fn two_concurrent_rechecks_cannot_steer_each_other() {
 }
 
 #[test]
-fn a_reviewer_opened_before_registration_cannot_use_the_new_projects_offers() {
+fn a_delegate_opened_before_registration_cannot_use_the_new_projects_offers() {
     let dir = TempDir::new();
     let book = TempDir::new();
-    let (mut svc, handle, mut log, child) = start_review(&dir, None, &book);
+    let (mut svc, handle, mut log, child) = start_delegate(&dir, None, &book);
     let idle = svc.wait_poll_fds().len();
     register(&mut svc, &mut log, &book);
     finish_checks(&mut svc, &mut log, idle);
@@ -225,12 +225,12 @@ fn a_reviewer_opened_before_registration_cannot_use_the_new_projects_offers() {
 }
 
 #[test]
-fn a_reviewer_refreshes_the_verified_project_catalog_and_receives_its_brief_once() {
+fn a_delegate_refreshes_the_verified_project_catalog_and_receives_its_brief_once() {
     let dir = TempDir::new();
     let book = TempDir::new();
     let chapter = TempDir(book.0.join("Chapter"));
     std::fs::create_dir(&chapter.0).unwrap();
-    let (mut svc, handle, mut log, child) = reviewer(&dir, &book, &chapter);
+    let (mut svc, handle, mut log, child) = delegate(&dir, &book, &chapter);
     ready(&mut svc, &handle, &mut log, &child, neon());
     assert!(matches!(handle.take_calls().as_slice(), [
         RecordedCall::SendPrompt { thread_id, turn: 1, session_id, text, .. }
@@ -247,12 +247,12 @@ fn a_reviewer_refreshes_the_verified_project_catalog_and_receives_its_brief_once
 }
 
 #[test]
-fn a_replaced_review_folder_keeps_its_own_catalog_and_receives_no_brief() {
+fn a_replaced_delegate_folder_keeps_its_own_catalog_and_receives_no_brief() {
     let dir = TempDir::new();
     let book = TempDir::new();
     let chapter = TempDir(book.0.join("Chapter"));
     std::fs::create_dir(&chapter.0).unwrap();
-    let (mut svc, handle, mut log, child) = reviewer(&dir, &book, &chapter);
+    let (mut svc, handle, mut log, child) = delegate(&dir, &book, &chapter);
     replace_project(&dir, &chapter);
     read_neon(&mut svc, &handle, &mut log, &chapter);
     handle.take_calls();
@@ -269,10 +269,10 @@ fn a_replaced_review_folder_keeps_its_own_catalog_and_receives_no_brief() {
 }
 
 #[test]
-fn the_review_prompt_rechecks_the_offer_returned_by_the_child_session() {
+fn the_delegate_prompt_rechecks_the_offer_returned_by_the_child_session() {
     let dir = TempDir::new();
     let book = TempDir::new();
-    let (mut svc, handle, mut log, child) = reviewer(&dir, &book, &book);
+    let (mut svc, handle, mut log, child) = delegate(&dir, &book, &book);
     let mut updated = one_model_catalog("replacement");
     updated.efforts.insert("replacement".into(), levels("medium"));
     ready(&mut svc, &handle, &mut log, &child, updated);
@@ -287,8 +287,8 @@ fn the_review_prompt_rechecks_the_offer_returned_by_the_child_session() {
     check_offers(&mut svc, &mut log, &book, "replacement", "replacement", "medium");
 }
 
-fn interrupted_review(dir: &TempDir, book: &TempDir) -> (Service, FakeHarnessHandle, Log, String, Value) {
-    let (svc, _, _, child) = reviewer(dir, book, book);
+fn interrupted_delegate(dir: &TempDir, book: &TempDir) -> (Service, FakeHarnessHandle, Log, String, Value) {
+    let (svc, _, _, child) = delegate(dir, book, book);
     drop(svc);
     let config = HarnessConfig {
         kind: HarnessKind::Codex,
@@ -311,7 +311,7 @@ fn interrupted_review(dir: &TempDir, book: &TempDir) -> (Service, FakeHarnessHan
 fn group_stop_closes_a_pending_recovery_during_the_folder_check() {
     let dir = TempDir::new();
     let book = TempDir::new();
-    let (mut svc, handle, mut log, _, recover) = interrupted_review(&dir, &book);
+    let (mut svc, handle, mut log, _, recover) = interrupted_delegate(&dir, &book);
     let parent = &recover["thread"];
     let check = svc.handle_request(3, true, false, &recover, &mut log);
     assert!(check.reply.is_none(), "{:?}", check.reply);
@@ -336,7 +336,7 @@ fn group_stop_closes_a_pending_recovery_during_the_folder_check() {
 }
 
 fn starting_recovery(dir: &TempDir, book: &TempDir) -> (Service, FakeHarnessHandle, Log, String, Value) {
-    let (mut svc, handle, mut log, child, recover) = interrupted_review(dir, book);
+    let (mut svc, handle, mut log, child, recover) = interrupted_delegate(dir, book);
     let reply = send_reply(&mut svc, &mut log, &recover);
     assert_eq!(reply["reply"], "ok", "{reply}");
     drive_harness_start(&mut svc, &mut log, &child);
@@ -345,11 +345,11 @@ fn starting_recovery(dir: &TempDir, book: &TempDir) -> (Service, FakeHarnessHand
     (svc, handle, log, child, recover)
 }
 
-fn review_with_helper(dir: &TempDir, book: &TempDir) -> (Service, FakeHarnessHandle, Log, String, Value) {
-    review_with_answer_and_helper(dir, book, "ok-2")
+fn delegate_with_helper(dir: &TempDir, book: &TempDir) -> (Service, FakeHarnessHandle, Log, String, Value) {
+    delegate_with_answer_and_helper(dir, book, "ok-2")
 }
 
-fn review_with_answer_and_helper(
+fn delegate_with_answer_and_helper(
     dir: &TempDir,
     book: &TempDir,
     answer: &str,
@@ -376,7 +376,7 @@ fn review_with_answer_and_helper(
     (svc, handle, log, child, recover)
 }
 
-fn continue_review(svc: &mut Service, handle: &FakeHarnessHandle, log: &mut Log, child: &str) {
+fn continue_delegate(svc: &mut Service, handle: &FakeHarnessHandle, log: &mut Log, child: &str) {
     handle.push_events([
         task_helper(child, "done"),
         HarnessEvent::TextChunk {
@@ -394,9 +394,9 @@ fn continue_review(svc: &mut Service, handle: &FakeHarnessHandle, log: &mut Log,
 fn a_question_on_a_harness_continuation_waits_for_the_person_on_the_original_assignment() {
     let dir = TempDir::new();
     let book = TempDir::new();
-    let (mut svc, handle, mut log, child, recover) = review_with_helper(&dir, &book);
+    let (mut svc, handle, mut log, child, recover) = delegate_with_helper(&dir, &book);
     let parent = recover["thread"].as_str().unwrap();
-    continue_review(&mut svc, &handle, &mut log, &child);
+    continue_delegate(&mut svc, &handle, &mut log, &child);
     handle.push_event(HarnessEvent::PermissionRequested {
         thread_id: child.clone(),
         harness_subagent_id: None,
@@ -460,10 +460,10 @@ fn losing_related_work(continuation: bool) {
     let dir = TempDir::new();
     let book = TempDir::new();
     let answer = format!("## Findings\n\n{}\nLast finding.", "📘漢".repeat(1350));
-    let (mut svc, handle, mut log, child, recover) = review_with_answer_and_helper(&dir, &book, &answer);
+    let (mut svc, handle, mut log, child, recover) = delegate_with_answer_and_helper(&dir, &book, &answer);
     let parent = &recover["thread"];
     if continuation {
-        continue_review(&mut svc, &handle, &mut log, &child);
+        continue_delegate(&mut svc, &handle, &mut log, &child);
     }
     handle.push_event(HarnessEvent::Exited);
     svc.on_harness_readable(&mut log);
@@ -632,7 +632,7 @@ fn recovered_work_holds_the_queue_through_an_outliving_helper_and_a_harness_turn
     for stop_during in ["helper", "continuation", "neither"] {
         let dir = TempDir::new();
         let book = TempDir::new();
-        let (mut svc, handle, mut log, child, recover) = review_with_helper(&dir, &book);
+        let (mut svc, handle, mut log, child, recover) = delegate_with_helper(&dir, &book);
         let parent = &recover["thread"];
         let stop = json!({"op":"stop-group","thread":parent,"group":recover["group"]});
         let history = json!({"op":"tasks","thread":parent});
@@ -653,7 +653,7 @@ fn recovered_work_holds_the_queue_through_an_outliving_helper_and_a_harness_turn
             assert_eq!(send_reply(&mut svc, &mut log, &stop)["reply"], "ok");
             assert!(task_cancellations(&handle).contains(&"helper".to_owned()));
         }
-        continue_review(&mut svc, &handle, &mut log, &child);
+        continue_delegate(&mut svc, &handle, &mut log, &child);
         if stop_during == "continuation" {
             assert_eq!(queue_state(), "queued");
             assert_eq!(send_reply(&mut svc, &mut log, &stop)["reply"], "ok");

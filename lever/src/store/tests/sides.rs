@@ -20,7 +20,7 @@ pub(super) fn open_side(store: &Store, turn: u64) {
         child: "aside",
         parent_turn: turn,
         title: "Side question",
-        folder: &ReviewFolder {
+        folder: &CheckedFolder {
             cwd: "/tmp".into(),
             identity: "folder".into(),
         },
@@ -292,7 +292,7 @@ fn a_side_saved_before_side_could_work_stays_read_only_until_the_person_changes_
     for _ in 0..2 {
         let store = Store::open(&path, 14).unwrap();
         assert!(store.side_origin("aside").unwrap().unwrap().read_only);
-        assert!(store.review_session("aside", "claude-code").unwrap().is_some());
+        assert!(store.limited_session("aside", "claude-code").unwrap().is_some());
         assert!(store.agent_history_access("aside", "parent").unwrap().is_none());
         assert!(store.sides_to_keep().unwrap().is_empty());
         store.close().unwrap();
@@ -304,7 +304,7 @@ fn a_side_saved_before_side_could_work_stays_read_only_until_the_person_changes_
     assert_eq!(meta.mode, "ask-first");
     assert!(meta.harness_session_id.is_none());
     assert_eq!(meta.effective_handoff_kind(), Some(HandoffKind::Side));
-    assert!(store.review_session("aside", "claude-code").unwrap().is_none());
+    assert!(store.limited_session("aside", "claude-code").unwrap().is_none());
     assert!(!store.side_origin("aside").unwrap().unwrap().read_only);
     assert_eq!(store.sides_to_keep().unwrap()[0].side, "aside");
     assert_eq!(
@@ -409,7 +409,7 @@ fn a_side_keeps_its_folder_when_its_drive_gets_another_device_number() {
         ("fs-00000000000000a1:257:9", true),
         ("fs-00000000000000a1:257:8", false),
     ] {
-        let folder = ReviewFolder {
+        let folder = CheckedFolder {
             cwd: "/tmp".into(),
             identity: identity.into(),
         };

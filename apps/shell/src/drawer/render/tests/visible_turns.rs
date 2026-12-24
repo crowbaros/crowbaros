@@ -1,4 +1,4 @@
-use super::review_drawer;
+use super::child_drawer;
 use crate::{agent::wire::parse_agent_event, drawer::AgentSurface};
 use gpui::{TestAppContext, px, size};
 use serde_json::{Value, json};
@@ -19,7 +19,7 @@ fn messages_and_replies_keep_the_desktop_faces_and_follow_the_text_size() {
     use crate::drawer::style;
     use crowbar_theme::typography::{FontEdits, TextSize, Weight};
 
-    let (mut cx, model) = super::large_text_drawer(review_drawer);
+    let (mut cx, model) = super::large_text_drawer(child_drawer);
     let words = "Check `--version`\n\n```sh\nprintf HARBOR\n```";
     model.update(&mut cx, |m, _| {
         m.agent.handle_event(
@@ -80,7 +80,7 @@ fn messages_and_replies_keep_the_desktop_faces_and_follow_the_text_size() {
 
 #[gpui::test]
 fn a_long_thread_builds_only_the_turns_around_the_view(cx: &mut TestAppContext) {
-    let model = review_drawer(cx);
+    let model = child_drawer(cx);
     model.update(cx, |m, _| {
         m.agent.handle_event(
             parse_agent_event(&json!({
@@ -133,7 +133,7 @@ fn next_frame(win: &mut gpui::VisualTestContext) {
 #[test]
 fn changing_the_text_size_keeps_the_current_passage_or_follows_the_end() {
     for count in [8, 60] {
-        let (mut cx, model) = super::large_text_drawer(review_drawer);
+        let (mut cx, model) = super::large_text_drawer(child_drawer);
         model.update(&mut cx, |m, _| {
             m.agent.handle_event(
                 parse_agent_event(&json!({
@@ -181,7 +181,7 @@ fn changing_the_text_size_keeps_the_current_passage_or_follows_the_end() {
 
 #[gpui::test]
 fn scrolling_a_long_thread_keeps_the_turn_when_earlier_pages_arrive(cx: &mut TestAppContext) {
-    let model = review_drawer(cx);
+    let model = child_drawer(cx);
     model.update(cx, |m, _| {
         m.agent.handle_event(
             parse_agent_event(&json!({
@@ -249,7 +249,7 @@ fn scrolling_a_long_thread_keeps_the_turn_when_earlier_pages_arrive(cx: &mut Tes
 
 #[gpui::test]
 fn a_docked_answer_keeps_its_lines_as_it_streams_and_finishes(cx: &mut TestAppContext) {
-    let model = review_drawer(cx);
+    let model = child_drawer(cx);
     let lines = (1..=100).map(|n| format!("Line {n}")).collect::<Vec<_>>().join("\n");
     model.update(cx, |m, _| {
         m.agent.handle_event(
@@ -315,7 +315,7 @@ fn growing_a_draft_keeps_the_latest_reply_or_the_passage_being_read(cx: &mut Tes
     cx.update(crate::ui::bind_keys);
     cx.update(crate::composer::bind);
     for count in [1, 60] {
-        let model = review_drawer(cx);
+        let model = child_drawer(cx);
         let mut history = turns(1..=count);
         history.last_mut().unwrap()["answer"] = json!("A line in the reply.\n".repeat(90));
         model.update(cx, |m, _| {
@@ -366,7 +366,7 @@ fn growing_a_draft_keeps_the_latest_reply_or_the_passage_being_read(cx: &mut Tes
 #[gpui::test]
 fn adding_material_to_a_draft_preserves_following_during_a_live_reply(cx: &mut TestAppContext) {
     for (count, following) in [(1, true), (1, false), (60, true), (60, false)] {
-        let model = review_drawer(cx);
+        let model = child_drawer(cx);
         let mut history = turns(1..=count);
         *history.last_mut().unwrap() = json!({
             "turn":count,"message":"Check the dates","state":"working","answer":"A line in the reply.\n".repeat(90)
@@ -443,7 +443,7 @@ fn reviewing_and_stopping_a_command_keeps_the_live_end_or_the_passage_in_view(cx
             (448., "stop"),
             (760., "stop"),
         ] {
-            let model = review_drawer(cx);
+            let model = child_drawer(cx);
             let mut history = turns(1..=count - 1);
             history.push(json!({"turn":count,"state":"working","message":"Test a command","mode":"ask-first"}));
             model.update(cx, |m, _| {
@@ -551,7 +551,7 @@ fn the_keyboard_can_follow_a_live_or_finished_reply_without_sending_the_draft(cx
     use gpui::Focusable;
     cx.update(crate::ui::bind_keys);
     cx.update(crate::composer::bind);
-    let model = review_drawer(cx);
+    let model = child_drawer(cx);
     model.update(cx, |m, _| {
         m.agent.handle_event(parse_agent_event(&json!({
             "reply":"resumed","thread":"parent","working":true,
@@ -602,7 +602,7 @@ fn the_keyboard_can_follow_a_live_or_finished_reply_without_sending_the_draft(cx
 fn dragging_across_rendered_quotes_and_list_items_copies_both_lines_and_their_formatting(cx: &mut TestAppContext) {
     use crate::drawer::selection::selection_rects;
     use gpui::MouseButton;
-    let model = review_drawer(cx);
+    let model = child_drawer(cx);
     let quote = "> **First** line\n> Second line";
     model.update(cx, |m, _| {
         m.agent.handle_event(parse_agent_event(&json!({
@@ -648,7 +648,7 @@ fn dragging_across_rendered_quotes_and_list_items_copies_both_lines_and_their_fo
 #[gpui::test]
 fn the_end_of_a_long_thread_follows_streamed_text_only_while_reading_the_end(cx: &mut TestAppContext) {
     use crate::agent::AgentEvent;
-    let model = review_drawer(cx);
+    let model = child_drawer(cx);
     model.update(cx, |m, _| {
         let mut rows = turns(1..=50);
         rows[49]["state"] = json!("working");
@@ -693,7 +693,7 @@ fn the_end_of_a_long_thread_follows_streamed_text_only_while_reading_the_end(cx:
 
 #[gpui::test]
 fn an_offscreen_link_is_in_the_accessibility_tree_of_a_long_thread(cx: &mut TestAppContext) {
-    let model = review_drawer(cx);
+    let model = child_drawer(cx);
     model.update(cx, |m, _| {
         let mut rows = turns(1..=40);
         rows[0]["answer"] = json!("[Details](crowbar-thread://t-abc)");
@@ -719,7 +719,7 @@ fn an_offscreen_link_is_in_the_accessibility_tree_of_a_long_thread(cx: &mut Test
 fn a_long_thread_keeps_selected_text_when_it_scrolls_out_of_view(cx: &mut TestAppContext) {
     use crate::drawer::selection::selection_rects;
     use gpui::MouseButton;
-    let model = review_drawer(cx);
+    let model = child_drawer(cx);
     model.update(cx, |m, _| {
         m.agent.handle_event(
             parse_agent_event(&json!({
@@ -759,7 +759,7 @@ fn keyboard_navigation_can_reach_an_earlier_link_in_a_long_thread(cx: &mut TestA
     use gpui::Focusable;
     cx.update(crate::ui::bind_keys);
     cx.update(crate::composer::bind);
-    let model = review_drawer(cx);
+    let model = child_drawer(cx);
     model.update(cx, |m, _| {
         let mut rows = turns(1..=40);
         rows[0]["answer"] = json!("[Details](crowbar-thread://t-abc)");
@@ -817,9 +817,9 @@ fn keyboard_navigation_can_reach_an_earlier_link_in_a_long_thread(cx: &mut TestA
 }
 
 #[gpui::test]
-fn a_long_review_and_its_parent_open_at_different_saved_turns(cx: &mut TestAppContext) {
+fn a_long_delegate_and_its_parent_open_at_different_saved_turns(cx: &mut TestAppContext) {
     use crate::agent::{AgentIntent, ReadingPlace, ThreadAction};
-    let model = review_drawer(cx);
+    let model = child_drawer(cx);
     model.update(cx, |m, _| {
         let rows = turns(1..=80);
         let remember = |thread: &str, turn| AgentIntent::RememberPlace {
@@ -882,7 +882,7 @@ fn a_long_review_and_its_parent_open_at_different_saved_turns(cx: &mut TestAppCo
 #[gpui::test]
 fn an_assignment_link_reaches_a_turn_in_an_earlier_page(cx: &mut TestAppContext) {
     use crate::agent::{AgentIntent, ThreadAction};
-    let model = review_drawer(cx);
+    let model = child_drawer(cx);
     model.update(cx, |m, _| {
         m.agent.handle_intent(AgentIntent::Action(ThreadAction::OpenAssignment {
             thread: "child".into(),
@@ -925,7 +925,7 @@ fn an_assignment_link_reaches_a_turn_in_an_earlier_page(cx: &mut TestAppContext)
 fn a_drag_into_the_next_turn_keeps_the_original_answer_and_reading_position(cx: &mut TestAppContext) {
     use crate::drawer::selection::selection_rects;
     use gpui::MouseButton;
-    let model = review_drawer(cx);
+    let model = child_drawer(cx);
     model.update(cx, |m, _| {
         m.agent.handle_event(
             parse_agent_event(&json!({
@@ -986,7 +986,7 @@ fn a_drag_into_the_next_turn_keeps_the_original_answer_and_reading_position(cx: 
 
 #[gpui::test]
 fn a_wheel_over_the_margin_of_a_wide_thread_still_scrolls_it(cx: &mut TestAppContext) {
-    let model = review_drawer(cx);
+    let model = child_drawer(cx);
     model.update(cx, |m, _| {
         m.agent.handle_event(
             parse_agent_event(&json!({
@@ -1013,7 +1013,7 @@ fn a_wheel_over_the_margin_of_a_wide_thread_still_scrolls_it(cx: &mut TestAppCon
 
 #[gpui::test]
 fn the_first_frame_of_a_reopened_answer_starts_at_the_saved_line(cx: &mut TestAppContext) {
-    let model = review_drawer(cx);
+    let model = child_drawer(cx);
     model.update(cx, |m, _| {
         m.agent.handle_event(
             parse_agent_event(&json!({
@@ -1050,7 +1050,7 @@ fn the_first_frame_of_a_reopened_answer_starts_at_the_saved_line(cx: &mut TestAp
 
 #[gpui::test]
 fn resizing_the_drawer_as_a_reply_arrives_keeps_the_line_in_view(cx: &mut TestAppContext) {
-    let model = review_drawer(cx);
+    let model = child_drawer(cx);
     let lines = "A line of the reply.\n".repeat(80);
     model.update(cx, |m, _| {
         m.agent.handle_event(
@@ -1101,7 +1101,7 @@ fn reopening_a_stream_keeps_the_passage_or_follows_the_end(cx: &mut TestAppConte
     }
 
     for following in [false, true] {
-        let model = review_drawer(cx);
+        let model = child_drawer(cx);
         let prose = "A long line in a reply still being written.\n\n".repeat(48);
         model.update(cx, |m, _| {
             m.agent.handle_event(
@@ -1148,7 +1148,7 @@ fn reopening_a_stream_keeps_the_passage_or_follows_the_end(cx: &mut TestAppConte
 #[gpui::test]
 fn starting_a_long_thread_keeps_the_place_unless_sent_to_the_end(cx: &mut TestAppContext) {
     for bottom in [false, true] {
-        let model = review_drawer(cx);
+        let model = child_drawer(cx);
         let load = |m: &mut crate::model::Model, count| {
             m.agent.handle_event(
                 parse_agent_event(&json!({
@@ -1186,7 +1186,7 @@ fn starting_a_long_thread_keeps_the_place_unless_sent_to_the_end(cx: &mut TestAp
 #[gpui::test]
 fn a_large_wheel_step_from_a_saved_place_does_not_skip_to_the_end(cx: &mut TestAppContext) {
     use crate::agent::{AgentIntent, ReadingPlace};
-    let model = review_drawer(cx);
+    let model = child_drawer(cx);
     model.update(cx, |m, _| {
         m.agent.handle_event(
             parse_agent_event(&json!({
@@ -1223,7 +1223,7 @@ fn a_large_wheel_step_from_a_saved_place_does_not_skip_to_the_end(cx: &mut TestA
 fn reading_a_diff_keeps_the_place_and_newest_in_the_long_thread(cx: &mut TestAppContext) {
     cx.update(crate::ui::bind_keys);
     cx.update(crate::composer::bind);
-    let model = review_drawer(cx);
+    let model = child_drawer(cx);
     let mut history = turns(1..=80);
     history[79]["changes"] = json!({"files":1,"incomplete":false});
     let (view, win) =

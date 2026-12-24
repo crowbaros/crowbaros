@@ -329,7 +329,7 @@ impl FileNote {
     }
 }
 
-pub(super) enum ReviewLink<'a> {
+pub(super) enum TaskLink<'a> {
     Task(&'a TaskSummary),
     Waiting(&'a str),
     Earlier(&'a str),
@@ -476,7 +476,7 @@ impl AgentSurface {
             })
     }
 
-    pub(super) fn review_ownership(
+    pub(super) fn child_ownership(
         &self,
         controller: &AgentRenderSnapshot,
         column: f32,
@@ -505,11 +505,11 @@ impl AgentSurface {
             let mut row = row.child("Independent");
             if state.visible_parent().is_none() {
                 row = row.child("· Source unavailable");
-            } else if !controller.review_details {
+            } else if !controller.task_details {
                 row = row.child(self.evidence_action(
-                    ThreadAction::ReviewSource {
+                    ThreadAction::TaskSource {
                         child: thread.into(),
-                        target: agent::ReviewTarget::Parent,
+                        target: agent::TaskPlace::Parent,
                     },
                     format!("Open source · turn {}", source.turn),
                     enabled,
@@ -569,7 +569,7 @@ impl AgentSurface {
         Some(row.child(panel))
     }
 
-    pub(super) fn waiting_reviews(
+    pub(super) fn waiting_tasks(
         &self,
         state: &agent::AgentState,
         parent: Option<&str>,
@@ -607,7 +607,7 @@ impl AgentSurface {
                 )
                 .child(div().min_w_0().text_ellipsis().child(title.clone()));
             links.push(
-                self.task_link(ReviewLink::Waiting(&link.task), &child.thread, state, text, p, cx)
+                self.task_link(TaskLink::Waiting(&link.task), &child.thread, state, text, p, cx)
                     .flex_none()
                     .pr(px(style::column_inset(width) - 4.))
                     .bg(rgb(style::mix(
@@ -624,26 +624,26 @@ impl AgentSurface {
 
     pub(super) fn task_link(
         &self,
-        link: ReviewLink<'_>,
+        link: TaskLink<'_>,
         thread: &str,
         state: &agent::AgentState,
         body: Div,
         p: Palette,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let hover = if matches!(link, ReviewLink::Waiting(_)) {
+        let hover = if matches!(link, TaskLink::Waiting(_)) {
             style::mix(p.canvas, p.warning(), 0.16)
         } else {
             style::hover_fill(p)
         };
         let (id, scrolls) = match link {
-            ReviewLink::Task(task) => (format!("task:{}", task.id), true),
-            ReviewLink::Earlier(task) => (format!("task:{task}"), true),
-            ReviewLink::Result(task) => (format!("review-result:{}", task.id), true),
-            ReviewLink::Waiting(task) => (format!("review-waiting:{task}"), false),
+            TaskLink::Task(task) => (format!("task:{}", task.id), true),
+            TaskLink::Earlier(task) => (format!("task:{task}"), true),
+            TaskLink::Result(task) => (format!("review-result:{}", task.id), true),
+            TaskLink::Waiting(task) => (format!("review-waiting:{task}"), false),
         };
         let jump = match link {
-            ReviewLink::Task(task) | ReviewLink::Result(task) if task.ended.is_some() => task
+            TaskLink::Task(task) | TaskLink::Result(task) if task.ended.is_some() => task
                 .child
                 .as_ref()
                 .filter(|c| c.turn > 1 || linked(task, state.threads()).is_none())
@@ -659,7 +659,7 @@ impl AgentSurface {
             },
             None => ThreadAction::Open(thread.to_owned()),
         };
-        let saved = self.review_link_focus(&id, thread, state).filter(|_| enabled);
+        let saved = self.task_link_focus(&id, thread, state).filter(|_| enabled);
         let button = div()
             .id(SharedString::from(id.clone()))
             .role(Role::Button)
@@ -691,7 +691,7 @@ impl AgentSurface {
             })
             .when(enabled, |row| row.cursor_pointer().hover(move |s| s.bg(rgb(hover))))
             .child(body.flex_1().min_w_0())
-            .when(enabled && !matches!(link, ReviewLink::Task(_)), |row| {
+            .when(enabled && !matches!(link, TaskLink::Task(_)), |row| {
                 row.child(div().flex_none().child(icon("chevron-right", p.muted, 14.)))
             })
             .child(self.control(id.clone(), scrolls))
@@ -702,7 +702,7 @@ impl AgentSurface {
             move |this, keyboard, w, cx| {
                 if enabled {
                     if keyboard {
-                        this.remember_review_focus(&id, &child, w, cx);
+                        this.remember_task_focus(&id, &child, w, cx);
                     }
                     this.action(target.clone(), w, cx);
                 }
@@ -711,7 +711,7 @@ impl AgentSurface {
         )
     }
 
-    pub(super) fn earlier_review_links(
+    pub(super) fn earlier_task_links(
         &self,
         controller: &AgentRenderSnapshot,
         before: u64,
@@ -759,7 +759,7 @@ impl AgentSurface {
                         .child(note),
                 );
             links.push(
-                self.task_link(ReviewLink::Earlier(&parent.task), &child.thread, state, body, p, cx)
+                self.task_link(TaskLink::Earlier(&parent.task), &child.thread, state, body, p, cx)
                     .rounded(px(style::RADIUS_M))
                     .aria_label(label),
             );
@@ -902,7 +902,7 @@ impl AgentSurface {
                         .child("Read partial result"),
                 );
                 col = col.child(
-                    self.task_link(ReviewLink::Result(task), &child.thread, state, body, p, cx)
+                    self.task_link(TaskLink::Result(task), &child.thread, state, body, p, cx)
                         .aria_label(format!("Read partial result · {}", task_title(task))),
                 );
             } else {
@@ -1129,7 +1129,7 @@ impl AgentSurface {
         let elapsed = agent::format_elapsed(task.ended.unwrap_or(now).saturating_sub(task.started));
         let has_draft = !task.independent && child.is_some_and(|c| controller.draft_threads.contains(&c.thread));
         let stale = controller
-            .review_evidence
+            .task_evidence
             .as_ref()
             .is_some_and(|e| e.task == task.id && evidence::stale(e));
         let title = task_title(task);
@@ -1398,7 +1398,7 @@ impl AgentSurface {
                 body
             };
         if let Some(link) = &task.child {
-            self.task_link(ReviewLink::Task(task), &link.thread, state, body, p, cx)
+            self.task_link(TaskLink::Task(task), &link.thread, state, body, p, cx)
                 .aria_label(label)
                 .into_any_element()
         } else {

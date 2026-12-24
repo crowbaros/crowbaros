@@ -86,7 +86,7 @@ impl Visit {
 #[derive(Debug)]
 pub(super) struct ThreadsInHand {
     pub(super) organization: super::organization::Organization,
-    pub(super) review: super::review::Review,
+    pub(super) child: super::child::OpenChild,
     pub(super) forks: super::forks::Forks,
     pub(super) launch: super::launch::Launch,
     pub(super) history: super::types::DrawerHistory,
@@ -119,7 +119,7 @@ impl ThreadsInHand {
     pub(super) fn new() -> Self {
         Self {
             organization: Default::default(),
-            review: Default::default(),
+            child: Default::default(),
             forks: Default::default(),
             launch: Default::default(),
             history: Default::default(),
@@ -464,7 +464,7 @@ impl ThreadsInHand {
         self.before_visit = None;
         self.before_list = None;
         self.opening_request = None;
-        self.review.clear();
+        self.child.clear();
         self.kept_unread = None;
         self.cancel_delete();
     }

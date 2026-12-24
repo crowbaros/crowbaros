@@ -18,7 +18,7 @@ use crate::project::{
     CheckedFolders, Folder, FolderFingerprint, FolderJob, PreparedProject, ProjectError, ProjectMaker, ProjectTarget,
     open_unfollowed,
 };
-use crate::store::{ReviewFolder, ReviewGroup, TaskResultPage};
+use crate::store::{CheckedFolder, DelegateGroup, TaskResultPage};
 use crowbar_protocol::lever::{
     ClientRequest, DirectoryIdentity, ErrorCode, ProjectCapabilityPolicy, ProjectCopy, ProjectDelegation,
 };
@@ -113,7 +113,7 @@ impl VerifiedScope {
     }
 }
 
-pub(in super::super) struct ReviewFolders {
+pub(in super::super) struct FolderRules {
     pub(in super::super) cwd: String,
     pub(in super::super) revision: u64,
     pub(in super::super) rules: Vec<ProjectDelegation>,
@@ -212,7 +212,7 @@ pub(in super::super) struct LaunchCallerFolder {
     pub(in super::super) copy: Option<Box<ProjectCopy>>,
 }
 
-impl ReviewFolders {
+impl FolderRules {
     pub(in super::super) fn launch_instances(&self, resolved: &[bool]) -> Option<Vec<String>> {
         let mut rules = self
             .rules
@@ -229,11 +229,11 @@ impl ReviewFolders {
 
 pub(in super::super) struct AssignmentCheck {
     pub(in super::super) caller: Option<Box<MainCaller>>,
-    pub(in super::super) request: Box<ReviewGroup>,
+    pub(in super::super) request: Box<DelegateGroup>,
     pub(in super::super) proposed: Vec<Proposed>,
     pub(in super::super) allowed: bool,
-    pub(in super::super) folders: ReviewFolders,
-    pub(in super::super) targets: Option<(ReviewFolder, BTreeSet<String>)>,
+    pub(in super::super) folders: FolderRules,
+    pub(in super::super) targets: Option<(CheckedFolder, BTreeSet<String>)>,
 }
 
 pub(in super::super) enum ProjectCheck {
@@ -246,14 +246,14 @@ pub(in super::super) enum ProjectCheck {
     SendDelegate {
         client: SendClient,
         request: Box<ClientRequest>,
-        folders: ReviewFolders,
+        folders: FolderRules,
         models_read: bool,
     },
     DrainDelegate {
         thread: String,
         queued_id: String,
         person_retry: bool,
-        folders: ReviewFolders,
+        folders: FolderRules,
     },
     Automatic {
         start: AutomaticStart,
@@ -282,13 +282,13 @@ pub(in super::super) enum ProjectCheck {
     Launch {
         source: Option<LaunchCallerFolder>,
         copy: Option<Box<ProjectCopy>>,
-        folders: ReviewFolders,
+        folders: FolderRules,
     },
     LaunchPrompt {
         thread: String,
         turn: u64,
         session: String,
-        folders: ReviewFolders,
+        folders: FolderRules,
     },
     Scope {
         scope: Box<ProjectScope>,
@@ -302,19 +302,19 @@ pub(in super::super) enum ProjectCheck {
     },
     Side {
         request: Box<crowbar_protocol::lever::AskSide>,
-        folders: ReviewFolders,
+        folders: FolderRules,
     },
     Recover {
         request: Box<crowbar_protocol::lever::RecoverTasks>,
         parent: Box<crate::store::ThreadMeta>,
-        folders: ReviewFolders,
+        folders: FolderRules,
     },
     Assign(AssignmentCheck),
     Steer {
         client: SendClient,
         turn: u64,
         request: Box<SendRequest>,
-        folders: ReviewFolders,
+        folders: FolderRules,
     },
     Parent {
         thread: String,
@@ -330,12 +330,12 @@ pub(in super::super) enum ProjectCheck {
     },
     Discussion {
         call: Box<DiscussionCall>,
-        folders: ReviewFolders,
+        folders: FolderRules,
     },
     Prompt {
         child: String,
         turn: u64,
-        folders: ReviewFolders,
+        folders: FolderRules,
     },
     Targets {
         caller: Option<Box<MainCaller>>,
@@ -514,7 +514,7 @@ fn follow(path: &Path, current: &mut PathBuf, links_left: &mut u8, visit: &mut i
 
 struct FolderCheck {
     matches: Vec<bool>,
-    folder: Option<ReviewFolder>,
+    folder: Option<CheckedFolder>,
 }
 
 impl FolderCheck {
@@ -645,7 +645,7 @@ fn resolve(
                 return None;
             }
         }
-        Some(ReviewFolder {
+        Some(CheckedFolder {
             cwd: path.into_os_string().into_string().ok()?,
             identity: DirectoryIdentity::of(&project).ok()?.0,
         })
@@ -681,7 +681,7 @@ pub(in super::super) struct ProjectResult {
     pub(in super::super) launch_settings_current: bool,
     pub(in super::super) destination: Option<Result<Vec<Folder>, ProjectError>>,
     pub(in super::super) checked_copy: Option<CheckedCopy>,
-    limits: Option<ReviewFolders>,
+    limits: Option<FolderRules>,
     pub(in super::super) prepared: Option<Result<PreparedProject, ProjectError>>,
     pub(in super::super) scope: Option<VerifiedScope>,
     pub(in super::super) folders: Option<Result<CheckedFolders, ProjectError>>,
@@ -749,7 +749,7 @@ impl ProjectResult {
         self.resolved.as_ref().map(|check| check.matches.as_slice())
     }
 
-    pub(in super::super) fn folder(&self) -> Option<&ReviewFolder> {
+    pub(in super::super) fn folder(&self) -> Option<&CheckedFolder> {
         self.resolved.as_ref()?.folder.as_ref()
     }
 
@@ -928,7 +928,7 @@ impl Service {
         })
     }
 
-    pub(in super::super) fn has_pending_review_assign(&self, thread: &str, turn: u64, key: &str) -> bool {
+    pub(in super::super) fn has_pending_assign(&self, thread: &str, turn: u64, key: &str) -> bool {
         self.instances.projects.iter().any(|job| {
             matches!(
                 &job.request,
@@ -985,7 +985,7 @@ impl Service {
         match self.session_catalog_folder(thread) {
             Some(expected) => expected == FolderFingerprint::checked(folders),
             None => self.thread_harness(thread).is_none_or(|harness| {
-                harness.session_for_thread(thread).is_none() || harness.review_process_cwd().is_some()
+                harness.session_for_thread(thread).is_none() || harness.session_process_cwd().is_some()
             }),
         }
     }
@@ -1024,7 +1024,7 @@ impl Service {
         let checked = ScopeCheck::default();
         let processes = [caller, target].map(|thread| {
             self.thread_harness(thread)
-                .and_then(crate::harness::Harness::review_process_cwd)
+                .and_then(crate::harness::Harness::session_process_cwd)
         });
         let started = self.start_project_check(
             None,
@@ -1099,8 +1099,8 @@ impl Service {
         })
     }
 
-    pub(in super::super) fn review_folders(&self, cwd: String) -> ReviewFolders {
-        ReviewFolders {
+    pub(in super::super) fn folder_rules(&self, cwd: String) -> FolderRules {
+        FolderRules {
             cwd,
             revision: self.project_revision(),
             rules: self.project_delegation().to_vec(),
@@ -1134,7 +1134,7 @@ impl Service {
         self.reply_later_all(replies);
     }
 
-    pub(in super::super) fn cancel_reviews(&mut self, thread: Option<&str>, turn: Option<u64>) {
+    pub(in super::super) fn cancel_checks(&mut self, thread: Option<&str>, turn: Option<u64>) {
         if turn.is_none() {
             self.cancel_recoveries(thread, None);
         }
@@ -1264,10 +1264,10 @@ impl Service {
                     _ => return None,
                 };
                 let child = check.destination_thread()?;
-                let instance = self.review_slot(child)?.0;
+                let instance = self.limited_slot(child)?.0;
                 if let Some(parent) = self.recovery_parent_instance(child, turn) {
                     ids.insert(parent.into());
-                } else if self.review_verification(instance) != Some(crate::factory::ReviewVerification::Store) {
+                } else if self.limited_verification(instance) != Some(crate::factory::LimitedVerification::Store) {
                     return None;
                 }
                 ids.insert(instance.into());
@@ -1279,13 +1279,13 @@ impl Service {
             let Some(instance) = self.instance_config(&id).filter(|inst| inst.enabled) else {
                 continue;
             };
-            match crate::factory::review_verification(instance.kind) {
-                Some(crate::factory::ReviewVerification::Account) => {
+            match crate::factory::limited_verification(instance.kind) {
+                Some(crate::factory::LimitedVerification::Account) => {
                     let runner = self.instances.probe_runner.as_ref()?;
                     *timeout += crate::probe::ACCOUNT_CHECK_BUDGET;
                     accounts.push((id, runner.account_check(instance.clone())));
                 }
-                Some(crate::factory::ReviewVerification::Store) => {
+                Some(crate::factory::LimitedVerification::Store) => {
                     #[cfg(any(test, feature = "test-support"))]
                     let config = self.instances.discovery_instance_for_test(instance).into_owned();
                     #[cfg(not(any(test, feature = "test-support")))]
@@ -1307,7 +1307,7 @@ impl Service {
                 .into_iter()
                 .map(|(id, check)| (id, VerifiedBinding::Account(check())));
             let stores = stores.into_iter().filter_map(|config| {
-                let key = crate::factory::review_store(&config, |variables| {
+                let key = crate::factory::limited_store(&config, |variables| {
                     let values = if variables.is_empty() {
                         Vec::new()
                     } else {
@@ -1341,7 +1341,7 @@ impl Service {
             | ProjectCheck::Parent { thread: child, .. }
             | ProjectCheck::Result { thread: child, .. } => self
                 .thread_harness(child)
-                .and_then(crate::harness::Harness::review_process_cwd),
+                .and_then(crate::harness::Harness::session_process_cwd),
             ProjectCheck::Discussion { .. }
             | ProjectCheck::Capability(_)
             | ProjectCheck::ThreadImage { .. }
@@ -1349,12 +1349,12 @@ impl Service {
             | ProjectCheck::ImagePrompt { .. } => check
                 .destination_thread()
                 .and_then(|thread| self.thread_harness(thread))
-                .and_then(crate::harness::Harness::review_process_cwd),
+                .and_then(crate::harness::Harness::session_process_cwd),
             ProjectCheck::Steer { request, .. } => request
                 .thread
                 .as_deref()
                 .and_then(|child| self.thread_harness(child))
-                .and_then(crate::harness::Harness::review_process_cwd),
+                .and_then(crate::harness::Harness::session_process_cwd),
             _ => None,
         };
         let evidence = matches!(check, ProjectCheck::Evidence { .. });
@@ -1406,7 +1406,7 @@ impl Service {
         let (mut cwd, mut folders) = check.folders();
         let limits = check
             .first_copy_cwd()
-            .map(|folder| self.review_folders(folder.to_owned()));
+            .map(|folder| self.folder_rules(folder.to_owned()));
         if let Some(limits) = &limits {
             cwd = Some(PathBuf::from(&limits.cwd));
             folders = limits.rules.iter().map(|rule| PathBuf::from(&rule.folder)).collect();
@@ -1419,7 +1419,7 @@ impl Service {
             | ProjectCheck::Probe { cwd, reserved, .. } => Some((cwd.clone(), std::mem::take(reserved))),
             ProjectCheck::DrainDelegate {
                 queued_id,
-                folders: ReviewFolders { cwd, .. },
+                folders: FolderRules { cwd, .. },
                 ..
             } => {
                 let checked = matches!(
@@ -1446,31 +1446,31 @@ impl Service {
             }
             ProjectCheck::Targets { cwd, .. }
             | ProjectCheck::SendDelegate {
-                folders: ReviewFolders { cwd, .. },
+                folders: FolderRules { cwd, .. },
                 ..
             }
             | ProjectCheck::Side {
-                folders: ReviewFolders { cwd, .. },
+                folders: FolderRules { cwd, .. },
                 ..
             }
             | ProjectCheck::Recover {
-                folders: ReviewFolders { cwd, .. },
+                folders: FolderRules { cwd, .. },
                 ..
             }
             | ProjectCheck::Assign(AssignmentCheck {
-                folders: ReviewFolders { cwd, .. },
+                folders: FolderRules { cwd, .. },
                 ..
             })
             | ProjectCheck::Prompt {
-                folders: ReviewFolders { cwd, .. },
+                folders: FolderRules { cwd, .. },
                 ..
             }
             | ProjectCheck::Discussion {
-                folders: ReviewFolders { cwd, .. },
+                folders: FolderRules { cwd, .. },
                 ..
             }
             | ProjectCheck::Steer {
-                folders: ReviewFolders { cwd, .. },
+                folders: FolderRules { cwd, .. },
                 ..
             } => match self.recorded().reserved_project_folders() {
                 Ok(roots) => (!roots.is_empty() || self.has_project_capabilities()).then(|| (cwd.clone(), roots)),
@@ -1906,7 +1906,7 @@ mod tests {
     }
 
     #[test]
-    fn review_evidence_checks_have_a_separate_share_of_the_worker_limit() {
+    fn task_evidence_checks_have_a_separate_share_of_the_worker_limit() {
         let job = |peer, evidence| PendingProject {
             moving: None,
             evidence,

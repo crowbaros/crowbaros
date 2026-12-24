@@ -1,6 +1,6 @@
+mod delegates;
 mod forks;
 mod ownership;
-mod reviews;
 
 use super::*;
 use crate::common::mounted::{other_mount, parts, save_earlier_identities};
@@ -621,7 +621,7 @@ fn a_copy_is_a_project_member_with_its_own_session_and_retry_scope_even_after_re
     let dir = TempDir::new();
     let root = dir.0.join("Book");
     repo(&root);
-    let (mut lever, mut peer, parent) = review_parent_in(&dir.0, Vec::new(), &root);
+    let (mut lever, mut peer, parent) = delegate_parent_in(&dir.0, Vec::new(), &root);
     let project = open(&mut peer, &root);
     wait_for_project(&mut peer, &parent, &project);
     let private = dir.0.join("Other");
@@ -1256,7 +1256,7 @@ fn stopping_the_caller_before_the_copy_catalog_finishes_leaves_one_recoverable_c
     let dir = TempDir::new();
     let root = dir.0.join("Book");
     fs::create_dir(&root).unwrap();
-    let (lever, mut peer, parent) = review_parent_in(&dir.0, Vec::new(), &root);
+    let (lever, mut peer, parent) = delegate_parent_in(&dir.0, Vec::new(), &root);
     let project = open(&mut peer, &root);
     wait_for_project(&mut peer, &parent, &project);
     let mut watcher = handshake(&lever.person);

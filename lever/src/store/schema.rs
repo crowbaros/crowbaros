@@ -1105,25 +1105,25 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
     conn.execute_batch(
         "CREATE TEMP TABLE changed_threads (id TEXT PRIMARY KEY) WITHOUT ROWID;
          CREATE TEMP TABLE changed_recoveries (id TEXT PRIMARY KEY) WITHOUT ROWID;
-         CREATE TEMP TABLE work_to_check (id TEXT PRIMARY KEY) WITHOUT ROWID;
+         CREATE TEMP TABLE delegates_to_check (id TEXT PRIMARY KEY) WITHOUT ROWID;
          CREATE TEMP TABLE changed_children (id TEXT PRIMARY KEY) WITHOUT ROWID;
-         INSERT INTO work_to_check SELECT DISTINCT g.parent_thread
+         INSERT INTO delegates_to_check SELECT DISTINCT g.parent_thread
              FROM main.tasks t JOIN main.task_groups g ON g.id=t.group_id WHERE t.limited_to='parent';
-         CREATE TEMP TRIGGER work_parent AFTER UPDATE OF mode,cwd,archived,planning_session,harness_instance,session_instance,pre_move_mode
+         CREATE TEMP TRIGGER delegate_parent AFTER UPDATE OF mode,cwd,archived,planning_session,harness_instance,session_instance,pre_move_mode
          ON main.threads
          WHEN EXISTS (SELECT 1 FROM main.task_groups WHERE parent_thread=NEW.id)
          BEGIN
-             INSERT OR IGNORE INTO work_to_check VALUES (NEW.id);
+             INSERT OR IGNORE INTO delegates_to_check VALUES (NEW.id);
          END;
          CREATE TEMP TRIGGER child_mode AFTER UPDATE OF mode ON main.threads
          WHEN NEW.mode IS NOT OLD.mode AND EXISTS (SELECT 1 FROM main.tasks WHERE child_thread=NEW.id)
          BEGIN
              INSERT OR IGNORE INTO changed_children VALUES (NEW.id);
          END;
-         CREATE TEMP TRIGGER work_restored AFTER UPDATE OF archived ON main.threads
+         CREATE TEMP TRIGGER delegate_restored AFTER UPDATE OF archived ON main.threads
          WHEN OLD.archived AND NOT NEW.archived
          BEGIN
-             INSERT OR IGNORE INTO work_to_check VALUES (NEW.id);
+             INSERT OR IGNORE INTO delegates_to_check VALUES (NEW.id);
          END;
          CREATE TEMP VIEW undispatched_attempts AS
          SELECT c.thread_id,c.turn_number,c.mode,c.review_admission,c.state FROM main.turns c

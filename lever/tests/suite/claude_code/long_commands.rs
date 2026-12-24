@@ -11,7 +11,7 @@ fn ended(peer: &mut UnixStream) -> Value {
 
 #[test]
 #[ignore = "requires Bubblewrap user namespaces, socat and ripgrep"]
-fn claude_review_command_isolation_lets_two_long_commands_finish() {
+fn claude_limited_delegate_command_isolation_lets_two_long_commands_finish() {
     let within = json!([{"id":"one","ms":3500},{"id":"two","ms":4000}]);
     let reporting = json!([{"id":"one","ms":3500},{"id":"two","ms":30500}]);
     let past = json!([{"id":"one","ms":9000,"limit_ms":3500}]);
@@ -33,7 +33,7 @@ fn claude_review_command_isolation_lets_two_long_commands_finish() {
             &json!({"version":"2.1.353","background_always_on":background_always_on,"rules":[
                 {"contains":"Review fixture","steps":[{"step":"commands","run":run},{"step":"text","text":"Reviewed"}]}]}),
         );
-        let receipt = review_with(&mut peer, &parent, "long", "commands-with-scratch");
+        let receipt = give_with_access(&mut peer, &parent, "long", "commands-with-scratch");
         let task = ended(&mut peer);
         assert_eq!(task["state"], state, "{run} {background_always_on} {task}");
         if state == "done" {

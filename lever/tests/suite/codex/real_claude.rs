@@ -31,21 +31,21 @@ fn ready(peer: &mut UnixStream, cwd: &Path) -> String {
     model.unwrap_or_else(|| panic!("{models}")).to_owned()
 }
 
-fn a_review(tools: &str, calls: &Value) -> Vec<Value> {
+fn a_limited_delegate(tools: &str, calls: &Value) -> Vec<Value> {
     let told = std::env::var_os("CROWBAR_TOLD").map(|path| UnixStream::connect(path).unwrap());
     let dir = TempDir::new();
     let work = project(&dir.0);
     let (_model, instance) = real_claude(&dir.0, calls);
-    let (lever, mut peer, parent) = review_parent_in(&dir.0, vec![instance], &work);
+    let (lever, mut peer, parent) = delegate_parent_in(&dir.0, vec![instance], &work);
     let model = ready(&mut peer, &work);
     let mut watcher = watching(&lever, &parent);
-    let mut request = review(&parent, "real", "Make the calls.");
+    let mut request = limited_task(&parent, "real", "Make the calls.");
     request["assignments"][0]["instance"] = json!("real");
     request["assignments"][0]["model"] = json!(model);
     request["assignments"][0]["access"] = json!(tools);
     let receipt = call(&mut peer, request);
     assert_eq!(receipt["reply"], "delegated", "{receipt}");
-    let ended = review_ended(&mut watcher, &receipt);
+    let ended = task_ended(&mut watcher, &receipt);
     let child = receipt["tasks"][0]["child"].as_str().unwrap();
     assert_eq!(ended["state"], "done", "{ended} {}", resume(&mut peer, child));
     assert_eq!(ended["access"], tools, "{ended}");
@@ -64,8 +64,8 @@ fn a_review(tools: &str, calls: &Value) -> Vec<Value> {
 
 #[test]
 #[ignore = "needs CROWBAR_CLAUDE, an installed Claude Code"]
-fn real_claude_reviews_with_tools_that_only_read() {
-    let heard = a_review(
+fn real_claude_limited_delegate_has_tools_that_only_read() {
+    let heard = a_limited_delegate(
         "files-only",
         &json!([
             {"name":"Glob","arguments":{"pattern":"*.txt"}},
@@ -81,12 +81,12 @@ fn real_claude_reviews_with_tools_that_only_read() {
 
 #[test]
 #[ignore = "needs CROWBAR_CLAUDE, an installed Claude Code"]
-fn real_claude_reviews_with_commands_that_cannot_write_or_connect() {
+fn real_claude_limited_delegate_has_commands_that_cannot_write_or_connect() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
     let connect = format!("echo hi > /dev/tcp/127.0.0.1/{}", listener.local_addr().unwrap().port());
     let run = |command: &str| json!({"name":"Bash","arguments":{"command":command,"description":"Check it"}});
-    let heard = a_review(
+    let heard = a_limited_delegate(
         "commands-with-scratch",
         &json!([
             run("cat draft.txt"),
@@ -131,7 +131,7 @@ fn real_claude_gives_a_child_its_parents_full_access_and_keeps_its_sessions() {
             {"instance":"real","model":model,"effort":"high","brief":"Make the calls.","access":"parent"}]}),
     );
     assert_eq!(receipt["reply"], "delegated", "{receipt}");
-    let ended = review_ended(&mut watcher, &receipt);
+    let ended = task_ended(&mut watcher, &receipt);
     let child = receipt["tasks"][0]["child"].as_str().unwrap();
     assert_eq!(ended["state"], "done", "{ended} {}", resume(&mut person, child));
     let heard = heard(&mut person, child);
@@ -166,7 +166,7 @@ fn real_claude_shares_a_message_with_the_parent() {
         {"name":"mcp__crowbar__task_messages","arguments":{}}
     ]);
     let (_model, instance) = real_claude(&dir.0, &calls);
-    let (lever, mut peer, parent) = review_parent_in(&dir.0, vec![instance], &work);
+    let (lever, mut peer, parent) = delegate_parent_in(&dir.0, vec![instance], &work);
     let model = ready(&mut peer, &work);
     let assignment =
         json!({"instance":"real","model":model,"effort":"high","brief":"Make the calls.","access":"parent"});

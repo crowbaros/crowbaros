@@ -104,7 +104,7 @@ else:
 }
 
 pub(super) fn assignment(parent: &str) -> Value {
-    let mut request = review(parent, "windows", BRIEF);
+    let mut request = limited_task(parent, "windows", BRIEF);
     request["assignments"][0]["access"] = json!("parent");
     request
 }
@@ -191,7 +191,7 @@ fn a_child_cannot_use_what_is_the_parents_and_asks_the_person_for_its_own() {
         let request = json!({"op":"answer-share","thread":child,"request":card["request"],"answer":answer});
         assert_eq!(call(&mut surface, request)["reply"], "ok");
     }
-    let task = review_ended(&mut watcher, &receipt);
+    let task = task_ended(&mut watcher, &receipt);
     let record = resume(&mut desk.peer, &child);
     assert_eq!(task["state"], "done", "{task} {record}");
     let result = replies(&record);
@@ -260,7 +260,7 @@ fn a_childs_app_pointer_and_keyboard_stay_on_its_own_socket_and_yield_to_the_per
     desk.owns("0x3", &child);
     desk.fulcrum.wait_thread_told(&child);
     desk.fulcrum.open_window("0x3", "sample", "Mine", 0);
-    let task = review_ended(&mut watcher, &receipt);
+    let task = task_ended(&mut watcher, &receipt);
     let record = resume(&mut desk.peer, &child);
     assert_eq!(task["state"], "done", "{task} {record}");
     let heard = replies(&record)["replies"].clone();
@@ -307,7 +307,7 @@ fn stopping_a_child_or_lowering_its_parent_ends_its_wait_before_it_can_act() {
         wait_until(&format!("the wait to end after {how}"), || {
             desk.fulcrum.draw_waits_destroyed() == 1
         });
-        let task = review_ended(&mut watcher, &receipt);
+        let task = task_ended(&mut watcher, &receipt);
         assert_eq!(task["state"], "stopped", "{how} {task}");
         assert!(desk.fulcrum.state.lock().unwrap().input.is_empty(), "{how}");
     }
@@ -332,7 +332,7 @@ fn stopping_a_child_or_lowering_its_parent_withdraws_the_app_it_asked_to_open() 
         let changed = call(&mut desk.peer, request);
         assert_eq!(changed["reply"], reply, "{how} {changed}");
         desk.asked(&child, "requests", "withdrawn");
-        assert_eq!(review_ended(&mut watcher, &receipt)["state"], "stopped", "{how}");
+        assert_eq!(task_ended(&mut watcher, &receipt)["state"], "stopped", "{how}");
         let late = json!({"op":"answer","thread":child,"request":card["request"],"answer":"once"});
         assert_eq!(call(&mut desk.peer, late)["reply"], "error", "{how}");
         assert!(!dir.0.join("launched").exists(), "{how}");
@@ -377,7 +377,7 @@ fn a_childs_request_leaves_its_idle_parent_asleep_and_waits_while_a_message_wake
     assert!(!dir.0.join("launched").exists());
     let answer = json!({"op":"answer","thread":child,"request":card["request"],"answer":"once"});
     assert_eq!(call(&mut desk.peer, answer)["reply"], "ok");
-    assert_eq!(review_ended(&mut watcher, &receipt)["state"], "done");
+    assert_eq!(task_ended(&mut watcher, &receipt)["state"], "done");
     assert!(dir.0.join("launched").exists());
 }
 
@@ -391,12 +391,12 @@ fn a_saved_desktop_task_opens_with_read_only_commands_and_no_windows() {
         if interrupted {
             fs::write(dir.0.join("hold-review"), "").unwrap();
         }
-        let receipt = call(&mut desk.peer, review(&parent, "saved", "Private review"));
+        let receipt = call(&mut desk.peer, limited_task(&parent, "saved", "Private review"));
         let child = receipt["tasks"][0]["child"].as_str().unwrap();
         if interrupted {
             wait_until("the session to be checked", || dir.0.join("checking-review").exists());
         } else {
-            assert_eq!(review_ended(&mut watcher, &receipt)["state"], "done");
+            assert_eq!(task_ended(&mut watcher, &receipt)["state"], "done");
             assert_eq!(text_of(&turn_events(&mut watcher, &parent, 2)), "answered");
         }
         desk.lever.kill_and_wait();

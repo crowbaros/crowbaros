@@ -16,7 +16,7 @@ impl MainCaller {
             return None;
         }
         let active = service.turns.working_turn(thread)?;
-        let slot = service.review_parent_slot(thread)?;
+        let slot = service.ordinary_slot(thread)?;
         let meta = service.recorded().meta(thread).ok()??;
         let session = &self.session;
         (meta.mode == active.mode
@@ -41,7 +41,7 @@ impl MainCaller {
         }
         let mode = self.live_main_mode(service, thread)?;
         let harness = service.thread_harness(thread)?;
-        let instance = service.instance_config(service.review_parent_slot(thread)?)?;
+        let instance = service.instance_config(service.ordinary_slot(thread)?)?;
         if instance.kind.configured_access() != harness.bridge_requires_confirmation().is_some()
             || instance.kind.configured_access()
                 && !service
@@ -130,7 +130,7 @@ impl MainCaller {
                     && !self.token.is_empty()
                     && service
                         .thread_harness(thread)
-                        .is_some_and(|h| h.review_calls_ready() == std::task::Poll::Ready(true)))
+                        .is_some_and(|h| h.task_calls_ready() == std::task::Poll::Ready(true)))
             && self.current(service, thread)
     }
 
@@ -175,7 +175,7 @@ impl MainCaller {
             && parent.harness_session_id.as_ref() == Some(&self.session)
             && session_id == &self.session
             && match &self.proof {
-                MainProof::Call { evidence, .. } => harness.review_call_current(session_id, evidence),
+                MainProof::Call { evidence, .. } => harness.task_call_current(session_id, evidence),
                 MainProof::Queued(process) => {
                     harness.pid() == Some(process.pid) && harness.start_time() == process.start_time
                 }
@@ -207,7 +207,7 @@ impl Service {
             return None;
         };
         if confirmed.is_none()
-            && !harness.claim_review_call(evidence, call.tool, call.arguments, !call.session.is_empty())
+            && !harness.claim_task_call(evidence, call.tool, call.arguments, !call.session.is_empty())
         {
             return None;
         }
@@ -253,7 +253,7 @@ impl Source {
             return Err(stale());
         }
         if self.identity.is_none()
-            && harness.review_process_cwd().is_none()
+            && harness.session_process_cwd().is_none()
             && service
                 .recorded()
                 .stored_project(thread, &self.cwd)

@@ -18,7 +18,7 @@ impl Service {
         self.secret_files().stop(None);
         self.forget_stopped_secrets();
         self.cancel_idle_compactions(None);
-        self.cancel_reviews(None, None);
+        self.cancel_checks(None, None);
         self.cancel_launches(None, None);
         self.cancel_all_capabilities();
         self.cancel_image_checks(None, None, None, "Image generation was stopped.");
@@ -81,8 +81,8 @@ impl Service {
         broadcasts
     }
 
-    pub(super) fn cancel_review(&mut self, child: TaskChild, log: &mut Log) -> RequestOutcome {
-        let mut broadcasts = self.save_stop(PendingStop::Review(child.clone()), log);
+    pub(super) fn cancel_delegate(&mut self, child: TaskChild, log: &mut Log) -> RequestOutcome {
+        let mut broadcasts = self.save_stop(PendingStop::Delegate(child.clone()), log);
         broadcasts.extend(self.stop_assignment(&child, false, log));
         let reply = if self.recorded().work_stop_pending(&child.thread) {
             error_reply(ErrorCode::StorageError, STOP_UNSAVED)
@@ -141,7 +141,7 @@ impl Service {
                 Ok(None) => return error_outcome(ErrorCode::NoThread, &format!("There is no thread {thread_id}.")),
                 Ok(Some(meta)) => current = meta.latest_turn,
                 Err(err) if requested_turn.is_none() => {
-                    self.cancel_reviews(Some(thread_id), None);
+                    self.cancel_checks(Some(thread_id), None);
                     return RequestOutcome {
                         broadcasts: self.cancel_suggestions(Some(thread_id)),
                         ..error_outcome(ErrorCode::StorageError, &err)
@@ -155,7 +155,7 @@ impl Service {
         }
         let scoped = requested_turn.is_some() && requested_turn != current;
         let returns_from = requested_turn.filter(|_| scoped);
-        self.cancel_reviews(Some(thread_id), returns_from);
+        self.cancel_checks(Some(thread_id), returns_from);
         self.cancel_launches(Some(thread_id), returns_from);
         self.stop_project_actions(Some(thread_id), returns_from);
         self.cancel_image_gen_for_thread(thread_id, requested_turn, log);
@@ -211,7 +211,7 @@ impl Service {
         }
     }
 
-    pub(super) fn stop_incompatible_reviews(&mut self, thread: &str, mode: &str, log: &mut Log) -> Vec<Broadcast> {
+    pub(super) fn stop_incompatible_delegates(&mut self, thread: &str, mode: &str, log: &mut Log) -> Vec<Broadcast> {
         if super::sides::known(mode) {
             return Vec::new();
         }
@@ -262,7 +262,7 @@ impl Service {
         }
         let works = self.has_work_to_stop(side);
         if works && !self.recorded().stop_stands(side) {
-            let why = if link.work {
+            let why = if link.delegate {
                 "Stopped because a child can’t have more access than its parent or work in another folder. Check what it changed. The parent can give the rest again."
             } else {
                 "Stopped because Side can’t have more access than its parent or work in another folder. Send a message to go on with the parent’s access."
@@ -271,7 +271,7 @@ impl Service {
             broadcasts.extend(self.handle_stop(side, None, log).broadcasts);
         }
         if !turn_works {
-            let why = if link.work {
+            let why = if link.delegate {
                 "to keep the child within its parent’s access"
             } else {
                 "to keep Side within its parent’s access"
@@ -291,7 +291,7 @@ impl Service {
     pub(super) fn stop_attached(&mut self, children: &[String], log: &mut Log) -> Vec<Broadcast> {
         let mut broadcasts = Vec::new();
         for child in children {
-            self.cancel_reviews(Some(child), None);
+            self.cancel_checks(Some(child), None);
             self.stop_project_actions(Some(child), None);
             self.cancel_image_gen_for_thread(child, None, log);
             broadcasts.extend(self.cancel_suggestions(Some(child)));
@@ -325,7 +325,7 @@ impl Service {
     }
 
     pub(super) fn stop_for_restart(&mut self, thread_id: &str, turn: u64, log: &mut Log) -> Vec<Broadcast> {
-        self.cancel_reviews(Some(thread_id), Some(turn));
+        self.cancel_checks(Some(thread_id), Some(turn));
         self.cancel_image_gen_for_thread(thread_id, Some(turn), log);
         self.cancel_compaction(&super::HarnessKey::Thread(thread_id.to_owned()));
         let mut events = self.cancel_suggestions(Some(thread_id));
@@ -353,7 +353,7 @@ impl Service {
                 updates.push(thread_updated(&group.parent, ThreadChange::default()));
                 self.record().stop_group(group)
             }
-            PendingStop::Review(child) => self.record().cancel_task(child).map(|()| Vec::new()),
+            PendingStop::Delegate(child) => self.record().cancel_task(child).map(|()| Vec::new()),
             PendingStop::AllQueues => self.recorded().queued_threads().map(|threads| {
                 threads
                     .into_iter()

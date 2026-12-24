@@ -1051,7 +1051,7 @@ fn ctrl_k_replaces_the_header_and_share_menus_and_waits_out_a_confirmation_or_a_
 
 #[gpui::test]
 fn ctrl_k_waits_out_the_question_before_a_side_is_made_independent(cx: &mut TestAppContext) {
-    let (view, win) = super::waiting_review_window(cx);
+    let (view, win) = super::waiting_child_window(cx);
     win.simulate_resize(size(px(480.), px(720.)));
     win.run_until_parked();
     click_drawer_control(&view, win, "ask-promotion");

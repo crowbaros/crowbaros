@@ -1489,7 +1489,7 @@ fn lever_speaks_every_message_documented_in_readme() {
     assert_eq!(requests.len(), 2);
     for access in ["parent", "commands"] {
         let fixture = TempDir::new();
-        let (_lever, mut peer, owner) = crate::codex::review_parent(&fixture.0);
+        let (_lever, mut peer, owner) = crate::codex::delegate_parent(&fixture.0);
         let mut give = |request: &Value, child: Option<&Value>| {
             let mut request = request.clone();
             request["thread"] = json!(owner);
@@ -1521,7 +1521,7 @@ fn lever_speaks_every_message_documented_in_readme() {
         assert_eq!(promoted["reply"], "ok", "{promoted}");
     }
     let group_fixture = TempDir::new();
-    let (_groups, mut caller, parent_id) = crate::codex::review_parent(&group_fixture.0);
+    let (_groups, mut caller, parent_id) = crate::codex::delegate_parent(&group_fixture.0);
     let available = ask_lever(&mut caller, json!({"op":"delegate-targets","thread":parent_id}));
     assert_eq!(available["capacity"], json!({"active":0,"limit":3,"available":3}));
     let documented = blocks.iter().find(|b| b["reply"] == "delegate-targets").unwrap();
@@ -1685,7 +1685,7 @@ fn lever_speaks_every_message_documented_in_readme() {
     record(guidance, &mut seen_replies, &mut seen_events);
     {
         let fixture = TempDir::new();
-        let (_lever, mut peer, owner) = crate::codex::review_parent(&fixture.0);
+        let (_lever, mut peer, owner) = crate::codex::delegate_parent(&fixture.0);
         let mut request = example("delegate");
         request["thread"] = json!(owner);
         let task = &mut request["assignments"][0];

@@ -1,4 +1,4 @@
-use super::recovery::claude::{ready, reviewer};
+use super::recovery::claude::{delegate_instance, ready};
 use super::recovery::{decision, tasks};
 use super::*;
 use crate::claude_code::write_stub_account;
@@ -13,9 +13,9 @@ fn sent(dir: &Path) -> String {
 }
 
 #[test]
-fn a_reviewer_that_exits_twice_before_it_is_ready_still_answers_once_and_keeps_its_history() {
+fn a_delegate_that_exits_twice_before_it_is_ready_still_answers_once_and_keeps_its_history() {
     let dir = TempDir::new();
-    let (mut lever, mut peer, parent) = review_parent(&dir.0);
+    let (mut lever, mut peer, parent) = delegate_parent(&dir.0);
     exits(&dir.0, 2);
     let n = send_calls(&dir.0, &mut peer, &parent, json!([give("one", &["Review fixture"])]));
     let receipt = tool_results(&mut peer, &parent, n)["replies"][0].clone();
@@ -35,13 +35,13 @@ fn a_reviewer_that_exits_twice_before_it_is_ready_still_answers_once_and_keeps_i
 }
 
 #[test]
-fn a_reviewer_that_never_starts_is_reported_while_its_sibling_answers() {
+fn a_delegate_that_never_starts_is_reported_while_its_sibling_answers() {
     let dir = TempDir::new();
     let unready = codex_instance("unready", "Unready", &dir.0.join("unready"));
     std::fs::create_dir(dir.0.join("unready")).unwrap();
     std::fs::write(dir.0.join("unready/full"), "").unwrap();
     std::fs::write(dir.0.join("unready/workspace"), "example").unwrap();
-    let (_lever, mut peer, parent) = review_parent_with_instances(&dir.0, vec![unready]);
+    let (_lever, mut peer, parent) = delegate_parent_with_instances(&dir.0, vec![unready]);
     call(&mut peer, json!({"op":"models","instance":"unready","cwd":"/tmp"}));
     exits(&dir.0.join("unready"), 9);
     let mut request = give("pair", &["Withheld", "Review fixture"]);
@@ -70,7 +70,7 @@ fn a_reviewer_that_never_starts_is_reported_while_its_sibling_answers() {
 #[test]
 fn a_restart_of_lever_holds_a_waiting_start_for_the_person() {
     let dir = TempDir::new();
-    let (mut lever, _, parent) = review_parent(&dir.0);
+    let (mut lever, _, parent) = delegate_parent(&dir.0);
     lever.kill_and_wait();
     let settings = dir.0.join("settings.json");
     let options = ["--settings", settings.to_str().unwrap(), "--start-again-ms", "600000"].map(String::from);
@@ -79,7 +79,7 @@ fn a_restart_of_lever_holds_a_waiting_start_for_the_person() {
     call(&mut peer, json!({"op":"instances"}));
     call(&mut peer, json!({"op":"models","instance":"fixture","cwd":"/tmp"}));
     exits(&dir.0, 1);
-    let receipt = call(&mut peer, review(&parent, "wait", "Review fixture"));
+    let receipt = call(&mut peer, limited_task(&parent, "wait", "Review fixture"));
     assert_eq!(receipt["reply"], "delegated", "{receipt}");
     wait_until("the first start to fail", || {
         tasks(&mut peer, &parent)[0]["retry"]["state"] == "waiting"
@@ -109,12 +109,12 @@ fn a_restart_of_lever_holds_a_waiting_start_for_the_person() {
 }
 
 #[test]
-fn what_a_reviewer_wrote_before_each_failed_start_stays_in_its_thread() {
+fn what_a_delegate_wrote_before_each_failed_start_stays_in_its_thread() {
     use std::os::unix::fs::PermissionsExt;
 
     let dir = TempDir::new();
     write_stub_account(&dir.0.join("account"), "person@example.org");
-    let mut reader = reviewer(&dir.0);
+    let mut reader = delegate_instance(&dir.0);
     let program = reader["program"].as_str().unwrap().to_owned();
     let (wrapper, broken) = (dir.0.join("reader"), dir.0.join("broken"));
     let script = format!(
@@ -124,7 +124,7 @@ fn what_a_reviewer_wrote_before_each_failed_start_stays_in_its_thread() {
     std::fs::write(&wrapper, script).unwrap();
     std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
     reader["program"] = json!(wrapper);
-    let (_lever, mut peer, parent) = review_parent_with_instances(&dir.0, vec![reader]);
+    let (_lever, mut peer, parent) = delegate_parent_with_instances(&dir.0, vec![reader]);
     ready(&mut peer);
     std::fs::write(&broken, "").unwrap();
     let request = json!({"op":"delegate","thread":parent,"turn":1,"key":"words","assignments":[

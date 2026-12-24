@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-use super::{click_drawer_control, review_drawer};
+use super::{child_drawer, click_drawer_control};
 use crate::{agent::wire::parse_agent_event, drawer::AgentSurface};
 use crowbar_ui::TextInput;
 use gpui::{Entity, Focusable, Role, TestAppContext, VisualTestContext, Window, px, size};
@@ -18,7 +18,7 @@ fn request_form(
     cx.update(crowbar_ui::bind_text_input_keys);
     cx.update(crate::composer::bind);
     cx.update(crate::ui::bind_keys);
-    let model = review_drawer(cx);
+    let model = child_drawer(cx);
     let (view, win) =
         cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 420., false, cx));
     win.simulate_resize(size(px(420.), px(960.)));

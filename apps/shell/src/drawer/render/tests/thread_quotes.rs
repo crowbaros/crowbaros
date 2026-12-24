@@ -2,7 +2,7 @@
 mod interaction;
 mod structured;
 
-use super::{click_drawer_control, review_drawer};
+use super::{child_drawer, click_drawer_control};
 use crate::{
     agent::{
         AgentIntent, ThreadAction, controller::compose_message_with_quotes, quote_place::QuotePlace,
@@ -36,7 +36,7 @@ pub(super) fn drawer_with(
 ) -> (Entity<AgentSurface>, &mut VisualTestContext) {
     cx.update(crate::ui::bind_keys);
     cx.update(crate::composer::bind);
-    let model = review_drawer(cx);
+    let model = child_drawer(cx);
     model.update(cx, |m, _| {
         m.agent.handle_event(
             parse_agent_event(&json!({"event":"threads","threads":[

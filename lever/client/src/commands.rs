@@ -7,11 +7,11 @@ use crate::ended::Ended;
 use crate::render::{access_name, discussion_lines, mode_name, refused, switched_on, task_line, task_origin};
 use crowbar_protocol::lever::{
     CancelCapabilityRequest, CapabilityAvailability, CapabilityBackend, CapabilityResolvedTarget, CapabilityTarget,
-    ClientRequest, DelegateAccess, DelegateOutcome, DelegateRequest, DelegateTarget, ErrorCode, Event,
-    GenerateImageRequest, HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind, InstanceModelsConfig,
-    InstancesSnapshot, LaunchThread, LaunchWorkspace, ModelInfo, NewThreadStart, ProviderKeyStatus, REPEAT_WARNING,
-    RecoverTasks, RecoveryAction, Reply, ReviewModel, ReviewStatus, TaskHistory, TaskSummary, ThreadState,
-    WindowsClosing, WorkOverlap,
+    ClientRequest, DelegateAccess, DelegateModel, DelegateOutcome, DelegateRequest, DelegateStatus, DelegateTarget,
+    ErrorCode, Event, GenerateImageRequest, HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind,
+    InstanceModelsConfig, InstancesSnapshot, LaunchThread, LaunchWorkspace, ModelInfo, NewThreadStart,
+    ProviderKeyStatus, REPEAT_WARNING, RecoverTasks, RecoveryAction, Reply, TaskHistory, TaskOverlap, TaskSummary,
+    ThreadState, WindowsClosing,
 };
 use std::collections::BTreeMap;
 use std::io::{Read, Result};
@@ -1121,7 +1121,7 @@ pub(crate) fn delegate(lever: &mut Connection, mut request: DelegateRequest) -> 
             overlaps,
         } => {
             println!("{place} · {}", access_name(*access, mode));
-            for line in why.iter().cloned().chain(overlaps.iter().map(WorkOverlap::warning)) {
+            for line in why.iter().cloned().chain(overlaps.iter().map(TaskOverlap::warning)) {
                 println!("{}", plain(&line));
             }
             println!("Open the task with crowbar-agent --resume {}", plain(child));
@@ -1130,7 +1130,7 @@ pub(crate) fn delegate(lever: &mut Connection, mut request: DelegateRequest) -> 
     }
 }
 
-fn show_models(models: &[ReviewModel]) {
+fn show_models(models: &[DelegateModel]) {
     for model in models {
         let efforts = match &model.efforts {
             None => "effort unknown".into(),
@@ -1142,7 +1142,7 @@ fn show_models(models: &[ReviewModel]) {
 }
 
 fn target_access(target: &DelegateTarget) -> String {
-    match target.access.filter(|_| target.status == ReviewStatus::Available) {
+    match target.access.filter(|_| target.status == DelegateStatus::Available) {
         None => plain(target.reason()).into_owned(),
         Some(access) => {
             let name = access_name(access, target.mode.as_deref().unwrap_or_default());
@@ -1169,13 +1169,13 @@ fn show_target(target: &DelegateTarget) {
     let Some(limited) = target
         .read_only
         .as_ref()
-        .filter(|limited| limited.status == ReviewStatus::Available && !limited.access.is_empty())
+        .filter(|limited| limited.status == DelegateStatus::Available && !limited.access.is_empty())
     else {
         return;
     };
     let choices: Vec<_> = limited.access.iter().map(|access| access.id()).collect();
     let choices = choices.join(" or ");
-    if target.status == ReviewStatus::Available && target.access.is_some_and(DelegateAccess::limited) {
+    if target.status == DelegateStatus::Available && target.access.is_some_and(DelegateAccess::limited) {
         println!("  Give it a task with --access {choices}");
     } else {
         println!("  To ask for less, use --access {choices}");

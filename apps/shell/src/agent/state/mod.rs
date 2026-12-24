@@ -177,7 +177,7 @@ struct CatalogError {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct DelegateTargetsCache {
     parent_mode: String,
-    capacity: Option<crowbar_protocol::lever::ReviewCapacity>,
+    capacity: Option<crowbar_protocol::lever::DelegateCapacity>,
     key: DelegateTargetsKey,
     targets: Vec<DelegateTarget>,
     error: Option<String>,
@@ -219,7 +219,7 @@ impl InstanceCatalog {
         &mut self,
         key: DelegateTargetsKey,
         parent_mode: String,
-        capacity: Option<crowbar_protocol::lever::ReviewCapacity>,
+        capacity: Option<crowbar_protocol::lever::DelegateCapacity>,
         targets: Vec<DelegateTarget>,
     ) -> bool {
         let changed = !self.delegate_targets.known
@@ -1274,7 +1274,7 @@ impl AgentState {
         &self.instances.delegate_targets.parent_mode
     }
 
-    pub(crate) fn review_capacity(&self) -> Option<crowbar_protocol::lever::ReviewCapacity> {
+    pub(crate) fn delegate_capacity(&self) -> Option<crowbar_protocol::lever::DelegateCapacity> {
         self.delegate_targets_known()
             .then_some(self.instances.delegate_targets.capacity)
             .flatten()

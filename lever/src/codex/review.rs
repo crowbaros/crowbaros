@@ -1,5 +1,5 @@
 use super::{Model, Value, json};
-use crate::harness::{ReviewSession, review_failure};
+use crate::harness::{LimitedSession, task_failure};
 use crate::mcp::{self, McpServerSpec};
 use serde::Deserialize;
 use std::collections::BTreeSet;
@@ -26,8 +26,8 @@ const OFF: &[&str] = &[
 ];
 
 /// Features the minimum version has on that a read-only session may keep.
-/// Lever turns off every other one, so a new feature never reaches a
-/// reviewer unchecked.
+/// Lever turns off every other one, so a new feature never reaches
+/// one unchecked.
 const KEPT: &[&str] = &[
     "api_key_cyber_access_programs",
     "api_key_model_discovery",
@@ -124,9 +124,9 @@ struct Feature {
 impl Feature {
     fn list(result: &Value) -> Result<Vec<Self>, String> {
         if !result.get("nextCursor").is_some_and(Value::is_null) {
-            return Err(review_failure::VERSION.into());
+            return Err(task_failure::VERSION.into());
         }
-        Vec::deserialize(&result["data"]).map_err(|_| review_failure::VERSION.into())
+        Vec::deserialize(&result["data"]).map_err(|_| task_failure::VERSION.into())
     }
 
     fn unwanted(&self) -> bool {
@@ -208,14 +208,14 @@ impl BridgeStart {
     }
 }
 
-pub(super) struct Review {
-    session: ReviewSession,
+pub(super) struct Limited {
+    session: LimitedSession,
     servers: BTreeSet<String>,
     features: BTreeSet<String>,
 }
 
-impl Review {
-    pub(super) fn new(session: ReviewSession) -> Self {
+impl Limited {
+    pub(super) fn new(session: LimitedSession) -> Self {
         Self {
             session,
             servers: BTreeSet::new(),
@@ -248,14 +248,14 @@ impl Review {
                     .iter()
                     .any(|level| level.reasoning_effort == self.session.effort)
         }) {
-            return Err(review_failure::MODEL.into());
+            return Err(task_failure::MODEL.into());
         }
         Ok(())
     }
 
     pub(super) fn configure(&mut self, config: &Value) -> Result<(), String> {
         if config["agents"]["enabled"] != false || config["web_search"] != "disabled" {
-            return Err(review_failure::TOOLS.into());
+            return Err(task_failure::TOOLS.into());
         }
         for setting in ["notify", "hooks", "profile"] {
             if !config[setting].is_null() {
@@ -274,7 +274,7 @@ impl Review {
             .as_object()
             .ok_or("Codex did not report its tool servers.")?;
         if self.session.collaborate && servers.contains_key(mcp::MCP_SERVER_NAME) {
-            return Err(review_failure::DISCUSSION.into());
+            return Err(task_failure::DISCUSSION.into());
         }
         self.servers = servers.keys().cloned().collect();
         Ok(())
@@ -295,13 +295,13 @@ impl Review {
         let features = Feature::list(session)?;
         for name in OFF {
             match features.iter().find(|feature| feature.name == *name) {
-                None => return Err(named(review_failure::VERSION, name)),
-                Some(feature) if feature.enabled => return Err(named(review_failure::FEATURES, name)),
+                None => return Err(named(task_failure::VERSION, name)),
+                Some(feature) if feature.enabled => return Err(named(task_failure::FEATURES, name)),
                 Some(_) => {}
             }
         }
         match features.iter().find(|feature| feature.enabled && feature.unwanted()) {
-            Some(feature) => Err(named(review_failure::FEATURES, &feature.name)),
+            Some(feature) => Err(named(task_failure::FEATURES, &feature.name)),
             None => Ok(()),
         }
     }
@@ -348,9 +348,9 @@ impl Review {
 
     pub(super) fn tools_failure(&self) -> &'static str {
         if self.session.collaborate {
-            review_failure::DISCUSSION
+            task_failure::DISCUSSION
         } else {
-            review_failure::SERVERS
+            task_failure::SERVERS
         }
     }
 
@@ -395,8 +395,8 @@ mod tests {
     use super::*;
     use std::path::Path;
 
-    fn session() -> ReviewSession {
-        ReviewSession {
+    fn session() -> LimitedSession {
+        LimitedSession {
             cwd: "/project".into(),
             model: "sample".into(),
             effort: "medium".into(),
@@ -405,8 +405,8 @@ mod tests {
         }
     }
 
-    fn collaborator() -> Review {
-        Review::new(ReviewSession {
+    fn collaborator() -> Limited {
+        Limited::new(LimitedSession {
             collaborate: true,
             ..session()
         })
@@ -414,11 +414,11 @@ mod tests {
 
     #[test]
     fn only_a_collaborator_can_be_given_one_session_bound_bridge() {
-        let review = Review::new(session());
+        let limited = Limited::new(session());
         let collaborator = collaborator();
         let bridge = McpServerSpec::crowbar("/lever".into(), Path::new("/socket"), "auth", "session");
-        assert!(review.verify_servers(&[]).is_ok());
-        assert!(review.verify_servers(std::slice::from_ref(&bridge)).is_err());
+        assert!(limited.verify_servers(&[]).is_ok());
+        assert!(limited.verify_servers(std::slice::from_ref(&bridge)).is_err());
         assert!(collaborator.verify_servers(&[]).is_err());
         assert!(collaborator.verify_servers(std::slice::from_ref(&bridge)).is_ok());
         assert!(collaborator.verify_servers(&[bridge.clone(), bridge.clone()]).is_err());
@@ -483,7 +483,7 @@ mod tests {
             named(mcp::DISCUSSION_TOOLS.iter().map(ToString::to_string).collect()),
             named(vec!["click".into()]),
         ];
-        let children = [Review::new(session()), collaborator()];
+        let children = [Limited::new(session()), collaborator()];
         for (kind, child) in children.iter().enumerate() {
             for (set, tools) in sets.iter().enumerate() {
                 let status = json!({"nextCursor":null,"data":[{"name":mcp::MCP_SERVER_NAME,
@@ -517,27 +517,27 @@ mod tests {
             .iter()
             .map(|&(name, stage, _)| (name, stage, KEPT.contains(&name) || stage == "removed"))
             .collect();
-        let mut review = Review::new(session());
-        review.turn_off(&listed(&before)).unwrap();
+        let mut limited = Limited::new(session());
+        limited.turn_off(&listed(&before)).unwrap();
         let mut params = json!({});
-        review.apply(&mut params, true, &[]).unwrap();
+        limited.apply(&mut params, true, &[]).unwrap();
         for (name, stage, _) in &before {
             let turned_off = params["config"].get(format!("features.{name}")) == Some(&json!(false));
             assert_eq!(turned_off, !KEPT.contains(name) && *stage != "removed", "{name}");
         }
-        assert_eq!(review.check_features(&listed(&after)), Ok(()));
+        assert_eq!(limited.check_features(&listed(&after)), Ok(()));
         for (index, (name, stage, enabled)) in after.iter().enumerate() {
             let mut on = after.clone();
             on[index].2 = true;
             let mut gone = after.clone();
             gone.remove(index);
             let required = OFF.contains(name);
-            assert_eq!(review.check_features(&listed(&on)).is_ok(), *enabled, "{name} on");
-            assert_eq!(review.check_features(&listed(&gone)).is_ok(), !required, "{name} gone");
+            assert_eq!(limited.check_features(&listed(&on)).is_ok(), *enabled, "{name} on");
+            assert_eq!(limited.check_features(&listed(&gone)).is_ok(), !required, "{name} gone");
             if required {
                 on[index].1 = "removed";
-                assert!(review.check_features(&listed(&on)).is_err(), "{name} {stage} for good");
-                assert!(review.check_features(&listed(&gone)).unwrap_err().contains(name));
+                assert!(limited.check_features(&listed(&on)).is_err(), "{name} {stage} for good");
+                assert!(limited.check_features(&listed(&gone)).unwrap_err().contains(name));
             }
         }
         let mut paged = listed(&after);
@@ -548,12 +548,12 @@ mod tests {
             json!({"data":[],"nextCursor":null}),
             json!({"data":[{"name":"hooks"}],"nextCursor":null}),
         ] {
-            assert!(review.check_features(&unknown).is_err(), "{unknown}");
+            assert!(limited.check_features(&unknown).is_err(), "{unknown}");
         }
     }
 
     #[test]
-    fn codex_starts_with_everything_a_reviewer_must_not_have_off() {
+    fn codex_starts_with_everything_a_limited_delegate_must_not_have_off() {
         let mut args = Vec::new();
         restrict(&mut args);
         for name in OFF {
@@ -567,34 +567,34 @@ mod tests {
         let config = json!({"agents":{"enabled":false},"web_search":"disabled","plugins":{},
             "mcp_servers":{"example":{"enabled":true}}});
         for collaborate in [false, true] {
-            let mut review = Review::new(ReviewSession {
+            let mut limited = Limited::new(LimitedSession {
                 collaborate,
                 ..session()
             });
-            assert_eq!(review.configure(&config), Ok(()));
+            assert_eq!(limited.configure(&config), Ok(()));
             let mut taken = config.clone();
             taken["mcp_servers"][mcp::MCP_SERVER_NAME] = json!({"enabled":true});
             let expected = if collaborate {
-                Err(review_failure::DISCUSSION.to_owned())
+                Err(task_failure::DISCUSSION.to_owned())
             } else {
                 Ok(())
             };
-            assert_eq!(review.configure(&taken), expected);
+            assert_eq!(limited.configure(&taken), expected);
         }
     }
 
     #[test]
     fn a_collaborator_needs_the_entire_verified_tool_set_and_no_other_service_or_resources() {
-        let mut review = Review::new(session());
+        let mut limited = Limited::new(session());
         let mut collaborator = collaborator();
         let mut config = json!({"agents":{"enabled":false},"web_search":"disabled","plugins":{},
             "mcp_servers":{"example":{"enabled":true}}});
-        review.configure(&config).unwrap();
+        limited.configure(&config).unwrap();
         collaborator.configure(&config).unwrap();
         let mut status = json!({"nextCursor":null,"data":[{
             "name":"example","runtimeStatus":"disabled","tools":{},"resources":[],"resourceTemplates":[]
         }]});
-        assert_eq!(review.check_tools(&status), Ok(Tools::Verified));
+        assert_eq!(limited.check_tools(&status), Ok(Tools::Verified));
         assert!(collaborator.check_tools(&status).is_err());
         let mut tools = json!({});
         for name in mcp::DISCUSSION_TOOLS {
@@ -606,7 +606,7 @@ mod tests {
             .push(json!({"name":mcp::MCP_SERVER_NAME,"runtimeStatus":"connected",
             "tools":tools,"resources":[],"resourceTemplates":[]}));
         assert_eq!(collaborator.check_tools(&status), Ok(Tools::Verified));
-        assert!(review.check_tools(&status).is_err());
+        assert!(limited.check_tools(&status).is_err());
         for (path, bad) in [
             ("/nextCursor", json!("next")),
             ("/data/0/runtimeStatus", json!("connected")),

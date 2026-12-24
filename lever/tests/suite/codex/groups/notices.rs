@@ -10,7 +10,7 @@ fn note(peer: &mut UnixStream) -> Value {
 #[test]
 fn each_of_three_results_reaches_the_working_parent_in_its_turn_before_one_report() {
     let dir = TempDir::new();
-    let (lever, mut peer, parent) = review_parent(&dir.0);
+    let (lever, mut peer, parent) = delegate_parent(&dir.0);
     let mut watcher = handshake(&lever.surface);
     resume(&mut watcher, &parent);
     let (_, receipt) = group(&mut peer, &dir.0, &parent, &["part 1", "part 2", "part 3"]);

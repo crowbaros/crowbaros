@@ -6,7 +6,7 @@ use super::{HarnessKey, HarnessPollFd, Service};
 use crate::departing::Ending;
 use crate::harness::{
     Departing, Failure, Harness, HarnessCommand, HarnessConfig, HarnessEvent, HarnessLaunchOptions, HarnessSpawnError,
-    OffProtocol, OffProtocolTail, ReviewSession,
+    LimitedSession, OffProtocol, OffProtocolTail,
 };
 use crate::log::{Event, Log};
 use std::collections::{BTreeMap, HashSet};
@@ -44,8 +44,8 @@ enum ForkDiscardCheck {
 }
 
 struct ManagedHarness {
-    review: Option<ReviewSession>,
-    review_store: Option<String>,
+    limited: Option<LimitedSession>,
+    limited_store: Option<String>,
     instance_id: String,
     harness: Box<dyn Harness>,
     generation: u64,
@@ -154,10 +154,10 @@ pub(super) struct HarnessSlots {
 }
 
 impl HarnessSlots {
-    /// The instance and the folder of a harness that runs for a review.
-    pub(super) fn review_folder(&self, thread: &str) -> Option<(&str, &str)> {
+    /// The instance and the folder of a harness that runs a limited session.
+    pub(super) fn limited_folder(&self, thread: &str) -> Option<(&str, &str)> {
         let slot = self.slots.get(&HarnessKey::Thread(thread.into()))?;
-        Some((&slot.instance_id, &slot.review.as_ref()?.cwd))
+        Some((&slot.instance_id, &slot.limited.as_ref()?.cwd))
     }
 
     pub(super) fn context_mut(&mut self, key: &HarnessKey) -> Option<&mut LiveContext> {
@@ -211,7 +211,7 @@ impl HarnessSlots {
     /// What a slot's harness says of itself: whether it can take a message
     /// into a turn under way, and who is signed in to it.
     pub(super) fn steering_and_sign_in(&self, key: &HarnessKey) -> Option<(bool, Option<String>)> {
-        let slot = self.slots.get(key).filter(|s| s.review.is_none())?;
+        let slot = self.slots.get(key).filter(|s| s.limited.is_none())?;
         let steering = slot.harness.capabilities().supports_steering;
         let who = slot.harness.signed_in_as().map(str::to_string);
         Some((steering, who))
@@ -236,7 +236,7 @@ impl HarnessSlots {
     fn any_supports_modes_for(&self, instance_id: &str) -> bool {
         self.slots
             .values()
-            .any(|s| s.instance_id == instance_id && s.review.is_none() && s.harness.capabilities().supports_modes)
+            .any(|s| s.instance_id == instance_id && s.limited.is_none() && s.harness.capabilities().supports_modes)
     }
 
     /// Whether `session_id` is currently owned or being loaded by any running
@@ -331,7 +331,7 @@ impl HarnessSlots {
             .or_else(|| {
                 self.slots.iter().find(|(_, s)| {
                     s.instance_id == instance_id
-                        && s.review.is_none()
+                        && s.limited.is_none()
                         && !s.env_stale
                         && s.harness.capabilities().supports_list_sessions
                         && !s.live_list_unanswered
@@ -674,13 +674,13 @@ impl Service {
             .as_mut()
     }
 
-    pub(super) fn review_parent_slot(&self, thread: &str) -> Option<&str> {
+    pub(super) fn ordinary_slot(&self, thread: &str) -> Option<&str> {
         let slot = self.harnesses.slots.get(&HarnessKey::Thread(thread.into()))?;
-        (slot.review.is_none() && !slot.env_stale && slot.kill_wanted.is_none()).then_some(slot.instance_id.as_str())
+        (slot.limited.is_none() && !slot.env_stale && slot.kill_wanted.is_none()).then_some(slot.instance_id.as_str())
     }
 
     pub(super) fn mcp_servers_for_thread(&mut self, thread_id: &str) -> Vec<crate::mcp::McpServerSpec> {
-        let permissions = match self.review_slot(thread_id) {
+        let permissions = match self.limited_slot(thread_id) {
             Some((_, session, false)) if session.collaborate => Vec::new(),
             Some(_) => return Vec::new(),
             None => self.actions.permission_specs(),
@@ -688,18 +688,20 @@ impl Service {
         self.mcp.servers_for_thread(thread_id, permissions)
     }
 
-    pub(super) fn review_slot(&self, thread: &str) -> Option<(&str, &ReviewSession, bool)> {
+    pub(super) fn limited_slot(&self, thread: &str) -> Option<(&str, &LimitedSession, bool)> {
         let slot = self.harnesses.slots.get(&HarnessKey::Thread(thread.into()))?;
         Some((
             &slot.instance_id,
-            slot.review.as_ref()?,
+            slot.limited.as_ref()?,
             slot.env_stale || slot.kill_wanted.is_some(),
         ))
     }
 
     pub(super) fn session_store_key(&self, key: &HarnessKey) -> Option<&str> {
         let slot = self.harnesses.slots.get(key)?;
-        slot.harness.session_continuation_key().or(slot.review_store.as_deref())
+        slot.harness
+            .session_continuation_key()
+            .or(slot.limited_store.as_deref())
     }
 
     pub(super) fn history_caller(
@@ -713,7 +715,7 @@ impl Service {
         let key = HarnessKey::Thread(thread.into());
         let slot = self.harnesses.slots.get(&key)?;
         let harness = &slot.harness;
-        if slot.review.is_some()
+        if slot.limited.is_some()
             || slot.env_stale
             || slot.kill_wanted.is_some()
             || !self.mcp.owns_bridge(&key, auth, token)
@@ -752,11 +754,11 @@ impl Service {
         thread: Option<&str>,
         instance: &crowbar_protocol::lever::HarnessInstanceConfig,
     ) -> Option<&'static str> {
-        if !crate::factory::describe(instance.kind).identifies_review_caller {
+        if !crate::factory::describe(instance.kind).identifies_task_caller {
             return Some("This thread’s harness cannot delegate tasks through Lever.");
         }
         let running = thread
-            .filter(|thread| self.review_parent_slot(thread) == Some(instance.id.as_str()))
+            .filter(|thread| self.ordinary_slot(thread) == Some(instance.id.as_str()))
             .and_then(|thread| self.thread_harness(thread))
             .filter(|harness| harness.is_initialized());
         match running {
@@ -945,9 +947,9 @@ impl Service {
             return;
         };
         if slot
-            .review_store
+            .limited_store
             .as_deref()
-            .is_some_and(crate::factory::private_review_store)
+            .is_some_and(crate::factory::private_limited_store)
         {
             return;
         }
@@ -1080,9 +1082,9 @@ impl Service {
                 && slot.kill_wanted.is_none()
                 && slot.harness.store_identity() == Some(store_identity)
                 && !slot
-                    .review_store
+                    .limited_store
                     .as_deref()
-                    .is_some_and(crate::factory::private_review_store)
+                    .is_some_and(crate::factory::private_limited_store)
         })
     }
 
@@ -1099,12 +1101,12 @@ impl Service {
                 && !slot.harness.probing_models()
                 && !slot.harness.has_background_archive()
                 && !slot
-                    .review_store
+                    .limited_store
                     .as_deref()
-                    .is_some_and(crate::factory::private_review_store)
+                    .is_some_and(crate::factory::private_limited_store)
         };
         let mut keys = Vec::new();
-        for (prefer_fresh, prefer_non_review) in [(true, true), (true, false), (false, true), (false, false)] {
+        for (prefer_fresh, prefer_ordinary) in [(true, true), (true, false), (false, true), (false, false)] {
             keys.extend(
                 self.harnesses
                     .slots
@@ -1112,7 +1114,7 @@ impl Service {
                     .filter(|(key, slot)| {
                         eligible(key, slot)
                             && (!slot.env_stale == prefer_fresh)
-                            && (slot.review.is_none() == prefer_non_review)
+                            && (slot.limited.is_none() == prefer_ordinary)
                     })
                     .map(|(key, _)| key.clone()),
             );
@@ -1484,7 +1486,7 @@ impl Service {
         let key = HarnessKey::Thread(thread.into());
         let candidate = (self.idle_compaction_enabled(&key)
             && !text.trim_start().starts_with('/')
-            && self.review_slot(thread).is_none())
+            && self.limited_slot(thread).is_none())
         .then(|| Candidate {
             session: session.to_owned(),
             turn,
@@ -1652,9 +1654,9 @@ impl Service {
                 return Ok(());
             }
         }
-        let review = key
+        let limited = key
             .thread_id()
-            .map(|tid| self.recorded().review_session(tid, instance_id))
+            .map(|tid| self.recorded().limited_session(tid, instance_id))
             .transpose()?
             .flatten();
         let thread_id = key.thread_id().map(str::to_string);
@@ -1665,28 +1667,28 @@ impl Service {
             .flatten()
             .filter(|meta| self.resolve_session_instance(meta).as_deref() == Some(instance_id))
             .and_then(|meta| meta.session_continuation_key);
-        let review_store = if review.is_some() {
+        let limited_store = if limited.is_some() {
             let current = self
                 .continuation_key_for_instance(instance_id)
                 .ok_or("This child’s harness is no longer configured.")?;
             let private = session_continuation_key
                 .as_deref()
-                .filter(|k| crate::factory::private_review_store(k));
-            if private != Some(current.as_str()).filter(|k| crate::factory::private_review_store(k)) {
+                .filter(|k| crate::factory::private_limited_store(k));
+            if private != Some(current.as_str()).filter(|k| crate::factory::private_limited_store(k)) {
                 return Err("The configured harness no longer matches this session’s store. Restore the original harness to continue.".into());
             }
             Some(session_continuation_key.clone().unwrap_or(current))
         } else {
             None
         };
-        let pre_resolved = if review_store
+        let pre_resolved = if limited_store
             .as_deref()
-            .is_some_and(crate::factory::private_review_store)
+            .is_some_and(crate::factory::private_limited_store)
         {
             let instance = self
                 .instance_config(instance_id)
                 .ok_or("This child’s harness is no longer configured.")?;
-            crate::factory::check_review_program(instance)?;
+            crate::factory::check_limited_program(instance)?;
             Some(crate::settings::to_harness_config(instance))
         } else {
             pre_resolved
@@ -1694,7 +1696,7 @@ impl Service {
         let wayland_display = if let Some(tid) = key.thread_id() {
             let display = if self.harnesses.gather_departing_of(&key) {
                 Poll::Pending
-            } else if review.is_some() {
+            } else if limited.is_some() {
                 Poll::Ready(None)
             } else {
                 self.poll_thread_display(tid, log)
@@ -1725,13 +1727,13 @@ impl Service {
         }
         let free_hosted_models = self.free_hosted_models_for(instance_id);
         let prompt_suggestions = thread_id.as_deref().is_some_and(|thread| {
-            review.is_none()
+            limited.is_none()
                 && self
                     .instance_config(instance_id)
                     .is_some_and(|inst| inst.prompt_suggestions)
                 && matches!(self.recorded().read_only_thread(thread), Ok(None))
         });
-        let background_compaction = if thread_id.is_some() && review.is_none() {
+        let background_compaction = if thread_id.is_some() && limited.is_none() {
             self.background_compaction_for(instance_id)
         } else {
             None
@@ -1740,26 +1742,26 @@ impl Service {
         let cgroup_dir = thread_id
             .as_deref()
             .and_then(|tid| self.cgroups.prepare_thread_group(tid, log));
-        let wayland_display = wayland_display.filter(|_| review.is_none());
-        let mcp_server = if review.is_none() {
+        let wayland_display = wayland_display.filter(|_| limited.is_none());
+        let mcp_server = if limited.is_none() {
             self.mcp.register_harness(&key, self.actions.permission_specs())
         } else {
-            if review.as_ref().is_some_and(|session| session.collaborate) {
+            if limited.as_ref().is_some_and(|session| session.collaborate) {
                 self.mcp.register_harness(&key, Vec::new());
             }
             None
         };
 
-        let review_home = review
+        let limited_home = limited
             .as_ref()
             .and(thread_id.as_deref())
-            .and_then(|id| self.recorded().review_home(id));
+            .and_then(|id| self.recorded().limited_home(id));
         let sensitive_env = self
             .instance_config(instance_id)
             .map_or_else(Vec::new, |instance| instance.sensitive_env.clone());
         let spawn_opts = HarnessLaunchOptions {
-            review_home: review_home.clone(),
-            review: review.clone(),
+            limited_home: limited_home.clone(),
+            limited: limited.clone(),
             session_continuation_key: session_continuation_key.clone(),
             sensitive_env: sensitive_env.clone(),
             free_hosted_models,
@@ -1781,8 +1783,8 @@ impl Service {
                 match self.harness_factory.spawn(
                     &cfg,
                     HarnessLaunchOptions {
-                        review_home,
-                        review: review.clone(),
+                        limited_home,
+                        limited: limited.clone(),
                         session_continuation_key,
                         sensitive_env,
                         free_hosted_models,
@@ -1829,8 +1831,8 @@ impl Service {
         self.harnesses.slots.insert(
             key,
             ManagedHarness {
-                review,
-                review_store,
+                limited,
+                limited_store,
                 instance_id: instance_id.to_string(),
                 harness,
                 generation,
@@ -2520,16 +2522,16 @@ mod tests {
         fn remember_subagent_ids(&mut self, _: &str, _: Vec<String>) {}
     }
 
-    fn managed(instance_id: &str, harness: StubHarness, env_stale: bool, review: bool) -> ManagedHarness {
+    fn managed(instance_id: &str, harness: StubHarness, env_stale: bool, limited: bool) -> ManagedHarness {
         ManagedHarness {
-            review: review.then(|| ReviewSession {
+            limited: limited.then(|| LimitedSession {
                 collaborate: false,
                 access: crowbar_protocol::lever::DelegateAccess::ReadOnly,
                 cwd: "/tmp".into(),
                 model: "m".into(),
                 effort: "high".into(),
             }),
-            review_store: None,
+            limited_store: None,
             instance_id: instance_id.into(),
             harness: Box::new(harness),
             generation: 1,
@@ -2600,19 +2602,19 @@ mod tests {
             .slots
             .insert(key_other.clone(), managed("inst-2", competing, false, false));
 
-        let (stale_non_review, archived_stale) = StubHarness::new(Some("store:a"));
+        let (stale_ordinary, archived_stale) = StubHarness::new(Some("store:a"));
         let key_stale = HarnessKey::Thread("t-stale".into());
         service
             .harnesses
             .slots
-            .insert(key_stale.clone(), managed("inst-1", stale_non_review, true, false));
+            .insert(key_stale.clone(), managed("inst-1", stale_ordinary, true, false));
 
-        let (fresh_review, archived_review) = StubHarness::new(Some("store:a"));
-        let key_review = HarnessKey::Thread("t-review".into());
+        let (fresh_limited, archived_limited) = StubHarness::new(Some("store:a"));
+        let key_limited = HarnessKey::Thread("t-review".into());
         service
             .harnesses
             .slots
-            .insert(key_review.clone(), managed("inst-1", fresh_review, false, true));
+            .insert(key_limited.clone(), managed("inst-1", fresh_limited, false, true));
 
         let (mut busy_fresh, _) = StubHarness::new(Some("store:a"));
         busy_fresh.wants_write = true;
@@ -2640,18 +2642,18 @@ mod tests {
         service.harnesses.slots.remove(&key_other);
         assert_eq!(
             service.orphan_archive_targets("inst-1", "store:a"),
-            vec![key_review.clone(), key_stale.clone()]
+            vec![key_limited.clone(), key_stale.clone()]
         );
 
-        let (fresh_non_review, archived_fresh) = StubHarness::new(Some("store:a"));
+        let (fresh_ordinary, archived_fresh) = StubHarness::new(Some("store:a"));
         let key_fresh = HarnessKey::Thread("t-fresh".into());
         service
             .harnesses
             .slots
-            .insert(key_fresh.clone(), managed("inst-1", fresh_non_review, false, false));
+            .insert(key_fresh.clone(), managed("inst-1", fresh_ordinary, false, false));
         assert_eq!(
             service.orphan_archive_targets("inst-1", "store:a"),
-            vec![key_fresh.clone(), key_review.clone(), key_stale.clone()]
+            vec![key_fresh.clone(), key_limited.clone(), key_stale.clone()]
         );
 
         service.drain_pending_orphan_archives_with(|_| {
@@ -2661,14 +2663,14 @@ mod tests {
         assert_eq!(loads.get(), 1);
         assert!(service.harnesses.pending_orphan_archives.is_empty());
         assert_eq!(*archived_fresh.lock().unwrap(), vec!["orphan-1"]);
-        assert!(archived_review.lock().unwrap().is_empty());
+        assert!(archived_limited.lock().unwrap().is_empty());
         assert!(archived_stale.lock().unwrap().is_empty());
         assert!(archived_wrong.lock().unwrap().is_empty());
 
         service.park_orphan_archive(&key_fresh, "orphan-dropped");
         assert_eq!(service.harnesses.pending_orphan_archives.len(), 1);
         service.harnesses.slots.remove(&key_fresh);
-        service.harnesses.slots.remove(&key_review);
+        service.harnesses.slots.remove(&key_limited);
         service.harnesses.slots.remove(&key_stale);
         service.harnesses.slots.remove(&key_busy);
         service.drain_pending_orphan_archives_with(|_| {
@@ -3469,7 +3471,7 @@ mod tests {
     }
 
     #[test]
-    fn only_a_claude_review_is_held_to_its_folder_for_pictures() {
+    fn only_a_limited_claude_delegate_is_held_to_its_folder_for_pictures() {
         use crowbar_protocol::lever::HarnessKind;
         for kind in HarnessKind::ALL {
             let dir = std::env::temp_dir().join(format!("crowbar-slots-sight-{}", crate::sys::random_hex(6)));
@@ -3495,13 +3497,13 @@ mod tests {
                 Duration::from_secs(1),
                 Duration::from_secs(1),
             );
-            for review in [false, true] {
-                let slot = managed("one", StubHarness::new(None).0, false, review);
+            for limited in [false, true] {
+                let slot = managed("one", StubHarness::new(None).0, false, limited);
                 service
                     .harnesses
                     .slots
                     .insert(HarnessKey::Thread("thread".into()), slot);
-                let held = review && kind == HarnessKind::ClaudeCode;
+                let held = limited && kind == HarnessKind::ClaudeCode;
                 assert_eq!(
                     service.sight("thread", 1).only_beneath,
                     held.then(|| "/tmp".into()),

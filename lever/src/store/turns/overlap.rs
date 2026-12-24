@@ -3,10 +3,10 @@
 //! from different folders.
 
 use super::super::Store;
-use super::super::records::{WorkFiles, shown_path};
+use super::super::records::{TaskFiles, shown_path};
 use crate::project::history::common_base;
 use crate::project::{Folder, ThreadAtWork};
-use crowbar_protocol::lever::{ChangedFile, OverlapEvidence, TaskChanges, TaskSummary, WorkOverlap};
+use crowbar_protocol::lever::{ChangedFile, OverlapEvidence, TaskChanges, TaskOverlap, TaskSummary};
 use rusqlite::{OptionalExtension, Row, params};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -394,7 +394,7 @@ impl Store {
     }
 
     /// What is known of the files a child changed, named from its folder.
-    pub(crate) fn work_files(&self, child: &str, turn: u64) -> Result<WorkFiles, String> {
+    pub(crate) fn task_files(&self, child: &str, turn: u64) -> Result<TaskFiles, String> {
         let folder = self.task_folder(child, turn)?;
         let files = self.touched_files(child, turn)?;
         let show = |path: &String| shown_path(Path::new(path), &folder);
@@ -403,7 +403,7 @@ impl Store {
         let omitted = reported.len().saturating_sub(MAX_LISTED) + unattributed.len().saturating_sub(MAX_LISTED);
         reported.truncate(MAX_LISTED);
         unattributed.truncate(MAX_LISTED);
-        Ok(WorkFiles {
+        Ok(TaskFiles {
             expected: files.expected.iter().map(show).collect(),
             reported,
             unattributed,
@@ -436,7 +436,7 @@ impl Store {
                     .collect();
                 files.sort();
                 let count = files.len() as u32;
-                files.truncate(WorkOverlap::NAMED);
+                files.truncate(TaskOverlap::NAMED);
                 (files, count)
             };
             let (reported, reported_count) = named(files.reported);

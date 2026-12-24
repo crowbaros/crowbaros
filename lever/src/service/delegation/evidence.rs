@@ -3,7 +3,7 @@ use super::super::record::ReadOnlyLink;
 use super::super::wire::RequestOutcome;
 use super::{Service, refused, storage};
 use crate::observation::Observation;
-use crowbar_protocol::lever::{ErrorCode, Reply, ReviewEvidence, TaskSummary};
+use crowbar_protocol::lever::{DelegateEvidence, ErrorCode, Reply, TaskSummary};
 
 const GONE: &str = "This assignment is no longer available.";
 const BUSY: &str = "Wait for this thread to finish, then send the recheck again.";
@@ -12,7 +12,7 @@ const INDEPENDENT: &str =
 const CHANGED_FILES: &str =
     "This thread changed files itself, so its answer can’t be compared with the folder. Send it a message instead.";
 
-fn reply(thread: String, evidence: Option<ReviewEvidence>) -> RequestOutcome {
+fn reply(thread: String, evidence: Option<DelegateEvidence>) -> RequestOutcome {
     RequestOutcome {
         reply: Some(
             Reply::TaskEvidence {
@@ -32,11 +32,11 @@ impl Service {
         let gone = || refused(GONE);
         let (parent, task) = record.task_for_child(child).map_err(storage)?.ok_or_else(gone)?;
         let assigned = task.child.as_ref().ok_or_else(gone)?.turn;
-        if !record.review_available(&parent, child) {
+        if !record.delegate_available(&parent, child) {
             return Err(gone());
         }
         let cwd = if task.access.limited() {
-            let session = record.review_session(child, &task.instance).map_err(storage)?;
+            let session = record.limited_session(child, &task.instance).map_err(storage)?;
             session.ok_or_else(gone)?.cwd
         } else if task.independent {
             return Err(refused(INDEPENDENT));
@@ -75,7 +75,7 @@ impl Service {
             .evidence_target(&child)
             .ok()
             .filter(|(task, folder)| task.id == task_id && folder == cwd)
-            .and_then(|(task, _)| self.recorded().review_evidence(&child, &task, current).ok().flatten());
+            .and_then(|(task, _)| self.recorded().delegate_evidence(&child, &task, current).ok().flatten());
         reply(child, evidence)
     }
 
@@ -87,7 +87,9 @@ impl Service {
     ) -> Result<(), RequestOutcome> {
         let record = self.recorded();
         let current = match reader {
-            Some(source) => source.task.as_deref() == Some(expected) && record.review_available(&source.thread, thread),
+            Some(source) => {
+                source.task.as_deref() == Some(expected) && record.delegate_available(&source.thread, thread)
+            }
             None => self.evidence_target(thread)?.0.id == expected,
         };
         if !current {

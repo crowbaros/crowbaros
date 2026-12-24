@@ -356,7 +356,7 @@ fn a_full_draft_cannot_hide_a_permission_or_send_unseen_files(cx: &mut TestAppCo
     cx.update(crate::ui::bind_keys);
     cx.update(crate::composer::bind);
     for by_key in [true, false] {
-        let model = super::review_drawer(cx);
+        let model = super::child_drawer(cx);
         model.update(cx, |m, _| {
             let event = super::asks::compact_permission(false);
             m.agent
@@ -408,7 +408,7 @@ fn a_full_draft_cannot_hide_a_permission_or_send_unseen_files(cx: &mut TestAppCo
 
 #[gpui::test]
 fn an_approval_leaves_the_attachments_and_stop_available_with_a_long_draft(cx: &mut TestAppContext) {
-    let model = super::review_drawer(cx);
+    let model = super::child_drawer(cx);
     let request = serde_json::json!({
         "request":"ask","kind":"command","state":"waiting","title":"Run a command","detail":"printf HARBOR",
         "answers":[{"answer":"once","name":"Allow once"},{"answer":"always","name":"Always allow"},

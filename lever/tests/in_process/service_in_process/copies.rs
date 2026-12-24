@@ -1,4 +1,4 @@
-mod reviews;
+mod delegates;
 
 use super::*;
 use crowbar_lever::channel::PeerProcess;

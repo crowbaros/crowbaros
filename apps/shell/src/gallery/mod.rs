@@ -239,7 +239,7 @@ pub(crate) const SCENES: [&str; 154] = [
 /// What a scene does once the drawer is up.
 pub(super) enum Then {
     Event(Box<AgentEvent>),
-    ReviewHistory {
+    ChildHistory {
         parent: Box<ResumedThread>,
         child: Box<ResumedThread>,
     },
@@ -576,7 +576,7 @@ pub(crate) fn run(args: Vec<String>) -> anyhow::Result<()> {
                 break;
             };
             match then {
-                Then::ReviewHistory { parent, child } => {
+                Then::ChildHistory { parent, child } => {
                     let Ok(drawer) = window.entity(cx) else {
                         continue;
                     };
@@ -738,8 +738,8 @@ mod tests {
     use crowbar_protocol::lever::{ViewedImageCopy, ViewedImageRequest};
 
     #[test]
-    fn completed_reviews_account_for_the_work_already_shown() {
-        let review = |name| {
+    fn completed_delegates_account_for_the_work_already_shown() {
+        let shown = |name| {
             let mut controller = AgentController::new(true);
             for event in scene(name).events {
                 controller.handle_event(event);
@@ -747,10 +747,10 @@ mod tests {
             controller.render_snapshot()
         };
         let now = crate::agent::unix_now();
-        let working = review("delegate-child");
-        let live = &working.review_parent.as_ref().unwrap().turns()[1].tasks;
-        let done = review("delegate-proof");
-        let parent = done.review_parent.as_ref().unwrap();
+        let working = shown("delegate-child");
+        let live = &working.parent_state.as_ref().unwrap().turns()[1].tasks;
+        let done = shown("delegate-proof");
+        let parent = done.parent_state.as_ref().unwrap();
         for task in live {
             let finished = parent.turns()[1]
                 .tasks
@@ -786,7 +786,7 @@ mod tests {
             let _ = controller.handle_intent(AgentIntent::DrawerOpened);
             for then in scene.then {
                 let intent = match then {
-                    Then::ReviewHistory { parent, child } => {
+                    Then::ChildHistory { parent, child } => {
                         assert_eq!(controller.state().thread(), Some(parent.thread.as_str()));
                         let link = child.parent.as_ref().unwrap();
                         assert_eq!(link.thread, parent.thread);
@@ -1067,7 +1067,7 @@ mod tests {
                     if name == "delegate-empty" {
                         assert!(menu.note.as_deref().is_some_and(|note| note.contains("No harness")));
                     } else {
-                        assert_eq!(state.review_capacity().unwrap().available, 2);
+                        assert_eq!(state.delegate_capacity().unwrap().available, 2);
                         let access: Vec<_> = menu.items.iter().map(|item| item.detail.as_str()).collect();
                         assert_eq!(access[1], "Ask first");
                         assert_eq!(access[2], "Read-only commands · Can’t match Ask first");
@@ -1154,9 +1154,9 @@ mod tests {
                 }
                 "delegate-finding" | "delegate-stale" | "delegate-proof" | "delegate-recheck" | "delegate-unknown" => {
                     let display = controller.render_snapshot();
-                    assert_eq!(display.review_evidence.as_deref().unwrap().task, "restart");
+                    assert_eq!(display.task_evidence.as_deref().unwrap().task, "restart");
                     assert_eq!(
-                        display.review_details,
+                        display.task_details,
                         matches!(name, "delegate-proof" | "delegate-recheck")
                     );
                     assert_eq!(display.unedited_recheck, name == "delegate-recheck");
@@ -1199,7 +1199,7 @@ mod tests {
                     assert_eq!(whole, Some(&(name == "delegate-brief-whole")), "{name}");
                 }
                 "delegate-child" | "delegate-question" => {
-                    assert!(controller.render_snapshot().review_parent.is_some(), "{name}");
+                    assert!(controller.render_snapshot().parent_state.is_some(), "{name}");
                     assert_eq!(controller.pending_question().is_some(), name == "delegate-question");
                 }
                 "live-reasoning" => {

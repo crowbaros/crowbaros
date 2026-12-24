@@ -228,7 +228,7 @@ impl Service {
         let thread = folders.thread().ok_or_else(unavailable_folder)?;
         let process = self
             .thread_harness(thread)
-            .and_then(crate::harness::Harness::review_process_cwd);
+            .and_then(crate::harness::Harness::session_process_cwd);
         let reserved = self
             .recorded()
             .reserved_project_folders()
@@ -249,7 +249,7 @@ impl Service {
         check: &CapabilityFolders,
         result: &'a ProjectResult,
     ) -> Result<(&'a [bool], Option<ProjectCapabilityRule>), RequestOutcome> {
-        if !self.review_settings_current(check.revision) || self.instances.provider_keys.writing() {
+        if !self.project_settings_current(check.revision) || self.instances.provider_keys.writing() {
             return Err(settings_changed());
         }
         let matched = result

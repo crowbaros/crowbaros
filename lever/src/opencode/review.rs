@@ -1,6 +1,6 @@
 use super::OpenCodeAcpDialect;
-use crate::acp::{AcpHarness, AcpReview};
-use crate::harness::{Harness, HarnessConfig, HarnessLaunchOptions, HarnessSpawnError, ReviewSession};
+use crate::acp::{AcpHarness, AcpLimited};
+use crate::harness::{Harness, HarnessConfig, HarnessLaunchOptions, HarnessSpawnError, LimitedSession};
 use crate::sys;
 use serde_json::{Value, json};
 use std::os::fd::AsFd;
@@ -49,13 +49,13 @@ fn settings(collaborate: bool) -> Value {
     })
 }
 
-struct Review {
+struct Limited {
     config: HarnessConfig,
     home: PathBuf,
-    target: ReviewSession,
+    target: LimitedSession,
 }
 
-impl Review {
+impl Limited {
     fn command(&self) -> Command {
         let mut cmd = self.config.command(&[], &[], &[]);
         cmd.current_dir(&self.target.cwd)
@@ -136,7 +136,7 @@ impl Review {
 pub(super) fn spawn(
     config: &HarnessConfig,
     options: HarnessLaunchOptions,
-    target: ReviewSession,
+    target: LimitedSession,
 ) -> Result<Box<dyn Harness>, HarnessSpawnError> {
     let refused = || HarnessSpawnError::Harness("OpenCode cannot verify this read-only session.".into());
     let thread = options.thread_id.ok_or_else(refused)?;
@@ -153,7 +153,7 @@ pub(super) fn spawn(
         .and_then(|path| path.into_os_string().into_string().ok())
         .ok_or_else(refused)?;
     let home = options
-        .review_home
+        .limited_home
         .filter(|path| path.is_absolute() && path.ends_with(&thread))
         .ok_or_else(refused)?;
     let config_dir = home.join(".config/opencode");
@@ -163,7 +163,7 @@ pub(super) fn spawn(
     if config_dir.read_dir().map_err(|_| refused())?.next().is_some() {
         return Err(refused());
     }
-    let review = Review {
+    let limited = Limited {
         config: HarnessConfig {
             program,
             env: Vec::new(),
@@ -172,15 +172,15 @@ pub(super) fn spawn(
         home: home.clone(),
         target: target.clone(),
     };
-    let mut cmd = review.command();
+    let mut cmd = limited.command();
     cmd.arg("acp");
-    let check = AcpReview::new(
+    let check = AcpLimited::new(
         thread,
         target,
         "OpenCode",
         MIN_VERSION,
         AGENT,
-        Box::new(move |existing, cancel| review.prepare(existing, cancel)),
+        Box::new(move |existing, cancel| limited.prepare(existing, cancel)),
     );
     Ok(Box::new(AcpHarness::start(
         config,

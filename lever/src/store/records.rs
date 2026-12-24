@@ -4,8 +4,8 @@ use crate::attachments::PictureFile;
 use crowbar_protocol::lever::{
     ActState, Assignment, CompactionState, DelegateAccess, DelegateRequest, DocumentAttachmentWire, HarnessKind,
     ImageAttachmentWire, NotePlace, PendingMoveWire, QueuedState, RequestQuestion, RequestState, ShareAudit,
-    ShareRequestWire, SubagentState, Switches, TaskChild, TaskParent, TaskReport, TaskSummary, ThreadMoveWire,
-    ThreadState, TurnDelegate, TurnOrigin, TurnState, WorkOverlap,
+    ShareRequestWire, SubagentState, Switches, TaskChild, TaskOverlap, TaskParent, TaskReport, TaskSummary,
+    ThreadMoveWire, ThreadState, TurnDelegate, TurnOrigin, TurnState,
 };
 
 #[derive(serde::Serialize, PartialEq, Eq)]
@@ -47,7 +47,7 @@ pub(crate) struct SideStart<'a> {
     pub child: &'a str,
     pub parent_turn: u64,
     pub title: &'a str,
-    pub folder: &'a ReviewFolder,
+    pub folder: &'a CheckedFolder,
     pub mode: &'a str,
 }
 
@@ -65,7 +65,7 @@ pub(crate) struct SideLink {
     pub parent_archived: bool,
     pub same_folder: bool,
     pub archived: bool,
-    pub work: bool,
+    pub delegate: bool,
 }
 
 pub(crate) struct PriorMessage {
@@ -81,7 +81,7 @@ impl SideLink {
 }
 
 #[derive(Clone, PartialEq, Eq)]
-pub(crate) struct ReviewFolder {
+pub(crate) struct CheckedFolder {
     pub cwd: String,
     pub identity: String,
 }
@@ -136,7 +136,7 @@ pub(crate) enum TaskEvidence<'a> {
 }
 
 #[derive(serde::Serialize)]
-pub(crate) struct ReviewGroup {
+pub(crate) struct DelegateGroup {
     #[serde(skip)]
     pub thread: String,
     #[serde(skip)]
@@ -154,7 +154,7 @@ pub(crate) struct ReviewGroup {
     pub replaces: Vec<String>,
 }
 
-impl From<DelegateRequest> for ReviewGroup {
+impl From<DelegateRequest> for DelegateGroup {
     fn from(request: DelegateRequest) -> Self {
         Self {
             thread: request.thread,
@@ -171,7 +171,7 @@ impl From<DelegateRequest> for ReviewGroup {
     }
 }
 
-impl ReviewGroup {
+impl DelegateGroup {
     pub(crate) fn prompt<'a>(&self, choice: &'a Assignment) -> std::borrow::Cow<'a, str> {
         let brief = if choice.done_when.is_some() || choice.stop_when.is_some() {
             let mut fields = serde_json::json!({"brief": choice.brief});
@@ -201,7 +201,7 @@ impl ReviewGroup {
     }
 }
 
-pub(crate) enum ReviewPlan {
+pub(crate) enum DelegatePlan {
     Limited {
         child: String,
         name: String,
@@ -222,7 +222,7 @@ pub(crate) enum ReviewPlan {
     },
 }
 
-impl ReviewPlan {
+impl DelegatePlan {
     pub(crate) fn access(&self) -> DelegateAccess {
         match self {
             Self::Limited { access, .. } | Self::Refused { access, .. } => *access,
@@ -246,7 +246,7 @@ pub(crate) struct NewNotice<'a> {
 
 pub(crate) struct FinishedTask {
     pub assignment: (String, TaskSummary),
-    pub ready: Option<ReviewReturn>,
+    pub ready: Option<TaskReturn>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -259,7 +259,7 @@ pub(crate) struct GroupStop {
 
 #[derive(PartialEq, Eq)]
 pub(crate) struct RecoveryPlan {
-    pub target: ReviewReturn,
+    pub target: TaskReturn,
     pub turns: Vec<RecoveryTurn>,
 }
 
@@ -280,7 +280,7 @@ pub(crate) struct RecoveryTurn {
 }
 
 #[derive(PartialEq, Eq)]
-pub(crate) struct ReviewReturn {
+pub(crate) struct TaskReturn {
     pub tasks: Vec<String>,
     pub recovered: bool,
     pub parent: String,
@@ -307,12 +307,12 @@ pub(crate) struct TaskConditions {
 }
 
 #[derive(serde::Serialize)]
-pub(crate) struct ReviewResult {
+pub(crate) struct TaskResult {
     #[serde(flatten)]
     pub task: TaskSummary,
     pub untrusted_evidence: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub files: Option<WorkFiles>,
+    pub files: Option<TaskFiles>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub conditions: Option<TaskConditions>,
     /// Whether the prompt of a task that failed or was stopped may have
@@ -334,7 +334,7 @@ pub(crate) struct ReviewResult {
 
 /// What is known of the files a child changed while it worked.
 #[derive(serde::Serialize)]
-pub(crate) struct WorkFiles {
+pub(crate) struct TaskFiles {
     /// What the parent expected the child to change.
     pub(crate) expected: Vec<String>,
     /// What the child's harness said it changed.
@@ -358,14 +358,14 @@ pub(super) fn shown_path(path: &std::path::Path, folder: &std::path::Path) -> St
 }
 
 /// Reads the overlaps a task's row holds as JSON, the surest first.
-pub(super) fn overlaps(text: Option<String>, folder: &str) -> serde_json::Result<Vec<WorkOverlap>> {
-    let mut overlaps: Vec<WorkOverlap> = text.as_deref().map_or(Ok(Vec::new()), serde_json::from_str)?;
+pub(super) fn overlaps(text: Option<String>, folder: &str) -> serde_json::Result<Vec<TaskOverlap>> {
+    let mut overlaps: Vec<TaskOverlap> = text.as_deref().map_or(Ok(Vec::new()), serde_json::from_str)?;
     for overlap in &mut overlaps {
         for file in &mut overlap.files {
             *file = shown_path(file.as_ref(), folder.as_ref());
         }
         overlap.files.sort();
-        overlap.files.truncate(WorkOverlap::NAMED);
+        overlap.files.truncate(TaskOverlap::NAMED);
     }
     overlaps.sort_by(|a, b| (a.evidence, &a.title, &a.thread).cmp(&(b.evidence, &b.title, &b.thread)));
     Ok(overlaps)
@@ -374,7 +374,7 @@ pub(super) fn overlaps(text: Option<String>, folder: &str) -> serde_json::Result
 #[derive(serde::Serialize)]
 pub(crate) struct TaskProgress {
     #[serde(flatten)]
-    pub result: ReviewResult,
+    pub result: TaskResult,
     pub progress: Option<String>,
     pub activity: Option<String>,
     pub report_suppressed: bool,

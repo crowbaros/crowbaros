@@ -7,7 +7,7 @@ fn only_the_verified_main_session_can_change_or_run_actions_in_the_callers_proje
     let other = dir.0.join("Other");
     fs::create_dir(&book).unwrap();
     fs::create_dir(&other).unwrap();
-    let (_lever, mut peer, parent) = review_parent_in(&dir.0, Vec::new(), &book);
+    let (_lever, mut peer, parent) = delegate_parent_in(&dir.0, Vec::new(), &book);
     let project = open(&mut peer, &book);
     let private = open(&mut peer, &other);
     wait_for_project(&mut peer, &parent, &project);

@@ -4,12 +4,12 @@ use super::super::instances::{ProjectCheck, ProjectResult};
 use super::super::proposed::Given;
 use super::super::sides;
 use super::super::wire::{ReplyFrame, RequestOutcome, default_cwd, error_outcome};
-use super::work::Giving;
-use super::{CatalogDirectory, REVIEW_ACCESS, Service, ThreadMeta, factory, storage};
+use super::ordinary::Giving;
+use super::{CatalogDirectory, LIMITED_ACCESS, Service, ThreadMeta, factory, storage};
 use crate::project::{Folder, ProjectError};
 use crowbar_protocol::lever::{
-    DelegateAccess, DelegateTarget, ErrorCode, HarnessInstanceConfig, InstanceState, ProjectDelegation, ReadOnlyTarget,
-    Reply, ReviewModel, ReviewStatus,
+    DelegateAccess, DelegateModel, DelegateStatus, DelegateTarget, ErrorCode, HarnessInstanceConfig, InstanceState,
+    ProjectDelegation, ReadOnlyTarget, Reply,
 };
 
 pub(in crate::service) struct TargetsQuery<'a> {
@@ -46,7 +46,7 @@ impl Service {
         caller: Option<Box<MainCaller>>,
     ) -> RequestOutcome {
         let (parent, query_cwd) = match query.thread {
-            Some(tid) => match self.review_parent(tid) {
+            Some(tid) => match self.delegate_parent(tid) {
                 Ok(parent) => {
                     let cwd = parent.cwd.clone();
                     (Some(parent), cwd)
@@ -107,14 +107,14 @@ impl Service {
         result: &ProjectResult,
     ) -> RequestOutcome {
         let parent = match query.thread {
-            Some(tid) => match self.review_parent(tid) {
+            Some(tid) => match self.delegate_parent(tid) {
                 Ok(parent) => Some(parent),
                 Err(outcome) => return outcome,
             },
             None => None,
         };
         let effective_cwd = parent.as_ref().map_or(cwd, |p| p.cwd.as_str());
-        let directory = match self.review_directory(query.thread, cwd, result) {
+        let directory = match self.delegate_directory(query.thread, cwd, result) {
             Ok(directory) => Some(directory),
             Err(outcome)
                 if outcome.reply.as_ref().and_then(ReplyFrame::refusal_code) == Some(&ErrorCode::StorageError) =>
@@ -260,7 +260,7 @@ impl Service {
             capacity: query
                 .thread
                 .filter(|_| targets.iter().any(takes_work))
-                .and_then(|thread| self.review_capacity(thread).ok()),
+                .and_then(|thread| self.delegate_capacity(thread).ok()),
             targets,
         })
     }
@@ -272,8 +272,8 @@ impl Service {
     ) -> Result<DelegateAccess, &'static str> {
         let version = self.instance_status(inst).version;
         let version = version.as_deref();
-        if factory::review_efforts(inst, version).is_empty() {
-            return Err(factory::review_block(inst, version).map_or(NO_LIMITED_SESSION, |(_, reason)| reason));
+        if factory::limited_efforts(inst, version).is_empty() {
+            return Err(factory::limited_block(inst, version).map_or(NO_LIMITED_SESSION, |(_, reason)| reason));
         }
         Ok(factory::best_limit(inst, version, cwd))
     }
@@ -300,8 +300,8 @@ impl Service {
             read_only: None,
         };
         let Some(giving) = giving else {
-            if status == ReviewStatus::Available {
-                target.status = ReviewStatus::IncompatibleAccess;
+            if status == DelegateStatus::Available {
+                target.status = DelegateStatus::IncompatibleAccess;
             }
             return target;
         };
@@ -316,7 +316,7 @@ impl Service {
         );
         match given {
             Ok(Given::Parent(mode)) => {
-                if status == ReviewStatus::Available {
+                if status == DelegateStatus::Available {
                     target.access = Some(DelegateAccess::Parent);
                     target.allows = Some(factory::ordinary_access(&mode));
                     target.mode = Some(mode);
@@ -328,21 +328,21 @@ impl Service {
                 target.detail.clone_from(&read_only.detail);
                 target.models.clone_from(&read_only.models);
                 match other {
-                    Ok(Given::Limited(access, why)) if read_only.status == ReviewStatus::Available => {
+                    Ok(Given::Limited(access, why)) if read_only.status == DelegateStatus::Available => {
                         target.access = Some(access);
-                        target.mode = Some(REVIEW_ACCESS.id());
+                        target.mode = Some(LIMITED_ACCESS.id());
                         target.allows = Some(factory::limited_access(inst, access, cwd));
                         target.why = why.map(str::to_owned);
                         target.messages = read_only.messages;
                     }
-                    Err(reason) if read_only.detail.is_some() || read_only.status == ReviewStatus::Unverified => {
+                    Err(reason) if read_only.detail.is_some() || read_only.status == DelegateStatus::Unverified => {
                         target.detail = Some(reason);
                     }
                     _ => {}
                 }
             }
         }
-        if target.status == ReviewStatus::Available || read_only.status == ReviewStatus::Available {
+        if target.status == DelegateStatus::Available || read_only.status == DelegateStatus::Available {
             target.read_only = Some(read_only);
         }
         target
@@ -355,24 +355,24 @@ impl Service {
         limits: Option<&[&ProjectDelegation]>,
     ) -> ReadOnlyTarget {
         let instance = self.instance_status(inst);
-        let supported = factory::review_efforts(inst, instance.version.as_deref());
-        let block = factory::review_block(inst, instance.version.as_deref());
+        let supported = factory::limited_efforts(inst, instance.version.as_deref());
+        let block = factory::limited_block(inst, instance.version.as_deref());
         let (status, models) = match self.offered_models(inst, directory, limits, instance.state, supported) {
             Err(
-                ReviewStatus::NotSignedIn
-                | ReviewStatus::CatalogUnknown
-                | ReviewStatus::NoModelSelection
-                | ReviewStatus::NoModels,
+                DelegateStatus::NotSignedIn
+                | DelegateStatus::CatalogUnknown
+                | DelegateStatus::NoModelSelection
+                | DelegateStatus::NoModels,
             ) if let Some((status, _)) = block
-                && (status != ReviewStatus::Unverified || instance.version.is_some()) =>
+                && (status != DelegateStatus::Unverified || instance.version.is_some()) =>
             {
                 (status, Vec::new())
             }
             Err(status) => (status, Vec::new()),
-            Ok(models) if !supported.is_empty() => (ReviewStatus::Available, models),
-            Ok(models) => (block.map_or(ReviewStatus::Unverified, |(status, _)| status), models),
+            Ok(models) if !supported.is_empty() => (DelegateStatus::Available, models),
+            Ok(models) => (block.map_or(DelegateStatus::Unverified, |(status, _)| status), models),
         };
-        let available = status == ReviewStatus::Available;
+        let available = status == DelegateStatus::Available;
         let offer = self.read_only_offer(inst, directory.cwd.unwrap_or_default());
         ReadOnlyTarget {
             status,
@@ -395,7 +395,7 @@ impl Service {
         inst: &HarnessInstanceConfig,
         directory: CatalogDirectory<'_>,
         limits: Option<&[&ProjectDelegation]>,
-    ) -> (ReviewStatus, Vec<ReviewModel>) {
+    ) -> (DelegateStatus, Vec<DelegateModel>) {
         let state = self.instance_status(inst).state;
         match self.offered_models(inst, directory, limits, state, &[]) {
             Err(status) => (status, Vec::new()),
@@ -405,9 +405,9 @@ impl Service {
                     .filter(|model| model.efforts.as_ref().is_some_and(|levels| !levels.is_empty()))
                     .collect();
                 let status = if models.is_empty() {
-                    ReviewStatus::NoModels
+                    DelegateStatus::NoModels
                 } else {
-                    ReviewStatus::Available
+                    DelegateStatus::Available
                 };
                 (status, models)
             }
@@ -421,39 +421,39 @@ impl Service {
         limits: Option<&[&ProjectDelegation]>,
         state: InstanceState,
         supported: &[&str],
-    ) -> Result<Vec<ReviewModel>, ReviewStatus> {
+    ) -> Result<Vec<DelegateModel>, DelegateStatus> {
         if !inst.enabled {
-            return Err(ReviewStatus::Off);
+            return Err(DelegateStatus::Off);
         }
-        self.review_permission(&inst.id, limits)?;
+        self.delegate_permission(&inst.id, limits)?;
         let instance = &inst.id;
         let dir = self.models_dir(instance, directory.cwd);
         let catalog = self
             .matching_model_catalog(instance, &dir, directory.folders)
             .filter(|_| !self.any_free_models_stale_for(instance) && !self.models_refresh_pending(instance));
         match state.for_work(inst.kind) {
-            InstanceState::Off => return Err(ReviewStatus::Off),
-            InstanceState::Locked => return Err(ReviewStatus::Locked),
-            InstanceState::NotInstalled => return Err(ReviewStatus::NotInstalled),
-            InstanceState::UnsupportedVersion => return Err(ReviewStatus::UnsupportedVersion),
+            InstanceState::Off => return Err(DelegateStatus::Off),
+            InstanceState::Locked => return Err(DelegateStatus::Locked),
+            InstanceState::NotInstalled => return Err(DelegateStatus::NotInstalled),
+            InstanceState::UnsupportedVersion => return Err(DelegateStatus::UnsupportedVersion),
             InstanceState::NotSignedIn => {
                 let provider = factory::describe(inst.kind).live_models_imply_signin
                     && catalog.is_some_and(|c| c.supported && !c.models.is_empty());
                 if !provider && !self.free_hosted_models_for(instance) {
-                    return Err(ReviewStatus::NotSignedIn);
+                    return Err(DelegateStatus::NotSignedIn);
                 }
             }
             InstanceState::SignedIn | InstanceState::Ready => {}
         }
-        let catalog = catalog.ok_or(ReviewStatus::CatalogUnknown)?;
+        let catalog = catalog.ok_or(DelegateStatus::CatalogUnknown)?;
         if !catalog.supported {
-            return Err(ReviewStatus::NoModelSelection);
+            return Err(DelegateStatus::NoModelSelection);
         }
         let models: Vec<_> = self
             .customized_models_for(instance, catalog, false)
             .into_iter()
-            .filter(|m| !m.added && (supported.is_empty() || factory::review_model(inst.kind, &m.id)))
-            .map(|m| ReviewModel {
+            .filter(|m| !m.added && (supported.is_empty() || factory::limited_model(inst.kind, &m.id)))
+            .map(|m| DelegateModel {
                 efforts: self.effort_levels(instance, &dir, &m.id).map(|levels| {
                     levels
                         .iter()
@@ -466,16 +466,16 @@ impl Service {
             .filter(|model| supported.is_empty() || model.efforts.as_ref().is_some_and(|levels| !levels.is_empty()))
             .collect();
         if models.is_empty() {
-            return Err(ReviewStatus::NoModels);
+            return Err(DelegateStatus::NoModels);
         }
         Ok(models)
     }
 }
 
 pub(in crate::service) fn takes_work(target: &DelegateTarget) -> bool {
-    target.status == ReviewStatus::Available
+    target.status == DelegateStatus::Available
         || target
             .read_only
             .as_ref()
-            .is_some_and(|limited| limited.status == ReviewStatus::Available)
+            .is_some_and(|limited| limited.status == DelegateStatus::Available)
 }

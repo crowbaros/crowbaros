@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 use super::{
-    click_drawer_control, focus_button, press_and_hold,
+    child_drawer, click_drawer_control, focus_button, press_and_hold,
     projects::{control_bounds, deliver, has},
-    review_drawer, text_size,
+    text_size,
     visible_turns::wheel_at,
 };
 use crate::drawer::{AgentSurface, live_rows::NAME_AFTER};
@@ -24,7 +24,7 @@ impl<'a> Drawer<'a> {
     fn open(cx: &'a mut TestAppContext, width: f32, text: u8) -> Self {
         cx.update(crate::ui::bind_keys);
         cx.update(crate::composer::bind);
-        let model = review_drawer(cx);
+        let model = child_drawer(cx);
         model.update(cx, |m, _| {
             m.agent.handle_intent(crate::agent::AgentIntent::DrawerOpened);
             m.preferences.reduced_motion = false;

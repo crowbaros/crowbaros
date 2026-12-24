@@ -189,7 +189,7 @@ pub(crate) enum AgentEvent {
     GuidanceRefused(crowbar_protocol::lever::GuidanceTarget),
     TaskEvidence {
         thread: String,
-        evidence: Option<Box<crowbar_protocol::lever::ReviewEvidence>>,
+        evidence: Option<Box<crowbar_protocol::lever::DelegateEvidence>>,
     },
     MessageSlice(crowbar_protocol::lever::TextSliceWire),
     AnswerSlice(crowbar_protocol::lever::TextSliceWire),
@@ -433,7 +433,7 @@ pub(crate) enum AgentEvent {
     },
     DelegateTargets {
         parent_mode: String,
-        capacity: Option<crowbar_protocol::lever::ReviewCapacity>,
+        capacity: Option<crowbar_protocol::lever::DelegateCapacity>,
         key: DelegateTargetsKey,
         targets: Vec<crowbar_protocol::lever::DelegateTarget>,
     },

@@ -1,15 +1,15 @@
 use super::returns::{Arrival, CHOICE_CAN_STAND, HOLD_RETURNS, STILL_REPORTS, TO_REPORT};
 use super::{
-    GroupStop, NewThread, REVIEW_THREADS, ReviewFolder, ReviewGroup, ReviewPlan, ReviewResult, ReviewReturn, Store,
-    TASK_COLUMNS, TaskConditions, TaskEvidence, TaskProgress, TaskResultPage, TurnOrigin, first_line_preview,
+    CheckedFolder, DELEGATE_THREADS, DelegateGroup, DelegatePlan, GroupStop, NewThread, Store, TASK_COLUMNS,
+    TaskConditions, TaskEvidence, TaskProgress, TaskResult, TaskResultPage, TaskReturn, TurnOrigin, first_line_preview,
     limited_to, task_summary,
 };
-use crate::harness::{REVIEW_ACCESS, ReviewSession};
+use crate::harness::{LIMITED_ACCESS, LimitedSession};
 use crate::observation::Observation;
 use crate::sys;
 use crowbar_protocol::lever::{
-    Assignment, DelegateAccess, DelegateMember, DelegateOutcome, DelegateReceipt, MAX_ACTIVE_REVIEWS,
-    REVIEW_EXCERPT_BYTES, ReviewEvidence, ReviewTurn, TaskChild, TaskReport, TaskState, TaskSummary, TurnDelegate,
+    Assignment, DelegateAccess, DelegateEvidence, DelegateMember, DelegateOutcome, DelegateReceipt, EvidenceTurn,
+    MAX_ACTIVE_DELEGATES, RESULT_EXCERPT_BYTES, TaskChild, TaskReport, TaskState, TaskSummary, TurnDelegate,
 };
 use rusqlite::{OptionalExtension, params};
 use sha2::{Digest, Sha256};
@@ -50,12 +50,12 @@ fn standing_choices_of(columns: &str) -> String {
     )
 }
 
-fn request_hash(request: &ReviewGroup) -> Result<String, String> {
+fn request_hash(request: &DelegateGroup) -> Result<String, String> {
     let options = serde_json::to_vec(request).map_err(|e| format!("could not read the request: {e}"))?;
     Ok(format!("{:x}", Sha256::digest(options)))
 }
 
-fn receipt(request: &ReviewGroup, group: String, tasks: &[TaskSummary]) -> DelegateReceipt {
+fn receipt(request: &DelegateGroup, group: String, tasks: &[TaskSummary]) -> DelegateReceipt {
     let tasks = tasks
         .iter()
         .map(|task| DelegateMember {
@@ -86,16 +86,16 @@ fn receipt(request: &ReviewGroup, group: String, tasks: &[TaskSummary]) -> Deleg
     }
 }
 
-fn review_result(row: &rusqlite::Row<'_>, offset: u32) -> rusqlite::Result<ReviewResult> {
+fn read_result(row: &rusqlite::Row<'_>, offset: u32) -> rusqlite::Result<TaskResult> {
     let bytes = row.get::<_, Option<Vec<u8>>>("excerpt")?;
-    let truncated = bytes.as_ref().is_some_and(|b| b.len() > REVIEW_EXCERPT_BYTES);
+    let truncated = bytes.as_ref().is_some_and(|b| b.len() > RESULT_EXCERPT_BYTES);
     let mut task = task_summary(row)?;
     let mut answer = bytes.map(|mut bytes| {
         if task.ended.is_none() {
             let text = String::from_utf8_lossy(&bytes);
-            text[text.ceil_char_boundary(text.len().saturating_sub(REVIEW_EXCERPT_BYTES))..].to_owned()
+            text[text.ceil_char_boundary(text.len().saturating_sub(RESULT_EXCERPT_BYTES))..].to_owned()
         } else {
-            bytes.truncate(REVIEW_EXCERPT_BYTES);
+            bytes.truncate(RESULT_EXCERPT_BYTES);
             bytes.utf8_chunks().next().map_or("", |chunk| chunk.valid()).to_owned()
         }
     });
@@ -121,7 +121,7 @@ fn review_result(row: &rusqlite::Row<'_>, offset: u32) -> rusqlite::Result<Revie
     task.seq = None;
     let done_when = row.get::<_, Option<String>>("done_when")?;
     let stop_when = row.get::<_, Option<String>>("stop_when")?;
-    Ok(ReviewResult {
+    Ok(TaskResult {
         task,
         untrusted_evidence: true,
         files: None,
@@ -223,7 +223,7 @@ impl Store {
         Ok(tasks)
     }
 
-    pub(crate) fn prior_review(&self, request: &ReviewGroup) -> Result<Option<(DelegateReceipt, bool)>, String> {
+    pub(crate) fn prior_group(&self, request: &DelegateGroup) -> Result<Option<(DelegateReceipt, bool)>, String> {
         let Some((group, hash)) = self
             .conn
             .query_row(
@@ -240,7 +240,7 @@ impl Store {
         Ok(Some((receipt(request, group, &tasks), hash == request_hash(request)?)))
     }
 
-    pub(crate) fn turn_has_other_review(&self, thread: &str, turn: u64, key: &str) -> Result<bool, String> {
+    pub(crate) fn turn_has_other_group(&self, thread: &str, turn: u64, key: &str) -> Result<bool, String> {
         self.conn
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM task_groups WHERE parent_thread=?1 AND parent_turn=?2 AND caller_key!=?3)",
@@ -376,7 +376,7 @@ impl Store {
         .map_err(|e| format!("could not check the task folder: {e}"))
     }
 
-    pub(crate) fn active_reviews(&self, thread: &str) -> Result<HashSet<String>, String> {
+    pub(crate) fn active_delegates(&self, thread: &str) -> Result<HashSet<String>, String> {
         let failed = |e| format!("could not check the parent's tasks: {e}");
         self.conn
             .prepare(
@@ -416,14 +416,14 @@ impl Store {
         Ok(())
     }
 
-    pub(crate) fn record_review_source(&self, thread: &str, turn: u64, source: &Observation) -> Result<(), String> {
+    pub(crate) fn record_delegate_source(&self, thread: &str, turn: u64, source: &Observation) -> Result<(), String> {
         let saved = self
             .conn
             .execute(
                 &format!(
-                    "{REVIEW_THREADS}
+                    "{DELEGATE_THREADS}
                  UPDATE turns SET review_source=?3 WHERE thread_id=?1 AND turn_number=?2 AND state='working'
-                 AND review_source IS NULL AND EXISTS (SELECT 1 FROM reviews WHERE child_thread=?1
+                 AND review_source IS NULL AND EXISTS (SELECT 1 FROM delegates WHERE child_thread=?1
                      AND (limited_to='parent' OR access=turns.mode))
                  AND (review_admission IS NULL OR review_admission='initial' OR EXISTS (
                     SELECT 1 FROM tasks t JOIN task_groups g ON g.id=t.group_id
@@ -446,12 +446,12 @@ impl Store {
         Ok(())
     }
 
-    pub(crate) fn review_evidence(
+    pub(crate) fn delegate_evidence(
         &self,
         thread: &str,
         task: &TaskSummary,
         current: Option<&Observation>,
-    ) -> Result<Option<ReviewEvidence>, String> {
+    ) -> Result<Option<DelegateEvidence>, String> {
         let Some(child) = task.child.as_ref().filter(|c| c.thread == thread) else {
             return Ok(None);
         };
@@ -473,7 +473,7 @@ impl Store {
                     .and_then(|s| serde_json::from_str::<Observation>(&s).ok())
                     .zip(access)
                     .map(|(snapshot, mode)| snapshot.compare(current, mode));
-                Ok(ReviewTurn {
+                Ok(EvidenceTurn {
                     turn: row.get::<_, i64>(0)? as u64,
                     answer_bytes: row.get::<_, i64>(1)? as u64,
                     source,
@@ -497,7 +497,7 @@ impl Store {
             )
             .map_err(failed)?
             .and_then(|turn| turn.try_into().ok());
-        Ok(Some(ReviewEvidence {
+        Ok(Some(DelegateEvidence {
             task: task.id.clone(),
             return_turn,
             outcome: task.state.clone(),
@@ -508,19 +508,19 @@ impl Store {
         }))
     }
 
-    pub(crate) fn review_session(&self, thread: &str, instance: &str) -> Result<Option<ReviewSession>, String> {
+    pub(crate) fn limited_session(&self, thread: &str, instance: &str) -> Result<Option<LimitedSession>, String> {
         self.conn
             .query_row(
                 &format!(
-                    "{REVIEW_THREADS} SELECT instance,model,effort,cwd,access,limited_to,discussion_profile
-                      FROM reviews WHERE child_thread=?1 AND limited_to<>'parent'
+                    "{DELEGATE_THREADS} SELECT instance,model,effort,cwd,access,limited_to,discussion_profile
+                      FROM delegates WHERE child_thread=?1 AND limited_to<>'parent'
                       UNION ALL SELECT instance,model,effort,cwd,access,'read-only',0 FROM thread_sides WHERE child=?1 AND read_only=1"
                 ),
                 [thread],
                 |row| {
                     Ok((
                         row.get::<_, String>(0)?,
-                        ReviewSession {
+                        LimitedSession {
                             collaborate: row.get(6)?,
                             access: limited_to(row)?,
                             model: row.get(1)?,
@@ -534,7 +534,7 @@ impl Store {
             .optional()
             .map_err(|e| format!("could not check the assignment: {e}"))?
             .map(|(id, session, access)| {
-                if id != instance || access != crate::harness::REVIEW_ACCESS.id() {
+                if id != instance || access != crate::harness::LIMITED_ACCESS.id() {
                     return Err("The harness or access does not match the assignment.".into());
                 }
                 Ok(session)
@@ -562,11 +562,11 @@ impl Store {
             .map_err(|e| format!("could not check how the group works: {e}"))
     }
 
-    pub(crate) fn limited_session(
+    pub(crate) fn limited_session_id(
         &self,
-        request: &ReviewGroup,
+        request: &DelegateGroup,
         choice: &Assignment,
-        folder: &ReviewFolder,
+        folder: &CheckedFolder,
         continuation_key: &str,
     ) -> Result<Option<String>, String> {
         self.conn.query_row(
@@ -586,16 +586,16 @@ impl Store {
                AND NOT EXISTS (SELECT 1 FROM queued WHERE thread_id=c.id AND state IN ('queued','steering','confirming'))
                AND NOT EXISTS (SELECT 1 FROM requests WHERE thread_id=c.id AND state='waiting')
                AND NOT EXISTS (SELECT 1 FROM subagents WHERE thread_id=c.id AND state='working')",
-            params![choice.continue_child,request.thread,folder.cwd,choice.instance,continuation_key,choice.model,choice.effort,REVIEW_ACCESS.id(),folder.identity,request.messages],
+            params![choice.continue_child,request.thread,folder.cwd,choice.instance,continuation_key,choice.model,choice.effort,LIMITED_ACCESS.id(),folder.identity,request.messages],
             |row| row.get(0)
         ).optional().map_err(|e| format!("could not check the child's session: {e}"))
     }
 
-    pub(crate) fn ordinary_session(
+    pub(crate) fn ordinary_session_id(
         &self,
         parent: &str,
         choice: &Assignment,
-        folder: &ReviewFolder,
+        folder: &CheckedFolder,
     ) -> Result<Option<String>, String> {
         self.conn
             .query_row(
@@ -627,11 +627,11 @@ impl Store {
             .map_err(|e| format!("could not check the child's session: {e}"))
     }
 
-    pub(crate) fn begin_review(
+    pub(crate) fn begin_group(
         &self,
-        request: &ReviewGroup,
-        folder: &ReviewFolder,
-        plans: &[ReviewPlan],
+        request: &DelegateGroup,
+        folder: &CheckedFolder,
+        plans: &[DelegatePlan],
         by_person: bool,
         now: i64,
     ) -> Result<(DelegateReceipt, Vec<TaskSummary>), String> {
@@ -639,13 +639,13 @@ impl Store {
         let group = format!("g-{}", sys::random_hex(12));
         let count = plans
             .iter()
-            .filter(|p| !matches!(p, ReviewPlan::Refused { .. }))
+            .filter(|p| !matches!(p, DelegatePlan::Refused { .. }))
             .count();
         self.all_or_none("record the tasks", || {
             if count == 0
                 || plans.len() != request.assignments.len()
-                || plans.len() > MAX_ACTIVE_REVIEWS
-                || self.active_reviews(&request.thread)?.len() + count > MAX_ACTIVE_REVIEWS
+                || plans.len() > MAX_ACTIVE_DELEGATES
+                || self.active_delegates(&request.thread)?.len() + count > MAX_ACTIVE_DELEGATES
                 || self.task_parent(&request.thread)?.is_some()
             {
                 return Err("This parent cannot take the requested tasks.".into());
@@ -693,12 +693,12 @@ impl Store {
             for (index, (choice, plan)) in request.assignments.iter().zip(plans).enumerate() {
                 let id = format!("task-{}", sys::random_hex(12));
                 let mode = match plan {
-                    ReviewPlan::Parent { mode, .. } => mode.clone(),
-                    _ => REVIEW_ACCESS.id(),
+                    DelegatePlan::Parent { mode, .. } => mode.clone(),
+                    _ => LIMITED_ACCESS.id(),
                 };
                 let taken = "This child can no longer take the assignment.";
                 let (child, name) = match plan {
-                    ReviewPlan::Limited {
+                    DelegatePlan::Limited {
                         child,
                         name,
                         access,
@@ -709,14 +709,14 @@ impl Store {
                             let key = continuation_key.as_deref().ok_or(taken)?;
                             if choice.continue_child.as_ref() != Some(child)
                                 || self.saved_limit(child)? != *access
-                                || self.limited_session(request, choice, folder, key)? != *session_id
+                                || self.limited_session_id(request, choice, folder, key)? != *session_id
                             {
                                 return Err(taken.into());
                             }
                         }
                         (Some(child), session_id.is_none().then_some(name))
                     }
-                    ReviewPlan::Parent {
+                    DelegatePlan::Parent {
                         child,
                         name,
                         session_id,
@@ -724,7 +724,7 @@ impl Store {
                     } => {
                         if session_id.is_some() {
                             if choice.continue_child.as_ref() != Some(child)
-                                || self.ordinary_session(&request.thread, choice, folder)? != *session_id
+                                || self.ordinary_session_id(&request.thread, choice, folder)? != *session_id
                             {
                                 return Err(taken.into());
                             }
@@ -732,7 +732,7 @@ impl Store {
                         }
                         (Some(child), session_id.is_none().then_some(name))
                     }
-                    ReviewPlan::Refused { .. } => (None, None),
+                    DelegatePlan::Refused { .. } => (None, None),
                 };
                 if let Some((child, name)) = child.zip(name) {
                     if choice.continue_child.is_some() {
@@ -749,11 +749,11 @@ impl Store {
                     };
                     self.create_thread(child, &thread, now)?;
                     match plan {
-                        ReviewPlan::Limited {
+                        DelegatePlan::Limited {
                             continuation_key: Some(key),
                             ..
                         } => self.set_thread_session_continuation_key(child, Some(key))?,
-                        ReviewPlan::Parent { .. } => {
+                        DelegatePlan::Parent { .. } => {
                             self.conn
                                 .execute(
                                     "UPDATE threads SET (project_id,project_state)=
@@ -775,7 +775,7 @@ impl Store {
                     .transpose()?
                     .map(|turn| turn as i64);
                 let (state, ended, error) = match plan {
-                    ReviewPlan::Refused { reason, .. } => ("refused", Some(now), Some(reason)),
+                    DelegatePlan::Refused { reason, .. } => ("refused", Some(now), Some(reason)),
                     _ => ("working", None, None),
                 };
                 if let (Some(child), Some(turn)) = (child, turn) {
@@ -817,7 +817,7 @@ impl Store {
                         ],
                     )
                     .map_err(|e| format!("could not save the task: {e}"))?;
-                if let ReviewPlan::Parent { own_mode, .. } = plan {
+                if let DelegatePlan::Parent { own_mode, .. } = plan {
                     self.conn
                         .execute(
                             "UPDATE tasks SET chosen=nullif(?1,access) WHERE id=?2",
@@ -835,7 +835,7 @@ impl Store {
         })
     }
 
-    pub(super) fn finish_review_group(&self, parent: &str, task: &TaskSummary) -> Result<Option<ReviewReturn>, String> {
+    pub(super) fn finish_group(&self, parent: &str, task: &TaskSummary) -> Result<Option<TaskReturn>, String> {
         if task.state == TaskState::Interrupted {
             self.conn
                 .execute(
@@ -867,7 +867,7 @@ impl Store {
                  WHERE g.id=?1 AND (?4 OR g.report='each' AND g.delivery IN ('collecting','held'))",
                 params![task.group, parent, task.id, settled != 0],
                 |row| {
-                    Ok(ReviewReturn {
+                    Ok(TaskReturn {
                         tasks: Vec::new(),
                         recovered: row.get(2)?,
                         parent: parent.into(),
@@ -882,11 +882,11 @@ impl Store {
             .map_err(|e| format!("could not mark the results ready: {e}"))
     }
 
-    pub(crate) fn review_results(&self, target: &ReviewReturn) -> Result<Vec<ReviewResult>, String> {
+    pub(crate) fn group_results(&self, target: &TaskReturn) -> Result<Vec<TaskResult>, String> {
         self.results_for(&target.parent, Some(&target.group), None)
     }
 
-    pub(crate) fn task_result(&self, parent: &str, page: &TaskResultPage) -> Result<Option<ReviewResult>, String> {
+    pub(crate) fn task_result(&self, parent: &str, page: &TaskResultPage) -> Result<Option<TaskResult>, String> {
         self.results_for(parent, None, Some(page)).map(|mut rows| rows.pop())
     }
 
@@ -895,7 +895,7 @@ impl Store {
         parent: &str,
         group: Option<&str>,
         page: Option<&TaskResultPage>,
-    ) -> Result<Vec<ReviewResult>, String> {
+    ) -> Result<Vec<TaskResult>, String> {
         let task = page.map(|p| &p.task);
         let offset = page.map_or(0, |p| p.offset);
         let failed = |e| format!("could not read the results: {e}");
@@ -915,8 +915,8 @@ impl Store {
             .map_err(failed)?;
         statement
             .query_map(
-                params![group, parent, REVIEW_EXCERPT_BYTES as i64 + 1, task, offset],
-                |row| review_result(row, offset),
+                params![group, parent, RESULT_EXCERPT_BYTES as i64 + 1, task, offset],
+                |row| read_result(row, offset),
             )
             .map_err(failed)?
             .collect::<Result<_, _>>()
@@ -944,12 +944,12 @@ impl Store {
              ORDER BY g.seq,t.position LIMIT ?3"
             ))
             .map_err(failed)?;
-        let limit = MAX_ACTIVE_REVIEWS * MAX_ACTIVE_REVIEWS;
+        let limit = MAX_ACTIVE_DELEGATES * MAX_ACTIVE_DELEGATES;
         let tasks = statement
             .query_map(
-                params![parent, REVIEW_EXCERPT_BYTES as i64 + 1, (limit + 1) as i64],
+                params![parent, RESULT_EXCERPT_BYTES as i64 + 1, (limit + 1) as i64],
                 |row| {
-                    let mut result = review_result(row, 0)?;
+                    let mut result = read_result(row, 0)?;
                     let progress = if result.task.ended.is_none() {
                         result.answer.take()
                     } else {
@@ -979,7 +979,7 @@ impl Store {
         Ok(snapshot)
     }
 
-    pub(crate) fn hold_review(&self, target: &ReviewReturn) -> Result<(), String> {
+    pub(crate) fn hold_group(&self, target: &TaskReturn) -> Result<(), String> {
         self.conn
             .execute(
                 &format!("UPDATE task_groups SET {HOLD_RETURNS} AND id=?1 AND parent_thread=?2"),
@@ -989,7 +989,7 @@ impl Store {
             .map_err(|e| format!("could not hold the results: {e}"))
     }
 
-    pub(crate) fn begin_result_turn(&self, target: &ReviewReturn, message: &str, now: i64) -> Result<u64, String> {
+    pub(crate) fn begin_result_turn(&self, target: &TaskReturn, message: &str, now: i64) -> Result<u64, String> {
         self.all_or_none("return the results", || {
             let turn = self.create_turn(&target.parent, message, None, Some(TurnOrigin::TaskResult), now)?;
             let tasks = serde_json::to_string(&target.tasks).map_err(|e| e.to_string())?;

@@ -1,7 +1,7 @@
 use super::super::thread_access;
 use super::super::turns::{TurnDispatch, WorkingTurn};
 use super::{
-    FolderFingerprint, ProjectCheck, ProjectResult, RequestOutcome, ReviewFolder, ReviewFolders, ReviewUse, Service,
+    CheckedFolder, DelegateUse, FolderFingerprint, FolderRules, ProjectCheck, ProjectResult, RequestOutcome, Service,
     ThreadMeta, factory, refused, require_capacity, storage,
 };
 use crate::store::{RecoveryPlan, RecoveryTurn};
@@ -23,7 +23,7 @@ impl Service {
             peer,
             ProjectCheck::Recover {
                 request: Box::new(request),
-                folders: self.review_folders(parent.cwd.clone()),
+                folders: self.folder_rules(parent.cwd.clone()),
                 parent: Box::new(parent),
             },
         )
@@ -106,7 +106,7 @@ impl Service {
         };
         let saved = parent.session_continuation_key.as_deref().filter(|key| !key.is_empty());
         let live = self.session_store_key(&super::super::HarnessKey::Thread(thread.into()));
-        if factory::review_verification(instance.kind) == Some(factory::ReviewVerification::Store)
+        if factory::limited_verification(instance.kind) == Some(factory::LimitedVerification::Store)
             && (saved.is_none() || result.verified_key(self, id) != saved)
         {
             return false;
@@ -118,7 +118,7 @@ impl Service {
     }
 
     fn recovery_parent(&self, thread: &str) -> Result<ThreadMeta, RequestOutcome> {
-        let parent = self.review_parent(thread)?;
+        let parent = self.delegate_parent(thread)?;
         self.check_recovery_owner(thread, &parent)?;
         Ok(parent)
     }
@@ -155,8 +155,8 @@ impl Service {
         Ok(())
     }
 
-    pub(in crate::service) fn review_verification(&self, id: &str) -> Option<factory::ReviewVerification> {
-        factory::review_verification(self.instance_config(id)?.kind)
+    pub(in crate::service) fn limited_verification(&self, id: &str) -> Option<factory::LimitedVerification> {
+        factory::limited_verification(self.instance_config(id)?.kind)
     }
 
     pub(in crate::service) fn recovery_verification_incomplete(
@@ -166,7 +166,7 @@ impl Service {
         result: &ProjectResult,
     ) -> bool {
         let Some(owner) = &active.recovery else { return false };
-        let Some((instance, _, false)) = self.review_slot(child) else {
+        let Some((instance, _, false)) = self.limited_slot(child) else {
             return false;
         };
         let Some(parent) = owner.saved.session_instance.as_deref() else {
@@ -181,7 +181,7 @@ impl Service {
                 owner.saved.session_continuation_key.as_deref(),
             ),
         ] {
-            if self.review_verification(id).is_none() {
+            if self.limited_verification(id).is_none() {
                 continue;
             }
             let live = self.session_store_key(&super::super::HarnessKey::Thread(thread.into()));
@@ -201,7 +201,7 @@ impl Service {
         saved: Option<&str>,
         result: &ProjectResult,
     ) -> Result<(), RequestOutcome> {
-        let Some(key) = saved.filter(|key| factory::review_key_known(key)) else {
+        let Some(key) = saved.filter(|key| factory::limited_key_known(key)) else {
             return Err(refused(
                 "Lever could not identify the child’s original account or session folder. Return the saved results or start a new assignment.",
             ));
@@ -209,7 +209,7 @@ impl Service {
         let live = self.session_store_key(&super::super::HarnessKey::Thread(child.into()));
         if live.is_some_and(|current| current != key) || result.verified_key(self, instance) != Some(key) {
             return Err(refused(
-                if self.review_verification(instance) == Some(factory::ReviewVerification::Store) {
+                if self.limited_verification(instance) == Some(factory::LimitedVerification::Store) {
                     "Restore the child’s original session folder before continuing."
                 } else {
                     "Check the child’s original account, workspace and session folder before continuing."
@@ -240,13 +240,13 @@ impl Service {
             refused("The child’s original session is no longer available. Check its work before assigning a new task.")
         };
         let instance = self.instance_config(&saved.instance).ok_or_else(unavailable)?;
-        if factory::review_verification(instance.kind).is_some() {
+        if factory::limited_verification(instance.kind).is_some() {
             self.confirm_child_binding(child, &saved.instance, saved.continuation_key.as_deref(), result)?;
         } else if let Some(key) = saved.continuation_key.as_deref() {
             let configured = self
                 .continuation_key_for_instance(&saved.instance)
                 .ok_or_else(unavailable)?;
-            if !factory::can_resume_review(instance.kind, &configured, key) {
+            if !factory::can_resume_limited(instance.kind, &configured, key) {
                 return Err(unavailable());
             }
         }
@@ -262,26 +262,26 @@ impl Service {
         &self,
         request: &RecoverTasks,
         expected: &ThreadMeta,
-        folders: &ReviewFolders,
+        folders: &FolderRules,
         result: &ProjectResult,
-        folder: &ReviewFolder,
+        folder: &CheckedFolder,
     ) -> Result<CheckedRecovery, RequestOutcome> {
         let (parent, ready) = self.recovery_parent_status(&request.thread, expected, result)?;
         if !ready {
             return Err(refused("The parent changed. Check the assignments again."));
         }
-        let limits = self.review_limits(
+        let limits = self.delegate_limits(
             &request.thread,
             &parent,
             &folder.cwd,
-            ReviewUse::Assignment,
+            DelegateUse::Assignment,
             folders,
             result.matches(),
         )?;
-        let directory = self.review_directory(Some(&request.thread), &parent.cwd, result)?;
+        let directory = self.delegate_directory(Some(&request.thread), &parent.cwd, result)?;
         let plan = self.recorded().recovery_plan(request, folder).map_err(storage)?
             .ok_or_else(|| refused("This choice is no longer available. Check the group, its folder and any work that may already have been sent."))?;
-        require_capacity(self.review_capacity(&request.thread)?, plan.turns.len())?;
+        require_capacity(self.delegate_capacity(&request.thread)?, plan.turns.len())?;
         let mut names = Vec::new();
         for saved in &plan.turns {
             self.check_recovery_child(saved, result)?;

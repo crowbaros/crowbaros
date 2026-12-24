@@ -21,7 +21,7 @@ use std::time::Duration;
 
 pub use crate::departing::Departing;
 
-pub(crate) mod review_failure;
+pub(crate) mod task_failure;
 
 /// The mode a thread starts in when the person has chosen none.
 pub const STARTING_MODE: &str = "ask-first";
@@ -112,7 +112,7 @@ impl std::fmt::Debug for HarnessConfig {
     }
 }
 
-pub(crate) const REVIEW_ACCESS: AccessMode = AccessMode {
+pub(crate) const LIMITED_ACCESS: AccessMode = AccessMode {
     writes: WriteScope::ReadOnly,
     review: Review::Never,
     automatic: false,
@@ -135,7 +135,7 @@ pub struct LaunchSession {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ReviewSession {
+pub struct LimitedSession {
     pub collaborate: bool,
     pub access: crowbar_protocol::lever::DelegateAccess,
     pub cwd: String,
@@ -143,7 +143,7 @@ pub struct ReviewSession {
     pub effort: String,
 }
 
-impl ReviewSession {
+impl LimitedSession {
     pub(crate) fn accepts_servers(&self, servers: &[McpServerSpec]) -> bool {
         if !self.collaborate {
             return servers.is_empty();
@@ -244,8 +244,8 @@ pub struct GivenInstructions {
 /// Per-launch options passed when spawning a harness instance.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HarnessLaunchOptions {
-    pub review: Option<ReviewSession>,
-    pub review_home: Option<PathBuf>,
+    pub limited: Option<LimitedSession>,
+    pub limited_home: Option<PathBuf>,
     pub image_generation: Option<EphemeralImageSession>,
     pub session_continuation_key: Option<String>,
     pub sensitive_env: Vec<String>,
@@ -1166,7 +1166,7 @@ pub trait Harness {
         evidence.or_else(|| self.session_for_thread(thread))
     }
 
-    fn review_calls_ready(&self) -> std::task::Poll<bool> {
+    fn task_calls_ready(&self) -> std::task::Poll<bool> {
         std::task::Poll::Ready(true)
     }
 
@@ -1186,8 +1186,8 @@ pub trait Harness {
     }
 
     /// Adapters that identify individual calls must reserve each one once.
-    /// The default relies on a main session ID checked by `review_call_current`.
-    fn claim_review_call(
+    /// The default relies on a main session ID checked by `task_call_current`.
+    fn claim_task_call(
         &mut self,
         _evidence: &str,
         _tool: &str,
@@ -1197,7 +1197,7 @@ pub trait Harness {
         true
     }
 
-    fn review_call_current(&self, session: &str, evidence: &str) -> bool {
+    fn task_call_current(&self, session: &str, evidence: &str) -> bool {
         session == evidence
     }
 
@@ -1210,7 +1210,7 @@ pub trait Harness {
         None
     }
 
-    fn review_process_cwd(&self) -> Option<PathBuf> {
+    fn session_process_cwd(&self) -> Option<PathBuf> {
         None
     }
 
@@ -1586,8 +1586,8 @@ pub(crate) fn instance_config_dir(
 
 /// Static description of one harness kind, owned by its adapter module.
 pub struct HarnessKindSpec {
-    pub identifies_review_caller: bool,
-    pub review_efforts: &'static [&'static str],
+    pub identifies_task_caller: bool,
+    pub limited_efforts: &'static [&'static str],
     /// Default accent colour (`#RRGGBB`) for instances of this kind.
     pub default_accent: &'static str,
     /// Fixed built-in instance ID, if this kind ships a built-in instance.

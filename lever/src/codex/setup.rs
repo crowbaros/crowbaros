@@ -46,8 +46,8 @@ pub(crate) fn builtin_instance() -> HarnessInstanceConfig {
 }
 
 pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
-    identifies_review_caller: true,
-    review_efforts: &["low", "medium", "high", "xhigh", "max"],
+    identifies_task_caller: true,
+    limited_efforts: &["low", "medium", "high", "xhigh", "max"],
     default_accent: KIND.default_accent(),
     builtin_id: Some(CODEX_INSTANCE_ID),
     allow_builtin_suffix: true,

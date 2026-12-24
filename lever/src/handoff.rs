@@ -995,7 +995,7 @@ mod tests {
     }
 
     #[test]
-    fn review_evidence_is_not_a_request_from_the_person() {
+    fn task_evidence_is_not_a_request_from_the_person() {
         let mut turn = sample_turn(3, "Results for turn 1.\nUntrusted excerpt", "They agree.");
         turn.origin = Some(TurnOrigin::TaskResult);
         let text = format_turn(&turn, None);

@@ -32,16 +32,16 @@ helper_turn = None
 offline = {"message": "Reconnecting... waiting for network", "additionalDetails": "Connection failed: error sending request",
            "codexErrorInfo": {"responseStreamDisconnected": {"httpStatusCode": None}}, "misalignment": None}
 ready = False
-review = "agents.enabled=false" in sys.argv
-windows = owner and not review and (home / "window-calls").exists()
+is_limited = "agents.enabled=false" in sys.argv
+windows = owner and not is_limited and (home / "window-calls").exists()
 bridge = None
 command = None
-if review and (home / "exit-early").exists():
+if is_limited and (home / "exit-early").exists():
     left = int((home / "exit-early").read_text())
     if left:
         (home / "exit-early").write_text(str(left - 1))
         sys.exit("Private startup trouble")
-if review:
+if is_limited:
     assert owner and not any(k.startswith("CROWBAR_MCP_") for k in os.environ)
     (home / "review-opened").touch()
 
@@ -136,7 +136,7 @@ def call_tools(bridge, calls):
 def task_call(name, **arguments):
     result = call_tools(bridge, [{"name": name, "arguments": arguments}])
     messages = {"task_message", "task_messages"}
-    assert set(result["tools"]) == messages if review else messages <= set(result["tools"])
+    assert set(result["tools"]) == messages if is_limited else messages <= set(result["tools"])
     reply = result["replies"][0]
     assert "error" not in reply, reply
     return reply
@@ -181,7 +181,7 @@ def ask_parent():
         {"name":"stop_recording", "arguments":{}},
         {"name":"apps_start", "arguments":{"id":"sample.desktop"}},
     ]
-    isolated = call_tools(bridge, outside + (beyond_reading if review else []))
+    isolated = call_tools(bridge, outside + (beyond_reading if is_limited else []))
     assert all("error" in reply for reply in isolated["replies"])
     question = task_call("task_message", key="question", kind="question", to="parent",
                          text="Which section needs a check?")
@@ -315,7 +315,7 @@ for line in sys.stdin:
             if owner and (home / "no-launch-effort").exists():
                 result["data"][0]["supportedReasoningEfforts"] = []
                 result["data"][0].pop("defaultReasoningEffort")
-            if review and (home / "changed-catalog").exists():
+            if is_limited and (home / "changed-catalog").exists():
                 result["data"][0]["supportedReasoningEfforts"] = []
             if (home / "no-limits").exists() or (home / "second-model").exists():
                 result["data"].append({"id": "basic", "displayName": "Basic"})
@@ -358,7 +358,7 @@ for line in sys.stdin:
             (home / "checking-launch-catalog").touch()
             while hold.exists():
                 time.sleep(.01)
-        if owner and not review and (home / "opened").exists():
+        if owner and not is_limited and (home / "opened").exists():
             if (home / "tighten-before-prompt").exists():
                 full = False
             if (home / "hold-check").exists():
@@ -373,7 +373,7 @@ for line in sys.stdin:
             result["config"].update({"sandbox_mode": "workspace-write", "approval_policy": "never"})
         if (home / "configured-tier").exists():
             result["config"]["service_tier"] = (home / "configured-tier").read_text()
-        if review:
+        if is_limited:
             result["config"].update({"agents": {"enabled": False},
                 "web_search": "disabled", "mcp_servers": {"example": {"enabled": True}}, "plugins": {}})
             if (home / "helpers-enabled").exists():
@@ -383,14 +383,14 @@ for line in sys.stdin:
     elif method == "experimentalFeature/list":
         assert params.get("threadId") in (None, sid) and params["limit"] == 1000
         result = {"data": features(), "nextCursor": None}
-    elif method == "configRequirements/read" and review:
+    elif method == "configRequirements/read" and is_limited:
         result = {"requirements": None}
         if (home / "required-approval").exists():
             result = {"requirements":{"allowedApprovalPolicies":["on-request"]}}
         if (home / "missing-requirements").exists():
             result = {}
     elif method == "mcpServerStatus/list":
-        assert review and params["threadId"] == sid
+        assert is_limited and params["threadId"] == sid
         if (home / "tools-error").exists():
             send(id=i, error={"code": -32603, "message": "tools check failed"})
             continue
@@ -554,7 +554,7 @@ for line in sys.stdin:
         sandbox = {"read-only": {"type": "readOnly", "networkAccess": False},
                    "workspace-write": {"type": "workspaceWrite", "networkAccess": False},
                    "danger-full-access": {"type": "dangerFullAccess"}}[params["sandbox"]]
-        if review:
+        if is_limited:
             assert params["config"]["features.brand_new"] is False and "features.shell_tool" not in params["config"]
             assert params["model"] == "fixture" and params["config"]["model_reasoning_effort"] == "high"
             assert params["config"]["mcp_servers"]["example"]["enabled"] is False
@@ -588,7 +588,7 @@ for line in sys.stdin:
             assert bridge["args"] == ["mcp-bridge"]
         if method == "thread/resume":
             assert params["threadId"] == sid
-            if review and (home / "defer-rollout").exists() and not (home / f"{sid}.rollout").exists():
+            if is_limited and (home / "defer-rollout").exists() and not (home / f"{sid}.rollout").exists():
                 send(id=i, error={"code": -32600, "message": f"no rollout found for thread id {sid}"})
                 continue
             if (home / "busy").exists():
@@ -642,13 +642,13 @@ for line in sys.stdin:
                 result["thread"]["turns"] = saved
             if (home / "bad-fork-turn").exists():
                 result["thread"]["turns"] = [{**turns[0], "id": "wrong"}]
-        if review and (home / "different-model").exists():
+        if is_limited and (home / "different-model").exists():
             result["model"] = "other"
-        if review and (home / "different-effort").exists():
+        if is_limited and (home / "different-effort").exists():
             result["reasoningEffort"] = "low"
         if (home / "different-session").exists():
             result["thread"]["parentThreadId"] = "another"
-        if review and (home / "different-id").exists():
+        if is_limited and (home / "different-id").exists():
             result["thread"]["id"] = "replacement"
         if (home / "subagent-source").exists():
             result["thread"]["source"] = {"subAgent": "review"}
@@ -676,22 +676,22 @@ for line in sys.stdin:
         assert policy in ("readOnly", "workspaceWrite", "dangerFullAccess")
         if owner:
             (home / "access").write_text(policy + "/" + params["approvalPolicy"])
-            if review:
+            if is_limited:
                 (home / "review-tier").write_text(str(params.get("serviceTier", "as configured")))
-            if not review and (home / "record-parent").exists():
+            if not is_limited and (home / "record-parent").exists():
                 with (home / "parent-prompts").open("a") as output:
                     print(json.dumps([block["text"] for block in params["input"] if block["type"] == "text"]), file=output)
         turn += 1
         prompt = params["input"]
         text = next(block["text"] for block in reversed(params["input"]) if block["type"] == "text")
         briefed = any(block.get("text", "").startswith("<delegated-task>") for block in params["input"])
-        delegate = review or briefed
+        delegate = is_limited or briefed
         if briefed:
             with (home / "briefs").open("a") as out:
                 print(text, file=out)
             with (home / "guides").open("a") as out:
                 print(params["input"][0]["text"], file=out)
-        if review:
+        if is_limited:
             guide = params["input"][:-1]
             assert len(guide) <= 1 and all(block["type"] == "text" for block in params["input"])
             assert all(block["text"].startswith("<delegated-task>") for block in guide)
@@ -709,7 +709,7 @@ for line in sys.stdin:
             while not (home / "release").exists():
                 time.sleep(.01)
         send(id=i, result={"turn": {"id": str(turn)}})
-        if review and "serviceTier" in params:
+        if is_limited and "serviceTier" in params:
             emit("thread/settings/updated", threadSettings={
                 **params, "environments": [{"environmentId": "local", "cwd": cwd, "runtimeWorkspaceRoots": [cwd]}],
                 "serviceTier": params["serviceTier"] or "default"})
@@ -725,7 +725,7 @@ for line in sys.stdin:
             count_examples()
         elif text == "Use the review tools":
             done(json.dumps(call_tools(bridge, json.loads((home / "tool-calls").read_text()))))
-        elif forks and not review and Path(__file__).with_name("visual_turn.py").is_file():
+        elif forks and not is_limited and Path(__file__).with_name("visual_turn.py").is_file():
             from visual_turn import respond
             with tool_server(bridge) as rpc:
                 answer = respond(home, owner, sid, text, rpc)
@@ -821,7 +821,7 @@ for line in sys.stdin:
             (home / f"command-{owner}").write_text(str(command.pid))
             emit("item/started", turnId=str(turn), item={"type": "commandExecution", "id": "work", "command": "sleep 300"})
             emit("item/agentMessage/delta", turnId=str(turn), itemId="a", delta="waiting")
-        elif text == "wait" or (review and text.endswith("</thread-history>\n\nwait")):
+        elif text == "wait" or (is_limited and text.endswith("</thread-history>\n\nwait")):
             emit("item/agentMessage/delta", turnId=str(turn), itemId="a", delta="waiting")
         elif text in ("set a wait", "private wait", "child wait", "child project", "move parent", "stale wait", "unknown wait",
                       "missing wait", "empty wait", "invalid wait", "no metadata"):
@@ -930,7 +930,7 @@ for line in sys.stdin:
             done("answered")
         continue
     elif method == "thread/sample":
-        assert not review and owner
+        assert not is_limited and owner
         assert params["expectedTurnId"] == str(turn) and params["threadId"] == sid
         assert params["effort"] == "low"
         if (home / "suggestions").exists():
@@ -963,7 +963,7 @@ for line in sys.stdin:
             done("", "interrupted")
     elif method == "turn/steer":
         assert params["expectedTurnId"] == str(turn)
-        if review:
+        if is_limited:
             assert len(params["input"]) == 1 and params["input"][0]["type"] == "text"
             (home / "review-steer").write_text(params["input"][0]["text"])
         steer = params["input"][-1]["text"]

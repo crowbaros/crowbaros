@@ -22,8 +22,8 @@ mod tests;
 pub(crate) use controller::{
     AgentController, AgentEffect, AgentIntent, AgentRenderSnapshot, ClipboardShareMode, CopyWhat, DraftIntake,
     FocusTarget, GuidanceRead, IntakeContext, PendingAskKind, PendingAskSnapshot, PendingQuestionSnapshot, QuoteSource,
-    QuoteTarget, ReadingPlace, ReviewTarget, RootOp, ShareGrant, ShareMenuKind, ShareScope, ShowGuidance,
-    SkippedAtLimit, StagedDocument, StagedImage, StagedQuote, ThreadAction, UnsentThreadDraft, VisualShareMode,
+    QuoteTarget, ReadingPlace, RootOp, ShareGrant, ShareMenuKind, ShareScope, ShowGuidance, SkippedAtLimit,
+    StagedDocument, StagedImage, StagedQuote, TaskPlace, ThreadAction, UnsentThreadDraft, VisualShareMode,
     VisualShareTarget, WINDOW_APP_ID, YoloDuration, display_folder_path, validate_project_form,
 };
 pub(crate) use state::{AgentState, InstanceUnusable, ShownSwitch};

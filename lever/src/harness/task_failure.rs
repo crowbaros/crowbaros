@@ -1,4 +1,4 @@
-use crowbar_protocol::lever::{ReviewStatus, StartFailure, TaskRetry, TurnFailure};
+use crowbar_protocol::lever::{DelegateStatus, StartFailure, TaskRetry, TurnFailure};
 use std::borrow::Cow;
 
 pub(crate) const TOOLS: &str = "The harness could not verify the folder, Model, effort and read-only tools. Check the instance settings. An update to the harness can also cause this.";
@@ -124,11 +124,12 @@ fn known(error: Option<&str>, never_sent: bool) -> Option<&'static str> {
             | "The task folder could not be checked.",
         ) => "The folder could not be verified. Check the project location before trying again.",
         Some(reason)
-            if reason == ReviewStatus::DelegationOff.label() || reason == ReviewStatus::ProjectRestricted.label() =>
+            if reason == DelegateStatus::DelegationOff.label()
+                || reason == DelegateStatus::ProjectRestricted.label() =>
         {
             "Delegation is disabled for this task. Check the project and instance in Lever Settings."
         }
-        Some(reason) if reason == ReviewStatus::NotSignedIn.label() => {
+        Some(reason) if reason == DelegateStatus::NotSignedIn.label() => {
             "The harness needs a sign-in. Open Lever Settings to connect it."
         }
         _ => return None,
@@ -258,9 +259,9 @@ mod tests {
                 "The desktop task lost its workspace or access. No message was sent.",
                 WORKSPACE,
             ),
-            (ReviewStatus::NotSignedIn.label(), "needs a sign-in"),
-            (ReviewStatus::DelegationOff.label(), "Delegation is disabled"),
-            (ReviewStatus::ProjectRestricted.label(), "Delegation is disabled"),
+            (DelegateStatus::NotSignedIn.label(), "needs a sign-in"),
+            (DelegateStatus::DelegationOff.label(), "Delegation is disabled"),
+            (DelegateStatus::ProjectRestricted.label(), "Delegation is disabled"),
             ("The task folder could not be checked.", "folder could not be verified"),
             ("The harness exited unexpectedly.", "exited unexpectedly"),
         ] {

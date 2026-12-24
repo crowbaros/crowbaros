@@ -20,15 +20,15 @@ pub(crate) struct AgentRenderSnapshot {
     pub(crate) back_from_visit: bool,
     pub(crate) back_from_list: bool,
     pub(crate) parent_place: Option<ReadingPlace>,
-    pub(crate) review_parent: Option<std::sync::Arc<AgentState>>,
-    pub(crate) review_evidence: Option<std::sync::Arc<crowbar_protocol::lever::ReviewEvidence>>,
-    pub(crate) review_details: bool,
+    pub(crate) parent_state: Option<std::sync::Arc<AgentState>>,
+    pub(crate) task_evidence: Option<std::sync::Arc<crowbar_protocol::lever::DelegateEvidence>>,
+    pub(crate) task_details: bool,
     pub(crate) repeat_assignment: Option<crowbar_protocol::lever::RecoverTasks>,
     pub(crate) asking_retry: Option<u64>,
     pub(crate) recovering_group: Option<String>,
     pub(crate) confirm_promotion: bool,
-    pub(crate) checking_review: bool,
-    pub(crate) recheck: Option<review::RecheckState>,
+    pub(crate) checking_evidence: bool,
+    pub(crate) recheck: Option<child::RecheckState>,
     pub(crate) unedited_recheck: bool,
     pub(crate) draft: String,
     pub(crate) checking_start: bool,
@@ -108,11 +108,11 @@ pub(crate) struct AgentRenderSnapshot {
 impl AgentRenderSnapshot {
     /// The assignment a turn of the thread in front works on.
     pub(crate) fn assignment(&self, turn: u64) -> Option<&crowbar_protocol::lever::TaskSummary> {
-        review::assignment(self.review_parent.as_deref(), &self.state, turn)
+        child::assignment(self.parent_state.as_deref(), &self.state, turn)
     }
 
     pub(crate) fn may_have_evidence(&self) -> bool {
-        review::may_have_evidence(self.review_parent.as_deref(), &self.state)
+        child::may_have_evidence(self.parent_state.as_deref(), &self.state)
     }
 
     pub(crate) fn destination_warning(&self) -> Option<&'static str> {
@@ -188,7 +188,7 @@ impl AgentRenderSnapshot {
             self.work_place
                 .as_ref()
                 .and_then(|place| place.workspace.blocker())
-                .or_else(|| self.recheck.and_then(review::RecheckState::blocker))
+                .or_else(|| self.recheck.and_then(child::RecheckState::blocker))
         }
     }
 }
@@ -225,7 +225,7 @@ impl AgentController {
         let list_snapshot = self.slash_menu.list_snapshot(menu.as_ref());
         let pending_question = self.pending_question();
         let pending_ask = self.current_ask(pending_question.as_ref());
-        let review_parent = self.in_hand.review.parent(&self.state);
+        let parent_state = self.in_hand.child.parent(&self.state);
         let recheck = self.state.thread().and_then(|id| self.composer.rechecks.get(id));
         let mut unsent_threads = self.composer.unsent_threads.clone();
         unsent_threads.retain(|draft| !self.project.draft_in_archive(draft));
@@ -250,22 +250,22 @@ impl AgentController {
             place: self.in_hand.place(&self.state),
             back_from_visit: self.in_hand.before_visit.is_some(),
             back_from_list: self.list_destination().is_some(),
-            parent_place: review_parent.as_deref().and_then(|p| self.in_hand.place(p)),
-            review_parent,
-            review_evidence: self.in_hand.review.evidence.clone(),
-            review_details: self.in_hand.review.details,
-            repeat_assignment: self.in_hand.review.repeat.clone(),
+            parent_place: parent_state.as_deref().and_then(|p| self.in_hand.place(p)),
+            parent_state,
+            task_evidence: self.in_hand.child.evidence.clone(),
+            task_details: self.in_hand.child.details,
+            repeat_assignment: self.in_hand.child.repeat.clone(),
             asking_retry: self.unfolded.asking_retry(&self.state),
             recovering_group: self
                 .in_hand
-                .review
+                .child
                 .recovering
                 .as_ref()
                 .map(|request| request.group.clone()),
             confirm_promotion: self.confirm_promotion(),
-            recheck: recheck.map(|draft| review::RecheckState::for_task(&self.state, &draft.task)),
+            recheck: recheck.map(|draft| child::RecheckState::for_task(&self.state, &draft.task)),
             unedited_recheck: recheck.is_some_and(|draft| draft.original == self.composer.current_draft),
-            checking_review: self.in_hand.review.checking,
+            checking_evidence: self.in_hand.child.checking,
             draft: self.composer.current_draft.clone(),
             checking_start: self.checking_start(),
             checking_receipt: self.composer.checking_receipt,

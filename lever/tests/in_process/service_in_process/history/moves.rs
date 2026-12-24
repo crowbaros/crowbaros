@@ -271,7 +271,7 @@ fn a_move_requires_the_person_an_idle_thread_and_the_reviewed_destination() {
 }
 
 #[test]
-fn the_next_review_honors_limits_on_the_destination_and_its_enclosing_folder() {
+fn the_next_delegate_honors_limits_on_the_destination_and_its_enclosing_folder() {
     let mut h = History::start();
     let mut request = h.move_request();
     h.settle();

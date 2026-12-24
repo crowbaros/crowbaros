@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use super::harness::{ReviewModel, ReviewStatus};
+use super::harness::{DelegateModel, DelegateStatus};
 use serde::{Deserialize, Serialize};
 
 pub const MAX_DELEGATE_NAME_BYTES: usize = 256;
@@ -101,7 +101,7 @@ impl DelegateAccess {
 pub struct DelegateTarget {
     pub instance: String,
     pub name: String,
-    pub status: ReviewStatus,
+    pub status: DelegateStatus,
     /// What to change, when the status alone does not say.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
@@ -118,7 +118,7 @@ pub struct DelegateTarget {
     /// Whether the delegate could exchange messages with others in its group.
     #[serde(default)]
     pub messages: bool,
-    pub models: Vec<ReviewModel>,
+    pub models: Vec<DelegateModel>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub read_only: Option<ReadOnlyTarget>,
 }
@@ -133,7 +133,7 @@ impl DelegateTarget {
 /// The read-only sessions a harness can open for a delegate.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReadOnlyTarget {
-    pub status: ReviewStatus,
+    pub status: DelegateStatus,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
     /// Each access this harness opens exactly as asked.
@@ -142,7 +142,7 @@ pub struct ReadOnlyTarget {
     #[serde(default)]
     pub messages: bool,
     #[serde(default)]
-    pub models: Vec<ReviewModel>,
+    pub models: Vec<DelegateModel>,
 }
 
 impl ReadOnlyTarget {
@@ -238,9 +238,9 @@ fn cannot_take(target: &DelegateTarget, reason: &str) -> String {
 }
 
 /// The access and Models a target offers for what the person picked.
-fn offered_for(target: &DelegateTarget, picked: DelegateAccess) -> Result<(DelegateAccess, &[ReviewModel]), String> {
+fn offered_for(target: &DelegateTarget, picked: DelegateAccess) -> Result<(DelegateAccess, &[DelegateModel]), String> {
     if !picked.limited() {
-        if target.status != ReviewStatus::Available {
+        if target.status != DelegateStatus::Available {
             return Err(cannot_take(target, target.reason()));
         }
         return match target.access {
@@ -249,13 +249,13 @@ fn offered_for(target: &DelegateTarget, picked: DelegateAccess) -> Result<(Deleg
         };
     }
     let Some(limited) = &target.read_only else {
-        return Err(if target.status == ReviewStatus::Available {
+        return Err(if target.status == DelegateStatus::Available {
             ACCESS_CHANGED.into()
         } else {
             cannot_take(target, target.reason())
         });
     };
-    if limited.status != ReviewStatus::Available {
+    if limited.status != DelegateStatus::Available {
         return Err(cannot_take(target, limited.reason()));
     }
     let access = if picked == DelegateAccess::ReadOnly {
@@ -439,7 +439,7 @@ fn resolve_named_target(targets: &[DelegateTarget], raw_name: &str) -> Result<Tu
 
     let available: Vec<(&DelegateTarget, &str, &str)> = targets
         .iter()
-        .filter(|t| t.status == ReviewStatus::Available)
+        .filter(|t| t.status == DelegateStatus::Available)
         .flat_map(|t| {
             t.models.iter().flat_map(move |m| {
                 m.efforts
@@ -484,7 +484,7 @@ fn resolve_named_target(targets: &[DelegateTarget], raw_name: &str) -> Result<Tu
 
     let unavailable: Vec<&DelegateTarget> = targets
         .iter()
-        .filter(|t| t.status != ReviewStatus::Available)
+        .filter(|t| t.status != DelegateStatus::Available)
         .filter(|t| {
             matches_inst(t, query)
                 || strip_inst_prefix(query, t).is_some()
@@ -518,7 +518,7 @@ fn resolve_named_target(targets: &[DelegateTarget], raw_name: &str) -> Result<Tu
 
     let inst_prefixed: Vec<(&DelegateTarget, &str)> = targets
         .iter()
-        .filter(|t| t.status == ReviewStatus::Available)
+        .filter(|t| t.status == DelegateStatus::Available)
         .filter_map(|t| strip_inst_prefix(query, t).map(|rest| (t, rest)))
         .collect();
     if inst_prefixed.len() == 1 {
@@ -560,18 +560,18 @@ fn resolve_named_target(targets: &[DelegateTarget], raw_name: &str) -> Result<Tu
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::lever::{ClientRequest, Event, QueuedWire, ReviewModel, TurnWire};
+    use crate::lever::{ClientRequest, DelegateModel, Event, QueuedWire, TurnWire};
     use serde_json::json;
 
-    fn target(instance: &str, name: &str, status: ReviewStatus, models: &[(&str, &[&str])]) -> DelegateTarget {
+    fn target(instance: &str, name: &str, status: DelegateStatus, models: &[(&str, &[&str])]) -> DelegateTarget {
         let models: Vec<_> = models
             .iter()
-            .map(|(id, efforts)| ReviewModel {
+            .map(|(id, efforts)| DelegateModel {
                 id: (*id).into(),
                 efforts: Some(efforts.iter().map(|e| (*e).into()).collect()),
             })
             .collect();
-        let available = status == ReviewStatus::Available;
+        let available = status == DelegateStatus::Available;
         DelegateTarget {
             instance: instance.into(),
             name: name.into(),
@@ -599,10 +599,10 @@ mod tests {
             target(
                 "claude-code",
                 "Claude Code",
-                ReviewStatus::Available,
+                DelegateStatus::Available,
                 &[("claude-opus-4-6", &["medium", "high"])],
             ),
-            target("codex", "Codex", ReviewStatus::DelegationOff, &[("gpt-5", &["high"])]),
+            target("codex", "Codex", DelegateStatus::DelegationOff, &[("gpt-5", &["high"])]),
         ];
 
         let ok = resolve_delegate_target(
@@ -632,7 +632,7 @@ mod tests {
         let prefixed_name_targets = vec![target(
             "codex",
             "Codex Work",
-            ReviewStatus::Available,
+            DelegateStatus::Available,
             &[("gpt-5.4", &["low", "high"])],
         )];
         let by_full_name = resolve_delegate_target(
@@ -650,7 +650,7 @@ mod tests {
         let overlapping_model_name_targets = vec![target(
             "claude",
             "Claude Opus",
-            ReviewStatus::Available,
+            DelegateStatus::Available,
             &[("opus", &["low", "high"])],
         )];
         for input in ["claude opus high", "claude/opus/high", "Claude Opus · opus · high"] {
@@ -666,11 +666,16 @@ mod tests {
         }
 
         let competing_name_targets = vec![
-            target("claude", "Claude Opus", ReviewStatus::Available, &[("opus", &["high"])]),
+            target(
+                "claude",
+                "Claude Opus",
+                DelegateStatus::Available,
+                &[("opus", &["high"])],
+            ),
             target(
                 "other",
                 "Claude Opus High",
-                ReviewStatus::Available,
+                DelegateStatus::Available,
                 &[("gpt-5.4", &["high"])],
             ),
         ];
@@ -684,11 +689,16 @@ mod tests {
         assert!(ambiguous_competing.contains("ambiguous"), "{ambiguous_competing}");
 
         let competing_provider_model_targets = vec![
-            target("claude", "Claude Code", ReviewStatus::Available, &[("opus", &["high"])]),
+            target(
+                "claude",
+                "Claude Code",
+                DelegateStatus::Available,
+                &[("opus", &["high"])],
+            ),
             target(
                 "opencode",
                 "OpenCode",
-                ReviewStatus::Available,
+                DelegateStatus::Available,
                 &[("claude/opus", &["high"])],
             ),
         ];
@@ -726,7 +736,7 @@ mod tests {
             },
         )
         .unwrap_err();
-        assert!(disabled.contains(ReviewStatus::DelegationOff.label()), "{disabled}");
+        assert!(disabled.contains(DelegateStatus::DelegationOff.label()), "{disabled}");
 
         let stale_model = resolve_delegate_target(
             &targets,
@@ -764,12 +774,12 @@ mod tests {
             let offered = limits.iter().enumerate().filter(|(index, _)| bits >> index & 1 == 1);
             offered.map(|(_, access)| *access).collect::<Vec<_>>()
         });
-        let model = |id: &str| ReviewModel {
+        let model = |id: &str| DelegateModel {
             id: id.into(),
             efforts: Some(vec!["high".into()]),
         };
         for (offered, top) in offers.flat_map(|offered| DelegateAccess::ALL.map(|top| (offered.clone(), top))) {
-            let mut targets = vec![target("one", "One", ReviewStatus::Available, &[])];
+            let mut targets = vec![target("one", "One", DelegateStatus::Available, &[])];
             targets[0].access = Some(top);
             targets[0].models = vec![model("shared"), model("ordinary")];
             let limited = targets[0].read_only.as_mut().unwrap();
@@ -809,10 +819,10 @@ mod tests {
 
     #[test]
     fn a_target_whose_read_only_session_is_unavailable_says_why() {
-        let mut one = target("one", "One", ReviewStatus::Available, &[("m", &["high"])]);
+        let mut one = target("one", "One", DelegateStatus::Available, &[("m", &["high"])]);
         one.access = Some(DelegateAccess::Parent);
         let limited = one.read_only.as_mut().unwrap();
-        limited.status = ReviewStatus::UnsupportedVersion;
+        limited.status = DelegateStatus::UnsupportedVersion;
         limited.detail = Some("Update it first.".into());
         let pick = |access| SendDelegate::Exact {
             access,
@@ -882,21 +892,21 @@ mod tests {
     #[test]
     fn every_unavailable_status_refuses_with_its_reason() {
         let statuses = [
-            ReviewStatus::DelegationOff,
-            ReviewStatus::ProjectRestricted,
-            ReviewStatus::ProjectUnavailable,
-            ReviewStatus::SettingsError,
-            ReviewStatus::Off,
-            ReviewStatus::NotInstalled,
-            ReviewStatus::UnsupportedVersion,
-            ReviewStatus::Locked,
-            ReviewStatus::NotSignedIn,
-            ReviewStatus::CatalogUnknown,
-            ReviewStatus::NoModelSelection,
-            ReviewStatus::NoModels,
-            ReviewStatus::IncompatibleAccess,
-            ReviewStatus::UnsupportedSettings,
-            ReviewStatus::Unverified,
+            DelegateStatus::DelegationOff,
+            DelegateStatus::ProjectRestricted,
+            DelegateStatus::ProjectUnavailable,
+            DelegateStatus::SettingsError,
+            DelegateStatus::Off,
+            DelegateStatus::NotInstalled,
+            DelegateStatus::UnsupportedVersion,
+            DelegateStatus::Locked,
+            DelegateStatus::NotSignedIn,
+            DelegateStatus::CatalogUnknown,
+            DelegateStatus::NoModelSelection,
+            DelegateStatus::NoModels,
+            DelegateStatus::IncompatibleAccess,
+            DelegateStatus::UnsupportedSettings,
+            DelegateStatus::Unverified,
         ];
         for status in statuses {
             let targets = vec![target("rev", "Reviewer", status, &[("m", &["high"])])];
@@ -931,19 +941,19 @@ mod tests {
             target(
                 "opencode",
                 "OpenCode",
-                ReviewStatus::Available,
+                DelegateStatus::Available,
                 &[("anthropic/claude-opus-4-6", &["high"])],
             ),
             target(
                 "claude-a",
                 "Claude Code",
-                ReviewStatus::Available,
+                DelegateStatus::Available,
                 &[("opus", &["medium", "high"])],
             ),
             target(
                 "claude-b",
                 "Claude Code",
-                ReviewStatus::Available,
+                DelegateStatus::Available,
                 &[("opus", &["high"])],
             ),
         ];

@@ -112,14 +112,14 @@ pub const ENV_MCP_SESSION: &str = "CROWBAR_MCP_SESSION";
 /// disables fallback to the generic session fields.
 pub const ENV_MCP_META_SESSION_KEY: &str = "CROWBAR_MCP_META_SESSION_KEY";
 const ONLY_META_KEY: &str = "only:";
-const REVIEW_META_KEY: &str = "review:";
+const CALL_META_KEY: &str = "review:";
 const CONVERSATION_META_KEY: &str = "conversation:";
 /// Evidence for a call that names an agent other than the main one. No
 /// harness uses it as a session ID.
 pub(crate) const OTHER_AGENT: &str = "other-agent";
 
-pub(crate) fn review_meta_key(key: &str) -> (String, String) {
-    (ENV_MCP_META_SESSION_KEY.into(), format!("{REVIEW_META_KEY}{key}"))
+pub(crate) fn call_meta_key(key: &str) -> (String, String) {
+    (ENV_MCP_META_SESSION_KEY.into(), format!("{CALL_META_KEY}{key}"))
 }
 
 /// For a harness that names the calling conversation, its root and its parent
@@ -273,7 +273,7 @@ pub(crate) fn is_main_tool(tool: &str) -> bool {
 }
 
 pub(crate) fn delegates(tool: &str) -> bool {
-    is_review_tool(tool) || tool == TOOL_LAUNCH_THREAD
+    is_task_tool(tool) || tool == TOOL_LAUNCH_THREAD
 }
 
 /// Tools that act on other threads or on the project itself.
@@ -449,7 +449,7 @@ pub(crate) const MAX_DISCUSSION_WAIT_MS: u64 = 30_000;
 pub(crate) const SEND_APPROVAL_TITLE: &str = "Send a message to another thread";
 pub(crate) const STOP_APPROVAL_TITLE: &str = "Stop another thread";
 
-pub(crate) fn is_review_tool(tool: &str) -> bool {
+pub(crate) fn is_task_tool(tool: &str) -> bool {
     matches!(
         tool,
         TOOL_DELEGATE_TARGETS | TOOL_DELEGATE | TOOL_TASK_RESULT | TOOL_CANCEL_TASK
@@ -651,9 +651,9 @@ pub(crate) fn discussion_tool_definitions() -> Vec<Value> {
     ]
 }
 
-pub(crate) fn review_tool_definitions() -> Vec<Value> {
+pub(crate) fn task_tool_definitions() -> Vec<Value> {
     let name = json!({"type":"string","minLength":1});
-    let purpose = json!({"type":"string","minLength":1,"maxLength":crowbar_protocol::lever::MAX_REVIEW_PURPOSE_CHARS,
+    let purpose = json!({"type":"string","minLength":1,"maxLength":crowbar_protocol::lever::MAX_TASK_PURPOSE_CHARS,
         "description":"Short public label for the drawer. Name the work. Keep private context in the brief."});
     let read = json!({"readOnlyHint":true,"openWorldHint":false});
     let change = json!({"readOnlyHint":false,"destructiveHint":false,"idempotentHint":true,"openWorldHint":true});
@@ -675,7 +675,7 @@ pub(crate) fn review_tool_definitions() -> Vec<Value> {
                 "report":{"type":"string","enum":crowbar_protocol::lever::TaskReport::KNOWN,
                     "description":"What wakes you once your turn has ended. Omit it, or pass each, to get every result as its task ends. Pass group for one report when all have ended."},
                 "assignments":{
-                    "type":"array","minItems":1,"maxItems":crowbar_protocol::lever::MAX_ACTIVE_REVIEWS,
+                    "type":"array","minItems":1,"maxItems":crowbar_protocol::lever::MAX_ACTIVE_DELEGATES,
                     "items":{
                         "type":"object","properties":{
                             "instance":name,"model":name,"effort":name,"purpose":purpose,
@@ -1571,7 +1571,7 @@ pub fn extract_meta_session(params: &Value, extra_key: Option<&str>) -> Option<S
         return session(key).map(str::to_owned);
     }
     extra_key
-        .filter(|key| !key.starts_with(REVIEW_META_KEY) && !key.starts_with(CONVERSATION_META_KEY))
+        .filter(|key| !key.starts_with(CALL_META_KEY) && !key.starts_with(CONVERSATION_META_KEY))
         .into_iter()
         .chain(["sessionId", "session_id"])
         .find_map(session)
@@ -1780,7 +1780,7 @@ fn serve_input(
                 let named = |prefix| extra_meta_session_key.is_some_and(|key: &str| key.starts_with(prefix));
                 let meta_session = if is_main_tool(tool_name)
                     || matches!(tool_name, TOOL_REQUEST_SECRET | TOOL_REQUEST_THREAD | TOOL_KEEP_NOTE)
-                        && named(REVIEW_META_KEY)
+                        && named(CALL_META_KEY)
                     || matches!(tool_name, TOOL_MAKE_PROJECT | TOOL_REQUEST_THREAD | TOOL_KEEP_NOTE)
                         && named(CONVERSATION_META_KEY)
                 {
@@ -1789,7 +1789,7 @@ fn serve_input(
                         if let Some(prefix) = key.strip_prefix(CONVERSATION_META_KEY) {
                             return calling_conversation(meta, prefix);
                         }
-                        let key = if let Some(key) = key.strip_prefix(REVIEW_META_KEY) {
+                        let key = if let Some(key) = key.strip_prefix(CALL_META_KEY) {
                             if meta.get("sessionId").is_some() || meta.get("session_id").is_some() {
                                 return None;
                             }
@@ -2038,7 +2038,7 @@ mod tests {
 
     #[test]
     fn a_tool_use_id_identifies_main_only_calls_and_private_requests() {
-        let (_, key) = review_meta_key("vendor/toolUseId");
+        let (_, key) = call_meta_key("vendor/toolUseId");
         let input = [
             ("delegate", json!({"vendor/toolUseId":"one"})),
             ("cancel_task", json!({"vendor/toolUseId":"two","sessionId":"other"})),
@@ -2079,7 +2079,7 @@ mod tests {
 
     #[test]
     fn only_task_result_accepts_a_page_offset() {
-        let tools = review_tool_definitions();
+        let tools = task_tool_definitions();
         let schema = |name: &str| &tools.iter().find(|tool| tool["name"] == name).unwrap()["inputSchema"];
         let result = schema(TOOL_TASK_RESULT);
         assert_eq!(result["required"], json!(["task"]));
@@ -2117,7 +2117,7 @@ mod tests {
 
     #[test]
     fn a_card_that_gives_work_keeps_its_brief_out_of_what_other_threads_read() {
-        for threads in 1..=crowbar_protocol::lever::MAX_ACTIVE_REVIEWS {
+        for threads in 1..=crowbar_protocol::lever::MAX_ACTIVE_DELEGATES {
             let title = crowbar_protocol::lever::give_work_title(threads);
             assert_eq!(
                 crate::thread_read::history_detail(&title, Some("The brief")),
@@ -2130,7 +2130,7 @@ mod tests {
 
     #[test]
     fn the_schema_offers_only_access_a_request_may_name() {
-        let tools = review_tool_definitions();
+        let tools = task_tool_definitions();
         let delegate = tools.iter().find(|tool| tool["name"] == TOOL_DELEGATE).unwrap();
         let assignment = &delegate["inputSchema"]["properties"]["assignments"]["items"];
         let offered = assignment["properties"]["access"]["enum"].as_array().unwrap();

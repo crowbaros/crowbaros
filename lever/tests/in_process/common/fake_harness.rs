@@ -105,7 +105,7 @@ pub(crate) enum RecordedCall {
 #[derive(Default)]
 struct Inner {
     processes: HashMap<String, crowbar_lever::channel::PeerProcess>,
-    review_process_cwds: HashMap<String, std::path::PathBuf>,
+    session_process_cwds: HashMap<String, std::path::PathBuf>,
     capabilities: HarnessCapabilities,
     decline_steer: bool,
     background_work: bool,
@@ -271,11 +271,11 @@ impl FakeHarnessHandle {
         self.inner.lock().unwrap().processes.insert(thread.into(), process);
     }
 
-    pub(crate) fn set_review_process_cwd(&self, thread: &str, cwd: std::path::PathBuf) {
+    pub(crate) fn set_session_process_cwd(&self, thread: &str, cwd: std::path::PathBuf) {
         self.inner
             .lock()
             .unwrap()
-            .review_process_cwds
+            .session_process_cwds
             .insert(thread.into(), cwd);
     }
 
@@ -600,13 +600,13 @@ impl Harness for FakeHarness {
         self.handle.inner.lock().unwrap().confirm_bridge.then_some(true)
     }
 
-    fn review_process_cwd(&self) -> Option<std::path::PathBuf> {
+    fn session_process_cwd(&self) -> Option<std::path::PathBuf> {
         let owner = self.owner.as_deref()?;
         self.handle
             .inner
             .lock()
             .unwrap()
-            .review_process_cwds
+            .session_process_cwds
             .get(owner)
             .cloned()
     }

@@ -548,7 +548,7 @@ pub(super) fn delegate_request(value: Value) -> Result<DelegateRequest, RequestO
     Ok(request)
 }
 
-pub(super) fn validate_review(review: &crate::store::ReviewGroup) -> Result<(), RequestOutcome> {
+pub(super) fn validate_group(group: &crate::store::DelegateGroup) -> Result<(), RequestOutcome> {
     let valid = |s: &str, max: usize| !s.trim().is_empty() && s.len() <= max && !s.contains(char::is_control);
     let text = |s: &str, max: usize| !s.trim().is_empty() && s.len() <= max && !s.contains('\0');
     let invalid = |message: &str| Err(error_outcome(ErrorCode::InvalidRequest, message));
@@ -558,14 +558,14 @@ pub(super) fn validate_review(review: &crate::store::ReviewGroup) -> Result<(), 
                 .components()
                 .all(|part| matches!(part, std::path::Component::Normal(_) | std::path::Component::CurDir))
     };
-    if review.earlier_turns && !review.messages {
+    if group.earlier_turns && !group.messages {
         return invalid(
             "Earlier turns go only to delegates that exchange messages. Turn messages on or choose text for context.",
         );
     }
     let mut continued = std::collections::HashSet::new();
-    for choice in &review.assignments {
-        if review.earlier_turns && choice.context.is_some() {
+    for choice in &group.assignments {
+        if group.earlier_turns && choice.context.is_some() {
             return invalid("Choose selected text or earlier turns for context, not both.");
         }
         if choice
@@ -594,11 +594,11 @@ pub(super) fn validate_review(review: &crate::store::ReviewGroup) -> Result<(), 
             );
         }
     }
-    let max = crowbar_protocol::lever::MAX_REVIEW_PURPOSE_CHARS;
-    for purpose in review
+    let max = crowbar_protocol::lever::MAX_TASK_PURPOSE_CHARS;
+    for purpose in group
         .purpose
         .iter()
-        .chain(review.assignments.iter().filter_map(|a| a.purpose.as_ref()))
+        .chain(group.assignments.iter().filter_map(|a| a.purpose.as_ref()))
     {
         if purpose.is_empty()
             || purpose.chars().count() > max
@@ -611,11 +611,11 @@ pub(super) fn validate_review(review: &crate::store::ReviewGroup) -> Result<(), 
             ));
         }
     }
-    if !(1..=i64::MAX as u64).contains(&review.turn)
-        || !valid(&review.thread, 128)
-        || !valid(&review.key, 128)
-        || !(1..=crowbar_protocol::lever::MAX_ACTIVE_REVIEWS).contains(&review.assignments.len())
-        || review.assignments.iter().any(|choice| {
+    if !(1..=i64::MAX as u64).contains(&group.turn)
+        || !valid(&group.thread, 128)
+        || !valid(&group.key, 128)
+        || !(1..=crowbar_protocol::lever::MAX_ACTIVE_DELEGATES).contains(&group.assignments.len())
+        || group.assignments.iter().any(|choice| {
             !valid(&choice.instance, 128)
                 || !valid(&choice.model, 512)
                 || !valid(&choice.effort, 64)
@@ -627,7 +627,7 @@ pub(super) fn validate_review(review: &crate::store::ReviewGroup) -> Result<(), 
             "Choose a turn, key and one to three assignments with a harness, Model, effort and brief of up to 64 KiB.",
         ));
     }
-    for choice in &review.assignments {
+    for choice in &group.assignments {
         if choice
             .done_when
             .iter()
@@ -639,7 +639,7 @@ pub(super) fn validate_review(review: &crate::store::ReviewGroup) -> Result<(), 
                 "Give done_when and stop_when as nonempty text of up to 4 KiB each, or omit them.",
             ));
         }
-        if review.prompt(choice).len() > MAX_ASSIGNMENT_BYTES {
+        if group.prompt(choice).len() > MAX_ASSIGNMENT_BYTES {
             return Err(error_outcome(
                 ErrorCode::InvalidRequest,
                 "Keep the brief, conditions and selected context within 64 KiB including formatting.",
@@ -1188,7 +1188,7 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
                 fields.remove("op");
             }
             let request = delegate_request(fields).map_err(Box::new)?;
-            validate_review(&request.clone().into()).map_err(Box::new)?;
+            validate_group(&request.clone().into()).map_err(Box::new)?;
             ClientRequest::Delegate(request)
         }
         "delegate-targets" => {
@@ -2697,7 +2697,7 @@ mod tests {
             let Ok(ClientRequest::Delegate(whole)) = decode(&assignment) else {
                 panic!("expected a request to delegate")
             };
-            let group: crate::store::ReviewGroup = whole.into();
+            let group: crate::store::DelegateGroup = whole.into();
             let [choice] = group.assignments.as_slice() else {
                 panic!("expected one assignment")
             };

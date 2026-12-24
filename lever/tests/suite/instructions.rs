@@ -616,7 +616,7 @@ fn text_that_claims_access_changes_nothing_a_session_may_do() {
 }
 
 #[test]
-fn side_and_forks_follow_the_person_while_a_review_follows_its_brief() {
+fn side_and_forks_follow_the_person_while_a_limited_delegate_follows_its_brief() {
     let mut lab = Lab::new();
     std::fs::write(lab.dir.0.join("with-forks"), "").unwrap();
     lab.start();
@@ -658,13 +658,13 @@ fn side_and_forks_follow_the_person_while_a_review_follows_its_brief() {
     assert_eq!(given.len(), 2);
     assert!(given[1].ends_with("Second."));
 
-    let review = lab.ask(
+    let receipt = lab.ask(
         json!({"op":"delegate","thread":parent,"turn":1,"key":"r","assignments":[
             {"instance":"fixture","model":"fixture","effort":"high","brief":"Check the ending.","access":"commands"}]}),
     );
-    let child = review["tasks"][0]["child"]
+    let child = receipt["tasks"][0]["child"]
         .as_str()
-        .unwrap_or_else(|| panic!("{review}"))
+        .unwrap_or_else(|| panic!("{receipt}"))
         .to_owned();
     wait_until("the review to end", || {
         lab.of(&child)["harnesses"].is_array() && {

@@ -259,10 +259,10 @@ fn what_codex_reports_about_a_failed_turn_becomes_its_cause_and_its_words_are_ke
 #[test]
 fn a_failed_assignment_is_not_the_persons_to_send_again_but_a_later_question_is() {
     let dir = TempDir::new();
-    let (_lever, mut peer, parent) = review_parent(&dir.0);
-    let receipt = call(&mut peer, review(&parent, "first", "no network"));
+    let (_lever, mut peer, parent) = delegate_parent(&dir.0);
+    let receipt = call(&mut peer, limited_task(&parent, "first", "no network"));
     let child = receipt["tasks"][0]["child"].as_str().unwrap();
-    assert_eq!(review_ended(&mut peer, &receipt)["state"], "failed");
+    assert_eq!(task_ended(&mut peer, &receipt)["state"], "failed");
     let record = resume(&mut peer, child);
     assert_eq!(record["turns"][0]["failure"]["cause"], "unreachable", "{record}");
     assert!(record["turns"][0].get("retry").is_none(), "{record}");

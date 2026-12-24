@@ -1,5 +1,5 @@
 use super::*;
-use crate::harness::REVIEW_ACCESS;
+use crate::harness::LIMITED_ACCESS;
 
 const EDGES: [(&str, &str); 5] = [
     ("parent", "branch"),
@@ -18,7 +18,7 @@ fn branch() -> Store {
             .conn
             .execute(
                 "UPDATE threads SET mode=?2,model='example',effort='high' WHERE id=?1",
-                params![child, REVIEW_ACCESS.id()],
+                params![child, LIMITED_ACCESS.id()],
             )
             .unwrap();
         store
@@ -32,7 +32,7 @@ fn branch() -> Store {
         store.conn.execute(
             "INSERT INTO tasks (id,group_id,position,instance,model,effort,cwd,access,state,created_at,child_thread,child_turn)
              VALUES (?1,?1,0,'claude-code','example','high','/tmp',?2,'working',10,?1,1)",
-            params![child,REVIEW_ACCESS.id()],
+            params![child,LIMITED_ACCESS.id()],
         ).unwrap();
     }
     store
@@ -73,7 +73,7 @@ fn stop_follows_the_promoted_root_through_descendants_until_the_next_independent
     expect_branch(&store, "branch", &["child", "leaf"]);
     assert_eq!(store.attached_children("parent", Some(1)).unwrap(), ["sibling"]);
     assert!(store.attached_children("branch", Some(2)).unwrap().is_empty());
-    assert_eq!(store.active_reviews("parent").unwrap().len(), 1);
+    assert_eq!(store.active_delegates("parent").unwrap().len(), 1);
     store.stop_tasks(Some("parent"), Some(1), Some(1)).unwrap();
     expect_scope(&store, "sibling", Some("thread"), "suppressed");
     expect_scope(&store, "branch", None, "suppressed");
@@ -213,7 +213,7 @@ fn promotion_rechecks_the_target_and_never_claims_a_ready_return() {
             .execute(&format!("UPDATE threads SET {update} WHERE id='branch'"), [])
             .unwrap();
         assert!(store.promote("branch", "branch").unwrap().is_empty(), "{update}");
-        store.conn.execute("UPDATE threads SET mode=?1,harness_instance='claude-code',model='example',cwd='/tmp',effort='high',archived=0 WHERE id='branch'",[REVIEW_ACCESS.id()]).unwrap();
+        store.conn.execute("UPDATE threads SET mode=?1,harness_instance='claude-code',model='example',cwd='/tmp',effort='high',archived=0 WHERE id='branch'",[LIMITED_ACCESS.id()]).unwrap();
     }
     store.finish_turn("branch", 1, &TurnState::Done, None, 19).unwrap();
     let result = store.finish_task("branch", 1, 20).unwrap().unwrap();

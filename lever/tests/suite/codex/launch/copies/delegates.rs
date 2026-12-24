@@ -20,7 +20,7 @@ fn target_status(peer: &mut UnixStream, parent: &str, instance: &str) -> String 
     reply["targets"][0]["status"].as_str().unwrap().to_owned()
 }
 
-fn review_req(parent: &str, turn: u64, key: &str, instance: &str, brief: &str) -> Value {
+fn delegate_req(parent: &str, turn: u64, key: &str, instance: &str, brief: &str) -> Value {
     json!({"op":"delegate","thread":parent,"turn":turn,"key":key,"assignments":[
         {"instance":instance,"model":"fixture","effort":"high","brief":brief,"access":"commands"}]})
 }
@@ -133,7 +133,7 @@ fn assignments_and_targets_enforce_source_limits_and_copy_verification() {
     assert_eq!(target_status(&mut peer, &parent, "fixture"), "available");
     assert_eq!(target_status(&mut peer, &parent, "desk"), "project-restricted");
     assert_eq!(
-        call(&mut peer, review_req(&parent, 1, "rev-desk", "desk", "Check"))["code"],
+        call(&mut peer, delegate_req(&parent, 1, "rev-desk", "desk", "Check"))["code"],
         "refused"
     );
 
@@ -170,7 +170,7 @@ fn assignments_and_targets_enforce_source_limits_and_copy_verification() {
         assert_eq!(
             call(
                 &mut peer,
-                review_req(&parent, parent_turns as u64, "conflict", instance, "Check")
+                delegate_req(&parent, parent_turns as u64, "conflict", instance, "Check")
             )["code"],
             "refused"
         );
@@ -182,7 +182,7 @@ fn assignments_and_targets_enforce_source_limits_and_copy_verification() {
     assert_eq!(
         call(
             &mut peer,
-            review_req(&parent, parent_turns as u64, "bad-branch", "fixture", "Check")
+            delegate_req(&parent, parent_turns as u64, "bad-branch", "fixture", "Check")
         )["code"],
         "refused"
     );
@@ -204,7 +204,7 @@ fn assignments_and_targets_enforce_source_limits_and_copy_verification() {
         assert_eq!(
             call(
                 &mut peer,
-                review_req(&parent, parent_turns as u64, kind, "fixture", "Check")
+                delegate_req(&parent, parent_turns as u64, kind, "fixture", "Check")
             )["code"],
             "refused",
             "{kind}"
@@ -229,7 +229,7 @@ fn a_first_prompt_is_withheld_when_source_limits_or_copy_change() {
             "models"
         );
         fs::write(dir.0.join("hold-review"), "").unwrap();
-        let req = review_req(&parent, 1, "first", "fixture", "Do not send");
+        let req = delegate_req(&parent, 1, "first", "fixture", "Do not send");
         let accepted = call(&mut peer, req);
         assert_eq!(accepted["reply"], "delegated", "{action}: {accepted}");
         let child = accepted["tasks"][0]["child"].as_str().unwrap().to_owned();
@@ -273,7 +273,7 @@ fn steering_a_child_in_a_managed_copy_checks_source_limits_and_copy() {
         call(&mut peer, json!({"op":"models","instance":"fixture","cwd":path}))["reply"],
         "models"
     );
-    let req = review_req(&parent, 1, "steer", "fixture", "wait");
+    let req = delegate_req(&parent, 1, "steer", "fixture", "wait");
     let accepted = call(&mut peer, req);
     assert_eq!(accepted["reply"], "delegated", "{accepted}");
     let child = accepted["tasks"][0]["child"].as_str().unwrap().to_owned();
@@ -336,7 +336,7 @@ fn later_turns_recheck_and_reuse_enforce_copy_checks_and_limits() {
         "models"
     );
 
-    let accepted = call(&mut peer, review_req(&parent, 1, "rev", "fixture", "First review"));
+    let accepted = call(&mut peer, delegate_req(&parent, 1, "rev", "fixture", "First review"));
     assert_eq!(accepted["reply"], "delegated", "{accepted}");
     let rev_child = accepted["tasks"][0]["child"].as_str().unwrap().to_owned();
     let rev_task = accepted["tasks"][0]["task"].as_str().unwrap().to_owned();
@@ -390,7 +390,10 @@ fn later_turns_recheck_and_reuse_enforce_copy_checks_and_limits() {
         set_limits(&mut peer, &restricted, &json!([]));
     }
 
-    let res1 = call(&mut peer, review_req(&parent, 2, "res-1", "fixture", "First question"));
+    let res1 = call(
+        &mut peer,
+        delegate_req(&parent, 2, "res-1", "fixture", "First question"),
+    );
     assert_eq!(res1["reply"], "delegated", "{res1}");
     let res_child = res1["tasks"][0]["child"].as_str().unwrap().to_owned();
     assert_eq!(turn_done(&mut peer, &res_child, 1)["state"], "done");
@@ -471,14 +474,14 @@ fn direct_threads_in_available_managed_copy_root_and_subfolder_enforce_limits_an
         assert_eq!(target_status(&mut peer, &parent, "fixture"), "available");
         assert_eq!(target_status(&mut peer, &parent, "desk"), "project-restricted");
         assert_eq!(
-            call(&mut peer, review_req(&parent, 1, "rev-desk", "desk", "Check"))["code"],
+            call(&mut peer, delegate_req(&parent, 1, "rev-desk", "desk", "Check"))["code"],
             "refused"
         );
 
         git(&copy_root, &["switch", "-c", "other"]);
         assert_eq!(target_status(&mut peer, &parent, "fixture"), "project-unavailable");
         assert_eq!(
-            call(&mut peer, review_req(&parent, 1, "bad-branch", "fixture", "Check"))["code"],
+            call(&mut peer, delegate_req(&parent, 1, "bad-branch", "fixture", "Check"))["code"],
             "refused"
         );
         let bad_send = call(&mut peer, json!({"op":"send","thread":parent,"text":"Wrong branch"}));
@@ -487,7 +490,7 @@ fn direct_threads_in_available_managed_copy_root_and_subfolder_enforce_limits_an
         git(&copy_root, &["switch", "edition"]);
 
         fs::write(dir.0.join("hold-review"), "").unwrap();
-        let held = call(&mut peer, review_req(&parent, 1, "held", "fixture", "Do not send"));
+        let held = call(&mut peer, delegate_req(&parent, 1, "held", "fixture", "Do not send"));
         assert_eq!(held["reply"], "delegated", "{held}");
         let held_child = held["tasks"][0]["child"].as_str().unwrap().to_owned();
         wait_until("the direct copy review check to pause", || {
@@ -501,7 +504,7 @@ fn direct_threads_in_available_managed_copy_root_and_subfolder_enforce_limits_an
         wait_parent_turns(&mut peer, &parent, 2);
         set_limits(&mut peer, &deny_fixture, &json!([]));
 
-        let steerable = call(&mut peer, review_req(&parent, 2, "steer", "fixture", "wait"));
+        let steerable = call(&mut peer, delegate_req(&parent, 2, "steer", "fixture", "wait"));
         assert_eq!(steerable["reply"], "delegated", "{steerable}");
         let child = steerable["tasks"][0]["child"].as_str().unwrap().to_owned();
         wait_until("the direct copy child turn to be steerable", || {
@@ -565,7 +568,7 @@ fn direct_threads_in_available_managed_copy_root_and_subfolder_enforce_limits_an
     assert_eq!(target_status(&mut peer, &aliased, "fixture"), "project-unavailable");
     assert_eq!(target_status(&mut peer, &aliased, "desk"), "project-unavailable");
     assert_eq!(
-        call(&mut peer, review_req(&aliased, 1, "alias-rev", "desk", "Check"))["code"],
+        call(&mut peer, delegate_req(&aliased, 1, "alias-rev", "desk", "Check"))["code"],
         "refused"
     );
     git(&copy_root, &["switch", "-c", "other"]);
@@ -628,7 +631,7 @@ fn direct_copy_trailing_slash_succeeds_and_parent_traversal_is_refused() {
     assert_eq!(turn_done(&mut peer, &direct, 2)["state"], "done");
     assert_eq!(target_status(&mut peer, &direct, "fixture"), "available");
     assert_eq!(target_status(&mut peer, &direct, "desk"), "project-restricted");
-    let refused_desk = call(&mut peer, review_req(&direct, 2, "slash-desk", "desk", "Check"));
+    let refused_desk = call(&mut peer, delegate_req(&direct, 2, "slash-desk", "desk", "Check"));
     assert_eq!(refused_desk["code"], "refused", "{refused_desk}");
     assert!(
         refused_desk["message"]
@@ -638,7 +641,7 @@ fn direct_copy_trailing_slash_succeeds_and_parent_traversal_is_refused() {
         "{refused_desk}"
     );
 
-    let accepted = call(&mut peer, review_req(&direct, 2, "slash-fix", "fixture", "wait"));
+    let accepted = call(&mut peer, delegate_req(&direct, 2, "slash-fix", "fixture", "wait"));
     assert_eq!(accepted["reply"], "delegated", "{accepted}");
     let child = accepted["tasks"][0]["child"].as_str().unwrap().to_owned();
     wait_until("the trailing slash child turn to be steerable", || {
@@ -686,11 +689,11 @@ fn direct_copy_trailing_slash_succeeds_and_parent_traversal_is_refused() {
     assert_eq!(target_status(&mut peer, &traversed, "fixture"), "project-unavailable");
     assert_eq!(target_status(&mut peer, &traversed, "desk"), "project-unavailable");
     assert_eq!(
-        call(&mut peer, review_req(&traversed, 1, "trav-fix", "fixture", "Check"))["code"],
+        call(&mut peer, delegate_req(&traversed, 1, "trav-fix", "fixture", "Check"))["code"],
         "invalid-request"
     );
     assert_eq!(
-        call(&mut peer, review_req(&traversed, 1, "trav-desk", "desk", "Check"))["code"],
+        call(&mut peer, delegate_req(&traversed, 1, "trav-desk", "desk", "Check"))["code"],
         "invalid-request"
     );
     let blocked_send = call(
@@ -714,7 +717,10 @@ fn direct_copy_trailing_slash_succeeds_and_parent_traversal_is_refused() {
     );
     assert_eq!(target_status(&mut peer, &sibling_thread, "desk"), "project-unavailable");
     assert_eq!(
-        call(&mut peer, review_req(&sibling_thread, 1, "sib-fix", "fixture", "Check"))["code"],
+        call(
+            &mut peer,
+            delegate_req(&sibling_thread, 1, "sib-fix", "fixture", "Check")
+        )["code"],
         "refused"
     );
     git(&copy_root, &["switch", "-c", "other-sibling"]);
@@ -752,7 +758,7 @@ fn parent_moved_out_of_copy_blocks_unpromoted_child_synchronously_while_promoted
 
     let attached = call(
         &mut peer,
-        review_req(&parent, 1, "attached", "fixture", "Attached review"),
+        delegate_req(&parent, 1, "attached", "fixture", "Attached review"),
     );
     assert_eq!(attached["reply"], "delegated", "{attached}");
     let unpromoted = attached["tasks"][0]["child"].as_str().unwrap().to_owned();
@@ -760,7 +766,10 @@ fn parent_moved_out_of_copy_blocks_unpromoted_child_synchronously_while_promoted
     assert_eq!(turn_done(&mut peer, &unpromoted, 1)["state"], "done");
     wait_parent_turns(&mut peer, &parent, 2);
 
-    let independent = call(&mut peer, review_req(&parent, 2, "ind", "fixture", "Another question"));
+    let independent = call(
+        &mut peer,
+        delegate_req(&parent, 2, "ind", "fixture", "Another question"),
+    );
     assert_eq!(independent["reply"], "delegated", "{independent}");
     let promoted = independent["tasks"][0]["child"].as_str().unwrap().to_owned();
     let promoted_task = independent["tasks"][0]["task"].as_str().unwrap().to_owned();
@@ -877,7 +886,7 @@ fn queued_followups_reject_changed_copy_and_settle_cleanly_on_source_folder_reco
         "models"
     );
 
-    let res = call(&mut peer, review_req(&parent, 1, "res", "fixture", "First"));
+    let res = call(&mut peer, delegate_req(&parent, 1, "res", "fixture", "First"));
     assert_eq!(res["reply"], "delegated", "{res}");
     let child = res["tasks"][0]["child"].as_str().unwrap().to_owned();
     let task = res["tasks"][0]["task"].as_str().unwrap().to_owned();
@@ -1055,7 +1064,7 @@ fn fork_owned_copy_parent_and_removed_copy_row_enforce_copy_checks() {
     assert_eq!(target_status(&mut peer, &fork_parent, "fixture"), "available");
     assert_eq!(target_status(&mut peer, &fork_parent, "desk"), "project-restricted");
     assert_eq!(
-        call(&mut peer, review_req(&fork_parent, 2, "fork-desk", "desk", "Check"))["code"],
+        call(&mut peer, delegate_req(&fork_parent, 2, "fork-desk", "desk", "Check"))["code"],
         "refused"
     );
     set_limits(&mut peer, &source_only, &json!([]));
@@ -1065,7 +1074,7 @@ fn fork_owned_copy_parent_and_removed_copy_row_enforce_copy_checks() {
     assert_eq!(
         call(
             &mut peer,
-            review_req(&fork_parent, 2, "fork-branch", "fixture", "Check")
+            delegate_req(&fork_parent, 2, "fork-branch", "fixture", "Check")
         )["code"],
         "refused"
     );
@@ -1073,7 +1082,7 @@ fn fork_owned_copy_parent_and_removed_copy_row_enforce_copy_checks() {
 
     let accepted = call(
         &mut peer,
-        review_req(&fork_parent, 2, "fork-rev", "fixture", "Review fork copy"),
+        delegate_req(&fork_parent, 2, "fork-rev", "fixture", "Review fork copy"),
     );
     assert_eq!(accepted["reply"], "delegated", "{accepted}");
     let child = accepted["tasks"][0]["child"].as_str().unwrap().to_owned();

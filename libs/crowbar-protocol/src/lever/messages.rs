@@ -11,9 +11,9 @@ use super::delegate::{DelegateAccess, DelegateTarget, SendDelegate, TurnDelegate
 use super::desktop::{McpImageBlock, SendShare, ShareAudit, ShareRequestWire};
 use super::directory::DirectoryIdentity;
 use super::harness::{
-    CommandInfo, DelegationSettings, DelegationWhen, EffortInfo, HarnessInstanceConfig, HarnessInstanceStatus,
-    InstancesSnapshot, LastPick, NewThreadStart, Offer, ProjectDelegation, ReviewCapacity, SecretValue, StatusInfo,
-    Switches, TitleModel,
+    CommandInfo, DelegateCapacity, DelegationSettings, DelegationWhen, EffortInfo, HarnessInstanceConfig,
+    HarnessInstanceStatus, InstancesSnapshot, LastPick, NewThreadStart, Offer, ProjectDelegation, SecretValue,
+    StatusInfo, Switches, TitleModel,
 };
 use super::serde_helpers::{
     default_answer_role, default_error_code, default_error_message, default_failed_message, default_true,
@@ -21,9 +21,9 @@ use super::serde_helpers::{
 };
 use super::starts::{ProjectStart, SetProjectStart};
 use super::thread::{
-    ActWire, ChangeSummary, ChangedFile, CompactionWire, DirListing, DocumentAttachmentWire, ForkOrigin, ForkThread,
-    HistoryLink, HistoryPage, HistoryPassage, HistoryQuery, ImageAttachmentWire, NoteWire, PendingMoveWire,
-    ProjectSummary, QueuedWire, RequestLink, RequestWire, ResumedWire, ReviewEvidence, SendDocument, SendImage,
+    ActWire, ChangeSummary, ChangedFile, CompactionWire, DelegateEvidence, DirListing, DocumentAttachmentWire,
+    ForkOrigin, ForkThread, HistoryLink, HistoryPage, HistoryPassage, HistoryQuery, ImageAttachmentWire, NoteWire,
+    PendingMoveWire, ProjectSummary, QueuedWire, RequestLink, RequestWire, ResumedWire, SendDocument, SendImage,
     SteerWire, SubagentEventWire, TaskHistory, TaskSummary, TextSliceWire, ThreadMoveWire, ThreadSummary, TurnText,
     TurnsWire, WaitWire, WorkingFolderIdentity,
 };
@@ -138,15 +138,15 @@ pub enum DelegateOutcome {
         why: Option<String>,
         /// Files this child may share with another thread that works now.
         #[serde(default)]
-        overlaps: Vec<super::WorkOverlap>,
+        overlaps: Vec<super::TaskOverlap>,
     },
     Refused {
         refusal: String,
     },
 }
 
-pub const MAX_ACTIVE_REVIEWS: usize = 3;
-pub const MAX_REVIEW_PURPOSE_CHARS: usize = 96;
+pub const MAX_ACTIVE_DELEGATES: usize = 3;
+pub const MAX_TASK_PURPOSE_CHARS: usize = 96;
 
 const GIVE_WORK: &str = "Give this work to another thread?";
 
@@ -163,7 +163,7 @@ pub fn give_work_title(threads: usize) -> String {
 /// Whether a card with this title asks the person before work goes to other
 /// threads.
 pub fn gives_work(title: &str) -> bool {
-    title == GIVE_WORK || (2..=MAX_ACTIVE_REVIEWS).any(|threads| title == give_work_title(threads))
+    title == GIVE_WORK || (2..=MAX_ACTIVE_DELEGATES).any(|threads| title == give_work_title(threads))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -784,7 +784,7 @@ pub enum Reply {
     TaskEvidence {
         thread: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        evidence: Option<Box<ReviewEvidence>>,
+        evidence: Option<Box<DelegateEvidence>>,
     },
     Turns(TurnsWire),
     Tasks(TaskHistory),
@@ -935,7 +935,7 @@ pub enum Reply {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         delegation: Option<DelegationWhen>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        capacity: Option<ReviewCapacity>,
+        capacity: Option<DelegateCapacity>,
         targets: Vec<DelegateTarget>,
     },
     Models {

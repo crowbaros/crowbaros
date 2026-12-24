@@ -1,7 +1,7 @@
 use super::Store;
 use crate::excerpts;
-use crate::harness::{ForkTurn, NativeFork, REVIEW_ACCESS, STARTING_MODE};
-use crate::store::{HandoffKind, PriorMessage, ReviewFolder, SideLink, SideStart};
+use crate::harness::{ForkTurn, LIMITED_ACCESS, NativeFork, STARTING_MODE};
+use crate::store::{CheckedFolder, HandoffKind, PriorMessage, SideLink, SideStart};
 use crowbar_protocol::lever::{SideContext, SideOrigin, SideSource};
 use rusqlite::{OptionalExtension, Row, params};
 use std::path::Path;
@@ -46,32 +46,34 @@ impl Store {
         self.side_links("s.child=?1", [child]).map(|mut links| links.pop())
     }
 
-    pub(crate) fn work_link(&self, child: &str) -> Result<Option<SideLink>, String> {
-        self.work_links("t.child_thread=?1", [child])
+    pub(crate) fn delegate_link(&self, child: &str) -> Result<Option<SideLink>, String> {
+        self.delegate_links("t.child_thread=?1", [child])
             .map(|mut links| links.pop())
     }
 
     /// Children to check again since this was last asked: those that were
     /// restored, and those whose parent's access, folder or harness changed.
-    pub(crate) fn take_work_to_keep(&self) -> Result<Vec<SideLink>, String> {
+    pub(crate) fn take_delegates_to_keep(&self) -> Result<Vec<SideLink>, String> {
         let failed = |e| format!("could not check the parents that changed: {e}");
         let changed = self
             .conn
-            .prepare_cached("SELECT 1 FROM work_to_check LIMIT 1")
+            .prepare_cached("SELECT 1 FROM delegates_to_check LIMIT 1")
             .and_then(|mut q| q.exists([]))
             .map_err(failed)?;
         if !changed {
             return Ok(Vec::new());
         }
-        let links = self.work_links(
-            "NOT c.archived AND (g.parent_thread IN (SELECT id FROM work_to_check) OR c.id IN (SELECT id FROM work_to_check))",
+        let links = self.delegate_links(
+            "NOT c.archived AND (g.parent_thread IN (SELECT id FROM delegates_to_check) OR c.id IN (SELECT id FROM delegates_to_check))",
             [],
         )?;
-        self.conn.execute("DELETE FROM work_to_check", []).map_err(failed)?;
+        self.conn
+            .execute("DELETE FROM delegates_to_check", [])
+            .map_err(failed)?;
         Ok(links)
     }
 
-    fn work_links(&self, which: &str, params: impl rusqlite::Params) -> Result<Vec<SideLink>, String> {
+    fn delegate_links(&self, which: &str, params: impl rusqlite::Params) -> Result<Vec<SideLink>, String> {
         self.conn
             .prepare_cached(&format!(
                 "SELECT c.id,g.parent_thread,t.instance,coalesce(c.mode,'{STARTING_MODE}'),t.chosen,
@@ -99,7 +101,7 @@ impl Store {
                         parent_archived: r.get(6)?,
                         same_folder: r.get(7)?,
                         archived: r.get(8)?,
-                        work: true,
+                        delegate: true,
                     })
                 })?
                 .collect()
@@ -107,8 +109,8 @@ impl Store {
             .map_err(|e| format!("could not check the children at work: {e}"))
     }
 
-    pub(crate) fn attached_work(&self) -> Result<Vec<String>, String> {
-        self.work_links("NOT c.archived", [])
+    pub(crate) fn attached_delegates(&self) -> Result<Vec<String>, String> {
+        self.delegate_links("NOT c.archived", [])
             .map(|links| links.into_iter().map(|link| link.side).collect())
     }
 
@@ -139,7 +141,7 @@ impl Store {
                         same_folder: r.get(9)?,
                         archived: r.get(10)?,
                         before_move: r.get(11)?,
-                        work: false,
+                        delegate: false,
                     })
                 })?
                 .collect()
@@ -390,7 +392,7 @@ impl Store {
             .map_err(failed)
     }
 
-    pub(crate) fn side_folder_matches(&self, child: &str, folder: &ReviewFolder) -> Result<bool, String> {
+    pub(crate) fn side_folder_matches(&self, child: &str, folder: &CheckedFolder) -> Result<bool, String> {
         self.conn
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM thread_sides s JOIN threads c ON c.id=s.child
@@ -554,7 +556,7 @@ impl Store {
              WHERE child=?1 AND parent=?2 AND NOT independent
              AND EXISTS(SELECT 1 FROM threads c WHERE c.id=s.child AND c.archived=0 AND c.cwd=s.cwd AND (NOT s.read_only
                  OR s.access=?3 AND c.mode=s.access AND c.model=s.model AND c.effort=s.effort AND c.harness_instance=s.instance))",
-            params![child,parent,REVIEW_ACCESS.id(),mode],
+            params![child,parent,LIMITED_ACCESS.id(),mode],
         ).map(|n| n==1).map_err(failed)
     }
 }

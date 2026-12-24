@@ -1,4 +1,4 @@
-use crate::harness::{HarnessConfig, HarnessSpawnError, ReviewSession, resolve_executable, review_failure};
+use crate::harness::{HarnessConfig, HarnessSpawnError, LimitedSession, resolve_executable, task_failure};
 use crowbar_protocol::lever::{CLAUDE_CONFIG_DIR_ENV, DelegateAccess, HarnessInstanceConfig};
 use serde_json::{Value, json};
 use std::path::{Component, Path, PathBuf};
@@ -117,12 +117,12 @@ pub(super) struct Sandbox {
 
 impl Sandbox {
     pub(super) fn prepare(
-        session: &ReviewSession,
+        session: &LimitedSession,
         config: &HarnessConfig,
         home: &Path,
         mut env: Vec<(String, String)>,
     ) -> Result<Self, HarnessSpawnError> {
-        let unavailable = || HarnessSpawnError::Harness(review_failure::SANDBOX.into());
+        let unavailable = || HarnessSpawnError::Harness(task_failure::SANDBOX.into());
         let cwd = Path::new(&session.cwd);
         let account = account_folder(&mut env, home);
 

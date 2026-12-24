@@ -223,10 +223,10 @@ impl Codex {
                     Pending::Settings(_, extras::SettingsChange::Fast(_)) => Ability::Fast,
                     Pending::Compact(_) => Ability::Compaction,
                     Pending::History | Pending::Scope => Ability::SavedSessions,
-                    Pending::Features(_) | Pending::ReviewFeatures(_) | Pending::ReviewTools(_) => {
+                    Pending::Features(_) | Pending::LimitedFeatures(_) | Pending::LimitedTools(_) => {
                         Ability::ReadOnlyChecks
                     }
-                    Pending::Requirements(_) if self.protocol.review.is_some() => Ability::ReadOnlyChecks,
+                    Pending::Requirements(_) if self.protocol.limited.is_some() => Ability::ReadOnlyChecks,
                     _ => Ability::Requests,
                 };
                 self.protocol.lose(ability);
@@ -237,7 +237,7 @@ impl Codex {
                 return Err("Close this session in the other Codex client, then send again. If the Codex daemon still holds it, wait for it to release the session.".into());
             }
             if matches!(task, Pending::Open)
-                && self.protocol.review.is_none()
+                && self.protocol.limited.is_none()
                 && self.protocol.loading.is_some()
                 && (msg.to_ascii_lowercase().contains("thread not found") || msg.contains("no rollout found"))
             {
@@ -263,8 +263,8 @@ impl Codex {
                     self.protocol.work = None;
                     self.protocol.report_efforts(target);
                 } else {
-                    if let Some(review) = &self.protocol.review {
-                        review.check_models(&self.protocol.models)?;
+                    if let Some(limited) = &self.protocol.limited {
+                        limited.check_models(&self.protocol.models)?;
                     }
                     self.config();
                 }
@@ -294,12 +294,12 @@ impl Codex {
             Pending::Config => {
                 self.observe("config/read", &result);
                 let p = &mut self.protocol;
-                if let Some(review) = &mut p.review {
-                    review.configure(&result["config"])?;
+                if let Some(limited) = &mut p.limited {
+                    limited.configure(&result["config"])?;
                 }
                 p.configured_instructions = result["config"]["developer_instructions"].as_str().map(str::to_owned);
                 let access = Box::new(Access::read(&result)?.for_cwd(&p.cwd));
-                if p.review.is_some() {
+                if p.limited.is_some() {
                     self.call(
                         "experimentalFeature/list",
                         json!({"limit":1000}),
@@ -313,8 +313,8 @@ impl Codex {
                 }
             }
             Pending::Features(access) => {
-                if let Some(review) = &mut self.protocol.review {
-                    review.turn_off(&result)?;
+                if let Some(limited) = &mut self.protocol.limited {
+                    limited.turn_off(&result)?;
                 }
                 self.requirements(access);
             }
@@ -353,7 +353,7 @@ impl Codex {
                     .iter()
                     .any(|row| row["id"].as_str() == p.loading.as_deref() && row["parentThreadId"].is_null());
                 if !found {
-                    if p.review.is_none() && matches!(p.work, Some(Work::Open { .. })) && rows.is_empty() {
+                    if p.limited.is_none() && matches!(p.work, Some(Work::Open { .. })) && rows.is_empty() {
                         p.offer_recovery();
                         return Ok(());
                     }
@@ -407,18 +407,18 @@ impl Codex {
                     self.verify_opened(result)?;
                 }
             }
-            Pending::ReviewFeatures(opened) => {
-                let review = self.protocol.review.as_ref().ok_or("The read-only session ended.")?;
-                review.check_features(&result)?;
-                self.list_review_tools(opened);
+            Pending::LimitedFeatures(opened) => {
+                let limited = self.protocol.limited.as_ref().ok_or("The read-only session ended.")?;
+                limited.check_features(&result)?;
+                self.list_limited_tools(opened);
             }
-            Pending::ReviewTools(opened) => {
-                let review = self.protocol.review.as_ref().ok_or("The read-only session ended.")?;
-                match review.check_tools(&result)? {
+            Pending::LimitedTools(opened) => {
+                let limited = self.protocol.limited.as_ref().ok_or("The read-only session ended.")?;
+                match limited.check_tools(&result)? {
                     review::Tools::Verified => self.ready(&opened)?,
                     review::Tools::Starting => {
-                        if let Some(opened) = self.protocol.bridge_start.hold(opened, review.tools_failure())? {
-                            self.list_review_tools(opened);
+                        if let Some(opened) = self.protocol.bridge_start.hold(opened, limited.tools_failure())? {
+                            self.list_limited_tools(opened);
                         }
                     }
                 }
@@ -439,8 +439,8 @@ impl Codex {
     }
 
     fn verify_opened(&mut self, result: Value) -> Result<(), String> {
-        if let Some(review) = &self.protocol.review {
-            review.verify(&result)?;
+        if let Some(limited) = &self.protocol.limited {
+            limited.verify(&result)?;
             let sid = required(&result["thread"], "id")?;
             if self.protocol.loading.as_deref().is_some_and(|old| old != sid) {
                 return Err("Codex resumed a different read-only session.".into());
@@ -450,7 +450,7 @@ impl Codex {
             self.call(
                 "experimentalFeature/list",
                 params,
-                Pending::ReviewFeatures(Box::new(result)),
+                Pending::LimitedFeatures(Box::new(result)),
             );
             Ok(())
         } else {
@@ -462,9 +462,9 @@ impl Codex {
         self.call("configRequirements/read", json!({}), Pending::Requirements(access));
     }
 
-    fn list_review_tools(&mut self, opened: Box<Value>) {
+    fn list_limited_tools(&mut self, opened: Box<Value>) {
         let params = json!({"threadId":self.protocol.loading});
-        self.call("mcpServerStatus/list", params, Pending::ReviewTools(opened));
+        self.call("mcpServerStatus/list", params, Pending::LimitedTools(opened));
     }
 
     fn bind_turn(&mut self, id: &str) {
@@ -530,19 +530,19 @@ impl Codex {
         }
         if p.discarding_fork
             .as_ref()
-            .is_some_and(|discard| p.review.is_none() || discard.after != AfterDiscard::Reopen)
+            .is_some_and(|discard| p.limited.is_none() || discard.after != AfterDiscard::Reopen)
         {
             return;
         }
-        let checking_review = p.review.is_some() && matches!(p.work, Some(Work::Open { .. }));
+        let checking_limited = p.limited.is_some() && matches!(p.work, Some(Work::Open { .. }));
         if method == "mcpServer/startupStatus/updated" {
-            if checking_review
+            if checking_limited
                 && params["name"] == mcp::MCP_SERVER_NAME
                 && matches!(params["status"].as_str(), Some("ready" | "failed" | "cancelled"))
                 && let Some(thread) = params["threadId"].as_str()
                 && let Some(opened) = p.bridge_start.settle(thread)
             {
-                self.list_review_tools(opened);
+                self.list_limited_tools(opened);
             }
             return;
         }
@@ -552,7 +552,7 @@ impl Codex {
             let parent = t["parentThreadId"]
                 .as_str()
                 .or_else(|| spawn["parent_thread_id"].as_str());
-            if p.review.is_some() && (parent.is_some() || !t["source"]["subAgent"].is_null()) {
+            if p.limited.is_some() && (parent.is_some() || !t["source"]["subAgent"].is_null()) {
                 self.stop_for_access("Codex started a helper during a read-only session.");
                 return;
             }
@@ -564,7 +564,7 @@ impl Codex {
             }
             return;
         }
-        if checking_review
+        if checking_limited
             && method == "thread/settings/updated"
             && (p.loading.is_none() || p.loading.as_deref() != params["threadId"].as_str())
         {
@@ -597,13 +597,13 @@ impl Codex {
             ));
             return;
         }
-        if !child && p.session.as_deref() != Some(sid) && !(checking_review && method == "thread/settings/updated") {
+        if !child && p.session.as_deref() != Some(sid) && !(checking_limited && method == "thread/settings/updated") {
             return;
         }
         if method == "thread/settings/updated" {
-            if let Some(review) = &p.review {
+            if let Some(limited) = &p.limited {
                 let settings = &params["threadSettings"];
-                if !review.matches(settings["model"].as_str(), settings["effort"].as_str()) {
+                if !limited.matches(settings["model"].as_str(), settings["effort"].as_str()) {
                     self.stop_for_access("Codex changed the read-only session’s Model or effort.");
                     return;
                 }
@@ -1106,7 +1106,7 @@ impl Codex {
 
     fn observe(&mut self, method: &str, result: &Value) {
         let p = &mut self.protocol;
-        if p.review.is_some() {
+        if p.limited.is_some() {
             return;
         }
         let thread = (!p.thread.is_empty()).then_some(p.thread.as_str());
@@ -1115,7 +1115,7 @@ impl Codex {
     }
 
     fn extras(&mut self) {
-        if self.unsaved || self.protocol.review.is_some() {
+        if self.unsaved || self.protocol.limited.is_some() {
             return;
         }
         let p = &mut self.protocol;
@@ -1128,7 +1128,7 @@ impl Codex {
 
     fn checked_access(&mut self, mut access: Access, result: &Value) -> Result<(), String> {
         let p = &mut self.protocol;
-        if p.review.is_some() && result.get("requirements").is_none() {
+        if p.limited.is_some() && result.get("requirements").is_none() {
             return Err("Codex did not report its access requirements for this read-only session.".into());
         }
         access.limit(result)?;
@@ -1143,8 +1143,8 @@ impl Codex {
                 }
             }
             Some(Work::Open { .. } | Work::Send { .. } | Work::CheckPrompt(_)) => {
-                let selected = if p.review.is_some() {
-                    access.for_review(&p.cwd)?
+                let selected = if p.limited.is_some() {
+                    access.for_limited(&p.cwd)?
                 } else if self.unsaved {
                     access.for_title(&p.cwd)?
                 } else {
@@ -1238,8 +1238,8 @@ impl Codex {
         };
         let access = p.access.as_ref().ok_or("No access policy for this session.")?;
         access.apply_thread(&mut params);
-        if let Some(review) = &p.review {
-            review.apply(&mut params, p.loading.is_none(), servers)?;
+        if let Some(limited) = &p.limited {
+            limited.apply(&mut params, p.loading.is_none(), servers)?;
             p.bridge_start = review::BridgeStart::default();
         } else if self.unsaved {
             params["config"] = json!({"mcp_servers":{},"features.hooks":false});
@@ -1276,12 +1276,12 @@ impl Codex {
 
     pub(super) fn push_exited(&mut self) {
         self.protocol.exited = true;
-        if self.protocol.review.is_some() && !self.protocol.initialized {
+        if self.protocol.limited.is_some() && !self.protocol.initialized {
             self.protocol.initialized = true;
             self.protocol.events.push(Event::InitializeFailed {
                 failure: Failure {
                     passing: self.process.fault().is_none().then_some(StartFailure::Exited),
-                    ..crate::harness::review_failure::STOPPED.into()
+                    ..crate::harness::task_failure::STOPPED.into()
                 },
             });
         }
@@ -1325,8 +1325,8 @@ impl Codex {
                         | Pending::ForkScope
                         | Pending::ForkTurns
                         | Pending::ForkGoal(_)
-                        | Pending::ReviewFeatures(_)
-                        | Pending::ReviewTools(_)
+                        | Pending::LimitedFeatures(_)
+                        | Pending::LimitedTools(_)
                 )
         });
         p.discarding_fork = Some(ForkDiscard {
@@ -1431,7 +1431,7 @@ impl Codex {
             return;
         }
         let p = &mut self.protocol;
-        if !self.unsaved && p.review.is_none() {
+        if !self.unsaved && p.limited.is_none() {
             p.events.push(Event::AccessChanged {
                 thread_id: p.thread.clone(),
                 session_id: p.session.clone(),
@@ -1503,7 +1503,7 @@ impl Codex {
         };
         self.observe(method, result);
         let compacts =
-            self.protocol.background_compaction == Some(true) && !self.unsaved && self.protocol.review.is_none();
+            self.protocol.background_compaction == Some(true) && !self.unsaved && self.protocol.limited.is_none();
         self.protocol.events.push(ready);
         if compacts {
             let params = json!({"threadId":self.protocol.session,"limit":1000});
@@ -1542,12 +1542,12 @@ impl Codex {
             return Err("The launch Model or effort changed before sending.".into());
         }
         access.apply_turn(&mut params);
-        if p.review.is_some() || self.unsaved {
+        if p.limited.is_some() || self.unsaved {
             params["serviceTier"] = Value::Null;
         }
-        if let Some(review) = &p.review {
-            if access.id() != crate::harness::REVIEW_ACCESS.id()
-                || !review.matches(p.model.as_deref(), params["effort"].as_str())
+        if let Some(limited) = &p.limited {
+            if access.id() != crate::harness::LIMITED_ACCESS.id()
+                || !limited.matches(p.model.as_deref(), params["effort"].as_str())
             {
                 return Err("The read-only session changed before sending.".into());
             }

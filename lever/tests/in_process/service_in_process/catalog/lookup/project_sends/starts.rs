@@ -1,4 +1,4 @@
-use super::reviews::{ready, session_ready, start_review};
+use super::reviews::{ready, session_ready, start_delegate};
 use super::*;
 use crowbar_lever::harness::{Failure, HarnessSpawnError};
 use crowbar_protocol::lever::{FailureCause, StartFailure};
@@ -17,7 +17,7 @@ struct Started {
 impl Started {
     fn new(pause: Duration) -> Self {
         let dirs = [TempDir::new(), TempDir::new()];
-        let (mut svc, handle, mut log, child) = start_review(&dirs[0], None, &dirs[1]);
+        let (mut svc, handle, mut log, child) = start_delegate(&dirs[0], None, &dirs[1]);
         svc.set_start_again_after(pause);
         let parent = send_reply(&mut svc, &mut log, &json!({"op":"resume","thread":child}))["parent"]["thread"]
             .as_str()

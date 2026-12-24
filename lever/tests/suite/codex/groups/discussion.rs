@@ -22,7 +22,7 @@ fn fresh_selected_and_inherited_context_leave_reasoning_and_tool_details_in_the_
         (json!({"earlier_turns":true}), false, true),
     ] {
         let dir = TempDir::new();
-        let (lever, mut peer, parent) = review_parent(&dir.0);
+        let (lever, mut peer, parent) = delegate_parent(&dir.0);
         let (_, turn) = send(&mut peer, Some(&parent), "stream-status");
         assert_eq!(text_of(&turn_events(&mut peer, &parent, turn)), "status streamed");
         let request = collaborative("context", &options);
@@ -76,9 +76,9 @@ fn fresh_selected_and_inherited_context_leave_reasoning_and_tool_details_in_the_
 }
 
 #[test]
-fn independent_reviews_cannot_gain_a_discussion_on_a_follow_up_or_another_parents_authority() {
+fn independent_delegates_cannot_gain_a_discussion_on_a_follow_up_or_another_parents_authority() {
     let dir = TempDir::new();
-    let (lever, mut peer, parent) = review_parent(&dir.0);
+    let (lever, mut peer, parent) = delegate_parent(&dir.0);
     let n = send_calls(
         &dir.0,
         &mut peer,
@@ -123,7 +123,7 @@ fn independent_reviews_cannot_gain_a_discussion_on_a_follow_up_or_another_parent
 fn a_collaborator_waits_for_its_bridge_to_start_and_fails_if_the_bridge_does() {
     for order in ["before", "after", "failed"] {
         let dir = TempDir::new();
-        let (lever, mut peer, parent) = review_parent(&dir.0);
+        let (lever, mut peer, parent) = delegate_parent(&dir.0);
         let mut watcher = handshake(&lever.person);
         resume(&mut watcher, &parent);
         std::fs::write(dir.0.join("slow-bridge"), order).unwrap();
@@ -138,7 +138,7 @@ fn a_collaborator_waits_for_its_bridge_to_start_and_fails_if_the_bridge_does() {
             assert!(!dir.0.join("reviews").exists());
             std::fs::write(dir.0.join("start-bridge"), "").unwrap();
         }
-        let task = review_ended(&mut watcher, &receipt);
+        let task = task_ended(&mut watcher, &receipt);
         if order == "failed" {
             assert_eq!(task["state"], "failed", "{task}");
             assert!(task["error"].as_str().unwrap().contains("task message tools"), "{task}");
@@ -152,13 +152,13 @@ fn a_collaborator_waits_for_its_bridge_to_start_and_fails_if_the_bridge_does() {
 #[test]
 fn an_unexpected_tool_withholds_the_brief_from_a_collaborator() {
     let dir = TempDir::new();
-    let (lever, mut peer, parent) = review_parent(&dir.0);
+    let (lever, mut peer, parent) = delegate_parent(&dir.0);
     std::fs::write(dir.0.join("extra-discussion-tool"), "").unwrap();
     let mut watcher = handshake(&lever.person);
     resume(&mut watcher, &parent);
     let turn = send_calls(&dir.0, &mut peer, &parent, json!([collaborative("refuse", &json!({}))]));
     let receipt = tool_results(&mut peer, &parent, turn)["replies"][0]["tasks"][0].clone();
-    let task = review_ended(&mut watcher, &receipt);
+    let task = task_ended(&mut watcher, &receipt);
     assert_eq!(task["state"], "failed", "{task}");
     assert!(task["error"].as_str().unwrap().contains("task message tools"), "{task}");
     assert!(!dir.0.join("reviews").exists());
@@ -179,7 +179,7 @@ fn discuss_the_draft([draft, examples]: [&str; 2]) {
         assignment("Count the examples.", "Examples", examples)
     ]});
     std::fs::write(dir.0.join("discussion"), request.to_string()).unwrap();
-    let (lever, mut peer, parent) = review_parent(&dir.0);
+    let (lever, mut peer, parent) = delegate_parent(&dir.0);
     let (_, n) = send(&mut peer, Some(&parent), "Discuss the draft");
     assert_eq!(
         text_of(&turn_events(&mut peer, &parent, n)),
@@ -242,9 +242,9 @@ fn discuss_the_draft([draft, examples]: [&str; 2]) {
 }
 
 #[test]
-fn collaboration_keeps_the_required_review_tools_when_starting_and_reusing_a_child() {
+fn collaboration_keeps_the_required_access_when_starting_and_reusing_a_child() {
     let dir = TempDir::new();
-    let (_lever, mut peer, parent) = review_parent(&dir.0);
+    let (_lever, mut peer, parent) = delegate_parent(&dir.0);
     let with = |key: &str, access: &str, options: Value| {
         let mut request = collaborative(key, &options);
         request["arguments"]["assignments"][0]["access"] = json!(access);

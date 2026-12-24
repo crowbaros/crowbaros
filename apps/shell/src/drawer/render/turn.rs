@@ -1348,7 +1348,7 @@ impl AgentSurface {
         let open = controller.expanded_acts.contains(&act.id);
         let id = format!("act:{}", act.id);
         let toggle = ThreadAction::Act(act.id.clone());
-        let review = controller.state.task_parent().is_some();
+        let is_child = controller.state.task_parent().is_some();
         let outcome = act_outcome(turn, &act.id, subagent);
         let approved = outcome
             .as_ref()
@@ -1359,7 +1359,7 @@ impl AgentSurface {
             _ if unconfirmed.is_some() && display.tone == agent::ActTone::Active => Vec::new(),
             _ => act_says(outcome.as_ref().map(|(_, label)| label.as_str()), display.label),
         };
-        let running = review && display.tone == agent::ActTone::Active && outcome.is_none() && unconfirmed.is_none();
+        let running = is_child && display.tone == agent::ActTone::Active && outcome.is_none() && unconfirmed.is_none();
         let display_title = unconfirmed.map_or_else(|| act.display_title(), str::to_owned);
         let title_face = if act.is_desktop_context() || act.is_share_read() {
             p.interface
@@ -1398,12 +1398,12 @@ impl AgentSurface {
                 .child(
                     div()
                         .flex_none()
-                        .w(p.grow(if review && act.display_kind_label().len() <= 5 {
+                        .w(p.grow(if is_child && act.display_kind_label().len() <= 5 {
                             48.
                         } else {
                             60.
                         }))
-                        .text_size(p.interface.px(if review { style::SMALL } else { style::META }))
+                        .text_size(p.interface.px(if is_child { style::SMALL } else { style::META }))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(p.muted))
                         .child(act.display_kind_label()),
@@ -1413,7 +1413,7 @@ impl AgentSurface {
                         .when(!running, gpui::Styled::flex_1)
                         .min_w_0()
                         .font(literal_font(title_face))
-                        .text_size(title_face.px(if review { style::UI } else { style::SMALL }))
+                        .text_size(title_face.px(if is_child { style::UI } else { style::SMALL }))
                         .text_color(rgb(p.text))
                         .text_ellipsis()
                         .child(
@@ -2625,7 +2625,7 @@ impl AgentSurface {
                 .turns()
                 .last()
                 .is_some_and(|last| last.turn == turn.turn)
-            && let Some(detail) = self.review_evidence(controller, short, p, cx)
+            && let Some(detail) = self.task_evidence(controller, short, p, cx)
         {
             turn_col = turn_col.child(detail);
         }

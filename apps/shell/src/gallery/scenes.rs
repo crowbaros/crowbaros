@@ -39,7 +39,9 @@ pub(super) fn scene(name: &str) -> Scene {
     };
     match name {
         "delegate-picker" | "delegate-empty" => {
-            use crowbar_protocol::lever::{DelegateAccess, DelegateTarget, ReviewCapacity, ReviewModel, ReviewStatus};
+            use crowbar_protocol::lever::{
+                DelegateAccess, DelegateCapacity, DelegateModel, DelegateStatus, DelegateTarget,
+            };
             let thread = resumed(
                 "t-review",
                 "Check the retry limit",
@@ -86,7 +88,7 @@ pub(super) fn scene(name: &str) -> Scene {
                     DelegateTarget {
                         instance: instance.into(),
                         name: name.into(),
-                        status: ReviewStatus::Available,
+                        status: DelegateStatus::Available,
                         detail: None,
                         access: Some(access),
                         mode: Some(mode.into()),
@@ -96,7 +98,7 @@ pub(super) fn scene(name: &str) -> Scene {
                                 .into()
                         }),
                         messages: false,
-                        models: vec![ReviewModel {
+                        models: vec![DelegateModel {
                             id: model.into(),
                             efforts: Some(vec!["high".into()]),
                         }],
@@ -115,7 +117,7 @@ pub(super) fn scene(name: &str) -> Scene {
                         parent_mode: "ask-first".into(),
                         key,
                         targets,
-                        capacity: available.then_some(ReviewCapacity {
+                        capacity: available.then_some(DelegateCapacity {
                             limit: 3,
                             active: 1,
                             available: 2,
@@ -2152,8 +2154,8 @@ pub(super) fn scene(name: &str) -> Scene {
     }
 }
 
-fn shared(thread: &str, title: &str) -> crowbar_protocol::lever::WorkOverlap {
-    crowbar_protocol::lever::WorkOverlap {
+fn shared(thread: &str, title: &str) -> crowbar_protocol::lever::TaskOverlap {
+    crowbar_protocol::lever::TaskOverlap {
         thread: thread.into(),
         title: Some(title.into()),
         evidence: crowbar_protocol::lever::OverlapEvidence::Reported,
@@ -2648,7 +2650,7 @@ fn delegates(name: &str) -> Scene {
     let mut events = Vec::new();
     let mut then = Vec::new();
     if let Some(child) = failure {
-        then.push(Then::ReviewHistory {
+        then.push(Then::ChildHistory {
             parent: Box::new(parent.clone()),
             child: Box::new(child),
         });
@@ -2674,20 +2676,20 @@ fn delegates(name: &str) -> Scene {
         efforts(),
     ]);
     if evidence {
-        use crowbar_protocol::lever::{ReviewEvidence, ReviewSource, ReviewTurn};
+        use crowbar_protocol::lever::{DelegateEvidence, EvidenceSource, EvidenceTurn};
         let revision = (name != "delegate-unknown").then(|| "aed1c7d06b0bf184d3b283e0547c4f906fe7a552".to_string());
         let report = AgentEvent::TaskEvidence {
             thread: "restart".into(),
-            evidence: Some(Box::new(ReviewEvidence {
+            evidence: Some(Box::new(DelegateEvidence {
                 task: "restart".into(),
                 return_turn: Some(3),
                 outcome: TaskState::Done,
                 checked: Some(now),
                 revision: revision.clone(),
-                assigned: ReviewTurn {
+                assigned: EvidenceTurn {
                     turn: 1,
                     answer_bytes: 260,
-                    source: Some(ReviewSource {
+                    source: Some(EvidenceSource {
                         access: "read-only+never".into(),
                         observed: now - assigned_ago,
                         revision,
@@ -2702,7 +2704,7 @@ fn delegates(name: &str) -> Scene {
         events.push(report.clone());
         let mut then = vec![Then::Event(Box::new(report.clone()))];
         if matches!(name, "delegate-proof" | "delegate-recheck") {
-            then.push(Then::Intent(AgentIntent::Action(ThreadAction::ReviewDetails(
+            then.push(Then::Intent(AgentIntent::Action(ThreadAction::TaskDetails(
                 "restart".into(),
             ))));
             then.push(Then::Event(Box::new(report)));

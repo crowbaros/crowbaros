@@ -2,14 +2,14 @@ use super::super::delegate_access::{continued, continued_mode, give, opened, reo
 use super::super::instances::{AssignmentCheck, ProjectResult};
 use super::super::proposed::{Given, Proposed};
 use super::super::wire::{ReplyFrame, RequestOutcome};
-use super::work::{CHANGED, Giving};
+use super::ordinary::{CHANGED, Giving};
 use super::{
-    CatalogDirectory, FolderFingerprint, NO_ELIGIBLE_HARNESS, ReviewFolder, ReviewPlan, ReviewRequester, ReviewStatus,
-    Service, ThreadMeta, factory, refused, require_capacity, storage,
+    CatalogDirectory, CheckedFolder, DelegatePlan, DelegateRequester, DelegateStatus, FolderFingerprint,
+    NO_ELIGIBLE_HARNESS, Service, ThreadMeta, factory, refused, require_capacity, storage,
 };
-use crate::store::ReviewGroup;
+use crate::store::DelegateGroup;
 use crowbar_protocol::lever::{
-    Assignment, DelegateAccess, ErrorCode, HarnessInstanceConfig, ProjectDelegation, ReviewModel, TurnDelegate,
+    Assignment, DelegateAccess, DelegateModel, ErrorCode, HarnessInstanceConfig, ProjectDelegation, TurnDelegate,
     mode_can_write,
 };
 
@@ -22,9 +22,9 @@ const CANNOT_EXCHANGE: &str =
 const CALLER_UNPROVEN: &str = "This harness can’t prove which session is calling, so it can’t exchange messages.";
 const KEEPS_ITS_MESSAGES: &str = "This child can’t change how it exchanges messages. Start a fresh one.";
 
-pub(in crate::service) enum ReviewPlans {
+pub(in crate::service) enum DelegatePlans {
     CheckBindings,
-    Ready(Vec<ReviewPlan>, Option<FolderFingerprint>),
+    Ready(Vec<DelegatePlan>, Option<FolderFingerprint>),
 }
 
 enum Refusal {
@@ -74,23 +74,23 @@ fn takes_files(choice: &Assignment, can_write: bool) -> Result<(), Refusal> {
 }
 
 struct Planning<'a> {
-    request: &'a ReviewGroup,
+    request: &'a DelegateGroup,
     limits: Vec<&'a ProjectDelegation>,
     directory: CatalogDirectory<'a>,
-    folder: &'a ReviewFolder,
+    folder: &'a CheckedFolder,
     result: &'a ProjectResult,
     bindings_checked: bool,
 }
 
 fn offers(
-    status: ReviewStatus,
+    status: DelegateStatus,
     reason: &str,
-    models: &[ReviewModel],
+    models: &[DelegateModel],
     model: &str,
     effort: &str,
 ) -> Result<(), Refusal> {
     let unavailable = |reason: &str| Err(Refusal::Unavailable(reason.to_owned()));
-    if status != ReviewStatus::Available {
+    if status != DelegateStatus::Available {
         return unavailable(reason);
     }
     let Some(offered) = models.iter().find(|offered| offered.id == model) else {
@@ -108,8 +108,8 @@ fn offers(
 }
 
 fn starting(
-    requester: &ReviewRequester,
-    request: &ReviewGroup,
+    requester: &DelegateRequester,
+    request: &DelegateGroup,
     proposed: &[Proposed],
 ) -> Result<usize, RequestOutcome> {
     let mut count = 0;
@@ -138,8 +138,8 @@ fn starting(
         return Err(requester.unavailable(&unavailable.join("\n")));
     }
     let unavailable = match requester {
-        ReviewRequester::Person => unavailable.join("\n"),
-        ReviewRequester::Agent => NO_ELIGIBLE_HARNESS.to_owned(),
+        DelegateRequester::Person => unavailable.join("\n"),
+        DelegateRequester::Agent => NO_ELIGIBLE_HARNESS.to_owned(),
     };
     Err(refused(&format!("{denials}\n{unavailable}")))
 }
@@ -147,14 +147,14 @@ fn starting(
 impl Service {
     pub(in crate::service) fn propose(
         &self,
-        requester: &ReviewRequester,
+        requester: &DelegateRequester,
         parent: &ThreadMeta,
-        request: &ReviewGroup,
+        request: &DelegateGroup,
     ) -> Result<Vec<Proposed>, RequestOutcome> {
         let giving = self.giving(&request.thread, parent)?;
         let chosen = match requester {
-            ReviewRequester::Person => Vec::new(),
-            ReviewRequester::Agent => self.chosen_targets(request)?,
+            DelegateRequester::Person => Vec::new(),
+            DelegateRequester::Agent => self.chosen_targets(request)?,
         };
         let proposed = request
             .assignments
@@ -168,7 +168,7 @@ impl Service {
                     Ok(Proposed::Start {
                         given: Given::Limited(access, Some(why)),
                         ..
-                    }) if matches!(requester, ReviewRequester::Person) => Err(refused(&format!(
+                    }) if matches!(requester, DelegateRequester::Person) => Err(refused(&format!(
                         "{why} Nothing was sent. Give an access this harness offers, such as {}, to go on.",
                         access.id()
                     ))),
@@ -181,7 +181,7 @@ impl Service {
         Ok(proposed)
     }
 
-    fn chosen_targets(&self, request: &ReviewGroup) -> Result<Vec<TurnDelegate>, RequestOutcome> {
+    fn chosen_targets(&self, request: &DelegateGroup) -> Result<Vec<TurnDelegate>, RequestOutcome> {
         let record = self.recorded();
         if let Some(target) = record.turn_delegate(&request.thread, request.turn).map_err(storage)? {
             return Ok(vec![target]);
@@ -195,17 +195,17 @@ impl Service {
         &self,
         giving: &Giving<'_>,
         parent: &ThreadMeta,
-        request: &ReviewGroup,
+        request: &DelegateGroup,
         choice: &Assignment,
         chosen: Option<DelegateAccess>,
     ) -> Result<Proposed, Refusal> {
-        self.review_permission(&choice.instance, Some(&[]))
+        self.delegate_permission(&choice.instance, Some(&[]))
             .map_err(|status| Refusal::Unavailable(status.label().into()))?;
         let inst = self
             .instance_config(&choice.instance)
             .ok_or_else(|| Refusal::Unavailable("There is no such harness.".into()))?;
         if !inst.enabled {
-            return Err(Refusal::Unavailable(ReviewStatus::Off.label().into()));
+            return Err(Refusal::Unavailable(DelegateStatus::Off.label().into()));
         }
         let earlier = match &choice.continue_child {
             Some(child) => Some((child, self.idle_child(&request.thread, child)?)),
@@ -238,7 +238,7 @@ impl Service {
                 }
                 let access = match earlier {
                     Some((child, saved)) => {
-                        let session = self.recorded().review_session(child, &inst.id);
+                        let session = self.recorded().limited_session(child, &inst.id);
                         if session.is_ok_and(|session| session.is_some_and(|s| s.collaborate != request.messages)) {
                             return Err(denied(KEEPS_ITS_MESSAGES));
                         }
@@ -277,11 +277,11 @@ impl Service {
     pub(in crate::service) fn plan_delegates(
         &self,
         check: &mut AssignmentCheck,
-        requester: &ReviewRequester,
+        requester: &DelegateRequester,
         parent: &ThreadMeta,
         result: &ProjectResult,
-        folder: &ReviewFolder,
-    ) -> Result<ReviewPlans, RequestOutcome> {
+        folder: &CheckedFolder,
+    ) -> Result<DelegatePlans, RequestOutcome> {
         let request = &*check.request;
         let mut proposed = self.propose(requester, parent, request)?;
         let changed = |(now, shown): (&Proposed, &Proposed)| matches!(now, Proposed::Start { .. }) && now != shown;
@@ -294,8 +294,8 @@ impl Service {
         }
         let planning = Planning {
             request,
-            limits: self.review_project_limits(&parent.cwd, &check.folders, result.matches())?,
-            directory: self.review_directory(Some(&request.thread), &parent.cwd, result)?,
+            limits: self.delegate_project_limits(&parent.cwd, &check.folders, result.matches())?,
+            directory: self.delegate_directory(Some(&request.thread), &parent.cwd, result)?,
             folder,
             result,
             bindings_checked: check.targets.is_some(),
@@ -306,9 +306,9 @@ impl Service {
             if let Proposed::Start { given, .. } = member {
                 match self.plan_delegate(&planning, choice, given) {
                     Ok(plan) => {
-                        let verification = self.review_verification(&choice.instance);
+                        let verification = self.limited_verification(&choice.instance);
                         if plan.access().limited()
-                            && (verification == Some(factory::ReviewVerification::Store)
+                            && (verification == Some(factory::LimitedVerification::Store)
                                 || verification.is_some() && choice.continue_child.is_none())
                         {
                             targets.insert(choice.instance.clone());
@@ -325,14 +325,14 @@ impl Service {
                 }
             }
             if let Proposed::Refused { access, reason, .. } = member {
-                plans.push(ReviewPlan::Refused {
+                plans.push(DelegatePlan::Refused {
                     access: *access,
                     reason: reason.clone(),
                 });
             }
         }
         let count = starting(requester, request, &proposed)?;
-        require_capacity(self.review_capacity(&request.thread)?, count)?;
+        require_capacity(self.delegate_capacity(&request.thread)?, count)?;
         let catalog = planning.directory.folders.map(FolderFingerprint::checked);
         if let Some((original, expected)) = &check.targets {
             if original != folder || !targets.is_subset(expected) || !result.bindings_current(self, &targets) {
@@ -342,9 +342,9 @@ impl Service {
             }
         } else if !targets.is_empty() {
             check.targets = Some((folder.clone(), targets));
-            return Ok(ReviewPlans::CheckBindings);
+            return Ok(DelegatePlans::CheckBindings);
         }
-        Ok(ReviewPlans::Ready(plans, catalog))
+        Ok(DelegatePlans::Ready(plans, catalog))
     }
 
     fn plan_delegate(
@@ -352,7 +352,7 @@ impl Service {
         planning: &Planning<'_>,
         choice: &Assignment,
         given: &Given,
-    ) -> Result<ReviewPlan, Refusal> {
+    ) -> Result<DelegatePlan, Refusal> {
         let inst = self
             .instance_config(&choice.instance)
             .ok_or_else(|| Refusal::Unavailable("There is no such harness.".into()))?;
@@ -370,15 +370,15 @@ impl Service {
                 if let Some(child) = &choice.continue_child {
                     return self.continue_limited(planning, choice, inst, child, *access, name);
                 }
-                Ok(ReviewPlan::Limited {
+                Ok(DelegatePlan::Limited {
                     child: format!("t-{}", crate::sys::random_hex(6)),
                     name,
                     access: *access,
-                    continuation_key: if self.review_verification(&choice.instance).is_some() {
+                    continuation_key: if self.limited_verification(&choice.instance).is_some() {
                         planning.result.first_assignment_key(self, &choice.instance)
                     } else {
                         self.continuation_key_for_instance(&choice.instance)
-                            .filter(|key| factory::private_review_store(key))
+                            .filter(|key| factory::private_limited_store(key))
                     },
                     session_id: None,
                 })
@@ -389,7 +389,7 @@ impl Service {
                 if let Some(child) = &choice.continue_child {
                     return self.continue_ordinary(planning, choice, child, mode, name);
                 }
-                Ok(ReviewPlan::Parent {
+                Ok(DelegatePlan::Parent {
                     child: format!("t-{}", crate::sys::random_hex(6)),
                     name,
                     own_mode: mode.clone(),
@@ -402,7 +402,7 @@ impl Service {
 
     fn child_link(&self, child: &str) -> Result<crate::store::SideLink, Refusal> {
         self.recorded()
-            .work_link(child)
+            .delegate_link(child)
             .map_err(storage)?
             .ok_or_else(|| denied(NOT_CONTINUED))
     }
@@ -441,7 +441,7 @@ impl Service {
         child: &str,
         access: DelegateAccess,
         name: String,
-    ) -> Result<ReviewPlan, Refusal> {
+    ) -> Result<DelegatePlan, Refusal> {
         let record = self.recorded();
         let unavailable = || denied(NOT_CONTINUED);
         let continuation_key = record
@@ -451,28 +451,28 @@ impl Service {
             .and_then(|meta| meta.session_continuation_key)
             .filter(|key| !key.is_empty())
             .ok_or_else(unavailable)?;
-        if factory::review_verification(inst.kind) == Some(factory::ReviewVerification::Store) {
+        if factory::limited_verification(inst.kind) == Some(factory::LimitedVerification::Store) {
             if planning.bindings_checked {
                 self.confirm_child_binding(child, &inst.id, Some(&continuation_key), planning.result)?;
             }
         } else {
             let configured = self.continuation_key_for_instance(&inst.id).ok_or_else(unavailable)?;
-            if !factory::can_resume_review(inst.kind, &configured, &continuation_key) {
+            if !factory::can_resume_limited(inst.kind, &configured, &continuation_key) {
                 return Err(unavailable());
             }
         }
         let session_id = record
-            .limited_session(planning.request, choice, planning.folder, &continuation_key)
+            .limited_session_id(planning.request, choice, planning.folder, &continuation_key)
             .map_err(storage)?
             .filter(|session| self.session_free(&inst.id, child, session))
             .ok_or_else(unavailable)?;
         let access = record
-            .review_session(child, &inst.id)
+            .limited_session(child, &inst.id)
             .map_err(storage)?
             .map(|session| session.access)
             .filter(|saved| reopened(inst.kind, *saved) == access)
             .ok_or_else(unavailable)?;
-        Ok(ReviewPlan::Limited {
+        Ok(DelegatePlan::Limited {
             child: child.into(),
             name,
             access,
@@ -488,14 +488,14 @@ impl Service {
         child: &str,
         mode: &str,
         name: String,
-    ) -> Result<ReviewPlan, Refusal> {
+    ) -> Result<DelegatePlan, Refusal> {
         let record = self.recorded();
         let session_id = record
-            .ordinary_session(&planning.request.thread, choice, planning.folder)
+            .ordinary_session_id(&planning.request.thread, choice, planning.folder)
             .map_err(storage)?
             .filter(|session| self.session_free(&choice.instance, child, session))
             .ok_or_else(|| denied(NOT_CONTINUED))?;
-        Ok(ReviewPlan::Parent {
+        Ok(DelegatePlan::Parent {
             child: child.into(),
             name,
             mode: mode.to_owned(),
@@ -512,7 +512,7 @@ impl Service {
         limits: &[&ProjectDelegation],
     ) -> Result<String, RequestOutcome> {
         let (instance, model, effort) = choice;
-        self.review_permission(instance, Some(limits))
+        self.delegate_permission(instance, Some(limits))
             .map_err(|status| refused(status.label()))?;
         let inst = self
             .instance_config(instance)
@@ -527,7 +527,7 @@ impl Service {
         let offer = self
             .read_only_offer(inst, directory.cwd.unwrap_or_default())
             .map_err(refused)?;
-        opened(inst.kind, offer, saved).map_err(|_| refused(crate::harness::review_failure::CHANGED))?;
+        opened(inst.kind, offer, saved).map_err(|_| refused(crate::harness::task_failure::CHANGED))?;
         Ok(inst.name.clone())
     }
 }

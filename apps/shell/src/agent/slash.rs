@@ -10,7 +10,7 @@
 
 use crate::agent::{self, AgentState, Provider};
 use crowbar_protocol::lever::{
-    CommandKind, DelegateAccess, DelegateTarget, HarnessInstanceStatus, ReviewStatus, TurnDelegate, full_mode_name,
+    CommandKind, DelegateAccess, DelegateStatus, DelegateTarget, HarnessInstanceStatus, TurnDelegate, full_mode_name,
 };
 
 const WORKING: &str = "The Agent is working on this thread. /stop ends the turn.";
@@ -449,34 +449,34 @@ pub(super) fn menu_for_draft(
 fn target_status_refusal(name: &str, target: &DelegateTarget) -> (&'static str, String) {
     let status = target.status;
     match status {
-        ReviewStatus::Off => ("Switched off", format!("{name} is turned off in Lever Settings.")),
-        ReviewStatus::DelegationOff => (
+        DelegateStatus::Off => ("Switched off", format!("{name} is turned off in Lever Settings.")),
+        DelegateStatus::DelegationOff => (
             "Delegation disabled",
             format!("Delegation to {name} is disabled in Lever Settings."),
         ),
-        ReviewStatus::ProjectRestricted => (
+        DelegateStatus::ProjectRestricted => (
             "Blocked by project",
             format!("This project does not allow delegation to {name}."),
         ),
-        ReviewStatus::IncompatibleAccess => (
+        DelegateStatus::IncompatibleAccess => (
             "Check thread access",
             format!(
                 "Lever can’t verify that {name} can work within this thread’s permissions. Check the mode and folder access."
             ),
         ),
-        ReviewStatus::NoModels => (
+        DelegateStatus::NoModels => (
             "No eligible Models",
             format!("No Models from {name} are available for delegation in this folder."),
         ),
         _ => {
             let short = match status {
-                ReviewStatus::ProjectUnavailable => "Check project folders",
-                ReviewStatus::SettingsError => "Check Lever Settings",
-                ReviewStatus::CatalogUnknown => "Models not checked",
-                ReviewStatus::NoModelSelection => "Cannot list Models",
-                ReviewStatus::UnsupportedVersion => "Check its version",
-                ReviewStatus::UnsupportedSettings => "Check its settings",
-                ReviewStatus::Unverified => "Access unverified",
+                DelegateStatus::ProjectUnavailable => "Check project folders",
+                DelegateStatus::SettingsError => "Check Lever Settings",
+                DelegateStatus::CatalogUnknown => "Models not checked",
+                DelegateStatus::NoModelSelection => "Cannot list Models",
+                DelegateStatus::UnsupportedVersion => "Check its version",
+                DelegateStatus::UnsupportedSettings => "Check its settings",
+                DelegateStatus::Unverified => "Access unverified",
                 _ => status.label(),
             };
             (
@@ -551,7 +551,7 @@ fn targets(prefix: &str, query: &str, state: &AgentState) -> Menu {
     let mut available: Vec<(Item, String)> = Vec::new();
     let mut unavailable: Vec<(Item, String)> = Vec::new();
     let targets = state.delegate_targets();
-    if let Some(capacity) = state.review_capacity() {
+    if let Some(capacity) = state.delegate_capacity() {
         menu.title = Some(format!("Delegates · {} of {} free", capacity.available, capacity.limit));
     }
     if targets.is_empty() && query.is_empty() {
@@ -569,7 +569,7 @@ fn targets(prefix: &str, query: &str, state: &AgentState) -> Menu {
         } else {
             name.to_owned()
         };
-        if target.status == ReviewStatus::Available {
+        if target.status == DelegateStatus::Available {
             let (shown, explanation) = delegate_access(target, state);
             for model in &target.models {
                 for effort in model.efforts.iter().flatten() {
@@ -1503,7 +1503,7 @@ mod tests {
     }
 
     #[test]
-    fn an_idle_review_explains_its_fixed_assignment_without_offering_stop() {
+    fn an_idle_delegate_explains_its_fixed_assignment_without_offering_stop() {
         let mut state = ready();
         state.apply(
             crate::agent::wire::parse_agent_event(&serde_json::json!({

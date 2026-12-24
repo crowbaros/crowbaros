@@ -891,7 +891,7 @@ impl AgentSurface {
             .when_some(place.folder, |d, folder| {
                 d.child(field("Folder", folder.to_owned(), folder.to_owned()))
             })
-            .children(row.reviews.iter().enumerate().map(|(index, (stand, line))| {
+            .children(row.child_notes.iter().enumerate().map(|(index, (stand, line))| {
                 div()
                     .id(SharedString::from(format!("detail-{}-{index}", place.id)))
                     .role(Role::Label)
@@ -1568,7 +1568,7 @@ impl AgentSurface {
             .flex()
             .flex_col()
             .gap(px(4.));
-        let reviews = rows::review_activity(state.threads(), &controller.draft_threads, &controller.stopping);
+        let child_notes = rows::child_activity(state.threads(), &controller.draft_threads, &controller.stopping);
         let restoring = self.navigation().restore_focus.as_deref().and_then(|key| {
             ["thread:", "thread-details:", "stop-thread:"]
                 .iter()
@@ -1621,7 +1621,7 @@ impl AgentSurface {
                         now,
                     )
                     .with_stop(controller.stopping.contains(&thread.thread))
-                    .with_reviews(reviews.get(thread.thread.as_str()), thread.updated, now)
+                    .with_child_activity(child_notes.get(thread.thread.as_str()), thread.updated, now)
                     .with_draft(controller.draft_threads.contains(&thread.thread));
                     if thread.project.as_deref() != group.id {
                         row.project = group.name(&controller.project.saved);

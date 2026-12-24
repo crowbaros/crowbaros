@@ -190,9 +190,9 @@ fn resume_includes_active_groups_and_pending_returns_before_the_loaded_turns() {
     assert_eq!(page["turns"][2]["tasks"], json!([earlier[0], earlier[1]]));
     assert_eq!(page["turns"][3]["tasks"][0]["id"], "past");
     assert_eq!(page["turns"][4]["tasks"][0], earlier[2]);
-    let review = ask(json!({"op":"resume","thread":earlier[0]["child"]["thread"]}));
-    assert_eq!(review["parent"]["turn"], 3);
-    assert_eq!(review["turns"][0]["answer"], "Child answer");
+    let child = ask(json!({"op":"resume","thread":earlier[0]["child"]["thread"]}));
+    assert_eq!(child["parent"]["turn"], 3);
+    assert_eq!(child["turns"][0]["answer"], "Child answer");
 }
 
 #[test]

@@ -115,20 +115,20 @@ impl AcpHarness {
                 });
             }
             PendingRpc::Initialize => self.on_initialize_result(result, events),
-            PendingRpc::CheckReview { thread_id, turn, step } => {
-                if !self.session_modes.review.as_mut().is_some_and(|review| {
-                    review
+            PendingRpc::CheckLimited { thread_id, turn, step } => {
+                if !self.session_modes.limited.as_mut().is_some_and(|limited| {
+                    limited
                         .advance(turn, step, result, &mut self.transport, &mut self.pending)
                         .is_some()
                 }) {
                     events.push(super::review::failed(&thread_id, turn));
                 }
             }
-            PendingRpc::ResumeReview {
+            PendingRpc::ResumeLimited {
                 thread_id,
                 turn,
                 session_id,
-            } => self.review_resumed(thread_id, turn, session_id, result, events),
+            } => self.limited_resumed(thread_id, turn, session_id, result, events),
             PendingRpc::ProbeModels { cwd } => self.on_probe_models_result(cwd, result, events),
             PendingRpc::CloseProbe => {}
             PendingRpc::NewSession {
@@ -208,7 +208,7 @@ impl AcpHarness {
                     result: Err(message),
                 });
             }
-            PendingRpc::CheckReview { thread_id, turn, .. } | PendingRpc::ResumeReview { thread_id, turn, .. } => {
+            PendingRpc::CheckLimited { thread_id, turn, .. } | PendingRpc::ResumeLimited { thread_id, turn, .. } => {
                 events.push(super::review::rejected(&thread_id, turn, cause));
             }
             PendingRpc::Initialize => events.push(HarnessEvent::InitializeFailed {
@@ -342,7 +342,7 @@ impl AcpHarness {
         }
     }
 
-    pub(super) fn review_resumed(
+    pub(super) fn limited_resumed(
         &mut self,
         thread_id: String,
         turn: u64,
@@ -350,11 +350,11 @@ impl AcpHarness {
         result: Value,
         events: &mut Vec<HarnessEvent>,
     ) {
-        let Some(review) = self.session_modes.review.as_ref().filter(|r| r.selections(&result)) else {
+        let Some(limited) = self.session_modes.limited.as_ref().filter(|r| r.selections(&result)) else {
             events.push(super::review::failed(&thread_id, turn));
             return;
         };
-        let model = review.target.model.clone();
+        let model = limited.target.model.clone();
         let Ok(options) = serde_json::from_value::<Vec<_>>(result["configOptions"].clone()) else {
             events.push(super::review::failed(&thread_id, turn));
             return;
@@ -366,7 +366,7 @@ impl AcpHarness {
         self.take_effort(&session_id, &options);
         self.session_modes
             .confirmed
-            .insert(session_id.clone(), crate::harness::REVIEW_ACCESS.id());
+            .insert(session_id.clone(), crate::harness::LIMITED_ACCESS.id());
         self.session_models.insert(session_id.clone(), model.clone());
         events.push(HarnessEvent::SessionReady {
             thread_id,
@@ -380,12 +380,12 @@ impl AcpHarness {
     fn on_initialize_result(&mut self, result: Value, events: &mut Vec<HarnessEvent>) {
         if self
             .session_modes
-            .review
+            .limited
             .as_ref()
             .is_some_and(|r| !r.supported(&result))
         {
             events.push(HarnessEvent::InitializeFailed {
-                failure: crate::harness::review_failure::SUPPORT.into(),
+                failure: crate::harness::task_failure::SUPPORT.into(),
             });
             return;
         }

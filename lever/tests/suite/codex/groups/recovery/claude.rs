@@ -6,7 +6,7 @@ use std::os::unix::fs::symlink;
 
 const BRIEF: &str = "Check the chapter";
 
-pub(in crate::codex::groups) fn reviewer(dir: &Path) -> Value {
+pub(in crate::codex::groups) fn delegate_instance(dir: &Path) -> Value {
     let script = write_script(dir, &json!({"version":"2.1.345","rules":[]}));
     let mut instance = claude_instance_json("checker", "Reader", &script, None, Some(&dir.join("account")));
     instance["args"] = json!([]);
@@ -36,7 +36,7 @@ fn begin(dir: &Path, sent: bool) -> (RunningLever, UnixStream, String) {
     write_stub_account(&dir.join("original"), "person@example.org");
     write_stub_account(&dir.join("other"), "other@example.org");
     select(dir, "other");
-    let (lever, mut peer, parent) = review_parent_with_instances(dir, vec![reviewer(dir)]);
+    let (lever, mut peer, parent) = delegate_parent_with_instances(dir, vec![delegate_instance(dir)]);
     ready(&mut peer);
     select(dir, "original");
     if sent {
@@ -67,7 +67,7 @@ fn interrupted(dir: &Path, sent: bool) -> (RunningLever, UnixStream, String, Val
     if !sent {
         fs::remove_file(dir.join("original/hold")).unwrap();
     }
-    let lever = start_with_instances(dir, vec![reviewer(dir)]);
+    let lever = start_with_instances(dir, vec![delegate_instance(dir)]);
     let mut peer = handshake(&lever.person);
     ready(&mut peer);
     let held = tasks(&mut peer, &parent);
@@ -84,17 +84,17 @@ fn replace(peer: &mut UnixStream, instance: Value) {
 }
 
 #[test]
-fn moving_the_reviewer_before_its_first_session_cannot_redirect_the_brief() {
+fn moving_the_delegate_before_its_first_session_cannot_redirect_the_brief() {
     changed_store(true, false);
 }
 
 #[test]
-fn repointing_the_reviewer_after_restart_cannot_redirect_the_brief() {
+fn repointing_the_delegate_after_restart_cannot_redirect_the_brief() {
     changed_store(false, false);
 }
 
 #[test]
-fn repeating_an_uncertain_review_needs_the_original_session_store() {
+fn repeating_an_uncertain_delegate_needs_the_original_session_store() {
     changed_store(false, true);
 }
 
@@ -108,7 +108,7 @@ fn changed_store(relocate: bool, sent: bool) {
     };
     let choose = decision(&parent, &held, action);
     if relocate {
-        let mut changed = reviewer(&dir.0);
+        let mut changed = delegate_instance(&dir.0);
         changed["config_dir"] = json!(dir.0.join("other"));
         replace(&mut peer, changed);
     } else {
@@ -121,7 +121,7 @@ fn changed_store(relocate: bool, sent: bool) {
     assert_eq!(count(&dir.0, BRIEF), usize::from(sent));
     expect_delivery(&store(&lever), "held");
     if relocate {
-        replace(&mut peer, reviewer(&dir.0));
+        replace(&mut peer, delegate_instance(&dir.0));
     } else {
         select(&dir.0, "original");
     }
@@ -148,7 +148,7 @@ fn changed_store(relocate: bool, sent: bool) {
 }
 
 #[test]
-fn a_followup_in_an_older_review_explains_when_the_original_folder_cannot_be_restored() {
+fn a_followup_in_an_older_delegate_explains_when_the_original_folder_cannot_be_restored() {
     for (key, advice) in [
         (None, "Start a new assignment"),
         (Some(""), "Start a new assignment"),
@@ -267,7 +267,7 @@ fn switched_while_opening(recovered: bool) {
 }
 
 #[test]
-fn the_reviewer_has_its_current_folder_before_the_first_session_is_saved() {
+fn the_delegate_has_its_current_folder_before_the_first_session_is_saved() {
     let dir = TempDir::new();
     let (lever, _, _) = begin(&dir.0, false);
     let expected = format!(

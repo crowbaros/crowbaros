@@ -639,7 +639,7 @@ fn on_writable_epipe_during_fork_discard_preserves_verification_error() {
 fn a_read_only_codex_that_exits_at_once_says_why_even_when_the_write_fails_first() {
     let mut codex = codex_with_closed_stdin();
     codex.protocol.initialized = false;
-    codex.protocol.review = Some(review::Review::new(crate::harness::ReviewSession {
+    codex.protocol.limited = Some(review::Limited::new(crate::harness::LimitedSession {
         cwd: "/tmp".into(),
         model: "sample".into(),
         effort: "high".into(),
@@ -654,7 +654,7 @@ fn a_read_only_codex_that_exits_at_once_says_why_even_when_the_write_fails_first
         matches!(
             events.as_slice(),
             [Event::InitializeFailed { failure }, Event::Exited]
-                if failure.message == crate::harness::review_failure::STOPPED
+                if failure.message == crate::harness::task_failure::STOPPED
                     && failure.passing == Some(crowbar_protocol::lever::StartFailure::Exited)
         ),
         "{events:?}"
@@ -666,8 +666,8 @@ fn a_read_only_codex_that_exits_at_once_says_why_even_when_the_write_fails_first
 fn a_helper_beside_an_unused_fork_ends_only_a_read_only_session() {
     for read_only in [false, true] {
         let mut codex = test_codex("cat >/dev/null", None);
-        codex.protocol.review = read_only.then(|| {
-            review::Review::new(crate::harness::ReviewSession {
+        codex.protocol.limited = read_only.then(|| {
+            review::Limited::new(crate::harness::LimitedSession {
                 cwd: "/tmp".into(),
                 model: "sample".into(),
                 effort: "high".into(),
@@ -694,7 +694,7 @@ fn post_ready_failure_preserves_forked_session_until_discarded_or_forgotten() {
         Access::read(&json!({"config":{"sandbox_mode":"read-only","approval_policy":"never"}}))
             .unwrap()
             .for_cwd("/tmp")
-            .for_review("/tmp")
+            .for_limited("/tmp")
             .unwrap(),
     );
     codex.protocol.work = Some(Work::Open {
@@ -856,7 +856,7 @@ fn forget_session_prunes_stale_checks_and_discard_validates_request_id_and_respo
     let tools_id = codex.call(
         "mcpServerStatus/list",
         json!({"threadId": "fork-old"}),
-        Pending::ReviewTools(Box::new(json!({"thread": {"id": "fork-old"}}))),
+        Pending::LimitedTools(Box::new(json!({"thread": {"id": "fork-old"}}))),
     );
 
     codex.forget_session("t-1");
@@ -1079,7 +1079,7 @@ fn forget_session_prunes_stale_checks_and_discard_validates_request_id_and_respo
 #[test]
 fn pre_fork_reply_access_violation_awaits_fork_reply_then_checks_and_archives() {
     let mut codex = test_codex("cat >/dev/null", None);
-    codex.protocol.review = Some(review::Review::new(crate::harness::ReviewSession {
+    codex.protocol.limited = Some(review::Limited::new(crate::harness::LimitedSession {
         collaborate: false,
         access: crowbar_protocol::lever::DelegateAccess::ReadOnly,
         cwd: "/tmp".into(),
@@ -1328,7 +1328,7 @@ fn resolve_fork_discard_preserves_original_discard_deadline() {
     assert_eq!(discard_1.deadline, expected_1);
     codex.protocol.clear_discard();
 
-    codex.protocol.review = Some(review::Review::new(crate::harness::ReviewSession {
+    codex.protocol.limited = Some(review::Limited::new(crate::harness::LimitedSession {
         collaborate: false,
         access: crowbar_protocol::lever::DelegateAccess::ReadOnly,
         cwd: "/tmp".into(),
@@ -1997,7 +1997,7 @@ fn forget_session_preserves_background_and_abandoned_fork_archives() {
 fn a_held_session_lists_its_tools_again_only_for_its_own_bridge_and_fails_when_nothing_is_said() {
     let held = || {
         let mut codex = test_codex("cat >/dev/null", None);
-        codex.protocol.review = Some(review::Review::new(crate::harness::ReviewSession {
+        codex.protocol.limited = Some(review::Limited::new(crate::harness::LimitedSession {
             collaborate: true,
             access: crowbar_protocol::lever::DelegateAccess::ReadOnly,
             cwd: "/tmp".into(),
@@ -2010,7 +2010,7 @@ fn a_held_session_lists_its_tools_again_only_for_its_own_bridge_and_fails_when_n
             recovered: false,
         });
         codex.protocol.loading = Some("mine".into());
-        codex.list_review_tools(Box::new(json!({"thread":{"id":"mine"}})));
+        codex.list_limited_tools(Box::new(json!({"thread":{"id":"mine"}})));
         let id = *codex.protocol.pending.keys().next().unwrap();
         codex.receive(Frame {
             id: Some(json!(id)),
@@ -2057,7 +2057,7 @@ fn a_held_session_lists_its_tools_again_only_for_its_own_bridge_and_fails_when_n
     assert!(codex.has_pending_events());
     assert!(matches!(
         codex.on_readable().as_slice(),
-        [Event::SessionFailed { turn: 1, failure: crate::harness::Failure { message, .. }, .. }] if message == crate::harness::review_failure::DISCUSSION
+        [Event::SessionFailed { turn: 1, failure: crate::harness::Failure { message, .. }, .. }] if message == crate::harness::task_failure::DISCUSSION
     ));
     assert_eq!(codex.next_timeout(), None);
     finish_departing(Box::new(codex).stop());

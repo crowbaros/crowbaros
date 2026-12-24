@@ -15,17 +15,17 @@ use super::wire::{
     thread_updated, unix_now, video_event,
 };
 use crate::attachments::{StillPicture, VideoFile, ViewedPicture};
-use crate::harness::{ReviewSession, SessionHistory};
+use crate::harness::{LimitedSession, SessionHistory};
 use crate::log::{Event, Log};
 use crate::project::actions::{ActionProject, CopySetup};
 use crate::project::copies::{CopyPage, CopyPlan, CopyUse};
 use crate::project::{Folder, ForkChoice, PreparedProject, ProjectError, ProjectPaths};
 use crate::store::{
-    ActPatch, ActPlace, ActRecord, ArchiveScope, CommitThreadMove, CopyLaunch, DiscussionPage, DiscussionScope,
-    DiscussionSeat, GroupStop, LeftAct, NewNotice, NewQueuedTurn, NewRequest, NewTaskMessage, NewThread, NewThreadMove,
-    NewVideo, PendingMoveUpdate, PostResult, PriorMessage, ProjectStop, QueuedRecord, RequestRecord, ReviewFolder,
-    ReviewGroup, ReviewPlan, ReviewResult, ReviewReturn, Said, SameSessionTarget, SideLink, Speaker, Store,
-    SubagentActPatch, SubagentPatch, SubagentRecord, TaskEvidence, TaskResultPage, ThreadMeta, ThreadMoveRecord,
+    ActPatch, ActPlace, ActRecord, ArchiveScope, CheckedFolder, CommitThreadMove, CopyLaunch, DelegateGroup,
+    DelegatePlan, DiscussionPage, DiscussionScope, DiscussionSeat, GroupStop, LeftAct, NewNotice, NewQueuedTurn,
+    NewRequest, NewTaskMessage, NewThread, NewThreadMove, NewVideo, PendingMoveUpdate, PostResult, PriorMessage,
+    ProjectStop, QueuedRecord, RequestRecord, Said, SameSessionTarget, SideLink, Speaker, Store, SubagentActPatch,
+    SubagentPatch, SubagentRecord, TaskEvidence, TaskResult, TaskResultPage, TaskReturn, ThreadMeta, ThreadMoveRecord,
     ThreadRecord, ThreadSummary, TitleBy, TurnRecord, UntoldTask, VideoSource, ViewedFiles, WaitRecord,
 };
 use crowbar_protocol::lever::{ActState, Assignment, ErrorCode, RECORDING_ACT, TOOL_GENERATE_IMAGE};
@@ -77,7 +77,7 @@ pub(super) struct ReadOnlyLink {
     pub(super) task: Option<String>,
 }
 
-pub(super) struct RecordedReviews {
+pub(super) struct RecordedGroup {
     pub(super) receipt: DelegateReceipt,
     pub(super) turns: Vec<u64>,
     pub(super) broadcasts: Vec<Broadcast>,
@@ -571,11 +571,11 @@ impl<'a> Recorded<'a> {
     }
 
     pub(super) fn needs_task_handoff(&self, thread: &str) -> Result<bool, String> {
-        Ok(self.store.task_handoff_pending(thread)? || self.review_count(thread, None)? != 0)
+        Ok(self.store.task_handoff_pending(thread)? || self.delegate_count(thread, None)? != 0)
     }
 
     pub(super) fn tasks_running(&self, thread: &str) -> Result<bool, String> {
-        Ok(self.store.tasks_collecting(thread)? || self.review_count(thread, None)? != 0)
+        Ok(self.store.tasks_collecting(thread)? || self.delegate_count(thread, None)? != 0)
     }
 
     pub(super) fn pending_task_move(&self, thread: &str) -> Result<bool, String> {
@@ -585,7 +585,7 @@ impl<'a> Recorded<'a> {
     pub(super) fn task_folder_matches(
         &self,
         thread: &str,
-        folder: &ReviewFolder,
+        folder: &CheckedFolder,
         evidence: TaskEvidence<'_>,
     ) -> Result<bool, String> {
         self.store.task_folder_matches(thread, &folder.identity, evidence)
@@ -601,8 +601,8 @@ impl<'a> Recorded<'a> {
         self.thread_dir("attachments", thread)
     }
 
-    pub(super) fn remove_review_home(&self, thread: &str) -> std::io::Result<()> {
-        let home = self.review_home(thread).ok_or(std::io::ErrorKind::InvalidInput)?;
+    pub(super) fn remove_limited_home(&self, thread: &str) -> std::io::Result<()> {
+        let home = self.limited_home(thread).ok_or(std::io::ErrorKind::InvalidInput)?;
         crowbar_fs::refuse_symlink_ancestors(&home)?;
         match std::fs::remove_dir_all(home) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -610,7 +610,7 @@ impl<'a> Recorded<'a> {
         }
     }
 
-    pub(super) fn review_home(&self, thread: &str) -> Option<std::path::PathBuf> {
+    pub(super) fn limited_home(&self, thread: &str) -> Option<std::path::PathBuf> {
         let path = self.thread_dir("review-homes", thread)?;
         std::path::absolute(path).ok()
     }
@@ -675,7 +675,7 @@ impl<'a> Recorded<'a> {
         self.turns.deleting(thread_id)
     }
 
-    pub(super) fn review_available(&self, parent: &str, child: &str) -> bool {
+    pub(super) fn delegate_available(&self, parent: &str, child: &str) -> bool {
         [parent, child]
             .into_iter()
             .all(|thread| !self.being_deleted(thread) && self.archived(thread) == Ok(false))
@@ -946,11 +946,11 @@ impl<'a> Recorded<'a> {
         requests
     }
 
-    pub(super) fn work_files(&self, child: &str, turn: u64) -> Result<crate::store::WorkFiles, String> {
-        self.store.work_files(child, turn)
+    pub(super) fn task_files(&self, child: &str, turn: u64) -> Result<crate::store::TaskFiles, String> {
+        self.store.task_files(child, turn)
     }
 
-    pub(super) fn task_result(&self, parent: &str, page: &TaskResultPage) -> Result<Option<ReviewResult>, String> {
+    pub(super) fn task_result(&self, parent: &str, page: &TaskResultPage) -> Result<Option<TaskResult>, String> {
         self.store.task_result(parent, page)
     }
 
@@ -961,7 +961,7 @@ impl<'a> Recorded<'a> {
     pub(super) fn discussion(
         &self,
         scope: &DiscussionScope,
-        folder: &ReviewFolder,
+        folder: &CheckedFolder,
     ) -> Result<Option<DiscussionPage>, String> {
         self.store.discussion(scope, folder)
     }
@@ -997,7 +997,7 @@ impl<'a> Recorded<'a> {
     pub(super) fn recovery_plan(
         &self,
         request: &crowbar_protocol::lever::RecoverTasks,
-        folder: &ReviewFolder,
+        folder: &CheckedFolder,
     ) -> Result<Option<crate::store::RecoveryPlan>, String> {
         if self.group_stop_pending(&request.group) {
             return Ok(None);
@@ -1044,8 +1044,8 @@ impl<'a> Recorded<'a> {
         self.journal.group_stop_pending(group)
     }
 
-    pub(super) fn review_results(&self, target: &ReviewReturn) -> Result<Vec<ReviewResult>, String> {
-        self.store.review_results(target)
+    pub(super) fn group_results(&self, target: &TaskReturn) -> Result<Vec<TaskResult>, String> {
+        self.store.group_results(target)
     }
 
     pub(super) fn untold_tasks(&self, parent: &str) -> Result<Vec<UntoldTask>, String> {
@@ -1068,22 +1068,22 @@ impl<'a> Recorded<'a> {
         self.turns.has_live_session_work(parent) || self.journal.task_waits_for_writes(parent)
     }
 
-    pub(super) fn prior_review(&self, request: &ReviewGroup) -> Result<Option<(DelegateReceipt, bool)>, String> {
-        self.store.prior_review(request)
+    pub(super) fn prior_group(&self, request: &DelegateGroup) -> Result<Option<(DelegateReceipt, bool)>, String> {
+        self.store.prior_group(request)
     }
 
-    pub(super) fn limited_session(
+    pub(super) fn limited_session_id(
         &self,
-        request: &ReviewGroup,
+        request: &DelegateGroup,
         choice: &Assignment,
-        folder: &ReviewFolder,
+        folder: &CheckedFolder,
         continuation_key: &str,
     ) -> Result<Option<String>, String> {
-        self.store.limited_session(request, choice, folder, continuation_key)
+        self.store.limited_session_id(request, choice, folder, continuation_key)
     }
 
-    pub(super) fn review_count(&self, thread: &str, except: Option<&str>) -> Result<usize, String> {
-        let mut active = self.store.active_reviews(thread)?;
+    pub(super) fn delegate_count(&self, thread: &str, except: Option<&str>) -> Result<usize, String> {
+        let mut active = self.store.active_delegates(thread)?;
         active.extend(self.turns.working_children(thread));
         if let Some(child) = except {
             active.remove(child);
@@ -1096,7 +1096,7 @@ impl<'a> Recorded<'a> {
     }
 
     pub(super) fn read_only_thread(&self, thread: &str) -> Result<Option<(ReadOnlyLink, String)>, String> {
-        if let Some((parent, instance)) = self.store.review_thread(thread)? {
+        if let Some((parent, instance)) = self.store.delegate_thread(thread)? {
             if !parent.access.limited() {
                 return Ok(None);
             }
@@ -1130,21 +1130,21 @@ impl<'a> Recorded<'a> {
     pub(super) fn held_link(&self, thread: &str) -> Result<Option<SideLink>, String> {
         match self.store.side_link(thread)? {
             Some(link) => Ok(Some(link)),
-            None => self.store.work_link(thread),
+            None => self.store.delegate_link(thread),
         }
     }
 
-    pub(super) fn work_link(&self, thread: &str) -> Result<Option<SideLink>, String> {
-        self.store.work_link(thread)
+    pub(super) fn delegate_link(&self, thread: &str) -> Result<Option<SideLink>, String> {
+        self.store.delegate_link(thread)
     }
 
-    pub(super) fn ordinary_session(
+    pub(super) fn ordinary_session_id(
         &self,
         parent: &str,
         choice: &Assignment,
-        folder: &ReviewFolder,
+        folder: &CheckedFolder,
     ) -> Result<Option<String>, String> {
-        self.store.ordinary_session(parent, choice, folder)
+        self.store.ordinary_session_id(parent, choice, folder)
     }
 
     pub(super) fn side_parent(&self, thread: &str) -> Result<Option<String>, String> {
@@ -1163,8 +1163,8 @@ impl<'a> Recorded<'a> {
         self.store.sides_to_keep()
     }
 
-    pub(super) fn take_work_to_keep(&self) -> Result<Vec<SideLink>, String> {
-        self.store.take_work_to_keep()
+    pub(super) fn take_delegates_to_keep(&self) -> Result<Vec<SideLink>, String> {
+        self.store.take_delegates_to_keep()
     }
 
     pub(super) fn task_parent(&self, thread: &str) -> Result<Option<TaskParent>, String> {
@@ -1204,7 +1204,7 @@ impl<'a> Recorded<'a> {
         self.store.side_source_matches(source)
     }
 
-    pub(super) fn side_folder_matches(&self, child: &str, folder: &ReviewFolder) -> Result<bool, String> {
+    pub(super) fn side_folder_matches(&self, child: &str, folder: &CheckedFolder) -> Result<bool, String> {
         self.store.side_folder_matches(child, folder)
     }
 
@@ -1212,13 +1212,13 @@ impl<'a> Recorded<'a> {
         self.store.native_side(child, instance).ok().flatten()
     }
 
-    pub(super) fn review_evidence(
+    pub(super) fn delegate_evidence(
         &self,
         thread: &str,
         task: &TaskSummary,
         current: Option<&crate::observation::Observation>,
-    ) -> Result<Option<crowbar_protocol::lever::ReviewEvidence>, String> {
-        self.store.review_evidence(thread, task, current)
+    ) -> Result<Option<crowbar_protocol::lever::DelegateEvidence>, String> {
+        self.store.delegate_evidence(thread, task, current)
     }
 
     pub(super) fn edited_its_folder_since(&self, thread: &str, turn: u64) -> Result<bool, String> {
@@ -1229,8 +1229,8 @@ impl<'a> Recorded<'a> {
         self.store.exchanges_messages(group)
     }
 
-    pub(super) fn review_session(&self, thread: &str, instance: &str) -> Result<Option<ReviewSession>, String> {
-        self.store.review_session(thread, instance)
+    pub(super) fn limited_session(&self, thread: &str, instance: &str) -> Result<Option<LimitedSession>, String> {
+        self.store.limited_session(thread, instance)
     }
 
     pub(super) fn task_history(&self, thread: &str, before: Option<u64>) -> Result<Option<TaskHistory>, String> {
@@ -1515,8 +1515,8 @@ impl<'a> Recorded<'a> {
         self.store.standing_choices(thread, turn)
     }
 
-    pub(super) fn turn_has_other_review(&self, thread_id: &str, turn_number: u64, key: &str) -> Result<bool, String> {
-        self.store.turn_has_other_review(thread_id, turn_number, key)
+    pub(super) fn turn_has_other_group(&self, thread_id: &str, turn_number: u64, key: &str) -> Result<bool, String> {
+        self.store.turn_has_other_group(thread_id, turn_number, key)
     }
 
     pub(super) fn queued_folder(&self, id: &str) -> Result<Option<crate::store::QueuedFolder>, String> {
@@ -1851,25 +1851,25 @@ impl<'a> Recorder<'a> {
         self.journal.take_stops()
     }
 
-    pub(super) fn record_review_source(
+    pub(super) fn record_delegate_source(
         &self,
         thread: &str,
         turn: u64,
         source: &crate::observation::Observation,
     ) -> Result<(), String> {
-        self.store.record_review_source(thread, turn, source)
+        self.store.record_delegate_source(thread, turn, source)
     }
 
-    pub(super) fn begin_review(
+    pub(super) fn begin_group(
         &mut self,
-        request: &ReviewGroup,
-        folder: &ReviewFolder,
-        plans: &[ReviewPlan],
+        request: &DelegateGroup,
+        folder: &CheckedFolder,
+        plans: &[DelegatePlan],
         by_person: bool,
         now: i64,
         log: &mut Log,
-    ) -> Result<RecordedReviews, String> {
-        let (mut receipt, tasks) = self.store.begin_review(request, folder, plans, by_person, now)?;
+    ) -> Result<RecordedGroup, String> {
+        let (mut receipt, tasks) = self.store.begin_group(request, folder, plans, by_person, now)?;
         let mut turns = Vec::new();
         let mut writers = Vec::new();
         let mut broadcasts = Vec::new();
@@ -1894,7 +1894,7 @@ impl<'a> Recorder<'a> {
                 broadcasts.push(task_event(parent, task));
             }
         }
-        Ok(RecordedReviews {
+        Ok(RecordedGroup {
             receipt,
             turns,
             broadcasts,
@@ -1949,7 +1949,7 @@ impl<'a> Recorder<'a> {
     pub(super) fn begin_recovery(
         &mut self,
         request: &crowbar_protocol::lever::RecoverTasks,
-        folder: &ReviewFolder,
+        folder: &CheckedFolder,
         plan: &crate::store::RecoveryPlan,
         now: i64,
     ) -> Result<Vec<u64>, String> {
@@ -2073,7 +2073,7 @@ impl<'a> Recorder<'a> {
     pub(super) fn post_message(
         &mut self,
         scope: &DiscussionScope,
-        folder: &ReviewFolder,
+        folder: &CheckedFolder,
         post: &NewTaskMessage,
     ) -> Result<(PostResult, Vec<Broadcast>), String> {
         let (result, update) = self.store.post_message(scope, folder, post)?;
@@ -2116,11 +2116,11 @@ impl<'a> Recorder<'a> {
         }
     }
 
-    pub(super) fn take_returns(&mut self) -> Vec<ReviewReturn> {
+    pub(super) fn take_returns(&mut self) -> Vec<TaskReturn> {
         self.journal.take_returns()
     }
 
-    pub(super) fn keep_return(&mut self, target: ReviewReturn, retry: bool) {
+    pub(super) fn keep_return(&mut self, target: TaskReturn, retry: bool) {
         self.journal.keep_return(target, retry);
     }
 
@@ -2140,17 +2140,17 @@ impl<'a> Recorder<'a> {
         events
     }
 
-    pub(super) fn hold_review(&mut self, target: &ReviewReturn) -> Result<(), String> {
-        self.store.hold_review(target)?;
+    pub(super) fn hold_group(&mut self, target: &TaskReturn) -> Result<(), String> {
+        self.store.hold_group(target)?;
         self.journal.group_changed(&target.parent, &target.group);
         Ok(())
     }
 
-    pub(super) fn close_heard_group(&mut self, target: &ReviewReturn) -> Result<(), String> {
+    pub(super) fn close_heard_group(&mut self, target: &TaskReturn) -> Result<(), String> {
         self.store.close_heard_group(&target.group)
     }
 
-    pub(super) fn result_turn_begun(&mut self, target: &ReviewReturn, message: &str, now: i64) -> Result<u64, String> {
+    pub(super) fn result_turn_begun(&mut self, target: &TaskReturn, message: &str, now: i64) -> Result<u64, String> {
         let turn = self.store.begin_result_turn(target, message, now)?;
         self.journal.group_changed(&target.parent, &target.group);
         Ok(turn)

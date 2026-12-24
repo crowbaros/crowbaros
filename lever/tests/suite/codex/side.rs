@@ -7,7 +7,7 @@ fn request(parent: &str, key: usize, text: &str) -> Value {
 
 pub(super) fn setup(dir: &Path) -> (RunningLever, UnixStream, String) {
     std::fs::write(dir.join("with-forks"), "").unwrap();
-    let (lever, _, parent) = review_parent(dir);
+    let (lever, _, parent) = delegate_parent(dir);
     let peer = handshake(&lever.surface);
     (lever, peer, parent)
 }

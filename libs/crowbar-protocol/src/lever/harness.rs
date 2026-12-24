@@ -1026,7 +1026,7 @@ impl ModelInfo {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ReviewModel {
+pub struct DelegateModel {
     pub id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub efforts: Option<Vec<String>>,
@@ -1034,7 +1034,7 @@ pub struct ReviewModel {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
-pub enum ReviewStatus {
+pub enum DelegateStatus {
     Available,
     DelegationOff,
     ProjectRestricted,
@@ -1053,7 +1053,7 @@ pub enum ReviewStatus {
     Unverified,
 }
 
-impl ReviewStatus {
+impl DelegateStatus {
     pub fn label(self) -> &'static str {
         match self {
             Self::Available => "available",
@@ -1079,7 +1079,7 @@ impl ReviewStatus {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ReviewCapacity {
+pub struct DelegateCapacity {
     pub limit: usize,
     pub active: usize,
     pub available: usize,

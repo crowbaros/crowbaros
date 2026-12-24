@@ -1,12 +1,12 @@
 use super::super::proposed::{Given, Proposed};
 use super::super::thread_access::acts_freely;
-use super::{ReviewRequester, Service, ThreadMeta};
-use crate::store::ReviewGroup;
+use super::{DelegateRequester, Service, ThreadMeta};
+use crate::store::DelegateGroup;
 use crowbar_protocol::lever::{Assignment, DelegationWhen, TurnDelegate, full_mode_name, mode_description};
 use std::fmt::Write as _;
 
 pub(in crate::service) struct Proposal {
-    pub(in crate::service) request: ReviewGroup,
+    pub(in crate::service) request: DelegateGroup,
     pub(in crate::service) members: Vec<Proposed>,
     pub(in crate::service) work: String,
     pub(in crate::service) cwd: String,
@@ -46,9 +46,9 @@ impl Service {
     pub(in crate::service) fn proposal(
         &self,
         parent: ThreadMeta,
-        request: ReviewGroup,
+        request: DelegateGroup,
     ) -> Result<Proposal, super::RequestOutcome> {
-        let members = self.propose(&ReviewRequester::Agent, &parent, &request)?;
+        let members = self.propose(&DelegateRequester::Agent, &parent, &request)?;
         Ok(Proposal {
             work: self.describe_work(&parent, &request, &members),
             freely: self.parent_acts_freely(&request.thread, &parent),
@@ -63,7 +63,7 @@ impl Service {
         acts_freely(&self.access_now(thread, &parent.mode))
     }
 
-    fn describe_work(&self, parent: &ThreadMeta, request: &ReviewGroup, members: &[Proposed]) -> String {
+    fn describe_work(&self, parent: &ThreadMeta, request: &DelegateGroup, members: &[Proposed]) -> String {
         let mut text = String::new();
         if request.messages {
             text.push_str(if members.len() == 1 {
@@ -162,15 +162,15 @@ impl Service {
         })
     }
 
-    fn replaced_choice(&self, request: &ReviewGroup) -> Result<Option<Replaced>, String> {
+    fn replaced_choice(&self, request: &DelegateGroup) -> Result<Option<Replaced>, String> {
         let (thread, turn) = (request.thread.as_str(), request.turn);
         if let Some(requested) = self.recorded().turn_delegate(thread, turn)? {
             let exact = matches!(request.assignments.as_slice(), [choice] if same_target(&requested, choice));
             let already_assigned = self
                 .recorded()
-                .turn_has_other_review(thread, turn, &request.key)
+                .turn_has_other_group(thread, turn, &request.key)
                 .unwrap_or(true)
-                || self.has_pending_review_assign(thread, turn, &request.key);
+                || self.has_pending_assign(thread, turn, &request.key);
             if exact && !already_assigned {
                 return Ok(None);
             }

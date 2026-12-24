@@ -156,7 +156,7 @@ fn a_quote_edit_started_before_the_first_paint_stays_open(cx: &mut TestAppContex
     cx.update(crate::ui::bind_keys);
     cx.update(crate::composer::bind);
     for (popped, width) in [(false, 360.), (true, 1024.)] {
-        let model = review_drawer(cx);
+        let model = child_drawer(cx);
         let quote = model.update(cx, |m, _| {
             m.agent
                 .handle_intent(AgentIntent::AddQuote(Box::new(crate::agent::controller::QuoteInput {

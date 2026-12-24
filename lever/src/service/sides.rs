@@ -50,9 +50,9 @@ pub(super) fn limited(mode: &str, ceiling: &str) -> Option<String> {
     }
 }
 
-fn keeps_to_both(own: &str, held: String, work: bool) -> Option<String> {
+fn keeps_to_both(own: &str, held: String, delegate: bool) -> Option<String> {
     let never_asked = || AccessMode::parse(own).is_some_and(|own| own.review == Review::Never);
-    (within(&held, own) || !work && never_asked()).then_some(held)
+    (within(&held, own) || !delegate && never_asked()).then_some(held)
 }
 
 fn reads_and_asks(mode: &str) -> String {
@@ -102,7 +102,7 @@ impl Service {
     /// another harness than its parent, whose modes mean something else. Only
     /// Full access covers those.
     fn within_parent(&self, link: &SideLink, mode: &str, ceiling: &str) -> bool {
-        if !link.work {
+        if !link.delegate {
             return within(mode, ceiling);
         }
         let Some(parent) = self.parent_instance(link) else {
@@ -142,10 +142,10 @@ impl Service {
     pub(super) fn mode_alone(&self, link: &SideLink) -> String {
         match self.held_mode(link) {
             Ok(held) => {
-                return keeps_to_both(&link.own_mode, held, link.work)
+                return keeps_to_both(&link.own_mode, held, link.delegate)
                     .unwrap_or_else(|| reads_and_asks(&link.own_mode));
             }
-            Err(_) if !link.work => return link.mode.clone(),
+            Err(_) if !link.delegate => return link.mode.clone(),
             Err(_) => {}
         }
         let ceiling = self
@@ -157,7 +157,7 @@ impl Service {
         self.parent_instance(link)
             .filter(|parent| self.matches_parent(link, parent))
             .and_then(|_| limited(&link.mode, &ceiling))
-            .and_then(|held| keeps_to_both(&link.mode, held, link.work))
+            .and_then(|held| keeps_to_both(&link.mode, held, link.delegate))
             .unwrap_or_else(|| reads_and_asks(&link.mode))
     }
 
@@ -180,21 +180,21 @@ impl Service {
 
     fn side_ceiling(&self, link: &SideLink) -> Result<String, RequestOutcome> {
         let Some(mode) = self.parent_mode(link) else {
-            return Err(refused(if link.work {
+            return Err(refused(if link.delegate {
                 "The parent thread is gone. Make this thread independent to keep working."
             } else {
                 "The parent thread is gone. Make this Side independent to keep working."
             }));
         };
         if link.parent_archived || self.recorded().being_deleted(&link.parent) {
-            return Err(refused(if link.work {
+            return Err(refused(if link.delegate {
                 "Restore the parent thread or make this thread independent to keep working."
             } else {
                 "Restore the parent thread or make this Side independent to keep working."
             }));
         }
         if !link.same_folder {
-            return Err(refused(if link.work {
+            return Err(refused(if link.delegate {
                 "The parent moved to another folder. Make this thread independent to keep working here."
             } else {
                 "The parent moved to another folder. Make this Side independent to keep working here."
@@ -214,7 +214,7 @@ impl Service {
         let Some(link) = link.filter(|link| !link.independent) else {
             return Ok(());
         };
-        let (over, stays) = if link.work {
+        let (over, stays) = if link.delegate {
             (CHILD_OVER_PARENT, CHILD_STAYS)
         } else {
             (OVER_PARENT, STAYS_WITH_PARENT)
@@ -239,7 +239,7 @@ impl Service {
     pub(super) fn check_side_folder(&self, thread: &str) -> Result<(), (ErrorCode, String)> {
         match self.recorded().held_link(thread) {
             Ok(None) => Ok(()),
-            Ok(Some(link)) if link.work => Err((ErrorCode::Refused, CHILD_STAYS.into())),
+            Ok(Some(link)) if link.delegate => Err((ErrorCode::Refused, CHILD_STAYS.into())),
             Ok(Some(link)) if link.independent => Err((
                 ErrorCode::Refused,
                 "This thread stays in the folder it was given. Start a new thread to work elsewhere.".into(),
@@ -253,8 +253,8 @@ impl Service {
         if !link.works_beside() {
             return Ok(link.own_mode.clone());
         }
-        keeps_to_both(&link.own_mode, self.held_mode(link)?, link.work).ok_or_else(|| {
-            refused(if link.work {
+        keeps_to_both(&link.own_mode, self.held_mode(link)?, link.delegate).ok_or_else(|| {
+            refused(if link.delegate {
                 CHILD_ASKS_OTHERWISE
             } else {
                 SIDE_ASKS_OTHERWISE
@@ -267,12 +267,12 @@ impl Service {
         if self.within_parent(link, &link.own_mode, &ceiling) {
             return Ok(link.own_mode.clone());
         }
-        let comparable = !link.work
+        let comparable = !link.delegate
             || self
                 .parent_instance(link)
                 .is_some_and(|parent| self.matches_parent(link, parent));
         comparable.then(|| limited(&link.own_mode, &ceiling)).flatten().ok_or_else(|| {
-            refused(if link.work {
+            refused(if link.delegate {
                 "Lever can’t compare this child’s access with its parent’s now. Choose the parent’s access again or make this thread independent."
             } else {
                 "Lever can’t compare this Side’s access with its parent’s now. Choose the parent’s access again or make this Side independent."
@@ -316,7 +316,7 @@ impl Service {
         if self.keep_side_mode(link).is_err() || !differs || works {
             return Vec::new();
         }
-        let why = if link.work {
+        let why = if link.delegate {
             "to keep the child within its parent’s access"
         } else {
             "to give Side its own access again"
@@ -374,7 +374,7 @@ impl Service {
         let private = match self.recorded().meta(side) {
             Ok(meta) => meta
                 .and_then(|meta| meta.session_continuation_key)
-                .is_some_and(|key| factory::private_review_store(&key)),
+                .is_some_and(|key| factory::private_limited_store(&key)),
             Err(err) => return storage(err),
         };
         match self.record().release_side(side, mode, !private) {
@@ -383,7 +383,7 @@ impl Service {
             Err(err) => return storage(err),
         }
         self.stop_harness_slot(&HarnessKey::Thread(side.to_owned()), "to change the Side’s access", log);
-        if private && let Err(err) = self.recorded().remove_review_home(side) {
+        if private && let Err(err) = self.recorded().remove_limited_home(side) {
             let _ = log.write(
                 crate::log::Event::Error,
                 &format!("could not remove the private session folder of {side}: {err}"),
