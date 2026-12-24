@@ -1778,6 +1778,7 @@ mod proofs {
             excerpt: None,
             at: None,
             seq: None,
+            overlaps: Vec::new(),
         }
     }
 
