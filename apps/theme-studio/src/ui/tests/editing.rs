@@ -1,0 +1,529 @@
+// SPDX-License-Identifier: MIT
+
+use super::{Desk, Key, choose, click, keys, pick, press, read, says, tree, typed};
+use crate::ui::{Action, preview::Scene};
+use crowbar_actions::appearance::library::open_theme;
+use crowbar_theme::{
+    Appearance, ThemeColors,
+    accessibility::display_colors,
+    builtin,
+    editing::{Link, Role as Ink, Vision, measurements},
+    extract::Study,
+};
+use gpui::{Entity, Modifiers, MouseButton, Role, TestAppContext, Toggled, VisualTestContext, point, px};
+
+fn colors(studio: &Entity<crate::ui::Studio>, cx: &mut VisualTestContext) -> ThemeColors {
+    read(studio, cx, |s| s.theme().unwrap().colors())
+}
+
+#[gpui::test]
+fn a_color_opens_in_its_place_and_typing_shows_at_once_as_one_step(cx: &mut TestAppContext) {
+    let desk = Desk::new();
+    let (studio, cx) = desk.open(cx);
+    let before = colors(&studio, cx);
+    click(cx, Role::Button, "Canvas");
+    let shown = tree(cx);
+    assert_eq!(shown.assert_visible(Role::Button, "Canvas").expanded, Some(true));
+    shown.assert_visible(Role::Group, "Edit Canvas");
+    keys(cx, "ctrl-a");
+    typed(cx, "402030");
+    assert_eq!(colors(&studio, cx).canvas, 0x402030);
+    for (tab, text) in [("RGB", "64 32 48"), ("HSL", "330 33.333% 18.824%"), ("HEX", "#402030")] {
+        click(cx, Role::RadioButton, tab);
+        let field = tree(cx).assert_visible(Role::TextInput, "Color value").clone();
+        assert_eq!(field.value.as_deref(), Some(text));
+    }
+    keys(cx, "ctrl-z");
+    assert_eq!(colors(&studio, cx), before);
+    read(&studio, cx, |s| assert!(!s.dirty()));
+    keys(cx, "ctrl-shift-z");
+    assert_eq!(colors(&studio, cx).canvas, 0x402030);
+    keys(cx, "escape");
+    let shown = tree(cx);
+    assert!(shown.find(Role::Group, "Edit Canvas").is_none());
+    assert!(shown.assert_visible(Role::Button, "Canvas").focused);
+}
+
+#[gpui::test]
+fn a_value_that_is_not_a_color_explains_the_format_and_changes_nothing(cx: &mut TestAppContext) {
+    let desk = Desk::new();
+    let (studio, cx) = desk.open(cx);
+    let before = colors(&studio, cx);
+    click(cx, Role::Button, "Text");
+    keys(cx, "ctrl-a");
+    typed(cx, "teal");
+    says(cx, "Use six hex digits");
+    assert_eq!(colors(&studio, cx), before);
+    click(cx, Role::Button, "Muted");
+    let field = tree(cx).assert_visible(Role::TextInput, "Color value").clone();
+    assert_eq!(field.value, Some(crowbar_theme::hex(before.muted)));
+    click(cx, Role::RadioButton, "OKLCH");
+    keys(cx, "tab");
+    press(&studio, cx, Key::ClosePicker);
+    click(cx, Role::Button, "Muted");
+    keys(cx, "ctrl-a");
+    typed(cx, "80% 0.4 30");
+    says(cx, "Made less vivid");
+    assert_ne!(colors(&studio, cx).muted, before.muted);
+}
+
+fn center(cx: &mut VisualTestContext, name: &str) -> gpui::Point<gpui::Pixels> {
+    let shown = tree(cx);
+    let scale = cx.update(|w, _| w.scale_factor());
+    shown.assert_visible(Role::Slider, name).center_logical(scale).unwrap()
+}
+
+#[gpui::test]
+fn dragging_the_plane_repaints_the_preview_and_leaves_one_step(cx: &mut TestAppContext) {
+    let desk = Desk::new();
+    let (studio, cx) = desk.open(cx);
+    let before = colors(&studio, cx);
+    click(cx, Role::Button, "Elevated");
+    let from = center(cx, "Lightness and chroma");
+    cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+    let mut seen = Vec::new();
+    for step in 1..6 {
+        let to = from + point(px(2. * step as f32), px(-(step as f32)));
+        cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+        let theme = colors(&studio, cx);
+        let shown = display_colors(Appearance::Dark, &theme).colors.surface_elevated;
+        let now = theme.surface_elevated;
+        cx.update(|w, _| {
+            let fill = gpui::rgb(shown).into();
+            assert!(
+                w.painted_quads()
+                    .iter()
+                    .any(|quad| quad.background.as_solid() == Some(fill) && quad.bounds.size.width.0 > 100.),
+                "the preview does not show {shown:06x}"
+            );
+        });
+        seen.push(now);
+    }
+    seen.dedup();
+    assert!(seen.len() > 3, "{seen:x?}");
+    let to = from + point(px(10.), px(-5.));
+    cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+    assert_eq!(colors(&studio, cx).surface_elevated, *seen.last().unwrap());
+    keys(cx, "ctrl-z");
+    assert_eq!(colors(&studio, cx), before);
+    let from = center(cx, "Hue");
+    cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(from + point(px(40.), px(0.)), MouseButton::Left, Modifiers::none());
+    assert_ne!(colors(&studio, cx), before);
+    keys(cx, "escape");
+    assert_eq!(colors(&studio, cx), before);
+    read(&studio, cx, |s| {
+        assert!(s.picker.open.is_some() && !s.dirty());
+        assert!(!s.session.as_ref().unwrap().can_step(false));
+    });
+}
+
+#[gpui::test]
+fn a_held_key_is_one_step_and_separate_presses_are_not(cx: &mut TestAppContext) {
+    let desk = Desk::new();
+    let (studio, cx) = desk.open(cx);
+    let before = colors(&studio, cx);
+    click(cx, Role::Button, "Accent");
+    cx.update(|w, cx| studio.update(cx, |s, cx| s.picker.wheel.focus(w, cx)));
+    keys(cx, "up");
+    let first = colors(&studio, cx);
+    assert_ne!(first, before);
+    for _ in 0..4 {
+        let event = gpui::KeyDownEvent {
+            keystroke: gpui::Keystroke::parse("up").unwrap(),
+            is_held: true,
+            prefer_character_input: false,
+        };
+        cx.simulate_event(event);
+    }
+    assert_ne!(colors(&studio, cx), first);
+    keys(cx, "down");
+    keys(cx, "ctrl-z ctrl-z");
+    assert_eq!(colors(&studio, cx), before);
+}
+
+#[gpui::test]
+fn a_color_set_by_hand_can_follow_its_source_again(cx: &mut TestAppContext) {
+    let desk = Desk::new();
+    let (studio, cx) = desk.open(cx);
+    keys(cx, "ctrl-n");
+    click(cx, Role::Button, "Hover");
+    assert!(tree(cx).find(Role::Button, "Follow Accent").is_none());
+    keys(cx, "ctrl-a");
+    typed(cx, "aa3366");
+    read(&studio, cx, |s| {
+        assert_eq!(s.theme().unwrap().link(Ink::Hover), Link::Custom);
+    });
+    keys(cx, "ctrl-3");
+    keys(cx, "escape ctrl-3");
+    assert_eq!(colors(&studio, cx).inks().hover, 0xaa3366);
+    click(cx, Role::Button, "Hover");
+    click(cx, Role::Button, "Follow Accent");
+    read(&studio, cx, |s| {
+        assert_eq!(s.theme().unwrap().link(Ink::Hover), Link::Linked);
+    });
+    assert_ne!(colors(&studio, cx).inks().hover, 0xaa3366);
+    click(cx, Role::Button, "Canvas");
+    let shown = tree(cx);
+    assert!(!shown.controls.iter().any(|item| item.name.starts_with("Follow ")));
+}
+
+#[gpui::test]
+fn moods_and_accents_shape_the_palette_and_a_finished_theme_starts_without_one(cx: &mut TestAppContext) {
+    let desk = Desk::new();
+    let (studio, cx) = desk.open(cx);
+    choose(&studio, cx, "nord");
+    let shown = tree(cx);
+    for study in Study::ALL {
+        assert_eq!(
+            shown.assert_visible(Role::RadioButton, study.label()).toggled,
+            Some(Toggled::False)
+        );
+    }
+    let nord = builtin::nord().colors;
+    click(cx, Role::RadioButton, "Natural");
+    let natural = colors(&studio, cx);
+    assert_ne!(natural, nord);
+    assert_eq!(
+        natural.canvas,
+        Study::Natural.palette(nord.accent, Appearance::Dark).canvas
+    );
+    keys(cx, "ctrl-z");
+    assert_eq!(colors(&studio, cx), nord);
+    press(&studio, cx, Key::Accent(3));
+    let accented = colors(&studio, cx);
+    assert_eq!(accented.canvas, nord.canvas);
+    assert_ne!(accented.accent, nord.accent);
+    click(cx, Role::RadioButton, "Light");
+    read(&studio, cx, |s| {
+        assert_eq!(s.theme().unwrap().appearance, Appearance::Light);
+    });
+    keys(cx, "ctrl-l");
+    assert_eq!(colors(&studio, cx), accented);
+    click(cx, Role::Button, "Custom accent");
+    tree(cx).assert_visible(Role::Group, "Edit Starting accent");
+    keys(cx, "ctrl-a");
+    typed(cx, "cc5500");
+    assert_eq!(colors(&studio, cx).accent, 0xcc5500);
+    assert_eq!(colors(&studio, cx).canvas, nord.canvas);
+}
+
+#[gpui::test]
+fn wallpapers_are_added_chosen_sampled_and_removed_with_undo(cx: &mut TestAppContext) {
+    let desk = Desk::new();
+    let sea = desk.picture("Sea glass.png", [20, 176, 200]);
+    let dune = desk.picture("Warm dune.png", [192, 120, 60]);
+    let (studio, cx) = desk.open(cx);
+    keys(cx, "ctrl-n");
+    typed(cx, "Foam");
+    let before = colors(&studio, cx);
+
+    click(cx, Role::Button, "Add a wallpaper");
+    click(cx, Role::MenuItem, "Choose image…");
+    pick(cx, None);
+    keys(cx, "ctrl-shift-o");
+    pick(cx, Some(&sea));
+    keys(cx, "ctrl-shift-o");
+    pick(cx, Some(&dune));
+    says(cx, "Wallpaper added.");
+    assert_eq!(colors(&studio, cx), before);
+    keys(cx, "ctrl-shift-o");
+    pick(cx, Some(&dune));
+    says(cx, "already in the theme");
+    let shown = tree(cx);
+    assert_eq!(
+        shown.assert_visible(Role::RadioButton, "Warm Dune").toggled,
+        Some(Toggled::True)
+    );
+    press(&studio, cx, Key::Picture(1));
+    keys(cx, "left");
+    read(&studio, cx, |s| assert_eq!(s.theme().unwrap().selected(), Some(0)));
+    click(cx, Role::Button, "Use its colors");
+    read(&studio, cx, |s| {
+        assert_eq!(s.theme().unwrap().accent.rgb(), 0x14b0c8);
+        assert_eq!(s.theme().unwrap().pictures().len(), 2);
+    });
+    press(&studio, cx, Key::Picture(0));
+    keys(cx, "delete");
+    read(&studio, cx, |s| {
+        assert_eq!(s.theme().unwrap().pictures().len(), 1);
+        assert_eq!(s.session.as_ref().unwrap().tiles.len(), 1);
+    });
+    keys(cx, "ctrl-z");
+    keys(cx, "ctrl-s");
+    let saved = desk.store.get_theme("foam").unwrap();
+    assert_eq!(saved.backgrounds, ["sea-glass.png", "warm-dune.png"]);
+    press(&studio, cx, Key::Picture(0));
+    for key in ["delete", "ctrl-s", "ctrl-z", "ctrl-s"] {
+        keys(cx, key);
+    }
+    assert_eq!(desk.store.get_theme("foam").unwrap().backgrounds.len(), 2);
+    assert_eq!(open_theme(&desk.paths, "foam").unwrap().pictures().len(), 2);
+    desk.untouched();
+}
+
+#[gpui::test]
+fn dropped_pictures_join_the_open_theme_and_a_refused_one_changes_nothing(cx: &mut TestAppContext) {
+    let desk = Desk::new();
+    let files =
+        [("one.png", [20, 90, 160]), ("two.png", [230, 150, 48])].map(|(name, color)| desk.picture(name, color));
+    let bad = desk.dir.path().join("bad.png");
+    std::fs::write(&bad, "text").unwrap();
+    desk.save("Bay", &[]);
+    let (studio, cx) = desk.open(cx);
+    choose(&studio, cx, "bay");
+    let mut drop = |paths: Vec<std::path::PathBuf>| {
+        let position = point(px(454.), px(315.));
+        cx.simulate_event(gpui::FileDropEvent::Entered {
+            position,
+            paths: gpui::ExternalPaths(paths.into_iter().collect()),
+        });
+        cx.simulate_event(gpui::FileDropEvent::Submit { position });
+        cx.run_until_parked();
+        read(&studio, cx, |s| (s.theme().unwrap().pictures().len(), s.error))
+    };
+    assert_eq!(drop(files.to_vec()), (2, false));
+    assert_eq!(drop(vec![bad]), (2, true));
+    desk.untouched();
+}
+
+#[gpui::test]
+fn a_wallpaper_of_another_theme_can_be_found_and_added(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let desk = Desk::new();
+    let sea = desk.picture("sea.png", [20, 176, 200]);
+    let dune = desk.picture("dune.png", [192, 120, 60]);
+    desk.save("Coast", &[sea]);
+    desk.save("Desert", &[dune]);
+    desk.save("Bay", &[]);
+    let (studio, cx) = desk.open(cx);
+    choose(&studio, cx, "bay");
+    click(cx, Role::Button, "Add a wallpaper");
+    click(cx, Role::MenuItem, "From your wallpapers…");
+    let listed = |cx: &mut VisualTestContext, name: &str| tree(cx).find(Role::Button, name).is_some();
+    assert!(listed(cx, "Add Dune") && listed(cx, "Add Sea"));
+    typed(cx, "coast");
+    assert!(!listed(cx, "Add Dune"));
+    keys(cx, "down enter");
+
+    assert!(
+        tree(cx)
+            .assert_visible(Role::Button, "Add Sea")
+            .value
+            .as_ref()
+            .unwrap()
+            .contains("Added")
+    );
+    keys(cx, "escape");
+    read(&studio, cx, |s| {
+        assert!(s.page.is_none() && s.dirty());
+        assert_eq!(s.theme().unwrap().pictures()[0].name(), "sea.png");
+    });
+    keys(cx, "ctrl-s");
+    assert_eq!(desk.store.get_theme("bay").unwrap().backgrounds, ["sea.png"]);
+    assert_eq!(desk.store.get_theme("coast").unwrap().backgrounds, ["sea.png"]);
+}
+
+#[gpui::test]
+fn the_eyedropper_takes_a_color_from_the_wallpaper_by_pointer_and_keyboard(cx: &mut TestAppContext) {
+    let desk = Desk::new();
+    let path = desk.dir.path().join("split.png");
+    image::RgbImage::from_fn(20, 10, |x, _| {
+        image::Rgb(if x < 10 { [200, 30, 40] } else { [30, 60, 200] })
+    })
+    .save(&path)
+    .unwrap();
+    desk.save("Bay", &[path]);
+    let (studio, cx) = desk.open(cx);
+    choose(&studio, cx, "bay");
+    let before = colors(&studio, cx);
+    click(cx, Role::Button, "Accent");
+    click(cx, Role::Button, "Pick from the wallpaper");
+    tree(cx).assert_visible(Role::Button, "Sample the wallpaper");
+    keys(cx, "escape");
+    assert_eq!(colors(&studio, cx), before);
+    tree(cx).assert_visible(Role::Group, "Edit Accent");
+    click(cx, Role::Button, "Pick from the wallpaper");
+    keys(cx, "home enter");
+    assert_eq!(colors(&studio, cx).accent, 0xc81e28);
+    click(cx, Role::Button, "Pick from the wallpaper");
+    let shown = tree(cx);
+    let bounds = shown
+        .assert_visible(Role::Button, "Sample the wallpaper")
+        .bounds
+        .unwrap();
+    let scale = cx.update(|w, _| f64::from(w.scale_factor()));
+    let at = point(
+        px(((bounds.x1 - 8.) / scale) as f32),
+        px(((bounds.y0 + 8.) / scale) as f32),
+    );
+    cx.simulate_click(at, Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(colors(&studio, cx).accent, 0x1e3cc8);
+    keys(cx, "ctrl-z ctrl-z");
+    assert_eq!(colors(&studio, cx), before);
+}
+
+#[gpui::test]
+fn a_failing_pair_is_named_and_one_click_repairs_it(cx: &mut TestAppContext) {
+    let desk = Desk::new();
+    let mut hard = builtin::nullkeel_dark().colors;
+    hard.muted = 0x3a4650;
+    desk.store
+        .save_custom_theme("Fog", hard.clone(), Appearance::Dark, &[])
+        .unwrap();
+    let (studio, cx) = desk.open(cx);
+    assert!(tree(cx).find(Role::Button, "Repair").is_none());
+    choose(&studio, cx, "fog");
+    says(cx, "Muted on elevated in a selected row is hard to read");
+    click(cx, Role::Button, "Repair");
+    let repaired = colors(&studio, cx);
+    assert!(measurements(&repaired).iter().all(|pair| pair.contrast.passes()));
+    assert_eq!(repaired.canvas, hard.canvas);
+    let shown = tree(cx);
+    assert!(shown.find(Role::Button, "Repair").is_none());
+    says(cx, "Contrast repaired.");
+    keys(cx, "ctrl-z");
+    assert_eq!(colors(&studio, cx), hard);
+}
+
+#[gpui::test]
+fn colors_no_repair_can_help_open_for_a_change_by_hand(cx: &mut TestAppContext) {
+    let desk = Desk::new();
+    let mut hard = builtin::nullkeel_dark().colors;
+    hard.surface = 0x777777;
+    hard.surface_elevated = 0xffffff;
+    hard.canvas = 0;
+    desk.store
+        .save_custom_theme("Clash", hard.clone(), Appearance::Dark, &[])
+        .unwrap();
+    let (studio, cx) = desk.open(cx);
+    choose(&studio, cx, "clash");
+    let before = read(&studio, cx, |s| s.session.as_ref().unwrap().failing().unwrap().count);
+    click(cx, Role::Button, "Repair");
+    let after = read(&studio, cx, |s| {
+        s.session.as_ref().unwrap().failing().map_or(0, |failing| failing.count)
+    });
+    read(&studio, cx, |s| {
+        if after == before {
+            assert!(s.error && s.picker.open.is_some());
+        } else {
+            assert!(s.message.contains("repaired"));
+        }
+    });
+}
+
+#[gpui::test]
+fn the_preview_shows_each_scene_in_the_themes_own_colors(cx: &mut TestAppContext) {
+    let desk = Desk::new();
+    let (studio, cx) = desk.open(cx);
+    choose(&studio, cx, "nullkeel-light");
+    let theme = builtin::nullkeel_light().colors;
+    for (tab, fill) in [
+        ("Code and terminal", theme.surface),
+        ("Controls and Agent", theme.accent),
+        ("Desktop", theme.surface_elevated),
+    ] {
+        click(cx, Role::Tab, tab);
+        let shown = tree(cx);
+        assert_eq!(shown.assert_visible(Role::Tab, tab).selected, Some(true));
+        cx.update(|w, _| {
+            let fill = gpui::rgb(fill).into();
+            assert!(
+                w.painted_quads()
+                    .iter()
+                    .any(|quad| quad.background.as_solid() == Some(fill)),
+                "{tab}"
+            );
+        });
+    }
+}
+
+#[gpui::test]
+fn color_vision_changes_the_preview_alone(cx: &mut TestAppContext) {
+    let desk = Desk::new();
+    let (studio, cx) = desk.open(cx);
+    let before = colors(&studio, cx);
+    click(cx, Role::Button, "Color vision");
+    click(cx, Role::MenuItem, "Deuteranopia");
+    read(&studio, cx, |s| {
+        assert_eq!(s.preview.vision, Vision::Deuteranopia);
+        assert!(!s.dirty());
+    });
+    assert_eq!(colors(&studio, cx), before);
+    let seen = Vision::Deuteranopia.show(before.accent);
+    cx.update(|w, _| {
+        let fill = gpui::rgb(seen).into();
+        assert!(
+            w.painted_quads()
+                .iter()
+                .any(|quad| quad.background.as_solid() == Some(fill))
+        );
+    });
+    tree(cx).assert_visible(Role::Button, "Deuteranopia");
+}
+
+#[gpui::test]
+fn the_desktop_shows_nothing_until_asked_and_the_switch_turns_off_when_it_cannot(cx: &mut TestAppContext) {
+    let desk = Desk::new();
+    let (studio, cx) = desk.open(cx);
+    keys(cx, "ctrl-3");
+    read(&studio, cx, |s| assert!(s.live_edit().is_none()));
+    assert_eq!(
+        tree(cx).assert_visible(Role::Switch, "Preview on desktop").toggled,
+        Some(Toggled::False)
+    );
+    click(cx, Role::Switch, "Preview on desktop");
+    read(&studio, cx, |s| assert!(s.live_edit().is_some()));
+    keys(cx, "ctrl-n");
+    read(&studio, cx, |s| {
+        assert!(s.preview.on_desktop && s.live_edit().is_some());
+    });
+    click(cx, Role::Switch, "Preview on desktop");
+    read(&studio, cx, |s| assert!(s.live_edit().is_none()));
+}
+
+#[gpui::test]
+fn revert_goes_back_to_what_is_saved_and_can_be_undone(cx: &mut TestAppContext) {
+    let desk = Desk::new();
+    let (studio, cx) = desk.open(cx);
+    choose(&studio, cx, "nord");
+    assert!(tree(cx).find(Role::Button, "Revert").is_none());
+    keys(cx, "ctrl-3 ctrl-l");
+    let edited = colors(&studio, cx);
+    click(cx, Role::Button, "Revert");
+    assert_eq!(colors(&studio, cx), builtin::nord().colors);
+    read(&studio, cx, |s| assert!(!s.dirty()));
+    click(cx, Role::Button, "Undo");
+    assert_eq!(colors(&studio, cx), edited);
+    let count = std::iter::from_fn(|| {
+        cx.update(|w, cx| {
+            studio.update(cx, |s, cx| {
+                let more = s.session.as_ref().unwrap().can_step(true);
+                s.execute(Action::Undo, w, cx);
+                more.then_some(())
+            })
+        })
+    })
+    .count();
+    assert_eq!(count, 2);
+    assert_eq!(colors(&studio, cx), builtin::nord().colors);
+}
+
+#[gpui::test]
+fn the_arrows_walk_the_colors_and_a_terminal_color_shows_the_terminal(cx: &mut TestAppContext) {
+    let desk = Desk::new();
+    let (studio, cx) = desk.open(cx);
+    keys(cx, "ctrl-e");
+    assert!(tree(cx).assert_visible(Role::Button, "Canvas").focused);
+    keys(cx, "right down");
+    assert!(tree(cx).assert_visible(Role::Button, "Line").focused);
+    keys(cx, "end home");
+    assert!(tree(cx).assert_visible(Role::Button, "Canvas").focused);
+    read(&studio, cx, |s| assert_eq!(s.preview.scene, Scene::Desktop));
+    press(&studio, cx, Key::Color(Ink::Ansi12));
+    read(&studio, cx, |s| {
+        assert_eq!(s.preview.scene, Scene::Code);
+        assert_eq!(s.picker.open, Some(Some(Ink::Ansi12)));
+    });
+}

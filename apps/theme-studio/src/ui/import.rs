@@ -1,8 +1,16 @@
 // SPDX-License-Identifier: MIT
 
-use super::{Action, ControlSpec, LiveEdit, Opened, Outcome, Studio, StudioControl as Control};
-use crowbar_actions::{ActionError, appearance::library::Imported};
-use crowbar_ui::{FocusPool, UiPalette, component_input, scroll};
+use super::{
+    Action, Key, Page, Studio,
+    controls::{Choice, Control, Look, heading, quiet, status, tabs},
+    session::Session,
+    work::Job,
+};
+use crowbar_actions::{
+    ActionError,
+    appearance::library::{self, Imported},
+};
+use crowbar_ui::{component_input, scroll};
 use gpui::{prelude::*, *};
 use gpui_component::input::{InputEvent, InputState};
 use std::sync::{
@@ -10,18 +18,25 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub(super) enum Source {
+    #[default]
+    File,
+    Github,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Command {
+    Source(Source),
     File,
-    Preview,
+    Fetch,
     Cancel,
 }
 
 pub(super) struct Workspace {
-    repository: Entity<InputState>,
+    source: Source,
+    pub(super) repository: Entity<InputState>,
     _subscription: Subscription,
-    scroll: ScrollHandle,
-    error: Option<String>,
     pending: Option<Arc<AtomicBool>>,
 }
 
@@ -33,205 +48,161 @@ impl Drop for Workspace {
     }
 }
 
-impl Workspace {
-    pub(super) fn new(w: &mut Window, cx: &mut Context<Studio>) -> Self {
-        let repository = cx.new(|cx| {
-            InputState::new(w, cx)
-                .placeholder("https://github.com/owner/repository")
-                .validate(|s, _| s.len() <= 320)
-        });
-        let subscription = cx.subscribe_in(&repository, w, |s, _, event, w, cx| match event {
-            InputEvent::PressEnter { .. } => s.execute(Action::Import(Command::Preview), w, cx),
-            InputEvent::Change => {
-                if let Some(page) = &mut s.import
-                    && page.error.take().is_some()
-                {
-                    cx.notify();
-                }
-            }
-            _ => (),
-        });
-        Self {
-            repository,
-            _subscription: subscription,
-            scroll: ScrollHandle::new(),
-            error: None,
-            pending: None,
+pub(super) fn open(s: &mut Studio, w: &mut Window, cx: &mut Context<Studio>) {
+    let repository = cx.new(|cx| {
+        InputState::new(w, cx)
+            .placeholder("https://github.com/owner/repository")
+            .validate(|text, _| text.len() <= 320)
+    });
+    let subscription = cx.subscribe_in(&repository, w, |s, _, event, w, cx| match event {
+        InputEvent::PressEnter { .. } => s.execute(Action::ImportStep(Command::Fetch), w, cx),
+        InputEvent::Change => {
+            s.quiet();
+            cx.notify();
         }
-    }
+        _ => (),
+    });
+    s.enter_page(Page::Import(Workspace {
+        source: Source::default(),
+        repository,
+        _subscription: subscription,
+        pending: None,
+    }));
+    s.focus_on(Key::ImportFile, w, cx);
+}
 
-    pub(super) fn downloading(&self) -> bool {
-        self.pending.is_some()
-    }
-
-    pub(super) fn fetch_palette(
-        &mut self,
-        read: impl FnOnce(&str, &dyn Fn() -> bool) -> Result<Imported, ActionError> + Send + 'static,
-        w: &mut Window,
-        cx: &mut Context<Studio>,
-    ) {
-        let repository = self.repository.read(cx).value().trim().to_owned();
-        let cancelled = Arc::new(AtomicBool::new(false));
-        self.pending = Some(cancelled.clone());
-        self.error = None;
-        self.scroll = ScrollHandle::new();
-        let task = cx.background_executor().spawn(async move {
-            let result = read(&repository, &|| cancelled.load(Ordering::Acquire))
-                .and_then(Opened::imported)
-                .map_err(|error| error.message);
-            (cancelled, result)
-        });
-        cx.spawn_in(w, async move |this, cx| {
-            let (cancelled, result) = task.await;
-            let _ = this.update_in(cx, |s, w, cx| {
-                if cancelled.load(Ordering::Acquire) {
-                    return;
-                }
-                match result {
-                    Ok(opened) => {
-                        s.import = None;
-                        let preview = LiveEdit::design(&opened.theme, None);
-                        s.complete(Outcome::Opened(Box::new(opened), String::new()), w, cx);
-                        s.saved_preview = Some(preview);
-                    }
-                    Err(reason) => {
-                        if let Some(page) = &mut s.import {
-                            page.pending = None;
-                            page.error = Some(reason);
-                            page.repository.read(cx).focus_handle(cx).focus(w, cx);
-                        }
-                    }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+pub(super) fn command(s: &mut Studio, command: Command, w: &mut Window, cx: &mut Context<Studio>) {
+    let Some(Page::Import(page)) = &mut s.page else { return };
+    match command {
+        Command::Cancel => s.leave_page(w, cx),
+        _ if page.pending.is_some() => (),
+        Command::Source(source) => {
+            page.source = source;
+            s.quiet();
+        }
+        Command::File => {
+            s.quiet();
+            s.pick("Import", Key::ImportFile, Job::Import, w, cx);
+        }
+        Command::Fetch => fetch(s, library::import_omarchy, w, cx),
     }
 }
 
-impl Workspace {
-    pub(super) fn tab(
-        &self,
-        backwards: bool,
-        controls: &mut FocusPool<Control>,
-        w: &mut Window,
-        cx: &mut Context<Studio>,
-    ) {
-        let cancel = controls.handle(Control::ImportChoice(Command::Cancel), cx);
-        if self.downloading() {
-            cancel.focus(w, cx);
-            return;
-        }
-        let handles = [
-            controls.handle(Control::ImportChoice(Command::File), cx),
-            self.repository.read(cx).focus_handle(cx),
-            controls.handle(Control::ImportChoice(Command::Preview), cx),
-            cancel,
-        ];
-        let index = handles.iter().position(|h| h.is_focused(w)).unwrap_or(0);
-        handles[(index + if backwards { 3 } else { 1 }) % 4].focus(w, cx);
-    }
+pub(super) fn fetch(
+    s: &mut Studio,
+    read: impl FnOnce(&str, &dyn Fn() -> bool) -> Result<Imported, ActionError> + Send + 'static,
+    w: &mut Window,
+    cx: &mut Context<Studio>,
+) {
+    s.quiet();
+    let Some(Page::Import(page)) = &mut s.page else { return };
+    let repository = page.repository.read(cx).value().trim().to_owned();
+    let cancelled = Arc::new(AtomicBool::new(false));
+    page.pending = Some(cancelled.clone());
+    let task = cx.background_executor().spawn(async move {
+        let result = read(&repository, &|| cancelled.load(Ordering::Acquire)).and_then(Session::imported);
+        (cancelled, result)
+    });
+    s.focus_on(Key::Back, w, cx);
+    cx.spawn_in(w, async move |this, cx| {
+        let (cancelled, result) = task.await;
+        let _ = this.update_in(cx, |s, w, cx| {
+            if cancelled.load(Ordering::Acquire) {
+                return;
+            }
+            match result {
+                Ok(session) => s.enter_new(session, w, cx),
+                Err(error) => {
+                    if let Some(Page::Import(page)) = &mut s.page {
+                        page.pending = None;
+                        page.repository.read(cx).focus_handle(cx).focus(w, cx);
+                    }
+                    s.fail(error.message);
+                }
+            }
+            cx.notify();
+        });
+    })
+    .detach();
+}
 
-    pub(super) fn scroll(&self, event: &KeyDownEvent, w: &Window, cx: &App) -> bool {
-        if self.repository.read(cx).focus_handle(cx).is_focused(w) {
-            scroll::page(&self.scroll, event)
-        } else {
-            scroll::read(&self.scroll, event)
-        }
+pub(super) fn body(s: &mut Studio, w: &Window, cx: &mut Context<Studio>) -> Div {
+    let p = s.palette;
+    let Some(Page::Import(page)) = &s.page else {
+        return div();
+    };
+    let column = div().flex().flex_col().gap(px(20.));
+    if page.pending.is_some() {
+        return column.child(status("import-status", p, "Reading colors and wallpapers from GitHub…"));
     }
-
-    pub(super) fn panel(
-        &self,
-        controls: &mut FocusPool<Control>,
-        p: UiPalette,
-        browsing: bool,
-        focus: &FocusHandle,
-        w: &Window,
-        cx: &mut Context<Studio>,
-    ) -> (Div, Div) {
-        let button = |command, label: &'static str, controls: &mut FocusPool<Control>, cx: &mut Context<Studio>| {
-            ControlSpec::new(
-                format!("import-{command:?}"),
-                Control::ImportChoice(command),
-                label,
-                Action::Import(command),
-            )
-            .primary(command == Command::Preview)
-            .draw(controls, p, command != Command::Cancel, w, cx)
-        };
-        let bar = div()
-            .flex()
-            .items_center()
-            .child(button(Command::Cancel, "Cancel", controls, cx).aria_keyshortcuts("Escape"));
-        let heading = |title| {
-            div()
-                .font_weight(p.interface.emphasis())
-                .text_size(p.interface.px(16.))
-                .child(title)
-        };
-        let note = |text| {
-            div()
-                .text_color(rgb(p.muted))
-                .line_height(p.interface.line(21.))
-                .child(text)
-        };
-        let status = |text: String| {
-            div()
-                .id("import-status")
-                .role(Role::Status)
-                .aria_label(text.clone())
-                .child(text)
-        };
-        let compact = w.viewport_size().width < px(450.);
-        let mut content = div()
-            .w_full()
-            .max_w(px(550.))
-            .flex_none()
-            .flex()
-            .flex_col()
-            .gap(px(8.))
-            .px(px(if compact { 10. } else { 24. }))
-            .py(px(if w.viewport_size().height < px(280.) { 6. } else { 28. }));
-        if self.downloading() {
-            content = content.child(status("Reading colors and wallpapers from GitHub…".into()));
-        } else {
-            let focused = self.repository.read(cx).focus_handle(cx).is_focused(w);
-            let field = div()
-                .flex()
-                .flex_col()
-                .gap(px(4.))
-                .w_full()
-                .child(component_input(&self.repository, w, cx).aria_label("Omarchy repository URL"))
-                .when_some(self.error.as_ref(), |d, error| {
-                    d.child(status(error.clone()).text_color(rgb(p.danger)))
-                });
-            content = content
-                .child(heading("Local palette"))
-                .child(note("Omarchy colors.toml, Ghostty, Base16 or Base24 YAML"))
-                .child(button(Command::File, "Choose file…", controls, cx).self_start())
-                .child(div().my(px(12.)).h(px(1.)).bg(rgb(p.line)))
-                .child(heading("Omarchy on GitHub"))
-                .child(note(
-                    "Paste a public repository URL. Add /tree/REF to choose a branch, tag or commit.",
+    let source = page.source;
+    let repository = page.repository.clone();
+    let choices = [
+        (Source::File, "File", "From a file"),
+        (Source::Github, "GitHub", "From GitHub"),
+    ]
+    .map(|(choice, label, name)| Choice {
+        key: Key::ImportStep(Command::Source(choice)),
+        label,
+        name,
+        selected: source == choice,
+        help: None,
+        action: Action::ImportStep(Command::Source(choice)),
+    })
+    .into();
+    let column = column.child(tabs("Import from", choices, &mut s.controls, p, w, cx));
+    match source {
+        Source::File => {
+            let known = [
+                ("CrowbarOS", "the theme.json of a theme folder"),
+                ("Omarchy", "colors.toml, with the pictures beside it"),
+                ("Ghostty", "a theme or a .conf file"),
+                ("Base16 and Base24", "a .yaml scheme"),
+            ];
+            let choose = Control::text(Key::ImportFile, "Choose file…", Action::ImportStep(Command::File))
+                .look(Look::Primary)
+                .follow();
+            column
+                .child(heading(p, "Open a theme from this computer"))
+                .child(div().flex().flex_col().gap(px(6.)).children(known.map(|(name, file)| {
+                    div()
+                        .flex()
+                        .gap(px(12.))
+                        .child(div().flex_none().w(p.grow(132.)).child(name))
+                        .child(div().flex_1().min_w_0().text_color(rgb(p.muted)).child(file))
+                })))
+                .child(div().flex().child(choose.draw(&mut s.controls, p, w, cx)))
+                .child(quiet(
+                    p,
+                    "It opens as a new theme. Nothing is saved until you choose Save.",
                 ))
-                .child(scroll::target(field, focused))
-                .child(button(Command::Preview, "Preview theme", controls, cx).self_start())
-                .child(note(
-                    "Review the colors and wallpapers here before saving. Your desktop stays unchanged.",
-                ));
         }
-        let panel = scroll::follow(
-            div().w_full().flex().flex_col().items_center().child(content),
-            &self.scroll,
-            !browsing,
-            Some(focus),
-        )
-        .id("import-panel")
-        .flex_1()
-        .min_h_0()
-        .overflow_y_scroll()
-        .track_scroll(&self.scroll)
-        .on_scroll(cx.listener(|s, _, _, _| s.browsing = true));
-        (bar, div().flex_1().min_h_0().flex().flex_col().child(panel))
+        Source::Github => {
+            let focused = repository.read(cx).focus_handle(cx).is_focused(w);
+            let empty = repository.read(cx).value().trim().is_empty();
+            let fetch = Control::text(
+                Key::ImportStep(Command::Fetch),
+                "Import",
+                Action::ImportStep(Command::Fetch),
+            )
+            .look(Look::Primary)
+            .enabled(!empty)
+            .follow();
+            let field = component_input(&repository, w, cx).aria_label("Repository address");
+            column
+                .child(heading(p, "Open an Omarchy theme from GitHub"))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(scroll::target(div().flex_1().min_w_0().child(field), focused))
+                        .child(fetch.draw(&mut s.controls, p, w, cx)),
+                )
+                .child(quiet(
+                    p,
+                    "Paste the address of a public repository. Add /tree/ and a name for a branch, tag or commit. GitHub sees the request. Nothing is saved until you choose Save.",
+                ))
+        }
     }
 }

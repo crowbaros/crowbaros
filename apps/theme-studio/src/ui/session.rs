@@ -1,0 +1,297 @@
+// SPDX-License-Identifier: MIT
+
+use crowbar_actions::{
+    ActionError,
+    appearance::library::{ImportReport, Imported, WorkingTheme},
+};
+use crowbar_theme::editing::{Measurement, Role, measurements};
+use crowbar_ui::DraftGuard;
+use gpui::{RenderImage, Window};
+use std::{cell::OnceCell, sync::Arc};
+
+const STEPS: usize = 128;
+
+pub(super) type Tiles = Vec<Arc<RenderImage>>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Burst {
+    Name,
+    Typed(Option<Role>),
+    Held(Option<Role>),
+    Drag,
+}
+
+#[derive(Clone)]
+struct Step {
+    theme: WorkingTheme,
+    tiles: Tiles,
+}
+
+pub(super) struct Failing {
+    pub(super) worst: Measurement,
+    pub(super) count: usize,
+}
+
+pub(super) struct Session {
+    pub(super) number: u32,
+    pub(super) theme: WorkingTheme,
+    pub(super) tiles: Tiles,
+    pub(super) report: Option<ImportReport>,
+    pub(super) loading: bool,
+    untouched: bool,
+    saved: Step,
+    undo: Vec<Step>,
+    redo: Vec<Step>,
+    burst: Option<Burst>,
+    guard: DraftGuard,
+    failing: OnceCell<Option<Failing>>,
+}
+
+fn tiles(theme: &WorkingTheme) -> Result<Tiles, ActionError> {
+    theme
+        .pictures()
+        .iter()
+        .map(|item| {
+            let picture = item.preview();
+            crowbar_ui::render_image_from_rgba(picture.width, picture.height, picture.rgba.clone())
+        })
+        .collect::<Option<_>>()
+        .ok_or_else(|| ActionError::internal("Could not show this picture."))
+}
+
+fn same(a: &WorkingTheme, b: &WorkingTheme) -> bool {
+    let names = |theme: &WorkingTheme| {
+        theme
+            .pictures()
+            .iter()
+            .map(|picture| picture.preview().digest)
+            .collect::<Vec<_>>()
+    };
+    a.name == b.name
+        && a.appearance == b.appearance
+        && (a.study, a.accent, a.mood()) == (b.study, b.accent, b.mood())
+        && a.plan == b.plan
+        && a.selected() == b.selected()
+        && names(a) == names(b)
+}
+
+impl Session {
+    pub(super) fn prepare(theme: WorkingTheme) -> Result<Self, ActionError> {
+        let tiles = tiles(&theme)?;
+        Ok(Self::with(theme, tiles))
+    }
+
+    fn with(theme: WorkingTheme, tiles: Tiles) -> Self {
+        let saved = Step {
+            theme: theme.clone(),
+            tiles: tiles.clone(),
+        };
+        let mut guard = DraftGuard::default();
+        if theme.id().is_none() {
+            guard.changed();
+        }
+        Self {
+            number: 0,
+            theme,
+            tiles,
+            report: None,
+            loading: false,
+            untouched: false,
+            saved,
+            undo: Vec::new(),
+            redo: Vec::new(),
+            burst: None,
+            guard,
+            failing: OnceCell::new(),
+        }
+    }
+
+    pub(super) fn blank() -> Self {
+        Self {
+            untouched: true,
+            ..Self::with(WorkingTheme::blank(), Tiles::new())
+        }
+    }
+
+    pub(super) fn colors_only(theme: WorkingTheme) -> Self {
+        Self {
+            loading: true,
+            ..Self::with(theme, Tiles::new())
+        }
+    }
+
+    pub(super) fn imported(imported: Imported) -> Result<Self, ActionError> {
+        Ok(Self {
+            report: Some(imported.report),
+            ..Self::prepare(imported.theme)?
+        })
+    }
+
+    pub(super) fn dirty(&self) -> bool {
+        self.guard.is_dirty()
+    }
+
+    pub(super) fn holds_work(&self) -> bool {
+        self.dirty() && !self.untouched
+    }
+
+    pub(super) fn is_new(&self) -> bool {
+        self.theme.id().is_none()
+    }
+
+    pub(super) fn revision(&self) -> u64 {
+        self.guard.revision()
+    }
+
+    pub(super) fn title(&self) -> String {
+        let name = self.theme.name.trim();
+        if name.is_empty() { "Untitled" } else { name }.to_owned()
+    }
+
+    fn settle(&mut self) {
+        self.guard.changed();
+        if self.theme.unchanged() {
+            self.guard.saved(self.guard.revision());
+        }
+        self.untouched = false;
+        self.failing = OnceCell::new();
+    }
+
+    fn step(&self) -> Step {
+        Step {
+            theme: self.theme.clone(),
+            tiles: self.tiles.clone(),
+        }
+    }
+
+    pub(super) fn edit(&mut self, burst: Option<Burst>, change: impl FnOnce(&mut WorkingTheme)) -> bool {
+        let before = self.step();
+        change(&mut self.theme);
+        self.record(before, burst)
+    }
+
+    pub(super) fn show(&mut self, theme: WorkingTheme) -> Result<bool, ActionError> {
+        let before = self.step();
+        self.tiles = tiles(&theme)?;
+        self.theme = theme;
+        Ok(self.record(before, None))
+    }
+
+    pub(super) fn remove_picture(&mut self, index: usize) -> bool {
+        let before = self.step();
+        if self.theme.remove(index).is_err() {
+            return false;
+        }
+        self.tiles.remove(index);
+        self.record(before, None)
+    }
+
+    fn record(&mut self, before: Step, burst: Option<Burst>) -> bool {
+        if same(&before.theme, &self.theme) {
+            return false;
+        }
+        if burst.is_none() || self.burst != burst {
+            if self.undo.len() == STEPS {
+                self.undo.remove(0);
+            }
+            self.undo.push(before);
+        }
+        self.redo.clear();
+        self.burst = burst;
+        self.settle();
+        true
+    }
+
+    pub(super) fn held(&mut self, target: Option<Role>, repeated: bool) -> Burst {
+        if self.burst == Some(Burst::Drag) {
+            return Burst::Drag;
+        }
+        if !repeated {
+            self.burst = None;
+        }
+        Burst::Held(target)
+    }
+
+    pub(super) fn end_burst(&mut self) {
+        self.burst = None;
+    }
+
+    pub(super) fn cancel_drag(&mut self) {
+        if self.burst == Some(Burst::Drag) {
+            self.step_back(true);
+            self.redo.pop();
+        }
+    }
+
+    pub(super) fn can_step(&self, back: bool) -> bool {
+        !if back { &self.undo } else { &self.redo }.is_empty()
+    }
+
+    pub(super) fn step_back(&mut self, back: bool) -> bool {
+        let now = self.step();
+        let (from, to) = if back {
+            (&mut self.undo, &mut self.redo)
+        } else {
+            (&mut self.redo, &mut self.undo)
+        };
+        let Some(step) = from.pop() else { return false };
+        to.push(now);
+        self.put(step);
+        true
+    }
+
+    fn put(&mut self, step: Step) {
+        self.theme = self.theme.returned_to(&step.theme);
+        self.tiles = step.tiles;
+        self.burst = None;
+        self.settle();
+    }
+
+    pub(super) fn revert(&mut self) {
+        let before = self.step();
+        self.put(self.saved.clone());
+        self.record(before, None);
+        self.burst = None;
+    }
+
+    pub(super) fn finish_save(&mut self, theme: WorkingTheme, revision: u64) -> Result<(), ActionError> {
+        let tiles = tiles(&theme)?;
+        self.saved = Step {
+            theme: theme.clone(),
+            tiles: tiles.clone(),
+        };
+        if self.guard.revision() == revision {
+            self.theme = theme;
+            self.tiles = tiles;
+        } else {
+            self.theme = theme.returned_to(&self.theme);
+        }
+        self.burst = None;
+        self.settle();
+        Ok(())
+    }
+
+    pub(super) fn failing(&self) -> Option<&Failing> {
+        self.failing
+            .get_or_init(|| {
+                let mut failing: Vec<_> = measurements(&self.theme.colors())
+                    .into_iter()
+                    .filter(|pair| !pair.contrast.passes())
+                    .collect();
+                let score = |pair: &Measurement| pair.contrast.ratio() / pair.contrast.minimum;
+                failing.sort_by(|a, b| score(a).total_cmp(&score(b)));
+                Some(Failing {
+                    worst: *failing.first()?,
+                    count: failing.len(),
+                })
+            })
+            .as_ref()
+    }
+
+    pub(super) fn release(self, w: &mut Window) {
+        let steps = self.undo.into_iter().chain(self.redo).chain([self.saved]);
+        for tile in steps.flat_map(|step| step.tiles).chain(self.tiles) {
+            let _ = w.drop_image(tile);
+        }
+    }
+}
