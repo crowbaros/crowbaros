@@ -142,16 +142,23 @@ proptest! {
         out in prop::collection::vec((piece(), 1..3000_usize), 0..6),
         err in prop::collection::vec((piece(), 1..3000_usize), 0..6),
         command in "([ -~]|\n|é){0,6000}",
+        status in prop::sample::select(vec![
+            ProjectScriptStatus::Succeeded,
+            ProjectScriptStatus::Failed,
+            ProjectScriptStatus::Stopped,
+            ProjectScriptStatus::TimedOut,
+        ]),
     ) {
         let streams = [printed(&out), printed(&err)];
         let [stdout, stderr] = streams.each_ref().map(|bytes| read(bytes, &[8192]));
-        let mut whole = finished(command);
+        let limit = if status == ProjectScriptStatus::Succeeded { 24_000 } else { 9_500 };
+        let mut whole = ProjectScriptRun { status, ..finished(command) };
         let output = Printed { stdout, stderr };
         output.show(&mut whole);
         let run = output.for_agent(whole.clone());
         let size = |run: &ProjectScriptRun| serde_json::to_string(run).unwrap().len();
-        prop_assert!(size(&run) < 9_600, "{}", size(&run));
-        if size(&whole) <= AGENT_LIMIT && sized(&whole.command, encoded) <= AGENT_COMMAND_LIMIT {
+        prop_assert!(size(&run) < limit + 100, "{}", size(&run));
+        if size(&whole) <= limit && sized(&whole.command, encoded) <= AGENT_COMMAND_LIMIT {
             prop_assert_eq!(&run, &whole);
         }
         let texts = [
@@ -161,12 +168,13 @@ proptest! {
         for (bytes, (text, truncated, left_out)) in streams.iter().zip(texts) {
             prop_assert_eq!(truncated, left_out > 0);
             if truncated {
-                let limit = sized(text, encoded);
-                prop_assert!(limit > 3_700, "{limit}");
+                let shown = sized(text, encoded);
+                let share = (limit - 2_000) / 2;
+                prop_assert!(shown + 50 > share, "{shown}");
                 let all = String::from_utf8_lossy(bytes);
                 let (start, end) = text.split_once(&format!("[{} left out here]\n", amount(left_out))).unwrap();
                 prop_assert!(all.starts_with(start.trim_end_matches('\n')) && all.ends_with(end));
-                prop_assert!(sized(start, encoded) > 850 && sized(end, encoded) > 2_650);
+                prop_assert!(sized(start, encoded) + 100 > share / 4 && sized(end, encoded) + 200 > share / 4 * 3);
             } else {
                 prop_assert_eq!(text, &String::from_utf8_lossy(bytes));
             }

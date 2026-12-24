@@ -1,9 +1,10 @@
-use crowbar_protocol::lever::ProjectScriptRun;
+use crowbar_protocol::lever::{ProjectScriptRun, ProjectScriptStatus};
 use std::io::{self, Read};
 use std::os::fd::AsRawFd;
 
 const OUTPUT_LIMIT: usize = 32 * 1024;
-const AGENT_LIMIT: usize = 9_500;
+const AGENT_LIMIT: usize = 24_000;
+const AGENT_FAILURE_LIMIT: usize = 9_500;
 const AGENT_COMMAND_LIMIT: usize = 1_000;
 const START_LIMIT: usize = OUTPUT_LIMIT / 4;
 const MARKER_ROOM: usize = 64;
@@ -104,8 +105,9 @@ impl Printed {
         (run.command, _) = command.within(AGENT_COMMAND_LIMIT, encoded);
         run.stdout.clear();
         run.stderr.clear();
-        let around = serde_json::to_vec(&run).map_or(AGENT_LIMIT, |json| json.len());
-        let room = AGENT_LIMIT.saturating_sub(around);
+        let limit = agent_limit(run.status);
+        let around = serde_json::to_vec(&run).map_or(limit, |json| json.len());
+        let room = limit.saturating_sub(around);
         let [beside_out, beside_err] = [&self.stdout, &self.stderr].map(|output| {
             let (text, _) = output.within(room, encoded);
             room - sized(&text, encoded).min(room / 2)
@@ -119,6 +121,14 @@ impl Printed {
         (run.stderr, run.stderr_omitted_bytes) = self.stderr.within(err, size);
         run.stdout_truncated = run.stdout_omitted_bytes > 0;
         run.stderr_truncated = run.stderr_omitted_bytes > 0;
+    }
+}
+
+fn agent_limit(status: ProjectScriptStatus) -> usize {
+    if status == ProjectScriptStatus::Succeeded {
+        AGENT_LIMIT
+    } else {
+        AGENT_FAILURE_LIMIT
     }
 }
 

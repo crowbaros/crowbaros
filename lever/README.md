@@ -5491,7 +5491,8 @@ The bridge returns the result as JSON with the same fields and marks
 unsuccessful calls as errors. A harness cuts a long tool result before its
 Model reads it, which can drop the end of a stream. So the Agent gets
 shorter streams, cut in the same way, with their own exact amounts. The
-whole result stays under 10,000 bytes of JSON. The two streams share the
+whole result stays under 10,000 bytes of JSON, or 25,000 when the action
+succeeded, since a harness cuts a failure sooner. The two streams share the
 room, and one that needs less than half leaves the rest to the other. A
 long `command` is cut in the same way there. A failed setup gives the Agent
 the same shorter streams.
