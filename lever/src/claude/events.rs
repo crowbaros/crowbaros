@@ -1577,7 +1577,9 @@ impl ClaudeHarness {
     }
 
     fn handle_result_message(&mut self, value: &Value, events: &mut Vec<HarnessEvent>) {
-        if self.active_turn.is_some() && !self.prompt_taken && value["origin"]["kind"] == "task-notification" {
+        let ends_own_turn = value["origin"]["kind"] == "task-notification"
+            || matches!(self.own_turn, OwnTurn::Working | OwnTurn::Abandoned(_));
+        if self.active_turn.is_some() && !self.prompt_taken && ends_own_turn {
             self.own_turn = OwnTurn::None;
             return;
         }

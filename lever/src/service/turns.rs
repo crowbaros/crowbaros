@@ -2074,8 +2074,28 @@ impl Service {
             }
         }
 
+        self.abandon_run_behind_message(thread_id, requested_turn);
         broadcasts.extend(self.stop_working_turn(thread_id, requested_turn, log));
         broadcasts
+    }
+
+    /// Stops a turn the harness began that goes on behind a message Lever has
+    /// not sent yet, since that message's turn ends without a word to the harness.
+    fn abandon_run_behind_message(&mut self, thread_id: &str, requested_turn: Option<u64>) {
+        let waits = self.turns.working_turn(thread_id).is_some_and(|active| {
+            requested_turn.is_none_or(|turn| active.turn == turn)
+                && !matches!(
+                    active.dispatch,
+                    TurnDispatch::PromptInFlight { .. } | TurnDispatch::HarnessStarted { .. }
+                )
+        });
+        if waits
+            && let Some(harness) = self.thread_harness_mut(thread_id)
+            && harness.runs_own_turn()
+            && let Some(session) = harness.session_for_thread(thread_id).map(str::to_string)
+        {
+            harness.abandon_own_turn(&session);
+        }
     }
 
     fn stop_working_turn(&mut self, thread_id: &str, requested_turn: Option<u64>, log: &mut Log) -> Vec<Broadcast> {
@@ -2088,20 +2108,6 @@ impl Service {
         };
 
         let stop_uncommitted_move = active.move_commit.as_ref().is_some_and(|mc| !mc.committed);
-        let prompt_waits = !matches!(
-            active.dispatch,
-            TurnDispatch::PromptInFlight { .. } | TurnDispatch::HarnessStarted { .. }
-        );
-        if prompt_waits
-            && let Some(harness) = self.thread_harness_mut(thread_id)
-            && harness.runs_own_turn()
-            && let Some(session) = harness.session_for_thread(thread_id).map(str::to_string)
-        {
-            harness.abandon_own_turn(&session);
-        }
-        let Some(active) = self.turns.working_turn_mut(thread_id) else {
-            return Vec::new();
-        };
         match &active.dispatch {
             // HarnessStarted turns share cancel_session + stop_timeout handling since they have no Lever prompt.
             TurnDispatch::PromptInFlight { session_id } | TurnDispatch::HarnessStarted { session_id, .. } => {

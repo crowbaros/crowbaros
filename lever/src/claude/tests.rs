@@ -2579,6 +2579,23 @@ fn a_stop_before_a_message_is_taken_drops_the_run_until_its_result() {
 }
 
 #[test]
+fn a_message_waiting_on_a_run_is_not_ended_by_that_runs_result() {
+    use crate::harness::HarnessEvent;
+    for result in [reported("success"), json!({"type":"result","subtype":"success"})] {
+        let mut harness = idle_claude();
+        heard(&mut harness, init());
+        let uuid = send(&mut harness, 2);
+        assert!(heard(&mut harness, result.clone()).is_empty(), "{result}");
+        heard(&mut harness, lifecycle(&uuid, "started"));
+        assert!(heard(&mut harness, init()).is_empty());
+        assert!(matches!(
+            heard(&mut harness, json!({"type":"result","subtype":"success"})).as_slice(),
+            [HarnessEvent::PromptFinished { turn: 2, .. }]
+        ));
+    }
+}
+
+#[test]
 fn an_abandoned_run_says_nothing_more_and_the_next_one_is_a_turn() {
     use crate::harness::{Harness, HarnessEvent};
     let mut harness = idle_claude();
