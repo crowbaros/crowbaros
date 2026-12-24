@@ -3657,8 +3657,10 @@ one assignment. The folder needs no Git repository or registered project.
 - **Corrections.** `reuse_child` gives the next step to an idle work child of
   this parent, with its conversation, in the same folder, harness, Model and
   effort. It keeps its own mode as far as the parent allows then, so a
-  stricter mode the person picked in it still holds. A reviewer or researcher
-  can't become a work child, or the reverse.
+  stricter mode the person picked in it still holds. If the two modes differ
+  in when they ask the person, so that no access keeps to both, Lever refuses
+  and the parent can start a fresh child. A reviewer or researcher can't
+  become a work child, or the reverse.
 - **Stop.** Stop on the parent, on the child and Super+Escape end the work.
   Files already changed stay as they are.
 - **Interrupted work.** Lever can't know which edits were made, so it offers

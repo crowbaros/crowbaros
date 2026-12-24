@@ -1206,6 +1206,48 @@ fn review_on_one_turn_is_recorded_once_and_the_child_gets_only_the_brief() {
 }
 
 #[test]
+fn a_child_is_continued_only_where_its_own_mode_and_its_parents_both_hold() {
+    let dir = TempDir::new();
+    std::fs::write(dir.0.join("never-asks"), "").unwrap();
+    let (lever, mut peer, parent) = review_parent(&dir.0);
+    let mut watcher = handshake(&lever.person);
+    resume(&mut watcher, &parent);
+    let access = || std::fs::read_to_string(dir.0.join("access")).unwrap();
+    let mut request = review(&parent, "first", "Count the entries.");
+    request["op"] = json!("work");
+    let first = call(&mut peer, request.clone());
+    assert_eq!(first["reply"], "work-accepted", "{first}");
+    assert_eq!(review_ended(&mut watcher, &first)["state"], "done");
+    assert_eq!(access(), "workspaceWrite/never");
+    let child = first["child"].as_str().unwrap();
+    let choose = |peer: &mut UnixStream, thread: &str, mode: &str| {
+        let request = json!({"op":"set-mode","thread":thread,"mode":mode});
+        crate::common::wait_until(&format!("{thread} to be idle and take {mode}"), || {
+            call(peer, request.clone())["reply"] == "mode-set"
+        });
+    };
+    choose(&mut peer, &parent, "unrestricted");
+    let (_, turn) = send(&mut peer, Some(&parent), "go on");
+    turn_events(&mut peer, &parent, turn);
+    choose(&mut peer, child, "workspace-write");
+    request["reuse_child"] = json!(child);
+    request["key"] = json!("asks");
+    let second = call(&mut peer, request.clone());
+    assert_eq!(second["reply"], "work-accepted", "{second}");
+    assert_eq!(review_ended(&mut watcher, &second)["state"], "done");
+    assert_eq!(access(), "workspaceWrite/on-request");
+
+    choose(&mut peer, &parent, "workspace-write+never");
+    let (_, turn) = send(&mut peer, Some(&parent), "go on");
+    turn_events(&mut peer, &parent, turn);
+    request["key"] = json!("never asks");
+    let third = call(&mut peer, request);
+    assert_eq!(third["code"], "refused", "{third}");
+    assert!(third["message"].as_str().unwrap().contains("start fresh"), "{third}");
+    assert_eq!(resume(&mut peer, child)["turns"].as_array().unwrap().len(), 2);
+}
+
+#[test]
 fn review_evidence_compares_the_assigned_turn_and_a_focused_follow_up_without_copying_answers() {
     let dir = TempDir::new();
     let project = dir.0.join("work");

@@ -32,7 +32,7 @@ fn refused(message: &str) -> RequestOutcome {
     error_outcome(ErrorCode::Refused, message)
 }
 
-fn limited(mode: &str, ceiling: &str) -> Option<String> {
+pub(super) fn limited(mode: &str, ceiling: &str) -> Option<String> {
     if within(mode, ceiling) {
         return Some(mode.to_owned());
     }

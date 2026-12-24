@@ -1,4 +1,4 @@
-use super::super::delegate_access::{Given, Giver, give};
+use super::super::delegate_access::{Given, Giver, continued_mode, give};
 use super::super::instances::{AssignmentCheck, ProjectResult, ReviewFolders};
 use super::super::turns::WorkingTurn;
 use super::super::wire::RequestOutcome;
@@ -216,6 +216,7 @@ impl Service {
                         "This child can’t change files in its own mode. Ask the person to change it, or start fresh.",
                     ));
                 }
+                let mode = continued_mode(&link.own_mode, mode).map_err(refused)?;
                 (child.to_owned(), link.own_mode, mode, Some(session))
             }
         };

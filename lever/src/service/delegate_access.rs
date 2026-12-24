@@ -9,6 +9,7 @@ const UNMATCHED: &str = "Lever can’t match this harness to the parent’s acce
 const FROM_COPY: &str = "A delegate from a project copy can only read for now.";
 const NO_LIMITED_SESSION: &str = "Lever can’t open a read-only session on this harness.";
 const ONLY_READS: &str = "This child can only read. Continue it as it is or start a fresh one.";
+const ASKS_OTHERWISE: &str = "This child’s mode and the parent’s differ in when they ask the person, so Lever can’t keep to both. Ask the person to change one, or start fresh.";
 const HAS_PARENTS: &str = "This child has its parent’s access. Start a fresh one for less.";
 
 pub(super) struct Giver<'a> {
@@ -99,9 +100,18 @@ pub(super) fn continued(saved: DelegateAccess, asked: Option<DelegateAccess>) ->
     }
 }
 
+pub(super) fn continued_mode(own: &str, held: String) -> Result<String, &'static str> {
+    if within(&held, own) {
+        Ok(held)
+    } else {
+        Err(ASKS_OTHERWISE)
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Given, Giver, continued, fits, give};
+    use super::{Given, Giver, continued, continued_mode, fits, give};
+    use crate::service::sides::limited;
     use crate::service::thread_access::{has_full_access, within};
     use crowbar_protocol::lever::{
         AccessMode, CHOOSE_ACCESS, CONFIGURED_ACCESS, DelegateAccess, HarnessKind, Review, WriteScope, is_known_mode,
@@ -415,6 +425,36 @@ mod tests {
                     (asked == saved).then_some(saved),
                     "{asked:?}"
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn a_continued_child_stays_within_its_own_mode_and_its_parents_or_is_refused() {
+        let modes = known_modes();
+        for parent in KINDS {
+            let own_words: Vec<_> = modes
+                .iter()
+                .filter(|mode| AccessMode::parse(mode).is_some() == parent.configured_access())
+                .collect();
+            for ceiling in &own_words {
+                for own in &own_words {
+                    let held = limited(own, ceiling).unwrap();
+                    let common = modes.iter().any(|mode| within(mode, own) && within(mode, ceiling));
+                    let mode = continued_mode(own, held);
+                    assert_eq!(mode.is_ok(), common, "{parent:?} {ceiling} {own} {mode:?}");
+                    if let Ok(mode) = mode {
+                        assert!(
+                            within(&mode, own) && within(&mode, ceiling),
+                            "{parent:?} {ceiling} {own} {mode}"
+                        );
+                    }
+                }
+                for own in &modes {
+                    if fits(parent, ceiling, false, DelegateAccess::Parent, own) {
+                        assert_eq!(continued_mode(own, own.clone()), Ok(own.clone()));
+                    }
+                }
             }
         }
     }
