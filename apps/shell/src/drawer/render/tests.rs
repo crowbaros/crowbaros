@@ -5542,7 +5542,8 @@ fn a_child_offers_its_own_request_and_says_what_it_can_do_once_independent(cx: &
             ctrl.handle_event(
                 parse_agent_event(&json!({
                     "reply":"resumed","thread":"child","title":"Check the sum","working":true,
-                    "parent":{"thread":"parent","turn":1,"group":"check","task":"test","kind":kind},
+                    "parent":{"thread":"parent","turn":1,"group":"check","task":"test","kind":kind,
+                        "access":if kind == TaskKind::Work { "parent" } else { "commands" }},
                     "mode":mode,
                     "turns":[{"turn":1,"message":"Check the sum","state":"working","origin":kind.as_str(),
                         "requests":[{"request":"app","title":"apps_start","kind":"other","detail":"Calculator",

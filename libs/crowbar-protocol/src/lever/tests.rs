@@ -2401,6 +2401,43 @@ fn promotion_updates_a_finished_summary_without_allowing_a_late_event_to_reattac
 }
 
 #[test]
+fn what_lever_learns_of_a_task_after_it_ended_reaches_the_person() {
+    let ended: TaskSummary = serde_json::from_value(json!({
+        "id":"check","group":"review","turn":3,"position":0,"state":"done","ended":2,"access":"parent",
+        "instance":"work","model":"example","started":1,"child":{"thread":"child","turn":1}
+    }))
+    .unwrap();
+    let mut changed = ended.clone();
+    changed.changes = serde_json::from_value(json!({"unattributed":["Cargo.lock"],"unattributed_count":1})).unwrap();
+    let mut shared = ended.clone();
+    shared.overlaps = serde_json::from_value(json!([
+        {"thread":"other","evidence":"unattributed","files":["Cargo.lock"],"count":1}
+    ]))
+    .unwrap();
+    let mut lowered = ended.clone();
+    lowered.mode = "ask-first".into();
+    for (before, after) in [
+        (&ended, &changed),
+        (&changed, &shared),
+        (&shared, &lowered),
+        (&lowered, &ended),
+    ] {
+        assert!(after.supersedes(before));
+        assert!(!after.supersedes(after));
+        let mut stale = after.clone();
+        stale.state = TaskState::Working;
+        stale.ended = None;
+        assert!(!stale.supersedes(before));
+        let mut stopped = before.clone();
+        stopped.group_stopped = true;
+        assert!(!after.supersedes(&stopped));
+        let mut gone = before.clone();
+        gone.child = None;
+        assert!(!after.supersedes(&gone));
+    }
+}
+
+#[test]
 fn a_group_stop_preserves_outcomes_and_cannot_be_undone_by_a_late_event() {
     let mut member: TaskSummary = serde_json::from_value(json!({
         "id":"check","group":"review","turn":3,"position":0,"state":"working",
