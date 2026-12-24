@@ -42,6 +42,13 @@ fn theme_id_schema() -> Value {
     })
 }
 
+fn background_schema() -> Value {
+    json!({
+        "type": "string", "minLength": 1, "maxLength": 255,
+        "description": "A background filename listed for this theme, up to 255 bytes. Paths are refused."
+    })
+}
+
 /// Exhaustive registry of every OS action offered by `crowbar-actions`.
 ///
 /// Every variant here must have an index in [`Self::index`], an entry in

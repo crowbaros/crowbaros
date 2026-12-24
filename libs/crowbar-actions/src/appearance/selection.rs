@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use super::{AppearancePaths, PersonalPicture, SaveResult, WallpaperChange, pictures, revision, store::finish};
+use super::{AppearancePaths, PersonalPicture, SaveResult, pictures, revision, store::finish};
 use crate::ActionError;
 use crowbar_theme::{
     Theme, ThemeStore,
@@ -10,6 +10,18 @@ use crowbar_theme::{
 };
 use sha2::{Digest, Sha256};
 use std::path::PathBuf;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WallpaperChange {
+    /// One of the theme's own backgrounds, by filename.
+    Background(String),
+    /// The background after this one in the theme's list. Refused while a picture is pinned.
+    Next,
+    /// Release the pinned picture and return to the theme's own background.
+    Follow,
+    /// The person's own picture, which stays when the theme changes.
+    Personal(PersonalPicture),
+}
 
 /// One of a theme's backgrounds, read and encoded for the desktop.
 pub(super) struct Background {

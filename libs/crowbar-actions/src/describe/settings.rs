@@ -1,4 +1,4 @@
-use super::{ActionDescriptor, ActionId, theme, theme_id_schema};
+use super::{ActionDescriptor, ActionId, background_schema, theme_id_schema};
 use crate::appearance::Wallpaper;
 use crate::input::{
     MAX_LAYOUT_LEN, POINTER_SPEED_MAX, POINTER_SPEED_MIN, REPEAT_DELAY_MAX, REPEAT_DELAY_MIN, REPEAT_RATE_MAX,
@@ -310,7 +310,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
                 "type": "object",
                 "properties": {
                     "theme": theme_id_schema(),
-                    "wallpaper": theme::background_schema(),
+                    "wallpaper": background_schema(),
                     "visuals": {
                         "type":"object", "additionalProperties":false, "minProperties":1,
                         "properties":visual_properties(),

@@ -25,8 +25,7 @@ fn hex(value: &str, length: usize) -> bool {
 }
 
 pub use change::{
-    AppearanceChange, WallpaperChange, apply, cycle_background_result, follow_theme_wallpaper, set_personal_wallpaper,
-    undo,
+    AppearanceChange, apply, cycle_background_result, follow_theme_wallpaper, set_personal_wallpaper, undo,
 };
 pub use crowbar_protocol::launcher::{TrialCanceled, TrialInfo};
 pub use crowbar_theme::wallpaper::Origin as WallpaperOrigin;
@@ -34,6 +33,7 @@ pub use pictures::BackgroundPreview;
 pub use projection::{AppearanceSyncArgs, sync_apps};
 pub use report::{AppReport, AppStatus};
 pub use revision::{AppearanceRevision, catalog_fingerprint, load_for_edit, load_wallpaper_for_edit};
+pub use selection::WallpaperChange;
 pub use store::{SaveResult, get, reset};
 pub(crate) use themes::THEME_PAGE_LIMIT;
 pub use themes::{

@@ -1,17 +1,10 @@
 // SPDX-License-Identifier: MIT
 
-use super::{ActionDescriptor, ActionId, settings, theme_id_schema};
+use super::{ActionDescriptor, ActionId, background_schema, settings, theme_id_schema};
 use crate::appearance::THEME_PAGE_LIMIT;
 use crowbar_protocol::launcher::ONE_SHOT_TRIAL;
 use crowbar_theme::validation::{BUNDLE_SCHEMA_VERSION, LEGACY_BUNDLE_SCHEMA_VERSION};
 use serde_json::{Value, json};
-
-pub(super) fn background_schema() -> Value {
-    json!({
-        "type": "string", "minLength": 1, "maxLength": 255,
-        "description": "A background filename listed for this theme, up to 255 bytes. Paths are refused."
-    })
-}
 
 pub(super) fn backgrounds() -> Value {
     json!({ "type": "array", "maxItems": 16, "items": background_schema() })

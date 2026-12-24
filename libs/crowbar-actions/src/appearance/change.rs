@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: MIT
 
 use super::{
-    AppearancePaths, AppearanceRevision, PersonalPicture, SaveResult, WallpaperOrigin, pictures, revision,
-    selection::Selection, store::finish, types::AppearanceSetArgs,
+    AppearancePaths, AppearanceRevision, SaveResult, WallpaperOrigin, pictures, revision,
+    selection::{Selection, WallpaperChange},
+    store::finish,
+    types::AppearanceSetArgs,
 };
 use crate::ActionError;
 use crowbar_theme::{
@@ -22,18 +24,6 @@ pub struct AppearanceChange {
     pub preferences: PreferenceEdits,
     /// Refuse the change if the saved revision is another one.
     pub expected_revision: Option<u64>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum WallpaperChange {
-    /// One of the theme's own backgrounds, by filename.
-    Background(String),
-    /// The background after this one in the theme's list. Refused while a picture is pinned.
-    Next,
-    /// Release the pinned picture and return to the theme's own background.
-    Follow,
-    /// The person's own picture, which stays when the theme changes.
-    Personal(PersonalPicture),
 }
 
 impl AppearanceChange {
