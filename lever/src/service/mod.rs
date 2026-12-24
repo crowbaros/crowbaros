@@ -10,6 +10,7 @@ mod closing;
 mod compaction;
 mod coords;
 mod decode;
+mod delegate_access;
 mod delegation;
 mod discovery;
 mod dispatch;

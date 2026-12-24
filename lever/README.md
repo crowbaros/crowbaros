@@ -3617,9 +3617,10 @@ one assignment. The folder needs no Git repository or registered project.
   the person, in its own thread. A parent that is planning or read-only
   can't give work.
 - **Harnesses.** Any harness that is ready can take work from a parent with
-  Full access, except that Full access in Antigravity covers only Antigravity.
-  From other modes the child must use the same kind of harness, because Lever
-  can't compare one harness's modes with another's. The Model needs an effort
+  Full access. From other modes the child must use the same kind of harness,
+  because Lever can't compare one harness's modes with another's. Rules in a
+  harness's own settings limit that harness only, so a child on another
+  harness does not follow them. The Model needs an effort
   setting. `review-targets` with `"work":true` lists the choices, and
   `required_access` is the access a child would get. A
   managed copy can't give work yet.

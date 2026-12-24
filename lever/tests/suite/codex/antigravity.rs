@@ -575,6 +575,10 @@ struct Caller {
 
 impl Caller {
     fn start(version: &str, mode: &str) -> Self {
+        Self::scripted(version, mode, |_| json!([{"kind":"text","text":"Working."}]))
+    }
+
+    fn scripted(version: &str, mode: &str, steps: impl FnOnce(&Path) -> Value) -> Self {
         let dir = TempDir::new();
         std::fs::write(dir.0.join("workspace"), "example").unwrap();
         let script = crate::common::write_script(
@@ -583,7 +587,7 @@ impl Caller {
                 "agent_info":{"name":"Antigravity ACP Server","version":version},"session_id":MAIN,
                 "modes":true,"mode_values":["default","accept-edits","auto","plan"],
                 "models":[{"id":NEON,"name":"Example","efforts":["low","high"]}],
-                "turns":[{"match":"work","steps":[{"kind":"text","text":"Working."}],"stall":true},
+                "turns":[{"match":"work","steps":steps(&dir.0),"stall":true},
                     {"match":"","steps":[{"kind":"text","text":"Heard."}]}]
             }),
         );
@@ -710,6 +714,33 @@ fn only_the_main_antigravity_agent_can_delegate_and_it_gets_the_report() {
     let late = caller.call("review_targets", Some(MAIN), &json!({}));
     assert_eq!(late["ok"], false, "{late}");
     assert!(caller.dir.0.join("reviews").exists());
+}
+
+#[test]
+fn work_from_a_full_access_antigravity_parent_starts_on_codex_unasked_and_stops_when_the_parent_loses_it() {
+    let mut caller = Caller::scripted("1.6.3", "full-access", |dir| {
+        json!([{"kind":"text","text":"Working."},{"kind":"await_file","path":dir.join("lower")},
+            {"kind":"mode_change","mode":"default"}])
+    });
+    std::fs::write(caller.dir.0.join("full"), "").unwrap();
+    let mut watcher = handshake(&caller.lever.person);
+    resume(&mut watcher, &caller.thread);
+    let mut give = bridge_assignment("one", "wait")["arguments"].clone();
+    give["work"] = json!({});
+    let receipt = caller.call("delegate", Some(MAIN), &give);
+    assert_eq!(receipt["ok"], true, "{receipt}");
+    let given = read_until(&mut watcher, |event| {
+        assert_ne!(event["event"], "request", "{event}");
+        event["event"] == "task" && event["task"]["state"] == "working"
+    });
+    assert_eq!(given["task"]["access"], "parent", "{given}");
+    assert_eq!(given["task"]["mode"], "unrestricted", "{given}");
+    let access = caller.dir.0.join("access");
+    crate::common::wait_until("the brief to reach Codex", || access.exists());
+    assert_eq!(std::fs::read_to_string(access).unwrap(), "dangerFullAccess/never");
+    assert_eq!(caller.tasks()[0]["state"], "working");
+    std::fs::write(caller.dir.0.join("lower"), "").unwrap();
+    crate::common::wait_until("the work to stop", || caller.tasks()[0]["state"] == "stopped");
 }
 
 #[test]

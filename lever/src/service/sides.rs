@@ -1,4 +1,5 @@
-use super::thread_access::{has_full_access, within};
+use super::delegate_access::fits;
+use super::thread_access::within;
 use super::wire::{Broadcast, RequestOutcome, ThreadChange, error_outcome, mode_set, thread_updated};
 use super::{HarnessKey, Service};
 use crate::factory;
@@ -6,7 +7,8 @@ use crate::handoff::{self, HandoffReason};
 use crate::harness::Harness;
 use crate::log::Log;
 use crate::store::SideLink;
-use crowbar_protocol::lever::{AccessMode, ErrorCode, HarnessKind, WriteScope, canonical_mode_name};
+pub(super) use crowbar_protocol::lever::is_known_mode as known;
+use crowbar_protocol::lever::{AccessMode, DelegateAccess, ErrorCode, HarnessKind, WriteScope, canonical_mode_name};
 
 const CANNOT_DELEGATE: &str =
     "Side can’t give tasks, reviews or research to other threads or launch one. Ask for that in the parent thread.";
@@ -28,10 +30,6 @@ fn storage(err: String) -> RequestOutcome {
 
 fn refused(message: &str) -> RequestOutcome {
     error_outcome(ErrorCode::Refused, message)
-}
-
-pub(super) fn known(mode: &str) -> bool {
-    canonical_mode_name(mode).is_some() || AccessMode::parse(mode).is_some()
 }
 
 fn limited(mode: &str, ceiling: &str) -> Option<String> {
@@ -73,7 +71,7 @@ impl Service {
 
     /// Whether `mode` stays within `ceiling`. A child doing work can use
     /// another harness than its parent, whose modes mean something else. Only
-    /// full access that the parent's own harness provides covers those.
+    /// Full access covers those.
     fn within_parent(&self, link: &SideLink, mode: &str, ceiling: &str) -> bool {
         if !link.work {
             return within(mode, ceiling);
@@ -81,7 +79,13 @@ impl Service {
         let Some(parent) = self.parent_kind(link) else {
             return false;
         };
-        has_full_access(parent, ceiling) && known(mode) || self.same_kind(link, parent) && within(mode, ceiling)
+        fits(
+            parent,
+            ceiling,
+            self.same_kind(link, parent),
+            DelegateAccess::Parent,
+            mode,
+        )
     }
 
     fn parent_kind(&self, link: &SideLink) -> Option<HarnessKind> {

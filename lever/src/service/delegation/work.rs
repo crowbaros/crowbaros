@@ -1,14 +1,16 @@
+use super::super::delegate_access::{Given, Giver, give};
 use super::super::instances::{AssignmentCheck, ProjectResult, ReviewFolders};
 use super::super::turns::WorkingTurn;
 use super::super::wire::RequestOutcome;
 use super::super::{sides, thread_access};
 use super::{
     CatalogDirectory, FolderFingerprint, ReviewCapacity, ReviewFolder, ReviewPlan, ReviewPlans, ReviewRequester,
-    ReviewStatus, ReviewTarget, ReviewTargetsQuery, Service, ThreadMeta, factory, has_full_access, refused,
-    require_capacity, storage,
+    ReviewStatus, ReviewTarget, ReviewTargetsQuery, Service, ThreadMeta, factory, refused, require_capacity, storage,
 };
 use crate::store::TaskEvidence;
-use crowbar_protocol::lever::{AccessMode, HarnessInstanceConfig, HarnessKind, ProjectDelegation, Reply, WriteScope};
+use crowbar_protocol::lever::{
+    AccessMode, DelegateAccess, HarnessInstanceConfig, HarnessKind, ProjectDelegation, Reply, mode_can_write,
+};
 
 const NO_WRITING: &str = "The parent can’t change files now, so it can’t give work that does. Give read-only research or change the parent’s mode first.";
 const UNCONFIRMED: &str =
@@ -17,26 +19,18 @@ const NOT_COMPARABLE: &str = "Lever can’t hold this harness to the parent’s 
 const IN_A_COPY: &str = "Work that changes files can’t start from a managed copy yet. Do it in this thread.";
 const CHANGED: &str = "The parent, its access or the folder changed before the work could start. Nothing was sent.";
 
-fn writes(mode: &str) -> bool {
-    match AccessMode::parse(mode) {
-        Some(mode) => mode.writes != WriteScope::ReadOnly,
-        None => mode != "plan" && sides::known(mode),
-    }
-}
-
 /// The mode that gives a `child` harness the access a parent has now, or
 /// None when Lever could not tell one harness's modes from the other's.
 fn child_mode(parent: HarnessKind, mode: &str, child: HarnessKind) -> Option<String> {
-    if !writes(mode) {
-        None
-    } else if parent == child {
-        Some(mode.to_owned())
-    } else if !has_full_access(parent, mode) {
-        None
-    } else if child.configured_access() {
-        Some("unrestricted".into())
-    } else {
-        Some("full-access".into())
+    let giver = Giver {
+        kind: parent,
+        mode,
+        in_copy: false,
+    };
+    let needed = Some(DelegateAccess::Parent);
+    match give(Some(&giver), parent == child, child, needed, Err(NOT_COMPARABLE)) {
+        Ok(Given::Parent(given)) if mode_can_write(mode) => Some(given),
+        _ => None,
     }
 }
 
@@ -67,7 +61,7 @@ impl Service {
             return Err(refused(UNCONFIRMED));
         }
         let mode = self.access_now(thread, &parent.mode);
-        if writes(&mode) {
+        if mode_can_write(&mode) {
             Ok((kind, mode))
         } else {
             Err(refused(NO_WRITING))
@@ -217,7 +211,7 @@ impl Service {
                     .map_err(storage)?
                     .ok_or_else(|| refused(CHANGED))?;
                 let mode = self.side_mode(&link)?;
-                if !writes(&mode) {
+                if !mode_can_write(&mode) {
                     return Err(refused(
                         "This child can’t change files in its own mode. Ask the person to change it, or start fresh.",
                     ));
@@ -326,7 +320,8 @@ impl Service {
 #[cfg(test)]
 mod tests {
     use super::super::super::sides;
-    use super::{child_mode, has_full_access, writes};
+    use super::super::super::thread_access::has_full_access;
+    use super::{child_mode, mode_can_write};
     use crowbar_protocol::lever::{AccessMode, HarnessKind, Review, WriteScope};
 
     fn modes() -> Vec<String> {
@@ -375,7 +370,10 @@ mod tests {
                 for child in kinds {
                     let given = child_mode(parent, &mode, child);
                     if let Some(given) = &given {
-                        assert!(writes(&mode) && sides::known(given), "{parent:?} {mode} {child:?}");
+                        assert!(
+                            mode_can_write(&mode) && sides::known(given),
+                            "{parent:?} {mode} {child:?}"
+                        );
                         assert!(
                             parent == child && *given == mode || has_full_access(parent, &mode),
                             "{parent:?} {mode} {child:?} {given}"
@@ -383,7 +381,7 @@ mod tests {
                     }
                     assert_eq!(
                         given.is_some(),
-                        writes(&mode) && (parent == child || has_full_access(parent, &mode)),
+                        mode_can_write(&mode) && (parent == child || has_full_access(parent, &mode)),
                         "{parent:?} {mode} {child:?}"
                     );
                 }
@@ -397,7 +395,7 @@ mod tests {
             "choose-access",
             "",
         ] {
-            assert!(!writes(mode), "{mode}");
+            assert!(!mode_can_write(mode), "{mode}");
         }
     }
 }

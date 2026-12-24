@@ -131,7 +131,7 @@ pub(super) fn has_full_access(kind: HarnessKind, mode: &str) -> bool {
         AccessMode::parse(mode)
             .is_some_and(|mode| mode.writes == WriteScope::Unrestricted && mode.review == Review::Never)
     } else {
-        kind.owns_full_access() && mode == "full-access"
+        mode == "full-access"
     }
 }
 

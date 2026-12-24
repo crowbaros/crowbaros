@@ -2507,17 +2507,16 @@ from what [Lever supports today](../lever/README.md#review).
   parent's access now, planning included. Lever compares the live sessions
   after every request and harness event and stops work that exceeds it.
   Two harnesses compare only when they use the same kind of access, or
-  when the parent has Full access that its own harness provides. Refuse
-  any other pair. Check the parent, folder, project limits, access and
-  Model again right before sending the brief. Refuse the child's calls
-  that would delegate, launch, message or read another thread or change
-  the project. It can look up the project's notes and suggest one. Leave
-  out the parent's shares and root allowances. The answer returns even if
-  the parent has less access by then, since the work used the parent's
-  own. After an interruption, never offer to send the brief again. The
-  parent checks the folder and gives what remains. Reviews and research
-  keep their restricted sessions, and a child never changes from one kind
-  to the other.
+  when the parent has Full access. Refuse any other pair. Check the
+  parent, folder, project limits, access and Model again right before
+  sending the brief. Refuse the child's calls that would delegate, launch,
+  message or read another thread or change the project. It can look up the
+  project's notes and suggest one. Leave out the parent's shares and root
+  allowances. The answer returns even if the parent has less access by then,
+  since the work used the parent's own. After an interruption, never offer
+  to send the brief again. The parent checks the folder and gives what
+  remains. Reviews and research keep their restricted sessions, and a child
+  never changes from one kind to the other.
 - **An overlap is a warning, with its evidence.** Threads that work together
   share a folder with no lock. [One module](../lever/src/store/turns/overlap.rs)
   finds the files that a work child and a related thread both touched while

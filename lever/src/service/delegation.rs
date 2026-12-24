@@ -4,8 +4,8 @@ mod work;
 use super::Service;
 use super::catalog::CatalogDirectory;
 use super::decode::MainCaller;
+use super::delegate_access::continued;
 use super::instances::{AssignmentCheck, ProjectCheck, ProjectResult, ReviewFolders};
-use super::thread_access::has_full_access;
 use super::wire::{ReplyFrame, RequestOutcome, ThreadChange, default_cwd, error_outcome, thread_updated};
 use crate::factory;
 use crate::harness::{REVIEW_ACCESS, ReviewSession};
@@ -14,9 +14,9 @@ use crate::store::{
     AssignmentKind, GroupStop, ReviewFolder, ReviewGroup, ReviewPlan, ReviewReturn, TaskEvidence, ThreadMeta,
 };
 use crowbar_protocol::lever::{
-    AccessMode, AskSide, ErrorCode, HarnessInstanceConfig, HarnessKind, InstanceState, MAX_ACTIVE_REVIEWS,
-    ProjectDelegation, Reply, ReviewCapacity, ReviewModel, ReviewStatus, ReviewTarget, ReviewTools, SendDelegate,
-    TaskState, TaskSummary, TurnDelegate, resolve_delegate_target,
+    AccessMode, AskSide, DelegateAccess, ErrorCode, HarnessInstanceConfig, HarnessKind, InstanceState,
+    MAX_ACTIVE_REVIEWS, ProjectDelegation, Reply, ReviewCapacity, ReviewModel, ReviewStatus, ReviewTarget, ReviewTools,
+    SendDelegate, TaskState, TaskSummary, TurnDelegate, resolve_delegate_target,
 };
 
 pub(super) struct ReviewTargetsQuery<'a> {
@@ -787,7 +787,9 @@ impl Service {
             .review_session(child, instance)
             .map_err(storage)?
             .ok_or_else(unavailable)?;
-        if tools.required.is_some() && saved.tools != Some(tools.offered)
+        let access = saved.tools.map_or(DelegateAccess::ReadOnly, DelegateAccess::from);
+        let asked = tools.required.map(|_| DelegateAccess::from(tools.offered));
+        if continued(access, asked).is_err()
             || saved.tools.is_some_and(|original| {
                 factory::select_review_tools(harness.kind, tools.offered, Some(original)) != Ok(original)
             })
@@ -1751,7 +1753,8 @@ impl Service {
 
 #[cfg(test)]
 mod tests {
-    use super::{HarnessKind, access_covers_review, has_full_access};
+    use super::{HarnessKind, access_covers_review};
+    use crate::service::thread_access::has_full_access;
 
     #[test]
     fn review_evidence_and_rechecks_require_both_threads_to_remain_available() {
@@ -1866,7 +1869,11 @@ mod tests {
                 *mode == "full-access",
                 "{mode}"
             );
-            assert!(!has_full_access(HarnessKind::Antigravity, mode), "{mode}");
+            assert_eq!(
+                has_full_access(HarnessKind::Antigravity, mode),
+                *mode == "full-access",
+                "{mode}"
+            );
         }
     }
 

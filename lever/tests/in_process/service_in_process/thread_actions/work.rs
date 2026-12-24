@@ -814,6 +814,12 @@ fn a_correction_keeps_the_stricter_mode_the_person_chose_and_not_a_limit_that_ha
     assert_eq!(working.mode(), "ask-first");
 }
 
+fn set_mode(pair: &Pair, thread: &str, mode: &str) {
+    pair.db
+        .execute("UPDATE threads SET mode=?2 WHERE id=?1", [thread, mode])
+        .unwrap();
+}
+
 fn move_to_another_harness(pair: &mut Pair, thread: &str) {
     let add = json!({"op":"add-instance","instance":{"id":"agy","name":"Antigravity","kind":"antigravity","program":"example"}});
     let added = pair
@@ -846,10 +852,28 @@ fn a_working_child_stops_when_its_parent_moves_to_a_harness_lever_cannot_compare
 }
 
 #[test]
+fn full_access_on_another_harness_covers_a_working_child_until_the_parent_gets_less() {
+    let mut working = Working::new("full-access");
+    let parent = working.parent.clone();
+    working.end(&parent, 1);
+    working.pair.harness.take_calls();
+    move_to_another_harness(&mut working.pair, &parent);
+    working.pair.service.on_wake(&mut working.pair.log);
+    assert!(!working.cancelled());
+    assert_eq!(working.task(), "working");
+    set_mode(&working.pair, &parent, "ask-first");
+    working.pair.service.on_wake(&mut working.pair.log);
+    assert!(working.cancelled());
+    working.stopped(1);
+    assert_eq!(working.task(), "stopped");
+}
+
+#[test]
 fn a_parent_that_moved_to_a_harness_lever_cannot_compare_holds_its_child() {
     let mut working = Working::new("full-access");
     let (parent, child) = (working.parent.clone(), working.child.clone());
     working.end(&child, 1);
+    set_mode(&working.pair, &parent, "ask-first");
     move_to_another_harness(&mut working.pair, &parent);
     for mode in ["full-access", "ask-first"] {
         let sent = json!({"op":"send","thread":child,"mode":mode,"text":"Go on"});

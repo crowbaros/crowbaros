@@ -230,6 +230,10 @@ pub(crate) fn work_capabilities(instance: &HarnessInstanceConfig, command_networ
     }
 }
 
+pub(crate) fn can_leave_out_commands(kind: HarnessKind) -> bool {
+    kind == HarnessKind::ClaudeCode
+}
+
 pub(crate) fn select_review_tools(
     kind: HarnessKind,
     offered: ReviewTools,
@@ -238,7 +242,7 @@ pub(crate) fn select_review_tools(
     match required {
         None => Ok(offered),
         Some(tools) if offered == tools => Ok(tools),
-        Some(ReviewTools::FilesOnly) if kind == HarnessKind::ClaudeCode => Ok(ReviewTools::FilesOnly),
+        Some(ReviewTools::FilesOnly) if can_leave_out_commands(kind) => Ok(ReviewTools::FilesOnly),
         Some(ReviewTools::FilesOnly) => Err("This harness cannot disable commands. Choose a files-only reviewer."),
         Some(ReviewTools::Commands) if offered == ReviewTools::CommandsWithScratch => Ok(offered),
         Some(ReviewTools::Commands) => Err("This reviewer cannot run commands. Choose a reviewer that can run them."),
