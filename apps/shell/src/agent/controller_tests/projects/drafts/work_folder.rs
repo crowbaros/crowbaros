@@ -14,6 +14,7 @@ fn found(project: &str, folder: &str) -> WorkFolder {
         project: project.into(),
         folder: folder.into(),
         copy_by_default: false,
+        earlier: None,
         git: None,
         setup: Vec::new(),
         writers: Vec::new(),
@@ -25,6 +26,7 @@ fn tell(ctrl: &mut AgentController, folder: WorkFolder) {
         request: CheckWorkFolder {
             project: folder.project.clone(),
             folder: Some(folder.folder.clone()),
+            request_id: None,
         },
         found: Ok(Box::new(folder)),
     });
@@ -328,7 +330,7 @@ fn a_project_that_starts_in_copies_makes_one_and_waits_for_a_second_send() {
             ..found("one", "/work/Books")
         },
     );
-    assert!(ctrl.render_snapshot().work_place.unwrap().undecided);
+    assert!(ctrl.render_snapshot().work_place.unwrap().asks_for_copy());
     let entered = ctrl.handle_intent(AgentIntent::Enter);
     no_start(&entered);
     let request = copying(&entered);
@@ -465,6 +467,7 @@ fn show(ctrl: &mut AgentController) {
 fn the_folder_in_use_stays_marked_after_looking_at_another() {
     let mut ctrl = several_folders();
     let marked = |ctrl: &AgentController| ctrl.render_snapshot().folder_picker.unwrap().in_folder();
+    tell(&mut ctrl, found("one", "/work/Books"));
     show(&mut ctrl);
     assert!(marked(&ctrl));
     choose(&mut ctrl, FolderAction::Root("/work/Art".into()));
@@ -540,6 +543,7 @@ fn fail_look(ctrl: &mut AgentController, reason: &str) -> Vec<AgentEffect> {
         request: CheckWorkFolder {
             project: "one".into(),
             folder: Some("/work/Books".into()),
+            request_id: None,
         },
         found: Err(reason.into()),
     })
@@ -598,6 +602,7 @@ fn an_edit_elsewhere_checks_the_visible_folder_again_one_look_at_a_time() {
             request: CheckWorkFolder {
                 project: "one".into(),
                 folder: Some("/work/Books".into()),
+                request_id: None,
             },
             found: Ok(Box::new(found("one", "/work/Books"))),
         })
@@ -609,4 +614,63 @@ fn an_edit_elsewhere_checks_the_visible_folder_again_one_look_at_a_time() {
     ctrl.handle_intent(AgentIntent::DrawerClosed);
     assert!(asked(&ctrl.handle_event(AgentEvent::FilesEdited)).is_empty());
     assert_eq!(asked(&ctrl.handle_intent(AgentIntent::DrawerOpened)).len(), 1);
+}
+
+fn starts_in_copies(folder: &str) -> WorkFolder {
+    WorkFolder {
+        copy_by_default: true,
+        ..found("one", folder)
+    }
+}
+
+#[test]
+fn a_failed_check_keeps_what_lever_said_about_where_the_project_starts() {
+    let mut ctrl = several_folders();
+    tell(&mut ctrl, starts_in_copies("/work/Books"));
+    assert_eq!(asked(&ctrl.handle_event(AgentEvent::FilesEdited)).len(), 1);
+    fail_look(&mut ctrl, "Try again shortly.");
+    show(&mut ctrl);
+    fail_look(&mut ctrl, "Try again shortly.");
+    for root in ["/work/Art", "/work/Books"] {
+        assert!(!ctrl.render_snapshot().folder_picker.unwrap().in_folder());
+        choose(&mut ctrl, FolderAction::Root(root.into()));
+    }
+    choose(&mut ctrl, FolderAction::Close);
+    let entered = ctrl.handle_intent(AgentIntent::Enter);
+    no_start(&entered);
+    assert_eq!(copying(&entered).folder.as_deref(), Some("/work/Books"));
+
+    let mut ctrl = draft("Check the ending");
+    tell(&mut ctrl, starts_in_copies("/work/Books"));
+    assert_eq!(asked(&ctrl.handle_event(AgentEvent::FilesEdited)).len(), 1);
+    fail_look(&mut ctrl, "Try again shortly.");
+    choose(&mut ctrl, FolderAction::Check);
+    tell(&mut ctrl, found("one", "/work/Books"));
+    offer(&mut ctrl);
+    let entered = ctrl.handle_intent(AgentIntent::Enter);
+    let drafts = archive(&entered);
+    assert!(has_command(&ctrl.handle_event(saved_event(&drafts, true)), |c| {
+        matches!(c, AgentCommand::Send { workspace: None, .. })
+    }));
+}
+
+#[test]
+fn no_folder_is_marked_before_lever_has_said_where_the_project_starts() {
+    let marked = |ctrl: &AgentController| ctrl.render_snapshot().folder_picker.unwrap().in_folder();
+    let mut ctrl = draft("Check the ending");
+    fail_look(&mut ctrl, "Too slow.");
+    show(&mut ctrl);
+    assert!(!marked(&ctrl));
+    tell(&mut ctrl, found("one", "/work/Books"));
+    assert!(marked(&ctrl));
+    choose(&mut ctrl, FolderAction::Check);
+    fail_look(&mut ctrl, "Too slow.");
+    assert!(marked(&ctrl));
+
+    let mut ctrl = draft("Check the ending");
+    fail_look(&mut ctrl, "Too slow.");
+    show(&mut ctrl);
+    choose(&mut ctrl, FolderAction::Folder);
+    show(&mut ctrl);
+    assert!(marked(&ctrl));
 }

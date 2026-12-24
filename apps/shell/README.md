@@ -2407,7 +2407,9 @@ can't tell what else they will change, and says so. **Use a separate copy**
 makes one from the current files. Nothing keeps you from sending without it.
 The line follows the work: it changes when a thread starts, ends or changes
 another file. If Lever can't check the folder, the line says why and offers
-**Check again**. You can still send.
+**Check again**. You can still send. The line names only the project folder
+until Lever has said whether the project starts there or in a copy, and a
+later check that fails doesn't change that.
 
 **Change** opens **Where to work**. Choose with Tab and Enter, and leave
 with Escape.

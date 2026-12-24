@@ -538,7 +538,7 @@ impl AgentController {
                 self.refuse(format!("{problem}."), effects);
                 return;
             }
-            if place.undecided {
+            if place.asks_for_copy() {
                 self.folder_action(super::FolderAction::Create(CopyStart::Current), effects);
                 effects.extend([AgentEffect::SyncAgentView, AgentEffect::NotifyDrawer]);
                 return;

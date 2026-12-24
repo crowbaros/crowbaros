@@ -530,6 +530,7 @@ fn parse_copies(args: &[String]) -> Result<Command, String> {
     Ok(Command::Copies(CheckWorkFolder {
         project: project.clone(),
         folder,
+        request_id: None,
     }))
 }
 
@@ -1568,6 +1569,7 @@ mod tests {
             Ok(Command::Copies(CheckWorkFolder {
                 project: "Book".into(),
                 folder: Some("/work/art".into()),
+                request_id: None,
             }))
         );
         for line in [&["copies"][..], &["copies", "--folder"], &["copies", "Book", "extra"]] {

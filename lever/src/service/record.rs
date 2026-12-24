@@ -30,8 +30,8 @@ use crate::store::{
 };
 use crowbar_protocol::lever::{ActState, ErrorCode, RECORDING_ACT, TOOL_GENERATE_IMAGE};
 use crowbar_protocol::lever::{
-    ChooseForkCopy, CreateProjectCopy, ForkOrigin, ForkThread, LaunchThread, LaunchWorkspace, ProjectCopies,
-    ProjectCopy, ProjectStart, ProjectSummary, SetProjectStart,
+    ChooseForkCopy, CreateProjectCopy, EarlierLaunch, ForkOrigin, ForkThread, LaunchThread, LaunchWorkspace,
+    ProjectCopies, ProjectCopy, ProjectStart, ProjectSummary, SetProjectStart,
 };
 use crowbar_protocol::lever::{
     CompactionState, Event as WireEvent, HistoryLink, HistoryPage, HistoryPassage, NoteWire, ParentActivity,
@@ -317,6 +317,10 @@ impl<'a> Recorded<'a> {
         request: &LaunchThread,
     ) -> Result<Option<LaunchWorkspace>, ProjectError> {
         self.store.saved_workspace(source, request)
+    }
+
+    pub(super) fn earlier_launch(&self, project: &str, id: &str) -> Result<Option<EarlierLaunch>, ProjectError> {
+        self.store.earlier_launch(project, id)
     }
 
     pub(super) fn project_copies(

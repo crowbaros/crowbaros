@@ -10281,6 +10281,7 @@ fn a_long_copy_leaves_other_requests_free_and_can_be_cancelled() {
     let look = CheckWorkFolder {
         project: "one".into(),
         folder: None,
+        request_id: None,
     };
     sender.dispatch(AgentCommand::CheckWorkFolder(look.clone()));
     let mut looked = false;

@@ -6043,6 +6043,11 @@ its folders. A folder that is missing or was replaced gives `project-error`.
   No harness reports what a command changes, so Lever can't tell whether the
   new work will meet the old. The list warns and stops nothing.
 - `copy_by_default` is `true` when the project starts work in copies.
+- `earlier` is there when you gave the `request_id` of a person's
+  [launch](#launch-thread) and it isn't new. `copy` means that a copy was
+  made with that ID as its `key`: launch there. `sent` means that Lever has
+  the launch: send the same one again. Either holds even if the project has
+  since changed where it starts work.
 - `setup` names the project's actions that a [launch](#setup-during-launch)
   runs in a new copy.
 

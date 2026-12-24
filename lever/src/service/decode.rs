@@ -2231,6 +2231,7 @@ mod tests {
             ClientRequest::CheckWorkFolder(crowbar_protocol::lever::CheckWorkFolder {
                 project: "p-book".into(),
                 folder: Some("/work/art".into()),
+                request_id: Some("first-1".into()),
             }),
             ClientRequest::ProjectCopies(crowbar_protocol::lever::ProjectCopies {
                 project: "p-book".into(),

@@ -163,6 +163,22 @@ pub struct CheckWorkFolder {
     /// One of the project's folders, or none for its primary folder.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder: Option<String>,
+    /// The request ID of the person's launch that the answer is for, to learn
+    /// whether it is a retry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<String>,
+}
+
+/// What an earlier launch with the same request ID left. It decides where a
+/// retry goes, whatever the project starts with now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum EarlierLaunch {
+    /// A copy was made under that ID first. The launch goes there.
+    Copy,
+    /// Lever has the launch as it was sent. Sending the same one again returns
+    /// its thread.
+    Sent,
 }
 
 /// What a new thread finds in a project's folder.
@@ -173,6 +189,10 @@ pub struct WorkFolder {
     /// Whether the project asks for a separate copy unless told otherwise.
     #[serde(default, skip_serializing_if = "is_false")]
     pub copy_by_default: bool,
+    /// What an earlier launch with the asked request ID left, or none when
+    /// the ID is new.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub earlier: Option<EarlierLaunch>,
     /// What a copy can start from, or none when the folder is not the root of
     /// a Git repository.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -375,6 +395,7 @@ mod tests {
             project: "p-book".into(),
             folder: "/work/book".into(),
             copy_by_default: false,
+            earlier: None,
             git: None,
             setup: Vec::new(),
             writers: Vec::new(),

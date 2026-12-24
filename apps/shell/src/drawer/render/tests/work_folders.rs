@@ -80,6 +80,7 @@ fn folder(view: &Entity<AgentSurface>, win: &mut VisualTestContext, more: &Value
         request: CheckWorkFolder {
             project: "one".into(),
             folder: Some("/work/Books".into()),
+            request_id: None,
         },
         found: Ok(serde_json::from_value(found).unwrap()),
     };
@@ -118,7 +119,7 @@ fn a_draft_offers_a_copy_beside_another_writer_and_every_step_works_from_the_key
         cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 428., false, cx));
     win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
     win.simulate_input("Rewrite the ending");
-    assert!(has(win, Role::Status, "Works in /work/Books"));
+    assert!(has(win, Role::Status, "Project folder /work/Books"));
     assert!(!has(win, Role::Button, "Use a separate copy"));
     folder(
         &view,
@@ -355,13 +356,14 @@ fn a_folder_lever_could_not_check_is_checked_again_from_the_keyboard(cx: &mut Te
         request: CheckWorkFolder {
             project: "one".into(),
             folder: Some("/work/Books".into()),
+            request_id: None,
         },
         found: Err("The folder is missing.".into()),
     };
     win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
     win.simulate_input("Rewrite the ending");
     hear(&view, win, missing());
-    assert!(has(win, Role::Status, "Works in /work/Books"));
+    assert!(has(win, Role::Status, "Project folder /work/Books"));
     assert!(has(win, Role::Status, LINE));
     assert!(has(win, Role::Button, "Check & send"));
     looks();
@@ -389,6 +391,19 @@ fn a_folder_lever_could_not_check_is_checked_again_from_the_keyboard(cx: &mut Te
     assert!(!has(win, Role::Button, "Check again"));
     win.simulate_keystrokes("escape");
     assert!(!has(win, Role::Dialog, "Where to work"));
+    assert!(has(win, Role::Status, "Works in /work/Books"));
+
+    folder(&view, win, &json!({"copy_by_default":true}));
+    hear(&view, win, AgentEvent::FilesEdited);
+    hear(&view, win, missing());
+    assert!(has(
+        win,
+        Role::Status,
+        "This project starts in a separate copy of /work/Books"
+    ));
+    assert!(has(win, Role::Button, "Make a copy"));
+    hear(&view, win, AgentEvent::FilesEdited);
+    folder(&view, win, &json!({}));
 
     hear(&view, win, AgentEvent::Disconnected);
     assert!(has(

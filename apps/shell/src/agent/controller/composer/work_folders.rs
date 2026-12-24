@@ -12,15 +12,29 @@ use std::path::Path;
 const OFFLINE: &str = "Lever is offline.";
 const CANCELLED: &str = "You cancelled the copy. Nothing was sent.";
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StartsIn {
+    Folder,
+    Copy,
+    Unknown,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct WorkPlace {
     pub(crate) workspace: DraftWorkspace,
-    pub(crate) undecided: bool,
+    pub(crate) chosen: bool,
+    pub(crate) starts: StartsIn,
     pub(crate) others: Option<String>,
     pub(crate) others_counted: Option<String>,
     pub(crate) unchecked: Option<String>,
     pub(crate) checking: bool,
     pub(crate) setup: Vec<String>,
+}
+
+impl WorkPlace {
+    pub(crate) fn asks_for_copy(&self) -> bool {
+        !self.chosen && self.starts == StartsIn::Copy
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -38,6 +52,7 @@ pub(crate) struct FolderPicker {
     pub(crate) selected: Option<String>,
     works_in: Option<String>,
     chosen: bool,
+    starts: StartsIn,
     pub(crate) folder: Option<Box<WorkFolder>>,
     pub(crate) unchecked: Option<String>,
     pub(crate) checking: bool,
@@ -65,8 +80,8 @@ impl FolderPicker {
         if !self.for_draft() {
             return self.selected.is_none();
         }
-        let asks_for_copy = || self.folder.as_ref().is_some_and(|folder| folder.copy_by_default);
-        self.works_in.is_some() && self.works_in == self.source && (self.chosen || !asks_for_copy())
+        let works_here = self.chosen || self.starts == StartsIn::Folder;
+        works_here && self.works_in.is_some() && self.works_in == self.source
     }
 
     fn new(owner: Owner, project: String, source: Option<String>, selected: Option<String>) -> Self {
@@ -78,6 +93,7 @@ impl FolderPicker {
             selected,
             works_in: None,
             chosen: false,
+            starts: StartsIn::Unknown,
             folder: None,
             unchecked: None,
             checking: false,
@@ -227,6 +243,7 @@ pub(in crate::agent::controller) struct WorkFolders {
     waiting: bool,
     outdated: bool,
     known: Option<Look>,
+    starts: HashMap<String, StartsIn>,
     making: HashMap<String, Making>,
     left_out: HashMap<String, Vec<String>>,
 }
@@ -250,6 +267,18 @@ impl WorkFolders {
             .as_ref()
             .filter(|known| known.request.project == project && known.request.folder.as_deref() == Some(folder))
             .map(|known| &known.found)
+    }
+
+    fn starts_in(&self, project: &str) -> StartsIn {
+        self.starts.get(project).copied().unwrap_or(StartsIn::Unknown)
+    }
+
+    fn learn_start(&mut self, project: &str, copies: bool) {
+        let starts = if copies { StartsIn::Copy } else { StartsIn::Folder };
+        self.starts.insert(project.to_owned(), starts);
+        for picker in self.pickers.iter_mut().filter(|picker| picker.project == project) {
+            picker.starts = starts;
+        }
     }
 
     fn ask(&mut self, question: Option<Question>, effects: &mut Vec<AgentEffect>) {
@@ -307,7 +336,8 @@ impl Composer {
         let look = self.folders.known_for(&workspace.project, &workspace.folder);
         let known = look.and_then(|look| look.as_deref().ok());
         Some(WorkPlace {
-            undecided: chosen.is_none() && known.is_some_and(|known| known.copy_by_default),
+            chosen: chosen.is_some(),
+            starts: self.folders.starts_in(&project.id),
             others: known.and_then(WorkFolder::others),
             others_counted: known.and_then(WorkFolder::others_counted),
             unchecked: if state.connected() {
@@ -473,15 +503,14 @@ impl Composer {
                 .chain(&project.folders)
                 .cloned()
                 .collect();
-            let in_folder = place.workspace.place == DraftPlace::Folder && !place.undecided;
+            let in_folder = place.workspace.place == DraftPlace::Folder;
             let works_in = in_folder.then(|| place.workspace.folder.clone());
-            let chosen = self.workspace(desk.state).is_some();
             let id = project.id.clone();
             let key = self.keep_draft_id();
             let mut picker = FolderPicker::new(Owner::Draft(key), id, Some(place.workspace.folder), selected);
             picker.roots = roots;
             picker.works_in = works_in;
-            picker.chosen = chosen;
+            (picker.chosen, picker.starts) = (place.chosen, place.starts);
             Some(picker)
         } else {
             desk.state
@@ -644,6 +673,7 @@ impl Composer {
                 request: CheckWorkFolder {
                     project,
                     folder: Some(folder),
+                    request_id: None,
                 },
                 working: state
                     .threads()
@@ -670,6 +700,9 @@ impl Composer {
                     .is_none_or(|asked| asked.request != *request)
                 {
                     return;
+                }
+                if let Ok(folder) = found {
+                    self.folders.learn_start(&request.project, folder.copy_by_default);
                 }
                 for picker in &mut self.folders.pickers {
                     if picker.project != request.project || picker.source != request.folder {

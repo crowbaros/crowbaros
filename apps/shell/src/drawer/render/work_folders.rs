@@ -1,5 +1,5 @@
 use super::*;
-use crate::agent::controller::{DraftPlace, FolderAction, FolderPicker, WorkPlace, left_out};
+use crate::agent::controller::{DraftPlace, FolderAction, FolderPicker, StartsIn, WorkPlace, left_out};
 use crate::drawer::focus::{reveal_picker_row, track_picker_focus_with};
 use crowbar_protocol::lever::{CopyStart, GitStarts, ProjectCopy, ProjectCopyStatus};
 
@@ -436,19 +436,26 @@ impl AgentSurface {
         p: Palette,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
+        let place = controller
+            .work_place
+            .as_ref()
+            .filter(|_| controller.destination_warning().is_none() && controller.draft_recovery.is_none())?;
         let WorkPlace {
             workspace,
-            undecided,
+            chosen,
+            starts,
             others,
             others_counted,
             unchecked: failed_check,
             checking,
             setup,
-        } = controller
-            .work_place
-            .as_ref()
-            .filter(|_| controller.destination_warning().is_none() && controller.draft_recovery.is_none())?;
+        } = place;
         let folder = display_folder_path(&workspace.folder, controller.project.browse_home.as_deref());
+        let in_folder = if *chosen || *starts == StartsIn::Folder {
+            format!("Works in {folder}")
+        } else {
+            format!("Project folder {folder}")
+        };
         let enabled = controller.can_change_destination && controller.state.connected();
         let button = |id: &'static str, label: &'static str, action: FolderAction, cx: &mut Context<Self>| {
             self.button(id, label, ThreadAction::WorkFolder(action), enabled, p, cx)
@@ -465,7 +472,7 @@ impl AgentSurface {
         let mut more = None;
         let mut whole_place = None;
         let (says, buttons) = match &workspace.place {
-            DraftPlace::Folder if *undecided => (
+            DraftPlace::Folder if place.asks_for_copy() => (
                 format!("This project starts in a separate copy of {folder}"),
                 vec![
                     button("copy-make", "Make a copy", FolderAction::Create(CopyStart::Current), cx),
@@ -477,7 +484,7 @@ impl AgentSurface {
                 let again =
                     (!checking && enabled).then(|| button("work-folder-check", "Check again", FolderAction::Check, cx));
                 more = Some((text, again));
-                (format!("Works in {folder}"), vec![change(cx)])
+                (in_folder, vec![change(cx)])
             }
             DraftPlace::Folder => {
                 more = if short { others_counted } else { others }.clone().map(|others| {
@@ -491,7 +498,7 @@ impl AgentSurface {
                         )),
                     )
                 });
-                (format!("Works in {folder}"), vec![change(cx)])
+                (in_folder, vec![change(cx)])
             }
             DraftPlace::Copying(_) => {
                 glyph = icon("clock", p.muted, 14.);

@@ -5,8 +5,8 @@ use super::{
 };
 use crowbar_fs::new_folder::NewFolderParent;
 use crowbar_protocol::lever::{
-    ChooseForkCopy, CopyFolder, DirEntry, DirListing, DirectoryIdentity, FolderRecovery, FolderWriter, MoveToProject,
-    ProjectCopy, ProjectCopyStatus, RecoverProjectFolder, WorkFolder, same_folder,
+    ChooseForkCopy, CopyFolder, DirEntry, DirListing, DirectoryIdentity, EarlierLaunch, FolderRecovery, FolderWriter,
+    MoveToProject, ProjectCopy, ProjectCopyStatus, RecoverProjectFolder, WorkFolder, same_folder,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -649,6 +649,7 @@ pub(crate) struct FolderVisit {
     pub(crate) project: String,
     pub(crate) folder: CopyFolder,
     pub(crate) copy_by_default: bool,
+    pub(crate) earlier: Option<EarlierLaunch>,
     pub(crate) setup: Vec<String>,
     pub(crate) at_work: Vec<ThreadAtWork>,
 }
@@ -668,6 +669,7 @@ impl FolderVisit {
                 .collect(),
             project: self.project,
             copy_by_default: self.copy_by_default,
+            earlier: self.earlier,
             setup: self.setup,
             folder: self.folder.path,
         })

@@ -119,7 +119,12 @@ impl Service {
                     path: project.folder.path,
                     identity: project.folder.identity,
                 };
+                let earlier = request.request_id.as_deref();
                 Ok(FolderVisit {
+                    earlier: earlier
+                        .map(|id| record.earlier_launch(&project.id, id))
+                        .transpose()?
+                        .flatten(),
                     setup: record.action_project(&project.id)?.setup_in(&folder),
                     project: project.id,
                     folder,

@@ -126,7 +126,8 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   The command prints the thread link on standard output and exits.
   Standard error shows the retry key, working folder, choices and
   `--resume` command. If the connection drops, repeat the same launch
-  with the printed `--key KEY` to recover its link. A new key starts
+  with the printed `--key KEY` to recover its link, even if the project has
+  since changed where it starts work. A new key starts
   separate work. No answer returns to another thread automatically.
 - **Project folder or separate copy.** `launch` works in the project's
   primary folder unless the project starts work in copies. Before it sends,

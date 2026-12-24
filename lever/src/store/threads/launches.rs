@@ -2,7 +2,7 @@ use super::{CopyLaunch, LaunchRecord, NewThread, Store, ThreadProject, ThreadSta
 use crate::project::actions::CopySetup;
 use crate::project::{Folder, FolderFingerprint, ProjectError, SavedFolder};
 use crowbar_protocol::lever::{
-    CreateProjectCopy, LaunchThread, LaunchWorkspace, ProjectCopy, ThreadCopy, ThreadLaunch, same_folder,
+    CreateProjectCopy, EarlierLaunch, LaunchThread, LaunchWorkspace, ProjectCopy, ThreadCopy, ThreadLaunch, same_folder,
 };
 use rusqlite::{OptionalExtension, params};
 use sha2::{Digest, Sha256};
@@ -160,6 +160,20 @@ impl Store {
                 "That launch is no longer available here. No new thread was started.".into(),
             ))
         }
+    }
+
+    pub(crate) fn earlier_launch(&self, project: &str, id: &str) -> Result<Option<EarlierLaunch>, ProjectError> {
+        let (copied, sent) = self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM project_copies WHERE project=?1 AND request_key=?2),
+                    EXISTS(SELECT 1 FROM launch_requests WHERE caller='' AND request_id=?2)",
+            params![project, id],
+            |row| Ok((row.get::<_, bool>(0)?, row.get::<_, bool>(1)?)),
+        )?;
+        Ok(if copied {
+            Some(EarlierLaunch::Copy)
+        } else {
+            sent.then_some(EarlierLaunch::Sent)
+        })
     }
 
     pub(crate) fn pending_launch_folder(

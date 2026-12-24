@@ -2,8 +2,8 @@ use crate::connection::{Connection, plain};
 use crate::ended::Ended;
 use crate::render::refused;
 use crowbar_protocol::lever::{
-    CheckWorkFolder, ClientRequest, CreateProjectCopy, ErrorCode, LaunchCopy, LaunchThread, LaunchWorkspace,
-    ProjectCopies, ProjectCopy, ProjectCopyStatus, Reply, WorkFolder,
+    CheckWorkFolder, ClientRequest, CreateProjectCopy, EarlierLaunch, ErrorCode, LaunchCopy, LaunchThread,
+    LaunchWorkspace, ProjectCopies, ProjectCopy, ProjectCopyStatus, Reply, WorkFolder,
 };
 use std::io::Result;
 
@@ -89,12 +89,22 @@ pub(crate) fn settle(lever: &mut Connection, launch: &mut LaunchThread) -> Resul
         return Ok(true);
     }
     let folder = launch.cwd.clone();
-    let Ok(folder) = visit(lever, &CheckWorkFolder { project, folder })? else {
+    let look = CheckWorkFolder {
+        project,
+        folder,
+        request_id: launch.request_id.clone(),
+    };
+    let Ok(folder) = visit(lever, &look)? else {
         return Ok(false);
     };
+    if folder.earlier == Some(EarlierLaunch::Sent) {
+        eprintln!("Lever already has a launch with this key.");
+        return Ok(true);
+    }
+    let copied = folder.earlier == Some(EarlierLaunch::Copy);
     let wanted = match &launch.workspace {
         Some(LaunchWorkspace::Copy(options)) => options.as_ref().clone(),
-        None if folder.copy_by_default => LaunchCopy::default(),
+        None if copied || folder.copy_by_default => LaunchCopy::default(),
         _ => {
             eprintln!("Folder  {}", plain(&folder.folder));
             if let Some(others) = folder.others() {
@@ -104,7 +114,7 @@ pub(crate) fn settle(lever: &mut Connection, launch: &mut LaunchThread) -> Resul
             return Ok(true);
         }
     };
-    if !folder.setup.is_empty() {
+    if !copied && !folder.setup.is_empty() {
         eprintln!(
             "Lever copies {} and reviews its setup before the message goes.",
             plain(&folder.folder)

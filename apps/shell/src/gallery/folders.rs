@@ -71,6 +71,7 @@ fn look(found: Result<Box<WorkFolder>, String>) -> AgentEvent {
         request: CheckWorkFolder {
             project: PROJECT.into(),
             folder: Some(FOLDER.into()),
+            request_id: None,
         },
         found,
     }
@@ -81,6 +82,7 @@ fn folder(git: bool, busy: bool) -> AgentEvent {
         project: PROJECT.into(),
         folder: FOLDER.into(),
         copy_by_default: false,
+        earlier: None,
         git: git.then(|| GitStarts {
             branch: Some("main".into()),
             committed: true,

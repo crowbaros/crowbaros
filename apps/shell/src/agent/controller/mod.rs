@@ -36,7 +36,7 @@ use asks::{Asks, PendingQuestionState, QueuedAsk};
 pub(crate) use composer::compose_message_with_quotes;
 #[cfg(test)]
 pub(crate) use composer::reconcile_draft_on_sent;
-pub(crate) use composer::work_folders::{FolderPicker, WorkPlace, left_out};
+pub(crate) use composer::work_folders::{FolderPicker, StartsIn, WorkPlace, left_out};
 use composer::{Composer, collect_send_documents, collect_send_images, draft_key};
 use desktop::Desktop;
 use fetches::CatalogFetches;

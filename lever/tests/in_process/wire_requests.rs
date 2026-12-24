@@ -448,6 +448,7 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
         ClientRequest::CheckWorkFolder(crowbar_protocol::lever::CheckWorkFolder {
             project: "p-book".into(),
             folder: Some("/work/book".into()),
+            request_id: Some("first-1".into()),
         }),
         ClientRequest::CancelProjectCopy(crowbar_protocol::lever::CancelProjectCopy {
             project: "p-book".into(),
