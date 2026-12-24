@@ -542,8 +542,8 @@ class Checks(unittest.TestCase):
         self.assertFalse(ok('ping-rc 2\n'))
         self.assertFalse(ok(''))
 
-    LOGS = (''.join(f'reads {s}\nsvlogd {s}\n' for s in boot_checks.LOGGED_SERVICES if s != 'root-helper')
-            + 'denied root-helper\nsvlogd root-helper\nconfig s4194304 n10 N1\n'
+    LOGS = (''.join(f'reads {s}\nsvlogd {s}\nlimit {s}\n' for s in boot_checks.LOGGED_SERVICES if s != 'root-helper')
+            + 'denied root-helper\nsvlogd root-helper\nlimit root-helper\nconfig s4194304 n10 N1\n'
             'first 2026-12-09_21:04:05.12345 INFO crowbar_compositor: session locked by=start\n'
             'apps 1\ndmesg 0\nold \n')
 
@@ -553,6 +553,7 @@ class Checks(unittest.TestCase):
         self.assertFalse(ok(self.LOGS.replace('denied root-helper', 'reads root-helper')))
         self.assertFalse(ok(self.LOGS.replace('reads lever\n', 'denied lever\n')))
         self.assertFalse(ok(self.LOGS.replace('svlogd shell\n', '')))
+        self.assertFalse(ok(self.LOGS.replace('limit shell\n', '')))
         self.assertFalse(ok(self.LOGS.replace('first 2026-12-09_21:04:05.12345 ', 'first ')))
         self.assertFalse(ok(self.LOGS.replace('config s4194304 n10 N1', 'config s4194304 n10')))
         self.assertFalse(ok(self.LOGS.replace('dmesg 0', 'dmesg 1')))
