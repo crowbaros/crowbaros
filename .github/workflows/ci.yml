@@ -261,7 +261,7 @@ jobs:
             ~/.cargo/git
             ~/.cache/crowbaros/gpui
             target
-          key: ${{ steps.rustc.outputs.prefix }}${{ hashFiles('lever/src/**/*.rs', 'libs/*/src/**/*.rs', '!libs/crowbar-ui/src/**/*.rs', '.github/workflows/cache/zstdmt') }}
+          key: ${{ steps.rustc.outputs.prefix }}${{ hashFiles('lever/src/**/*.rs', 'libs/*/src/**/*.rs', '!libs/crowbar-ui/src/**/*.rs', '.github/workflows/cache/zstdmt', '.github/workflows/prune_builds.py') }}
           restore-keys: |
             ${{ steps.rustc.outputs.prefix }}
             ci-rust-${{ hashFiles('Cargo.lock') }}-
@@ -400,9 +400,7 @@ jobs:
       - name: Prepare the Rust cache
         if: matrix.suite == 'Crates' && github.event_name != 'pull_request' && steps.selection.outputs.save == 'true'
         run: |
-          cargo clippy --locked --all-targets --all-features -p crowbar-lever -- -D warnings
-          cargo clippy --locked -p crowbar-lever -- -D warnings
-          cargo test --locked --all-features -p crowbar-lever --no-run
+          python3 .github/workflows/prune_builds.py rust
           git rev-parse HEAD > target/.ci-built-sha
           echo "$GITHUB_WORKSPACE/.github/workflows/cache" >> "$GITHUB_PATH"
 
@@ -472,7 +470,7 @@ jobs:
             ~/.cargo/git
             ~/.cache/crowbaros/gpui
             target
-          key: ci-interface-${{ hashFiles('Cargo.lock', 'third_party/gpui/patches/*', 'third_party/gpui/packaging/prepare-gpui.py') }}-${{ steps.rustc.outputs.key }}-${{ steps.fontconfig.outputs.key }}-${{ hashFiles('Cargo.toml', 'libs/crowbar-ui/Cargo.toml', 'libs/crowbar-ui/src/**/*.rs', 'libs/crowbar-protocol/src/**/*.rs', '.github/workflows/cache/zstdmt') }}
+          key: ci-interface-${{ hashFiles('Cargo.lock', 'third_party/gpui/patches/*', 'third_party/gpui/packaging/prepare-gpui.py') }}-${{ steps.rustc.outputs.key }}-${{ steps.fontconfig.outputs.key }}-${{ hashFiles('Cargo.toml', 'libs/crowbar-ui/Cargo.toml', 'libs/crowbar-ui/src/**/*.rs', 'libs/crowbar-protocol/src/**/*.rs', '.github/workflows/cache/zstdmt', '.github/workflows/prune_builds.py') }}
           restore-keys: |
             ci-interface-${{ hashFiles('Cargo.lock', 'third_party/gpui/patches/*', 'third_party/gpui/packaging/prepare-gpui.py') }}-
             ci-interface-
@@ -609,10 +607,7 @@ jobs:
       - name: Prepare the Interface cache
         if: matrix.suite == 'Apps' && github.event_name != 'pull_request' && steps.cache.outputs.cache-hit != 'true'
         run: |
-          read -ra packages <<< "$INTERFACE_PACKAGES_ALL"
-          args=()
-          for p in "${packages[@]}"; do args+=(-p "$p"); done
-          cargo test --locked --all-features "${args[@]}" --bin crowbaros-viewer --no-run
+          python3 .github/workflows/prune_builds.py interface
           git rev-parse HEAD > target/.ci-built-sha
           echo "$GITHUB_WORKSPACE/.github/workflows/cache" >> "$GITHUB_PATH"
 

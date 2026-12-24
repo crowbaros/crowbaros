@@ -25,6 +25,7 @@ import check_shell
 import classify
 from desktop_key import desktop_key
 import lever_tests
+import prune_builds
 import verify
 
 # Isolate git from host/system config so tests match CI runner defaults.
@@ -898,7 +899,8 @@ class Changes(unittest.TestCase):
 
     def test_a_change_to_ci_runs_lab_scripts_workspace_and_boot(self):
         for path, hone in (('.github/workflows/ci.yml', 'true'), ('.github/workflows/classify.py', 'true'),
-                           ('.github/workflows/cache/zstdmt', 'false')):
+                           ('.github/workflows/cache/zstdmt', 'false'),
+                           ('.github/workflows/prune_builds.py', 'false')):
             with self.subTest(path=path):
                 before = self.git('rev-parse', 'HEAD')
                 head = self.commit({path: 'changed'})
@@ -1003,16 +1005,28 @@ class Changes(unittest.TestCase):
         key = next(line for line in text.splitlines() if 'key: ci-interface-' in line)
         self.assertIn("hashFiles('Cargo.lock'", key)
         self.assertIn("hashFiles('Cargo.toml', 'libs/crowbar-ui/Cargo.toml', 'libs/crowbar-ui/src/**/*.rs', "
-                      "'libs/crowbar-protocol/src/**/*.rs', '.github/workflows/cache/zstdmt')", key)
+                      "'libs/crowbar-protocol/src/**/*.rs', '.github/workflows/cache/zstdmt', '.github/workflows/prune_builds.py')", key)
+
+    def prunes(self, cargo):
+        """The environment of a step that prunes builds, where `cargo` is this shell script."""
+        for path in ['.github/workflows/prune_builds.py', *prune_builds.DESKTOP_CHECKS]:
+            (self.repo / path).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(REPO_ROOT / path, self.repo / path)
+        tools = self.repo.parent / 'tools'
+        tools.mkdir(exist_ok=True)
+        (tools / 'cargo').write_text(f'#!/bin/sh\n{cargo}\n')
+        (tools / 'cargo').chmod(0o755)
+        return dict(self.env, PATH=f"{tools}:{self.env['PATH']}", RUST_PACKAGES_ALL='crowbar-fs crowbar-lever xtask',
+                    INTERFACE_PACKAGES_ALL='crowbar-ui crowbaros-shell')
 
     def test_build_caches_compress_distant_repeats_and_restore_with_stock_unzstd(self):
         path = self.repo / 'path'
         (self.repo / 'target').mkdir()
-        env = dict(self.env, GITHUB_WORKSPACE=str(REPO_ROOT), GITHUB_PATH=str(path))
+        env = dict(self.prunes('true'), GITHUB_WORKSPACE=str(REPO_ROOT), GITHUB_PATH=str(path))
         for job in ('Rust', 'Interface', 'desktop build'):
             path.write_text('')
-            script = 'cargo() { :; }\n' + step_script(f'Prepare the {job} cache')
-            subprocess.run(['bash', '-e', '-c', script], cwd=self.repo, env=env, check=True)
+            subprocess.run(['bash', '-e', '-c', step_script(f'Prepare the {job} cache')], cwd=self.repo, env=env,
+                           check=True)
             self.assertEqual(path.read_text().splitlines(), [str(WORKFLOW_DIR / 'cache')])
         block = hashlib.shake_256(b'build').digest(4 * 1024 * 1024)
         tools = dict(env, PATH=f"{WORKFLOW_DIR / 'cache'}:{env['PATH']}")
@@ -1152,7 +1166,7 @@ class Changes(unittest.TestCase):
         self.assertIn("MANIFESTS: ${{ hashFiles('Cargo.toml', 'lever/Cargo.toml') }}", job)
         prefix = '${{ steps.rustc.outputs.prefix }}'
         sources = ("${{ hashFiles('lever/src/**/*.rs', 'libs/*/src/**/*.rs', "
-                   "'!libs/crowbar-ui/src/**/*.rs', '.github/workflows/cache/zstdmt') }}")
+                   "'!libs/crowbar-ui/src/**/*.rs', '.github/workflows/cache/zstdmt', '.github/workflows/prune_builds.py') }}")
         self.assertIn(f'key: {prefix}{sources}\n', job)
         self.assertIn(f'restore-keys: |\n            {prefix}\n            ci-rust-{lock}-\n            ci-rust-\n', job)
         self.assertIn(f'PREFIX: {prefix}\n', job)
@@ -1160,24 +1174,77 @@ class Changes(unittest.TestCase):
         stamp = self.repo / 'target/.ci-built-sha'
         stamp.parent.mkdir()
         script = step_script(step)
-        for call in (1, 2, 3):
+        calls = self.repo.parent / 'calls'
+        note = f'echo "$*" >> {calls}'
+        for call in (1, 6, 7, 12):
             with self.subTest(failing_call=call):
-                fail = 'n=0; cargo() { (( ++n != FAIL )) || return 101; }\n'
-                failed = subprocess.run(['bash', '-e', '-c', fail + script], cwd=self.repo,
-                                        env=dict(self.env, FAIL=str(call)))
-                self.assertEqual(failed.returncode, 101)
+                calls.write_text('')
+                env = self.prunes(f'{note}\n[ "$(wc -l < {calls})" != {call} ]')
+                failed = subprocess.run(['bash', '-e', '-c', script], cwd=self.repo, env=env, capture_output=True)
+                self.assertNotEqual(failed.returncode, 0)
                 self.assertFalse(stamp.exists())
 
-        cargo = 'cargo() { printf "%s\\n" "$*"; }\n'
-        result = subprocess.run(['bash', '-e', '-c', cargo + script], cwd=self.repo,
-                                env=dict(self.env, GITHUB_WORKSPACE=str(self.repo), GITHUB_PATH=os.devnull),
-                                check=True, text=True, capture_output=True)
-        self.assertEqual(result.stdout.splitlines(), [
-            'clippy --locked --all-targets --all-features -p crowbar-lever -- -D warnings',
-            'clippy --locked -p crowbar-lever -- -D warnings',
-            'test --locked --all-features -p crowbar-lever --no-run',
-        ])
+        calls.write_text('')
+        env = dict(self.prunes(note), GITHUB_WORKSPACE=str(self.repo), GITHUB_PATH=os.devnull)
+        subprocess.run(['bash', '-e', '-c', script], cwd=self.repo, env=env, check=True, capture_output=True)
+        json_output = '--message-format=json-render-diagnostics'
+        every = '-p crowbar-fs -p crowbar-lever -p xtask'
+        commands = [
+            f'clippy --locked --all-targets --all-features {every} {json_output} -- -D warnings',
+            f'clippy --locked {every} {json_output} -- -D warnings',
+            f'test --locked --all-features -p crowbar-fs --no-run {json_output}',
+            f'clippy --locked --all-targets --all-features -p crowbar-lever {json_output} -- -D warnings',
+            f'clippy --locked -p crowbar-lever {json_output} -- -D warnings',
+            f'test --locked --all-features -p crowbar-lever --no-run {json_output}',
+        ]
+        self.assertEqual(calls.read_text().splitlines(), commands * 2)
         self.assertEqual(stamp.read_text().strip(), self.git('rev-parse', 'HEAD'))
+
+    def test_pruning_keeps_every_build_the_commands_use_and_no_other(self):
+        pick = random.Random(20261224)
+        for _ in range(60):
+            with tempfile.TemporaryDirectory() as temp:
+                target = Path(temp) / 'debug'
+                named, kept, gone = [], set(), set()
+                for number in range(pick.randrange(1, 9)):
+                    unit = target / f'build/crate-{pick.randrange(3)}/{number:016x}'
+                    (unit / 'out/deep').mkdir(parents=True)
+                    library, program = unit / 'out/deep/lib.rlib', unit / 'out/program'
+                    for path in (library, program):
+                        path.write_text('built')
+                    use = pick.choice(['library', 'linked program', 'script output', 'nothing'])
+                    if use == 'library':
+                        named.append(str(library))
+                    elif use == 'linked program':
+                        os.link(program, target / f'program-{number}')
+                        named.append(str(target / f'program-{number}'))
+                    elif use == 'script output':
+                        named.append(str(unit / 'out'))
+                    (gone if use == 'nothing' else kept).add(unit)
+                units = target / 'build'
+                with redirect_stdout(io.StringIO()) as log:
+                    counts = prune_builds.prune(units, [*named, str(target / 'absent')])
+                left = set(units.glob('*/*'))
+                if kept:
+                    self.assertEqual((left, counts), (kept, (len(gone), len(kept))))
+                else:
+                    self.assertEqual((left, counts[0]), (gone, 0))
+                    self.assertIn('::warning', log.getvalue())
+
+    def test_the_pruned_interface_cache_holds_what_the_legs_and_desktop_checks_build(self):
+        packages = ['crowbar-ui', 'crowbaros-calc', 'crowbaros-shell']
+        commands = [' '.join(command) for command in prune_builds.interface(packages)]
+        chosen = ' '.join(f'-p {name}' for name in packages)
+        self.assertEqual(commands[:3], [
+            f'cargo clippy --locked --all-targets --all-features {chosen} -- -D warnings',
+            f'cargo clippy --locked {chosen} -- -D warnings',
+            f'cargo test --locked --all-features {chosen} --no-run'])
+        self.assertIn('HEADLESS_PACKAGES: "' + ' '.join(prune_builds.WITHOUT_GPUI) + '"', WORKFLOW.read_text())
+        self.assertEqual([command.split()[1] for command in commands[5:]], ['test', 'build', 'test'])
+        for command in commands[5:]:
+            self.assertIn('--bin crowbaros-', command)
+            self.assertIn('-p crowbar-ui', command)
+            self.assertNotIn('--message-format', command)
 
     def test_what_ships_is_linted_without_the_features_a_test_turns_on(self):
         self.assertEqual(WORKFLOW.read_text().count('          cargo clippy --locked "${args[@]}" -- -D warnings\n'), 2)
