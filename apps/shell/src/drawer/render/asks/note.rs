@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: MIT
 use super::secret::button;
 use super::*;
-use crate::drawer::notes::Seen;
+use crate::drawer::notes::{Seen, Shape};
 use crate::drawer::render::notes::{Fields, fields, line};
 use std::{cell::Cell, rc::Rc};
 
-const READ_ON: &str = "Read to the end to keep it.";
+const READ_ON: &str = "Read the rest";
 const FADE: f32 = 12.;
 const PURPOSE: &str = "Later threads in this project can look it up. The Agent waits about 3 minutes for your answer.";
 
-fn look(seen: Rc<Cell<Seen>>) -> impl IntoElement {
+fn look(seen: Rc<Cell<Seen>>, line: Pixels) -> impl IntoElement {
     canvas(
         move |bounds, window, _| {
             let shown = window.content_mask().bounds.intersect(&bounds);
@@ -18,7 +18,14 @@ fn look(seen: Rc<Cell<Seen>>) -> impl IntoElement {
             }
             let faded = shown.bottom() + px(1.) < bounds.bottom() && shown.size.height >= px(4. * FADE);
             let bottom = shown.bottom() - bounds.top() - px(if faded { FADE } else { 0. });
-            let now = seen.get().look(bounds.size, shown.top() - bounds.top(), bottom);
+            let shape = Shape {
+                window: window.viewport_size(),
+                width: bounds.size.width,
+                line,
+            };
+            let now = seen
+                .get()
+                .look(shape, bounds.size.height, shown.top() - bounds.top(), bottom);
             if seen.replace(now).all() != now.all() {
                 window.request_animation_frame();
             }
@@ -91,7 +98,7 @@ pub(super) fn panel(
                 .gap(gap)
                 .child(line(PURPOSE, p.muted, p))
                 .children(fields(surface, parts, p, window, cx))
-                .child(look(Rc::clone(&form.seen))),
+                .child(look(Rc::clone(&form.seen), p.interface.line(18.))),
         );
     let content = div()
         .w_full()
@@ -115,8 +122,12 @@ pub(super) fn panel(
         .px(pad)
         .py(px(if short { 4. } else { 8. }))
         .when(!read, |actions| {
-            let more = line(READ_ON, p.muted, p).id("note-ask-more").role(Role::Status);
-            actions.child(div().flex_1().min_w(p.grow(160.)).child(more.aria_label(READ_ON)))
+            let more = button("note-ask-more".into(), READ_ON, false, true, p)
+                .aria_description("The note can be kept once all of it and its source have been in view.")
+                .tab_index(0)
+                .child(surface.control("note-ask-more".into(), false))
+                .child(READ_ON);
+            actions.child(activate_button(more, AgentSurface::read_suggested_note, cx))
         });
     for (label, keep, enabled) in [("Don’t keep", false, surface.reachable), ("Keep note", true, ready)] {
         let id = format!("note-{}:{}", if keep { "keep" } else { "refuse" }, request.id);

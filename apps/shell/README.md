@@ -1297,13 +1297,14 @@ exercise the choices and verify which prompts reach the harness.
   When the Agent suggests a [project note](../../lever/README.md#project-notes),
   the card **Keep this note?** shows its kind and all of its text and source
   in fields you can change. **Keep note** or Ctrl+Enter keeps it as shown,
-  once every line has been in view. Until then Ctrl+Enter scrolls on.
+  once every line has been in view at the drawer's present size. Until then
+  **Read the rest** or Ctrl+Enter goes to the first part you have not seen.
   **Don’t keep** or Escape keeps nothing. Enter in the text starts a new
   line. What you change stays while you look at another thread or panel. The
   Agent waits about 3 minutes. If it stops waiting first, or the note is
   answered somewhere else, your version is in the project's notes as an
   unsaved note. After **Don’t keep** it is there under **Undo**. The controls are
-  `note-ask-kind:<kind>`, `note-ask-text`, `note-ask-source`,
+  `note-ask-kind:<kind>`, `note-ask-text`, `note-ask-source`, `note-ask-more`,
   `note-keep:<id>` and `note-refuse:<id>`.
   When there are live details, press the status (`working-footer:<turn>`)
   to fold or reopen them. A folded row names the current action. Compaction,

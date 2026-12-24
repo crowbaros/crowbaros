@@ -129,7 +129,10 @@ impl NoteDrafts {
 
     fn left<'a>(&'a self, project: &'a str) -> impl DoubleEndedIterator<Item = usize> + 'a {
         let left = move |unsaved: &Unsaved| unsaved.place == Place::Left && unsaved.project == project;
-        (0..self.0.len()).filter(move |at| left(&self.0[*at]))
+        self.0
+            .iter()
+            .enumerate()
+            .filter_map(move |(at, unsaved)| left(unsaved).then_some(at))
     }
 
     pub(crate) fn unsaved(&self, project: &str) -> usize {

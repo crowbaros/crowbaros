@@ -977,6 +977,40 @@ fn a_suggestion_is_kept_only_once_all_of_it_has_been_in_view(cx: &mut TestAppCon
         }
     }
     assert!(waited > 50);
+
+    let drawer = Drawer::open(cx, Vec::new(), (360., 400.), suggestion(&lines));
+    let form = |drawer: &Drawer<'_>| {
+        drawer.view.read_with(&*drawer.win, |v, _| {
+            let form = v.decision_focus().unwrap().note.as_ref().unwrap();
+            (form.scroll.clone(), form.seen.get().all())
+        })
+    };
+    let mut drawer = drawer;
+    form(&drawer).0.scroll_to_bottom();
+    drawer.view.update(drawer.win, |_, cx| cx.notify());
+    drawer.frame();
+    drawer.frame();
+    assert!(!form(&drawer).1, "a jump to the end passed over the middle");
+    let mut presses = 0;
+    while !form(&drawer).1 {
+        click_drawer_control(&drawer.view, drawer.win, "note-ask-more");
+        drawer.frame();
+        drawer.frame();
+        presses += 1;
+        assert!(presses < 60);
+    }
+    assert!(control_bounds(&drawer.view, drawer.win, "note-ask-more").is_none());
+    drawer.win.simulate_resize(size(px(360.), px(420.)));
+    drawer.frame();
+    assert!(!form(&drawer).1);
+    while !form(&drawer).1 {
+        drawer.win.simulate_keystrokes("ctrl-enter");
+        assert_eq!(drawer.sending(), None);
+        drawer.frame();
+        drawer.frame();
+    }
+    drawer.win.simulate_keystrokes("ctrl-enter");
+    assert_eq!(drawer.sending().as_deref(), Some("once"));
     for field in ["note-ask-source", "note-ask-text"] {
         let mut drawer = Drawer::open(cx, Vec::new(), WIDE, suggestion("Short"));
         click_drawer_control(&drawer.view, drawer.win, field);

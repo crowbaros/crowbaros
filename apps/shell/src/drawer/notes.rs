@@ -10,9 +10,17 @@ use crowbar_protocol::lever::{
 use gpui::{prelude::*, *};
 use std::{cell::Cell, rc::Rc};
 
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct Shape {
+    pub(super) window: Size<Pixels>,
+    pub(super) width: Pixels,
+    pub(super) line: Pixels,
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct Seen {
-    size: Size<Pixels>,
+    shape: Shape,
+    height: Pixels,
     bottom: Pixels,
     to: Pixels,
     all: bool,
@@ -23,18 +31,19 @@ impl Seen {
         self.all
     }
 
-    pub(super) fn look(mut self, size: Size<Pixels>, top: Pixels, bottom: Pixels) -> Self {
-        if self.size.width != size.width {
+    pub(super) fn look(mut self, shape: Shape, height: Pixels, top: Pixels, bottom: Pixels) -> Self {
+        if self.shape != shape {
             self = Self::default();
-        } else if self.size.height != size.height {
+        } else if self.height != height {
             self.to = self.to.min(self.bottom);
         }
-        self.size = size;
+        self.shape = shape;
+        self.height = height;
         self.bottom = bottom;
         if top <= self.to {
             self.to = self.to.max(bottom);
         }
-        self.all |= self.to + px(0.5) >= size.height;
+        self.all |= self.to + px(0.5) >= height;
         self
     }
 }
@@ -142,10 +151,9 @@ impl NoteForm {
     }
 
     fn read_on(&self) {
-        let height = self.scroll.bounds().size.height;
-        let page = (height - px(36.)).max(height / 2.);
-        let y = (self.scroll.offset().y - page).max(-self.scroll.max_offset().y);
-        self.scroll.set_offset(point(px(0.), y));
+        let again = px(24.).min(self.scroll.bounds().size.height / 2.);
+        let top = (self.seen.get().to - again).clamp(px(0.), self.scroll.max_offset().y);
+        self.scroll.set_offset(point(px(0.), -top));
     }
 }
 
@@ -272,6 +280,15 @@ impl AgentSurface {
         }
     }
 
+    pub(super) fn read_suggested_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(focus) = self.decision_focus() else { return };
+        if let Some(form) = &focus.note {
+            form.read_on();
+        }
+        window.focus(&focus.heading.clone(), cx);
+        cx.notify();
+    }
+
     pub(super) fn answer_suggested_note(
         &mut self,
         shown: &PendingAskSnapshot,
@@ -338,8 +355,8 @@ impl AgentSurface {
 
 #[cfg(test)]
 mod tests {
-    use super::Seen;
-    use gpui::{px, size};
+    use super::{Seen, Shape};
+    use gpui::px;
     use proptest::prelude::*;
 
     #[derive(Clone, Copy, Debug)]
@@ -367,7 +384,8 @@ mod tests {
             steps in prop::collection::vec(step(), 0..40),
         ) {
             let mut seen = Seen::default();
-            let (mut unseen, mut view, mut top, mut width) = (vec![true; lines], 30, 0, 100.);
+            let shape = |width| Shape { width: px(width), ..Shape::default() };
+            let (mut unseen, mut view, mut top, mut width) = (vec![true; lines], 30, 0, 0.);
             for step in std::iter::once(Step::Scroll(0)).chain(steps) {
                 match step {
                     Step::Scroll(to) => top = to,
@@ -381,8 +399,8 @@ mod tests {
                     }
                     Step::Resize { view: tall, reflow } => {
                         view = tall;
+                        width += 1.;
                         if let Some(lines) = reflow {
-                            width += 1.;
                             unseen = vec![true; lines];
                         }
                     }
@@ -390,12 +408,12 @@ mod tests {
                 top = top.min(unseen.len().saturating_sub(view));
                 let bottom = (top + view).min(unseen.len());
                 unseen[top..bottom].fill(false);
-                seen = seen.look(size(px(width), px(unseen.len() as f32)), px(top as f32), px(bottom as f32));
+                seen = seen.look(shape(width), px(unseen.len() as f32), px(top as f32), px(bottom as f32));
                 prop_assert!(!seen.all() || !unseen.contains(&true), "{:?}", seen);
             }
             for top in (0..unseen.len()).step_by(view) {
                 let bottom = (top + view).min(unseen.len());
-                seen = seen.look(size(px(width), px(unseen.len() as f32)), px(top as f32), px(bottom as f32));
+                seen = seen.look(shape(width), px(unseen.len() as f32), px(top as f32), px(bottom as f32));
             }
             prop_assert!(seen.all());
         }
