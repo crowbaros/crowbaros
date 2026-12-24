@@ -309,44 +309,34 @@ impl Store {
             .map_err(|e| format!("could not check existing assignments on this turn: {e}"))
     }
 
-    /// The targets that the person chose, or may have chosen, for tasks which
-    /// were not done. Each stands until a report or the parent's own reading
-    /// has told the parent, or no report will come, and the person has written
-    /// since or approved another target.
-    pub(crate) fn standing_choices(&self, thread: &str, turn: u64) -> Result<Vec<(TurnDelegate, TaskKind)>, String> {
+    /// The tasks which were not done and whose target the person chose, or may
+    /// have chosen, each with that target. A choice stands until a report or
+    /// the parent's own reading has told the parent, or no report will come,
+    /// and the person has written since or approved work that replaces it.
+    pub(crate) fn standing_choices(
+        &self,
+        thread: &str,
+        turn: u64,
+    ) -> Result<Vec<(String, TurnDelegate, TaskKind)>, String> {
         let failed = |e| format!("could not read the chosen targets: {e}");
         self.conn
             .prepare(&standing_choices_of(
-                "DISTINCT t.instance,t.model,COALESCE(t.effort,''),g.kind",
+                "t.id,t.instance,t.model,COALESCE(t.effort,''),g.kind",
             ))
             .map_err(failed)?
             .query_map(params![thread, turn as i64], |row| {
                 let target = TurnDelegate {
                     tools: None,
-                    instance: row.get(0)?,
+                    instance: row.get(1)?,
                     name: String::new(),
-                    model: row.get(1)?,
-                    effort: row.get(2)?,
+                    model: row.get(2)?,
+                    effort: row.get(3)?,
                 };
-                Ok((target, row.get::<_, String>(3)?.into()))
+                Ok((row.get(0)?, target, row.get::<_, String>(4)?.into()))
             })
             .map_err(failed)?
             .collect::<Result<_, _>>()
             .map_err(failed)
-    }
-
-    pub(crate) fn replacement_approved(&self, thread: &str, turn: u64) -> Result<(), String> {
-        self.conn
-            .execute(
-                &format!(
-                    "UPDATE tasks SET replaced_turn=?2 WHERE id IN ({}) AND NOT EXISTS (
-                       SELECT 1 FROM turns WHERE thread_id=?1 AND turn_number=?2 AND delegate IS NOT NULL)",
-                    standing_choices_of("t.id")
-                ),
-                params![thread, turn as i64],
-            )
-            .map(drop)
-            .map_err(|e| format!("could not record that the person approved another target: {e}"))
     }
 
     /// Whether the person chose the target of what the parent gives on this
@@ -755,6 +745,17 @@ impl Store {
             } else {
                 self.chosen_on_turn(&request.thread, request.turn)?
             };
+            for task in &request.replaces {
+                self.conn
+                    .execute(
+                        &format!(
+                            "UPDATE tasks SET replaced_turn=?2 WHERE id=?3 AND id IN ({})",
+                            standing_choices_of("t.id")
+                        ),
+                        params![request.thread, request.turn as i64, task],
+                    )
+                    .map_err(|e| format!("could not record which chosen target this replaces: {e}"))?;
+            }
             self.conn
                 .execute(
                     "INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,delivery,

@@ -3522,6 +3522,7 @@ fn check_interrupted_group_recovery(version: u32) {
                 stop_when: None,
             })
             .collect(),
+        replaces: Vec::new(),
     };
     let launch = |name: &str| ReviewPlan::Launch {
         tools: crowbar_protocol::lever::ReviewTools::FilesOnly,

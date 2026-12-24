@@ -3919,16 +3919,24 @@ as not done, also before it has stopped. The choice stands until both have
 happened:
 
 1. A report brought the outcome, the parent read it with `task_result`, or
-   the parent or the person stopped the group.
+   the parent stopped the group.
 2. The person began a later turn with a message of their own.
+
+If the person stops the group, the choice needs no later turn. It ends once
+they have written since the work was given, or since Lever last told the parent
+about the group. That can be in the turn already running.
 
 A notice, a task message or a handoff alone doesn't end it, because the parent
 can learn that work ended in more ways than Lever could list. The choice also
 stands while its group has something to report, and in any later turn in
-which Lever tells the parent about the group again. Once the person approves
-another target in its place, it no longer stands in the turns after that, unless
-its group still has something to report. All of this holds too if Lever has no
-record of who chose. If Lever can't check, it asks.
+which Lever tells the parent about the group again. All of this holds too if
+Lever has no record of who chose. If Lever can't check, it asks.
+
+The person can approve another target on a card that names the one they chose.
+Once Lever has recorded the approved work, the choice no longer stands in the
+turns after that, unless its group still has something to report. If that work
+is refused or can't be saved, the choice stands as before. Approving any other
+card doesn't end it.
 
 A message that names its own [delegation target](#send) decides for its turn,
 and an approval in that turn settles no earlier choice.

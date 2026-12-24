@@ -184,6 +184,7 @@ fn a_target_the_person_chose_stands_until_the_parent_was_told_and_the_person_wro
         ("the person's group stop", closed, closed),
         ("the person's thread stop", closed, closed),
         ("approved", [true, false, false], never),
+        ("approved without naming it", never, never),
     ] {
         for (others, expected) in [(false, alone), (true, beside)] {
             for choice in [TaskReport::Each, TaskReport::Group] {
@@ -266,7 +267,29 @@ fn hears(store: &Store, way: &str, chosen: &str, ending: TurnState) -> u64 {
         "read" => {
             store.result_read("parent", chosen, turn, true).unwrap();
         }
-        "approved" => store.replacement_approved("parent", turn).unwrap(),
+        "approved" | "approved without naming it" => {
+            let mut request: ReviewGroup = task().into();
+            request.turn = turn;
+            request.key = "approved".into();
+            request.replaces = (way == "approved").then(|| chosen.into()).into_iter().collect();
+            let plan = |child: &str| ReviewPlan::Launch {
+                tools: ReviewTools::FilesOnly,
+                child: child.into(),
+                name: "Example".into(),
+                continuation_key: None,
+            };
+            let folder = ReviewFolder {
+                cwd: "/tmp".into(),
+                identity: "folder".into(),
+            };
+            let give = |child: &str| store.begin_review(&request, &folder, &[plan(child)], false, 18);
+            assert!(give("parent").is_err());
+            let settled = "SELECT count(*) FROM tasks WHERE replaced_turn IS NOT NULL";
+            let settled = || store.conn.query_row(settled, [], |row| row.get::<_, i64>(0)).unwrap();
+            assert_eq!(settled(), 0);
+            give("replacement").unwrap();
+            assert_eq!(settled(), i64::from(way == "approved"));
+        }
         "own task stop under way" | "own task stop done" => {
             store.cancel_task(&child).unwrap();
             stopped(way.ends_with("done"));

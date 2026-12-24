@@ -108,7 +108,7 @@ fn every_kind_records_who_chose_its_target_and_a_failure_carries_the_choice_on()
         ends("direct", &TurnState::Failed);
         let standing = |turn| -> Vec<_> {
             let choices = store.standing_choices("parent", turn).unwrap();
-            choices.into_iter().map(|(target, _)| target).collect()
+            choices.into_iter().map(|(_, target, _)| target).collect()
         };
         assert_eq!(standing(1), [target("two")]);
         assert_eq!(standing(2), [target("two")], "it has yet to be reported");

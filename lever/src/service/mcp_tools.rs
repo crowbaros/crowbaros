@@ -58,8 +58,13 @@ impl Confirmation {
     }
 }
 
-struct ConfirmedAction {
+struct Approval {
     turn: u64,
+    replaces: Vec<String>,
+}
+
+struct ConfirmedAction {
+    approval: Approval,
     auth: String,
     session: String,
     meta: Option<String>,
@@ -446,7 +451,7 @@ impl Service {
                     tool: &held.tool,
                     arguments: &held.arguments,
                 },
-                Some(held.turn),
+                Some(held.approval),
                 log,
             ),
             _ => RequestOutcome {
@@ -469,9 +474,10 @@ impl Service {
         &mut self,
         peer_id: u64,
         call: McpCall<'_>,
-        confirmed: Option<u64>,
+        approval: Option<Approval>,
         log: &mut Log,
     ) -> RequestOutcome {
+        let confirmed = approval.as_ref().map(|approval| approval.turn);
         let mcp_error = |text: &str| RequestOutcome {
             reply: Some(mcp_result(false, text.to_string(), None)),
             subscribe: None,
@@ -542,7 +548,7 @@ impl Service {
             return self.thread_action(peer_id, &owner_tid, &call);
         }
         let review = if mcp::is_review_tool(tool) {
-            match self.review_call(&owner_tid, &call, confirmed) {
+            match self.review_call(&owner_tid, &call, approval) {
                 Ok(review) => Some(review),
                 Err(err) => return review_reply(err),
             }
@@ -637,13 +643,20 @@ impl Service {
                 if !super::requests::public_scope(self.secret_files(), &thread_id, arguments) {
                     return mcp_error("The action cannot be shown for confirmation.");
                 }
-                let (title, detail) = match review_ask {
-                    reviews::ReviewAsk::Substitution { requested, proposed } => (
+                let (title, detail, replaces) = match review_ask {
+                    reviews::ReviewAsk::Substitution {
+                        requested,
+                        proposed,
+                        replaces,
+                    } => (
                         "Replace requested delegate",
                         format!("Requested: {requested}\nProposed: {proposed}\n\n{arguments}"),
+                        replaces,
                     ),
-                    reviews::ReviewAsk::Work(detail) => (mcp::WORK_APPROVAL_TITLE, detail),
-                    reviews::ReviewAsk::DelegationPolicy | reviews::ReviewAsk::No => (tool, arguments.to_string()),
+                    reviews::ReviewAsk::Work { detail, replaces } => (mcp::WORK_APPROVAL_TITLE, detail, replaces),
+                    reviews::ReviewAsk::DelegationPolicy | reviews::ReviewAsk::No => {
+                        (tool, arguments.to_string(), Vec::new())
+                    }
                 };
                 if detail.len() > 16 * 1024 {
                     return mcp_error(
@@ -680,7 +693,7 @@ impl Service {
                 self.mcp.confirmations.insert(
                     peer_id,
                     Confirmation::Action(ConfirmedAction {
-                        turn,
+                        approval: Approval { turn, replaces },
                         auth: auth.into(),
                         session: session.into(),
                         meta: meta_session.map(str::to_string),
@@ -697,7 +710,7 @@ impl Service {
         }
 
         if let Some((caller, op)) = review {
-            return self.run_review_tool(peer_id, &thread_id, caller, op, confirmed.is_some(), log);
+            return self.run_review_tool(peer_id, &thread_id, caller, op, log);
         }
         match tool {
             mcp::TOOL_MAKE_PROJECT => {

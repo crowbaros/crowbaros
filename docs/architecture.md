@@ -2581,8 +2581,9 @@ from what [Lever supports today](../lever/README.md#review).
   [stands until the outcome was reported or read](../lever/README.md#review)
   and the person wrote since. Don't end it because of another way in which a
   parent can learn that work ended: one that nobody recorded then asks once too
-  often, and never replaces the choice unasked. Each group also records the last
-  parent turn that Lever told about it.
+  often, and never replaces the choice unasked. An approval ends only the choices
+  its card named, in the transaction that saves the approved work. Each group
+  also records the last parent turn that Lever told about it.
   [One module](../lever/src/service/notices.rs) tells a working parent. Record
   a notice only when the harness took it, and send it again in a later turn
   otherwise. Keep it out of the person's messages: it is a note with a place in
