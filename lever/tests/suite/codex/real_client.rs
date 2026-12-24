@@ -117,6 +117,7 @@ fn a_child_uses_its_own_window(model: &str) {
         mut peer,
         parent,
     } = windows::start(&dir.0, &json!([]), &[], vec![instance]);
+    fulcrum.state.lock().unwrap().shares = Some(Default::default());
     ready(&mut peer, &dir.0);
     let mut watcher = handshake(&lever.person);
     watcher.set_read_timeout(Some(PATIENCE)).unwrap();
