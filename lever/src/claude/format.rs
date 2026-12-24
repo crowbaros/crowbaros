@@ -514,6 +514,10 @@ pub(crate) fn format_tool_result_detail(title: &str, content: Option<&Value>, is
     if trimmed.is_empty() {
         return None;
     }
+    let from_lever = title.starts_with(TOOL_PREFIX);
+    if is_error && from_lever {
+        return Some(trimmed.to_string());
+    }
     // Bound non-error details so huge reads do not bloat SQLite while keeping error messages intact.
     let bounded = if !is_error && trimmed.len() > 16 * 1024 {
         let prefix: String = trimmed.chars().take(4096).collect();
@@ -521,7 +525,7 @@ pub(crate) fn format_tool_result_detail(title: &str, content: Option<&Value>, is
     } else {
         trimmed.to_string()
     };
-    Some(crate::format::truncate_output_lines(&bounded))
+    Some(crate::format::truncate_detail_lines(&bounded))
 }
 
 pub(crate) fn opened_file(path: &str, home: &Path) -> PathBuf {

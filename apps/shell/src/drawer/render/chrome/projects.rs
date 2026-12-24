@@ -773,6 +773,11 @@ impl AgentSurface {
     ) -> Div {
         let state = &controller.state;
         let proj = &controller.project;
+        if matches!(proj.panel, ProjectPanel::Run(_)) {
+            self.project_row
+                .restore_focus
+                .get_or_insert_with(|| cx.on_focus_lost(window, actions::restore_focus));
+        }
         let home = proj.browse_home.as_deref();
         let step = self.project_step;
         let query = self.project_search.read(cx).text().to_string();

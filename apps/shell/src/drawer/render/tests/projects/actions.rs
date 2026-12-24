@@ -269,6 +269,16 @@ impl Drawer<'_> {
         node.1.label().map(str::to_owned)
     }
 
+    fn tab_to(&mut self, control: &str) {
+        for _ in 0..12 {
+            self.keys("tab");
+            if self.focused().as_deref() == Some(control) {
+                return;
+            }
+        }
+        panic!("Tab never reached {control}");
+    }
+
     fn output_lines(&mut self) -> [f32; 2] {
         self.view.read_with(self.win, |v, cx| {
             let line = v.palette(cx).mono.line(18.);
@@ -608,12 +618,7 @@ fn one_press_returns_to_the_newest_output_by_pointer_or_keyboard(cx: &mut TestAp
             click_drawer_control(&d.view, d.win, newest);
             d.settle();
         } else {
-            for _ in 0..12 {
-                d.keys("tab");
-                if d.focused().as_deref() == Some("Jump to the newest output") {
-                    break;
-                }
-            }
+            d.tab_to("Jump to the newest error output");
             d.keys("enter");
             assert!(has(d.win, Role::Status, "Failed · 1m 05s"));
         }
@@ -622,6 +627,50 @@ fn one_press_returns_to_the_newest_output_by_pointer_or_keyboard(cx: &mut TestAp
         assert!(control_bounds(&d.view, d.win, newest).is_none());
         d.keys("up down");
         d.win.update(|w, _| w.remove_window());
+    }
+}
+
+#[gpui::test]
+fn focus_on_output_never_strands_the_keyboard_or_stops_the_action(cx: &mut TestAppContext) {
+    let newest = "Jump to the newest error output";
+    for (control, key) in [
+        (newest, "end"),
+        (newest, "pagedown pagedown"),
+        ("Output · Not saved", "fits"),
+    ] {
+        let (mut d, _service) = drawer(cx, saved(), vec![Reply::Ok]);
+        d.report(printing(30, 200));
+        d.view_run(1);
+        let first = d.focused();
+        d.keys("pageup");
+        d.tab_to(control);
+        if key == "fits" {
+            d.report(printing(1, 200));
+            d.report(printing(1, 201));
+        } else {
+            d.keys(key);
+            assert_eq!(d.ends_shown(), [Some(true); 2], "{control}, {key}");
+        }
+        assert!(first.is_some() && d.focused() == first, "{control}, {key}");
+        d.keys("home");
+        assert_eq!(d.output_offset(1), px(0.), "{control}, {key}");
+        d.tab_to("Error output · Not saved");
+        d.keys("escape");
+        assert!(!has(d.win, Role::Status, "Running · 1m 05s"), "{control}, {key}");
+        d.win.update(|w, _| w.remove_window());
+    }
+
+    let (mut d, _service) = drawer(cx, saved(), vec![Reply::Ok]);
+    d.report(printing(200, 200));
+    d.view_run(1);
+    for output in ["Output · Not saved", "Error output · Not saved"] {
+        d.tab_to(output);
+        d.keys("up up enter");
+        assert_eq!(d.focused().as_deref(), Some(output));
+        let stopping = d
+            .view
+            .read_with(d.win, |v, cx| v.model.read(cx).scripts.runs.last().unwrap().stopping);
+        assert!(!stopping, "{output}");
     }
 }
 
@@ -706,13 +755,7 @@ fn the_keyboard_reads_each_stream_back_to_its_start_and_reaches_the_command(cx: 
     assert_eq!(card(&mut d), px(0.));
     d.keys("end");
     assert_eq!(d.ends_shown(), [Some(true); 2]);
-    for _ in 0..12 {
-        d.keys("tab");
-        if d.focused().as_deref() == Some("Output · Not saved") {
-            break;
-        }
-    }
-    assert_eq!(d.focused().as_deref(), Some("Output · Not saved"));
+    d.tab_to("Output · Not saved");
     d.keys("home");
     assert_eq!(d.output_offset(0), px(0.));
     assert_eq!(d.ends_shown(), [Some(false), Some(true)]);

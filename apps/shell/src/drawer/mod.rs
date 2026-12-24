@@ -401,6 +401,7 @@ struct ProjectCursor {
     opened: Option<std::time::Instant>,
     stops: bool,
     output: run_output::RunOutput,
+    restore_focus: Option<Subscription>,
 }
 
 impl ProjectCursor {

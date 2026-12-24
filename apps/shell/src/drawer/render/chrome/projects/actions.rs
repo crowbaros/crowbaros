@@ -285,12 +285,18 @@ fn output(
         .aria_label(label.clone())
         .aria_value(text)
         .overflow_y_scroll()
+        .on_key_down(|event: &KeyDownEvent, _, cx| {
+            if event.keystroke.key == "enter" {
+                cx.stop_propagation();
+            }
+        })
         .flex_shrink(1.)
         .px(px(8.));
     let scroll = shown.scroll.clone();
     let end = scroll.clone();
     let to_end = (!at_end(&scroll)).then(|| {
-        let button = style::icon_button((id, 0_usize), "chevron-down", "Jump to the newest output", true, p)
+        let says = format!("Jump to the newest {}", name.to_lowercase());
+        let button = style::icon_button((id, 0_usize), "chevron-down", says, true, p)
             .bg(rgb(p.elevated()))
             .border_color(rgb(p.line))
             .block_mouse_except_scroll()
@@ -303,7 +309,7 @@ fn output(
                 style::keep_focus(button),
                 move |this, w, cx| {
                     end.set_offset(point(px(0.), -end.max_offset().y));
-                    w.focus(&this.focus, cx);
+                    this.focus_composer(w, cx);
                     cx.notify();
                 },
                 cx,
@@ -635,6 +641,13 @@ pub(super) fn run_reviewed(surface: &mut AgentSurface, w: &mut Window, cx: &mut 
         }
     }
     cx.notify();
+}
+
+pub(super) fn restore_focus(surface: &mut AgentSurface, w: &mut Window, cx: &mut Context<AgentSurface>) {
+    if matches!(surface.model.read(cx).agent.project().panel, ProjectPanel::Run(_)) {
+        surface.focus_composer(w, cx);
+        cx.defer_in(w, |_, _, cx| cx.notify());
+    }
 }
 
 pub(super) fn check(surface: &AgentSurface, cx: &App) {

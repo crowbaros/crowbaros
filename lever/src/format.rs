@@ -64,19 +64,6 @@ pub(crate) fn truncate_detail_lines(text: &str) -> String {
     out.join("\n")
 }
 
-pub(crate) fn truncate_output_lines(text: &str) -> String {
-    let lines: Vec<&str> = text.lines().collect();
-    if lines.len() <= MAX_DETAIL_LINES {
-        return text.to_string();
-    }
-    let start = MAX_DETAIL_LINES / 4;
-    let end = lines.len() - (MAX_DETAIL_LINES - start - 1);
-    let left_out = format!("… {} lines left out", end - start);
-    [&lines[..start], &[left_out.as_str()], &lines[end..]]
-        .concat()
-        .join("\n")
-}
-
 /// Puts `[redacted]` where `input` has one of `ids` as a whole word.
 pub(crate) fn redact_ids(input: &str, mut ids: Vec<&str>) -> String {
     ids.retain(|id| !id.is_empty());
@@ -104,7 +91,7 @@ pub(crate) fn redact_ids(input: &str, mut ids: Vec<&str>) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{line_diff, redact_ids, truncate_output_lines};
+    use super::{line_diff, redact_ids};
 
     const MAX_DETAIL_LINES: usize = 400;
 
@@ -125,17 +112,6 @@ mod tests {
         );
         assert_eq!(redact_ids("c1c1 and ac1c1", vec!["c1"]), "c1c1 and ac1c1");
         assert_eq!(redact_ids("c1 c1", vec!["c1"]), "[redacted] [redacted]");
-    }
-
-    #[test]
-    fn long_output_keeps_its_first_and_last_lines_around_what_was_left_out() {
-        let output = |lines: usize| (1..=lines).map(|n| n.to_string()).collect::<Vec<_>>().join("\n");
-        assert_eq!(truncate_output_lines(&output(400)), output(400));
-        let shown = truncate_output_lines(&output(1000));
-        let lines: Vec<&str> = shown.lines().collect();
-        assert_eq!(lines.len(), MAX_DETAIL_LINES);
-        assert_eq!(lines[99..102], ["100", "… 601 lines left out", "702"]);
-        assert_eq!((lines[0], lines[399]), ("1", "1000"));
     }
 
     #[test]

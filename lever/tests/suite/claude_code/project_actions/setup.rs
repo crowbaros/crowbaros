@@ -284,15 +284,6 @@ fn failed_launch_setup_keeps_unique_work_reports_both_streams_and_requires_delib
 
 #[test]
 fn a_long_failed_setup_shows_its_end_to_the_person_the_drawer_and_the_agent() {
-    let ends = |text: &str| {
-        for expected in [
-            "\n20000\nChapter nine stopped\n",
-            "\n30000\nMissing map.png",
-            "bytes left out here]",
-        ] {
-            assert!(text.contains(expected), "{expected}: {text}");
-        }
-    };
     let dir = TempDir::new();
     let steps = json!([bridge_launch("launch"),{"step":"text","text":"Done"}]);
     let (lever, mut peer, parent, prepared) = launch_with_actions(&dir.0, "full-access", steps, LONG_FAILURE);
@@ -303,8 +294,12 @@ fn a_long_failed_setup_shows_its_end_to_the_person_the_drawer_and_the_agent() {
     review(&dir.0, &mut person, &args);
     let failed = call(&mut person, args);
     assert_eq!(failed["reply"], "error", "{failed}");
-    ends(failed["message"].as_str().unwrap());
-    shows_the_end_of_both_streams(&script_event(&mut drawer, "failed"));
+    let run = script_event(&mut drawer, "failed");
+    shows_the_end_of_both_streams(&run);
+    let [out, err] = ["stdout", "stderr"].map(|stream| run[stream].as_str().unwrap().trim_end());
+    let both = format!("\nStandard output\n{out}\n\nStandard error\n{err}");
+    let said = failed["message"].as_str().unwrap();
+    assert!(said.trim_end().ends_with(&both), "{said}");
 
     let (_, turn) = send_to(&mut peer, Some(&parent), None, "Run the action", &dir.0.join("work"));
     let card = next_card(&mut peer);
@@ -325,8 +320,7 @@ fn a_long_failed_setup_shows_its_end_to_the_person_the_drawer_and_the_agent() {
         .unwrap();
     let detail = act["detail"].as_str().unwrap();
     assert!(detail.starts_with("Setup failed."), "{detail}");
-    assert!(detail.ends_with("\n30000\nMissing map.png"), "{detail}");
-    assert!(detail.contains("lines left out"), "{detail}");
+    assert!(detail.ends_with(&both), "{detail}");
     assert_eq!(prompts(&dir.0), 0);
 }
 

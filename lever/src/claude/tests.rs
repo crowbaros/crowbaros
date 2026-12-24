@@ -604,6 +604,22 @@ fn share_tool_results_never_keep_share_payloads_in_act_detail() {
 }
 
 #[test]
+fn a_failure_lever_reports_is_kept_whole_and_other_output_stays_short() {
+    let text = (1..=1000).map(|n| format!("line {n}")).collect::<Vec<_>>().join("\n");
+    let detail = |title, failed| format_tool_result_detail(title, Some(&json!(text)), failed).unwrap();
+    assert_eq!(detail("crowbar_launch_thread", true), text);
+    for (title, failed) in [
+        ("crowbar_launch_thread", false),
+        ("make book", true),
+        ("mcp_other_build", true),
+    ] {
+        let shown = detail(title, failed);
+        assert_eq!(shown.lines().count(), 400, "{title}");
+        assert!(shown.ends_with("line 399\n… 601 more lines"), "{title}");
+    }
+}
+
+#[test]
 fn formats_edit_diff_ask_question_and_exit_plan_mode() {
     let edit = format_tool_call(
         "Edit",
