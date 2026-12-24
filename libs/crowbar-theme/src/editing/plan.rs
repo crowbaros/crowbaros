@@ -3,7 +3,7 @@
 use super::{Group, Role, formats::retone};
 use crate::{Appearance, ThemeColors, accessibility, color::Rgb, contrast_ratio, ensure_contrast, extract::Study, mix};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -25,6 +25,7 @@ impl Link {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ColorPlan {
     custom: BTreeMap<Role, Rgb>,
+    opened: BTreeSet<Role>,
 }
 
 pub(super) fn on_accent(accent: u32) -> u32 {
@@ -34,47 +35,76 @@ pub(super) fn on_accent(accent: u32) -> u32 {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct LinkedFocus {
     accent: u32,
+    text: u32,
     line: u32,
     surfaces: [u32; 3],
     selection: Option<Rgb>,
-    fallback: u32,
 }
 
 impl LinkedFocus {
-    pub(super) fn new(colors: &ThemeColors, fallback: u32) -> Self {
+    pub(super) fn of(colors: &ThemeColors) -> Self {
         Self {
             accent: colors.accent,
+            text: colors.text,
             line: colors.line,
             surfaces: [colors.canvas, colors.surface, colors.surface_elevated],
             selection: colors.details.selection,
-            fallback,
         }
     }
 
-    pub(super) fn initial(&self, text: u32) -> u32 {
-        mix(self.accent, text, 0.2)
+    pub(super) fn tint(&self, base: &ThemeColors) -> u32 {
+        if base.focus == base.accent {
+            self.accent
+        } else {
+            mix(self.accent, self.text, 0.2)
+        }
     }
 
-    pub(super) fn resolve(&self, initial: u32) -> u32 {
-        crate::accessibility::focus_ink(ensure_contrast(initial, self.line, 3.), &self.surfaces, self.selection)
-            .unwrap_or(self.fallback)
+    pub(super) fn resolve(&self, tint: u32, fallback: u32) -> u32 {
+        accessibility::focus_ink(ensure_contrast(tint, self.line, 3.), &self.surfaces, self.selection)
+            .unwrap_or(fallback)
     }
 }
 
 impl ColorPlan {
     /// Keep a theme's explicit details, and every color that is not the one its link would give, as
-    /// choices. A later change of the accent then leaves them alone, and relinking reveals their sources.
+    /// choices. The palette is left with the linked colors beneath them, which relinking reveals.
     pub fn from_palette(colors: &mut ThemeColors) -> Self {
+        let authored = colors.clone();
         let mut custom: BTreeMap<Role, Rgb> = Role::ALL
             .iter()
             .filter_map(|&role| Some((role, role.take_detail(colors)?)))
             .collect();
-        for role in Group::Terminal.roles().chain([Role::OnAccent, Role::Focus]) {
-            if !is_automatic(role, colors) {
-                custom.insert(role, Rgb::from_color(role.rgb(colors)));
+        for role in derived() {
+            if let Some(linked) = replaced_link(role, &authored) {
+                custom.insert(role, Rgb::from_color(role.rgb(&authored)));
+                role.write(colors, Rgb::from_color(linked));
             }
         }
-        Self { custom }
+        let mut plan = Self {
+            custom,
+            opened: BTreeSet::new(),
+        };
+        let shown = plan.resolve(colors);
+        for role in derived() {
+            let color = role.rgb(&authored);
+            if role.rgb(&shown) != color {
+                plan.custom.insert(role, Rgb::from_color(color));
+            }
+        }
+        plan.opened = plan.custom.keys().copied().collect();
+        plan
+    }
+
+    /// Only the colors chosen since the palette was opened, for a base in the other tone.
+    pub fn since_opened(&self) -> Self {
+        let mut plan = Self::default();
+        for (&role, &color) in &self.custom {
+            if !self.opened.contains(&role) {
+                plan.set(role, color);
+            }
+        }
+        plan
     }
 
     pub fn is_empty(&self) -> bool {
@@ -94,18 +124,14 @@ impl ColorPlan {
         source(role).filter(|_| self.link(role) == Link::Linked)
     }
 
-    pub(super) fn terminal_ink(&self, colors: &ThemeColors, base: &ThemeColors, slot: Role) -> Option<u32> {
-        let source = self.follows(slot)?;
-        let ink = source.rgb(colors);
-        (ink != source.rgb(base)).then_some(ink)
-    }
-
     pub fn set(&mut self, role: Role, color: Rgb) {
         self.custom.insert(role, color);
+        self.opened.remove(&role);
     }
 
     pub fn relink(&mut self, role: Role) {
         self.custom.remove(&role);
+        self.opened.remove(&role);
     }
 
     pub fn resolve(&self, base: &ThemeColors) -> ThemeColors {
@@ -113,23 +139,32 @@ impl ColorPlan {
         for (&role, &value) in &self.custom {
             role.write(&mut colors, value);
         }
-        if colors.accent != base.accent {
-            if self.link(Role::OnAccent) == Link::Linked {
-                colors.on_accent = on_accent(colors.accent);
-            }
-            if self.link(Role::Focus) == Link::Linked {
-                let focus = LinkedFocus::new(&colors, base.focus);
-                colors.focus = focus.resolve(focus.initial(colors.text));
-            }
+        if colors.accent != base.accent && self.link(Role::OnAccent) == Link::Linked {
+            colors.on_accent = on_accent(colors.accent);
+        }
+        let focus = LinkedFocus::of(&colors);
+        if focus != LinkedFocus::of(base) && self.link(Role::Focus) == Link::Linked {
+            colors.focus = focus.resolve(focus.tint(base), base.focus);
         }
         for slot in Group::Terminal.roles() {
-            if let Some(ink) = self.terminal_ink(&colors, base, slot) {
-                let value = Rgb::from_color(ensure_contrast(ink, colors.canvas, 4.5));
-                slot.write(&mut colors, value);
+            if let Some(source) = self.follows(slot) {
+                let ink = source.rgb(&colors);
+                if ink != source.rgb(base) || colors.canvas != base.canvas {
+                    let ink = Rgb::from_color(terminal_ink(ink, colors.canvas));
+                    slot.write(&mut colors, ink);
+                }
             }
         }
         colors
     }
+}
+
+pub(super) fn terminal_ink(ink: u32, canvas: u32) -> u32 {
+    ensure_contrast(ink, canvas, 4.5)
+}
+
+fn derived() -> impl Iterator<Item = Role> {
+    Group::Terminal.roles().chain([Role::OnAccent, Role::Focus])
 }
 
 fn source(role: Role) -> Option<Role> {
@@ -145,19 +180,22 @@ fn source(role: Role) -> Option<Role> {
     })
 }
 
-fn is_automatic(role: Role, colors: &ThemeColors) -> bool {
+fn replaced_link(role: Role, colors: &ThemeColors) -> Option<u32> {
     let color = role.rgb(colors);
-    match role {
-        Role::OnAccent => color == on_accent(colors.accent),
+    let (linked, copied) = match role {
+        Role::OnAccent => (on_accent(colors.accent), false),
         Role::Focus => {
-            let focus = LinkedFocus::new(colors, color);
-            color == colors.accent || color == focus.resolve(focus.initial(colors.text))
+            let focus = LinkedFocus::of(colors);
+            let from = |tint| focus.resolve(tint, color);
+            let linked = from(mix(colors.accent, colors.text, 0.2));
+            (linked, color == colors.accent || color == from(colors.accent))
         }
-        _ => source(role).is_none_or(|source| {
-            let ink = source.rgb(colors);
-            color == ink || color == ensure_contrast(ink, colors.canvas, 4.5)
-        }),
-    }
+        _ => {
+            let ink = source(role)?.rgb(colors);
+            (terminal_ink(ink, colors.canvas), color == ink)
+        }
+    };
+    (color != linked && !copied).then_some(linked)
 }
 
 /// The same design in the opposite tone: its hues at the lightness that tone needs, and readable.

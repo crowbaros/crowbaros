@@ -4,12 +4,12 @@ use super::{
     ColorPlan, Group, Link, Role, Vision,
     formats::{Hue, MAX_CHROMA, srgb},
     measurements,
-    plan::LinkedFocus,
+    plan::{LinkedFocus, on_accent, terminal_ink},
 };
 use crate::{
     ThemeColors,
     color::{Rgb, luminance_ratio, selection_background},
-    ensure_contrast, relative_luminance, rgb_components,
+    relative_luminance, rgb_components,
 };
 use std::{collections::HashMap, sync::Arc};
 
@@ -17,24 +17,42 @@ use std::{collections::HashMap, sync::Arc};
 struct Links {
     button_text: Option<(u32, u32)>,
     focus: Option<FocusSample>,
-    terminal: [Option<u32>; 16],
+    terminal: [Option<TerminalSample>; 16],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct TerminalSample {
+    ink: u32,
+    unchanged: Option<(u32, u32)>,
+}
+
+impl TerminalSample {
+    fn color(self, canvas: u32) -> u32 {
+        match self.unchanged {
+            Some((original, color)) if original == canvas => color,
+            _ => terminal_ink(self.ink, canvas),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
 struct FocusSample {
     palette: Arc<ThemeColors>,
+    base: Arc<ThemeColors>,
     input: Role,
-    fallback: u32,
 }
 
 impl FocusSample {
     fn color(&self, candidate: u32, tints: &mut HashMap<u32, u32>) -> u32 {
         let mut colors = (*self.palette).clone();
         self.input.write(&mut colors, Rgb::from_color(candidate));
-        let focus = LinkedFocus::new(&colors, self.fallback);
-        let initial = focus.initial(colors.text);
-        let key = if self.input == Role::Text { initial } else { candidate };
-        *tints.entry(key).or_insert_with(|| focus.resolve(initial))
+        let focus = LinkedFocus::of(&colors);
+        if focus == LinkedFocus::of(&self.base) {
+            return self.base.focus;
+        }
+        let tint = focus.tint(&self.base);
+        let key = if self.input == Role::Text { tint } else { candidate };
+        *tints.entry(key).or_insert_with(|| focus.resolve(tint, self.base.focus))
     }
 
     fn affects(&self, ink: Role) -> bool {
@@ -57,7 +75,7 @@ enum Sample {
         ground: Option<u32>,
         focus: FocusSample,
     },
-    Terminal(u32),
+    Terminal(TerminalSample),
     GroundUnder(u32),
     LinkedInk {
         original: u32,
@@ -99,7 +117,7 @@ impl Sample {
             Self::FocusOver { ground, ref focus } => {
                 selection_background(ground.unwrap_or(candidate), focus.color(candidate, tints))
             }
-            Self::Terminal(ink) => ensure_contrast(ink, candidate, 4.5),
+            Self::Terminal(ink) => ink.color(candidate),
             Self::GroundUnder(tint) => selection_background(candidate, tint),
             Self::LinkedFill {
                 ref palette,
@@ -114,7 +132,7 @@ impl Sample {
                 if candidate == original {
                     ink
                 } else {
-                    super::plan::on_accent(candidate)
+                    on_accent(candidate)
                 }
             }
         };
@@ -236,22 +254,25 @@ impl ColorPlan {
         if role == Role::Accent && self.link(Role::OnAccent) == Link::Linked {
             links.button_text = Some((base.accent, base.on_accent));
         }
-        if colors.accent != base.accent
-            && self.link(Role::Focus) == Link::Linked
+        if self.link(Role::Focus) == Link::Linked
             && (role.group() == Group::Surfaces
                 || role == Role::Selection
                 || (role == Role::Text && colors.details.selection.is_none()))
         {
             links.focus = Some(FocusSample {
                 palette: Arc::new(colors.clone()),
+                base: Arc::new(base.clone()),
                 input: role,
-                fallback: base.focus,
             });
         }
         if role == Role::Canvas {
             for slot in Group::Terminal.roles() {
-                if let Some(index) = slot.ansi_index() {
-                    links.terminal[index] = self.terminal_ink(&colors, base, slot);
+                if let (Some(index), Some(source)) = (slot.ansi_index(), self.follows(slot)) {
+                    let ink = source.rgb(&colors);
+                    links.terminal[index] = Some(TerminalSample {
+                        ink,
+                        unchanged: (ink == source.rgb(base)).then(|| (base.canvas, slot.rgb(base))),
+                    });
                 }
             }
         }

@@ -212,15 +212,110 @@ fn a_themes_own_details_open_as_choices_that_can_be_linked_again() {
         color::Rgb,
         editing::{ColorPlan, Link, Role},
     };
-    let mut colors = builtin::nord().colors;
-    colors.details.comment = Some(Rgb::from_color(0xa9c5f0));
-    let authored = colors.clone();
-    let mut plan = ColorPlan::from_palette(&mut colors);
-    assert_eq!(colors, builtin::nord().colors);
+    let nord = builtin::nord().colors;
+    let mut authored = nord.clone();
+    authored.details.comment = Some(Rgb::from_color(0xa9c5f0));
+    let mut base = authored.clone();
+    let mut plan = ColorPlan::from_palette(&mut base);
     assert_eq!(plan.link(Role::Comment), Link::Custom);
-    assert_eq!(plan.resolve(&colors), authored);
+    assert_eq!(plan.resolve(&base), authored);
     plan.relink(Role::Comment);
-    assert_eq!(plan.resolve(&colors), colors);
+    assert_eq!(plan.resolve(&base), nord);
+}
+
+#[test]
+fn every_role_with_a_source_can_follow_it_again_in_an_opened_theme() {
+    use crowbar_theme::{
+        builtin, contrast_ratio,
+        editing::{ColorPlan, Link, Role},
+        ensure_contrast,
+    };
+    for theme in builtin::builtin_themes() {
+        let authored = theme.colors;
+        for (role, source) in [
+            (Role::Ansi1, Role::Danger),
+            (Role::Ansi2, Role::Success),
+            (Role::Ansi3, Role::Warning),
+            (Role::Ansi6, Role::Accent),
+            (Role::Ansi7, Role::Text),
+            (Role::Ansi8, Role::Muted),
+            (Role::Ansi9, Role::Danger),
+            (Role::Ansi10, Role::Success),
+            (Role::Ansi11, Role::Warning),
+            (Role::Ansi14, Role::Accent),
+            (Role::Ansi15, Role::Text),
+        ] {
+            let mut base = authored.clone();
+            let mut plan = ColorPlan::from_palette(&mut base);
+            plan.relink(role);
+            assert_eq!(plan.follows(role), Some(source));
+            assert_eq!(
+                role.rgb(&plan.resolve(&base)),
+                ensure_contrast(source.rgb(&authored), authored.canvas, 4.5),
+                "{} {role}",
+                theme.id
+            );
+        }
+        let mut base = authored.clone();
+        let mut plan = ColorPlan::from_palette(&mut base);
+        assert_eq!(plan.link(Role::Focus), Link::Custom, "{}", theme.id);
+        plan.relink(Role::Focus);
+        plan.relink(Role::OnAccent);
+        let linked = plan.resolve(&base);
+        assert_ne!(linked.focus, authored.focus, "{}", theme.id);
+        assert_eq!(linked.inks().keyword, linked.focus);
+        assert!([0, 0xffffff].contains(&linked.on_accent));
+        assert!(contrast_ratio(linked.on_accent, linked.accent) >= 4.5);
+    }
+}
+
+fn any_role() -> impl proptest::strategy::Strategy<Value = crowbar_theme::editing::Role> {
+    proptest::sample::select(crowbar_theme::editing::Role::ALL)
+}
+
+proptest::proptest! {
+    #[test]
+    fn a_role_nobody_set_still_follows_its_source_however_often_the_theme_is_saved(
+        accent in 0..=0xffffff_u32, dark in proptest::prelude::any::<bool>(),
+        study in proptest::sample::select(crowbar_theme::extract::Study::ALL.to_vec()),
+        edits in proptest::collection::vec((any_role(), 0..=0xffffff_u32), 1..8),
+    ) {
+        use crowbar_theme::{Appearance, color::Rgb, editing::{ColorPlan, Link, Role}};
+        let tone = if dark { Appearance::Dark } else { Appearance::Light };
+        let mut saved = study.palette(accent, tone);
+        let mut set = Vec::new();
+        for (role, color) in edits {
+            let mut base = saved.clone();
+            let mut plan = ColorPlan::from_palette(&mut base);
+            proptest::prop_assert_eq!(plan.resolve(&base), saved);
+            for &other in Role::ALL {
+                proptest::prop_assert!(set.contains(&other) || plan.link(other) == Link::Linked, "{}", other);
+            }
+            plan.set(role, Rgb::from_color(color));
+            set.push(role);
+            saved = plan.resolve(&base);
+        }
+    }
+
+    #[test]
+    fn any_palette_opens_as_it_is_and_a_relinked_role_stays_linked_once_saved(
+        inks in proptest::array::uniform32(0..=0xffffff_u32), details in 0..=0xff_u32, role in any_role(),
+    ) {
+        use crowbar_theme::{builtin, color::Rgb, editing::{ColorPlan, Link, Role}};
+        let mut palette = ColorPlan::default();
+        for (index, (&role, ink)) in Role::ALL.iter().zip(inks.into_iter().cycle()).enumerate() {
+            if !(12..20).contains(&index) || details & (1 << (index - 12)) != 0 {
+                palette.set(role, Rgb::from_color(ink));
+            }
+        }
+        let authored = palette.resolve(&builtin::nord().colors);
+        let mut base = authored.clone();
+        let mut plan = ColorPlan::from_palette(&mut base);
+        proptest::prop_assert_eq!(plan.resolve(&base), authored);
+        plan.relink(role);
+        let mut saved = plan.resolve(&base);
+        proptest::prop_assert_eq!(ColorPlan::from_palette(&mut saved).link(role), Link::Linked);
+    }
 }
 
 #[test]
@@ -250,6 +345,7 @@ fn a_color_set_by_hand_outlives_a_later_accent_and_an_automatic_one_follows_it()
     }
     let mut saved = plan.resolve(&base);
     let mut plan = ColorPlan::from_palette(&mut saved);
+    assert!(plan.since_opened().is_empty());
     assert_eq!(plan.link(Role::Ansi14), Link::Linked);
     plan.set(Role::Accent, Rgb::from_color(0xffcc66));
     let edited = plan.resolve(&saved);
@@ -257,6 +353,9 @@ fn a_color_set_by_hand_outlives_a_later_accent_and_an_automatic_one_follows_it()
         assert_eq!(role.rgb(&edited), 0xe9f8fa, "{role}");
     }
     assert_eq!(edited.ansi[14], 0xffcc66);
+    let fresh = plan.since_opened();
+    assert_eq!(fresh.link(Role::Accent), Link::Custom);
+    assert!(chosen.iter().all(|&role| fresh.link(role) == Link::Linked));
 }
 
 #[test]

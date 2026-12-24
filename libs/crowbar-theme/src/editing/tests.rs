@@ -343,15 +343,19 @@ proptest! {
     #[test]
     fn surface_contrast_changes_only_with_the_render_inputs(
         first in 0u32..=0xffffff, candidate in 0u32..=0xffffff, accent in 0u32..=0xffffff,
-        ink in 0u32..=0xffffff, variant in 0..Vision::ALL.len(), dark in any::<bool>(), own in any::<bool>(),
-        role in prop::sample::select(&[Role::Canvas, Role::Surface, Role::Elevated, Role::Selection]),
+        ink in 0u32..=0xffffff, variant in 0..Vision::ALL.len(), own in any::<bool>(), opened in any::<bool>(),
+        theme in prop::sample::select(builtin::builtin_themes()), recolored in any::<bool>(),
+        role in prop::sample::select(&[Role::Canvas, Role::Surface, Role::Elevated, Role::Selection, Role::Text]),
         source in prop::sample::select(&[Role::Text, Role::Danger, Role::Muted, Role::Warning, Role::Success]),
     ) {
-        let base = if dark { builtin::nullkeel_dark().colors } else { builtin::nullkeel_light().colors };
+        let mut base = theme.colors;
+        let current = role.rgb(&base);
         let vision = Vision::ALL[variant];
-        let mut plan = ColorPlan::default();
+        let mut plan = if opened { ColorPlan::from_palette(&mut base) } else { ColorPlan::default() };
         for (key, rgb) in [(Role::Accent, accent), (source, ink), (role, first)] {
-            plan.set(key, Rgb::from_color(rgb));
+            if recolored || key == role {
+                plan.set(key, Rgb::from_color(rgb));
+            }
         }
         if own {
             let shown = plan.resolve(&base);
@@ -359,11 +363,13 @@ proptest! {
             plan.set(Role::Ansi6, Rgb::from_color(shown.ansi[6]));
         }
         let targets = plan.contrast_targets(&base, role, vision);
-        plan.set(role, Rgb::from_color(candidate));
-        let expected = measurements(&plan.resolve(&base)).into_iter()
-            .filter(|pair| pair.uses(role))
-            .all(|pair| pair.simulate(vision).passes());
-        prop_assert_eq!(targets.passes(candidate), expected);
-        prop_assert_eq!(targets, plan.contrast_targets(&base, role, vision));
+        for candidate in [candidate, current] {
+            plan.set(role, Rgb::from_color(candidate));
+            let expected = measurements(&plan.resolve(&base)).into_iter()
+                .filter(|pair| pair.uses(role))
+                .all(|pair| pair.simulate(vision).passes());
+            prop_assert_eq!(targets.passes(candidate), expected);
+            prop_assert_eq!(&targets, &plan.contrast_targets(&base, role, vision));
+        }
     }
 }
