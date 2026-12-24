@@ -5,7 +5,9 @@ use super::super::wire::ReplyFrame;
 use super::{McpCall, RequestOutcome, Service, WireReply, error_outcome, mcp, mcp_result};
 use crate::log::Log;
 use crate::store::{AssignmentKind, GroupStop, ReviewFolder, ReviewGroup, ReviewResult, TaskEvidence, TaskResultPage};
-use crowbar_protocol::lever::{DelegationWhen, ErrorCode, ReviewAssignment, ReviewStatus, TaskChild, TaskState};
+use crowbar_protocol::lever::{
+    DelegationWhen, ErrorCode, ReviewAssignment, ReviewStatus, TaskChild, TaskReport, TaskState,
+};
 use serde::Serialize;
 use serde_json::Value;
 use std::fmt::Write as _;
@@ -33,6 +35,12 @@ struct Submission {
     assignments: Vec<ReviewAssignment>,
     research: Option<crate::store::Research>,
     work: Option<crate::store::Work>,
+    #[serde(default = "each_result")]
+    report: TaskReport,
+}
+
+fn each_result() -> TaskReport {
+    TaskReport::Each
 }
 
 #[derive(serde::Deserialize)]
@@ -46,7 +54,7 @@ pub(super) enum ReviewTool {
     Targets { instance: Option<String>, work: bool },
     Give(ReviewGroup),
     Result { page: TaskResultPage, cwd: String },
-    Stop(TaskChild),
+    Stop { task: String, child: TaskChild },
     StopGroup(GroupStop),
 }
 
@@ -202,12 +210,19 @@ impl Service {
                     assignments,
                     research,
                     work,
+                    report,
                 } = serde_json::from_value(args).map_err(|_| {
                     bad_request(
                         "Give a key and one to three assignments, each with an instance, Model, effort and brief.",
                     )
                 })?;
+                if matches!(report, TaskReport::Other(_)) {
+                    return Err(bad_request(
+                        "Choose each or group for report, or omit it to hear each result.",
+                    ));
+                }
                 let mut request = ReviewGroup {
+                    report,
                     thread: thread.into(),
                     turn,
                     key,
@@ -256,7 +271,13 @@ impl Service {
                     ReviewTool::StopGroup(self.plan_group_stop(thread, &group, ReviewRequester::Agent)?)
                 }
                 Cancel::Task(task) => {
-                    let result = self.lookup_task_result(thread, &TaskResultPage { task, offset: 0 })?;
+                    let result = self.lookup_task_result(
+                        thread,
+                        &TaskResultPage {
+                            task: task.clone(),
+                            offset: 0,
+                        },
+                    )?;
                     if result.task.independent {
                         return Err(bad_request("This thread is independent. Only the person can stop it."));
                     }
@@ -265,7 +286,7 @@ impl Service {
                         .child
                         .filter(|_| result.task.ended.is_none())
                         .ok_or_else(|| bad_request("This task has already ended."))?;
-                    ReviewTool::Stop(child)
+                    ReviewTool::Stop { task, child }
                 }
             },
         };
@@ -280,15 +301,17 @@ impl Service {
     }
 
     pub(in super::super) fn checked_task_result(
-        &self,
+        &mut self,
         caller: &MainCaller,
         thread: &str,
         page: &TaskResultPage,
         folder: Option<&ReviewFolder>,
+        log: &mut Log,
     ) -> RequestOutcome {
         let Some(active) = self.turns.working_turn(thread).filter(|_| caller.valid(self, thread)) else {
             return review_reply(stale_review_caller());
         };
+        let turn = active.turn;
         let evidence = TaskEvidence::Result(&page.task);
         if !folder.is_some_and(|folder| {
             self.verify_task_recipient(thread, active, &caller.session, folder, evidence)
@@ -325,6 +348,17 @@ impl Service {
                 ));
             }
         }
+        let comparing = result
+            .task
+            .child
+            .as_ref()
+            .is_some_and(|child| self.recorded().comparing_turn(&child.thread, child.turn));
+        let arrives = result.task.ended.is_some() && !comparing;
+        if let Err(err) = self.record().result_read(thread, &page.task, turn, arrives) {
+            crate::service::wire::store_failed(log, &err);
+            return review_reply(error_outcome(ErrorCode::StorageError, "Could not look up this task."));
+        }
+        result.task.return_pending &= !arrives;
         RequestOutcome {
             reply: Some(tool_json(&result)),
             subscribe: None,
@@ -452,6 +486,12 @@ impl Service {
         (mode.to_owned(), detail)
     }
 
+    fn note_heard(&mut self, thread: &str, turn: u64, work: &str, log: &mut Log) {
+        if let Err(err) = self.record().heard_of(thread, turn, &[work]) {
+            crate::service::wire::store_failed(log, &err);
+        }
+    }
+
     pub(super) fn run_review_tool(
         &mut self,
         peer: u64,
@@ -477,8 +517,14 @@ impl Service {
                 return self.review_targets_reply(outcome);
             }
             ReviewTool::Give(request) => self.handle_review(peer, request, Some(caller)),
-            ReviewTool::Stop(child) => self.cancel_review(child, log),
-            ReviewTool::StopGroup(stop) => self.stop_group(stop, log),
+            ReviewTool::Stop { task, child } => {
+                self.note_heard(thread, caller.turn, &task, log);
+                self.cancel_review(child, log)
+            }
+            ReviewTool::StopGroup(stop) => {
+                self.note_heard(thread, caller.turn, &stop.group, log);
+                self.stop_group(stop, log)
+            }
             ReviewTool::Result { page, cwd } => self.check_project_folders(
                 peer,
                 ProjectCheck::Result {

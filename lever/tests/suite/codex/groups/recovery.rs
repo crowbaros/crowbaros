@@ -24,7 +24,7 @@ fn restart(dir: &Path, lever: &mut RunningLever) -> (RunningLever, UnixStream) {
     (restarted, peer)
 }
 
-fn before_dispatch(dir: &Path) -> (RunningLever, UnixStream, String, Value) {
+pub(super) fn before_dispatch(dir: &Path) -> (RunningLever, UnixStream, String, Value) {
     let (mut lever, mut peer, parent) = review_parent(dir);
     let hold = dir.join("hold-review");
     std::fs::write(&hold, "").unwrap();

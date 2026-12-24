@@ -371,7 +371,12 @@ impl Service {
                 }
                 ProjectCheck::Result {
                     caller, thread, page, ..
-                } => self.checked_task_result(&caller, &thread, &page, result.folder()),
+                } => {
+                    if peer_id.is_none() {
+                        continue;
+                    }
+                    self.checked_task_result(&caller, &thread, &page, result.folder(), log)
+                }
                 ProjectCheck::Discussion { call, folders } => {
                     let Some(peer) = peer_id else { continue };
                     self.checked_discussion(peer, call, &folders, &result)

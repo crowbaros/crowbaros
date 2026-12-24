@@ -521,6 +521,10 @@ fn a_suppressed_report_leaves_its_working_assignments_in_the_handoff() {
     ] {
         assert!(received[0].contains(part), "missing {part} in {received:?}");
     }
+    let heard: i64 = db
+        .query_row("SELECT heard_turn FROM task_groups", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(heard as u64, moved);
     let req = resume(&mut peer, waiting)["turns"][0]["requests"][0]["request"].clone();
     let answer = json!({"op":"answer","thread":waiting,"request":req,"answer":"reply","responses":{"part":"Recovery"}});
     assert_eq!(call(&mut peer, answer)["reply"], "ok");

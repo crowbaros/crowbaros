@@ -342,6 +342,14 @@ impl Working {
         )
     }
 
+    fn result(&mut self) -> Value {
+        let task = self.text("SELECT id FROM tasks WHERE child_thread=?1", &self.child);
+        let call = tool(&self.pair, "main", "task_result", json!({"task":task}));
+        let reply = self.pair.response(&call);
+        assert_eq!(reply["ok"], true, "{reply}");
+        serde_json::from_str(reply["text"].as_str().unwrap()).unwrap()
+    }
+
     fn cancelled(&self) -> bool {
         self.pair
             .harness

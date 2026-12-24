@@ -177,6 +177,10 @@ fn terminal_keeps_the_group_discussion_apart_from_the_persons_decision() {
         text_of(&turn_events(&mut peer, &parent, n)),
         "The collaborators are checking the draft."
     );
+    let heard: i64 = store(&lever)
+        .query_row("SELECT heard_turn FROM task_groups", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(heard as u64, n);
     let mut page = Value::Null;
     crate::common::wait_until("the decision in Draft", || {
         page = call(&mut peer, json!({"op":"tasks","thread":parent}));

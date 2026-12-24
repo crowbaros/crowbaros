@@ -26,6 +26,7 @@ mod later;
 mod lifecycle;
 mod machine_events;
 mod mcp_tools;
+mod notices;
 mod ops;
 mod own_act;
 mod projects;

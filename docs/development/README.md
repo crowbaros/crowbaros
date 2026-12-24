@@ -14,6 +14,7 @@ and the [desktop check](../../lab/void/README.md#the-desktop-check).
 | [Lever plan](lever-plan.md) | Eight goals, design decisions, current behavior and [remaining issues and acceptance checks](lever-issues.md) |
 | [Delegation in Lever](lever-delegation.md) | The first 16 deliveries, from turn ownership to one local assignment and a council of independent reviewers |
 | [Running the council](lever-council-2026-12-13.md) | Installed harnesses, scripted providers, three independent reviews, one stopped reviewer and the limits of the trials |
+| [Results while the parent works](lever-result-notices-2026-12-24.md) | Codex and Claude Code as the parent of three tasks: a notice in the working turn, results already read, and waking for each result or the whole group |
 | [Fast modes and Ultracode](lever-switches-2026-12-23.md) | Codex Fast, Claude Code fast mode and Ultracode through Lever on the installed programs with scripted Models and two signed-in turns, what each needs, and what stays open |
 | [Checking review harnesses](lever-review-harnesses-2026-12-12.md) | Main sessions, helper calls, access, Model and effort checks, refusals and Stop across the five adapters |
 | [Antigravity through Lever](antigravity-authenticated-2026-12-12.md) | CLI sign-in, session folders, permission requests, MCP and Stop following the [ACP checks](antigravity-acp-2026-12-11.md) |

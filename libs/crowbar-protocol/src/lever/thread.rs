@@ -12,7 +12,7 @@ use super::starts::ProjectStart;
 use super::task_retry::TaskRetry;
 use super::words::{
     ActState, CompactionState, ParentActivity, ProjectIcon, QueuedState, RequestState, SubagentState, TaskKind,
-    TaskState, ThreadState, TurnOrigin, TurnState,
+    TaskReport, TaskState, ThreadState, TurnOrigin, TurnState,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -212,14 +212,30 @@ pub enum RecoveryState {
     Held,
     Resumed,
     Returning,
-    Claimed { turn: u64 },
-    ReturnInterrupted { turn: u64 },
+    Claimed {
+        turn: u64,
+    },
+    ReturnInterrupted {
+        turn: u64,
+    },
+    /// The parent read the result itself, so no report repeats it.
+    Read {
+        turn: u64,
+    },
     Suppressed,
 }
 
 impl RecoveryState {
     pub fn held(self) -> bool {
         matches!(self, Self::Unsent | Self::Uncertain | Self::Held)
+    }
+
+    fn arrival(self) -> Option<(u64, bool)> {
+        match self {
+            Self::Claimed { turn } | Self::Read { turn } => Some((turn, false)),
+            Self::ReturnInterrupted { turn } => Some((turn, true)),
+            _ => None,
+        }
     }
 
     pub fn label(self) -> String {
@@ -233,6 +249,7 @@ impl RecoveryState {
             Self::ReturnInterrupted { turn } => {
                 format!("Parent turn {turn} was interrupted. Check that turn. The report won’t be sent again.")
             }
+            Self::Read { turn } => format!("Read in parent turn {turn}"),
             Self::Suppressed => "Stopped. No report will be sent.".into(),
         }
     }
@@ -269,6 +286,8 @@ pub struct TaskSummary {
     pub group_stopped: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub return_pending: bool,
+    #[serde(default, skip_serializing_if = "TaskReport::is_group")]
+    pub report: TaskReport,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group_purpose: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -490,7 +509,40 @@ impl TaskSummary {
                 Some("Group stopped")
             }
         } else {
-            (!attached && tasks.iter().any(|task| task.return_pending)).then_some("Return pending")
+            tasks
+                .iter()
+                .any(|task| task.result_waits() || !attached && task.return_pending)
+                .then_some("Return pending")
+        }
+    }
+
+    /// Where the reports of a whole group stand, when that is the same for
+    /// every task. Otherwise each task says it for itself.
+    pub fn group_recovery(tasks: &[Self]) -> Option<RecoveryState> {
+        let mut states = tasks.iter().map(|task| {
+            task.recovery
+                .map(|r| if r.state.held() { RecoveryState::Held } else { r.state })
+        });
+        let first = states.next()??;
+        states.all(|state| state == Some(first)).then_some(first)
+    }
+
+    /// What this task says about its own report beside what its group says.
+    pub fn own_recovery(&self, group: Option<RecoveryState>) -> Option<RecoveryState> {
+        self.recovery.map(|r| r.state).filter(|state| group != Some(*state))
+    }
+
+    /// When a parent that waits hears of a group's results, while the choice
+    /// still matters.
+    pub fn report_choice(tasks: &[Self]) -> Option<&'static str> {
+        let first = tasks.first()?;
+        if tasks.len() < 2 || first.group_stopped || !tasks.iter().any(|task| task.state.is_active()) {
+            return None;
+        }
+        match first.report {
+            TaskReport::Each => Some("Reports each result"),
+            TaskReport::Group => Some("Reports when all finish"),
+            TaskReport::Other(_) => None,
         }
     }
 
@@ -540,6 +592,13 @@ impl TaskSummary {
                             || messages > prior_messages
                             || self.group_stopped != previous.group_stopped
                             || self.return_pending != previous.return_pending
+                            || self.recovery != previous.recovery
+                                && self.recovery.is_some_and(|r| {
+                                    r.state.arrival() > previous.recovery.and_then(|r| r.state.arrival())
+                                        || r.state.held() && previous.recovery.is_none()
+                                })
+                            || previous.recovery.is_some_and(|r| r.state.held())
+                                && !self.recovery.is_some_and(|r| r.state.held())
                             || previous.child.is_some()
                                 && (self.child.is_none() || (self.independent && !previous.independent)))
             }
@@ -938,6 +997,19 @@ pub struct NoteWire {
     #[serde(rename = "note")]
     pub id: String,
     pub text: String,
+    /// Where in the turn Lever told the Agent this too. A note without it is
+    /// for the person alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub told: Option<NotePlace>,
+}
+
+/// Where a note falls in a turn that was under way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NotePlace {
+    /// How many bytes of the turn's answer had come.
+    pub at: u64,
+    /// Thread-wide chronological sequence shared with acts, steers and tasks.
+    pub order: u64,
 }
 
 /// One reasoning trace block on the wire (inside a turn).
@@ -1847,6 +1919,7 @@ mod proofs {
             group: String::new(),
             group_stopped: stopped,
             return_pending: false,
+            report: TaskReport::Group,
             group_purpose: None,
             purpose: None,
             turn: 1,

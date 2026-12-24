@@ -205,6 +205,14 @@ impl Service {
                     self.mcp.discussions.insert(peer, call);
                     return RequestOutcome::default();
                 }
+                if scope.sender.thread == scope.parent
+                    && self
+                        .record()
+                        .heard_of(&scope.parent, scope.sender.turn, &[&scope.group])
+                        .is_err()
+                {
+                    return refused(UNAVAILABLE);
+                }
                 RequestOutcome {
                     reply: Some(tool_json(&page)),
                     ..Default::default()

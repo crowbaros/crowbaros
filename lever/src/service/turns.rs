@@ -5,6 +5,7 @@ mod instructions;
 mod retries;
 
 use super::compaction::{COMPACT, Candidate};
+use super::notices::{Notices, PendingNotice};
 use super::secrets::{OutputRedactor, Secrets};
 use super::share_ledger::ShareLedger;
 use super::shares::{AttachedShareImage, WaitingShare};
@@ -185,6 +186,7 @@ pub(super) struct WorkingTurn {
     /// the person's message took over what it was doing.
     pub(super) heard_before_prompt: bool,
     pub(super) reads: Vec<ThreadRead>,
+    pub(super) notices: Notices,
 }
 
 pub(super) struct ThreadRead {
@@ -232,6 +234,7 @@ impl WorkingTurn {
             stop_asked: None,
             heard_before_prompt: false,
             reads: Vec::new(),
+            notices: Notices::default(),
         }
     }
 }
@@ -419,6 +422,7 @@ pub(super) struct TurnTracker {
     /// answer, and the number the next one gets.
     pending_steers: Vec<PendingSteer>,
     next_steer: u64,
+    pending_notices: Vec<PendingNotice>,
     /// Threads whose next queued message may go as its own turn once the
     /// thread is free: its turn ended done or failed, or the person sent
     /// another message.
@@ -442,6 +446,23 @@ pub(super) struct TurnTracker {
 }
 
 impl TurnTracker {
+    pub(super) fn take_notice(&mut self, steer: u64) -> Option<PendingNotice> {
+        let at = self.pending_notices.iter().position(|notice| notice.steer == steer)?;
+        Some(self.pending_notices.remove(at))
+    }
+
+    pub(super) fn look_for_notices(&mut self, parent: &str) {
+        if let Some(active) = self.working_turn_mut(parent)
+            && active.notices == Notices::Told
+        {
+            active.notices = Notices::Look;
+        }
+    }
+
+    pub(super) fn forget_notices(&mut self, thread: &str) {
+        self.pending_notices.retain(|notice| notice.thread != thread);
+    }
+
     pub(super) fn retire_secret_files(&mut self, thread: &str) {
         self.secrets.stop(Some(thread));
         self.forget_stopped_secrets();
@@ -1678,6 +1699,48 @@ impl Service {
             )
         }) || self.catalog.has_pending_set_model(thread_id)
             || self.catalog.has_mode_in_flight(thread_id)
+    }
+
+    /// Leaves folder comparisons unfinished for as long as `hold` stands.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn hold_comparisons_for_test(&mut self, hold: bool) {
+        self.turns.changes.held_for_test = hold;
+    }
+
+    pub(super) fn working_parents_to_tell(&self) -> Vec<String> {
+        self.turns
+            .working_turns()
+            .filter(|(_, active)| active.notices == Notices::Look)
+            .map(|(parent, _)| parent.clone())
+            .collect()
+    }
+
+    pub(super) fn may_take_notice(&self, thread: &str, turn: u64) -> bool {
+        self.turns
+            .working_turn(thread)
+            .is_some_and(|active| active.turn == turn && active.notices == Notices::Look)
+            && !self
+                .turns
+                .pending_notices
+                .iter()
+                .any(|notice| notice.is_for(thread, turn))
+            && !self.turns.has_pending_steer(thread)
+            && !self.turns.has_waiting_request(thread)
+    }
+
+    pub(super) fn next_notice_number(&mut self) -> u64 {
+        self.turns.next_steer_number()
+    }
+
+    pub(super) fn notice_sent(&mut self, notice: PendingNotice) {
+        self.turns.forget_notices(&notice.thread);
+        self.turns.pending_notices.push(notice);
+    }
+
+    pub(super) fn set_notices(&mut self, thread: &str, turn: u64, notices: Notices) {
+        if let Some(active) = self.turns.working_turn_mut(thread).filter(|active| active.turn == turn) {
+            active.notices = notices;
+        }
     }
 
     /// Whether a thread is busy: a turn works on it, or the harness has yet

@@ -9,8 +9,8 @@ use crowbar_protocol::lever::{
     CancelCapabilityRequest, CapabilityAvailability, CapabilityBackend, CapabilityResolvedTarget, CapabilityTarget,
     ClientRequest, ErrorCode, Event, GenerateImageRequest, HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind,
     InstanceModelsConfig, InstancesSnapshot, LaunchThread, ModelInfo, NewThreadStart, ProviderKeyStatus,
-    REPEAT_WARNING, RecoverTasks, RecoveryAction, RecoveryState, Reply, ReviewMembers, ReviewRequest, TaskHistory,
-    TaskSummary, ThreadState, WindowsClosing,
+    REPEAT_WARNING, RecoverTasks, RecoveryAction, Reply, ReviewMembers, ReviewRequest, TaskHistory, TaskSummary,
+    ThreadState, WindowsClosing,
 };
 use std::collections::BTreeMap;
 use std::io::{Read, Result};
@@ -963,14 +963,15 @@ pub(crate) fn tasks(lever: &mut Connection, thread: &str) -> Result<Ended> {
             if let Some(purpose) = &first.group_purpose {
                 print!("{} · ", plain(purpose));
             }
-            let status = first
-                .recovery
-                .map(|r| if r.state.held() { RecoveryState::Held } else { r.state });
+            let status = TaskSummary::group_recovery(tasks);
             print!("{group} · turn {}", first.turn);
             if let Some(label) = TaskSummary::group_status(tasks) {
                 print!(" · {label}");
             } else if let Some(state) = status {
                 print!(" · {}", state.label());
+            }
+            if let Some(choice) = TaskSummary::report_choice(tasks) {
+                print!(" · {choice}");
             }
             println!();
             for task in tasks {

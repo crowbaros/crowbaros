@@ -2571,7 +2571,18 @@ from what [Lever supports today](../lever/README.md#review).
 - **The record determines delivery.** Lever commits the task and child
   turn together before sending a prompt. It commits the claim on the
   results and the parent's return turn together. A return turn has its
-  own origin. The person's queued messages go first. A stopped parent
+  own origin. Each task records the parent turn that was told of it, read it
+  or got its report, so [each result arrives once](../lever/README.md#when-results-return).
+  The `task_arrivals` view in the [schema](../lever/src/store/schema.rs) alone
+  decides whether a result has arrived, goes in the next report, comes later,
+  waits on hold or never comes. Reports, notices, handoffs and what the clients
+  show all read it. Each group records the last parent turn that heard of it,
+  so mark that turn wherever Lever tells a parent about its tasks.
+  [One module](../lever/src/service/notices.rs) tells a working parent. Record
+  a notice only when the harness took it, and send it again in a later turn
+  otherwise. Keep it out of the person's messages: it is a note with a place in
+  the turn. The group records which results wake a waiting parent.
+  The person's queued messages go first. A stopped parent
   keeps the results without waking. A restart cannot establish that an
   external program never acted, so uncertain work needs the person to
   resume it. Retry only a known safe operation with bounded backoff.
@@ -2588,7 +2599,9 @@ from what [Lever supports today](../lever/README.md#review).
   reports. The parent then knows that giving the work again is safe. An
   attempt the person approved in recovery never starts again by itself.
 - **Recover only on the person's decision.** A harness lost after dispatch
-  or a restart holds an unclaimed group. Silence alone leaves a command or request
+  or a restart holds an unclaimed group. Interrupted work wakes no parent.
+  In a group that reports each result, the others still return while Lever
+  runs. Silence alone leaves a command or request
   active. The [recovery operation](../lever/README.md#recover-tasks)
   checks the held revision and current ownership, session, folder,
   capacity and access. The store records all selected turns and the
