@@ -276,3 +276,26 @@ fn a_delegate_whose_mode_is_lowered_as_it_works_stays_in_the_discussion() {
     assert_eq!(page["messages"], json!([note]));
     assert_eq!(page["members"].as_array().unwrap().len(), 2);
 }
+
+#[test]
+fn a_message_is_checked_against_the_parent_and_the_folder_as_they_are_now() {
+    for (change, writer_talks, reader_talks) in [
+        ("mode=mode", true, true),
+        ("mode='ask-first'", false, true),
+        ("mode='configured'", false, false),
+        ("cwd='/var'", false, false),
+    ] {
+        let Group {
+            mut working, members, ..
+        } = group(&[assign("fake"), asks("codex", "commands")], true);
+        if change == "mode='ask-first'" {
+            working.pair.harness.set_session_mode("main", "ask-first");
+        }
+        let update = format!("UPDATE threads SET {change} WHERE id=?1");
+        working.pair.db.execute(&update, [&working.parent]).unwrap();
+        for (member, talks) in members.iter().zip([writer_talks, reader_talks]) {
+            let read = working.calls_tool(member, "task_messages", json!({}));
+            assert_eq!(read["ok"], talks, "{change} {member}: {read}");
+        }
+    }
+}
