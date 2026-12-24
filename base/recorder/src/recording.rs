@@ -54,6 +54,13 @@ const HURRIED: Patience = Patience {
     flush: Duration::from_millis(2500),
     rewrite: Duration::from_millis(4500),
 };
+/// How long after a recording is hurried the last step of its saving is given
+/// up.
+pub(crate) const HURRIED_LIMIT: Duration = {
+    assert!(HURRIED.emit.as_millis() <= HURRIED.flush.as_millis());
+    assert!(HURRIED.flush.as_millis() <= HURRIED.rewrite.as_millis());
+    HURRIED.rewrite
+};
 /// The most to rewrite when the service is stopping.
 const HURRIED_REWRITE: u64 = 64 << 20;
 const WAIT_SLICE: Duration = Duration::from_millis(50);

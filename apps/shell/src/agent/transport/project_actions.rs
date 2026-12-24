@@ -358,7 +358,7 @@ fn reply_before(stream: &mut FramedStream, deadline: Instant) -> Option<Reply> {
 pub(crate) mod tests {
     use super::*;
     use crowbar_ipc::frames::{encode_frame, state_version};
-    use crowbar_protocol::lever::{ProjectInfo, ProjectPage, ProjectScript, ProjectScriptStatus};
+    use crowbar_protocol::lever::{CopyStart, ProjectInfo, ProjectPage, ProjectScript, ProjectScriptStatus};
     use std::{
         io::{Read, Write},
         os::unix::net::UnixListener,
@@ -431,6 +431,40 @@ pub(crate) mod tests {
         );
         assert_eq!(peer.read(&mut [0]).unwrap(), 0);
         assert!(control.stopped());
+    }
+
+    #[test]
+    fn a_copy_cancelled_before_it_is_sent_never_reaches_lever() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("lever");
+        let listener = UnixListener::bind(&path).unwrap();
+        let projects = ProjectActions::new(&path);
+        let control = Arc::new(CopyControl::default());
+        let copy = CreateProjectCopy {
+            project: "one".into(),
+            key: "draft".into(),
+            folder: None,
+            start: CopyStart::Current,
+            branch: None,
+            exclude: Vec::new(),
+        };
+        let making = std::thread::spawn({
+            let (projects, control) = (projects.clone(), control.clone());
+            move || projects.prepare_copy(copy, &control)
+        });
+        let (mut opening, _) = listener.accept().unwrap();
+        opening.set_read_timeout(Some(INIT_DEADLINE)).unwrap();
+        let version = crate::agent::wire::read_frame(&mut opening).unwrap();
+        let cancel = CancelProjectCopy {
+            project: "one".into(),
+            key: "draft".into(),
+        };
+        projects.cancel_copy(cancel, &control);
+        listener.set_nonblocking(true).unwrap();
+        assert_eq!(listener.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+        opening.write_all(&encode_frame(&version)).unwrap();
+        assert_eq!(opening.read(&mut [0]).unwrap(), 0);
+        assert!(making.join().unwrap().is_err());
     }
 
     pub(crate) fn serve_actions(

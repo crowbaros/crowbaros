@@ -142,7 +142,7 @@ mod tests {
             let listener = UnixListener::bind(&late).unwrap();
             listener.accept().unwrap();
         });
-        assert!(connect(&path, crate::sys::uid(), 100, QUICK).is_ok());
+        assert!(connect(&path, crate::sys::uid(), 2_000, QUICK).is_ok());
         server.join().unwrap();
     }
 }

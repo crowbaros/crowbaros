@@ -1146,6 +1146,7 @@ fn a_stop_of_a_turn_the_harness_began_spares_an_older_turns_subagent_and_the_har
 fn a_subagent_whose_end_is_unsaved_stays_ended_though_it_says_more() {
     let dir = TempDir::new();
     let uid = my_uid();
+    let go = dir.0.join("go");
     let script = write_script(
         &dir.0,
         &json!({
@@ -1156,7 +1157,7 @@ fn a_subagent_whose_end_is_unsaved_stays_ended_though_it_says_more() {
                     { "kind": "text", "text": "Handed off." }
                 ],
                 "after": [
-                    { "kind": "pause_ms", "ms": 400 },
+                    { "kind": "await_file", "path": go },
                     { "kind": "subagent_end", "subagent": "ses_said_more", "status": "completed" },
                     { "kind": "pause_ms", "ms": 200 },
                     { "kind": "subagent_text", "subagent": "ses_said_more", "text": "One more thing." }
@@ -1175,6 +1176,7 @@ fn a_subagent_whose_end_is_unsaved_stays_ended_though_it_says_more() {
          WHEN NEW.state <> 'working' BEGIN SELECT RAISE(ABORT, 'refused'); END",
     )
     .unwrap();
+    std::fs::write(&go, "").unwrap();
     read_until(&mut peer, |v| v["event"] == "subagent" && v["state"] == "done");
     read_until(&mut peer, |v| {
         assert!(
@@ -1184,9 +1186,10 @@ fn a_subagent_whose_end_is_unsaved_stays_ended_though_it_says_more() {
         v["event"] == "subagent-text"
     });
     db.execute_batch("DROP TRIGGER refuse_subagent_end").unwrap();
-    std::thread::sleep(Duration::from_millis(600));
-    let state: String = db.query_row("SELECT state FROM subagents", [], |r| r.get(0)).unwrap();
-    assert_eq!(state, "done");
+    wait_until("the subagent's end to be saved", || {
+        db.query_row("SELECT state FROM subagents", [], |r| r.get::<_, String>(0))
+            .is_ok_and(|state| state == "done")
+    });
     drop(db);
     write_frame(&mut peer, &json!({ "op": "list" })).unwrap();
     let listed = read_until(&mut peer, |v| v["reply"] == "list");
@@ -1630,10 +1633,11 @@ fn an_act_a_stopped_harness_turn_closes_spares_the_harness() {
 #[test]
 fn a_request_that_begins_a_turn_under_a_held_stop_asks_nothing() {
     let dir = TempDir::new();
+    let go = dir.0.join("go");
     let script = wake_script(
         &dir.0,
         json!([
-            { "kind": "pause_ms", "ms": 300 },
+            { "kind": "await_file", "path": go },
             { "kind": "ask", "id": "call_wake", "title": "make", "raw_input": { "command": "make" }, "request_without_call": true }
         ]),
     );
@@ -1650,6 +1654,7 @@ fn a_request_that_begins_a_turn_under_a_held_stop_asks_nothing() {
         ask_lever(&mut peer, json!({ "op": "stop", "thread": thread }))["reply"],
         "ok"
     );
+    std::fs::write(&go, "").unwrap();
     let got = read_until(&mut peer, |v| {
         (v["event"] == "request" && v["state"] == "waiting") || (v["event"] == "stopped" && v["turn"] == turn + 1)
     });
@@ -2339,14 +2344,9 @@ fn a_subagent_taken_up_again_after_its_harness_restarted_is_not_shown_working_on
     let mut peer = handshake(&lever.person);
     let (thread, first) = send(&mut peer, None, "first");
     read_until(&mut peer, |v| v["event"] == "done" && v["turn"] == first);
-    let started = std::time::Instant::now();
-    while ask_lever(&mut peer, json!({ "op": "status" }))["harness_started"] == true {
-        assert!(
-            started.elapsed() < Duration::from_secs(5),
-            "the harness was never stopped as idle"
-        );
-        std::thread::sleep(Duration::from_millis(100));
-    }
+    wait_until("the idle harness to stop", || {
+        ask_lever(&mut peer, json!({ "op": "status" }))["harness_started"] == false
+    });
 
     let (_, again) = send(&mut peer, Some(&thread), "again");
     let shown = read_until(&mut peer, |v| {
@@ -2424,6 +2424,7 @@ fn what_a_held_stop_catches_after_a_turn_the_harness_began_ended_is_a_turn_of_it
 #[test]
 fn a_request_after_a_stop_of_a_thread_at_rest_is_put_to_nobody() {
     let dir = TempDir::new();
+    let go = dir.0.join("go");
     let script = write_script(
         &dir.0,
         &json!({
@@ -2431,13 +2432,14 @@ fn a_request_after_a_stop_of_a_thread_at_rest_is_put_to_nobody() {
             "turns": [{
                 "steps": [{ "kind": "text", "text": "Done." }],
                 "after": [
-                    { "kind": "pause_ms", "ms": 600 },
+                    { "kind": "await_file", "path": go },
                     { "kind": "ask", "id": "call_late", "title": "make", "raw_input": { "command": "make" } }
                 ]
             }]
         }),
     );
-    let stub = Stub::new(&script);
+    let stub_log = dir.0.join("stub.log");
+    let stub = Stub::new(&script).log(&stub_log);
     let uid = my_uid();
     let mut lever = stub.start(&dir.0, uid);
     let mut peer = handshake(&lever.person);
@@ -2447,7 +2449,8 @@ fn a_request_after_a_stop_of_a_thread_at_rest_is_put_to_nobody() {
         ask_lever(&mut peer, json!({ "op": "stop", "thread": thread }))["reply"],
         "ok"
     );
-    std::thread::sleep(Duration::from_millis(1000));
+    std::fs::write(&go, "").unwrap();
+    wait_until("the request to be answered", || !stub_heard(&stub_log).is_empty());
     write_frame(&mut peer, &json!({ "op": "status" })).unwrap();
     read_until(&mut peer, |v| {
         assert!(

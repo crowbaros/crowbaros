@@ -858,7 +858,7 @@ fn the_turns_end_a_stop_an_archive_and_lever_itself_end_it() {
         ..
     } = desk;
     drop(svc);
-    let until = Instant::now() + Duration::from_secs(5);
+    let until = Instant::now() + LIMIT;
     while fulcrum.state.lock().unwrap().recording.held != 0 {
         assert!(Instant::now() < until, "Lever went, and its recording goes on");
         std::thread::sleep(Duration::from_millis(5));

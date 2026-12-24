@@ -192,6 +192,19 @@ impl State {
         self.asks.reset_dwell(&mut self.event_loop);
     }
 
+    /// How long an ask is shown unchanged before a real yes counts.
+    fn ask_dwell(&self) -> Duration {
+        self.asks.dwell().unwrap_or(ASK_DWELL)
+    }
+
+    /// Sets how long an ask is shown before a real yes counts, for the ask
+    /// that shows now too, for tests.
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    pub fn set_ask_dwell_for_tests(&mut self, dwell: Duration) {
+        self.asks.set_dwell(dwell);
+    }
+
     /// Starts or updates the half-second wait when the active ask is visible,
     /// unchanged, and uncovered, wherever its act is scrolled to.
     pub(super) fn reconcile_ask_dwell(&mut self) {
@@ -234,6 +247,7 @@ impl State {
             .iter()
             .find(|output| output.number == number)
             .map_or(0, |output| output.presented);
+        let dwell = self.ask_dwell();
         let Some(active) = self.asks.active_mut() else {
             return;
         };
@@ -249,10 +263,7 @@ impl State {
         let start = Instant::now();
         active.dwell_started = Some(start);
         active.ready = false;
-        active.dwell_timer = Some(
-            self.event_loop
-                .set_timer(start + ASK_DWELL, TimerKey::AskDwell(generation)),
-        );
+        active.dwell_timer = Some(self.event_loop.set_timer(start + dwell, TimerKey::AskDwell(generation)));
         active.progress_timer = Some(
             self.event_loop
                 .set_timer(start + ASK_PROGRESS_TICK, TimerKey::AskProgress(generation)),
@@ -261,6 +272,7 @@ impl State {
 
     pub(crate) fn ask_dwell_timer(&mut self, generation: u64) {
         let now = Instant::now();
+        let dwell = self.ask_dwell();
         let matches = self.asks.active().is_some_and(|a| a.dwell_generation == generation);
         if !matches {
             return;
@@ -278,7 +290,7 @@ impl State {
         } else if let Some(active) = self.asks.active_mut()
             && let Some(start) = active.dwell_started
         {
-            let remaining = ASK_DWELL.saturating_sub(now.saturating_duration_since(start));
+            let remaining = dwell.saturating_sub(now.saturating_duration_since(start));
             let timer = self.event_loop.set_timer(
                 now + remaining.max(Duration::from_millis(1)),
                 TimerKey::AskDwell(generation),
@@ -290,6 +302,7 @@ impl State {
     pub(crate) fn ask_progress_timer(&mut self, generation: u64) {
         let now = Instant::now();
         let covered = self.asks.covered();
+        let dwell = self.ask_dwell();
         let Some(active) = self.asks.active_mut() else {
             return;
         };
@@ -301,7 +314,7 @@ impl State {
             return;
         }
         if let Some(start) = active.dwell_started {
-            if now.saturating_duration_since(start) >= ASK_DWELL {
+            if now.saturating_duration_since(start) >= dwell {
                 active.ready = true;
                 if let Some(dwell) = active.dwell_timer.take() {
                     self.event_loop.cancel_timer(dwell);
@@ -330,7 +343,7 @@ impl State {
         active.output_number.is_some()
             && active
                 .dwell_started
-                .is_some_and(|start| now.saturating_duration_since(start) >= ASK_DWELL)
+                .is_some_and(|start| now.saturating_duration_since(start) >= self.ask_dwell())
     }
 
     /// Called when the desktop locks: hides the ask and resets its dwell wait.

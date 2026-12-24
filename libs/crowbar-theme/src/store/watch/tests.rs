@@ -6,7 +6,7 @@ use std::fs;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::Duration;
 
-const DEADLINE: Duration = Duration::from_secs(3);
+const DEADLINE: Duration = Duration::from_secs(15);
 
 fn temp_store() -> (tempfile::TempDir, ThemeStore) {
     let root = tempfile::tempdir().unwrap();

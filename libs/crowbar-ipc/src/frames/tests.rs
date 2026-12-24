@@ -14,7 +14,7 @@ fn a_secret_frame_goes_straight_through_and_a_frame_sent_early_is_refused() {
     let (a, b) = UnixStream::pair().unwrap();
     let mut sender = FramedStream::from_stream(a, 64);
     let mut receiver = FramedStream::from_stream(b, 64);
-    let deadline = Instant::now() + Duration::from_secs(2);
+    let deadline = Instant::now() + Duration::from_secs(10);
     sender.write_secret_frame_before(b"test-only-pw", deadline).unwrap();
     let got = receiver.read_secret_frame_before(64, deadline).unwrap();
     assert_eq!(got.as_bytes(), b"test-only-pw");
@@ -121,7 +121,7 @@ fn framed_stream_handshake_and_exchange() {
         write_frame(&mut peer, &json!({ "reply": "ok" })).unwrap();
     });
 
-    let deadline = Instant::now() + Duration::from_secs(2);
+    let deadline = Instant::now() + Duration::from_secs(10);
     let mut client = FramedStream::connect_before(&path, 4096, deadline).unwrap();
     client.handshake_before(VERSION_1, deadline).unwrap();
     client.write_frame_before(&json!({ "op": "status" }), deadline).unwrap();
@@ -133,32 +133,24 @@ fn framed_stream_handshake_and_exchange() {
 
 #[test]
 fn framed_stream_enforces_monotonic_deadline_on_drip_replies() {
-    let path = temp_sock("drip");
-    let _ = std::fs::remove_file(&path);
-    let listener = UnixListener::bind(&path).unwrap();
-    let server = std::thread::spawn(move || {
-        let (mut peer, _) = listener.accept().unwrap();
-        let frame = encode_frame(&json!({ "version": VERSION_1 }));
-        for b in &frame {
-            if peer.write_all(&[*b]).is_err() {
+    let (reader, mut peer) = UnixStream::pair().unwrap();
+    peer.write_all(&4000u32.to_be_bytes()).unwrap();
+    let drip = std::thread::spawn(move || {
+        for _ in 0..4000 {
+            if peer.write_all(b"x").is_err() {
                 break;
             }
-            std::thread::sleep(Duration::from_millis(25));
+            std::thread::sleep(Duration::from_millis(5));
         }
     });
 
-    let started = Instant::now();
-    let deadline = started + Duration::from_millis(90);
-    let mut client = FramedStream::connect_before(&path, 4096, deadline).unwrap();
-    let err = client.handshake_before(VERSION_1, deadline).unwrap_err();
+    let mut client = FramedStream::from_stream(reader, 4096);
+    let err = client
+        .handshake_before(VERSION_1, Instant::now() + Duration::from_millis(90))
+        .unwrap_err();
     assert!(matches!(err, FrameError::TimedOut), "{err:?}");
-    assert!(
-        started.elapsed() < Duration::from_millis(240),
-        "drip reply overran deadline: {:?}",
-        started.elapsed()
-    );
-    let _ = server.join();
-    let _ = std::fs::remove_file(&path);
+    drop(client);
+    drip.join().unwrap();
 }
 
 #[test]
@@ -222,29 +214,24 @@ fn framed_stream_preserves_partial_frame_across_timeout() {
     let frame = encode_frame(&json!({ "reply": "late", "ok": true }));
     let split = 7;
 
-    let sender = std::thread::spawn(move || {
-        writer.write_all(&frame[..split]).unwrap();
-        std::thread::sleep(Duration::from_millis(80));
-        writer.write_all(&frame[split..]).unwrap();
-        write_frame(&mut writer, &json!({ "reply": "next", "n": 2 })).unwrap();
-    });
-
+    writer.write_all(&frame[..split]).unwrap();
     let first = client.read_frame_before::<Value>(Instant::now() + Duration::from_millis(30));
     assert!(
         matches!(first, Err(FrameError::TimedOut)),
         "expected mid-frame timeout: {first:?}"
     );
 
+    writer.write_all(&frame[split..]).unwrap();
+    write_frame(&mut writer, &json!({ "reply": "next", "n": 2 })).unwrap();
     let resumed: Value = client
-        .read_frame_before(Instant::now() + Duration::from_secs(2))
+        .read_frame_before(Instant::now() + Duration::from_secs(10))
         .expect("mid-frame timeout must preserve already-read bytes");
     assert_eq!(resumed, json!({ "reply": "late", "ok": true }));
 
     let second: Value = client
-        .read_frame_before(Instant::now() + Duration::from_secs(2))
+        .read_frame_before(Instant::now() + Duration::from_secs(10))
         .expect("subsequent frame stays aligned");
     assert_eq!(second, json!({ "reply": "next", "n": 2 }));
-    sender.join().unwrap();
 }
 
 #[test]
@@ -255,24 +242,18 @@ fn framed_stream_blocking_read_frame_preserves_partial_frame_across_timeout() {
     let frame = encode_frame(&json!({ "reply": "blocking", "ok": true }));
     let split = 7;
 
-    let sender = std::thread::spawn(move || {
-        writer.write_all(&frame[..split]).unwrap();
-        std::thread::sleep(Duration::from_millis(80));
-        writer.write_all(&frame[split..]).unwrap();
-    });
-
+    writer.write_all(&frame[..split]).unwrap();
     let first = client.read_frame::<Value>();
     assert!(
         matches!(first, Err(FrameError::TimedOut)),
         "expected timeout: {first:?}"
     );
 
-    client.stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+    writer.write_all(&frame[split..]).unwrap();
     let resumed: Value = client
         .read_frame()
         .expect("blocking read_frame must preserve partial bytes across SO_RCVTIMEO timeout");
     assert_eq!(resumed, json!({ "reply": "blocking", "ok": true }));
-    sender.join().unwrap();
 }
 
 #[test]

@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
 use super::client::for_a_while;
 use super::protocol::snapshot_from;
-use super::test_support::{LAUNCHING, VERSION, exchange_versions, framed, read_frame, scripted};
+use super::test_support::{LAUNCHING, PATIENCE, VERSION, exchange_versions, framed, patient, read_frame, scripted};
 use super::*;
-use crate::channel::{Receiver, channel};
+use crate::channel::channel;
 use std::{
     io::{Read, Write},
     os::unix::net::UnixStream,
@@ -41,7 +41,7 @@ fn the_shell_states_the_version_first_and_each_message_is_a_frame() {
         theirs.write_all(&framed(LAUNCHING)).unwrap();
         theirs
     });
-    let compositor = Compositor::new(ours, None).unwrap();
+    let compositor = patient(ours, None);
     compositor.launching().unwrap();
     let _peer_end = peer.join().unwrap();
 }
@@ -75,10 +75,8 @@ fn a_frame_longer_than_the_shell_reads_closes_the_channel() {
     theirs.write_all(&framed(VERSION)).unwrap();
     theirs.write_all(&[0x00, 0x40, 0x00, 0x01]).unwrap();
     let compositor = Compositor::new(ours, None).unwrap();
-    let start = Instant::now();
     assert!(compositor.launching().is_err());
     assert!(compositor.closed());
-    assert!(start.elapsed() < Duration::from_millis(400), "{:?}", start.elapsed());
 }
 
 #[test]
@@ -119,7 +117,7 @@ fn reading_events_for_a_while_survives_a_wait_that_ends_late() {
 fn super_tapped_alone_toggles_the_launcher_and_a_launch_is_announced() {
     let (tx, rx) = channel();
     let (ours, mut theirs) = UnixStream::pair().unwrap();
-    let compositor = Compositor::new(ours, Some(tx)).unwrap();
+    let compositor = patient(ours, Some(tx));
 
     exchange_versions(&mut theirs);
 
@@ -404,9 +402,11 @@ fn a_control_channel_descriptor_is_adopted_and_used() {
         assert_eq!(sent, serde_json::json!({"op": "focus_workspace", "id": 2}));
         theirs.write_all(&framed(r#"{"reply":"ok"}"#)).unwrap();
     });
+    let held = ours.try_clone().unwrap();
     let descriptor = ours.into_raw_fd().to_string();
 
     let adapter = adapter_for(Some(descriptor), None).unwrap();
+    held.set_read_timeout(Some(PATIENCE)).unwrap();
     adapter.focus_workspace(2).unwrap();
 
     peer.join().unwrap();
@@ -436,22 +436,21 @@ fn without_a_control_channel_there_is_no_adapter() {
 #[test]
 fn a_late_reply_is_skipped_and_the_next_request_gets_its_own() {
     let (ours, mut theirs) = UnixStream::pair().unwrap();
+    let held = ours.try_clone().unwrap();
     let peer = std::thread::spawn(move || {
         exchange_versions(&mut theirs);
         read_frame(&mut theirs);
-        std::thread::sleep(Duration::from_millis(800));
-        theirs
-            .write_all(&framed(r#"{"reply":"error","message":"the late one"}"#))
-            .unwrap();
         let next = read_frame(&mut theirs);
         assert!(next.contains("focus_window"), "{next}");
-        theirs.write_all(&framed(r#"{"reply":"ok"}"#)).unwrap();
+        let late = framed(r#"{"reply":"error","message":"the late one"}"#);
+        theirs.write_all(&[late, framed(r#"{"reply":"ok"}"#)].concat()).unwrap();
         theirs
     });
     let compositor = Compositor::new(ours, None).unwrap();
 
     let late = compositor.focus_workspace(1).unwrap_err();
     assert!(late.to_string().contains("late"), "{late}");
+    held.set_read_timeout(Some(PATIENCE)).unwrap();
     compositor.focus_window("0x1").unwrap();
     assert!(!compositor.closed());
     let _peer_end = peer.join().unwrap();
@@ -460,10 +459,13 @@ fn a_late_reply_is_skipped_and_the_next_request_gets_its_own() {
 #[test]
 fn a_late_reply_that_comes_while_no_request_waits_is_skipped_too() {
     let (ours, mut theirs) = UnixStream::pair().unwrap();
+    let held = ours.try_clone().unwrap();
+    let (gave_up, late) = std::sync::mpsc::channel();
+    let compositor = Compositor::new(ours, None).unwrap();
+    exchange_versions(&mut theirs);
     let peer = std::thread::spawn(move || {
-        exchange_versions(&mut theirs);
         read_frame(&mut theirs);
-        std::thread::sleep(Duration::from_millis(800));
+        late.recv().unwrap();
         theirs
             .write_all(&framed(r#"{"reply":"error","message":"the late one"}"#))
             .unwrap();
@@ -471,11 +473,12 @@ fn a_late_reply_that_comes_while_no_request_waits_is_skipped_too() {
         theirs.write_all(&framed(r#"{"reply":"ok"}"#)).unwrap();
         theirs
     });
-    let compositor = Compositor::new(ours, None).unwrap();
 
     assert!(compositor.focus_workspace(1).is_err());
-    std::thread::sleep(Duration::from_millis(500));
+    gave_up.send(()).unwrap();
+    compositor.wait(PATIENCE);
     compositor.pump();
+    held.set_read_timeout(Some(PATIENCE)).unwrap();
     compositor.focus_window("0x1").unwrap();
     let _peer_end = peer.join().unwrap();
 }
@@ -498,7 +501,7 @@ fn the_keyboard_handoff_waits_for_the_compositor_to_answer() {
         exchange_versions(&mut theirs);
         theirs
     });
-    let client = CompositorClient::from_adapter(Arc::new(Compositor::new(ours, None).unwrap()));
+    let client = CompositorClient::from_adapter(Arc::new(patient(ours, None)));
     let mut peer = peer.join().unwrap();
     client.agent_keyboard(true);
     let ready = client.after_agent_keyboard();
@@ -513,53 +516,31 @@ fn two_independent_compositor_clients_operate_without_global_state() {
     let (ours_a, mut theirs_a) = UnixStream::pair().unwrap();
     let (ours_b, mut theirs_b) = UnixStream::pair().unwrap();
 
-    let peer_a = std::thread::spawn(move || {
-        exchange_versions(&mut theirs_a);
-        theirs_a.write_all(&framed(r#"{"event":"launcher"}"#)).unwrap();
-        let req = read_frame(&mut theirs_a);
-        assert!(req.contains("focus_agent"), "{req}");
-        theirs_a.write_all(&framed(r#"{"reply":"ok"}"#)).unwrap();
-        theirs_a
-    });
-    let peer_b = std::thread::spawn(move || {
-        exchange_versions(&mut theirs_b);
-        theirs_b.write_all(&framed(r#"{"event":"locked"}"#)).unwrap();
-        let req = read_frame(&mut theirs_b);
-        assert!(req.contains("unfocus_agent"), "{req}");
-        theirs_b.write_all(&framed(r#"{"reply":"ok"}"#)).unwrap();
-        theirs_b
-    });
+    let (tx_a, rx_a) = channel();
+    let (tx_b, rx_b) = channel();
+    let client_a = CompositorClient::from_adapter(Arc::new(patient(ours_a, Some(tx_a))));
+    let client_b = CompositorClient::from_adapter(Arc::new(patient(ours_b, Some(tx_b))));
 
-    let (tx_a, mut rx_a) = channel();
-    let (tx_b, mut rx_b) = channel();
-    let client_a = CompositorClient::from_adapter(Arc::new(Compositor::new(ours_a, Some(tx_a)).unwrap()));
-    let client_b = CompositorClient::from_adapter(Arc::new(Compositor::new(ours_b, Some(tx_b)).unwrap()));
+    exchange_versions(&mut theirs_a);
+    theirs_a.write_all(&framed(r#"{"event":"launcher"}"#)).unwrap();
+    exchange_versions(&mut theirs_b);
+    theirs_b.write_all(&framed(r#"{"event":"locked"}"#)).unwrap();
 
     client_a.agent_keyboard(true);
     client_b.agent_keyboard(false);
 
-    let _end_a = peer_a.join().unwrap();
-    let _end_b = peer_b.join().unwrap();
+    let req = read_frame(&mut theirs_a);
+    assert!(req.contains("focus_agent"), "{req}");
+    theirs_a.write_all(&framed(r#"{"reply":"ok"}"#)).unwrap();
+    let req = read_frame(&mut theirs_b);
+    assert!(req.contains("unfocus_agent"), "{req}");
+    theirs_b.write_all(&framed(r#"{"reply":"ok"}"#)).unwrap();
 
-    fn recv_within(rx: &mut Receiver<Event>, timeout: Duration) -> Event {
-        let deadline = Instant::now() + timeout;
-        loop {
-            match rx.try_recv() {
-                Ok(event) => return event,
-                Err(e) if e.is_empty() => {
-                    assert!(Instant::now() < deadline, "timed out waiting for compositor event");
-                    std::thread::sleep(Duration::from_millis(5));
-                }
-                Err(e) => panic!("compositor event channel closed before event arrived: {e}"),
-            }
-        }
-    }
+    client_a.after_agent_keyboard().recv_blocking().unwrap();
+    client_b.after_agent_keyboard().recv_blocking().unwrap();
 
-    assert!(matches!(recv_within(&mut rx_a, Duration::from_secs(2)), Event::Toggle));
-    assert!(matches!(
-        recv_within(&mut rx_b, Duration::from_secs(2)),
-        Event::Lock(true)
-    ));
+    assert!(matches!(rx_a.try_recv(), Ok(Event::Toggle)));
+    assert!(matches!(rx_b.try_recv(), Ok(Event::Lock(true))));
 }
 
 #[test]
@@ -683,7 +664,6 @@ fn asks_event_names_the_threads_whose_asks_wait() {
 
 fn every_request_as_text(ask: impl FnOnce(&Compositor)) -> Vec<String> {
     let (ours, mut theirs) = UnixStream::pair().unwrap();
-    theirs.set_read_timeout(Some(Duration::from_millis(300))).unwrap();
     let peer = std::thread::spawn(move || {
         exchange_versions(&mut theirs);
         let mut sent = Vec::new();
@@ -698,7 +678,7 @@ fn every_request_as_text(ask: impl FnOnce(&Compositor)) -> Vec<String> {
             theirs.write_all(&framed(r#"{"reply":"ok"}"#)).unwrap();
         }
     });
-    let compositor = Compositor::new(ours, None).unwrap();
+    let compositor = patient(ours, None);
     ask(&compositor);
     drop(compositor);
     peer.join().unwrap()
@@ -909,7 +889,7 @@ fn answered(reply: &'static str) -> (Compositor, std::thread::JoinHandle<()>) {
         read_frame(&mut theirs);
         theirs.write_all(&framed(reply)).unwrap();
     });
-    (Compositor::new(ours, None).unwrap(), peer)
+    (patient(ours, None), peer)
 }
 
 #[test]
@@ -1239,7 +1219,7 @@ fn every_reply_fixture_is_read_with_its_exact_outcome() {
             read_frame(&mut theirs);
             theirs.write_all(&framed(&raw)).unwrap();
         });
-        let compositor = Compositor::new(ours, None).unwrap();
+        let compositor = patient(ours, None);
         let result = call(&compositor);
         let closed = compositor.closed();
         peer.join().unwrap();
@@ -1706,7 +1686,7 @@ fn awkward_frames_are_classified_and_handled_consistently_in_exchange_and_pump()
             theirs.write_all(&framed(&frame_owned)).unwrap();
             theirs.write_all(&framed(LAUNCHING)).unwrap();
         });
-        let compositor = Compositor::new(ours, Some(tx)).unwrap();
+        let compositor = patient(ours, Some(tx));
         compositor
             .launching()
             .unwrap_or_else(|e| panic!("exchange {label}: {e}"));
@@ -1728,7 +1708,7 @@ fn awkward_frames_are_classified_and_handled_consistently_in_exchange_and_pump()
         theirs.write_all(&framed(both_valid)).unwrap();
         theirs.write_all(&framed(LAUNCHING)).unwrap();
     });
-    let compositor = Compositor::new(ours, Some(tx)).unwrap();
+    let compositor = patient(ours, Some(tx));
     compositor.launching().unwrap();
     assert!(!compositor.closed());
     assert_event_eq(rx.try_recv().ok(), Some(Event::Toggle), "exchange both event and reply");

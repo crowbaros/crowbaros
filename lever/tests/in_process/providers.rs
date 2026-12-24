@@ -2,8 +2,8 @@ mod projects;
 
 use crate::common;
 
-use common::TempDir;
 use common::fake_harness::FakeHarnessHandle;
+use common::{LIMIT, TempDir};
 use crowbar_lever::keyring::{Keyring, MemoryKeyring};
 use crowbar_lever::log::Log;
 use crowbar_lever::probe::{InstanceProber, ProbeResult};
@@ -14,7 +14,7 @@ use crowbar_protocol::lever::{HarnessInstanceConfig, InstanceState};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const SENTINEL: &str = "sk-provider-secret-never-leak-5512093";
 
@@ -92,13 +92,7 @@ impl Rig {
     }
 
     fn settle(&mut self) {
-        for _ in 0..100 {
-            let effects = self.svc.on_probe_ready(&mut self.log);
-            if !effects.broadcasts.is_empty() {
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        self.ask(json!({"op":"instances"}));
     }
 
     fn ask_as(&mut self, is_person: bool, request: Value) -> (Value, Vec<Broadcast>) {
@@ -110,7 +104,8 @@ impl Rig {
     }
 
     fn finish(&mut self, mut broadcasts: Vec<Broadcast>) -> (Value, Vec<Broadcast>) {
-        for _ in 0..400 {
+        let deadline = Instant::now() + LIMIT;
+        while Instant::now() < deadline {
             for effects in [self.svc.on_probe_ready(&mut self.log), self.svc.on_wake(&mut self.log)] {
                 broadcasts.extend(effects.broadcasts);
                 if let Some(reply) = effects.replies.into_iter().find(|r| r.peer_id == 1) {
@@ -600,7 +595,8 @@ fn provider_key_reads_do_not_block_the_loop_and_disconnected_peers_receive_no_re
         .svc
         .handle_request(3, true, false, &json!({"op":"status"}), &mut rig.log);
     assert!(status.reply.is_some());
-    for _ in 0..400 {
+    let deadline = Instant::now() + LIMIT;
+    while Instant::now() < deadline {
         let effects = rig.svc.on_probe_ready(&mut rig.log);
         assert!(!effects.replies.iter().any(|r| r.peer_id == 2));
         if let Some(reply) = effects.replies.into_iter().find(|r| r.peer_id == 1) {
@@ -689,7 +685,8 @@ fn a_failed_key_deletion_retries_cleanup_if_a_new_file_edit_prevents_rollback() 
         &mut rig.log,
     );
     assert!(out.reply.is_none());
-    for _ in 0..400 {
+    let deadline = Instant::now() + LIMIT;
+    while Instant::now() < deadline {
         let effects = rig.svc.on_probe_ready(&mut rig.log);
         assert!(effects.replies.is_empty());
         if rig.svc.settings_snapshot().providers.is_empty() {

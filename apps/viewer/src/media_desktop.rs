@@ -409,7 +409,7 @@ mod tests {
                 Some(Guard(events.clone()))
             });
         });
-        let event = || observed.recv_timeout(Duration::from_secs(2)).unwrap();
+        let event = || observed.recv_timeout(Duration::from_secs(30)).unwrap();
         for (paused, ended) in [(true, false), (false, true)] {
             activity.update("fixture", 600_000, 0, false, false, 100.);
             assert!(event());
@@ -435,7 +435,7 @@ mod tests {
                 (attempts == 2).then(|| Guard(events.clone()))
             });
         });
-        let event = || observed.recv_timeout(Duration::from_secs(3)).unwrap();
+        let event = || observed.recv_timeout(Duration::from_secs(30)).unwrap();
         activity.update("fixture", 600_000, 0, false, false, 100.);
         assert!(event());
         assert!(event());

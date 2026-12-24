@@ -187,6 +187,7 @@ impl State {
     pub(super) fn render_active_ask_card(&mut self, now: Instant) {
         let is_locked = self.locked();
         let is_covered = self.asks.covered();
+        let dwell = self.asks.dwell().unwrap_or(ASK_DWELL);
         let serial = self.asks.next_serial();
         let (active, font_store) = self.asks.active_and_font_store();
         let Some(active) = active else {
@@ -205,7 +206,7 @@ impl State {
         let at_end = active.scroll_y >= active.max_scroll;
         let progress = if !is_locked && !is_covered {
             active.dwell_started.map_or(0.0, |start| {
-                (now.saturating_duration_since(start).as_secs_f32() / ASK_DWELL.as_secs_f32()).clamp(0.0, 1.0)
+                (now.saturating_duration_since(start).as_secs_f32() / dwell.as_secs_f32()).clamp(0.0, 1.0)
             })
         } else {
             0.0

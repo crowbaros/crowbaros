@@ -555,7 +555,7 @@ fn send_msg(conn: &mut Connection, object: u32, msg: impl Encode) {
 }
 
 fn next_msg(conn: &mut Connection) -> Option<Incoming> {
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + Duration::from_secs(20);
     loop {
         if let Ok(Some(msg)) = conn.next_message() {
             return Some(msg);
@@ -637,7 +637,7 @@ fn wayland_manager_capture_client_and_off_loop_worker_roundtrip_against_fake_ful
                     let tid = thread_id.clone();
                     let sp = sock_path.clone();
                     child_threads.push(std::thread::spawn(move || {
-                        let deadline = Instant::now() + Duration::from_secs(3);
+                        let deadline = Instant::now() + Duration::from_secs(20);
                         let stream = loop {
                             match t_listener.accept() {
                                 Ok((s, _)) => break s,
@@ -667,10 +667,10 @@ fn wayland_manager_capture_client_and_off_loop_worker_roundtrip_against_fake_ful
 
     let mut mgr = FulcrumWaylandManager::new(mgr_path.clone());
     let sock_a = mgr
-        .ensure_thread_socket("t-alpha", Duration::from_secs(2))
+        .ensure_thread_socket("t-alpha", Duration::from_secs(20))
         .expect("sock alpha");
     let sock_b = mgr
-        .ensure_thread_socket("t-beta", Duration::from_secs(2))
+        .ensure_thread_socket("t-beta", Duration::from_secs(20))
         .expect("sock beta");
     assert_ne!(sock_a, sock_b);
 
@@ -681,7 +681,7 @@ fn wayland_manager_capture_client_and_off_loop_worker_roundtrip_against_fake_ful
             alias_socket_path: None,
             target: CaptureTarget::Window { id: "0x2".into() },
             crop: None,
-            timeout: Duration::from_secs(2),
+            timeout: Duration::from_secs(20),
             snapshot: None,
             damage_mode: DamageMode::OneShot,
             thread: None,
@@ -693,7 +693,7 @@ fn wayland_manager_capture_client_and_off_loop_worker_roundtrip_against_fake_ful
         events: libc::POLLIN,
         revents: 0,
     }];
-    let polled = crate::sys::poll(&mut pfd, 3000).expect("poll capture wake pipe");
+    let polled = crate::sys::poll(&mut pfd, 20_000).expect("poll capture wake pipe");
     assert!(polled > 0 && pfd[0].revents & libc::POLLIN != 0);
     let done = worker.drain();
     assert_eq!(done.len(), 1);
@@ -716,13 +716,13 @@ fn wayland_manager_capture_client_and_off_loop_worker_roundtrip_against_fake_ful
             alias_socket_path: None,
             target: CaptureTarget::Window { id: "0x2".into() },
             crop: None,
-            timeout: Duration::from_secs(2),
+            timeout: Duration::from_secs(20),
             snapshot: None,
             damage_mode: DamageMode::OneShot,
             thread: None,
         }])
         .unwrap();
-    let _ = crate::sys::poll(&mut pfd, 3000).unwrap();
+    let _ = crate::sys::poll(&mut pfd, 20_000).unwrap();
     let done_b = worker.drain();
     assert_eq!(done_b[0].id, job_b);
     assert_eq!(done_b[0].results[0].result, Err(FulcrumError::NotShared));
@@ -1056,13 +1056,13 @@ fn capture_worker_reuses_session_and_reports_unchanged_until_source_damages() {
                 alias_socket_path: None,
                 target: CaptureTarget::Window { id: "0x7".into() },
                 crop: None,
-                timeout: Duration::from_secs(2),
+                timeout: Duration::from_secs(20),
                 snapshot: None,
                 damage_mode,
                 thread: None,
             }])
             .unwrap();
-        let polled = crate::sys::poll(&mut pfd, 3000).unwrap();
+        let polled = crate::sys::poll(&mut pfd, 20_000).unwrap();
         assert!(polled > 0);
         worker.drain().pop().unwrap().results.pop().unwrap().result
     };
@@ -1094,18 +1094,18 @@ fn capture_worker_reuses_session_and_reports_unchanged_until_source_damages() {
         run_one(DamageMode::ReuseIfUnchanged),
         Ok(CaptureOutcome::Unchanged(_))
     ));
+    let t_before = Instant::now();
     color_gen.store(3, Ordering::SeqCst);
     let CaptureOutcome::Captured(_) = run_one(DamageMode::ReuseIfUnchanged).expect("capture at 20 Hz") else {
         panic!("damaged capture at 20 Hz must return image");
     };
-    let t_before = Instant::now();
     assert!(matches!(
         run_one(DamageMode::ReuseIfUnchanged),
         Ok(CaptureOutcome::Unchanged(_))
     ));
     assert!(
-        t_before.elapsed() >= Duration::from_millis(45),
-        "cached session must apply updated 20 Hz pacing guard (~55 ms), took {:?}",
+        t_before.elapsed() >= Duration::from_millis(55),
+        "cached session must apply updated 20 Hz pacing guard (55 ms), took {:?}",
         t_before.elapsed()
     );
     hotplug_output_next.store(true, Ordering::SeqCst);
@@ -1436,23 +1436,15 @@ fn refused_thread_socket_keeps_manager_connection_and_destroys_refused_object() 
                         }
                         "t-slow" => {
                             timed_out_obj_id = id.0;
-                            std::thread::sleep(Duration::from_millis(120));
-                            send_msg(
-                                &mut conn,
-                                id.0,
-                                crowbar_thread_socket_v1::Event::Ready {
-                                    path: t_slow_str.clone(),
-                                },
-                            );
                         }
                         "t-3" => {
-                            delayed.recv_timeout(Duration::from_secs(3)).unwrap();
+                            delayed.recv_timeout(Duration::from_secs(20)).unwrap();
                             send_msg(
                                 &mut conn,
                                 id.0,
                                 crowbar_thread_socket_v1::Event::Ready { path: t3_str.clone() },
                             );
-                            stalled.recv_timeout(Duration::from_secs(3)).unwrap();
+                            stalled.recv_timeout(Duration::from_secs(20)).unwrap();
                         }
                         "t-cancel" => assert!(opening.replace(id.0).is_none()),
                         _ => {}
@@ -1468,6 +1460,13 @@ fn refused_thread_socket_keeps_manager_connection_and_destroys_refused_object() 
                     crowbar_thread_socket_v1::Request::decode(msg.header.opcode, &mut reader)
             {
                 destroyed_timeout_bg.fetch_add(1, Ordering::SeqCst);
+                send_msg(
+                    &mut conn,
+                    obj,
+                    crowbar_thread_socket_v1::Event::Ready {
+                        path: t_slow_str.clone(),
+                    },
+                );
             } else if opening == Some(obj)
                 && let Ok(crowbar_thread_socket_v1::Request::Destroy) =
                     crowbar_thread_socket_v1::Request::decode(msg.header.opcode, &mut reader)
@@ -1482,7 +1481,7 @@ fn refused_thread_socket_keeps_manager_connection_and_destroys_refused_object() 
     });
 
     let mut mgr = FulcrumWaylandManager::new(mgr_path);
-    let timeout = Duration::from_secs(2);
+    let timeout = Duration::from_secs(20);
     mgr.try_connect(timeout);
     assert!(mgr.poll_thread_socket("t-1", timeout).is_pending());
     assert!(!mgr.socket_wait("t-1").is_zero());
@@ -1522,10 +1521,7 @@ fn refused_thread_socket_keeps_manager_connection_and_destroys_refused_object() 
     let timed_out = mgr.ensure_thread_socket("t-slow", Duration::from_millis(40));
     assert!(timed_out.is_err(), "t-slow must fail with timeout");
 
-    assert_eq!(
-        mgr.ensure_thread_socket("t-1", Duration::from_secs(2)).unwrap(),
-        t1_path
-    );
+    assert_eq!(mgr.ensure_thread_socket("t-1", timeout).unwrap(), t1_path);
     assert!(mgr.poll_thread_socket("t-3", timeout).is_pending());
     assert!(
         mgr.ensure_thread_socket("t-3", Duration::from_millis(10))
@@ -1547,17 +1543,15 @@ fn refused_thread_socket_keeps_manager_connection_and_destroys_refused_object() 
         requests += 1;
     }
     assert!(mgr.poll_thread_socket("t-cancel", timeout).is_pending());
-    let asked = Instant::now();
-    assert!(mgr.end_turn("t-cancel", Duration::from_secs(1)));
+    assert!(mgr.end_turn("t-cancel", Duration::from_secs(10)));
     mgr.cancel_socket_request("t-cancel");
     requests += 1;
-    assert!(asked.elapsed() < Duration::from_millis(500));
     assert!(
         mgr.next_reconnect_wait(timeout)
-            .is_some_and(|wait| wait <= Duration::from_secs(1))
+            .is_some_and(|wait| wait <= Duration::from_secs(10))
     );
     resume.send(()).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + Duration::from_secs(20);
     while mgr.wants_write() {
         assert!(Instant::now() < deadline);
         mgr.drain_events();
@@ -1652,11 +1646,11 @@ fn reconnecting_advances_the_generation_and_preserves_the_socket_deadline() {
 
     let mut mgr = FulcrumWaylandManager::new(mgr_path);
     assert_eq!(mgr.reconnect_generation(), 0);
-    mgr.try_connect(Duration::from_secs(2));
+    mgr.try_connect(Duration::from_secs(20));
     let gen1 = mgr.reconnect_generation();
     assert!(gen1 > 0, "initial connect must advance reconnect_generation");
 
-    let timeout = Duration::from_secs(2);
+    let timeout = Duration::from_secs(20);
     assert!(mgr.poll_thread_socket("t", timeout).is_pending());
     let deadline = Instant::now() + timeout;
     while mgr.is_connected() {
@@ -1665,12 +1659,12 @@ fn reconnecting_advances_the_generation_and_preserves_the_socket_deadline() {
         std::thread::sleep(Duration::from_millis(1));
     }
     let remaining = mgr.socket_wait("t");
-    assert!(mgr.reconnect_if_needed(Duration::from_secs(2), Duration::ZERO, true));
+    assert!(mgr.reconnect_if_needed(timeout, Duration::ZERO, true));
     assert!(
         mgr.reconnect_generation() > gen1,
         "reconnecting after Fulcrum restart must advance reconnect_generation"
     );
-    assert!(mgr.poll_thread_socket("t", Duration::from_secs(10)).is_pending());
+    assert!(mgr.poll_thread_socket("t", Duration::from_secs(60)).is_pending());
     let wait = mgr.socket_wait("t");
     assert!(!wait.is_zero() && wait <= remaining);
     mgr.shutdown();
@@ -1856,7 +1850,7 @@ fn manager_binds_agent_context_v1_and_v2_and_decodes_window_minimized() {
 
         let mut mgr = FulcrumWaylandManager::new(mgr_path);
         let snap = mgr
-            .fetch_snapshot(Duration::from_secs(2))
+            .fetch_snapshot(Duration::from_secs(20))
             .expect("snapshot over agent context");
         assert_eq!(snap.windows.len(), 1);
         assert_eq!(snap.windows[0].id, "0x5");

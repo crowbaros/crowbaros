@@ -1,6 +1,17 @@
 // SPDX-License-Identifier: MIT
 //! The programs a test runs.
 
+/// An encoder that takes everything and never ends by itself, whether it
+/// encodes or rewrites.
+pub(crate) const ENDLESS: &str = r#"case "$*" in
+*"-c:v copy"*) exec sleep 60 ;;
+*h264_nvenc*|*h264_vaapi*) exit 1 ;;
+esac
+printf '\000\000\000\010ftyp\000\000\000\010moov\000\000\000\010moof\000\000\000\010mdat'
+cat > /dev/null
+exec sleep 60
+"#;
+
 /// Whether every program is installed. A test skips itself without one, except
 /// where `CI` is set, which has to have them all.
 pub(crate) fn installed(programs: &[&str]) -> bool {

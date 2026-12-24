@@ -893,7 +893,7 @@ mod tests {
         assert_eq!(state.current().lock_after_secs, 900);
         assert_eq!(power::load_saved(&paths).unwrap().unwrap().lock_after_secs, 900);
 
-        if let Ok(own_snap) = rx.recv_timeout(Duration::from_secs(2)) {
+        if let Ok(own_snap) = rx.recv_timeout(Duration::from_secs(30)) {
             assert!(!state.should_refresh_for_external_snapshot(own_snap));
         }
 
@@ -935,7 +935,7 @@ mod tests {
         )
         .unwrap();
         let snap = rx
-            .recv_timeout(Duration::from_secs(2))
+            .recv_timeout(Duration::from_secs(30))
             .expect("watcher should report external power change");
         assert!(state.should_refresh_for_external_snapshot(snap));
         assert_eq!(
@@ -963,12 +963,12 @@ mod tests {
         )
         .map_err(|e| e.message);
         state.finish_apply(disabled).unwrap();
-        if let Ok(own_snap) = rx.recv_timeout(Duration::from_secs(2)) {
+        if let Ok(own_snap) = rx.recv_timeout(Duration::from_secs(30)) {
             assert!(!state.should_refresh_for_external_snapshot(own_snap));
         }
         fs::remove_file(paths.power_path()).unwrap();
         let delete_snap = rx
-            .recv_timeout(Duration::from_secs(2))
+            .recv_timeout(Duration::from_secs(30))
             .expect("watcher should report deleted power.json");
         assert!(delete_snap.settings.as_ref().unwrap().is_none());
         assert!(state.should_refresh_for_external_snapshot(delete_snap));

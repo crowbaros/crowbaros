@@ -18,7 +18,7 @@ SIGN_IN = '--crowbar-agent-sign-in'
 CLEAR = '--crowbar-agent-clear'
 THREAD = 't-0123456789ab'
 FAKE = '''#!/bin/sh
-[ "${1:-}" != --crowbar-fake-relaunch ] || { shift; sleep 0.4; }
+[ "${1:-}" != --crowbar-fake-relaunch ] || { shift; relaunched=1; sleep 0.4; }
 for a in "$@"; do
   printf '%s\\n' "$a"
   case "$a" in --user-data-dir=*) profile=${a#*=} ;; esac
@@ -28,6 +28,7 @@ printf %s "${CHROME_CONFIG_HOME:-}" > "$ROOT/config-home"
 printf %s "${BREAKPAD_DUMP_LOCATION:-}" > "$ROOT/crash-folder"
 [ -n "${profile:-}" ] && [ -d "$profile" ] || exit "${CODE:-0}"
 [ -z "${SLOW:-}" ] || sleep "$SLOW"
+while [ -n "${GATE:-}" ] && [ -e "$GATE" ]; do sleep 0.05; done
 holder=$(readlink "$profile/SingletonLock") && [ -e "/proc/${holder##*-}" ] && {
   echo handed-over >> "$ROOT/log"
   exit 0
@@ -40,6 +41,7 @@ ln -sfn "host-$$" "$profile/SingletonLock"
     "$d/Login Data" "$d/History" "$d/IndexedDB/LOCK" > /dev/null
   printf '%s' '{"os_crypt":{"key":"k"},"account_info":"private"}' > "$profile/Local State"
 }
+[ -z "${relaunched:-}" ] || : > "$ROOT/relaunched"
 [ -z "${LINK:-}" ] || ln -sfn "$LINK" "$profile/Default/IndexedDB/link"
 while [ -n "${HOLD:-}" ] && [ -e "$HOLD" ]; do sleep 0.05; done
 rm -f "$profile/SingletonLock"
@@ -184,6 +186,11 @@ class GoogleChromeStart(unittest.TestCase):
         while not ready():
             self.assertLess(time.monotonic(), limit, 'nothing happened')
             time.sleep(0.02)
+
+    def until_waiting(self, path):
+        inode = path.stat().st_ino
+        self.until(lambda: any('->' in line and f':{inode} ' in line
+                               for line in Path('/proc/locks').read_text().splitlines()))
 
     def read(self, name):
         path = self.root / name
@@ -376,12 +383,14 @@ class GoogleChromeStart(unittest.TestCase):
         hold = self.hold('hold')
         first = self.begin(SIGN_IN, SITE='first', HOLD=str(hold))
         self.until((self.agent / 'open/Local State').exists)
-        second = self.begin(SIGN_IN, SITE='second', SLOW='1.5')
+        gate = self.hold('gate')
+        second = self.begin(SIGN_IN, SITE='second', GATE=str(gate))
         self.until(lambda: self.read('log').count('started') == 2)
         hold.unlink()
         self.assertEqual(first.wait(20), 0)
         self.assertIsNone(second.poll())
         self.assertEqual(self.saved(), 'first')
+        gate.unlink()
         self.assertEqual(second.wait(20), 0)
         self.assertNotIn('handed-over', self.read('log'))
         self.assertEqual(self.saved(), 'second')
@@ -393,10 +402,12 @@ class GoogleChromeStart(unittest.TestCase):
         first = self.begin(SIGN_IN, SITE='first', HOLD=str(hold))
         self.until((self.agent / 'open/Local State').exists)
         window = self.hold('second-window')
-        second = self.begin(SIGN_IN, SITE='second', SLOW='1', HOLD=str(window))
+        gate = self.hold('gate')
+        second = self.begin(SIGN_IN, SITE='second', GATE=str(gate), HOLD=str(window))
         self.until(lambda: self.read('log').count('started') == 2)
         hold.unlink()
         self.until((self.root / 'paused-sync').exists)
+        gate.unlink()
         self.until(lambda: (self.agent / 'open/Default/Cookies').read_text() == 'second')
         pause.unlink()
         time.sleep(0.4)
@@ -410,10 +421,12 @@ class GoogleChromeStart(unittest.TestCase):
         pause = self.hold('pause-sync')
         first = self.begin(SIGN_IN, SITE='first', HOLD=str(hold))
         self.until((self.agent / 'open/Local State').exists)
-        second = self.begin(SIGN_IN, SITE='second', SLOW='1')
+        gate = self.hold('gate')
+        second = self.begin(SIGN_IN, SITE='second', GATE=str(gate))
         self.until(lambda: self.read('log').count('started') == 2)
         hold.unlink()
         self.until((self.root / 'paused-sync').exists)
+        gate.unlink()
         self.until(lambda: (self.agent / 'open/Default/Cookies').read_text() == 'second')
         self.until(lambda: not os.path.lexists(self.agent / 'open/SingletonLock'))
         time.sleep(0.4)
@@ -499,7 +512,7 @@ class GoogleChromeStart(unittest.TestCase):
         with open(self.agent / 'work.lock', 'a') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             hold.unlink()
-            time.sleep(0.6)
+            self.until_waiting(self.agent / 'work.lock')
             self.open_elsewhere()
         time.sleep(0.5)
         self.assertEqual(self.read('synced'), '')
@@ -521,7 +534,8 @@ class GoogleChromeStart(unittest.TestCase):
         self.assertEqual(self.saved(), 'whole')
 
     def test_a_chrome_that_relaunches_itself_is_saved_when_the_new_one_closes(self):
-        self.program = self.write_program(('relaunch_wait=2', 'relaunch_wait=1'))
+        self.program = self.write_program(
+            ('sleep "$relaunch_wait"', 'until [ -e "$ROOT/relaunched" ]; do sleep 0.05; done'))
         self.assertEqual(self.begin(SIGN_IN, SITE='before', RELAUNCH='after').wait(20), 0)
         self.assertEqual(self.saved(), 'after')
 
@@ -608,7 +622,7 @@ class GoogleChromeStart(unittest.TestCase):
         pause = self.hold('pause-rm')
         clear = self.begin(CLEAR, REPLY='yes')
         self.until((self.root / 'paused-rm').exists)
-        self.assertEqual(self.begin(thread='t-during').wait(5), 0)
+        self.assertEqual(self.begin(thread='t-during').wait(20), 0)
         self.end(clear)
         pause.unlink()
         self.assertTrue((self.agent / 'cleared/saved').exists())
@@ -694,7 +708,7 @@ class GoogleChromeStart(unittest.TestCase):
         with open(self.profile().parent / 'google-chrome.lock', 'a') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             waiting = self.begin(thread=THREAD)
-            time.sleep(0.4)
+            self.until_waiting(self.profile().parent / 'google-chrome.lock')
             self.profile().symlink_to(self.person)
         self.assertEqual(waiting.wait(10), 1)
 

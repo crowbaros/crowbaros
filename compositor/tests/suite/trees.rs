@@ -2,10 +2,10 @@
 //! asked for and gives on Lever's own connection, and a thread's reads of it
 //! on its socket, held to the shares and the lock, and bounded.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::common::{
-    Compositor,
+    Compositor, WAIT,
     capture::LeverWayland,
     control::Control,
     trees::{BridgeEvent, TreeEvent, TreeNode, TreeReader, UpdateOutcome, nodes, refusal},
@@ -571,8 +571,16 @@ fn a_window_no_one_reads_is_dropped_after_a_while_and_read_again_on_the_next_rea
     std::thread::sleep(Duration::from_millis(400));
     assert!(unwatched(&w.lever.take_bridge_events().unwrap()).is_empty());
     w.reader.stop(second).unwrap();
-    std::thread::sleep(Duration::from_millis(400));
-    assert_eq!(unwatched(&w.lever.take_bridge_events().unwrap()), vec![w.id.as_str()]);
+    let deadline = Instant::now() + WAIT;
+    let events = loop {
+        let events = w.lever.take_bridge_events().unwrap();
+        if !unwatched(&events).is_empty() {
+            break events;
+        }
+        assert!(Instant::now() < deadline, "a window no one reads stayed watched");
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    assert_eq!(unwatched(&events), vec![w.id.as_str()]);
     let id = w.id.clone();
     assert!(!w.compositor.with(move |s| s.tree_is_watched(&id)));
     w.reader.read(&w.id).unwrap();
@@ -698,9 +706,15 @@ fn a_change_begun_for_a_window_no_longer_watched_is_never_applied_to_a_new_watch
     stale.name = "Stale".into();
     let open = w.lever.abandon_tree_update(&w.id, &stale).unwrap();
     w.reader.stop(read).unwrap();
-    std::thread::sleep(Duration::from_millis(300));
-    let id = w.id.clone();
-    assert!(!w.compositor.with(move |s| s.tree_is_watched(&id)));
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let id = w.id.clone();
+        if !w.compositor.with(move |s| s.tree_is_watched(&id)) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "a window no one reads stayed watched");
+        std::thread::sleep(Duration::from_millis(10));
+    }
     let late = w.lever.abandon_tree_update(&w.id, &stale).unwrap();
     let again = w.reader.read(&w.id).unwrap();
     for update in [open, late] {

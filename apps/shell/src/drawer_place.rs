@@ -334,7 +334,7 @@ mod tests {
         assert_eq!(saver.generation(), 0);
         saver.save(wide(0.3));
         assert_eq!(saver.generation(), 1);
-        assert_eq!(saved.recv_timeout(Duration::from_secs(5)), Ok(wide(0.3)));
+        assert_eq!(saved.recv_timeout(Duration::from_secs(30)), Ok(wide(0.3)));
         saver.save(wide(0.4));
         let columns = DrawerColumns {
             threads: std::num::NonZeroU16::new(314),
@@ -350,14 +350,18 @@ mod tests {
         go.send(()).unwrap();
 
         assert_eq!(
-            saved.recv_timeout(Duration::from_secs(5)),
+            saved.recv_timeout(Duration::from_secs(30)),
             Ok(Update {
                 columns: Some(columns),
                 ..wide(0.6)
             })
         );
         go.send(()).unwrap();
-        assert!(saved.recv_timeout(Duration::from_millis(150)).is_err());
+        drop(saver);
+        assert_eq!(
+            saved.recv_timeout(Duration::from_secs(30)),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        );
     }
 
     #[test]

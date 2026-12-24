@@ -167,6 +167,10 @@ pub(crate) fn start_from_env(tx: Sender<Event>) -> Option<Link> {
 
 /// Listens at `path` for the notification service.
 pub(crate) fn start(path: &Path, person: Option<u32>, tx: Sender<Event>) -> std::io::Result<Link> {
+    start_within(path, person, tx, DEADLINE)
+}
+
+fn start_within(path: &Path, person: Option<u32>, tx: Sender<Event>, patience: Duration) -> std::io::Result<Link> {
     let _ = fs::remove_file(path);
     let listener = UnixListener::bind(path)?;
     fs::set_permissions(path, fs::Permissions::from_mode(0o660))?;
@@ -187,7 +191,7 @@ pub(crate) fn start(path: &Path, person: Option<u32>, tx: Sender<Event>) -> std:
     }
     {
         let link = link.clone();
-        std::thread::spawn(move || accept(&listener, own, person, &current, &link, &tx));
+        std::thread::spawn(move || accept(&listener, own, person, &current, &link, &tx, patience));
     }
     Ok(link)
 }
@@ -206,7 +210,15 @@ fn write_answers(waiting: &Receiver<(u64, ToService)>, current: &Current) {
     }
 }
 
-fn accept(listener: &UnixListener, own: u32, person: Option<u32>, current: &Current, link: &Link, tx: &Sender<Event>) {
+fn accept(
+    listener: &UnixListener,
+    own: u32,
+    person: Option<u32>,
+    current: &Current,
+    link: &Link,
+    tx: &Sender<Event>,
+    patience: Duration,
+) {
     let handshakes = Arc::new(AtomicUsize::new(0));
     for stream in listener.incoming().flatten() {
         let Ok(peer) = crowbar_ipc::peer_uid(&stream) else {
@@ -222,7 +234,7 @@ fn accept(listener: &UnixListener, own: u32, person: Option<u32>, current: &Curr
         }
         let (handshakes, current, link, tx) = (handshakes.clone(), current.clone(), link.clone(), tx.clone());
         std::thread::spawn(move || {
-            let stated = connect(stream, peer, &current, &link, &tx);
+            let stated = connect(stream, peer, &current, &link, &tx, patience);
             handshakes.fetch_sub(1, Ordering::AcqRel);
             if let Some((reading, number)) = stated {
                 read_service(reading, number, &current, &link, &tx);
@@ -239,9 +251,10 @@ fn connect(
     current: &Current,
     link: &Link,
     tx: &Sender<Event>,
+    patience: Duration,
 ) -> Option<(UnixStream, u64)> {
     static CONNECTIONS: AtomicU64 = AtomicU64::new(0);
-    if handshake(&mut stream).is_err() {
+    if handshake(&mut stream, patience).is_err() {
         log::warn!("SHELL notifications refused a peer that did not state version 1");
         return None;
     }
@@ -261,8 +274,8 @@ fn connect(
     Some((reading, number))
 }
 
-fn handshake(stream: &mut UnixStream) -> Result<(), FrameError> {
-    stream.set_read_timeout(Some(DEADLINE))?;
+fn handshake(stream: &mut UnixStream, patience: Duration) -> Result<(), FrameError> {
+    stream.set_read_timeout(Some(patience))?;
     stream.set_write_timeout(Some(DEADLINE))?;
     let hello = read_frame_bytes(stream, 64)?;
     if !states_version(&hello, VERSION_1) {
@@ -315,6 +328,8 @@ mod tests {
     use crowbar_protocol::notifications::Urgency;
     use std::time::Instant;
 
+    const PATIENCE: Duration = Duration::from_secs(20);
+
     fn temp_sock(label: &str) -> PathBuf {
         static SEQ: AtomicUsize = AtomicUsize::new(0);
         let id = SEQ.fetch_add(1, Ordering::Relaxed);
@@ -325,7 +340,7 @@ mod tests {
     }
 
     fn connect(path: &Path) -> FramedStream {
-        let deadline = Instant::now() + Duration::from_secs(2);
+        let deadline = Instant::now() + PATIENCE;
         let mut framed = FramedStream::connect_before(path, MAX_FRAME, deadline).unwrap();
         framed.handshake_before(VERSION_1, deadline).unwrap();
         framed
@@ -351,7 +366,7 @@ mod tests {
     }
 
     fn next(rx: &mut Receiver<Event>) -> Event {
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + PATIENCE;
         loop {
             match rx.try_recv() {
                 Ok(event) => return event,
@@ -407,7 +422,7 @@ mod tests {
         let path = temp_sock("version");
         let (tx, _rx) = channel();
         let _link = start(&path, None, tx).unwrap();
-        let deadline = Instant::now() + Duration::from_secs(2);
+        let deadline = Instant::now() + PATIENCE;
         let mut peer = FramedStream::connect_before(&path, MAX_FRAME, deadline).unwrap();
         assert!(peer.handshake_before(2, deadline).is_err());
         let _ = fs::remove_file(&path);
@@ -533,7 +548,7 @@ mod tests {
         let (tx, mut rx) = channel();
         let link = start(&path, None, tx).unwrap();
         let wait_until = |what: &dyn Fn() -> bool| {
-            let deadline = Instant::now() + Duration::from_secs(5);
+            let deadline = Instant::now() + PATIENCE;
             while !what() {
                 assert!(Instant::now() < deadline, "the shell did not get there");
                 std::thread::sleep(Duration::from_millis(5));
@@ -589,14 +604,9 @@ mod tests {
     fn a_silent_peer_holds_up_no_other() {
         let path = temp_sock("silent");
         let (tx, mut rx) = channel();
-        let _link = start(&path, None, tx).unwrap();
+        let _link = start_within(&path, None, tx, Duration::from_secs(3600)).unwrap();
         let _silent = UnixStream::connect(&path).unwrap();
-        let started = Instant::now();
         let mut service = connect(&path);
-        assert!(
-            started.elapsed() < Duration::from_secs(1),
-            "the handshake waited on a silent peer"
-        );
         service.write_frame(&show(9)).unwrap();
         assert!(matches!(next(&mut rx), Event::Notification(..)));
         let _ = fs::remove_file(&path);

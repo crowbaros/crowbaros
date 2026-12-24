@@ -142,6 +142,17 @@ impl Stub {
         self
     }
 
+    /// Starts Lever with one of its options at `value`, or as shipped.
+    pub(crate) fn lever_wait(mut self, flag: &str, value: Option<&str>) -> Self {
+        if let Some(at) = self.lever_args.iter().position(|arg| arg == flag) {
+            self.lever_args.drain(at..at + 2);
+        }
+        match value {
+            Some(value) => self.lever_args(&[flag, value]),
+            None => self,
+        }
+    }
+
     pub(crate) fn start(&self, dir: &Path, uid: u32) -> RunningLever {
         self.start_with_env(dir, uid, &[])
     }
@@ -296,7 +307,7 @@ impl RunningLever {
 
     pub(crate) fn wait_for_sockets(&mut self) {
         let start_marker = format!("start: process {},", self.pid());
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + Duration::from_secs(30);
         while Instant::now() < deadline {
             let log = self.log_text();
             if let Some(pos) = log.rfind(&start_marker) {
@@ -533,8 +544,8 @@ pub(crate) fn read_sequenced_up_to(stream: &mut UnixStream, limit: usize) -> io:
 
 pub(crate) fn connect(path: &Path) -> UnixStream {
     let stream = UnixStream::connect(path).unwrap();
-    stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
-    stream.set_write_timeout(Some(Duration::from_secs(2))).unwrap();
+    stream.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+    stream.set_write_timeout(Some(Duration::from_secs(30))).unwrap();
     stream
 }
 

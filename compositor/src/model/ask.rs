@@ -5,7 +5,7 @@ use std::{
         fd::AsFd,
         unix::net::{UnixListener, UnixStream},
     },
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use crate::{
@@ -222,6 +222,9 @@ pub(crate) struct Asks {
     /// True while no display shows the ask though the desktop is unlocked:
     /// another virtual terminal is showing. The wait stops and starts afresh.
     covered: bool,
+    /// The wait before a real yes counts, where a test sets another than
+    /// `ASK_DWELL`.
+    dwell: Option<Duration>,
     /// Lazily loaded root-owned system fonts (`TrustedFonts`).
     fonts: Option<TrustedFonts>,
     /// The threads that hold a root allowance, in Fulcrum's memory alone.
@@ -239,6 +242,16 @@ impl Asks {
     /// loaded, to lay the one out and draw it with the other.
     pub(crate) fn active_and_font_store(&mut self) -> (Option<&mut ActiveAsk>, &mut Option<TrustedFonts>) {
         (self.active.as_mut(), &mut self.fonts)
+    }
+
+    /// The wait before a real yes counts, where a test set another.
+    pub(crate) fn dwell(&self) -> Option<Duration> {
+        self.dwell
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn set_dwell(&mut self, dwell: Duration) {
+        self.dwell = Some(dwell);
     }
 
     /// Drops every font, as on a machine with no root-owned system font.

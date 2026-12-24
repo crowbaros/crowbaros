@@ -3,7 +3,8 @@
 //! plays a tone for each source.
 
 use super::fulcrum::Do;
-use super::program::{ENDLESS, Recorder, SCENE, STUB, WAIT, display, probe, refusal, saved};
+use super::program::{Recorder, SCENE, STUB, WAIT, display, probe, refusal, saved};
+use super::tools::ENDLESS;
 use crowbar_protocol::recorder::{Event, Refusal, Reply, Request, Source, State};
 use nix::sys::signal::Signal;
 use std::process::Command;
@@ -80,8 +81,11 @@ fn both_sources_are_in_one_track_as_long_as_the_picture() {
     };
     recorder.hears(&["desktop", "microphone"]);
     assert_eq!(recorder.begin_with_sound(display(), true, true), Reply::Started);
-    std::thread::sleep(Duration::from_millis(2500));
+    recorder.until(|_| recorder.listens_to("desktop") && recorder.listens_to("microphone"));
+    let listened = Instant::now();
+    std::thread::sleep(Duration::from_secs(2));
     assert_eq!(sources(&recorder.status()), (Source::On, Source::On));
+    let least = listened.elapsed().as_secs_f64() * PARTS as f64 - PARTS as f64 / 2.0;
     let file = saved(recorder.ask(&Request::Stop { id: None }));
     assert!(!recorder.listens_to("desktop") && !recorder.listens_to("microphone"));
     let sound = sound(&file.path);
@@ -92,7 +96,7 @@ fn both_sources_are_in_one_track_as_long_as_the_picture() {
     assert!(past < sound.len() / 1000, "{past} samples clip");
     for frequency in [DESKTOP, MICROPHONE] {
         let tones = tone(&sound, frequency);
-        assert!(heard_in(&tones) >= tones.len() - PARTS / 2, "{frequency}: {tones:?}");
+        assert!(heard_in(&tones) as f64 >= least, "{frequency}: {least} of {tones:?}");
     }
 }
 
@@ -249,10 +253,9 @@ fn a_lock_lets_go_of_the_microphone_before_its_session_ends() {
     let mut follower = recorder.follow();
     assert_eq!(recorder.begin_with_sound(display(), true, true), Reply::Started);
     recorder.until(|state| matches!(state, State::Recording { .. }));
-    std::thread::sleep(Duration::from_millis(500));
-    assert!(recorder.listens_to("microphone"));
+    recorder.until(|_| recorder.listens_to("microphone"));
     recorder.fulcrum.tell(Do::Lock);
-    let until = Instant::now() + Duration::from_secs(5);
+    let until = Instant::now() + WAIT;
     while !recorder.fulcrum.seen().session_ended {
         assert!(Instant::now() < until, "the session goes on");
         std::thread::sleep(Duration::from_millis(1));
@@ -403,7 +406,7 @@ fn a_slow_answer_about_the_microphone_holds_up_neither_a_lock_nor_a_stop() {
     };
     recorder.hears(&["microphone"]);
     let tools = recorder.folder.path().join("tools");
-    recorder.takes_to_name_the_microphone("0.4");
+    recorder.takes_to_name_the_microphone("1.5");
     assert_eq!(recorder.begin(display()), Reply::Started);
     std::thread::scope(|scope| {
         let turned = scope.spawn(|| recorder.ask(&Request::Microphone { id: None, on: true }));
@@ -412,12 +415,12 @@ fn a_slow_answer_about_the_microphone_holds_up_neither_a_lock_nor_a_stop() {
             assert!(Instant::now() < until, "nobody asks which microphone it is");
             std::thread::sleep(Duration::from_millis(2));
         }
-        let locked = Instant::now();
         recorder.fulcrum.tell(Do::Lock);
         while !recorder.fulcrum.seen().session_ended {
-            assert!(locked.elapsed() < Duration::from_millis(300), "the lock waits for it");
+            assert!(Instant::now() < until, "the session goes on");
             std::thread::sleep(Duration::from_millis(1));
         }
+        assert!(!tools.join("answered").exists(), "the lock waits for it");
         assert_eq!(refusal(turned.join().unwrap()), Refusal::NotRecording);
     });
     std::thread::sleep(Duration::from_millis(300));
@@ -448,7 +451,7 @@ fn the_last_word_on_the_microphone_stands_though_an_earlier_one_is_slower() {
         return;
     };
     recorder.hears(&["microphone"]);
-    recorder.takes_to_name_the_microphone("0.4");
+    recorder.names_the_microphone_once_told();
     let tools = recorder.folder.path().join("tools");
     assert_eq!(recorder.begin(display()), Reply::Started);
     std::thread::scope(|scope| {
@@ -462,6 +465,7 @@ fn the_last_word_on_the_microphone_stands_though_an_earlier_one_is_slower() {
             recorder.ask(&Request::Microphone { id: None, on: false }),
             Reply::Changed
         );
+        std::fs::write(tools.join("answer"), "").unwrap();
         assert_eq!(on.join().unwrap(), Reply::Changed);
     });
     assert_eq!(sources(&recorder.status()).1, Source::Off);
@@ -510,7 +514,7 @@ fn a_start_is_there_to_be_stopped_while_its_microphone_is_looked_up() {
         return;
     };
     recorder.hears(&["microphone"]);
-    recorder.takes_to_name_the_microphone("0.6");
+    recorder.takes_to_name_the_microphone("1.5");
     let tools = recorder.folder.path().join("tools");
     std::thread::scope(|scope| {
         let start = scope.spawn(|| recorder.begin_with_sound(display(), false, true));

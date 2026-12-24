@@ -18,17 +18,24 @@ const LONGEST_WAIT: Duration = Duration::from_millis(100);
 
 /// `command.spawn()`, tried again while the program is busy being written.
 pub(crate) fn spawn(command: &mut Command) -> std::io::Result<Child> {
+    unless_busy(|| command.spawn(), std::thread::sleep)
+}
+
+fn unless_busy<T>(
+    mut start: impl FnMut() -> std::io::Result<T>,
+    mut pause: impl FnMut(Duration),
+) -> std::io::Result<T> {
     let mut wait = Duration::from_millis(5);
     for _ in 1..TRIES {
-        match command.spawn() {
+        match start() {
             Err(e) if e.raw_os_error() == Some(libc::ETXTBSY) => {
-                std::thread::sleep(wait);
+                pause(wait);
                 wait = (wait * 2).min(LONGEST_WAIT);
             }
             other => return other,
         }
     }
-    command.spawn()
+    start()
 }
 
 /// Runs `command` with no input and its output read, in a process group of
@@ -82,6 +89,7 @@ pub(crate) fn kill(pid: i32) {
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+    use std::time::Instant;
     use tempfile::TempDir;
 
     #[test]
@@ -93,20 +101,35 @@ mod tests {
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
         let error = Command::new(&program).spawn().unwrap_err();
         assert_eq!(error.raw_os_error(), Some(libc::ETXTBSY), "{error}");
-        let closer = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(50));
-            drop(file);
-        });
-        let status = spawn(&mut Command::new(&program)).unwrap().wait().unwrap();
-        assert!(status.success());
-        closer.join().unwrap();
+        let began = Instant::now();
+        let error = spawn(&mut Command::new(&program)).unwrap_err();
+        assert_eq!(error.raw_os_error(), Some(libc::ETXTBSY), "{error}");
+        assert!(began.elapsed() >= LONGEST_WAIT * 10, "{:?}", began.elapsed());
+        let mut file = Some(file);
+        let mut child = unless_busy(
+            || Command::new(&program).spawn(),
+            |wait| {
+                drop(file.take());
+                std::thread::sleep(wait);
+            },
+        )
+        .unwrap();
+        assert!(child.wait().unwrap().success());
+        assert!(file.is_none());
     }
 
     #[test]
     fn a_program_that_cannot_start_for_another_reason_fails_at_once() {
-        let start = std::time::Instant::now();
-        let error = spawn(&mut Command::new("/nonexistent/tool")).unwrap_err();
+        let (mut starts, mut pauses) = (0, 0);
+        let error = unless_busy(
+            || {
+                starts += 1;
+                Command::new("/nonexistent/tool").spawn()
+            },
+            |_| pauses += 1,
+        )
+        .unwrap_err();
         assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
-        assert!(start.elapsed() < Duration::from_millis(50));
+        assert_eq!((starts, pauses), (1, 0));
     }
 }

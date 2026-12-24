@@ -63,37 +63,35 @@ fn list_waits(path: &Path) -> Vec<Value> {
 /// The next `wait` event in `state`.
 fn next_wait_event(peer: &mut UnixStream, state: &str) -> Value {
     peer.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
-    let event = read_until(peer, |frame| frame["event"] == "wait" && frame["state"] == state);
-    peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
-    event
+    read_until(peer, |frame| frame["event"] == "wait" && frame["state"] == state)
 }
 
 /// The next turn of `thread` that a wait started: its `message` event.
 fn next_wait_turn(peer: &mut UnixStream, thread: &str) -> Value {
     peer.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
-    let message = read_until(peer, |frame| {
+    read_until(peer, |frame| {
         frame["event"] == "message" && frame["thread"] == thread && frame["origin"] == "wait"
-    });
-    peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
-    message
+    })
 }
 
 /// Reads what comes for `for_ms`, and says whether a turn began on `thread`.
 fn a_turn_begins_within(peer: &mut UnixStream, thread: &str, for_ms: u64) -> Option<Value> {
     let deadline = std::time::Instant::now() + Duration::from_millis(for_ms);
-    loop {
+    let began = loop {
         let left = deadline.saturating_duration_since(std::time::Instant::now());
         if left.is_zero() {
-            return None;
+            break None;
         }
         peer.set_read_timeout(Some(left.max(Duration::from_millis(1)))).unwrap();
         match read_frame(peer) {
-            Ok(frame) if frame["event"] == "message" && frame["thread"] == thread => return Some(frame),
+            Ok(frame) if frame["event"] == "message" && frame["thread"] == thread => break Some(frame),
             Ok(_) => {}
-            Err(err) if matches!(err.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => return None,
+            Err(err) if matches!(err.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => break None,
             Err(err) => panic!("reading Lever: {err}"),
         }
-    }
+    };
+    peer.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+    began
 }
 
 /// The JSON a tool call's result was said in, after `prefix`.
@@ -188,8 +186,11 @@ fn a_wait_on_a_window_starts_the_threads_next_turn_and_tells_it_which_event() {
 #[test]
 fn a_schedule_starts_a_turn_at_its_time_and_one_that_repeats_waits_again() {
     let dir = TempDir::new();
-    let at = now_secs() + 3;
-    let script = write_script(
+    let script = write_script(&dir.0, &json!({ "modes": true }));
+    let mut lever = start_lever(&dir.0, &script, None);
+    let mut peer = handshake(&lever.person);
+    let at = now_secs() + 10;
+    write_script(
         &dir.0,
         &json!({
             "modes": true,
@@ -203,8 +204,6 @@ fn a_schedule_starts_a_turn_at_its_time_and_one_that_repeats_waits_again() {
             ]
         }),
     );
-    let mut lever = start_lever(&dir.0, &script, None);
-    let mut peer = handshake(&lever.person);
     let (tid, turn1) = send_in(&mut peer, None, "schedule", "full-access");
     let events = turn_events(&mut peer, &tid, turn1);
     let once = tool_result(&events, "ONCE=");

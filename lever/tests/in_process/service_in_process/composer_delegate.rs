@@ -127,7 +127,7 @@ fn drive_turn_prompt(
     thread: &str,
     turn: u64,
 ) -> Option<String> {
-    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    let deadline = std::time::Instant::now() + LIMIT;
     while std::time::Instant::now() < deadline {
         for call in handle.take_calls() {
             match call {

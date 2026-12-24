@@ -39,8 +39,12 @@ pub(crate) use entry::classify;
 pub(super) mod test_support {
     use std::{
         env, fs,
+        io::Write,
+        os::unix::fs::MetadataExt,
         path::{Path, PathBuf},
         sync::atomic::{AtomicUsize, Ordering},
+        thread,
+        time::{Duration, Instant},
     };
 
     pub(super) fn temp_dir(label: &str) -> PathBuf {
@@ -57,6 +61,23 @@ pub(super) mod test_support {
         !rustix::process::geteuid().is_root()
     }
 
+    /// Waits until a change to `path` is sure to move its changed time. A kernel before 6.13 gives
+    /// two changes within one clock tick the same time.
+    pub(crate) fn wait_for_a_later_time(path: &Path) {
+        let changed = |meta: fs::Metadata| (meta.ctime(), meta.ctime_nsec());
+        let last = changed(fs::metadata(path).unwrap());
+        let mut scratch = tempfile::tempfile_in(path.parent().unwrap()).unwrap();
+        let limit = Instant::now() + Duration::from_secs(20);
+        loop {
+            scratch.write_all(b".").unwrap();
+            if changed(scratch.metadata().unwrap()) != last {
+                return;
+            }
+            assert!(Instant::now() < limit, "the filesystem clock stands still");
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+
     pub(super) fn mkfifo(path: &Path) {
         assert_eq!(
             rustix::fs::mkfifoat(rustix::fs::CWD, path, rustix::fs::Mode::from_raw_mode(0o600)),
@@ -70,7 +91,6 @@ pub(super) mod test_support {
 
     /// Two tmpfs mounts are two filesystems, so a rename between them fails with EXDEV.
     pub(super) fn second_filesystem(root: &Path) -> Option<PathBuf> {
-        use std::os::unix::fs::MetadataExt;
         let shm = Path::new("/dev/shm");
         let dev = |p: &Path| fs::metadata(p).ok().map(|m| m.dev());
         if dev(shm)? == dev(root)? {

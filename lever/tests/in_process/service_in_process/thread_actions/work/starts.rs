@@ -26,7 +26,7 @@ fn waiting() -> Working {
 
 fn fail_folder_check(mut working: Working, start: u8) -> Working {
     let child = working.child.clone();
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + LIMIT;
     let mut answered = 0;
     let failed = "SELECT starts||start_failure||last_start_failed FROM tasks WHERE child_thread=?1";
     while working.text(failed, &child) != format!("{start}folder-check1") {

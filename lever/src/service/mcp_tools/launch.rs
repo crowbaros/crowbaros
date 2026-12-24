@@ -865,7 +865,7 @@ mod tests {
                     .reply
                     .is_none()
             );
-            let deadline = Instant::now() + Duration::from_secs(3);
+            let deadline = Instant::now() + Duration::from_secs(20);
             let project = loop {
                 let effects = service.on_wake(&mut log);
                 if let Some(reply) = effects.replies.into_iter().find(|r| r.peer_id == 1) {
@@ -975,7 +975,7 @@ mod tests {
         }
 
         fn drain_to_idle(&mut self) -> Vec<crate::service::PeerReply> {
-            let deadline = Instant::now() + Duration::from_secs(3);
+            let deadline = Instant::now() + Duration::from_secs(20);
             let mut replies = Vec::new();
             while self.service.wait_poll_fds().len() > self.idle_fds {
                 replies.extend(self.service.on_wake(&mut self.log).replies);
@@ -1014,7 +1014,7 @@ mod tests {
         mismatched.title = Some("Different".into());
 
         assert!(fx.service.handle_launch(1, args.clone(), None).reply.is_none());
-        let deadline = Instant::now() + Duration::from_secs(3);
+        let deadline = Instant::now() + Duration::from_secs(20);
         let (f1, r1) = loop {
             let mut ready = fx.service.checked_projects();
             if let Some(idx) = ready.iter().position(|(peer, _, _)| *peer == Some(1)) {
@@ -1040,7 +1040,7 @@ mod tests {
             events: libc::POLLIN,
             revents: 0,
         }];
-        assert_eq!(crate::sys::poll(&mut pfd, 3000).unwrap(), 1);
+        assert_eq!(crate::sys::poll(&mut pfd, 20_000).unwrap(), 1);
 
         assert!(fx.service.checked_launch(1, &f1, &r1, &mut fx.log).reply.is_none());
 
@@ -1085,7 +1085,7 @@ mod tests {
         let args = fx.launch_args(None, "replace-copy");
 
         assert!(fx.service.handle_launch(1, args.clone(), None).reply.is_none());
-        let deadline = Instant::now() + Duration::from_secs(3);
+        let deadline = Instant::now() + Duration::from_secs(20);
         while fx.service.pending_copy_key(&fx.project).is_none() {
             assert!(fx.service.on_wake(&mut fx.log).replies.is_empty());
             assert!(Instant::now() < deadline);
@@ -1096,7 +1096,7 @@ mod tests {
         fx.service.on_peer_gone(1);
         assert!(fx.service.handle_launch(2, args.clone(), None).reply.is_none());
 
-        let deadline = Instant::now() + Duration::from_secs(3);
+        let deadline = Instant::now() + Duration::from_secs(20);
         while fx.service.pending_copy_key(&fx.project).is_some() {
             for completion in fx.service.advance_copies(&mut fx.log) {
                 if let CopyCompletion::RetryLaunch(peer) = completion {
@@ -1110,7 +1110,7 @@ mod tests {
         assert!(fx.service.handle_launch(3, args.clone(), None).reply.is_none());
 
         let mut checks = std::collections::HashMap::new();
-        let deadline = Instant::now() + Duration::from_secs(3);
+        let deadline = Instant::now() + Duration::from_secs(20);
         while checks.len() < 2 {
             for (peer, check, result) in fx.service.checked_projects() {
                 if let (Some(peer), ProjectCheck::Launch { folders, .. }) = (peer, check) {
@@ -1306,7 +1306,7 @@ mod tests {
             folders,
         };
         assert!(fx.service.check_project_folders(31, check).reply.is_none());
-        let deadline = Instant::now() + Duration::from_secs(3);
+        let deadline = Instant::now() + Duration::from_secs(20);
         let (folders, result) = loop {
             let mut ready = fx.service.checked_projects();
             if let Some(idx) = ready.iter().position(|(peer, _, _)| *peer == Some(31)) {

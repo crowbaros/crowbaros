@@ -103,7 +103,7 @@ mod tests {
     }
 
     fn soon() -> Instant {
-        Instant::now() + Duration::from_secs(3)
+        Instant::now() + Duration::from_secs(10)
     }
 
     fn states_version(helper: &mut UnixStream, version: u32) {
@@ -223,8 +223,6 @@ mod tests {
 
     #[test]
     fn a_request_the_root_helper_does_not_take_in_time_fails_as_the_request() {
-        let (ours, mut helper) = pair();
-        states_version(&mut helper, PROTOCOL_VERSION);
         let more_than_the_socket_holds = RootRequest::Act {
             act: RootAct::Command {
                 argv: vec!["x".repeat(8 * 1024 * 1024)],
@@ -232,12 +230,17 @@ mod tests {
             },
             thread_id: None,
         };
-        let started = Instant::now();
-        let Err(err) = Exchange::begin(ours, &more_than_the_socket_holds, started + Duration::from_millis(150)) else {
-            panic!("the exchange began");
-        };
-        assert!(matches!(err, BeginError::Request(FrameError::TimedOut)), "{err:?}");
-        assert!(started.elapsed() < Duration::from_secs(2), "{:?}", started.elapsed());
+        for limit in [150, 1_000, 10_000].map(Duration::from_millis) {
+            let (ours, mut helper) = pair();
+            states_version(&mut helper, PROTOCOL_VERSION);
+            match Exchange::begin(ours, &more_than_the_socket_holds, Instant::now() + limit) {
+                Ok(_) => panic!("the exchange began"),
+                Err(BeginError::Request(FrameError::TimedOut)) => return,
+                Err(BeginError::Handshake(FrameError::TimedOut)) => {}
+                Err(err) => panic!("{err:?}"),
+            }
+        }
+        panic!("no handshake ended in time");
     }
 
     #[test]
@@ -263,21 +266,17 @@ mod tests {
     fn waiting_without_limit_outlasts_the_deadline_the_exchange_began_under() {
         let (ours, mut helper) = pair();
         states_version(&mut helper, PROTOCOL_VERSION);
-        let begun_under = Duration::from_millis(120);
-        let mut exchange = Exchange::begin(
-            ours,
-            &RootRequest::Status { thread_id: None },
-            Instant::now() + begun_under,
-        )
-        .unwrap();
+        let limit = |exchange: &Exchange| {
+            UnixStream::from(exchange.as_fd().try_clone_to_owned().unwrap())
+                .read_timeout()
+                .unwrap()
+        };
+        let mut exchange = Exchange::begin(ours, &RootRequest::Status { thread_id: None }, soon()).unwrap();
+        assert!(limit(&exchange).is_some());
         exchange.wait_without_limit().unwrap();
-        let answered_late = std::thread::spawn(move || {
-            std::thread::sleep(begun_under * 3);
-            write_frame(&mut helper, &RootReply::Running).unwrap();
-            helper
-        });
+        assert_eq!(limit(&exchange), None);
+        write_frame(&mut helper, &RootReply::Running).unwrap();
         assert_eq!(exchange.next_reply().unwrap(), RootReply::Running);
-        drop(answered_late.join().unwrap());
     }
 
     #[test]

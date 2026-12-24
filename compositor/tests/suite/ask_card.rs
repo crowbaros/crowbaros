@@ -14,13 +14,13 @@ use crowbar_probe::LayerRequest;
 
 use super::{
     ask::{
-        RootHelperClient, THREAD, act_json, batch_json, click_rect, control_reply, install_act, open_drawer,
-        person_ask, press_confirm_chord, send_thread_ask, start_with_root_helper, wait_for_ask, wait_for_ask_ready,
-        wait_for_no_ask,
+        RootHelperClient, THREAD, act_json, batch_json, click_rect, control_reply, install_act, lengthen_ask_wait,
+        open_drawer, person_ask, press_confirm_chord, restore_ask_wait, send_thread_ask, start_with_root_helper,
+        wait_for_ask, wait_for_ask_ready, wait_for_no_ask,
     },
     root::press_on_drawer,
 };
-use crate::common::{Compositor, control::Control, own_uid};
+use crate::common::{Compositor, WAIT, control::Control, own_uid};
 
 const KEY_ESC: u32 = 1;
 const OVERLAY_LAYER: u32 = 3;
@@ -376,7 +376,7 @@ fn the_persons_own_ask_dims_every_display_and_a_threads_dims_the_agents_surface_
 }
 
 fn wait_for_count(compositor: &Compositor, count: Option<&str>) -> AskTestState {
-    let deadline = Instant::now() + Duration::from_secs(2);
+    let deadline = Instant::now() + WAIT;
     loop {
         let shown = wait_for_ask(compositor);
         if shown.count.as_deref() == count {
@@ -436,18 +436,18 @@ fn yes_reads_yes_through_the_wait_and_a_long_act_is_answered_from_its_top() {
     let (compositor, socket) = start_with_root_helper(own_uid());
     set_scale(&compositor, 240);
     let mut rh = RootHelperClient::connect(&socket);
+    lengthen_ask_wait(&compositor);
     rh.send(&person_ask("long", &five_acts()));
     let top = wait_for_ask(&compositor);
     assert!(top.scrollable && !top.ready);
     assert_eq!(yes_word(&top), ["Yes"]);
-    if !top.ready {
-        press_confirm_chord(&compositor, InputSource::Human);
-        assert!(
-            rh.try_recv(Duration::from_millis(50)).is_none(),
-            "a yes during the wait counts for nothing"
-        );
-    }
+    press_confirm_chord(&compositor, InputSource::Human);
+    assert!(
+        rh.try_recv(Duration::from_millis(50)).is_none(),
+        "a yes during the wait counts for nothing"
+    );
 
+    restore_ask_wait(&compositor);
     let ready = wait_for_ask_ready(&compositor);
     assert_eq!(ready.scroll_y, 0);
     assert_eq!(yes_word(&ready), ["Yes"]);

@@ -160,6 +160,23 @@ impl Beside {
         finish_turn(&mut pair.service, &pair.harness, &mut pair.log, thread, turn);
     }
 
+    fn sent_prompts(&mut self, thread: &str, count: usize) -> Vec<String> {
+        let deadline = Instant::now() + LIMIT;
+        let sent = |beside: &Self| {
+            let calls = beside.pair.harness.calls();
+            calls
+                .iter()
+                .filter(|call| matches!(call, RecordedCall::SendPrompt { thread_id, .. } if thread_id == thread))
+                .count()
+        };
+        while sent(self) < count {
+            assert!(Instant::now() < deadline, "fewer than {count} prompts on {thread}");
+            self.pair.service.on_wake(&mut self.pair.log);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        self.prompts(thread)
+    }
+
     fn prompts(&mut self, thread: &str) -> Vec<String> {
         for _ in 0..50 {
             self.pair.service.on_wake(&mut self.pair.log);
@@ -507,7 +524,10 @@ fn a_message_reaches_an_idle_parent_once_even_when_the_reply_was_lost() {
         let sent = result(&beside.pair.response(&call));
         assert_eq!(sent["delivered"], "started", "{sent}");
         assert_eq!(sent["thread_id"], parent);
-        assert_eq!(beside.prompts(&parent), [beside.attributed("Don’t start on anything.")]);
+        assert_eq!(
+            beside.sent_prompts(&parent, 1),
+            [beside.attributed("Don’t start on anything.")]
+        );
         let again = result(&beside.pair.response(&call));
         assert_eq!(again["delivered"], "already", "{again}");
         assert_eq!(again["turn"], sent["turn"]);
@@ -590,7 +610,7 @@ fn a_queued_message_outlives_the_side_turn_but_not_a_stop_or_a_restart() {
         } else {
             Vec::new()
         };
-        assert_eq!(beside.prompts(&parent), expected, "{end}");
+        assert_eq!(beside.sent_prompts(&parent, expected.len()), expected, "{end}");
     }
 }
 
@@ -653,7 +673,7 @@ fn a_side_reaches_its_projects_threads_and_none_of_them_find_it() {
             .response(&beside.tool("send_thread", json!({"thread_id":other,"message":"Check it"}))),
     );
     assert_eq!(sent["delivered"], "started", "{sent}");
-    assert_eq!(beside.prompts(&other), ["Check it"]);
+    assert_eq!(beside.sent_prompts(&other, 1), ["Check it"]);
 
     let side = std::mem::replace(&mut beside.pair.caller, beside.parent.clone());
     beside.run_parent(2);
@@ -836,7 +856,10 @@ fn a_message_the_person_must_see_waits_for_them_even_from_plan_or_when_the_paren
         assert_eq!(beside.pair.answer(&card, "once")["reply"], "ok");
         assert_eq!(result(&beside.pair.next())["delivered"], "started", "{mode}");
         let parent = beside.parent.clone();
-        assert_eq!(beside.prompts(&parent), [beside.attributed("Stop at chapter three.")]);
+        assert_eq!(
+            beside.sent_prompts(&parent, 1),
+            [beside.attributed("Stop at chapter three.")]
+        );
     }
 }
 
@@ -1025,6 +1048,8 @@ fn a_waiting_message_that_names_a_mode_keeps_side_in_it() {
         }
         beside.change_parent("full-access");
         beside.end(&side, 2);
+        let pair = &mut beside.pair;
+        wait_for_project_prompt(&mut pair.service, &pair.harness, &mut pair.log, &side, 3);
         assert_eq!(beside.prompts(&side).last().unwrap(), "Only plan this");
         assert_eq!(beside.mode(), "plan", "independent {promote}");
     }
@@ -1037,7 +1062,7 @@ fn a_message_the_parent_got_is_not_sent_again_when_its_turn_fails() {
         let parent = beside.parent.clone();
         beside.queue_message();
         beside.end(&parent, 2);
-        assert_eq!(beside.prompts(&parent), [beside.attributed("Check the dates.")]);
+        assert_eq!(beside.sent_prompts(&parent, 1), [beside.attributed("Check the dates.")]);
         if state == "failed" {
             beside.pair.harness.push_events([HarnessEvent::PromptFinished {
                 thread_id: parent.clone(),
@@ -1095,7 +1120,7 @@ fn a_queued_message_still_arrives_after_side_is_made_independent_or_archived() {
         assert_ne!(reply["reply"], "error", "{request} {reply}");
         beside.end(&parent, 2);
         assert_eq!(
-            beside.prompts(&parent),
+            beside.sent_prompts(&parent, 1),
             [beside.attributed("Check the dates.")],
             "{request}"
         );
@@ -1212,7 +1237,7 @@ fn stop_in_side_withdraws_a_message_whose_parent_turn_has_not_been_prompted() {
             }
             let sent = result(&beside.pair.response(&beside.say("Check the dates.")));
             assert_eq!(sent["delivered"], "started", "{sent}");
-            assert_eq!(beside.prompts(&parent), [beside.attributed("Check the dates.")]);
+            assert_eq!(beside.sent_prompts(&parent, 1), [beside.attributed("Check the dates.")]);
         }
     }
 }
@@ -1227,7 +1252,7 @@ fn stop_in_side_lets_what_the_person_queued_in_the_parent_go_on() {
     beside.end(&side, 1);
     beside.end_parent_before_its_next_prompt();
     assert_eq!(beside.person(json!({"op":"stop","thread":side}))["reply"], "ok");
-    assert_eq!(beside.prompts(&parent), ["Then the index"]);
+    assert_eq!(beside.sent_prompts(&parent, 1), ["Then the index"]);
 }
 
 #[test]
@@ -1253,7 +1278,7 @@ fn stop_on_a_side_turn_leaves_what_another_turn_sent() {
         beside.person(json!({"op":"stop","thread":side,"turn":2}))["reply"],
         "ok"
     );
-    assert_eq!(beside.prompts(&parent), [beside.attributed("Check the dates.")]);
+    assert_eq!(beside.sent_prompts(&parent, 1), [beside.attributed("Check the dates.")]);
 }
 
 #[test]
@@ -1348,8 +1373,13 @@ fn a_message_written_with_wider_access_is_dropped_with_a_note_when_the_parent_ge
             }
             beside.pair.harness.take_calls();
             beside.end(&parent, 2);
-            assert!(beside.prompts(&parent).is_empty(), "{work} {planning}");
+            let deadline = Instant::now() + LIMIT;
+            while beside.queue_states() == ["queued"] {
+                assert!(Instant::now() < deadline, "{work} {planning}");
+                beside.wake();
+            }
             assert_eq!(beside.queue_states(), ["dropped"], "{work} {planning}");
+            assert!(beside.prompts(&parent).is_empty(), "{work} {planning}");
             let undelivered = beside
                 .notes(&side)
                 .iter()
@@ -1409,7 +1439,7 @@ fn the_same_words_in_a_new_side_turn_are_a_new_message() {
             beside.end(&side, 2);
             beside.run_side(3, "full-access");
             beside.end(&parent, 2);
-            assert_eq!(beside.prompts(&parent), [beside.attributed("Ping")]);
+            assert_eq!(beside.sent_prompts(&parent, 1), [beside.attributed("Ping")]);
             assert_eq!(tell(&mut beside)["delivered"], delivered);
         }
     }
@@ -1554,7 +1584,7 @@ fn a_message_that_never_became_a_prompt_can_be_sent_again_in_the_same_words() {
         }
         let sent = reply.take().unwrap_or_else(|| beside.pair.next());
         assert_eq!(result(&sent)["delivered"], "started", "{end} {sent}");
-        assert_eq!(beside.prompts(&parent), [beside.attributed("Check the dates.")]);
+        assert_eq!(beside.sent_prompts(&parent, 1), [beside.attributed("Check the dates.")]);
         assert_eq!(result(&beside.pair.response(&call))["delivered"], "already");
     }
 }
@@ -1570,7 +1600,7 @@ fn stop_in_side_leaves_a_parent_turn_that_has_been_sent_its_message() {
         }
         beside.pair.harness.take_calls();
         beside.end(&parent, 2);
-        assert_eq!(beside.prompts(&parent), [beside.attributed("Check the dates.")]);
+        assert_eq!(beside.sent_prompts(&parent, 1), [beside.attributed("Check the dates.")]);
         assert_eq!(beside.person(json!({"op":"stop","thread":side}))["reply"], "ok");
         beside.wake();
         assert_eq!(beside.state(&parent), "working");
@@ -1887,8 +1917,8 @@ impl Watched {
         pair.wait_for(|c| matches!(c, RecordedCall::Spawn { .. }));
         pair.selected(HarnessEvent::Initialized);
         pair.wait_for(|c| matches!(c, RecordedCall::ProbeModels { .. }));
-        pair.catalog("beta", &["plan", "ask-first"]);
-        self.beside.wake();
+        let moved = pair.catalog_for(SURFACE, "beta", &["plan", "ask-first"]);
+        assert_eq!(moved["reply"], "model-set", "{moved}");
         self.change(&Change::ParentMoves(false));
         assert!(!self.moves());
     }

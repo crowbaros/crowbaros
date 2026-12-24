@@ -4905,7 +4905,9 @@ fn ctrl_c_while_only_a_subagent_works_stops_it_with_exit_status_130() {
 
 #[test]
 fn ctrl_c_once_a_newer_turn_ended_stops_an_older_turns_subagent() {
-    let lab = Lab::with_script(json!({
+    let mut lab = Lab::empty();
+    let go = lab.directory.join("go");
+    let script = json!({
         "turns": [
             {
                 "match": "first",
@@ -4915,21 +4917,26 @@ fn ctrl_c_once_a_newer_turn_ended_stops_an_older_turns_subagent() {
                 ],
                 "after": [{ "kind": "subagent_stall", "subagent": "ses_cli_older" }]
             },
-            { "match": "second", "steps": [{ "kind": "pause_ms", "ms": 1200 }, { "kind": "text", "text": "Second." }] }
+            { "match": "second", "steps": [{ "kind": "await_file", "path": go }, { "kind": "text", "text": "Second." }] }
         ]
-    }));
+    });
+    lab.start_lever(uid(), Some(&script));
     let first = Running::start(lab.agent(&["first"]));
     first.wait_for_err("[subagent] Older (working)");
     first.signal(libc::SIGTERM);
     let thread = only_thread(&lab);
     let second = Running::start(lab.agent(&["--resume", &thread, "second"]));
-    std::thread::sleep(Duration::from_millis(200));
+    wait_for("the second prompt", || {
+        lab.rpc_messages().contains(r#""text":"second""#)
+    });
     second.signal(libc::SIGTERM);
 
     let (mut keys, screen) = terminal();
     let mut shown = lab.agent(&["--resume", &thread]);
     shown.stdin(screen);
     let mut shown = Running::start(shown);
+    shown.wait_for_err("[subagent] Older (working)");
+    fs::write(&go, "").unwrap();
     shown.wait_for_out("Second.");
     std::thread::sleep(Duration::from_millis(200));
     shown.signal(libc::SIGINT);
@@ -4962,7 +4969,9 @@ fn ctrl_c_during_a_newer_turn_stops_it_and_then_an_older_turns_subagent() {
     let thread = only_thread(&lab);
 
     let second = Running::start(lab.agent(&["--resume", &thread, "second"]));
-    std::thread::sleep(Duration::from_millis(200));
+    wait_for("the second prompt", || {
+        lab.rpc_messages().contains(r#""text":"second""#)
+    });
     second.signal(libc::SIGTERM);
 
     let (mut keys, screen) = terminal();
@@ -5879,6 +5888,9 @@ fn terminal_client_cancels_in_flight_image_generation_and_handles_async_locked_p
     let message = running.err.lock().unwrap().clone();
     assert!(message.contains("requested cancellation"), "{message}");
     assert!(message.contains("may already have been saved"), "{message}");
+
+    let handled = lab.run(&["capabilities", "--json"], "");
+    assert_eq!(handled.status, 0, "{}", handled.err);
 
     let mut st = lock.lock().unwrap();
     st.1 = true;

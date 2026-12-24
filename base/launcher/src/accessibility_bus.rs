@@ -256,9 +256,9 @@ mod tests {
     }
 
     /// A stand-in bus launcher: this test binary again, running
-    /// `a_stand_in_bus_launcher` alone, which listens at `socket` for
-    /// `seconds` and then exits.
-    fn stand_in(socket: &Path, seconds: f64) -> io::Result<Child> {
+    /// `a_stand_in_bus_launcher` alone, which listens at `socket` until
+    /// it has taken `connections`, for 20 seconds at most, and then exits.
+    fn stand_in(socket: &Path, connections: usize) -> io::Result<Child> {
         Command::new(std::env::current_exe()?)
             .args([
                 "--exact",
@@ -267,7 +267,7 @@ mod tests {
                 "--test-threads=1",
             ])
             .env("CROWBAR_STAND_IN_A11Y_BUS", socket)
-            .env("CROWBAR_STAND_IN_FOR", seconds.to_string())
+            .env("CROWBAR_STAND_IN_HEARS", connections.to_string())
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -280,10 +280,19 @@ mod tests {
         let Some(socket) = std::env::var_os("CROWBAR_STAND_IN_A11Y_BUS") else {
             return;
         };
-        let seconds: f64 = std::env::var("CROWBAR_STAND_IN_FOR").unwrap().parse().unwrap();
+        let connections: usize = std::env::var("CROWBAR_STAND_IN_HEARS").unwrap().parse().unwrap();
         let _ = std::fs::remove_file(&socket);
-        let _listener = UnixListener::bind(&socket).unwrap();
-        std::thread::sleep(Duration::from_secs_f64(seconds));
+        let listener = UnixListener::bind(&socket).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let until = Instant::now() + Duration::from_secs(20);
+        let mut heard = 0;
+        while heard < connections && Instant::now() < until {
+            if listener.accept().is_ok() {
+                heard += 1;
+            } else {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
         let _ = std::fs::remove_file(&socket);
         #[expect(
             clippy::disallowed_methods,
@@ -328,7 +337,7 @@ mod tests {
         let mut enabled = 0;
         let mut spawn = || {
             started += 1;
-            stand_in(&path, 0.3)
+            stand_in(&path, 1)
         };
         let mut enable = || {
             enabled += 1;
@@ -370,7 +379,7 @@ mod tests {
         let mut enabled = 0;
         let mut spawn = || {
             started += 1;
-            stand_in(&path, 0.3)
+            stand_in(&path, 1)
         };
         let mut enable = || {
             enabled += 1;
@@ -386,12 +395,13 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let path = dir.path().join("bus");
         let mut attempts = 0;
-        let mut spawn = || stand_in(&path, 0.25);
+        let mut spawn = || stand_in(&path, 2);
         let mut enable = || {
             attempts += 1;
             if attempts <= 2 {
                 Err("org.a11y.Bus not ready yet".into())
             } else {
+                UnixStream::connect(&path).unwrap();
                 Ok(())
             }
         };

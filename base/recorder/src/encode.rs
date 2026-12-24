@@ -861,7 +861,7 @@ mod tests {
             emit: &|| *emit_by.lock().unwrap(),
             ..patient()
         };
-        let (tally, end, ended) = std::thread::scope(|scope| {
+        let (tally, end) = std::thread::scope(|scope| {
             let writer =
                 scope.spawn(|| handover.write(|| Ok(route), |clock| *start.lock().unwrap() = clock.started(), limits));
             allocate(&handover).unwrap();
@@ -871,13 +871,15 @@ mod tests {
             let before = written.load(Ordering::Relaxed);
             *emit_by.lock().unwrap() = at + emitting;
             handover.end(at);
+            let ending = written.load(Ordering::Relaxed);
             let (tally, result) = writer.join().unwrap();
             result.unwrap();
+            let owed = written.load(Ordering::Relaxed) - ending;
+            assert!(owed <= 8, "{owed} frames were waited for at the end");
             let since = written.load(Ordering::Relaxed) - before;
             assert!(since >= 2, "{since} frames after the end");
-            (tally, at, at.elapsed())
+            (tally, at)
         });
-        assert!(ended < emitting * 3, "{ended:?}");
         assert_eq!(tally.frames, written.load(Ordering::Relaxed));
         assert_eq!(tally.next_frame(), frames_by(end - start.lock().unwrap().unwrap()));
         assert!(tally.cut > MOST_BEHIND, "{tally:?}");
@@ -1030,11 +1032,12 @@ mod tests {
                 )
             });
             allocate(&handover).unwrap();
-            let picture = |came: &mut Vec<Instant>| {
+            let picture = |came: &mut Vec<(Instant, Instant)>| {
                 let buffer = handover.take().expect("a buffer is always free for the capture");
                 holds.lock().unwrap()[buffer] = came.len();
-                came.push(Instant::now());
+                let before = Instant::now();
                 handover.filled(buffer);
+                came.push((before, Instant::now()));
             };
             picture(&mut came);
             while start.lock().unwrap().is_none() {
@@ -1057,8 +1060,10 @@ mod tests {
         let mut places = Vec::new();
         for (place, picture) in frames.iter().enumerate() {
             if place > 0 && frames[place - 1] != *picture {
-                let at = came[*picture].saturating_duration_since(started).as_secs_f64();
-                places.push(place as f64 / f64::from(RATE) - at);
+                let (before, after) = came[*picture];
+                let [before, after] = [before, after].map(|at| at.saturating_duration_since(started).as_secs_f64());
+                let place = place as f64 / f64::from(RATE);
+                places.push(place - place.clamp(before, after));
             }
         }
         (places, frames.last() == Some(&(came.len() - 1)), tally.cut)

@@ -297,13 +297,20 @@ fn side_is_refused_for_a_thread_in_a_managed_copy_and_leaves_it_untouched() {
     let project = open(&mut drawer, &book);
     let receipt = call(
         &mut drawer,
-        request(json!({"project":project,"request_id":"work","instance":"fixture",
-            "workspace":{"type":"copy"},"message":"Read the book"})),
+        request(
+            json!({"project":project,"request_id":"work","title":"Book notes","instance":"fixture",
+            "workspace":{"type":"copy"},"message":"Read the book"}),
+        ),
     );
     assert_eq!(receipt["reply"], "thread-launched", "{receipt}");
     let parent = receipt["thread_id"].as_str().unwrap();
     let path = receipt["copy_path"].clone();
-    let before = finished(&mut drawer, parent);
+    finished(&mut drawer, parent);
+    wait_until("the note about suggested replies", || {
+        resume(&mut drawer, parent).to_string().contains("suggested replies")
+    });
+    let before = resume(&mut drawer, parent);
+    assert_eq!(before["title"], "Book notes", "{before}");
     call(&mut drawer, json!({"op":"instances"}));
     call(&mut drawer, json!({"op":"models","instance":"fixture","cwd":path}));
     let threads = list(&mut drawer).len();

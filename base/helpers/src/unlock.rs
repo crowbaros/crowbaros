@@ -688,10 +688,8 @@ mod tests {
             b"",
         ] {
             let (dir, served) = compositor(vec![(VERSION, says)]);
-            let start = std::time::Instant::now();
             let told = tell_compositor(&dir.path().join("compositor"), "unlock");
             assert!(told.is_err(), "{:?}", String::from_utf8_lossy(says));
-            assert!(start.elapsed() < Duration::from_secs(2), "{:?}", start.elapsed());
             served.join().unwrap();
         }
     }

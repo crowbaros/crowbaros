@@ -344,7 +344,7 @@ fn a_child_reused_after_its_parent_moved_reaches_neither_projects_notes() {
         json!({"project":id,"cwd":folder,"folder_identity":identity})
     };
     let count = "SELECT CAST(COUNT(*) AS TEXT) FROM turns WHERE thread_id=?1";
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + LIMIT;
     while working.state(&parent) != "working" {
         assert!(Instant::now() < deadline, "the child's report starts a turn");
         working.pair.service.on_wake(&mut working.pair.log);

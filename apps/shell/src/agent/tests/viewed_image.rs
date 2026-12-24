@@ -108,7 +108,7 @@ proptest! {
 
 pub(super) struct Lever {
     listener: UnixListener,
-    main: UnixStream,
+    pub(super) main: UnixStream,
     pub(super) sender: super::super::CommandSender,
     pub(super) rx: events::Receiver,
     pub(super) tx: events::Sender,
@@ -147,8 +147,7 @@ pub(super) fn connected_lever(prefix: &str) -> Lever {
 
 impl Lever {
     pub(super) fn accept(&self) -> UnixStream {
-        let (mut peer, _) = self.listener.accept().unwrap();
-        peer.set_read_timeout(Some(INIT_DEADLINE)).unwrap();
+        let mut peer = accept_in_time(&self.listener);
         assert_eq!(read_frame(&mut peer).unwrap(), json!({"version":1}));
         peer.write_all(&encode_frame(&json!({"version":1}))).unwrap();
         peer
@@ -242,8 +241,7 @@ fn a_newer_picture_ends_the_read_before_it_which_says_nothing() {
     assert_eq!(first.read(&mut [0]).unwrap(), 0);
     let mut replaced = Vec::new();
     let mut newest = loop {
-        let (mut peer, _) = lever.listener.accept().unwrap();
-        peer.set_read_timeout(Some(INIT_DEADLINE)).unwrap();
+        let mut peer = accept_in_time(&lever.listener);
         let asked = read_frame(&mut peer).is_ok()
             && peer.write_all(&encode_frame(&json!({"version":1}))).is_ok()
             && read_frame(&mut peer).is_ok_and(|asked| asked["id"] == "viewed-3");
@@ -296,7 +294,7 @@ fn a_picture_that_never_comes_ends_at_the_deadline() {
     let (tx, mut rx) = events::channel();
     let read = super::super::transport::viewed_reads(sock, tx.carrying(), Duration::from_millis(80));
     read(request("viewed-1"));
-    let (_silent, _) = listener.accept().unwrap();
+    let _silent = accept_in_time(&listener);
     let mut events = 0;
     run_with_deadline(&mut rx, &tx, INIT_DEADLINE, |event| {
         events += 1;

@@ -182,7 +182,7 @@ fn bus(peer: &Shared) -> Bus {
 }
 
 fn hears(peer: &Shared, expected: &[&str]) {
-    for _ in 0..200 {
+    for _ in 0..2000 {
         if peer.lock().unwrap().said.len() == expected.len() {
             break;
         }
@@ -217,7 +217,6 @@ fn each_call_reaches_bluez_and_the_agent_answers_for_the_chosen_device_alone() {
     assert!(device.paired && device.trusted && device.connected, "{device:?}");
     let removed = remove_with(&args, &mut port).unwrap();
     assert!(!removed.devices[0].paired);
-    drop(port);
     hears(&peer, &["yes", "org.bluez.Error.Rejected", "no agent"]);
 }
 

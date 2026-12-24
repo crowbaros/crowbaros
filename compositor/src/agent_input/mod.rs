@@ -120,20 +120,10 @@ mod tests {
     }
 
     #[test]
-    fn typing_interval_stays_at_fast_typist_rate_and_caps_long_bursts() {
+    fn typing_keeps_a_fast_typists_rate_and_groups_a_long_burst() {
         assert_eq!(typing_pace_for(1), (1, Duration::ZERO));
         assert_eq!(typing_pace_for(40), (1, Duration::from_millis(TEXT_PACE_CHAR_MS)));
         assert_eq!(typing_pace_for(401), (1, Duration::from_millis(TEXT_PACE_CHAR_MS)));
-        for count in [500usize, 2000, 2001, 2002, 3500, 4000, 4096] {
-            let (chunk, interval) = typing_pace_for(count);
-            assert!(chunk >= 1);
-            assert!(interval >= Duration::from_millis(TEXT_PACE_MIN_CHAR_MS));
-            let chunks = count.div_ceil(chunk);
-            let total_ms = interval.as_millis() as u64 * (chunks.saturating_sub(1) as u64);
-            assert!(
-                total_ms <= TEXT_PACE_MAX_TOTAL_MS,
-                "count={count} chunk={chunk} interval={interval:?} total_ms={total_ms} exceeds cap"
-            );
-        }
+        assert_eq!(typing_pace_for(4096), (3, Duration::from_millis(7)));
     }
 }

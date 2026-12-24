@@ -20,7 +20,7 @@ use fulcrum_wire::{
 use super::capture::{RawWayland, WireFailure};
 
 const DISPLAY_ID: u32 = 1;
-const DEFAULT_TIMEOUT: Duration = Duration::from_secs(5);
+const DEFAULT_TIMEOUT: Duration = super::WAIT;
 
 /// What Fulcrum tells Lever's bridge.
 #[derive(Clone, Debug, PartialEq, Eq)]

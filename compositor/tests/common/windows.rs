@@ -18,7 +18,7 @@ use fulcrum_wire::{
 use super::capture::{RawWayland, WireFailure};
 
 const DISPLAY_ID: u32 = 1;
-const TIMEOUT: Duration = Duration::from_secs(5);
+const TIMEOUT: Duration = super::WAIT;
 
 /// One window, as a list gives it.
 #[derive(Clone, Debug, PartialEq, Eq)]

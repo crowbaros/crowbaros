@@ -109,28 +109,28 @@ fn tool_result(events: &[Value], prefix: &str) -> Value {
 /// The next turn of `thread` that a wait started: its `message` event.
 fn next_wait_turn(peer: &mut UnixStream, thread: &str) -> Value {
     peer.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
-    let message = read_until(peer, |frame| {
+    read_until(peer, |frame| {
         frame["event"] == "message" && frame["thread"] == thread && frame["origin"] == "wait"
-    });
-    peer.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
-    message
+    })
 }
 
 /// Whether a turn begins on `thread` within `for_ms`.
 fn a_turn_begins_within(peer: &mut UnixStream, thread: &str, for_ms: u64) -> bool {
     let deadline = std::time::Instant::now() + Duration::from_millis(for_ms);
-    loop {
+    let began = loop {
         let left = deadline.saturating_duration_since(std::time::Instant::now());
         if left.is_zero() {
-            return false;
+            break false;
         }
         peer.set_read_timeout(Some(left.max(Duration::from_millis(1)))).unwrap();
         match read_frame(peer) {
-            Ok(frame) if frame["event"] == "message" && frame["thread"] == thread => return true,
+            Ok(frame) if frame["event"] == "message" && frame["thread"] == thread => break true,
             Ok(_) => {}
-            Err(_) => return false,
+            Err(_) => break false,
         }
-    }
+    };
+    peer.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+    began
 }
 
 fn came_turn() -> Value {
@@ -526,10 +526,11 @@ fn a_repeating_file_wait_is_not_held_for_what_changes_while_its_own_turn_works()
     let report = report_path(&dir.0);
     let mine = project(&dir.0, "mine");
     std::fs::create_dir_all(mine.join("out")).unwrap();
+    let go = dir.0.join("go");
     let script = write_script(
         &dir.0,
         &json!({ "modes": true, "turns": [
-            { "match": CAME, "steps": [ { "kind": "pause_ms", "ms": 600 }, { "kind": "text", "text": "Seen it." } ] },
+            { "match": CAME, "steps": [ { "kind": "await_file", "path": go }, { "kind": "text", "text": "Seen it." } ] },
             { "match": "set", "steps": [ set_wait_step("c1", json!({ "on": "file_changed", "path": "out", "repeat": true }), "FILE") ] }
         ] }),
     );
@@ -539,8 +540,9 @@ fn a_repeating_file_wait_is_not_held_for_what_changes_while_its_own_turn_works()
     turn_events(&mut peer, &tid, turn);
     std::fs::write(mine.join("out/a"), "x").unwrap();
     let message = next_wait_turn(&mut peer, &tid);
-    std::thread::sleep(Duration::from_millis(150));
     std::fs::write(mine.join("out/b"), "x").unwrap();
+    assert_eq!(ask_lever(&mut peer, json!({ "op": "status" }))["reply"], "status");
+    std::fs::write(&go, "").unwrap();
     turn_events(&mut peer, &tid, message["turn"].as_u64().unwrap());
     assert!(
         !a_turn_begins_within(&mut peer, &tid, 800),
@@ -736,8 +738,13 @@ fn a_wait_on_a_file_not_there_hears_nothing_when_its_folder_goes() {
     let waits = ask_lever(&mut peer, json!({ "op": "waits" }));
     assert_eq!(waits["waits"].as_array().unwrap().len(), 1, "{waits}");
     std::fs::create_dir(mine.join("out")).unwrap();
-    std::thread::sleep(Duration::from_millis(5600));
-    std::fs::write(mine.join("out/result.txt"), "x").unwrap();
+    let result = mine.join("out/result.txt");
+    let mut other = handshake(&lever.person);
+    wait_until("a turn for the new file", || {
+        let _ = std::fs::remove_file(&result);
+        std::fs::write(&result, "x").unwrap();
+        resume(&mut other, &tid)["turns"].as_array().unwrap().len() == 2
+    });
     let message = next_wait_turn(&mut peer, &tid);
     assert!(
         message["text"].as_str().unwrap().contains(r#""path":"out/result.txt""#),

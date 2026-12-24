@@ -706,6 +706,11 @@ impl Client {
         self.request(surface, wayland::wl_surface::Request::Commit)
     }
 
+    /// How many frame callbacks were asked for and are not yet answered.
+    pub fn frames_waiting(&self) -> usize {
+        self.frame_callbacks.len()
+    }
+
     /// A desynchronized subsurface of one colour on a window, shown.
     pub fn open_subsurface(&mut self, window: &Toplevel, size: (i32, i32), argb: u32) -> Result<u32, Error> {
         let surface = self.create_surface()?;

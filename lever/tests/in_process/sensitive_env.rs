@@ -8,8 +8,8 @@
 
 use crate::common;
 
-use common::TempDir;
 use common::fake_harness::{FakeHarnessFactory, FakeHarnessHandle};
+use common::{LIMIT, TempDir};
 use crowbar_lever::harness::{Harness, HarnessConfig, HarnessFactory, HarnessLaunchOptions, HarnessSpawnError};
 use crowbar_lever::keyring::{Keyring, KeyringError, KeyringSignal, MemoryKeyring};
 use crowbar_lever::log::Log;
@@ -21,7 +21,7 @@ use crowbar_protocol::lever::{HarnessInstanceConfig, HarnessKind, InstanceState}
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 struct RecordingFactory {
     spawned: Arc<Mutex<Vec<HarnessConfig>>>,
@@ -142,13 +142,7 @@ impl InstanceProber for FakeProber {
 }
 
 fn wait_for_probe(svc: &mut Service, log: &mut Log) {
-    for _ in 0..100 {
-        let effects = svc.on_probe_ready(log);
-        if !effects.broadcasts.is_empty() || !effects.replies.is_empty() {
-            return;
-        }
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    instances_reply(svc, log, 999, true);
 }
 
 fn make_service_with_prober(
@@ -212,7 +206,8 @@ fn instances_reply(svc: &mut Service, log: &mut Log, peer_id: u64, is_person: bo
     if let Some(reply) = out.reply {
         return reply;
     }
-    for _ in 0..200 {
+    let deadline = Instant::now() + LIMIT;
+    while Instant::now() < deadline {
         let effects = svc.on_probe_ready(log);
         if let Some(reply) = effects.replies.into_iter().find(|r| r.peer_id == peer_id) {
             return reply.message;
@@ -248,10 +243,8 @@ fn provider_edits_preserve_a_pending_file_change_and_the_saved_key() {
         &mut log,
     );
     let mut reply = added.reply;
-    for _ in 0..400 {
-        if reply.is_some() {
-            break;
-        }
+    let deadline = Instant::now() + LIMIT;
+    while reply.is_none() && Instant::now() < deadline {
         reply = svc
             .on_probe_ready(&mut log)
             .replies

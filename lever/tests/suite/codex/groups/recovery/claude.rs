@@ -43,7 +43,7 @@ fn begin(dir: &Path, sent: bool) -> (RunningLever, UnixStream, String) {
         write_script(
             dir,
             &json!({"version":"2.1.345","rules":[
-                {"contains":BRIEF,"steps":[{"step":"exit_mid_turn"}]}
+                {"contains":BRIEF,"steps":[{"step":"sleep_ms","ms":60000}]}
             ]}),
         );
     } else {
@@ -132,7 +132,8 @@ fn changed_store(relocate: bool, sent: bool) {
     let answer = report(&mut drawer, &parent, 1);
     assert_eq!(
         answer[0]["answer"],
-        format!("Stub reply (prior={}): {BRIEF}", usize::from(sent))
+        format!("Stub reply (prior={}): {BRIEF}", usize::from(sent)),
+        "{answer:?}"
     );
     assert_eq!(count(&dir.0, BRIEF), usize::from(sent) + 1);
     let child = held["child"]["thread"].as_str().unwrap();

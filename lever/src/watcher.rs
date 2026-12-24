@@ -204,16 +204,13 @@ mod tests {
                 std::fs::create_dir_all(&target).unwrap();
                 std::fs::write(target.join("sessions.json"), "[]").unwrap();
             });
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
             let mut saw_change = false;
-            while std::time::Instant::now() < deadline {
-                if watcher.drain_changed() {
-                    saw_change = true;
-                    break;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(1));
+            while !creator.is_finished() {
+                saw_change |= watcher.drain_changed();
+                std::thread::yield_now();
             }
             creator.join().unwrap();
+            saw_change |= watcher.drain_changed();
             assert!(saw_change, "round {round} missed promotion during concurrent creation");
             let _ = std::fs::remove_dir_all(&root);
         }

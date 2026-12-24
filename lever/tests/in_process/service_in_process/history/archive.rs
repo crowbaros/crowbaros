@@ -340,7 +340,7 @@ fn project_archive_cancels_permissions_and_holds_real_waits_until_a_person_sends
         json!({"on":"file_changed","path":"result","repeat":true}),
     );
     let project = moves::surface(&mut svc, &mut log, json!({"op":"open-project","path":folder}))["project"].clone();
-    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    let deadline = std::time::Instant::now() + LIMIT;
     while moves::surface(&mut svc, &mut log, json!({"op":"list"}))["threads"][0]["project"] != project {
         assert!(std::time::Instant::now() < deadline);
         svc.on_wake(&mut log);

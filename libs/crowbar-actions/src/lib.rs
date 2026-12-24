@@ -43,6 +43,8 @@ pub mod sound;
 pub mod spelling;
 pub mod system_copy;
 #[cfg(test)]
+mod test_clock;
+#[cfg(test)]
 mod test_scripts;
 pub mod text;
 pub mod theme;

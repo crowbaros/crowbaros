@@ -38,14 +38,13 @@ pub(crate) fn subscribe(launcher: LauncherClient, updates: Updates) -> std::io::
 
 #[cfg(test)]
 mod tests {
-    use super::{super::feed::TIMEOUT, *};
+    use super::{super::feed::PATIENCE, *};
     use crowbar_ipc::line::{read_buffered_bounded_bytes, write_json_line};
     use crowbar_protocol::launcher::{MAX_SHELL_REQUEST_BYTES, Reply};
     use std::{
         io::{BufReader, Read},
         os::unix::net::UnixListener,
         sync::mpsc,
-        time::Duration,
     };
 
     #[test]
@@ -62,16 +61,16 @@ mod tests {
                 seen.send(next).unwrap();
             }
         });
-        let next = || received.recv_timeout(Duration::from_secs(4)).unwrap();
+        let next = || received.recv_timeout(PATIENCE).unwrap();
         let connect = || {
             use rustix::event::{PollFd, PollFlags, Timespec, poll};
-            let timeout = Timespec::try_from(Duration::from_secs(4)).unwrap();
+            let timeout = Timespec::try_from(PATIENCE).unwrap();
             assert_eq!(
                 poll(&mut [PollFd::new(&listener, PollFlags::IN)], Some(&timeout)).unwrap(),
                 1
             );
             let (socket, _) = listener.accept().unwrap();
-            socket.set_read_timeout(Some(TIMEOUT)).unwrap();
+            socket.set_read_timeout(Some(PATIENCE)).unwrap();
             let line =
                 read_buffered_bounded_bytes(&mut BufReader::new(&socket), MAX_SHELL_REQUEST_BYTES, false).unwrap();
             assert_eq!(

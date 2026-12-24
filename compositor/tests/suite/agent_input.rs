@@ -4,10 +4,10 @@
 use std::time::{Duration, Instant};
 
 use crowbar_compositor::{
-    InputSource,
+    InputSource, State,
     agent::{AGENT_APP_ID, AGENT_NAMESPACE},
 };
-use crowbar_probe::{KeyEvent, LayerRequest};
+use crowbar_probe::{Client, KeyEvent, LayerRequest};
 use fulcrum_wire::{
     Arg, ObjectId,
     protocol::{
@@ -22,12 +22,14 @@ use fulcrum_wire::{
     },
 };
 
-use crate::common::{Compositor, agent_ops::WaylandAgentClient, control::Control};
+use crate::common::{Compositor, WAIT, agent_ops::WaylandAgentClient, control::Control};
 
 const OVERLAY: u32 = 3;
 const TOP_LAYER: u32 = 2;
 /// The outline of the Agent's pointer.
 const AGENT_POINTER_OUTLINE: u32 = 0xfff5_fafc;
+/// A quiet period no test outlasts.
+const LONG_HOLD: Duration = Duration::from_secs(60);
 
 /// Whether an unscaled picture of an output shows the Agent's pointer with
 /// its tip at `(x, y)`: its outline there, and the black arrow inside it.
@@ -37,6 +39,102 @@ pub(crate) fn shows_agent_pointer(image: &crowbar_compositor::image::Image, (x, 
 
 fn agent_connect(compositor: &Compositor) -> WaylandAgentClient {
     WaylandAgentClient::connect(&compositor.agent_wayland_socket())
+}
+
+/// Holds every paced step of the Agent's input, or lets the pace go on.
+fn hold_pace(compositor: &Compositor, hold: bool) {
+    compositor.with(move |state| state.hold_agent_pace_for_tests(hold));
+}
+
+/// Runs the paced steps held, once one has come due.
+fn step_pace(compositor: &Compositor) {
+    let deadline = Instant::now() + WAIT;
+    while !compositor.with(State::step_agent_pace_for_tests) {
+        assert!(Instant::now() < deadline, "no paced step came due");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// Runs the paced steps held one after another until the app has `seen` what
+/// it waits for.
+fn step_until(compositor: &Compositor, app: &mut Client, mut seen: impl FnMut(&mut Client) -> bool) {
+    let deadline = Instant::now() + WAIT;
+    while !seen(app) {
+        assert!(Instant::now() < deadline, "the paced input never got there");
+        step_pace(compositor);
+    }
+}
+
+/// Runs the paced steps held until the app hears a button go down, and gives
+/// the press's serial.
+fn step_until_press(compositor: &Compositor, app: &mut Client) -> u32 {
+    let mut serial = None;
+    step_until(compositor, app, |app| {
+        let events = app.take_pointer_events().unwrap();
+        serial = events
+            .iter()
+            .find_map(|event| match (event.name, event.args.as_slice()) {
+                ("button", [Arg::Uint(serial), _, _, Arg::Uint(1)]) => Some(*serial),
+                _ => None,
+            });
+        serial.is_some()
+    });
+    serial.unwrap()
+}
+
+/// Runs the paced steps held until the app sees the Agent's pointer glide.
+fn step_until_motion(compositor: &Compositor, app: &mut Client) {
+    step_until(compositor, app, |app| {
+        app.take_pointer_events()
+            .unwrap()
+            .iter()
+            .any(|event| event.name == "motion")
+    });
+}
+
+/// How many keys the app heard go down since it was last asked.
+fn presses(app: &mut Client) -> usize {
+    app.take_keys()
+        .unwrap()
+        .iter()
+        .filter(|event| matches!(event, KeyEvent::Key { pressed: true, .. }))
+        .count()
+}
+
+/// Asks for a frame of a window off screen each time the last is answered,
+/// and checks that the answers come at about 60 Hz. The whole run takes the
+/// frame times between its answers, and a busy machine only makes it longer.
+/// One gap near a frame time shows that the wait is no longer than that.
+fn assert_frames_paced_off_screen(app: &mut Client, surface: u32) {
+    const ANSWERS: u32 = 10;
+    let deadline = Instant::now() + WAIT;
+    let wait_for_answers = |app: &mut Client| {
+        while app.frames_waiting() > 0 {
+            assert!(Instant::now() < deadline, "an off-screen frame was never answered");
+            app.wait_for_events(Duration::from_millis(50)).unwrap();
+        }
+    };
+    wait_for_answers(app);
+
+    let start = Instant::now();
+    app.commit_unchanged(surface).unwrap();
+    wait_for_answers(app);
+    let mut shortest = Duration::MAX;
+    for _ in 1..ANSWERS {
+        let answered = Instant::now();
+        app.commit_unchanged(surface).unwrap();
+        wait_for_answers(app);
+        shortest = shortest.min(answered.elapsed());
+    }
+    let total = start.elapsed();
+    assert!(
+        total >= Duration::from_millis(16) * (ANSWERS - 1),
+        "{ANSWERS} off-screen frames were answered faster than 60 Hz, in {total:?}"
+    );
+    assert!(
+        shortest < Duration::from_millis(100),
+        "off-screen frames were answered far slower than 60 Hz, {shortest:?} apart at the least"
+    );
 }
 
 fn ask_reply(control: &mut Control, request: &str) -> String {
@@ -623,9 +721,9 @@ fn input_wait_and_capture_waits_for_window_commit_and_returns_fresh_capture() {
     let wait_sock = agent.harness.lever.create_thread_socket("t-wait").unwrap();
     let mut t_wait = crate::common::capture::ThreadWayland::connect(&wait_sock.path).unwrap();
     agent.send(&format!(
-        r#"{{"op":"input_click","thread":"t-wait","id":"{win_id}","x":40,"y":40,"wait_ms":2000}}"#
+        r#"{{"op":"input_click","thread":"t-wait","id":"{win_id}","x":40,"y":40,"wait_ms":5000}}"#
     ));
-    let deadline = Instant::now() + Duration::from_secs(2);
+    let deadline = Instant::now() + WAIT;
     let mut saw_release = false;
     while !saw_release && Instant::now() < deadline {
         app.roundtrip().unwrap();
@@ -921,7 +1019,7 @@ fn clipboard_isolation_across_pointer_keyboard_interleaving_and_op_validation() 
         "Ctrl+A must not implicitly press Shift (42): {pressed:?}"
     );
 
-    compositor.with(|state| state.set_human_hold_duration(Duration::from_millis(80)));
+    compositor.with(|state| state.set_human_hold_duration(LONG_HOLD));
     let target_chunk = snap.split(&format!(r#""id":"{win_id}""#)).nth(1).unwrap();
     let rect_chunk = target_chunk.split(r#""rect":{"x":"#).nth(1).unwrap();
     let rx: i32 = rect_chunk.split(',').next().unwrap().parse().unwrap();
@@ -956,7 +1054,7 @@ fn clipboard_isolation_across_pointer_keyboard_interleaving_and_op_validation() 
         held_paste.contains(r#""code":"stepped_in""#),
         "immediate Agent Ctrl+v right after human click must be held: {held_paste}"
     );
-    std::thread::sleep(Duration::from_millis(100));
+    compositor.with(|state| state.set_human_hold_duration(Duration::ZERO));
 
     let paste = agent.ask(&format!(
         r#"{{"op":"input_key","thread":"t-owner","id":"{win_id}","key":"Ctrl+v"}}"#
@@ -1002,9 +1100,9 @@ fn clipboard_isolation_across_pointer_keyboard_interleaving_and_op_validation() 
     assert!(bad_wait.contains(r#""code":"invalid_request""#), "{bad_wait}");
 
     agent.send(&format!(
-        r#"{{"op":"input_wait","thread":"t-owner","id":"{win_id}","wait_ms":2000}}"#
+        r#"{{"op":"input_wait","thread":"t-owner","id":"{win_id}","wait_ms":5000}}"#
     ));
-    std::thread::sleep(Duration::from_millis(40));
+    agent.taken();
     compositor.with(|state| state.set_yolo_mode(false));
     let cancelled = agent.message();
     assert!(cancelled.contains(r#""code":"not_shared""#), "{cancelled}");
@@ -1141,22 +1239,16 @@ fn revoke_share_cancels_unowned_input_wait_and_exclusive_layer_click_never_expos
     agent.send(&format!(
         r#"{{"op":"input_wait","thread":"t-wait-rev","id":"{win_id}","wait_ms":5000}}"#
     ));
-    std::thread::sleep(Duration::from_millis(40));
-    let start = Instant::now();
+    agent.taken();
     let revoked = ask_reply(
         &mut shell_control,
         &format!(r#"{{"op":"revoke_share","thread":"t-wait-rev","kind":"use_window","target":"{win_id}"}}"#),
     );
     assert_eq!(revoked, r#"{"reply":"ok"}"#);
-    let reply = agent.message();
-    let elapsed = start.elapsed();
+    let reply = agent.message_now();
     assert!(
         reply.contains(r#""code":"not_shared""#),
         "revoke_share must cancel unowned input_wait: {reply}"
-    );
-    assert!(
-        elapsed < Duration::from_secs(1),
-        "revoke_share must cancel unowned input_wait immediately, took {elapsed:?}"
     );
 
     human_press_on_agent(&compositor);
@@ -1170,20 +1262,14 @@ fn revoke_share_cancels_unowned_input_wait_and_exclusive_layer_click_never_expos
     agent.send(&format!(
         r#"{{"op":"input_wait","thread":"t-wait-ws","id":"{win_id}","wait_ms":5000}}"#
     ));
-    std::thread::sleep(Duration::from_millis(40));
+    agent.taken();
     compositor.with(|state| state.show_workspace(2));
-    std::thread::sleep(Duration::from_millis(40));
-    let start = Instant::now();
     app.redraw(&win, (240, 160), 0xff44_88cc).unwrap();
-    let reply = agent.message();
-    let elapsed = start.elapsed();
+    app.roundtrip().unwrap();
+    let reply = agent.message_now();
     assert!(
         reply.contains(r#""reply":"input_done""#) && reply.contains(r#""drawn":true"#),
         "workspace switch must keep pending input_wait alive and wake on hidden commit: {reply}"
-    );
-    assert!(
-        elapsed < Duration::from_secs(1),
-        "hidden window commit must wake input_wait immediately, took {elapsed:?}"
     );
 }
 
@@ -1563,7 +1649,7 @@ fn visible_pacing_glides_pointer_paces_typing_and_full_speed_out_of_sight() {
 
     app.take_pointer_events().unwrap();
     app.take_keys().unwrap();
-    let t_fast = Instant::now();
+    hold_pace(&compositor, true);
     let fast_click = agent.ask(&format!(
         r#"{{"op":"input_click","thread":"t-pace","id":"{win_id}","x":40,"y":40}}"#
     ));
@@ -1571,12 +1657,8 @@ fn visible_pacing_glides_pointer_paces_typing_and_full_speed_out_of_sight() {
     let fast_type = agent.ask(&format!(
         r#"{{"op":"input_text","thread":"t-pace","id":"{win_id}","text":"fast typing!"}}"#
     ));
-    let fast_elapsed = t_fast.elapsed();
+    hold_pace(&compositor, false);
     assert!(fast_type.contains(r#""reply":"input_done""#), "{fast_type}");
-    assert!(
-        fast_elapsed < Duration::from_millis(150),
-        "out-of-sight click + 12-char type must run at full speed (< 150ms), took {fast_elapsed:?}"
-    );
     app.roundtrip().unwrap();
     let fast_keys = app.take_keys().unwrap();
     assert!(
@@ -1609,13 +1691,13 @@ fn wait_for_draw_and_capture_waits_until_paced_input_finishes() {
     let mut t_pwait = crate::common::capture::ThreadWayland::connect(&pwait_sock.path).unwrap();
     let started = Instant::now();
     agent.send(&format!(
-        r#"{{"op":"input_text","thread":"t-pwait","id":"{win_id}","text":"abcdefghij","wait_ms":2000}}"#
+        r#"{{"op":"input_text","thread":"t-pwait","id":"{win_id}","text":"abcdefghij","wait_ms":5000}}"#
     ));
     std::thread::sleep(Duration::from_millis(50));
     app.redraw(&win, (260, 180), 0xff33_4455).unwrap();
 
     let mut total_pressed = 0usize;
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + WAIT;
     while total_pressed < 10 && Instant::now() < deadline {
         app.roundtrip().unwrap();
         total_pressed += app
@@ -1675,31 +1757,12 @@ fn paced_agent_drag_supports_wl_data_device_start_drag_without_human_seat() {
     let snap = agent.ask(r#"{"op":"snapshot"}"#);
     let win_id = first_window_id(&snap);
 
+    hold_pace(&compositor, true);
     agent.send(&format!(
         r#"{{"op":"input_drag","thread":"t-dnd","id":"{win_id}","from_x":40,"from_y":10,"to_x":240,"to_y":10}}"#
     ));
 
-    let mut press_serial = None;
-    let deadline = Instant::now() + Duration::from_secs(2);
-    while press_serial.is_none() && Instant::now() < deadline {
-        app.roundtrip().unwrap();
-        for ev in app.take_pointer_events().unwrap() {
-            if ev.name == "button"
-                && let [
-                    fulcrum_wire::Arg::Uint(s),
-                    fulcrum_wire::Arg::Uint(_),
-                    fulcrum_wire::Arg::Uint(_),
-                    fulcrum_wire::Arg::Uint(1),
-                ] = ev.args.as_slice()
-            {
-                press_serial = Some(*s);
-            }
-        }
-        if press_serial.is_none() {
-            std::thread::sleep(Duration::from_millis(10));
-        }
-    }
-    let press_serial = press_serial.expect("app must receive Agent drag press serial");
+    let press_serial = step_until_press(&compositor, &mut app);
 
     let src = app.new_id(wl_data_source::NAME);
     app.request(ddm, wl_data_device_manager::Request::CreateDataSource { id: src })
@@ -1744,47 +1807,44 @@ fn paced_agent_drag_supports_wl_data_device_start_drag_without_human_seat() {
     assert!(icon_on_row(rect.y + 5));
     assert!(!icon_on_row(rect.y - 5));
 
-    let mut entered_offer = None;
+    let mut enter = None;
+    step_until(&compositor, &mut app, |app| {
+        app.roundtrip().unwrap();
+        enter = app
+            .take_event(dd.0, "enter")
+            .and_then(|event| match event.args.as_slice() {
+                [Arg::Uint(serial), _, _, _, Arg::Object(Some(offer))] => Some((*serial, *offer)),
+                _ => None,
+            });
+        enter.is_some()
+    });
+    let (enter_serial, offer) = enter.expect("Agent drag must enter wl_data_device target");
+    app.request(
+        offer.0,
+        fulcrum_wire::protocol::wayland::wl_data_offer::Request::Accept {
+            serial: enter_serial,
+            mime_type: Some("text/plain".into()),
+        },
+    )
+    .unwrap();
+    app.request(
+        offer.0,
+        fulcrum_wire::protocol::wayland::wl_data_offer::Request::SetActions {
+            dnd_actions: wl_data_device_manager::dnd_action::COPY,
+            preferred_action: wl_data_device_manager::dnd_action::COPY,
+        },
+    )
+    .unwrap();
+    app.roundtrip().unwrap();
+    hold_pace(&compositor, false);
+
     let mut saw_drop = false;
     let mut saw_dnd_performed = false;
-    let dnd_deadline = Instant::now() + Duration::from_secs(2);
+    let dnd_deadline = Instant::now() + WAIT;
     while (!saw_drop || !saw_dnd_performed) && Instant::now() < dnd_deadline {
         app.roundtrip().unwrap();
-        if entered_offer.is_none()
-            && let Some(ev) = app.take_event(dd.0, "enter")
-            && let [
-                fulcrum_wire::Arg::Uint(enter_serial),
-                _,
-                _,
-                _,
-                fulcrum_wire::Arg::Object(Some(offer_id)),
-            ] = ev.args.as_slice()
-        {
-            entered_offer = Some(offer_id.0);
-            app.request(
-                offer_id.0,
-                fulcrum_wire::protocol::wayland::wl_data_offer::Request::Accept {
-                    serial: *enter_serial,
-                    mime_type: Some("text/plain".into()),
-                },
-            )
-            .unwrap();
-            app.request(
-                offer_id.0,
-                fulcrum_wire::protocol::wayland::wl_data_offer::Request::SetActions {
-                    dnd_actions: wl_data_device_manager::dnd_action::COPY,
-                    preferred_action: wl_data_device_manager::dnd_action::COPY,
-                },
-            )
-            .unwrap();
-            app.roundtrip().unwrap();
-        }
-        if app.take_event(dd.0, "drop").is_some() {
-            saw_drop = true;
-        }
-        if app.take_event(src.0, "dnd_drop_performed").is_some() {
-            saw_dnd_performed = true;
-        }
+        saw_drop |= app.take_event(dd.0, "drop").is_some();
+        saw_dnd_performed |= app.take_event(src.0, "dnd_drop_performed").is_some();
         if !saw_drop || !saw_dnd_performed {
             std::thread::sleep(Duration::from_millis(10));
         }
@@ -1792,7 +1852,6 @@ fn paced_agent_drag_supports_wl_data_device_start_drag_without_human_seat() {
 
     let reply = agent.message();
     assert!(reply.contains(r#""reply":"input_done""#), "{reply}");
-    assert!(entered_offer.is_some(), "Agent drag must enter wl_data_device target");
     assert!(saw_drop, "Agent drag release must deliver wl_data_device.drop");
     assert!(saw_dnd_performed, "Agent drag source must receive dnd_drop_performed");
     assert_eq!(
@@ -1844,23 +1903,11 @@ fn active_uses_reported_to_shell_and_aborted_paced_drag_releases_button() {
     );
 
     app.take_pointer_events().unwrap();
+    hold_pace(&compositor, true);
     agent.send(&format!(
         r#"{{"op":"input_drag","thread":"t-mark","id":"{win_id}","from_x":40,"from_y":40,"to_x":300,"to_y":200}}"#
     ));
-    let mut saw_press = false;
-    let deadline = Instant::now() + Duration::from_secs(2);
-    while !saw_press && Instant::now() < deadline {
-        app.roundtrip().unwrap();
-        saw_press = app
-            .take_pointer_events()
-            .unwrap()
-            .iter()
-            .any(|e| e.name == "button" && matches!(e.args.as_slice(), [_, _, _, fulcrum_wire::Arg::Uint(1)]));
-        if !saw_press {
-            std::thread::sleep(Duration::from_millis(10));
-        }
-    }
-    assert!(saw_press, "expected drag button press before revoke");
+    step_until_press(&compositor, &mut app);
 
     assert_eq!(
         ask_reply(
@@ -1870,6 +1917,7 @@ fn active_uses_reported_to_shell_and_aborted_paced_drag_releases_button() {
         r#"{"reply":"ok"}"#
     );
     let drag_reply = agent.message();
+    hold_pace(&compositor, false);
     assert!(
         drag_reply.contains(r#""code":"not_shared""#),
         "revoking share mid-drag must abort with not_shared: {drag_reply}"
@@ -1947,25 +1995,11 @@ fn review_regressions_mid_glide_drawer_dnd_revoke_order_and_display_move_clear()
     );
 
     app.take_pointer_events().unwrap();
+    hold_pace(&compositor, true);
     agent.send(&format!(
         r#"{{"op":"input_drag","thread":"t-dnd-rev","id":"{win_id}","from_x":40,"from_y":40,"to_x":340,"to_y":240}}"#
     ));
-    let mut press_serial = None;
-    let deadline = Instant::now() + Duration::from_secs(2);
-    while press_serial.is_none() && Instant::now() < deadline {
-        app.roundtrip().unwrap();
-        for ev in app.take_pointer_events().unwrap() {
-            if ev.name == "button"
-                && let [fulcrum_wire::Arg::Uint(s), _, _, fulcrum_wire::Arg::Uint(1)] = ev.args.as_slice()
-            {
-                press_serial = Some(*s);
-            }
-        }
-        if press_serial.is_none() {
-            std::thread::sleep(Duration::from_millis(10));
-        }
-    }
-    let press_serial = press_serial.expect("expected drag press serial");
+    let press_serial = step_until_press(&compositor, &mut app);
     let src = app.new_id(wl_data_source::NAME);
     app.request(ddm, wl_data_device_manager::Request::CreateDataSource { id: src })
         .unwrap();
@@ -1997,6 +2031,7 @@ fn review_regressions_mid_glide_drawer_dnd_revoke_order_and_display_move_clear()
         r#"{"reply":"ok"}"#
     );
     let reply = agent.message();
+    hold_pace(&compositor, false);
     assert!(reply.contains(r#""code":"not_shared""#), "{reply}");
     app.roundtrip().unwrap();
     assert!(
@@ -2014,25 +2049,17 @@ fn review_regressions_mid_glide_drawer_dnd_revoke_order_and_display_move_clear()
     );
 
     compositor.with(|state| state.set_yolo_mode(true));
-    // Park pointer at top-left so the next click glides slowly enough to intercept mid-glide.
+    // Park pointer at top-left so the next click glides.
     let park = agent.ask(&format!(
         r#"{{"op":"input_click","thread":"t-mid","id":"{win_id}","x":20,"y":20}}"#
     ));
     assert!(park.contains(r#""reply":"input_done""#), "{park}");
     app.take_pointer_events().unwrap();
+    hold_pace(&compositor, true);
     agent.send(&format!(
         r#"{{"op":"input_click","thread":"t-mid","id":"{win_id}","x":200,"y":150}}"#
     ));
-    let motion_deadline = Instant::now() + Duration::from_secs(2);
-    let mut saw_motion = false;
-    while !saw_motion && Instant::now() < motion_deadline {
-        app.roundtrip().unwrap();
-        saw_motion = app.take_pointer_events().unwrap().iter().any(|e| e.name == "motion");
-        if !saw_motion {
-            std::thread::sleep(Duration::from_millis(5));
-        }
-    }
-    assert!(saw_motion, "expected glide motion before opening shield");
+    step_until_motion(&compositor, &mut app);
     let _shield = shell
         .open_layer(
             LayerRequest {
@@ -2047,6 +2074,7 @@ fn review_regressions_mid_glide_drawer_dnd_revoke_order_and_display_move_clear()
         )
         .unwrap();
     shell.roundtrip().unwrap();
+    hold_pace(&compositor, false);
     let mid_reply = agent.message();
     assert!(
         mid_reply.contains(r#""code":"not_shared""#),
@@ -2148,27 +2176,25 @@ fn council_round1_regressions_multiclick_focus_shrink_workspace_lock_and_zorder(
     ));
     assert!(park.contains(r#""reply":"input_done""#), "{park}");
     app.take_pointer_events().unwrap();
+    hold_pace(&compositor, true);
     agent.send(&format!(
         r#"{{"op":"input_click","thread":"t-mc","id":"{win_id}","x":300,"y":200,"count":2}}"#
     ));
-    let deadline = Instant::now() + Duration::from_secs(2);
-    let mut saw_first_release = false;
-    while !saw_first_release && Instant::now() < deadline {
-        app.roundtrip().unwrap();
-        saw_first_release = app
-            .take_pointer_events()
-            .unwrap()
+    agent.taken();
+    let first_click = app.take_pointer_events().unwrap();
+    let buttons = |state: u32| {
+        first_click
             .iter()
-            .any(|e| e.name == "button" && matches!(e.args.as_slice(), [_, _, _, fulcrum_wire::Arg::Uint(0)]));
-        if !saw_first_release {
-            std::thread::sleep(Duration::from_millis(5));
-        }
-    }
-    assert!(
-        saw_first_release,
-        "expected click 1 release before moving human pointer"
+            .filter(|e| e.name == "button" && matches!(e.args.as_slice(), [_, _, _, Arg::Uint(at)] if *at == state))
+            .count()
+    };
+    assert_eq!(
+        (buttons(1), buttons(0)),
+        (1, 1),
+        "expected click 1 alone before moving human pointer: {first_click:?}"
     );
     compositor.pointer(wx + 20, wy + 20);
+    hold_pace(&compositor, false);
     let mc_reply = agent.message();
     assert!(mc_reply.contains(r#""reply":"input_done""#), "{mc_reply}");
     app.roundtrip().unwrap();
@@ -2195,21 +2221,14 @@ fn council_round1_regressions_multiclick_focus_shrink_workspace_lock_and_zorder(
     ));
     assert!(park2.contains(r#""reply":"input_done""#), "{park2}");
     app.take_pointer_events().unwrap();
+    hold_pace(&compositor, true);
     agent.send(&format!(
         r#"{{"op":"input_click","thread":"t-shrink","id":"{win_id}","x":350,"y":250}}"#
     ));
-    let mut saw_motion = false;
-    let deadline = Instant::now() + Duration::from_secs(2);
-    while !saw_motion && Instant::now() < deadline {
-        app.roundtrip().unwrap();
-        saw_motion = app.take_pointer_events().unwrap().iter().any(|e| e.name == "motion");
-        if !saw_motion {
-            std::thread::sleep(Duration::from_millis(5));
-        }
-    }
-    assert!(saw_motion, "expected glide motion before shrinking window");
+    step_until_motion(&compositor, &mut app);
     app.redraw(&win, (120, 100), 0xff22_3344).unwrap();
     app.roundtrip().unwrap();
+    hold_pace(&compositor, false);
     let shrink_reply = agent.message();
     assert!(
         shrink_reply.contains(r#""code":"invalid_request""#),
@@ -2223,25 +2242,11 @@ fn council_round1_regressions_multiclick_focus_shrink_workspace_lock_and_zorder(
         r#"{"reply":"ok"}"#
     );
     app.take_pointer_events().unwrap();
+    hold_pace(&compositor, true);
     agent.send(&format!(
         r#"{{"op":"input_drag","thread":"t-ws","id":"{win_id}","from_x":40,"from_y":40,"to_x":340,"to_y":240}}"#
     ));
-    let mut press_serial = None;
-    let deadline = Instant::now() + Duration::from_secs(2);
-    while press_serial.is_none() && Instant::now() < deadline {
-        app.roundtrip().unwrap();
-        for ev in app.take_pointer_events().unwrap() {
-            if ev.name == "button"
-                && let [fulcrum_wire::Arg::Uint(s), _, _, fulcrum_wire::Arg::Uint(1)] = ev.args.as_slice()
-            {
-                press_serial = Some(*s);
-            }
-        }
-        if press_serial.is_none() {
-            std::thread::sleep(Duration::from_millis(5));
-        }
-    }
-    let press_serial = press_serial.expect("expected drag press serial");
+    let press_serial = step_until_press(&compositor, &mut app);
     let src = app.new_id(wl_data_source::NAME);
     app.request(ddm, wl_data_device_manager::Request::CreateDataSource { id: src })
         .unwrap();
@@ -2264,6 +2269,7 @@ fn council_round1_regressions_multiclick_focus_shrink_workspace_lock_and_zorder(
     .unwrap();
     app.roundtrip().unwrap();
     compositor.with(|state| state.show_workspace(2));
+    hold_pace(&compositor, false);
     let ws_reply = agent.message();
     assert!(
         ws_reply.contains(r#""reply":"input_done""#),
@@ -2282,21 +2288,14 @@ fn council_round1_regressions_multiclick_focus_shrink_workspace_lock_and_zorder(
     ));
     assert!(park3.contains(r#""reply":"input_done""#), "{park3}");
     app.take_pointer_events().unwrap();
+    hold_pace(&compositor, true);
     agent.send(&format!(
         r#"{{"op":"input_click","thread":"t-lock","id":"{win_id}","x":340,"y":240}}"#
     ));
-    let mut saw_motion = false;
-    let deadline = Instant::now() + Duration::from_secs(2);
-    while !saw_motion && Instant::now() < deadline {
-        app.roundtrip().unwrap();
-        saw_motion = app.take_pointer_events().unwrap().iter().any(|e| e.name == "motion");
-        if !saw_motion {
-            std::thread::sleep(Duration::from_millis(5));
-        }
-    }
-    assert!(saw_motion, "expected glide motion before locking");
+    step_until_motion(&compositor, &mut app);
     assert_eq!(ask_reply(&mut shell_control, r#"{"op":"lock"}"#), r#"{"reply":"ok"}"#);
     let lock_reply = agent.message();
+    hold_pace(&compositor, false);
     assert!(lock_reply.contains(r#""code":"locked""#), "{lock_reply}");
     assert_eq!(ask_reply(&mut shell_control, r#"{"op":"unlock"}"#), r#"{"reply":"ok"}"#);
     assert_eq!(agent.ask(r#"{"op":"end_turn","thread":"t-lock"}"#), r#"{"reply":"ok"}"#);
@@ -2333,21 +2332,14 @@ fn council_round1_regressions_multiclick_focus_shrink_workspace_lock_and_zorder(
     ));
     assert!(park4.contains(r#""reply":"input_done""#), "{park4}");
     app.take_pointer_events().unwrap();
+    hold_pace(&compositor, true);
     agent.send(&format!(
         r#"{{"op":"input_click","thread":"t-close","id":"{win_id}","x":340,"y":240}}"#
     ));
-    let mut saw_motion = false;
-    let deadline = Instant::now() + Duration::from_secs(2);
-    while !saw_motion && Instant::now() < deadline {
-        app.roundtrip().unwrap();
-        saw_motion = app.take_pointer_events().unwrap().iter().any(|e| e.name == "motion");
-        if !saw_motion {
-            std::thread::sleep(Duration::from_millis(5));
-        }
-    }
-    assert!(saw_motion, "expected glide motion before closing window");
+    step_until_motion(&compositor, &mut app);
     drop(app);
     let close_reply = agent.message();
+    hold_pace(&compositor, false);
     assert!(close_reply.contains(r#""code":"not_found""#), "{close_reply}");
 }
 
@@ -2399,24 +2391,13 @@ fn paced_drag_restores_grabbed_focus_and_fullscreen_use_keeps_focus_frame() {
     );
 
     app.take_pointer_events().unwrap();
+    hold_pace(&compositor, true);
     agent.send(&format!(
         r#"{{"op":"input_drag","thread":"t-grab","id":"{shared_id}","from_x":20,"from_y":20,"to_x":240,"to_y":160}}"#
     ));
-    let deadline = Instant::now() + Duration::from_secs(2);
-    let mut saw_press = false;
-    while !saw_press && Instant::now() < deadline {
-        app.roundtrip().unwrap();
-        saw_press = app
-            .take_pointer_events()
-            .unwrap()
-            .iter()
-            .any(|e| e.name == "button" && matches!(e.args.as_slice(), [_, _, _, fulcrum_wire::Arg::Uint(1)]));
-        if !saw_press {
-            std::thread::sleep(Duration::from_millis(5));
-        }
-    }
-    assert!(saw_press, "expected drag button press on win_shared");
+    step_until_press(&compositor, &mut app);
     compositor.pointer(ox + ow - 15, oy + oh - 15);
+    hold_pace(&compositor, false);
     let drag_reply = agent.message();
     assert!(drag_reply.contains(r#""reply":"input_done""#), "{drag_reply}");
     app.roundtrip().unwrap();
@@ -2468,7 +2449,7 @@ fn human_key_or_click_stops_paced_input_holds_same_process_and_focus_alone_does_
     assert_eq!(crowbar_compositor::HUMAN_HOLD_DURATION, Duration::from_secs(2));
 
     let compositor = Compositor::start();
-    compositor.with(|state| state.set_human_hold_duration(Duration::from_millis(250)));
+    compositor.with(|state| state.set_human_hold_duration(LONG_HOLD));
     let mut shell_control = Control::connect(&compositor);
     let mut agent = agent_connect(&compositor);
 
@@ -2571,29 +2552,18 @@ fn human_key_or_click_stops_paced_input_holds_same_process_and_focus_alone_does_
     );
 
     app.take_keys().unwrap();
+    hold_pace(&compositor, true);
     agent.send(&format!(
         r#"{{"op":"input_text","thread":"t-1","id":"{main_id}","text":"abcdefghijklmnopqrstuvwxyz"}}"#
     ));
-    let deadline = Instant::now() + Duration::from_secs(2);
-    let mut saw_any_key = false;
-    while !saw_any_key && Instant::now() < deadline {
-        app.roundtrip().unwrap();
-        saw_any_key = app
-            .take_keys()
-            .unwrap()
-            .iter()
-            .any(|k| matches!(k, KeyEvent::Key { pressed: true, .. }));
-        if !saw_any_key {
-            std::thread::sleep(Duration::from_millis(5));
-        }
-    }
-    assert!(saw_any_key, "expected paced typing to start delivering keys");
+    step_until(&compositor, &mut app, |app| presses(app) > 0);
 
     compositor.with(|state| {
         state.handle_key_from(InputSource::Human, 45, true, 20);
         state.handle_key_from(InputSource::Human, 45, false, 21);
     });
     let aborted = agent.message();
+    hold_pace(&compositor, false);
     assert!(
         aborted.contains(r#""reply":"error""#) && aborted.contains(r#""code":"stepped_in""#),
         "in-flight paced typing must abort immediately with stepped_in: {aborted}"
@@ -2630,7 +2600,7 @@ fn human_key_or_click_stops_paced_input_holds_same_process_and_focus_alone_does_
         "human hold in MainTerm must not affect unrelated OtherApp: {other_ok}"
     );
 
-    std::thread::sleep(Duration::from_millis(300));
+    compositor.with(|state| state.set_human_hold_duration(Duration::ZERO));
     let resumed = agent.ask(&format!(
         r#"{{"op":"input_key","thread":"t-1","id":"{main_id}","key":"e"}}"#
     ));
@@ -2648,6 +2618,7 @@ fn human_key_or_click_stops_paced_input_holds_same_process_and_focus_alone_does_
     );
     let snap2 = agent.ask(r#"{"op":"snapshot"}"#);
     let (sx, sy, _, _) = parse_window_rect(&snap2, &sibling_id);
+    compositor.with(|state| state.set_human_hold_duration(LONG_HOLD));
     compositor.pointer(sx + 50, sy + 50);
     compositor.with(|state| {
         state.pointer_button_from(InputSource::Human, 0x110, true, 30);
@@ -2661,7 +2632,7 @@ fn human_key_or_click_stops_paced_input_holds_same_process_and_focus_alone_does_
         "human click in sibling window of same process must hold Agent input: {held_by_sibling}"
     );
 
-    std::thread::sleep(Duration::from_millis(300));
+    compositor.with(|state| state.set_human_hold_duration(Duration::ZERO));
     let resumed_again = agent.ask(&format!(
         r#"{{"op":"input_key","thread":"t-1","id":"{main_id}","key":"g"}}"#
     ));
@@ -2728,23 +2699,11 @@ fn super_escape_and_shell_stop_agent_refuse_every_thread_preserve_shares_and_res
     );
 
     app_a.take_keys().unwrap();
+    hold_pace(&compositor, true);
     agent.send(&format!(
         r#"{{"op":"input_text","thread":"t-1","id":"{win_a_id}","text":"abcdefghijklmnopqrstuvwxyz"}}"#
     ));
-    let deadline = Instant::now() + Duration::from_secs(2);
-    let mut started = false;
-    while !started && Instant::now() < deadline {
-        app_a.roundtrip().unwrap();
-        started = app_a
-            .take_keys()
-            .unwrap()
-            .iter()
-            .any(|k| matches!(k, KeyEvent::Key { pressed: true, .. }));
-        if !started {
-            std::thread::sleep(Duration::from_millis(5));
-        }
-    }
-    assert!(started, "expected paced typing on WindowA to begin");
+    step_until(&compositor, &mut app_a, |app| presses(app) > 0);
 
     compositor.with(|state| {
         state.handle_key_from(InputSource::Human, 125, true, 50);
@@ -2754,6 +2713,7 @@ fn super_escape_and_shell_stop_agent_refuse_every_thread_preserve_shares_and_res
     });
 
     let aborted = agent.message();
+    hold_pace(&compositor, false);
     assert!(
         aborted.contains(r#""reply":"error""#) && aborted.contains(r#""code":"stopped""#),
         "Super+Escape must abort in-flight paced input with stopped: {aborted}"
@@ -2856,7 +2816,7 @@ fn super_escape_and_shell_stop_agent_refuse_every_thread_preserve_shares_and_res
     );
     drop(agent);
     let mut agent = agent_connect(&compositor);
-    let deadline = Instant::now() + Duration::from_secs(2);
+    let deadline = Instant::now() + WAIT;
     loop {
         let listed = ask_reply(&mut shell_control, r#"{"op":"list_shares"}"#);
         if !listed.contains(&win_b_id) {
@@ -3128,7 +3088,7 @@ fn agent_can_read_its_own_isolated_clipboard_and_selection_without_seeing_person
 #[test]
 fn a_release_holds_only_where_its_press_went_however_long_it_was_held() {
     let compositor = Compositor::start();
-    compositor.with(|state| state.set_human_hold_duration(Duration::from_millis(100)));
+    compositor.with(|state| state.set_human_hold_duration(LONG_HOLD));
     let mut shell_control = Control::connect(&compositor);
     let mut agent = agent_connect(&compositor);
     let mut app = compositor.app();
@@ -3157,7 +3117,8 @@ fn a_release_holds_only_where_its_press_went_however_long_it_was_held() {
         state.handle_key_from(InputSource::Human, 45, true, 10);
         state.handle_key_from(InputSource::Human, 45, false, 11);
     });
-    std::thread::sleep(Duration::from_millis(200));
+    compositor.with(|state| state.set_human_hold_duration(Duration::ZERO));
+    compositor.with(|state| state.set_human_hold_duration(LONG_HOLD));
 
     compositor.with(|state| state.handle_key_from(InputSource::Human, 1, false, 12));
     let reply = agent.ask(&format!(r#"{{"op":"input_key","thread":"t-1","id":"{id}","key":"a"}}"#));
@@ -3183,14 +3144,15 @@ fn a_release_holds_only_where_its_press_went_however_long_it_was_held() {
     );
 
     compositor.with(|state| state.handle_key_from(InputSource::Human, 14, true, 20));
-    std::thread::sleep(Duration::from_millis(200));
+    compositor.with(|state| state.set_human_hold_duration(Duration::ZERO));
+    compositor.with(|state| state.set_human_hold_duration(LONG_HOLD));
     compositor.with(|state| state.handle_key_from(InputSource::Human, 14, false, 21));
     let after_long_press = agent.ask(&format!(r#"{{"op":"input_key","thread":"t-1","id":"{id}","key":"b"}}"#));
     assert!(
         after_long_press.contains(r#""code":"stepped_in""#),
         "letting go of a long press must start the quiet period again: {after_long_press}"
     );
-    std::thread::sleep(Duration::from_millis(200));
+    compositor.with(|state| state.set_human_hold_duration(Duration::ZERO));
     let quiet = agent.ask(&format!(r#"{{"op":"input_key","thread":"t-1","id":"{id}","key":"c"}}"#));
     assert!(
         quiet.contains(r#""reply":"input_done""#),
@@ -3204,6 +3166,7 @@ fn a_drop_into_a_window_holds_the_agent_there() {
     use fulcrum_wire::protocol::wayland::wl_data_device_manager::dnd_action;
 
     let compositor = Compositor::start();
+    compositor.with(|state| state.set_human_hold_duration(LONG_HOLD));
     let mut pair = pair(&compositor);
     pair.paster.listen_to_pointer().unwrap();
     pair.paster.roundtrip().unwrap();
@@ -3248,7 +3211,7 @@ fn a_drop_into_a_window_holds_the_agent_there() {
 #[test]
 fn two_connections_from_one_process_share_a_hold() {
     let compositor = Compositor::start();
-    compositor.with(|state| state.set_human_hold_duration(Duration::from_secs(1)));
+    compositor.with(|state| state.set_human_hold_duration(LONG_HOLD));
     let mut shell_control = Control::connect(&compositor);
     let mut agent = agent_connect(&compositor);
 
@@ -3320,7 +3283,7 @@ fn two_connections_from_one_process_share_a_hold() {
     );
 
     drop(first);
-    let deadline = Instant::now() + Duration::from_secs(1);
+    let deadline = Instant::now() + WAIT;
     while agent.ask(r#"{"op":"snapshot"}"#).contains("ProcA-1") {
         assert!(Instant::now() < deadline, "the first connection's window never closed");
         std::thread::sleep(Duration::from_millis(10));
@@ -3339,7 +3302,7 @@ fn moving_a_window_holds_the_agent_only_for_the_press_that_began_it() {
     use fulcrum_wire::protocol::{wayland::wl_seat, xdg_shell::xdg_toplevel};
 
     let compositor = Compositor::start();
-    compositor.with(|state| state.set_human_hold_duration(Duration::from_millis(150)));
+    compositor.with(|state| state.set_human_hold_duration(LONG_HOLD));
     let mut shell_control = Control::connect(&compositor);
     let mut agent = agent_connect(&compositor);
     let mut app = compositor.app();
@@ -3375,13 +3338,14 @@ fn moving_a_window_holds_the_agent_only_for_the_press_that_began_it() {
     .unwrap();
     app.roundtrip().unwrap();
 
-    std::thread::sleep(Duration::from_millis(250));
+    compositor.with(|state| state.set_human_hold_duration(Duration::ZERO));
     let during_move = agent.ask(&format!(r#"{{"op":"input_key","thread":"t-1","id":"{id}","key":"a"}}"#));
     assert!(
         during_move.contains(r#""reply":"input_done""#),
         "a move must not hold the Agent for its whole length: {during_move}"
     );
 
+    compositor.with(|state| state.set_human_hold_duration(LONG_HOLD));
     compositor.pointer(x + 60, y + 60);
     compositor.with(|state| state.pointer_button_from(InputSource::Human, 0x110, false, 2));
     let after_move = agent.ask(&format!(r#"{{"op":"input_key","thread":"t-1","id":"{id}","key":"b"}}"#));
@@ -3402,7 +3366,7 @@ fn moving_a_window_holds_the_agent_only_for_the_press_that_began_it() {
         super_press.contains(r#""code":"stepped_in""#),
         "the press that begins a Super move must hold the Agent: {super_press}"
     );
-    std::thread::sleep(Duration::from_millis(250));
+    compositor.with(|state| state.set_human_hold_duration(Duration::ZERO));
     let during_super_move = agent.ask(&format!(r#"{{"op":"input_key","thread":"t-1","id":"{id}","key":"d"}}"#));
     assert!(
         during_super_move.contains(r#""reply":"input_done""#),
@@ -3504,11 +3468,11 @@ fn hidden_workspace_capture_and_input_progress_frames_at_full_speed_and_resume_v
 
     let (display_frames_before, _) = compositor.wait_until_still();
     app.take_pointer_events().unwrap();
-    let click_start = Instant::now();
+    hold_pace(&compositor, true);
     agent.send(&format!(
-        r#"{{"op":"input_click","thread":"t-1","id":"{win_id}","x":320,"y":120,"wait_ms":2000}}"#
+        r#"{{"op":"input_click","thread":"t-1","id":"{win_id}","x":320,"y":120,"wait_ms":5000}}"#
     ));
-    let deadline = Instant::now() + Duration::from_secs(2);
+    let deadline = Instant::now() + WAIT;
     let mut saw_release = false;
     while (!saw_release || app.frames_done == app_frames_before) && Instant::now() < deadline {
         app.roundtrip().unwrap();
@@ -3524,11 +3488,9 @@ fn hidden_workspace_capture_and_input_progress_frames_at_full_speed_and_resume_v
             std::thread::sleep(Duration::from_millis(5));
         }
     }
-    let click_elapsed = click_start.elapsed();
-    assert!(saw_release, "hidden window must receive Agent click");
     assert!(
-        click_elapsed < Duration::from_millis(250),
-        "hidden-workspace click must run at full speed with no glide wait, took {click_elapsed:?}"
+        saw_release,
+        "hidden window must receive Agent click at full speed, with no glide wait"
     );
     assert!(
         app.take_event(win.surface, "enter").is_some(),
@@ -3542,7 +3504,7 @@ fn hidden_workspace_capture_and_input_progress_frames_at_full_speed_and_resume_v
     // Mimic GTK/GPUI/Chromium: request a frame callback before rendering.
     let frames_after_first = app.frames_done;
     app.commit_unchanged(win.surface).unwrap();
-    let cb_deadline = Instant::now() + Duration::from_secs(1);
+    let cb_deadline = Instant::now() + WAIT;
     while app.frames_done == frames_after_first && Instant::now() < cb_deadline {
         app.wait_for_events(Duration::from_millis(50)).unwrap();
     }
@@ -3576,16 +3538,11 @@ fn hidden_workspace_capture_and_input_progress_frames_at_full_speed_and_resume_v
     );
 
     app.take_keys().unwrap();
-    let text_start = Instant::now();
     let text_reply = agent.ask(&format!(
         r#"{{"op":"input_text","thread":"t-1","id":"{win_id}","text":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}"#
     ));
-    let text_elapsed = text_start.elapsed();
+    hold_pace(&compositor, false);
     assert!(text_reply.contains(r#""reply":"input_done""#), "{text_reply}");
-    assert!(
-        text_elapsed < Duration::from_millis(450),
-        "hidden-workspace typing must run at full speed, took {text_elapsed:?}"
-    );
     app.roundtrip().unwrap();
     let pressed_count = app
         .take_keys()
@@ -3595,21 +3552,7 @@ fn hidden_workspace_capture_and_input_progress_frames_at_full_speed_and_resume_v
         .count();
     assert_eq!(pressed_count, 32, "all 32 characters must reach the hidden window");
 
-    let busy_start = Instant::now();
-    let busy_before = app.frames_done;
-    let mut answered = busy_before;
-    while busy_start.elapsed() < Duration::from_millis(160) {
-        app.commit_unchanged(win.surface).unwrap();
-        while app.frames_done == answered {
-            app.wait_for_events(Duration::from_millis(100)).unwrap();
-        }
-        answered = app.frames_done;
-    }
-    let busy_count = answered - busy_before;
-    assert!(
-        (2..=20).contains(&busy_count),
-        "off-screen busy client must be paced at ~60 Hz, got {busy_count} answers in 160ms"
-    );
+    assert_frames_paced_off_screen(&mut app, win.surface);
     assert_eq!(
         compositor.drawing().0,
         display_frames_before,
@@ -3645,30 +3588,29 @@ fn hidden_workspace_capture_and_input_progress_frames_at_full_speed_and_resume_v
     );
 
     app.take_keys().unwrap();
-    let mid_start = Instant::now();
+    hold_pace(&compositor, true);
     agent.send(&format!(
         r#"{{"op":"input_text","thread":"t-1","id":"{win_id}","text":"{}"}}"#,
         "c".repeat(60)
     ));
-    std::thread::sleep(Duration::from_millis(45));
+    let mut mid_pressed = 0;
+    step_until(&compositor, &mut app, |app| {
+        mid_pressed += presses(app);
+        mid_pressed > 0
+    });
+    assert!(mid_pressed < 60, "typing on a visible workspace must be paced");
     assert_eq!(
         ask_reply(&mut shell_control, r#"{"op":"focus_workspace","id":2}"#),
         r#"{"reply":"ok"}"#
     );
-    let mid_reply = agent.message();
-    let mid_elapsed = mid_start.elapsed();
-    assert!(mid_reply.contains(r#""reply":"input_done""#), "{mid_reply}");
+    step_pace(&compositor);
+    let mid_reply = agent.message_now();
+    hold_pace(&compositor, false);
     assert!(
-        mid_elapsed < Duration::from_millis(600),
-        "switching workspace mid-typing must finish at full speed, took {mid_elapsed:?}"
+        mid_reply.contains(r#""reply":"input_done""#),
+        "switching workspace mid-typing must finish at full speed: {mid_reply}"
     );
-    app.roundtrip().unwrap();
-    let mid_pressed = app
-        .take_keys()
-        .unwrap()
-        .into_iter()
-        .filter(|e| matches!(e, crowbar_probe::KeyEvent::Key { pressed: true, .. }))
-        .count();
+    mid_pressed += presses(&mut app);
     assert_eq!(mid_pressed, 60, "all 60 characters must arrive across mid-burst switch");
 
     assert!(
@@ -3696,7 +3638,7 @@ fn hidden_workspace_capture_and_input_progress_frames_at_full_speed_and_resume_v
 
     let ro_cap = t_ro.capture_window(&win_id).expect("read-only capture on hidden W1");
     assert_eq!((ro_cap.width, ro_cap.height), (400, 260));
-    let nudge_deadline = Instant::now() + Duration::from_secs(1);
+    let nudge_deadline = Instant::now() + WAIT;
     while app.frames_done == quiet_frames && Instant::now() < nudge_deadline {
         app.wait_for_events(Duration::from_millis(50)).unwrap();
     }
@@ -3908,7 +3850,7 @@ fn hidden_workspace_presentation_feedback_popup_and_use_display_occlusion() {
         )
         .unwrap();
     back_app.commit_unchanged(back_win.surface).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(1);
+    let deadline = Instant::now() + WAIT;
     let mut presented = false;
     while !presented && Instant::now() < deadline {
         back_app.wait_for_events(Duration::from_millis(50)).unwrap();
@@ -3991,22 +3933,16 @@ fn hidden_workspace_presentation_feedback_popup_and_use_display_occlusion() {
     );
     cover_app.roundtrip().unwrap();
     let _ = cover_app.take_event(cover_win.surface, "leave");
-    let wait_start = Instant::now();
     agent.send(&format!(
-        r#"{{"op":"input_wait","thread":"t-disp","id":"{cover_id}","wait_ms":2000}}"#
+        r#"{{"op":"input_wait","thread":"t-disp","id":"{cover_id}","wait_ms":5000}}"#
     ));
-    std::thread::sleep(Duration::from_millis(25));
+    agent.taken();
     compositor.chord(&[125, 42, 4]); // Super+Shift+3
-    let wait_cancelled = agent.message();
-    let wait_elapsed = wait_start.elapsed();
+    let wait_cancelled = agent.message_now();
     assert!(
         wait_cancelled.contains(r#""code":"not_shared""#)
             && wait_cancelled.contains("window left the shared display or workspace"),
         "moving CoverWin off W1 must immediately cancel unowned input_wait: {wait_cancelled}"
-    );
-    assert!(
-        wait_elapsed < Duration::from_millis(500),
-        "unowned input_wait must cancel immediately on workspace move, took {wait_elapsed:?}"
     );
     cover_app.roundtrip().unwrap();
     assert!(
@@ -4089,7 +4025,7 @@ fn hidden_workspace_lock_unlock_stop_disconnect_timer_and_close_edge_cases() {
     );
 
     assert_eq!(ask_reply(&mut shell_control, r#"{"op":"unlock"}"#), r#"{"reply":"ok"}"#);
-    let unlock_deadline = Instant::now() + Duration::from_secs(1);
+    let unlock_deadline = Instant::now() + WAIT;
     let mut saw_reenter = false;
     while (!saw_reenter || app.frames_done == frames_while_locked) && Instant::now() < unlock_deadline {
         app.wait_for_events(Duration::from_millis(50)).unwrap();
@@ -4121,21 +4057,7 @@ fn hidden_workspace_lock_unlock_stop_disconnect_timer_and_close_edge_cases() {
         app.roundtrip().unwrap();
     }
     let (frames_before_busy, _) = compositor.wait_until_still();
-    let busy_start = Instant::now();
-    let busy_before = app.frames_done;
-    let mut answered = busy_before;
-    while busy_start.elapsed() < Duration::from_millis(160) {
-        app.commit_unchanged(win.surface).unwrap();
-        while app.frames_done == answered {
-            app.wait_for_events(Duration::from_millis(100)).unwrap();
-        }
-        answered = app.frames_done;
-    }
-    let busy_count = answered - busy_before;
-    assert!(
-        (2..=20).contains(&busy_count),
-        "rapid workspace toggles must preserve ~60 Hz off-screen pacing, got {busy_count} answers in 160ms"
-    );
+    assert_frames_paced_off_screen(&mut app, win.surface);
     assert_eq!(
         compositor.drawing().0,
         frames_before_busy,
@@ -4203,18 +4125,19 @@ fn hidden_workspace_lock_unlock_stop_disconnect_timer_and_close_edge_cases() {
         r#"{{"op":"input_click","thread":"t-1","id":"{win_id}","x":10,"y":10}}"#
     ));
     assert!(prime.contains(r#""reply":"input_done""#), "{prime}");
-    let glide_start = Instant::now();
+    app.take_pointer_events().unwrap();
+    hold_pace(&compositor, true);
     agent.send(&format!(
         r#"{{"op":"input_click","thread":"t-1","id":"{win_id}","x":390,"y":230}}"#
     ));
-    std::thread::sleep(Duration::from_millis(35));
+    step_until_motion(&compositor, &mut app);
     compositor.chord(&[125, 42, 3]); // Super+Shift+2
-    let glide_reply = agent.message();
-    let glide_elapsed = glide_start.elapsed();
-    assert!(glide_reply.contains(r#""reply":"input_done""#), "{glide_reply}");
+    step_pace(&compositor);
+    let glide_reply = agent.message_now();
+    hold_pace(&compositor, false);
     assert!(
-        glide_elapsed < Duration::from_millis(450),
-        "moving an owned window off-workspace mid-glide must finish at full speed, took {glide_elapsed:?}"
+        glide_reply.contains(r#""reply":"input_done""#),
+        "moving an owned window off-workspace mid-glide must finish at full speed: {glide_reply}"
     );
     let moved_snap = agent.ask(r#"{"op":"snapshot"}"#);
     assert!(
@@ -4225,7 +4148,7 @@ fn hidden_workspace_lock_unlock_stop_disconnect_timer_and_close_edge_cases() {
     app.roundtrip().unwrap();
     let _ = app.take_event(win.surface, "leave");
     drop(agent);
-    let disc_deadline = Instant::now() + Duration::from_secs(1);
+    let disc_deadline = Instant::now() + WAIT;
     let mut left_on_disconnect = false;
     while !left_on_disconnect && Instant::now() < disc_deadline {
         app.wait_for_events(Duration::from_millis(50)).unwrap();
@@ -4369,9 +4292,9 @@ fn subsurface_position_change_without_new_buffer_wakes_input_wait() {
     );
 
     agent.send(&format!(
-        r#"{{"op":"input_wait","thread":"t-sub","id":"{win_id}","wait_ms":1500}}"#
+        r#"{{"op":"input_wait","thread":"t-sub","id":"{win_id}","wait_ms":5000}}"#
     ));
-    std::thread::sleep(Duration::from_millis(30));
+    agent.taken();
     app.request(sub.0, wl_subsurface::Request::SetPosition { x: 80, y: 60 })
         .unwrap();
     app.request(win.surface, wl_surface::Request::Commit).unwrap();

@@ -248,7 +248,7 @@ fn a_desktop_child_has_only_its_own_bridge_and_cannot_borrow_the_parent_or_a_sha
 }
 
 fn ask_to_start(peer: &mut UnixStream, child: &str) -> Value {
-    ask_to_start_within(std::time::Duration::from_secs(5), peer, child)
+    ask_to_start_within(std::time::Duration::from_secs(30), peer, child)
 }
 
 pub(super) fn ask_to_start_within(limit: std::time::Duration, peer: &mut UnixStream, child: &str) -> Value {
@@ -301,7 +301,7 @@ fn the_childs_app_wait_pointer_and_keyboard_stay_on_its_socket_and_yield_to_the_
         &dir.0,
         json!([
             {"name":"apps_start","arguments":{"id":"sample.desktop"}},
-            {"name":"wait","arguments":{"on":"window_opened","timeout_ms":3000}},
+            {"name":"wait","arguments":{"on":"window_opened","timeout_ms":30000}},
             {"name":"desktop_context","arguments":{}},
             {"name":"click","arguments":{"id":"0x3","x":20,"y":10}},
             {"name":"type","arguments":{"id":"opened-window","text":"sample"}},
@@ -483,7 +483,9 @@ fn a_message_that_wakes_an_idle_parent_leaves_the_childs_request_waiting() {
     let receipt = call(&mut peer, assignment(&parent));
     let child = receipt["child"].as_str().unwrap();
     let answer = ask_to_start(&mut peer, child);
-    std::thread::sleep(std::time::Duration::from_millis(600));
+    wait_until("the idle parent to be put away", || {
+        lever.log_text().contains(&format!("for {parent} after idle timeout"))
+    });
     fs::write(dir.0.join("opened"), "").unwrap();
     fs::write(dir.0.join("hold-check"), "").unwrap();
     let sent = call(
@@ -532,7 +534,9 @@ fn a_brief_waits_for_its_starting_parent_and_goes_once() {
         let receipt = call(&mut peer, assignment(&parent));
         let child = receipt["child"].as_str().unwrap();
         wait_until("the child is checked", || file(held).exists());
-        std::thread::sleep(std::time::Duration::from_millis(600));
+        wait_until("the idle parent to be put away", || {
+            lever.log_text().contains(&format!("for {parent} after idle timeout"))
+        });
         fs::write(file("opened"), "").unwrap();
         fs::write(file("hold-check"), "").unwrap();
         let sent = call(

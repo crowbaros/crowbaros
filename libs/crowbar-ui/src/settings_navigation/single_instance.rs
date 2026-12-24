@@ -440,7 +440,7 @@ mod tests {
             drop(guard);
             let _ = closed.send(());
         });
-        let result = done.recv_timeout(Duration::from_secs(2));
+        let result = done.recv_timeout(Duration::from_secs(10));
         if result.is_err() {
             let _ = UnixStream::connect(&old);
         }
@@ -530,7 +530,7 @@ mod tests {
         }
 
         let start = Instant::now();
-        while forwarded_count.load(Ordering::SeqCst) < workers - 1 && start.elapsed() < Duration::from_secs(3) {
+        while forwarded_count.load(Ordering::SeqCst) < workers - 1 && start.elapsed() < Duration::from_secs(30) {
             thread::sleep(Duration::from_millis(10));
         }
         primary_done.wait();

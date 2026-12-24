@@ -33,10 +33,10 @@ fn subscribe(launcher: LauncherClient, updates: async_channel::Sender<TimeFormat
 
 #[cfg(test)]
 mod tests {
-    use super::{super::feed::TIMEOUT, *};
+    use super::{super::feed::PATIENCE, *};
     use crowbar_ipc::line::{read_buffered_bounded_bytes, write_json_line};
     use crowbar_protocol::launcher::{MAX_SHELL_REQUEST_BYTES, Reply};
-    use std::{io::BufReader, os::unix::net::UnixListener, sync::mpsc, time::Duration};
+    use std::{io::BufReader, os::unix::net::UnixListener, sync::mpsc};
 
     #[test]
     fn a_refusal_or_a_lost_connection_keeps_the_choice_until_the_next_snapshot() {
@@ -51,10 +51,10 @@ mod tests {
                 seen.send(next).unwrap();
             }
         });
-        let next = || heard.recv_timeout(Duration::from_secs(4)).unwrap();
+        let next = || heard.recv_timeout(PATIENCE).unwrap();
         let connect = || {
             let (socket, _) = listener.accept().unwrap();
-            socket.set_read_timeout(Some(TIMEOUT)).unwrap();
+            socket.set_read_timeout(Some(PATIENCE)).unwrap();
             let line =
                 read_buffered_bounded_bytes(&mut BufReader::new(&socket), MAX_SHELL_REQUEST_BYTES, false).unwrap();
             assert_eq!(

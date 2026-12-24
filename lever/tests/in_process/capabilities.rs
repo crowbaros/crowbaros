@@ -3,8 +3,8 @@ mod generate_image;
 use crate::common;
 
 use base64::Engine as _;
-use common::TempDir;
 use common::fake_harness::FakeHarnessHandle;
+use common::{LIMIT, TempDir};
 use crowbar_lever::harness::HarnessCapabilities;
 use crowbar_lever::keyring::{Keyring, KeyringError, KeyringStatus, MemoryKeyring, ProviderKey, SecretPresence};
 use crowbar_lever::log::Log;
@@ -249,7 +249,7 @@ pub(super) fn write_json_response(stream: &mut TcpStream, status: u16, body: &Va
 }
 
 fn wait_for_peer_reply(service: &mut Service, log: &mut Log, peer_id: u64) -> Value {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + LIMIT;
     while Instant::now() < deadline {
         for reply in service.take_peer_replies() {
             if reply.peer_id == peer_id {
@@ -490,7 +490,7 @@ fn in_progress_keyring_refresh_holds_generate_image_and_never_substitutes_anothe
 
     let mut got_status = None;
     let mut got_gen = None;
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + LIMIT;
     while (got_status.is_none() || got_gen.is_none()) && Instant::now() < deadline {
         for reply in service.on_probe_ready(&mut log).replies {
             if reply.peer_id == 100 {
@@ -795,7 +795,7 @@ fn cancellation_after_publication_cannot_report_that_the_image_was_discarded() {
             .is_none()
     );
     server.join().unwrap();
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + LIMIT;
     while !path.exists() && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(5));
     }
@@ -819,7 +819,7 @@ fn cancellation_bounds_live_workers_even_while_the_keyring_is_blocked() {
     let cancel = json!({"op":"cancel-capability", "request_id":"slow-key"});
     for count in 1..=4 {
         assert!(service.handle_request(2, true, false, &start, &mut log).reply.is_none());
-        let deadline = Instant::now() + Duration::from_secs(2);
+        let deadline = Instant::now() + LIMIT;
         while keys.read_count() < count && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(5));
         }

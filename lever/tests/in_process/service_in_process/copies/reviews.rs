@@ -58,7 +58,7 @@ fn wait_for_workers(svc: &Service, idle: usize, count: usize) {
             events: libc::POLLIN,
             revents: 0,
         }];
-        assert_eq!(crowbar_lever::sys::poll(&mut pfd, 3000).unwrap(), 1);
+        assert_eq!(crowbar_lever::sys::poll(&mut pfd, LIMIT.as_millis() as i32).unwrap(), 1);
         assert_ne!(pfd[0].revents & (libc::POLLIN | libc::POLLHUP), 0);
     }
 }

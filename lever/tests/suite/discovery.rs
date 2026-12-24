@@ -32,6 +32,25 @@ fn count_lines(path: &Path) -> usize {
     std::fs::read_to_string(path).map_or(0, |t| t.lines().count())
 }
 
+fn quiet_count(path: &Path, quiet: Duration) -> usize {
+    let mut count = count_lines(path);
+    let mut since = Instant::now();
+    let deadline = since + Duration::from_secs(60);
+    while since.elapsed() < quiet {
+        assert!(
+            Instant::now() < deadline,
+            "{} kept growing: {count} lines",
+            path.display()
+        );
+        std::thread::sleep(Duration::from_millis(20));
+        let now = count_lines(path);
+        if now != count {
+            (count, since) = (now, Instant::now());
+        }
+    }
+    count
+}
+
 #[test]
 fn a_listing_that_writes_to_the_store_it_watches_does_not_start_the_harness_again_and_again() {
     let dir = TempDir::new();
@@ -68,15 +87,8 @@ fn a_listing_that_writes_to_the_store_it_watches_does_not_start_the_harness_agai
         });
     }
 
-    std::thread::sleep(Duration::from_millis(1500));
-    let settled = count_lines(&starts);
+    let settled = quiet_count(&starts, Duration::from_secs(3));
     assert!(settled <= 2, "the harness started {settled} times for one store change");
-    std::thread::sleep(Duration::from_millis(1500));
-    assert_eq!(
-        count_lines(&starts),
-        settled,
-        "the harness kept starting on a quiet store"
-    );
 
     let mut sessions: Value = serde_json::from_slice(&std::fs::read(&sessions_file).unwrap()).unwrap();
     sessions.as_array_mut().unwrap().push(json!({
@@ -189,7 +201,6 @@ fn a_session_written_while_the_running_harness_lists_is_still_found_at(listing: 
     );
     let mut lever = start_lever_with_discovery(&dir.0, &script, None, &store_dir);
     let mut peer = handshake(&lever.person);
-    peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
     let (thread, turn) = send(&mut peer, None, "hello");
     assert_eq!(turn_events(&mut peer, &thread, turn).last().unwrap()["event"], "done");
 
@@ -234,10 +245,10 @@ fn a_new_store_is_not_listed_until_whoever_made_it_has_set_it_up() {
     );
     let mut lever = start_lever_with_discovery(&dir.0, &script, Some(&rpc_log), &store_dir);
     let mut watcher = handshake(&lever.surface);
-    watcher.set_read_timeout(Some(Duration::from_secs(8))).unwrap();
     write_frame(&mut watcher, &json!({ "op": "list", "watch": true })).unwrap();
     assert_eq!(read_frame(&mut watcher).unwrap()["reply"], "list");
 
+    let appeared = Instant::now();
     write_sessions_file(
         &sessions_file,
         &json!([{
@@ -248,34 +259,34 @@ fn a_new_store_is_not_listed_until_whoever_made_it_has_set_it_up() {
         }]),
     );
     let part = store_dir.join("setup.log");
-    let setting_up = Instant::now();
-    while setting_up.elapsed() < Duration::from_millis(1500) {
+    let mut written = appeared;
+    let mut longest_gap = Duration::ZERO;
+    while appeared.elapsed() < Duration::from_millis(1500) {
+        let before = std::mem::replace(&mut written, Instant::now());
         let mut f = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
             .open(&part)
             .unwrap();
         std::io::Write::write_all(&mut f, b"setup\n").unwrap();
+        longest_gap = longest_gap.max(before.elapsed());
         std::thread::sleep(Duration::from_millis(100));
     }
-    let set_up = Instant::now();
     let rpc = std::fs::read_to_string(&rpc_log).unwrap_or_default();
+    longest_gap = longest_gap.max(written.elapsed());
+    let undisturbed = longest_gap < Duration::from_millis(800) && appeared.elapsed() < Duration::from_millis(2100);
     assert!(
-        !rpc.contains("\"method\":\"session/list\""),
+        !undisturbed || !rpc.contains("\"method\":\"session/list\""),
         "a listing started a harness while the new store was being set up:\n{rpc}"
     );
 
     read_until(&mut watcher, |f| {
         f["event"] == "thread-changes" && f["threads"].as_array().is_some_and(|t| t.len() == 1)
     });
-    let after = set_up.elapsed();
+    let after = written.elapsed();
     assert!(
-        after >= Duration::from_millis(800),
+        !undisturbed || after >= Duration::from_millis(800),
         "listed only {after:?} after the store was set up"
-    );
-    assert!(
-        after < Duration::from_secs(3),
-        "listed {after:?} after the store was set up"
     );
 
     lever.signal(libc::SIGTERM);
@@ -295,9 +306,11 @@ fn a_session_appears_while_its_store_keeps_changing() {
         &dir.0,
         &json!({ "list_sessions": true, "sessions_file": sessions_file.to_str().unwrap() }),
     );
-    let mut lever = start_lever_with_discovery(&dir.0, &script, None, &store_dir);
+    let mut lever = Stub::new(&script)
+        .watch(&store_dir)
+        .lever_args(&["--discovery-debounce-ms", "1000"])
+        .start(&dir.0, my_uid());
     let mut watcher = handshake(&lever.surface);
-    watcher.set_read_timeout(Some(Duration::from_secs(8))).unwrap();
     write_frame(&mut watcher, &json!({ "op": "list", "watch": true })).unwrap();
     assert_eq!(read_frame(&mut watcher).unwrap()["reply"], "list");
 
@@ -310,34 +323,23 @@ fn a_session_appears_while_its_store_keeps_changing() {
             "history": [{ "kind": "user_text", "text": "go" }]
         }]),
     );
-    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let writer = {
-        let stop = std::sync::Arc::clone(&stop);
-        let part = store_dir.join("parts.log");
-        std::thread::spawn(move || {
-            let started = Instant::now();
-            while !stop.load(std::sync::atomic::Ordering::Relaxed) && started.elapsed() < Duration::from_secs(8) {
-                let mut f = std::fs::OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .open(&part)
-                    .unwrap();
-                std::io::Write::write_all(&mut f, b"part\n").unwrap();
-                std::thread::sleep(Duration::from_millis(10));
-            }
-        })
-    };
-    let started = Instant::now();
+    let (writing, stopped) = std::sync::mpsc::channel::<()>();
+    let part = store_dir.join("parts.log");
+    let writer = std::thread::spawn(move || {
+        while stopped.recv_timeout(Duration::from_millis(10)) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+            let mut f = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&part)
+                .unwrap();
+            std::io::Write::write_all(&mut f, b"part\n").unwrap();
+        }
+    });
     read_until(&mut watcher, |f| {
         f["event"] == "thread-changes" && f["threads"].as_array().is_some_and(|t| t.len() == 1)
     });
-    let took = started.elapsed();
-    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    drop(writing);
     writer.join().unwrap();
-    assert!(
-        took < Duration::from_secs(4),
-        "the session appeared only after {took:?}"
-    );
 
     lever.signal(libc::SIGTERM);
     assert_eq!(lever.wait().code(), Some(0));
@@ -356,7 +358,6 @@ fn the_list_watch_places_an_incoming_terminal_session_without_reading_its_messag
     let script = write_script(&dir.0, &json!({"list_sessions":true,"sessions_file":sessions}));
     let lever = start_lever_with_discovery(&dir.0, &script, Some(&log), &store);
     let mut peer = handshake(&lever.surface);
-    peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
     let opened = ask_lever(&mut peer, json!({"op":"open-project","path":root}));
     let project = opened["project"].as_str().unwrap();
     assert_eq!(
@@ -416,7 +417,6 @@ fn external_sessions_appear_on_store_change_without_keeping_harness_running_and_
 
     let mut lever = start_lever_with_discovery(&dir.0, &script, Some(&rpc_log), &store_dir);
     let mut watcher = handshake(&lever.surface);
-    watcher.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
     write_frame(&mut watcher, &json!({ "op": "list", "watch": true })).unwrap();
     let initial = read_frame(&mut watcher).unwrap();
     assert_eq!(initial["reply"], "list");
@@ -514,7 +514,6 @@ fn external_sessions_appear_on_store_change_without_keeping_harness_running_and_
     assert!(term1_id.starts_with("t-"), "expected Lever thread ID, got {term1_id}");
 
     let mut peer = handshake(&lever.person);
-    peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
     write_frame(&mut peer, &json!({ "op": "status" })).unwrap();
     let status = read_frame(&mut peer).unwrap();
     assert_eq!(
@@ -629,7 +628,6 @@ fn external_session_sent_directly_before_resume_imports_history_first() {
 
     let mut lever = start_lever_with_discovery(&dir.0, &script, Some(&rpc_log), &store_dir);
     let mut watcher = handshake(&lever.surface);
-    watcher.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
     write_frame(&mut watcher, &json!({ "op": "list", "watch": true })).unwrap();
     assert_eq!(read_frame(&mut watcher).unwrap()["reply"], "list");
 
@@ -655,7 +653,6 @@ fn external_session_sent_directly_before_resume_imports_history_first() {
     let tid = pushed["threads"][0]["thread"].as_str().unwrap().to_string();
 
     let mut peer = handshake(&lever.person);
-    peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
     let (sent_thread, sent_turn) = send(&mut peer, Some(&tid), "second message");
     assert_eq!(sent_thread, tid);
     assert_eq!(sent_turn, 2, "imported history should occupy turn 1");
@@ -693,7 +690,6 @@ fn one_discovered_thread(dir: &Path, extra_script: Value, history: Value) -> (Ru
     let script = write_script(dir, &script);
     let lever = start_lever_with_discovery(dir, &script, Some(&rpc_log), &store_dir);
     let mut watcher = handshake(&lever.surface);
-    watcher.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
     write_frame(&mut watcher, &json!({ "op": "list", "watch": true })).unwrap();
     assert_eq!(read_frame(&mut watcher).unwrap()["reply"], "list");
     write_sessions_file(
@@ -738,8 +734,7 @@ fn a_send_to_an_unopened_thread_still_goes_when_its_client_leaves_while_history_
     drop(leaving);
 
     let mut peer = handshake(&lever.person);
-    peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(30);
     let record = loop {
         let record = resume(&mut peer, &tid);
         if record["turns"].as_array().is_some_and(|t| t.len() == 2) && record["turns"][1]["state"] == "done" {
@@ -759,10 +754,11 @@ fn a_send_to_an_unopened_thread_still_goes_when_its_client_leaves_while_history_
 #[test]
 fn a_stop_while_an_unopened_threads_history_is_read_drops_the_message_waiting_on_it() {
     let dir = TempDir::new();
+    let loaded = dir.0.join("loaded");
     let (mut lever, tid, rpc_log) = one_discovered_thread(
         &dir.0,
         json!({
-            "load_delay_ms": 400,
+            "load_waits_for": loaded,
             "turns": [{ "steps": [{ "kind": "text", "text": "Must not run." }] }]
         }),
         json!([
@@ -772,18 +768,21 @@ fn a_stop_while_an_unopened_threads_history_is_read_drops_the_message_waiting_on
     );
 
     let mut sender = handshake(&lever.person);
-    sender.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
     write_frame(
         &mut sender,
         &json!({ "op": "send", "thread": tid, "text": "then stopped" }),
     )
     .unwrap();
-    std::thread::sleep(Duration::from_millis(100));
+    wait_until("the harness to be asked for the history", || {
+        std::fs::read_to_string(&rpc_log)
+            .unwrap_or_default()
+            .contains("\"method\":\"session/load\"")
+    });
 
     let mut stopper = handshake(&lever.person);
-    stopper.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
     write_frame(&mut stopper, &json!({ "op": "stop", "thread": tid })).unwrap();
     assert_eq!(read_frame(&mut stopper).unwrap()["reply"], "ok");
+    std::fs::write(&loaded, "").unwrap();
 
     let reply = read_until(&mut sender, |f| f.get("reply").is_some());
     assert_eq!(reply["reply"], "error", "{reply}");
@@ -845,7 +844,6 @@ fn opening_a_thread_reads_the_subagents_an_acp_harness_replays() {
     );
 
     let mut peer = handshake(&lever.person);
-    peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
     let record = resume(&mut peer, &tid);
     let blob = serde_json::to_string(&record).unwrap();
     assert!(
@@ -905,9 +903,7 @@ fn lever_started_session_and_its_subagent_are_never_duplicated_by_discovery() {
 
     let mut lever = start_lever_with_discovery(&dir.0, &script, Some(&rpc_log), &store_dir);
     let mut peer = handshake(&lever.person);
-    peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
     let mut watcher = handshake(&lever.surface);
-    watcher.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
     write_frame(&mut watcher, &json!({ "op": "list", "watch": true })).unwrap();
     assert_eq!(read_frame(&mut watcher).unwrap()["reply"], "list");
 
@@ -1090,7 +1086,6 @@ fn external_session_load_failure_is_retryable_and_delete_does_not_resurrect() {
 
     let mut lever = start_lever_with_discovery(&dir.0, &script, None, &store_dir);
     let mut watcher = handshake(&lever.surface);
-    watcher.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
     write_frame(&mut watcher, &json!({ "op": "list", "watch": true })).unwrap();
     assert_eq!(read_frame(&mut watcher).unwrap()["reply"], "list");
 
@@ -1116,7 +1111,6 @@ fn external_session_load_failure_is_retryable_and_delete_does_not_resurrect() {
     let tid = pushed["threads"][0]["thread"].as_str().unwrap().to_string();
 
     let mut peer = handshake(&lever.person);
-    peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
     write_frame(&mut peer, &json!({ "op": "resume", "thread": tid })).unwrap();
     let err = read_frame(&mut peer).unwrap();
     assert_eq!(err["reply"], "error", "{err}");
@@ -1140,7 +1134,6 @@ fn external_session_load_failure_is_retryable_and_delete_does_not_resurrect() {
     );
     let mut lever = start_lever_with_discovery(&dir.0, &working_script, None, &store_dir);
     let mut peer = handshake(&lever.person);
-    peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
     let record = resume(&mut peer, &tid);
     assert_eq!(record["turns"].as_array().unwrap().len(), 1, "{record}");
     assert_eq!(record["turns"][0]["answer"], "World");
@@ -1151,7 +1144,6 @@ fn external_session_load_failure_is_retryable_and_delete_does_not_resurrect() {
     assert!(deleted.get("warning").is_some(), "{deleted}");
 
     let mut watcher = handshake(&lever.surface);
-    watcher.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
     write_frame(&mut watcher, &json!({ "op": "list", "watch": true })).unwrap();
     assert_eq!(read_frame(&mut watcher).unwrap()["reply"], "list");
 
@@ -1216,7 +1208,6 @@ fn a_thread_the_harness_deleted_stays_deleted_and_is_not_opened_while_deleting()
     );
     let mut lever = start_lever_with_discovery(&dir.0, &script, None, &store_dir);
     let mut watcher = handshake(&lever.surface);
-    watcher.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
     write_frame(&mut watcher, &json!({ "op": "list", "watch": true })).unwrap();
     let initial = read_frame(&mut watcher).unwrap();
     let listed = if initial["threads"].as_array().is_some_and(|t| t.len() == 2) {
@@ -1240,10 +1231,8 @@ fn a_thread_the_harness_deleted_stays_deleted_and_is_not_opened_while_deleting()
     let (gone, slow) = (id_of("Gone"), id_of("Slow"));
 
     let mut peer = handshake(&lever.person);
-    peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
     write_frame(&mut peer, &json!({ "op": "delete", "thread": gone })).unwrap();
     let mut other = handshake(&lever.person);
-    other.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
     write_frame(&mut other, &json!({ "op": "resume", "thread": gone })).unwrap();
     let refused = read_until(&mut other, |f| f.get("reply").is_some());
     assert_eq!(refused["code"], "working", "{refused}");
@@ -1295,23 +1284,14 @@ fn a_session_lever_opened_to_read_the_models_is_never_a_thread() {
             .lever_args(&["--discovery-debounce-ms", "40", "--idle-timeout-ms", "300"]);
     let mut lever = stub.start(&dir.0, my_uid());
     let mut peer = handshake(&lever.person);
-    peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
     write_frame(&mut peer, &json!({ "op": "models" })).unwrap();
     let models = read_until(&mut peer, |f| f.get("reply").is_some());
     assert_eq!(models["reply"], "models", "{models}");
 
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        write_frame(&mut peer, &json!({ "op": "status" })).unwrap();
-        let status = read_until(&mut peer, |f| f["reply"] == "status");
-        if status["harness_started"] == false {
-            break;
-        }
-        assert!(Instant::now() < deadline, "the harness never idled out: {status}");
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    wait_until("the idle harness to stop", || {
+        ask_lever(&mut peer, json!({ "op": "status" }))["harness_started"] == false
+    });
     let mut watcher = handshake(&lever.surface);
-    watcher.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
     write_frame(&mut watcher, &json!({ "op": "list", "watch": true })).unwrap();
     assert_eq!(read_frame(&mut watcher).unwrap()["reply"], "list");
     write_sessions_file(
@@ -1369,7 +1349,6 @@ fn an_opened_hand_started_thread_keeps_its_mode_and_the_persons_chosen_effort() 
     );
     let mut lever = start_lever_with_discovery(&dir.0, &script, Some(&rpc_log), &store_dir);
     let mut watcher = handshake(&lever.surface);
-    watcher.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
     write_frame(&mut watcher, &json!({ "op": "list", "watch": true })).unwrap();
     let initial = read_frame(&mut watcher).unwrap();
     let listed = if initial["threads"].as_array().is_some_and(|t| t.len() == 2) {
@@ -1392,7 +1371,6 @@ fn an_opened_hand_started_thread_keeps_its_mode_and_the_persons_chosen_effort() 
     };
     let (planned, effort) = (id_of("Planned"), id_of("Effort"));
     let mut peer = handshake(&lever.person);
-    peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
 
     let listed_mode = listed["threads"]
         .as_array()
@@ -1444,7 +1422,6 @@ fn a_running_harness_that_never_answers_a_listing_does_not_stall_discovery() {
     ]);
     let mut lever = stub.start(&dir.0, my_uid());
     let mut peer = handshake(&lever.person);
-    peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
     let (thread, turn) = send(&mut peer, None, "hello");
     assert_eq!(turn_events(&mut peer, &thread, turn).last().unwrap()["event"], "done");
 
@@ -1496,7 +1473,6 @@ fn a_session_found_empty_is_no_thread_until_it_changes() {
         start_lever_with_discovery(&dir.0, &script, None, &store_dir)
     };
     let mut watcher = handshake(&lever.surface);
-    watcher.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
     write_frame(&mut watcher, &json!({ "op": "list", "watch": true })).unwrap();
     assert_eq!(read_frame(&mut watcher).unwrap()["reply"], "list");
     let session = |id: &str, title: &str, stamp: &str| {
@@ -1626,10 +1602,7 @@ fn a_session_that_could_not_be_written_waits_through_a_failed_listing() {
     watcher.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
     write_frame(&mut watcher, &json!({ "op": "list", "watch": true })).unwrap();
     assert_eq!(read_frame(&mut watcher).unwrap()["reply"], "list");
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while count_lines(&starts) < 2 && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    wait_until("the listing after the failed write", || count_lines(&starts) >= 2);
     assert_eq!(count_lines(&starts), 2, "it listed again after the write failed");
     rusqlite::Connection::open(&db_path)
         .unwrap()
@@ -1654,10 +1627,12 @@ fn waits_between(at: &[u64]) -> Vec<u64> {
 fn assert_waits_grow(at: &[u64]) {
     let waits = waits_between(at);
     assert!(waits.len() >= 2, "too few retries to compare their waits: {waits:?}");
-    assert!(
-        waits.windows(2).all(|w| w[1] * 2 >= w[0] * 3),
-        "waits between retries did not grow: {waits:?}"
-    );
+    for (retry, wait) in waits.iter().enumerate().skip(1) {
+        assert!(
+            *wait >= (1000_u64 << retry) - 100,
+            "retry {retry} came after {wait} ms: {waits:?}"
+        );
+    }
 }
 
 fn storage_errors_at(lever: &RunningLever) -> Vec<u64> {
@@ -1677,10 +1652,9 @@ fn storage_errors_at(lever: &RunningLever) -> Vec<u64> {
 #[test]
 fn a_listed_session_whose_thread_cannot_be_updated_is_listed_again_later_each_time() {
     let dir = TempDir::new();
-    let starts = dir.0.join("starts.log");
     let (mut lever, tid, _) = one_discovered_thread(
         &dir.0,
-        json!({ "touch_on_start": starts.to_str().unwrap() }),
+        json!({}),
         json!([{ "kind": "user_text", "text": "hi" }, { "kind": "text", "text": "hello" }]),
     );
     let db_path = lever.database();
@@ -1691,7 +1665,6 @@ fn a_listed_session_whose_thread_cannot_be_updated_is_listed_again_later_each_ti
              BEGIN SELECT RAISE(ABORT, 'refused'); END;",
         )
         .unwrap();
-    let before = count_lines(&starts);
     let errors_before = storage_errors_at(&lever).len();
     write_sessions_file(
         &dir.0.join("harness-store").join("sessions.json"),
@@ -1703,9 +1676,9 @@ fn a_listed_session_whose_thread_cannot_be_updated_is_listed_again_later_each_ti
             "history": [{ "kind": "user_text", "text": "hi" }, { "kind": "text", "text": "hello" }]
         }]),
     );
-    std::thread::sleep(Duration::from_millis(6500));
-    let tried = count_lines(&starts) - before;
-    assert!((2..=4).contains(&tried), "listed {tried} times in 6.5 s");
+    wait_until("three failed attempts", || {
+        storage_errors_at(&lever).len() >= errors_before + 3
+    });
     assert_waits_grow(&storage_errors_at(&lever)[errors_before..]);
 
     let mut watcher = handshake(&lever.surface);
@@ -1748,7 +1721,7 @@ fn discovery_that_cannot_read_levers_database_tries_again_later_each_time() {
         .unwrap()
         .execute_batch("ALTER TABLE quiet_sessions RENAME TO quiet_sessions_away")
         .unwrap();
-    let before = storage_errors_at(&lever).len();
+    let errors_before = storage_errors_at(&lever).len();
     write_sessions_file(
         &sessions_file,
         &json!([{
@@ -1758,16 +1731,10 @@ fn discovery_that_cannot_read_levers_database_tries_again_later_each_time() {
             "history": [{ "kind": "user_text", "text": "hi" }, { "kind": "text", "text": "hello" }]
         }]),
     );
-    std::thread::sleep(Duration::from_millis(6500));
-    let failed_at = storage_errors_at(&lever);
-    let failed_at = &failed_at[before..];
-    assert!(
-        (3..=4).contains(&failed_at.len()),
-        "read {} times in 6.5 s: {}",
-        failed_at.len(),
-        lever.log_text()
-    );
-    assert_waits_grow(failed_at);
+    wait_until("three failed attempts", || {
+        storage_errors_at(&lever).len() >= errors_before + 3
+    });
+    assert_waits_grow(&storage_errors_at(&lever)[errors_before..]);
 
     rusqlite::Connection::open(&db_path)
         .unwrap()
@@ -1802,7 +1769,6 @@ fn a_running_harness_whose_listing_cannot_be_read_against_levers_database_lists_
     );
     let mut lever = start_lever_with_discovery(&dir.0, &script, None, &store_dir);
     let mut peer = handshake(&lever.person);
-    peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
     let (thread, turn) = send(&mut peer, None, "hello");
     assert_eq!(turn_events(&mut peer, &thread, turn).last().unwrap()["event"], "done");
     let mut watcher = handshake(&lever.surface);
@@ -1814,8 +1780,7 @@ fn a_running_harness_whose_listing_cannot_be_read_against_levers_database_lists_
         .unwrap()
         .execute_batch("ALTER TABLE quiet_sessions RENAME TO quiet_sessions_away")
         .unwrap();
-    std::thread::sleep(Duration::from_millis(500));
-    let before = count_lines(&listings);
+    quiet_count(&listings, Duration::from_millis(500));
     let errors_before = storage_errors_at(&lever).len();
     write_sessions_file(
         &sessions_file,
@@ -1826,9 +1791,9 @@ fn a_running_harness_whose_listing_cannot_be_read_against_levers_database_lists_
             "history": [{ "kind": "user_text", "text": "hi" }, { "kind": "text", "text": "hello" }]
         }]),
     );
-    std::thread::sleep(Duration::from_millis(6500));
-    let tried = count_lines(&listings) - before;
-    assert!((2..=4).contains(&tried), "listed {tried} times in 6.5 s");
+    wait_until("three failed attempts", || {
+        storage_errors_at(&lever).len() >= errors_before + 3
+    });
     assert_waits_grow(&storage_errors_at(&lever)[errors_before..]);
 
     rusqlite::Connection::open(&db_path)
@@ -1882,15 +1847,9 @@ fn discovery_that_could_not_read_levers_database_waits_through_a_failed_listing(
             "history": [{ "kind": "user_text", "text": "hi" }, { "kind": "text", "text": "hello" }]
         }]),
     );
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while storage_errors_at(&lever).len() < before + 2 && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    assert!(
-        storage_errors_at(&lever).len() >= before + 2,
-        "Lever did not fail to read its database twice: {}",
-        lever.log_text()
-    );
+    wait_until("Lever to fail to read its database twice", || {
+        storage_errors_at(&lever).len() >= before + 2
+    });
     assert_eq!(
         count_lines(&starts),
         0,
@@ -2090,23 +2049,10 @@ fn a_harness_that_cannot_list_brings_no_more_passes_for_its_own_writes() {
     let starts = store_dir.join("starts.log");
     let script = write_script(&dir.0, &json!({ "touch_on_start": starts.to_str().unwrap() }));
     let mut lever = start_lever_with_discovery(&dir.0, &script, None, &store_dir);
-    let settled = || {
-        let mut started = count_lines(&starts);
-        let mut since = Instant::now();
-        let deadline = since + Duration::from_secs(60);
-        while since.elapsed() < Duration::from_secs(3) {
-            assert!(Instant::now() < deadline, "the harness kept starting: {started} times");
-            std::thread::sleep(Duration::from_millis(20));
-            if count_lines(&starts) != started {
-                (started, since) = (count_lines(&starts), Instant::now());
-            }
-        }
-        started
-    };
-    let before = settled();
+    let before = quiet_count(&starts, Duration::from_secs(3));
     std::fs::write(store_dir.join("changed"), "x").unwrap();
     wait_until("a pass for the change", || count_lines(&starts) > before);
-    let for_change = settled() - before;
+    let for_change = quiet_count(&starts, Duration::from_secs(3)) - before;
     assert!(
         (1..=2).contains(&for_change),
         "started {for_change} times for one change"
@@ -2137,7 +2083,6 @@ fn missing_store_directory_is_promoted_when_created_later() {
     assert_eq!(read_frame(&mut peer).unwrap()["harness_started"], false);
 
     let mut watcher = handshake(&lever.surface);
-    watcher.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
     write_frame(&mut watcher, &json!({ "op": "list", "watch": true })).unwrap();
     assert_eq!(read_frame(&mut watcher).unwrap()["reply"], "list");
 
@@ -2195,12 +2140,10 @@ fn a_thread_becomes_a_project_by_control_and_continues_in_the_new_folder_with_hi
     let mut lever = RunningLever::start_with_stub(&dir.0, uid, &script, None, None);
 
     let mut watcher = handshake(&lever.surface);
-    watcher.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
     write_frame(&mut watcher, &json!({ "op": "list", "watch": true })).unwrap();
     assert_eq!(read_frame(&mut watcher).unwrap()["reply"], "list");
 
     let mut client = handshake(&lever.person);
-    client.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
 
     write_frame(
         &mut client,

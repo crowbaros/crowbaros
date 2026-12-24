@@ -120,10 +120,15 @@ impl HumanHolds {
         self.agent_presses.retain(|pk, _| live.contains(pk));
     }
 
-    /// Overrides the quiet period duration (for tests).
+    /// Overrides the quiet period duration (for tests), for the holds that
+    /// run now too: none lasts longer than `duration` from now.
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn set_duration(&mut self, duration: Duration) {
         self.duration = duration;
+        let latest = Instant::now() + duration;
+        for until in self.holds.values_mut() {
+            *until = (*until).min(latest);
+        }
     }
 
     /// Prunes expired human holds and returns the set of process keys currently

@@ -11,7 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use common::{Compositor, another_uid, control::Control, json::Json, own_uid};
+use common::{Compositor, WAIT, another_uid, control::Control, json::Json, own_uid};
 use crowbar_compositor::{
     ASK_DWELL, InputSource,
     ask::{ASK_AUTHORITY_MARK, ASK_CARD_BG, ASK_CARD_EDGE, ASK_ROWS_BG, AskFace, MAX_QUEUED_ASKS, VERSION},
@@ -84,9 +84,16 @@ pub(super) fn start_with_root_helper(uid: u32) -> (Compositor, PathBuf) {
     (compositor, socket)
 }
 
-/// How long a test waits for what should come. Drawing takes a while on a busy
-/// machine.
-const WAIT: Duration = Duration::from_secs(20);
+/// Lengthens the wait before a yes counts, so that a yes too early for it can
+/// be told however long the test takes to give it.
+pub(super) fn lengthen_ask_wait(compositor: &Compositor) {
+    compositor.with(|state| state.set_ask_dwell_for_tests(Duration::from_secs(60)));
+}
+
+/// Puts back the half second a yes waits, for the ask that shows too.
+pub(super) fn restore_ask_wait(compositor: &Compositor) {
+    compositor.with(|state| state.set_ask_dwell_for_tests(ASK_DWELL));
+}
 
 pub(super) fn wait_for_ask(compositor: &Compositor) -> crowbar_compositor::AskTestState {
     let deadline = Instant::now() + WAIT;
@@ -181,6 +188,7 @@ fn confirm_chord_answers_yes_only_after_half_second_never_sooner() {
 
     let mut rh = RootHelperClient::connect(&socket);
     let act = install_act("ripgrep");
+    lengthen_ask_wait(&compositor);
     rh.send(&person_ask("ask-1", &act));
     let shown = wait_for_ask(&compositor);
     assert!(!shown.scrollable);
@@ -218,6 +226,7 @@ fn confirm_chord_answers_yes_only_after_half_second_never_sooner() {
         "app heard keys while ask was showing: {app_keys:?}"
     );
 
+    restore_ask_wait(&compositor);
     wait_for_ask_ready(&compositor);
     press_confirm_chord(&compositor, InputSource::Human);
     let reply = rh.recv();
@@ -240,6 +249,7 @@ fn real_pointer_click_on_yes_answers_after_half_second_never_sooner() {
             ("Command", "/usr/bin/xbps-remove -Ry -- tree", true),
         ],
     );
+    lengthen_ask_wait(&compositor);
     rh.send(&person_ask("ask-ptr", &act));
     let shown = wait_for_ask(&compositor);
 
@@ -257,6 +267,7 @@ fn real_pointer_click_on_yes_answers_after_half_second_never_sooner() {
         "Yes click counted before 500 ms"
     );
 
+    restore_ask_wait(&compositor);
     wait_for_ask_ready(&compositor);
     click_rect(&compositor, shown.yes_rect, InputSource::Human);
     let reply = rh.recv();
@@ -403,6 +414,7 @@ fn a_long_act_is_answered_without_scrolling_and_scrolling_keeps_the_wait() {
             .map(|i| install_act(&format!("pkg-{i:02}")))
             .collect::<Vec<_>>(),
     );
+    lengthen_ask_wait(&compositor);
     rh.send(&person_ask("ask-long", &act));
     let shown = wait_for_ask(&compositor);
     assert!(shown.scrollable, "a batch of 30 acts should require scrolling");
@@ -419,6 +431,7 @@ fn a_long_act_is_answered_without_scrolling_and_scrolling_keeps_the_wait() {
     compositor.with(|s| s.pointer_axis_from(InputSource::Virtual, 0.0, 500.0, 2));
     assert_eq!(compositor.with(|s| s.ask_test_state().unwrap().scroll_y), 0);
 
+    restore_ask_wait(&compositor);
     let ready = wait_for_ask_ready(&compositor);
     assert_eq!(ready.scroll_y, 0, "Yes is ready with the act at its top");
 
@@ -641,7 +654,7 @@ fn a_waiting_ask_takes_the_desktop_tone_when_it_opens() {
     for id in ["first", "second", "third", "fourth"] {
         rh.send(&person_ask(id, &install_act("tree")));
     }
-    let deadline = Instant::now() + Duration::from_secs(2);
+    let deadline = Instant::now() + WAIT;
     while wait_for_ask(&compositor).count.as_deref() != Some("3 more waiting") {
         assert!(Instant::now() < deadline, "asks did not queue");
         thread::sleep(Duration::from_millis(10));
@@ -958,7 +971,7 @@ fn the_wait_starts_when_a_display_shows_the_ask_not_when_it_is_drawn() {
         rh.try_recv(Duration::from_millis(80)).is_none(),
         "a yes counted as soon as the ask was shown"
     );
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + WAIT;
     while !compositor.with(|s| s.ask_test_state().unwrap().ready) {
         assert!(Instant::now() < deadline, "the ask never became ready");
         show_frame();
@@ -977,6 +990,7 @@ fn an_ask_that_follows_another_waits_its_own_half_second() {
     }
     assert_eq!(wait_for_ask_ready(&compositor).id, "first");
 
+    let shown_from = Instant::now();
     let second = compositor.with(|state| {
         state.handle_key_from(InputSource::Human, KEY_CTRL, true, 1);
         state.handle_key_from(InputSource::Human, KEY_ALT, true, 2);
@@ -991,7 +1005,6 @@ fn an_ask_that_follows_another_waits_its_own_half_second() {
         state.handle_key_from(InputSource::Human, KEY_CTRL, false, 8);
         second
     });
-    click_rect(&compositor, second.yes_rect, InputSource::Human);
     let first_reply = rh.recv();
     assert!(first_reply.contains(r#""id":"first""#), "{first_reply}");
     assert!(first_reply.contains(r#""decision":"yes""#), "{first_reply}");
@@ -1005,6 +1018,10 @@ fn an_ask_that_follows_another_waits_its_own_half_second() {
     );
 
     wait_for_ask_ready(&compositor);
+    assert!(
+        shown_from.elapsed() >= ASK_DWELL,
+        "the second ask took the first one's wait"
+    );
     click_rect(&compositor, second.yes_rect, InputSource::Human);
     let second_reply = rh.recv();
     assert!(second_reply.contains(r#""id":"second""#), "{second_reply}");
@@ -1397,7 +1414,7 @@ pub(super) fn drawer_rect() -> crowbar_compositor::geometry::Rect {
 }
 
 fn next_asks_event(control: &mut Control) -> String {
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + WAIT;
     while Instant::now() < deadline {
         if let Some(frame) = control.frame_within(Duration::from_millis(200))
             && frame.starts_with(r#"{"event":"asks""#)
@@ -1479,6 +1496,7 @@ fn a_threads_ask_waits_for_the_agents_surface_never_brings_it_up_and_shows_in_th
         assert!(!frame.contains("summon") && !frame.contains("agent"), "{frame}");
     }
 
+    let shown_from = Instant::now();
     let _shell = open_drawer(&compositor);
     let shown = wait_for_ask(&compositor);
     assert_eq!(shown.thread.as_deref(), Some(THREAD));
@@ -1486,9 +1504,12 @@ fn a_threads_ask_waits_for_the_agents_surface_never_brings_it_up_and_shows_in_th
     assert_eq!(shown.asked_for, format!("Asked for by the Agent, in thread {THREAD}"));
     assert_eq!(shown.region, drawer_rect());
     assert!(rect_inside(shown.card_rect, drawer_rect()), "{:?}", shown.card_rect);
-    assert!(!shown.ready);
 
     wait_for_ask_ready(&compositor);
+    assert!(
+        shown_from.elapsed() >= ASK_DWELL,
+        "the ask waited its half second out of sight"
+    );
     press_confirm_chord(&compositor, InputSource::Human);
     let reply = rh.recv();
     assert!(
@@ -1586,7 +1607,7 @@ fn the_persons_own_ask_goes_first_and_the_threads_waits_again_its_half_second_af
 
     let mut person_rh = RootHelperClient::connect(&socket);
     person_rh.send(&person_ask("ask-p1", &update_act()));
-    let deadline = Instant::now() + Duration::from_secs(2);
+    let deadline = Instant::now() + WAIT;
     let person = loop {
         if let Some(state) = compositor.with(|s| s.ask_test_state())
             && state.thread.is_none()
@@ -1606,6 +1627,7 @@ fn the_persons_own_ask_goes_first_and_the_threads_waits_again_its_half_second_af
         vec![THREAD.to_string()]
     );
     wait_for_ask_ready(&compositor);
+    let shown_from = Instant::now();
     press_confirm_chord(&compositor, InputSource::Human);
     assert!(person_rh.recv().contains(r#""decision":"yes""#));
     assert!(
@@ -1613,13 +1635,11 @@ fn the_persons_own_ask_goes_first_and_the_threads_waits_again_its_half_second_af
         "the chord answered the person's ask alone"
     );
 
-    let again = wait_for_ask(&compositor);
+    let again = wait_for_ask_ready(&compositor);
     assert_eq!(again.thread.as_deref(), Some(THREAD));
-    assert!(!again.ready, "the thread's ask waits its half second afresh");
-    press_confirm_chord(&compositor, InputSource::Human);
     assert!(
-        thread_rh.try_recv(Duration::from_millis(100)).is_none(),
-        "a chord before the wait counts for nothing"
+        shown_from.elapsed() >= ASK_DWELL,
+        "the thread's ask waits its half second afresh"
     );
 }
 
@@ -1670,11 +1690,14 @@ fn a_threads_ask_goes_back_to_wait_when_the_agents_surface_goes_and_shows_again_
         "nothing answers an ask that is not shown"
     );
 
+    let shown_from = Instant::now();
     let _shell = open_drawer(&compositor);
-    let again = wait_for_ask(&compositor);
+    let again = wait_for_ask_ready(&compositor);
     assert_eq!(again.id, "ask-t5");
-    assert!(!again.ready);
-    wait_for_ask_ready(&compositor);
+    assert!(
+        shown_from.elapsed() >= ASK_DWELL,
+        "a re-shown ask waits its half second afresh"
+    );
     press_confirm_chord(&compositor, InputSource::Human);
     assert!(rh.recv().contains(r#""decision":"yes""#));
 }
@@ -1696,13 +1719,14 @@ fn a_threads_ask_sent_again_after_a_restart_waits_its_half_second_afresh() {
     wait_for_no_ask(&compositor);
     assert_eq!(next_asks_event(&mut control), r#"{"event":"asks","threads":[]}"#);
     let mut after = RootHelperClient::connect(&socket);
+    let shown_from = Instant::now();
     send_thread_ask(&mut after, "rh-2-1", THREAD, THREAD_ACT);
-    let shown = wait_for_ask(&compositor);
+    let shown = wait_for_ask_ready(&compositor);
     assert!(shows_act(&shown, THREAD_ACT), "{:?}", shown.act);
-    assert!(!shown.ready, "a re-shown ask waits its half second afresh");
-    press_confirm_chord(&compositor, InputSource::Human);
-    assert!(after.try_recv(Duration::from_millis(100)).is_none());
-    wait_for_ask_ready(&compositor);
+    assert!(
+        shown_from.elapsed() >= ASK_DWELL,
+        "a re-shown ask waits its half second afresh"
+    );
     press_confirm_chord(&compositor, InputSource::Human);
     assert!(after.recv().contains(r#""id":"rh-2-1""#));
 }

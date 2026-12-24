@@ -89,7 +89,7 @@ fn helped(steps: &[&str]) -> (TempDir, RunningLever, UnixStream, String) {
 
 fn helper_ends(peer: &mut UnixStream, thread: &str) -> Value {
     let mut helper = Value::Null;
-    crate::common::wait_within(std::time::Duration::from_secs(5), "the helper to end", || {
+    crate::common::wait_until("the helper to end", || {
         helper = resume(peer, thread)["turns"][0]["subagents"][0].clone();
         helper["state"] != "working"
     });

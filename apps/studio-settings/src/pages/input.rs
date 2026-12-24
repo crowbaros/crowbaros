@@ -525,6 +525,10 @@ mod tests {
         assert_eq!(state.live(), Some(false));
 
         let (watch_handle, rx) = InputWatcher::spawn(paths.clone()).unwrap();
+        let next = || {
+            rx.recv_timeout(Duration::from_secs(30))
+                .expect("the watcher reports a change")
+        };
 
         assert!(state.begin_apply());
         let res = input::set_with(
@@ -544,9 +548,7 @@ mod tests {
         assert_eq!(state.current().layout, "de");
         assert_eq!(input::load_saved(&paths).unwrap().unwrap().layout, "de");
 
-        if let Ok(own_snap) = rx.recv_timeout(Duration::from_secs(2)) {
-            assert!(!state.should_refresh_for_external_snapshot(own_snap));
-        }
+        assert!(!state.should_refresh_for_external_snapshot(next()));
 
         let mut idle = InputState::new();
         assert!(!idle.should_refresh_for_external_snapshot(InputSnapshot {
@@ -589,9 +591,7 @@ mod tests {
             &offline,
         )
         .unwrap();
-        let snap = rx
-            .recv_timeout(Duration::from_secs(2))
-            .expect("watcher should report external input change");
+        let snap = next();
         assert!(state.should_refresh_for_external_snapshot(snap));
         assert_eq!(
             state.current().layout,
@@ -624,9 +624,7 @@ mod tests {
         assert_eq!(state.current().layout, "de");
 
         fs::remove_file(paths.input_path()).unwrap();
-        let delete_snap = rx
-            .recv_timeout(Duration::from_secs(2))
-            .expect("watcher should report deleted input.json");
+        let delete_snap = next();
         assert!(delete_snap.settings.as_ref().unwrap().is_none());
         assert!(state.should_refresh_for_external_snapshot(delete_snap));
         assert_eq!(
