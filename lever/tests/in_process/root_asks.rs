@@ -37,6 +37,7 @@ fn service(dir: &Path, root: &Path) -> (Service, FakeHarnessHandle, Log) {
         supports_embedded_context: false,
         supports_resource_links: false,
         holds_prompt_during_subagent_request: true,
+        ends_its_own_turns: false,
     });
     let cfg = HarnessConfig {
         id: "fake".into(),

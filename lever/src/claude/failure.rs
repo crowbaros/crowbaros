@@ -35,6 +35,10 @@ impl ApiFailure {
         self.gave_up.is_some()
     }
 
+    pub(super) fn gave_up(&self) -> bool {
+        self.gave_up.is_some()
+    }
+
     pub(super) fn heard_from_model(&mut self) {
         self.cause = None;
         self.gave_up = None;

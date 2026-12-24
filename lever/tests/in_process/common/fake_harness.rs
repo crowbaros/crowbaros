@@ -553,6 +553,8 @@ impl FakeHarness {
             | HarnessEvent::NoteOnce { thread_id, .. }
             | HarnessEvent::UnknownUpdate { thread_id, .. }
             | HarnessEvent::PromptFinished { thread_id, .. }
+            | HarnessEvent::OwnTurnBegan { thread_id }
+            | HarnessEvent::OwnTurnFinished { thread_id, .. }
             | HarnessEvent::HistoryLoaded { thread_id, .. }
             | HarnessEvent::HistoryLoadFailed { thread_id, .. } => self.owner.as_deref() == Some(thread_id.as_str()),
             HarnessEvent::Exited => true,
@@ -719,6 +721,7 @@ impl Harness for FakeHarness {
             supports_embedded_context: self.initialized && caps.supports_embedded_context,
             supports_resource_links: self.initialized && caps.supports_resource_links,
             holds_prompt_during_subagent_request: caps.holds_prompt_during_subagent_request,
+            ends_its_own_turns: false,
         }
     }
 

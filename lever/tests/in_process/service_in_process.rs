@@ -63,6 +63,7 @@ pub(super) fn full_capabilities() -> HarnessCapabilities {
         supports_embedded_context: false,
         supports_resource_links: false,
         holds_prompt_during_subagent_request: true,
+        ends_its_own_turns: false,
     }
 }
 

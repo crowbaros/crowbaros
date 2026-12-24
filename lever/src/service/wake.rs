@@ -506,6 +506,9 @@ impl Service {
                 log,
             ));
         }
+        for key in self.harnesses_overdue_to_stop_their_own_turn() {
+            effects.extend(self.kill_harness_slot(&key, "it did not stop a turn it began when asked", log));
+        }
         effects.extend(self.kill_harnesses_overdue_to_change_mode(log));
         effects.broadcasts.extend(self.reap_stale_and_idle_harnesses(log));
         effects.broadcasts.extend(self.keep_sides_within_parents(log));

@@ -285,9 +285,13 @@ impl ParentCalls {
         self.request_calls.remove(id);
     }
 
-    pub(super) fn end(&mut self) {
+    pub(super) fn end_prompt(&mut self) {
         self.prompt = Prompt::Idle;
         self.calls.clear();
+    }
+
+    pub(super) fn end(&mut self) {
+        self.end_prompt();
         self.request_calls.clear();
     }
 }

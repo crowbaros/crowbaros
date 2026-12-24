@@ -1084,7 +1084,7 @@ impl Service {
                 || self
                     .harnesses
                     .harness(&key)
-                    .is_some_and(crate::harness::Harness::has_background_archive);
+                    .is_some_and(|h| h.has_background_archive() || h.has_background_work());
             self.harnesses.note_active(&key, active);
         }
     }
@@ -1895,7 +1895,8 @@ impl Service {
     /// returning `None` while any act, waiting request, subagent, or terminal
     /// read still holds it.
     fn harness_turn_quiet_in(&self, tid: &str, active: &turns::WorkingTurn) -> Option<Duration> {
-        if self.terminal_reads.has_work_for_turn(tid, active.turn)
+        if self.harnesses.ends_its_own_turns(tid)
+            || self.terminal_reads.has_work_for_turn(tid, active.turn)
             || self.captures.has_work_for_turn(tid, active.turn)
             || self.waits.has_work_for_turn(tid, active.turn)
             || self.root_asks.has_work_for_turn(tid, active.turn)
@@ -1912,7 +1913,8 @@ impl Service {
     }
 
     /// The turns a harness began that were asked to stop, have said nothing
-    /// since, and have nothing of theirs still on its way.
+    /// since, and have nothing of theirs still on its way. A
+    /// harness that says when its own turns end has yet to say so for these.
     fn harness_turns_stopped_and_quiet(&self) -> Vec<(String, u64)> {
         // Quiet HarnessStarted turns with no active work after Stop end as stopped without killing the harness.
         let mut stopped_quiet: Vec<(String, u64)> = self
@@ -1929,6 +1931,7 @@ impl Service {
                 t.stop_asked
                     .is_some_and(|asked| asked.elapsed() >= self.stop_timeout && *last_heard <= asked)
                     && open_acts.is_empty()
+                    && !self.harnesses.ends_its_own_turns(tid)
                     && !self
                         .turns
                         .waiting_requests()
@@ -1987,6 +1990,16 @@ impl Service {
         quiet
     }
 
+    /// The harnesses that have not ended a turn of their own that Lever
+    /// abandoned, within the time a harness has to stop.
+    fn harnesses_overdue_to_stop_their_own_turn(&self) -> Vec<HarnessKey> {
+        self.harnesses
+            .abandoned_turn_waits(self.stop_timeout)
+            .filter(|(_, left)| left.is_zero())
+            .map(|(key, _)| key.clone())
+            .collect()
+    }
+
     /// The threads with a subagent that was asked to stop and has not within
     /// the time a harness has to.
     fn threads_overdue_to_stop_a_subagent(&self) -> Vec<String> {
@@ -2021,6 +2034,11 @@ impl Service {
             .chain(self.turns.working_subagents().filter_map(|s| s.stop_asked))
             .map(|asked| self.stop_timeout.saturating_sub(asked.elapsed()))
             .chain(self.catalog.min_mode_wait(self.stop_timeout))
+            .chain(
+                self.harnesses
+                    .abandoned_turn_waits(self.stop_timeout)
+                    .map(|(_, left)| left),
+            )
             .min();
         let quiet = self
             .turns

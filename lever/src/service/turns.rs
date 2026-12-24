@@ -2074,8 +2074,28 @@ impl Service {
             }
         }
 
+        self.abandon_run_behind_message(thread_id, requested_turn);
         broadcasts.extend(self.stop_working_turn(thread_id, requested_turn, log));
         broadcasts
+    }
+
+    /// Stops a turn the harness began that goes on behind a message Lever has
+    /// not sent yet, since that message's turn ends without a word to the harness.
+    fn abandon_run_behind_message(&mut self, thread_id: &str, requested_turn: Option<u64>) {
+        let waits = self.turns.working_turn(thread_id).is_some_and(|active| {
+            requested_turn.is_none_or(|turn| active.turn == turn)
+                && !matches!(
+                    active.dispatch,
+                    TurnDispatch::PromptInFlight { .. } | TurnDispatch::HarnessStarted { .. }
+                )
+        });
+        if waits
+            && let Some(harness) = self.thread_harness_mut(thread_id)
+            && harness.runs_own_turn()
+            && let Some(session) = harness.session_for_thread(thread_id).map(str::to_string)
+        {
+            harness.abandon_own_turn(&session);
+        }
     }
 
     fn stop_working_turn(&mut self, thread_id: &str, requested_turn: Option<u64>, log: &mut Log) -> Vec<Broadcast> {
@@ -3097,12 +3117,12 @@ impl Service {
             .note(thread_id, turn, raw_json, plain_text, after_turn, log)
     }
 
-    /// The turn that what a thread's own session says goes to. A thread whose
-    /// subagents ran in this harness and that has no turn working is woken
-    /// by it, when `opens`: the harness began a turn of its own, as OpenCode
+    /// The turn that what a thread's own session says goes to. A thread that
+    /// has no turn working is woken by it, when `opens` and its subagents ran
+    /// in this harness or the harness says when its own turns end: the harness began a turn of its own, as OpenCode
     /// does when a subagent reports back. That turn is the thread's newest
     /// when the harness began the newest and Lever ended it as quiet;
-    /// otherwise it is a new one. Each heard from keeps its turn working.
+    /// otherwise, and for a harness that ends its own, it is a new one. Each heard from keeps its turn working.
     pub(super) fn turn_for_session_update(
         &mut self,
         thread_id: &str,
@@ -3177,7 +3197,9 @@ impl Service {
             );
             return None;
         }
-        let (true, Some(session_id)) = (opens && settled && self.turns.had_subagent(thread_id), session_id) else {
+        let ends_its_own_turns = self.harness_ends_its_own_turns(thread_id);
+        let begins = ends_its_own_turns || self.turns.had_subagent(thread_id);
+        let (true, Some(session_id)) = (opens && settled && begins, session_id) else {
             return self.turn_for_update(thread_id);
         };
         let meta = match self.recorded().meta(thread_id) {
@@ -3198,7 +3220,8 @@ impl Service {
         let now = unix_now();
         // Do not reopen a prior done turn when a held Stop catches new harness work; start a separate turn.
         let held = self.turns.stop_held(thread_id);
-        let Ok(turn) = self.record().harness_turn_opened(thread_id, held, now, log) else {
+        let separate = held || ends_its_own_turns;
+        let Ok(turn) = self.record().harness_turn_opened(thread_id, separate, now, log) else {
             // Under a held Stop, kill the harness if no turn could begin since there is no turn to stop.
             if held {
                 self.request_kill_for_thread(

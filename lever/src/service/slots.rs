@@ -364,6 +364,20 @@ impl HarnessSlots {
         }
     }
 
+    pub(super) fn ends_its_own_turns(&self, thread_id: &str) -> bool {
+        self.harness(&HarnessKey::Thread(thread_id.to_string()))
+            .is_some_and(|h| h.capabilities().ends_its_own_turns)
+    }
+
+    /// How long each harness still has to end a turn of its own that Lever
+    /// abandoned.
+    pub(super) fn abandoned_turn_waits(&self, stop_timeout: Duration) -> impl Iterator<Item = (&HarnessKey, Duration)> {
+        self.slots.iter().filter_map(move |(key, slot)| {
+            let since = slot.harness.own_turn_abandoned()?;
+            Some((key, stop_timeout.saturating_sub(since.elapsed())))
+        })
+    }
+
     /// Starts the idle clock of a harness nothing needs, where it does not
     /// run yet, and stops it for one something does.
     pub(super) fn note_active(&mut self, key: &HarnessKey, active: bool) {
@@ -1552,6 +1566,10 @@ impl Service {
             .is_some_and(|h| h.capabilities().holds_prompt_during_subagent_request)
     }
 
+    pub(super) fn harness_ends_its_own_turns(&self, thread_id: &str) -> bool {
+        self.harnesses.ends_its_own_turns(thread_id)
+    }
+
     pub(super) fn subagent_request_holds_prompt(&self, thread_id: &str) -> bool {
         self.holds_prompt_during_subagent_request(thread_id) && self.recorded().subagent_request_waits(thread_id)
     }
@@ -1583,7 +1601,8 @@ impl Service {
     pub(super) fn slot_idle_remaining(&self, key: &HarnessKey) -> Option<Duration> {
         let slot = self.harnesses.slots.get(key)?;
         let since = slot.idle_since?;
-        if self.slot_has_active_work(key) || slot.harness.has_background_archive() {
+        if self.slot_has_active_work(key) || slot.harness.has_background_archive() || slot.harness.has_background_work()
+        {
             return None;
         }
         Some(self.slot_idle_timeout(key).saturating_sub(since.elapsed()))
@@ -2041,6 +2060,11 @@ impl Service {
         }
     }
 
+    /// Whether a settings change must wait for the harness in this slot.
+    pub(super) fn slot_in_use(&self, key: &HarnessKey) -> bool {
+        self.slot_has_active_work(key) || self.harnesses.harness(key).is_some_and(Harness::has_background_work)
+    }
+
     /// Stops any idle harness slots for `instance_id` and marks active ones
     /// `env_stale` so the next harness process reads updated settings/secrets
     /// without interrupting an active turn.
@@ -2051,7 +2075,7 @@ impl Service {
             if !affects {
                 continue;
             }
-            if !self.slot_has_active_work(&key) {
+            if !self.slot_in_use(&key) {
                 let thread_id = key.thread_id().map(str::to_string);
                 self.stop_harness_slot(&key, "after harness settings changed", log);
                 if let Some(thread_id) = thread_id {
@@ -2074,7 +2098,7 @@ impl Service {
             if !matches_inst {
                 continue;
             }
-            if !self.slot_has_active_work(&key) {
+            if !self.slot_in_use(&key) {
                 let thread_id = key.thread_id().map(str::to_string);
                 self.stop_harness_slot(&key, "after free hosted Models setting changed", log);
                 if let Some(thread_id) = thread_id {

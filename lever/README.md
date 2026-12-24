@@ -1048,6 +1048,27 @@ ACP today:
   that, the turn works again while it is the thread's newest. A message the
   person sends takes it over: Lever ends it as `done` and begins the person's
   turn, and OpenCode takes the message into the work it is doing.
+- **Claude Code's background work.** A command, subagent or workflow left in
+  the background reports back after the turn ends, and Claude Code goes on
+  with no prompt. It sends `init` at the start of such a run, which opens a
+  turn with `"origin":"harness"`, and one `result` at its end, which ends the
+  turn. Quiet never does, and each report is a turn of its own. The harness is
+  not idle while such a turn works or while `background_tasks_changed` lists
+  work that is not ambient. A settings change waits for both, until the
+  person's next message.
+
+  A message sent meanwhile takes the turn over. Claude Code can take that
+  message into the run and send one `result` marked `task-notification` for
+  both. Once it has said it `started` the message, that `result` ends the
+  person's turn. A message it lets go before then gets no `result`, so its
+  turn ends there, as `stopped` after a Stop and `failed` otherwise. A run
+  that goes on after that gets a turn of its own again.
+
+  A Stop reaches the run even while the person's message still waits. Lever
+  then shows nothing more of the run, and stops the harness when the run has
+  not ended within `--stop-timeout-ms`. A request from an agent Lever does not
+  know opens no turn. Tools kept for the main session on the person's turn,
+  such as `delegate`, are refused in a turn Claude Code begins.
 - **Stop and OpenCode's background work.** OpenCode's `session/cancel` stops
   only a prompt in flight. A subagent that outlives its turn, and a turn the
   harness began, go on when told to stop, so Lever stops the harness after

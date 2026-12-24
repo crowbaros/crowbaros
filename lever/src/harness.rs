@@ -317,6 +317,9 @@ pub struct HarnessCapabilities {
     /// Whether sending a parent prompt while a subagent has a waiting request
     /// strands that request, requiring Lever to hold prompts until answered.
     pub holds_prompt_during_subagent_request: bool,
+    /// Whether the harness begins turns itself and says when each one ends, so
+    /// Lever never takes a quiet one as done.
+    pub ends_its_own_turns: bool,
 }
 
 /// Base64-encoded image block attached to a prompt or steer.
@@ -923,6 +926,16 @@ pub enum HarnessEvent {
         turn: u64,
         outcome: TurnOutcome,
     },
+    /// The harness began a turn with no prompt from Lever, as when its
+    /// background work reports back.
+    OwnTurnBegan {
+        thread_id: String,
+    },
+    /// A turn the harness began ended.
+    OwnTurnFinished {
+        thread_id: String,
+        outcome: TurnOutcome,
+    },
     /// The harness answered a message Lever steered into a thread's running
     /// turn: it took it, or it did not, and why, in words for the person.
     SteerAnswered {
@@ -1247,6 +1260,26 @@ pub trait Harness {
 
     /// Queues archival of an unused orphaned session on this harness, returning whether queued.
     fn archive_orphan_session(&mut self, _session_id: &str) -> bool {
+        false
+    }
+
+    /// Whether the harness works in a turn it began itself, which it will end.
+    fn runs_own_turn(&self) -> bool {
+        false
+    }
+
+    /// Tells the harness to stop a turn it began itself that Lever no longer
+    /// shows. Nothing more of that turn is reported.
+    fn abandon_own_turn(&mut self, _session_id: &str) {}
+
+    /// When such a turn was told to stop, until the harness ends it.
+    fn own_turn_abandoned(&self) -> Option<std::time::Instant> {
+        None
+    }
+
+    /// Whether work the harness left running between turns still runs in its
+    /// process, such as a background command.
+    fn has_background_work(&self) -> bool {
         false
     }
 

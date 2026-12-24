@@ -2,6 +2,7 @@
 //! (`crowbar-lever` driving `crowbar-stub-claude`).
 
 mod discovery;
+mod own_turns;
 pub(crate) mod project_actions;
 mod unanswered;
 

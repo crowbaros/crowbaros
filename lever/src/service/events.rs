@@ -387,6 +387,25 @@ impl Service {
                 turn,
                 outcome,
             } => self.on_prompt_finished(&thread_id, turn, outcome, log),
+            HarnessEvent::OwnTurnBegan { thread_id } => {
+                let mut broadcasts = Vec::new();
+                self.turn_for_session_update(&thread_id, true, &mut broadcasts, log);
+                Effects {
+                    broadcasts,
+                    replies: Vec::new(),
+                }
+            }
+            HarnessEvent::OwnTurnFinished { thread_id, outcome } => match self.turns.harness_turn(&thread_id) {
+                Some(turn) => {
+                    let stopped = self
+                        .turns
+                        .working_turn(&thread_id)
+                        .is_some_and(|active| active.stop_asked.is_some());
+                    let outcome = if stopped { TurnOutcome::Stopped } else { outcome };
+                    self.on_prompt_finished(&thread_id, turn, outcome, log)
+                }
+                None => Effects::default(),
+            },
             HarnessEvent::HistoryLoaded {
                 thread_id,
                 history,

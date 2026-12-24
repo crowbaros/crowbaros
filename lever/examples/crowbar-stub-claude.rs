@@ -127,6 +127,17 @@ enum Step {
     },
     #[serde(rename = "sleep_ms")]
     SleepMs { ms: u64 },
+    /// Leaves a background command running that reports back `after_ms` after
+    /// the turn ends and starts a turn of `steps` with no prompt.
+    #[serde(rename = "background")]
+    Background {
+        task_id: String,
+        after_ms: u64,
+        steps: Vec<Step>,
+        /// A message sent while the command still runs, after the turn ends.
+        #[serde(default)]
+        meanwhile: Option<Value>,
+    },
     #[serde(rename = "emit")]
     Emit { message: Value },
     #[serde(rename = "end_with")]
@@ -186,6 +197,12 @@ struct Script {
     version: Option<String>,
     #[serde(default)]
     ignore_interrupt: bool,
+    /// A permission mode whose change is answered after a while.
+    #[serde(default)]
+    slow_mode: Option<String>,
+    /// A permission mode whose change is refused.
+    #[serde(default)]
+    refused_mode: Option<String>,
     #[serde(default)]
     hold_submit_on_turn: Option<usize>,
     #[serde(default)]
@@ -396,6 +413,13 @@ struct SteerMsg {
     text: String,
 }
 
+struct BackgroundWork {
+    task_id: String,
+    after_ms: u64,
+    steps: Vec<Step>,
+    meanwhile: Option<Value>,
+}
+
 struct SharedState {
     turn_running: bool,
     interrupted: bool,
@@ -409,6 +433,7 @@ struct SharedState {
     session_allow_tools: HashSet<String>,
     control_replies: HashMap<String, Value>,
     steers: VecDeque<SteerMsg>,
+    background: VecDeque<BackgroundWork>,
     hooks: Value,
     last_task: Option<String>,
     mcp_servers: Value,
@@ -421,6 +446,15 @@ struct SharedState {
 }
 
 impl SharedState {
+    fn background_tasks(&self) -> Value {
+        let tasks: Vec<_> = self
+            .background
+            .iter()
+            .map(|work| json!({"task_id":work.task_id,"task_type":"local_bash"}))
+            .collect();
+        json!({"type":"system","subtype":"background_tasks_changed","tasks":tasks})
+    }
+
     fn save(&mut self, agent: Option<&str>, frame: &Value) {
         if let Some(transcript) = self.transcript.as_mut() {
             transcript.append(agent, frame, &self.model);
@@ -1112,6 +1146,26 @@ fn execute_steps(ctx: &StubCtx<'_>, steps: &[Step], parent_tool_use_id: Option<&
                 Value::Array(all) => all.iter().for_each(message),
                 raw => message(raw),
             },
+            Step::Background {
+                task_id,
+                after_ms,
+                steps,
+                meanwhile,
+            } => {
+                let mut guard = lock.lock().unwrap();
+                guard.background.push_back(BackgroundWork {
+                    task_id: task_id.clone(),
+                    after_ms: *after_ms,
+                    steps: steps.clone(),
+                    meanwhile: meanwhile.clone(),
+                });
+                emit(out, &guard.background_tasks());
+                emit(
+                    out,
+                    &json!({"type":"system","subtype":"task_started","task_id":task_id,
+                        "task_type":"local_bash","is_backgrounded":true}),
+                );
+            }
             Step::EndWith { result } => lock.lock().unwrap().result = Some(result.clone()),
             Step::ExitMidTurn { code } => {
                 #[expect(clippy::disallowed_methods, reason = "test stub simulates immediate harness exit")]
@@ -1144,6 +1198,63 @@ fn execute_steps(ctx: &StubCtx<'_>, steps: &[Step], parent_tool_use_id: Option<&
             }
         }
     }
+}
+
+fn report_background_work(ctx: &StubCtx<'_>, init: &Value) {
+    let (lock, cv) = &**ctx.shared;
+    loop {
+        let (after_ms, meanwhile) = match lock.lock().unwrap().background.front_mut() {
+            Some(work) => (work.after_ms, work.meanwhile.take()),
+            None => return,
+        };
+        if let Some(message) = meanwhile {
+            emit(ctx.out, &message);
+        }
+        thread::sleep(Duration::from_millis(after_ms));
+        let mut guard = lock.lock().unwrap();
+        while guard.turn_running {
+            guard = cv.wait(guard).unwrap();
+        }
+        guard.turn_running = true;
+        guard.interrupted = false;
+        let Some(work) = guard.background.pop_front() else {
+            return;
+        };
+        emit(
+            ctx.out,
+            &json!({"type":"system","subtype":"task_notification","task_id":work.task_id,"status":"completed"}),
+        );
+        emit(ctx.out, &guard.background_tasks());
+        drop(guard);
+        run_unprompted(ctx, init, &work.steps, &json!({"kind":"task-notification"}));
+        let mut guard = lock.lock().unwrap();
+        while let Some(message) = guard.steers.pop_front() {
+            let steps = select_steps(&guard.script, &message.text, guard.prompts);
+            guard.prompts += 1;
+            drop(guard);
+            emit(
+                ctx.out,
+                &json!({"type":"command_lifecycle","session_id":init["session_id"],
+                    "command_uuid":message.uuid,"state":"started"}),
+            );
+            run_unprompted(ctx, init, &steps, &Value::Null);
+            guard = lock.lock().unwrap();
+        }
+        guard.turn_running = false;
+        cv.notify_all();
+    }
+}
+
+fn run_unprompted(ctx: &StubCtx<'_>, init: &Value, steps: &[Step], origin: &Value) {
+    emit(ctx.out, init);
+    execute_steps(ctx, steps, None, None);
+    let interrupted = std::mem::take(&mut ctx.shared.0.lock().unwrap().interrupted);
+    emit(
+        ctx.out,
+        &json!({"type":"result","session_id":init["session_id"],"is_error":interrupted,
+            "subtype":if interrupted { "error_during_execution" } else { "success" },
+            "origin":origin}),
+    );
 }
 
 fn default_models() -> Vec<Value> {
@@ -1363,6 +1474,7 @@ fn main() -> ExitCode {
             session_allow_tools: HashSet::new(),
             control_replies: HashMap::new(),
             steers: VecDeque::new(),
+            background: VecDeque::new(),
             hooks: Value::Null,
             last_task: None,
             mcp_servers,
@@ -1544,6 +1656,24 @@ fn main() -> ExitCode {
                     }
                     "set_permission_mode" => {
                         let mode = req.get("mode").and_then(Value::as_str).unwrap_or("default");
+                        if guard.script.slow_mode.as_deref() == Some(mode) {
+                            let reply = json!({"type":"control_response","response":{"subtype":"success",
+                                "request_id":req_id,"response":{"mode":mode}}});
+                            let out = Arc::clone(&out);
+                            thread::spawn(move || {
+                                thread::sleep(Duration::from_millis(400));
+                                emit(&out, &reply);
+                            });
+                            continue;
+                        }
+                        if guard.script.refused_mode.as_deref() == Some(mode) {
+                            emit(
+                                &out,
+                                &json!({"type":"control_response","response":{"subtype":"error",
+                                    "request_id":req_id,"error":"That mode is not available."}}),
+                            );
+                            continue;
+                        }
                         guard.permission_mode = mode.to_string();
                         append_log(
                             guard.log_path.as_deref(),
@@ -1856,6 +1986,7 @@ fn main() -> ExitCode {
                     let result = guard.with_fast_state(result);
                     drop(guard);
                     emit(&out_w, &result);
+                    report_background_work(&ctx, &init);
                 });
             }
             _ => {}
