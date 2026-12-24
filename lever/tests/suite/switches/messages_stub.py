@@ -4,8 +4,8 @@
 Prints its loopback port. A prompt of "What is set?" gets a JSON answer with
 what the request asks of the Model. "Start a helper" runs a workflow of one
 subagent, whose own request waits until it is stopped. "Run these: " takes a
-JSON list of Bash inputs, runs them side by side and answers with what they
-returned.
+JSON list of tool names and inputs, runs them side by side and answers with
+what they returned.
 """
 import contextlib
 import http.server
@@ -43,9 +43,9 @@ def text(words):
     return [({"type": "text", "text": ""}, {"type": "text_delta", "text": words})], "end_turn"
 
 
-def calls(name, *inputs):
+def calls(*wanted):
     return [({"type": "tool_use", "id": f"toolu_{uuid.uuid4().hex}", "name": name, "input": {}},
-             {"type": "input_json_delta", "partial_json": json.dumps(arguments)}) for arguments in inputs], "tool_use"
+             {"type": "input_json_delta", "partial_json": json.dumps(arguments)}) for name, arguments in wanted], "tool_use"
 
 
 def returned(request):
@@ -60,11 +60,11 @@ def reply(request):
     if "Helper waits" in words:
         time.sleep(60)
     elif "Start a helper" in words and "Workflow" in names:
-        return calls("Workflow", {"script": WORKFLOW})
+        return calls(("Workflow", {"script": WORKFLOW}))
     elif returned(request):
         return text(json.dumps(returned(request)))
     elif "Run these: " in words and "Bash" in names:
-        return calls("Bash", *json.JSONDecoder().raw_decode(words.split("Run these: ")[-1])[0])
+        return calls(*json.JSONDecoder().raw_decode(words.split("Run these: ")[-1])[0])
     elif "What is set?" in words and names:
         return text(json.dumps({
             "speed": request.get("speed", "standard"),

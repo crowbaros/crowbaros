@@ -82,8 +82,8 @@ CROWBAR_CLAUDE=~/.local/bin/claude cargo test --locked --test suite -- --ignored
 ```
 
 The same command checks that a read-only delegate can run
-[long commands](tests/suite/claude_code/long_commands.rs) and leaves none
-running. That test also needs Bubblewrap, socat and ripgrep. Run it when you
+[long commands and reads](tests/suite/claude_code/long_commands.rs) and leaves
+none running. That test also needs Bubblewrap, socat and ripgrep. Run it when you
 change what ends a read-only Claude Code session.
 
 The [review return checks](tests/in_process/service_in_process/review_returns/README.md)
@@ -3942,7 +3942,7 @@ external Git directory, personal tools and home caches may be unavailable.
 A command can run for as long as Claude Code’s own time limit allows. Past it,
 Claude Code stops the command, tells the reviewer and the review goes on.
 Lever turns off background commands in these sessions, so none outlives the
-answer. It ends the session if Claude Code reports work other than a command
+answer. It ends the session if Claude Code reports work other than a tool call
 the reviewer is waiting for, or a change of settings, tools, tool servers or
 mode. The failure says what changed, and Lever’s log names the message. See the
 [long command checks](../docs/development/lever-claude-long-commands-2026-12-24.md).

@@ -1,5 +1,5 @@
-//! Commands of a read-only delegate that run for longer than Claude Code takes
-//! to report them.
+//! Commands and other tool calls of a read-only delegate that run for longer
+//! than Claude Code takes to report them.
 
 use super::*;
 use crate::switches::real_client;
@@ -63,7 +63,7 @@ fn running(words: &str) -> Vec<String> {
 
 #[test]
 #[ignore = "needs CROWBAR_CLAUDE, an installed Claude Code, Bubblewrap, socat and ripgrep"]
-fn real_claude_runs_long_commands_for_a_read_only_delegate_and_leaves_none_running() {
+fn real_claude_runs_long_commands_and_reads_for_a_read_only_delegate_and_leaves_none_running() {
     let dir = TempDir::new();
     let (_model, instance) = real_client::real_claude(&dir.0);
     let (_lever, mut peer) = real_client::start(&dir.0, &instance);
@@ -88,20 +88,28 @@ fn real_claude_runs_long_commands_for_a_read_only_delegate_and_leaves_none_runni
         targets["targets"][0]["capabilities"]["tools"], "commands-with-scratch",
         "{targets}"
     );
+    let slow = "mkfifo slow; exec 3<>slow; for n in $(seq 45); do echo three >&3; sleep 1; done";
+    let mut writer = std::process::Command::new("sh")
+        .args(["-c", slow])
+        .current_dir(&work)
+        .spawn()
+        .unwrap();
+    wait_until("the slow file", || work.join("slow").exists());
     let endless = format!("sleep 7301.{}", std::process::id());
-    for (key, commands, expected) in [
+    for (key, calls, expected) in [
         (
             "long",
-            json!([{"command":"sleep 30; echo one"},{"command":"sleep 31; echo two"}]),
-            ["one", "two"],
+            json!([["Bash",{"command":"sleep 30; echo one"}],["Bash",{"command":"sleep 31; echo two"}],
+                ["Read",{"file_path":work.join("slow")}]]),
+            vec!["one", "two", "three"],
         ),
         (
             "stopped",
-            json!([{"command":endless,"timeout":5000},{"command":endless,"run_in_background":true}]),
-            ["Command timed out", "unexpected parameter `run_in_background`"],
+            json!([["Bash",{"command":endless,"timeout":5000}],["Bash",{"command":endless,"run_in_background":true}]]),
+            vec!["Command timed out", "unexpected parameter `run_in_background`"],
         ),
     ] {
-        let brief = format!("Run these: {commands}");
+        let brief = format!("Run these: {calls}");
         let receipt = ask_lever(
             &mut peer,
             json!({"op":"review","thread":parent,"turn":1,"key":key,"instance":"real","model":model,"effort":"high","brief":brief}),
@@ -116,4 +124,5 @@ fn real_claude_runs_long_commands_for_a_read_only_delegate_and_leaves_none_runni
         }
         assert_eq!(running(&endless), Vec::<String>::new());
     }
+    assert!(writer.wait().unwrap().success());
 }

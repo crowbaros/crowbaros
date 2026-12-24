@@ -1,8 +1,9 @@
 # Long commands in a read-only Claude Code session
 
 On December 24, 2026 UTC, a read-only delegate on the installed
-**Claude Code 2.1.354** ran a 30-second and a 31-second command side by
-side in its sandbox and answered with the output of both. Before the fix,
+**Claude Code 2.1.354** ran a 30-second and a 31-second command in its
+sandbox beside a read of a slow file that took about 40 seconds. It answered
+with what all three returned. Before the fix,
 Lever ended such a session three seconds into a command. The same test
 passed on 2.1.353, the oldest version Lever lets run commands in these
 sessions, on 2.1.356, where the fault was reported, and on 2.1.358.
@@ -27,6 +28,10 @@ versions sent the same messages.
 
 `tool_progress` was a second fault. Lever took its `parent_tool_use_id` for
 a helper, so a command would still have ended the session at 30 seconds.
+Claude Code sends it for any tool, with the tool’s name. A Read of a slow
+file and, with its time limit raised, a Grep of a very large one did so on
+2.1.358. Lever accepts it only for a call the session is waiting for, and only
+with that call’s tool.
 
 ## With background commands off
 
