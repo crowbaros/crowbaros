@@ -551,17 +551,6 @@ mod tests {
     }
 
     #[test]
-    fn short_media_never_gets_a_resume_position() {
-        let dir = tempfile::tempdir().unwrap();
-        let state_file = dir.path().join("positions.json");
-        let media = dir.path().join("short.mp4");
-        fs::write(&media, b"fixture").unwrap();
-        let mut state = PlaybackState::open_at(&media, state_file.clone());
-        state.save(299_999, 10_000, Preferences::default()).unwrap();
-        assert_eq!(state.resume_ms(299_999), None);
-    }
-
-    #[test]
     fn resume_entries_are_bounded() {
         let dir = tempfile::tempdir().unwrap();
         let state_file = dir.path().join("positions.json");

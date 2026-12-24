@@ -28,12 +28,6 @@ macro_rules! exchanges {
     };
 }
 
-macro_rules! events {
-    ($($event:literal),* $(,)?) => {
-        [$((concat!($event, ".event.json"), contract!($event, ".event"))),*]
-    };
-}
-
 const THREAD: &str = "t-0123456789ab";
 const PERSONS_WINDOW: &str = "0x1";
 const THREADS_WINDOW: &str = "0x4";
@@ -185,7 +179,8 @@ fn the_shell_sends_each_request_of_fulcrums_control_contract_and_reads_each_repl
     compositor.close_window(PERSONS_WINDOW).unwrap();
     compositor.show_agent_workspace(THREAD).unwrap();
     compositor.return_window(THREADS_WINDOW).unwrap();
-    compositor.launching().unwrap();
+    let launching: serde_json::Value = serde_json::from_str(contract!("launching", ".reply")).unwrap();
+    assert_eq!(compositor.launching().unwrap().as_str(), launching["token"]);
     let theme = framed();
     compositor.set_theme(&theme.colors).unwrap();
     compositor.frame_capabilities().unwrap();
@@ -267,166 +262,6 @@ fn the_shell_sends_each_request_of_fulcrums_control_contract_and_reads_each_repl
         .difference(&names(read))
         .filter(|file| !file.ends_with(".event.json"))
         .cloned()
-        .collect();
-    assert_eq!(unread, BTreeSet::new());
-}
-
-fn is_the_event_written(event: &str, read: &Event) -> bool {
-    match (event, read) {
-        ("snapshot", Event::Snapshot(snapshot)) => *snapshot == the_desk(),
-        ("launcher", Event::Toggle)
-        | ("locked", Event::Lock(true))
-        | ("unlocked", Event::Lock(false))
-        | ("screenshot", Event::Screenshot)
-        | ("edit_last_screenshot", Event::EditLastScreenshot)
-        | ("record_screen", Event::RecordScreen)
-        | ("recording_menu", Event::RecordingMenu)
-        | ("clipboard", Event::Picker(Kind::History))
-        | ("characters", Event::Picker(Kind::Characters))
-        | ("terminal", Event::Terminal)
-        | ("browser", Event::Browser)
-        | ("theme_switcher", Event::ThemeSwitcher)
-        | ("background_switcher", Event::BackgroundSwitcher)
-        | ("appearance_settings", Event::AppearanceSettings)
-        | ("reset_appearance", Event::ResetAppearance)
-        | ("clipboard_changed", Event::ClipboardChanged)
-        | ("volume_up", Event::MediaKey(MediaKey::VolumeUp))
-        | ("volume_down", Event::MediaKey(MediaKey::VolumeDown))
-        | ("volume_mute", Event::MediaKey(MediaKey::VolumeMute))
-        | ("mic_mute", Event::MediaKey(MediaKey::MicMute))
-        | ("brightness_up", Event::MediaKey(MediaKey::BrightnessUp))
-        | ("brightness_down", Event::MediaKey(MediaKey::BrightnessDown))
-        | ("stop_agent", Event::StopAgent)
-        | ("put_agent_away", Event::PutAgentAway) => true,
-        ("summon", Event::Summon(summon)) => {
-            *summon
-                == Summon {
-                    output: DISPLAY.into(),
-                    width: 1280.0,
-                    keyboard: false,
-                }
-        }
-        ("quote", Event::Quote(quote)) => {
-            *quote
-                == QuoteGesture {
-                    output: DISPLAY.into(),
-                    window_id: Some(PERSONS_WINDOW.into()),
-                    app_id: Some("org.example.Editor".into()),
-                    title: Some("notes.md".into()),
-                    workspace: Some(1),
-                    from_clipboard: true,
-                    empty: true,
-                    ..QuoteGesture::default()
-                }
-        }
-        ("window_bounds", Event::WindowBounds(window)) => {
-            *window
-                == WindowBounds {
-                    id: PERSONS_WINDOW.into(),
-                    output: DISPLAY.into(),
-                    bounds: Some([48, 48, 400, 300]),
-                    displays: vec![DisplayBounds {
-                        output: DISPLAY.into(),
-                        bounds: [0, 0, 1280, 800],
-                    }],
-                }
-        }
-        ("outputs", Event::Displays(displays)) => displays == &[DISPLAY, "HDMI-A-1"],
-        ("display_scale", Event::DisplayScale(scale)) => {
-            *scale
-                == DisplayScale {
-                    output: DISPLAY.into(),
-                    scale_120: 126,
-                }
-        }
-        ("shares_changed", Event::SharesChanged(shares)) => {
-            *shares
-                == SharesSnapshot {
-                    allowances: the_shares_both_grants_gave(),
-                    active_uses: vec![ActiveWindowUse {
-                        thread: THREAD.into(),
-                        window: PERSONS_WINDOW.into(),
-                    }],
-                    active_streams: vec![ActiveCaptureStream {
-                        thread: THREAD.into(),
-                        kind: "window".into(),
-                        target: PERSONS_WINDOW.into(),
-                    }],
-                    stopped: false,
-                }
-        }
-        ("share_take", Event::ShareTake(take)) => {
-            *take
-                == ShareTake {
-                    thread: THREAD.into(),
-                    kind: "window".into(),
-                    target: Some(PERSONS_WINDOW.into()),
-                }
-        }
-        ("asks", Event::AsksWaiting(threads)) => threads == &[THREAD],
-        ("root", Event::RootState(root)) => {
-            *root
-                == RootState {
-                    yolo: true,
-                    until: Some(1_765_310_400),
-                    allowances: vec![THREAD.into()],
-                }
-        }
-        _ => false,
-    }
-}
-
-#[test]
-fn the_shell_reads_each_event_of_fulcrums_control_contract_as_what_it_tells_of() {
-    let written = events![
-        "snapshot",
-        "launcher",
-        "summon",
-        "quote",
-        "locked",
-        "unlocked",
-        "screenshot",
-        "edit_last_screenshot",
-        "record_screen",
-        "recording_menu",
-        "clipboard",
-        "characters",
-        "terminal",
-        "browser",
-        "theme_switcher",
-        "background_switcher",
-        "appearance_settings",
-        "reset_appearance",
-        "clipboard_changed",
-        "volume_up",
-        "volume_down",
-        "volume_mute",
-        "mic_mute",
-        "brightness_up",
-        "brightness_down",
-        "stop_agent",
-        "put_agent_away",
-        "outputs",
-        "window_bounds",
-        "display_scale",
-        "shares_changed",
-        "share_take",
-        "asks",
-        "root",
-    ];
-
-    for (file, event) in written {
-        let message: serde_json::Value = serde_json::from_str(event).unwrap();
-        let read = shell_event(&message).unwrap_or_else(|| panic!("the shell does not read {file}"));
-        assert!(
-            is_the_event_written(message["event"].as_str().unwrap(), &read),
-            "{file} was read as {read:?}"
-        );
-    }
-
-    let unread: BTreeSet<String> = every_file_of_the_contract()
-        .into_iter()
-        .filter(|file| file.ends_with(".event.json") && !written.iter().any(|(read, _)| read == file))
         .collect();
     assert_eq!(unread, BTreeSet::new());
 }

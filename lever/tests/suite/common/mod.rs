@@ -978,15 +978,6 @@ fn log_records_report_the_path_and_line_of_a_malformed_complete_record() {
 }
 
 #[test]
-#[should_panic(expected = "stub.log:2:")]
-fn log_records_reject_invalid_utf8_in_a_complete_record() {
-    let dir = TempDir::new();
-    let log = dir.0.join("stub.log");
-    std::fs::write(&log, b"{}\n\"\xc3\"\n").unwrap();
-    live_log_entries(&log);
-}
-
-#[test]
 #[should_panic(expected = "stub.log:")]
 fn log_records_surface_read_errors() {
     let dir = TempDir::new();

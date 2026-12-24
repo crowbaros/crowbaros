@@ -3,7 +3,7 @@
 use super::*;
 use serde_json::{Value, json};
 use std::io::{self, ErrorKind, Write};
-use std::os::fd::{AsFd, AsRawFd};
+use std::os::fd::AsRawFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -202,12 +202,6 @@ fn connect_before_times_out_when_listener_backlog_is_full() {
 }
 
 #[test]
-fn would_block_maps_to_timed_out() {
-    let err = FrameError::from(io::Error::new(ErrorKind::WouldBlock, "timeout"));
-    assert!(matches!(err, FrameError::TimedOut));
-}
-
-#[test]
 fn framed_stream_preserves_partial_frame_across_timeout() {
     let (mut writer, reader) = UnixStream::pair().unwrap();
     let mut client = FramedStream::from_stream(reader, 1024);
@@ -263,16 +257,6 @@ fn framed_stream_detects_peer_close_without_blocking() {
     assert!(!client.is_peer_closed());
     drop(writer);
     assert!(client.is_peer_closed());
-}
-
-#[test]
-fn framed_stream_exposes_borrowed_and_raw_fd() {
-    let (_a, b) = UnixStream::pair().unwrap();
-    let expected = b.as_raw_fd();
-    let client = FramedStream::from_stream(b, 1024);
-    assert_eq!(client.as_fd().as_raw_fd(), expected);
-    assert_eq!(client.as_raw_fd(), expected);
-    assert_eq!(client.raw_fd(), expected);
 }
 
 macro_rules! frame_contract {

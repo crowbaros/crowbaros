@@ -520,20 +520,34 @@ mod tests {
     }
 
     #[test]
-    fn every_lookup_failing_is_a_failed_check_and_tried_again_after_the_retry() {
-        let mut plan = Plan::default();
-        plan.checked(
-            100,
-            &VendorAppCheckResult {
-                results: vec![
-                    item("codex", VendorAppCheckStatus::Unreachable, None),
-                    item("claude-code", VendorAppCheckStatus::UpdatesItself, None),
+    fn a_check_counts_as_failed_only_when_a_vendor_could_not_be_reached() {
+        use VendorAppCheckStatus::{Failed, Unreachable, UpdatesItself};
+        for (results, failed) in [
+            (
+                vec![
+                    item("codex", Unreachable, None),
+                    item("claude-code", UpdatesItself, None),
                 ],
-            },
-        );
-        assert_eq!(plan.checked, None);
-        assert_eq!(plan.next(100 + FIRST_RETRY - 1), None);
-        assert_eq!(plan.next(100 + FIRST_RETRY), Some(Act::Check));
+                true,
+            ),
+            (
+                vec![item("custom", Failed, None), item("codex", Unreachable, None)],
+                true,
+            ),
+            (vec![item("cursor", Failed, None)], false),
+        ] {
+            let mut plan = Plan::default();
+            let result = VendorAppCheckResult { results };
+            plan.checked(100, &result);
+            assert_eq!(plan.checked, (!failed).then_some(100), "{result:?}");
+            assert_eq!(plan.next(99 + FIRST_RETRY), None, "{result:?}");
+            if failed {
+                assert_eq!(plan.next(100 + FIRST_RETRY), Some(Act::Check), "{result:?}");
+            } else {
+                assert_eq!(plan.next(100 + RETRY), None, "{result:?}");
+                assert_eq!(plan.next(100 + INTERVAL), Some(Act::Check), "{result:?}");
+            }
+        }
     }
 
     #[test]
@@ -567,36 +581,6 @@ mod tests {
     }
 
     #[test]
-    fn a_broken_recipe_beside_an_unreachable_vendor_is_still_a_failed_check() {
-        let mut plan = Plan::default();
-        plan.checked(
-            100,
-            &VendorAppCheckResult {
-                results: vec![
-                    item("custom", VendorAppCheckStatus::Failed, None),
-                    item("codex", VendorAppCheckStatus::Unreachable, None),
-                ],
-            },
-        );
-        assert_eq!(plan.checked, None);
-        assert_eq!(plan.next(100 + FIRST_RETRY), Some(Act::Check));
-    }
-
-    #[test]
-    fn a_release_that_cannot_be_used_is_no_failed_check() {
-        let mut plan = Plan::default();
-        plan.checked(
-            100,
-            &VendorAppCheckResult {
-                results: vec![item("cursor", VendorAppCheckStatus::Failed, None)],
-            },
-        );
-        assert_eq!(plan.checked, Some(100));
-        assert_eq!(plan.next(100 + RETRY), None);
-        assert_eq!(plan.next(100 + INTERVAL), Some(Act::Check));
-    }
-
-    #[test]
     fn cards_unseen_in_a_row_wait_longer_each_time_until_one_is_seen() {
         let mut plan = Plan::default();
         plan.checked(
@@ -610,6 +594,7 @@ mod tests {
             let Some(Act::Notify(shown)) = plan.next(now) else {
                 panic!("no card at {now}")
             };
+            assert_eq!(shown, BTreeMap::from([("codex".to_string(), "v2".to_string())]));
             plan.notified(shown);
             plan.unseen(now);
             assert_eq!(plan.next(now + wait - 1), None);
@@ -620,24 +605,6 @@ mod tests {
         assert_eq!(plan.next(now + RESEND - 1), None);
         assert!(matches!(plan.next(now + RESEND), Some(Act::Notify(_))));
         assert_eq!(backoff(RESEND, INTERVAL, 40), INTERVAL);
-    }
-
-    #[test]
-    fn a_card_unseen_is_shown_again_after_the_resend_wait() {
-        let mut plan = Plan::default();
-        plan.checked(
-            100,
-            &VendorAppCheckResult {
-                results: vec![item("codex", VendorAppCheckStatus::Available, Some("v2"))],
-            },
-        );
-        let Some(Act::Notify(shown)) = plan.next(100) else {
-            panic!("no card")
-        };
-        plan.notified(shown.clone());
-        plan.unseen(110);
-        assert_eq!(plan.next(110 + RESEND - 1), None);
-        assert_eq!(plan.next(110 + RESEND), Some(Act::Notify(shown)));
     }
 
     #[test]

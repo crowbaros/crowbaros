@@ -315,6 +315,7 @@ mod tests {
         let exchange = Exchange::begin(ours, &RootRequest::Status { thread_id: None }, soon()).unwrap();
         assert_eq!(exchange.as_raw_fd(), raw);
         assert_eq!(exchange.as_fd().as_raw_fd(), raw);
+        assert_eq!(exchange.framed.raw_fd(), raw);
         assert_eq!(crate::peer_uid(&exchange).unwrap(), crate::current_euid());
     }
 }

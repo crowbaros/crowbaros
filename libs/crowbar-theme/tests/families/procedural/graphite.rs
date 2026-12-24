@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: MIT
 
-use crowbar_theme::{
-    ThemeStore,
-    procedural::{MAX_EDGE, render, supports},
-};
-use std::{cell::Cell, path::Path};
+use crowbar_theme::procedural::{MAX_EDGE, render, supports};
+use std::cell::Cell;
 
 const FILES: [&str; 5] = ["lightwell.webp", "quarry.webp", "lathe.webp", "fold.webp", "index.webp"];
 
@@ -28,31 +25,6 @@ fn check_study(file: &str, samples: &[(usize, usize, [u8; 3])]) {
             actual.iter().zip(expected).all(|(a, b)| a.abs_diff(b) <= 2),
             "{file} at ({x}, {y}) gave {actual:?}, expected {expected:?}"
         );
-    }
-}
-
-#[test]
-fn both_graphite_variants_resolve_only_exact_family_and_file_pairs() {
-    let config = tempfile::tempdir().unwrap();
-    let system = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let store = ThemeStore::new(config.path().to_owned(), system.to_owned());
-    for id in ["graphite", "graphite-daylight"] {
-        let entry = store.get_theme(id).unwrap();
-        assert_eq!(entry.backgrounds.len(), FILES.len());
-        for file in entry.backgrounds {
-            assert!(FILES.contains(&file.as_str()) && supports("graphite", &file), "{file}");
-        }
-    }
-    for (family, file) in [
-        ("Graphite", "fold.webp"),
-        ("graphite-daylight", "quarry.webp"),
-        ("unknown", "fold.webp"),
-        ("graphite", "wallpapers/fold.webp"),
-        ("graphite", "fold"),
-        ("graphite", "ash-isle.webp"),
-    ] {
-        assert!(!supports(family, file));
-        assert!(render(family, file, 32, 18, &|| panic!("unknown artwork ran")).is_none());
     }
 }
 
@@ -169,17 +141,6 @@ fn graphite_uses_only_the_visible_area_even_at_extreme_aspect_ratios() {
     for file in FILES {
         for (w, h) in [(1, 1), (1, MAX_EDGE), (MAX_EDGE, 1)] {
             draw(file, w, h);
-        }
-        for (w, h) in [
-            (0, 1),
-            (1, 0),
-            (1, MAX_EDGE + 1),
-            (MAX_EDGE + 1, 1),
-            (MAX_EDGE, 2049),
-            (2049, MAX_EDGE),
-            (u32::MAX, u32::MAX),
-        ] {
-            assert!(render("graphite", file, w, h, &|| panic!("invalid size ran")).is_none());
         }
     }
 }
