@@ -7,10 +7,10 @@ Shared GPUI UI library for native CrowbarOS apps following `DESIGN.md`. It build
 - **[Ask Agent](../../apps/shell/README.md#ask-agent)** (`src/quote.rs`). `quote::paths` and `quote::document` build a bounded quote of selected paths or text. `quote::open` asks the shell to show it and reports a refusal to the app. `quote::png` bounds a flattened image. `quote::offer` waits for consent on a bounded worker before encoding the visible image or frame. Under `test-support`, `quote::Intake` runs a test in a process of its own and receives what it would send to the shell. The shell owns the destination and the drawer owns Send.
 
 - **Bundled typography & bootstrap** (`fonts/`, `load_fonts`, `quit_on_last_window`, `bootstrap_app`, and `bootstrap_component_app` under `gpui-component`): Each of the [six embedded faces](fonts/README.md) registers independently. Base includes [Manrope and IBM Plex Mono with their OFL notices](../../docs/appearance/collection.md#offline-installation). The library provides `DESIGN.md` type scale constants (`FONT_UI`, `FONT_MONO`, `TEXT_TITLE`, `TEXT_SECTION`, `TEXT_BODY`, `TEXT_LABEL`, `TEXT_SUPPORTING`, `TEXT_TECHNICAL`, `TEXT_SELECTION_LABEL`).
-- **Live theming** (`src/theme.rs`): `UiPalette` (derived from `crowbar-theme` `ActiveTheme` with Studio Mode override, `on_danger`, `selection_bg`, and `signal_fg`), `ThemeWatcher`, `load_user_active_theme`, `watch_user_theme`, `watch_user_palette`, `spawn_theme_watcher`, and (under the optional `gpui-component` feature) `sync_component_theme` and `watch_component_theme`. `sync_component_theme` edits `gpui_component::Theme` through `Theme::update`, so the library's tokens, which its `Root` and controls draw with, take our colours.
+- **Live theming** (`src/theme.rs`): `UiPalette` (derived from `crowbar-theme` `ActiveTheme`, with `on_danger`, `selection_bg`, and `signal_fg`), `ThemeWatcher`, `load_user_active_theme`, `watch_user_theme`, `watch_user_palette`, `spawn_theme_watcher`, and (under the optional `gpui-component` feature) `sync_component_theme` and `watch_component_theme`. `sync_component_theme` edits `gpui_component::Theme` through `Theme::update`, so the library's tokens, which its `Root` and controls draw with, take our colours.
 - **The component library's text field** (`src/component_input.rs`, under `gpui-component`). `component_input` draws a single-line field with 12 px of padding on each side and the window's background. The input border uses the palette's line color at rest and its focus color while editing. High contrast suppresses the shadow.
 - **Shared text editing** (`src/text_buffer/`, `src/text_input/`): Pure-Rust `TextBuffer` (single-line and multiline UTF-16/grapheme/selection/IME/bounded-edit engine with optional masking and best-effort secret zeroization) and single-line GPUI `TextInput` (`TextInputStyle::Field` and `TextInputStyle::Bare`, configurable submit/cancel key ownership, `bind_text_input_keys`).
-- The [OKLCH color picker](src/color_picker/) shows a lightness × chroma plane and a hue strip. Keep one `ColorPicker` per editor and supply the working RGB value at render time. Use `inline` with a role’s `ContrastTargets` or `expanded` with `AccentGuide::Personal` for a personal accent or `AccentGuide::Sample` for a study’s starting color. Both check the active theme’s surfaces. Pass `None` for a sample that leaves the accent alone. `ColorPick::Preview` updates local examples during a drag. `Commit` on release or a keyboard step can update history and the desktop. Use its `repeated` flag to group a held key into one Undo step. `Cancel` restores the previous value. A host that handles Escape itself calls `cancel_drag`. The picker reuses the plane image until its hue, targets, size or canvas changes and retains hue through gray. Dragging the hue strip limits the plane image to 320 × 144 pixels. Release or Escape restores full detail.
+- The [OKLCH color picker](src/color_picker/) shows a lightness × chroma plane and a hue strip. Keep one `ColorPicker` per editor and supply the working RGB value at render time. Use `inline` with a role’s `ContrastTargets` or `expanded` with the active theme’s colors for a study’s starting color. Both check that theme’s surfaces. Pass `None` to `expanded` for a sample that leaves the accent alone. `ColorPick::Preview` updates local examples during a drag. `Commit` on release or a keyboard step can update history and the desktop. Use its `repeated` flag to group a held key into one Undo step. `Cancel` restores the previous value. A host that handles Escape itself calls `cancel_drag`. The picker reuses the plane image until its hue, targets, size or canvas changes and retains hue through gray. Dragging the hue strip limits the plane image to 320 × 144 pixels. Release or Escape restores full detail.
 - **Interaction state** (`src/draft.rs`, `src/focus.rs`): `DraftGuard` (unsaved-changes close-confirmation guard handling async saves) and `FocusPool<K>` (typed focus-handle allocation replacing fixed-size magic-indexed `Vec<FocusHandle>` arrays).
 - **[Interface icons](assets/icons/README.md)** (`src/icons.rs`). Call
   `palette.icon(Icon::Search, palette.text, 16.)` to draw a shared symbol.
@@ -49,8 +49,7 @@ The [desktop scene](src/desktop.rs) draws a supplied wallpaper and palette
 behind two sample windows, a bar and a dock. The front window shows the
 design's text on its canvas, even when variants share a wallpaper. Studio
 Settings, Theme Studio and the shell's switcher scale the same 16∶9 scene to the available
-space without reading any window content. In history, include artwork only
-for verified bundled pictures outside Studio Mode. For installed themes, `artwork_title` turns simple filenames
+space without reading any window content. For installed themes, `artwork_title` turns simple filenames
 like `blue-vent.webp` into **Blue Vent**. Keep personal filenames intact.
 
 ## Window tree checks
@@ -209,7 +208,7 @@ It asks the desktop for one file and returns an absolute path, a
 cancellation or an error. `choose_path` takes a `PathChoice` and asks for
 a folder the same way. Beside a path field, let a chosen path go through
 the checks a typed one gets, and keep typing possible if the chooser
-fails. Keep the current document and draft until the
+fails. Keep the current document and its edits until the
 chosen file has loaded successfully. Decode and validate it on a worker.
 For a new filename use GPUI’s save prompt and verify the destination
 before writing. See [Files](../../apps/files/README.md).
@@ -222,13 +221,9 @@ frame. Every view uses the same subscription through `watch_user_theme`,
 `watch_user_palette` or `watch_component_theme`. A view that opens later
 starts from the current snapshot.
 
-[Editor](../../apps/editor/README.md) uses `with_app_theme` with
-`Application::Editor`. It watches the committed appearance.
-Follow desktop joins live desktop trials. An explicit palette stays
-in place through a trial, a catalog update or a theme removal. Studio
-Settings can preview the effective Editor palette directly, including
-the draft fonts and accessibility choices. Native apps use a live edit
-only while its base matches the saved revision. Losing the connection
+Every app follows the desktop, including a theme on trial. A trial keeps its own
+theme while every saved preference applies to it. Apps use a live edit from Studio
+Settings only while its base matches the saved revision. Losing the connection
 restores the latest saved appearance.
 
 `watch_user_wallpaper` uses the same store subscription. It reports the
@@ -249,18 +244,18 @@ the login account's configuration directory. An empty `CROWBAR_LAUNCH_SOCKET`
 disables the subscription. The app checks the service's user ID and
 accepts bounded palettes without filesystem paths. A trial supplies
 colors that already pass the [readability checks](../crowbar-theme/src/accessibility.rs).
-The app gets Studio Mode and high contrast from its saved revision.
-On a trial change the worker rereads that revision so dismissal shows
+The colors alone decide whether a palette is a high contrast one, so a
+publisher cannot claim it. On a trial change the worker rereads that revision so dismissal shows
 the latest choice even before a file notification arrives. A failed
-read preserves the last verified colors and access settings.
+read preserves the last verified colors.
 Loss of the stream clears the trial and starts a reconnect with
 increasing delays.
 Neither healthy subscription needs an idle timer.
 
-Use `UiPalette::from_display` for a resolved preview. For the bar and
-dock, `surface_style` checks the actual fill over black and white before
-allowing transparency. `surface_edge` selects a visible outline for
-that material. Use `selection_bg` for tinted rows and draw keyboard
+Use `UiPalette::from_display` for a resolved preview. `surface_style` gives the
+borders, corners and shadows of the bar, the dock and windows, stronger on a
+high contrast palette. Fill them with `canvas` and draw their edge with `line`.
+Use `selection_bg` for tinted rows and draw keyboard
 focus separately. A selected button keeps its check or fill when focus
 moves. On a filled button, use `on_accent` for the label and inset
 focus ring. Primary buttons draw their hover and pressed fills from

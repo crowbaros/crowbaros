@@ -84,7 +84,7 @@ Other numerical libraries or encoder versions may change the bytes.
 
 The [offline tests](../../tests/families/bundles/porcelain.rs) resolve both variants with
 an empty catalog and reopen flattened copies with all five wallpapers
-and with palettes alone. Both variants passed all 76 [shared contrast
+and with palettes alone. Both variants passed all 70 [shared contrast
 checks](../../src/review/mod.rs). These are the lowest ratios in each
 group, rounded down to three decimal places.
 

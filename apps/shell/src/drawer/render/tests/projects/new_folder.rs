@@ -198,7 +198,6 @@ fn new_folder_controls_stay_apart_and_in_view_with_larger_text_in_a_narrow_drawe
             let model = new_thread_before_inventory(cx);
             model.update(cx, |m, _| {
                 let mut catalog = crate::theme_catalog::fallback(false, None).saved.catalog;
-                catalog.active = crate::theme::embedded(&m.preferences);
                 catalog.active.text_size = super::super::text_size(text);
                 m.themes = Some(catalog);
             });
@@ -246,7 +245,6 @@ fn new_folder_form<'a>(
     let model = new_thread_before_inventory(cx);
     model.update(cx, |m, _| {
         let mut catalog = crate::theme_catalog::fallback(false, None).saved.catalog;
-        catalog.active = crate::theme::embedded(&m.preferences);
         catalog.active.text_size = super::super::text_size(text);
         m.themes = Some(catalog);
     });

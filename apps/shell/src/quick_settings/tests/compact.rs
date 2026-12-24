@@ -518,11 +518,11 @@ fn switch_progress_fits_beside_the_device_name() {
 
 #[gpui::test]
 fn the_idle_scrollbar_stands_out_against_the_panel(cx: &mut TestAppContext) {
-    use crate::theme::Theme;
+    use crowbar_theme::builtin::{nullkeel_dark, nullkeel_light};
     let (model, mut win) = open(devices(), cx);
     resize(&mut win, 213., 133.);
-    for theme in [Theme::Light, Theme::Dark] {
-        model.update(cx, |m, _| m.preferences.theme = theme);
+    for theme in [nullkeel_light(), nullkeel_dark()] {
+        model.update(cx, |m, _| m.themes = Some(crate::theme_catalog::showing(&theme)));
         cx.update(gpui::App::refresh_windows);
         win.run_until_parked();
         let track = win.debug_bounds("Quick Settings scroll track").unwrap();

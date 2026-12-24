@@ -31,10 +31,10 @@ fn embedded_nord_uses_the_reviewed_dark_palette_with_both_shell_backgrounds() {
     let dir = tempfile::tempdir().unwrap();
     let store = ThemeStore::new(dir.path().join("config"), dir.path().join("system"));
     for name in FALLBACK {
-        let saved = store.apply_theme("nord", Some(name), None).unwrap();
+        let saved = store.apply_theme("nord", Some(name)).unwrap();
         assert_eq!(saved.colors, dark.colors);
         assert_eq!(store.load_identity().unwrap().selected_background(), Some(name));
-        let restored = store.apply_theme("nord", None, None).unwrap();
+        let restored = store.apply_theme("nord", None).unwrap();
         assert_eq!(restored.theme_id, "nord");
         assert_eq!(restored.background.as_deref(), Some(name));
     }
@@ -68,7 +68,7 @@ fn nord_resolves_offline_and_both_tones_pass_every_scene_check() {
         assert_eq!(variant.default_wallpaper.as_deref(), Some(order[0]));
         let colors = &variant.colors;
         let pairs = review::checks(colors);
-        assert_eq!(pairs.len(), 76);
+        assert_eq!(pairs.len(), 70);
         for pair in pairs {
             assert!(pair.passes(), "{id} · {pair}");
         }
@@ -87,12 +87,6 @@ fn nord_resolves_offline_and_both_tones_pass_every_scene_check() {
                     "{id} · #{ink:06x} on selected #{ground:06x}"
                 );
             }
-        }
-        let [_, motion, effects, blur, contrast] = review::overlays(colors);
-        assert!(motion.instant);
-        for fallback in [effects, blur, contrast] {
-            assert!(fallback.opaque);
-            assert_eq!(fallback.on_dark.background, fallback.on_light.background);
         }
     }
 }

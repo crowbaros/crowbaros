@@ -723,22 +723,25 @@ fn each_request_is_written_with_its_op_first_and_its_fields_in_the_contracts_ord
                 focus: 0x49d7e8,
                 line: 0x3b4a58,
                 canvas: 0x11161c,
-                ..crowbar_theme::ThemeColors::studio_neutral()
+                ..crowbar_theme::builtin::nullkeel_mono().colors
             })
             .unwrap();
         let _ = compositor.frame_capabilities();
-        let mut glass = crowbar_theme::ActiveTheme::fallback();
-        glass.visuals.style = crowbar_theme::style::Style::Glass;
-        glass.colors.focus = 0x49d7e8;
-        glass.colors.line = 0x3b4a58;
-        glass.colors.canvas = 0x11161c;
+        let mut framed = crowbar_theme::ActiveTheme::fallback();
+        framed.colors.focus = 0x49d7e8;
+        framed.colors.line = 0x3b4a58;
+        framed.colors.canvas = 0x11161c;
         compositor
             .set_frame_style(
-                &glass.colors,
-                Some(glass.colors.agent()),
-                glass.visuals.resolve(false),
+                &framed.colors,
+                Some(framed.colors.agent()),
+                crowbar_theme::style::SurfaceStyle {
+                    corners: 10,
+                    shadow: 8,
+                    ..framed.visuals.resolve()
+                },
                 Some(crowbar_theme::icons::Treatment::Outline),
-                Some(glass.cursor.selection()),
+                Some(framed.cursor),
             )
             .unwrap();
         compositor.start_screensaver().unwrap();
@@ -1313,7 +1316,7 @@ fn every_reply_fixture_is_read_with_its_exact_outcome() {
         }),
         ("set_frame_style.reply.json", |c| {
             let theme = crowbar_theme::ActiveTheme::fallback();
-            c.set_frame_style(&theme.colors, None, theme.visuals.resolve(false), None, None)
+            c.set_frame_style(&theme.colors, None, theme.visuals.resolve(), None, None)
                 .map(|()| String::new())
         }),
         ("window_icon.reply.json", |c| {
@@ -1378,7 +1381,7 @@ fn every_reply_fixture_is_read_with_its_exact_outcome() {
             c.revoke_share("t-1", None, None, None).map(|()| String::new())
         }),
         ("set_theme.reply.json", |c| {
-            c.set_theme(&crowbar_theme::ThemeColors::studio_neutral())
+            c.set_theme(&crowbar_theme::builtin::nullkeel_mono().colors)
                 .map(|()| String::new())
         }),
         ("show_agent_workspace.reply.json", |c| {

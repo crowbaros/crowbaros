@@ -150,7 +150,7 @@ may produce different bytes.
 
 The [offline tests](../../tests/families/bundles/solarized.rs) resolve both tones with an
 empty catalog and reopen each separately with its matching wallpaper and
-with no art. Both pass all 76 [review checks](../../src/review/mod.rs)
+with no art. Both pass all 70 [review checks](../../src/review/mod.rs)
 without warnings. Minimum ratios below round down to three decimals.
 
 | Pair | Dark | Light |

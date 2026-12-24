@@ -960,27 +960,28 @@ impl SettingsManager {
         Ok(())
     }
 
-    /// Migrates a legacy SQLite `free_hosted_models = true` flag when no
-    /// settings file exists yet.
-    pub fn apply_legacy_free_models_if_no_file(&mut self, legacy_enabled: bool) {
+    /// Turns on free hosted Models as the store last kept the choice, when no
+    /// settings file says.
+    pub fn restore_free_models_if_no_file(&mut self, enabled: bool) {
         if self.last_raw.is_none()
             && self.error.is_none()
-            && legacy_enabled
+            && enabled
             && let Some(oc) = self.settings.instance_mut(OPENCODE_INSTANCE_ID)
         {
             oc.free_hosted_models = true;
         }
     }
 
-    /// Migrates a legacy SQLite `default_mode` when no settings file exists yet.
-    pub fn apply_legacy_default_mode_if_no_file(&mut self, legacy_mode: &str) {
+    /// Takes the starting mode as the store last kept it, when no settings
+    /// file says.
+    pub fn restore_default_mode_if_no_file(&mut self, mode: &str) {
         if self.last_raw.is_none()
             && self.error.is_none()
             && self.settings.new_thread.mode.is_none()
-            && STARTING_MODES.contains(&legacy_mode)
-            && legacy_mode != harness::STARTING_MODE
+            && STARTING_MODES.contains(&mode)
+            && mode != harness::STARTING_MODE
         {
-            self.settings.new_thread.mode = Some(legacy_mode.to_string());
+            self.settings.new_thread.mode = Some(mode.to_string());
         }
     }
 }

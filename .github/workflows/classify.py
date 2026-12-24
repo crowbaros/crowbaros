@@ -14,6 +14,7 @@ Environment inputs:
   GITHUB_OUTPUT  Optional path to append outputs to
 """
 from collections import deque
+import json
 import os
 from pathlib import Path
 import re
@@ -48,6 +49,7 @@ GLOBAL_FILES = {
     b".github/workflows/ci.yml",
     b".github/workflows/classify.py",
     b".github/workflows/cache/zstdmt",
+    b".github/workflows/prune_builds.py",
 }
 GPUI_PATCH_PREFIXES = (b"third_party/gpui/patches/", b"third_party/gpui/packaging/")
 LAB_SCRIPT_PREFIXES = (
@@ -125,7 +127,7 @@ TEST_READ_PREFIXES = {
     b"apps/transfer/packaging/": ("crowbar-actions",),
     b"apps/viewer/packaging/": ("crowbar-actions",),
     b"base/desktop/icons/": ("crowbar-ui",),
-    b"base/desktop/themes/": ("crowbar-actions", "crowbar-theme"),
+    b"base/desktop/themes/": ("crowbar-theme",),
     b"compositor/assets/cursors/": ("crowbar-ui",),
     b"compositor/assets/icons/": ("crowbar-ui",),
 }
@@ -301,6 +303,23 @@ def transitive_dependents(seeds, rev_deps):
                 queue.append(dependent)
     affected.discard("fulcrum-wire")
     return affected
+
+
+def interface_legs(outputs, event):
+    """The runners Interface needs. Outside a pull request it tests every app."""
+    packages = set(outputs["interface_packages"].split())
+    desktop = "true" in (outputs["saved_appearance"], outputs["spelling_desktop"])
+    if not packages and not desktop:
+        return []
+    whole = event != "pull_request"
+    legs = {
+        "Lint": whole or packages,
+        "Apps": whole or packages - {"crowbaros-shell", "crowbaros-viewer"},
+        "Shell": whole or "crowbaros-shell" in packages,
+        "Viewer": whole or "crowbaros-viewer" in packages,
+        "Desktop": desktop,
+    }
+    return [leg for leg, needed in legs.items() if needed]
 
 
 def changed_files(repo_root, env):
@@ -513,6 +532,7 @@ def classify(repo_root, env):
 def main():
     repo_root = Path(os.environ.get("CLASSIFY_REPO", str(Path.cwd()))).resolve()
     outputs, logs = classify(repo_root, os.environ)
+    outputs["interface_legs"] = json.dumps(interface_legs(outputs, os.environ.get("EVENT")))
     for line in logs:
         print(line)
     lines = [f"{k}={v}" for k, v in outputs.items()]

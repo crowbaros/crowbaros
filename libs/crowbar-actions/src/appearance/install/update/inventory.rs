@@ -68,9 +68,13 @@ impl Inventory {
         Ok(Self(files))
     }
 
-    pub(super) fn reference(&self, id: &str, release: &Release, original: bool) -> Result<ReleaseRef, ActionError> {
+    pub(super) fn reference(
+        &self,
+        index: String,
+        release: &Release,
+        original: bool,
+    ) -> Result<ReleaseRef, ActionError> {
         let files = super::digest(&self.0)?;
-        let index = release.index_digest(id).ok_or_else(changed)?;
         let folder = release.art_folder();
         let mut wallpapers = BTreeSet::new();
         for name in release.variants.values().flat_map(|theme| &theme.backgrounds) {
@@ -88,14 +92,9 @@ impl Inventory {
         })
     }
 
-    pub(super) fn verified(
-        root: &Path,
-        id: &str,
-        release: &Release,
-        expected: &ReleaseRef,
-    ) -> Result<Self, ActionError> {
+    pub(super) fn verified(root: &Path, release: &Release, expected: &ReleaseRef) -> Result<Self, ActionError> {
         let files = Self::read(root, release)?;
-        if files.reference(id, release, expected.original)? != *expected {
+        if files.reference(expected.index.clone(), release, expected.original)? != *expected {
             return Err(changed());
         }
         Ok(files)

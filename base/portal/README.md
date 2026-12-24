@@ -2,7 +2,7 @@
 
 Base's backend for the portal's Settings and FileChooser.
 It tells apps whether the desktop is dark or light, whether the person
-has chosen high contrast, and how large they keep their text. Base's [README](../README.md#the-portal) explains
+has applied a high contrast theme, and how large they keep their text. Base's [README](../README.md#the-portal) explains
 how it fits with the portal and GTK's backend.
 
 For ordinary `OpenFile` and `SaveFile` requests on
@@ -24,18 +24,19 @@ It serves `org.freedesktop.impl.portal.Settings` at
 `/org/freedesktop/portal/desktop`, under the name
 `org.freedesktop.impl.portal.desktop.crowbar`, on the person's session bus,
 which starts it when the portal first asks for it. The two unsigned integer
-keys in `org.freedesktop.appearance` describe one saved revision. The theme
-and Studio Mode set `color-scheme`.
+keys in `org.freedesktop.appearance` describe one saved revision. The tone of the
+applied theme sets `color-scheme`.
 
-| Saved appearance | `color-scheme` |
+| Applied theme | `color-scheme` |
 | --- | --- |
 | Dark | 1, dark |
-| Light, Warm Paper | 2, light |
-| Studio mode, over any theme | 1, dark, as its neutral colours are dark and foot's theme takes it |
+| Light | 2, light |
 | Nothing saved, or a file it cannot read | 1, dark, the default theme, Nullkeel Dark |
 
-The `contrast` key is 1 for High contrast and 0 for no preference. Correcting
-an unreadable private palette leaves this preference alone. A desktop trial
+The `contrast` key is 1 when the applied theme's colours are
+[high contrast](../../DESIGN.md#high-contrast) ones, as in High Contrast Dark and
+Light, and 0 for no preference. Correcting an unreadable private palette leaves
+it at 0. A desktop trial
 does not change either key.
 
 One more key follows the person's [text size](../../libs/crowbar-theme/README.md#text-size):

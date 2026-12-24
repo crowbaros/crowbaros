@@ -761,22 +761,20 @@ fn a_second_interruption_never_bundles_an_uncertain_prompt_with_unsent_siblings(
     assert_eq!(prompts.lines().filter(|line| *line == "part 1").count(), 1);
 }
 
-fn before_dispatch_tracking(db: &rusqlite::Connection) {
+fn forget_dispatch(db: &rusqlite::Connection) {
     db.execute_batch(
-        "ALTER TABLE tasks DROP COLUMN deleted_prompt_may_have_been_sent;
-        ALTER TABLE tasks DROP COLUMN progress_turn;
-        ALTER TABLE turns DROP COLUMN review_admission;
-        ALTER TABLE task_groups DROP COLUMN recovery_version;
-        UPDATE meta SET value='46' WHERE key='schema_version';",
+        "UPDATE tasks SET deleted_prompt_may_have_been_sent=NULL,progress_turn=NULL;
+        UPDATE turns SET review_admission=NULL;
+        UPDATE task_groups SET recovery_version=0;",
     )
     .unwrap();
 }
 
 #[test]
-fn missing_history_on_an_older_session_never_causes_an_automatic_fresh_start() {
+fn missing_history_on_a_session_without_dispatch_evidence_never_causes_an_automatic_fresh_start() {
     let dir = TempDir::new();
     let (mut lever, parent, receipt) = saved_session_without_a_prompt(&dir.0);
-    before_dispatch_tracking(&store(&lever));
+    forget_dispatch(&store(&lever));
     let (lever, mut peer) = restart(&dir.0, &mut lever);
     let held = tasks(&mut peer, &parent);
     assert_eq!(held[0]["recovery"]["state"], "uncertain", "{held}");
@@ -793,26 +791,25 @@ fn missing_history_on_an_older_session_never_causes_an_automatic_fresh_start() {
 }
 
 #[test]
-fn an_upgrade_without_dispatch_evidence_keeps_the_person_in_charge_after_another_crash() {
+fn a_restart_without_dispatch_evidence_keeps_the_person_in_charge_after_another_crash() {
     let dir = TempDir::new();
     let (mut lever, _, parent, _) = before_dispatch(&dir.0);
     let db = store(&lever);
     lever.kill_and_wait();
-    before_dispatch_tracking(&db);
+    forget_dispatch(&db);
     let (mut lever, mut peer) = restart(&dir.0, &mut lever);
-    let legacy = tasks(&mut peer, &parent);
+    let held = tasks(&mut peer, &parent);
     assert!(
-        legacy
-            .as_array()
+        held.as_array()
             .unwrap()
             .iter()
             .all(|t| t["recovery"]["state"] == "uncertain")
     );
-    let auto = decision(&parent, &legacy[0], json!({"kind":"resume-remaining"}));
+    let auto = decision(&parent, &held[0], json!({"kind":"resume-remaining"}));
     assert_eq!(call(&mut peer, auto)["code"], "refused");
     std::fs::remove_file(dir.0.join("checking-review")).unwrap();
     std::fs::write(dir.0.join("hold-review"), "").unwrap();
-    let repeat = decision(&parent, &legacy[0], json!({"kind":"send-again","task":legacy[0]["id"]}));
+    let repeat = decision(&parent, &held[0], json!({"kind":"send-again","task":held[0]["id"]}));
     assert_eq!(call(&mut peer, repeat.clone())["reply"], "ok");
     wait_until("the second check", || dir.0.join("checking-review").exists());
     let (_lever, mut peer) = restart(&dir.0, &mut lever);

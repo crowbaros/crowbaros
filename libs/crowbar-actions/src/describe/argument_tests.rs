@@ -1,14 +1,11 @@
 use super::*;
-use crate::appearance::drafts::{
-    ThemeArtworkArgs, ThemeCreateArgs, ThemeDraftsArgs, ThemeEditArgs, ThemeSaveArgs, ThemeSuggestArgs,
-};
 use crate::appearance::export::ThemeExportArgs;
 use crate::appearance::install::{ThemeDownloadArgs, ThemeInstallArgs, ThemeUpdateArgs};
-use crate::appearance::profiles::{ProfileApplyArgs, ProfileCompareArgs, ProfileListArgs, ProfileSaveArgs};
+use crate::appearance::library::{ThemeArtworkArgs, ThemeCreateArgs, ThemeEditArgs, ThemeIdArgs, ThemeVersionArgs};
 use crate::appearance::{
-    AppearanceGetArgs, AppearanceHistoryArgs, AppearancePinArgs, AppearanceResetArgs, AppearanceSetArgs,
-    AppearanceSyncArgs, HistoryTargetArgs, ThemeApplyArgs, ThemeCancelArgs, ThemeFavoriteArgs, ThemeListArgs,
-    ThemePreviewArgs, ThemeUndoArgs, WallpaperFollowArgs, WallpaperNextArgs, WallpaperPinArgs, WallpaperSetArgs,
+    AppearanceChange, AppearanceGetArgs, AppearanceResetArgs, AppearanceSetArgs, AppearanceSyncArgs,
+    AppearanceUndoArgs, ThemeApplyArgs, ThemeCancelArgs, ThemeFavoriteArgs, ThemeListArgs, ThemePreviewArgs,
+    WallpaperFollowArgs, WallpaperNextArgs, WallpaperPinArgs, WallpaperSetArgs,
 };
 use crate::apps::{AppsListArgs, AppsStartArgs};
 use crate::bluetooth::{BluetoothDeviceArgs, BluetoothGetArgs, BluetoothScanArgs, BluetoothSetArgs};
@@ -63,10 +60,7 @@ fn args_type_of(id: ActionId) -> ArgsType {
         ActionId::AppearanceGet => args_type::<AppearanceGetArgs>(),
         ActionId::AppearanceReset => args_type::<AppearanceResetArgs>(),
         ActionId::AppearanceSet => args_type::<AppearanceSetArgs>(),
-        ActionId::AppearanceHistory => args_type::<AppearanceHistoryArgs>(),
-        ActionId::AppearancePin => args_type::<AppearancePinArgs>(),
-        ActionId::AppearanceRestore | ActionId::AppearanceRemove => args_type::<HistoryTargetArgs>(),
-        ActionId::ThemeUndo => args_type::<ThemeUndoArgs>(),
+        ActionId::AppearanceUndo => args_type::<AppearanceUndoArgs>(),
         ActionId::AppsList => args_type::<AppsListArgs>(),
         ActionId::DefaultAppsGet => args_type::<DefaultAppsGetArgs>(),
         ActionId::DefaultAppsSet => args_type::<DefaultAppsSetArgs>(),
@@ -168,19 +162,14 @@ fn args_type_of(id: ActionId) -> ArgsType {
         ActionId::ThemeValidate => args_type::<ThemeValidateArgs>(),
         ActionId::AppearanceSync => args_type::<AppearanceSyncArgs>(),
         ActionId::ThemeList => args_type::<ThemeListArgs>(),
-        ActionId::ProfileList => args_type::<ProfileListArgs>(),
-        ActionId::ProfileSave => args_type::<ProfileSaveArgs>(),
-        ActionId::ProfileCompare => args_type::<ProfileCompareArgs>(),
-        ActionId::ProfileApply => args_type::<ProfileApplyArgs>(),
-        ActionId::ThemeDrafts => args_type::<ThemeDraftsArgs>(),
+        ActionId::ThemeShow | ActionId::ThemeRestore => args_type::<ThemeIdArgs>(),
+        ActionId::ThemeReset | ActionId::ThemeDelete => args_type::<ThemeVersionArgs>(),
         ActionId::ThemeCreate => args_type::<ThemeCreateArgs>(),
         ActionId::ThemeEdit => args_type::<ThemeEditArgs>(),
-        ActionId::ThemeSave => args_type::<ThemeSaveArgs>(),
         ActionId::ThemeExport => args_type::<ThemeExportArgs>(),
         ActionId::ThemeInstall => args_type::<ThemeInstallArgs>(),
         ActionId::ThemeDownload => args_type::<ThemeDownloadArgs>(),
         ActionId::ThemeUpdate => args_type::<ThemeUpdateArgs>(),
-        ActionId::ThemeSuggest => args_type::<ThemeSuggestArgs>(),
         ActionId::ThemeArtwork => args_type::<ThemeArtworkArgs>(),
         ActionId::ThemeFavorite => args_type::<ThemeFavoriteArgs>(),
         ActionId::ThemeApply => args_type::<ThemeApplyArgs>(),
@@ -595,7 +584,7 @@ fn this_test_decodes_each_actions_arguments_into_the_type_dispatch_decodes_them_
 }
 
 #[test]
-fn the_accent_revision_guard_needs_a_setting_in_the_discovered_input() {
+fn the_revision_guard_needs_a_setting_in_the_discovered_input() {
     let id = ActionId::AppearanceSet;
     let schema = descriptor_for(id).input_schema;
     assert_eq!(schema["type"], "object");
@@ -614,7 +603,7 @@ fn the_accent_revision_guard_needs_a_setting_in_the_discovered_input() {
         let guard_only = args.get("expected_revision").is_some();
         args["expected_revision"] = json!(0);
         let edit: AppearanceSetArgs = serde_json::from_value(args.clone()).unwrap();
-        assert_eq!(edit.is_empty(), guard_only, "{args}");
+        assert_eq!(AppearanceChange::from(edit).is_empty(), guard_only, "{args}");
     }
 }
 

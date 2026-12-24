@@ -78,23 +78,16 @@ fn status_changes_retain_a_readable_shape_without_any_color() -> gpui::Result<()
 #[test]
 fn the_folder_ink_contrasts_on_plain_and_selected_rows_across_all_palettes() {
     for design in builtin_themes() {
-        let mut active = ActiveTheme::from_theme(design, false, None);
+        let mut active = ActiveTheme::from_theme(&design, None);
         for choice in FolderColor::ALL {
-            active.icons.adjustment.folder = Some(choice);
-            active.icons.adjustment.treatment = Some(Treatment::Duotone);
-            for studio in [false, true] {
-                active.studio = studio;
-                let p = UiPalette::from_active(&active);
-                assert_eq!(p.icons.treatment, Treatment::Duotone);
-                if studio {
-                    let [_, r, g, b] = p.icons.folder.to_be_bytes();
-                    assert_eq!((r, g), (g, b));
-                }
-                for bg in [p.canvas, p.surface, p.surface_elevated] {
-                    for surface in [bg, mix(bg, p.focus, f64::from(0x24) / 255.)] {
-                        let ratio = contrast_ratio(p.icons.folder, surface);
-                        assert!(ratio >= 3., "{} {choice:?} {studio} {ratio}", active.theme_id);
-                    }
+            active.icons.folder = choice;
+            active.icons.treatment = Treatment::Duotone;
+            let p = UiPalette::from_active(&active);
+            assert_eq!(p.icons.treatment, Treatment::Duotone);
+            for bg in [p.canvas, p.surface, p.surface_elevated] {
+                for surface in [bg, mix(bg, p.focus, f64::from(0x24) / 255.)] {
+                    let ratio = contrast_ratio(p.icons.folder, surface);
+                    assert!(ratio >= 3., "{} {choice:?} {ratio}", active.theme_id);
                 }
             }
         }

@@ -11,10 +11,11 @@ import sys
 import tempfile
 import threading
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import zlib
 
 import guest
+from scenarios.agent_threads import StubModelSession
 
 
 class GuestFixture(unittest.TestCase):
@@ -365,6 +366,64 @@ class Screendumps(unittest.TestCase):
         self.path.write_bytes(bytes(header))
         with self.assertRaises(ValueError):
             guest.png_pixels(self.path)
+
+
+class LeverStore(unittest.TestCase):
+    HOLD = """
+import signal, sys
+held = [open(path, 'a') for path in sys.argv[1:]]
+print('held', flush=True)
+signal.pause()
+"""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        home = Path(temporary.name).resolve() / 'a home'
+        self.state = home / '.local/state/crowbaros/lever'
+        self.state.mkdir(parents=True)
+        session = Mock()
+        session.person.return_value = ('person', str(home))
+        session.guest.ssh.side_effect = lambda command: subprocess.run(
+            command, shell=True, check=True, text=True, capture_output=True)
+        self.stub = StubModelSession(session)
+
+    def hold(self, *names):
+        child = subprocess.Popen([sys.executable, '-c', self.HOLD, *(self.state / name for name in names)],
+                                 stdout=subprocess.PIPE)
+        self.addCleanup(child.stdout.close)
+        self.addCleanup(child.wait)
+        self.addCleanup(child.kill)
+        self.assertEqual(child.stdout.readline(), b'held\n')
+        (self.state / 'running').write_text(f'{child.pid}\n')
+        return child
+
+    def assert_fails(self, message):
+        with self.assertRaises(subprocess.CalledProcessError) as failed:
+            self.stub.lever_store()
+        self.assertIn(message, failed.exception.stderr)
+
+    def test_the_store_the_running_lever_has_open_is_taken_and_no_leftover(self):
+        for name in ('lever-v9-0a1b2c3d.sqlite', 'lever.sqlite'):
+            with self.subTest(name=name):
+                for leftover in ('lever.sqlite', 'lever-v10-0a1b2c3d.sqlite', 'lever-v9-ffffffff.sqlite'):
+                    (self.state / leftover).touch()
+                self.hold(name, name + '-wal', name + '-shm', 'lever.log')
+                self.assertEqual(self.stub.lever_store(), str(self.state / name))
+
+    def test_no_store_or_two_are_no_answer(self):
+        self.hold('lever.log', 'lever-v9-0a1b2c3d.sqlite-wal')
+        self.assert_fails('found []')
+        self.hold('lever.sqlite', 'lever-v9-0a1b2c3d.sqlite')
+        self.assert_fails("found ['lever-v9-0a1b2c3d.sqlite', 'lever.sqlite']")
+
+    def test_a_lookup_after_lever_stopped_fails(self):
+        child = self.hold('lever-v9-0a1b2c3d.sqlite')
+        child.kill()
+        child.wait()
+        self.assert_fails('no Lever is running')
+        (self.state / 'running').unlink()
+        self.assert_fails('no Lever is running')
 
 
 if __name__ == '__main__':

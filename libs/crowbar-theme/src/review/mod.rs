@@ -5,34 +5,7 @@ mod scenes;
 pub use crate::details::Syntax;
 pub use scenes::{Frame, NOTIFICATION, SCENES, Sample, Scene};
 
-use crate::{Appearance, ThemeColors, builtin_themes, contrast_ratio, mix};
-
-/// A review sample carries the design's tone and original ink without any artwork or paths.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Variant {
-    pub name: String,
-    pub appearance: Appearance,
-    pub colors: ThemeColors,
-    pub studio: bool,
-}
-
-/// The embedded collection and its neutral override, independent of the installed catalog.
-pub fn variants() -> impl Iterator<Item = Variant> {
-    builtin_themes()
-        .into_iter()
-        .map(|theme| Variant {
-            name: theme.name,
-            appearance: theme.appearance,
-            colors: theme.colors,
-            studio: false,
-        })
-        .chain([Variant {
-            name: "Studio Mode".into(),
-            appearance: Appearance::Dark,
-            colors: ThemeColors::studio_neutral(),
-            studio: true,
-        }])
-}
+use crate::{ThemeColors, contrast_ratio, mix};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Status {
@@ -133,74 +106,29 @@ pub fn ansi(c: &ThemeColors) -> [Contrast; 16] {
 pub const LIGHT_CONTENT: u32 = 0xffffff;
 pub const DARK_CONTENT: u32 = 0x000000;
 
+/// A still of a notification over whatever is behind it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Overlay {
     pub name: &'static str,
-    pub opaque: bool,
     pub instant: bool,
     pub on_light: Contrast,
     pub on_dark: Contrast,
 }
 
-#[derive(Clone, Copy, Default)]
-struct Conditions {
-    reduced_motion: bool,
-    reduced_effects: bool,
-    missing_blur: bool,
-    high_contrast: bool,
-}
-
-impl Conditions {
-    fn sample(self, name: &'static str, c: &ThemeColors) -> Overlay {
-        let opaque = self.reduced_effects || self.missing_blur || self.high_contrast;
-        let instant = self.reduced_motion || self.reduced_effects || self.high_contrast;
-        let (text, surface) = if self.high_contrast {
-            if contrast_ratio(LIGHT_CONTENT, c.canvas) > contrast_ratio(DARK_CONTENT, c.canvas) {
-                (LIGHT_CONTENT, DARK_CONTENT)
-            } else {
-                (DARK_CONTENT, LIGHT_CONTENT)
-            }
-        } else if instant {
-            (c.text, c.surface_elevated)
-        } else {
-            (c.text, mix(c.surface, c.surface_elevated, 0.5))
-        };
-        let over = |behind| if opaque { surface } else { mix(behind, surface, 0.9) };
+/// The midpoint of a notification's surface transition, and its only state when motion is off.
+pub fn overlays(c: &ThemeColors) -> [Overlay; 2] {
+    let still = |name, instant, surface| {
+        let over = |behind| mix(behind, surface, 0.9);
         Overlay {
             name,
-            opaque,
             instant,
-            on_light: Contrast::text(name, text, "light content", over(LIGHT_CONTENT)),
-            on_dark: Contrast::text(name, text, "dark content", over(DARK_CONTENT)),
+            on_light: Contrast::text(name, c.text, "light content", over(LIGHT_CONTENT)),
+            on_dark: Contrast::text(name, c.text, "dark content", over(DARK_CONTENT)),
         }
-    }
-}
-
-/// A still at the midpoint of a notification's surface transition, or its final state when motion is off.
-pub fn overlays(c: &ThemeColors) -> [Overlay; 5] {
-    let full = Conditions::default();
+    };
     [
-        full.sample("Full effects", c),
-        Conditions {
-            reduced_motion: true,
-            ..full
-        }
-        .sample("Reduced motion", c),
-        Conditions {
-            reduced_effects: true,
-            ..full
-        }
-        .sample("Reduced effects", c),
-        Conditions {
-            missing_blur: true,
-            ..full
-        }
-        .sample("Blur unavailable", c),
-        Conditions {
-            high_contrast: true,
-            ..full
-        }
-        .sample("High contrast", c),
+        still("Full motion", false, mix(c.surface, c.surface_elevated, 0.5)),
+        still("Reduced motion", true, c.surface_elevated),
     ]
 }
 

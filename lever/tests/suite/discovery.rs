@@ -977,6 +977,100 @@ fn lever_started_session_and_its_subagent_are_never_duplicated_by_discovery() {
 }
 
 #[test]
+fn a_session_a_harness_still_lists_comes_back_as_a_new_thread_when_lever_starts_a_new_store() {
+    let dir = TempDir::new();
+    let store_dir = dir.0.join("harness-store");
+    let sessions_file = store_dir.join("sessions.json");
+    let rpc_log = dir.0.join("rpc.jsonl");
+    let book = dir.0.join("Book");
+    std::fs::create_dir_all(&book).unwrap();
+    write_sessions_file(&sessions_file, &json!([]));
+    let script = write_script(
+        &dir.0,
+        &json!({
+            "list_sessions": true,
+            "sessions_file": sessions_file.to_str().unwrap(),
+            "modes": true,
+            "turns": [{"chunks": ["Read."]}, {"chunks": ["Read."]}],
+        }),
+    );
+    let mut lever = start_lever_with_discovery(&dir.0, &script, Some(&rpc_log), &store_dir);
+    let mut peer = handshake(&lever.person);
+    let open = json!({"op":"open-project","path":book});
+    let threads = |peer: &mut _| {
+        let listed = ask_lever(peer, json!({"op":"list","archived":true}));
+        listed["threads"].as_array().unwrap().clone()
+    };
+
+    let project = ask_lever(&mut peer, open.clone())["project"].clone();
+    let sent: Vec<_> = ["Read the draft", "Read it once"]
+        .map(|text| {
+            let sent = ask_lever(
+                &mut peer,
+                json!({"op":"send","project":project,"cwd":book,"mode":"full-access","text":text}),
+            );
+            assert_eq!(sent["reply"], "sent", "{sent}");
+            turn_events(&mut peer, sent["thread"].as_str().unwrap(), 1);
+            sent["thread"].clone()
+        })
+        .into();
+    let deleted = ask_lever(&mut peer, json!({"op":"delete","thread":sent[1]}));
+    assert_eq!(deleted["reply"], "deleted", "{deleted}");
+    let mut sessions = session_ids(&required_log_entries(&rpc_log), "session/prompt");
+    sessions.dedup();
+    assert_eq!(sessions.len(), 2, "{sessions:?}");
+    let session =
+        |id: &str, title: &str| json!({"session_id":id,"cwd":book,"title":title,"updated_at":"2026-04-10T12:00:00Z"});
+    write_sessions_file(
+        &sessions_file,
+        &json!([
+            session(&sessions[0], "Its harness's title"),
+            session(&sessions[1], "Deleted in Lever"),
+            session("ses_by_hand", "By hand"),
+        ]),
+    );
+    wait_until("the session started by hand is listed", || {
+        threads(&mut peer).len() == 2
+    });
+    let before = threads(&mut peer);
+    let (kept, by_hand): (Vec<_>, Vec<_>) = before.iter().partition(|t| t["thread"] == sent[0]);
+    let (kept, by_hand) = (kept[0], by_hand[0]);
+    assert_eq!((&kept["mode"], &kept["project"]), (&json!("full-access"), &project));
+    assert_ne!(by_hand["mode"], "full-access");
+    lever.kill_and_wait();
+    let database = lever.database().into_os_string().into_string().unwrap();
+    for kind in ["", "-wal", "-shm"] {
+        std::fs::rename(
+            format!("{database}{kind}"),
+            lever.state.join(format!("lever.sqlite{kind}")),
+        )
+        .unwrap();
+    }
+
+    let lever = start_lever_with_discovery(&dir.0, &script, Some(&rpc_log), &store_dir);
+    let mut peer = handshake(&lever.person);
+    wait_until("the harness's sessions are listed again", || {
+        threads(&mut peer).len() == 3
+    });
+    let after = threads(&mut peer);
+    let mut titles = Vec::new();
+    for thread in &after {
+        assert!(before.iter().all(|t| t["thread"] != thread["thread"]));
+        assert_eq!(thread["mode"], by_hand["mode"], "{thread}");
+        assert!(thread["project"].is_null(), "{thread}");
+        titles.push(thread["title"].as_str().unwrap());
+    }
+    titles.sort_unstable();
+    assert_eq!(titles, ["By hand", "Deleted in Lever", "Its harness's title"]);
+
+    let again = ask_lever(&mut peer, open)["project"].clone();
+    assert_ne!(again, project);
+    wait_until("the threads join the project of their folder", || {
+        threads(&mut peer).iter().all(|t| t["project"] == again)
+    });
+}
+
+#[test]
 fn external_session_load_failure_is_retryable_and_delete_does_not_resurrect() {
     let dir = TempDir::new();
     let store_dir = dir.0.join("harness-store");
@@ -1393,7 +1487,7 @@ fn a_session_found_empty_is_no_thread_until_it_changes() {
         let mut lever = lever;
         lever.signal(libc::SIGTERM);
         assert_eq!(lever.wait().code(), Some(0));
-        let db = rusqlite::Connection::open(dir.0.join("state").join("lever.sqlite")).unwrap();
+        let db = rusqlite::Connection::open(lever.database()).unwrap();
         db.execute(
             "INSERT INTO quiet_sessions (harness_session_id, stamp) VALUES ('ses_quiet', '2026-04-10T12:00:00.100Z')",
             [],
@@ -1471,7 +1565,7 @@ fn a_session_that_cannot_be_written_is_listed_again_later_each_time() {
     let mut lever = start_lever_with_discovery(&dir.0, &script, None, &store_dir);
     lever.signal(libc::SIGTERM);
     assert_eq!(lever.wait().code(), Some(0));
-    let db = rusqlite::Connection::open(dir.0.join("state").join("lever.sqlite")).unwrap();
+    let db = rusqlite::Connection::open(lever.database()).unwrap();
     db.execute_batch("CREATE TRIGGER refused BEFORE INSERT ON threads BEGIN SELECT RAISE(ABORT, 'refused'); END;")
         .unwrap();
     drop(db);
@@ -1513,7 +1607,7 @@ fn a_session_that_could_not_be_written_waits_through_a_failed_listing() {
     let mut lever = start_lever_with_discovery(&dir.0, &script, None, &store_dir);
     lever.signal(libc::SIGTERM);
     assert_eq!(lever.wait().code(), Some(0));
-    let db_path = dir.0.join("state").join("lever.sqlite");
+    let db_path = lever.database();
     rusqlite::Connection::open(&db_path)
         .unwrap()
         .execute_batch("CREATE TRIGGER refused BEFORE INSERT ON threads BEGIN SELECT RAISE(ABORT, 'refused'); END;")
@@ -1589,7 +1683,7 @@ fn a_listed_session_whose_thread_cannot_be_updated_is_listed_again_later_each_ti
         json!({ "touch_on_start": starts.to_str().unwrap() }),
         json!([{ "kind": "user_text", "text": "hi" }, { "kind": "text", "text": "hello" }]),
     );
-    let db_path = lever.state.join("lever.sqlite");
+    let db_path = lever.database();
     rusqlite::Connection::open(&db_path)
         .unwrap()
         .execute_batch(
@@ -1649,7 +1743,7 @@ fn discovery_that_cannot_read_levers_database_tries_again_later_each_time() {
     watcher.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
     write_frame(&mut watcher, &json!({ "op": "list", "watch": true })).unwrap();
     assert_eq!(read_frame(&mut watcher).unwrap()["reply"], "list");
-    let db_path = lever.state.join("lever.sqlite");
+    let db_path = lever.database();
     rusqlite::Connection::open(&db_path)
         .unwrap()
         .execute_batch("ALTER TABLE quiet_sessions RENAME TO quiet_sessions_away")
@@ -1715,7 +1809,7 @@ fn a_running_harness_whose_listing_cannot_be_read_against_levers_database_lists_
     watcher.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
     write_frame(&mut watcher, &json!({ "op": "list", "watch": true })).unwrap();
     assert_eq!(read_frame(&mut watcher).unwrap()["reply"], "list");
-    let db_path = lever.state.join("lever.sqlite");
+    let db_path = lever.database();
     rusqlite::Connection::open(&db_path)
         .unwrap()
         .execute_batch("ALTER TABLE quiet_sessions RENAME TO quiet_sessions_away")
@@ -1773,7 +1867,7 @@ fn discovery_that_could_not_read_levers_database_waits_through_a_failed_listing(
     watcher.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
     write_frame(&mut watcher, &json!({ "op": "list", "watch": true })).unwrap();
     assert_eq!(read_frame(&mut watcher).unwrap()["reply"], "list");
-    let db_path = lever.state.join("lever.sqlite");
+    let db_path = lever.database();
     rusqlite::Connection::open(&db_path)
         .unwrap()
         .execute_batch("ALTER TABLE quiet_sessions RENAME TO quiet_sessions_away")
@@ -1846,7 +1940,7 @@ fn exports_while_lever_cannot_write(export: &str, refuse: &str) -> usize {
     let mut lever = stub.start(&dir.0, my_uid());
     lever.signal(libc::SIGTERM);
     assert_eq!(lever.wait().code(), Some(0));
-    rusqlite::Connection::open(dir.0.join("state").join("lever.sqlite"))
+    rusqlite::Connection::open(lever.database())
         .unwrap()
         .execute_batch(refuse)
         .unwrap();

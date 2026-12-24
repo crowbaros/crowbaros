@@ -255,76 +255,6 @@
           "oklch(83.57% 0.03056 196.23)",
           "oklch(95.00% 0.03056 196.23)"
         ]
-      },
-      "studio-background": {
-        "role": "neutral",
-        "displayName": "Studio Background",
-        "tonalRamp": [
-          "oklch(15.00% 0.00000 0.00)",
-          "oklch(26.43% 0.00000 0.00)",
-          "oklch(37.86% 0.00000 0.00)",
-          "oklch(49.29% 0.00000 0.00)",
-          "oklch(60.71% 0.00000 0.00)",
-          "oklch(72.14% 0.00000 0.00)",
-          "oklch(83.57% 0.00000 0.00)",
-          "oklch(95.00% 0.00000 0.00)"
-        ]
-      },
-      "studio-surface": {
-        "role": "neutral",
-        "displayName": "Studio Surface",
-        "tonalRamp": [
-          "oklch(15.00% 0.00000 0.00)",
-          "oklch(26.43% 0.00000 0.00)",
-          "oklch(37.86% 0.00000 0.00)",
-          "oklch(49.29% 0.00000 0.00)",
-          "oklch(60.71% 0.00000 0.00)",
-          "oklch(72.14% 0.00000 0.00)",
-          "oklch(83.57% 0.00000 0.00)",
-          "oklch(95.00% 0.00000 0.00)"
-        ]
-      },
-      "studio-text": {
-        "role": "neutral",
-        "displayName": "Studio Text",
-        "tonalRamp": [
-          "oklch(15.00% 0.00000 0.00)",
-          "oklch(26.43% 0.00000 0.00)",
-          "oklch(37.86% 0.00000 0.00)",
-          "oklch(49.29% 0.00000 0.00)",
-          "oklch(60.71% 0.00000 0.00)",
-          "oklch(72.14% 0.00000 0.00)",
-          "oklch(83.57% 0.00000 0.00)",
-          "oklch(95.00% 0.00000 0.00)"
-        ]
-      },
-      "studio-secondary-text": {
-        "role": "neutral",
-        "displayName": "Studio Secondary Text",
-        "tonalRamp": [
-          "oklch(15.00% 0.00000 0.00)",
-          "oklch(26.43% 0.00000 0.00)",
-          "oklch(37.86% 0.00000 0.00)",
-          "oklch(49.29% 0.00000 0.00)",
-          "oklch(60.71% 0.00000 0.00)",
-          "oklch(72.14% 0.00000 0.00)",
-          "oklch(83.57% 0.00000 0.00)",
-          "oklch(95.00% 0.00000 0.00)"
-        ]
-      },
-      "studio-line": {
-        "role": "neutral",
-        "displayName": "Studio Line",
-        "tonalRamp": [
-          "oklch(15.00% 0.00000 0.00)",
-          "oklch(26.43% 0.00000 0.00)",
-          "oklch(37.86% 0.00000 0.00)",
-          "oklch(49.29% 0.00000 0.00)",
-          "oklch(60.71% 0.00000 0.00)",
-          "oklch(72.14% 0.00000 0.00)",
-          "oklch(83.57% 0.00000 0.00)",
-          "oklch(95.00% 0.00000 0.00)"
-        ]
       }
     },
     "typographyMeta": {
@@ -435,7 +365,7 @@
       "kind": "custom",
       "refersTo": "toggle-row",
       "description": "Native Dark row and off switch; fixed-state visual sample, not a working preference control.",
-      "html": "<button class=\"ds-toggle-off\" role=\"switch\" aria-checked=\"false\"><span class=\"ds-toggle-off-copy\"><strong>Studio Mode</strong><span>Use neutral grays for visual work. This does not calibrate your display.</span></span><span class=\"ds-toggle-off-state\">Off</span><span class=\"ds-toggle-off-track\" aria-hidden=\"true\"><span></span></span></button>",
+      "html": "<button class=\"ds-toggle-off\" role=\"switch\" aria-checked=\"false\"><span class=\"ds-toggle-off-copy\"><strong>Reduced motion</strong><span>Turn off desktop window and workspace animations when you save.</span></span><span class=\"ds-toggle-off-state\">Off</span><span class=\"ds-toggle-off-track\" aria-hidden=\"true\"><span></span></span></button>",
       "css": ".ds-toggle-off{font-family:Manrope,sans-serif;display:flex;align-items:center;gap:20px;width:100%;padding:16px 12px;border:2px solid #080D12;border-radius:10px;background:#080D12;color:#D8E5EC;text-align:left;cursor:pointer;}.ds-toggle-off:hover{background:#17212B;}.ds-toggle-off:focus-visible{outline:none;border-color:#49D7E8;}.ds-toggle-off-copy{flex:1;min-width:0;display:flex;flex-direction:column;gap:4px;}.ds-toggle-off-copy strong{font-size:14px;font-weight:600;}.ds-toggle-off-copy>span,.ds-toggle-off-state{font-size:12px;font-weight:400;color:#A8BAC7;}.ds-toggle-off-track{box-sizing:border-box;display:flex;align-items:center;flex-shrink:0;width:44px;height:26px;padding:0 3px;border-radius:999px;background:#364957;}.ds-toggle-off-track>span{width:20px;height:20px;border-radius:50%;background:#D8E5EC;}"
     },
     {
@@ -477,7 +407,7 @@
     "keyCharacteristics": [
       "Quiet opaque surfaces with a controlled signal for selection and action.",
       "Manrope for human-facing controls; IBM Plex Mono for technical data.",
-      "Dark, Light and Warm Paper choices with a neutral Studio override.",
+      "Dark and Light themes, with preferences that hold whichever theme is applied.",
       "Familiar native window structure, explicit settings state and visible recovery."
     ],
     "rules": [
@@ -488,7 +418,7 @@
       },
       {
         "name": "The Choice Rule",
-        "body": "Preserve Dark, Light and Warm Paper as separate choices. Studio neutralizes the current window while retaining the underlying appearance choice.",
+        "body": "A theme has one tone, Dark or Light. Warm Paper is a light theme like any other. Fonts, style, icons, cursors, text size and motion belong to the person and hold whichever theme is applied.",
         "section": "colors"
       },
       {
@@ -519,7 +449,7 @@
       "Don't replace the approved identity or redraw the wordmark from ordinary text.",
       "Don't use Steel for normal body copy or turn the accent into a large reading surface.",
       "Don't let focus disappear into a selected fill or border.",
-      "Don't claim that neutral Studio chrome calibrates a display or themes third-party applications.",
+      "Don't claim that a neutral theme calibrates a display or themes third-party applications.",
       "Don't inherit concept-only controls, artwork treatments or web breakpoints as implemented native behavior.",
       "Don't treat component-preview HTML as evidence of native accessibility, final runtime validation or a web platform."
     ]

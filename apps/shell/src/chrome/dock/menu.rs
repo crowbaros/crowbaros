@@ -501,7 +501,7 @@ impl DockMenu {
         let glyph = row.glyph.map(|kind| match kind {
             Glyph::Icon(kind, _) | Glyph::Window { icon: Some(kind), .. } => {
                 let model = self.model.read(cx);
-                let mark = ImageSource::Resource(Resource::Embedded(bar_mark_asset(&model.preferences).into()));
+                let mark = ImageSource::Resource(Resource::Embedded(bar_mark_asset(model.palette()).into()));
                 render_shelf_glyph(&kind, &model.apps, &model.icons, &mark, p, 17.)
             }
             Glyph::Window { minimized: true, .. } => div()

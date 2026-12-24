@@ -495,32 +495,19 @@ printf '%s' '{"uris":["file:///tmp/a%20b","file:///tmp/c"]}'
             }
         });
         let next = || signals.recv_timeout(PATIENCE).expect("no SettingChanged signal came");
-        bus.store().apply_theme("nullkeel-light", None, Some(false)).unwrap();
+        bus.store().apply_theme("nullkeel-light", None).unwrap();
         assert_eq!(next(), (APPEARANCE.to_string(), COLOR_SCHEME.to_string(), 2.));
         assert_eq!(number_from(read(APPEARANCE, COLOR_SCHEME).unwrap()), 2);
 
-        bus.store().apply_theme("warm-paper", None, Some(false)).unwrap();
+        bus.store().apply_theme("warm-paper", None).unwrap();
         std::thread::sleep(QUICK * 10);
-        bus.store().apply_theme("nullkeel-dark", None, Some(false)).unwrap();
+        bus.store().apply_theme("nullkeel-dark", None).unwrap();
         assert_eq!(next(), (APPEARANCE.to_string(), COLOR_SCHEME.to_string(), 1.));
-        let save = |theme, high_contrast| {
-            let prefs = crowbar_theme::preferences::AppearancePreferences {
-                theme,
-                high_contrast,
-                ..Default::default()
-            };
-            bus.store()
-                .lock_appearance()
-                .unwrap()
-                .commit_builtin(&prefs, crowbar_theme::store::WallpaperEdit::Restore)
-                .unwrap();
-        };
-        use crowbar_theme::preferences::Theme;
-        save(Theme::Dark, true);
+        bus.store().apply_theme("high-contrast-dark", None).unwrap();
         assert_eq!(next(), (APPEARANCE.to_string(), "contrast".to_string(), 1.));
         assert_eq!(number_from(read(APPEARANCE, "contrast").unwrap()), 1);
         assert_eq!(number_from(read(APPEARANCE, COLOR_SCHEME).unwrap()), 1);
-        save(Theme::Light, false);
+        bus.store().apply_theme("nullkeel-light", None).unwrap();
         assert_eq!(next(), (APPEARANCE.to_string(), COLOR_SCHEME.to_string(), 2.));
         let both = client
             .call_method(Some(NAME), PATH, Some(INTERFACE), "ReadAll", &(vec![APPEARANCE],))
@@ -530,16 +517,11 @@ printf '%s' '{"uris":["file:///tmp/a%20b","file:///tmp/c"]}'
         assert_eq!(u32::try_from(&both[APPEARANCE]["contrast"]).unwrap(), 0);
         assert_eq!(next(), (APPEARANCE.to_string(), "contrast".to_string(), 0.));
         let larger = crowbar_theme::typography::TextSize::new(18).unwrap();
-        let prefs = crowbar_theme::preferences::AppearancePreferences {
-            theme: Theme::Light,
-            text_size: larger,
-            ..Default::default()
-        };
-        let mut writer = bus.store().lock_appearance().unwrap();
-        writer
-            .commit(&prefs, None, crowbar_theme::store::WallpaperEdit::Keep)
+        bus.store()
+            .lock_appearance()
+            .unwrap()
+            .save_preferences(|choices| choices.text_size = larger)
             .unwrap();
-        drop(writer);
         let factor = settings::text_scaling_factor(larger);
         assert_eq!(
             next(),

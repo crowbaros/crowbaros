@@ -2,8 +2,8 @@
 
 use super::{Filter, SwitcherControl as Control, ThemeSwitcher, browse::visible};
 use crate::{model::Popover, ui::Close};
-use crowbar_theme::{typography::TextSize, wallpaper::Status};
-use crowbar_ui::compact::{accent_caption, choice_frame, focus_ring, quiet_action, search_field, shortcut, signal};
+use crowbar_theme::{accessibility::display_colors, typography::TextSize, wallpaper::Status};
+use crowbar_ui::compact::{choice_frame, focus_ring, quiet_action, search_field, shortcut, signal};
 use crowbar_ui::{
     ButtonLabel, ButtonVariant, Icon, UiPalette, artwork_title, bind_activate, button, styled_desktop_scene,
     wallpaper_label,
@@ -160,9 +160,6 @@ fn label(text: impl Into<SharedString>) -> Div {
 
 impl ThemeSwitcher {
     fn desktop_picture(&self, index: usize, name: Option<&str>, cx: &App) -> Option<Arc<RenderImage>> {
-        if self.browser.defaults {
-            return None;
-        }
         if self.browser.pin.is_some() {
             return self.pictures.saved.clone();
         }
@@ -184,7 +181,7 @@ impl ThemeSwitcher {
         if model.trial_sequence.is_none() {
             self.pictures.saved = model.wallpaper.as_ref().map(|p| p.image.clone());
         }
-        if layout.scene_width().is_some() && (self.browser.defaults || !model.preferences.studio) {
+        if layout.scene_width().is_some() {
             for &index in &layout.themes {
                 if let Some(key) = self.browser.tile_key(index)
                     && self.desktop_picture(index, None, cx).is_none()
@@ -310,28 +307,13 @@ impl ThemeSwitcher {
                     .is_some_and(|focus| focus.is_focused(w)))
     }
 
-    fn preview_colors(&self, index: usize, cx: &App) -> crowbar_theme::accessibility::DisplayColors {
-        let mut prefs = self.browser.model.read(cx).preferences.clone();
-        prefs.studio &= !self.browser.defaults;
-        let theme = &self.browser.themes[index];
-        prefs.display_colors(
-            theme.appearance,
-            &theme.colors,
-            self.browser.accents(index).unwrap_or_default().into(),
-        )
-    }
-
     fn theme_card(&mut self, index: usize, layout: &Layout, w: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let m = self.browser.model.read(cx);
         let theme = &self.browser.themes[index];
         let hint = self.browser.hint(index);
-        let pinned = self.browser.pin.is_some() && !self.browser.defaults;
-        let studio = m.preferences.studio && !self.browser.defaults;
-        let image = if studio {
-            None
-        } else if let Some(image) = self.desktop_picture(index, None, cx) {
+        let image = if let Some(image) = self.desktop_picture(index, None, cx) {
             Some(image)
-        } else if pinned {
+        } else if self.browser.pin.is_some() {
             m.wallpaper
                 .as_ref()
                 .filter(|p| Some(&p.info) == self.browser.pin.as_ref())
@@ -342,33 +324,32 @@ impl ThemeSwitcher {
                 .and_then(|key| self.pictures.get(&key))
                 .map(|tile| tile.image.clone())
         };
-        let display = self.preview_colors(index, cx);
+        let display = display_colors(theme.appearance, &theme.colors);
         let palette = UiPalette::from_display(&display);
         let name = theme.name.clone();
         let id = theme.id.clone();
         let preview = self.displayed(cx).is_some_and(|live| live.choice.index == index);
         let selected = preview || m.trial_sequence.is_none() && self.browser.active == Some(index);
-        let source = if hint.is_some_and(|h| h.personal_theme) {
-            "Personal"
-        } else {
-            "Installed"
-        };
         let status = if preview {
-            "Preview"
+            Some("Preview")
         } else if Some(index) == self.browser.active {
-            "Saved"
+            Some(self.browser.saved_mark())
         } else if self
             .browser
             .pending
             .as_ref()
             .is_some_and(|pending| pending.choice.index == index)
         {
-            "Loading…"
+            Some("Loading…")
         } else {
-            source
+            None
         };
         let favorite = hint.is_some_and(|h| h.favorite == Some(true));
-        let mut desc = format!("Theme: {name} · {source} · {id} · {status}");
+        let mut desc = format!("Theme: {name} · {id}");
+        if let Some(status) = status {
+            desc.push_str(" · ");
+            desc.push_str(status);
+        }
         if favorite {
             desc.push_str(" · Favorite");
         }
@@ -376,19 +357,14 @@ impl ThemeSwitcher {
             desc.push_str(" · ");
             desc.push_str(note);
         }
-        if self.browser.accents(index).is_some() {
-            desc.push_str(" · Accent: ");
-            desc.push_str(&display.accent.explanation());
-        }
         let candidate = !selected && self.enter_previews_theme(index, w, cx);
+        let note = status
+            .filter(|&status| !layout.compact && (!selected || status == "Edited"))
+            .or(candidate.then_some("↵"));
         let hover = m.palette().surface;
         let muted = m.palette().muted;
         let ui = m.palette().ui;
-        let visuals = if self.browser.defaults {
-            Default::default()
-        } else {
-            m.visuals()
-        };
+        let visuals = m.visuals();
         let palette_text = signal(ui);
         layout
             .fit_tile(ui, self.tile(Control::Theme(id), desc, selected, w, cx))
@@ -416,24 +392,13 @@ impl ThemeSwitcher {
                             })
                             .child(label(name).font_weight(ui.interface.emphasis())),
                     )
-                    .when(selected, |row| {
-                        row.child(ui.icon(Icon::Check, palette_text, 15.).flex_none())
-                    })
-                    .when(
-                        !selected && (candidate || !layout.compact && status != "Installed"),
-                        |row| {
-                            let text = if candidate && (layout.compact || status == "Installed") {
-                                "↵"
-                            } else {
-                                status
-                            };
-                            row.child(
-                                label(text)
-                                    .flex_shrink_0()
-                                    .text_size(ui.interface.px(12.))
-                                    .text_color(rgb(muted)),
-                            )
-                        },
+                    .child(
+                        row()
+                            .flex_none()
+                            .when_some(note, |row, note| {
+                                row.child(label(note).text_size(ui.interface.px(12.)).text_color(rgb(muted)))
+                            })
+                            .when(selected, |row| row.child(ui.icon(Icon::Check, palette_text, 15.))),
                     ),
             )
     }
@@ -454,11 +419,7 @@ impl ThemeSwitcher {
                 && self.browser.active == Some(index)
                 && self.browser.saved_picture.as_ref() == Some(&name)
         };
-        let title = if self.browser.hint(index).is_some_and(|h| h.personal_theme) {
-            name.clone()
-        } else {
-            artwork_title(&name)
-        };
+        let title = artwork_title(&name);
         let ui = m.palette().ui;
         let check = signal(ui);
         let key = self.browser.key(index, &name);
@@ -474,9 +435,7 @@ impl ThemeSwitcher {
             .items_center()
             .justify_center()
             .text_color(rgb(m.palette().muted));
-        if m.preferences.studio && !self.browser.defaults {
-            picture = picture.child("Studio Mode");
-        } else if let Some(image) = self.desktop_picture(index, Some(&name), cx) {
+        if let Some(image) = self.desktop_picture(index, Some(&name), cx) {
             picture = picture.child(img(image).rounded(px(6.)).size_full().object_fit(ObjectFit::Cover));
         } else if let Some(tile) = key.as_ref().and_then(|k| self.pictures.get(k)) {
             picture = picture.child(
@@ -664,18 +623,21 @@ impl ThemeSwitcher {
                 format!("Choose {name} to preview it.")
             });
         }
+        if self.browser.edited
+            && self.browser.live.is_none()
+            && self
+                .browser
+                .index()
+                .is_some_and(|index| self.enter_previews_theme(index, w, cx))
+        {
+            return message("This theme was edited. Press Enter to preview the changes.".into());
+        }
         if let Some(note) = p.contrast.notice() {
             return message(if self.displayed(cx).is_some() && !note_by_keep {
                 format!("{note} · {REOPEN}")
             } else {
                 note.into()
             });
-        }
-        if self.browser.defaults {
-            return message("Showing original designs. Your desktop keeps its locks.".into());
-        }
-        if self.browser.model.read(cx).preferences.studio {
-            return message("Studio Mode keeps the desktop neutral.".into());
         }
         if let Some(live) = self.displayed(cx) {
             if self.browser.busy || self.menu_open || !self.cursor_focused(w) || !layout.holds(798.) {
@@ -803,7 +765,7 @@ impl ThemeSwitcher {
                     w,
                     cx,
                 )
-                .aria_description("Favorites, recent themes, defaults and Theme Studio"),
+                .aria_description("Favorites, recent themes and Theme Studio"),
             );
         let count = match layout.results {
             0 => "0 matches".to_owned(),
@@ -824,14 +786,12 @@ impl ThemeSwitcher {
     fn footer(&mut self, layout: &Layout, w: &Window, cx: &mut Context<Self>) -> Div {
         let p = self.browser.model.read(cx).palette();
         let ready = self.displayed(cx).is_some();
-        let customize = ready || self.browser.live.is_none() && self.browser.pending.is_none();
+        let customize = self.customize_target(cx).is_some();
         let title = if let Some(live) = self.displayed(cx) {
             let index = live.choice.index;
             let mut title = format!("Previewing {}", self.browser.themes[index].name);
             if self.browser.pin.is_none()
-                && !self.browser.model.read(cx).preferences.studio
                 && let Some(name) = &live.owner.info().background
-                && !self.browser.hint(index).is_some_and(|hint| hint.personal_theme)
             {
                 title.push_str(" · ");
                 title.push_str(&artwork_title(name));
@@ -843,40 +803,14 @@ impl ThemeSwitcher {
                 .as_ref()
                 .map_or_else(|| "Browsing themes".into(), |name| format!("Saved · {name}"))
         };
-        let note_by_keep = ready
-            && layout.holds(984.)
-            && !self.browser.busy
-            && !self.menu_open
-            && self.cursor_focused(w)
-            && !self.browser.model.read(cx).preferences.studio
-            && !self.browser.defaults;
+        let note_by_keep =
+            ready && layout.holds(984.) && !self.browser.busy && !self.menu_open && self.cursor_focused(w);
         let status = self.status(layout, note_by_keep, w, cx);
         let mut heading = row().gap_4().flex_wrap().child(
             label(title)
                 .font_weight(p.interface.emphasis())
                 .text_size(p.interface.px(14.)),
         );
-        if let Some(index) = self.desktop_index(cx)
-            && self.browser.accents(index).is_some()
-        {
-            let accent = self.preview_colors(index, cx).accent;
-            let text = format!("Accent: {}", accent.explanation());
-            heading = heading.child(
-                row()
-                    .id("accent-hint")
-                    .role(Role::Status)
-                    .aria_label(text)
-                    .bg(rgba((p.ui.text << 8) | 0x10))
-                    .rounded(px(5.))
-                    .px_2()
-                    .py(px(1.))
-                    .gap(px(6.))
-                    .text_size(p.interface.px(12.))
-                    .text_color(rgb(p.muted))
-                    .child(div().size(px(10.)).rounded_full().bg(rgb(accent.value.rgb())))
-                    .child(accent_caption(accent)),
-            );
-        }
         if ready
             && let Some(saved) = &self.browser.saved_name
             && !self.browser.active.is_some_and(|index| layout.themes.contains(&index))

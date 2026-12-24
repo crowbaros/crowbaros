@@ -30,7 +30,6 @@ impl<'a> Drawer<'a> {
         model.update(cx, |m, _| {
             m.agent.handle_intent(crate::agent::AgentIntent::DrawerOpened);
             let mut catalog = crate::theme_catalog::fallback(false, None).saved.catalog;
-            catalog.active = crate::theme::embedded(&m.preferences);
             catalog.active.text_size = text_size(text);
             m.themes = Some(catalog);
         });

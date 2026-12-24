@@ -199,20 +199,12 @@ impl Launcher {
         let Some(index) = self.selected_theme() else { return };
         let operation = match command {
             ThemeCommand::Apply => return self.apply_theme(w, cx),
-            ThemeCommand::Customize => match self.themes.primary(index, cx) {
-                ThemePrimary::Keep(live) => Operation::Customize(Some(live.owner.clone())),
-                ThemePrimary::Done if self.model.read(cx).trial_sequence.is_none() => Operation::Customize(None),
-                _ => return,
-            },
+            ThemeCommand::Customize => Operation::ThemeStudio(Some(self.themes.browser.themes[index].id.clone())),
             ThemeCommand::Favorite(value) => {
                 let Some(hint) = self.themes.browser.hint(index) else {
                     return;
                 };
-                Operation::Favorite(hint.clone(), value)
-            }
-            ThemeCommand::Studio => {
-                self.themes.browser.cancel(cx);
-                Operation::Create
+                Operation::Favorite(hint.id.clone(), value)
             }
         };
         self.themes.browser.operate(operation, w, cx);

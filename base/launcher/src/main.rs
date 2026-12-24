@@ -315,9 +315,7 @@ fn dispatch(
         }
         Request::SetTextSize { px } => {
             let _guard = WriteLocks::lock(&writes.theme);
-            writes
-                .trials
-                .shell_edit(person, || person_state::set_text_size(person, px))
+            person_state::set_text_size(person, px)
         }
         Request::ResetAppearance {} => {
             let _guard = WriteLocks::lock(&writes.theme);
@@ -333,7 +331,7 @@ fn dispatch(
                         .ok()
                         .map(|saved| saved.revision());
                     let refusal = ResetRefusal {
-                        message: person_state::theme_error(error.into()),
+                        message: person_state::theme_error(error),
                         revision,
                     };
                     Ok(Reply::<Done>::Refused(serde_json::json!(refusal)).to_value())
@@ -345,27 +343,14 @@ fn dispatch(
             let _decode = WriteLocks::lock(&writes.thumbnail);
             person_state::theme_thumbnail(person, &id, design, &background)
         }
-        Request::FavoriteTheme { id, design, favorite } => person_state::favorite_theme(person, id, design, favorite),
-        Request::CustomizeTheme {
-            trial_id,
-            activation_token,
-        } => {
-            writes.trials.customize(&trial_id, |invitation| {
-                runner.launch(&mut app::customize_command(
-                    person,
-                    invitation,
-                    activation_token.as_ref(),
-                ))
-            })?;
-            Ok(done())
-        }
+        Request::FavoriteTheme { id, favorite } => person_state::favorite_theme(person, id, favorite),
         Request::CloneRepository { .. } | Request::CheckClone { .. } => Err("A clone needs a connection".into()),
         Request::ThemeTrial { .. } => Err("A theme trial needs a connection".into()),
         Request::WatchSpelling {} => Err("A spelling watch needs a connection".into()),
         Request::ChangeSpelling { edit } => spelling::change(person, edit).map(|()| done()),
         Request::WatchTimeFormat {} => Err("A time format watch needs a connection".into()),
         Request::WatchAppearance {} => Err("An appearance watch needs a connection".into()),
-        Request::Appearance {} => Ok(Reply::Accepted(person_state::appearance(
+        Request::Appearance {} => Ok(Reply::Accepted(person_state::snapshot(
             &person.dir,
             person.uid,
             writes.trials.current(),
@@ -1113,9 +1098,8 @@ mod tests {
 
     use super::*;
     use crowbar_theme::{
-        ThemeStore,
-        preferences::{AppearancePreferences, Theme},
-        store::WallpaperEdit,
+        Theme, ThemeStore, builtin,
+        store::{DesktopChange, WallpaperEdit},
         wallpaper,
     };
     use serde_json::json;
@@ -1386,28 +1370,27 @@ mod tests {
             ThemeStore::new(self.folder(), self.path().join("themes"))
         }
 
-        fn save_theme(&self, theme: Theme) -> AppearancePreferences {
-            let prefs = AppearancePreferences {
-                theme,
-                ..AppearancePreferences::default()
+        fn save_theme(&self, theme: Theme) -> String {
+            let change = DesktopChange {
+                theme: Some(&theme),
+                wallpaper: WallpaperEdit::Builtin,
+                preferences: None,
             };
-            self.store()
-                .lock_appearance()
-                .unwrap()
-                .commit_builtin(&prefs, WallpaperEdit::Restore)
-                .unwrap();
-            prefs
+            self.store().lock_appearance().unwrap().publish(change).unwrap();
+            theme.id
         }
 
-        pub(super) fn commit_wallpaper(&self, edit: WallpaperEdit<'_>) {
-            let mut writer = self.store().lock_appearance().unwrap();
-            let prefs = writer.current().preferences();
-            writer.commit(&prefs, None, edit).unwrap();
+        pub(super) fn commit_wallpaper(&self, wallpaper: WallpaperEdit<'_>) {
+            let change = DesktopChange {
+                wallpaper,
+                ..Default::default()
+            };
+            self.store().lock_appearance().unwrap().publish(change).unwrap();
         }
 
         pub(super) fn save_wallpaper(&self, revision: [u8; 16]) -> Vec<u8> {
-            let bytes = wallpaper::encode(2, 1, revision, &[255, 0, 0, 255, 0, 255, 0, 128]).unwrap();
-            self.commit_wallpaper(WallpaperEdit::Replace(&bytes));
+            let bytes = wallpaper::encode(2, 1, revision, &[revision[0], 0, 0, 255, 0, 255, 0, 128]).unwrap();
+            self.commit_wallpaper(WallpaperEdit::Personal(&bytes));
             bytes
         }
     }
@@ -1460,11 +1443,11 @@ mod tests {
     fn one_appearance_read_includes_the_committed_preferences_catalog_and_picture_header() {
         let home = Home::new();
         let person = person(home.path());
-        let prefs = home.save_theme(Theme::Light);
+        let saved = home.save_theme(builtin::nullkeel_light());
         home.save_wallpaper([0x23; 16]);
         let (reply, ran) = ask(b"{\"op\":\"appearance\"}\n", SHELL_UID, &person);
         assert_eq!(reply["revision"], 2);
-        assert_eq!(reply["preferences"], json!(prefs));
+        assert_eq!(reply["active"]["theme_id"], json!(saved));
         assert_eq!(reply["active"]["theme_id"], "nullkeel-light");
         assert_eq!(
             reply["wallpaper"],
@@ -1479,19 +1462,21 @@ mod tests {
     #[test]
     fn a_large_catalog_leaves_room_in_the_reply_for_the_active_appearance() {
         let home = Home::new();
-        let prefs = home.save_theme(Theme::Light);
+        let saved = home.save_theme(builtin::nullkeel_light());
         let mut theme = crowbar_theme::builtin::nord();
         theme.backgrounds = (0..16).map(|n| format!("{}-{n}.png", "a".repeat(248))).collect();
         for index in 0..128 {
             theme.id = format!("example-{index}");
             let path = home.store().user_themes_dir().join(&theme.id);
-            std::fs::create_dir_all(&path).unwrap();
+            std::fs::create_dir_all(path.join("backgrounds")).unwrap();
+            for name in &theme.backgrounds {
+                std::fs::write(path.join("backgrounds").join(name), b"").unwrap();
+            }
             std::fs::write(path.join("theme.json"), serde_json::to_vec(&theme).unwrap()).unwrap();
         }
         let (reply, _) = ask(b"{\"op\":\"appearance\"}\n", SHELL_UID, &person(home.path()));
         assert_eq!(reply["ok"], true);
-        assert_eq!(reply["preferences"], json!(prefs));
-        assert_eq!(reply["active"]["theme_id"], "nullkeel-light");
+        assert_eq!(reply["active"]["theme_id"], json!(saved));
         let count = reply["themes"].as_array().unwrap().len();
         assert!((crowbar_theme::BUILTIN_THEME_IDS.len() + 1..128).contains(&count));
         assert!(reply.to_string().len() < crowbar_protocol::launcher::MAX_APPEARANCE_REPLY_BYTES);
@@ -1508,23 +1493,21 @@ mod tests {
         assert_eq!(defaults["revision"], 0);
         assert_eq!(
             defaults["preferences"],
-            json!({
-                "schema_version": 1, "theme": "dark", "wallpaper": "signal-feather", "studio": false, "reduced_motion": true, "high_contrast": false
-            })
+            json!(crowbar_theme::preferences::AppearancePreferences::default())
         );
         assert_eq!(defaults["active"]["theme_id"], "nullkeel-dark");
         assert!(!home.folder().exists());
-        let prefs = home.save_theme(Theme::Light);
+        let saved = home.save_theme(builtin::nullkeel_light());
         let (reply, _) = ask(request, SHELL_UID, &person);
         assert_eq!(reply["ok"], true);
-        assert_eq!(reply["preferences"], json!(prefs));
+        assert_eq!(reply["active"]["theme_id"], json!(saved));
     }
 
     #[test]
     fn an_invalid_active_reference_refuses_the_read_without_replacing_the_saved_choice() {
         let home = Home::new();
         let person = person(home.path());
-        home.save_theme(Theme::Light);
+        home.save_theme(builtin::nullkeel_light());
         let active = home.store().active_path();
         std::fs::write(&active, b"damaged").unwrap();
         let (reply, _) = ask(b"{\"op\":\"appearance\"}\n", SHELL_UID, &person);
@@ -1900,7 +1883,9 @@ mod tests {
             let (reply, _) = ask(b"{\"op\":\"appearance\"}\n", SHELL_UID, &person);
             assert_eq!(reply["ok"], true, "{}", case.name);
             assert_eq!(reply["preferences"], json!(case.preferences), "{}", case.name);
-            assert_eq!(reply["active"], json!(case.active), "{}", case.name);
+            let mut active = json!(case.active);
+            active["generation"] = reply["revision"].clone();
+            assert_eq!(reply["active"], active, "{}", case.name);
             let expected = match case.expected.wallpaper {
                 WallpaperSource::BuiltIn { choice, in_theme } => {
                     assert_eq!(
@@ -3296,8 +3281,8 @@ mod tests {
                 "theme_id": "fixture",
                 "theme_name": "Fixture",
                 "appearance": "dark",
-                "studio": false,
                 "contrast": "standard",
+                "builtin_wallpaper": "signal-feather",
                 "background": "first.png",
                 "background_revision": saved.wallpaper_info().unwrap().revision,
                 "background_path": null,
@@ -3376,15 +3361,8 @@ mod tests {
         );
         assert_eq!(store.display_appearance().unwrap().revision(), 6);
 
-        let mut prefs = store.display_appearance().unwrap().preferences();
-        prefs.high_contrast = true;
-        store
-            .lock_appearance()
-            .unwrap()
-            .commit(&prefs, None, crowbar_theme::store::WallpaperEdit::Keep)
-            .unwrap();
+        home.save_theme(builtin::high_contrast_dark());
         let high = ask_with(json!({"op": "appearance"}), &alex, backlight.path(), &mut runner);
-        assert_eq!(high["preferences"]["high_contrast"], true);
         assert_eq!(high["active"]["contrast"], "high");
         assert_eq!(high["active"]["colors"]["canvas"], "#000000");
         assert_eq!(high["themes"], catalog["themes"]);
@@ -3848,7 +3826,7 @@ esac
         line::write_json_line(events.get_mut(), &TrialLock { locked: false }).unwrap();
         assert!(!io::BufRead::fill_buf(&mut events).unwrap().is_empty());
         assert!(!home.folder().exists());
-        home.save_theme(Theme::Light);
+        home.save_theme(builtin::nullkeel_light());
         expect_revision(&mut events, 1);
         let idle = || server.in_flight.active.load(Ordering::Acquire) == 0;
         wait_until(idle, Duration::from_secs(2));
@@ -3886,7 +3864,7 @@ esac
     #[test]
     fn a_stalled_shell_connection_does_not_block_a_concurrent_request() {
         let home = Home::new();
-        let prefs = home.save_theme(Theme::Dark);
+        let saved = home.save_theme(builtin::nullkeel_dark());
         let backlight = TempDir::new().unwrap();
         let sock_dir = TempDir::new().unwrap();
         let socket_path = sock_dir.path().join("shell.sock");
@@ -3903,7 +3881,7 @@ esac
         let started = std::time::Instant::now();
         let reply = exchange_json(&socket_path, &json!({"op": "appearance"}));
         assert_eq!(reply["ok"], true);
-        assert_eq!(reply["preferences"], json!(prefs));
+        assert_eq!(reply["active"]["theme_id"], json!(saved));
         assert!(started.elapsed() < Duration::from_secs(1));
         wait_until(
             || server.in_flight.active.load(Ordering::Acquire) == 1,
@@ -3949,7 +3927,7 @@ esac
         }
 
         let home = Home::new();
-        let prefs = home.save_theme(Theme::Light);
+        let saved = home.save_theme(builtin::nullkeel_light());
         let backlight = TempDir::new().unwrap();
         let sock_dir = TempDir::new().unwrap();
         let socket_path = sock_dir.path().join("shell.sock");
@@ -3971,7 +3949,7 @@ esac
 
         let appearance = exchange_json(&socket_path, &json!({"op": "appearance"}));
         assert_eq!(appearance["ok"], true);
-        assert_eq!(appearance["preferences"], json!(prefs));
+        assert_eq!(appearance["active"]["theme_id"], json!(saved));
 
         release_tx.send(()).unwrap();
         let quick_reply = quick.join().unwrap();
@@ -4163,7 +4141,7 @@ esac
         }
 
         let home = Home::new();
-        let prefs = home.save_theme(Theme::WarmPaper);
+        let saved = home.save_theme(builtin::warm_paper());
         let backlight = TempDir::new().unwrap();
         let sock_dir = TempDir::new().unwrap();
         let socket_path = sock_dir.path().join("shell.sock");
@@ -4198,7 +4176,7 @@ esac
 
         let read_reply = exchange_json(&socket_path, &json!({"op": "appearance"}));
         assert_eq!(read_reply["ok"], true);
-        assert_eq!(read_reply["preferences"], json!(prefs));
+        assert_eq!(read_reply["active"]["theme_id"], json!(saved));
         assert_eq!(active.load(Ordering::Acquire), 1);
 
         release_tx.send(()).unwrap();
@@ -4275,7 +4253,7 @@ esac
     #[test]
     fn in_flight_limit_refuses_excess_shell_and_person_connections_and_recovers() {
         let home = Home::new();
-        let prefs = home.save_theme(Theme::Dark);
+        let saved = home.save_theme(builtin::nullkeel_dark());
         let backlight = TempDir::new().unwrap();
         let sock_dir = TempDir::new().unwrap();
 
@@ -4302,7 +4280,7 @@ esac
 
         let recovered = exchange_json(&shell_path, &json!({"op": "appearance"}));
         assert_eq!(recovered["ok"], true);
-        assert_eq!(recovered["preferences"], json!(prefs));
+        assert_eq!(recovered["active"]["theme_id"], json!(saved));
 
         drop(stalled2);
         shell_accept.join().unwrap();

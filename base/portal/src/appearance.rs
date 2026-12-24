@@ -8,10 +8,8 @@ use crowbar_theme::{
 const PREFER_DARK: u32 = 1;
 const PREFER_LIGHT: u32 = 2;
 
-/// The colour scheme of a saved appearance. Studio mode draws in its own
-/// neutral dark colours, so it is dark, as foot's theme takes it.
 fn color_scheme(active: &ActiveTheme) -> u32 {
-    if active.studio || active.appearance.is_dark() {
+    if active.appearance.is_dark() {
         PREFER_DARK
     } else {
         PREFER_LIGHT
@@ -84,11 +82,6 @@ mod tests {
         (handle, rx)
     }
 
-    use crowbar_theme::{
-        preferences::{AppearancePreferences, Theme},
-        store::WallpaperEdit,
-    };
-
     struct TempDir(tempfile::TempDir);
 
     impl TempDir {
@@ -100,17 +93,8 @@ mod tests {
             ThemeStore::new(self.0.path().join("crowbaros"), self.0.path().join("system"))
         }
 
-        fn save(&self, theme: Theme, studio: bool) {
-            let prefs = AppearancePreferences {
-                theme,
-                studio,
-                ..AppearancePreferences::default()
-            };
-            self.store()
-                .lock_appearance()
-                .unwrap()
-                .commit_builtin(&prefs, WallpaperEdit::Restore)
-                .unwrap();
+        fn save(&self, theme: &str) {
+            self.store().apply_theme(theme, None).unwrap();
         }
     }
 
@@ -119,36 +103,20 @@ mod tests {
     }
 
     #[test]
-    fn dark_is_dark_and_light_and_warm_paper_are_light() {
-        for (theme, scheme) in [
-            (Theme::Dark, PREFER_DARK),
-            (Theme::Light, PREFER_LIGHT),
-            (Theme::WarmPaper, PREFER_LIGHT),
-        ] {
+    fn the_scheme_and_contrast_are_those_of_the_applied_theme() {
+        for theme in crowbar_theme::builtin_themes() {
             let dir = TempDir::new();
-            dir.save(theme, false);
-            assert_eq!(scheme_of(&dir), scheme, "{theme}");
+            dir.save(&theme.id);
+            let expected = if theme.appearance.is_dark() {
+                PREFER_DARK
+            } else {
+                PREFER_LIGHT
+            };
+            let shown = Watcher::new(dir.store()).unwrap().current();
+            assert_eq!(shown.scheme, expected, "{}", theme.id);
+            let high = theme.id.starts_with("high-contrast-");
+            assert_eq!(shown.contrast, u32::from(high), "{}", theme.id);
         }
-    }
-
-    #[test]
-    fn studio_mode_is_dark_whatever_the_theme_beneath_it() {
-        for theme in Theme::ALL {
-            let dir = TempDir::new();
-            dir.save(theme, true);
-            assert_eq!(scheme_of(&dir), PREFER_DARK, "{theme}");
-        }
-    }
-
-    #[test]
-    fn catalog_themes_and_studio_mode_follow_the_same_revision() {
-        let dir = TempDir::new();
-        dir.store().apply_theme("nullkeel-light", None, Some(false)).unwrap();
-        assert_eq!(scheme_of(&dir), PREFER_LIGHT);
-        dir.store().apply_theme("tokyo-night", None, Some(false)).unwrap();
-        assert_eq!(scheme_of(&dir), PREFER_DARK);
-        dir.store().apply_theme("nullkeel-light", None, Some(true)).unwrap();
-        assert_eq!(scheme_of(&dir), PREFER_DARK);
     }
 
     #[test]
@@ -161,7 +129,7 @@ mod tests {
     #[test]
     fn a_corrupt_or_unsupported_reference_hides_the_previous_light_revision() {
         let dir = TempDir::new();
-        dir.save(Theme::Light, false);
+        dir.save("nullkeel-light");
         let active = dir.store().active_path();
         let mut head: serde_json::Value = serde_json::from_slice(&std::fs::read(&active).unwrap()).unwrap();
         head["schema_version"] = 99.into();
@@ -174,29 +142,29 @@ mod tests {
     #[test]
     fn a_change_of_scheme_is_reported_once() {
         let dir = TempDir::new();
-        dir.save(Theme::Dark, false);
+        dir.save("nullkeel-dark");
         let (_watch, changes) = follow(&dir);
         assert_eq!(
             changes.recv_timeout(Duration::from_millis(160)),
             Err(mpsc::RecvTimeoutError::Timeout)
         );
-        dir.save(Theme::Light, false);
+        dir.save("nullkeel-light");
         assert_eq!(changes.recv_timeout(DEADLINE).unwrap(), PREFER_LIGHT);
         assert_eq!(
             changes.recv_timeout(Duration::from_millis(160)),
             Err(mpsc::RecvTimeoutError::Timeout)
         );
-        dir.save(Theme::Dark, false);
+        dir.save("nullkeel-dark");
         assert_eq!(changes.recv_timeout(DEADLINE).unwrap(), PREFER_DARK);
     }
 
     #[test]
     fn replaying_an_old_revision_cannot_change_the_announced_scheme() {
         let dir = TempDir::new();
-        dir.save(Theme::Dark, false);
+        dir.save("nullkeel-dark");
         let path = dir.store().active_path();
         let stale = std::fs::read(&path).unwrap();
-        dir.save(Theme::Light, false);
+        dir.save("nullkeel-light");
         let (_watch, changes) = follow(&dir);
         std::fs::write(&path, stale).unwrap();
         assert_eq!(
@@ -208,9 +176,9 @@ mod tests {
     #[test]
     fn a_changed_file_with_the_same_scheme_is_not_reported() {
         let dir = TempDir::new();
-        dir.save(Theme::Light, false);
+        dir.save("nullkeel-light");
         let (_watch, changes) = follow(&dir);
-        dir.save(Theme::WarmPaper, false);
+        dir.save("warm-paper");
         assert_eq!(
             changes.recv_timeout(Duration::from_millis(160)),
             Err(mpsc::RecvTimeoutError::Timeout)
@@ -222,13 +190,13 @@ mod tests {
         let dir = TempDir::new();
         let watcher = Watcher::new(dir.store()).unwrap();
         assert_eq!(watcher.current().scheme, PREFER_DARK);
-        dir.save(Theme::Light, false);
+        dir.save("nullkeel-light");
         let (tx, rx) = mpsc::channel();
         let _watch = watcher.follow(move |current| tx.send(current.scheme).unwrap()).unwrap();
         assert_eq!(rx.recv_timeout(DEADLINE).unwrap(), PREFER_LIGHT);
-        dir.save(Theme::Light, true);
+        dir.save("nullkeel-mono");
         assert_eq!(rx.recv_timeout(DEADLINE).unwrap(), PREFER_DARK);
-        dir.save(Theme::Light, false);
+        dir.save("nullkeel-light");
         assert_eq!(rx.recv_timeout(DEADLINE).unwrap(), PREFER_LIGHT);
     }
 
@@ -236,7 +204,7 @@ mod tests {
     fn a_first_save_and_a_removed_file_are_followed() {
         let dir = TempDir::new();
         let (_watch, changes) = follow(&dir);
-        dir.save(Theme::Light, false);
+        dir.save("nullkeel-light");
         assert_eq!(changes.recv_timeout(DEADLINE).unwrap(), PREFER_LIGHT);
         std::fs::remove_file(dir.store().active_path()).unwrap();
         assert_eq!(changes.recv_timeout(DEADLINE).unwrap(), PREFER_DARK);

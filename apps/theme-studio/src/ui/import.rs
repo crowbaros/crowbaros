@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
-use super::{Action, Artwork, ControlSpec, Draft, LiveEdit, Outcome, Studio, StudioControl as Control};
-use crowbar_actions::ActionError;
+use super::{Action, ControlSpec, LiveEdit, Opened, Outcome, Studio, StudioControl as Control};
+use crowbar_actions::{ActionError, appearance::library::Imported};
 use crowbar_ui::{FocusPool, UiPalette, component_input, scroll};
 use gpui::{prelude::*, *};
 use gpui_component::input::{InputEvent, InputState};
@@ -66,7 +66,7 @@ impl Workspace {
 
     pub(super) fn fetch_palette(
         &mut self,
-        read: impl FnOnce(&str, &dyn Fn() -> bool) -> Result<Draft, ActionError> + Send + 'static,
+        read: impl FnOnce(&str, &dyn Fn() -> bool) -> Result<Imported, ActionError> + Send + 'static,
         w: &mut Window,
         cx: &mut Context<Studio>,
     ) {
@@ -77,8 +77,8 @@ impl Workspace {
         self.scroll = ScrollHandle::new();
         let task = cx.background_executor().spawn(async move {
             let result = read(&repository, &|| cancelled.load(Ordering::Acquire))
-                .map_err(|error| error.message)
-                .and_then(Artwork::prepare);
+                .and_then(Opened::imported)
+                .map_err(|error| error.message);
             (cancelled, result)
         });
         cx.spawn_in(w, async move |this, cx| {
@@ -88,11 +88,11 @@ impl Workspace {
                     return;
                 }
                 match result {
-                    Ok(artwork) => {
+                    Ok(opened) => {
                         s.import = None;
-                        let preview = LiveEdit::design(&artwork.draft, None);
-                        s.complete(Outcome::Opened(artwork), w, cx);
-                        s.saved_preview = preview;
+                        let preview = LiveEdit::design(&opened.theme, None);
+                        s.complete(Outcome::Opened(Box::new(opened), String::new()), w, cx);
+                        s.saved_preview = Some(preview);
                     }
                     Err(reason) => {
                         if let Some(page) = &mut s.import {
@@ -215,9 +215,9 @@ impl Workspace {
                     "Paste a public repository URL. Add /tree/REF to choose a branch, tag or commit.",
                 ))
                 .child(scroll::target(field, focused))
-                .child(button(Command::Preview, "Preview draft", controls, cx).self_start())
+                .child(button(Command::Preview, "Preview theme", controls, cx).self_start())
                 .child(note(
-                    "Review the colors and private wallpapers here before saving. Your desktop stays unchanged.",
+                    "Review the colors and wallpapers here before saving. Your desktop stays unchanged.",
                 ));
         }
         let panel = scroll::follow(

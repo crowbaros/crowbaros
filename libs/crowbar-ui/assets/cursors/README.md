@@ -6,7 +6,7 @@ dependencies. Each uses a 24 × 24 view box. The [catalog](../../src/cursors.rs)
 pairs each shape with its click point on that grid and supplies the three
 families' colors. `#111` marks the outline, `#fff` the body and `#aaa` the
 facet. The two contrasting edges keep the pointer visible on light and dark
-surfaces. Duotone uses a neutral facet so the preview also works in Studio Mode.
+surfaces. Duotone uses a neutral facet, which suits every theme.
 
 Studio Settings paints the SVGs directly. Fulcrum uses
 [embedded masks](../../../../compositor/assets/README.md#cursors) made from

@@ -3,7 +3,7 @@
 mod render;
 mod view;
 
-use super::{Action, Draft, PICTURE_LIMIT, Studio, StudioControl as Control};
+use super::{Action, AppearancePaths, PICTURE_LIMIT, Studio, StudioControl as Control, WorkingTheme};
 use crowbar_theme::artwork::{Composition, Generator, Level, Recipe};
 use gpui::{prelude::*, *};
 use gpui_component::input::{InputEvent, InputState};
@@ -49,15 +49,15 @@ struct Session {
 }
 
 impl Session {
-    fn start(draft: &Draft) -> Self {
-        let selected = draft
+    fn start(theme: &WorkingTheme) -> Self {
+        let selected = theme
             .selected()
-            .and_then(|i| draft.pictures()[i].recipe().map(|r| (i, r)));
+            .and_then(|i| theme.pictures()[i].recipe().map(|r| (i, r)));
         let settings = selected.map_or_default(|(_, r)| r.settings);
-        let palette = Recipe::new(settings, &draft.colors());
+        let palette = Recipe::new(settings, &theme.colors());
         let original = selected.map_or(palette, |(_, r)| r);
         Self {
-            can_add: draft.pictures().len() < PICTURE_LIMIT,
+            can_add: theme.pictures().len() < PICTURE_LIMIT,
             replace: selected.map(|(i, _)| i),
             original,
             palette,
@@ -136,7 +136,7 @@ impl Workspace {
         self.session.is_some()
     }
 
-    pub(super) fn preview(&self) -> Option<&crowbar_actions::appearance::drafts::WallpaperStudy> {
+    pub(super) fn preview(&self) -> Option<&crowbar_actions::appearance::library::WallpaperStudy> {
         let session = self.session.as_ref()?;
         let frame = self.frame()?;
         (session.replace.is_none() || frame.study.recipe() != session.original).then_some(&frame.study)
@@ -265,13 +265,14 @@ impl Workspace {
         &mut self,
         command: Command,
         forward: bool,
-        draft: &mut Draft,
+        theme: &mut WorkingTheme,
+        paths: &AppearancePaths,
         w: &mut Window,
         cx: &mut Context<Studio>,
     ) -> Option<Outcome> {
         let focus = match command {
             Command::Open if !self.open() => {
-                let session = Session::start(draft);
+                let session = Session::start(theme);
                 if session.replace.is_none() && !session.can_add {
                     return None;
                 }
@@ -288,7 +289,7 @@ impl Workspace {
                 self.close(w, cx);
                 return Some(Outcome::Focus(Command::Open));
             }
-            Command::Use | Command::Another => return self.accept(draft, command == Command::Another, w, cx),
+            Command::Use | Command::Another => return self.accept(theme, command == Command::Another, paths, w, cx),
             Command::NextSeed => {
                 let next = self.requested(cx).map_or(0, |r| r.settings.seed.wrapping_add(1));
                 self.seed
@@ -306,8 +307,9 @@ impl Workspace {
 
     fn accept(
         &mut self,
-        draft: &mut Draft,
+        theme: &mut WorkingTheme,
         another: bool,
+        paths: &AppearancePaths,
         w: &mut Window,
         cx: &mut Context<Studio>,
     ) -> Option<Outcome> {
@@ -321,7 +323,7 @@ impl Workspace {
         } else {
             session.replace
         };
-        if let Err(error) = draft.use_wallpaper(&frame.study, replace) {
+        if let Err(error) = theme.use_wallpaper(paths, &frame.study, replace) {
             self.session.as_mut()?.failure = Some(error.message);
             cx.notify();
             return None;

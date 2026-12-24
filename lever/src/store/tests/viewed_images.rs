@@ -158,29 +158,3 @@ fn a_linked_folder_is_neither_written_nor_read() {
     let record = store.get_thread("thread").unwrap().unwrap();
     assert!(record.turns[0].acts[0].viewed_images.is_empty());
 }
-
-#[test]
-fn threads_from_before_viewed_images_are_unchanged() {
-    let store = store_in_temp("before-viewed-images");
-    let path = store.path().to_path_buf();
-    let turn = begin_thread(&store, "thread", "Look");
-    act(&store, turn, "view");
-    store.finish_turn("thread", turn, &TurnState::Done, None, 13).unwrap();
-    let before = store.get_thread("thread").unwrap().unwrap();
-    store
-        .conn
-        .execute_batch(
-            "DROP TABLE videos; DROP TABLE act_images; DROP TABLE viewed_images; DROP TABLE shared_pictures; UPDATE meta SET value='53' WHERE key='schema_version';",
-        )
-        .unwrap();
-    store.close().unwrap();
-    let store = Store::open(&path, 14).unwrap();
-    let after = store.get_thread("thread").unwrap().unwrap();
-    assert_eq!(format!("{:?}", after.turns), format!("{:?}", before.turns));
-    assert!(store.shared_pictures().unwrap().is_empty());
-    let place = act(&store, turn, "view");
-    let live = store
-        .record_viewed_images("thread", &place, vec![(0, picture("a"))])
-        .unwrap();
-    assert_eq!(live.viewed_images.len(), 1);
-}

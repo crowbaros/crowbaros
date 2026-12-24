@@ -140,9 +140,8 @@ fn an_empty_or_oversized_preview_cannot_create_an_act() {
 }
 
 #[test]
-fn generated_image_migration_keeps_the_private_audit_out_of_older_acts() {
-    let store = store_in_temp("before-generated-images");
-    let path = store.path().to_path_buf();
+fn an_act_without_a_kept_picture_keeps_its_private_audit_out_of_the_record() {
+    let store = store_in_temp("no-kept-picture");
     let turn = begin_thread(&store, "thread", "Draw");
     let private = serde_json::json!(harness_output().metadata).to_string();
     store
@@ -162,12 +161,6 @@ fn generated_image_migration_keeps_the_private_audit_out_of_older_acts() {
         )
         .unwrap();
     store.finish_turn("thread", turn, &TurnState::Done, None, 13).unwrap();
-    store
-        .conn
-        .execute_batch("DROP TABLE generated_images; UPDATE meta SET value='44' WHERE key='schema_version';")
-        .unwrap();
-    store.close().unwrap();
-    let store = Store::open(&path, 14).unwrap();
     let record = store.get_thread("thread").unwrap().unwrap();
     let [act] = record.turns[0].acts.as_slice() else {
         panic!("missing act")

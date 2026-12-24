@@ -1,31 +1,17 @@
 // SPDX-License-Identifier: MIT
-use crowbar_actions::appearance::{AppearanceError, AppearancePaths};
-use crowbar_theme::{ActiveTheme, Appearance, ThemeStore, extract, images, review};
+use crowbar_actions::ActionError;
+use crowbar_actions::appearance::{
+    self, AppReport, AppearanceChange, AppearancePaths, WallpaperChange,
+    library::{self, PictureUse, WorkingTheme},
+};
+use crowbar_theme::{Appearance, ThemeStore, review};
 use std::fmt::Write as _;
-use std::path::PathBuf;
 
-/// Applies the theme `id` of `store` with one of its backgrounds or, with none
-/// named, the one it already shows or its first, through the appearance
-/// actions' library.
-pub fn apply_theme(store: &ThemeStore, id: &str, background: Option<&str>) -> Result<ActiveTheme, AppearanceError> {
-    crowbar_actions::appearance::apply_theme(&AppearancePaths::from(store), id, background)
-}
-
-/// Moves the active theme of `store` on to its next background, through the
-/// appearance actions' library.
-pub fn cycle_background(store: &ThemeStore) -> Result<ActiveTheme, AppearanceError> {
-    crowbar_actions::appearance::cycle_background(&AppearancePaths::from(store))
-}
-
-/// A saved design can need application follow-up even though the edit is complete.
-pub fn saved_message<T>(
-    result: Result<T, AppearanceError>,
-    success: impl FnOnce(T) -> String,
-) -> Result<String, String> {
-    match result {
-        Ok(saved) => Ok(success(saved)),
-        Err(error @ AppearanceError::ApplicationSync(_)) => Ok(error.to_string()),
-        Err(error) => Err(error.to_string()),
+/// What to say about a change of the desktop, with any application that still needs attention.
+pub fn changed(success: String, applications: AppReport) -> String {
+    match applications.warning() {
+        Some(warning) => format!("{success}. {warning}"),
+        None => success,
     }
 }
 
@@ -35,12 +21,13 @@ pub fn review_report() -> String {
         "Automated contrast checks · {} sample scenes · visual review still required",
         review::SCENES.len()
     );
-    for review::Variant { name, colors, .. } in review::variants() {
-        let checks = review::checks(&colors);
+    for theme in crowbar_theme::builtin_themes() {
+        let checks = review::checks(&theme.colors);
         let failures = checks.iter().filter(|pair| !pair.passes()).collect::<Vec<_>>();
         let _ = write!(
             report,
-            "\n\n{name} · {} of {} pairs below target",
+            "\n\n{} · {} of {} pairs below target",
+            theme.name,
             failures.len(),
             checks.len()
         );
@@ -62,52 +49,69 @@ pub fn review_command(args: &[String]) -> Result<String, String> {
     }
 }
 
-/// Headless commands use the same store and bounded image pipeline as the UI.
+/// Headless commands use the same actions as the window.
 pub fn command(args: &[String], store: &ThemeStore) -> Result<String, String> {
+    let paths = AppearancePaths::from(store);
     match args.first().map(String::as_str) {
         Some("--review-themes") => review_command(args),
         Some("--list-themes") if args.len() == 1 => {
             serde_json::to_string_pretty(&store.list_themes()).map_err(|e| e.to_string())
         }
-        Some("--apply-theme") if (2..=3).contains(&args.len()) => saved_message(
-            apply_theme(store, &args[1], args.get(2).map(String::as_str)),
-            |active| format!("Applied {}", active.theme_name),
-        ),
-        Some("--cycle-background") if args.len() == 1 => saved_message(cycle_background(store), |active| {
-            format!("Background: {}", active.background.unwrap_or_default())
-        }),
+        Some("--apply-theme") if (2..=3).contains(&args.len()) => {
+            let change = AppearanceChange {
+                theme: Some(args[1].clone()),
+                wallpaper: args.get(2).cloned().map(WallpaperChange::Background),
+                ..Default::default()
+            };
+            let saved = appearance::apply(&paths, &change).map_err(|e| e.message)?;
+            Ok(changed(
+                format!("Applied {}", saved.active_theme.theme_name),
+                saved.applications,
+            ))
+        }
+        Some("--cycle-background") if args.len() == 1 => {
+            let saved = appearance::cycle_background_result(&paths).map_err(|e| e.message)?;
+            let background = saved.active_theme.background.unwrap_or_default();
+            Ok(changed(format!("Background: {background}"), saved.applications))
+        }
         Some("--extract") if args.len() >= 4 => {
             let appearance = match args[3].as_str() {
                 "dark" => Appearance::Dark,
                 "light" => Appearance::Light,
                 _ => return Err("Choose dark or light.".into()),
             };
-            let pixels = images::load(&PathBuf::from(&args[1]))?;
-            let candidates = extract::dominant_colors(pixels.as_raw())?;
-            let backgrounds: Vec<_> = std::iter::once(&args[1])
-                .chain(args[4..].iter())
-                .map(PathBuf::from)
-                .collect();
-            let theme = crowbar_actions::appearance::save_custom_theme(
-                &AppearancePaths::from(store),
-                &args[2],
-                extract::palette_from_accent(candidates[0], appearance),
-                appearance,
-                &backgrounds,
-                false,
-            )
-            .map_err(|e| e.to_string())?;
-            Ok(format!("Saved {}", theme.id))
+            extract(&paths, &args[1], &args[2], appearance, &args[4..]).map_err(|e| e.message)
         }
         _ => Err(USAGE.into()),
     }
 }
 
+fn extract(
+    paths: &AppearancePaths,
+    image: &str,
+    name: &str,
+    appearance: Appearance,
+    backgrounds: &[String],
+) -> Result<String, ActionError> {
+    let absolute = |path: &str| std::path::absolute(path).map_err(|e| ActionError::invalid_input(e.to_string()));
+    let mut theme = WorkingTheme::blank();
+    name.clone_into(&mut theme.name);
+    theme.appearance = appearance;
+    theme.picture(paths, &absolute(image)?, PictureUse::Study)?;
+    for path in backgrounds {
+        theme.picture(paths, &absolute(path)?, PictureUse::Add)?;
+    }
+    theme.select(0)?;
+    let saved = library::save_theme(paths, &theme)?;
+    Ok(format!("Saved {}", saved.id().unwrap_or_default()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crowbar_theme::ActiveTheme;
     use std::collections::BTreeMap;
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicU32, Ordering};
 
     #[test]
@@ -223,10 +227,6 @@ mod tests {
             self.store.wallpaper_info().unwrap().is_some()
         }
 
-        fn told(&self, result: Result<ActiveTheme, String>) -> Result<String, String> {
-            result.map(|active| self.without_its_own_path(&serde_json::to_string(&active).unwrap()))
-        }
-
         fn holds(&self, id: &str, background: Option<&str>) -> ActiveTheme {
             crowbar_theme::saved_appearance_fixtures::expect_selection(&self.store, id, background).unwrap()
         }
@@ -279,14 +279,17 @@ mod tests {
         ),
         (Step::Apply("gone", None), Ok(None)),
         (Step::RemoveFromDisk("gone"), Ok(None)),
-        (Step::Cycle, Err("Active theme is missing.")),
+        (
+            Step::Cycle,
+            Err("The applied theme is no longer in the library. Choose a theme first."),
+        ),
         (Step::Apply("gone", None), Err("Theme not found.")),
         (Step::Apply("fixture", None), Ok(Some("first.bmp"))),
     ];
 
     type Told = Result<ActiveTheme, String>;
 
-    fn each_step(xdg_apart: bool, mut check: impl FnMut(Step, &Home, &Home, Told)) {
+    fn each_step(xdg_apart: bool, mut check: impl FnMut(Step, &Home, Told)) {
         let (asked, expected) = (Home::new(xdg_apart), Home::new(xdg_apart));
         assert_eq!(asked.differs_from(&expected), [""; 0]);
         for (step, after) in STEPS {
@@ -302,7 +305,7 @@ mod tests {
                 (Ok(background), _) => Ok(expected.holds(&expected.store.load_active().theme_id, *background)),
                 (Err(refusal), _) => Err(refusal.to_string()),
             };
-            check(*step, &asked, &expected, told);
+            check(*step, &asked, told);
             assert_eq!(asked.differs_from(&expected), [""; 0], "{step:?}");
             match after {
                 Ok(background) => {
@@ -317,7 +320,7 @@ mod tests {
     #[test]
     fn the_commands_apply_a_theme_and_cycle_its_background_and_say_what_they_did() {
         for xdg_apart in [false, true] {
-            each_step(xdg_apart, |step, asked, _, told| {
+            each_step(xdg_apart, |step, asked, told| {
                 let (args, expected) = match step {
                     Step::Apply(id, background) => (
                         std::iter::once("--apply-theme")
@@ -339,24 +342,6 @@ mod tests {
     }
 
     #[test]
-    fn the_window_applies_a_theme_and_cycles_its_background_and_is_told_the_active_theme() {
-        for xdg_apart in [false, true] {
-            each_step(xdg_apart, |step, asked, expected, told| {
-                let got = match step {
-                    Step::Apply(id, background) => apply_theme(&asked.store, id, background),
-                    Step::Cycle => cycle_background(&asked.store),
-                    Step::RemoveFromDisk(_) => unreachable!(),
-                };
-                assert_eq!(
-                    asked.told(got.map_err(|e| e.to_string())),
-                    expected.told(told),
-                    "{step:?}"
-                );
-            });
-        }
-    }
-
-    #[test]
     fn a_committed_theme_or_picture_reports_the_app_to_retry_as_a_success() {
         let home = Home::new(false);
         std::fs::create_dir_all(home.store.xdg_config_dir().join("foot/theme.ini")).unwrap();
@@ -372,38 +357,30 @@ mod tests {
     }
 
     #[test]
-    fn the_window_deletes_the_theme_in_use_and_saves_a_new_one() {
-        let (asked, expected) = (Home::new(false), Home::new(false));
-        let colors = crowbar_theme::builtin::nord().colors;
-
-        apply_theme(&asked.store, "fixture", None).unwrap();
-        expected.holds("fixture", Some("first.bmp"));
-        assert_eq!(asked.store.load_active().theme_id, "fixture");
-        assert_eq!(asked.differs_from(&expected), [""; 0]);
-
-        let through_actions = asked.told(apply_theme(&asked.store, "nullkeel-dark", None).map_err(|e| e.to_string()));
-        assert!(through_actions.is_ok());
+    fn extracting_a_picture_saves_a_new_theme_and_leaves_the_desktop_alone() {
+        let home = Home::new(false);
+        let picture = |name: &str| home.root.join("images").join(name).to_str().unwrap().to_owned();
+        let args = |name: &str| {
+            vec![
+                "--extract".to_owned(),
+                picture("first.bmp"),
+                name.to_owned(),
+                "light".to_owned(),
+                picture("second.bmp"),
+            ]
+        };
+        assert_eq!(command(&args("Ocean"), &home.store), Ok("Saved ocean".into()));
+        let theme = home.store.get_theme("ocean").unwrap();
+        assert_eq!(theme.backgrounds, ["first.bmp", "second.bmp"]);
         assert_eq!(
-            through_actions,
-            expected.told(Ok(expected.holds("nullkeel-dark", Some("signal-feather.png"))))
+            theme.colors,
+            crowbar_theme::extract::palette_from_accent(0x0a64c8, Appearance::Light)
         );
-        assert_eq!(asked.differs_from(&expected), [""; 0]);
-
-        for home in [&asked, &expected] {
-            home.store.delete_custom_theme("fixture").unwrap();
-            let background = home.image("third.bmp", [1, 2, 3]);
-            let theme = home
-                .store
-                .save_custom_theme("Saved Here", colors.clone(), Appearance::Light, &[background])
-                .unwrap();
-            assert_eq!(theme.id, "saved-here");
-        }
-        let active = apply_theme(&asked.store, "saved-here", None).unwrap();
-        assert_eq!(active.theme_name, "Saved Here");
-        assert_eq!(active.background.as_deref(), Some("third.bmp"));
-        expected.holds("saved-here", Some("third.bmp"));
-        assert_eq!(asked.differs_from(&expected), [""; 0]);
-        assert!(asked.publishes_a_wallpaper());
-        assert!(!asked.files().keys().any(|name| name.contains("themes/fixture/")));
+        assert!(
+            command(&args("Ocean"), &home.store)
+                .unwrap_err()
+                .contains("already exists")
+        );
+        assert!(home.store.saved_appearance().unwrap().is_none());
     }
 }

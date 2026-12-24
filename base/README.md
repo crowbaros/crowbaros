@@ -381,7 +381,7 @@ the keyring's unlocks the desktop and leaves the keyring locked, that
 `passwd` gives the keyring the person's new password, that locking the
 desktop leaves the keyring unlocked, that Lever keeps a harness instance's
 sensitive environment variable in the keyring (never in `lever.json`,
-`lever.sqlite`, its log, or a reply), reports the instance `locked` and refuses
+any of Lever's databases, its log, or a reply), reports the instance `locked` and refuses
 `send` while the keyring is locked, recovers by itself when `crowbar-unlock`
 unlocks it, passes the value to a harness started after a Lever restart, and
 removes it from the keyring when the instance is removed
@@ -809,7 +809,7 @@ When creating the home directory, Base skips both files if the system skeleton s
 
 The starter configuration prefers JetBrainsMono Nerd Font and falls back to the IBM Plex Mono that
 Base ships. The configuration includes `../crowbaros/ghostty.conf`, which
-starts with Nullkeel Dark and follows the desktop theme and Studio Mode.
+starts with Nullkeel Dark and follows the desktop theme.
 At a text size other than 13 px it also scales the `font-size` this
 configuration sets, and the running app reloads it.
 Remove the `config-file` line to choose colors and font size independently.
@@ -1122,7 +1122,7 @@ and run `python3 -m unittest discover -s base`.
 
 ## Offline appearance
 
-The top-bar palette button and Theme Studio offer [44 choices in 16 families](../docs/appearance/collection.md#offline-installation).
+The top-bar palette button and Theme Studio offer [46 choices in 17 families](../docs/appearance/collection.md#offline-installation).
 Base installs the palettes, wallpaper files and notices alongside the
 local fonts and shell assets. The default is Nullkeel Dark with Signal Feather.
 
@@ -1155,7 +1155,7 @@ asks.
   filters, extra choices, nonmodal dialogs and other parent types to GTK.
   It reports the saved colour scheme, High contrast preference and text
   size.
-  Dark and Studio Mode are dark, Light and Warm Paper are light, and the
+  The colour scheme is the tone of the applied theme, dark or light, and the
   default is Nullkeel Dark with no contrast preference. It subscribes to the
   saved appearance and tells apps which keys change. Apps that follow the
   portal can update without restarting.
@@ -1174,8 +1174,8 @@ GTK 3 does not follow the portal's colour scheme, so its fallback dialogs draw b
 own dark preference, `gtk-application-prefer-dark-theme`. Base's
 `/etc/gtk-3.0/settings.ini` sets it dark, as nothing saved is Nullkeel Dark.
 Each save that applies a theme, wherever the person makes it, writes it to the
-person's `gtk-3.0/settings.ini`: dark for Dark and Studio mode, light for Light
-and Warm Paper. A `settings.ini` that is a link, is not a regular file, cannot
+person's `gtk-3.0/settings.ini`: dark for a dark theme and light for a light
+one. A `settings.ini` that is a link, is not a regular file, cannot
 be read, is over 256 KiB, or is not UTF-8 is the person's own and is left as it
 is. GTK reads the file when it starts, so a change reaches those dialogs when
 GTK's backend next starts.

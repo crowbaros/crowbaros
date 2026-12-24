@@ -47,14 +47,13 @@ file, the last check and rename are separate operations.
 
 Opening, inspecting and writing files run off the UI thread. Edits made
 during a write remain unsaved. The buffer and syntax colors follow the
-desktop by default. In [Studio Settings → Apps](../studio-settings/README.md#application-colors)
-choose a dark or light variant or a specific theme for Editor. Open
-windows update together. In [Theme Studio](../theme-studio/README.md#edit-colors),
+desktop's theme, and open windows change with it. In
+[Theme Studio](../theme-studio/README.md#edit-colors),
 choose Keyword for keywords, functions, titles, properties and types.
 String covers literals, Number includes booleans and constants, and
 Comment includes documentation. Punctuation colors brackets, separators
 and operators that the language identifies. The readable mapping checks
-syntax on the canvas and the active line. High contrast takes precedence.
+syntax on the canvas and the active line.
 
 ## Spelling
 

@@ -342,6 +342,10 @@ impl RunningLever {
         }
     }
 
+    pub(crate) fn database(&self) -> PathBuf {
+        crowbar_lever::store::database_in(&self.state)
+    }
+
     pub(crate) fn log_text(&self) -> String {
         std::fs::read_to_string(self.state.join("lever.log")).unwrap_or_default()
     }
@@ -1046,7 +1050,13 @@ fn lever_subprocesses_isolate_host_opencode_and_keyring_env() {
 #[test]
 fn no_test_here_runs_code_of_levers_that_waits_for_this_programs_children() {
     let library = concat!("crowbar_", "lever");
-    let waits_for_none = ["::keyring::", "::probe::", "::settings::", "::sys::ProcEvent"];
+    let waits_for_none = [
+        "::keyring::",
+        "::probe::",
+        "::settings::",
+        "::store::database_in(",
+        "::sys::ProcEvent",
+    ];
     let sources = sources::rust_sources(&["tests/suite", "tests/shared"]);
     assert!(sources.len() >= 4, "found {} source files", sources.len());
     for (path, source) in sources {

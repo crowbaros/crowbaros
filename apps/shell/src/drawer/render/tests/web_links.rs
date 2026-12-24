@@ -12,9 +12,9 @@ use crate::{
         selection::{ExtractedSelection, selection_rects},
     },
     launcher_client::LauncherClient,
-    theme::Theme,
 };
 use crowbar_protocol::launcher::web_url_host;
+use crowbar_theme::builtin::{nullkeel_dark, nullkeel_light};
 use gpui::{
     AccessibleAction, ClipboardItem, Entity, Focusable, Modifiers, MouseButton, Role, TestAppContext,
     VisualTestContext, px, size,
@@ -590,15 +590,13 @@ fn the_link_menu_copies_and_opens_from_the_pointer_and_the_keyboard(cx: &mut Tes
 
 #[gpui::test]
 fn a_link_that_cannot_open_says_so_and_offers_its_address(cx: &mut TestAppContext) {
-    for theme in [Theme::Dark, Theme::Light] {
+    for theme in [nullkeel_dark(), nullkeel_light()] {
         for (width, text) in [(360., 13), (1024., 13), (320., 20)] {
             let (view, win) = drawer(cx, &format!("[Guide]({ADDRESS})"));
             win.simulate_resize(size(px(width), px(800.)));
             let model = view.read_with(win, |v, _| v.model.clone());
             model.update(win, |m, _| {
-                m.preferences.theme = theme;
-                let mut catalog = crate::theme_catalog::fallback(false, None).saved.catalog;
-                catalog.active = crate::theme::embedded(&m.preferences);
+                let mut catalog = crate::theme_catalog::showing(&theme);
                 catalog.active.text_size = text_size(text);
                 m.themes = Some(catalog);
             });

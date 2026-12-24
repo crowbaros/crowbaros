@@ -27,31 +27,19 @@ PEERS = {
 COMMANDS = {"crowbar-cli": "crowbar", "crowbaros-theme-studio": "crowbaros-theme-studio"}
 MAX_CATALOG_BYTES = 4 * 1024 * 1024
 MAX_ACTION_OUTPUT_BYTES = 256 * 1024
-INTERFACE = {"family": "inter", "weight": "regular"}
-MONOSPACE = {"family": "jetbrains-mono", "weight": "semibold"}
-
-
-ICONS = {"treatment": "duotone", "folder": "gold"}
-
-
-def icons(theme):
-    adjustment = ICONS if theme == "harbor" else {"treatment": None, "folder": None}
-    return {"locked": ICONS, "adjustment": adjustment}
-
-
-def cursor(theme):
-    local = {"family": "solid", "size": 40} if theme == "harbor" else {"family": None, "size": None}
-    return {"locked": {"family": None, "size": 40}, "adjustment": local}
-
-
-def typography(theme):
-    return {
-        "locked": {"interface": INTERFACE, "monospace": None},
-        "adjustment": {
-            "interface": INTERFACE if theme == "harbor" else None,
-            "monospace": MONOSPACE if theme == "harbor" else None,
-        },
-    }
+PREFERENCES = {
+    "visuals": {
+        "style": "sharp", "density": "compact", "bar_height": "inherit", "dock_icons": "large",
+        "frame_border": "inherit", "corners": "inherit", "shadow": "inherit",
+    },
+    "typography": {
+        "interface": {"family": "Inter", "weight": "regular"},
+        "monospace": {"family": "JetBrains Mono", "weight": "semibold"},
+    },
+    "text_size": 15,
+    "icons": {"treatment": "duotone", "folder": "gold"},
+    "cursor": {"family": "solid", "size": 40},
+}
 
 
 def binaries(interface):
@@ -131,6 +119,9 @@ class Account:
     def cli(self, *args):
         return json.loads(self.run("crowbar", *args, "--json"))
 
+    def preferences(self, appearance):
+        return {name: appearance.get(name, self.defaults[name]) for name in PREFERENCES}
+
     @contextmanager
     def peer(self, role):
         program, module = PEERS[role]
@@ -169,7 +160,9 @@ class Account:
         assert self.run("crowbaros-theme-studio", *args).strip() == "Saved harbor"
         theme = self.config / "crowbaros/themes/harbor/theme.json"
         self.colors = json.loads(theme.read_text())["colors"]
-        assert self.cli("appearance", "get")["revision"] == 0
+        fresh = self.cli("appearance", "get")
+        assert fresh["revision"] == 0
+        self.defaults = {name: fresh[name] for name in PREFERENCES}
         print("Theme Studio saved Harbor with two pictures before the first appearance revision.")
 
     def interrupt_first_save(self):
@@ -186,32 +179,25 @@ class Account:
         folder = self.config / "crowbaros"
         assert not (folder / "appearance").exists()
         assert any(p.stat().st_size == 128 for p in folder.glob(".appearance-*/*"))
-        assert self.cli("appearance", "history")["entries"] == []
-        print("The first writer stopped inside its private staging directory. No history was published.")
+        assert self.cli("appearance", "get")["revision"] == 0
+        print("The first writer stopped inside its private staging directory. No revision was saved.")
 
     def editing(self, shell, revision, committed):
         for _ in range(64):
             desktop = json.loads(shell.readline())
             assert desktop["revision"] == revision - 1 and desktop["trial"], desktop
             active = desktop["active"]
-            if active["theme_id"] == "harbor" and active.get("cursor") == cursor("harbor"):
+            if active["theme_id"] == "harbor" and self.preferences(active) == PREFERENCES:
                 break
         else:
-            raise AssertionError("The shell did not receive the complete Settings draft")
-        assert active["typography"] == typography("harbor")
-        assert active["icons"] == icons("harbor")
-        assert active["visuals"] == {
-            **self.defaults, "style": "classic", "density": "compact", "dock_icons": "large", "effects": "minimal",
-        }
-        assert desktop["motion"] == (revision == 1)
-        assert active["studio"] == (revision == 3)
-        assert (active["colors"] == self.colors) == (revision != 3)
-        assert active["background"] == "harbor-west.png" and desktop["pixels"] == self.west
-        assert self.cli("appearance", "get") == committed
+            raise AssertionError("The shell did not receive the complete Settings edit")
         if revision == 1:
-            assert self.cli("appearance", "history")["entries"] == []
             assert not (self.config / "foot/theme.ini").exists()
             assert not (self.config / "crowbaros/ghostty.conf").exists()
+        assert desktop["motion"] == (revision == 1)
+        assert active["colors"] == self.colors
+        assert active["background"] == "harbor-west.png" and desktop["pixels"] == self.west
+        assert self.cli("appearance", "get") == committed
 
     def saved(self, shell, revision, theme, before=None):
         desktop = json.loads(shell.readline())
@@ -225,62 +211,28 @@ class Account:
             f"Expected revision {revision}, command read {current['revision']}, shell read {desktop['revision']}"
         )
         assert current["theme_id"] == active["theme_id"] == theme
-        if revision:
-            assert active.get("cursor") == cursor(theme)
-            family = "solid" if theme == "harbor" else "outline"
-            source = "adjustment" if theme == "harbor" else "default"
-            assert current["cursor"] == {
-                "family": {"value": family, "choice": family, "source": source, "choice_source": source},
-                "size": {"value": 40, "choice": 40, "source": "locked", "choice_source": "locked"},
-                "adjustment": cursor(theme)["adjustment"],
-            }
-            assert active.get("icons") == icons(theme)
-            assert current["icons"]["adjustment"] == icons(theme)["adjustment"]
-            for field, choice in ICONS.items():
-                masked = current["studio"] and field == "folder"
-                assert current["icons"][field] == {
-                    "choice": choice, "choice_source": "locked",
-                    "value": "neutral" if masked else choice, "source": "studio" if masked else "locked",
-                }
-            assert active.get("typography") == typography(theme)
-            assert current["typography"] == {
-                "interface": {
-                    **INTERFACE, "source": "locked", "adjustment": INTERFACE if theme == "harbor" else None,
-                },
-                "monospace": (
-                    {**MONOSPACE, "source": "adjustment", "adjustment": MONOSPACE}
-                    if theme == "harbor" else self.default_fonts["monospace"]
-                ),
-            }
-            assert current["visuals"] == active["visuals"] == {
-                **self.defaults, "style": "classic", "density": "compact", "dock_icons": "large", "effects": "minimal",
-            }
+        assert self.preferences(current) == self.preferences(active) == (PREFERENCES if revision else self.defaults)
         assert current["reduced_motion"] == desktop["motion"] == (revision <= 1)
-        assert current["studio"] == active["studio"] == (revision == 3)
-        assert current["high_contrast"] == (active["contrast"] == "high") == (revision == 7)
+        assert (active["contrast"] == "high") == (theme == "high-contrast-dark")
         assert not current["contrast_adjusted"] and active["contrast"] != "adjusted"
+        assert not current["theme_changed"] and current["can_undo"] == (revision > 0)
         assert current["background"] == active["background"]
         assert current["background_revision"] == active.get("background_revision")
         assert not active["background_path"]
         colors = active["colors"]
+        assert current["accent"] == colors["accent"]
         if theme == "harbor":
-            assert current["personal_theme"] and current["selected_background"] == "harbor-west.png"
+            assert current["selected_background"] == "harbor-west.png"
             assert current["wallpaper_revision"] == current["background_revision"]
             assert desktop["pixels"] == self.west
-            if current["high_contrast"]:
-                assert colors["canvas"] == "#000000" and colors["text"] == "#ffffff"
-                assert current["accent"]["choice"] == self.colors["accent"]
-                assert current["accent"]["source"] == "accessibility"
-            else:
-                assert (colors == self.colors) == (not current["studio"])
+            assert colors == self.colors
         with self.peer("viewer") as viewer:
             view = json.loads(viewer.readline())
-            assert view == {
+            assert view.items() >= {
                 "theme_id": theme, "background": current["background"],
                 "accent": colors["accent"], "canvas": colors["canvas"],
-                "icons": current["icons"]["treatment"]["value"],
-                "neutral_folders": current["studio"],
-            }
+                "icons": current["icons"]["treatment"],
+            }.items()
         if revision:
             foot = (self.config / "foot/theme.ini").read_text()
             assert f"(theme: {theme})" in foot
@@ -291,7 +243,6 @@ class Account:
 
     def previews(self, shell, committed):
         self.before_preview = inventory(self.home)
-        history = self.cli("appearance", "history")
         for owner in ["command", "editor"]:
             started = time.monotonic()
             if owner == "command":
@@ -306,10 +257,9 @@ class Account:
                     receipt = json.loads(editor.readline())
                     deadline = started + receipt["expires_in_seconds"] - 1
                     self.assert_preview(shell, committed, None)
-            assert self.saved(shell, committed["revision"], "harbor", before=deadline) == committed
-            assert self.cli("appearance", "history") == history
+            assert self.saved(shell, committed["revision"], committed["theme_id"], before=deadline) == committed
             assert inventory(self.home) == self.before_preview
-        print("Cancel and editor SIGKILL restored Harbor before expiry without changing account files or history.")
+        print(f"Cancel and editor SIGKILL restored {committed['theme_name']} before expiry without changing account files.")
 
     def assert_preview(self, shell, committed, receipt, *, via_dark=False):
         preview = json.loads(shell.readline())
@@ -318,14 +268,8 @@ class Account:
             preview = json.loads(shell.readline())
         assert preview["trial"] and preview["active"]["theme_id"] == "nullkeel-light", preview
         assert preview["revision"] == committed["revision"]
-        assert preview["active"]["visuals"] == committed["visuals"]
-        assert (preview["active"]["contrast"] == "high") == committed["high_contrast"]
-        if committed["high_contrast"]:
-            colors = preview["active"]["colors"]
-            assert colors["canvas"] == "#ffffff" and colors["text"] == "#000000"
-        assert preview["active"]["typography"] == typography("nullkeel-light")
-        assert preview["active"]["icons"] == icons("nullkeel-light")
-        assert preview["active"]["cursor"] == cursor("nullkeel-light")
+        assert self.preferences(preview["active"]) == self.preferences(committed)
+        assert preview["active"]["contrast"] == "standard"
         current = self.cli("appearance", "get")
         if receipt is not None:
             trial = current.pop("trial")
@@ -349,75 +293,63 @@ class Account:
             return json.loads(result)
 
         current = invoke(("appearance", "get"), {}, False)
-        assert current["theme_id"] == "nord" and current["revision"] == 5
-        undo = invoke(("theme", "undo"), {"revision": 5, "expected_revision": 5}, True)
-        assert undo["status"] == "applied" and undo["theme_id"] == "harbor"
-        entries = self.cli("appearance", "history")["entries"]
-        assert [e["revision"] for e in entries] == [6, 5, 4, 3, 2, 1]
-        assert entries[0]["source"] == "undo" and entries[0]["from_agent"]
-        assert entries[1]["source"] == "theme" and not entries[1]["from_agent"]
-        assert entries[4]["fields"] == ["reduced-motion"]
-        assert "appearance-fixture" not in json.dumps(entries)
+        assert current["theme_id"] == "nord" and current["revision"] == 3 and not current["changed_by_agent"]
+        undone = invoke(("appearance", "undo"), {"expected_revision": 3}, True)
+        assert undone["theme_id"] == "harbor" and undone["revision"] == 4 and undone["changed_by_agent"]
 
     def exercise(self):
         self.create_theme()
         self.interrupt_first_save()
         with self.desktop() as shell:
-            initial = self.saved(shell, 0, "nullkeel-dark")
-            self.defaults = initial["visuals"]
-            self.default_fonts = initial["typography"]
-            current = initial
+            current = self.saved(shell, 0, "nullkeel-dark")
             with self.peer("settings") as settings:
-                for revision in range(1, 5):
+                for revision in (1, 2):
                     assert settings.readline() == f"preview {revision}\n".encode()
                     self.editing(shell, revision, current)
                     settings.write(b"+")
                     assert int(settings.readline()) == revision
                     current = self.saved(shell, revision, "harbor")
                     settings.write(b"+")
-                print("Settings retried a blocked first save. Style, density, dock icons and effects survived motion and Studio Mode changes.")
+                print("Settings retried a blocked first save. Style, fonts, icons and cursor survived a motion change.")
                 assert settings.readline() == b"draft\n"
                 self.before_preview = inventory(self.home)
                 self.assert_preview(shell, current, None, via_dark=True)
                 settings.write(b"+")
                 assert settings.readline() == b"away\n"
-                assert self.saved(shell, 4, "harbor") == current
+                assert self.saved(shell, 2, "harbor") == current
                 print("The shell previewed settings and artwork before Save. Leaving Appearance restored Harbor.")
                 self.previews(shell, current)
                 self.run("crowbar", "theme", "apply", "missing-design", "--json", error="invalid-input")
                 assert self.cli("appearance", "get") == current
-                assert self.cli("theme", "apply", "nord")["revision"] == 5
-                self.saved(shell, 5, "nord")
+                assert self.cli("theme", "apply", "nord")["revision"] == 3
+                self.saved(shell, 3, "nord")
                 settings.write(b"+")
             self.agent_undo()
-            restored = self.saved(shell, 6, "harbor")
-            assert restored == {**current, "revision": 6}
-            print("The stale Settings draft could not overwrite Nord. The discovered Agent actions queried and undid that switch.")
+            restored = self.saved(shell, 4, "harbor")
+            assert restored == {**current, "revision": 4, "changed_by_agent": True}
+            print("The open Settings edit left Nord alone. The discovered Agent actions queried and undid that switch.")
         palette = self.config / "foot/theme.ini"
         expected = palette.read_bytes()
         palette.unlink()
         with self.desktop() as shell:
-            assert self.saved(shell, 6, "harbor") == restored
+            assert self.saved(shell, 4, "harbor") == restored
             assert palette.read_bytes() == expected
-            high = self.cli("appearance", "set", "--high-contrast", "true")
+            high = self.cli("theme", "apply", "high-contrast-dark")
             report = high.pop("applications")
-            assert report["revision"] == 7 and report["foot"] == "restart-required"
-            assert self.saved(shell, 7, "harbor") == high
+            assert report["revision"] == 5 and report["foot"] == "restart-required"
+            assert self.saved(shell, 5, "high-contrast-dark") == high
             self.previews(shell, high)
-            print("High contrast followed both Light trials and returned to dark Harbor on cancellation.")
         reset = self.cli("appearance", "reset")
-        assert reset["revision"] == 8 and reset["theme_id"] == "nullkeel-dark"
-        assert reset["automation_paused"] and reset["high_contrast"] and not reset["reduced_motion"]
-        assert reset["visuals"] == self.defaults
-        assert reset["typography"] == self.default_fonts
-        assert reset["icons"] == initial["icons"]
-        assert reset["cursor"] == initial["cursor"]
-        print("The 40 px lock followed trials and theme switches. Solid stayed with Harbor. Reset restored Outline at 24 px.")
-        print("The icon lock followed trials, switches and Undo. Studio Mode kept Gold under neutral folders. Reset cleared the lock.")
-        print("The interface lock followed previews and switches. Harbor kept its own monospace. Reset cleared both.")
-        print("Restart restored the missing Foot palette. Offline recovery retained high contrast and the motion preference.")
+        assert reset["revision"] == 6 and reset["theme_id"] == "nullkeel-dark"
+        assert reset["automation_paused"] and not reset["reduced_motion"]
+        assert self.preferences(reset) == self.defaults
+        undone = self.cli("appearance", "undo")
+        assert undone["revision"] == 7 and undone["theme_id"] == "high-contrast-dark"
+        assert self.preferences(undone) == PREFERENCES
+        print("Every preference held across trials, theme switches and Undo. Reset returned the defaults, and Undo took the reset back.")
+        print("Restart restored the missing Foot palette. Offline recovery kept the motion preference.")
         assert self.connected == PEERS.keys(), f"Missing peers: {sorted(PEERS.keys() - self.connected)}"
-        print(f"Revision {reset['revision']} reached with peers {', '.join(sorted(self.connected))}.")
+        print(f"Revision {undone['revision']} reached with peers {', '.join(sorted(self.connected))}.")
 
 
 def main():

@@ -28,12 +28,6 @@ colors:
   paper-on-accent: "#FCF9F2"
   paper-focus: "#243934"
   paper-agent: "#981E87"
-  studio-background: "#111111"
-  studio-surface: "#212121"
-  studio-text: "#E5E5E5"
-  studio-secondary-text: "#B8B8B8"
-  studio-line: "#767676"
-  studio-agent: "#ACACAC"
 typography:
   title:
     fontFamily: "Manrope"
@@ -159,15 +153,16 @@ Under the [vision](docs/VISION.md), this system has a wider job than one setting
 
 - Quiet opaque surfaces with a controlled signal for selection and action.
 - Manrope for human-facing controls; IBM Plex Mono for technical data.
-- Dark, Light and Warm Paper choices with a neutral Studio override.
+- Themes with one tone each, Dark or Light, and two that raise the contrast.
 - Familiar native window structure, explicit settings state and visible recovery.
 
 ## Appearance direction
 
 The [Appearance design plan](docs/appearance/design.md) extends Nullkeel
 into a collection of themes and independent styles. [Studio Settings](apps/studio-settings/README.md#appearance)
-offers the full installed catalog, including the six [Nullkeel choices](docs/appearance/nullkeel.md),
-alongside personal designs. Preserve the default identity, contrast,
+offers the full installed catalog, including the six [Nullkeel choices](docs/appearance/nullkeel.md)
+and [High Contrast](docs/appearance/nullkeel.md#high-contrast) Dark and Light,
+alongside personal themes. Preserve the default identity, contrast,
 focus and selection cues as the catalog grows. The [trusted surfaces](#trusted-surfaces) keep their own appearance.
 
 ## Colors
@@ -176,27 +171,31 @@ The five Nullkeel brand colors retain their established names and values. Suppor
 
 ### Primary
 
-**Ice** marks selected navigation, enabled primary actions and active switches on Dark. It pairs with **Void** on filled controls. Light and Warm Paper use darker teal fills and pale labels. Each has a separate focus ink for outlines, meter fills and code. Studio resolves both accent and focus to **Studio Text**, and uses **Studio Background** for text on the accent.
+**Ice** marks selected navigation, enabled primary actions and active switches on Dark. It pairs with **Void** on filled controls. Light and Warm Paper use darker teal fills and pale labels. Each has a separate focus ink for outlines, meter fills and code.
 
 ### Neutral
 
-**Void** and **Abyss** separate the Dark content plane from chrome and controls. **Frost** and **Secondary Text** supply readable text. **Steel** remains an approved decorative brand color; native Studio Settings does not use it for text. The Light and Paper palettes retain distinct cool and warm grounds. Studio keeps window chrome and schematic previews gray. Muted status hues and terminal inks preserve error, success and diff cues. Nullkeel Mono uses grayscale for every role.
+**Void** and **Abyss** separate the Dark content plane from chrome and controls. **Frost** and **Secondary Text** supply readable text. **Steel** remains an approved decorative brand color; native Studio Settings does not use it for text. Nullkeel Light and Warm Paper are both light, with distinct cool and warm grounds. Nullkeel Mono uses grayscale for every role.
 
-| Native field | Dark | Light | Warm Paper | Studio override |
-| --- | --- | --- | --- | --- |
-| canvas | void | light-canvas | paper-canvas | studio-background |
-| surface | abyss | light-surface | paper-surface | studio-surface |
-| text | frost | void | paper-text | studio-text |
-| muted | secondary-text | light-secondary-text | paper-secondary-text | studio-secondary-text |
-| line | dark-line | light-line | paper-line | studio-line |
-| accent | ice | light-accent | paper-accent | studio-text |
-| on_accent | void | light-on-accent | paper-on-accent | studio-background |
-| focus | dark-focus | light-focus | paper-focus | studio-text |
-| agent (derived) | dark-agent | light-agent | paper-agent | studio-agent |
+| Native field | Nullkeel Dark | Nullkeel Light | Warm Paper |
+| --- | --- | --- | --- |
+| canvas | void | light-canvas | paper-canvas |
+| surface | abyss | light-surface | paper-surface |
+| text | frost | void | paper-text |
+| muted | secondary-text | light-secondary-text | paper-secondary-text |
+| line | dark-line | light-line | paper-line |
+| accent | ice | light-accent | paper-accent |
+| on_accent | void | light-on-accent | paper-on-accent |
+| focus | dark-focus | light-focus | paper-focus |
+| agent (derived) | dark-agent | light-agent | paper-agent |
+
+### High contrast
+
+A palette is a high contrast one when text, muted text, accent, focus and the status colors reach 7:1 on the canvas and both surfaces, and the control line reaches 4.5:1. High Contrast Dark and High Contrast Light do, and so does a person's own copy that keeps those ratios. Windows then get a 2px border and no shadow whatever the chosen style, the drawer strengthens its markdown, and apps are told that the person asked for more contrast. No other shipped theme qualifies.
 
 ### The Agent's color
 
-`ThemeColors::agent` derives one color for each palette from its canvas, surfaces, accent, focus and line. It marks the frame and titlebar sign of a window a thread opened. Use it only for what belongs to the Agent, never for selection, status or decoration. It is an orchid where the palette allows, in the nearest tone that is readable and clear of the accent, focus and line, or else a violet, orange or green, or a gray if no tint fits. It keeps 4.5:1 against the canvas and 3:1 against each surface. A palette with a gray accent and focus, such as Studio or Nullkeel Mono, gets the gray nearest the middle of its focus and line that is clear of all three.
+`ThemeColors::agent` derives one color for each palette from its canvas, surfaces, accent, focus and line. It marks the frame and titlebar sign of a window a thread opened. Use it only for what belongs to the Agent, never for selection, status or decoration. It is an orchid where the palette allows, in the nearest tone that is readable and clear of the accent, focus and line, or else a violet, orange or green, or a gray if no tint fits. It keeps 4.5:1 against the canvas and 3:1 against each surface. A palette with a gray accent and focus, such as Nullkeel Mono, gets the gray nearest the middle of its focus and line that is clear of all three.
 
 A custom palette may leave no color that meets every bound. Distance from the accent, focus and line gives way first, then 3:1 against the surfaces. 4.5:1 against the canvas always holds.
 
@@ -204,9 +203,9 @@ In a gray palette the sign tells a thread's window apart. A fullscreen window, o
 
 **The Signal Rule.** Reserve Ice and its pale-surface counterparts for purposeful selection and action. Keep Steel decorative and use the palette's readable muted role for supporting text.
 
-**The Choice Rule.** Preserve Dark, Light and Warm Paper as separate choices. Studio neutralizes the current window while retaining the underlying appearance choice.
+**The Choice Rule.** A theme has one tone, Dark or Light. Warm Paper is a light theme like any other. Fonts, style, icons, cursors, text size and motion belong to the person and hold whichever theme is applied.
 
-The sidecar's tonal ramps are generated swatch illustrations, not additional application tokens or approved contrast pairings. Native colors come from the selected design or the neutral Studio Mode palette.
+The sidecar's tonal ramps are generated swatch illustrations, not additional application tokens or approved contrast pairings. Native colors come from the applied theme.
 
 ## Typography
 
@@ -315,7 +314,7 @@ Use gently rounded controls. Theme and wallpaper cards have a 10px radius and an
 
 Buttons are compact and direct: 40px high, with 16px horizontal padding, the control radius, a two-pixel border and semibold label type. Primary uses accent/on-accent; secondary uses surface/text with the line border. Focus uses the State Separation Rule. Enabled hover and disabled opacity are recorded under Elevation & Depth.
 
-The Studio Settings sidebar uses left-aligned, 34px-high destinations. Use the primary fill for the active page and leave other destinations unframed. Use 32–34px actions for the theme tools, history and save controls. In a compact window, use 28px rows for the page list and 24px actions. A single primary action anchors each decision.
+The Studio Settings sidebar uses left-aligned, 34px-high destinations. Use the primary fill for the active page and leave other destinations unframed. Use 32–34px actions for the theme tools and save controls. In a compact window, use 28px rows for the page list and 24px actions. A single primary action anchors each decision.
 
 A notification card's buttons, two at most, sit in one row under its text. They are 26px high with 12px semibold labels, 6px corners and a one-pixel line, on the surface color. None is primary, so a card that comes up on its own never pulls harder than the work under it. The card takes no keyboard. When a button on one of CrowbarOS's own cards changes the machine, the same change must be reachable by keyboard elsewhere, as **Switch** is in Date & Time. A button that changes nothing needs no other route: **Keep** has the same immediate result as leaving the card alone, and only spares the person the next offer.
 
@@ -327,13 +326,13 @@ A window a thread opened wears the Agent's color wherever it goes, and so does a
 
 ![A person's window beside a thread's, with each focused in turn, in Dark and Light](compositor/docs/assets/frame-agent.webp)
 
-The titlebar follows the desktop canvas, including a live theme trial. Its built-in symbols and controls switch between light and dark ink. Studio Mode uses a neutral surface. The titlebar colors in the token list describe the default desktop.
+The titlebar follows the desktop canvas, including a live theme trial. Its built-in symbols and controls switch between light and dark ink. The titlebar colors in the token list describe the default desktop.
 
 Floating windows can have a 1px or 2px border, rounded top corners and a shadow. With no border, a 2px line under the titlebar shows which window has the keyboard. Snapped and maximized windows keep square corners and no shadow. These choices leave the titlebar controls, client area and resize targets in place.
 
-![Studio Settings titlebars in One Light, Ember and Studio Mode, from top to bottom](compositor/docs/assets/titlebars.png)
+![Studio Settings titlebars in One Light, Ember and a neutral palette, from top to bottom](compositor/docs/assets/titlebars.png)
 
-| Sharp | Glass with a bold border and deep shadow | Soft |
+| Sharp | Rounded with a bold border and deep shadow | Soft |
 | --- | --- | --- |
 | ![Square corner with a thin border](compositor/docs/assets/frame-sharp.webp) | ![Rounded corner with a shadow over the wallpaper](compositor/docs/assets/frame-glass.webp) | ![Borderless window with a focus line below the titlebar](compositor/docs/assets/frame-soft.webp) |
 
@@ -443,25 +442,21 @@ The Agent asks to record on a share card headed **Record window?**, **Record dis
 
 ### Theme choices
 
-The Quick Theme Switcher sits at the bottom edge of the desktop. The **Themes** and **Wallpapers** tabs share a strip of up to five previews. Only show arrows when more choices are available. Keep search beside the options menu, which holds filters, favorites, defaults and Theme Studio. The footer names the saved design or the trial and its artwork. Offer **Keep** once the trial appears on the desktop. **Close** reads **Cancel** during the trial and stays in place. Show the theme name in place of search on the **Wallpapers** tab.
+The Quick Theme Switcher sits at the bottom edge of the desktop. The **Themes** and **Wallpapers** tabs share a strip of up to five previews. Only show arrows when more choices are available. Keep search beside the options menu, which holds filters, favorites and Theme Studio. The footer names the saved design or the trial and its artwork. Offer **Keep** once the trial appears on the desktop. **Close** reads **Cancel** during the trial and stays in place. Show the theme name in place of search on the **Wallpapers** tab.
 
 On a narrow or short desktop, show one choice between the arrows. Put the sample beside the name when space allows and leave just the name and selection mark when it does not. Keep the bar clear. Move **Customize** into the options menu and group the filters in one row on short screens. Name the theme each action affects, since the filtered choice and the desktop can differ. Offer **Keep** only while the visible choice identifies the live preview.
 
-The switcher and Settings share a 16∶9 desktop with two sample windows, a bar and a dock. Settings scales it from 160 to 464px wide where space permits. Narrow windows use a thumbnail next to the name. Keep the wallpaper choices under the sample and the tools close to the name. Distinguish a live **Desktop preview** from a local **Settings preview** even when a trial ends. **Customize** reveals the accent, sources, locks, Reset theme, Theme Studio, Style and Typography in place. Keep History close to the name. Place search beside the Themes heading and use the field alone when space is tight. An empty result preserves the preview and keeps search in place. Keep **Clear search** inside the field.
+The switcher and Settings share a 16∶9 desktop with two sample windows, a bar and a dock. Settings scales it from 160 to 464px wide where space permits. Narrow windows use a thumbnail next to the name. Keep the wallpaper choices under the sample and the tools close to the name. Distinguish a live **Desktop preview** from a local **Settings preview** even when a trial ends. **Customize** opens Theme Studio on that theme. Place search beside the Themes heading and use the field alone when space is tight. An empty result preserves the preview and keeps search in place. Keep **Clear search** inside the field.
 
-Keep [desktop style and density](apps/studio-settings/README.md#desktop-style-and-density) independent of the palette. Show one sample next to the Style and Density rows or above them in a narrow window. Keep the individual controls under **Fine-tune style**. Name the effective sizes and opacity. Keep labels and icons opaque. When the wallpaper could compromise contrast, use a solid fill and explain it under the sample. Keep the bar and dock inside their existing work area reservations. Show the frame in the sample. **Save changes** applies it to ordinary windows. Keep the titlebar opaque without blur. **Minimal** effects also make the bar and dock opaque and remove shadows while preserving the person’s choices.
-
-The [accent inspector](apps/studio-settings/README.md#personal-accents) names each swatch and sets the selected name in bold. Keyboard focus has an outer ring. Show the displayed hex color and its source together. Keep the local choice visible under a lock. When the swatches wrap, give the lock label room by showing its state with the switch alone. Keep the state available to screen readers. When a contrast adjustment changes the fill, show the requested color as well. Studio Mode hides the color dots and keeps their names.
+Keep [desktop style and density](apps/studio-settings/README.md#desktop-style-and-density) independent of the palette. Show one sample next to the Style and Density rows or above them in a narrow window. Keep the individual controls under **Fine-tune style**. Name the effective sizes. Keep the bar, the dock and the titlebar opaque. Keep the bar and dock inside their existing work area reservations. Show the frame in the sample. **Save changes** applies it to ordinary windows.
 
 Show artwork behind the sample windows and five palette dots. Keep the name and trailing check below the scene in a large tile and beside it in a compact one. Label the wallpaper with its title or personal filename. When the artwork is unavailable, show a palette sample in the theme tile. Duplicate design names include the source and catalog ID in the accessible label and heading.
 
-Tab moves focus without changing the draft. Keep the focused group in view above the footer. In theme details and on the History comparison, Shift+Page Down and Shift+Page Up scroll the text without changing the selection. Show a focus ring around the details panel while reading. In compact History questions, scroll the text above the actions so both buttons stay visible. Choosing a tile previews the design in Settings. Paging, scrolling and filtering leave the selection alone. Studio Mode keeps the choice names visible against a neutral canvas.
-
-[Appearance history](apps/studio-settings/README.md#appearance-history) places the current and selected revisions side by side, stacking them when the content is narrower than 460px. Show the theme, time, source, picture status and a sample desktop in each palette. Include artwork only for a verified installed wallpaper outside Studio Mode. Keep personal windows and photos out of both samples. Mark the selected card while focus moves to its actions. Name the appearance being restored. Place the question below the original target in a roomy window. In a compact window, give it the content area. Require a fresh click to confirm. Start on **Cancel** for a restore and whenever the action would permanently remove an entry.
+Tab moves focus without changing a choice. Keep the focused group in view above the footer. In theme details, Shift+Page Down and Shift+Page Up scroll the text without changing the selection. Show a focus ring around the details panel while reading. Choosing a tile previews the design in Settings. Paging, scrolling and filtering leave the selection alone.
 
 ### Setting rows and switches
 
-A switch row pairs its semibold name and explanation with On/Off text and a switch. Group each Appearance switch with its label on a quiet surface with 8px vertical and 12px horizontal padding. Off uses line/text for the track and thumb. On uses accent/on-accent and moves the thumb to the end. Studio Mode uses neutral grays immediately and leaves display calibration alone.
+A switch row pairs its semibold name and explanation with On/Off text and a switch. Group each Appearance switch with its label on a quiet surface with 8px vertical and 12px horizontal padding. Off uses line/text for the track and thumb. On uses accent/on-accent and moves the thumb to the end.
 
 The **Reduced motion** row says “Skip the fade between wallpapers.” This switch is on by default. Saving it takes effect on the desktop. The preview status explains when apps may need reopening.
 
@@ -481,9 +476,9 @@ On [Storage](apps/studio-settings/README.md#storage--snapshots), show the root v
 
 ### Status, errors and close protection
 
-The footer uses supporting text on the surface color with 8px vertical padding, or 4px in compact windows. In Appearance, show it when a change, status or action needs attention. Keep Undo and Save changes together at the trailing edge while editing. Saving disables conflicting actions. Undo discards the preview and reveals the latest saved choices. When a short message needs the footer, move the preview scope to the header as **Live** or **Local**.
+The footer uses supporting text on the surface color with 8px vertical padding, or 4px in compact windows. In Appearance, show it when a change, status or action needs attention. Keep Undo and Save changes together at the trailing edge while editing. Saving disables conflicting actions. While something is unsaved, Undo discards it. Otherwise it returns to the desktop before the last change, and a second Undo brings that change back. When a short message needs the footer, move the preview scope to the header as **Live** or **Local**.
 
-Show errors in a separate band above the footer. Let the message wrap and reserve room for **Reload saved**. A write-permission error names the settings directory and explains how to restore permission and retry. In compact windows, open the scrollable message from **Error details**. Going back keeps the draft. Reload saved reads storage again and discards the preview.
+Show errors in a separate band above the footer. Let the message wrap and reserve room for **Reload saved**. A write-permission error names the settings directory and explains how to restore permission and retry. In compact windows, open the scrollable message from **Error details**. Going back keeps the unsaved choices. Reload saved reads storage again and discards the preview.
 
 When closing with unsaved changes, replace the footer actions with **Keep editing** and **Discard & close**. Give the question the whole content area in a compact window. Start on **Keep editing** and let Escape cancel the close.
 
@@ -503,7 +498,7 @@ On a small desktop, keep the time on one line and reserve space for the name, ma
 
 Fulcrum draws the ask card itself, on the CPU, from root-owned system fonts. Its words are fixed; [#707](https://github.com/crowbaros/crowbaros/issues/707) is its spec. Every colour, type role and measure is named once, in [`compositor/src/ask/look.rs`](compositor/src/ask/look.rs), whose tests hold every text to 4.5 to 1 on its ground, the title and values to 7 to 1, and no text under 12 logical pixels. The values below are in logical pixels.
 
-**Palette.** When a question first opens, Fulcrum uses the same light threshold as the titlebar. A dark canvas with equal red, green and blue channels, including Studio Mode, gets the neutral card. The question keeps that palette through a change of desktop or a return to the queue. Each palette has a 1px edge. The scrim behind the card is black at 77%.
+**Palette.** When a question first opens, Fulcrum uses the same light threshold as the titlebar. A dark canvas with equal red, green and blue channels, such as Nullkeel Mono, gets the neutral card. The question keeps that palette through a change of desktop or a return to the queue. Each palette has a 1px edge. The scrim behind the card is black at 77%.
 
 | System palette | Card | Title | Sentence | Act rows |
 | --- | --- | --- | --- | --- |
@@ -511,7 +506,7 @@ Fulcrum draws the ask card itself, on the CPU, from root-owned system fonts. Its
 | Dark | #10161C | #F4F8FA | #DCE5EB | #0A0F14 |
 | Neutral | #1C1C1C | #F6F6F6 | #E4E4E4 | #121212 |
 
-![The same protected question in One Light, One Dark and Studio Mode](compositor/docs/assets/ask-palettes.webp)
+![The same protected question in One Light, One Dark and a neutral palette](compositor/docs/assets/ask-palettes.webp)
 
 **Type.** Manrope for words and IBM Plex Mono, at normal weight, for machine text alone: commands, paths, package and service names, thread IDs, and "sudo" where Fulcrum's own asks name it. Title 20/26 bold (16/22 on a narrow card); the line beneath it 14/20; a sentence 14/21; a row's label 12 semibold beside a 14 value, or 13 mono; the first sentence of an ask that turns asks off 16/24; buttons 14 semibold with their keys at 12.
 
@@ -548,6 +543,6 @@ Fulcrum draws the ask card itself, on the CPU, from root-owned system fonts. Its
 - Don't replace the approved identity or redraw the wordmark from ordinary text.
 - Don't use Steel for normal body copy or turn the accent into a large reading surface.
 - Don't let focus disappear into a selected fill or border.
-- Don't claim that neutral Studio chrome calibrates a display or themes third-party applications.
+- Don't claim that a neutral theme calibrates a display or themes third-party applications.
 - Don't inherit concept-only controls, artwork treatments or web breakpoints as implemented native behavior.
 - Don't treat component-preview HTML as evidence of native accessibility, final runtime validation or a web platform.

@@ -4,7 +4,7 @@ use super::{Client, Mode, Session, Ticket, stale};
 use crate::{InFlight, WriteLocks, disconnected, person_state, sys::Account};
 use crowbar_actions::{
     ActionError, ErrorKind,
-    appearance::{self, AppearanceError, AppearancePaths, ThemeTrial},
+    appearance::{self, AppearancePaths, ThemeTrial},
 };
 use crowbar_ipc::{
     cgroup::{self, CgroupCaller, DEFAULT_LEVER_CGROUP_PATH},
@@ -129,19 +129,8 @@ fn client_in(group: CgroupCaller, person: impl FnOnce() -> Result<Client, Action
     }
 }
 
-fn safe_error(error: AppearanceError) -> ActionError {
-    ActionError::new(error.kind(), person_state::theme_error(error))
-}
-
-fn draft_error(error: ActionError) -> ActionError {
-    let message = match error.kind {
-        ErrorKind::Conflict => "The draft or its picture changed. Review the draft again.",
-        ErrorKind::Unavailable => "Draft not found. Refresh the library.",
-        ErrorKind::PermissionDenied => "No permission to read this draft.",
-        ErrorKind::CorruptState => "Check the saved draft and its picture.",
-        _ => "Could not preview this draft. Check the saved design.",
-    };
-    ActionError::new(error.kind, message)
+fn safe_error(error: ActionError) -> ActionError {
+    ActionError::new(error.kind, person_state::theme_error(error))
 }
 
 fn reviewed_tile(
@@ -156,8 +145,15 @@ fn reviewed_tile(
         ThemeTrial::stage(paths, id, background)
     }
     .map_err(safe_error)?;
+    let reviewed = match choice.theme() {
+        Some(theme) => appearance::catalog_fingerprint(theme)?,
+        None => {
+            let applied = paths.theme_store().get_theme(id).ok_or_else(stale)?;
+            appearance::catalog_fingerprint(&applied)?
+        }
+    };
     if tile.base_revision != choice.base_revision()
-        || tile.design != appearance::catalog_fingerprint(choice.design())?
+        || tile.design != reviewed
         || tile.digest.is_some() && tile.digest != choice.background_digest()
     {
         return Err(stale());
@@ -240,8 +236,8 @@ impl Trials {
                 let state = WriteLocks::lock(&self.state);
                 TrialPalette {
                     sequence: state.sequence,
-                    active: state.session.visible().map(|shown| shown.choice.active(false)),
-                    edit: state.session.visible().and_then(|shown| shown.choice.edit().cloned()),
+                    active: state.session.visible().map(|shown| shown.choice.active()),
+                    edit: state.session.visible().and_then(|shown| shown.choice.settings()),
                 }
             };
             if sent != Some(palette.sequence) {
@@ -305,9 +301,7 @@ impl Trials {
                     "Follow the theme wallpaper before previewing a different picture.",
                 ));
             }
-            if choice.edit().is_some() {
-                self.observe_saved(&read_saved()?);
-            }
+            self.observe_saved(&read_saved()?);
             Ok(choice)
         });
         self.with(|s, now| {
@@ -379,12 +373,9 @@ impl Trials {
         };
         self.finish_apply(result.is_ok());
         let saved = result.map_err(safe_error)?;
-        let applications = saved
-            .applications
-            .ok_or_else(|| ActionError::internal("Application status is missing."))?;
         Ok(Reply::Accepted(TrialApplied {
             appearance: saved.appearance,
-            applications,
+            applications: saved.applications,
         })
         .to_value())
     }
@@ -440,10 +431,7 @@ impl Trials {
     ) -> Result<(Value, Option<Ticket>), ActionError> {
         if !matches!(
             command,
-            TrialCommand::Preview { .. }
-                | TrialCommand::PreviewEdit {}
-                | TrialCommand::PreviewDraft { .. }
-                | TrialCommand::Browse { .. }
+            TrialCommand::Preview { .. } | TrialCommand::PreviewEdit {} | TrialCommand::Browse { .. }
         ) {
             self.refresh_trials(paths);
         }
@@ -467,14 +455,6 @@ impl Trials {
                     self.read_edit(paths, client, stream)
                 });
             }
-            TrialCommand::PreviewDraft { review, connected } => {
-                if *client == Client::Shell {
-                    return Err(stale());
-                }
-                return self.stage(stream, paths, client, Mode::trial(connected), || {
-                    ThemeTrial::stage_draft(paths, &review).map_err(draft_error)
-                });
-            }
             TrialCommand::Browse { id, background, review } => {
                 if *client != Client::Shell {
                     return Err(stale());
@@ -483,30 +463,6 @@ impl Trials {
                     reviewed_tile(paths, &id, background.as_deref(), review)
                 });
             }
-            TrialCommand::Accept {
-                invitation,
-                base_revision,
-            } => {
-                let id = super::trial_id()?;
-                if disconnected(stream) {
-                    return Err(stale());
-                }
-                let (shown, trial) = self.with(|s, now| {
-                    let current = s.visible().ok_or_else(stale)?;
-                    if current.choice.base_revision() != base_revision {
-                        return Err(stale());
-                    }
-                    let taken = s.accept(client, &invitation, now, id)?;
-                    let info = taken.info(now);
-                    Ok((taken, info))
-                })?;
-                let draft = crowbar_protocol::launcher::TrialDraft {
-                    trial,
-                    design: appearance::catalog_fingerprint(shown.choice.design())?,
-                    digest: shown.choice.background_digest(),
-                };
-                return Ok((Reply::Accepted(draft).to_value(), Some(shown.ticket)));
-            }
             TrialCommand::Apply {
                 id,
                 background,
@@ -514,7 +470,7 @@ impl Trials {
             } => self.apply(paths, client, &id, background.as_deref(), trial_id.as_deref())?,
             TrialCommand::Cancel { trial_id } => {
                 self.with(|s, _| s.cancel(client, &trial_id))?;
-                let revision = appearance::get(paths).map_err(|err| safe_error(err.into()))?.revision;
+                let revision = appearance::get(paths).map_err(safe_error)?.revision;
                 Reply::Accepted(TrialCanceled { revision }).to_value()
             }
             TrialCommand::Current {} => Reply::Accepted(TrialStatus {
@@ -690,12 +646,9 @@ mod tests {
     fn edit(paths: &AppearancePaths) -> ThemeTrial {
         let saved = paths.theme_store().display_appearance().unwrap();
         let edit = EditPreview {
+            base_revision: saved.revision(),
             active: saved.active_without_path(),
-            settings: crowbar_protocol::launcher::EditSettings {
-                base_revision: saved.revision(),
-                reduced_motion: false,
-                editor: None,
-            },
+            reduced_motion: Some(false),
             keep_wallpaper: true,
             wallpaper_bytes: 0,
         };
@@ -720,7 +673,7 @@ mod tests {
             .stage(&socket, &paths, &editor(), Mode::Edit, || Ok(edit(&paths)))
             .unwrap();
         assert!(service.current().is_some());
-        appearance::apply_theme(&paths, "nord", None).unwrap();
+        ThemeTrial::apply_fresh(&paths, "nord", None, false).unwrap();
         let (reply, _) = service
             .command(
                 &paths,
@@ -747,7 +700,7 @@ mod tests {
             let (_peer, socket) = UnixStream::pair().unwrap();
             let result = service.stage(&socket, &paths, &editor(), Mode::Edit, || {
                 let stale = edit(&paths);
-                appearance::apply_theme(&paths, "nord", None).unwrap();
+                ThemeTrial::apply_fresh(&paths, "nord", None, false).unwrap();
                 if notify {
                     service.observe_saved(&paths.theme_store().display_appearance().unwrap());
                 }
@@ -769,7 +722,7 @@ mod tests {
         let (_other, next) = UnixStream::pair().unwrap();
         let result = service.stage(&socket, &paths, &editor(), Mode::Edit, || {
             let old = edit(&paths);
-            appearance::apply_theme(&paths, "nord", None).unwrap();
+            ThemeTrial::apply_fresh(&paths, "nord", None, false).unwrap();
             service
                 .command(
                     &paths,

@@ -1,0 +1,43 @@
+{
+  "schema_version": 1,
+  "id": "high-contrast-dark",
+  "name": "High Contrast Dark",
+  "author": "CrowbarOS",
+  "appearance": "dark",
+  "colors": {
+    "canvas": "#000000",
+    "surface": "#0e0e0e",
+    "surface_elevated": "#191919",
+    "text": "#ffffff",
+    "muted": "#e1e1e1",
+    "line": "#858585",
+    "accent": "#85f5ff",
+    "on_accent": "#000000",
+    "focus": "#fff477",
+    "danger": "#ffa7a7",
+    "warning": "#ffda79",
+    "success": "#87f8a8",
+    "ansi": [
+      "#999999",
+      "#ff9696",
+      "#78e998",
+      "#f9d475",
+      "#85baff",
+      "#e5adff",
+      "#6ddce6",
+      "#e0e0e0",
+      "#b0b0b0",
+      "#ffbbbb",
+      "#a8ffc1",
+      "#ffee9b",
+      "#b9dbff",
+      "#f3ceff",
+      "#a5faff",
+      "#ffffff"
+    ]
+  },
+  "backgrounds": [
+    "black.png",
+    "quiet-signal.png"
+  ]
+}

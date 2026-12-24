@@ -50,7 +50,7 @@ fn both_palettes_pass_the_shared_scene_checks_with_dedicated_focus_ink() {
         let (r, g, b) = rgb_components(colors.accent);
         assert!(r < g && r < b, "{id} · keep the teal action distinct");
         let pairs = review::checks(colors);
-        assert_eq!(pairs.len(), 76, "{id} · incomplete review");
+        assert_eq!(pairs.len(), 70, "{id} · incomplete review");
         for pair in pairs {
             assert!(pair.passes(), "{id} · {pair}");
         }

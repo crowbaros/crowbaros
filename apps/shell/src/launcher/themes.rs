@@ -2,7 +2,7 @@
 
 use super::{Hit, ItemKind, LauncherItem, Query, items::Domain, search, usage};
 use crate::{
-    appearance::browse::{Browser, preview::Live},
+    appearance::browse::{Browser, Choice, preview::Live},
     model::Model,
 };
 use crowbar_theme::{Appearance, Theme};
@@ -65,17 +65,15 @@ pub(super) enum Command {
     Apply,
     Customize,
     Favorite(bool),
-    Studio,
 }
 
 impl Command {
     pub(super) fn label(self) -> &'static str {
         match self {
             Self::Apply => "Apply theme",
-            Self::Customize => "Customize in Studio Settings",
+            Self::Customize => "Customize in Theme Studio",
             Self::Favorite(true) => "Favorite",
             Self::Favorite(false) => "Unfavorite",
-            Self::Studio => "Open in Theme Studio",
         }
     }
 }
@@ -122,7 +120,7 @@ impl Themes {
     }
 
     pub(super) fn primary(&self, index: usize, cx: &App) -> Primary<'_> {
-        if self.browser.active == Some(index) {
+        if self.browser.is_saved(&Choice::theme(index)) {
             Primary::Done
         } else if let Some(live) = self.browser.displayed(cx).filter(|live| live.choice.index == index) {
             Primary::Keep(live)
@@ -131,7 +129,7 @@ impl Themes {
         }
     }
 
-    pub(super) fn commands(&self, item: &LauncherItem) -> [Command; 4] {
+    pub(super) fn commands(&self, item: &LauncherItem) -> [Command; 3] {
         let favorite = self
             .index(item)
             .and_then(|index| self.browser.hint(index))
@@ -140,7 +138,6 @@ impl Themes {
             Command::Apply,
             Command::Customize,
             Command::Favorite(favorite != Some(true)),
-            Command::Studio,
         ]
     }
 
@@ -152,13 +149,13 @@ impl Themes {
             return false;
         }
         match command {
-            Command::Apply | Command::Customize => match self.primary(index, cx) {
+            Command::Apply => match self.primary(index, cx) {
                 Primary::Done => m.trial_sequence.is_none(),
                 Primary::Keep(_) => true,
                 Primary::Preview => false,
             },
             Command::Favorite(value) => browser.hint(index).is_some_and(|hint| hint.favorite == Some(!value)),
-            Command::Studio => true,
+            Command::Customize => true,
         }
     }
 
@@ -191,7 +188,7 @@ impl Themes {
             theme.appearance.label()
         }];
         if self.browser.active == Some(index) {
-            parts.push("Active");
+            parts.push(if self.browser.edited { "Edited" } else { "Active" });
         }
         if self.browser.hint(index).is_some_and(|hint| hint.favorite == Some(true)) {
             parts.push("Favorite");

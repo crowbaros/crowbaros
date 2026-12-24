@@ -237,23 +237,21 @@ fn run(raw_args: &[String]) -> Result<(String, bool), (ActionError, bool)> {
     let appearance_paths = match id {
         ActionId::AppearanceGet
         | ActionId::AppearanceSet
+        | ActionId::AppearanceUndo
         | ActionId::AppearanceSync
         | ActionId::AppearanceReset
-        | ActionId::ThemeDrafts
+        | ActionId::ThemeShow
         | ActionId::ThemeCreate
         | ActionId::ThemeEdit
-        | ActionId::ThemeSave
+        | ActionId::ThemeReset
+        | ActionId::ThemeDelete
+        | ActionId::ThemeRestore
         | ActionId::ThemeExport
         | ActionId::ThemeInstall
         | ActionId::ThemeDownload
         | ActionId::ThemeUpdate
-        | ActionId::ThemeSuggest
         | ActionId::ThemeArtwork
         | ActionId::ThemeList
-        | ActionId::ProfileList
-        | ActionId::ProfileSave
-        | ActionId::ProfileCompare
-        | ActionId::ProfileApply
         | ActionId::ThemeFavorite
         | ActionId::ThemeApply
         | ActionId::ThemePreview
@@ -261,12 +259,7 @@ fn run(raw_args: &[String]) -> Result<(String, bool), (ActionError, bool)> {
         | ActionId::WallpaperSet
         | ActionId::WallpaperNext
         | ActionId::WallpaperPin
-        | ActionId::WallpaperFollow
-        | ActionId::AppearanceHistory
-        | ActionId::AppearancePin
-        | ActionId::AppearanceRemove
-        | ActionId::AppearanceRestore
-        | ActionId::ThemeUndo => Some(AppearancePaths::for_user().map_err(refused)?),
+        | ActionId::WallpaperFollow => Some(AppearancePaths::for_user().map_err(refused)?),
         _ => None,
     };
     let default_apps_paths = match id {
@@ -409,9 +402,6 @@ fn run(raw_args: &[String]) -> Result<(String, bool), (ActionError, bool)> {
                 id,
                 ActionId::ViewerInfo
                     | ActionId::ViewerText
-                    | ActionId::AppearanceHistory
-                    | ActionId::AppearanceRestore
-                    | ActionId::ThemeUndo
                     | ActionId::TransferStatus
                     | ActionId::TransferDevices
                     | ActionId::TransferSet

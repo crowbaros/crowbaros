@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: MIT
-use super::{Draft, Section, StudioControl as Control};
-use crowbar_actions::appearance::drafts::DraftSummary;
-use crowbar_theme::Theme;
+use super::{StudioControl as Control, WorkingTheme};
+use crowbar_actions::appearance::library::LibraryTheme;
 use gpui::{Pixels, ScrollHandle};
-use std::sync::Arc;
 
 pub(super) struct Library {
-    pub(super) themes: Vec<Theme>,
-    pub(super) drafts: Vec<Arc<DraftSummary>>,
-    drafts_available: bool,
-    pub(super) section: Section,
+    themes: Vec<LibraryTheme>,
+    deleted: Vec<LibraryTheme>,
+    pub(super) hidden: bool,
     pub(super) scroll: ScrollHandle,
     pub(super) view: Option<(Pixels, bool)>,
     pub(super) index: usize,
@@ -21,9 +18,8 @@ impl Default for Library {
     fn default() -> Self {
         Self {
             themes: Vec::new(),
-            drafts: Vec::new(),
-            drafts_available: false,
-            section: Section::Themes,
+            deleted: Vec::new(),
+            hidden: false,
             scroll: ScrollHandle::new(),
             view: None,
             index: 0,
@@ -38,99 +34,77 @@ impl Library {
         self.open && !self.sidebar
     }
 
-    pub(super) fn needs_copy(&self, draft: &Draft) -> bool {
-        self.drafts_available && draft.id().is_some() && !self.drafts.iter().any(|row| draft.matches_saved(row))
+    pub(super) fn is_empty(&self) -> bool {
+        self.themes.is_empty() && self.deleted.is_empty()
     }
 
-    pub(super) fn row_count(&self) -> usize {
-        match self.section {
-            Section::Themes => self.themes.len(),
-            Section::Drafts => self.drafts.len(),
-        }
+    pub(super) fn rows(&self) -> &[LibraryTheme] {
+        if self.hidden { &self.deleted } else { &self.themes }
     }
 
-    fn row_id(&self, i: usize) -> Option<&str> {
-        match self.section {
-            Section::Themes => self.themes.get(i).map(|t| t.id.as_str()),
-            Section::Drafts => self.drafts.get(i).map(|d| d.info.id.as_str()),
-        }
+    pub(super) fn deleted(&self) -> usize {
+        self.deleted.len()
     }
 
-    pub(super) fn has_artwork(&self) -> bool {
-        self.section == Section::Drafts && self.drafts.get(self.index).is_some_and(|row| row.info.artwork)
+    pub(super) fn entry(&self, id: &str) -> Option<&LibraryTheme> {
+        self.themes.iter().find(|entry| entry.theme.id == id)
     }
 
-    pub(super) fn request(&self) -> Option<&str> {
-        if self.section != Section::Drafts {
-            return None;
-        }
-        self.drafts.get(self.index)?.info.suggestion.as_deref()
+    pub(super) fn superseded(&self, theme: &WorkingTheme) -> bool {
+        theme
+            .id()
+            .is_some_and(|id| self.entry(id).map(|entry| entry.theme.version()) != theme.version())
     }
 
-    pub(super) fn suggestions(&self, index: usize) -> std::ops::Range<usize> {
-        let Some(request) = self.drafts.get(index).and_then(|row| row.info.suggestion.as_ref()) else {
-            return 0..0;
+    pub(super) fn name_taken(&self, theme: &WorkingTheme) -> Option<&'static str> {
+        let name = theme.name.trim().to_lowercase();
+        let slug = crowbar_theme::slugify(&name);
+        let taken = |entry: &LibraryTheme| match theme.id() {
+            Some(id) => entry.theme.id != id && entry.theme.name.to_lowercase() == name,
+            None => entry.theme.id == slug || entry.theme.name.to_lowercase() == name,
         };
-        let same = |i: usize| self.drafts[i].info.suggestion.as_ref() == Some(request);
-        let start = (0..index).rev().take_while(|&i| same(i)).last().unwrap_or(index);
-        let count = self.drafts[index..]
-            .iter()
-            .take_while(|row| row.info.suggestion.as_ref() == Some(request))
-            .count();
-        start..index + count
+        if self.themes.iter().any(taken) {
+            Some("Name in use. Choose another.")
+        } else {
+            self.deleted
+                .iter()
+                .any(taken)
+                .then_some("A hidden theme has this name.")
+        }
     }
 
     pub(super) fn current(&self) -> Control {
-        self.row_id(self.index)
-            .map(|id| Control::Row(self.section, id.to_owned()))
-            .unwrap_or(Control::Section(self.section))
+        self.rows()
+            .get(self.index)
+            .map_or(Control::Hidden, |entry| Control::Row(entry.theme.id.clone()))
     }
 
     pub(super) fn contains(&self, key: &Control) -> bool {
         match key {
-            Control::Dismiss => self.request().is_some(),
-            Control::Suggestion(slot) => self.request().is_some() && *slot < self.suggestions(self.index).len(),
-            Control::Row(Section::Themes, id) => self.themes.iter().any(|t| t.id == *id),
-            Control::Row(Section::Drafts, id) => self.drafts.iter().any(|d| d.info.id == *id),
+            Control::Row(id) => self.rows().iter().any(|entry| entry.theme.id == *id),
             _ => true,
         }
     }
 
-    pub(super) fn reveal(&mut self, section: Section, id: Option<&str>) {
-        self.section = section;
-        self.index = (0..self.row_count()).find(|&i| self.row_id(i) == id).unwrap_or(0);
-        self.scroll.scroll_to_top_of_item(self.index);
+    fn select(&mut self, id: Option<&str>) {
+        let last = self.rows().len().saturating_sub(1);
+        self.index = id
+            .and_then(|id| self.rows().iter().position(|entry| entry.theme.id == id))
+            .unwrap_or_else(|| self.index.min(last));
+        self.scroll.scroll_to_item(self.index);
     }
 
-    pub(super) fn refresh(
-        &mut self,
-        themes: Vec<Theme>,
-        drafts: Result<Vec<DraftSummary>, String>,
-        active: &str,
-    ) -> Option<String> {
-        let previous = self.row_id(self.index).map(str::to_owned);
-        let first = self.themes.is_empty();
-        self.themes = themes;
-        self.drafts_available = drafts.is_ok();
-        let warning = match drafts {
-            Ok(mut list) => {
-                list.sort_by_cached_key(|row| match &row.info.suggestion {
-                    _ if row.info.artwork => (0, String::new()),
-                    Some(_) => (1, row.info.id.clone()),
-                    None => (2, String::new()),
-                });
-                self.drafts = list.into_iter().map(Arc::new).collect();
-                None
-            }
-            Err(reason) => Some(reason),
-        };
-        if first && !self.drafts.is_empty() {
-            self.section = Section::Drafts;
-        }
-        let selected = previous
-            .as_deref()
-            .or((self.section == Section::Themes).then_some(active));
-        self.reveal(self.section, selected);
-        warning
+    pub(super) fn show(&mut self, hidden: bool, id: Option<&str>) {
+        self.hidden = hidden;
+        self.index = 0;
+        self.select(id);
+    }
+
+    pub(super) fn refresh(&mut self, library: Vec<LibraryTheme>, active: &str) {
+        let first = self.is_empty();
+        let previous = self.rows().get(self.index).map(|entry| entry.theme.id.clone());
+        (self.deleted, self.themes) = library.into_iter().partition(|entry| entry.hidden);
+        self.hidden &= !self.deleted.is_empty();
+        self.select(if first { Some(active) } else { previous.as_deref() });
     }
 }

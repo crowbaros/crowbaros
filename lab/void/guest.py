@@ -68,6 +68,26 @@ except (OSError, EOFError) as err:
         print(f"{sys.argv[1]}: {err}", file=sys.stderr)
         sys.exit(1)
 """
+OPEN_LEVER_STORE = """
+import os, re, sys
+state = os.path.realpath(sys.argv[1])
+found = set()
+try:
+    with open(state + "/running") as marker:
+        files = f"/proc/{int(marker.read())}/fd/"
+    for file in os.listdir(files):
+        try:
+            folder, name = os.path.split(os.readlink(files + file))
+        except FileNotFoundError:
+            continue
+        if folder == state and re.fullmatch(r"lever.*[.]sqlite", name):
+            found.add(name)
+except (OSError, ValueError) as error:
+    sys.exit(f"no Lever is running on {state}: {error}")
+if len(found) != 1:
+    sys.exit(f"expected Lever to have one database open in {state}, found {sorted(found)}")
+print(os.path.join(state, *found))
+"""
 FULCRUM_VERSION_FRAME = b'\x00\x00\x00\x0d{"version":1}'
 
 

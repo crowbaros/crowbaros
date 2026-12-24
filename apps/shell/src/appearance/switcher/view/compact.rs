@@ -134,12 +134,6 @@ impl ThemeSwitcher {
         if let Some(note) = contrast.notice() {
             return note.into();
         }
-        if self.browser.defaults {
-            return "Theme defaults".into();
-        }
-        if self.browser.model.read(cx).preferences.studio {
-            return "Studio Mode".into();
-        }
         if self.browser.pin.is_some() {
             return "Picture pinned".into();
         }
@@ -148,7 +142,9 @@ impl ThemeSwitcher {
             Filter::Favorites if !layout.wallpapers => "Favorites",
             Filter::Recent if !layout.wallpapers => "Recent",
             _ if ready => "Preview",
-            _ if self.browser.active.is_some() && self.browser.active == self.browser.index() => "Saved",
+            _ if self.browser.active.is_some() && self.browser.active == self.browser.index() => {
+                self.browser.saved_mark()
+            }
             _ => return count,
         };
         if narrow {

@@ -48,7 +48,6 @@ fn generated_image_buttons_are_named_focusable_and_report_missing_files_in_place
         let model = drawer_test_model(cx);
         model.update(cx, |m, _| {
             let mut catalog = crate::theme_catalog::fallback(false, None).saved.catalog;
-            catalog.active = crate::theme::embedded(&m.preferences);
             catalog.active.text_size = super::text_size(scale);
             m.themes = Some(catalog);
             m.agent = connected_controller();

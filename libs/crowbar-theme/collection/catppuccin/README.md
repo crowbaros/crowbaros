@@ -113,7 +113,7 @@ method 6. Other encoder versions may produce different bytes.
 The [family tests](../../tests/families/bundles/catppuccin.rs) resolve against an empty
 catalog, rebuild every role from the reference, exercise the embedded Mocha
 fallback and reopen full and single-flavor drafts with notices. Each flavor
-passed all 76 [review pairs](../../src/review/mod.rs) without validation
+passed all 70 [review pairs](../../src/review/mod.rs) without validation
 warnings. Separate tests check syntax and status text on all three
 selected surfaces and opaque fallbacks when effects or blur are unavailable.
 The lowest text ratio in each flavor was on the terminal

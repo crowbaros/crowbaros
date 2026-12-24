@@ -37,150 +37,39 @@ use crate::harness::{STARTING_MODE, SessionHistory};
 use crowbar_protocol::lever::{ActState, RequestState, SubagentState, TurnOrigin, TurnState};
 
 #[test]
-fn opens_and_migrates_v2_database_without_threads_model_column() {
-    let dir = std::env::temp_dir().join(format!(
-        "crowbar-lever-store-migrate-{}-{}",
-        std::process::id(),
-        crate::sys::random_hex(4)
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
-    let db = dir.join("lever.db");
-
-    {
-        let conn = Connection::open(&db).unwrap();
-        conn.execute_batch(
-            "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-                 INSERT INTO meta (key, value) VALUES ('schema_version', '2');
-                 CREATE TABLE threads (
-                     id TEXT PRIMARY KEY,
-                     title TEXT NOT NULL,
-                     cwd TEXT NOT NULL,
-                     harness_name TEXT,
-                     harness_session_id TEXT,
-                     created_at INTEGER NOT NULL,
-                     updated_at INTEGER NOT NULL
-                 );
-                 INSERT INTO threads (id, title, cwd, harness_name, harness_session_id, created_at, updated_at)
-                 VALUES ('t-old', 'Old thread', '/tmp', 'OpenCode', 'sess-1', 100, 100);",
-        )
-        .unwrap();
-    }
-
-    let store = Store::open(&db, 200).unwrap();
-    let meta = store.thread_meta("t-old").unwrap().expect("migrated thread");
-    assert_eq!(meta.model, None);
-    store.set_thread_model("t-old", "stub/stub-1", 201).unwrap();
-    let updated = store.thread_meta("t-old").unwrap().expect("updated thread");
-    assert_eq!(updated.model.as_deref(), Some("stub/stub-1"));
+fn the_choice_of_free_models_and_what_providers_offered_start_off_and_are_kept() {
+    let store = store_in_temp("model-choices");
     assert!(!store.free_hosted_models().unwrap());
     assert!(!store.provider_models_seen().unwrap());
     store.set_provider_models_seen(true).unwrap();
     assert!(store.provider_models_seen().unwrap());
     store.set_provider_models_seen(false).unwrap();
     assert!(!store.provider_models_seen().unwrap());
-    store.close().unwrap();
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
-fn opens_and_migrates_v3_database_without_turns_context_column() {
-    let dir = std::env::temp_dir().join(format!(
-        "crowbar-lever-store-migrate-v3-{}-{}",
-        std::process::id(),
-        crate::sys::random_hex(4)
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
-    let db = dir.join("lever.db");
-
-    {
-        let conn = Connection::open(&db).unwrap();
-        conn.execute_batch(
-            "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-                 INSERT INTO meta (key, value) VALUES ('schema_version', '3');
-                 CREATE TABLE threads (
-                     id TEXT PRIMARY KEY,
-                     title TEXT NOT NULL,
-                     cwd TEXT NOT NULL,
-                     harness_name TEXT,
-                     harness_session_id TEXT,
-                     model TEXT,
-                     created_at INTEGER NOT NULL,
-                     updated_at INTEGER NOT NULL
-                 );
-                 CREATE TABLE turns (
-                     id INTEGER PRIMARY KEY AUTOINCREMENT,
-                     thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
-                     turn_number INTEGER NOT NULL,
-                     message TEXT NOT NULL,
-                     answer TEXT NOT NULL DEFAULT '',
-                     state TEXT NOT NULL,
-                     error TEXT,
-                     created_at INTEGER NOT NULL,
-                     ended_at INTEGER,
-                     UNIQUE(thread_id, turn_number)
-                 );
-                 INSERT INTO threads (id, title, cwd, harness_name, harness_session_id, model, created_at, updated_at)
-                 VALUES ('t-v3', 'Old v3 thread', '/tmp', 'OpenCode', 'sess-1', 'stub/stub-1', 100, 100);
-                 INSERT INTO turns (thread_id, turn_number, message, answer, state, created_at)
-                 VALUES ('t-v3', 1, 'earlier', 'answer', 'done', 100);",
+fn a_request_ends_once_and_one_the_database_did_not_take_leaves_nothing_behind() {
+    let store = store_in_temp("requests");
+    store
+        .conn
+        .execute_batch(
+            "INSERT INTO threads (id, title, cwd, created_at, updated_at) VALUES ('t-book', 'Old', '/tmp', 1, 1);
+             INSERT INTO turns (thread_id, turn_number, message, state, created_at) VALUES ('t-book', 1, 'hi', 'done', 1);",
         )
         .unwrap();
-    }
-
-    let store = Store::open(&db, 200).unwrap();
-    let rec = store.get_thread("t-v3").unwrap().expect("migrated v3 thread");
-    assert_eq!(rec.turns.len(), 1);
-    assert_eq!(rec.turns[0].context, None);
-
-    let turn2 = store.begin_turn("t-v3", None, "second", None, None, 201).unwrap();
-    assert_eq!(turn2, 2);
-    let rec = store.get_thread("t-v3").unwrap().expect("updated v3 thread");
-    assert_eq!(rec.turns[1].context, None);
-    store.close().unwrap();
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn opens_a_v4_database_with_no_modes_or_requests_and_keeps_both_after() {
-    let dir = std::env::temp_dir().join(format!(
-        "crowbar-lever-store-migrate-v4-{}-{}",
-        std::process::id(),
-        crate::sys::random_hex(4)
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
-    let db = dir.join("lever.db");
-    {
-        let conn = Connection::open(&db).unwrap();
-        conn.execute_batch(
-                "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-                 INSERT INTO meta (key, value) VALUES ('schema_version', '4');
-                 CREATE TABLE threads (id TEXT PRIMARY KEY, title TEXT NOT NULL, cwd TEXT NOT NULL,
-                     harness_name TEXT, harness_session_id TEXT, model TEXT,
-                     created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
-                 CREATE TABLE turns (id INTEGER PRIMARY KEY AUTOINCREMENT,
-                     thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
-                     turn_number INTEGER NOT NULL, message TEXT NOT NULL, context TEXT,
-                     answer TEXT NOT NULL DEFAULT '', state TEXT NOT NULL, error TEXT,
-                     created_at INTEGER NOT NULL, ended_at INTEGER, UNIQUE(thread_id, turn_number));
-                 INSERT INTO threads (id, title, cwd, created_at, updated_at) VALUES ('t-v4', 'Old', '/tmp', 1, 1);
-                 INSERT INTO turns (thread_id, turn_number, message, state, created_at) VALUES ('t-v4', 1, 'hi', 'done', 1);",
-            )
-            .unwrap();
-    }
-    let store = Store::open(&db, 2).unwrap();
-    let rec = store.get_thread("t-v4").unwrap().unwrap();
+    let rec = store.get_thread("t-book").unwrap().unwrap();
     assert_eq!(rec.mode, STARTING_MODE);
     assert_eq!(rec.turns[0].mode, None);
     assert!(rec.turns[0].requests.is_empty());
     assert_eq!(store.default_mode().unwrap(), STARTING_MODE);
 
-    store.set_thread_mode("t-v4", "plan", 3).unwrap();
-    let turn = store.begin_turn("t-v4", None, "again", None, None, 3).unwrap();
+    store.set_thread_mode("t-book", "plan", 3).unwrap();
+    let turn = store.begin_turn("t-book", None, "again", None, None, 3).unwrap();
     let answers = vec![("once".to_string(), "Allow once".to_string())];
     let request = store
         .insert_request(
             &NewRequest {
-                thread_id: "t-v4",
+                thread_id: "t-book",
                 turn_number: turn,
                 act: None,
                 subagent: None,
@@ -201,7 +90,7 @@ fn opens_a_v4_database_with_no_modes_or_requests_and_keeps_both_after() {
         .unwrap();
     assert_eq!(
         (thread.as_str(), turn_number, ended.answer.as_deref()),
-        ("t-v4", 2, Some("once"))
+        ("t-book", 2, Some("once"))
     );
     assert_eq!(
         store
@@ -210,7 +99,7 @@ fn opens_a_v4_database_with_no_modes_or_requests_and_keeps_both_after() {
         None,
         "it ends once"
     );
-    let rec = store.get_thread("t-v4").unwrap().unwrap();
+    let rec = store.get_thread("t-book").unwrap().unwrap();
     assert_eq!(rec.turns[1].mode.as_deref(), Some("plan"));
     assert_eq!(rec.turns[1].requests[0].state.as_str(), "answered");
 
@@ -219,7 +108,7 @@ fn opens_a_v4_database_with_no_modes_or_requests_and_keeps_both_after() {
         .execute_batch("CREATE TRIGGER refused BEFORE UPDATE ON threads BEGIN SELECT RAISE(ABORT, 'refused'); END")
         .unwrap();
     let partial = NewRequest {
-        thread_id: "t-v4",
+        thread_id: "t-book",
         turn_number: turn,
         act: None,
         subagent: None,
@@ -232,62 +121,39 @@ fn opens_a_v4_database_with_no_modes_or_requests_and_keeps_both_after() {
     };
     assert!(store.insert_request(&partial, 7).is_err());
     store.conn.execute_batch("DROP TRIGGER refused").unwrap();
-    let rec = store.get_thread("t-v4").unwrap().unwrap();
+    let rec = store.get_thread("t-book").unwrap().unwrap();
     assert_eq!(
         rec.turns[1].requests.len(),
         1,
         "no request is left that nobody can answer"
     );
-    store.close().unwrap();
-    let _ = std::fs::remove_dir_all(&dir);
 }
-#[test]
-fn a_v6_database_takes_subagents_and_harness_turns_and_keeps_no_half_subagent() {
-    let dir = std::env::temp_dir().join(format!(
-        "crowbar-lever-store-v6-{}-{}",
-        std::process::id(),
-        crate::sys::random_hex(4)
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
-    let db = dir.join("lever.db");
 
-    {
-        let conn = Connection::open(&db).unwrap();
-        conn.execute_batch(
-            "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-                 INSERT INTO meta (key, value) VALUES ('schema_version', '6');
-                 CREATE TABLE threads (id TEXT PRIMARY KEY, title TEXT NOT NULL, cwd TEXT NOT NULL,
-                     harness_name TEXT, harness_session_id TEXT, model TEXT, mode TEXT, effort TEXT,
-                     archived INTEGER NOT NULL DEFAULT 0,
-                     created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
-                 CREATE TABLE turns (id INTEGER PRIMARY KEY AUTOINCREMENT,
-                     thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
-                     turn_number INTEGER NOT NULL, message TEXT NOT NULL, context TEXT,
-                     answer TEXT NOT NULL DEFAULT '', state TEXT NOT NULL, error TEXT, mode TEXT,
-                     created_at INTEGER NOT NULL, ended_at INTEGER, UNIQUE(thread_id, turn_number));
-                 CREATE TABLE requests (id TEXT PRIMARY KEY,
-                     thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
-                     turn_number INTEGER NOT NULL, act_id TEXT, kind TEXT NOT NULL, title TEXT NOT NULL,
-                     detail TEXT, path TEXT, answers TEXT NOT NULL, state TEXT NOT NULL, answer TEXT,
-                     seq INTEGER NOT NULL);
-                 INSERT INTO threads (id, title, cwd, mode, created_at, updated_at)
-                 VALUES ('t-v6', 'Old thread', '/tmp', 'ask-first', 100, 100);
-                 INSERT INTO turns (thread_id, turn_number, message, state, created_at, ended_at)
-                 VALUES ('t-v6', 1, 'hello', 'done', 100, 101);
-                 INSERT INTO requests (id, thread_id, turn_number, kind, title, answers, state, seq)
-                 VALUES ('r-old', 't-v6', 1, 'command', 'ls', '[]', 'waiting', 1);",
+#[test]
+fn a_thread_takes_subagents_and_harness_turns_and_keeps_no_half_subagent() {
+    let store = store_in_temp("subagents-and-harness-turns");
+    let db = store.path().to_owned();
+    store
+        .conn
+        .execute_batch(
+            "INSERT INTO threads (id, title, cwd, mode, created_at, updated_at)
+             VALUES ('t-book', 'Old thread', '/tmp', 'ask-first', 100, 100);
+             INSERT INTO turns (thread_id, turn_number, message, state, created_at, ended_at)
+             VALUES ('t-book', 1, 'hello', 'done', 100, 101);
+             INSERT INTO requests (id, thread_id, turn_number, kind, title, answers, state, seq)
+             VALUES ('r-old', 't-book', 1, 'command', 'ls', '[]', 'waiting', 1);",
         )
         .unwrap();
-    }
+    store.close().unwrap();
 
     let store = Store::open(&db, 200).unwrap();
-    let rec = store.get_thread("t-v6").unwrap().unwrap();
-    assert_eq!(rec.turns[0].origin, None, "a turn from before is the person's");
+    let rec = store.get_thread("t-book").unwrap().unwrap();
+    assert_eq!(rec.turns[0].origin, None, "a turn with no origin is the person's");
     assert_eq!(rec.turns[0].requests[0].state.as_str(), "withdrawn");
     assert_eq!(rec.turns[0].requests[0].subagent, None);
 
     let patch = SubagentPatch {
-        thread_id: "t-v6",
+        thread_id: "t-book",
         turn_number: 1,
         harness_session_id: "ses-child",
         title: Some("Look around"),
@@ -297,29 +163,29 @@ fn a_v6_database_takes_subagents_and_harness_turns_and_keeps_no_half_subagent() 
     let (turn, sub) = store.upsert_subagent(&patch, 102).unwrap();
     assert_eq!((turn, sub.state.as_str()), (1, "working"));
 
-    let woke = store.begin_harness_turn("t-v6", 103).unwrap();
+    let woke = store.begin_harness_turn("t-book", 103).unwrap();
     assert_eq!(woke, 2);
     assert_eq!(
-        store.latest_turn("t-v6").unwrap(),
+        store.latest_turn("t-book").unwrap(),
         Some((2, TurnState::Working, Some(TurnOrigin::Harness)))
     );
-    store.finish_turn("t-v6", 2, &TurnState::Done, None, 104).unwrap();
-    assert!(store.reopen_harness_turn("t-v6", 2, 105).unwrap());
+    store.finish_turn("t-book", 2, &TurnState::Done, None, 104).unwrap();
+    assert!(store.reopen_harness_turn("t-book", 2, 105).unwrap());
     assert_eq!(
-        store.latest_turn("t-v6").unwrap(),
+        store.latest_turn("t-book").unwrap(),
         Some((2, TurnState::Working, Some(TurnOrigin::Harness)))
     );
-    store.finish_turn("t-v6", 2, &TurnState::Done, None, 106).unwrap();
-    store.begin_turn("t-v6", None, "next", None, None, 107).unwrap();
+    store.finish_turn("t-book", 2, &TurnState::Done, None, 106).unwrap();
+    store.begin_turn("t-book", None, "next", None, None, 107).unwrap();
     assert!(
-        !store.reopen_harness_turn("t-v6", 2, 108).unwrap(),
+        !store.reopen_harness_turn("t-book", 2, 108).unwrap(),
         "a turn with a newer one after it stays ended"
     );
     assert!(
-        !store.reopen_harness_turn("t-v6", 1, 108).unwrap(),
+        !store.reopen_harness_turn("t-book", 1, 108).unwrap(),
         "the person's turn is not reopened"
     );
-    let rec = store.get_thread("t-v6").unwrap().unwrap();
+    let rec = store.get_thread("t-book").unwrap().unwrap();
     assert_eq!(rec.turns[1].origin.as_ref().map(TurnOrigin::as_str), Some("harness"));
     assert_eq!(rec.turns[1].message, "");
 
@@ -327,23 +193,23 @@ fn a_v6_database_takes_subagents_and_harness_turns_and_keeps_no_half_subagent() 
         .conn
         .execute_batch("CREATE TRIGGER refused BEFORE UPDATE ON threads BEGIN SELECT RAISE(ABORT, 'refused'); END")
         .unwrap();
-    let woke_again = store.begin_harness_turn("t-v6", 110);
+    let woke_again = store.begin_harness_turn("t-book", 110);
     assert!(
         woke_again.is_err(),
         "the thread is not touched, so the turn is not begun"
     );
     store.conn.execute_batch("DROP TRIGGER refused").unwrap();
-    let woke_again = store.begin_harness_turn("t-v6", 111).unwrap();
+    let woke_again = store.begin_harness_turn("t-book", 111).unwrap();
     store
-        .finish_turn("t-v6", woke_again, &TurnState::Done, None, 112)
+        .finish_turn("t-book", woke_again, &TurnState::Done, None, 112)
         .unwrap();
     store
         .conn
         .execute_batch("CREATE TRIGGER refused BEFORE UPDATE ON threads BEGIN SELECT RAISE(ABORT, 'refused'); END")
         .unwrap();
-    assert!(store.reopen_harness_turn("t-v6", woke_again, 113).is_err());
+    assert!(store.reopen_harness_turn("t-book", woke_again, 113).is_err());
     assert_eq!(
-        store.latest_turn("t-v6").unwrap(),
+        store.latest_turn("t-book").unwrap(),
         Some((woke_again, TurnState::Done, Some(TurnOrigin::Harness))),
         "a reopen the database takes only part of leaves the turn ended"
     );
@@ -353,11 +219,11 @@ fn a_v6_database_takes_subagents_and_harness_turns_and_keeps_no_half_subagent() 
     };
     assert!(store.upsert_subagent(&partial, 109).is_err());
     store.conn.execute_batch("DROP TRIGGER refused").unwrap();
-    let rec = store.get_thread("t-v6").unwrap().unwrap();
+    let rec = store.get_thread("t-book").unwrap().unwrap();
     let subagents: usize = rec.turns.iter().map(|t| t.subagents.len()).sum();
     assert_eq!(subagents, 1, "no subagent is left working that Lever does not hold");
     store.close().unwrap();
-    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::remove_dir_all(db.parent().unwrap()).unwrap();
 }
 
 #[test]
@@ -1097,40 +963,18 @@ fn sqlite_redacts_json_escaped_wrapped_pngs_in_notes_and_harness_titles() {
 }
 
 #[test]
-fn session_ids_are_scoped_per_harness_instance_and_v12_migrates_to_opencode() {
-    let dir = std::env::temp_dir().join(format!("lever-store-scope-{}", crate::sys::random_hex(8)));
-    std::fs::create_dir_all(&dir).unwrap();
-    let db = dir.join("lever.db");
-
-    {
-        let conn = rusqlite::Connection::open(&db).unwrap();
-        conn.execute_batch(
-            "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-             INSERT INTO meta (key, value) VALUES ('schema_version', '12');
-             CREATE TABLE threads (
-                 id TEXT PRIMARY KEY, title TEXT NOT NULL, cwd TEXT NOT NULL,
-                 harness_name TEXT, harness_session_id TEXT, model TEXT, mode TEXT,
-                 effort TEXT, needs_history INTEGER NOT NULL DEFAULT 0,
-                 needs_handoff INTEGER NOT NULL DEFAULT 0,
-                 created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
-             );
-             INSERT INTO threads (id, title, cwd, harness_name, harness_session_id, created_at, updated_at)
-             VALUES ('t-legacy', 'Old chat', '/tmp', 'OpenCode', 'ses-shared', 1, 1);
-             CREATE TABLE ignored_sessions (
-                 harness_session_id TEXT PRIMARY KEY, reason TEXT NOT NULL,
-                 created_at INTEGER NOT NULL, thread_id TEXT
-             );
-             INSERT INTO ignored_sessions (harness_session_id, reason, created_at)
-             VALUES ('ses-ign', 'deleted', 1);
-             CREATE TABLE quiet_sessions (harness_session_id TEXT PRIMARY KEY, stamp TEXT NOT NULL);
-             INSERT INTO quiet_sessions (harness_session_id, stamp) VALUES ('ses-q', 't0');",
+fn session_ids_are_scoped_per_harness_instance() {
+    let store = store_in_temp("session-scope");
+    store
+        .conn
+        .execute_batch(
+            "INSERT INTO threads (id, title, cwd, harness_instance, harness_name, harness_session_id, created_at, updated_at)
+             VALUES ('t-first', 'First chat', '/tmp', 'opencode', 'OpenCode', 'ses-shared', 1, 1);
+             INSERT INTO ignored_sessions (harness_instance, harness_session_id, reason, created_at)
+             VALUES ('opencode', 'ses-ign', 'deleted', 1);
+             INSERT INTO quiet_sessions (harness_instance, harness_session_id, stamp) VALUES ('opencode', 'ses-q', 't0');",
         )
         .unwrap();
-    }
-
-    let store = Store::open(&db, 100).unwrap();
-    let legacy = store.thread_meta("t-legacy").unwrap().unwrap();
-    assert_eq!(legacy.harness_instance.as_deref(), Some("opencode"));
     assert!(store.known_harness_sessions("opencode").unwrap().1.contains("ses-ign"));
     assert!(store.quiet_sessions("opencode").unwrap().contains_key("ses-q"));
 
@@ -1147,13 +991,13 @@ fn session_ids_are_scoped_per_harness_instance_and_v12_migrates_to_opencode() {
 
     assert_eq!(
         store
-            .thread_meta("t-legacy")
+            .thread_meta("t-first")
             .unwrap()
             .unwrap()
             .harness_session_id
             .as_deref(),
         Some("ses-shared"),
-        "other instance must not steal t-legacy's session ID"
+        "other instance must not steal t-first's session ID"
     );
     assert_eq!(
         store
@@ -1169,7 +1013,7 @@ fn session_ids_are_scoped_per_harness_instance_and_v12_migrates_to_opencode() {
             .thread_by_harness_session("opencode", "ses-shared")
             .unwrap()
             .map(|r| r.0),
-        Some("t-legacy".to_string())
+        Some("t-first".to_string())
     );
     assert_eq!(
         store
@@ -1180,9 +1024,6 @@ fn session_ids_are_scoped_per_harness_instance_and_v12_migrates_to_opencode() {
     );
     assert!(!store.known_harness_sessions("work-acp").unwrap().1.contains("ses-ign"));
     assert!(!store.quiet_sessions("work-acp").unwrap().contains_key("ses-q"));
-
-    store.close().unwrap();
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -1515,29 +1356,17 @@ fn an_act_is_kept_where_the_answer_stood_and_the_words_after_it_begin_a_paragrap
 }
 
 #[test]
-fn an_act_kept_before_its_place_was_recorded_has_none_and_breaks_nothing() {
-    let dir = std::env::temp_dir().join(format!(
-        "crowbar-lever-store-act-old-{}-{}",
-        std::process::id(),
-        crate::sys::random_hex(4)
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
-    let db = dir.join("lever.sqlite");
-    let store = Store::open(&db, 1).unwrap();
+fn an_act_with_no_recorded_place_has_none_and_breaks_nothing() {
+    let store = store_in_temp("act-without-place");
     let turn = begin_thread(&store, "t-old", "list the files");
     store.append_answer("t-old", turn, "Here they are.", 11).unwrap();
-    store.close().unwrap();
-    {
-        let conn = Connection::open(&db).unwrap();
-        conn.execute_batch(
-            "ALTER TABLE acts DROP COLUMN at;
-             INSERT INTO acts (id, thread_id, turn_number, harness_call_id, kind, title, state, seq)
+    store
+        .conn
+        .execute_batch(
+            "INSERT INTO acts (id, thread_id, turn_number, harness_call_id, kind, title, state, seq)
              VALUES ('act-old', 't-old', 1, 'call-old', 'command', 'ls', 'done', 1);",
         )
         .unwrap();
-    }
-
-    let store = Store::open(&db, 20).unwrap();
     let record = store.get_thread("t-old").unwrap().unwrap();
     assert_eq!(record.turns[0].acts[0].at, None);
     assert_eq!(store.append_answer("t-old", 1, " More.", 21).unwrap(), "");
@@ -1578,7 +1407,6 @@ fn reading_one_subagents_messages_skips_other_subagents_and_needs_no_sort() {
     };
     check(&store);
     let path = store.path().to_owned();
-    store.conn.execute_batch("DROP INDEX subagent_message_order").unwrap();
     store.close().unwrap();
     let reopened = Store::open(&path, 11).unwrap();
     check(&reopened);
@@ -1733,140 +1561,6 @@ fn an_imported_act_is_placed_in_the_answer_as_kept_with_its_images_taken_out() {
         ],
         "each act falls in the kept answer where it fell in the harness's"
     );
-}
-
-#[test]
-fn v13_migrates_to_v14_with_session_instance_handoff_kind_subagents_and_thread_moves() {
-    let dir = std::env::temp_dir().join(format!(
-        "crowbar-lever-store-v13-v14-{}-{}",
-        std::process::id(),
-        crate::sys::random_hex(4)
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
-    let db = dir.join("lever.sqlite");
-
-    {
-        let conn = Connection::open(&db).unwrap();
-        conn.execute_batch(
-            "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-             INSERT INTO meta (key, value) VALUES ('schema_version', '13');
-             CREATE TABLE threads (
-                 id TEXT PRIMARY KEY,
-                 title TEXT NOT NULL,
-                 cwd TEXT NOT NULL,
-                 harness_instance TEXT,
-                 harness_name TEXT,
-                 harness_session_id TEXT,
-                 model TEXT,
-                 mode TEXT,
-                 effort TEXT,
-                 needs_history INTEGER NOT NULL DEFAULT 0,
-                 needs_handoff INTEGER NOT NULL DEFAULT 0,
-                 title_by TEXT,
-                 unread INTEGER NOT NULL DEFAULT 0,
-                 created_at INTEGER NOT NULL,
-                 updated_at INTEGER NOT NULL
-             );
-             CREATE TABLE turns (
-                 id INTEGER PRIMARY KEY AUTOINCREMENT,
-                 thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
-                 turn_number INTEGER NOT NULL,
-                 message TEXT NOT NULL,
-                 context TEXT,
-                 shares TEXT,
-                 answer TEXT NOT NULL DEFAULT '',
-                 state TEXT NOT NULL,
-                 error TEXT,
-                 mode TEXT,
-                 origin TEXT,
-                 created_at INTEGER NOT NULL,
-                 ended_at INTEGER,
-                 UNIQUE(thread_id, turn_number)
-             );
-             CREATE TABLE ignored_sessions (
-                 harness_instance TEXT NOT NULL DEFAULT 'opencode',
-                 harness_session_id TEXT NOT NULL,
-                 reason TEXT NOT NULL,
-                 created_at INTEGER NOT NULL,
-                 thread_id TEXT,
-                 PRIMARY KEY (harness_instance, harness_session_id)
-             );
-             CREATE TABLE subagents (
-                 id TEXT PRIMARY KEY,
-                 thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
-                 turn_number INTEGER NOT NULL,
-                 harness_session_id TEXT NOT NULL,
-                 title TEXT NOT NULL,
-                 state TEXT NOT NULL,
-                 error TEXT,
-                 created_at INTEGER NOT NULL,
-                 ended_at INTEGER,
-                 seq INTEGER NOT NULL,
-                 UNIQUE(thread_id, harness_session_id)
-             );
-             INSERT INTO threads (id, title, cwd, harness_instance, harness_name, harness_session_id, needs_handoff, created_at, updated_at)
-             VALUES ('t-active', 'Active', '/tmp/p', 'claude-code', 'Claude Code', 'ses-1', 1, 10, 20);
-             INSERT INTO turns (thread_id, turn_number, message, answer, state, created_at, ended_at)
-             VALUES ('t-active', 1, 'hi', 'hello', 'done', 10, 20);
-             INSERT INTO threads (id, title, cwd, harness_instance, harness_name, harness_session_id, needs_history, created_at, updated_at)
-             VALUES ('t-disc', 'Discovered', '/tmp/d', 'opencode', 'OpenCode', 'ses-disc', 1, 11, 21);
-             INSERT INTO threads (id, title, cwd, harness_instance, harness_name, harness_session_id, needs_history, created_at, updated_at)
-             VALUES ('t-empty', 'Empty', '/tmp/e', 'opencode', 'OpenCode', NULL, 0, 12, 22);
-             INSERT INTO ignored_sessions (harness_instance, harness_session_id, reason, created_at, thread_id)
-             VALUES ('claude-code', 'ses-prev', 'moved', 15, 't-active');
-             INSERT INTO subagents (id, thread_id, turn_number, harness_session_id, title, state, created_at, ended_at, seq)
-             VALUES ('sub-1', 't-active', 1, 'ses-sub', 'Worker', 'done', 12, 18, 1);",
-        )
-        .unwrap();
-    }
-
-    let store = Store::open(&db, 100).unwrap();
-    let version: String = store
-        .conn
-        .query_row("SELECT value FROM meta WHERE key = 'schema_version'", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!(version, schema::SCHEMA_VERSION.to_string());
-
-    let active = store.thread_meta("t-active").unwrap().unwrap();
-    assert_eq!(active.session_instance.as_deref(), Some("claude-code"));
-    assert!(active.needs_handoff);
-    assert_eq!(active.handoff_kind, Some(HandoffKind::Project));
-    assert_eq!(active.pending_move, None);
-
-    let disc = store.thread_meta("t-disc").unwrap().unwrap();
-    assert_eq!(disc.session_instance.as_deref(), Some("opencode"));
-    assert_eq!(disc.handoff_kind, None);
-
-    let empty = store.thread_meta("t-empty").unwrap().unwrap();
-    assert_eq!(empty.session_instance, None);
-
-    let sub_inst: Option<String> = store
-        .conn
-        .query_row("SELECT harness_instance FROM subagents WHERE id = 'sub-1'", [], |r| {
-            r.get(0)
-        })
-        .unwrap();
-    assert_eq!(sub_inst.as_deref(), Some("claude-code"));
-
-    let idx_exists: bool = store
-        .conn
-        .query_row(
-            "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'idx_ignored_sessions_ck')",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert!(idx_exists);
-
-    store.close().unwrap();
-    let reopened = Store::open(&db, 101).unwrap();
-    assert_eq!(
-        reopened.thread_meta("t-active").unwrap().unwrap().handoff_kind,
-        Some(HandoffKind::Project)
-    );
-    assert_eq!(reopened.thread_meta("t-empty").unwrap().unwrap().session_instance, None);
-    reopened.close().unwrap();
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -2685,7 +2379,7 @@ fn listing_threads_does_not_scan_finished_requests() {
     let path = store.path().to_owned();
     store
         .conn
-        .execute_batch("DROP INDEX waiting_requests; UPDATE requests SET state = 'waiting' WHERE id = 'r-3';")
+        .execute_batch("UPDATE requests SET state = 'waiting' WHERE id = 'r-3';")
         .unwrap();
     store.close().unwrap();
     let reopened = Store::open(&path, 12).unwrap();
@@ -2760,120 +2454,89 @@ fn agent_history_pages_filter_before_counting_and_leave_the_persons_list_intact(
 }
 
 #[test]
-fn a_database_from_a_newer_lever_is_not_opened_or_changed() {
-    let dir = std::env::temp_dir().join(format!(
-        "crowbar-lever-store-newer-{}-{}",
-        std::process::id(),
-        crate::sys::random_hex(4)
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
-    let db = dir.join("lever.db");
-    let newer = schema::SCHEMA_VERSION + 1;
-    let writer = Connection::open(&db).unwrap();
-    {
-        let conn = &writer;
-        conn.execute_batch(&format!(
-            "PRAGMA journal_mode = WAL;
-             CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-             INSERT INTO meta (key, value) VALUES ('schema_version', '{newer}');
-             CREATE TABLE turns (id INTEGER PRIMARY KEY, state TEXT NOT NULL);
-             INSERT INTO turns (id, state) VALUES (1, 'working');"
-        ))
+fn another_version_or_any_change_to_the_schema_names_another_file() {
+    let (version, whole) = (schema::SCHEMA_VERSION, schema::SCHEMA);
+    let current = schema::file_name(version, whole);
+    assert_eq!(database_in(Path::new("/state")), Path::new("/state").join(&current));
+    assert_eq!(database_in(Path::new("/state")), database_in(Path::new("/state")));
+    let fingerprint = current
+        .strip_prefix(&format!("lever-v{version}-"))
+        .and_then(|rest| rest.strip_suffix(".sqlite"))
         .unwrap();
+    assert!(fingerprint.len() == 8 && fingerprint.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
+    for other in [version - 1, version + 1] {
+        assert_eq!(
+            schema::file_name(other, whole),
+            format!("lever-v{other}-{fingerprint}.sqlite")
+        );
     }
-
-    std::fs::set_permissions(&db, std::os::unix::fs::PermissionsExt::from_mode(0o640)).unwrap();
-    let wal = dir.join("lever.db-wal");
-    let wal_before = std::fs::metadata(&wal).unwrap().len();
-    assert!(wal_before > 0);
-
-    let err = Store::open(&db, 200).err().expect("a newer database is refused");
-    assert!(err.contains(&format!("schema version {newer}")), "{err}");
-    assert_eq!(
-        std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&db).unwrap().permissions()) & 0o777,
-        0o640
-    );
-    assert_eq!(std::fs::metadata(&wal).unwrap().len(), wal_before);
-    drop(writer);
-
-    let conn = Connection::open(&db).unwrap();
-    let version: String = conn
-        .query_row("SELECT value FROM meta WHERE key = 'schema_version'", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!(version, newer.to_string());
-    let state: String = conn
-        .query_row("SELECT state FROM turns WHERE id = 1", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!(state, "working");
-    let tables: i64 = conn
-        .query_row("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table'", [], |r| {
-            r.get(0)
-        })
-        .unwrap();
-    assert_eq!(tables, 2);
-    drop(conn);
-    let _ = std::fs::remove_dir_all(&dir);
+    for (at, _) in whole.match_indices('\n').step_by(20) {
+        let (before, after) = whole.split_at(at);
+        for changed in [format!("{before} {after}"), format!("{before}{}", &after[1..])] {
+            assert_ne!(schema::file_name(version, &changed), current, "at {at}");
+        }
+    }
 }
 
 #[test]
-fn a_database_whose_schema_version_cannot_be_read_is_not_opened() {
-    let dir = std::env::temp_dir().join(format!(
-        "crowbar-lever-store-unreadable-{}-{}",
-        std::process::id(),
-        crate::sys::random_hex(4)
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
-    let db = dir.join("lever.db");
-    Connection::open(&db)
-        .unwrap()
-        .execute_batch(
-            "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-             INSERT INTO meta (key, value) VALUES ('schema_version', 'fifteen');",
-        )
-        .unwrap();
+fn a_store_holds_the_schema_and_nothing_else_when_it_is_made_and_when_it_is_opened_again() {
+    let schema = |conn: &Connection| -> Vec<(String, Option<String>)> {
+        let mut all = conn
+            .prepare("SELECT name,sql FROM main.sqlite_master ORDER BY name")
+            .unwrap();
+        all.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    };
+    let written = Connection::open_in_memory().unwrap();
+    written.execute_batch(schema::SCHEMA).unwrap();
+    let whole = schema(&written);
+    let made = store_in_temp("made");
+    assert_eq!(schema(&made.conn), whole);
+    begin_thread(&made, "book", "Chapter");
+    let path = made.path().to_owned();
+    made.close().unwrap();
+    let store = Store::open(&path, 2).unwrap();
+    assert_eq!(schema(&store.conn), whole);
+    assert_eq!(store.list_threads().unwrap().len(), 1);
 
-    let err = Store::open(&db, 200).err().expect("an unreadable version is refused");
-    assert!(err.contains("cannot read"), "{err}");
-    let version: String = Connection::open(&db)
+    let empty = path.with_file_name("empty.sqlite");
+    std::fs::write(&empty, "").unwrap();
+    let without_tables = path.with_file_name("without-tables.sqlite");
+    Connection::open(&without_tables)
         .unwrap()
-        .query_row("SELECT value FROM meta WHERE key = 'schema_version'", [], |r| r.get(0))
+        .execute_batch("PRAGMA journal_mode = WAL")
         .unwrap();
-    assert_eq!(version, "fifteen");
-    let _ = std::fs::remove_dir_all(&dir);
+    assert!(std::fs::metadata(&without_tables).unwrap().len() > 0);
+    for path in [empty, without_tables] {
+        assert_eq!(
+            schema(&Store::open(&path, 1).unwrap().conn),
+            whole,
+            "{}",
+            path.display()
+        );
+    }
 }
 
 #[test]
-fn a_populated_v14_record_gains_task_history_and_reopens_twice() {
-    let dir = std::env::temp_dir().join(format!("crowbar-lever-tasks-{}", crate::sys::random_hex(8)));
-    std::fs::create_dir_all(&dir).unwrap();
-    let db = dir.join("lever.sqlite");
-    Connection::open(&db)
-        .unwrap()
-        .execute_batch(
-            "CREATE TABLE meta (key TEXT PRIMARY KEY,value TEXT NOT NULL);
-         INSERT INTO meta VALUES ('schema_version','14');
-         CREATE TABLE threads (
-             id TEXT PRIMARY KEY,title TEXT NOT NULL,cwd TEXT NOT NULL,
-             harness_instance TEXT,session_instance TEXT,harness_name TEXT,harness_session_id TEXT,
-             created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL
-         );
-         CREATE TABLE turns (
-             id INTEGER PRIMARY KEY AUTOINCREMENT,
-             thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
-             turn_number INTEGER NOT NULL,message TEXT NOT NULL,answer TEXT NOT NULL DEFAULT '',
-             state TEXT NOT NULL,error TEXT,created_at INTEGER NOT NULL,ended_at INTEGER,
-             UNIQUE(thread_id,turn_number)
-         );
-         INSERT INTO threads VALUES ('parent','Review','/tmp','first','first','First','session',10,14);
-         INSERT INTO turns VALUES (1,'parent',1,'Question','Original answer','done',NULL,10,14);",
-        )
-        .unwrap();
-    let store = Store::open(&db, 20).unwrap();
-    let version: String = store
-        .conn
-        .query_row("SELECT value FROM meta WHERE key='schema_version'", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!(version, schema::SCHEMA_VERSION.to_string());
+fn a_file_sqlite_cannot_read_is_refused_and_keeps_its_bytes() {
+    let store = store_in_temp("unreadable");
+    let path = store.path().with_file_name("notes.sqlite");
+    let bytes = "These are notes. ".repeat(400);
+    std::fs::write(&path, &bytes).unwrap();
+    let error = Store::open(&path, 1).err().expect("the file is not a database");
+    assert!(error.contains(path.to_str().unwrap()), "{error}");
+    assert_eq!(std::fs::read(&path).unwrap(), bytes.as_bytes());
+}
+
+#[test]
+fn reopening_twice_changes_no_finished_task_or_turn() {
+    let store = store_in_temp("finished-tasks");
+    let db = store.path().to_owned();
+    let turn = begin_thread(&store, "parent", "Question");
+    store.append_answer("parent", turn, "Original answer", 13).unwrap();
+    store.finish_turn("parent", turn, &TurnState::Done, None, 14).unwrap();
     assert_eq!(store.task_parent("parent").unwrap(), None);
     assert!(store.task_history("parent", None).unwrap().tasks.is_empty());
     store
@@ -3080,7 +2743,7 @@ fn task_recovery_uses_the_assigned_turn_and_holds_unsent_returns_once() {
 }
 
 #[test]
-fn upgrading_suppressed_returns_does_not_invent_a_group_stop() {
+fn a_suppressed_return_is_not_a_group_stop() {
     let store = store_in_temp("suppressed-group");
     let path = store.path().to_owned();
     begin_thread(&store, "parent", "Review");
@@ -3088,11 +2751,7 @@ fn upgrading_suppressed_returns_does_not_invent_a_group_stop() {
     store
         .conn
         .execute_batch(
-            "ALTER TABLE task_groups DROP COLUMN stopped;
-         ALTER TABLE tasks DROP COLUMN stop_queue_through;
-         DROP INDEX ready_task_groups;
-         UPDATE meta SET value='46' WHERE key='schema_version';
-         INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,delivery,created_at)
+            "INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,delivery,created_at)
            VALUES ('group','parent',1,'key','hash','suppressed',10);
          INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,state,created_at,ended_at)
            VALUES ('checked','group',0,'one','example','/tmp','read-only','done',10,11);",
@@ -3178,7 +2837,7 @@ fn parent_with_confirmed_access(store: &Store) -> u64 {
 }
 
 #[test]
-fn upgrading_a_v24_parent_requires_its_session_to_confirm_access_again() {
+fn access_confirmed_for_no_session_is_confirmed_again() {
     let store = store_in_temp("unbound-access");
     let path = store.path().to_owned();
     parent_with_confirmed_access(&store);
@@ -3194,12 +2853,8 @@ fn upgrading_a_v24_parent_requires_its_session_to_confirm_access_again() {
             "UPDATE threads SET harness_instance='other' WHERE id IN ('moving','ordinary');
              INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,delivery,created_at)
              VALUES ('ready','moving',1,'key','hash','ready',12);
-             ALTER TABLE threads DROP COLUMN pending_task_move;
-             ALTER TABLE threads DROP COLUMN access_session_id;
-             ALTER TABLE task_groups DROP COLUMN folder_id;
-             ALTER TABLE promotions DROP COLUMN child_turn;
-             ALTER TABLE promotions DROP COLUMN folder_id;
-             UPDATE meta SET value='24' WHERE key='schema_version';",
+             UPDATE threads SET pending_task_move=1 WHERE id='moving';
+             UPDATE threads SET access_session_id=NULL;",
         )
         .unwrap();
     store.close().unwrap();
@@ -3213,13 +2868,6 @@ fn upgrading_a_v24_parent_requires_its_session_to_confirm_access_again() {
         .cancel_pending_move("moving", "Claude Code", None, None, None, 21)
         .unwrap();
     assert!(!store.task_handoff_pending("moving").unwrap());
-    let version: String = store
-        .conn
-        .query_row("SELECT value FROM meta WHERE key='schema_version'", [], |row| {
-            row.get(0)
-        })
-        .unwrap();
-    assert!(version.parse::<u32>().unwrap() > 24);
     store
         .set_effective_access("parent", None, "read-only", "workspace-write", "/tmp", Some("session"))
         .unwrap();
@@ -3365,16 +3013,13 @@ fn three_assignments_with_queued_questions() -> Store {
 }
 
 #[test]
-fn schema_47_preserves_group_stops_and_queue_boundaries_and_holds_unproven_prompts() {
+fn a_restart_keeps_group_stops_and_queue_boundaries_and_holds_unproven_prompts() {
     let store = three_assignments_with_queued_questions();
     let path = store.path().to_owned();
     store.close().unwrap();
-    let old = rusqlite::Connection::open(&path).unwrap();
-    old.execute_batch(
-        "DROP INDEX held_task_groups;
-         ALTER TABLE turns DROP COLUMN review_admission;
-         ALTER TABLE task_groups DROP COLUMN recovery_version;
-         UPDATE meta SET value='47' WHERE key='schema_version';
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch(
+        "UPDATE turns SET review_admission=NULL;
          UPDATE task_groups SET delivery='suppressed',stopped=1 WHERE id='group';
          INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,delivery,stopped,created_at)
            VALUES ('cancelled','parent',1,'cancel','hash','suppressed',1,11),
@@ -3387,15 +3032,9 @@ fn schema_47_preserves_group_stops_and_queue_boundaries_and_holds_unproven_promp
            SELECT child_thread,child_thread,child_turn,'After Stop','queued',15 FROM tasks WHERE stop_scope='task';",
     )
     .unwrap();
-    drop(old);
+    drop(db);
     for now in [30, 40] {
         let store = Store::open(&path, now).unwrap();
-        let version: String = store
-            .conn
-            .query_row("SELECT value FROM meta WHERE key='schema_version'", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(version, schema::SCHEMA_VERSION.to_string());
-        assert!(version.parse::<u32>().unwrap() > 47);
         for (id, group, state) in [("one", "group", "dropped"), ("two", "cancelled", "queued")] {
             let stop = store.group_to_stop("parent", group, true).unwrap().unwrap();
             assert!(store.stop_group(&stop, now).unwrap().is_empty());
@@ -3412,12 +3051,12 @@ fn schema_47_preserves_group_stops_and_queue_boundaries_and_holds_unproven_promp
             "SELECT a.stop_queue_through,b.stop_queue_through FROM tasks a, tasks b WHERE a.id='first' AND b.id='second'",
             [], |r| Ok((r.get(0)?,r.get(1)?))).unwrap();
         assert_eq!(cutoffs, (Some(3), None));
-        let legacy = store.group_tasks("parent", "lost").unwrap();
+        let lost = store.group_tasks("parent", "lost").unwrap();
         assert_eq!(
-            legacy[0].recovery.unwrap().state,
+            lost[0].recovery.unwrap().state,
             crowbar_protocol::lever::RecoveryState::Uncertain
         );
-        assert!(!legacy[0].group_stopped);
+        assert!(!lost[0].group_stopped);
         store.close().unwrap();
     }
     std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
@@ -3493,11 +3132,6 @@ fn a_thread_stop_on_either_side_of_group_stop_still_drops_the_whole_queue() {
 
 #[test]
 fn an_interrupted_group_keeps_its_ordered_receipt_and_never_starts_a_return_on_recovery() {
-    check_interrupted_group_recovery(19);
-    check_interrupted_group_recovery(25);
-}
-
-fn check_interrupted_group_recovery(version: u32) {
     let store = store_in_temp("group-recovery");
     let path = store.path().to_owned();
     begin_thread(&store, "parent", "Check a change");
@@ -3552,33 +3186,16 @@ fn check_interrupted_group_recovery(version: u32) {
     store.finish_turn("three", 1, &TurnState::Done, None, 13).unwrap();
     assert!(store.finish_task("three", 1, 13).unwrap().unwrap().ready.is_none());
     store.close().unwrap();
-    let legacy = Connection::open(&path).unwrap();
-    if version == 19 {
-        legacy
-            .execute_batch("ALTER TABLE task_groups DROP COLUMN kind;")
-            .unwrap();
-    }
-    legacy
-        .execute_batch(
-            "ALTER TABLE threads DROP COLUMN review_tools;
-             ALTER TABLE turns DROP COLUMN done_when;
-             ALTER TABLE turns DROP COLUMN stop_when;",
-        )
-        .unwrap();
-    legacy
-        .execute(
-            "UPDATE meta SET value=?1 WHERE key='schema_version'",
-            [version.to_string()],
-        )
-        .unwrap();
-    drop(legacy);
     let first = TaskResultPage {
         task: tasks[0].id.clone(),
         offset: 0,
     };
     for now in [14, 15] {
         let store = Store::open(&path, now).unwrap();
-        assert_eq!(store.review_session("one", "one").unwrap().unwrap().tools, None);
+        assert_eq!(
+            store.review_session("one", "one").unwrap().unwrap().tools,
+            Some(crowbar_protocol::lever::ReviewTools::FilesOnly)
+        );
         assert_eq!(store.prior_review(&request).unwrap().unwrap(), (receipt.clone(), true));
         assert!(
             store
@@ -3727,9 +3344,7 @@ fn only_queued_messages_that_need_a_live_caller_are_withdrawn_on_recovery() {
     store
         .conn
         .execute_batch(
-            "ALTER TABLE queued DROP COLUMN requires_caller;
-         UPDATE meta SET value='33' WHERE key='schema_version';
-         INSERT INTO queued (id,thread_id,turn_number,text,state,created_at,from_person)
+            "INSERT INTO queued (id,thread_id,turn_number,text,state,created_at,from_person)
          VALUES ('person','book',1,'Earlier','queued',10,1), ('ordinary','book',1,'Ordinary','steering',11,0);",
         )
         .unwrap();
@@ -3746,14 +3361,6 @@ fn only_queued_messages_that_need_a_live_caller_are_withdrawn_on_recovery() {
     drop(store);
     for now in [15, 16] {
         let store = Store::open(&path, now).unwrap();
-        assert_eq!(
-            store
-                .conn
-                .query_row("SELECT value FROM meta WHERE key='schema_version'", [], |row| row
-                    .get::<_, String>(0))
-                .unwrap(),
-            super::schema::SCHEMA_VERSION.to_string()
-        );
         for (id, expected) in [
             ("person", "queued"),
             ("ordinary", "uncertain"),
@@ -3771,15 +3378,8 @@ fn only_queued_messages_that_need_a_live_caller_are_withdrawn_on_recovery() {
 }
 
 #[test]
-fn schema_40_upgrades_to_41_with_thoughts_and_compactions_and_review_results_omit_task_previews() {
-    let dir = std::env::temp_dir().join(format!(
-        "crowbar-lever-store-v40-{}-{}",
-        std::process::id(),
-        crate::sys::random_hex(4)
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("lever.db");
-    let store = Store::open(&path, 10).unwrap();
+fn review_results_omit_task_previews() {
+    let store = store_in_temp("review-previews");
     store
         .conn
         .execute_batch(
@@ -3787,27 +3387,9 @@ fn schema_40_upgrades_to_41_with_thoughts_and_compactions_and_review_results_omi
                ('parent','Parent','/tmp',1,1),
                ('child','Child','/tmp',2,2);
              INSERT INTO turns (thread_id,turn_number,message,answer,state,created_at,ended_at) VALUES
-               ('parent',1,'Ask','Waiting','done',1,2);
-             DROP TABLE thoughts;
-             DROP TABLE compactions;
-             UPDATE meta SET value='40' WHERE key='schema_version';",
+               ('parent',1,'Ask','Waiting','done',1,2);",
         )
         .unwrap();
-    drop(store);
-
-    for now in [15, 16] {
-        let store = Store::open(&path, now).unwrap();
-        let version: String = store
-            .conn
-            .query_row("SELECT value FROM meta WHERE key='schema_version'", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(version, super::schema::SCHEMA_VERSION.to_string());
-        let parent = store.get_thread("parent").unwrap().unwrap();
-        assert!(parent.turns[0].thoughts.is_empty());
-        assert!(parent.turns[0].compactions.is_empty());
-    }
-
-    let store = Store::open(&path, 20).unwrap();
     store
         .conn
         .execute_batch(
@@ -3866,7 +3448,6 @@ fn schema_40_upgrades_to_41_with_thoughts_and_compactions_and_review_results_omi
     assert!(result.task.activity.is_none());
     assert!(result.task.excerpt.is_none());
     assert_eq!(result.answer.as_deref(), Some("Finished finding"));
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -3990,98 +3571,27 @@ fn timeline_items_share_monotonic_seq_and_record_agent_answer_offsets() {
 }
 
 #[test]
-fn schema_41_upgrades_to_42_preserving_legacy_rows_and_review_results_omit_at_and_order() {
-    let dir = std::env::temp_dir().join(format!(
-        "crowbar-lever-store-v41-{}-{}",
-        std::process::id(),
-        crate::sys::random_hex(4)
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("lever.db");
-    let store = Store::open(&path, 10).unwrap();
+fn rows_with_no_recorded_place_have_none_and_review_results_omit_at_and_order() {
+    let store = store_in_temp("rows-without-place");
     store
         .conn
         .execute_batch(
-            "PRAGMA foreign_keys = OFF;
-             INSERT INTO threads (id,title,cwd,created_at,updated_at) VALUES
+            "INSERT INTO threads (id,title,cwd,created_at,updated_at) VALUES
                ('parent','Parent','/tmp',1,1),
                ('child','Child','/tmp',2,2);
              INSERT INTO turns (thread_id,turn_number,message,answer,state,created_at,ended_at) VALUES
                ('parent',1,'Ask','Waiting','done',1,2),
                ('child',1,'Brief','Finished finding','working',20,NULL);
-             DROP TABLE subagents;
-             CREATE TABLE subagents (
-               id TEXT PRIMARY KEY,
-               thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
-               turn_number INTEGER NOT NULL,
-               harness_instance TEXT,
-               harness_session_id TEXT NOT NULL,
-               title TEXT NOT NULL,
-               state TEXT NOT NULL,
-               error TEXT,
-               created_at INTEGER NOT NULL,
-               ended_at INTEGER,
-               seq INTEGER NOT NULL,
-               UNIQUE(thread_id, harness_session_id)
-             );
              INSERT INTO subagents (id,thread_id,turn_number,harness_session_id,title,state,created_at,seq) VALUES
-               ('sub-v41','parent',1,'hs-v41','Legacy helper','done',10,1);
-             DROP TABLE tasks;
-             CREATE TABLE tasks (
-               id TEXT PRIMARY KEY NOT NULL,
-               group_id TEXT NOT NULL REFERENCES task_groups(id) ON DELETE CASCADE,
-               position INTEGER NOT NULL CHECK (position BETWEEN 0 AND 2),
-               instance TEXT NOT NULL,
-               model TEXT NOT NULL,
-               effort TEXT,
-               cwd TEXT NOT NULL,
-               access TEXT NOT NULL,
-               state TEXT NOT NULL CHECK (state IN ('starting','working','done','failed','stopped','interrupted','refused')),
-               created_at INTEGER NOT NULL,
-               ended_at INTEGER,
-               error TEXT,
-               child_thread TEXT,
-               child_turn INTEGER,
-               purpose TEXT,
-               stop_scope TEXT CHECK(stop_scope IN ('thread','task')),
-               UNIQUE(child_thread, child_turn),
-               FOREIGN KEY(child_thread, child_turn) REFERENCES turns(thread_id, turn_number) ON DELETE SET NULL,
-               UNIQUE(group_id, position),
-               CHECK ((child_thread IS NULL) = (child_turn IS NULL)),
-               CHECK (state <> 'refused' OR child_thread IS NULL),
-               CHECK ((state IN ('starting','working')) = (ended_at IS NULL))
-             );
+               ('sub-1','parent',1,'hs-1','Helper','done',10,1);
              INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,created_at,folder_id) VALUES
-               ('g-v41','parent',1,'k-v41','h-v41',20,'folder-1');
+               ('g-1','parent',1,'k-1','h-1',20,'folder-1');
              INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,state,created_at,child_thread,child_turn) VALUES
-               ('task-v41','g-v41',0,'codex','gpt','/tmp','read-only','working',20,'child',1);
-             DROP TABLE steers;
-             CREATE TABLE steers (
-               id INTEGER PRIMARY KEY AUTOINCREMENT,
-               thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
-               turn_number INTEGER NOT NULL,
-               text TEXT NOT NULL,
-               context TEXT,
-               shares TEXT,
-               images TEXT,
-               documents TEXT,
-               at INTEGER NOT NULL,
-               created_at INTEGER NOT NULL
-             );
+               ('task-1','g-1',0,'codex','gpt','/tmp','read-only','working',20,'child',1);
              INSERT INTO steers (thread_id,turn_number,text,at,created_at) VALUES
-               ('parent',1,'Legacy steer',3,15);
-             UPDATE meta SET value='41' WHERE key='schema_version';
-             PRAGMA foreign_keys = ON;",
+               ('parent',1,'Earlier steer',3,15);",
         )
         .unwrap();
-    drop(store);
-
-    let store = Store::open(&path, 25).unwrap();
-    let version: String = store
-        .conn
-        .query_row("SELECT value FROM meta WHERE key='schema_version'", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!(version, super::schema::SCHEMA_VERSION.to_string());
 
     let parent = store.get_thread("parent").unwrap().unwrap();
     assert_eq!(parent.turns[0].subagents.len(), 1);
@@ -4091,15 +3601,12 @@ fn schema_41_upgrades_to_42_preserving_legacy_rows_and_review_results_omit_at_an
     assert_eq!(parent.turns[0].tasks[0].at, None);
     assert_eq!(parent.turns[0].tasks[0].seq, None);
     assert_eq!(parent.turns[0].steered.len(), 1);
-    assert_eq!(parent.turns[0].steered[0].text, "Legacy steer");
+    assert_eq!(parent.turns[0].steered[0].text, "Earlier steer");
     assert_eq!(parent.turns[0].steered[0].seq, None);
 
     store
         .conn
-        .execute_batch(
-            "UPDATE turns SET state = 'working', ended_at = NULL WHERE thread_id = 'child' AND turn_number = 1;
-             UPDATE tasks SET state = 'working', ended_at = NULL, at = 12, seq = 7 WHERE id = 'task-v41';",
-        )
+        .execute_batch("UPDATE tasks SET at = 12, seq = 7 WHERE id = 'task-1';")
         .unwrap();
     let progress = store.task_progress("parent", "/tmp").unwrap();
     assert_eq!(progress.len(), 1);
@@ -4118,13 +3625,13 @@ fn schema_41_upgrades_to_42_preserving_legacy_rows_and_review_results_omit_at_an
         .unwrap();
     store
         .conn
-        .execute("UPDATE tasks SET state='done', ended_at=30 WHERE id='task-v41'", [])
+        .execute("UPDATE tasks SET state='done', ended_at=30 WHERE id='task-1'", [])
         .unwrap();
     let result = store
         .task_result(
             "parent",
             &TaskResultPage {
-                task: "task-v41".into(),
+                task: "task-1".into(),
                 offset: 0,
             },
         )
@@ -4135,5 +3642,4 @@ fn schema_41_upgrades_to_42_preserving_legacy_rows_and_review_results_omit_at_an
     let raw_result = serde_json::to_string(&result).unwrap();
     assert!(!raw_result.contains("\"at\":"), "{raw_result}");
     assert!(!raw_result.contains("\"order\":"), "{raw_result}");
-    let _ = std::fs::remove_dir_all(&dir);
 }

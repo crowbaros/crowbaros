@@ -38,7 +38,6 @@ enum SwitcherControl {
     Clear,
     ShowAll,
     Favorite,
-    Defaults,
     Follow,
     Customize,
     Keep,
@@ -115,6 +114,14 @@ impl ThemeSwitcher {
             return None;
         }
         self.browser.hint(index)
+    }
+
+    fn customize_target(&self, cx: &App) -> Option<usize> {
+        match self.displayed(cx) {
+            Some(live) => Some(live.choice.index),
+            None if self.browser.live.is_none() && self.browser.pending.is_none() => self.browser.active,
+            None => None,
+        }
     }
 
     fn keep_target(&self, w: &Window, cx: &App) -> Option<&Live> {
@@ -236,7 +243,7 @@ impl ThemeView for ThemeSwitcher {
     fn finished(&mut self, action: Operation, w: &mut Window, cx: &mut Context<Self>) {
         match action {
             Operation::Favorite(..) => self.filter(self.browser.filter, w, cx),
-            Operation::Keep(_) | Operation::Customize(Some(_)) => self.dismiss(w, cx),
+            Operation::Keep(_) => self.dismiss(w, cx),
             _ => self.close(w, cx),
         }
     }

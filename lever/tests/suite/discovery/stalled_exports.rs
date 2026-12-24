@@ -144,8 +144,8 @@ fn the_list_watch_shows_a_new_opencode_session_while_an_older_export_is_stalled(
 fn a_delayed_export_keeps_the_write_retry_delay_until_it_can_be_saved() {
     let dir = TempDir::new();
     let db = dir.0.join("opencode.db");
-    let (_lever, mut watcher, mut reply) = watch_stalled_session(&dir.0, &db);
-    let store = rusqlite::Connection::open(dir.0.join("state/lever.sqlite")).unwrap();
+    let (lever, mut watcher, mut reply) = watch_stalled_session(&dir.0, &db);
+    let store = rusqlite::Connection::open(lever.database()).unwrap();
     refuse_writes(&store, "INSERT ON threads");
     for (attempt, delay) in [(2, 1), (3, 2)] {
         std::thread::sleep(Duration::from_millis(600));
