@@ -188,9 +188,11 @@ impl Service {
 
     pub(super) fn side_guide(&self, side: &str) -> Option<String> {
         let link = self.recorded().side_link(side).ok()?.filter(|link| !link.independent)?;
-        let messages = self
-            .instance_config(&link.instance)
-            .is_some_and(|instance| self.callers_unknown(Some(side), instance).is_none());
+        let messages = self.instance_config(&link.instance).is_some_and(|instance| {
+            [side, &link.parent]
+                .iter()
+                .all(|thread| self.callers_unknown(Some(thread), instance).is_none())
+        });
         Some(handoff::side_guide(&link.parent, messages))
     }
 

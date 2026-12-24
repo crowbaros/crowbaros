@@ -740,8 +740,8 @@ impl Service {
     }
 
     /// Why Lever cannot tell this instance's main agent from its helpers, if it
-    /// cannot. The thread's running harness answers for itself, and the version
-    /// otherwise.
+    /// cannot. The thread's harness answers for itself once it has started, and the
+    /// version until then.
     pub(super) fn callers_unknown(
         &self,
         thread: Option<&str>,
@@ -752,7 +752,8 @@ impl Service {
         }
         let running = thread
             .filter(|thread| self.review_parent_slot(thread) == Some(instance.id.as_str()))
-            .and_then(|thread| self.thread_harness(thread));
+            .and_then(|thread| self.thread_harness(thread))
+            .filter(|harness| harness.is_initialized());
         match running {
             Some(harness) => harness.callers_unknown(),
             None => crate::factory::callers_unknown(instance.kind, self.instance_status(instance).version.as_deref()),

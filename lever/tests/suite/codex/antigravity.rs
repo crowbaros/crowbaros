@@ -737,9 +737,38 @@ fn a_cli_that_stops_naming_callers_loses_only_what_the_main_agent_may_do() {
 }
 
 #[test]
+fn a_delegate_mention_is_refused_while_an_antigravity_too_old_for_it_still_starts() {
+    let dir = TempDir::new();
+    let turns = json!({"agent_info":{"name":"Antigravity ACP Server","version":"1.5.29"},
+        "modes":true,"mode_values":["default","accept-edits","auto","plan"]});
+    let script = crate::common::write_script(&dir.0, &turns);
+    let instance = crate::harness_instances::antigravity_stub_instance(&dir, &script);
+    let program = dir.0.join("agy");
+    let held = std::fs::read_to_string(&program)
+        .unwrap()
+        .replace("1.5.28", "1.5.29")
+        .replace("exec ", "until [ -e \"$LOG.go\" ]; do sleep 0.02; done\nexec ");
+    std::fs::write(&program, held).unwrap();
+    let lever = start_with_instances(&dir.0, vec![instance]);
+    let mut peer = handshake(&lever.person);
+    call(&mut peer, json!({"op":"instances"}));
+    let start = json!({"op":"send","cwd":"/tmp","instance":"work","mode":"full-access","text":"Start"});
+    let sent = call(&mut peer, start);
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    let mention = json!({"op":"send","thread":sent["thread"],"text":"Check this",
+        "delegate":{"kind":"exact","instance":"fixture","model":"fixture","effort":"high"}});
+    let refused = call(&mut peer, mention);
+    assert!(refused.to_string().contains("does not say which agent"), "{refused}");
+    std::fs::write(dir.0.join("stub.log.go"), "").unwrap();
+}
+
+#[test]
 fn an_antigravity_side_is_told_it_can_message_its_parent_only_when_callers_are_named() {
-    for (version, named) in [("1.6.3", true), ("1.5.29", false)] {
+    for (version, lost, named) in [("1.6.3", false, true), ("1.6.3", true, false), ("1.5.29", false, false)] {
         let mut caller = Caller::start(version, "full-access");
+        if lost {
+            assert_eq!(caller.call("review_targets", None, &json!({}))["ok"], false);
+        }
         let parent = resume(&mut caller.peer, &caller.thread);
         let source = json!({"thread":caller.thread,"instance":parent["instance"],"cwd":parent["cwd"],
             "model":parent["model"],"effort":parent["effort"],"project":null});
