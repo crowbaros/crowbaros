@@ -2,16 +2,11 @@
 
 use super::{
     ACTIVE_FILE_NAME, APPEARANCE_LOCK, MAX_JSON_BYTES, Receipt, SavedAppearance, Source, active_bytes,
-    backdrop::{Background, Picture},
+    backdrop::{NewPixels, Picture},
     desktop::Desktop,
     earlier, files, invalid, load, parse,
 };
-use crate::{
-    Theme,
-    preferences::{AppearancePreferences, Wallpaper},
-    store::ThemeStore,
-    wallpaper::{self, Info, Origin},
-};
+use crate::{Theme, preferences::AppearancePreferences, store::ThemeStore};
 use rustix::fs::{CWD, RenameFlags, renameat_with};
 use std::{collections::BTreeMap, fs, io, os::unix::fs::PermissionsExt, path::Path, time::SystemTime};
 use tempfile::TempDir;
@@ -45,16 +40,12 @@ pub enum WallpaperEdit<'a> {
     /// Leave the picture on screen.
     #[default]
     Keep,
-    /// Show one of the theme's own backgrounds, encoded with [`Origin::Bundled`].
+    /// Show one of the theme's own backgrounds, encoded with [`Origin::Bundled`](crate::wallpaper::Origin::Bundled).
     Background { name: &'a str, pixels: &'a [u8] },
     /// Show the person's own picture, which stays when the theme changes.
     Personal(&'a [u8]),
     /// Show the picture the shell ships for this theme, without saved pixels.
     Builtin,
-}
-
-fn encoded(pixels: &[u8]) -> io::Result<(Info, &[u8])> {
-    wallpaper::decode(pixels).map_err(invalid)
 }
 
 impl AppearanceLock {
@@ -138,65 +129,25 @@ impl AppearanceLock {
                 desktop.wallpaper.choose(name.or(first));
             }
         }
+        let listed = change.theme.map_or_else(
+            || {
+                self.store
+                    .get_theme(current.theme_id())
+                    .map_or_default(|theme| theme.backgrounds)
+            },
+            |theme| theme.backgrounds.clone(),
+        );
+        let dir = self.store.appearance_directory();
         let pixels = match change.wallpaper {
             WallpaperEdit::Keep => None,
             WallpaperEdit::Builtin => {
-                let chosen = desktop
-                    .wallpaper
-                    .background
-                    .as_ref()
-                    .map(|chosen| chosen.filename.clone());
-                let shipped = |name: &String| Wallpaper::of_background(name).is_some();
-                if !chosen.as_ref().is_some_and(shipped)
-                    && let Some(name) = self.listed(change.theme).iter().find(|name| shipped(name))
-                {
-                    desktop.wallpaper.choose(Some(name));
-                }
-                if let Some(chosen) = &mut desktop.wallpaper.background {
-                    chosen.revision = None;
-                }
-                desktop.wallpaper.picture = None;
+                desktop.wallpaper.show_builtin(&listed);
                 None
             }
             WallpaperEdit::Background { name, pixels } => {
-                let (info, rgba) = encoded(pixels)?;
-                if info.origin != Origin::Bundled {
-                    return Err(invalid("A theme background needs pixels marked as bundled."));
-                }
-                if !self.listed(change.theme).iter().any(|entry| entry == name) {
-                    return Err(io::Error::new(
-                        io::ErrorKind::WouldBlock,
-                        "The selected background is no longer available.",
-                    ));
-                }
-                let shown = desktop.wallpaper.background.as_ref().is_some_and(|chosen| {
-                    chosen.filename == name
-                        && desktop.wallpaper.picture.as_ref().is_some_and(|picture| {
-                            chosen.revision.as_ref() == Some(&picture.info.revision)
-                                && picture.shows(&self.store.appearance_directory(), &info, rgba)
-                        })
-                });
-                (!shown).then(|| {
-                    desktop.wallpaper.choose(Some(name));
-                    desktop.wallpaper.background = Some(Background {
-                        filename: name.to_owned(),
-                        revision: Some(info.revision.clone()),
-                    });
-                    (info, pixels)
-                })
+                desktop.wallpaper.show_background(&dir, &listed, name, pixels)?
             }
-            WallpaperEdit::Personal(pixels) => {
-                let (info, rgba) = encoded(pixels)?;
-                if !info.origin.pinned() {
-                    return Err(invalid("A personal picture cannot be marked as bundled."));
-                }
-                let shown = desktop
-                    .wallpaper
-                    .picture
-                    .as_ref()
-                    .is_some_and(|picture| picture.shows(&self.store.appearance_directory(), &info, rgba));
-                (!shown).then_some((info, pixels))
-            }
+            WallpaperEdit::Personal(pixels) => desktop.wallpaper.show_personal(&dir, pixels)?,
         };
         let changed = pixels.is_some() || desktop != current.desktop;
         if !changed && (self.is_saved() || !chosen) {
@@ -217,17 +168,6 @@ impl AppearanceLock {
         desktop.wallpaper.verify(&self.store.appearance_directory())?;
         let previous = Some(self.current.desktop.clone());
         self.save(desktop, previous, None, false)
-    }
-
-    fn listed(&self, theme: Option<&Theme>) -> Vec<String> {
-        theme.map_or_else(
-            || {
-                self.store
-                    .get_theme(self.current.theme_id())
-                    .map_or_else(Vec::new, |theme| theme.backgrounds)
-            },
-            |theme| theme.backgrounds.clone(),
-        )
     }
 
     /// Whether the file still holds what this writer read or last saved.
@@ -261,7 +201,7 @@ impl AppearanceLock {
         &mut self,
         mut desktop: Desktop,
         previous: Option<Desktop>,
-        pixels: Option<(Info, &[u8])>,
+        pixels: Option<NewPixels<'_>>,
         reset: bool,
     ) -> io::Result<()> {
         let revision = self

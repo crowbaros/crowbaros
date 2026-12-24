@@ -120,12 +120,16 @@ impl ThemeStore {
         }
         if let Some(root) = installed {
             let releases = self.releases_dir();
-            let listed = || theme.backgrounds.iter().any(|name| name == filename);
-            if root.starts_with(&releases) {
-                return listed().then(|| super::releases::picture(&releases, root, filename))?;
+            let released = root.starts_with(&releases);
+            let shared = root.parent() == Some(&self.system_dir.join(collection::DIRECTORY));
+            if (released || shared) && !theme.backgrounds.iter().any(|name| name == filename) {
+                return None;
             }
-            if root.parent() == Some(&self.system_dir.join(collection::DIRECTORY)) {
-                return listed().then(|| collection::picture(root, filename))?;
+            if released {
+                return super::releases::picture(&releases, root, filename);
+            }
+            if shared {
+                return collection::picture(root, filename);
             }
             if let Some(found) = inside(root) {
                 return Some(found);

@@ -5,7 +5,7 @@ use crate::{
     Theme,
     preferences::Wallpaper,
     validate_filename,
-    wallpaper::{self, Info},
+    wallpaper::{self, Info, Origin},
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -38,20 +38,82 @@ pub(super) struct Picture {
     pub(super) info: Info,
 }
 
+/// A picture to write before the record that names it.
+pub(super) type NewPixels<'a> = (Info, &'a [u8]);
+
+fn is_shipped(name: &str) -> bool {
+    Wallpaper::of_background(name).is_some()
+}
+
 impl SavedWallpaper {
-    /// The first of the theme's backgrounds that the shell ships itself.
     pub(super) fn builtin(theme: &Theme) -> Self {
         let mut wallpaper = Self {
             background: None,
             builtin: Wallpaper::default(),
             picture: None,
         };
-        let shipped = theme
-            .backgrounds
-            .iter()
-            .find(|name| Wallpaper::of_background(name).is_some());
-        wallpaper.choose(shipped.or(theme.backgrounds.first()).map(String::as_str));
+        wallpaper.choose(theme.backgrounds.first().map(String::as_str));
+        wallpaper.show_builtin(&theme.backgrounds);
         wallpaper
+    }
+
+    /// Prefer the background already chosen, then the first one the shell can draw itself.
+    pub(super) fn show_builtin(&mut self, listed: &[String]) {
+        let chosen = self.background.take().map(|chosen| chosen.filename);
+        let shipped = listed.iter().find(|name| is_shipped(name)).cloned();
+        self.choose(
+            chosen
+                .clone()
+                .filter(|name| is_shipped(name))
+                .or(shipped)
+                .or(chosen)
+                .as_deref(),
+        );
+        self.picture = None;
+    }
+
+    /// Returns the pixels to save, or none if they are on screen already.
+    pub(super) fn show_background<'a>(
+        &mut self,
+        dir: &Path,
+        listed: &[String],
+        name: &str,
+        pixels: &'a [u8],
+    ) -> io::Result<Option<NewPixels<'a>>> {
+        let (info, rgba) = wallpaper::decode(pixels).map_err(invalid)?;
+        if info.origin != Origin::Bundled {
+            return Err(invalid("A theme background needs pixels marked as bundled."));
+        }
+        if !listed.iter().any(|entry| entry == name) {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "The selected background is no longer available.",
+            ));
+        }
+        if let (Some(chosen), Some(picture)) = (&self.background, &self.picture)
+            && chosen.filename == name
+            && chosen.revision.as_ref() == Some(&picture.info.revision)
+            && picture.shows(dir, &info, rgba)
+        {
+            return Ok(None);
+        }
+        self.choose(Some(name));
+        if let Some(chosen) = &mut self.background {
+            chosen.revision = Some(info.revision.clone());
+        }
+        Ok(Some((info, pixels)))
+    }
+
+    pub(super) fn show_personal<'a>(&mut self, dir: &Path, pixels: &'a [u8]) -> io::Result<Option<NewPixels<'a>>> {
+        let (info, rgba) = wallpaper::decode(pixels).map_err(invalid)?;
+        if !info.origin.pinned() {
+            return Err(invalid("A personal picture cannot be marked as bundled."));
+        }
+        let shown = self
+            .picture
+            .as_ref()
+            .is_some_and(|picture| picture.shows(dir, &info, rgba));
+        Ok((!shown).then_some((info, pixels)))
     }
 
     pub(super) fn choose(&mut self, filename: Option<&str>) {
@@ -123,7 +185,7 @@ impl Picture {
     }
 
     /// Whether these are the pixels already saved, apart from the fresh revision each copy gets.
-    pub(super) fn shows(&self, dir: &Path, info: &Info, rgba: &[u8]) -> bool {
+    fn shows(&self, dir: &Path, info: &Info, rgba: &[u8]) -> bool {
         (self.info.width, self.info.height, self.info.origin) == (info.width, info.height, info.origin)
             && files::read(&self.path(dir), wallpaper::MAX_FILE_BYTES as u64)
                 .is_ok_and(|saved| saved.is_some_and(|bytes| bytes.get(wallpaper::HEADER_LEN..) == Some(rgba)))
