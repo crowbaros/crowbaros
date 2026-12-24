@@ -1,6 +1,6 @@
 use super::proposed::Given;
 use super::thread_access::{has_full_access, within};
-use crate::factory::{can_leave_out_commands, instances_share_modes};
+use crate::factory::{can_leave_out_commands, instances_share_modes, unnamed_tools};
 use crowbar_protocol::lever::{DelegateAccess, HarnessInstanceConfig, HarnessKind, is_known_mode};
 
 pub(super) const UNCONFIRMED: &str =
@@ -91,6 +91,13 @@ pub(super) fn opened(
     }
 }
 
+pub(super) fn reopened(child: HarnessKind, saved: DelegateAccess) -> DelegateAccess {
+    match saved {
+        DelegateAccess::ReadOnly => unnamed_tools(child),
+        named => named,
+    }
+}
+
 pub(super) fn fits(parent: HarnessKind, ceiling: &str, same_harness: bool, access: DelegateAccess, mode: &str) -> bool {
     is_known_mode(ceiling)
         && (access.limited()
@@ -118,7 +125,7 @@ pub(super) fn continued_mode(own: &str, held: String, needed: Option<&str>) -> R
 
 #[cfg(test)]
 mod tests {
-    use super::{Giver, continued, continued_mode, fits, give, same_harness};
+    use super::{Giver, continued, continued_mode, fits, give, reopened, same_harness};
     use crate::service::proposed::Given;
     use crate::service::sides::limited;
     use crate::service::thread_access::{has_full_access, within};
@@ -228,6 +235,21 @@ mod tests {
                             }
                         }
                     }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_saved_session_that_named_no_tools_counts_as_what_its_harness_opens_for_it() {
+        for kind in KINDS {
+            for saved in DelegateAccess::ALL {
+                let has = reopened(kind, saved);
+                if saved == DelegateAccess::ReadOnly {
+                    assert_eq!(has.runs_commands(), kind == HarnessKind::Codex, "{kind:?}");
+                    assert!(has.tools().is_some(), "{kind:?}");
+                } else {
+                    assert_eq!(has, saved, "{kind:?}");
                 }
             }
         }

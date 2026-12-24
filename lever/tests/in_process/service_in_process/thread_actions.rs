@@ -2,6 +2,7 @@ mod sides;
 mod work;
 
 use super::*;
+use crowbar_protocol::lever::AccessMode;
 use serde_json::Value;
 use std::time::Instant;
 
@@ -78,7 +79,12 @@ impl Pair {
             let (text, mode) = if session == "main" {
                 ("Index", mode)
             } else {
-                ("Chapter", "ask-first")
+                let beside = if AccessMode::parse(mode).is_some() {
+                    mode
+                } else {
+                    "ask-first"
+                };
+                ("Chapter", beside)
             };
             let send = json!({"op":"send","text":text,"cwd":project,"mode":mode,"instance":"fake"});
             let reply = service

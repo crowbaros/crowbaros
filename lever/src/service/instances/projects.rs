@@ -216,6 +216,7 @@ pub(in super::super) struct AssignmentCheck {
     pub(in super::super) caller: Option<Box<MainCaller>>,
     pub(in super::super) request: Box<ReviewGroup>,
     pub(in super::super) proposed: Vec<Proposed>,
+    pub(in super::super) allowed: bool,
     pub(in super::super) folders: ReviewFolders,
     pub(in super::super) targets: Option<(ReviewFolder, BTreeSet<String>)>,
 }

@@ -1742,7 +1742,10 @@ fn a_target_picked_as_read_only_stays_so_until_the_person_agrees_to_more() {
             .unwrap();
         let detail = card.message["detail"].as_str().unwrap();
         assert!(
-            detail.contains("Access: Full access\nThis is more than you chose for it: Read-only commands"),
+            detail.contains(
+                "Access: Full access\nCan run commands and write anywhere your account can. Network enabled. \
+                 No sandbox requests.\nThis is more than you chose for it: Read-only commands"
+            ),
             "{detail}"
         );
         let request = card.message["request"].clone();

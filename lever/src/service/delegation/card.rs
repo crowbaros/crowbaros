@@ -2,7 +2,7 @@ use super::super::proposed::{Given, Proposed};
 use super::super::thread_access::acts_freely;
 use super::{ReviewRequester, Service, ThreadMeta};
 use crate::store::ReviewGroup;
-use crowbar_protocol::lever::{Assignment, DelegationWhen, TurnDelegate, mode_name};
+use crowbar_protocol::lever::{AccessMode, Assignment, DelegationWhen, TurnDelegate, mode_description, mode_name};
 use std::fmt::Write as _;
 
 pub(in crate::service) struct Proposal {
@@ -10,6 +10,7 @@ pub(in crate::service) struct Proposal {
     pub(in crate::service) members: Vec<Proposed>,
     pub(in crate::service) work: String,
     pub(in crate::service) cwd: String,
+    pub(in crate::service) allowed: bool,
     freely: bool,
 }
 
@@ -50,11 +51,16 @@ impl Service {
         let members = self.propose(&ReviewRequester::Agent, &parent, &request)?;
         Ok(Proposal {
             work: self.describe_work(&parent, &request, &members),
-            freely: acts_freely(&self.access_now(&request.thread, &parent.mode)),
+            freely: self.parent_acts_freely(&request.thread, &parent),
+            allowed: false,
             cwd: parent.cwd,
             request,
             members,
         })
+    }
+
+    pub(super) fn parent_acts_freely(&self, thread: &str, parent: &ThreadMeta) -> bool {
+        acts_freely(&self.access_now(thread, &parent.mode))
     }
 
     fn describe_work(&self, parent: &ThreadMeta, request: &ReviewGroup, members: &[Proposed]) -> String {
@@ -87,11 +93,15 @@ impl Service {
                 }
                 Proposed::Start { given, chosen } => (given, chosen),
             };
-            let (access, why) = match given {
-                Given::Parent(mode) => (mode_name(mode, &[]), None),
-                Given::Limited(access, why) => (access.label().to_owned(), *why),
+            let (access, allows, why) = match given {
+                Given::Parent(mode) => (
+                    AccessMode::parse(mode).map_or_else(|| mode_name(mode, &[]), AccessMode::display_name),
+                    mode_description(mode),
+                    None,
+                ),
+                Given::Limited(access, why) => (access.label().to_owned(), access.description().to_owned(), *why),
             };
-            let _ = write!(text, "{}\nAccess: {access}", parent.cwd);
+            let _ = write!(text, "{}\nAccess: {access}\n{allows}", parent.cwd);
             if let Some(why) = why {
                 let _ = write!(text, "\n{why}");
             }

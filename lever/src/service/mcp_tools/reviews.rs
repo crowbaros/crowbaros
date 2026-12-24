@@ -136,9 +136,12 @@ impl Service {
                     return Err(bad_request("Keep private input and shares out of assignments."));
                 }
                 self.add_earlier_turns(&mut request)?;
-                let proposal = self.proposal(parent, request)?;
-                if allowed.is_some_and(|allowed| allowed != proposal.work) {
-                    return Err(error_outcome(ErrorCode::Refused, CHANGED_SINCE));
+                let mut proposal = self.proposal(parent, request)?;
+                if let Some(allowed) = allowed {
+                    if allowed.text != proposal.work || allowed.members != proposal.members {
+                        return Err(error_outcome(ErrorCode::Refused, CHANGED_SINCE));
+                    }
+                    proposal.allowed = true;
                 }
                 ReviewTool::Give(Box::new(proposal))
             }
@@ -276,9 +279,13 @@ impl Service {
             }
             ReviewTool::Give(proposal) => {
                 let Proposal {
-                    request, members, cwd, ..
+                    request,
+                    members,
+                    cwd,
+                    allowed,
+                    ..
                 } = *proposal;
-                self.check_assignment(peer, request, members, cwd, Some(caller))
+                self.check_assignment(peer, request, members, allowed, cwd, Some(caller))
             }
             ReviewTool::Stop(child) => self.cancel_review(child, log),
             ReviewTool::StopGroup(stop) => self.stop_group(stop, log),

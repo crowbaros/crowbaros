@@ -1,4 +1,4 @@
-use super::super::delegate_access::{continued, continued_mode, give, opened, same_harness};
+use super::super::delegate_access::{continued, continued_mode, give, opened, reopened, same_harness};
 use super::super::instances::{AssignmentCheck, ProjectResult};
 use super::super::proposed::{Given, Proposed};
 use super::super::wire::{ReplyFrame, RequestOutcome};
@@ -160,8 +160,6 @@ impl Service {
             .assignments
             .iter()
             .map(|choice| {
-                self.review_permission(&choice.instance, Some(&[]))
-                    .map_err(|status| requester.unavailable(status.label()))?;
                 let chosen = chosen
                     .iter()
                     .find(|target| target.matches_assignment(&choice.instance, &choice.model, &choice.effort))
@@ -201,6 +199,8 @@ impl Service {
         choice: &Assignment,
         chosen: Option<DelegateAccess>,
     ) -> Result<Proposed, Refusal> {
+        self.review_permission(&choice.instance, Some(&[]))
+            .map_err(|status| Refusal::Unavailable(status.label().into()))?;
         let inst = self
             .instance_config(&choice.instance)
             .ok_or_else(|| Refusal::Unavailable("There is no such harness.".into()))?;
@@ -242,7 +242,7 @@ impl Service {
                         if session.is_ok_and(|session| session.is_some_and(|s| s.collaborate != request.messages)) {
                             return Err(denied(KEEPS_ITS_MESSAGES));
                         }
-                        saved
+                        reopened(inst.kind, saved)
                     }
                     None => access,
                 };
@@ -264,9 +264,13 @@ impl Service {
                 Given::Parent(mode)
             }
         };
+        let gets = match &given {
+            Given::Parent(_) => DelegateAccess::Parent,
+            Given::Limited(access, _) => *access,
+        };
         Ok(Proposed::Start {
             given,
-            chosen: chosen.filter(|chosen| asked.unwrap_or(DelegateAccess::Parent).exceeds(*chosen)),
+            chosen: chosen.filter(|chosen| asked != Some(*chosen) && gets.exceeds(*chosen)),
         })
     }
 
@@ -284,6 +288,10 @@ impl Service {
         if proposed.len() != check.proposed.len() || proposed.iter().zip(&check.proposed).any(changed) {
             return Err(refused(CHANGED));
         }
+        let freely = self.parent_acts_freely(&request.thread, parent);
+        if !check.allowed && proposed.iter().any(|member| member.needs_the_person(freely)) {
+            return Err(refused(CHANGED));
+        }
         let planning = Planning {
             request,
             limits: self.review_project_limits(&parent.cwd, &check.folders, result.matches())?,
@@ -295,8 +303,6 @@ impl Service {
         let mut plans = Vec::new();
         let mut targets = std::collections::BTreeSet::new();
         for (choice, member) in request.assignments.iter().zip(&mut proposed) {
-            self.review_permission(&choice.instance, Some(&planning.limits))
-                .map_err(|status| requester.unavailable(status.label()))?;
             if let Proposed::Start { given, .. } = member {
                 match self.plan_delegate(&planning, choice, given) {
                     Ok(plan) => {
@@ -460,10 +466,11 @@ impl Service {
             .map_err(storage)?
             .filter(|session| self.session_free(&inst.id, child, session))
             .ok_or_else(unavailable)?;
-        record
+        let access = record
             .review_session(child, &inst.id)
             .map_err(storage)?
-            .filter(|session| session.access == access)
+            .map(|session| session.access)
+            .filter(|saved| reopened(inst.kind, *saved) == access)
             .ok_or_else(unavailable)?;
         Ok(ReviewPlan::Limited {
             child: child.into(),

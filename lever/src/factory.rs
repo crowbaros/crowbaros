@@ -247,6 +247,14 @@ pub(crate) fn ordinary_access(mode: &str) -> String {
     format!("{access} The harness can contact its provider.")
 }
 
+pub(crate) fn unnamed_tools(kind: HarnessKind) -> DelegateAccess {
+    if kind == HarnessKind::Codex {
+        DelegateAccess::Commands
+    } else {
+        DelegateAccess::FilesOnly
+    }
+}
+
 pub(crate) fn instances_share_modes(kind: HarnessKind) -> bool {
     kind != HarnessKind::Acp
 }

@@ -593,7 +593,10 @@ fn delegation_settings_stay_on_the_person_socket_when_a_harness_is_disabled() {
     assert_eq!(refused["replies"], json!([{"error":NO_HARNESS}]));
     let denied = call(&mut peer, review(&parent, "direct", "Check"));
     assert_eq!(denied["code"], "refused", "{denied}");
-    assert_eq!(denied["message"], "delegation is off for this harness");
+    assert_eq!(
+        denied["message"],
+        "Assignment 1 (fixture): delegation is off for this harness"
+    );
     assert_eq!(
         store(&lever)
             .query_row("SELECT COUNT(*) FROM task_groups", [], |r| r.get::<_, i64>(0))
@@ -604,7 +607,7 @@ fn delegation_settings_stay_on_the_person_socket_when_a_harness_is_disabled() {
 }
 
 #[test]
-fn a_project_exclusion_rejects_the_whole_group_before_launch() {
+fn a_project_exclusion_refuses_only_the_harness_it_leaves_out() {
     let dir = TempDir::new();
     let other = dir.0.join("other");
     std::fs::create_dir(&other).unwrap();
@@ -622,26 +625,30 @@ fn a_project_exclusion_rejects_the_whole_group_before_launch() {
         json!({"op":"set-project-delegation","expected":[],"projects":[{"folder":"/tmp","allowed":["fixture"]}]}),
     );
     assert_eq!(rules["reply"], "ok", "{rules}");
-    let mut request = give("check", &["Allowed", "Withheld"]);
-    request["arguments"]["assignments"][1]["instance"] = json!("other");
-    let n = send_calls(&dir.0, &mut peer, &parent, json!([request]));
-    let refused = tool_results(&mut peer, &parent, n);
-    assert_eq!(refused["replies"], json!([{"error":NO_HARNESS}]));
+    let left_out = "this project does not allow delegation to this harness";
     let mut direct = review(&parent, "withheld", "Withheld");
     direct["instance"] = json!("other");
     let denied = call(&mut peer, direct);
     assert_eq!(denied["code"], "refused", "{denied}");
-    assert_eq!(
-        denied["message"],
-        "this project does not allow delegation to this harness"
-    );
+    assert_eq!(denied["message"], format!("Assignment 1 (other): {left_out}"));
+    let mut alone = give("alone", &["Withheld"]);
+    alone["arguments"]["assignments"][0]["instance"] = json!("other");
+    let mut pair = give("check", &["Allowed", "Withheld"]);
+    pair["arguments"]["assignments"][1]["instance"] = json!("other");
+    let n = send_calls(&dir.0, &mut peer, &parent, json!([alone, pair]));
+    let results = tool_results(&mut peer, &parent, n);
+    assert_eq!(results["replies"][0], json!({"error":NO_HARNESS}));
+    let receipt = &results["replies"][1];
+    assert!(receipt["tasks"][0]["child"].is_string(), "{results}");
+    assert_eq!(receipt["tasks"][1]["refusal"], left_out, "{results}");
+    review_ended(&mut peer, &receipt["tasks"][0]);
     assert_eq!(
         store(&lever)
             .query_row("SELECT COUNT(*) FROM task_groups", [], |r| r.get::<_, i64>(0))
             .unwrap(),
-        0
+        1
     );
-    assert!(!dir.0.join("review-opened").exists());
+    assert!(dir.0.join("review-opened").exists());
     assert!(!other.join("review-opened").exists());
 }
 

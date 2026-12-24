@@ -4334,10 +4334,12 @@ project or ask the person for another thread. See the [caller checks](../docs/de
    ]}
    ```
 
-   Lever refuses the whole request for malformed input, a policy
-   violation or insufficient capacity. If a delegation rule blocks a
-   choice or every choice is unavailable, the bridge suggests checking
-   Lever Settings, choosing another harness or trying again later.
+   Lever refuses the whole request when it is malformed, when it turns on
+   messages a delegate can't exchange, or when too few places are free. A
+   choice that is unavailable or that a delegation rule leaves out has a
+   `refusal` in the receipt, and the others start. If every choice is
+   unavailable, the bridge suggests checking Lever Settings, choosing another
+   harness or trying again later.
    The terminal can show the individual reasons.
    Otherwise Lever records the group and first turns together before
    any launch. A failed launch ends only its own task. Reordering the
@@ -4387,11 +4389,12 @@ whole request. Lever shows it when any of these is true:
 - The parent has to ask before it acts, and a delegate would get the parent's
   access or could run commands.
 
-The card lists each assignment with its folder, access, brief, context,
-conditions, expected files and the child it continues. A request whose card
-would exceed 16 KiB is refused. The answer covers only what the card showed.
+The card lists each assignment with its folder, its access and what that
+allows, brief, context, conditions, expected files and the child it continues.
+A request whose card would exceed 16 KiB is refused. The answer covers only what the card showed.
 If the access or the work changed before the person answered, Lever refuses
-the request and starts nothing.
+the request and starts nothing. It does the same if the parent loses access
+after a request that needed no card, and the work would now need one.
 A disconnected caller or a Stop withdraws a pending confirmation.
 A late answer cannot launch a task.
 

@@ -518,7 +518,7 @@ impl Service {
             Ok((parent, members))
         });
         match checked {
-            Ok((parent, members)) => self.check_assignment(peer, request, members, parent.cwd, None),
+            Ok((parent, members)) => self.check_assignment(peer, request, members, true, parent.cwd, None),
             Err(outcome) => outcome,
         }
     }
@@ -528,6 +528,7 @@ impl Service {
         peer: u64,
         request: ReviewGroup,
         proposed: Vec<Proposed>,
+        allowed: bool,
         cwd: String,
         caller: Option<Box<MainCaller>>,
     ) -> RequestOutcome {
@@ -538,6 +539,7 @@ impl Service {
                 folders: self.review_folders(cwd),
                 request: Box::new(request),
                 proposed,
+                allowed,
                 targets: None,
             }),
         )

@@ -3,6 +3,7 @@ use crowbar_lever::settings::{LeverSettings, SettingsManager};
 
 const FULL: &str = "full-access";
 const READS: &str = "read-only+never";
+const WORKSPACE: &str = "workspace-write";
 const UNMATCHED: &str = "Lever can’t match this harness to the parent’s access, so this delegate can only read.";
 const CARD: &str = "Give this work to another thread?";
 const CHILDREN: [(&str, &str, &str); 5] = [
@@ -65,7 +66,7 @@ fn offer_model(pair: &mut Pair, instance: &str, model: &str) {
         unreachable!()
     };
     let mut catalog = one_model_catalog(model);
-    catalog.modes = ["ask-first", FULL, "plan"].map(str::to_owned).into();
+    catalog.modes = ["ask-first", FULL, "plan", WORKSPACE].map(str::to_owned).into();
     let high = EffortOption {
         id: "high".into(),
         name: "High".into(),
@@ -331,38 +332,128 @@ fn the_card_holds_all_that_the_delegate_will_be_told_and_no_harness_asks_a_secon
 
 #[test]
 fn an_answer_covers_only_the_access_its_card_showed() {
-    for (from, to) in [("ask-first", FULL), (FULL, "ask-first")] {
-        let mut pair = fleet(HarnessKind::OpenCode, from);
-        let policy = json!({"op":"set-delegation","expected":{},"delegation":{"when":"ask-before-delegating"}});
-        assert_eq!(by_person(&mut pair, &policy)["reply"], "ok");
-        let shown = card(&mut pair, request("one", &[assign("fake")]));
-        let mut working = Working {
-            parent: pair.caller.clone(),
-            child: pair.caller.clone(),
-            pair,
-        };
-        let parent = working.parent.clone();
-        working.reports(&parent, "main", to);
+    for (kind, from, to, says) in [
+        (HarnessKind::OpenCode, "ask-first", FULL, "Access: Ask first\n"),
+        (HarnessKind::OpenCode, FULL, "ask-first", "Access: Full access\n"),
+        (
+            HarnessKind::Codex,
+            WORKSPACE,
+            "workspace-write+never+network",
+            "Access: Workspace write\nCan run commands and write in the workspace and /tmp and $TMPDIR. \
+             Network restricted. Can ask you for more access.",
+        ),
+        (
+            HarnessKind::Codex,
+            "workspace-write+never+network",
+            WORKSPACE,
+            "Access: Workspace write + network · no requests\n",
+        ),
+        (
+            HarnessKind::Codex,
+            READS,
+            "read-only+never+automatic",
+            "Access: Read only · no requests\n",
+        ),
+    ] {
+        let mut working = parent_on(kind, from);
+        ask_before(&mut working.pair);
+        let shown = card(&mut working.pair, request("one", &[assign("fake")]));
+        let detail = shown["detail"].as_str().unwrap();
+        assert!(detail.contains(says), "{says}: {detail}");
+        parent_reports(&mut working, kind, to);
         assert_eq!(working.pair.answer(&shown, "once")["reply"], "ok");
         refused(&working.pair.next(), "changed after the person allowed it");
         assert_eq!(tasks(&working.pair), 0, "{from} {to}");
     }
 }
 
-#[test]
-fn work_that_needed_no_card_does_not_start_once_the_parent_has_less_access() {
-    let mut pair = fleet(HarnessKind::OpenCode, FULL);
-    let call = tool(&pair, "main", "delegate", request("one", &[assign("fake")]));
-    assert_eq!(pair.begin(&call), None);
+fn parent_on(kind: HarnessKind, mode: &str) -> Working {
+    let pair = fleet(kind, mode);
     let mut working = Working {
         parent: pair.caller.clone(),
         child: pair.caller.clone(),
         pair,
     };
+    if kind == HarnessKind::Codex {
+        parent_reports(&mut working, kind, mode);
+    }
+    working
+}
+
+fn parent_reports(working: &mut Working, kind: HarnessKind, mode: &str) {
     let parent = working.parent.clone();
-    working.reports(&parent, "main", "ask-first");
-    refused(&working.pair.next(), "changed before the work could start");
-    assert_eq!(tasks(&working.pair), 0);
+    if kind != HarnessKind::Codex {
+        return working.reports(&parent, "main", mode);
+    }
+    working.pair.harness.set_session_mode("main", mode);
+    working.pair.harness.push_event(HarnessEvent::AccessChanged {
+        thread_id: parent,
+        session_id: Some("main".into()),
+        mode: mode.into(),
+        configured: mode.into(),
+    });
+    working.pair.service.on_harness_readable(&mut working.pair.log);
+}
+
+fn ask_before(pair: &mut Pair) {
+    let policy = json!({"op":"set-delegation","expected":{},"delegation":{"when":"ask-before-delegating"}});
+    assert_eq!(by_person(pair, &policy)["reply"], "ok");
+}
+
+#[test]
+fn work_that_would_now_need_a_card_does_not_start_without_one() {
+    for (assignment, allowed, starts) in [
+        (assign("fake"), false, false),
+        (asks("codex", "commands"), false, false),
+        (asks("claude", "files-only"), false, true),
+        (asks("codex", "commands"), true, true),
+    ] {
+        let mut working = parent_on(HarnessKind::OpenCode, FULL);
+        if allowed {
+            ask_before(&mut working.pair);
+            let shown = card(&mut working.pair, request("one", std::slice::from_ref(&assignment)));
+            assert_eq!(working.pair.answer(&shown, "once")["reply"], "ok");
+        } else {
+            let arguments = request("one", std::slice::from_ref(&assignment));
+            let call = tool(&working.pair, "main", "delegate", arguments);
+            assert_eq!(working.pair.begin(&call), None);
+        }
+        parent_reports(&mut working, HarnessKind::OpenCode, "ask-first");
+        let reply = working.pair.next();
+        if starts {
+            receipt(&reply);
+        } else {
+            refused(&reply, "changed before the work could start");
+        }
+        assert_eq!(tasks(&working.pair), i64::from(starts), "{assignment} {allowed}");
+    }
+}
+
+#[test]
+fn a_harness_that_a_delegation_rule_leaves_out_is_refused_alone() {
+    for (rule, reason) in [
+        (
+            json!({"op":"set-delegation","expected":{},"delegation":{"disabled":["codex"]}}),
+            "delegation is off for this harness",
+        ),
+        (
+            json!({"op":"set-project-delegation","expected":[],"projects":[{"folder":"","allowed":["fake"]}]}),
+            "this project does not allow delegation to this harness",
+        ),
+    ] {
+        let mut pair = fleet(HarnessKind::OpenCode, FULL);
+        let mut rule = rule;
+        if let Some(folder) = rule.pointer_mut("/projects/0/folder") {
+            *folder = json!(pair.project);
+        }
+        assert_eq!(by_person(&mut pair, &rule)["reply"], "ok");
+        let alone = reply(&mut pair, request("alone", &[assign("codex")]));
+        refused(&alone, "No harness can take this task");
+        assert_eq!(tasks(&pair), 0, "{reason}");
+        let receipt = receipt(&reply(&mut pair, request("pair", &[assign("codex"), assign("fake")])));
+        assert_eq!(receipt["tasks"][0]["refusal"], reason, "{receipt}");
+        assert!(receipt["tasks"][1]["child"].is_string(), "{receipt}");
+    }
 }
 
 #[test]

@@ -18,6 +18,7 @@ mod thread_request;
 use super::decode::McpCall;
 use super::delegation::Card;
 use super::instances::ProjectCaller;
+use super::proposed::Proposed;
 use super::secrets::boottime;
 use super::shares::{CaptureSite, PendingInputOp};
 use super::thread_recordings::RecordingCaller;
@@ -58,9 +59,14 @@ impl Confirmation {
     }
 }
 
+struct AllowedWork {
+    text: String,
+    members: Vec<Proposed>,
+}
+
 struct Approval {
     turn: u64,
-    work: Option<String>,
+    work: Option<AllowedWork>,
     replaces: Vec<String>,
 }
 
@@ -631,7 +637,10 @@ impl Service {
                 if !super::requests::public_scope(self.secret_files(), &thread_id, arguments) {
                     return mcp_error("The action cannot be shown for confirmation.");
                 }
-                let work = proposal.map(|proposal| proposal.work.clone());
+                let work = proposal.map(|proposal| AllowedWork {
+                    text: proposal.work.clone(),
+                    members: proposal.members.clone(),
+                });
                 let Card {
                     title,
                     detail,
