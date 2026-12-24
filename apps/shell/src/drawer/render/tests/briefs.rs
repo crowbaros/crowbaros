@@ -46,7 +46,7 @@ impl<'a> Drawer<'a> {
             v.action(crate::agent::ThreadAction::Open("child".into()), w, cx);
         });
         drawer.send(json!({"reply":"resumed","thread":"child","title":"Check the tests",
-            "parent":{"thread":"parent","turn":1,"group":"check","task":"test","kind":"review"},
+            "parent":{"thread":"parent","turn":1,"group":"check","task":"test","access":"files-only"},
             "turns":[{"turn":1,"message":ASKED,"state":"done","answer":"The limit holds."}]}));
         drawer
     }

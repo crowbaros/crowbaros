@@ -914,7 +914,7 @@ fn turn_from_wire(mut t: TurnWire) -> Turn {
         from_harness: t.origin == Some(TurnOrigin::Harness),
         from_wait: t.origin == Some(TurnOrigin::Wait),
         from_task: t.origin == Some(TurnOrigin::TaskResult),
-        assignment: t.origin.as_ref().and_then(TurnOrigin::assignment),
+        assignment: t.origin.as_ref().is_some_and(TurnOrigin::is_assignment),
         steered: t.steered.into_iter().map(|s| steer_from_wire(s, answer_len)).collect(),
         queued: t.queued.into_iter().map(queued_from_wire).collect(),
     }

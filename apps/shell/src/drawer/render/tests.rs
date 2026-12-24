@@ -16,6 +16,7 @@ mod attachments;
 mod briefs;
 mod changes;
 mod closing;
+mod delegates;
 mod discussion;
 mod follow_ups;
 mod forks;
@@ -156,7 +157,7 @@ fn an_answered_request_is_told_in_its_acts_row_and_a_waiting_one_is_not() {
         from_harness: false,
         from_wait: false,
         from_task: false,
-        assignment: None,
+        assignment: false,
         changes: None,
         cut_message: None,
         cut_answer: None,
@@ -836,7 +837,7 @@ fn visual_share_popover_prefers_requested_then_active_window_and_maps_scroll_ind
         from_harness: false,
         from_wait: false,
         from_task: false,
-        assignment: None,
+        assignment: false,
         changes: None,
         cut_message: None,
         cut_answer: None,
@@ -4858,12 +4859,12 @@ fn inline_task_preview_surfaces_live_activity_finished_excerpt_and_errors() {
     task.activity = None;
     let child: ThreadSummary = serde_json::from_value(json!({
         "thread": "child-1", "turns": 1, "working": true,
-        "parent": { "thread": "parent", "turn": 1, "group": "check", "task": "task-1", "kind": "research", "activity": "waiting-for-research" }
+        "parent": { "thread": "parent", "turn": 1, "group": "check", "task": "task-1", "activity": "waiting-for-results" }
     }))
     .unwrap();
     assert_eq!(
         task_preview(&task, Some(&child), true).as_deref(),
-        Some("Parent waiting for research")
+        Some("Parent waiting for results")
     );
     task.waiting = true;
     assert!(task_preview(&task, Some(&child), true).is_none());
@@ -5402,16 +5403,15 @@ fn send_and_stop_stay_in_place_while_a_working_thread_gets_a_draft(cx: &mut gpui
 }
 
 #[gpui::test]
-fn research_in_a_plain_thread_shows_the_parent_and_opens_the_brief_and_answer(cx: &mut gpui::TestAppContext) {
+fn a_task_in_a_plain_thread_shows_the_parent_and_opens_the_brief_and_answer(cx: &mut gpui::TestAppContext) {
     use super::reviews::task_preview;
     use crate::agent::wire::parse_agent_event;
-    use crowbar_protocol::lever::TaskKind;
     use gpui::{px, size};
     use serde_json::json;
 
     let model = review_drawer(cx);
-    let link = json!({"thread":"parent","turn":1,"group":"lookup","task":"count","kind":"research"});
-    let task = json!({"id":"count","group":"lookup","kind":"research","turn":1,"position":0,
+    let link = json!({"thread":"parent","turn":1,"group":"lookup","task":"count","access":"commands"});
+    let task = json!({"id":"count","group":"lookup","access":"commands","turn":1,"position":0,
         "state":"working","instance":"work","model":"example","started":10,"child":{"thread":"child","turn":1}});
     model.update(cx, |m, _| {
         let ctrl = &mut m.agent;
@@ -5423,7 +5423,7 @@ fn research_in_a_plain_thread_shows_the_parent_and_opens_the_brief_and_answer(cx
         for (activity, expected) in [
             (Some("working"), Some("Parent working")),
             (Some("waiting-for-person"), Some("Parent waiting for you")),
-            (Some("waiting-for-research"), Some("Parent waiting for research")),
+            (Some("waiting-for-results"), Some("Parent waiting for results")),
             (None, None),
         ] {
             let mut parent_link = link.clone();
@@ -5492,7 +5492,7 @@ fn research_in_a_plain_thread_shows_the_parent_and_opens_the_brief_and_answer(cx
         node.role() == gpui::Role::Button
             && node
                 .label()
-                .is_some_and(|v| v.contains("Research") && v.contains("Parent waiting for you"))
+                .is_some_and(|v| v.contains("Task 1") && v.contains("Parent waiting for you"))
     }));
     model.update(win, |m, _| {
         let ctrl = &mut m.agent;
@@ -5504,35 +5504,44 @@ fn research_in_a_plain_thread_shows_the_parent_and_opens_the_brief_and_answer(cx
         }
         let snapshot = ctrl.render_snapshot();
         let turn = &snapshot.state.turns()[0];
-        assert_eq!(snapshot.state.task_parent().unwrap().kind, TaskKind::Research);
+        assert!(snapshot.state.is_assignment(turn));
         assert_eq!(turn.message, brief);
         assert_eq!(turn.answer, "Twelve pears");
-        assert_eq!(
-            snapshot.review_parent.unwrap().turns()[0].tasks[0].kind,
-            TaskKind::Research
-        );
+        assert_eq!(snapshot.review_parent.unwrap().turns()[0].tasks[0].id, "count");
     });
 }
 
 #[gpui::test]
 fn a_child_offers_its_own_request_and_says_what_it_can_do_once_independent(cx: &mut gpui::TestAppContext) {
     use crate::agent::{AgentIntent, ThreadAction, wire::parse_agent_event};
-    use crowbar_protocol::lever::{PROMOTION_EXPLANATION, ReviewTools, TaskKind};
+    use crowbar_protocol::lever::PROMOTION_EXPLANATION;
     use gpui::{px, size};
     use serde_json::json;
 
-    for (kind, mode, shown, header) in [
+    for (origin, access, mode, shown, name, header) in [
         (
-            TaskKind::Desktop,
+            "desktop",
+            "commands",
             "read-only+never",
             PROMOTION_EXPLANATION,
-            ReviewTools::Commands.description(),
+            "Read-only commands",
+            "Can read files and run commands offline. The project stays read-only.",
         ),
         (
-            TaskKind::Work,
+            "desktop",
+            "read-only",
+            "read-only+never",
+            PROMOTION_EXPLANATION,
+            "Read only",
+            "Can read files. The project stays read-only.",
+        ),
+        (
+            "assignment",
+            "parent",
             "ask-first",
             "This thread will keep the access it has now",
-            "Can change files in the parent’s folder with the parent’s access.",
+            "Ask first",
+            "Has its parent’s access: Ask first.",
         ),
     ] {
         let model = review_drawer(cx);
@@ -5542,9 +5551,9 @@ fn a_child_offers_its_own_request_and_says_what_it_can_do_once_independent(cx: &
             ctrl.handle_event(
                 parse_agent_event(&json!({
                     "reply":"resumed","thread":"child","title":"Check the sum","working":true,
-                    "parent":{"thread":"parent","turn":1,"group":"check","task":"test","kind":kind},
+                    "parent":{"thread":"parent","turn":1,"group":"check","task":"test","access":access},
                     "mode":mode,
-                    "turns":[{"turn":1,"message":"Check the sum","state":"working","origin":kind.as_str(),
+                    "turns":[{"turn":1,"message":"Check the sum","state":"working","origin":origin,
                         "requests":[{"request":"app","title":"apps_start","kind":"other","detail":"Calculator",
                         "state":"waiting","answers":[{"answer":"once","name":"Allow once"},
                             {"answer":"no","name":"Decline"}]}]}]
@@ -5555,12 +5564,12 @@ fn a_child_offers_its_own_request_and_says_what_it_can_do_once_independent(cx: &
                 parse_agent_event(&json!({
                     "reply":"review-parent","thread":"child","parent":{"thread":"parent",
                     "turns":[{"turn":1,"message":"Check the sum","answer":"Checking","state":"done",
-                        "tasks":[{"id":"test","group":"check","kind":kind,"turn":1,"position":0,"state":"working",
+                        "tasks":[{"id":"test","group":"check","access":access,"mode":mode,"turn":1,"position":0,"state":"working",
                             "instance":"work","model":"example","started":1,"child":{"thread":"child","turn":1}}]}]}
                 }))
                 .unwrap(),
             );
-            assert_eq!(ctrl.state().turns()[0].assignment, Some(kind.clone()));
+            assert!(ctrl.state().turns()[0].assignment);
         });
         let (view, win) = cx
             .add_window_view(|_, cx| super::AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 1280., false, cx));
@@ -5569,7 +5578,7 @@ fn a_child_offers_its_own_request_and_says_what_it_can_do_once_independent(cx: &
         view.read_with(win, |view, _| {
             let frame = view.frame.borrow();
             for id in ["answer:app:once", "answer:app:no"] {
-                assert!(frame.controls.iter().any(|(name, _, _)| name == id), "{kind} {id}");
+                assert!(frame.controls.iter().any(|(name, _, _)| name == id), "{access} {id}");
             }
         });
         let says = |win: &mut gpui::VisualTestContext, text: &str| {
@@ -5581,14 +5590,16 @@ fn a_child_offers_its_own_request_and_says_what_it_can_do_once_independent(cx: &
                     .any(|said| said.contains(text))
             })
         };
-        assert!(says(win, header), "{kind}");
+        for text in [name, header, "Stop task"] {
+            assert!(says(win, text), "{access} {text}");
+        }
         model.update(win, |m, cx| {
             m.agent
                 .handle_intent(AgentIntent::Action(ThreadAction::AskPromotion("child".into())));
             cx.notify();
         });
         win.run_until_parked();
-        assert!(says(win, shown), "{kind}");
+        assert!(says(win, shown), "{access}");
     }
 }
 
@@ -5677,11 +5688,11 @@ fn group_stop_is_reachable_by_keyboard_and_leaves_completed_links_and_sibling_co
                 .find(|node| node.role() == role && node.label().is_some_and(|s| s.starts_with(prefix)))
                 .unwrap()
         };
-        let review = find(gpui::Role::Button, "Review 2 · ");
+        let review = find(gpui::Role::Button, "Task 2 · ");
         let label = review.label().unwrap();
         if finished {
             assert!(
-                label.starts_with("Review 2 · Done · Second finding") && !label.contains("Independent"),
+                label.starts_with("Task 2 · Done · Second finding") && !label.contains("Independent"),
                 "{label}"
             );
             return;
@@ -5692,7 +5703,7 @@ fn group_stop_is_reachable_by_keyboard_and_leaves_completed_links_and_sibling_co
         );
         let status = find(gpui::Role::Label, "Independent · ").bounds().unwrap();
         let row = review.bounds().unwrap();
-        let completed = find(gpui::Role::Button, "Review 1 · Done · Finding").bounds().unwrap();
+        let completed = find(gpui::Role::Button, "Task 1 · Done · Finding").bounds().unwrap();
         assert!(
             status.width() > 0. && status.x1 <= row.x1 && row.height() <= completed.height(),
             "{status:?} {row:?} {completed:?}"
@@ -5834,7 +5845,7 @@ fn a_reused_child_opens_at_each_assigned_turn_and_reports_activity_only_on_its_l
             let ctrl = &mut m.agent;
             let task = |id: &str, number: u64| {
                 json!({
-                    "id":id, "group":id, "kind":"research", "turn":1, "position":0,
+                    "id":id, "group":id, "access":"commands", "turn":1, "position":0,
                     "state":"done", "instance":"work", "model":"example", "started":1, "ended":3,
                     "child":{"thread":"child","turn":number}
                 })
@@ -5848,7 +5859,7 @@ fn a_reused_child_opens_at_each_assigned_turn_and_reports_activity_only_on_its_l
             let list = |working: bool| {
                 parse_agent_event(&json!({"event":"threads","threads":[
                     {"thread":"parent"}, {"thread":"child","turns":4,"working":working,"waiting":working,
-                     "parent":{"thread":"parent","turn":1,"group":"later","task":"later","kind":"research"}}
+                     "parent":{"thread":"parent","turn":1,"group":"later","task":"later","access":"commands"}}
                 ]}))
                 .unwrap()
             };
@@ -7109,7 +7120,7 @@ fn a_key_held_while_reaching_hide_review_keeps_the_draft_open(cx: &mut gpui::Tes
     win.simulate_resize(size(px(940.), px(860.)));
     win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
     win.run_until_parked();
-    focus_button(win, "Hide review");
+    focus_button(win, "Hide task");
     repeat_and_release(win, "enter");
     view.read_with(win, |v, cx| {
         let agent = &v.model.read(cx).agent;
@@ -7229,11 +7240,14 @@ fn a_short_review_keeps_its_question_close_to_the_conversation(cx: &mut gpui::Te
         let access = tree
             .nodes
             .iter()
-            .find(|(_, node)| node.role() == gpui::Role::Label && node.description() == Some("Access to this folder"))
-            .expect("Folder access stays beside the reviewer at every width");
+            .find(|(_, node)| {
+                node.role() == gpui::Role::Label
+                    && node.description() == Some("Can read files. The project stays read-only.")
+            })
+            .expect("Folder access stays beside the Model at every width");
         assert_eq!(access.1.label(), Some("Read only"));
         let access = access.1.bounds().unwrap();
-        let stop = at("Stop review");
+        let stop = at("Stop task");
         let detach = at("Detach from parent…");
         assert!(identity.x1 < access.x0 && access.x1 < detach.x0 && detach.x1 < stop.x0);
         assert!(access.y0 >= stop.y0 && access.y1 <= stop.y1);
@@ -7551,7 +7565,7 @@ fn column_drags_keep_the_active_draft_and_restore_the_preferred_widths(cx: &mut 
         assert_eq!(divider(win, "resize-threads").unwrap(), list);
         assert_eq!(divider(win, "resize-review").unwrap(), review);
         let tree = win.activate_a11y().unwrap();
-        for (label, width) in [("Thread list width", 336.), ("Parent width beside review", 482.)] {
+        for (label, width) in [("Thread list width", 336.), ("Parent width beside task", 482.)] {
             assert!(
                 tree.nodes.iter().any(|(_, n)| n.role() == gpui::Role::Splitter
                     && n.label() == Some(label)
@@ -7709,7 +7723,7 @@ fn a_narrow_thread_list_prioritizes_a_disconnect_over_a_waiting_count(cx: &mut g
 }
 
 #[gpui::test]
-fn a_recheck_explains_when_the_reviewer_is_busy_or_the_assignment_changed(cx: &mut gpui::TestAppContext) {
+fn a_recheck_explains_when_the_thread_is_busy_or_the_assignment_changed(cx: &mut gpui::TestAppContext) {
     use crate::agent::{AgentIntent, ThreadAction, wire::parse_agent_event};
     use gpui::{Role, px, size};
     use serde_json::json;
@@ -7734,8 +7748,8 @@ fn a_recheck_explains_when_the_reviewer_is_busy_or_the_assignment_changed(cx: &m
         (
             "test",
             true,
-            "Recheck · Reviewer busy",
-            "Wait for this reviewer to finish, then send the recheck again.",
+            "Recheck · Task busy",
+            "Wait for this thread to finish, then send the recheck again.",
         ),
         ("test", false, "Recheck draft", "Send recheck · Enter"),
         (
@@ -8023,7 +8037,7 @@ fn the_review_footer_has_no_newest_overlay_on_the_frame_that_returns_to_the_end(
 }
 
 #[gpui::test]
-fn the_review_confirmation_and_its_history_explain_what_cannot_be_recalled(cx: &mut gpui::TestAppContext) {
+fn the_card_for_giving_work_and_its_history_explain_what_cannot_be_recalled(cx: &mut gpui::TestAppContext) {
     use crate::agent::wire::parse_agent_event;
     use gpui::{px, size};
     use serde_json::json;
@@ -8032,8 +8046,9 @@ fn the_review_confirmation_and_its_history_explain_what_cannot_be_recalled(cx: &
     let (view, win) =
         cx.add_window_view(|_, cx| super::AgentSurface::new(panel, "Virtual-1".into(), 0., 1280., true, cx));
     win.simulate_resize(size(px(420.), px(480.)));
-    for (title, waiting) in ["delegate", "crowbar_delegate", "mcp__crowbar__delegate"]
-        .into_iter()
+    for (title, waiting) in [1, 2, 3]
+        .map(crowbar_protocol::lever::give_work_title)
+        .iter()
         .flat_map(|t| [(t, true), (t, false)])
     {
         model.update(win, |m, _| {
@@ -11588,9 +11603,7 @@ fn inline_commands_stand_out_from_the_line_and_remain_readable_in_each_theme() {
 #[gpui::test]
 fn reference_files_stays_by_the_composer_while_delegates_arrive(cx: &mut gpui::TestAppContext) {
     use crate::agent::AgentEvent;
-    use crowbar_protocol::lever::{
-        ReviewCapabilities, ReviewCapacity, ReviewModel, ReviewStatus, ReviewTarget, ReviewTools,
-    };
+    use crowbar_protocol::lever::{DelegateAccess, DelegateTarget, ReviewCapacity, ReviewModel, ReviewStatus};
     use gpui::{Focusable, px, size};
 
     cx.update(crate::ui::bind_keys);
@@ -11605,24 +11618,21 @@ fn reference_files_stays_by_the_composer_while_delegates_arrive(cx: &mut gpui::T
         win.run_until_parked();
         let before = projects::control_bounds(&view, win, "target:files").unwrap();
         model.update(win, |m, _| {
-            m.agent.handle_event(AgentEvent::ReviewTargets {
+            m.agent.handle_event(AgentEvent::DelegateTargets {
+                parent_mode: "full-access".into(),
                 capacity: Some(ReviewCapacity {
                     limit: 3,
                     active: 1,
                     available: 2,
                 }),
-                key: m.agent.state().review_targets_key(),
-                targets: vec![ReviewTarget {
-                    capabilities: Some(ReviewCapabilities {
-                        tools: ReviewTools::CommandsWithScratch,
-                        file_reads: true,
-                        project_writes: false,
-                        session_in_folder: false,
-                        command_network: false,
-                        provider_network: true,
-                        free_hosted: false,
-                        integrations: vec![],
-                    }),
+                key: m.agent.state().delegate_targets_key(),
+                targets: vec![DelegateTarget {
+                    access: Some(DelegateAccess::CommandsWithScratch),
+                    mode: Some("read-only+never".into()),
+                    allows: None,
+                    why: None,
+                    messages: false,
+                    read_only: None,
                     instance: "other".into(),
                     name: "Other".into(),
                     detail: None,
@@ -11658,7 +11668,7 @@ fn reference_files_stays_by_the_composer_while_delegates_arrive(cx: &mut gpui::T
         model.read_with(win, |m, _| {
             let choice = m.agent.render_snapshot().staged_delegate.unwrap();
             assert_eq!(choice.model, "lamp-0");
-            assert_eq!(choice.access, ReviewTools::CommandsWithScratch.into());
+            assert_eq!(choice.access, DelegateAccess::CommandsWithScratch);
             assert_eq!(m.agent.current_draft(), "Review ");
         });
     }

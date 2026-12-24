@@ -2057,9 +2057,9 @@ impl AgentSurface {
         };
         let work_scope = WorkScope::of_turn(turn);
         let working = matches!(turn.state, agent::TurnState::Working);
-        let assignment = controller.state.assignment_of(turn);
-        let is_brief = assignment.is_some() && !(turn.from_task || turn.from_harness || turn.from_wait);
-        let short_brief = short && assignment.is_some();
+        let assignment = controller.state.is_assignment(turn);
+        let is_brief = assignment && !(turn.from_task || turn.from_harness || turn.from_wait);
+        let short_brief = short && assignment;
         let mut turn_col = div()
             .w_full()
             .flex()
@@ -2351,15 +2351,8 @@ impl AgentSurface {
             for req in turn.share_requests.iter().filter(|req| !is_active_share(req)) {
                 col = col.child(Self::share_request_card(turn, req, p));
             }
-            if !working && has_trailing_answer && (assignment.is_some() || controller.state.task_parent().is_some()) {
-                let heading = match assignment {
-                    Some(kind) if kind.is_review() => "Reviewer’s answer",
-                    Some(crowbar_protocol::lever::TaskKind::Research) => "Research answer",
-                    Some(crowbar_protocol::lever::TaskKind::Desktop) => "Desktop task answer",
-                    Some(crowbar_protocol::lever::TaskKind::Work) => "What the child did",
-                    Some(_) => "Task answer",
-                    None => "Follow-up",
-                };
+            if !working && has_trailing_answer && (assignment || controller.state.task_parent().is_some()) {
+                let heading = if assignment { "Task answer" } else { "Follow-up" };
                 col = col.child(
                     div()
                         .w_full()

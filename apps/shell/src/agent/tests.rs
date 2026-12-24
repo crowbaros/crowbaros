@@ -701,7 +701,7 @@ fn rapid_send_guard_stopped_interrupted_failed_and_no_thread_recovery() {
         from_harness: false,
         from_wait: false,
         from_task: false,
-        assignment: None,
+        assignment: false,
         changes: None,
         cut_message: None,
         cut_answer: None,
@@ -734,7 +734,7 @@ fn rapid_send_guard_stopped_interrupted_failed_and_no_thread_recovery() {
         from_harness: false,
         from_wait: false,
         from_task: false,
-        assignment: None,
+        assignment: false,
         changes: None,
         cut_message: None,
         cut_answer: None,
@@ -1714,7 +1714,7 @@ fn turn_finishing_during_disconnect_lights_done_on_reconnect() {
                     from_harness: false,
                     from_wait: false,
                     from_task: false,
-                    assignment: None,
+                    assignment: false,
                     changes: None,
                     cut_message: None,
                     cut_answer: None,
@@ -1928,7 +1928,7 @@ fn preserved_thread_reconnect_unwedges_working_turn_and_keeps_done_memory() {
                     from_harness: false,
                     from_wait: false,
                     from_task: false,
-                    assignment: None,
+                    assignment: false,
                     changes: None,
                     cut_message: None,
                     cut_answer: None,
@@ -2485,7 +2485,7 @@ fn a_request_comes_back_with_its_thread_after_a_restart() {
                     from_harness: false,
                     from_wait: false,
                     from_task: false,
-                    assignment: None,
+                    assignment: false,
                     changes: None,
                     cut_message: None,
                     cut_answer: None,
@@ -3744,7 +3744,7 @@ fn how_long_a_turn_worked_reads_as_seconds_minutes_and_hours() {
         from_harness: false,
         from_wait: false,
         from_task: false,
-        assignment: None,
+        assignment: false,
         changes: None,
         cut_message: None,
         cut_answer: None,
@@ -8910,7 +8910,7 @@ fn turn_timeline_interleaves_compactions_thoughts_bursts_prose_and_steers() {
         from_harness: false,
         from_wait: false,
         from_task: false,
-        assignment: None,
+        assignment: false,
         steered: vec![Steer {
             text: "Also check b.rs".into(),
             at: at_p2,
@@ -9181,7 +9181,7 @@ fn single_line_excerpt_skips_markdown_rules_and_preserves_leading_signs() {
 #[test]
 fn turn_timeline_preserves_equal_offset_seq_mixed_agents_and_cut_answer_order() {
     use super::types::{Subagent, SubagentState, Thought, TimelineItem, WorkEntry};
-    use crowbar_protocol::lever::{TaskKind, TaskState, TaskSummary};
+    use crowbar_protocol::lever::{TaskState, TaskSummary};
 
     let p1 = "Opening note.";
     let p2 = "Midway note.";
@@ -9271,7 +9271,7 @@ fn turn_timeline_preserves_equal_offset_seq_mixed_agents_and_cut_answer_order() 
             return_pending: false,
             report: Default::default(),
             independent: false,
-            kind: TaskKind::Review,
+            kind: Default::default(),
             id: "task-mid".into(),
             group: "g-1".into(),
             group_purpose: None,
@@ -9308,7 +9308,7 @@ fn turn_timeline_preserves_equal_offset_seq_mixed_agents_and_cut_answer_order() 
         from_harness: false,
         from_wait: false,
         from_task: false,
-        assignment: None,
+        assignment: false,
         steered: Vec::new(),
         queued: Vec::new(),
     };
@@ -9431,7 +9431,7 @@ fn turn_timeline_preserves_equal_offset_seq_mixed_agents_and_cut_answer_order() 
 #[test]
 fn turn_timeline_property_invariants_hold_across_small_offset_domains() {
     use super::types::{Compaction, Steer, Subagent, SubagentState, Thought, TimelineItem, WorkEntry};
-    use crowbar_protocol::lever::{CompactionState, TaskKind, TaskState, TaskSummary};
+    use crowbar_protocol::lever::{CompactionState, TaskState, TaskSummary};
 
     let answer = "Alpha.\n\nBeta.\n\nGamma.".to_string();
     let offsets = [None, Some(0usize), Some(8), Some(15)];
@@ -9538,7 +9538,7 @@ fn turn_timeline_property_invariants_hold_across_small_offset_domains() {
                                 return_pending: false,
                                 report: Default::default(),
                                 independent: false,
-                                kind: TaskKind::Review,
+                                kind: Default::default(),
                                 id: "tk1".into(),
                                 group: "g1".into(),
                                 group_purpose: None,
@@ -9575,7 +9575,7 @@ fn turn_timeline_property_invariants_hold_across_small_offset_domains() {
                             from_harness: false,
                             from_wait: false,
                             from_task: false,
-                            assignment: None,
+                            assignment: false,
                             steered: vec![Steer {
                                 text: "Nudge".into(),
                                 at: 8,

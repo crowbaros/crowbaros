@@ -49,6 +49,13 @@ impl<'a> Drawer<'a> {
         self.win.run_until_parked();
     }
 
+    pub(super) fn open_child(&mut self) {
+        self.model.update(self.win, |m, _| {
+            m.agent
+                .handle_intent(AgentIntent::Action(crate::agent::ThreadAction::Open("child".into())));
+        });
+    }
+
     fn turn(&mut self, turn: &Value) {
         self.hear(&json!({"reply":"resumed","thread":"parent","instance":"work","turns":[turn]}));
     }

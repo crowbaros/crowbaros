@@ -11,8 +11,8 @@ use super::requests::{Request, ShareRequest};
 use super::turn::{Act, Compaction, Note, Queued, Steer, Subagent, Turn};
 use super::{
     CommandInfo, DirListing, DocumentAttachmentWire, EffortInfo, ErrorCode, ImageAttachmentWire, InstancesSnapshot,
-    LastPick, LeverReviewTarget, NewThreadStart, Offer, PendingMoveWire, SendDelegate, SendDocument, SendImage,
-    SendShare, ShareAudit, ThreadMoveWire, ThreadSummary, TurnDelegate, WaitWire,
+    LastPick, NewThreadStart, Offer, PendingMoveWire, SendDelegate, SendDocument, SendImage, SendShare, ShareAudit,
+    ThreadMoveWire, ThreadSummary, TurnDelegate, WaitWire,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -67,11 +67,12 @@ pub(crate) struct CatalogScope {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct ReviewTargetsKey {
+pub(crate) struct DelegateTargetsKey {
     pub(crate) thread: Option<String>,
     pub(crate) cwd: Option<String>,
     pub(crate) parent_instance: Option<String>,
     pub(crate) parent_mode: Option<String>,
+    pub(crate) in_copy: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -430,13 +431,14 @@ pub(crate) enum AgentEvent {
         commands: Vec<CommandInfo>,
         known: bool,
     },
-    ReviewTargets {
+    DelegateTargets {
+        parent_mode: String,
         capacity: Option<crowbar_protocol::lever::ReviewCapacity>,
-        key: ReviewTargetsKey,
-        targets: Vec<LeverReviewTarget>,
+        key: DelegateTargetsKey,
+        targets: Vec<crowbar_protocol::lever::DelegateTarget>,
     },
-    ReviewTargetsError {
-        key: ReviewTargetsKey,
+    DelegateTargetsError {
+        key: DelegateTargetsKey,
         message: String,
     },
     ModelSet {
@@ -745,8 +747,8 @@ pub(crate) enum AgentCommand {
         thread: Option<String>,
         instance: Option<String>,
     },
-    FetchReviewTargets {
-        key: ReviewTargetsKey,
+    FetchDelegateTargets {
+        key: DelegateTargetsKey,
     },
     Stop {
         thread: String,

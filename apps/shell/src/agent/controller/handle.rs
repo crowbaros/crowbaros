@@ -368,6 +368,10 @@ impl AgentController {
                 self.move_draft(|state| state.work_in(folder, source), effects);
             }
         }
+        let in_copy = self.composer.starts_in_copy(&self.state);
+        if self.state.start_in_copy(in_copy) {
+            self.reconcile_ui(effects);
+        }
         self.composer.tend_folders(&self.state, self.drawer_up, effects);
     }
 
@@ -831,7 +835,7 @@ impl AgentController {
             event,
             AgentEvent::Instances(_) | AgentEvent::ModeSet { .. } | AgentEvent::Resumed(_) | AgentEvent::Recovered(_)
         ) {
-            self.fetches.forget_review_targets();
+            self.fetches.forget_delegate_targets();
         }
         if let AgentEvent::ThreadRestored(thread) = &event
             && matches!(&self.project.panel, ProjectPanel::ArchivedThread { thread: id, project: None, .. } if thread == id)
@@ -1025,8 +1029,8 @@ impl AgentController {
                     != self.state.active_tasks().any(|old| old.id == task.id && !old.independent));
         let changed = self.state.apply(event, self.drawer_up);
         if changed && place_changed && self.state.connected() {
-            effects.push(AgentEffect::SendLeverCommand(AgentCommand::FetchReviewTargets {
-                key: self.state.review_targets_key(),
+            effects.push(AgentEffect::SendLeverCommand(AgentCommand::FetchDelegateTargets {
+                key: self.state.delegate_targets_key(),
             }));
         }
         if missing_thread {

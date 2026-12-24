@@ -2234,7 +2234,7 @@ fn stopping_a_parent_tracks_the_attached_work_and_releases_a_new_request_on_firs
     assert!(has(win, Role::Status, "1 stopping"));
     assert!(has(win, Role::Status, "1 working"));
     click_drawer_control(&view, win, "thread-details:parent");
-    assert!(has(win, Role::Label, "1 review stopping"));
+    assert!(has(win, Role::Label, "1 task stopping"));
     deliver(&view, win, json!({"event":"activity","working":["other"],"waiting":[]}));
     assert!(has(win, Role::Status, "1 stopping"));
     let mut replacement = waiting_threads(true, false);
@@ -2242,7 +2242,7 @@ fn stopping_a_parent_tracks_the_attached_work_and_releases_a_new_request_on_firs
     deliver(&view, win, replacement);
     assert!(has(win, Role::Status, "1 waiting"));
     assert!(!has(win, Role::Status, "1 stopping"));
-    assert!(has(win, Role::Label, "1 review waiting"));
+    assert!(has(win, Role::Label, "1 task waiting"));
     assert!(has(win, Role::Button, "Stop Parent of review"));
 }
 

@@ -16,11 +16,12 @@ mod snapshot_tests;
 mod test_support;
 
 use super::types::{
-    ActState, CatalogScope, CommandInfo, EffortInfo, LastPick, LeverReviewTarget, Mark, ModeInfo, ModelInfo,
-    NewThreadStart, Offer, PendingMoveWire, RequestView, ResumedThread, StatusInfo, Subagent, ThreadMoveWire,
-    ThreadSummary, Turn, TurnState, WaitWire, request_view, share_request_view,
+    ActState, CatalogScope, CommandInfo, EffortInfo, LastPick, Mark, ModeInfo, ModelInfo, NewThreadStart, Offer,
+    PendingMoveWire, RequestView, ResumedThread, StatusInfo, Subagent, ThreadMoveWire, ThreadSummary, Turn, TurnState,
+    WaitWire, request_view, share_request_view,
 };
 use crate::compositor::{ActiveCaptureStream, ActiveWindowUse, ShareAllowance};
+use crowbar_protocol::lever::DelegateTarget;
 
 /// Why the active thread's or composer's target harness instance cannot send right now.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -163,7 +164,7 @@ impl Serialize for Outgoing {
     }
 }
 
-pub(crate) use super::types::ReviewTargetsKey;
+pub(crate) use super::types::DelegateTargetsKey;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(transparent)]
@@ -174,10 +175,11 @@ struct CatalogError {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-struct ReviewTargetsCache {
+struct DelegateTargetsCache {
+    parent_mode: String,
     capacity: Option<crowbar_protocol::lever::ReviewCapacity>,
-    key: ReviewTargetsKey,
-    targets: Vec<LeverReviewTarget>,
+    key: DelegateTargetsKey,
+    targets: Vec<DelegateTarget>,
     error: Option<String>,
     known: bool,
 }
@@ -186,7 +188,7 @@ struct ReviewTargetsCache {
 struct InstanceCatalog {
     items: Vec<HarnessInstanceStatus>,
     known: bool,
-    review_targets: ReviewTargetsCache,
+    delegate_targets: DelegateTargetsCache,
 }
 
 impl InstanceCatalog {
@@ -197,61 +199,65 @@ impl InstanceCatalog {
     fn reset(&mut self) {
         self.items.clear();
         self.known = false;
-        self.clear_review_targets();
+        self.clear_delegate_targets();
     }
 
     fn update(&mut self, items: Vec<HarnessInstanceStatus>) {
         self.items = items;
         self.known = true;
-        self.clear_review_targets();
+        self.clear_delegate_targets();
     }
 
-    fn clear_review_targets(&mut self) {
-        self.review_targets.capacity = None;
-        self.review_targets.targets.clear();
-        self.review_targets.error = None;
-        self.review_targets.known = false;
+    fn clear_delegate_targets(&mut self) {
+        self.delegate_targets.capacity = None;
+        self.delegate_targets.targets.clear();
+        self.delegate_targets.error = None;
+        self.delegate_targets.known = false;
     }
 
-    fn set_review_targets(
+    fn set_delegate_targets(
         &mut self,
-        key: ReviewTargetsKey,
+        key: DelegateTargetsKey,
+        parent_mode: String,
         capacity: Option<crowbar_protocol::lever::ReviewCapacity>,
-        targets: Vec<LeverReviewTarget>,
+        targets: Vec<DelegateTarget>,
     ) -> bool {
-        let changed = !self.review_targets.known
-            || self.review_targets.key != key
-            || self.review_targets.capacity != capacity
-            || self.review_targets.targets != targets
-            || self.review_targets.error.is_some();
-        self.review_targets.key = key;
-        self.review_targets.capacity = capacity;
-        self.review_targets.targets = targets;
-        self.review_targets.error = None;
-        self.review_targets.known = true;
+        let changed = !self.delegate_targets.known
+            || self.delegate_targets.key != key
+            || self.delegate_targets.parent_mode != parent_mode
+            || self.delegate_targets.capacity != capacity
+            || self.delegate_targets.targets != targets
+            || self.delegate_targets.error.is_some();
+        self.delegate_targets.key = key;
+        self.delegate_targets.parent_mode = parent_mode;
+        self.delegate_targets.capacity = capacity;
+        self.delegate_targets.targets = targets;
+        self.delegate_targets.error = None;
+        self.delegate_targets.known = true;
         changed
     }
 
-    fn set_review_targets_error(&mut self, key: ReviewTargetsKey, message: String) -> bool {
-        let changed = self.review_targets.key != key
-            || self.review_targets.error.as_deref() != Some(message.as_str())
-            || !self.review_targets.targets.is_empty()
-            || self.review_targets.known;
-        self.review_targets.key = key;
-        self.review_targets.targets.clear();
-        self.review_targets.capacity = None;
-        self.review_targets.error = Some(message);
-        self.review_targets.known = false;
+    fn set_delegate_targets_error(&mut self, key: DelegateTargetsKey, message: String) -> bool {
+        let changed = self.delegate_targets.key != key
+            || self.delegate_targets.error.as_deref() != Some(message.as_str())
+            || !self.delegate_targets.targets.is_empty()
+            || self.delegate_targets.known;
+        self.delegate_targets.key = key;
+        self.delegate_targets.targets.clear();
+        self.delegate_targets.capacity = None;
+        self.delegate_targets.error = Some(message);
+        self.delegate_targets.known = false;
         changed
     }
 
-    fn review_targets_for(&self, key: &ReviewTargetsKey) -> Option<&[LeverReviewTarget]> {
-        (self.review_targets.known && &self.review_targets.key == key).then_some(self.review_targets.targets.as_slice())
+    fn delegate_targets_for(&self, key: &DelegateTargetsKey) -> Option<&[DelegateTarget]> {
+        (self.delegate_targets.known && &self.delegate_targets.key == key)
+            .then_some(self.delegate_targets.targets.as_slice())
     }
 
-    fn review_targets_error_for(&self, key: &ReviewTargetsKey) -> Option<&str> {
-        (&self.review_targets.key == key)
-            .then_some(self.review_targets.error.as_deref())
+    fn delegate_targets_error_for(&self, key: &DelegateTargetsKey) -> Option<&str> {
+        (&self.delegate_targets.key == key)
+            .then_some(self.delegate_targets.error.as_deref())
             .flatten()
     }
 
@@ -334,6 +340,8 @@ struct WorkingFolder {
     choice: FolderChoice,
     #[serde(skip)]
     source: Option<String>,
+    #[serde(skip)]
+    new_copy: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
@@ -1237,44 +1245,51 @@ impl AgentState {
         }
     }
 
-    /// The active thread's `review_targets` lookup key (or draft folder,
+    /// The active thread's `delegate_targets` lookup key (or draft folder,
     /// harness and mode when starting a new thread).
-    pub(crate) fn review_targets_key(&self) -> ReviewTargetsKey {
+    pub(crate) fn delegate_targets_key(&self) -> DelegateTargetsKey {
         let cwd = self.cwd.source.clone().or_else(|| self.cwd().map(str::to_owned));
-        ReviewTargetsKey {
+        DelegateTargetsKey {
             thread: self.thread.clone(),
             cwd,
             parent_instance: self.active_instance().map(str::to_owned),
             parent_mode: self.shown_mode(),
+            in_copy: self.thread.is_none() && self.cwd.new_copy,
         }
     }
 
-    /// Whether the cached `review_targets` match the current thread/draft context.
-    pub(crate) fn review_targets_known(&self) -> bool {
-        self.instances.review_targets_for(&self.review_targets_key()).is_some()
+    /// Whether the cached `delegate_targets` match the current thread/draft context.
+    pub(crate) fn delegate_targets_known(&self) -> bool {
+        self.instances
+            .delegate_targets_for(&self.delegate_targets_key())
+            .is_some()
     }
 
-    /// Error returned by `review_targets` for the current thread/draft context, if any.
-    pub(crate) fn review_targets_error(&self) -> Option<&str> {
-        self.instances.review_targets_error_for(&self.review_targets_key())
+    /// Error returned by `delegate_targets` for the current thread/draft context, if any.
+    pub(crate) fn delegate_targets_error(&self) -> Option<&str> {
+        self.instances.delegate_targets_error_for(&self.delegate_targets_key())
+    }
+
+    pub(crate) fn delegate_parent_mode(&self) -> &str {
+        &self.instances.delegate_targets.parent_mode
     }
 
     pub(crate) fn review_capacity(&self) -> Option<crowbar_protocol::lever::ReviewCapacity> {
-        self.review_targets_known()
-            .then_some(self.instances.review_targets.capacity)
+        self.delegate_targets_known()
+            .then_some(self.instances.delegate_targets.capacity)
             .flatten()
     }
 
-    /// Cached `review_targets` for the current thread/draft context, if loaded.
-    pub(crate) fn review_targets(&self) -> &[LeverReviewTarget] {
+    /// Cached `delegate_targets` for the current thread/draft context, if loaded.
+    pub(crate) fn delegate_targets(&self) -> &[DelegateTarget] {
         self.instances
-            .review_targets_for(&self.review_targets_key())
+            .delegate_targets_for(&self.delegate_targets_key())
             .unwrap_or(&[])
     }
 
-    /// Invalidates cached `review_targets` so the next `@` menu re-fetches from Lever.
-    pub(crate) fn invalidate_review_targets(&mut self) {
-        self.instances.clear_review_targets();
+    /// Invalidates cached `delegate_targets` so the next `@` menu re-fetches from Lever.
+    pub(crate) fn invalidate_delegate_targets(&mut self) {
+        self.instances.clear_delegate_targets();
     }
 
     /// Whether the bar mark and fullscreen overlay should show the `Stop`
@@ -1675,6 +1690,17 @@ impl AgentState {
         self.cwd.source = Some(source);
     }
 
+    pub(crate) fn start_in_copy(&mut self, starts: bool) -> bool {
+        std::mem::replace(&mut self.cwd.new_copy, starts) != starts
+    }
+
+    pub(crate) fn works_in_copy(&self) -> bool {
+        match self.thread() {
+            Some(_) => self.open_thread_summary().is_some_and(|thread| thread.copy.is_some()),
+            None => self.cwd.new_copy,
+        }
+    }
+
     pub(crate) fn catalog_scope(&self) -> CatalogScope {
         CatalogScope {
             cwd: self.cwd.path.clone(),
@@ -1714,7 +1740,7 @@ impl AgentState {
         (last.turn == hint.turn
             && matches!(last.state, TurnState::Done)
             && !last.from_task
-            && last.assignment.is_none()
+            && !last.assignment
             && !last.from_wait
             && !last.from_harness
             && self.task_parent().is_none()
@@ -1850,10 +1876,8 @@ impl AgentState {
         self.thread_instance.parent.as_deref()
     }
 
-    pub(crate) fn assignment_of<'a>(&'a self, turn: &'a Turn) -> Option<&'a crowbar_protocol::lever::TaskKind> {
-        turn.assignment
-            .as_ref()
-            .or_else(|| self.task_parent().filter(|_| turn.turn == 1).map(|link| &link.kind))
+    pub(crate) fn is_assignment(&self, turn: &Turn) -> bool {
+        turn.assignment || turn.turn == 1 && self.task_parent().is_some()
     }
 
     pub(crate) fn visible_parent(&self) -> Option<&TaskParent> {

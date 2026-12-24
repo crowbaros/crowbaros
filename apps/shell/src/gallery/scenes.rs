@@ -38,13 +38,11 @@ pub(super) fn scene(name: &str) -> Scene {
         ]
     };
     match name {
-        "review-picker" | "review-empty" => {
-            use crowbar_protocol::lever::{
-                ReviewCapabilities, ReviewCapacity, ReviewModel, ReviewStatus, ReviewTarget, ReviewTools,
-            };
-            let mut thread = resumed(
+        "delegate-picker" | "delegate-empty" => {
+            use crowbar_protocol::lever::{DelegateAccess, DelegateTarget, ReviewCapacity, ReviewModel, ReviewStatus};
+            let thread = resumed(
                 "t-review",
-                "Review the retry limit",
+                "Check the retry limit",
                 "/home/crowbar/checkouts/tide",
                 vec![turn(
                     1,
@@ -54,40 +52,56 @@ pub(super) fn scene(name: &str) -> Scene {
                     (90, 80),
                 )],
             );
-            thread.mode = Some("full-access".into());
-            let key = crate::agent::types::ReviewTargetsKey {
+            let key = crate::agent::types::DelegateTargetsKey {
                 thread: Some(thread.thread.clone()),
                 cwd: Some(thread.cwd.clone()),
                 parent_instance: thread.instance.clone(),
                 parent_mode: thread.mode.clone(),
+                in_copy: false,
             };
-            let available = name == "review-picker";
+            let available = name == "delegate-picker";
             let targets = if available {
                 [
-                    ("claude-code", "Claude Code", "Sonnet", ReviewTools::CommandsWithScratch),
-                    ("opencode", "OpenCode", "Astra", ReviewTools::FilesOnly),
-                    ("codex", "Codex", "GPT-5.4", ReviewTools::Commands),
+                    ("opencode", "OpenCode", "Astra", DelegateAccess::Parent),
+                    ("codex", "Codex", "GPT-5.4", DelegateAccess::Commands),
+                    (
+                        "claude-code",
+                        "Claude Code",
+                        "Sonnet",
+                        DelegateAccess::CommandsWithScratch,
+                    ),
                 ]
                 .into_iter()
-                .map(|(instance, name, model, tools)| ReviewTarget {
-                    capabilities: Some(ReviewCapabilities {
-                        tools,
-                        file_reads: true,
-                        project_writes: false,
-                        session_in_folder: false,
-                        command_network: false,
-                        provider_network: true,
-                        free_hosted: instance == "opencode",
-                        integrations: vec![],
-                    }),
-                    instance: instance.into(),
-                    name: name.into(),
-                    detail: None,
-                    status: ReviewStatus::Available,
-                    models: vec![ReviewModel {
-                        id: model.into(),
-                        efforts: Some(vec!["high".into()]),
-                    }],
+                .map(|(instance, name, model, access)| {
+                    let can = if access.limited() {
+                        access.description()
+                    } else {
+                        "Can change files and run commands with network access."
+                    };
+                    let mode = if access.limited() {
+                        "read-only+never"
+                    } else {
+                        "ask-first"
+                    };
+                    DelegateTarget {
+                        instance: instance.into(),
+                        name: name.into(),
+                        status: ReviewStatus::Available,
+                        detail: None,
+                        access: Some(access),
+                        mode: Some(mode.into()),
+                        allows: Some(format!("{can} The harness can contact its provider.")),
+                        why: access.limited().then(|| {
+                            "Lever can’t match this harness to the parent’s access, so this delegate can only read."
+                                .into()
+                        }),
+                        messages: false,
+                        models: vec![ReviewModel {
+                            id: model.into(),
+                            efforts: Some(vec!["high".into()]),
+                        }],
+                        read_only: None,
+                    }
                 })
                 .collect()
             } else {
@@ -97,7 +111,8 @@ pub(super) fn scene(name: &str) -> Scene {
                 events: with(thread),
                 then: vec![
                     Then::Draft("Check the retry tests with @"),
-                    Then::Event(Box::new(AgentEvent::ReviewTargets {
+                    Then::Event(Box::new(AgentEvent::DelegateTargets {
+                        parent_mode: "ask-first".into(),
                         key,
                         targets,
                         capacity: available.then_some(ReviewCapacity {
@@ -197,13 +212,13 @@ pub(super) fn scene(name: &str) -> Scene {
             );
             wait_child.working = true;
             wait_child.parent = Some(Box::new(crowbar_protocol::lever::TaskParent {
-                access: crowbar_protocol::lever::DelegateAccess::ReadOnly,
+                access: crowbar_protocol::lever::DelegateAccess::Parent,
                 tools: None,
                 thread: "t-timeline".into(),
                 turn: 1,
                 group: "retry-council".into(),
                 task: "rev-wait".into(),
-                kind: crowbar_protocol::lever::TaskKind::Review,
+                kind: Default::default(),
                 independent: false,
                 activity: None,
             }));
@@ -264,6 +279,47 @@ pub(super) fn scene(name: &str) -> Scene {
                 Vec::new()
             },
         },
+        "delegate-ask" | "delegate-ask-group" => {
+            let group = name == "delegate-ask-group";
+            let mut t = turn(
+                1,
+                "Fix the retry limit and have it checked.",
+                "I’ll hand this over and check the result.",
+                TurnState::Working,
+                (15, 0),
+            );
+            t.requests.push(Request {
+                secret: None,
+                choice: None,
+                note: None,
+                id: "give".into(),
+                act: None,
+                subagent: None,
+                kind: "other".into(),
+                title: crowbar_protocol::lever::give_work_title(if group { 2 } else { 1 }),
+                detail: if group { GROUP_CARD } else { WORK_CARD }.into(),
+                path: None,
+                answers: [("once", "Allow once"), ("no", "Decline")]
+                    .map(|(answer, name)| RequestAnswer {
+                        answer: answer.into(),
+                        name: name.into(),
+                    })
+                    .into(),
+                questions: Vec::new(),
+                state: RequestState::Waiting,
+                answer: None,
+                sending: None,
+            });
+            Scene {
+                events: with(resumed(
+                    "t-give",
+                    "Fix the retry limit",
+                    "/home/crowbar/checkouts/tide",
+                    vec![t],
+                )),
+                then: Vec::new(),
+            }
+        }
         "request-warning" | "request-scope" => {
             let mut t = turn(1, "Show which files changed.", "", TurnState::Working, (15, 0));
             let mut choices = answers();
@@ -1878,32 +1934,32 @@ pub(super) fn scene(name: &str) -> Scene {
             events: with(trouble_thread()),
             then: vec![action(ThreadAction::Subagent("sub-1".into()))],
         },
-        "reviews"
-        | "reviews-done"
-        | "reviews-failed"
-        | "reviews-retrying"
-        | "reviews-retry-spent"
-        | "reviews-interrupted"
-        | "reviews-uncertain"
-        | "reviews-repeat-failed"
-        | "reviews-repeat-stopped"
-        | "reviews-continuing"
-        | "reviews-resumed"
-        | "reviews-saved"
-        | "reviews-return-interrupted"
-        | "reviews-stopped"
-        | "review-child"
-        | "review-brief"
-        | "review-brief-whole"
-        | "review-child-retrying"
-        | "review-question"
-        | "review-finding"
-        | "review-stale"
-        | "review-proof"
-        | "review-recheck"
-        | "review-unknown"
-        | "work"
-        | "work-child" => reviews(name),
+        "delegates"
+        | "delegates-done"
+        | "delegates-failed"
+        | "delegates-retrying"
+        | "delegates-retry-spent"
+        | "delegates-interrupted"
+        | "delegates-uncertain"
+        | "delegates-repeat-failed"
+        | "delegates-repeat-stopped"
+        | "delegates-continuing"
+        | "delegates-resumed"
+        | "delegates-saved"
+        | "delegates-return-interrupted"
+        | "delegates-stopped"
+        | "delegate-child"
+        | "delegate-brief"
+        | "delegate-brief-whole"
+        | "delegate-child-retrying"
+        | "delegate-question"
+        | "delegate-finding"
+        | "delegate-stale"
+        | "delegate-proof"
+        | "delegate-recheck"
+        | "delegate-unknown"
+        | "delegates-editing"
+        | "delegate-editing" => delegates(name),
         "subagents" => Scene {
             events: with(subagents_thread()),
             then: Vec::new(),
@@ -2108,31 +2164,63 @@ fn shared(thread: &str, title: &str) -> crowbar_protocol::lever::WorkOverlap {
     }
 }
 
-fn reviews(name: &str) -> Scene {
+const WORK_CARD: &str = "\
+OpenCode · anthropic/claude-sonnet-5-5 · high
+/home/crowbar/checkouts/tide
+Access: Ask first
+Asks before commands and edits unless already allowed.
+
+Save the retry count with the job in worker/store.py so a restart can’t reset it. Run the recovery tests when you finish and say what changed.
+
+Done when: A job that failed twice gets one more attempt after a restart.
+
+Expected to change: worker/store.py, tests/test_recovery.py";
+
+const GROUP_CARD: &str = "\
+They can exchange messages with each other and this thread.
+
+1. OpenCode · anthropic/claude-sonnet-5-5 · high
+/home/crowbar/checkouts/tide
+Access: Ask first
+Asks before commands and edits unless already allowed.
+
+Save the retry count with the job in worker/store.py so a restart can’t reset it.
+
+Expected to change: worker/store.py
+
+2. Codex · gpt-5.4 · high
+/home/crowbar/checkouts/tide
+Access: Read-only commands
+Can read files and run commands offline. The project stays read-only.
+Lever can’t match this harness to the parent’s access, so this delegate can only read.
+
+Read worker/retry.py and say what a restart does to a job that has already failed twice. Leave the project alone.";
+
+fn delegates(name: &str) -> Scene {
     use crowbar_protocol::lever::{
-        RecoveryAction, RecoveryState, RetryState, StartFailure, TaskChild, TaskKind, TaskParent, TaskRecovery,
-        TaskRetry, TaskState, TaskSummary,
+        DelegateAccess, RecoveryAction, RecoveryState, RetryState, StartFailure, TaskChanges, TaskChild, TaskParent,
+        TaskRecovery, TaskRetry, TaskState, TaskSummary,
     };
     let cwd = "/home/crowbar/checkouts/tide";
-    let work = name.starts_with("work");
+    let work = name.ends_with("-editing");
     let title = if work {
         "Fix the retry limit"
     } else {
-        "Review the retry limit"
+        "Check the retry limit"
     };
     let evidence = matches!(
         name,
-        "review-finding" | "review-stale" | "review-proof" | "review-recheck" | "review-unknown"
+        "delegate-finding" | "delegate-stale" | "delegate-proof" | "delegate-recheck" | "delegate-unknown"
     );
-    let done = name == "reviews-done" || evidence;
-    let failed = name == "reviews-failed";
-    let closed_repeat = matches!(name, "reviews-repeat-failed" | "reviews-repeat-stopped");
-    let retrying = matches!(name, "reviews-retrying" | "review-child-retrying");
-    let spent = name == "reviews-retry-spent";
+    let done = name == "delegates-done" || evidence;
+    let failed = name == "delegates-failed";
+    let closed_repeat = matches!(name, "delegates-repeat-failed" | "delegates-repeat-stopped");
+    let retrying = matches!(name, "delegates-retrying" | "delegate-child-retrying");
+    let spent = name == "delegates-retry-spent";
     let now = unix_now();
     let assigned_ago = if retrying {
         12
-    } else if done || failed || name.starts_with("reviews-") {
+    } else if done || failed || name.starts_with("delegates-") {
         120
     } else {
         80
@@ -2150,12 +2238,12 @@ fn reviews(name: &str) -> Scene {
         if work {
             "Fix the retry limit before we ship. Add a test for a restart too."
         } else {
-            "Review the retry limit before we ship. Check recovery and test coverage too."
+            "Check the retry limit before we ship. Look at recovery and test coverage too."
         },
         if work {
             "I gave the fix and the test to separate threads. I’ll check their changes together when they finish."
         } else {
-            "I split the review into three checks. I’ll bring the findings together here when everyone finishes."
+            "I split this into three checks. I’ll bring the findings together here when everyone finishes."
         },
         TurnState::Done,
         (assigned_ago + 6, assigned_ago - 5),
@@ -2178,9 +2266,9 @@ fn reviews(name: &str) -> Scene {
             if work {
                 "Add a restart test"
             } else if failed {
-                "Review test coverage for jobs that restart during a network outage"
+                "Check test coverage for jobs that restart during a network outage"
             } else {
-                "Review test coverage"
+                "Check test coverage"
             },
             109,
         ),
@@ -2194,26 +2282,28 @@ fn reviews(name: &str) -> Scene {
             ("opencode", "OpenCode", "anthropic/claude-sonnet-5-5")
         };
         let recovery = match (name, id) {
-            ("reviews-interrupted" | "reviews-uncertain" | "reviews-continuing", "limit")
-            | ("reviews-continuing", "restart")
-            | ("reviews-saved", _) => Some(RecoveryState::Held),
-            ("reviews-uncertain", "tests") => Some(RecoveryState::Uncertain),
+            ("delegates-interrupted" | "delegates-uncertain" | "delegates-continuing", "limit")
+            | ("delegates-continuing", "restart")
+            | ("delegates-saved", _) => Some(RecoveryState::Held),
+            ("delegates-uncertain", "tests") => Some(RecoveryState::Uncertain),
             _ if closed_repeat => Some(RecoveryState::Claimed { turn: 3 }),
-            ("reviews-interrupted" | "reviews-uncertain" | "reviews-continuing", _) => Some(RecoveryState::Unsent),
-            ("reviews-resumed", _) => Some(RecoveryState::Resumed),
-            ("reviews-return-interrupted", _) => Some(RecoveryState::ReturnInterrupted { turn: 3 }),
-            ("reviews-stopped", _) => Some(RecoveryState::Suppressed),
+            ("delegates-interrupted" | "delegates-uncertain" | "delegates-continuing", _) => {
+                Some(RecoveryState::Unsent)
+            }
+            ("delegates-resumed", _) => Some(RecoveryState::Resumed),
+            ("delegates-return-interrupted", _) => Some(RecoveryState::ReturnInterrupted { turn: 3 }),
+            ("delegates-stopped", _) => Some(RecoveryState::Suppressed),
             _ => None,
         };
         let status = if retrying {
             if id == "limit" { "done" } else { "working" }
         } else if spent {
             if id == "restart" { "failed" } else { "done" }
-        } else if done || id == "limit" || matches!(name, "reviews-saved" | "reviews-return-interrupted") {
+        } else if done || id == "limit" || matches!(name, "delegates-saved" | "delegates-return-interrupted") {
             "done"
         } else if matches!(recovery, Some(RecoveryState::Unsent | RecoveryState::Uncertain)) {
             "interrupted"
-        } else if name == "reviews-stopped" || name == "reviews-repeat-stopped" && id == "tests" {
+        } else if name == "delegates-stopped" || name == "delegates-repeat-stopped" && id == "tests" {
             "stopped"
         } else if closed_repeat {
             "failed"
@@ -2224,25 +2314,21 @@ fn reviews(name: &str) -> Scene {
         } else {
             "working"
         };
-        let kind = if work && id != "limit" {
-            TaskKind::Work
+        let access = if id == "limit" {
+            DelegateAccess::CommandsWithScratch
+        } else if work {
+            DelegateAccess::Parent
         } else {
-            TaskKind::Review
+            DelegateAccess::FilesOnly
         };
-        let tools = (kind != TaskKind::Work).then_some(if id == "limit" {
-            crowbar_protocol::lever::ReviewTools::CommandsWithScratch
-        } else {
-            crowbar_protocol::lever::ReviewTools::FilesOnly
-        });
-        let access = tools.map_or(crowbar_protocol::lever::DelegateAccess::Parent, Into::into);
         let parent = TaskParent {
             access,
-            tools,
+            tools: None,
             independent: false,
             thread: "parent".into(),
             task: id.into(),
             group: "retry".into(),
-            kind: kind.clone(),
+            kind: Default::default(),
             turn: 2,
             activity: None,
         };
@@ -2253,10 +2339,17 @@ fn reviews(name: &str) -> Scene {
             model,
         );
         row.parent = Some(Box::new(parent.clone()));
-        row.mode = Some(if tools.is_none() { "full-access" } else { "read-only" }.into());
+        row.mode = Some(
+            if access.limited() {
+                "read-only+never"
+            } else {
+                "full-access"
+            }
+            .into(),
+        );
         row.effort = Some("high".into());
         row.working |= row.waiting;
-        let deleted = name == "reviews-repeat-stopped" && id == "restart";
+        let deleted = name == "delegates-repeat-stopped" && id == "restart";
         let blocked_repeat = recovery == Some(RecoveryState::Uncertain) || closed_repeat && id != "limit";
         row.turns = if blocked_repeat || row.working && recovery.is_some() {
             2
@@ -2283,25 +2376,40 @@ fn reviews(name: &str) -> Scene {
         ask.tasks.push(TaskSummary {
             access,
             mode: row.mode.clone().unwrap_or_default(),
-            changes: None,
+            changes: work
+                .then(|| match id {
+                    "restart" => TaskChanges {
+                        reported: vec!["worker/store.rs".into()],
+                        reported_count: 3,
+                        ..TaskChanges::default()
+                    },
+                    "tests" => TaskChanges {
+                        unattributed: vec!["Cargo.lock".into()],
+                        unattributed_count: 1,
+                        ..TaskChanges::default()
+                    },
+                    _ => TaskChanges::default(),
+                })
+                .filter(|changes| *changes != TaskChanges::default())
+                .map(Box::new),
             discussion: None,
-            tools,
+            tools: None,
             recovery: recovery.map(|state| TaskRecovery { revision: 1, state }),
             retry,
             waiting: row.waiting,
-            group_stopped: name == "reviews-stopped",
+            group_stopped: name == "delegates-stopped",
             return_pending: false,
             report: Default::default(),
             independent: false,
             id: id.into(),
-            kind,
+            kind: Default::default(),
             group: "retry".into(),
-            group_purpose: Some(if name == "reviews-continuing" {
+            group_purpose: Some(if name == "delegates-continuing" {
                 "Check whether the retry limit holds after a restart and a second worker takes over".into()
             } else if work {
                 "Retry policy fix".into()
             } else {
-                "Retry policy review".into()
+                "Retry policy check".into()
             }),
             purpose: Some(purpose.into()),
             turn: 2,
@@ -2374,10 +2482,14 @@ fn reviews(name: &str) -> Scene {
             failure = Some(child);
         } else if ((matches!(
             name,
-            "review-child" | "review-brief" | "review-brief-whole" | "review-child-retrying" | "work-child"
+            "delegate-child"
+                | "delegate-brief"
+                | "delegate-brief-whole"
+                | "delegate-child-retrying"
+                | "delegate-editing"
         ) || evidence)
             && id == "restart")
-            || (name == "review-question" && id == "tests")
+            || (name == "delegate-question" && id == "tests")
         {
             let mut work = turn(
                 1,
@@ -2405,14 +2517,14 @@ fn reviews(name: &str) -> Scene {
                     vec![act("a3", "read", "tests/test_recovery.py", ActState::Working, None)],
                 ));
             }
-            if name.starts_with("review-brief") {
+            if name.starts_with("delegate-brief") {
                 work.message = LONG_BRIEF.into();
             }
             if waits {
                 work.answer.clear();
                 work.acts.clear();
             }
-            if name == "work-child" {
+            if name == "delegate-editing" {
                 work = turn(
                     1,
                     "Save the retry count with the job so a restart can’t reset it.",
@@ -2509,7 +2621,7 @@ fn reviews(name: &str) -> Scene {
     if closed_repeat {
         let mut result = turn(
             3,
-            "Review results for turn 2.",
+            "Results for turn 2.",
             "The limit holds in a single run. The restart checks are unfinished. Check the earlier attempts before deciding whether to run them again.",
             TurnState::Done,
             (10, 3),
@@ -2517,10 +2629,10 @@ fn reviews(name: &str) -> Scene {
         result.from_task = true;
         parent.turns.push(result);
     }
-    if name == "reviews-return-interrupted" {
+    if name == "delegates-return-interrupted" {
         let mut result = turn(
             3,
-            "Review results for turn 2.",
+            "Results for turn 2.",
             "The limit holds in a single run.",
             TurnState::Interrupted,
             (10, 3),
@@ -2531,7 +2643,7 @@ fn reviews(name: &str) -> Scene {
     if done {
         let mut result = turn(
             3,
-            "Review results for turn 2.",
+            "Results for turn 2.",
             "The limit holds in a single run. After a restart, the worker forgets the count and can try three more times. Save the count with the job and test a restart after the second attempt.",
             TurnState::Done,
             (10, 3),
@@ -2569,7 +2681,7 @@ fn reviews(name: &str) -> Scene {
     ]);
     if evidence {
         use crowbar_protocol::lever::{ReviewEvidence, ReviewSource, ReviewTurn};
-        let revision = (name != "review-unknown").then(|| "aed1c7d06b0bf184d3b283e0547c4f906fe7a552".to_string());
+        let revision = (name != "delegate-unknown").then(|| "aed1c7d06b0bf184d3b283e0547c4f906fe7a552".to_string());
         let report = AgentEvent::ReviewEvidence {
             thread: "restart".into(),
             evidence: Some(Box::new(ReviewEvidence {
@@ -2586,7 +2698,7 @@ fn reviews(name: &str) -> Scene {
                         observed: now - assigned_ago,
                         revision,
                         entries: Some(126),
-                        folder_changed: Some(!matches!(name, "review-finding" | "review-unknown")),
+                        folder_changed: Some(!matches!(name, "delegate-finding" | "delegate-unknown")),
                         settings_changed: Some(false),
                     }),
                 },
@@ -2595,30 +2707,30 @@ fn reviews(name: &str) -> Scene {
         };
         events.push(report.clone());
         let mut then = vec![Then::Event(Box::new(report.clone()))];
-        if matches!(name, "review-proof" | "review-recheck") {
+        if matches!(name, "delegate-proof" | "delegate-recheck") {
             then.push(Then::Intent(AgentIntent::Action(ThreadAction::ReviewDetails(
                 "restart".into(),
             ))));
             then.push(Then::Event(Box::new(report)));
         }
-        if name == "review-recheck" {
+        if name == "delegate-recheck" {
             then.push(Then::Intent(AgentIntent::Action(ThreadAction::DraftRecheck(
                 "restart".into(),
             ))));
         }
         return Scene { events, then };
     }
-    if name.starts_with("review-brief") {
+    if name.starts_with("delegate-brief") {
         then.push(Then::Intent(AgentIntent::Action(ThreadAction::Brief(
             BriefPlace::Turn(1),
         ))));
-        if name == "review-brief-whole" {
+        if name == "delegate-brief-whole" {
             then.push(Then::Intent(AgentIntent::Action(ThreadAction::BriefWhole(
                 BriefPlace::Turn(1),
             ))));
         }
     }
-    if name == "review-question" {
+    if name == "delegate-question" {
         then.push(Then::Draft("Restart after the second attempt"));
     }
     if let Some(request) = repeat {

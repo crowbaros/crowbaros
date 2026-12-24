@@ -175,7 +175,7 @@ fn visit_brief(cx: &mut TestAppContext, brief: &str, literal: &str) {
         json!({"reply":"history-source","request":request,"passage":{
             "text":&brief[start..],"offset":start,"bytes":brief.len()},
             "source":{"thread":"old","cwd":"/studio/Books",
-                "parent":{"thread":"parent","turn":1,"group":"check","task":"test","kind":"review"},
+                "parent":{"thread":"parent","turn":1,"group":"check","task":"test","access":"files-only"},
                 "turns":[{"turn":1,"message":brief,"state":"done","answer":answer}]}}),
     );
     let label = "Match in the saved message";

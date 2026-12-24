@@ -10,7 +10,7 @@
 
 use crate::agent::{self, AgentState, Provider};
 use crowbar_protocol::lever::{
-    CommandKind, DelegateAccess, HarnessInstanceStatus, ReviewCapabilities, ReviewStatus, ReviewTarget, TurnDelegate,
+    CommandKind, DelegateAccess, DelegateTarget, HarnessInstanceStatus, ReviewStatus, TurnDelegate, full_mode_name,
 };
 
 const WORKING: &str = "The Agent is working on this thread. /stop ends the turn.";
@@ -266,6 +266,7 @@ pub(crate) struct Item {
     pub(crate) current: bool,
     /// Why it cannot be taken now.
     pub(crate) refusal: Option<String>,
+    pub(crate) explanation: Option<String>,
     pub(crate) take: Take,
 }
 
@@ -294,8 +295,8 @@ pub(crate) enum Wants {
     Offer,
     /// A Model's effort levels.
     Efforts(String),
-    /// The folder's available review targets.
-    ReviewTargets,
+    /// Who can take a task from this thread, and the access each would have.
+    DelegateTargets,
 }
 
 impl Menu {
@@ -445,7 +446,7 @@ pub(super) fn menu_for_draft(
     }
 }
 
-fn target_status_refusal(name: &str, target: &ReviewTarget) -> (&'static str, String) {
+fn target_status_refusal(name: &str, target: &DelegateTarget) -> (&'static str, String) {
     let status = target.status;
     match status {
         ReviewStatus::Off => ("Switched off", format!("{name} is turned off in Lever Settings.")),
@@ -489,6 +490,23 @@ fn target_status_refusal(name: &str, target: &ReviewTarget) -> (&'static str, St
     }
 }
 
+fn delegate_access(target: &DelegateTarget, state: &AgentState) -> (String, String) {
+    let access = match target.access {
+        Some(DelegateAccess::Parent) => full_mode_name(target.mode.as_deref().unwrap_or_default()),
+        limit => limit.unwrap_or_default().label().to_owned(),
+    };
+    let allows = target.allows.clone().unwrap_or_default();
+    let Some(why) = &target.why else {
+        return (access, allows);
+    };
+    let short = if state.works_in_copy() {
+        "In a project copy".to_owned()
+    } else {
+        format!("Can’t match {}", full_mode_name(state.delegate_parent_mode()))
+    };
+    (format!("{access} · {short}"), format!("{why} {allows}"))
+}
+
 fn targets(prefix: &str, query: &str, state: &AgentState) -> Menu {
     let mut menu = Menu::of(MenuKind::Targets, "Delegates & files");
     let file_entry = vec![(
@@ -499,6 +517,7 @@ fn targets(prefix: &str, query: &str, state: &AgentState) -> Menu {
             tag: Some("Files".into()),
             current: false,
             refusal: None,
+            explanation: None,
             take: Take::Run(Run::ReferenceFiles {
                 prefix: prefix.to_owned(),
             }),
@@ -512,14 +531,14 @@ fn targets(prefix: &str, query: &str, state: &AgentState) -> Menu {
         menu.note = Some("The Agent is not reachable right now.".into());
         return menu;
     }
-    if let Some(err) = state.review_targets_error() {
+    if let Some(err) = state.delegate_targets_error() {
         menu.items = file_items;
         menu.note = Some(err.to_string());
         return menu;
     }
-    if !state.review_targets_known() {
+    if !state.delegate_targets_known() {
         menu.items = file_items;
-        menu.wants = Some(Wants::ReviewTargets);
+        menu.wants = Some(Wants::DelegateTargets);
         if !state.no_harness() {
             menu.note = Some("Checking available targets…".into());
         }
@@ -528,15 +547,12 @@ fn targets(prefix: &str, query: &str, state: &AgentState) -> Menu {
 
     let mut available: Vec<(Item, String)> = Vec::new();
     let mut unavailable: Vec<(Item, String)> = Vec::new();
-    let targets = state.review_targets();
+    let targets = state.delegate_targets();
     if let Some(capacity) = state.review_capacity() {
-        menu.title = Some(format!(
-            "Read-only reviewers · {} of {} free",
-            capacity.available, capacity.limit
-        ));
+        menu.title = Some(format!("Delegates · {} of {} free", capacity.available, capacity.limit));
     }
     if targets.is_empty() && query.is_empty() {
-        menu.note = Some("No reviewers are available for this folder.".into());
+        menu.note = Some("No harness can take a task in this folder.".into());
     }
     for target in targets {
         let name = target.name.trim();
@@ -551,13 +567,11 @@ fn targets(prefix: &str, query: &str, state: &AgentState) -> Menu {
             name.to_owned()
         };
         if target.status == ReviewStatus::Available {
+            let (shown, explanation) = delegate_access(target, state);
             for model in &target.models {
                 for effort in model.efforts.iter().flatten() {
                     let delegate = TurnDelegate {
-                        access: target
-                            .capabilities
-                            .as_ref()
-                            .map_or(DelegateAccess::ReadOnly, |offered| offered.tools.into()),
+                        access: target.access.unwrap_or_default(),
                         instance: target.instance.clone(),
                         name: display.clone(),
                         model: model.id.clone(),
@@ -574,13 +588,11 @@ fn targets(prefix: &str, query: &str, state: &AgentState) -> Menu {
                         Item {
                             id,
                             label: format!("{display} · {}", model.id),
-                            detail: target
-                                .capabilities
-                                .as_ref()
-                                .map_or_default(ReviewCapabilities::description),
+                            detail: shown.clone(),
                             tag: Some(effort.clone()),
                             current: false,
                             refusal: None,
+                            explanation: Some(explanation.clone()),
                             take: Take::Run(Run::PickDelegate {
                                 prefix: prefix.to_owned(),
                                 delegate,
@@ -601,6 +613,7 @@ fn targets(prefix: &str, query: &str, state: &AgentState) -> Menu {
                     tag: Some("Unavailable".into()),
                     current: false,
                     refusal: Some(hint.into()),
+                    explanation: None,
                     take: Take::Refuse(reason),
                 },
                 search,
@@ -613,7 +626,7 @@ fn targets(prefix: &str, query: &str, state: &AgentState) -> Menu {
     items.extend(narrowed(unavailable, query, false));
     if items.is_empty() {
         menu.note = Some(if query.is_empty() {
-            "No eligible targets available for this folder.".into()
+            "No harness can take a task in this folder.".into()
         } else {
             "No matching target or file reference.".into()
         });
@@ -637,6 +650,7 @@ fn skills(prefix: &str, query: &str, state: &AgentState, keep_listed: bool) -> O
                     tag: None,
                     current: false,
                     refusal: None,
+                    explanation: None,
                     take: Take::Fill(format!("{prefix}${name} ")),
                 },
                 name.clone(),
@@ -695,6 +709,7 @@ pub(super) fn commands(query: &str, state: &AgentState, stale_stop: Option<&str>
                     Some(WORKING) => Some("After this turn".into()),
                     _ => refusal,
                 },
+                explanation: None,
                 take,
             },
             own.name().to_string(),
@@ -718,6 +733,7 @@ pub(super) fn commands(query: &str, state: &AgentState, stale_stop: Option<&str>
                 tag: Some(harness.clone()),
                 current: false,
                 refusal: None,
+                explanation: None,
                 take: Take::Fill("$".into()),
             },
             "skills".into(),
@@ -748,6 +764,7 @@ pub(super) fn commands(query: &str, state: &AgentState, stale_stop: Option<&str>
                 tag: Some(harness.clone()),
                 current: false,
                 refusal: None,
+                explanation: None,
                 take: Take::Fill(format!("/{} ", command.name)),
             },
             command.name.clone(),
@@ -777,6 +794,7 @@ fn choice(value: &str, label: String, detail: String, current: bool, run: Run) -
             tag: None,
             current,
             refusal: None,
+            explanation: None,
             take: Take::Run(run),
         },
         label,

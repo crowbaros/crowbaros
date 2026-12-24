@@ -893,8 +893,8 @@ pub(crate) struct Turn {
     pub(crate) from_wait: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub(crate) from_task: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) assignment: Option<crowbar_protocol::lever::TaskKind>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) assignment: bool,
     /// Messages the person sent while the turn worked, which the harness
     /// took into it, in the order it took them.
     #[serde(skip_serializing_if = "Vec::is_empty")]

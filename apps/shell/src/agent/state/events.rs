@@ -127,7 +127,7 @@ impl AgentState {
             failure: None,
             retry: None,
             from_task: false,
-            assignment: None,
+            assignment: false,
             steered: Vec::new(),
             queued: Vec::new(),
         });
@@ -468,7 +468,7 @@ impl AgentState {
                     && resumed.needs_history
                     && self.thread() == Some(&resumed.thread))
                 .then(|| "The latest messages are unavailable. Try loading history again.".into());
-                self.instances.clear_review_targets();
+                self.instances.clear_delegate_targets();
                 self.apply_resumed(resumed, drawer_up);
                 true
             }
@@ -592,7 +592,7 @@ impl AgentState {
                 let from_harness = origin == Some(TurnOrigin::Harness);
                 let from_wait = origin == Some(TurnOrigin::Wait);
                 let from_task = origin == Some(TurnOrigin::TaskResult);
-                let assignment = origin.as_ref().and_then(TurnOrigin::assignment);
+                let assignment = origin.as_ref().is_some_and(TurnOrigin::is_assignment);
                 self.active_turn = Some(turn);
                 let existing = self.live_turn(turn);
                 existing.message = text;
@@ -1232,7 +1232,7 @@ impl AgentState {
                     return false;
                 }
                 self.mode = Some(mode);
-                self.instances.clear_review_targets();
+                self.instances.clear_delegate_targets();
                 true
             }
             AgentEvent::DefaultMode(mode) => {
@@ -1430,17 +1430,22 @@ impl AgentState {
                     }
                 }
             }
-            AgentEvent::ReviewTargets { key, capacity, targets } => {
-                if key != self.review_targets_key() {
+            AgentEvent::DelegateTargets {
+                key,
+                parent_mode,
+                capacity,
+                targets,
+            } => {
+                if key != self.delegate_targets_key() {
                     return false;
                 }
-                self.instances.set_review_targets(key, capacity, targets)
+                self.instances.set_delegate_targets(key, parent_mode, capacity, targets)
             }
-            AgentEvent::ReviewTargetsError { key, message } => {
-                if key != self.review_targets_key() {
+            AgentEvent::DelegateTargetsError { key, message } => {
+                if key != self.delegate_targets_key() {
                     return false;
                 }
-                self.instances.set_review_targets_error(key, message)
+                self.instances.set_delegate_targets_error(key, message)
             }
             AgentEvent::ModelSet {
                 thread,

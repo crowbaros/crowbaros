@@ -226,7 +226,7 @@ pub(super) fn turn(number: u64, message: &str, answer: &str, state: TurnState, a
         from_harness: false,
         from_wait: false,
         from_task: false,
-        assignment: None,
+        assignment: false,
         changes: None,
         cut_message: None,
         cut_answer: None,
@@ -887,7 +887,7 @@ pub(super) fn subagent_work_thread() -> ResumedThread {
 /// and inline native subagent + delegated child rows (including Waiting for you).
 pub(super) fn timeline_thread() -> ResumedThread {
     use crate::agent::types::{Compaction, Thought};
-    use crowbar_protocol::lever::{CompactionState, TaskChild, TaskKind, TaskState, TaskSummary};
+    use crowbar_protocol::lever::{CompactionState, DelegateAccess, TaskChanges, TaskChild, TaskState, TaskSummary};
 
     let now = unix_now();
     let asked = |role: &str, text: &str| SubagentMessage {
@@ -897,9 +897,9 @@ pub(super) fn timeline_thread() -> ResumedThread {
         videos: Vec::new(),
     };
 
-    let t1_intro = "I'm checking the retry worker and collecting two reviews on the branch.";
+    let t1_intro = "I'm checking the retry worker and having two threads check the branch.";
     let t1_mid = "Both local checks ran; updating the retry policy and re-running tests.";
-    let t1_end = "Updated the retry worker and kicked off two reviewers.";
+    let t1_end = "Updated the retry worker and gave two checks to other threads.";
     let t1_answer = format!("{t1_intro}\n\n{t1_mid}\n\n{t1_end}");
     let t1_mid_at = t1_intro.len() + 2;
     let t1_end_at = t1_mid_at + t1_mid.len() + 2;
@@ -922,8 +922,9 @@ pub(super) fn timeline_thread() -> ResumedThread {
     first.thoughts = vec![
         Thought {
             id: "th-standalone".into(),
-            text: "Inspecting collaboration agents\nChecking which harnesses are configured before launching reviews."
-                .into(),
+            text:
+                "Inspecting collaboration agents\nChecking which harnesses are configured before giving out the checks."
+                    .into(),
             at: Some(0),
             seq: Some(2),
             cut_bytes: None,
@@ -988,7 +989,7 @@ pub(super) fn timeline_thread() -> ResumedThread {
     }];
     first.tasks = vec![
         TaskSummary {
-            access: crowbar_protocol::lever::DelegateAccess::ReadOnly,
+            access: DelegateAccess::FilesOnly,
             mode: "read-only+never".into(),
             changes: None,
             discussion: None,
@@ -1001,10 +1002,10 @@ pub(super) fn timeline_thread() -> ResumedThread {
             report: TaskReport::Each,
             independent: false,
             id: "rev-done".into(),
-            kind: TaskKind::Review,
+            kind: Default::default(),
             group: "retry-council".into(),
-            group_purpose: Some("Retry council".into()),
-            purpose: Some("Review retry backoff".into()),
+            group_purpose: Some("Retry policy check".into()),
+            purpose: Some("Check retry backoff".into()),
             turn: 1,
             position: 0,
             state: TaskState::Done,
@@ -1027,9 +1028,14 @@ pub(super) fn timeline_thread() -> ResumedThread {
             overlaps: Vec::new(),
         },
         TaskSummary {
-            access: crowbar_protocol::lever::DelegateAccess::ReadOnly,
-            mode: "read-only+never".into(),
-            changes: None,
+            access: DelegateAccess::Parent,
+            mode: "full-access".into(),
+            changes: Some(Box::new(TaskChanges {
+                reported: vec!["tests/retry.rs".into()],
+                reported_count: 1,
+                unattributed: vec!["Cargo.lock".into()],
+                unattributed_count: 1,
+            })),
             discussion: None,
             tools: None,
             recovery: None,
@@ -1040,9 +1046,9 @@ pub(super) fn timeline_thread() -> ResumedThread {
             report: TaskReport::Each,
             independent: false,
             id: "rev-wait".into(),
-            kind: TaskKind::Review,
+            kind: Default::default(),
             group: "retry-council".into(),
-            group_purpose: Some("Retry council".into()),
+            group_purpose: Some("Retry policy check".into()),
             purpose: Some("Check test coverage".into()),
             turn: 1,
             position: 1,
@@ -1114,12 +1120,14 @@ pub(super) fn timeline_thread() -> ResumedThread {
         acts: vec![act("sa-1", "read", "src/worker.rs", ActState::Done, None)],
     }];
 
-    resumed(
+    let mut thread = resumed(
         "t-timeline",
         "Retry policy timeline",
         HOME,
         vec![first, bg_compact, third],
-    )
+    );
+    thread.mode = Some("full-access".into());
+    thread
 }
 
 /// Active working turn with settled earlier work plus shimmering live reasoning

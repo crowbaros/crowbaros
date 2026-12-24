@@ -25,7 +25,7 @@ impl RecheckState {
     pub(crate) fn blocker(self) -> Option<&'static str> {
         match self {
             Self::Ready => None,
-            Self::Busy => Some("Wait for this reviewer to finish, then send the recheck again."),
+            Self::Busy => Some("Wait for this thread to finish, then send the recheck again."),
             Self::Unavailable => Some("This assignment is no longer available."),
         }
     }
@@ -75,7 +75,7 @@ pub(crate) fn recheck_target(record: &ReviewEvidence) -> &ReviewTurn {
 pub(super) fn recheck_message(state: &AgentState, target: &ReviewTurn) -> String {
     let turn = target.turn;
     if target.answer_bytes == 0 {
-        return format!("Review the assignment from turn {turn} against the current files. What did you find?");
+        return format!("Check the assignment from turn {turn} against the current files. What did you find?");
     }
     let finding = state
         .turns()

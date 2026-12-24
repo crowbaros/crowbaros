@@ -650,13 +650,7 @@ impl AgentSurface {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let action = ThreadAction::Open(parent.thread.clone());
-        let label = match parent.kind {
-            crowbar_protocol::lever::TaskKind::Review => "Hide review",
-            crowbar_protocol::lever::TaskKind::Research => "Hide research",
-            crowbar_protocol::lever::TaskKind::Desktop => "Hide desktop task",
-            crowbar_protocol::lever::TaskKind::Work => "Hide work",
-            crowbar_protocol::lever::TaskKind::Other(_) => "Hide task",
-        };
+        let label = "Hide task";
         div()
             .id("hide-review")
             .relative()
@@ -2142,14 +2136,12 @@ impl AgentSurface {
         p: Palette,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let label = state.task_parent().map_or("Stop", |task| match task.kind {
-            _ if task.independent => "Stop thread",
-            crowbar_protocol::lever::TaskKind::Review => "Stop review",
-            crowbar_protocol::lever::TaskKind::Research => "Stop research",
-            crowbar_protocol::lever::TaskKind::Desktop => "Stop desktop task",
-            crowbar_protocol::lever::TaskKind::Work => "Stop work",
-            crowbar_protocol::lever::TaskKind::Other(_) => "Stop task",
-        });
+        let label = state.task_parent().map_or(
+            "Stop",
+            |task| {
+                if task.independent { "Stop thread" } else { "Stop task" }
+            },
+        );
         self.stop_button(
             state,
             Some(if narrow { "Stop" } else { label }),
@@ -2927,7 +2919,7 @@ impl AgentSurface {
                                     };
                                     let label = match recheck {
                                         RecheckState::Unavailable => "Recheck · Assignment unavailable".into(),
-                                        RecheckState::Busy => "Recheck · Reviewer busy".into(),
+                                        RecheckState::Busy => "Recheck · Task busy".into(),
                                         RecheckState::Ready => state.shown_model().map_or_else(
                                             || "Recheck draft".into(),
                                             |model| {
@@ -3230,22 +3222,16 @@ impl AgentSurface {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         use columns::{Column, Grab, STEP};
-        use crowbar_protocol::lever::TaskKind;
         let (id, label, value) = match edge.column {
             Column::Threads => ("resize-threads", "Thread list width", edge.width),
             Column::Review => (
                 "resize-review",
                 if subagent_beside {
                     "Thread width beside agent"
+                } else if state.in_side() {
+                    "Parent width beside Side"
                 } else {
-                    match state.task_parent().map(|parent| &parent.kind) {
-                        Some(TaskKind::Review) => "Parent width beside review",
-                        Some(TaskKind::Research) => "Parent width beside research",
-                        Some(TaskKind::Desktop) => "Parent width beside desktop task",
-                        Some(TaskKind::Work) => "Parent width beside work",
-                        _ if state.in_side() => "Parent width beside Side",
-                        _ => "Parent width beside task",
-                    }
+                    "Parent width beside task"
                 },
                 parent_width,
             ),

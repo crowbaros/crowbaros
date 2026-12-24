@@ -1,0 +1,293 @@
+// SPDX-License-Identifier: MIT
+use super::super::reviews::access_note;
+use super::retry::Drawer;
+use super::{large_text_drawer, review_drawer};
+use crate::agent::wire::parse_agent_event;
+use crowbar_protocol::lever::{DelegateAccess, give_work_title, mode_can_write};
+use gpui::{Role, TestAppContext, VisualTestContext, px, size};
+use serde_json::{Value, json};
+
+const MODES: [&str; 8] = [
+    "full-access",
+    "ask-first",
+    "plan",
+    "unrestricted",
+    "workspace-write+network",
+    "read-only+never",
+    "",
+    "a-mode-from-tomorrow",
+];
+
+fn task(state: &str) -> Value {
+    json!({"id":"fix","group":"retry","turn":1,"position":1,"state":state,"instance":"work","model":"example",
+        "access":"parent","mode":"full-access","started":1,"ended":(state != "working").then_some(5),
+        "child":(state != "refused").then(|| json!({"thread":"child","turn":1}))})
+}
+
+fn parent(tasks: &[Value]) -> Value {
+    json!({"reply":"resumed","thread":"parent","turns":[
+        {"turn":1,"message":"Fix the limit","state":"done","answer":"Given out","tasks":tasks}]})
+}
+
+fn row(drawer: &mut Drawer<'_>) -> String {
+    let labels = drawer.labels();
+    let row = labels.iter().find(|label| label.starts_with("Task 2 · "));
+    row.unwrap_or_else(|| panic!("{labels:?}")).clone()
+}
+
+#[test]
+fn a_note_on_access_never_promises_more_than_the_thread_can_do() {
+    for access in DelegateAccess::ALL {
+        for mode in MODES {
+            for independent in [false, true] {
+                let note = access_note(access, mode, independent);
+                let edits = !access.limited() && mode_can_write(mode);
+                assert_eq!(
+                    note.contains("Can change files"),
+                    edits && independent,
+                    "{access:?} {mode} {note}"
+                );
+                assert_eq!(
+                    note.contains("Has its parent’s access"),
+                    !access.limited() && !independent,
+                    "{access:?} {mode} {note}"
+                );
+                assert!(!note.contains(": ."), "{note}");
+                assert!(
+                    !note.contains("no longer limits") || independent && !access.limited(),
+                    "{note}"
+                );
+            }
+        }
+    }
+}
+
+#[gpui::test]
+fn every_row_shows_whether_its_thread_can_edit(cx: &mut TestAppContext) {
+    let mut drawer = Drawer::open(cx, 360.);
+    for access in DelegateAccess::ALL {
+        for mode in MODES {
+            for state in ["working", "done", "refused"] {
+                let mut task = task(state);
+                task["access"] = json!(access);
+                task["mode"] = json!(mode);
+                drawer.hear(&parent(&[task]));
+                let edits = !access.limited() && mode_can_write(mode);
+                let label = row(&mut drawer);
+                let given = state != "refused";
+                assert_eq!(label.contains(&access_note(access, mode, false)), given, "{label}");
+                for (chip, shown) in [("task-can-edit", edits), ("task-read-only", !edits)] {
+                    let chip = drawer.win.debug_bounds(chip);
+                    assert_eq!(chip.is_some(), given && shown, "{access:?} {mode} {state}");
+                    assert!(chip.is_none_or(|chip| chip.right() < px(360.)), "{chip:?}");
+                }
+            }
+        }
+    }
+}
+
+#[gpui::test]
+fn files_a_finished_task_changed_show_when_lever_learns_of_them(cx: &mut TestAppContext) {
+    let mut drawer = Drawer::open(cx, 360.);
+    let changed = "Changed worker/store.rs and 1 other file.";
+    let unknown = "Cargo.lock changed while this thread worked. Lever can’t tell who changed it.";
+    let shared = "worker/store.rs also edited by “Add a test”.";
+    let mut done = task("done");
+    drawer.hear(&parent(&[done.clone()]));
+    assert!(!row(&mut drawer).contains("worker/store.rs"));
+    done["changes"] = json!({"reported":["worker/store.rs"],"reported_count":2,
+        "unattributed":["Cargo.lock"],"unattributed_count":1});
+    drawer.hear(&json!({"event":"task","thread":"parent","task":done}));
+    let label = row(&mut drawer);
+    assert!(label.contains(&format!("{changed} · {unknown}")), "{label}");
+    assert!(drawer.win.debug_bounds("task-more-files").is_none());
+    done["overlaps"] = json!([{"thread":"t-2","title":"Add a test","evidence":"reported",
+        "files":["worker/store.rs"],"count":1}]);
+    drawer.hear(&json!({"event":"task","thread":"parent","task":done}));
+    let label = row(&mut drawer);
+    assert!(label.contains(&format!("{changed} · {unknown} · {shared}")), "{label}");
+    let more = drawer.win.debug_bounds("task-more-files").unwrap();
+    assert!(more.right() <= px(360.), "{more:?}");
+    done["changes"] = json!({"reported":["worker/store.rs"],"reported_count":2});
+    drawer.hear(&json!({"event":"task","thread":"parent","task":done}));
+    let label = row(&mut drawer);
+    assert!(
+        !label.contains("Cargo.lock") && label.contains(&format!("{changed} · {shared}")),
+        "{label}"
+    );
+    assert!(drawer.win.debug_bounds("task-more-files").is_none());
+}
+
+#[gpui::test]
+fn a_group_with_an_unfinished_answer_links_to_the_one_it_has_whatever_its_access(cx: &mut TestAppContext) {
+    let mut drawer = Drawer::open(cx, 440.);
+    for access in ["parent", "files-only"] {
+        let mut failed = task("failed");
+        failed["id"] = json!("test");
+        failed["position"] = json!(0);
+        failed["child"] = json!({"thread":"other","turn":1});
+        let mut done = task("done");
+        done["access"] = json!(access);
+        drawer.hear(&parent(&[failed, done]));
+        assert!(
+            drawer.shows("Read partial result · Task 2"),
+            "{access} {:?}",
+            drawer.labels()
+        );
+    }
+}
+
+#[test]
+fn the_status_of_a_waiting_task_stays_inside_its_row_at_large_text() {
+    let (mut cx, model) = large_text_drawer(review_drawer);
+    let mut waiting = task("working");
+    waiting["purpose"] = json!("Add a test for a restart after two failed attempts");
+    waiting["waiting"] = json!(true);
+    waiting["started"] = json!(crate::agent::unix_now() - 570);
+    model.update(&mut cx, |m, _| {
+        m.agent.handle_event(parse_agent_event(&parent(&[waiting])).unwrap());
+    });
+    let (_, win) =
+        cx.add_window_view(|_, cx| super::super::AgentSurface::new(model, "Virtual-1".into(), 0., 360., false, cx));
+    win.simulate_resize(size(px(360.), px(900.)));
+    win.run_until_parked();
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    let bounds = |role: Role, prefix: &str| {
+        let found = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.role() == role && node.label().is_some_and(|label| label.starts_with(prefix)));
+        found.unwrap_or_else(|| panic!("{prefix}")).1.bounds().unwrap()
+    };
+    let row = bounds(Role::Button, "Add a test for a restart");
+    let status = bounds(Role::Label, "9m ");
+    assert!(status.x1 <= row.x1, "{status:?} in {row:?}");
+}
+
+#[gpui::test]
+fn a_long_name_for_the_access_leaves_room_for_the_model_and_the_buttons(cx: &mut TestAppContext) {
+    let mut drawer = Drawer::open(cx, 360.);
+    drawer.open_child();
+    drawer.hear(
+        &json!({"reply":"resumed","thread":"child","working":true,"instance":"work","model":"Sonnet 5.5",
+        "effort":"high","mode":"read-only+never",
+        "parent":{"thread":"parent","turn":1,"group":"check","task":"test","access":"commands-with-scratch"},
+        "turns":[{"turn":1,"state":"working","message":"Check it"}]}),
+    );
+    let access = shown(drawer.win, Role::Label, "Commands and scratch space");
+    let model = shown(drawer.win, Role::Label, "work · Sonnet 5.5 · High");
+    let detach = shown(drawer.win, Role::Button, "Detach from parent…");
+    let labels = drawer.labels();
+    let ([access], [detach]) = (access.as_slice(), detach.as_slice()) else {
+        panic!("{labels:?}")
+    };
+    assert!(access.x1 <= detach.x0, "{access:?} {detach:?}");
+    assert!(access.width() > 60., "{access:?}");
+    let [model] = model.as_slice() else {
+        panic!("{labels:?}")
+    };
+    assert!(model.width() > 30. && model.x1 <= access.x0, "{model:?} {access:?}");
+}
+
+#[gpui::test]
+fn a_task_that_changed_files_offers_no_evidence_it_cannot_have(cx: &mut TestAppContext) {
+    let mut drawer = Drawer::open(cx, 440.);
+    for (access, unavailable) in [("files-only", true), ("parent", false)] {
+        drawer.open_child();
+        drawer.hear(&json!({"reply":"resumed","thread":"child","mode":"full-access",
+            "parent":{"thread":"parent","turn":1,"group":"check","task":"test","access":access},
+            "turns":[{"turn":1,"state":"done","message":"Fix it","answer":"Fixed."}]}));
+        drawer.hear(&json!({"reply":"review-evidence","thread":"child"}));
+        assert_eq!(drawer.shows("Evidence unavailable"), unavailable, "{access}");
+        drawer.hear(&json!({"reply":"resumed","thread":"child","mode":"full-access",
+            "parent":{"thread":"parent","turn":1,"group":"check","task":"test","access":access},
+            "turns":[{"turn":1,"state":"done","message":"Fix it","answer":"Fixed."}]}));
+        drawer.hear(&json!({"reply":"review-evidence","thread":"child",
+            "evidence":{"task":"test","outcome":"done","assigned":{"turn":1,"answer_bytes":6},"checked":140}}));
+        assert!(drawer.shows("No observation for this turn"), "{access}");
+    }
+}
+
+fn card(threads: usize, detail: &str) -> Value {
+    json!({"reply":"resumed","thread":"parent","title":"Fix the limit","working":true,
+        "turns":[{"turn":1,"state":"working","message":"Fix the limit",
+        "requests":[{"request":"give","title":give_work_title(threads),"kind":"other","detail":detail,
+            "state":"waiting","answers":[{"answer":"once","name":"Allow once"},{"answer":"no","name":"Decline"}]}]}]})
+}
+
+fn shown(win: &mut VisualTestContext, role: Role, label: &str) -> Vec<gpui::accesskit::Rect> {
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    tree.nodes
+        .iter()
+        .filter(|(_, node)| node.role() == role && node.label() == Some(label))
+        .filter_map(|(_, node)| node.bounds())
+        .collect()
+}
+
+#[test]
+fn the_card_for_giving_work_fits_every_width_and_keeps_the_whole_brief() {
+    let lines: String = (0..700).map(|line| format!("- step {line}\n")).collect();
+    let detail =
+        format!("Codex · gpt-5.4 · high\n/work/tide\nAccess: Full access\n\n{lines}\nExpected to change: a.rs");
+    for large in [false, true] {
+        for threads in [1, 3] {
+            let (mut cx, model) = if large {
+                large_text_drawer(review_drawer)
+            } else {
+                let mut cx = TestAppContext::single();
+                let model = review_drawer(&mut cx);
+                (cx, model)
+            };
+            model.update(&mut cx, |m, _| {
+                m.agent
+                    .handle_event(parse_agent_event(&card(threads, &detail)).unwrap());
+            });
+            let (view, win) = cx.add_window_view(|_, cx| {
+                super::super::AgentSurface::new(model, "Virtual-1".into(), 0., 360., false, cx)
+            });
+            for (width, height) in [
+                (360., 480.),
+                (360., 960.),
+                (428., 860.),
+                (640., 860.),
+                (900., 860.),
+                (1280., 960.),
+            ] {
+                win.simulate_resize(size(px(width), px(height)));
+                win.run_until_parked();
+                let place = format!("{width} by {height}, {threads} threads, large text {large}");
+                let brief = shown(win, Role::Label, &detail);
+                let [brief] = brief.as_slice() else {
+                    panic!("{place}: {brief:?}")
+                };
+                let scale = win.update(|w, _| f64::from(w.scale_factor()));
+                assert!(
+                    brief.x0 >= 0. && brief.x1 <= f64::from(width) * scale,
+                    "{place}: {brief:?}"
+                );
+                view.read_with(win, |view, _| {
+                    let frame = view.frame.borrow();
+                    for id in ["answer:give:once", "answer:give:no"] {
+                        let (_, at, _) = frame.controls.iter().find(|(name, _, _)| name == id).unwrap();
+                        assert!(
+                            at.right() <= px(width) && at.bottom() <= px(height),
+                            "{place}: {id} {at:?}"
+                        );
+                    }
+                });
+                let title = format!("Collapse {}", give_work_title(threads));
+                assert_eq!(shown(win, Role::Button, &title).len(), 1, "{place}");
+                assert_eq!(
+                    shown(
+                        win,
+                        Role::Label,
+                        "A Model can receive the brief and files it reads. You can’t recall them."
+                    )
+                    .len(),
+                    1,
+                    "{place}"
+                );
+            }
+        }
+    }
+}
