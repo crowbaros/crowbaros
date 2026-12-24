@@ -124,7 +124,6 @@ pub(crate) const REVIEW_ACCESS: AccessMode = AccessMode {
 #[derive(Clone, Copy)]
 pub struct PromptCheck {
     pub turn: u64,
-    pub require_review_access: bool,
 }
 
 #[derive(Clone)]

@@ -336,7 +336,6 @@ enum Work {
     Send {
         message: String,
         input: Value,
-        require_review_access: bool,
     },
     History,
 }
@@ -1183,7 +1182,6 @@ impl Harness for Codex {
         p.work = Some(Work::Send {
             message: text.into(),
             input: input(context, attachments, text),
-            require_review_access: checked.as_ref().is_some_and(|(_, check)| check.require_review_access),
         });
         if (p.launch.is_some() || checked.is_some()) && !matches {
             p.fail("The checked session changed before sending.");

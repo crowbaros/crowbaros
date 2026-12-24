@@ -53,14 +53,10 @@ fn a_failed_start_drops_the_launch_choices_before_the_session_is_used_again() {
             servers: Vec::new(),
             recovered: false,
         },
-        Work::CheckPrompt(PromptCheck {
-            turn: 1,
-            require_review_access: false,
-        }),
+        Work::CheckPrompt(PromptCheck { turn: 1 }),
         Work::Send {
             message: "Read this".into(),
             input: json!([]),
-            require_review_access: false,
         },
     ] {
         let sending = matches!(work, Work::Send { .. });
@@ -727,10 +723,7 @@ fn post_ready_failure_preserves_forked_session_until_discarded_or_forgotten() {
         .unwrap();
     assert!(codex.forked_session("fork-1"));
 
-    codex.protocol.work = Some(Work::CheckPrompt(PromptCheck {
-        turn: 1,
-        require_review_access: false,
-    }));
+    codex.protocol.work = Some(Work::CheckPrompt(PromptCheck { turn: 1 }));
     codex.protocol.fail("access check failed");
     assert!(codex.forked_session("fork-1"));
 
@@ -738,7 +731,6 @@ fn post_ready_failure_preserves_forked_session_until_discarded_or_forgotten() {
     codex.protocol.work = Some(Work::Send {
         message: "hi".into(),
         input: json!([]),
-        require_review_access: false,
     });
     codex.protocol.fail("send failed");
     assert!(codex.forked_session("fork-1"));
@@ -1244,7 +1236,6 @@ fn deferred_approval_timeout_fails_promptly_and_archives_in_background_when_appr
     codex.protocol.work = Some(Work::Send {
         message: "next".into(),
         input: json!([]),
-        require_review_access: false,
     });
     codex.receive(Frame {
         id: Some(json!(bg_id)),
@@ -1434,7 +1425,6 @@ fn archive_orphan_session_queues_background_archive_only_when_initialized_and_id
     codex.protocol.work = Some(Work::Send {
         message: "hello".into(),
         input: json!([]),
-        require_review_access: false,
     });
     codex.receive(Frame {
         id: Some(json!(bg_id)),

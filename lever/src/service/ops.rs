@@ -2885,8 +2885,7 @@ impl Service {
                 .needs_task_handoff(tid)
                 .map_err(|e| error_outcome(ErrorCode::StorageError, &e))?;
         if moves_tasks
-            && (!origin.can_choose_access()
-                || !super::delegation::access_covers_review(inst.kind, parsed.requested_mode.unwrap_or(&meta.mode)))
+            && (!origin.can_choose_access() || !super::sides::known(parsed.requested_mode.unwrap_or(&meta.mode)))
         {
             return Err(error_outcome(
                 ErrorCode::Refused,

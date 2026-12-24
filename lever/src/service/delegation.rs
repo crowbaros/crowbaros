@@ -15,9 +15,9 @@ use crate::store::{
     ThreadMeta,
 };
 use crowbar_protocol::lever::{
-    AccessMode, AskSide, DelegateAccess, ErrorCode, HarnessInstanceConfig, HarnessKind, InstanceState,
-    MAX_ACTIVE_REVIEWS, ProjectDelegation, Reply, ReviewCapacity, ReviewModel, ReviewStatus, ReviewTarget, ReviewTools,
-    SendDelegate, TaskState, TaskSummary, TurnDelegate, resolve_delegate_target,
+    AccessMode, AskSide, DelegateAccess, ErrorCode, HarnessInstanceConfig, InstanceState, MAX_ACTIVE_REVIEWS,
+    ProjectDelegation, Reply, ReviewCapacity, ReviewModel, ReviewStatus, ReviewTarget, ReviewTools, SendDelegate,
+    TaskState, TaskSummary, TurnDelegate, resolve_delegate_target,
 };
 use std::fmt::Write as _;
 
@@ -104,7 +104,6 @@ fn failure_guidance<'a>(mut tasks: impl Iterator<Item = &'a TaskSummary>) -> &'s
 enum ReviewUse {
     Assignment,
     Continuation,
-    WorkResults,
 }
 
 enum ReviewChoice {
@@ -182,19 +181,11 @@ fn excerpt<'a>(text: &'a str, truncated: &mut bool) -> &'a str {
     &text[..end]
 }
 
-pub(super) fn access_covers_review(kind: HarnessKind, mode: &str) -> bool {
-    if kind.configured_access() {
-        AccessMode::parse(mode).is_some_and(|mode| REVIEW_ACCESS.within(mode))
-    } else {
-        mode == "full-access"
-    }
-}
-
 pub(super) fn move_access_refusal(parent: &ThreadMeta) -> &'static str {
     if parent.has_pending_move() {
-        "Choose compatible access to finish the move or select the original harness."
+        "Choose the access this thread has there to finish the move or select the original harness."
     } else {
-        "Choose a destination whose access covers the active tasks."
+        "Choose the access this thread has there before moving it with its tasks."
     }
 }
 
@@ -387,18 +378,11 @@ impl Service {
             ));
         }
         let here = person && target == parent.session_instance.as_deref() && !parent.has_pending_move();
-        if here
-            && record
-                .only_work_evidence(thread, &TaskEvidence::Handoff(0))
-                .map_err(storage)?
-        {
+        if here {
             return Ok(());
         }
         if let Some(mode) = mode
-            && (target == parent.session_instance.as_deref()
-                || !target
-                    .and_then(|id| self.instance_config(id))
-                    .is_some_and(|inst| access_covers_review(inst.kind, mode)))
+            && (target == parent.session_instance.as_deref() || !super::sides::known(mode))
         {
             return Err((ErrorCode::Refused, move_access_refusal(&parent).into()));
         }
@@ -1064,7 +1048,6 @@ impl Service {
             .ok_or(invalid)?
             .kind;
         let harness = self.thread_harness(thread).ok_or(invalid)?;
-        let only_work = record.only_work_evidence(thread, &evidence)?;
         if active.unsaved
             || active.stop_asked.is_some()
             || record.stop_pending(Some(thread))
@@ -1076,7 +1059,7 @@ impl Service {
             || parent.cwd != folder.cwd
             || !record.task_folder_matches(thread, folder, evidence)?
             || parent.mode != active.mode
-            || !(only_work && super::sides::known(&active.mode) || access_covers_review(kind, &active.mode))
+            || !super::sides::known(&active.mode)
             || harness.session_current_mode(session) != Some(&active.mode)
             || harness.session_for_thread(thread) != Some(session)
             || harness.thread_for_session(session) != Some(thread)
@@ -1098,7 +1081,7 @@ impl Service {
         } else {
             parent.session_instance.as_deref() == Some(instance)
                 && parent.harness_session_id.as_deref() == Some(session)
-                && self.results_fit(thread, &parent, only_work)?
+                && self.results_fit(thread, &parent)?
         };
         if !compatible {
             return Err(invalid.into());
@@ -1176,7 +1159,7 @@ impl Service {
         if parent.cwd != target.cwd
             || parent.harness_instance != target.instance
             || parent.needs_history
-            || !self.results_fit(&target.parent, &parent, only_work)?
+            || !self.results_fit(&target.parent, &parent)?
             || target.recovered && self.check_recovery_owner(&target.parent, &parent).is_err()
         {
             return Ok(ReviewDelivery::Hold);
@@ -1540,9 +1523,7 @@ impl Service {
     ) -> Result<(bool, String), RequestOutcome> {
         if let (Some(tid), Some(parent)) = (thread, parent) {
             if parent_instance.is_none() && parent_mode.is_none() {
-                let compatible = self
-                    .review_access_fits(tid, parent)
-                    .map_err(|err| error_outcome(ErrorCode::StorageError, &err))?;
+                let compatible = self.results_fit(tid, parent).map_err(storage)?;
                 return Ok((compatible, parent.mode.clone()));
             }
             let inst_id = parent_instance
@@ -1559,7 +1540,7 @@ impl Service {
                 && !archived
                 && inst.is_some_and(|i| {
                     i.enabled
-                        && access_covers_review(i.kind, mode)
+                        && super::sides::known(mode)
                         && (!i.kind.configured_access() || parent_mode.is_some() || (same_session && source_ok))
                 });
             return Ok((compatible, mode.to_owned()));
@@ -1579,7 +1560,7 @@ impl Service {
             },
             str::to_owned,
         );
-        let compatible = inst.is_some_and(|i| i.enabled && access_covers_review(i.kind, &mode));
+        let compatible = inst.is_some_and(|i| i.enabled && super::sides::known(&mode));
         Ok((compatible, mode))
     }
 
@@ -1630,21 +1611,11 @@ impl Service {
         }
     }
 
-    fn review_access_fits(&self, thread: &str, parent: &ThreadMeta) -> Result<bool, String> {
+    /// Whether a parent may give work and receive results.
+    pub(super) fn results_fit(&self, thread: &str, parent: &ThreadMeta) -> Result<bool, String> {
         Ok(self
             .review_access_refusal(thread, parent, ReviewUse::Assignment)?
             .is_none())
-    }
-
-    /// Whether a parent may receive results. Work ran with the parent's own
-    /// access, so a parent that has less now still gets what it asked for.
-    pub(super) fn results_fit(&self, thread: &str, parent: &ThreadMeta, only_work: bool) -> Result<bool, String> {
-        let usage = if only_work {
-            ReviewUse::WorkResults
-        } else {
-            ReviewUse::Assignment
-        };
-        Ok(self.review_access_refusal(thread, parent, usage)?.is_none())
     }
 
     fn review_access_refusal(
@@ -1671,8 +1642,7 @@ impl Service {
             Some(source) => source.mode.as_deref().unwrap_or_default(),
             None => &parent.mode,
         };
-        let known = matches!(usage, ReviewUse::WorkResults) && super::sides::known(mode);
-        if !known && !access_covers_review(inst.kind, mode) {
+        if !super::sides::known(mode) {
             return Ok(Some(refusal));
         }
         let confirmed = !inst.kind.configured_access() || self.recorded().source_access(thread, &parent.cwd)?;
@@ -1795,8 +1765,8 @@ impl Service {
 
 #[cfg(test)]
 mod tests {
-    use super::{HarnessKind, access_covers_review};
     use crate::service::thread_access::has_full_access;
+    use crowbar_protocol::lever::HarnessKind;
 
     #[test]
     fn review_evidence_and_rechecks_require_both_threads_to_remain_available() {
@@ -1900,17 +1870,12 @@ mod tests {
 
     #[test]
     fn a_mode_name_only_grants_the_access_its_harness_defines() {
-        assert!(access_covers_review(HarnessKind::Codex, "read-only+never"));
-        assert!(!access_covers_review(HarnessKind::Acp, "read-only+never"));
-        assert!(!access_covers_review(HarnessKind::Acp, "unrestricted"));
-        assert!(access_covers_review(HarnessKind::Acp, "full-access"));
-        assert!(!access_covers_review(HarnessKind::Codex, "full-access"));
+        assert!(!has_full_access(HarnessKind::Codex, "read-only+never"));
+        assert!(!has_full_access(HarnessKind::Acp, "read-only+never"));
+        assert!(!has_full_access(HarnessKind::Acp, "unrestricted"));
+        assert!(has_full_access(HarnessKind::Acp, "full-access"));
+        assert!(!has_full_access(HarnessKind::Codex, "full-access"));
         for mode in crowbar_protocol::lever::ANTIGRAVITY_MODES {
-            assert_eq!(
-                access_covers_review(HarnessKind::Antigravity, mode),
-                *mode == "full-access",
-                "{mode}"
-            );
             assert_eq!(
                 has_full_access(HarnessKind::Antigravity, mode),
                 *mode == "full-access",
@@ -1935,7 +1900,6 @@ mod tests {
                     let configured = has_full_access(HarnessKind::Codex, &id);
                     assert_eq!(configured, writes == "unrestricted" && review.is_empty(), "{id}");
                     assert_eq!(has_full_access(HarnessKind::Acp, &id), id == "full-access");
-                    assert!(!configured || access_covers_review(HarnessKind::Codex, &id));
                 }
             }
         }

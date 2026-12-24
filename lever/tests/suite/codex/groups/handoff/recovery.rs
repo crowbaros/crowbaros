@@ -317,9 +317,7 @@ fn retry_after_restart(named: bool, person: bool) {
     );
     let target = dir.0.join("new");
     let project = json!({"op":"make-project","thread":parent,"path":target});
-    let incompatible = if named { "ask-first" } else { "read-only" };
     for request in [
-        json!({"op":"set-mode","thread":parent,"mode":incompatible}),
         project.clone(),
         json!({"op":"send","thread":parent,"cwd":target,"text":"Switch folders"}),
     ] {

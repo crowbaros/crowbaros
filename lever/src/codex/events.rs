@@ -1161,12 +1161,8 @@ impl Codex {
                         .session
                         .clone()
                         .ok_or("The session ended before its access was checked.")?;
-                    if selected.id() != p.mode || check.require_review_access && !selected.covers_review() {
-                        self.stop_for_access(if check.require_review_access {
-                            "The session's access changed before the task evidence could be sent."
-                        } else {
-                            "The session's access changed before the message could be sent."
-                        });
+                    if selected.id() != p.mode {
+                        self.stop_for_access("The session's access changed before the message could be sent.");
                         return Ok(());
                     }
                     p.events.push(Event::AccessChanged {
@@ -1528,12 +1524,7 @@ impl Codex {
 
     pub(super) fn submit(&mut self) -> Result<(), String> {
         let p = &mut self.protocol;
-        let Some(Work::Send {
-            message,
-            input,
-            require_review_access,
-        }) = p.work.take()
-        else {
+        let Some(Work::Send { message, input }) = p.work.take() else {
             return Ok(());
         };
         let Some(turn) = p.turn else { return Ok(()) };
@@ -1549,10 +1540,6 @@ impl Codex {
                 || launch.effort.as_ref().is_some_and(|effort| params["effort"] != *effort))
         {
             return Err("The launch Model or effort changed before sending.".into());
-        }
-        if require_review_access && !access.covers_review() {
-            self.stop_for_access("The session's access changed before the task evidence could be sent.");
-            return Ok(());
         }
         access.apply_turn(&mut params);
         if p.review.is_some() || self.unsaved {

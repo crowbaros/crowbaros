@@ -796,7 +796,7 @@ fn a_delayed_stop_of_an_older_turn_preserves_a_newer_return() {
 
 #[test]
 fn a_ready_return_never_follows_the_parent_to_another_folder_or_harness() {
-    for change in ["cwd='/var'", "harness_instance='other'", "mode='ask-first'"] {
+    for change in ["cwd='/var'", "harness_instance='other'", "mode='configured'"] {
         let dir = TempDir::new();
         let (mut svc, handle, mut log, db, child) = collecting(&dir);
         working_parent(&mut svc, &handle, &mut log);

@@ -323,10 +323,10 @@ fn review_targets_keep_empty_discovery_private_before_and_after_the_folder_check
 }
 
 #[test]
-fn incompatible_access_explains_how_to_proceed_without_exposing_the_parent_mode() {
+fn access_lever_cannot_confirm_explains_how_to_proceed_without_exposing_the_parent_mode() {
     let dir = TempDir::new();
     let (mut svc, handle, mut log, db, parent, auth, _) = setup_caller(&dir, HarnessKind::OpenCode, true);
-    db.execute("UPDATE threads SET mode='ask-first' WHERE id=?1", [&parent])
+    db.execute("UPDATE threads SET mode='configured' WHERE id=?1", [&parent])
         .unwrap();
     let spawns = handle.spawns();
     let targets = json!({"op":"mcp-call","auth":auth,"meta_session":"main","tool":"review_targets","arguments":{}});

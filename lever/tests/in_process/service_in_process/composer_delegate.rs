@@ -192,6 +192,39 @@ fn task_count(db: &rusqlite::Connection) -> i64 {
 }
 
 #[test]
+fn a_read_only_child_works_on_under_any_known_mode_and_stops_under_one_lever_cannot_read() {
+    for (mode, stops) in [("ask-first", false), ("plan", false), ("custom", true)] {
+        let dir = TempDir::new();
+        let (mut svc, handle, mut log, db_path, thread, _) = setup_review_environment(&dir);
+        let request = json!({"op":"review","thread":thread,"turn":1,"key":"one","instance":"review-codex",
+            "model":"gpt-5.4","effort":"high","brief":"Check the diff."});
+        let given = svc
+            .handle_request(1, true, false, &request, &mut log)
+            .reply
+            .unwrap_or_else(|| project_reply(&mut svc, &mut log, 1));
+        assert_eq!(given["reply"], "review-accepted", "{given}");
+        handle.push_event(HarnessEvent::CatalogUpdated {
+            thread_id: thread.clone(),
+            catalog: None,
+            current_model: None,
+            current_mode: Some(mode.into()),
+            effort_changed: false,
+        });
+        svc.on_harness_readable(&mut log);
+        let db = rusqlite::Connection::open(&db_path).unwrap();
+        let state: String = db
+            .query_row(
+                "SELECT coalesce(stop_scope,state) FROM tasks WHERE id=?1",
+                [given["task"].as_str()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(state != "working", stops, "{mode} {state}");
+        svc.shutdown(&mut log).unwrap();
+    }
+}
+
+#[test]
 fn composer_delegate_resolves_live_targets_and_refuses_bad_names_without_starting_a_turn() {
     let dir = TempDir::new();
     let cwd = dir.0.to_str().unwrap().to_owned();
@@ -686,6 +719,8 @@ fn composer_delegate_enforces_delegation_setting_access_limit_folder_limit_and_c
     let narrow_thread = narrow["thread"].as_str().unwrap().to_owned();
     drive_init_and_session(&mut svc, &handle, &mut log, &narrow_thread, "narrow", "ask-first");
     finish_turn(&mut svc, &handle, &mut log, &narrow_thread, 1);
+    db.execute("UPDATE threads SET mode='configured' WHERE id=?1", [&narrow_thread])
+        .unwrap();
 
     let refused_access = svc
         .handle_request(
@@ -705,26 +740,26 @@ fn composer_delegate_enforces_delegation_setting_access_limit_folder_limit_and_c
     assert_eq!(refused_access["code"], "refused", "{refused_access}");
     assert_eq!(turn_count(&db, &narrow_thread), 1);
 
-    let turns_before_downgrade = turn_count(&db, &thread);
-    let refused_downgrade = svc
+    db.execute("UPDATE threads SET mode='ask-first' WHERE id=?1", [&narrow_thread])
+        .unwrap();
+    let named = svc
         .handle_request(
             1,
             true,
             false,
             &json!({
                 "op": "send",
-                "thread": thread,
-                "mode": "ask-first",
-                "text": "Downgrade mode while naming reviewer",
+                "thread": narrow_thread,
+                "text": "Review from narrow parent",
                 "delegate": {"kind":"exact","instance":"review-codex","model":"gpt-5.4","effort":"high"}
             }),
             &mut log,
         )
         .reply
         .unwrap();
-    assert_eq!(refused_downgrade["code"], "refused", "{refused_downgrade}");
-    assert_eq!(turn_count(&db, &thread), turns_before_downgrade);
+    assert_eq!(named["reply"], "sent", "{named}");
 
+    let turns_before = turn_count(&db, &thread);
     let refused_thread_caller = svc
         .handle_thread_request(
             9,
@@ -745,7 +780,7 @@ fn composer_delegate_enforces_delegation_setting_access_limit_folder_limit_and_c
         refused_thread_caller["message"],
         "Only the person can name a delegate target on a message."
     );
-    assert_eq!(turn_count(&db, &thread), turns_before_downgrade);
+    assert_eq!(turn_count(&db, &thread), turns_before);
 
     let restrict = json!([{"folder": cwd, "allowed": []}]);
     let set_limit = svc

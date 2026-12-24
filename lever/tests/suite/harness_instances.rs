@@ -1477,7 +1477,7 @@ fn only_the_person_can_change_delegation_and_the_choice_outlasts_a_restart() {
     let query = json!({"op":"review-targets","thread":tid,"instance":"alpha"});
     let first = ask_lever(&mut p, query.clone());
     assert_eq!(first["delegation"], "whenever-useful", "{first}");
-    assert_eq!(first["targets"][0]["status"], "incompatible-access");
+    assert_eq!(first["targets"][0]["status"], "unverified");
     let ask = json!({"when":"ask-before-delegating","disabled":["alpha"]});
     let save = json!({"op":"set-delegation","expected":{},"delegation":ask});
     assert_eq!(ask_lever(&mut surface, save.clone())["code"], "unsupported");
@@ -1586,7 +1586,7 @@ fn review_targets_explain_unavailable_instances_without_disclosing_settings() {
         ("signed-out", "unsupported-settings"),
         ("free", "catalog-unknown"),
         ("missing", "not-installed"),
-        ("alpha", "incompatible-access"),
+        ("alpha", "unverified"),
     ] {
         let target = targets.iter().find(|t| t["instance"] == id).unwrap();
         assert_eq!(target["status"], status, "{target}");

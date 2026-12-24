@@ -114,7 +114,7 @@ impl Service {
                 if !compared
                     && cwd == meta.cwd
                     && !record.group_stop_pending(&task.group)
-                    && self.results_fit(parent, &meta, !task.access.limited())?
+                    && self.results_fit(parent, &meta)?
                 {
                     tasks.push(task);
                 }

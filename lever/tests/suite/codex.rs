@@ -530,7 +530,7 @@ fn explicit_recovery_keeps_previous_answers_and_withdraws_pre_restart_requests()
 }
 
 #[test]
-fn review_targets_compare_the_effective_access_in_the_parents_folder() {
+fn read_only_targets_need_only_access_lever_can_confirm_in_the_parents_folder() {
     let dir = TempDir::new();
     std::fs::write(dir.0.join("full"), "").unwrap();
     std::fs::write(dir.0.join("workspace"), "example").unwrap();
@@ -545,10 +545,11 @@ fn review_targets_compare_the_effective_access_in_the_parents_folder() {
     assert_eq!(reply["parent_mode"], "unrestricted");
     assert_eq!(reply["targets"][0]["status"], "available", "{reply}");
     let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
-    for (mode, cwd) in [
-        ("unrestricted", "/elsewhere"),
-        ("configured", "/tmp"),
-        ("read-only", "/tmp"),
+    for (mode, cwd, status) in [
+        ("unrestricted", "/elsewhere", "incompatible-access"),
+        ("configured", "/tmp", "incompatible-access"),
+        ("read-only", "/tmp", "available"),
+        ("workspace-write", "/tmp", "available"),
     ] {
         db.execute(
             "UPDATE threads SET mode=?1, access_cwd=?2 WHERE id=?3",
@@ -556,7 +557,7 @@ fn review_targets_compare_the_effective_access_in_the_parents_folder() {
         )
         .unwrap();
         let reply = call(&mut peer, query.clone());
-        assert_eq!(reply["targets"][0]["status"], "incompatible-access", "{mode} {cwd}");
+        assert_eq!(reply["targets"][0]["status"], status, "{mode} {cwd}");
     }
 }
 
@@ -1565,7 +1566,7 @@ fn review_checks_the_limit_stop_and_project_again_when_the_session_is_ready() {
         let nested = call(&mut peer, review(receipt["child"].as_str().unwrap(), "nested", "No"));
         assert_eq!(nested["code"], "refused", "{nested}");
         let change = call(&mut peer, json!({"op":"set-mode","thread":parent,"mode":"read-only"}));
-        assert_eq!(change["code"], "refused", "{change}");
+        assert_eq!(change["reply"], "mode-set", "{change}");
         let op = match action {
             "disable" => json!({"op":"set-delegation","expected":{},"delegation":{"disabled":["fixture"]}}),
             "restrict" => {
@@ -1722,41 +1723,31 @@ fn review_stops_on_its_assigned_turn_while_the_parent_keeps_working() {
 }
 
 #[test]
-fn review_stops_if_the_parents_harness_tightens_access_while_they_work() {
+fn a_read_only_child_works_on_when_its_parent_gets_less_access_and_its_answer_comes_back() {
     let dir = TempDir::new();
     let (lever, mut peer, parent) = review_parent(&dir.0);
     let mut watcher = handshake(&lever.person);
     resume(&mut watcher, &parent);
-    let receipt = call(&mut peer, review(&parent, "first", "wait"));
+    let receipt = call(&mut peer, review(&parent, "first", "part 1"));
     assert_eq!(receipt["reply"], "review-accepted", "{receipt}");
-    crate::common::wait_until("the live review", || dir.0.join("reviews").exists());
+    crate::common::wait_until("the live review", || dir.0.join("ready-1").exists());
     let next = call(&mut peer, json!({"op":"send","thread":parent,"text":"tighten"}));
     assert_eq!(next["reply"], "sent", "{next}");
     let events = turn_events(&mut peer, &parent, 2);
     assert_eq!(text_of(&events), "after settings", "{events:?}");
     assert_eq!(resume(&mut peer, &parent)["mode"], "read-only");
-    let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
-    let stopped: bool = db
-        .query_row(
-            "SELECT stop_scope='thread' FROM tasks WHERE id=?1",
-            [receipt["task"].as_str().unwrap()],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert!(stopped);
-    assert_eq!(review_ended(&mut watcher, &receipt)["state"], "stopped");
-    let again = call(&mut peer, review(&parent, "next", "Still allowed?"));
-    assert_eq!(again["code"], "refused", "{again}");
-    let reason = crowbar_protocol::lever::ReviewStatus::IncompatibleAccess.label();
-    assert_eq!(again["message"], reason);
+    std::fs::write(dir.0.join("release-1"), "").unwrap();
+    assert_eq!(review_ended(&mut watcher, &receipt)["state"], "done");
+    let events = turn_events(&mut peer, &parent, 3);
+    let report = events.iter().find(|event| event["origin"] == "task-result").unwrap();
+    assert!(report["text"].as_str().unwrap().contains("Finding 1"), "{report}");
     let child = receipt["child"].as_str().unwrap();
-    let follow = call(&mut peer, json!({"op":"send","thread":child,"text":"Check again"}));
+    let follow = call(&mut peer, json!({"op":"send","thread":child,"text":"Private review"}));
     assert_eq!(follow["reply"], "sent", "{follow}");
-    let events = turn_events(&mut peer, child, 2);
-    let last = events.last().unwrap();
-    assert_eq!(last["event"], "failed", "{events:?}");
-    assert_eq!(last["message"], reason);
-    assert_eq!(std::fs::read_to_string(dir.0.join("reviews")).unwrap(), "wait\n");
+    assert_eq!(text_of(&turn_events(&mut peer, child, 2)), "Independent answer");
+    let again = call(&mut peer, review(&parent, "next", "Private review"));
+    assert_eq!(again["reply"], "review-accepted", "{again}");
+    assert_eq!(review_ended(&mut watcher, &again)["state"], "done");
 }
 
 #[test]

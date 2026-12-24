@@ -212,10 +212,7 @@ impl Service {
     }
 
     pub(super) fn stop_incompatible_reviews(&mut self, thread: &str, mode: &str, log: &mut Log) -> Vec<Broadcast> {
-        let kind = self
-            .slot_instance_id(&super::HarnessKey::Thread(thread.to_owned()))
-            .and_then(|id| self.instance_config(&id).map(|instance| instance.kind));
-        if kind.is_some_and(|kind| super::delegation::access_covers_review(kind, mode)) {
+        if super::sides::known(mode) {
             return Vec::new();
         }
         let mut events = Vec::new();

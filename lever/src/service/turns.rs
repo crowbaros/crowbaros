@@ -2726,10 +2726,7 @@ impl Service {
         if let Some(active) = self.turns.working_turn(thread_id)
             && (active.task_context.is_some() || active.launch.is_some())
         {
-            let check = crate::harness::PromptCheck {
-                turn,
-                require_review_access: self.hands_over_read_only_work(thread_id, active),
-            };
+            let check = crate::harness::PromptCheck { turn };
             let Some(harness) = self.thread_harness_mut(thread_id) else {
                 return self.fail_turn(thread_id, turn, "The session ended before sending the message.", log);
             };
@@ -2744,17 +2741,6 @@ impl Service {
             return Vec::new();
         }
         self.send_ready_prompt(thread_id, session_id, None, log)
-    }
-
-    /// Whether a turn gives the parent what read-only children found, so that
-    /// the parent's own access has to cover theirs.
-    fn hands_over_read_only_work(&self, thread: &str, active: &WorkingTurn) -> bool {
-        let evidence = match active.task_context {
-            Some(TaskContext::Report) => crate::store::TaskEvidence::Report(active.turn),
-            Some(TaskContext::Handoff) => crate::store::TaskEvidence::Handoff(active.turn),
-            Some(TaskContext::Work) | None => return false,
-        };
-        !matches!(self.recorded().only_work_evidence(thread, &evidence), Ok(true))
     }
 
     fn change_target(&self, thread: &str, turn: u64, log: &mut Log) -> Option<crate::store::ChangeTarget> {

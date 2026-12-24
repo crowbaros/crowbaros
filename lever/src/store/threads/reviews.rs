@@ -665,45 +665,6 @@ impl Store {
             .map_err(|e| format!("could not check the child's session: {e}"))
     }
 
-    pub(crate) fn is_work_group(&self, group: &str) -> Result<bool, String> {
-        self.conn
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM tasks WHERE group_id=?1)
-                    AND NOT EXISTS(SELECT 1 FROM tasks WHERE group_id=?1 AND limited_to<>'parent')",
-                [group],
-                |row| row.get(0),
-            )
-            .map_err(|e| format!("could not check what the group could do: {e}"))
-    }
-
-    /// Whether everything `evidence` hands to the parent came from children
-    /// that worked with the parent's own access.
-    pub(crate) fn only_work_evidence(&self, thread: &str, evidence: &TaskEvidence<'_>) -> Result<bool, String> {
-        let group = "SELECT count(*)>0 AND count(*)=sum(t.limited_to='parent')
-                     FROM task_groups g JOIN tasks t ON t.group_id=g.id WHERE g.parent_thread=?1";
-        match evidence {
-            TaskEvidence::Report(turn) => self.conn.query_row(
-                &format!("{group} AND {REPORTED}"),
-                params![thread, None::<i64>, *turn as i64],
-                |row| row.get(0),
-            ),
-            TaskEvidence::Handoff(turn) => self.conn.query_row(
-                &format!(
-                    "{group} AND (g.delivery IN ('collecting','ready') OR {REPORTED} OR {HAS_WORKING_ASSIGNMENT})"
-                ),
-                params![thread, None::<i64>, *turn as i64],
-                |row| row.get(0),
-            ),
-            TaskEvidence::Result(task) => self.conn.query_row(
-                &format!("{group} AND g.id=(SELECT group_id FROM tasks WHERE id=?2)"),
-                params![thread, task],
-                |row| row.get(0),
-            ),
-            TaskEvidence::Assignment(_) | TaskEvidence::Discussion(_) => return Ok(false),
-        }
-        .map_err(|e| format!("could not check what the tasks could do: {e}"))
-    }
-
     pub(crate) fn begin_review(
         &self,
         request: &ReviewGroup,

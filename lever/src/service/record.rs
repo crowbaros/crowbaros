@@ -1097,18 +1097,6 @@ impl<'a> Recorded<'a> {
         self.store.work_session(request, folder)
     }
 
-    pub(super) fn is_work_group(&self, group: &str) -> Result<bool, String> {
-        self.store.is_work_group(group)
-    }
-
-    pub(super) fn only_work_evidence(
-        &self,
-        thread: &str,
-        evidence: &crate::store::TaskEvidence<'_>,
-    ) -> Result<bool, String> {
-        self.store.only_work_evidence(thread, evidence)
-    }
-
     pub(super) fn side_parent(&self, thread: &str) -> Result<Option<String>, String> {
         Ok(self
             .store

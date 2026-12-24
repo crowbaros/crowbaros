@@ -511,7 +511,7 @@ fn a_wait_cannot_start_the_move_and_runs_once_after_the_person_continues() {
 }
 
 #[test]
-fn an_incompatible_or_failed_destination_leaves_the_child_with_the_original_parent() {
+fn an_unknown_mode_or_a_failed_destination_leaves_the_child_with_the_original_parent() {
     let dir = TempDir::new();
     let other = TempDir::new();
     let (lever, mut peer, parent) = setup(&dir.0, &other.0);
@@ -519,9 +519,9 @@ fn an_incompatible_or_failed_destination_leaves_the_child_with_the_original_pare
     let refused = call(
         &mut peer,
         json!({"op":"send","thread":parent,"instance":"other","model":"fixture",
-        "mode":"read-only","text":"Withheld"}),
+        "mode":"configured","text":"Withheld"}),
     );
-    assert_eq!(refused["code"], "refused", "{refused}");
+    assert_eq!(refused["code"], "invalid-mode", "{refused}");
     assert!(resume(&mut peer, &parent)["pending_move"].is_null());
     std::fs::write(other.0.join("other-folder"), "").unwrap();
     let n = open(&mut peer, &parent);
@@ -876,23 +876,23 @@ fn moving_between_access_policies_requires_a_live_confirmation_of_the_new_mode()
         assert_eq!(resume(&mut peer, &parent)["mode"], "choose-access");
         let withheld = call(&mut peer, json!({"op":"send","thread":parent,"text":"Withheld"}));
         assert_eq!(withheld["code"], "invalid-mode", "{withheld}");
-        let denied = call(&mut peer, json!({"op":"set-mode","thread":parent,"mode":"ask-first"}));
-        assert_eq!(denied["code"], "refused", "{denied}");
+        let chosen = call(&mut peer, json!({"op":"set-mode","thread":parent,"mode":"ask-first"}));
+        assert_eq!(chosen["reply"], "mode-set", "{chosen}");
+        let mode = if confirms { "ask-first" } else { "full-access" };
         let sent = call(
             &mut peer,
-            json!({"op":"send","thread":parent,"mode":"full-access","text":"Continue here"}),
+            json!({"op":"send","thread":parent,"mode":mode,"text":"Continue here"}),
         );
         assert_eq!(sent["reply"], "sent", "{sent}");
         let events = turn_events(&mut peer, &parent, sent["turn"].as_u64().unwrap());
         let received = std::fs::read_to_string(&log).unwrap();
         if confirms {
             assert_eq!(text_of(&events), "other answer", "{events:?}");
-            assert!(received.contains("session/set_config_option"), "{received}");
             assert!(received.contains(task["task"].as_str().unwrap()), "{received}");
             assert!(received.contains("waiting"));
             let current = resume(&mut peer, &parent);
             assert_eq!(current["session_instance"], "other");
-            assert_eq!(current["mode"], "full-access");
+            assert_eq!(current["mode"], "ask-first");
         } else {
             assert_eq!(events.last().unwrap()["event"], "failed", "{events:?}");
             assert!(!received.contains("session/prompt"));
@@ -1019,12 +1019,12 @@ fn task_result_pages_follow_the_assignment_across_reuse_restart_and_a_parent_mov
 }
 
 #[test]
-fn a_session_that_cannot_cover_the_task_may_not_read_its_answer_through_the_bridge() {
+fn a_parent_moved_to_less_access_still_reads_its_childs_answer_through_the_bridge() {
     let dir = TempDir::new();
     let other = TempDir::new();
     let (_lever, mut peer, parent) = setup(&dir.0, &other.0);
     let prefix = format!("{:<4096}", "Independent answer");
-    std::fs::write(dir.0.join("finding"), format!("{prefix}Withheld tail")).unwrap();
+    std::fs::write(dir.0.join("finding"), format!("{prefix}Later text")).unwrap();
     let mut request = review(&parent, "original", "Private review");
     request["done_when"] = json!("Name the affected files");
     let task = call(&mut peer, request);
@@ -1045,11 +1045,12 @@ fn a_session_that_cannot_cover_the_task_may_not_read_its_answer_through_the_brid
     let next = json!({"name":"task_result","arguments":result["next_task_result"]});
     let n = send_calls(&other.0, &mut peer, &parent, json!([read, next]));
     let result = tool_results(&mut peer, &parent, n);
-    assert!(!result.to_string().contains("Independent answer"), "{result}");
-    assert!(!result.to_string().contains("Withheld tail"), "{result}");
-    assert!(!result.to_string().contains("Name the affected files"), "{result}");
-    assert!(result["replies"][0]["error"].is_string(), "{result}");
-    assert!(result["replies"][1]["error"].is_string(), "{result}");
+    assert_eq!(result["replies"][0]["answer"], prefix, "{result}");
+    assert_eq!(
+        result["replies"][0]["conditions"]["done_when"],
+        "Name the affected files"
+    );
+    assert_eq!(result["replies"][1]["answer"], "Later text", "{result}");
 }
 
 #[test]
