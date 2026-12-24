@@ -96,8 +96,12 @@ fn failing(colors: &ThemeColors) -> std::collections::BTreeSet<(Role, Role, bool
 }
 
 impl ColorPlan {
-    /// Propose one edit that keeps every passing pair intact.
+    /// Propose one edit that keeps every passing pair intact and leaves nothing it could still improve.
     pub fn correction(&self, tone: Appearance, base: &ThemeColors) -> Option<Self> {
+        std::iter::successors(self.improvement(tone, base), |plan| plan.improvement(tone, base)).last()
+    }
+
+    fn improvement(&self, tone: Appearance, base: &ThemeColors) -> Option<Self> {
         let colors = self.resolve(base);
         let before = failing(&colors);
         if before.is_empty() {

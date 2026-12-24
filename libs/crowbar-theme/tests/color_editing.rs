@@ -410,6 +410,47 @@ proptest::proptest! {
 }
 
 #[test]
+fn correcting_text_also_corrects_what_the_linked_focus_then_changes() {
+    use crowbar_theme::{
+        Appearance::Dark,
+        color::Rgb,
+        editing::{ColorPlan, Role, measurements},
+        extract::Study,
+    };
+    let base = Study::Natural.palette(0x49d7e8, Dark);
+    let mut plan = ColorPlan::default();
+    plan.set(Role::Text, Rgb::from_color(base.canvas));
+    let fixed = plan.correction(Dark, &base).unwrap().resolve(&base);
+    for pair in measurements(&fixed) {
+        assert!(pair.contrast.passes(), "{}", pair.contrast);
+    }
+}
+
+proptest::proptest! {
+    #[test]
+    fn a_correction_leaves_nothing_to_correct_and_breaks_no_pair(
+        accent in 0..=0xffffff_u32, dark in proptest::prelude::any::<bool>(),
+        study in proptest::sample::select(crowbar_theme::extract::Study::ALL.to_vec()),
+        edits in proptest::collection::vec((any_role(), 0..=0xffffff_u32), 1..8),
+    ) {
+        use crowbar_theme::{Appearance, color::Rgb, editing::{ColorPlan, measurements}};
+        let tone = if dark { Appearance::Dark } else { Appearance::Light };
+        let base = study.palette(accent, tone);
+        let mut plan = ColorPlan::default();
+        for (role, rgb) in edits {
+            plan.set(role, Rgb::from_color(rgb));
+        }
+        if let Some(fixed) = plan.correction(tone, &base) {
+            proptest::prop_assert!(fixed.correction(tone, &base).is_none());
+            let after = measurements(&fixed.resolve(&base));
+            for (old, new) in measurements(&plan.resolve(&base)).iter().zip(&after) {
+                proptest::prop_assert!(!old.contrast.passes() || new.contrast.passes(), "{}", new.contrast);
+            }
+        }
+    }
+}
+
+#[test]
 fn measured_pairs_use_composited_pixels_and_a_correction_is_a_separate_choice() {
     use crowbar_theme::{
         Appearance::Dark,
