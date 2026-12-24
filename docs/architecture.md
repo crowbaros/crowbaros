@@ -3095,6 +3095,12 @@ record.
 - **Lever reaches the actions through the `crowbar` command.** It may not link `crowbar-actions`. The cost: a
   process for each call, and a catalog read at run time. What it buys: Lever
   writes no tool for an action by hand.
+- **Lever reads one version of its database.** It sets an older one aside whole
+  and starts empty, as
+  [its README](../lever/README.md#which-databases-lever-opens) says. The cost: a
+  change to the schema leaves the person's threads and projects out of the list,
+  though the file and every work folder stay. What it buys: the schema is one
+  statement of what is there, and no reader has to know an earlier one.
 - **Some outside programs are driven by reading what they print.** XBPS's
   tools, `wpctl`, `pw-mon`, and `sv status` have no interface but their
   text, so one module reads each. `crowbar_actions::software` holds XBPS's

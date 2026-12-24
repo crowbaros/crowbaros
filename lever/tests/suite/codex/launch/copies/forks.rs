@@ -15,7 +15,7 @@ fn existing(copy: &Value) -> Value {
 }
 
 #[test]
-fn upgrading_an_earlier_fork_table_leaves_the_fork_an_ordinary_thread_and_its_copy_unowned() {
+fn a_thread_in_a_copy_it_does_not_own_cannot_continue_there_and_keeps_others_out() {
     let dir = TempDir::new();
     let root = dir.0.join("Book");
     fs::create_dir(&root).unwrap();
@@ -33,13 +33,9 @@ fn upgrading_an_earlier_fork_table_leaves_the_fork_an_ordinary_thread_and_its_co
     };
     let before = setup();
     db.execute_batch(
-        "ALTER TABLE thread_forks DROP COLUMN folder_identity;
-         ALTER TABLE thread_forks DROP COLUMN folder_fingerprint;
-         ALTER TABLE thread_forks ADD COLUMN copy_id TEXT;
-         UPDATE thread_forks SET copy_id=(SELECT id FROM project_copies);
-         UPDATE threads SET cwd=(SELECT json_extract(details,'$.working.path') FROM project_copies)
+        "UPDATE threads SET cwd=(SELECT json_extract(details,'$.working.path') FROM project_copies)
             WHERE id IN (SELECT thread_id FROM thread_forks);
-         UPDATE meta SET value='39' WHERE key='schema_version';",
+         DELETE FROM thread_forks;",
     )
     .unwrap();
     for _ in 0..2 {

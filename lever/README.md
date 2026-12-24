@@ -5498,10 +5498,8 @@ explains how a choice changes what the Agent can find.
 
 Opening a project, adding a folder or choosing a project replies with
 `project-saved` and the chosen `project` ID or `null` on success.
-On upgrade, a pending project handoff identifies a folder
-to open. Other working directories can match known folders without
-becoming projects themselves. A completed handoff alone leaves no
-durable evidence of a project. Unrecognized work stays in the list.
+Other working directories can match known folders without becoming
+projects themselves. Unrecognized work stays in the list.
 A thread process cannot use the person's project controls. The Agent
 can still use `make_project` through its authenticated tool session.
 
@@ -5830,11 +5828,11 @@ another filesystem ID and is a different folder. Where such a filesystem
 reports no ID, as many network filesystems do, the device number stays in
 use and a new mount can still need **Change folder**.
 
-Lever saved the device number for every folder before schema version 56.
-Such an identity still names its folder when the inode and creation time
+A saved identity can hold a device number where the current form has a
+filesystem ID. It still names its folder when the inode and creation time
 match and neither filesystem has a device of its own. The first check of a
 listed project's folder saves the current form. A removed project keeps the
-earlier form, which also matches a snapshot of its folder. When the person
+device number, which also matches a snapshot of its folder. When the person
 opens such a snapshot, Lever first checks the removed project's own folder. If
 that is still in place, Lever saves its current form and the snapshot becomes a
 project of its own. If it is gone, Lever refuses the snapshot, since it can't
@@ -7836,8 +7834,8 @@ Lever stores its state in `--state` (mode `0700`, owned by the person):
   outlast their turn (each with its hold, its next time, and when it last
   started turns), `root_asks` (a thread's acts as root that wait on the
   person's answer), and the starting mode. Its `meta` table keeps the schema's
-  version; Lever does not open a database whose version is newer than its own,
-  or that it cannot read, and leaves it as it is.
+  version. [Which databases Lever opens](#which-databases-lever-opens) says
+  what Lever does with each version.
   `draft_sends` keeps only the drawer's first-send key and the resulting
   thread ID or `NULL`. The receipt survives thread deletion so that a
   delayed send cannot recreate the thread. Unsent drafts stay with the shell.
@@ -7846,8 +7844,7 @@ Lever stores its state in `--state` (mode `0700`, owned by the person):
   in sequence so Lever can append text or reopen a thread without scanning
   other subagents' messages. Indexes by thread and turn let Lever read
   requests, notes, steers and queued messages without scanning other
-  threads' records. Lever builds any missing indexes when it opens the
-  database.
+  threads' records.
   A request that waits when Lever starts is withdrawn, as any turn or subagent
   that was still working is interrupted. A write the database does not take is
   logged as an `error` that names what could not be done and nothing a thread
@@ -7861,12 +7858,36 @@ Lever stores its state in `--state` (mode `0700`, owned by the person):
   `videos/` with one still for each [video in a reply](#videos-in-a-reply).
   Archiving keeps the folder and deleting the thread removes it. A fork copies none of it.
 - `lever.log` (mode `0600`, rotated at 4 MiB to `lever.log.1`): UTC-timestamped
-  lines for `start`, `restart`, `listening`, `connection`, `harness`, `stop`,
-  and `error`. Nothing a peer sent, a thread said, or a harness answered is
+  lines for `start`, `restart`, `store` (an older database set aside),
+  `listening`, `connection`, `harness`, `waits`, `stop`, and `error`. Nothing a peer sent, a thread said, or a harness answered is
   ever written to `lever.log`.
 - `running` (mode `0600`): holds Lever's PID while running and is removed on a
   clean stop. If present at the next start, Lever logs a `restart` entry naming
   the previous PID and marks any still-working turns and subagents `interrupted`.
+
+### Which databases Lever opens
+
+Lever reads one schema version, its own, and converts no other:
+
+| `lever.sqlite` | What Lever does |
+|---|---|
+| Missing or empty | Makes a new database |
+| Its own version | Opens it and leaves the schema as it is |
+| An older version, or tables with no version | Sets it aside and starts an empty one |
+| A newer version, or one it cannot read | Does not start, and leaves it as it is |
+
+A database set aside stays in the state folder with every row and mode `0600`,
+as `lever-v<version>.sqlite` or `lever-unversioned.sqlite`. When that name is
+taken, `-2`, `-3` and so on go before `.sqlite`. A `store` line in `lever.log`
+says where it is. Lever never opens or removes it.
+
+The folders beside the database and each thread's own files stay too, with any
+work in them that is saved nowhere else. The new database lists none of those
+threads, projects or copies.
+
+If Lever cannot set the database aside, as when another program has it open,
+Lever does not start. The database keeps its name and every row, and the next
+start tries again.
 
 ### Pictures the Agent looks at
 

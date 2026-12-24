@@ -628,7 +628,16 @@ fn run_service(options: Options, started: Instant, log: &mut Log) -> Result<(), 
         ensure_private_dir(parent)?;
     }
 
-    let store = Store::open(&options.state.join("lever.sqlite"), unix_now())?;
+    let (store, set_aside) = Store::open_or_replace(&options.state.join("lever.sqlite"), unix_now())?;
+    if let Some(kept) = set_aside {
+        let _ = log.write(
+            Event::Store,
+            &format!(
+                "the store was from an older Lever, so it is kept as {} and a new one is empty",
+                kept.display()
+            ),
+        );
+    }
 
     let person_channel = Channel {
         peer: "the person",

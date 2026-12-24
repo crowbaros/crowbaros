@@ -104,8 +104,9 @@ fn a_message_during_automatic_work_reopens_finished_work_only_when_accepted() {
     }
 }
 
-fn a_store_keeps_its_projects_across_archive_and_restore(from: u32) {
-    let store = store_in_temp(&format!("project-archive-{from}"));
+#[test]
+fn a_project_keeps_its_settings_copies_and_notes_across_archive_and_restore() {
+    let store = store_in_temp("project-archive");
     let path = store.path().to_owned();
     sides::project(&store);
     sides::save_copy_and_actions(&store);
@@ -117,20 +118,7 @@ fn a_store_keeps_its_projects_across_archive_and_restore(from: u32) {
             "INSERT INTO project_folders(project,path,identity,main)
             VALUES ('p-notes','/work/Notes','notes',1), ('p-book','/work/Book','book',1);
          UPDATE projects SET pinned=1,icon='pencil',default_model='example' WHERE id='p-notes';
-         UPDATE projects SET visibility='removed' WHERE id='p-book';
-         DROP TRIGGER thread_list_change;
-         ALTER TABLE projects DROP COLUMN archive_id;
-         ALTER TABLE projects DROP COLUMN archive_epoch;
-         ALTER TABLE threads DROP COLUMN project_archive;
-         ALTER TABLE threads DROP COLUMN finished;
-",
-        )
-        .unwrap();
-    store
-        .conn
-        .execute(
-            "UPDATE meta SET value=?1 WHERE key='schema_version'",
-            [from.to_string()],
+         UPDATE projects SET visibility='removed' WHERE id='p-book';",
         )
         .unwrap();
     store.close().unwrap();
@@ -167,13 +155,6 @@ fn a_store_keeps_its_projects_across_archive_and_restore(from: u32) {
         "Only note"
     );
     sides::check_copy_and_actions(&store);
-}
-
-#[test]
-fn stores_from_before_archive_keep_project_settings_copies_and_notes_across_archive_and_restore() {
-    for from in [49, 50] {
-        a_store_keeps_its_projects_across_archive_and_restore(from);
-    }
 }
 
 #[test]
@@ -221,7 +202,7 @@ fn project_restore_inverts_exactly_its_own_membership_for_every_prior_archive_an
 }
 
 #[test]
-fn a_v38_store_gains_project_icons_and_keeps_pins_actions_moves_and_sides() {
+fn a_project_takes_an_icon_and_a_restart_keeps_its_pins_actions_moves_and_sides() {
     use super::sides;
     use crowbar_protocol::lever::{ProjectIcon, UpdateProject};
     let store = store_in_temp("project-icons");
@@ -246,24 +227,10 @@ fn a_v38_store_gains_project_icons_and_keeps_pins_actions_moves_and_sides() {
         .unwrap();
     sides::open_side(&store, 1);
     let original = store.projects().unwrap();
-    store
-        .conn
-        .execute_batch(
-            "ALTER TABLE projects DROP COLUMN icon;
-             ALTER TABLE projects DROP COLUMN visibility;
-             ALTER TABLE project_folders DROP COLUMN missing;
-             UPDATE meta SET value='38' WHERE key='schema_version';",
-        )
-        .unwrap();
     store.close().unwrap();
     let store = Store::open(&db, 40).unwrap();
-    let upgraded: String = store
-        .conn
-        .query_row("SELECT value FROM meta WHERE key='schema_version'", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!(upgraded, schema::SCHEMA_VERSION.to_string());
-    let migrated = store.projects().unwrap();
-    assert_eq!(migrated, original);
+    let reopened = store.projects().unwrap();
+    assert_eq!(reopened, original);
     assert!(
         store
             .project_paths()
@@ -272,7 +239,7 @@ fn a_v38_store_gains_project_icons_and_keeps_pins_actions_moves_and_sides() {
             .all(|p| !p.missing && p.missing_paths.is_empty())
     );
     assert_eq!(
-        migrated
+        reopened
             .iter()
             .map(|p| (p.id.as_str(), p.pinned, &p.icon))
             .collect::<Vec<_>>(),
@@ -301,7 +268,7 @@ fn a_v38_store_gains_project_icons_and_keeps_pins_actions_moves_and_sides() {
     let updated = store.save_action_project(&current, &next).unwrap();
     assert!(updated[0].pinned);
     assert_eq!(updated[0].icon, ProjectIcon::Image);
-    assert_eq!(updated[1], migrated[1]);
+    assert_eq!(updated[1], reopened[1]);
     store.close().unwrap();
     let store = Store::open(&db, 50).unwrap();
     assert_eq!(store.projects().unwrap(), updated);
@@ -310,8 +277,8 @@ fn a_v38_store_gains_project_icons_and_keeps_pins_actions_moves_and_sides() {
 }
 
 #[test]
-fn upgrading_twice_preserves_the_record_and_keeps_uncertain_history_unplaced() {
-    let store = store_in_temp("project-migration");
+fn a_pending_handoff_opens_its_folder_as_a_project_and_uncertain_history_stays_unplaced() {
+    let store = store_in_temp("pending-handoffs");
     let db = store.path().to_owned();
     let home = db.parent().unwrap();
     let project = home.join("Manual");
@@ -337,14 +304,8 @@ fn upgrading_twice_preserves_the_record_and_keeps_uncertain_history_unplaced() {
     Connection::open(&db)
         .unwrap()
         .execute_batch(
-            "UPDATE threads SET needs_handoff=1,handoff_kind='project' WHERE id IN ('placed','missing');
-         DROP INDEX pending_folders;
-         ALTER TABLE threads DROP COLUMN project_state;
-         ALTER TABLE threads DROP COLUMN project_id;
-         ALTER TABLE threads DROP COLUMN project_choices;
-         DROP TABLE project_folders;
-         DROP TABLE projects;
-         UPDATE meta SET value='26' WHERE key='schema_version';",
+            "UPDATE threads SET needs_handoff=1,handoff_kind='project',project_state='opening'
+             WHERE id IN ('placed','missing');",
         )
         .unwrap();
     let mut previous = None;
@@ -1107,7 +1068,7 @@ fn earlier_digest(folder: &Folder) -> Vec<u8> {
 }
 
 #[test]
-fn a_move_made_before_an_update_returns_only_to_the_original_previous_folder() {
+fn a_move_saved_with_a_device_number_returns_only_to_the_original_previous_folder() {
     let disk = "2050:5:9";
     let drive = "41:5:9";
     let named = "fs-00000000000000a1:5:9";
@@ -1134,10 +1095,6 @@ fn a_move_made_before_an_update_returns_only_to_the_original_previous_folder() {
                  moved_from_cwd='/work/Old',moved_from_folder=?3 WHERE id='moved'",
                 params![book.path, project, earlier_digest(&location("/work/Old", saved, None))],
             )
-            .unwrap();
-        store
-            .conn
-            .execute("UPDATE meta SET value='55' WHERE key='schema_version'", [])
             .unwrap();
         store.close().unwrap();
         let store = Store::open(&path, 2).unwrap();
@@ -1231,7 +1188,7 @@ fn the_folder_scan_never_waits_on_a_removed_project() {
 }
 
 #[test]
-fn an_update_keeps_the_folder_checks_saved_with_queued_messages() {
+fn a_restart_keeps_the_folder_checks_saved_with_queued_messages() {
     let store = store_in_temp("earlier-queue");
     let path = store.path().to_owned();
     let folder = location("/work/Book", "2050:5:9", Some(2050));
@@ -1239,8 +1196,7 @@ fn an_update_keeps_the_folder_checks_saved_with_queued_messages() {
     store
         .conn
         .execute_batch(&format!(
-            "INSERT INTO meta(key,value) VALUES ('queued_folder:checked','{checked}'),('queued_folder:unchecked','null');
-             UPDATE meta SET value='55' WHERE key='schema_version';"
+            "INSERT INTO meta(key,value) VALUES ('queued_folder:checked','{checked}'),('queued_folder:unchecked','null');"
         ))
         .unwrap();
     store.close().unwrap();

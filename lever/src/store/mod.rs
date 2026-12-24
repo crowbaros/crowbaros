@@ -516,9 +516,12 @@ impl Store {
 
     /// Opens or creates the SQLite database at `path` in WAL mode with
     /// person-only (`0600`) permissions on the database and its sidecar files.
+    /// A database with an older schema keeps every row under another name in
+    /// the same folder, and an empty one takes its place. One with a newer
+    /// schema, or whose version cannot be read, is refused and left as it is.
     /// Any turn left in `working` state by a prior Lever process is marked
-    /// `interrupted`.
-    pub fn open(path: &Path, now: i64) -> Result<Self, String> {
+    /// `interrupted`. Returns where a database with an older schema went.
+    pub fn open_or_replace(path: &Path, now: i64) -> Result<(Self, Option<PathBuf>), String> {
         let name = path.file_name().ok_or("Missing database file name.")?;
         let state = path
             .parent()
@@ -531,28 +534,26 @@ impl Store {
             .map_err(|e| format!("could not read state directory {}: {e}", state.display()))?;
         let database = state.join(name);
         let path = database.as_path();
-        if path.exists() {
-            schema::refuse_newer(path)?;
-        }
-        let file = OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(false)
-            .mode(0o600)
-            .open(path)
-            .map_err(|e| format!("could not create database {}: {e}", path.display()))?;
-        sys::fchmod(&file, 0o600).map_err(|e| format!("could not set mode on {}: {e}", path.display()))?;
-        drop(file);
-
-        let conn = Connection::open(path).map_err(|e| format!("could not open database {}: {e}", path.display()))?;
-        folders::register(&conn).map_err(|e| format!("could not prepare folder checks: {e}"))?;
-        schema::initialize(&conn, path, now)?;
-        tighten_permissions(path)?;
-        Ok(Self {
+        let set_aside = match path.exists().then(|| schema::inspect(path)).transpose()? {
+            Some(schema::Found::Older(version)) => Some(schema::set_aside(path, version)?),
+            Some(schema::Found::Empty | schema::Found::Current) | None => None,
+        };
+        let conn = open_current(path, now).map_err(|e| match &set_aside {
+            Some(kept) => format!("{e}; the store of an older Lever is kept at {}", kept.display()),
+            None => e,
+        })?;
+        let store = Self {
             path: database,
             state_identity,
             conn,
-        })
+        };
+        Ok((store, set_aside))
+    }
+
+    /// [`Store::open_or_replace`] without where an older database went.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn open(path: &Path, now: i64) -> Result<Self, String> {
+        Self::open_or_replace(path, now).map(|(store, _)| store)
     }
 
     pub fn close(self) -> Result<(), String> {
@@ -757,14 +758,36 @@ impl Store {
     }
 }
 
+fn open_current(path: &Path, now: i64) -> Result<Connection, String> {
+    let file = OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(path)
+        .map_err(|e| format!("could not create database {}: {e}", path.display()))?;
+    sys::fchmod(&file, 0o600).map_err(|e| format!("could not set mode on {}: {e}", path.display()))?;
+    drop(file);
+
+    let conn = Connection::open(path).map_err(|e| format!("could not open database {}: {e}", path.display()))?;
+    folders::register(&conn).map_err(|e| format!("could not prepare folder checks: {e}"))?;
+    schema::initialize(&conn, path, now)?;
+    tighten_permissions(path)?;
+    Ok(conn)
+}
+
+fn sidecar(database: &Path, suffix: &str) -> PathBuf {
+    let mut name = database.as_os_str().to_os_string();
+    name.push(suffix);
+    PathBuf::from(name)
+}
+
 fn tighten_permissions(db_path: &Path) -> Result<(), String> {
-    let mut paths = vec![db_path.to_path_buf()];
-    for suffix in ["-wal", "-shm"] {
-        let mut s = db_path.as_os_str().to_os_string();
-        s.push(suffix);
-        paths.push(PathBuf::from(s));
-    }
-    for p in paths {
+    for p in [
+        db_path.to_path_buf(),
+        sidecar(db_path, "-wal"),
+        sidecar(db_path, "-shm"),
+    ] {
         if p.exists() {
             sys::chmod(&p, 0o600).map_err(|e| format!("could not set mode on {}: {e}", p.display()))?;
         }

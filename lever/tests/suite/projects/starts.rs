@@ -39,7 +39,7 @@ fn script(dir: &Path) -> std::path::PathBuf {
 }
 
 #[test]
-fn upgrading_keeps_project_identity_and_thread_choices_without_creating_a_preference() {
+fn a_restart_keeps_project_identity_and_thread_choices_without_creating_a_preference() {
     let dir = TempDir::new();
     let book = dir.0.join("lever-home/Book");
     fs::create_dir_all(&book).unwrap();
@@ -55,21 +55,6 @@ fn upgrading_keeps_project_identity_and_thread_choices_without_creating_a_prefer
     );
     lever.signal(libc::SIGTERM);
     assert!(lever.wait().success());
-    let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
-    db.execute_batch(
-        "DROP TABLE thread_launches;
-         DROP TABLE launch_requests;
-         DROP TABLE harness_catalogs;
-         ALTER TABLE projects DROP COLUMN default_workspace;
-         ALTER TABLE projects DROP COLUMN default_instance;
-         ALTER TABLE projects DROP COLUMN default_model;
-         ALTER TABLE projects DROP COLUMN default_effort;
-         ALTER TABLE projects DROP COLUMN default_mode;
-         UPDATE meta SET value = '28' WHERE key = 'schema_version';",
-    )
-    .unwrap();
-    drop(db);
-
     let lever = launch();
     let mut peer = handshake(&lever.person);
     assert_eq!(open(&mut peer, &book), project);

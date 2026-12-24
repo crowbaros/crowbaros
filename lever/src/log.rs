@@ -1,8 +1,8 @@
 //! Lever's private log in the person's home (`lever.log`).
 //!
-//! Records starts, restarts, listening sockets, connections, stops, and errors
-//! — never anything a peer sent. Always mode 0600, rotated at 4 MiB to
-//! `lever.log.1`.
+//! Records starts, restarts, a store set aside, listening sockets, connections,
+//! stops, and errors — never anything a peer sent. Always mode 0600, rotated
+//! at 4 MiB to `lever.log.1`.
 
 use crate::sys;
 use std::fs::{File, OpenOptions};
@@ -17,6 +17,7 @@ const MAX_LOG: u64 = 4 * 1024 * 1024;
 pub enum Event {
     Start,
     Restart,
+    Store,
     Listening,
     Connection,
     Harness,
@@ -31,6 +32,7 @@ impl Event {
         match self {
             Event::Start => "start",
             Event::Restart => "restart",
+            Event::Store => "store",
             Event::Listening => "listening",
             Event::Connection => "connection",
             Event::Harness => "harness",
