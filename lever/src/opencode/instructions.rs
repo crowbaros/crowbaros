@@ -2,7 +2,7 @@ use crate::runtime_dir::{open_lever_runtime_subdir, sweep_regular_files_at};
 use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::os::fd::{AsFd, OwnedFd};
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 
 fn folder(runtime: Option<&OsStr>, create: bool) -> Result<(OwnedFd, PathBuf), String> {
     open_lever_runtime_subdir(runtime, crate::sys::current_uid(), "instructions", create, true)
@@ -18,10 +18,22 @@ pub(super) fn sweep_in(runtime: Option<&OsStr>) {
     }
 }
 
+fn as_opencode_names(folder: &str) -> PathBuf {
+    let mut name = PathBuf::new();
+    for part in Path::new(folder).components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => drop(name.pop()),
+            part => name.push(part),
+        }
+    }
+    name
+}
+
 pub(super) struct InstructionFile {
     path: PathBuf,
     held: Option<String>,
-    folders: HashMap<String, Option<String>>,
+    folders: HashMap<PathBuf, Option<String>>,
 }
 
 impl InstructionFile {
@@ -40,12 +52,14 @@ impl InstructionFile {
 
     pub(super) fn folder_opened(&mut self, folder: &str) {
         self.folders
-            .entry(folder.to_owned())
+            .entry(as_opencode_names(folder))
             .or_insert_with(|| self.held.clone());
     }
 
     pub(super) fn differs_in(&self, folder: &str, text: Option<&str>) -> bool {
-        self.folders.get(folder).is_some_and(|known| known.as_deref() != text)
+        self.folders
+            .get(&as_opencode_names(folder))
+            .is_some_and(|known| known.as_deref() != text)
     }
 
     pub(super) fn hold(&mut self, text: Option<&str>) -> Result<(), String> {

@@ -433,7 +433,7 @@ fn run(options: Options) -> Result<(), String> {
     let mut awaiting_prompt = HashMap::<String, RequestId>::new();
     let mut delete_failed_once: std::collections::HashSet<String> = std::collections::HashSet::new();
     let instruction_files = configured_instruction_files();
-    let mut known_folders: HashMap<String, Option<String>> = HashMap::new();
+    let mut known_folders: HashMap<std::path::PathBuf, Option<String>> = HashMap::new();
     let mut closed_sessions: std::collections::HashSet<String> = std::collections::HashSet::new();
 
     for line in reader.lines() {
@@ -489,7 +489,13 @@ fn run(options: Options) -> Result<(), String> {
             && let Some(paths) = &instruction_files
             && let Some(file) = log_file.as_mut()
         {
-            let folder = params["cwd"].as_str().unwrap_or_default().to_owned();
+            let mut folder = std::path::PathBuf::new();
+            for part in std::path::Path::new(params["cwd"].as_str().unwrap_or_default()).components() {
+                match part {
+                    std::path::Component::ParentDir => drop(folder.pop()),
+                    part => folder.push(part),
+                }
+            }
             let known = known_folders.entry(folder).or_insert_with(|| read_instructions(paths));
             writeln!(file, "{}", json!({ "instructions": known }))
                 .map_err(|e| format!("could not append instructions to the stub log: {e}"))?;

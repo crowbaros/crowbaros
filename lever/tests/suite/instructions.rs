@@ -973,20 +973,23 @@ fn however_an_opencode_session_ended_the_next_one_in_its_folder_gets_what_its_re
 fn the_next_session_gets_what_applies(ending: Ending) {
     let mut lab = Lab::new();
     lab.start();
-    for (at, (before, after)) in [
+    let texts = [
         (None, None),
         (Some("Before."), None),
         (None, Some("After.")),
         (Some("Before."), Some("After.")),
         (Some("Same."), Some("Same.")),
-    ]
-    .into_iter()
-    .enumerate()
+    ];
+    let spellings = ["part", "part/", "part/../part"];
+    for (at, ((before, after), spelled)) in texts
+        .into_iter()
+        .flat_map(|text| spellings.map(|spelled| (text, spelled)))
+        .enumerate()
     {
-        let case = format!("{ending:?} {before:?} {after:?}");
+        let case = format!("{ending:?} {before:?} {after:?} {spelled}");
         let (book, folder) = lab.project(&format!("book-{at}"));
-        let part = folder.join("part");
-        std::fs::create_dir(&part).unwrap();
+        std::fs::create_dir(folder.join("part")).unwrap();
+        let part = folder.join(spelled);
         let old = format!("project/{book}/instructions/project.md");
         let saved = before.map(|text| lab.save(&old, None, text));
         let mut path = old.clone();
