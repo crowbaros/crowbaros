@@ -245,7 +245,8 @@ impl Job {
                     .desktop_theme
                     .and_then(|id| paths.theme_store().get_theme(&id))
                     .map_or_default(|theme| format!(" The desktop now shows {}.", theme.name));
-                Outcome::Deleted(format!("Deleted “{name}”.{shown}"))
+                let warnings: String = deleted.warnings.iter().map(|text| format!(" {text}")).collect();
+                Outcome::Deleted(format!("Deleted “{name}”.{shown}{warnings}"))
             }
             Self::Restore(id) => {
                 let restored = library::restore_theme(paths, &id)?;

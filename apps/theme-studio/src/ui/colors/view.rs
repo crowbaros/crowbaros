@@ -97,7 +97,7 @@ impl super::Editor<'_> {
                 let h = self.controls.handle(Control::Color(command), cx).tab_stop(active);
                 let focused = h.is_focused(w);
                 let color = role.rgb(&colors);
-                let link = theme.plan.link(role);
+                let link = theme.link(role);
                 let tile = div()
                     .id(format!("ink-{role:?}"))
                     .role(Role::Button)
@@ -366,7 +366,7 @@ impl super::Editor<'_> {
         let p = self.palette;
         let role = self.colors.role;
         let color = role.rgb(&theme.colors());
-        let link = theme.plan.link(role);
+        let link = theme.link(role);
         let compact = width < 360.;
         let tight = small_entry(w);
         let heading = div()
@@ -414,7 +414,7 @@ impl super::Editor<'_> {
                     .tooltip(|w, cx| Tooltip::new("Choose role · Ctrl+G").build(w, cx)),
                 )
             });
-        let state = theme.plan.follows(role).map_or_else(
+        let state = theme.follows(role).map_or_else(
             || link.label().to_owned(),
             |source| format!("Linked to {}", source.label()),
         );

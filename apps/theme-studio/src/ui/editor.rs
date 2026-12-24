@@ -481,7 +481,7 @@ impl Studio {
         let colors = theme.colors();
         let result = if custom { theme.accent.rgb() } else { colors.accent };
         let label = if custom { "Sample" } else { "Theme accent" };
-        let linked = theme.plan.link(Ink::Accent) == Link::Linked;
+        let linked = theme.link(Ink::Accent) == Link::Linked;
         let edit = self
             .control(
                 ControlSpec::new(

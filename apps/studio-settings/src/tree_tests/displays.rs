@@ -466,7 +466,6 @@ fn refresh_change_applies_immediately_with_keep_revert_and_timeout(cx: &mut Test
             settings.handle_external_navigation(
                 ControlRequest::Navigate {
                     target: Some("crowbar-studio-settings://sound".into()),
-                    trial_invitation: None,
                 },
                 window,
                 cx,

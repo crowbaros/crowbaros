@@ -3055,7 +3055,6 @@ pub(crate) mod tests {
                 settings.handle_external_navigation(
                     ControlRequest::Navigate {
                         target: Some("crowbar-studio-settings://sound".into()),
-                        trial_invitation: None,
                     },
                     window,
                     cx,
@@ -3076,7 +3075,6 @@ pub(crate) mod tests {
                 settings.handle_external_navigation(
                     ControlRequest::Navigate {
                         target: Some("crowbar-studio-settings://nonexistent".into()),
-                        trial_invitation: None,
                     },
                     window,
                     cx,
@@ -3108,7 +3106,6 @@ pub(crate) mod tests {
                 settings.handle_external_navigation(
                     ControlRequest::Navigate {
                         target: Some("crowbar-studio-settings://sound".into()),
-                        trial_invitation: None,
                     },
                     window,
                     cx,

@@ -85,10 +85,7 @@ mod tests {
     use crowbar_protocol::settings::NavigateOutcome;
 
     fn request() -> ControlRequest {
-        ControlRequest::Navigate {
-            target: None,
-            trial_invitation: None,
-        }
+        ControlRequest::Navigate { target: None }
     }
 
     #[gpui::test]

@@ -6,7 +6,6 @@ use crowbar_theme::{
     Theme, ThemeStore,
     preferences::PreferenceEdits,
     store::{AppearanceLock, DesktopChange, SavedAppearance, WallpaperEdit, releases::ReleaseRef},
-    wallpaper,
 };
 use sha2::{Digest, Sha256};
 use std::path::PathBuf;
@@ -64,16 +63,6 @@ impl Background {
             pixels,
             source,
         })
-    }
-
-    pub(super) fn is_displayed(&self, store: &ThemeStore, saved: &SavedAppearance) -> bool {
-        let Ok(Some(bytes)) = saved.wallpaper_bytes(store) else {
-            return false;
-        };
-        let (Ok((a, old)), Ok((b, new))) = (wallpaper::decode(&bytes), wallpaper::decode(&self.pixels)) else {
-            return false;
-        };
-        a.width == b.width && a.height == b.height && old == new
     }
 
     fn is_unchanged(&self, store: &ThemeStore, theme: &Theme) -> bool {

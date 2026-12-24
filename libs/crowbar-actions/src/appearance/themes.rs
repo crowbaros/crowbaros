@@ -2,7 +2,6 @@
 
 use super::{
     Appearance, AppearancePaths, AppearanceRevision, BackgroundPreview, ThemeEntry, ThemeList, ThemeListArgs, revision,
-    selection::Background,
 };
 use crate::error::ActionError;
 use crowbar_theme::{
@@ -118,25 +117,6 @@ pub fn list_themes(paths: &AppearancePaths, args: &ThemeListArgs) -> Result<Them
         themes,
         next_offset,
     })
-}
-
-/// The installed release on screen, if the desktop shows its accepted colors and picture.
-pub fn applied_release(paths: &AppearancePaths) -> Option<Theme> {
-    let store = paths.theme_store();
-    let saved = store.saved_appearance().ok()??;
-    let theme = store.get_theme(saved.theme_id())?;
-    store.release_id(&theme)?;
-    if !saved.shows_edition(&theme) {
-        return None;
-    }
-    if saved.wallpaper_pinned() {
-        return Some(theme);
-    }
-    let Some(name) = saved.background() else {
-        return theme.backgrounds.is_empty().then_some(theme);
-    };
-    let shown = Background::stage(&store, &theme, name).ok()?;
-    shown.is_displayed(&store, &saved).then_some(theme)
 }
 
 /// Decode a thumbnail of a listed theme's background, away from the UI thread.

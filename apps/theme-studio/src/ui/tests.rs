@@ -1252,6 +1252,35 @@ fn deleting_a_personal_theme_asks_first_and_moves_a_desktop_that_shows_it(cx: &m
 }
 
 #[gpui::test]
+fn deleting_the_applied_theme_names_an_app_it_could_not_update(cx: &mut TestAppContext) {
+    use crowbar_ui::assert_window_tree;
+    use gpui::Role;
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = ThemeStore::new(dir.path().join("config"), dir.path().join("system"));
+    let palette = crowbar_theme::builtin::nord().colors;
+    store
+        .save_custom_theme("Harbor", palette, super::Appearance::Dark, &[])
+        .unwrap();
+    store.apply_theme("harbor", None).unwrap();
+    let gtk = dir.path().join("config/gtk-3.0");
+    std::fs::rename(&gtk, dir.path().join("moved")).unwrap();
+    std::fs::write(gtk, "").unwrap();
+    cx.update(init);
+    let (studio, cx) = window(cx, store.clone(), None);
+    open(&studio, cx, "harbor");
+    press(&studio, cx, StudioControl::Delete);
+    keys(cx, "tab enter");
+    assert!(store.library_theme("harbor").is_none());
+    let shown = cx.update(|_, cx| studio.read(cx).message.clone());
+    assert!(
+        shown.contains("GTK 3") && shown.contains("crowbar appearance sync"),
+        "{shown}"
+    );
+    assert_window_tree(cx).assert_visible(Role::Status, &shown);
+}
+
+#[gpui::test]
 fn an_unedited_theme_follows_a_change_made_elsewhere(cx: &mut TestAppContext) {
     use crowbar_actions::appearance::{
         AppearancePaths,

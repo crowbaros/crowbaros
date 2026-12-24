@@ -1845,64 +1845,64 @@ mod tests {
 
     #[test]
     fn an_import_is_no_call_and_a_call_is_found_through_the_use_that_names_it() {
-        let save = "crowbar_actions::appearance::save_checked";
+        let save = "crowbar_actions::appearance::apply";
         let imported = concat!(
-            "use crowbar_actions::appearance::{\n    self, AppearancePaths, NoAnimations, save_checked,\n};\n",
-            "pub use crowbar_actions::appearance::save_checked as save;\n",
+            "use crowbar_actions::appearance::{\n    self, AppearancePaths, NoAnimations, apply,\n};\n",
+            "pub use crowbar_actions::appearance::apply as save;\n",
             "fn save_draft(paths: &AppearancePaths) { let _ = write_it_here(paths, &NoAnimations); }\n",
         );
         assert!(
-            writes(&read(imported), "crowbar_actions::appearance") && writes(&read(imported), "save_checked"),
+            writes(&read(imported), "crowbar_actions::appearance") && writes(&read(imported), "apply"),
             "the tokens of the path are in the file, in its `use` items"
         );
         assert!(!makes_call(&read(imported), save), "a `use` item calls nothing");
 
         for calls in [
-            "fn save() { let _ = crowbar_actions::appearance::save_checked(&paths, &draft); }\n",
-            "fn save() { let _ = ::crowbar_actions::appearance::save_checked(&paths, &draft); }\n",
-            "use crowbar_actions::appearance;\nfn save() { let _ = appearance::save_checked(&paths, &draft); }\n",
-            "use crowbar_actions::appearance::{self, AppearancePaths};\nfn save() { let _ = appearance::save_checked(&paths); }\n",
-            "use crowbar_actions::{ErrorKind, appearance};\nfn save() { let _ = appearance\n    :: save_checked (&paths); }\n",
-            "use crowbar_actions::appearance as look;\nfn save() { let _ = look::save_checked(&paths); }\n",
-            "use crowbar_actions::appearance::save_checked;\nfn save() { let _ = save_checked(&paths); }\n",
-            "use crowbar_actions::appearance::{AppearancePaths, save_checked as save_all};\nfn save() { let _ = save_all(&paths); }\n",
-            "use crowbar_actions as actions;\nfn save() { let _ = actions::appearance::save_checked(&paths); }\n",
-            "use crowbar_actions::appearance;\nfn save() { let _ = appearance::save_checked::<NoAnimations>(&paths); }\n",
-            "use crowbar_actions::appearance;\nfn save() { let _ = guarded(&paths, appearance::save_checked); }\n",
-            "fn save() { let _ = guarded(crowbar_actions::appearance::save_checked); }\n",
-            "fn save() { let _ = guarded::<Paths>(crowbar_actions::appearance::save_checked, &paths); }\n",
-            "fn save() { fn inner() { use crowbar_actions::appearance; appearance::save_checked(&paths); } inner(); }\n",
+            "fn save() { let _ = crowbar_actions::appearance::apply(&paths, &draft); }\n",
+            "fn save() { let _ = ::crowbar_actions::appearance::apply(&paths, &draft); }\n",
+            "use crowbar_actions::appearance;\nfn save() { let _ = appearance::apply(&paths, &draft); }\n",
+            "use crowbar_actions::appearance::{self, AppearancePaths};\nfn save() { let _ = appearance::apply(&paths); }\n",
+            "use crowbar_actions::{ErrorKind, appearance};\nfn save() { let _ = appearance\n    :: apply (&paths); }\n",
+            "use crowbar_actions::appearance as look;\nfn save() { let _ = look::apply(&paths); }\n",
+            "use crowbar_actions::appearance::apply;\nfn save() { let _ = apply(&paths); }\n",
+            "use crowbar_actions::appearance::{AppearancePaths, apply as save_all};\nfn save() { let _ = save_all(&paths); }\n",
+            "use crowbar_actions as actions;\nfn save() { let _ = actions::appearance::apply(&paths); }\n",
+            "use crowbar_actions::appearance;\nfn save() { let _ = appearance::apply::<NoAnimations>(&paths); }\n",
+            "use crowbar_actions::appearance;\nfn save() { let _ = guarded(&paths, appearance::apply); }\n",
+            "fn save() { let _ = guarded(crowbar_actions::appearance::apply); }\n",
+            "fn save() { let _ = guarded::<Paths>(crowbar_actions::appearance::apply, &paths); }\n",
+            "fn save() { fn inner() { use crowbar_actions::appearance; appearance::apply(&paths); } inner(); }\n",
         ] {
             assert!(makes_call(&read(calls), save), "{calls}");
         }
 
         for calls_nothing in [
-            "use crowbar_actions::appearance::save_checked;\nfn save() {}\n",
-            "use crowbar_actions::appearance;\nfn save() { let _ = appearance::save_checked; }\n",
-            "use crowbar_actions::appearance;\nfn save() { let _ = (appearance::save_checked, 1); }\n",
-            "use crowbar_actions::appearance;\nfn save() { let _ = [appearance::save_checked]; }\n",
-            "use crowbar_actions::appearance;\nfn save() { log!(\"{:?}\", appearance::save_checked); }\n",
-            "use crowbar_actions::appearance;\nfn save() { let _ = appearance::save_checked_later(&paths); }\n",
+            "use crowbar_actions::appearance::apply;\nfn save() {}\n",
+            "use crowbar_actions::appearance;\nfn save() { let _ = appearance::apply; }\n",
+            "use crowbar_actions::appearance;\nfn save() { let _ = (appearance::apply, 1); }\n",
+            "use crowbar_actions::appearance;\nfn save() { let _ = [appearance::apply]; }\n",
+            "use crowbar_actions::appearance;\nfn save() { log!(\"{:?}\", appearance::apply); }\n",
+            "use crowbar_actions::appearance;\nfn save() { let _ = appearance::apply_later(&paths); }\n",
             "use crowbar_actions::appearance;\nfn save() { let _ = appearance::load(&paths); }\n",
-            "use crowbar_actions::appearance;\nfn save() { let _ = guarded(appearance::save_checked.clone()); }\n",
-            "use crowbar_actions::appearance;\nfn save() { let _ = my::appearance::save_checked(&paths); }\n",
-            "mod appearance;\nfn save() { let _ = appearance::save_checked(&paths); }\n",
-            "use crate::appearance;\nfn save() { let _ = appearance::save_checked(&paths); }\n",
-            "use crowbar_theme::appearance;\nfn save() { let _ = appearance::save_checked(&paths); }\n",
-            "fn save() { let _ = save_checked(&paths); }\n",
-            "fn save(appearance: &Appearance) { let _ = appearance.save_checked(&paths); }\n",
-            "fn save() -> &'static str { \"crowbar_actions::appearance::save_checked(\" }\n",
-            "// crowbar_actions::appearance::save_checked(&paths)\nfn save() {}\n",
-            "fn save() {}\n#[cfg(test)]\nmod tests { fn t() { crowbar_actions::appearance::save_checked(&paths); } }\n",
+            "use crowbar_actions::appearance;\nfn save() { let _ = guarded(appearance::apply.clone()); }\n",
+            "use crowbar_actions::appearance;\nfn save() { let _ = my::appearance::apply(&paths); }\n",
+            "mod appearance;\nfn save() { let _ = appearance::apply(&paths); }\n",
+            "use crate::appearance;\nfn save() { let _ = appearance::apply(&paths); }\n",
+            "use crowbar_theme::appearance;\nfn save() { let _ = appearance::apply(&paths); }\n",
+            "fn save() { let _ = apply(&paths); }\n",
+            "fn save(appearance: &Appearance) { let _ = appearance.apply(&paths); }\n",
+            "fn save() -> &'static str { \"crowbar_actions::appearance::apply(\" }\n",
+            "// crowbar_actions::appearance::apply(&paths)\nfn save() {}\n",
+            "fn save() {}\n#[cfg(test)]\nmod tests { fn t() { crowbar_actions::appearance::apply(&paths); } }\n",
         ] {
             assert!(!makes_call(&read(calls_nothing), save), "{calls_nothing}");
         }
 
         assert!(!makes_call(
-            &read("fn save() { crowbar_actions::appearance::save_checked(); }\n"),
-            "save_checked("
+            &read("fn save() { crowbar_actions::appearance::apply(); }\n"),
+            "apply("
         ));
-        assert!(!makes_call(&read("fn save() { save_checked(); }\n"), ""));
+        assert!(!makes_call(&read("fn save() { apply(); }\n"), ""));
     }
 
     #[test]

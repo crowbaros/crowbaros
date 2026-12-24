@@ -1200,7 +1200,6 @@ fn main() -> std::process::ExitCode {
         } else {
             requested_page.map(|page| page.to_protocol().uri().to_owned())
         },
-        trial_invitation: None,
     };
     let (_instance_guard, navigation) = match acquire_or_forward(
         &SettingsApp::StudioSettings.control_socket_for_current_user(),

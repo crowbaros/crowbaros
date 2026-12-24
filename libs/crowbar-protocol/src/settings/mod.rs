@@ -6,7 +6,6 @@ use crate::launcher::{LEVER_SETTINGS_DESKTOP, STUDIO_SETTINGS_DESKTOP};
 use crate::lever::project_settings_id;
 use serde::{Deserialize, Serialize};
 use std::ffi::OsString;
-use std::fmt;
 use std::path::PathBuf;
 
 /// Maximum encoded newline-terminated JSON request accepted on a Settings
@@ -777,7 +776,7 @@ pub fn is_settings_uri_scheme(raw: &str) -> bool {
 }
 
 /// One request sent over a Settings app's single-instance control socket.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ControlRequest {
     Navigate {
@@ -785,26 +784,7 @@ pub enum ControlRequest {
         /// existing window without changing pages.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         target: Option<String>,
-        /// Optional single-use connected theme preview invitation forwarded to
-        /// Studio Settings.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        trial_invitation: Option<String>,
     },
-}
-
-impl fmt::Debug for ControlRequest {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Navigate {
-                target,
-                trial_invitation,
-            } => f
-                .debug_struct("Navigate")
-                .field("target", target)
-                .field("has_trial_invitation", &trial_invitation.is_some())
-                .finish(),
-        }
-    }
 }
 
 /// Outcome of handling a [`ControlRequest::Navigate`] in a running Settings instance.
@@ -979,17 +959,6 @@ mod tests {
             assert_eq!(parse_lever_settings_uri(invalid), None, "uri: {invalid:?}");
             assert_eq!(parse_lever_settings_arg(invalid), None, "arg: {invalid:?}");
         }
-    }
-
-    #[test]
-    fn control_request_debug_redacts_trial_invitation() {
-        let req = ControlRequest::Navigate {
-            target: Some("crowbar-studio-settings://appearance".into()),
-            trial_invitation: Some("super-secret-token-value".into()),
-        };
-        let rendered = format!("{req:?}");
-        assert!(!rendered.contains("super-secret-token-value"), "{rendered}");
-        assert!(rendered.contains("has_trial_invitation: true"), "{rendered}");
     }
 
     #[test]

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-use super::{ThemeStore, click, init, keys, window};
+use super::{ThemeStore, click, init, keys, open, window};
 use crowbar_actions::appearance::{AppearancePaths, library::open_theme};
 use crowbar_theme::{
     Appearance,
@@ -565,6 +565,29 @@ fn linked_roles_identify_their_source(cx: &mut TestAppContext) {
     cx.simulate_input("#fce19a");
     cx.simulate_keystrokes("enter");
     status(cx, "Custom");
+}
+
+#[gpui::test]
+fn a_new_tone_links_the_colors_the_theme_came_with(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ThemeStore::new(dir.path().join("config"), dir.path().join("system"));
+    cx.update(init);
+    let (studio, cx) = window(cx, store, None);
+    open(&studio, cx, "nord");
+    let red = |cx: &mut VisualTestContext, state: &str, relink: bool| {
+        keys(cx, "ctrl-e ctrl-g end up up up up up up up up up up up up up up enter");
+        let tree = assert_window_tree(cx);
+        let usage = format!("{} · {}", Ink::Ansi1.label(), Ink::Ansi1.usage());
+        assert!(tree.find(Role::Status, &usage).is_some(), "{usage}");
+        assert!(tree.find(Role::Status, state).is_some(), "{state}");
+        assert_eq!(tree.find(Role::Button, "Relink").is_some(), relink);
+        keys(cx, "escape");
+    };
+    red(cx, "Custom", true);
+    keys(cx, "ctrl-l");
+    red(cx, "Linked to Danger", false);
+    keys(cx, "ctrl-l");
+    red(cx, "Custom", true);
 }
 
 #[gpui::test]
