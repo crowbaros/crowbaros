@@ -334,7 +334,7 @@ fn terminal_research_shows_the_parent_and_returns_behind_queued_input() {
     turn_events(&mut watcher, &parent, 6);
     let shown = terminal(&["--resume", child]);
     assert!(
-        shown.contains("[Research brief] > part 1")
+        shown.contains("[Brief] > part 1")
             && shown.contains("Count again")
             && shown.contains("Give the corrected total")
             && shown.contains("The source disagrees"),
