@@ -87,8 +87,8 @@ their own inks.
 | Signal Feather (`wallpaper.png` in the shell) | 1672 × 941 | 2,746,140 | CrowbarOS brand kit, generated raster |
 | Nightwatch | 1672 × 941 | 1,812,032 | CrowbarOS brand kit, generated raster |
 | Quiet Signal | 3840 × 2160 | 226,496 | CrowbarOS brand kit, vector export |
-| Solid black, for Nullkeel Black and High Contrast Dark | 1 × 1 | 87 each | CrowbarOS solid fill |
-| Solid white | 1 × 1 | 87 | CrowbarOS solid fill |
+| Solid black, for Nullkeel Black and High Contrast Dark | 1920 × 1080 | 6,139 each | CrowbarOS solid fill |
+| Solid white | 1920 × 1080 | 8,593 | CrowbarOS solid fill |
 | Hoarfrost | 2560 × 1440 | 1,677,539 | CrowbarOS contour study |
 | Rag Paper | 2560 × 1440 | 1,759,487 | CrowbarOS contour study |
 | Silverpoint | 2560 × 1440 | 936,797 | CrowbarOS contour study |
@@ -110,11 +110,11 @@ permission notice with copies or substantial portions. Two runs of
 produced identical bytes. No renderer or download is needed at runtime.
 
 The six Nullkeel manifests occupy 4,993 bytes. The three studies and solid
-black fill total 4,373,910 bytes. The six theme folders total 4,378,903
-bytes. The two High Contrast folders add 1,819 bytes.
+black fill total 4,379,962 bytes. The six theme folders total 4,384,955
+bytes. The two High Contrast folders add 16,377 bytes.
 [Base](../../base/host/image.sh) installs the three shared images once
 in the shell's asset directory, adding 4,784,668 bytes. The six choices and all seven images
-account for 9,163,571 bytes of the [offline installation](collection.md#offline-installation). These are logical file sizes, excluding
+account for 9,169,623 bytes of the [offline installation](collection.md#offline-installation). These are logical file sizes, excluding
 binaries, filesystem overhead and compression. No Base image was built
 for this calculation.
 

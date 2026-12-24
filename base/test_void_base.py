@@ -4680,6 +4680,16 @@ class DesktopArtwork(unittest.TestCase):
                 self.assertEqual((root / name).stat().st_mode & 0o777, 0o644, name)
                 self.assertEqual((root / name).read_bytes(), src.read_bytes(), name)
 
+    def test_theme_backgrounds_are_large_enough_to_fill_a_display_cleanly(self):
+        backgrounds = sorted((rootfs.ROOT / 'base/desktop/themes').glob('*/backgrounds/*.png'))
+        self.assertTrue(backgrounds)
+        for path in backgrounds:
+            header = path.read_bytes()[:24]
+            self.assertEqual(header[:8], b'\x89PNG\r\n\x1a\n', path)
+            width, height = int.from_bytes(header[16:20], 'big'), int.from_bytes(header[20:24], 'big')
+            self.assertGreaterEqual(width, 1920, path)
+            self.assertGreaterEqual(height, 1080, path)
+
     def test_collection_rejects_missing_art_and_missing_or_unsafe_notices(self):
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp) / 'source'

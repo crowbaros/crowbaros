@@ -64,7 +64,7 @@ def study(variant, filename, ground, ink, accent, tilt):
 
 
 def plain(theme, filename, ground):
-    surface = cairo.ImageSurface(cairo.FORMAT_RGB24, 1, 1)
+    surface = cairo.ImageSurface(cairo.FORMAT_RGB24, 1920, 1080)
     ctx = cairo.Context(surface)
     ctx.set_source_rgb(*rgb(ground))
     ctx.paint()
