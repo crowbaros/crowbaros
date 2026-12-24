@@ -2363,6 +2363,10 @@ accent, and a new tone drops it. Colors given in the same edit apply last
 and always hold. To keep a palette and change its accent, set the role with
 `--color accent=#rrggbb` instead of `--accent`.
 
+A study without an accent grows from the accent the theme has now. Going
+from `muted` back to `natural` keeps the softer accent unless you also pass
+the original one.
+
 The JSON `colors` argument of `theme create` and `theme edit` is a list,
 such as `[{"role":"canvas","value":"#0c161c"},{"role":"text","value":"#e8f1f2"}]`.
 The `color` argument of an edit is one operation:
