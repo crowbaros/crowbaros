@@ -37,18 +37,18 @@ pub(crate) const CHANGED: &str = "The session’s access changed. Check the chil
 pub(crate) fn explanation(
     error: Option<&str>,
     failure: Option<&TurnFailure>,
-    retry: Option<&TaskRetry>,
+    failed_start: Option<&TaskRetry>,
     checked_folder: bool,
     never_sent: bool,
 ) -> Cow<'static, str> {
     if let Some(known) = known(error, never_sent) {
         return known.into();
     }
+    if let Some(retry) = failed_start.filter(|_| never_sent) {
+        return retry.advice().into();
+    }
     if let Some(reason) = failure.and_then(TurnFailure::reason) {
         return reason.into();
-    }
-    if let Some(retry) = retry.filter(|_| never_sent) {
-        return retry.advice().into();
     }
     if checked_folder {
         "The cause is unknown. Open the child thread to check its work.".into()
@@ -82,9 +82,7 @@ fn known(error: Option<&str>, never_sent: bool) -> Option<&'static str> {
         Some(WORKSPACE) => WORKSPACE,
         Some(FOLDER_CHECK) => FOLDER_CHECK,
         Some(TURNED_OFF) => TURNED_OFF,
-        Some("The harness exited unexpectedly.") if never_sent => {
-            "The harness exited unexpectedly before the prompt was sent. No work had started for this assignment."
-        }
+        Some("The harness exited unexpectedly.") if never_sent => return None,
         Some("The harness exited unexpectedly.") => {
             "The harness exited unexpectedly. Check the child thread before trying again."
         }
@@ -151,7 +149,10 @@ mod tests {
         assert!(super::explanation(None, Some(&other), None, true, false).contains("cause is unknown"));
         let exit = Some("The harness exited unexpectedly.");
         let stopped = failed(FailureCause::HarnessStopped);
-        assert!(super::explanation(exit, Some(&stopped), None, false, true).contains("before the prompt was sent"));
+        assert_eq!(
+            super::explanation(exit, Some(&stopped), None, false, true),
+            "Codex stopped before it finished."
+        );
         assert!(super::explanation(exit, Some(&stopped), None, true, false).contains("Check the child thread"));
     }
 

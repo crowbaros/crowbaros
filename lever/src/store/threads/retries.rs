@@ -23,7 +23,7 @@ pub(super) fn summary(row: &rusqlite::Row<'_>, active: bool) -> rusqlite::Result
         return Ok(None);
     };
     let starts: u32 = row.get("starts")?;
-    let waits = active && row.get::<_, bool>("start_waits")?;
+    let waits = active && starts < NextStart::LIMIT && row.get::<_, bool>("last_start_failed")?;
     let state = if waits {
         RetryState::Waiting
     } else if row.get("never_sent")? {
@@ -64,9 +64,9 @@ impl Store {
             .conn
             .query_row(
                 &format!(
-                    "UPDATE tasks AS t SET start_failure=?4,start_waits=(t.starts<?5)
+                    "UPDATE tasks AS t SET start_failure=?4,last_start_failed=1
                      WHERE t.child_thread=?1 AND t.child_turn=?2 AND t.state='working' AND t.ended_at IS NULL
-                       AND t.stop_scope IS NULL AND NOT t.start_waits
+                       AND t.stop_scope IS NULL AND NOT t.last_start_failed
                        AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=?1)
                        AND EXISTS (
                          SELECT 1 FROM turns c JOIN threads h ON h.id=c.thread_id
@@ -77,13 +77,7 @@ impl Store {
                             AND (?3 IS NULL OR h.harness_session_id=?3))
                      RETURNING starts"
                 ),
-                params![
-                    child,
-                    turn as i64,
-                    session.filter(|id| !id.is_empty()),
-                    reason.as_str(),
-                    NextStart::LIMIT
-                ],
+                params![child, turn as i64, session.filter(|id| !id.is_empty()), reason.as_str()],
                 |row| row.get::<_, u32>(0),
             )
             .optional()
@@ -99,9 +93,9 @@ impl Store {
     pub(crate) fn start_again(&self, child: &str, turn: u64) -> Result<bool, String> {
         self.conn
             .execute(
-                "UPDATE tasks SET starts=starts+1,start_waits=0
+                "UPDATE tasks SET starts=starts+1,last_start_failed=0
                  WHERE child_thread=?1 AND child_turn=?2 AND state='working' AND ended_at IS NULL
-                   AND stop_scope IS NULL AND start_waits AND starts<?3",
+                   AND stop_scope IS NULL AND last_start_failed AND starts<?3",
                 params![child, turn as i64, NextStart::LIMIT],
             )
             .map(|changed| changed == 1)

@@ -593,7 +593,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
     ensure_column(&migration, "tasks", "progress_turn", "INTEGER")?;
     ensure_column(&migration, "tasks", "starts", "INTEGER NOT NULL DEFAULT 1")?;
     ensure_column(&migration, "tasks", "start_failure", "TEXT")?;
-    ensure_column(&migration, "tasks", "start_waits", "INTEGER NOT NULL DEFAULT 0")?;
+    ensure_column(&migration, "tasks", "last_start_failed", "INTEGER NOT NULL DEFAULT 0")?;
     ensure_column(
         &migration,
         "tasks",

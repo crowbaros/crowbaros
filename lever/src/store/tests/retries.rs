@@ -152,7 +152,7 @@ fn a_store_from_before_retries_keeps_its_tasks() {
     let old = Connection::open(&path).unwrap();
     old.execute_batch(
         "ALTER TABLE tasks DROP COLUMN starts; ALTER TABLE tasks DROP COLUMN start_failure;
-         ALTER TABLE tasks DROP COLUMN start_waits; ALTER TABLE tasks DROP COLUMN person_chose;
+         ALTER TABLE tasks DROP COLUMN last_start_failed; ALTER TABLE tasks DROP COLUMN person_chose;
          UPDATE meta SET value='64' WHERE key='schema_version';",
     )
     .unwrap();

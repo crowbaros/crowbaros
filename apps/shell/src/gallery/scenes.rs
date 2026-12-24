@@ -2260,10 +2260,9 @@ fn reviews(name: &str) -> Scene {
             started: row.started,
             ended: (!row.working).then_some(row.updated),
             error: match status {
-                "failed" if spent => Some(
-                    "The harness stopped before it was ready. Check the instance in Lever Settings before trying again."
-                        .into(),
-                ),
+                "failed" if spent => {
+                    Some("The harness stopped before it was ready. Open the child thread for what it last said.".into())
+                }
                 "failed" => Some("The harness exited unexpectedly. Check the child thread before trying again.".into()),
                 "interrupted" if recovery == Some(RecoveryState::Unsent) => Some(
                     "The task was interrupted before its prompt was sent. No work had started for this assignment."

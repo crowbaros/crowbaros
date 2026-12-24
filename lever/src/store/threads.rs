@@ -249,7 +249,7 @@ const TASK_COLUMNS: &str = "g.id,g.parent_turn,t.id,t.position,t.state,t.instanc
                             WHERE w.task=t.id AND (w.evidence<>'expected' OR t.ended_at IS NULL AND p.state='working')
                             GROUP BY p.thread_id,w.evidence) o)
                     END AS overlaps,t.cwd AS work_folder,
-                    t.starts,t.start_failure,t.start_waits,
+                    t.starts,t.start_failure,t.last_start_failed,
                     t.state IN ('failed','stopped','interrupted') AND EXISTS (
                         SELECT 1 FROM turns c WHERE c.thread_id=t.child_thread AND c.turn_number=t.child_turn
                           AND c.review_admission='initial' AND c.review_source IS NULL) AS never_sent,
@@ -327,10 +327,11 @@ fn task_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
             let failure = r
                 .get::<_, Option<String>>("turn_failure")?
                 .and_then(|failure| serde_json::from_str(&failure).ok());
+            let last_start_failed: bool = r.get("last_start_failed")?;
             let explanation = crate::harness::review_failure::explanation(
                 reason.as_deref(),
                 failure.as_ref(),
-                retry.as_ref(),
+                retry.as_ref().filter(|_| last_start_failed),
                 r.get("checked_folder")?,
                 r.get("never_sent")?,
             );

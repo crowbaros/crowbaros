@@ -145,9 +145,9 @@ fn starts_run_out_and_the_report_is_ready_without_anything_sent() {
         failed["retry"],
         json!({"attempt":3,"limit":3,"reason":"exited","state":"unsent"})
     );
-    assert!(
-        failed["error"].as_str().unwrap().contains("exited unexpectedly"),
-        "{failed}"
+    assert_eq!(
+        failed["error"],
+        "The harness stopped before it was ready. Open the child thread for what it last said."
     );
     assert_eq!(failed["recovery"], Value::Null);
     assert_eq!((run.handle.spawns() - spawned, run.briefs()), (2, 0));
@@ -316,4 +316,20 @@ fn a_harness_turned_off_while_an_assignment_waits_does_not_start_again() {
     assert!(task["error"].as_str().unwrap().contains("turned off"), "{task}");
     assert_eq!(run.handle.spawns(), spawned);
     run.stays_closed("turned off");
+}
+
+#[test]
+fn a_start_that_is_refused_ends_the_task_with_its_own_cause() {
+    let mut run = Started::new(PAUSE);
+    run.exit();
+    run.open();
+    run.fail_session(Failure::new("Private refusal", Some(FailureCause::NotSignedIn)));
+    let task = run.task();
+    assert_eq!(task["state"], "failed", "{task}");
+    assert_eq!(task["retry"]["attempt"], 2, "{task}");
+    assert!(
+        task["error"].as_str().unwrap().contains("needs you to sign in"),
+        "{task}"
+    );
+    run.stays_closed("refused");
 }
