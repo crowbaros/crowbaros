@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: MIT
 
-use super::{Settings, Tools, editor};
-use crate::pages::{
-    choices,
-    common::{PageAction, device_button, tab_focus},
-};
+use super::{Settings, Tools, choices, edit, tab_focus};
+use crate::pages::common::{PageAction, device_button};
 use crowbar_theme::typography::TextSize;
 use crowbar_ui::{ButtonLabel, Icon, TEXT_LABEL, TEXT_SUPPORTING};
 use gpui::{Context, Div, FocusHandle, KeyDownEvent, Role, Window, div, prelude::*, px, rgb};
@@ -13,7 +10,7 @@ const SMALLEST: TextSize = TextSize::STOPS[0];
 const LARGEST: TextSize = TextSize::STOPS[TextSize::STOPS.len() - 1];
 
 fn change(this: &mut Settings, size: TextSize, cx: &mut Context<Settings>) {
-    editor::edit(this, cx, |state| state.set_text_size(size));
+    edit(this, cx, |preferences| preferences.text_size = size);
 }
 
 pub(super) struct Stepper {

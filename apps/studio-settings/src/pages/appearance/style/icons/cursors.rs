@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
 
-use super::{Editor, Field, Settings, choice, editor, note, tab_focus, toggled};
+use super::{Editor, Field, Settings, choice, controls, edit};
 use crowbar_actions::fulcrum::FulcrumBridge;
-use crowbar_theme::cursor::{Cursor, CursorEdits, Family, Reset, Size};
-use crowbar_ui::{CursorShape, compact::focus_ring, toggle_pill};
+use crowbar_theme::cursor::{Cursor, Family, Size};
+use crowbar_ui::{CursorShape, compact::focus_ring};
 use gpui::{Context, Div, FocusHandle, Role, Window, div, img, prelude::*, px, rgb};
 use std::sync::Arc;
 
@@ -11,8 +11,6 @@ pub(super) struct Controls {
     sample: FocusHandle,
     family: Field,
     size: Field,
-    lock_family: FocusHandle,
-    lock_size: FocusHandle,
     checking: bool,
     support_note: Option<&'static str>,
 }
@@ -27,7 +25,7 @@ impl Controls {
         cx.spawn(async move |this, cx| {
             let result = query.await;
             let _ = this.update(cx, |this, cx| {
-                let cursors = &mut this.pages.appearance.inspector.icons.cursors;
+                let cursors = &mut controls(this).icons.cursors;
                 cursors.checking = false;
                 cursors.support_note = match result {
                     Ok(true) => None,
@@ -45,8 +43,6 @@ impl Controls {
             sample: cx.focus_handle(),
             family: Field::new("Cursor family", cx).described_by("Apps can supply their own cursors. Ctrl Shift P"),
             size: Field::new("Cursor size", cx).described_by("Logical pixels before display scaling."),
-            lock_family: tab_focus(cx),
-            lock_size: tab_focus(cx),
             checking: false,
             support_note: None,
         }
@@ -57,27 +53,12 @@ impl Controls {
     }
 
     pub(super) fn focused(&self, window: &Window) -> bool {
-        self.family.is_focused(window)
-            || self.size.is_focused(window)
-            || self.lock_family.is_focused(window)
-            || self.lock_size.is_focused(window)
-            || self.sample.is_focused(window)
+        self.family.is_focused(window) || self.size.is_focused(window) || self.sample.is_focused(window)
     }
 
     pub(super) fn render(&self, editor: &Editor<'_, '_>, width: f32, stack: bool) -> gpui::Stateful<Div> {
         let p = editor.tools.palette;
-        let cursor = editor.state.cursor();
-        let adjustment = cursor.adjustment;
-        let family = cursor.locked.family.is_some();
-        let size = cursor.locked.size.is_some();
-        let hint = match (family, size) {
-            (true, true) => Some("Unlock a setting to use this theme’s choice for it."),
-            (true, false) => Some("Unlock the family to use this theme’s cursor."),
-            (false, true) => Some("Unlock the size to use this theme’s cursor size."),
-            (false, false) => None,
-        };
-        let sizes = std::iter::once(None).chain(Size::ALL.map(Some));
-        let size_label = |s: Option<Size>| s.map_or_else(|| "Inherit".into(), |value| value.to_string());
+        let cursor = editor.state.preferences().cursor;
         let fields = div()
             .flex()
             .flex_col()
@@ -88,42 +69,19 @@ impl Controls {
             .child(choice(
                 &editor.rows,
                 &self.family,
-                adjustment.family,
+                cursor.family,
                 &Family::ALL,
                 |family| img(CursorShape::Arrow.image(family)).size(px(20.)),
-                |state, family| {
-                    state.edit_cursor(CursorEdits {
-                        family,
-                        reset: Some(Reset::Family),
-                        ..Default::default()
-                    });
-                },
+                |preferences, family| preferences.cursor.family = family,
             ))
             .child(editor.rows.row(
                 &self.size,
-                size_label(adjustment.size),
-                sizes.map(|value| (size_label(value), value == adjustment.size)),
-                move |this, index, cx| {
-                    editor::edit(this, cx, |state| {
-                        state.edit_cursor(CursorEdits {
-                            size: index.checked_sub(1).map(|i| Size::ALL[i]),
-                            reset: Some(Reset::Size),
-                            ..Default::default()
-                        });
-                    });
-                },
+                cursor.size.to_string(),
+                Size::ALL.map(|size| (size.to_string(), size == cursor.size)),
+                |this, index, cx| edit(this, cx, |preferences| preferences.cursor.size = Size::ALL[index]),
             ))
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_1()
-                    .child(self.lock(editor, Part::Family, family))
-                    .child(self.lock(editor, Part::Size, size)),
-            )
-            .when_some(hint, |d, text| d.child(note(p, "cursor-lock-hint", text.into())))
             .when_some(self.support_note, |d, text| {
-                d.child(note(p, "cursor-support", text.into()))
+                d.child(editor.tools.status("cursor-support", text, p.muted).px_2())
             });
         div()
             .id("cursor-details")
@@ -137,53 +95,11 @@ impl Controls {
             .child(fields)
     }
 
-    fn lock(&self, editor: &Editor<'_, '_>, part: Part, on: bool) -> gpui::Stateful<Div> {
-        let (id, label, name) = match part {
-            Part::Family => ("lock-cursor-family", "Lock family", "Lock cursor family"),
-            Part::Size => ("lock-cursor-size", "Lock size", "Lock cursor size"),
-        };
-        let handle = match part {
-            Part::Family => &self.lock_family,
-            Part::Size => &self.lock_size,
-        };
-        let focus = handle.clone();
-        editor
-            .tools
-            .link(id, handle, label, editor.editable, move |this, w, cx| {
-                this.pages.appearance.inspector.choices.hide();
-                w.focus(&focus, cx);
-                let mut edit = CursorEdits::default();
-                match part {
-                    Part::Family => edit.lock_family = Some(!on),
-                    Part::Size => edit.lock_size = Some(!on),
-                }
-                editor::edit(this, cx, |state| state.edit_cursor(edit));
-            })
-            .role(Role::Switch)
-            .aria_label(name)
-            .aria_description("Keep this choice across themes.")
-            .aria_toggled(toggled(on))
-            .bg(gpui::transparent_black())
-            .gap_2()
-            .child(toggle_pill(on, editor.tools.palette))
-    }
-
     fn preview(&self, editor: &Editor<'_, '_>, cursor: Cursor, width: f32, stack: bool) -> Div {
         let window = editor.tools.window;
         let p = editor.tools.palette;
-        let resolved = cursor.resolve();
-        let family = resolved.family.value;
-        let size = resolved.size.value;
+        let Cursor { family, size } = cursor;
         let caption = format!("{family} · {size}");
-        let sources = if resolved.family.source == resolved.size.source {
-            resolved.family.source.label().to_owned()
-        } else {
-            format!(
-                "Family: {} · Size: {}",
-                resolved.family.source.label(),
-                resolved.size.source.label()
-            )
-        };
         let short = crate::layout::Layout::short(window);
         let focus = self.sample.clone().tab_stop(stack || short);
         let span = if stack { width - 24. } else { (width * 0.44).min(390.) };
@@ -202,7 +118,6 @@ impl Controls {
             .debug_selector(|| "Cursor sample".into())
             .role(Role::Group)
             .aria_label(format!("Cursor preview: {caption}"))
-            .aria_description(format!("Bundled. {sources}"))
             .track_focus(&focus)
             .map(|d| crate::scroll::target(d, focus.is_focused(window)))
             .when(focus.is_focused(window) && window.last_input_was_keyboard(), |d| {
@@ -252,12 +167,5 @@ impl Controls {
                         .child(caption),
                 )
             })
-            .child(note(p, "cursor-source", format!("Bundled · {sources}")))
     }
-}
-
-#[derive(Clone, Copy)]
-enum Part {
-    Family,
-    Size,
 }

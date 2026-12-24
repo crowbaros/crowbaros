@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: MIT
 
-use super::Tools;
-use super::catalog::{origin, picture_label};
-use super::{AppearancePage, AppearanceState, Palette, Settings, choice_hover, tab_focus, toggled};
-use crate::layout::Layout;
-use crowbar_actions::appearance::{AppearancePaths, TextSize};
+use super::{
+    AppearancePage, Panel, Tools, artwork_label, choice_hover, compact_height, content_width,
+    layout::{MAX_COLUMNS, MAX_ROWS, PICTURES, search_height, theme_grid, wallpaper_width, wallpapers_shown},
+    tab_focus, toggled,
+};
+use crate::{Settings, layout::Layout, pages::appearance::state::origin, theme::Palette};
+use crowbar_theme::{store::LibraryTheme, typography::TextSize};
 use crowbar_ui::{
     TextInput, TextInputEvent,
     compact::{choice_frame, focus_ring, search_field, signal},
@@ -15,50 +17,9 @@ use gpui::{
     prelude::*, px, rgb,
 };
 
-const MAX_COLUMNS: usize = 5;
-const MAX_ROWS: usize = 3;
-const PICTURES: usize = 3;
 const SCROLL_WIDTH: f32 = 18.;
 const ROW_GAP: f32 = 4.;
 const FOCUS_OUTSET: f32 = 4.;
-
-fn search_height(window: &Window, text: TextSize) -> f32 {
-    text.grow(if Layout::short(window) { 34. } else { 38. })
-}
-
-fn theme_grid(window: &Window, text: TextSize, expanded: bool, count: usize) -> (usize, usize) {
-    let width = super::content_width(window, text);
-    let columns = if width < 336. {
-        1
-    } else if width < 460. {
-        2
-    } else if count <= 3 && !expanded && width <= 778. && window.viewport_size().height >= px(620.) {
-        3
-    } else if width >= 932. {
-        MAX_COLUMNS
-    } else if width >= 688. {
-        4
-    } else {
-        3
-    };
-    let height = window.viewport_size().height;
-    let rows = if expanded {
-        let header = super::HeaderLayout::new(window, text);
-        let extra_row = if header.stack {
-            960.
-        } else {
-            696. + header.width * 9. / 16.
-        };
-        1 + usize::from(height >= px(extra_row)) + usize::from(height >= px(extra_row + 176.))
-    } else if height < px(640.) {
-        1
-    } else if height >= px(960.) {
-        MAX_ROWS
-    } else {
-        2
-    };
-    (columns, columns * rows)
-}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Row {
@@ -74,35 +35,14 @@ impl Row {
         }
     }
 
-    fn uses_arrows(self, state: &AppearanceState, window: &Window) -> bool {
-        self == Self::Wallpaper || state.content_width(window) < 456.
+    fn uses_arrows(self, window: &Window, text: TextSize) -> bool {
+        self == Self::Wallpaper || content_width(window, text) < 456.
     }
 
     fn size(self) -> usize {
         match self {
             Self::Theme => MAX_COLUMNS * MAX_ROWS,
             Self::Wallpaper => PICTURES,
-        }
-    }
-
-    fn count(self, state: &AppearanceState) -> usize {
-        match self {
-            Self::Theme => state.results().len(),
-            Self::Wallpaper => state.chosen_design().map_or(0, |d| d.backgrounds.len()),
-        }
-    }
-
-    fn selected(self, state: &AppearanceState) -> Option<usize> {
-        let design = state.chosen_design()?;
-        match self {
-            Self::Theme => state
-                .results()
-                .iter()
-                .position(|&i| state.catalog.get(i) == Some(design)),
-            Self::Wallpaper => {
-                let picture = state.selected_picture()?;
-                design.backgrounds.iter().position(|name| name == picture)
-            }
         }
     }
 }
@@ -168,17 +108,14 @@ impl Strip {
 
     fn follow(
         &mut self,
-        row: Row,
         (columns, capacity): (usize, usize),
-        searching: bool,
-        state: &AppearanceState,
+        (count, selected): (usize, Option<usize>),
+        (searching, arrows): (bool, bool),
         window: &mut Window,
         cx: &mut Context<Settings>,
     ) {
-        let count = row.count(state);
-        let selected = row.selected(state);
         let focused = self.choices.iter().position(|f| f.is_focused(window));
-        let lost_pager = self.pager_focused(window) && (count <= capacity || !row.uses_arrows(state, window));
+        let lost_pager = self.pager_focused(window) && (count <= capacity || !arrows);
         let resized = self.capacity != capacity || self.columns != columns;
         if resized {
             self.capacity = capacity;
@@ -204,42 +141,14 @@ pub(super) struct Gallery {
     clear: FocusHandle,
     search_focused: bool,
     _subscription: gpui::Subscription,
-    _activation: gpui::Subscription,
-    read_favorites: gpui::Task<()>,
-    favorites: Vec<crowbar_theme::store::ThemeFavorite>,
+    results: Option<Vec<usize>>,
+    showing: Option<String>,
     themes: Strip,
     wallpapers: Strip,
 }
 
 impl Gallery {
-    fn load_favorites(paths: &AppearancePaths, cx: &mut Context<Settings>) -> gpui::Task<()> {
-        let paths = paths.clone();
-        let load = cx
-            .background_executor()
-            .spawn(async move { paths.theme_store().theme_favorites().unwrap_or_default() });
-        cx.spawn(async move |this, cx| {
-            let favorites = load.await;
-            let _ = this.update(cx, |this, cx| {
-                let gallery = &mut this.pages.appearance.gallery;
-                if gallery.favorites != favorites {
-                    gallery.favorites = favorites;
-                    cx.notify();
-                }
-            });
-        })
-    }
-
-    pub(super) fn favorite(&self, theme: &crowbar_theme::Theme) -> bool {
-        self.favorites.iter().any(|mark| mark.matches(theme))
-    }
-
-    pub(super) fn new(paths: &AppearancePaths, window: &mut Window, cx: &mut Context<Settings>) -> Self {
-        let activation = cx.observe_window_activation(window, |this, window, cx| {
-            if window.is_window_active() {
-                let page = &mut this.pages.appearance;
-                page.gallery.read_favorites = Self::load_favorites(&page.state.paths, cx);
-            }
-        });
+    pub(super) fn new(window: &mut Window, cx: &mut Context<Settings>) -> Self {
         let search = cx.new(|cx| {
             TextInput::new("Search themes", 128, cx)
                 .with_style(crowbar_ui::TextInputStyle::Bare)
@@ -251,8 +160,8 @@ impl Gallery {
             let page = &mut this.pages.appearance;
             match event {
                 TextInputEvent::Changed => {
-                    page.gallery.themes.reset();
-                    page.state.filter_themes(input.read(cx).text());
+                    page.themes.gallery.themes.reset();
+                    page.filter_themes(input.read(cx).text());
                     cx.notify();
                 }
                 TextInputEvent::Submit => {
@@ -273,9 +182,8 @@ impl Gallery {
             clear: tab_focus(cx),
             search_focused: false,
             _subscription: subscription,
-            _activation: activation,
-            read_favorites: Self::load_favorites(paths, cx),
-            favorites: Vec::new(),
+            results: None,
+            showing: None,
             themes: Strip::new(Row::Theme, cx),
             wallpapers: Strip::new(Row::Wallpaper, cx),
         }
@@ -285,7 +193,7 @@ impl Gallery {
         self.themes.focused(window)
     }
 
-    pub(super) fn initial_focus(&self) -> &FocusHandle {
+    pub(super) fn first_choice(&self) -> &FocusHandle {
         &self.themes.choices[0]
     }
 
@@ -303,79 +211,107 @@ impl Gallery {
         }
     }
 
-    pub(super) fn reset(&mut self) {
-        self.themes.reset();
-        self.wallpapers.reset();
+    pub(super) fn refresh(&mut self) {
+        self.results = None;
+    }
+
+    fn results(&self) -> &[usize] {
+        self.results.as_deref().unwrap_or_default()
     }
 }
 
-impl AppearanceState {
-    fn results(&self) -> &[usize] {
-        self.results.as_deref().unwrap_or_default()
+fn matches(entry: &LibraryTheme, query: &str) -> bool {
+    let theme = &entry.theme;
+    let words = [
+        &theme.name,
+        &theme.id,
+        theme.variant_label(),
+        theme.appearance.label(),
+        origin(entry),
+    ]
+    .join(" ")
+    .to_lowercase();
+    query.split_whitespace().all(|word| words.contains(word))
+}
+
+impl AppearancePage {
+    fn count(&self, row: Row) -> usize {
+        match row {
+            Row::Theme => self.themes.gallery.results().len(),
+            Row::Wallpaper => self.state.theme().map_or(0, |theme| theme.backgrounds.len()),
+        }
+    }
+
+    fn selected(&self, row: Row) -> Option<usize> {
+        let theme = self.state.theme()?;
+        match row {
+            Row::Theme => self
+                .themes
+                .gallery
+                .results()
+                .iter()
+                .position(|&index| self.state.library()[index].theme.id == theme.id),
+            Row::Wallpaper => {
+                let name = self.state.selected_background()?;
+                theme.backgrounds.iter().position(|entry| entry == name)
+            }
+        }
+    }
+
+    fn text(&self) -> TextSize {
+        self.state.preferences().text_size
+    }
+
+    fn arrows(&self, row: Row, window: &Window) -> bool {
+        row.uses_arrows(window, self.text())
     }
 
     fn filter_themes(&mut self, query: &str) {
         let query = query.to_lowercase();
-        self.results = Some(
-            self.catalog
-                .iter()
-                .enumerate()
-                .filter_map(|(i, theme)| {
-                    if query.trim().is_empty() {
-                        return Some(i);
-                    }
-                    let words = format!(
-                        "{} {} {} {} {}",
-                        theme.name,
-                        theme.id,
-                        theme.variant_label(),
-                        theme.appearance.label(),
-                        origin(theme)
-                    )
-                    .to_lowercase();
-                    query.split_whitespace().all(|word| words.contains(word)).then_some(i)
-                })
+        let library = self.state.library().iter().enumerate();
+        self.themes.gallery.results = Some(
+            library
+                .filter(|(_, entry)| matches(entry, &query))
+                .map(|(index, _)| index)
                 .collect(),
         );
     }
-}
 
-impl AppearancePage {
     pub(crate) fn focus_search(&self, window: &mut Window, cx: &mut Context<Settings>) {
         if !self.state.in_flight() {
-            window.focus(&self.gallery.search.focus_handle(cx), cx);
+            window.focus(&self.themes.gallery.search.focus_handle(cx), cx);
             cx.notify();
         }
     }
 
     pub(super) fn focus_wallpaper(&mut self, window: &mut Window, cx: &mut Context<Settings>) {
-        if Row::Wallpaper.count(&self.state) > 0 {
-            let selected = Row::Wallpaper.selected(&self.state).unwrap_or(0);
-            window.focus(self.gallery.wallpapers.reveal(selected), cx);
+        if self.count(Row::Wallpaper) > 0 {
+            let selected = self.selected(Row::Wallpaper).unwrap_or(0);
+            window.focus(self.themes.gallery.wallpapers.reveal(selected), cx);
         }
         cx.notify();
     }
 
     pub(crate) fn reveal_saved(&mut self, window: &mut Window, cx: &mut Context<Settings>) {
-        if !self.gallery.search.read(cx).is_empty() {
-            self.gallery.search.update(cx, TextInput::clear);
-            self.state.filter_themes("");
+        if !self.themes.gallery.search.read(cx).is_empty() {
+            self.themes.gallery.search.update(cx, TextInput::clear);
+            self.filter_themes("");
         }
         self.focus_choice(window, cx);
     }
 
     pub(crate) fn focus_choice(&mut self, window: &mut Window, cx: &mut Context<Settings>) {
-        if self.state.results().is_empty() {
-            window.focus(&self.gallery.search.focus_handle(cx), cx);
+        if self.themes.gallery.results().is_empty() {
+            window.focus(&self.themes.gallery.search.focus_handle(cx), cx);
         } else {
-            let selected = Row::Theme.selected(&self.state).unwrap_or(0);
-            window.focus(self.gallery.themes.reveal(selected), cx);
+            let selected = self.selected(Row::Theme).unwrap_or(0);
+            window.focus(self.themes.gallery.themes.reveal(selected), cx);
         }
-        self.scroll.scroll_to_item(usize::from(self.inspector.expanded()));
+        self.scroll.scroll_to_item(usize::from(self.panel.is_some()));
     }
 
-    pub(super) fn dismiss_search(&mut self, window: &mut Window, cx: &mut Context<Settings>) -> bool {
-        let input = &self.gallery.search;
+    pub(in super::super) fn dismiss_search(&mut self, window: &mut Window, cx: &mut Context<Settings>) -> bool {
+        let input = &self.themes.gallery.search;
         if input.read(cx).is_empty() && !input.focus_handle(cx).is_focused(window) {
             return false;
         }
@@ -385,108 +321,89 @@ impl AppearancePage {
     }
 
     pub(crate) fn prepare_gallery(&mut self, palette: Palette, window: &mut Window, cx: &mut Context<Settings>) {
-        if let Some(profiles) = &mut self.profiles {
-            profiles.prepare(&self.state, &mut self.inspector.choices, palette, window, cx);
-            return;
-        }
-        if let Some(history) = &mut self.history {
-            history.prepare(&self.state, window, cx);
-            return;
-        }
-        let gallery = &mut self.gallery;
-        gallery.search.update(cx, |input, _| {
+        let text = self.text();
+        let editing = matches!(self.panel, Some(Panel::Style(_)));
+        let search = self.themes.gallery.search.clone();
+        search.update(cx, |input, _| {
             input.set_palette(palette);
             input.set_disabled(self.state.in_flight());
-            if self.state.results.is_none() {
-                self.state.filter_themes(input.text());
+            if self.themes.gallery.results.is_none() {
+                self.filter_themes(input.text());
             }
         });
-        if self.state.read == super::ReadState::Ready
-            && self.state.results().is_empty()
-            && gallery.themes.focused(window)
-        {
-            window.focus(&gallery.search.focus_handle(cx), cx);
+        let count = self.count(Row::Theme);
+        let selected = self.selected(Row::Theme);
+        let grid = theme_grid(window, text, self.panel.is_some(), count);
+        let search = search.focus_handle(cx);
+        let pictures = wallpapers_shown(wallpaper_width(window, text, editing));
+        let wallpapers = (self.count(Row::Wallpaper), self.selected(Row::Wallpaper));
+        let showing = self.state.theme().map(|theme| theme.id.clone());
+        let arrows = self.arrows(Row::Theme, window);
+        let Gallery {
+            search: input,
+            search_focused,
+            showing: shown,
+            themes: grid_strip,
+            wallpapers: picture_strip,
+            results,
+            ..
+        } = &mut self.themes.gallery;
+        if self.state.ready() && count == 0 && grid_strip.focused(window) {
+            window.focus(&search, cx);
         }
-        let grid = theme_grid(
-            window,
-            self.state.text_size(),
-            self.inspector.expanded(),
-            self.state.results().len(),
-        );
-        let search = gallery.search.focus_handle(cx).is_focused(window);
-        let searching = search && !gallery.search.read(cx).text().trim().is_empty();
-        if search && !gallery.search_focused {
+        let focused = search.is_focused(window);
+        let searching = focused && !input.read(cx).text().trim().is_empty();
+        if focused && !*search_focused {
             if searching {
-                gallery.themes.reset();
-            } else if let Some(selected) = Row::Theme.selected(&self.state) {
-                gallery.themes.reveal(selected);
+                grid_strip.reset();
+            } else if let Some(selected) = selected {
+                grid_strip.reveal(selected);
             }
         }
-        gallery.search_focused = search;
-        gallery
-            .themes
-            .follow(Row::Theme, grid, searching, &self.state, window, cx);
-        let design = self.state.chosen_design();
-        let switched = self.pictures.design.as_ref() != design;
-        if switched {
-            gallery.wallpapers.reset();
+        *search_focused = focused;
+        grid_strip.follow(grid, (count, selected), (searching, arrows), window, cx);
+        if *shown != showing {
+            *shown = showing;
+            picture_strip.reset();
         }
-        let count = Row::Wallpaper.count(&self.state);
-        if count == 0 && gallery.wallpapers.focused(window) {
-            let selected = Row::Theme.selected(&self.state).unwrap_or(0);
-            if self.state.results().is_empty() {
-                window.focus(&gallery.search.focus_handle(cx), cx);
+        if wallpapers.0 == 0 && picture_strip.focused(window) {
+            if count == 0 {
+                window.focus(&search, cx);
             } else {
-                window.focus(gallery.themes.reveal(selected), cx);
+                window.focus(grid_strip.reveal(selected.unwrap_or(0)), cx);
             }
         }
-        let available = self.inspector.wallpaper_width(window, self.state.text_size());
-        let pictures = if available < 248. {
-            1
-        } else if available < 324. {
-            2
-        } else {
-            PICTURES
-        };
-        gallery
-            .wallpapers
-            .follow(Row::Wallpaper, (pictures, pictures), false, &self.state, window, cx);
-        let first = gallery.wallpapers.first;
-        let designs = self
-            .state
-            .results()
+        picture_strip.follow((pictures, pictures), wallpapers, (false, true), window, cx);
+        let first = picture_strip.first;
+        let visible = results
             .iter()
-            .skip(gallery.themes.first)
-            .take(gallery.themes.capacity)
-            .copied()
-            .collect::<Vec<_>>();
-        self.pictures
-            .prepare(&mut self.state, first..first + pictures, &designs, window, cx);
+            .flatten()
+            .skip(grid_strip.first)
+            .take(grid_strip.capacity)
+            .map(|&index| &self.state.library()[index].theme);
+        self.themes
+            .pictures
+            .prepare(&self.state, &self.paths, (first..first + pictures, visible), window, cx);
     }
 
     fn choose(&mut self, row: Row, index: usize, window: &mut Window, cx: &mut Context<Settings>) -> bool {
-        if self.state.in_flight() || index >= row.count(&self.state) {
+        if !self.state.editable() || index >= self.count(row) {
             return false;
         }
         let changed = match row {
-            Row::Theme => self.state.choose_design(self.state.results()[index]),
-            Row::Wallpaper => {
-                let digest = index
-                    .checked_sub(self.gallery.wallpapers.first)
-                    .and_then(|slot| self.pictures.digest(slot));
-                self.state.choose_picture(index, digest)
-            }
+            Row::Theme => self.state.choose_theme(self.themes.gallery.results()[index]),
+            Row::Wallpaper => self.state.choose_background(index),
         };
-        window.focus(self.gallery.strip_mut(row).reveal(index), cx);
+        window.focus(self.themes.gallery.strip_mut(row).reveal(index), cx);
         if changed {
-            self.state.log_preview();
+            self.state.log("preview");
         }
         cx.notify();
         changed
     }
 
     fn navigate(&mut self, row: Row, index: usize, key: &str, window: &mut Window, cx: &mut Context<Settings>) -> bool {
-        let count = row.count(&self.state);
+        let count = self.count(row);
         if self.state.in_flight() || count == 0 {
             return false;
         }
@@ -513,8 +430,8 @@ impl AppearancePage {
         if self.state.in_flight() {
             return;
         }
-        let count = row.count(&self.state);
-        let strip = self.gallery.strip_mut(row);
+        let count = self.count(row);
+        let strip = self.themes.gallery.strip_mut(row);
         if forward && strip.first + strip.capacity >= count || !forward && strip.first == 0 {
             return;
         }
@@ -536,7 +453,7 @@ impl AppearancePage {
     fn scroll_choices(&mut self, row: Row, event: &gpui::ScrollEvent, window: &mut Window, cx: &mut Context<Settings>) {
         if event.modifiers.modified()
             || self.state.in_flight()
-            || row.count(&self.state) <= self.gallery.strip(row).capacity
+            || self.count(row) <= self.themes.gallery.strip(row).capacity
         {
             return;
         }
@@ -545,8 +462,8 @@ impl AppearancePage {
         let horizontal = delta.x.abs() > delta.y.abs();
         let distance = if horizontal { delta.x } else { delta.y } / stride;
         let forward = distance < 0.;
-        let strip = self.gallery.strip(row);
-        if forward && strip.first + strip.capacity >= row.count(&self.state) || !forward && strip.first == 0 {
+        let strip = self.themes.gallery.strip(row);
+        if forward && strip.first + strip.capacity >= self.count(row) || !forward && strip.first == 0 {
             return;
         }
         if !horizontal && self.scroll.max_offset().y > px(0.) {
@@ -555,7 +472,7 @@ impl AppearancePage {
                 return;
             }
         }
-        let strip = self.gallery.strip_mut(row);
+        let strip = self.themes.gallery.strip_mut(row);
         if strip.wheel.signum() != distance.signum() {
             strip.wheel = 0.;
         }
@@ -568,10 +485,10 @@ impl AppearancePage {
     }
 
     fn pager(&self, row: Row, forward: bool, p: Palette, window: &Window, cx: &Context<Settings>) -> Stateful<Div> {
-        let strip = self.gallery.strip(row);
+        let strip = self.themes.gallery.strip(row);
         let label = if forward { "Next" } else { "Previous" };
         let focus = if forward { &strip.next } else { &strip.previous };
-        let count = row.count(&self.state);
+        let count = self.count(row);
         let step = strip.capacity;
         let enabled = !self.state.in_flight()
             && if forward {
@@ -616,8 +533,8 @@ impl AppearancePage {
     }
 
     fn theme_scrollbar(&self, p: Palette, cx: &Context<Settings>) -> Stateful<Div> {
-        let strip = &self.gallery.themes;
-        let hidden = strip.last_start(self.state.results().len()) / strip.columns;
+        let strip = &self.themes.gallery.themes;
+        let hidden = strip.last_start(self.themes.gallery.results().len()) / strip.columns;
         let first = strip.first / strip.columns;
         let visible = strip.capacity / strip.columns;
         let view = cx.weak_entity();
@@ -645,8 +562,9 @@ impl AppearancePage {
                         if page.state.in_flight() {
                             return;
                         }
-                        let strip = &mut page.gallery.themes;
-                        let next = (row * strip.columns).min(strip.last_start(page.state.results().len()));
+                        let count = page.themes.gallery.results().len();
+                        let strip = &mut page.themes.gallery.themes;
+                        let next = (row * strip.columns).min(strip.last_start(count));
                         if strip.first != next {
                             strip.first = next;
                             strip.wheel = 0.;
@@ -661,14 +579,15 @@ impl AppearancePage {
     }
 
     fn heading(&self, row: Row, p: Palette, window: &Window, cx: &Context<Settings>) -> Div {
-        let count = row.count(&self.state);
-        let first = self.gallery.strip(row).first;
-        let end = (first + self.gallery.strip(row).capacity).min(count);
+        let count = self.count(row);
+        let first = self.themes.gallery.strip(row).first;
+        let end = (first + self.themes.gallery.strip(row).capacity).min(count);
         let tools = Tools { palette: p, window, cx };
         let themes = row == Row::Theme;
-        let small = Row::Theme.uses_arrows(&self.state, window);
-        let paged = count > self.gallery.strip(row).capacity;
-        let separate = !themes && paged && self.inspector.wallpaper_width(window, self.state.text_size()) < 340.;
+        let small = self.arrows(Row::Theme, window);
+        let paged = count > self.themes.gallery.strip(row).capacity;
+        let available = wallpaper_width(window, self.text(), matches!(self.panel, Some(Panel::Style(_))));
+        let separate = !themes && paged && available < 340.;
         div()
             .flex()
             .items_center()
@@ -680,10 +599,10 @@ impl AppearancePage {
             })
             .when(separate, gpui::Styled::flex_wrap)
             .when(themes, |d| {
-                let clear = (!self.gallery.search.read(cx).is_empty()).then(|| {
+                let clear = (!self.themes.gallery.search.read(cx).is_empty()).then(|| {
                     tools.link(
                         "clear-theme-search",
-                        &self.gallery.clear,
+                        &self.themes.gallery.clear,
                         crowbar_ui::ButtonLabel::icon(crowbar_ui::Icon::Close, "Clear search"),
                         !self.state.in_flight(),
                         |this, window, cx| {
@@ -691,7 +610,8 @@ impl AppearancePage {
                         },
                     )
                 });
-                let show_key = !small && clear.is_none() && !self.gallery.search.focus_handle(cx).is_focused(window);
+                let show_key =
+                    !small && clear.is_none() && !self.themes.gallery.search.focus_handle(cx).is_focused(window);
                 d.when(!small, |d| {
                     d.child(
                         div()
@@ -701,7 +621,7 @@ impl AppearancePage {
                     )
                 })
                 .child(
-                    search_field(&self.gallery.search, clear, p, window, cx)
+                    search_field(&self.themes.gallery.search, clear, p, window, cx)
                         .debug_selector(|| "Theme search field".into())
                         .when(show_key, |field| {
                             field.child(crowbar_ui::compact::keycap("Ctrl+F", p).mr_1())
@@ -715,7 +635,7 @@ impl AppearancePage {
             .when(!themes, |d| {
                 d.child(
                     self.wallpaper
-                        .render(self, paged, p, window, cx)
+                        .render(&self.state, (available, paged), &tools)
                         .when(!separate, gpui::Styled::flex_1)
                         .when(separate, |d| d.w_full().flex_none())
                         .min_w_0(),
@@ -730,11 +650,10 @@ impl AppearancePage {
                         .child(format!("{}–{end} of {count}", first + 1)),
                 )
             })
-            .when(paged && row.uses_arrows(&self.state, window), |d| {
+            .when(paged && self.arrows(row, window), |d| {
                 d.child(self.pager(row, false, p, window, cx))
                     .child(self.pager(row, true, p, window, cx))
             })
-            .when(themes, |d| d.child(super::profiles::link(self, &tools)))
             .when(themes && !small && tools.width() >= p.text_size().grow(544.), |d| {
                 let label = match count {
                     1 => "1 theme".to_owned(),
@@ -751,24 +670,24 @@ impl AppearancePage {
 
     fn mini_card(&self, row: Row, window: &Window) -> Option<f32> {
         let height = Layout::height(window);
-        if self.state.content_width(window) >= 336. && height >= 194. {
+        if content_width(window, self.text()) >= 336. && height >= 194. {
             return None;
         }
         let search = if row == Row::Theme {
-            search_height(window, self.state.text_size()) + ROW_GAP + FOCUS_OUTSET
+            search_height(window, self.text()) + ROW_GAP + FOCUS_OUTSET
         } else {
             0.
         };
-        Some((super::compact_content_height(&self.state, window) - search).clamp(25., 46.))
+        Some((compact_height(self.state.needs_footer(), window) - search).clamp(25., 46.))
     }
 
     fn radio(&self, row: Row, index: usize, p: Palette, window: &Window, cx: &Context<Settings>) -> Stateful<Div> {
-        let strip = self.gallery.strip(row);
+        let strip = self.themes.gallery.strip(row);
         let slot = index - strip.first;
         let focus = &strip.choices[slot];
         let selected = strip.selected == Some(index);
         let focused = focus.is_focused(window);
-        let count = row.count(&self.state);
+        let count = self.count(row);
         let tile = div()
             .id((if row == Row::Theme { "theme" } else { "wallpaper" }, index))
             .role(Role::RadioButton)
@@ -815,31 +734,31 @@ impl AppearancePage {
             }))
     }
 
-    fn design_card(&self, index: usize, p: Palette, window: &Window, cx: &Context<Settings>) -> Stateful<Div> {
-        let theme = &self.state.catalog[self.state.results()[index]];
-        let selected = self.gallery.themes.selected == Some(index);
-        let origin = origin(theme);
-        let favorite = self.gallery.favorite(theme);
+    fn theme_card(&self, index: usize, p: Palette, window: &Window, cx: &Context<Settings>) -> Stateful<Div> {
+        let entry = &self.state.library()[self.themes.gallery.results()[index]];
+        let theme = &entry.theme;
+        let selected = self.themes.gallery.themes.selected == Some(index);
+        let favorite = self.state.favorite(theme);
         let mark = if favorite { "Favorite · " } else { "" };
-        let colors = self.state.swatch_palette(theme);
-        let name = self.state.design_name(theme);
-        let slot = index - self.gallery.themes.first;
-        let image = self.pictures.theme(slot).map(|tile| tile.image.clone());
-        let strip = &self.gallery.themes;
+        let colors = Palette::from_theme(theme);
+        let name = self.state.name_of(theme);
+        let slot = index - self.themes.gallery.themes.first;
+        let image = self.themes.pictures.theme(slot);
+        let strip = &self.themes.gallery.themes;
         let columns = strip.columns as f32;
         let compact = self.mini_card(Row::Theme, window);
-        let gutter = if self.state.results().len() > strip.capacity && !Row::Theme.uses_arrows(&self.state, window) {
+        let gutter = if self.themes.gallery.results().len() > strip.capacity && !self.arrows(Row::Theme, window) {
             SCROLL_WIDTH
         } else {
             0.
         };
-        let width = (self.state.content_width(window) - gutter - 8. * (columns - 1.)) / columns - 12.;
+        let width = (content_width(window, self.text()) - gutter - 8. * (columns - 1.)) / columns - 12.;
         let mut height = width * 9. / 16.;
-        if strip.capacity > strip.columns && self.state.results().len() > strip.columns {
+        if strip.capacity > strip.columns && self.themes.gallery.results().len() > strip.columns {
             let available = f32::from(window.viewport_size().height);
             height = height.min(78. + (available - 640.) * 0.5);
         }
-        let style = colors.surface_style(self.state.visuals());
+        let style = colors.surface_style(self.state.preferences().visuals);
         let sample = match compact {
             Some(h) => styled_desktop_scene(image, colors, (h - 8.) * 16. / 9., style),
             None => styled_desktop_scene(image, colors, width.min(height * 16. / 9.), style)
@@ -849,7 +768,8 @@ impl AppearancePage {
         self.radio(Row::Theme, index, p, window, cx)
             .aria_label(format!("Theme: {name}"))
             .aria_description(format!(
-                "{mark}{origin} · {} · {} · {} wallpapers",
+                "{mark}{} · {} · {} · {} wallpapers",
+                origin(entry),
                 theme.variant_label(),
                 theme.id,
                 theme.backgrounds.len()
@@ -880,16 +800,15 @@ impl AppearancePage {
     }
 
     fn picture_card(&self, index: usize, p: Palette, window: &Window, cx: &Context<Settings>) -> Stateful<Div> {
-        let name = self
-            .state
-            .chosen_design()
-            .and_then(|d| d.backgrounds.get(index))
+        let entry = self.state.entry_on_show();
+        let name = entry
+            .and_then(|entry| entry.theme.backgrounds.get(index))
             .map_or("", String::as_str);
-        let label = picture_label(self.state.chosen_design().is_some_and(|d| d.builtin), name);
-        let tile = self.pictures.tile(index - self.gallery.wallpapers.first);
+        let label = artwork_label(entry, name);
+        let tile = self.themes.pictures.tile(index - self.themes.gallery.wallpapers.first);
         let preview = div()
             .w_full()
-            .h(px((self.state.content_width(window) * 0.1 - 18.).clamp(58., 90.)))
+            .h(px((content_width(window, self.text()) * 0.1 - 18.).clamp(58., 90.)))
             .rounded(px(6.))
             .border_1()
             .border_color(gpui::rgba((p.text << 8) | 0x30))
@@ -902,21 +821,17 @@ impl AppearancePage {
             .text_size(p.interface.px(12.));
         let compact = self.mini_card(Row::Wallpaper, window);
         let preview = preview.when_some(compact, |d, h| d.flex_none().w(px((h - 8.) * 16. / 9.)).h(px(h - 8.)));
-        let preview = if self.state.displayed().studio {
-            preview.child("Neutral canvas")
-        } else {
-            match tile {
-                Some(Some(tile)) => preview.child(
-                    img(tile.image.clone())
-                        .rounded(px(5.))
-                        .size_full()
-                        .object_fit(ObjectFit::Cover),
-                ),
-                Some(None) => preview.child("Preview unavailable"),
-                None => preview.child("Loading…"),
-            }
+        let preview = match tile {
+            Some(Some(image)) => preview.child(
+                img(image.clone())
+                    .rounded(px(5.))
+                    .size_full()
+                    .object_fit(ObjectFit::Cover),
+            ),
+            Some(None) => preview.child("Preview unavailable"),
+            None => preview.child("Loading…"),
         };
-        let selected = self.gallery.wallpapers.selected == Some(index);
+        let selected = self.themes.gallery.wallpapers.selected == Some(index);
         self.radio(Row::Wallpaper, index, p, window, cx)
             .aria_label(format!("Wallpaper: {label}"))
             .aria_description(name.to_owned())
@@ -944,15 +859,15 @@ impl AppearancePage {
     }
 
     fn choices(&self, row: Row, p: Palette, window: &Window, cx: &Context<Settings>) -> Div {
-        let first = self.gallery.strip(row).first;
-        let count = row.count(&self.state);
-        let end = (first + self.gallery.strip(row).capacity).min(count);
+        let first = self.themes.gallery.strip(row).first;
+        let count = self.count(row);
+        let end = (first + self.themes.gallery.strip(row).capacity).min(count);
         let group = div()
             .flex()
             .flex_col()
             .gap(px(ROW_GAP))
             .child(self.heading(row, p, window, cx));
-        if count == 0 && row == Row::Theme && self.state.read == super::ReadState::Ready {
+        if count == 0 && row == Row::Theme && self.state.ready() {
             let empty = "No themes match your search";
             return group.child(
                 div()
@@ -970,17 +885,17 @@ impl AppearancePage {
         }
         if count == 0 {
             return group.child(div().text_color(rgb(p.muted)).text_size(p.interface.px(13.)).child(
-                if self.state.read != super::ReadState::Ready {
+                if !self.state.ready() {
                     "Loading appearance…"
-                } else if self.state.chosen_design().is_none() {
-                    "Saved design unavailable in the catalog. Your saved colors and wallpaper are kept."
+                } else if self.state.theme().is_none() {
+                    "This theme is no longer in your library. Its colors and wallpaper stay until you choose another."
                 } else {
-                    "This design has no wallpapers."
+                    "This theme has no wallpapers."
                 },
             ));
         }
-        let strip = self.gallery.strip(row);
-        let scrollable = count > strip.capacity && !row.uses_arrows(&self.state, window);
+        let strip = self.themes.gallery.strip(row);
+        let scrollable = count > strip.capacity && !self.arrows(row, window);
         let mut choices = div()
             .id(row.label())
             .role(Role::RadioGroup)
@@ -1002,7 +917,7 @@ impl AppearancePage {
                     line = line.child(div().flex_1().min_w_0());
                 } else {
                     line = line.child(match row {
-                        Row::Theme => self.design_card(index, p, window, cx),
+                        Row::Theme => self.theme_card(index, p, window, cx),
                         Row::Wallpaper => self.picture_card(index, p, window, cx),
                     });
                 }
@@ -1012,21 +927,22 @@ impl AppearancePage {
         group.child(choices)
     }
 
-    pub(super) fn wallpapers(&self, p: Palette, window: &Window, cx: &Context<Settings>) -> Div {
+    pub(in super::super) fn wallpapers(&self, p: Palette, window: &Window, cx: &Context<Settings>) -> Div {
         self.choices(Row::Wallpaper, p, window, cx)
     }
 
-    pub(super) fn themes(&self, p: Palette, window: &Window, cx: &Context<Settings>) -> Div {
-        let strip = &self.gallery.themes;
+    pub(in super::super) fn gallery(&self, p: Palette, window: &Window, cx: &Context<Settings>) -> Div {
+        let strip = &self.themes.gallery.themes;
         let together = strip.capacity == strip.columns
             && self.mini_card(Row::Theme, window).is_some_and(|height| {
                 search_height(window, p.text_size()) + ROW_GAP + height + FOCUS_OUTSET
-                    <= super::compact_content_height(&self.state, window)
+                    <= compact_height(self.state.needs_footer(), window)
             });
         let choices = self
             .choices(Row::Theme, p, window, cx)
             .when(together, |d| d.pb(px(FOCUS_OUTSET)));
-        let focused = self.gallery.search.focus_handle(cx).is_focused(window) || (together && strip.focused(window));
+        let focused =
+            self.themes.gallery.search.focus_handle(cx).is_focused(window) || (together && strip.focused(window));
         crate::scroll::target(choices, focused)
     }
 }

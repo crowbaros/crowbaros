@@ -3,21 +3,15 @@
 mod fields;
 mod size;
 
-use super::{
-    AppearanceState, Settings, Tools,
-    editor::{self, Editor},
-};
-use crate::pages::choices::Field;
-use crowbar_theme::{
-    personalization::{Resolved, Source},
-    typography::{Font, FontEdits, Pairing, Typography},
-};
+use super::{AppearanceState, Editor, Field, Settings, Tools, controls, edit, tab_focus};
+use crate::pages::choices::{self, Rows};
+use crowbar_theme::typography::{Font, Pairing, Typography};
 use crowbar_ui::{FontBook, TEXT_BODY, TEXT_TECHNICAL, Typeface};
 use fields::{Fields, Kind};
 use gpui::{Context, Div, Role, Window, div, prelude::*, px, rgb};
 
-fn change(this: &mut Settings, edit: FontEdits, cx: &mut Context<Settings>) {
-    editor::edit(this, cx, |state| state.edit_fonts(edit));
+fn change(this: &mut Settings, cx: &mut Context<Settings>, assign: impl FnOnce(&mut Typography)) {
+    edit(this, cx, |preferences| assign(&mut preferences.typography));
 }
 
 pub(super) struct Controls {
@@ -50,9 +44,9 @@ impl Controls {
 
     pub(super) fn prepare(&mut self, state: &AppearanceState, w: &mut Window, cx: &mut Context<Settings>) {
         if self.focused(w) {
-            let local = state.typography().adjustment;
-            self.interface.prepare(local.interface.is_some(), w, cx);
-            self.monospace.prepare(local.monospace.is_some(), w, cx);
+            let fonts = state.preferences().typography;
+            self.interface.prepare(fonts.interface == Font::default(), w, cx);
+            self.monospace.prepare(fonts.monospace == Font::default(), w, cx);
         }
     }
 
@@ -67,26 +61,16 @@ impl Controls {
         let Editor {
             state,
             reader,
-            ref tools,
+            tools,
             ref rows,
             editable,
             ..
         } = *editor;
         let Tools { palette: p, cx, .. } = *tools;
-        let fonts = state.typography();
-        let resolved = FontBook::current(cx).resolve(fonts);
-        let hint = match (fonts.locked.interface, fonts.locked.monospace) {
-            (Some(_), Some(_)) => Some("Both fonts are locked. Unlock either to use this theme’s choice."),
-            (Some(_), None) => Some("Unlock the interface font to use this theme’s choice."),
-            (None, Some(_)) => Some("Unlock the monospace font to use this theme’s choice."),
-            (None, None) => None,
-        };
-        let pairing = Typography {
-            adjustment: fonts.adjustment,
-            ..Typography::default()
-        }
-        .requested()
-        .pairing();
+        let preferences = state.preferences();
+        let fonts = preferences.typography;
+        let shown = FontBook::current(cx).shown(fonts);
+        let pairing = fonts.pairing();
         let stack = tools.width() < 600.;
         div().flex().flex_col().child(
             div()
@@ -107,29 +91,12 @@ impl Controls {
                     pairing.map_or_else(|| "Custom".into(), |pair| format!("{pair:?}")),
                     Pairing::ALL.map(|pair| (format!("{pair:?}"), pairing == Some(pair))),
                     |this, index, cx| {
-                        change(
-                            this,
-                            FontEdits {
-                                pairing: Some(Pairing::ALL[index]),
-                                ..FontEdits::default()
-                            },
-                            cx,
-                        );
+                        change(this, cx, |fonts| {
+                            (fonts.interface.family, fonts.monospace.family) = Pairing::ALL[index].families();
+                        });
                     },
                 ))
-                .when_some(hint, |d, hint| {
-                    d.child(
-                        div()
-                            .id("font-lock-hint")
-                            .role(Role::Status)
-                            .aria_label(hint)
-                            .px_2()
-                            .text_size(p.interface.px(12.))
-                            .text_color(rgb(p.muted))
-                            .child(hint),
-                    )
-                })
-                .child(self.size.render(state.displayed().text_size, editable, tools))
+                .child(self.size.render(preferences.text_size, editable, tools))
                 .child(
                     div()
                         .when(stack, |d| d.flex().flex_col().gap_1())
@@ -137,11 +104,11 @@ impl Controls {
                         .children(column(
                             stack,
                             1,
-                            self.interface.header(tools, fonts, editable),
+                            self.interface.header(tools),
                             preview(
                                 &self.interface,
                                 "Interface",
-                                resolved.interface,
+                                (fonts.interface, shown.interface),
                                 p.interface,
                                 tools,
                                 stack,
@@ -151,8 +118,15 @@ impl Controls {
                         .children(column(
                             stack,
                             2,
-                            self.monospace.header(tools, fonts, editable),
-                            preview(&self.monospace, "Monospace", resolved.monospace, p.mono, tools, stack),
+                            self.monospace.header(tools),
+                            preview(
+                                &self.monospace,
+                                "Monospace",
+                                (fonts.monospace, shown.monospace),
+                                p.mono,
+                                tools,
+                                stack,
+                            ),
                             self.monospace.options(tools, rows, fonts, editable),
                         )),
                 ),
@@ -172,10 +146,10 @@ fn column(stack: bool, index: i16, header: Div, preview: Div, options: Div) -> [
     }
 }
 
-fn preview<F: std::fmt::Display>(
+fn preview<F: Copy + Eq + std::fmt::Display>(
     fields: &Fields,
     role: &'static str,
-    font: Resolved<Font<F>>,
+    (chosen, shown): (Font<F>, Font<F>),
     face: Typeface,
     tools: &Tools<'_, '_>,
     stack: bool,
@@ -188,23 +162,13 @@ fn preview<F: std::fmt::Display>(
         (Kind::Monospace, false) => (TEXT_TECHNICAL, "0O  1lI  { 42 }  ~/src"),
         (Kind::Monospace, true) => (TEXT_TECHNICAL, "0O 1lI {42} ~/src"),
     };
-    let mut source = match font.choice_source {
-        Source::Locked => format!("{:?} · {}", font.value.weight, font.choice_source.label()),
-        source => source.label().to_owned(),
-    };
-    if let Some(note) = FontBook::current(tools.cx).weight_note(face.family) {
-        source.push_str(" · ");
-        source.push_str(note);
-    }
-    let missing = font.source == Source::Fallback;
-    let detail = if missing {
-        format!(
-            "{} unavailable · Using {} · {source}",
-            font.choice.family, font.value.family
-        )
-    } else {
-        source.clone()
-    };
+    let weights = FontBook::current(tools.cx).weight_note(face.family);
+    let detail = (chosen.family != shown.family)
+        .then(|| format!("{} unavailable · Using {}", chosen.family, shown.family))
+        .into_iter()
+        .chain(weights.map(str::to_owned))
+        .collect::<Vec<_>>()
+        .join(" · ");
     div()
         .flex()
         .flex_col()
@@ -216,7 +180,7 @@ fn preview<F: std::fmt::Display>(
                     .id((gpui::ElementId::from("font-sample"), role))
                     .debug_selector(move || role.into())
                     .role(Role::Group)
-                    .aria_label(format!("{role} preview: {}", font.value))
+                    .aria_label(format!("{role} preview: {shown}"))
                     .aria_description(detail.clone())
                     .flex()
                     .flex_col()
@@ -237,29 +201,17 @@ fn preview<F: std::fmt::Display>(
                             .text_size(face.px(size))
                             .line_height(face.line(if compact { 19. } else { 22. }))
                             .child(example),
-                    )
-                    .when(compact && missing, |d| {
-                        d.child(
-                            div()
-                                .font(p.interface.font())
-                                .text_size(p.interface.px(11.))
-                                .line_height(p.interface.line(16.))
-                                .text_color(rgb(p.muted))
-                                .child(format!("Missing {}", font.choice.family)),
-                        )
-                    }),
+                    ),
                 tools,
                 stack,
             ),
         )
-        .child(
-            div()
-                .id((gpui::ElementId::from("font-source"), role))
-                .role(Role::Status)
-                .aria_label(format!("{role}: {detail}"))
-                .text_size(p.interface.px(12.))
-                .px_2()
-                .text_color(rgb(p.muted))
-                .child(if compact { source } else { detail }),
-        )
+        .when(!detail.is_empty(), |d| {
+            d.child(
+                tools
+                    .status((gpui::ElementId::from("font-source"), role), detail.clone(), p.muted)
+                    .aria_label(format!("{role}: {detail}"))
+                    .px_2(),
+            )
+        })
 }

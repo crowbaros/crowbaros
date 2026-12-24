@@ -1,16 +1,13 @@
 // SPDX-License-Identifier: MIT
 
-use super::{
-    Palette, Settings, Tools,
-    editor::{self, Editor},
-    pictures::Thumbnail,
-    tab_focus,
+use super::{Editor, Field, Rows, Settings, Tools, controls, edit, tab_focus};
+use crate::{layout, pages::appearance::tools::compact_height, theme::Palette};
+use crowbar_theme::{
+    accessibility::ContrastMode,
+    style::{Border, Corners, Density, Shadow, Size, Style, StyleEdits, StyleField, StyleSettings},
 };
-use crate::pages::choices::{Field, Rows};
-use crowbar_theme::style::{
-    Border, Corners, Density, Effects, Opacity, Shadow, Size, Style, StyleEdits, StyleField, StyleSettings,
-};
-use gpui::{Context, Div, FocusHandle, Role, Window, div, prelude::*, px, rgb};
+use gpui::{Context, Div, FocusHandle, RenderImage, Role, Window, div, prelude::*, px, rgb};
+use std::sync::Arc;
 
 pub(super) struct Controls {
     fields: [Field; StyleField::ALL.len()],
@@ -34,17 +31,9 @@ fn values<T, const N: usize>(options: [T; N], slot: fn(&mut StyleEdits) -> &mut 
 fn options(field: StyleField) -> Vec<StyleEdits> {
     let sizes = [Size::Inherit, Size::Small, Size::Medium, Size::Large];
     match field {
-        StyleField::Style => values(
-            [
-                Style::Crowbar,
-                Style::Minimal,
-                Style::Glass,
-                Style::Sharp,
-                Style::Soft,
-                Style::Classic,
-            ],
-            |e| &mut e.style,
-        ),
+        StyleField::Style => values([Style::Crowbar, Style::Sharp, Style::Soft, Style::Minimal], |e| {
+            &mut e.style
+        }),
         StyleField::Density => values([Density::Compact, Density::Comfortable, Density::Spacious], |e| {
             &mut e.density
         }),
@@ -60,20 +49,7 @@ fn options(field: StyleField) -> Vec<StyleEdits> {
         StyleField::Shadow => values([Shadow::Inherit, Shadow::None, Shadow::Soft, Shadow::Deep], |e| {
             &mut e.shadow
         }),
-        StyleField::Opacity => values(
-            [Opacity::Inherit, Opacity::Opaque, Opacity::Tinted, Opacity::Glass],
-            |e| &mut e.opacity,
-        ),
-        StyleField::Effects => values([Effects::Automatic, Effects::Full, Effects::Minimal], |e| {
-            &mut e.effects
-        }),
     }
-}
-
-fn edit_style(this: &mut Settings, edit: impl FnOnce(&mut StyleSettings), cx: &mut Context<Settings>) {
-    editor::edit(this, cx, |state| {
-        state.change_personalization(|prefs| edit(&mut prefs.visuals));
-    });
 }
 
 impl Controls {
@@ -124,7 +100,7 @@ impl Controls {
             field.value(settings).to_owned(),
             labels,
             move |this, choice, cx| {
-                edit_style(this, |settings| edits[choice].apply(settings), cx);
+                edit(this, cx, |preferences| edits[choice].apply(&mut preferences.visuals));
             },
         )
     }
@@ -137,18 +113,18 @@ impl Controls {
                 "Fine-tune style",
                 true,
                 |this, window, cx| {
-                    this.pages.appearance.inspector.choices.hide();
-                    let controls = &mut this.pages.appearance.inspector.styles;
-                    controls.expanded = !controls.expanded;
-                    window.focus(&controls.adjust, cx);
+                    let controls = controls(this);
+                    controls.choices.hide();
+                    controls.desktop.expanded ^= true;
+                    window.focus(&controls.desktop.adjust, cx);
                     this.navigation.reveal = true;
                     cx.notify();
                 },
             )
-            .aria_description("Bar height, dock icons, frame border, corners, shadow, opacity and effects")
+            .aria_description("Bar height, dock icons, frame border, corners and shadow")
             .aria_expanded(self.expanded)
             .gap_2()
-            .child(crate::layout::disclosure(tools.palette, self.expanded))
+            .child(layout::disclosure(tools.palette, self.expanded))
     }
 
     fn reset(&self, tools: &Tools<'_, '_>, enabled: bool) -> gpui::Stateful<Div> {
@@ -159,28 +135,27 @@ impl Controls {
                 "Reset style",
                 enabled,
                 |this, window, cx| {
-                    this.pages.appearance.inspector.choices.hide();
-                    let controls = &mut this.pages.appearance.inspector.styles;
-                    controls.fields[0].focus(window, cx);
-                    this.navigation.reveal = true;
-                    edit_style(this, |settings| *settings = StyleSettings::default(), cx);
+                    let controls = controls(this);
+                    controls.choices.hide();
+                    controls.desktop.fields[0].focus(window, cx);
+                    edit(this, cx, |preferences| preferences.visuals = StyleSettings::default());
                 },
             )
-            .aria_description("Use Crowbar, Comfortable density, Automatic effects and inherited sizes and materials. Keep the theme.")
+            .aria_description("Use Crowbar, Comfortable density and inherited sizes. Keep the theme.")
     }
 
-    pub(super) fn render(&self, editor: &Editor<'_, '_>, image: Option<&Thumbnail>) -> Div {
+    pub(super) fn render(&self, editor: &Editor<'_, '_>, image: Option<Arc<RenderImage>>) -> Div {
         let Editor {
             state,
             reader,
-            ref tools,
+            tools,
             ref rows,
             editable,
             ..
         } = *editor;
         let p = tools.palette;
         let window = tools.window;
-        let settings = state.visuals();
+        let settings = state.preferences().visuals;
         let available = tools.width();
         let stack = available < 568.;
         let width = if stack {
@@ -188,7 +163,7 @@ impl Controls {
         } else {
             (available * 0.44).min(390.)
         };
-        let max_height = (super::compact_content_height(state, window) - 12.).max(24.);
+        let max_height = (compact_height(state.needs_footer(), window) - 12.).max(24.);
         let preview_width = width.min(max_height * 16. / 9.);
         let preview_focus = self.preview.clone().tab_stop(stack || preview_width < width);
         let can_reset = editable && !settings.is_default();
@@ -235,7 +210,7 @@ impl Controls {
 }
 
 fn sample(
-    image: Option<&Thumbnail>,
+    image: Option<Arc<RenderImage>>,
     p: Palette,
     (width, preview_width): (f32, f32),
     settings: StyleSettings,
@@ -248,24 +223,7 @@ fn sample(
         StyleField::Style.value(settings),
         StyleField::Density.value(settings)
     );
-    let sizes = format!("Bar {} px · Dock icons {} px", style.bar_height, style.dock_icon);
-    let material = if settings.effects == Effects::Minimal {
-        "Opaque".into()
-    } else if style.opacity.choice != style.opacity.value {
-        "Opaque for contrast".into()
-    } else {
-        format!("{}% opacity", style.opacity.value)
-    };
-    let caption = format!("{sizes} · {material}");
-    let note = match settings.effects {
-        _ if p.contrast == crowbar_theme::accessibility::ContrastMode::High => {
-            "High contrast uses solid surfaces, bold borders and no shadows."
-        }
-        Effects::Minimal => "Minimal keeps surfaces opaque and hides shadows.",
-        _ if style.opacity.choice < 100 => "Opacity applies to the bar and dock. Frames stay opaque without blur.",
-        Effects::Full => "Full uses all supported effects.",
-        Effects::Automatic => "Automatic adapts to the effects your desktop supports.",
-    };
+    let caption = format!("Bar {} px · Dock icons {} px", style.bar_height, style.dock_icon);
     div()
         .flex()
         .flex_col()
@@ -275,7 +233,7 @@ fn sample(
         .text_color(rgb(p.muted))
         .child(
             div().flex().justify_center().child(
-                crowbar_ui::styled_desktop_scene(image.map(|tile| tile.image.clone()), p, preview_width, style)
+                crowbar_ui::styled_desktop_scene(image, p, preview_width, style)
                     .id("style-preview")
                     .debug_selector(|| "Style sample".into())
                     .track_focus(focus)
@@ -286,7 +244,7 @@ fn sample(
                     .role(Role::Image)
                     .aria_label(name)
                     .aria_description(format!(
-                        "{caption} · Frame border {} px · Corners {} px · Shadow {} px. {note}",
+                        "{caption} · Frame border {} px · Corners {} px · Shadow {} px",
                         style.frame_border, style.corners, style.shadow
                     )),
             ),
@@ -298,5 +256,8 @@ fn sample(
                 .aria_label(caption.clone())
                 .child(caption),
         )
-        .child(note)
+        .when(p.contrast == ContrastMode::High, |d| {
+            let note = "High contrast themes use bold borders and no shadows.";
+            d.child(div().id("style-note").role(Role::Status).aria_label(note).child(note))
+        })
 }

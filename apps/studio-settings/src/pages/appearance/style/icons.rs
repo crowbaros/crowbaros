@@ -2,18 +2,10 @@
 
 mod cursors;
 
-use super::{
-    AppearanceState, Palette, Settings,
-    editor::{self, Editor},
-    tab_focus, toggled,
-};
-use crate::pages::choices::{Field, Rows};
-use crowbar_actions::fulcrum::FulcrumBridge;
-use crowbar_theme::{
-    icons::{FolderColor, IconEdits, Reset, ResolvedIcons, Treatment},
-    personalization::Source,
-};
-use crowbar_ui::{Icon, compact::focus_ring, toggle_pill};
+use super::{Editor, Field, Rows, Settings, controls, edit};
+use crowbar_actions::{appearance::AppearancePreferences, fulcrum::FulcrumBridge};
+use crowbar_theme::icons::{FolderColor, IconStyle, Treatment};
+use crowbar_ui::{Icon, compact::focus_ring};
 use gpui::{Context, Div, FocusHandle, Role, Window, div, prelude::*, px, rgb};
 use std::sync::Arc;
 
@@ -21,7 +13,6 @@ pub(super) struct Controls {
     sample: FocusHandle,
     treatment: Field,
     folder: Field,
-    lock: FocusHandle,
     cursors: cursors::Controls,
 }
 
@@ -31,7 +22,6 @@ impl Controls {
             sample: cx.focus_handle(),
             treatment: Field::new("Icon treatment", cx),
             folder: Field::new("Folder color", cx),
-            lock: tab_focus(cx),
             cursors: cursors::Controls::new(cx),
         }
     }
@@ -54,18 +44,14 @@ impl Controls {
     pub(super) fn focused(&self, window: &Window) -> bool {
         self.treatment.is_focused(window)
             || self.folder.is_focused(window)
-            || self.lock.is_focused(window)
             || self.sample.is_focused(window)
             || self.cursors.focused(window)
     }
 
     pub(super) fn render(&self, editor: &Editor<'_, '_>) -> Div {
-        let tools = &editor.tools;
-        let p = tools.palette;
-        let icons = editor.state.icons();
-        let resolved = icons.resolve(editor.state.displayed().studio);
-        let locked = icons.locked.is_some();
-        let width = tools.width();
+        let p = editor.tools.palette;
+        let icons = editor.state.preferences().icons;
+        let width = editor.tools.width();
         let stack = width < 568.;
         let fields = div()
             .flex()
@@ -77,80 +63,23 @@ impl Controls {
             .child(choice(
                 &editor.rows,
                 &self.treatment,
-                icons.adjustment.treatment,
+                icons.treatment,
                 &Treatment::ALL,
                 |treatment| {
                     let mut sample = p;
                     sample.icons.treatment = treatment;
                     sample.icon(Icon::Settings, p.text, 18.)
                 },
-                |state, treatment| {
-                    state.edit_icons(IconEdits {
-                        treatment,
-                        reset: Some(Reset::Treatment),
-                        ..Default::default()
-                    });
-                },
+                |preferences, treatment| preferences.icons.treatment = treatment,
             ))
             .child(choice(
                 &editor.rows,
                 &self.folder,
-                icons.adjustment.folder,
+                icons.folder,
                 &FolderColor::ALL,
                 |color| p.icon(Icon::Folder, p.folder_ink(color), 18.),
-                |state, folder| {
-                    state.edit_icons(IconEdits {
-                        folder,
-                        reset: Some(Reset::Folder),
-                        ..Default::default()
-                    });
-                },
-            ))
-            .child(
-                div().flex().child(
-                    tools
-                        .link(
-                            "lock-icons",
-                            &self.lock,
-                            "Lock icons",
-                            editor.editable,
-                            move |this, w, cx| {
-                                let inspector = &mut this.pages.appearance.inspector;
-                                inspector.choices.hide();
-                                w.focus(&inspector.icons.lock, cx);
-                                editor::edit(this, cx, |state| {
-                                    state.edit_icons(IconEdits {
-                                        lock: Some(!locked),
-                                        ..Default::default()
-                                    });
-                                });
-                            },
-                        )
-                        .role(Role::Switch)
-                        .aria_description("Keep the icon treatment and folder color across themes.")
-                        .aria_toggled(toggled(locked))
-                        .bg(gpui::transparent_black())
-                        .gap_2()
-                        .child(toggle_pill(locked, p)),
-                ),
-            )
-            .when(locked, |d| {
-                d.child(note(
-                    p,
-                    "icon-lock-hint",
-                    "Unlock icons to use this theme’s choices.".into(),
-                ))
-            })
-            .when(resolved.folder.source == Source::Studio, |d| {
-                d.child(note(
-                    p,
-                    "icon-studio-hint",
-                    format!(
-                        "Studio Mode uses neutral folders and keeps {:?}.",
-                        resolved.folder.choice
-                    ),
-                ))
-            });
+                |preferences, folder| preferences.icons.folder = folder,
+            ));
         div()
             .flex()
             .flex_col()
@@ -169,13 +98,13 @@ impl Controls {
                     .flex()
                     .gap_4()
                     .when(stack, |d| d.flex_col().gap_2())
-                    .child(self.preview(editor, resolved, width, stack))
+                    .child(self.preview(editor, icons, width, stack))
                     .child(fields),
             )
             .child(self.cursors.render(editor, width, stack))
     }
 
-    fn preview(&self, editor: &Editor<'_, '_>, icons: ResolvedIcons, width: f32, stack: bool) -> Div {
+    fn preview(&self, editor: &Editor<'_, '_>, icons: IconStyle, width: f32, stack: bool) -> Div {
         let p = editor.tools.palette;
         let window = editor.tools.window;
         let focus = self
@@ -184,23 +113,12 @@ impl Controls {
             .tab_stop(stack || crate::layout::Layout::short(window));
         let small = width < 280. || crate::layout::Layout::short(window);
         let size = if small { 18. } else { 30. };
-        let pair = format!("{:?} · {:?}", icons.treatment.value, icons.folder.value);
-        let caption = format!("{pair} folders");
-        let detail = if icons.treatment.source == icons.folder.source {
-            icons.treatment.source.label().to_owned()
-        } else {
-            format!(
-                "Icons: {} · Folders: {}",
-                icons.treatment.source.label(),
-                icons.folder.source.label()
-            )
-        };
+        let caption = icons.to_string();
         let sample = div()
             .id("icon-preview")
             .debug_selector(|| "Icon sample".into())
             .role(Role::Group)
             .aria_label(format!("Icon preview: {caption}"))
-            .aria_description(detail.clone())
             .track_focus(&focus)
             .map(|d| crate::scroll::target(d, focus.is_focused(window)))
             .when(focus.is_focused(window) && window.last_input_was_keyboard(), |d| {
@@ -262,32 +180,24 @@ impl Controls {
                             .text_center()
                             .px_0()
                     })
-                    .child(if small { pair } else { caption }),
+                    .child(caption),
             )
-            .child(note(p, "icon-source", detail))
     }
-}
-
-fn note(p: Palette, id: &'static str, label: String) -> gpui::Stateful<Div> {
-    super::status(p, id, label, p.muted).px_2()
 }
 
 fn choice<T: Copy + PartialEq + std::fmt::Display + 'static, E: IntoElement + Styled>(
     rows: &Rows<'_>,
     field: &Field,
-    current: Option<T>,
+    current: T,
     choices: &'static [T],
     preview: impl Fn(T) -> E,
-    edit: impl Fn(&mut AppearanceState, Option<T>) + 'static,
+    assign: impl Fn(&mut AppearancePreferences, T) + 'static,
 ) -> Div {
-    let label = |choice: Option<T>| choice.map_or_else(|| "Inherit".into(), |value| value.to_string());
-    let options = std::iter::once(None).chain(choices.iter().copied().map(Some));
-    let option = move |index: usize| index.checked_sub(1).map(|i| choices[i]);
     rows.illustrated_row(
         field,
-        label(current),
-        options.map(|item| (label(item), current == item)),
-        |i| option(i).map(&preview),
-        move |this, i, cx| editor::edit(this, cx, |state| edit(state, option(i))),
+        current.to_string(),
+        choices.iter().map(|item| (item.to_string(), *item == current)),
+        |index| Some(preview(choices[index])),
+        move |this, index, cx| edit(this, cx, |preferences| assign(preferences, choices[index])),
     )
 }
