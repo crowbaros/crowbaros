@@ -1747,6 +1747,34 @@ fn changed_files_are_told_as_reported_or_as_nobodys_and_counted_whole() {
 }
 
 #[test]
+fn a_message_names_a_task_by_its_own_purpose_or_by_its_place_in_the_group() {
+    let task = |position: u64, purpose: Option<&str>| {
+        let mut task = held_assignment();
+        task.position = position;
+        task.id = format!("task-{position}");
+        task.purpose = purpose.map(str::to_owned);
+        task.child = Some(TaskChild {
+            thread: format!("child-{position}"),
+            turn: 1,
+        });
+        task
+    };
+    let heading = |purposes: [Option<&str>; 2]| {
+        let tasks = [task(0, purposes[0]), task(1, purposes[1])];
+        let message: TaskMessage = serde_json::from_value(json!({
+            "id":1,"sender":{"thread":"child-1","turn":1},"origin":{"thread":"child-1","turn":1},
+            "to":"child-0","kind":"message","text":"Look here."
+        }))
+        .unwrap();
+        message.heading("parent", tasks.iter())
+    };
+    assert_eq!(heading([Some("Count"), Some("Check")]), "Direct · Check to Count");
+    for unclear in [[None, None], [Some("Check"), Some("Check")], [Some("Parent"), None]] {
+        assert_eq!(heading(unclear), "Direct · Task 2 to Task 1", "{unclear:?}");
+    }
+}
+
+#[test]
 fn a_task_that_does_not_say_what_its_child_can_do_is_not_read() {
     let mut task = held_assignment();
     assert!(task.access.limited());
