@@ -277,7 +277,7 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   | `--access parent` | The parent's access, or a refusal |
   | `--child ID` | The next step in an idle child of this parent |
   | `--context TEXT` | Text to go with the brief |
-  | `--file PATH` | A file or folder you expect the child to change. Repeat it for each |
+  | `--file PATH` | A file or folder you expect the child to change. This sets no limit. Repeat it for each |
   | `--done-when TEXT`, `--stop-when TEXT` | [The result you need, or where to stop](../README.md#assignment-conditions) |
   | `--purpose TEXT` | A label for the task |
   | `--key KEY` | The same task again, after a lost connection |

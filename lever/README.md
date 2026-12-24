@@ -3600,8 +3600,10 @@ A turn without that observation has no `source`. The service keeps the
 observation on that turn. A follow-up gets its own. A deleted child takes
 those observations with it. Lever verifies the task and folder again before
 returning a comparison. If the child or parent is archived, being deleted
-or missing, the reply omits `evidence`. So does the reply for a child whose
-own turns changed files, since its edits would make its answer look stale.
+or missing, the reply omits `evidence`. It also does so for a child with its
+parent's access once that child is [independent](#promote), since no parent is
+left to check it against, or once its own turns have changed files, since its
+edits would make its answer look stale.
 
 `checked` and the outer `revision` refer to the latest comparison.
 `folder_changed` and `settings_changed` on each source compare its record
@@ -3677,6 +3679,10 @@ These belong to the whole request:
 
 A label is one line of up to 96 characters with no surrounding spaces or
 control characters. Any other field is refused.
+
+`files` restricts nothing. The child is told what they are, and Lever can
+[warn about an overlap](#overlapping-edits) before either thread has edited
+anything.
 
 The reply lists `tasks` in the order they were given. Each has its ID and
 either the child with the `access` and `mode` it got, or the `refusal`:
@@ -3838,7 +3844,8 @@ For every delegate:
   keeps the access it has, and the parent's no longer limits it. If Lever
   couldn't compare the two harnesses any more, it asks first from then on. A
   read-only child stays read-only. A thread that began as a child still can't
-  give work to other threads or run the project's actions.
+  give work to other threads, message, stop or read them, change its project or
+  run the project's actions.
 
 ##### Files that changed
 

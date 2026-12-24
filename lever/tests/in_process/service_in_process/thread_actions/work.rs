@@ -1031,6 +1031,39 @@ fn a_thread_that_began_as_a_child_is_told_plainly_that_it_cannot_give_work() {
 }
 
 #[test]
+fn a_thread_that_began_as_a_child_reaches_no_other_thread_and_leaves_its_project_alone() {
+    let mut working = Working::new("full-access");
+    let (parent, child, other) = (
+        working.parent.clone(),
+        working.child.clone(),
+        working.pair.target.clone(),
+    );
+    working.end(&child, 1);
+    assert_eq!(working.promote()["reply"], "ok");
+    let sent = person(&mut working.pair, &json!({"op":"send","thread":child,"text":"Go on"}));
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    assert!(working.prompt(2).is_some());
+    working.act_as_child();
+    for (name, arguments) in [
+        ("delegate", json!({"key":"k","assignments":[]})),
+        ("launch_thread", json!({"plain_talk":true})),
+        ("send_thread", json!({"thread_id":other,"message":"Hello"})),
+        ("stop_thread", json!({"thread_id":parent})),
+        ("update_project", json!({})),
+        ("run_project_script", json!({"script":"test"})),
+        ("make_project", json!({"name":"Elsewhere"})),
+    ] {
+        let call = tool(&working.pair, "child", name, arguments);
+        refused(&working.pair.response(&call), "This thread began as a child");
+    }
+    for thread in [&parent, &other] {
+        let call = tool(&working.pair, "child", "read_thread", json!({"thread_id":thread}));
+        let reply = working.pair.response(&call);
+        assert_eq!(reply["ok"], false, "{reply}");
+    }
+}
+
+#[test]
 fn guidance_lists_only_what_a_child_can_use_and_says_why() {
     let mut working = Working::new("full-access");
     let (parent, child) = (working.parent.clone(), working.child.clone());

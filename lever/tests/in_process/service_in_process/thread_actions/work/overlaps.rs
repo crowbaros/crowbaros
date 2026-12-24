@@ -205,6 +205,21 @@ fn expected_files_warn_at_the_start_and_stop_still_ends_the_work() {
 }
 
 #[test]
+fn naming_files_does_not_keep_a_child_from_changing_others() {
+    let (mut two, receipt) = Two::new(&json!(["drafts"]));
+    assert_eq!(receipt["tasks"][0]["access"], "parent", "{receipt}");
+    let second = two.second.clone();
+    let told = two.edit(&second, "index.md", "one\n");
+    let own = told.iter().find(|task| task["child"]["thread"] == *second).unwrap();
+    assert_eq!(own["state"], "working", "{own}");
+    assert_eq!(own["changes"]["reported"], json!(["index.md"]), "{own}");
+    assert!(own.get("overlaps").is_none(), "{own}");
+    two.working.child.clone_from(&second);
+    two.working.end(&second, 1);
+    assert_eq!(two.working.task(), "done");
+}
+
+#[test]
 fn files_outside_the_folder_are_refused() {
     let working = &mut Working::new("full-access");
     for files in [
