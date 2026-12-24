@@ -62,14 +62,19 @@ impl LinkedFocus {
 }
 
 impl ColorPlan {
-    /// Keep a theme's explicit details editable, so relinking can reveal their sources.
+    /// Keep a theme's explicit details, and every color that is not the one its link would give, as
+    /// choices. A later change of the accent then leaves them alone, and relinking reveals their sources.
     pub fn from_palette(colors: &mut ThemeColors) -> Self {
-        Self {
-            custom: Role::ALL
-                .iter()
-                .filter_map(|&role| Some((role, role.take_detail(colors)?)))
-                .collect(),
+        let mut custom: BTreeMap<Role, Rgb> = Role::ALL
+            .iter()
+            .filter_map(|&role| Some((role, role.take_detail(colors)?)))
+            .collect();
+        for role in Group::Terminal.roles().chain([Role::OnAccent, Role::Focus]) {
+            if !is_automatic(role, colors) {
+                custom.insert(role, Rgb::from_color(role.rgb(colors)));
+            }
         }
+        Self { custom }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -138,6 +143,21 @@ fn source(role: Role) -> Option<Role> {
         Role::Ansi7 | Role::Ansi15 => Role::Text,
         _ => return None,
     })
+}
+
+fn is_automatic(role: Role, colors: &ThemeColors) -> bool {
+    let color = role.rgb(colors);
+    match role {
+        Role::OnAccent => color == on_accent(colors.accent),
+        Role::Focus => {
+            let focus = LinkedFocus::new(colors, color);
+            color == colors.accent || color == focus.resolve(focus.initial(colors.text))
+        }
+        _ => source(role).is_none_or(|source| {
+            let ink = source.rgb(colors);
+            color == ink || color == ensure_contrast(ink, colors.canvas, 4.5)
+        }),
+    }
 }
 
 /// The same design in the opposite tone: its hues at the lightness that tone needs, and readable.

@@ -224,6 +224,42 @@ fn a_themes_own_details_open_as_choices_that_can_be_linked_again() {
 }
 
 #[test]
+fn a_color_set_by_hand_outlives_a_later_accent_and_an_automatic_one_follows_it() {
+    use crowbar_theme::{
+        Appearance,
+        color::Rgb,
+        editing::{ColorPlan, Link, Role},
+        extract::Study,
+    };
+    for tone in Appearance::ALL {
+        for study in Study::ALL {
+            for sample in [0x49d7e8, 0x6b3a12, 0xffffff, 0, 0xfe00aa] {
+                let mut colors = study.palette(sample, tone);
+                assert!(
+                    ColorPlan::from_palette(&mut colors).is_empty(),
+                    "{study:?} {sample:06x}"
+                );
+            }
+        }
+    }
+    let base = Study::Natural.palette(0x49d7e8, Appearance::Dark);
+    let mut plan = ColorPlan::default();
+    let chosen = [Role::Ansi6, Role::Focus, Role::OnAccent];
+    for role in chosen {
+        plan.set(role, Rgb::from_color(0xe9f8fa));
+    }
+    let mut saved = plan.resolve(&base);
+    let mut plan = ColorPlan::from_palette(&mut saved);
+    assert_eq!(plan.link(Role::Ansi14), Link::Linked);
+    plan.set(Role::Accent, Rgb::from_color(0xffcc66));
+    let edited = plan.resolve(&saved);
+    for role in chosen {
+        assert_eq!(role.rgb(&edited), 0xe9f8fa, "{role}");
+    }
+    assert_eq!(edited.ansi[14], 0xffcc66);
+}
+
+#[test]
 fn a_counterpart_keeps_the_hues_and_reads_well_in_the_other_tone() {
     use crowbar_theme::{
         accessibility::{ContrastMode, display_colors},
