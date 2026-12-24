@@ -664,14 +664,15 @@ fn the_parent_gets_a_bounded_quoted_excerpt_or_just_the_outcome() {
         let messages = returns(&mut svc, &mut log);
         assert_eq!(messages.len(), 1);
         let prompt = messages[0]["text"].as_str().unwrap();
-        assert!(prompt.len() < 5500);
+        assert!(prompt.len() < 6000, "{}", prompt.len());
         assert!(!prompt.contains("Private failure") && !prompt.contains("$check") && !prompt.contains("@file"));
         assert!(!prompt.contains("</thread-history>") && !prompt.contains('\u{fffd}'));
         let results: serde_json::Value = serde_json::from_str(prompt.lines().last().unwrap()).unwrap();
         let result = &results[0];
         assert_eq!(result["state"], state);
         assert_eq!(result["child"], json!({"thread":child,"turn":1}));
-        assert_eq!(result["truncated"], state == "done");
+        assert_eq!(result["truncated"], state != "stopped");
+        assert_eq!(prompt.contains("safe to give again"), state == "failed");
         assert_eq!(result.get("error").is_some(), state == "failed");
         if state == "failed" {
             assert!(result["error"].as_str().unwrap().contains("child thread"));
@@ -687,6 +688,11 @@ fn the_parent_gets_a_bounded_quoted_excerpt_or_just_the_outcome() {
         } else {
             assert!(result["answer"].is_null());
             assert!(result.get("next_task_result").is_none());
+            assert_eq!(result["prompt_sent"], true);
+            assert_eq!(result.get("partial").is_some(), state == "failed");
+        }
+        if let Some(partial) = result["partial"].as_str() {
+            assert!(text.starts_with(partial) && (4093..=4096).contains(&partial.len()));
         }
         assert_eq!(saved_returns(&db), 1);
         svc.shutdown(&mut log).unwrap();

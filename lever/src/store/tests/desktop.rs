@@ -27,7 +27,7 @@ pub(super) fn launch(store: &Store, request: &ReviewGroup, child: &str) -> Strin
         name: "Example".into(),
         continuation_key: Some("store".into()),
     };
-    let (_, tasks) = store.begin_review(request, &folder, &[launch], 12).unwrap();
+    let (_, tasks) = store.begin_review(request, &folder, &[launch], true, 12).unwrap();
     tasks[0].id.clone()
 }
 

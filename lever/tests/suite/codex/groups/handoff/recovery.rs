@@ -732,6 +732,7 @@ fn handoff_after_unsent_repeats(outcome: &str) {
         assert!(!context.contains(private), "{private}");
     }
     assert!(context.contains("Do not repeat an uncertain action."));
+    assert_eq!(context.contains("what can still be done"), outcome == "failed");
     assert!(!context.contains("person chose to return"));
     let stop = json!({"op":"stop-group","thread":parent,"group":receipt["group"]});
     assert_eq!(call(&mut peer, stop)["reply"], "ok");

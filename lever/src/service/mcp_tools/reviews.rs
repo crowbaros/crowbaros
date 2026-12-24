@@ -68,10 +68,19 @@ pub(super) enum ReviewAsk {
     No,
     DelegationPolicy,
     Work(String),
-    Substitution {
-        requested: crowbar_protocol::lever::TurnDelegate,
-        proposed: String,
-    },
+    Substitution { requested: String, proposed: String },
+}
+
+fn proposed_targets(assignments: &[ReviewAssignment]) -> String {
+    let targets = assignments
+        .iter()
+        .map(|a| format!("{} · {} · {}", a.instance, a.model, a.effort))
+        .collect::<Vec<_>>()
+        .join(", ");
+    match assignments.len() {
+        1 => targets,
+        count => format!("{count} assignments ({targets})"),
+    }
 }
 
 fn bad_request(message: &str) -> RequestOutcome {
@@ -368,10 +377,9 @@ impl Service {
         }
         let (mode, detail) = self.work_detail(thread, request);
         match ask {
-            ReviewAsk::Substitution { requested, proposed } => ReviewAsk::Work(format!(
-                "Requested: {}\nProposed: {proposed}\n\n{detail}",
-                requested.label()
-            )),
+            ReviewAsk::Substitution { requested, proposed } => {
+                ReviewAsk::Work(format!("Requested: {requested}\nProposed: {proposed}\n\n{detail}"))
+            }
             ReviewAsk::No if super::caller::acts_freely(&mode) => ReviewAsk::No,
             _ => ReviewAsk::Work(detail),
         }
@@ -382,7 +390,7 @@ impl Service {
             Ok(Some(requested)) => {
                 if matches!(request.assignment, AssignmentKind::Desktop) {
                     return ReviewAsk::Substitution {
-                        requested,
+                        requested: requested.label(),
                         proposed: "A desktop task with its own windows and input".into(),
                     };
                 }
@@ -397,29 +405,41 @@ impl Service {
                     .unwrap_or(true)
                     || self.has_pending_review_assign(thread, request.turn, &request.key);
                 if !exact_match || already_assigned {
-                    let proposed = if request.assignments.len() == 1 {
-                        let a = &request.assignments[0];
-                        if already_assigned {
-                            format!("additional assignment: {} · {} · {}", a.instance, a.model, a.effort)
-                        } else {
-                            format!("{} · {} · {}", a.instance, a.model, a.effort)
-                        }
-                    } else {
-                        format!(
-                            "{} assignments ({})",
-                            request.assignments.len(),
-                            request
-                                .assignments
-                                .iter()
-                                .map(|a| format!("{} · {} · {}", a.instance, a.model, a.effort))
-                                .collect::<Vec<_>>()
-                                .join(", ")
-                        )
+                    let mut proposed = proposed_targets(&request.assignments);
+                    if already_assigned && request.assignments.len() == 1 {
+                        proposed.insert_str(0, "additional assignment: ");
+                    }
+                    return ReviewAsk::Substitution {
+                        requested: requested.label(),
+                        proposed,
                     };
-                    return ReviewAsk::Substitution { requested, proposed };
                 }
             }
-            Ok(None) => {}
+            Ok(None) => match self.recorded().standing_choices(thread, request.turn) {
+                Ok(chosen) => {
+                    let kept = request.assignments.iter().all(|a| {
+                        chosen
+                            .iter()
+                            .any(|target| target.matches_assignment(&a.instance, &a.model, &a.effort))
+                    });
+                    if !chosen.is_empty() && !kept {
+                        return ReviewAsk::Substitution {
+                            requested: chosen
+                                .into_iter()
+                                .map(|mut target| {
+                                    if let Some(instance) = self.instance_config(&target.instance) {
+                                        target.name.clone_from(&instance.name);
+                                    }
+                                    target.label()
+                                })
+                                .collect::<Vec<_>>()
+                                .join(", "),
+                            proposed: proposed_targets(&request.assignments),
+                        };
+                    }
+                }
+                Err(_) => return ReviewAsk::DelegationPolicy,
+            },
             Err(_) => return ReviewAsk::DelegationPolicy,
         }
         if !self

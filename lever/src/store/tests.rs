@@ -3529,7 +3529,7 @@ fn check_interrupted_group_recovery(version: u32) {
         cwd: "/tmp".into(),
         identity: "1:2".into(),
     };
-    let (receipt, tasks) = store.begin_review(&request, &folder, &plans, 12).unwrap();
+    let (receipt, tasks) = store.begin_review(&request, &folder, &plans, true, 12).unwrap();
     assert_eq!(tasks.len(), 3);
     assert_eq!(
         store.review_session("one", "one").unwrap().unwrap().tools,

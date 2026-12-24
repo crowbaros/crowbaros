@@ -437,6 +437,15 @@ pub(crate) struct ReviewResult {
     pub files: Option<WorkFiles>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub conditions: Option<TaskConditions>,
+    /// Whether the prompt of a task that failed or was stopped may have
+    /// reached its harness. False only when the record shows it never left
+    /// Lever.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prompt_sent: Option<bool>,
+    /// Whether the person chose the instance, Model and effort. Absent when a
+    /// store from before this was recorded cannot say.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub person_chose_target: Option<bool>,
     pub answer: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub partial: Option<String>,

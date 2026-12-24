@@ -28,6 +28,18 @@ impl TaskRetry {
         }
     }
 
+    /// Why no start worked and what to do about it.
+    pub fn advice(&self) -> String {
+        let next = match self.reason {
+            StartFailure::Exited => "Open the child thread for what it last said.",
+            StartFailure::Resources => "Close other work, then give the task again.",
+            StartFailure::Unreachable => "Check your connection.",
+            StartFailure::FolderCheck => "Give the task again shortly.",
+            StartFailure::Other(_) => "Open the child thread to check what happened.",
+        };
+        format!("{} {next}", self.reason())
+    }
+
     /// Whether Lever waits to start the assignment again, while it is active.
     pub(super) fn waits(&self, task: &TaskState) -> bool {
         task.is_active() && self.state == RetryState::Waiting

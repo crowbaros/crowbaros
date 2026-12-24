@@ -4203,6 +4203,7 @@ impl Service {
                 "Check the task folders. The parent needs a real folder without links.",
             );
         };
+        let by_person = matches!(requester, ReviewRequester::Person);
         let planned = if check.request.is_work() {
             self.plan_work(&check, requester, &parent, result, folder)
         } else {
@@ -4267,7 +4268,10 @@ impl Service {
             receipt,
             mut broadcasts,
             turns,
-        } = match self.record().begin_review(request, folder, &plans, started_at, log) {
+        } = match self
+            .record()
+            .begin_review(request, folder, &plans, by_person, started_at, log)
+        {
             Ok(saved) => saved,
             Err(err) => return turn_write_failed(Vec::new(), &err, log),
         };

@@ -1447,6 +1447,14 @@ impl<'a> Recorded<'a> {
         self.store.turn_delegate(thread_id, turn_number)
     }
 
+    pub(super) fn standing_choices(
+        &self,
+        thread: &str,
+        turn: u64,
+    ) -> Result<Vec<crowbar_protocol::lever::TurnDelegate>, String> {
+        self.store.standing_choices(thread, turn)
+    }
+
     pub(super) fn turn_has_other_review(&self, thread_id: &str, turn_number: u64, key: &str) -> Result<bool, String> {
         self.store.turn_has_other_review(thread_id, turn_number, key)
     }
@@ -1788,10 +1796,11 @@ impl<'a> Recorder<'a> {
         request: &ReviewGroup,
         folder: &ReviewFolder,
         plans: &[ReviewPlan],
+        by_person: bool,
         now: i64,
         log: &mut Log,
     ) -> Result<RecordedReviews, String> {
-        let (mut receipt, tasks) = self.store.begin_review(request, folder, plans, now)?;
+        let (mut receipt, tasks) = self.store.begin_review(request, folder, plans, by_person, now)?;
         let mut turns = Vec::new();
         let mut broadcasts = Vec::new();
         for task in tasks {
