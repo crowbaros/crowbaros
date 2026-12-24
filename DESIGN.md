@@ -377,6 +377,8 @@ Give the main action the strongest fill. Use short text actions for secondary ch
 
 Let a thread fill its area. Its content grows to 1300px, wider than the measure prose has elsewhere, then stays centered. Keep 40px on each side from 720px of area, and let that margin ease to 16px at 560px and below, with no jump in width. A thread beside a review, a Side or a subagent follows its own column. Start and end the header, the thread, its notices and requests, and the message box on the same two edges. Text and fields meet the edge itself. An icon button in the header or a notice reaches 8px past it, so its icon sits near the edge.
 
+Fold what a delegate or a subagent was asked to do to one quiet row: an icon, **Brief** or **Prompt**, how it begins and a disclosure chevron, like a run of work. Open, it shows as Markdown in the thread's own text size and color on a quiet block. Draw a subagent's pane as the thread is drawn, with the same rows, type, 12px between items and live footer.
+
 Keep cards, menus and start rows at 648px beside the default text, wider with larger text, or at their own smaller width. Open a menu over the side of the message box that holds its control.
 
 Rest the empty message box at 140px tall with its controls and 24px below it. Let it grow with the draft, then scroll. A press anywhere in it that is not on a control puts the caret in the text. Give the room back to the thread, down to one line of text and 12px below, as the area narrows from 640px to 480px or the drawer shortens from 720px to 560px. Beside an open request, keep one line of text. These heights grow with larger text.

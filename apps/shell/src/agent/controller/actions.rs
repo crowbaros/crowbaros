@@ -48,6 +48,8 @@ impl AgentController {
                 | ThreadAction::ActWhole(_)
                 | ThreadAction::WorkBurst(_)
                 | ThreadAction::Thought(_)
+                | ThreadAction::Brief(_)
+                | ThreadAction::BriefWhole(_)
                 | ThreadAction::ReadThought { .. }
                 | ThreadAction::ReadAct { .. }
                 | ThreadAction::OpenGeneratedImage(_)
@@ -59,6 +61,7 @@ impl AgentController {
                 | ThreadAction::CloseSubagent
                 | ThreadAction::Waits
                 | ThreadAction::ToggleLiveFooter(_)
+                | ThreadAction::ToggleSubagentFooter(_)
                 | ThreadAction::StopWaitingChild(_)
                 | ThreadAction::StopWaitingTurn
                 | ThreadAction::HeaderMenu
@@ -1051,6 +1054,8 @@ impl AgentController {
                 self.unfolded.toggle_burst(key, turn_opened);
             }
             ThreadAction::Thought(id) => self.unfolded.toggle_thought(id),
+            ThreadAction::Brief(place) => self.unfolded.toggle_brief(place),
+            ThreadAction::BriefWhole(place) => self.unfolded.toggle_whole_brief(&place),
             ThreadAction::ReadThought { thread, turn, thought } => {
                 if self.state.thread() != Some(&thread) || self.state.list_view() || !self.state.connected() {
                     return false;
@@ -1513,6 +1518,7 @@ impl AgentController {
                     self.unfolded.collapsed_live_footers.insert(turn);
                 }
             }
+            ThreadAction::ToggleSubagentFooter(id) => self.unfolded.toggle_subagent_footer(id),
             ThreadAction::StopWaitingChild(thread) => {
                 let can_stop = self.state.can_stop_listed(&thread)
                     || self
@@ -1833,6 +1839,9 @@ impl AgentController {
         message: Option<crowbar_protocol::lever::ForkMessage>,
         effects: &mut Vec<AgentEffect>,
     ) {
+        if message == Some(crowbar_protocol::lever::ForkMessage::Message) {
+            self.unfolded.open_whole_brief(BriefPlace::Turn(turn));
+        }
         self.in_hand.remember(
             thread,
             ReadingPlace {

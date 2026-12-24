@@ -524,12 +524,14 @@ pub(super) fn agent_event_of_event(event: WireEvent) -> Option<AgentEvent> {
             subagent,
             role,
             text,
+            seq,
         } => Some(AgentEvent::SubagentText {
             thread,
             turn,
             subagent,
             role,
             text,
+            seq,
         }),
         WireEvent::SubagentAct {
             thread,

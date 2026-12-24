@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: MIT
-use super::markdown_view::{answer_blocks_at, message_bubble, said_blocks};
-use super::turn::{ActRowScope, SubagentStands, selectable_failure_card, turn_harness_mark};
+use super::markdown_view::answer_blocks;
+use super::turn::{
+    Brief, LiveProgress, SubagentStands, TurnView, WorkScope, has_prose, selectable_failure_card, turn_harness_mark,
+    work_end,
+};
 use super::videos::VideoView;
-use super::viewed_images::ViewedRun;
 use super::*;
-use crate::agent::types::pictures_of_run;
+use crate::agent::controller::BriefPlace;
 
 pub(crate) fn subagent_owns_ask(turn: &agent::Turn, sub_id: &str, ask: &agent::PendingAskSnapshot) -> bool {
     match &ask.kind {
@@ -20,13 +22,118 @@ pub(crate) fn subagent_owns_ask(turn: &agent::Turn, sub_id: &str, ask: &agent::P
 pub(super) struct SubagentPane<'a> {
     pub(super) turn: &'a agent::Turn,
     pub(super) subagent: &'a agent::Subagent,
-    pub(super) scroll: &'a ScrollHandle,
+    pub(super) reading: &'a crate::drawer::reading::Reading,
+    pub(super) shimmer_phase: Option<f32>,
     pub(super) width: f32,
     pub(super) narrow: bool,
     pub(super) composer_focused: bool,
 }
 
 impl AgentSurface {
+    fn subagent_timeline(
+        &self,
+        controller: &AgentRenderSnapshot,
+        scope: WorkScope<'_>,
+        sub: &agent::Subagent,
+        view: &TurnView<'_>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let (turn, p, sel) = (scope.turn, view.palette, view.sel);
+        let live = {
+            let rows = self.live_rows().borrow();
+            sub.live_footer_without(turn, |act| {
+                rows.holds(turn, Some(&sub.id), act) && !controller.expanded_acts.contains(&act.id)
+            })
+        };
+        let timeline = sub.timeline_settled(turn, live.as_ref());
+        let latest = live.as_ref().and_then(|footer| footer.act);
+        let (timeline, other_commands) = turn.split_unconfirmed(&timeline, latest, Some(&sub.id));
+        let work_end = work_end(timeline);
+        let videos = VideoView {
+            videos: sub.reply_videos(),
+            thread: self.connected_thread(&controller.state),
+            scroll: &view.reading.handle,
+        };
+        let receipts = || {
+            turn.requests
+                .iter()
+                .filter(|req| {
+                    req.subagent.as_deref() == Some(sub.id.as_str())
+                        && !matches!(
+                            agent::request_view(&turn.state, req),
+                            agent::RequestView::Waiting | agent::RequestView::Sending(_)
+                        )
+                        && !super::turn::request_in_act(turn, req)
+                })
+                .map(|req| self.request_card(&turn.state, req, None, p).into_any_element())
+        };
+        let mut rows = Vec::new();
+        let mut fence = None;
+        let mut prose = 0;
+        for (index, item) in timeline.iter().enumerate() {
+            if index == work_end {
+                rows.extend(receipts());
+            }
+            match item {
+                agent::TimelineItem::Prompt { message, text } => {
+                    fence = None;
+                    let brief = Brief {
+                        place: BriefPlace::Prompt {
+                            subagent: sub.id.clone(),
+                            message: *message,
+                        },
+                        label: "Prompt",
+                        text,
+                        scope: format!("sub-prompt-{}-{message}", sub.id),
+                        note: None,
+                        focus_composer: scope.focus_composer,
+                    };
+                    rows.push(self.brief_row(controller, brief, view, window, cx).into_any_element());
+                }
+                agent::TimelineItem::Prose(text) => {
+                    let part = self.reply_part(text, &mut fence, &videos, p, window, cx);
+                    let name = format!("sub-{}-{prose}", sub.id);
+                    prose += 1;
+                    rows.push(answer_blocks(&name, part, p, &self.code_view(cx), sel).into_any_element());
+                }
+                work => rows.extend(self.work_item(controller, scope, work, view, window, cx)),
+            }
+        }
+        if work_end == timeline.len() {
+            rows.extend(receipts());
+        }
+        if let agent::SubagentState::Failed(err) = &sub.state {
+            let name = format!("sub-err-{}", sub.id);
+            rows.push(selectable_failure_card(&name, err.clone(), None, p, sel).into_any_element());
+        }
+        if let Some(footer) = live {
+            let progress = LiveProgress {
+                replying: has_prose(&timeline[work_end..]) && footer.held.is_empty(),
+                footer,
+                other_commands,
+            };
+            let room = self
+                .live_rows()
+                .borrow_mut()
+                .room(turn, Some(sub), progress.rows(), progress.replying);
+            rows.push(
+                self.live_active_footer(controller, scope, (progress, room), view, window, cx)
+                    .into_any_element(),
+            );
+        }
+        if rows.is_empty() {
+            rows.push(
+                div()
+                    .text_size(p.interface.px(style::SMALL))
+                    .text_color(rgb(p.muted))
+                    .child("No messages recorded.")
+                    .into_any_element(),
+            );
+        }
+        rows
+    }
+
     pub(super) fn subagent_pane(
         &self,
         controller: &AgentRenderSnapshot,
@@ -39,7 +146,8 @@ impl AgentSurface {
         let SubagentPane {
             turn,
             subagent: sub,
-            scroll,
+            reading,
+            shimmer_phase,
             width,
             narrow,
             composer_focused,
@@ -47,13 +155,8 @@ impl AgentSurface {
         let column = style::column_width(width);
         let inset = style::column_inset(width);
         let room = style::message_room(width, window.viewport_size().height, p);
-        let waits_on_person = turn.requests.iter().any(|r| {
-            r.subagent.as_deref() == Some(sub.id.as_str())
-                && matches!(
-                    agent::request_view(&turn.state, r),
-                    agent::RequestView::Waiting | agent::RequestView::Sending(_)
-                )
-        });
+        let scroll = &reading.handle;
+        let waits_on_person = turn.open_requests_of(&sub.id).next().is_some();
         let stands = match &sub.state {
             _ if waits_on_person => SubagentStands::Waiting,
             agent::SubagentState::Working => SubagentStands::Working,
@@ -87,7 +190,17 @@ impl AgentSurface {
         );
 
         let sel = self.selection_render_ctx(&controller.state, scroll, p, cx);
-        let mut inner = div()
+        let view = TurnView {
+            reading,
+            log_size: controls::log_size(column, window.viewport_size().height, p),
+            short: false,
+            compact: false,
+            now,
+            palette: p,
+            sel: &sel,
+            shimmer_phase,
+        };
+        let inner = div()
             .w(px(column))
             .mx_auto()
             .px(px(style::GUTTER))
@@ -95,156 +208,28 @@ impl AgentSurface {
             .pb(px(24.))
             .flex()
             .flex_col()
-            .gap(px(10.));
-
-        let sub_turn_state = sub.state.as_turn_state();
-        for (msg_ix, msg) in sub.messages.iter().filter(|m| m.role == "prompt").enumerate() {
-            if !msg.text.trim().is_empty() {
-                inner = inner.child(
+            .child(
+                reading.track(
+                    turn.turn,
                     div()
                         .w_full()
-                        .px(px(10.))
-                        .py(px(8.))
-                        .rounded(px(style::RADIUS_M))
-                        .bg(rgb(style::block_fill(p)))
                         .flex()
                         .flex_col()
-                        .gap(px(4.))
-                        .child(
-                            div()
-                                .text_size(p.interface.px(style::META))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(p.muted))
-                                .child("Prompt"),
-                        )
-                        .child(
-                            div()
-                                .text_size(p.interface.px(style::SMALL))
-                                .line_height(p.interface.line(18.))
-                                .text_color(rgb(p.muted))
-                                .child(sel.selectable_plain(
-                                    &format!("sub-prompt-{}-{msg_ix}", sub.id),
-                                    msg.text.clone(),
-                                    "",
-                                )),
-                        ),
-                );
-            }
-        }
-
-        let parts = sub.parts();
-        let mut fence = None;
-        let videos = VideoView {
-            videos: sub.reply_videos(),
-            thread: self.connected_thread(&controller.state),
-            scroll,
-        };
-        if !parts.work.is_empty() {
-            let mut acts_col = div().w_full().flex().flex_col().gap(px(4.));
-            let mut run = Vec::new();
-            for (part_ix, part) in parts.work.iter().enumerate() {
-                acts_col = acts_col.child(match part {
-                    agent::WorkPart::Said(text) => said_blocks(
-                        &format!("sub-said-{}-{part_ix}", sub.id),
-                        self.reply_part(text, &mut fence, &videos, p, window, cx),
-                        p,
-                        &self.code_view(cx),
-                        &sel,
-                    ),
-                    agent::WorkPart::Act(act) => match &act.generated_image {
-                        Some(card) => {
-                            self.generated_image(self.connected_thread(&controller.state), card, scroll, p, window, cx)
-                        }
-                        None => self.act_row(
+                        .gap(px(12.))
+                        .children(self.subagent_timeline(
                             controller,
-                            ActRowScope {
+                            WorkScope {
                                 turn,
-                                subagent: Some(&sub.id),
-                                turn_state: &sub_turn_state,
+                                subagent: Some(sub),
                                 focus_composer: !narrow,
                             },
-                            act,
-                            p,
-                            &sel,
+                            sub,
+                            &view,
+                            window,
                             cx,
-                        ),
-                    },
-                    agent::WorkPart::Steered(steer) => message_bubble(
-                        &format!("sub-steer-{}-{part_ix}", sub.id),
-                        steer.text.clone(),
-                        p,
-                        &self.quote_sources(cx),
-                        &sel,
-                    ),
-                });
-                if let agent::WorkPart::Act(act) = part {
-                    run.push(*act);
-                    if matches!(parts.work.get(part_ix + 1), Some(agent::WorkPart::Act(_))) {
-                        continue;
-                    }
-                    let run = ViewedRun {
-                        thread: controller.state.thread(),
-                        place: format!("{}-{}", turn.turn, sub.id),
-                        pictures: pictures_of_run(run.drain(..)),
-                    };
-                    acts_col = acts_col.children(self.viewed_images_row(&run, scroll, p, window, cx));
-                }
-            }
-            inner = inner.child(acts_col);
-        }
-
-        for req in turn
-            .requests
-            .iter()
-            .filter(|r| r.subagent.as_deref() == Some(sub.id.as_str()))
-            .filter(|r| {
-                !matches!(
-                    agent::request_view(&turn.state, r),
-                    agent::RequestView::Waiting | agent::RequestView::Sending(_)
-                )
-            })
-        {
-            if !super::turn::request_in_act(turn, req) {
-                inner = inner.child(self.request_card(&turn.state, req, None, p));
-            }
-        }
-
-        for (idx, part) in parts.answer.iter().enumerate() {
-            if let agent::AnswerPart::Text(text) = part {
-                inner = inner.child(answer_blocks_at(
-                    &format!("sub-{}-{idx}", sub.id),
-                    self.reply_part(text, &mut fence, &videos, p, window, cx),
-                    p,
-                    style::UI,
-                    20.,
-                    &self.code_view(cx),
-                    &sel,
-                ));
-            }
-        }
-
-        if let agent::SubagentState::Failed(err) = &sub.state {
-            inner = inner.child(selectable_failure_card(
-                &format!("sub-err-{}", sub.id),
-                err.clone(),
-                None,
-                p,
-                &sel,
-            ));
-        }
-
-        if sub.messages.is_empty() && sub.acts.is_empty() && !matches!(sub.state, agent::SubagentState::Failed(_)) {
-            inner = inner.child(
-                div()
-                    .text_size(p.interface.px(style::SMALL))
-                    .text_color(rgb(p.muted))
-                    .child(if sub.state.is_working() {
-                        "Working…"
-                    } else {
-                        "No messages recorded."
-                    }),
+                        )),
+                ),
             );
-        }
 
         let make_close = |cx: &mut Context<Self>| {
             div()
@@ -347,6 +332,7 @@ impl AgentSurface {
                     .flex_1()
                     .min_h_0()
                     .overflow_hidden()
+                    .children(reading.align())
                     .child(
                         div()
                             .id("subagent-pane")

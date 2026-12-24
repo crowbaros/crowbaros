@@ -352,6 +352,7 @@ pub(crate) enum AgentEvent {
         subagent: String,
         role: String,
         text: String,
+        seq: Option<u64>,
     },
     SubagentAct {
         thread: String,

@@ -12,7 +12,7 @@ use std::{
 
 use base64::Engine as _;
 use crowbar_protocol::lever::{
-    ForkPoint, MAX_THUMBNAIL_PNG_BYTES, MAX_VIDEO_STILL_PNG_BYTES, MAX_VIEWED_COPY_PNG_BYTES,
+    ForkMessage, ForkPoint, MAX_THUMBNAIL_PNG_BYTES, MAX_VIDEO_STILL_PNG_BYTES, MAX_VIEWED_COPY_PNG_BYTES,
     MAX_VIEWED_THUMBNAIL_PNG_BYTES, THUMBNAIL_MAX_EDGE, VIDEO_STILL_MAX_EDGE, VIEWED_COPY_MAX_EDGE,
 };
 use gpui::{prelude::*, *};
@@ -810,9 +810,13 @@ impl<'a> SelectionRenderCtx<'a> {
         }
     }
 
-    pub(super) fn unmatched_passage(&self, turn: u64) -> Option<(ForkPoint, AnyElement)> {
+    pub(super) fn unmatched_passage(
+        &self,
+        turn: u64,
+        belongs: impl Fn(ForkMessage) -> bool,
+    ) -> Option<(ForkPoint, AnyElement)> {
         let (hit, _) = self.search?;
-        if self.matched.get() || hit.point.turn != turn {
+        if self.matched.get() || hit.point.turn != turn || !belongs(hit.point.message) {
             return None;
         }
         let scope = format!("search-passage-{turn}");
@@ -841,6 +845,26 @@ impl<'a> SelectionRenderCtx<'a> {
         Some(reading.highlight(hit.point, at..at + hit.position.text.len()))
     }
 
+    pub(super) fn quotes_person(&self, place: &QuotePlace) -> bool {
+        place.quotes_person() && !self.quotes_brief(place)
+    }
+
+    fn quotes_brief(&self, place: &QuotePlace) -> bool {
+        let Some(point) = place.point.filter(|point| point.message == ForkMessage::Message) else {
+            return false;
+        };
+        let open = self.state.thread() == Some(&place.thread);
+        if open && let Some(turn) = self.state.turns().iter().rev().find(|t| t.turn == point.turn) {
+            return self.state.assignment_of(turn).is_some();
+        }
+        let parent = if open {
+            self.state.task_parent()
+        } else {
+            self.linked_thread(&place.thread).and_then(|row| row.parent.as_deref())
+        };
+        point.turn == 1 && parent.is_some()
+    }
+
     pub(super) fn quoted_message(&self, place: &QuotePlace) -> Option<&str> {
         if self.state.thread()? != place.thread {
             return None;
@@ -849,8 +873,6 @@ impl<'a> SelectionRenderCtx<'a> {
     }
 
     fn message_text(&self, point: ForkPoint) -> Option<&'a str> {
-        use crowbar_protocol::lever::ForkMessage;
-
         let turn = self.state.turns().iter().rev().find(|t| t.turn == point.turn)?;
         match point.message {
             ForkMessage::Message => Some(&turn.message),
@@ -876,7 +898,7 @@ impl<'a> SelectionRenderCtx<'a> {
         if let Some(thread) = thread {
             if let Some((hit, _)) = self.search
                 && hit.point == point
-                && point.message != crowbar_protocol::lever::ForkMessage::Reply
+                && point.message != ForkMessage::Reply
                 && let Ok(at) = usize::try_from(hit.position.offset)
                 && let Some(before) = self.message_text(point).and_then(|text| text.get(..at))
             {

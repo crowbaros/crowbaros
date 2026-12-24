@@ -875,6 +875,10 @@ impl<'a> Recorded<'a> {
             .is_some()
     }
 
+    pub(super) fn subagent_acted_on_prompt(&self, subagent_id: &str) -> bool {
+        self.store.subagent_acted_on_prompt(subagent_id).unwrap_or(false)
+    }
+
     pub(super) fn has_subagent_act(&self, subagent_id: &str, harness_call_id: &str) -> bool {
         self.store
             .has_subagent_act(subagent_id, harness_call_id)
@@ -2721,29 +2725,29 @@ impl<'a> Recorder<'a> {
     /// Takes a piece of what a subagent says in `role` as the harness sends
     /// it. What of it may be kept is written, and told to who watches the
     /// thread when the store took it, after any break the store put before
-    /// it. None while all of it may yet be part of a picture.
+    /// it. None while all of it may yet be part of a picture. Text that
+    /// `begins` a message joins none before it.
     pub(super) fn subagent_text(
         &mut self,
         thread_id: &str,
         turn: u64,
         subagent_id: &str,
-        role: &str,
-        text: &str,
+        (role, text, begins): (&str, &str, bool),
         log: &mut Log,
     ) -> Option<Broadcast> {
         let safe_text = self.turns.redact_text(thread_id, format!("{subagent_id}:{role}"), text);
-        if safe_text.is_empty() {
+        if safe_text.is_empty() && !begins {
             return None;
         }
         match self
             .store
-            .append_subagent_message(thread_id, subagent_id, role, &safe_text, unix_now())
+            .append_subagent_message(thread_id, subagent_id, role, &safe_text, begins, unix_now())
         {
-            Ok(Some(lead)) => {
+            Ok(Some((lead, seq))) => {
                 self.turns.keep_words_to_read(thread_id, turn, Some(subagent_id));
                 Some(Broadcast {
                     thread_id: thread_id.to_string(),
-                    message: subagent_text_event(thread_id, turn, subagent_id, role, format!("{lead}{safe_text}")),
+                    message: subagent_text_event(thread_id, turn, subagent_id, role, format!("{lead}{safe_text}"), seq),
                 })
             }
             Ok(None) => None,
@@ -3026,9 +3030,9 @@ impl<'a> Recorder<'a> {
                 if !tail.is_empty() {
                     match self
                         .store
-                        .append_subagent_message(thread_id, subagent_id, role, &tail, unix_now())
+                        .append_subagent_message(thread_id, subagent_id, role, &tail, false, unix_now())
                     {
-                        Ok(Some(lead)) => {
+                        Ok(Some((lead, seq))) => {
                             self.turns.keep_words_to_read(thread_id, turn, Some(subagent_id));
                             broadcasts.push(Broadcast {
                                 thread_id: thread_id.to_string(),
@@ -3038,6 +3042,7 @@ impl<'a> Recorder<'a> {
                                     subagent_id,
                                     role,
                                     format!("{lead}{tail}"),
+                                    seq,
                                 ),
                             });
                         }

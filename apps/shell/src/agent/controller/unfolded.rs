@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
-use super::AgentState;
+use super::{AgentState, BriefPlace};
 use crate::agent::types::{AgentCommand, AgentEvent, TurnState};
 use crowbar_protocol::lever::{ChangeDetail, ChangeSummary, ChangedFile};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 #[derive(Clone, Debug)]
@@ -101,12 +101,14 @@ pub(super) struct Unfolded {
     pub(super) expanded_bursts: HashSet<String>,
     pub(super) collapsed_bursts: HashSet<String>,
     pub(super) expanded_thoughts: HashSet<String>,
+    pub(super) open_briefs: HashMap<BriefPlace, bool>,
     pub(super) expanded_context: HashSet<u64>,
     pub(super) opened_turns: HashSet<u64>,
     pub(super) changes: Option<OpenChanges>,
     pub(super) open_subagent: Option<String>,
     pub(super) pending_subagent: Option<PendingSubagent>,
     pub(super) collapsed_live_footers: HashSet<u64>,
+    pub(super) collapsed_subagent_footers: HashSet<String>,
     pub(super) side_choices: Option<usize>,
     pub(super) waits_folded: bool,
     pub(super) asking_retry: Option<u64>,
@@ -122,12 +124,14 @@ impl Unfolded {
             expanded_bursts: HashSet::new(),
             collapsed_bursts: HashSet::new(),
             expanded_thoughts: HashSet::new(),
+            open_briefs: HashMap::new(),
             expanded_context: HashSet::new(),
             opened_turns: HashSet::new(),
             changes: None,
             open_subagent: None,
             pending_subagent: None,
             collapsed_live_footers: HashSet::new(),
+            collapsed_subagent_footers: HashSet::new(),
             side_choices: None,
             waits_folded: true,
             asking_retry: None,
@@ -146,12 +150,14 @@ impl Unfolded {
         self.expanded_bursts.clear();
         self.collapsed_bursts.clear();
         self.expanded_thoughts.clear();
+        self.open_briefs.clear();
         self.expanded_context.clear();
         self.opened_turns.clear();
         self.changes = None;
         self.open_subagent = None;
         self.pending_subagent = None;
         self.collapsed_live_footers.clear();
+        self.collapsed_subagent_footers.clear();
         self.side_choices = None;
         self.asking_retry = None;
         self.waits_folded = true;
@@ -269,6 +275,40 @@ impl Unfolded {
         if !self.expanded_thoughts.remove(&id) {
             self.expanded_thoughts.insert(id);
         }
+    }
+
+    pub(super) fn toggle_brief(&mut self, place: BriefPlace) {
+        if self.open_briefs.remove(&place).is_none() {
+            self.open_briefs.insert(place, false);
+        }
+    }
+
+    pub(super) fn open_whole_brief(&mut self, place: BriefPlace) {
+        self.open_briefs.insert(place, true);
+    }
+
+    pub(super) fn toggle_whole_brief(&mut self, place: &BriefPlace) {
+        if let Some(whole) = self.open_briefs.get_mut(place) {
+            *whole = !*whole;
+        }
+    }
+
+    pub(super) fn toggle_subagent_footer(&mut self, id: String) {
+        if !self.collapsed_subagent_footers.remove(&id) {
+            self.collapsed_subagent_footers.insert(id);
+        }
+    }
+
+    pub(super) fn forget_gone_subagents(&mut self, state: &AgentState) {
+        let here = |id: &str| state.find_subagent(id).is_some();
+        if self.open_subagent.as_deref().is_some_and(|id| !here(id)) {
+            self.open_subagent = None;
+        }
+        self.collapsed_subagent_footers.retain(|id| here(id));
+        self.open_briefs.retain(|place, _| match place {
+            BriefPlace::Turn(_) => true,
+            BriefPlace::Prompt { subagent, .. } => here(subagent),
+        });
     }
 
     pub(super) fn toggle_subagent(&mut self, id: String) {

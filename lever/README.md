@@ -1044,7 +1044,18 @@ ACP today:
   `session/update` and OpenCode's `opencode/session/child_update` stream, enabled
   through client capabilities) become Lever `subagent`, `subagent-text`, and
   `subagent-act` events kept with the thread in SQLite, with Lever's own `sub-...`
-  IDs and never listed as separate threads. The main session's `usage_update`
+  IDs and never listed as separate threads. A subagent can be given several
+  prompts, and each is a message of its own. A prompt is new when Claude Code
+  starts another run of the subagent (`run_id`, or `tool_use_id` from a
+  version that sends none), with each OpenCode call that launches or resumes
+  it, and when the ACP `messageId` changes. A prompt that resumes an OpenCode
+  subagent is shown once its call completes, which is right after OpenCode
+  gives it to the subagent. So one that OpenCode refuses is never shown, and
+  several open at once show in the order the subagent gets them, not the order
+  of their calls. Pieces with one `messageId`, or none, join until the subagent
+  acts or answers. A message sent to a Claude Code subagent that is still
+  working is not shown: Claude Code sends no `task_started` for it and no
+  other event of the subagent's with its text. The main session's `usage_update`
   refreshes its context counts. A completed `compaction_update` clears those
   counts and the capture baselines. `agent_thought_chunk` becomes a `thought`
   event stored on the turn (and omitted from transcripts and handoff prompts).
@@ -6773,7 +6784,7 @@ Request:
 Reply:
 
 ```json
-{"reply":"resumed","thread":"t-01a2b3c4d5e6","title":"List the files","cwd":"/home/crowbar","instance":"opencode","session_instance":"opencode","harness_name":"OpenCode","started":1764000000,"updated":1764000005,"working":false,"mode":"ask-first","turns":[{"turn":1,"message":"List the files","answer":"Here are the files.","state":"done","started":1764000000,"ended":1764000005,"mode":"ask-first","acts":[{"act":"act-01a2b3c4d5e6","kind":"command","title":"Run ls","state":"done","detail":"Cargo.toml","at":0}],"requests":[{"request":"r-01a2b3c4d5e6","act":"act-01a2b3c4d5e6","kind":"command","title":"Run ls","detail":"ls","answers":[{"answer":"once","name":"Allow once"},{"answer":"always","name":"Always allow"},{"answer":"no","name":"Reject"}],"state":"answered","answer":"once"}],"notes":[{"note":"note-01a2b3c4d5e6","text":"Cache warm"}],"subagents":[{"subagent":"sub-01a2b3c4d5e6","title":"Inspect files","state":"done","started":1764000001,"ended":1764000004,"messages":[{"role":"prompt","text":"Check the repository layout"},{"role":"answer","text":"Found Cargo.toml"}],"acts":[{"act":"act-02b3c4d5e6f7","kind":"read","title":"Cargo.toml","state":"done","at":0}]}]}],"seq":41}
+{"reply":"resumed","thread":"t-01a2b3c4d5e6","title":"List the files","cwd":"/home/crowbar","instance":"opencode","session_instance":"opencode","harness_name":"OpenCode","started":1764000000,"updated":1764000005,"working":false,"mode":"ask-first","turns":[{"turn":1,"message":"List the files","answer":"Here are the files.","state":"done","started":1764000000,"ended":1764000005,"mode":"ask-first","acts":[{"act":"act-01a2b3c4d5e6","kind":"command","title":"Run ls","state":"done","detail":"Cargo.toml","at":0}],"requests":[{"request":"r-01a2b3c4d5e6","act":"act-01a2b3c4d5e6","kind":"command","title":"Run ls","detail":"ls","answers":[{"answer":"once","name":"Allow once"},{"answer":"always","name":"Always allow"},{"answer":"no","name":"Reject"}],"state":"answered","answer":"once"}],"notes":[{"note":"note-01a2b3c4d5e6","text":"Cache warm"}],"subagents":[{"subagent":"sub-01a2b3c4d5e6","title":"Inspect files","state":"done","started":1764000001,"ended":1764000004,"messages":[{"role":"prompt","text":"Check the repository layout","order":0},{"role":"answer","text":"Found Cargo.toml","order":2}],"acts":[{"act":"act-02b3c4d5e6f7","kind":"read","title":"Cargo.toml","state":"done","at":0,"order":1}]}]}],"seq":41}
 ```
 
 When a turn ended with `"state":"failed"`, the turn object also carries
@@ -7425,17 +7436,25 @@ which the examples below leave out:
 
 - **`subagent-text`** — a piece of a subagent's `prompt` or `answer`. The
   first piece of an `answer` that follows an act of the subagent's begins
-  with a blank line, as the first after an act does in a turn's `text`:
+  with a blank line, as the first after an act does in a turn's `text`.
+  `order` says where the message it belongs to begins, and a piece with
+  another `order` than the one before begins a new message. A subagent's
+  messages and acts share one sequence, so each prompt stands after the acts
+  with a lower `order`. The prompt that starts a subagent has `0`, even when
+  its first acts came sooner. The messages of a resumed turn carry the same
+  `order`. A message Lever recorded before it kept the order has none, and
+  neither do those it reads from a harness's own history:
 
   ```json
-  {"event":"subagent-text","thread":"t-01a2b3c4d5e6","turn":1,"subagent":"sub-01a2b3c4d5e6","role":"answer","text":"Found two files."}
+  {"event":"subagent-text","thread":"t-01a2b3c4d5e6","turn":1,"subagent":"sub-01a2b3c4d5e6","role":"answer","text":"Found two files.","order":2}
   ```
 
 - **`subagent-act`** — an act carried out by a subagent (same fields as `act`,
   with `subagent`). Its `at` counts the bytes the subagent had answered when
   the act began, over all its messages that are no `prompt`, and its `order`
-  counts acts within that subagent only (do not compare it against the
-  thread-wide `order` values on top-level turn items):
+  counts within that subagent only, in the sequence its messages share (do
+  not compare it against the thread-wide `order` values on top-level turn
+  items):
 
   ```json
   {"event":"subagent-act","thread":"t-01a2b3c4d5e6","turn":1,"subagent":"sub-01a2b3c4d5e6","act":"act-01a2b3c4d5e6","kind":"read","title":"Read README.md","state":"done","at":0,"order":1}

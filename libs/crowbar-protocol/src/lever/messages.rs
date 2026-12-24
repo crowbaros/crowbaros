@@ -1339,6 +1339,10 @@ pub enum Event {
         #[serde(default = "default_answer_role")]
         role: String,
         text: String,
+        /// The [`SubagentMessage`](super::SubagentMessage) order of the
+        /// message this piece belongs to.
+        #[serde(rename = "order", default, skip_serializing_if = "Option::is_none")]
+        seq: Option<u64>,
     },
     SubagentAct {
         thread: String,

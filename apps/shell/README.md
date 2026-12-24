@@ -42,9 +42,9 @@ cargo run --release --locked --features gallery -- --drawer-gallery thread \
 ```
 
 Its scenes are `thread`, `thread-more`, `generated-image`, `generated-image-missing`, `viewed-image`, `viewed-images`, `viewed-image-removed`, `viewed-image-full`, `viewed-image-side`, `viewed-images-subagent`, `video`, `video-no-still`, `video-long-name`, `video-failed`, `quotes-one`, `quotes-mixed`, `quotes-many`, `quotes-all`, `quotes-clear`, `quotes-undo`, `quote-edit`, `quote-edit-words`, `quote-edit-pictures`, `quote-comment`, `quote-structure`, `quotes-sent`, `quotes-sent-details`, `request`, `request-act`, `request-warning`, `request-question`, `request-question-multi`, `request-plan`, `request-thread`, `request-thread-chosen`, `request-thread-read`, `request-note`, `request-note-long`, `share`, `share-menu`, `share-clipboard-menu`, `share-both`, `share-use`, `share-use-menu`, `mark-using`, `list`, `project-list`, `project-activity`, `list-menu`, `list-menu-copy`, `list-rename`, `list-delete`, `list-guidance`, `list-guidance-all`, `list-guidance-off`, `empty`, `first-run`, `first-run-signed-out`, `first-run-no-harness`, `commands`,
-`models`, `picker`, `picker-instances`, `picker-claude`, `picker-move`, `thread-moved`, `thread-instance-off`, `thread-instance-removed`, `thread-no-harness`, `trouble`, `subagents`, `subagents-open`, `failed`, `failed-ask`, `failed-queued`, `failed-sign-in`, `signed-out`, `offline`, `project`, `project-name`, `project-folder`, `project-clone`, `project-clone-parent`, `notes`, `notes-empty`, `note-changed`, `draft-folder`, `draft-writers`, `draft-copying`, `draft-copy-failed`, `draft-copy`, `folder-picker`, `folder-picker-plain`, `project-actions`, `action-review`, `action-running`, `action-failed`, `action-notice`, `delete`, `long`,
+`models`, `picker`, `picker-instances`, `picker-claude`, `picker-move`, `thread-moved`, `thread-instance-off`, `thread-instance-removed`, `thread-no-harness`, `trouble`, `subagents`, `subagents-open`, `subagent-work`, `subagent-work-open`, `subagent-work-folded`, `subagent-prompt`, `subagent-prompt-whole`, `failed`, `failed-ask`, `failed-queued`, `failed-sign-in`, `signed-out`, `offline`, `project`, `project-name`, `project-folder`, `project-clone`, `project-clone-parent`, `notes`, `notes-empty`, `note-changed`, `draft-folder`, `draft-writers`, `draft-copying`, `draft-copy-failed`, `draft-copy`, `folder-picker`, `folder-picker-plain`, `project-actions`, `action-review`, `action-running`, `action-failed`, `action-notice`, `delete`, `long`,
 `reviews`, `reviews-done`, `reviews-failed`, `reviews-retrying`, `reviews-retry-spent`, the [assignment recovery scenes](#assignment-recovery-scenes),
-`review-child`, `review-child-retrying`, `review-question`,
+`review-child`, `review-brief`, `review-brief-whole`, `review-child-retrying`, `review-question`,
 `review-finding`, `review-stale`, `review-proof`, `review-recheck`,
 `review-unknown`, `timeline`, `timeline-expanded`, `live-reasoning`, `live-command-tail`, `live-compaction`, `waits`, `waits-list`, `waits-folded`, and `waits-many`.
 
@@ -1376,9 +1376,13 @@ exercise the choices and verify which prompts reach the harness.
   [Check the videos](../../lab/void/README.md#review-videos-in-a-reply).
   Native subagents render inline as flat one-line rows (`subagent:<id>`) showing their harness
   mark, title, live activity or settled excerpt, optional **Waiting for you** badge, and elapsed
-  or completion time. Clicking a native subagent row opens its prompt, acts, messages, and
-  (on narrow viewports) any waiting request in a right-side pane beside the thread (or
-  full-width with **Back** below `WIDE_FROM`, closed by `subagent-close` or Escape). While a
+  or completion time. Clicking a native subagent row opens it in a right-side pane beside the
+  thread (or full-width with **Back** below `WIDE_FROM`, closed by `subagent-close` or Escape),
+  with any waiting request on narrow viewports. The pane reads as a turn does: each prompt is a
+  folded row (`prompt:<id>:<message>`) in its place, the acts between two passages fold into
+  one work burst, and what the subagent says has the size and color of an answer. While the
+  subagent works, the turn's live footer (`working-footer:<id>`) shows below its work. The pane
+  then opens at its newest, and follows new output until the person scrolls up. While a
   subagent still works after its turn ended the thread stays working and Stop remains available.
   A message can still be sent then, and the mode, Model, and effort changed, though a message
   waits while a subagent's request does: Lever says to answer it, or stop the thread, first.
@@ -1387,6 +1391,14 @@ exercise the choices and verify which prompts reach the harness.
   meanwhile takes that turn over. Automatic `/compact` turns render as an inline compaction
   status row without a user message bubble. Messages sent during compaction wait for the turn
   to finish.
+  The brief of a delegate folds the same way in the child thread (`brief:<turn>`). The row says
+  **Brief** or **Prompt** and how the text begins, or only that word when none of the text can be
+  read. Open, it shows the text as Markdown, with
+  **Show all of it** (`brief-whole:<turn>`, `prompt-whole:<id>:<message>`) past 12 lines or 800
+  characters. A brief ends with **You can’t recall the brief or files sent to a Model.** A picture
+  in either shows as its link. A row stays open or folded while the thread is in front.
+  A search result, a quote's source or another link to a brief opens it whole. When Markdown hides
+  the words that were found, the saved text around them shows right under the brief.
 - A [research task](../../lever/README.md#research) or [review](../../lever/README.md#tasks)
   appears on the parent turn under the group's purpose and ID. **Stop group**
   (`stop-group:<id>`) stops unfinished attached assignments and cancels that
@@ -1613,7 +1625,8 @@ exercise the choices and verify which prompts reach the harness.
   display's logical pixels, for checks to click: `answer:<request>:<answer>`,
   `burst:<first-act-id>`, `act:<id>`, `act-whole:<id>`, `read-act:<turn>:<id>`,
   `thought:<id>`, `read-thought:<turn>:<id>`, `subagent:<id>`,
-  `parent-subagent:<id>`, `subagent-close`, `task:<id>`, `stop-group:<id>`, `working-footer:<turn>`,
+  `brief:<turn>`, `brief-whole:<turn>`, `prompt:<id>:<message>`, `prompt-whole:<id>:<message>`,
+  `parent-subagent:<id>`, `subagent-close`, `task:<id>`, `stop-group:<id>`, `working-footer:<turn>`, `working-footer:<id>`,
   `tail-live:<key>`, `waits`, `end-wait:<id>`, `stop-wait-child:<thread>`, `stop-wait-turn`, `thread-more`,
   `context:<turn>`, `newest`, `send`, `stop`,
   `close`, `minimize`, `maximize`, `pop-out` or `dock`, `resize`, the drawer's edge, `back` out of a form, and

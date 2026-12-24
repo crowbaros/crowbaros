@@ -1121,14 +1121,7 @@ impl AgentController {
                 }
             }
         }
-        if self
-            .unfolded
-            .open_subagent
-            .as_deref()
-            .is_some_and(|id| self.state.find_subagent(id).is_none())
-        {
-            self.unfolded.open_subagent = None;
-        }
+        self.unfolded.forget_gone_subagents(&self.state);
         self.sync_open_subagent_ask();
         if !self.state.thread_options_available() {
             self.unfolded.header_menu = false;
@@ -1199,9 +1192,12 @@ impl AgentController {
             .as_ref()
             .is_some_and(|v| self.state.thread() == Some(v.thread.as_str()));
         let turn_shimmer = !changes_open
-            && self
+            && (self
                 .state
-                .has_active_turn_shimmer(&self.unfolded.collapsed_live_footers);
+                .has_active_turn_shimmer(&self.unfolded.collapsed_live_footers)
+                || self.open_subagent_showing().is_some_and(|id| {
+                    !self.unfolded.collapsed_subagent_footers.contains(id) && self.state.has_subagent_shimmer(id)
+                }));
         let wait_shimmer = !self.confirm_promotion() && self.state.has_active_wait_shimmer();
         turn_shimmer || wait_shimmer
     }

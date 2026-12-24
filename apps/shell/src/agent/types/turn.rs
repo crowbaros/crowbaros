@@ -277,11 +277,11 @@ impl Act {
         }
     }
 
-    pub(crate) fn live_label(&self, turn: &Turn) -> String {
-        if turn.preparing_command(self) {
+    pub(crate) fn live_label(&self, turn: &Turn, subagent: Option<&str>) -> String {
+        if turn.preparing_command(self, subagent) {
             return "Preparing a command…".into();
         }
-        if let Some(command) = turn.unconfirmed_command(self, None) {
+        if let Some(command) = turn.unconfirmed_command(self, subagent) {
             return format!("Command · {command}");
         }
         let title = self.display_title();
@@ -719,65 +719,97 @@ impl Subagent {
         None
     }
 
-    /// The subagent's work and its answer, as a turn's are told apart
-    /// ([`Turn::parts`]): what it said before an act is work, with the act,
-    /// and what it said after its last act is its answer. An act's place
-    /// counts over all the subagent answered, and each message shows apart.
-    pub(crate) fn parts(&self) -> TurnParts<'_> {
-        let said: Vec<&str> = self.answered().collect();
-        let whole: usize = said.iter().map(|text| text.len()).sum();
-        let between = |from: usize, to: usize| {
-            let mut start = 0;
-            let mut pieces = Vec::new();
-            for text in &said {
-                let end = start + text.len();
-                let (a, b) = (from.max(start), to.min(end));
-                if a < b {
-                    pieces.extend(text.get(a - start..b - start).and_then(words));
+    pub(crate) fn timeline_settled(&self, turn: &Turn, live: Option<&LiveFooter<'_>>) -> Vec<TimelineItem<'_>> {
+        let settled =
+            |act: &Act| !turn.preparing_command(act, Some(&self.id)) && !live.is_some_and(|footer| footer.shows(act));
+        let mut acts = self
+            .placed_acts()
+            .into_iter()
+            .filter(|(_, act)| settled(act))
+            .peekable();
+        let mut items = Vec::new();
+        let mut pending = Vec::new();
+        let mut start = 0;
+        for (message, said) in self.messages.iter().enumerate() {
+            let text = said.text.as_str();
+            if said.role == "prompt" {
+                let earlier = |act: &Act| act.seq.zip(said.seq).is_some_and(|(act, prompt)| act < prompt);
+                while let Some((_, act)) = acts.next_if(|(_, act)| earlier(act)) {
+                    place_act(act, &mut pending, &mut items);
                 }
-                start = end;
+                if !text.trim().is_empty() {
+                    flush_work_entries(&mut pending, &mut items);
+                    items.push(TimelineItem::Prompt { message, text });
+                }
+                continue;
             }
-            pieces
-        };
-        if self.acts.iter().all(|act| act.at.is_none()) {
-            return TurnParts {
-                work: self.acts.iter().map(WorkPart::Act).collect(),
-                answer: between(0, whole).into_iter().map(AnswerPart::Text).collect(),
-            };
+            let end = start + text.len();
+            let mut from = start;
+            loop {
+                let next = acts.next_if(|(at, _)| *at < end);
+                let to = next.map_or(end, |(at, _)| at);
+                if let Some(prose) = words(&text[from - start..to - start]) {
+                    flush_work_entries(&mut pending, &mut items);
+                    items.push(TimelineItem::Prose(prose));
+                }
+                from = to;
+                let Some((_, act)) = next else { break };
+                place_act(act, &mut pending, &mut items);
+            }
+            start = end;
         }
-        let place = |from: usize, at: usize| {
-            let at = at.min(whole);
-            let mut start = 0;
-            for text in &said {
-                let end = start + text.len();
-                if (start..=end).contains(&at) {
-                    return if at >= from && text.is_char_boundary(at - start) {
-                        at
-                    } else {
-                        from
-                    };
-                }
-                start = end;
-            }
-            from
-        };
-        let mut work = Vec::new();
+        for (_, act) in acts {
+            place_act(act, &mut pending, &mut items);
+        }
+        flush_work_entries(&mut pending, &mut items);
+        items
+    }
+
+    fn placed_acts(&self) -> Vec<(usize, &Act)> {
+        let whole = self.answered_len();
         let mut from = 0;
-        for act in &self.acts {
-            let at = act.at.map_or(from, |at| place(from, at));
-            work.extend(between(from, at).into_iter().map(WorkPart::Said));
-            work.push(WorkPart::Act(act));
-            from = at;
+        self.acts
+            .iter()
+            .map(|act| {
+                let at = act.at.map_or(from, |at| at.min(whole));
+                if at >= from && self.answered_boundary(at) {
+                    from = at;
+                }
+                (from, act)
+            })
+            .collect()
+    }
+
+    fn answered_boundary(&self, at: usize) -> bool {
+        let mut start = 0;
+        self.answered().any(|text| {
+            let here = at.checked_sub(start).is_some_and(|at| text.is_char_boundary(at));
+            start += text.len();
+            here
+        })
+    }
+
+    pub(crate) fn live_footer(&self, turn: &Turn) -> Option<LiveFooter<'_>> {
+        self.live_footer_without(turn, |_| false)
+    }
+
+    pub(crate) fn live_footer_without(&self, turn: &Turn, hold: impl Fn(&Act) -> bool) -> Option<LiveFooter<'_>> {
+        if !self.state.is_working() {
+            return None;
         }
-        let mut answer: Vec<AnswerPart<'_>> = between(from, whole).into_iter().map(AnswerPart::Text).collect();
-        if answer.is_empty()
-            && !self.state.is_working()
-            && let Some(last) = work.iter().rposition(|part| matches!(part, WorkPart::Said(_)))
-            && let WorkPart::Said(text) = work.remove(last)
-        {
-            answer.push(AnswerPart::Text(text));
-        }
-        TurnParts { work, answer }
+        let (held, shown) = turn.live_acts(&self.acts, Some(&self.id), self.answered_len(), hold);
+        Some(LiveFooter {
+            compaction: live_legacy_compaction(&self.acts),
+            thought: None,
+            act: shown.first().copied(),
+            held,
+            waiting_commands: Vec::new(),
+        })
+    }
+
+    pub(crate) fn elapsed(&self, now: i64) -> Option<i64> {
+        let end = if self.state.is_working() { now } else { self.ended? };
+        Some((end - self.started?).max(0))
     }
 }
 
@@ -1340,6 +1372,10 @@ pub(crate) enum TimelineItem<'a> {
         key: String,
         entries: Vec<WorkEntry<'a>>,
     },
+    Prompt {
+        message: usize,
+        text: &'a str,
+    },
     Subagent(&'a Subagent),
     TaskGroup(&'a [TaskSummary]),
     Prose(&'a str),
@@ -1369,6 +1405,13 @@ pub(crate) enum WorkPart<'a> {
 impl LiveFooter<'_> {
     pub(crate) fn has_rows(&self) -> bool {
         self.rows() > 0
+    }
+
+    fn shows(&self, act: &Act) -> bool {
+        self.act.is_some_and(|shown| shown.id == act.id)
+            || self.held.iter().any(|held| held.id == act.id)
+            || self.waiting_commands.iter().any(|waiting| waiting.id == act.id)
+            || matches!(self.compaction, Some(LiveCompaction::Legacy(shown)) if shown.id == act.id)
     }
 
     pub(crate) fn rows(&self) -> usize {
@@ -1412,9 +1455,19 @@ fn place_act<'a>(act: &'a Act, pending: &mut Vec<WorkEntry<'a>>, items: &mut Vec
     } else if let Some(card) = &act.generated_image {
         flush_work_entries(pending, items);
         items.push(TimelineItem::GeneratedImage(card));
+    } else if act.is_legacy_compaction() {
+        flush_work_entries(pending, items);
+        items.push(TimelineItem::LegacyCompaction(act));
     } else {
         pending.push(WorkEntry::Act(act));
     }
+}
+
+fn live_legacy_compaction(acts: &[Act]) -> Option<LiveCompaction<'_>> {
+    acts.iter()
+        .rev()
+        .find(|act| act.is_legacy_compaction() && act.unfinished())
+        .map(LiveCompaction::Legacy)
 }
 
 fn flush_work_entries<'a>(pending: &mut Vec<WorkEntry<'a>>, out: &mut Vec<TimelineItem<'a>>) {
@@ -1475,6 +1528,16 @@ impl Turn {
                 .any(|r| r.state == RequestState::Waiting && r.sending.is_some())
     }
 
+    pub(crate) fn open_requests_of<'a>(&'a self, subagent: &'a str) -> impl Iterator<Item = &'a Request> {
+        self.requests.iter().filter(move |req| {
+            req.subagent.as_deref() == Some(subagent)
+                && matches!(
+                    request_view(&self.state, req),
+                    RequestView::Waiting | RequestView::Sending(_)
+                )
+        })
+    }
+
     fn request_for_act(&self, act: &Act, subagent: Option<&str>) -> Option<&Request> {
         let linked =
             |req: &&Request| req.subagent.as_deref() == subagent && req.act.as_deref() == Some(act.id.as_str());
@@ -1491,8 +1554,8 @@ impl Turn {
             .filter(|req| req.state != RequestState::Answered || req.declined())
     }
 
-    pub(crate) fn preparing_command(&self, act: &Act) -> bool {
-        act.empty_shell_start() && self.request_for_act(act, None).is_none()
+    pub(crate) fn preparing_command(&self, act: &Act, subagent: Option<&str>) -> bool {
+        act.empty_shell_start() && self.request_for_act(act, subagent).is_none()
     }
 
     pub(crate) fn unconfirmed_command<'a>(&self, act: &'a Act, subagent: Option<&str>) -> Option<&'a str> {
@@ -1521,6 +1584,10 @@ impl Turn {
         let mut unconfirmed = 0;
         let mut single = (WorkBurstIcon::Wrench, "");
         let mut running = false;
+        let working = match subagent {
+            None => matches!(self.state, TurnState::Working),
+            Some(id) => self.subagents.iter().any(|sub| sub.id == id && sub.state.is_working()),
+        };
         for &entry in entries {
             let WorkEntry::Act(act) = entry else { continue };
             if let Some(req) = self.blocked_request(act, subagent) {
@@ -1542,9 +1609,7 @@ impl Turn {
             } else if self.unconfirmed_command(act, subagent).is_some() {
                 unconfirmed += 1;
             } else {
-                running |= subagent.is_none()
-                    && matches!(self.state, TurnState::Working)
-                    && matches!(act.state, ActState::Pending | ActState::Working);
+                running |= working && act.unfinished();
                 work.push(entry);
             }
         }
@@ -1605,8 +1670,8 @@ impl Turn {
         Some(act)
     }
 
-    pub(crate) fn approval_label(&self, act: &Act) -> Option<String> {
-        let request = self.blocked_request(act, None)?;
+    pub(crate) fn approval_label(&self, act: &Act, subagent: Option<&str>) -> Option<String> {
+        let request = self.blocked_request(act, subagent)?;
         let label = match request_view(&self.state, request) {
             RequestView::Waiting if act.empty_shell_start() => "Command requested".into(),
             RequestView::Waiting if act.is_command() => {
@@ -1712,31 +1777,11 @@ impl Turn {
             .map(LiveCompaction::Structured)
             .or_else(|| {
                 (!has_structured_compaction)
-                    .then(|| {
-                        self.acts
-                            .iter()
-                            .rev()
-                            .find(|a| {
-                                a.is_legacy_compaction() && matches!(a.state, ActState::Pending | ActState::Working)
-                            })
-                            .map(LiveCompaction::Legacy)
-                    })
+                    .then(|| live_legacy_compaction(&self.acts))
                     .flatten()
             });
 
-        let (held, shown): (Vec<_>, Vec<_>) = self
-            .acts
-            .iter()
-            .rev()
-            .filter(|a| {
-                a.unfinished()
-                    && (!self.preparing_command(a)
-                        || (self.acts.last().is_some_and(|last| last.id == a.id)
-                            && a.at.unwrap_or(0) >= self.answer_bytes()))
-                    && !a.is_legacy_compaction()
-                    && !self.command_in_waiting_bar(a)
-            })
-            .partition(|a| hold(a));
+        let (held, shown) = self.live_acts(&self.acts, None, self.answer_bytes(), hold);
 
         let waiting_commands = self.waiting_commands();
 
@@ -1785,6 +1830,45 @@ impl Turn {
         })
     }
 
+    fn live_acts<'a>(
+        &self,
+        acts: &'a [Act],
+        subagent: Option<&str>,
+        answered: usize,
+        hold: impl Fn(&Act) -> bool,
+    ) -> (Vec<&'a Act>, Vec<&'a Act>) {
+        let newest = acts.last().map(|act| act.id.as_str());
+        acts.iter()
+            .rev()
+            .filter(|act| {
+                act.unfinished()
+                    && (!self.preparing_command(act, subagent)
+                        || (newest == Some(act.id.as_str()) && act.at.unwrap_or(0) >= answered))
+                    && !act.is_legacy_compaction()
+                    && (subagent.is_some() || !self.command_in_waiting_bar(act))
+            })
+            .partition(|act| hold(act))
+    }
+
+    pub(crate) fn split_unconfirmed<'t, 'a>(
+        &self,
+        timeline: &'t [TimelineItem<'a>],
+        latest: Option<&Act>,
+        subagent: Option<&str>,
+    ) -> (&'t [TimelineItem<'a>], Option<(&'t str, &'t [WorkEntry<'a>])>) {
+        let unconfirmed = |act: &Act| self.unconfirmed_command(act, subagent).is_some();
+        if let (Some((TimelineItem::WorkBurst { key, entries }, earlier)), Some(latest)) =
+            (timeline.split_last(), latest.filter(|act| unconfirmed(act)))
+            && entries
+                .iter()
+                .all(|entry| matches!(entry, WorkEntry::Act(act) if act.at == latest.at && unconfirmed(act)))
+        {
+            (earlier, Some((key, entries)))
+        } else {
+            (timeline, None)
+        }
+    }
+
     pub(crate) fn timeline_settled(
         &self,
         live: Option<&LiveFooter<'_>>,
@@ -1794,20 +1878,10 @@ impl Turn {
             Some(LiveCompaction::Structured(c)) => Some(c.id.as_str()),
             _ => None,
         });
-        let exclude_legacy_compaction_id = live.and_then(|f| match f.compaction {
-            Some(LiveCompaction::Legacy(a)) => Some(a.id.as_str()),
-            _ => None,
-        });
         let exclude_thought_id = live.and_then(|f| f.thought.map(|t| t.id.as_str()));
         let exclude_act = |act: &Act| {
-            self.preparing_command(act)
-                || live.is_some_and(|f| {
-                    f.act.is_some_and(|a| a.id == act.id)
-                        || f.held.iter().any(|a| a.id == act.id)
-                        || requested.is_some_and(|a| a.id == act.id && a.is_command())
-                        || exclude_legacy_compaction_id == Some(act.id.as_str())
-                        || f.waiting_commands.iter().any(|w| w.id == act.id)
-                })
+            self.preparing_command(act, None)
+                || live.is_some_and(|f| f.shows(act) || requested.is_some_and(|a| a.id == act.id && a.is_command()))
         };
         let has_structured_compaction = !self.compactions.is_empty();
         let task_groups: Vec<&[TaskSummary]> = self.tasks.chunk_by(|a, b| a.group == b.group).collect();
@@ -2273,15 +2347,64 @@ pub(crate) fn act_display_status(turn_state: &TurnState, act: &Act) -> ActDispla
     }
 }
 
+const FIRST_LINES: usize = 12;
+const FIRST_CHARS: usize = 800;
+const LONG_WORD: usize = 100;
+
+pub(crate) fn brief_start(raw: &str) -> Option<String> {
+    let text = raw.trim();
+    let line_end = text.match_indices('\n').nth(FIRST_LINES - 1).map(|(at, _)| at);
+    let limit = text.char_indices().nth(FIRST_CHARS).map(|(at, _)| at);
+    if let Some(limit) = limit.filter(|limit| line_end.is_none_or(|end| *limit < end)) {
+        let gap = text[..limit]
+            .char_indices()
+            .rev()
+            .take(LONG_WORD)
+            .find(|(_, c)| c.is_whitespace())
+            .map(|(at, _)| at);
+        let end = gap.or_else(|| address_across(text, limit)).unwrap_or(limit);
+        return Some(format!("{} …", text[..end].trim_end()));
+    }
+    line_end.map(|end| format!("{}\n…", text[..end].trim_end()))
+}
+
+fn address_across(text: &str, at: usize) -> Option<usize> {
+    let ends = |c: char| !c.is_ascii_graphic() || matches!(c, '"' | '<' | '>');
+    if text[at..].starts_with(ends) {
+        return None;
+    }
+    let ended = |address: &str| {
+        let mut open = 0_usize;
+        address.chars().any(|c| match c {
+            '(' => {
+                open += 1;
+                false
+            }
+            ')' if open > 0 => {
+                open -= 1;
+                false
+            }
+            c => c == ')' || ends(c),
+        })
+    };
+    text.match_indices("://")
+        .map(|(mark, _)| {
+            let letters = text[..mark].bytes().rev().take(LONG_WORD);
+            let scheme = letters.take_while(|b| b.is_ascii_alphanumeric() || b"+-.".contains(b));
+            (mark - scheme.count(), mark)
+        })
+        .take_while(|(scheme, _)| *scheme < at)
+        .find(|(_, mark)| !ended(text.get(*mark..at).unwrap_or_default()))
+        .map(|(scheme, _)| scheme)
+}
+
 /// Truncates long act detail output to a bounded number of lines and characters.
 pub(crate) fn format_act_detail(raw: &str) -> String {
-    const MAX_LINES: usize = 12;
-    const MAX_CHARS: usize = 800;
     let trimmed = raw.trim();
     let mut out = String::new();
     let mut truncated = false;
     for (idx, line) in trimmed.lines().enumerate() {
-        if idx >= MAX_LINES {
+        if idx >= FIRST_LINES {
             truncated = true;
             break;
         }
@@ -2290,8 +2413,8 @@ pub(crate) fn format_act_detail(raw: &str) -> String {
         }
         out.push_str(line);
     }
-    if out.chars().count() > MAX_CHARS {
-        out = out.chars().take(MAX_CHARS).collect();
+    if out.chars().count() > FIRST_CHARS {
+        out = out.chars().take(FIRST_CHARS).collect();
         truncated = true;
     }
     if truncated {
