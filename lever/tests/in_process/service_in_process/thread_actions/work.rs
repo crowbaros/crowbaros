@@ -832,10 +832,11 @@ fn move_to_another_harness(pair: &mut Pair, thread: &str) {
 
 #[test]
 fn a_working_child_stops_when_its_parent_moves_to_a_harness_lever_cannot_compare() {
-    let mut working = Working::new("full-access");
+    let mut working = Working::new("ask-first");
     let parent = working.parent.clone();
     working.end(&parent, 1);
     working.pair.harness.take_calls();
+    working.pair.service.on_wake(&mut working.pair.log);
     assert!(!working.cancelled());
     move_to_another_harness(&mut working.pair, &parent);
     working.pair.service.on_wake(&mut working.pair.log);
