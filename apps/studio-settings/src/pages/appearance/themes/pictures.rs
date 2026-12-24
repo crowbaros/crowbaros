@@ -1,216 +1,156 @@
 // SPDX-License-Identifier: MIT
 
-use super::{AppearanceState, Picture};
-use crate::Settings;
-use crowbar_actions::appearance::{self, AppearancePaths, AppearanceRevision, PersonalPicture};
-use crowbar_theme::Theme;
-use gpui::{Context, RenderImage, Window};
-use std::{ops::Range, sync::Arc};
+use crate::{Settings, pages::appearance::state::PictureFile};
+use crowbar_actions::appearance::{
+    AppearancePaths,
+    thumbnails::{ThumbnailQueue, ThumbnailRequest, ThumbnailSize},
+};
+use gpui::{Context, Img, RenderImage, Window, img, prelude::*};
+use std::{
+    collections::HashMap,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
-#[derive(Clone, PartialEq, Eq)]
-enum Source {
-    Saved(String),
-    Builtin,
-    Personal(PersonalPicture),
-    Theme(Box<Theme>, String),
-}
-
-impl Source {
-    fn desktop(state: &AppearanceState) -> Self {
-        match state.picture() {
-            Picture::Saved => Self::Saved(state.saved().wallpaper_info().map_or_else(
-                || state.saved().builtin_wallpaper().slug().into(),
-                |info| info.revision.clone(),
-            )),
-            Picture::Builtin => Self::Builtin,
-            Picture::Personal(picture) => Self::Personal(picture.clone()),
-            Picture::Theme(theme, name) => Self::theme(theme, name),
-        }
-    }
-
-    fn theme(theme: &Theme, name: &str) -> Self {
-        Self::Theme(Box::new(theme.clone()), name.into())
-    }
-
-    fn card(state: &AppearanceState, theme: &Theme) -> Option<Self> {
-        if state.theme() == Some(theme) && !state.pinned() {
-            return Some(Self::desktop(state));
-        }
-        Some(Self::theme(theme, state.background_for(theme)?))
-    }
-
-    fn load(&self, paths: &AppearancePaths, saved: &AppearanceRevision) -> Tile {
-        let data = match self {
-            Self::Saved(_) => appearance::preview_wallpaper(paths, saved, None),
-            Self::Builtin => appearance::preview_wallpaper(paths, saved, Some(saved.choice().builtin_wallpaper())),
-            Self::Personal(picture) => picture.preview(),
-            Self::Theme(theme, name) => appearance::preview_background(paths, theme, name),
-        }
-        .ok()?;
-        crowbar_ui::render_image_from_rgba(data.width, data.height, data.rgba)
-    }
-}
+const FADE: Duration = Duration::from_millis(160);
 
 type Tile = Option<Arc<RenderImage>>;
 
-#[derive(Default)]
+struct Loaded {
+    file: PictureFile,
+    image: Tile,
+    arrived: Option<Instant>,
+}
+
 pub(super) struct Pictures {
-    desktop: Option<Source>,
-    visible: Vec<Source>,
-    themes: Vec<Option<Source>>,
-    loaded: Vec<(Source, Tile)>,
-    epoch: u64,
-    stale: bool,
-    busy: bool,
+    queue: Option<ThumbnailQueue<Tile>>,
+    loaded: HashMap<ThumbnailRequest, Loaded>,
+    wanted: Vec<(PictureFile, ThumbnailSize)>,
+    motion: bool,
+}
+
+fn request(file: &PictureFile, size: ThumbnailSize) -> ThumbnailRequest {
+    ThumbnailRequest {
+        file: file.path.clone(),
+        size,
+    }
 }
 
 impl Pictures {
-    pub(super) fn invalidate(&mut self) {
-        self.epoch = self.epoch.wrapping_add(1);
-        self.stale = true;
-    }
-
-    fn lookup(&self, source: &Source) -> Option<&Tile> {
-        self.loaded.iter().find(|(key, _)| key == source).map(|(_, tile)| tile)
-    }
-
-    pub(super) fn tile(&self, slot: usize) -> Option<&Tile> {
-        self.lookup(self.visible.get(slot)?)
-    }
-
-    pub(super) fn theme(&self, slot: usize) -> Tile {
-        self.lookup(self.themes.get(slot)?.as_ref()?)?.clone()
-    }
-
-    pub(super) fn desktop(&self) -> Option<&Tile> {
-        self.lookup(self.desktop.as_ref()?)
-    }
-
-    pub(super) fn prepare<'a>(
-        &mut self,
-        state: &AppearanceState,
-        paths: &AppearancePaths,
-        (wallpapers, cards): (Range<usize>, impl Iterator<Item = &'a Theme>),
-        window: &mut Window,
-        cx: &mut Context<Settings>,
-    ) {
-        let (mut desktop, mut visible, mut themes) = (None, Vec::new(), Vec::new());
-        if state.ready() {
-            desktop = Some(Source::desktop(state));
-            if let Some(theme) = state.theme() {
-                let names = theme.backgrounds.iter().take(wallpapers.end).skip(wallpapers.start);
-                visible = names.map(|name| Source::theme(theme, name)).collect();
-            }
-            themes = cards.map(|theme| Source::card(state, theme)).collect();
-        }
-        if self.stale || desktop != self.desktop || visible != self.visible || themes != self.themes {
-            self.epoch = self.epoch.wrapping_add(1);
-            self.loaded.retain(|(source, tile)| {
-                if !self.stale
-                    && (Some(source) == desktop.as_ref()
-                        || visible.contains(source)
-                        || themes.iter().flatten().any(|s| s == source))
-                {
-                    return true;
-                }
-                if let Some(image) = tile {
-                    let _ = window.drop_image(image.clone());
-                }
-                false
+    pub(super) fn new(paths: Option<&AppearancePaths>, cx: &mut Context<Settings>) -> Self {
+        let queue = paths.map(|paths| {
+            let (queue, mut arrivals) = paths.thumbnails().queue(|picture| {
+                let picture = picture.ok()?;
+                crowbar_ui::render_image_from_rgba(picture.width, picture.height, picture.rgba)
             });
-            self.desktop = desktop;
-            self.visible = visible;
-            self.themes = themes;
-            self.stale = false;
+            cx.spawn(async move |this, cx| {
+                while let Some((request, image)) = arrivals.next().await {
+                    let updated = this.update(cx, |this, cx| {
+                        this.pages.appearance.themes.pictures.arrive(request, image, cx);
+                    });
+                    if updated.is_err() {
+                        break;
+                    }
+                }
+            })
+            .detach();
+            queue
+        });
+        Self {
+            queue,
+            loaded: HashMap::new(),
+            wanted: Vec::new(),
+            motion: false,
         }
-        if self.busy {
-            return;
-        }
-        let wanted = self
-            .desktop
+    }
+
+    fn arrive(&mut self, request: ThumbnailRequest, image: Tile, cx: &mut Context<Settings>) {
+        let Some((file, _)) = self
+            .wanted
             .iter()
-            .chain(&self.visible)
-            .chain(self.themes.iter().flatten())
-            .find(|source| self.lookup(source).is_none());
-        let (Some(source), Some(saved)) = (wanted.cloned(), state.latest().cloned()) else {
+            .find(|(file, size)| *size == request.size && file.path == request.file)
+        else {
             return;
         };
-        self.busy = true;
-        let epoch = self.epoch;
-        let paths = paths.clone();
-        let task = cx.background_executor().spawn(async move {
-            let tile = source.load(&paths, &saved);
-            (source, tile)
+        let loaded = Loaded {
+            file: file.clone(),
+            image,
+            arrived: (!self.loaded.contains_key(&request)).then(Instant::now),
+        };
+        if let Some(old) = self.loaded.insert(request, loaded).and_then(|old| old.image) {
+            cx.drop_image(old, None);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn show(&mut self, wanted: Vec<(PictureFile, ThumbnailSize)>, motion: bool, window: &mut Window) {
+        self.motion = motion;
+        if motion && self.loaded.values().any(|picture| picture.opacity() < 1.) {
+            window.request_animation_frame();
+        }
+        if wanted == self.wanted {
+            return;
+        }
+        let replaced = |(file, size): &(PictureFile, ThumbnailSize)| {
+            wanted
+                .iter()
+                .any(|(next, next_size)| size == next_size && file.path == next.path && file.stamp != next.stamp)
+        };
+        let restart = self.wanted.iter().any(replaced);
+        self.loaded.retain(|request, picture| {
+            let kept = wanted
+                .iter()
+                .any(|(file, size)| *size == request.size && file.path == request.file);
+            if !kept && let Some(image) = picture.image.take() {
+                let _ = window.drop_image(image);
+            }
+            kept
         });
-        cx.spawn(async move |this, cx| {
-            let loaded = task.await;
-            let _ = this.update(cx, |this, cx| {
-                let current = &mut this.pages.appearance.themes.pictures;
-                current.busy = false;
-                if current.epoch == epoch {
-                    current.loaded.push(loaded);
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+        if let Some(queue) = &self.queue {
+            if restart {
+                queue.restart();
+            }
+            queue.show(wanted.iter().filter_map(|(file, size)| {
+                let request = request(file, *size);
+                let current = self.loaded.get(&request).is_some_and(|picture| picture.file == *file);
+                (!current).then_some(request)
+            }));
+        }
+        self.wanted = wanted;
+    }
+
+    fn loaded(&self, file: &PictureFile, size: ThumbnailSize) -> Option<&Loaded> {
+        self.loaded.get(&request(file, size))
+    }
+
+    pub(super) fn image(&self, file: &PictureFile, size: ThumbnailSize) -> Option<Img> {
+        let other = match size {
+            ThumbnailSize::Standard => ThumbnailSize::Dense,
+            ThumbnailSize::Dense => ThumbnailSize::Standard,
+        };
+        let exact = self.loaded(file, size);
+        let standin = self.loaded(file, other).filter(|picture| picture.image.is_some());
+        let settled = |picture: &&Loaded| !self.motion || picture.opacity() >= 1.;
+        let shown = exact.filter(settled).or(standin).or(exact)?;
+        let opacity = if self.motion { shown.opacity() } else { 1. };
+        shown.image.clone().map(|image| img(image).opacity(opacity))
+    }
+
+    pub(super) fn render_image(&self, file: &PictureFile) -> Tile {
+        [ThumbnailSize::Dense, ThumbnailSize::Standard]
+            .into_iter()
+            .find_map(|size| self.loaded(file, size)?.image.clone())
+    }
+
+    pub(super) fn missing(&self, file: &PictureFile, size: ThumbnailSize) -> bool {
+        self.loaded(file, size).is_some_and(|picture| picture.image.is_none())
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn every_shipped_background_decodes_to_a_bounded_preview() {
-        let dir = tempfile::tempdir().unwrap();
-        let paths = appearance::AppearancePaths::in_dir(dir.path().join("config"), dir.path().join("themes"));
-        let store = paths.theme_store();
-        let mut seen = std::collections::BTreeSet::new();
-        for design in crowbar_theme::builtin_themes() {
-            for name in &design.backgrounds {
-                let path = store
-                    .resolve_background_path(&design, Some(name))
-                    .unwrap_or_else(|| panic!("missing {name}"));
-                if seen.insert(path) {
-                    let picture = appearance::preview_background(&paths, &design, name)
-                        .unwrap_or_else(|error| panic!("{name}: {error}"));
-                    assert!((1..=384).contains(&picture.width), "{name}");
-                    assert!((1..=216).contains(&picture.height), "{name}");
-                    assert_eq!(picture.rgba.len(), (picture.width * picture.height * 4) as usize);
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn the_sample_shows_saved_pixels_until_the_person_chooses_another_picture() {
-        let dir = tempfile::tempdir().unwrap();
-        let paths = crate::tree_tests::tests::window_paths(&dir, "config");
-        let harbor = crate::tree_tests::add_harbor(&paths);
-        let change = appearance::AppearanceChange {
-            theme: Some(harbor.id.clone()),
-            wallpaper: Some(appearance::WallpaperChange::Background("harbor-west.png".into())),
-            ..Default::default()
-        };
-        appearance::apply(&paths, &change).unwrap();
-        let file = paths
-            .theme_store()
-            .resolve_background_path(&harbor, Some("harbor-west.png"))
-            .unwrap();
-        image::RgbaImage::from_pixel(3, 2, image::Rgba([14_u8, 45, 76, 255]))
-            .save(file)
-            .unwrap();
-        let mut state = AppearanceState::new();
-        state.observe(crate::pages::appearance::load(&paths));
-        let check = |state: &AppearanceState, bgra: [u8; 4]| {
-            let tile = Source::desktop(state).load(&paths, state.latest().unwrap()).unwrap();
-            assert_eq!(tile.as_bytes(0).unwrap(), bgra.repeat(6));
-        };
-        check(&state, [130, 90, 191, 255]);
-        assert!(state.choose_background(0));
-        check(&state, [130, 90, 75, 255]);
-        state.discard();
-        check(&state, [130, 90, 191, 255]);
+impl Loaded {
+    fn opacity(&self) -> f32 {
+        let Some(arrived) = self.arrived else { return 1. };
+        let left = 1. - (arrived.elapsed().as_secs_f32() / FADE.as_secs_f32()).min(1.);
+        1. - left * left
     }
 }

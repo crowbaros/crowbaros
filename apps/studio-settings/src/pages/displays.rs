@@ -16,7 +16,7 @@ use crate::pages::common::{
     PageAction, device_button, device_name, message_card, page_header, reveal_group, tab_focus, toggled,
     unavailable_card,
 };
-use crate::pages::{FooterMode, PageId, SettingsPage};
+use crate::pages::{PageId, SettingsPage};
 use crate::theme::Palette;
 use crowbar_actions::displays::{DisplayMode, OutputDecision, OutputDraft, OutputInfo, OutputTrial};
 use crowbar_ui::{TEXT_LABEL, TEXT_SECTION, TEXT_SUPPORTING, card};
@@ -1078,10 +1078,6 @@ impl SettingsPage for DisplaysPage {
         })
         .detach();
         true
-    }
-
-    fn footer_mode(&self) -> FooterMode {
-        FooterMode::Refresh
     }
 
     fn can_refresh(&self) -> bool {

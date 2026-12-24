@@ -576,25 +576,6 @@ fn audio_read_errors_offer_a_retry_and_keep_loaded_devices_visible(cx: &mut Test
     assert!(devices.changes().is_empty());
 }
 
-#[gpui::test]
-fn disappearing_audio_controls_during_close_return_to_keep_editing(cx: &mut TestAppContext) {
-    let dir = tempfile::tempdir().unwrap();
-    let (devices, view, cx) = open(cx, &dir);
-    click_control(cx, Role::Tab, "Appearance");
-    click_control(cx, Role::RadioButton, "Theme: Nullkeel Light");
-    click_control(cx, Role::Tab, "Sound");
-    keypress(cx, "ctrl-q");
-    focused(cx, Role::Button, "Keep editing");
-    click_control(cx, Role::Switch, "Mute Speakers");
-    focused(cx, Role::Switch, "Mute Speakers");
-    devices.snapshot.lock().unwrap().outputs.remove(0);
-    devices.sync(&view, cx);
-    focused(cx, Role::Button, "Keep editing");
-    keypress(cx, "enter");
-    focused(cx, Role::Tab, "Sound");
-    assert_eq!(devices.changes(), vec![Change::Mute(1, true)]);
-}
-
 #[test]
 fn reversing_through_audio_devices_keeps_the_name_with_the_controls() {
     let platform = gpui_platform::current_platform(true);

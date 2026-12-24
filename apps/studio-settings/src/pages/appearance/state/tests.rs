@@ -1,19 +1,19 @@
 // SPDX-License-Identifier: MIT
 
-use super::{choice::CHOICE_GONE, *};
+use super::*;
 use crate::{
     pages::appearance::load,
     tree_tests::{add_harbor, tests::window_paths},
 };
-use crowbar_actions::appearance::{self, AppearancePaths, LiveEdit, PersonalPicture, WallpaperChange};
+use crowbar_actions::appearance::{self, AppearancePaths, PersonalPicture, WallpaperChange};
 use crowbar_theme::{
-    ActiveTheme,
     accessibility::ContrastMode,
     cursor,
     icons::{FolderColor, IconStyle, Treatment},
     style::{Border, Corners, Density, Shadow, Size, Style, StyleSettings},
     typography::{Font, Interface, Monospace, TextSize, Typography, Weight},
 };
+use proptest::prelude::*;
 use std::fs;
 
 struct Account {
@@ -58,26 +58,34 @@ impl Account {
         })
     }
 
-    fn finish(&self, state: &mut AppearanceState, change: &AppearanceChange) {
-        let result = appearance::apply(&self.paths, change);
-        state.finish(result, "Saved.", "Changes not saved.");
+    fn write(&self, state: &mut AppearanceState, step: Step) {
+        let revision = state.revision();
+        let result = match step {
+            Step::Apply(change) => appearance::apply(&self.paths, &change),
+            Step::Undo => appearance::undo(&self.paths, Some(revision)),
+            Step::Reset => appearance::reset(&self.paths),
+        };
+        state.finish(result.map(|saved| Written {
+            picture: PictureFile::read(saved.revision.wallpaper_file(&self.paths)),
+            saved,
+        }));
     }
 
-    fn save(&self, state: &mut AppearanceState) {
-        let change = state.begin_save().unwrap();
-        self.finish(state, &change);
-        assert_eq!(state.error, None);
-        assert!(!state.has_unsaved_edits() && !state.busy);
-        self.read(state);
-        assert!(!state.has_unsaved_edits());
+    fn settle(&self, state: &mut AppearanceState) -> usize {
+        let mut writes = 0;
+        while let Some(step) = state.next() {
+            self.write(state, step);
+            writes += 1;
+        }
+        writes
     }
 
-    fn picture(&self) -> PersonalPicture {
+    fn picture(&self) -> (PersonalPicture, PictureFile) {
         let path = self.dir.path().join("sky.png");
         image::RgbaImage::from_pixel(2, 1, image::Rgba([14, 32, 68, 255]))
             .save(&path)
             .unwrap();
-        PersonalPicture::read(&path).unwrap()
+        (PersonalPicture::read(&path).unwrap(), PictureFile::read(path))
     }
 
     fn pin(&self) {
@@ -87,7 +95,7 @@ impl Account {
 }
 
 fn choose(state: &mut AppearanceState, id: &str) -> bool {
-    let index = state.library.iter().position(|entry| entry.theme.id == id).unwrap();
+    let index = state.library.iter().position(|entry| entry.theme().id == id).unwrap();
     state.choose_theme(index)
 }
 
@@ -165,37 +173,35 @@ fn an_edit_names_exactly_the_settings_that_differ() {
 }
 
 #[test]
-fn a_new_account_has_nothing_to_save_until_the_person_chooses_even_the_theme_on_show() {
+fn a_new_account_saves_even_the_theme_on_show_once_it_is_chosen() {
     let account = Account::new();
     let mut state = account.open();
     assert_eq!(shown(&state), "nullkeel-dark");
     assert_eq!(state.selected_background(), Some("signal-feather.png"));
-    assert!(!state.has_unsaved_edits() && !state.can_save() && !state.offers_undo());
-    assert!(choose(&mut state, "nullkeel-light"));
-    assert!(!state.colors().is_dark);
-    state.discard();
-    assert!(!state.has_unsaved_edits());
+    assert!(!state.offers_undo() && state.next().is_none());
     assert!(!account.paths.theme_store().appearance_directory().exists());
     assert!(choose(&mut state, "nullkeel-dark"));
-    account.save(&mut state);
+    assert_eq!(account.settle(&mut state), 1);
     assert_eq!(state.saved().revision(), 1);
+    assert!(!state.offers_undo());
     assert!(!choose(&mut state, "nullkeel-dark"));
-    assert!(!state.can_save());
+    assert_eq!(account.settle(&mut state), 0);
 }
 
 #[test]
-fn save_writes_one_revision_and_the_same_files_as_the_shared_action() {
+fn a_choice_shows_before_it_is_written_and_writes_what_the_shared_action_writes() {
     let [ui, action] = [Account::new(), Account::new()];
     let mut state = ui.open();
     assert!(choose(&mut state, "nullkeel-light"));
     assert!(state.choose_background(2));
     state.edit(|preferences| preferences.reduced_motion = false);
-    let change = state.begin_save().unwrap();
-    assert!(!choose(&mut state, "warm-paper"), "no edits while saving");
-    ui.finish(&mut state, &change);
-    assert_eq!(state.status, format!("Saved. {REOPEN}"));
-    assert_eq!(state.compact_notice(), Some("Saved. Reopen affected apps"));
+    assert_eq!(shown(&state), "nullkeel-light");
+    assert_eq!(state.selected_background(), Some("nightwatch.png"));
+    assert!(!state.colors().is_dark && !state.preferences().reduced_motion);
+    assert_eq!(state.saved().revision(), 0);
+    assert_eq!(ui.settle(&mut state), 1);
     assert_eq!(state.saved().revision(), 1);
+    assert!(state.reopen_apps() && state.error.is_none());
     action.apply(AppearanceChange {
         preferences: motion(true),
         theme: Some("nullkeel-light".into()),
@@ -221,67 +227,173 @@ fn save_writes_one_revision_and_the_same_files_as_the_shared_action() {
 }
 
 #[test]
-fn a_change_saved_elsewhere_ends_the_desktop_preview_until_the_next_edit() {
-    for reset in [false, true] {
+fn ten_quick_choices_write_the_first_and_the_last() {
+    let account = Account::new();
+    let mut state = account.open();
+    let ids: Vec<String> = state.library.iter().map(|entry| entry.theme().id.clone()).collect();
+    assert!(state.choose_theme(1));
+    let first = state.next().unwrap();
+    for id in ids.iter().cycle().skip(2).take(9) {
+        assert!(choose(&mut state, id));
+        assert!(state.next().is_none(), "one write at a time");
+        assert_eq!(shown(&state), id);
+    }
+    let last = shown(&state).to_owned();
+    account.write(&mut state, first);
+    assert_eq!(state.saved().theme_id(), ids[1]);
+    assert_eq!(shown(&state), last, "an older result never shows over a newer choice");
+    assert_eq!(account.settle(&mut state), 1);
+    assert_eq!((state.saved().theme_id(), state.saved().revision()), (last.as_str(), 2));
+}
+
+#[derive(Clone, Debug)]
+enum Act {
+    Theme(usize),
+    Background(usize),
+    Motion,
+    Size(u8),
+    Undo,
+    Write,
+}
+
+fn act() -> impl Strategy<Value = Act> {
+    prop_oneof![
+        3 => (0_usize..8).prop_map(Act::Theme),
+        2 => (0_usize..4).prop_map(Act::Background),
+        1 => Just(Act::Motion),
+        1 => proptest::sample::select(vec![11_u8, 13, 16, 20]).prop_map(Act::Size),
+        2 => Just(Act::Undo),
+        3 => Just(Act::Write),
+    ]
+}
+
+fn look(state: &AppearanceState) -> (String, Option<String>, AppearancePreferences) {
+    let picture = state.selected_background().map(str::to_owned);
+    (state.title(), picture, state.preferences())
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 24, failure_persistence: None, ..ProptestConfig::default() })]
+    #[test]
+    fn writing_never_changes_what_a_choice_already_shows(acts in proptest::collection::vec(act(), 1..14)) {
         let account = Account::new();
-        account.apply_theme("nullkeel-dark", "nightwatch.png");
+        account.apply_theme("nullkeel-dark", "signal-feather.png");
         let mut state = account.open();
-        assert!(choose(&mut state, "nullkeel-light"));
-        assert!(state.live_edit().is_some());
-        state.preview_shown(true);
-        assert_eq!(state.preview_scope(), Some(PreviewScope::Desktop));
-        account.read(&mut state);
-        assert!(state.live_edit().is_some());
-        if reset {
-            appearance::reset(&account.paths).unwrap();
-        } else {
-            account.pin();
+        let mut sent = None;
+        for act in acts {
+            match act {
+                Act::Theme(index) => { state.choose_theme(index); }
+                Act::Background(index) => { state.choose_background(index); }
+                Act::Motion => state.edit(|preferences| preferences.reduced_motion ^= true),
+                Act::Size(px) => state.edit(|preferences| preferences.text_size = TextSize::new(px).unwrap()),
+                Act::Undo => { state.undo(); }
+                Act::Write => {
+                    if let Some(step) = sent.take() {
+                        let before = look(&state);
+                        let undone = step == Step::Undo;
+                        account.write(&mut state, step);
+                        prop_assert_eq!(&state.error, &None);
+                        prop_assert!(undone || look(&state) == before, "{:?} was {before:?}", look(&state));
+                    }
+                }
+            }
+            sent = sent.or_else(|| state.next());
         }
-        for _ in 0..2 {
-            account.read(&mut state);
-            assert!(state.live_edit().is_none());
-            assert_eq!(state.preview_scope(), Some(PreviewScope::Settings));
-            assert_eq!(state.status, PREVIEW_ENDED);
-            assert_eq!(shown(&state), "nullkeel-light");
+        if let Some(step) = sent {
+            account.write(&mut state, step);
         }
-        assert_eq!(state.pinned(), !reset);
-        state.edit(|preferences| preferences.reduced_motion ^= true);
-        assert!(state.live_edit().is_some());
-        state.discard();
-        assert!(state.live_edit().is_none());
+        account.settle(&mut state);
+        prop_assert_eq!(&state.error, &None);
+        let stored = account.open();
+        prop_assert_eq!(look(&state), look(&stored));
+        prop_assert_eq!(state.saved(), stored.saved());
     }
 }
 
 #[test]
-fn the_preview_carries_the_theme_its_picture_and_every_unsaved_preference() {
+fn undo_takes_back_a_choice_that_is_still_being_written() {
+    let account = Account::new();
+    account.apply_theme("nord", "quiet-signal.png");
+    let mut state = account.open();
+    assert!(choose(&mut state, "nullkeel-light"));
+    let sent = state.next().unwrap();
+    assert!(choose(&mut state, "warm-paper"));
+    assert!(state.undo());
+    assert_eq!(shown(&state), "nullkeel-light", "the choice that waited is dropped");
+    assert!(state.undo());
+    assert_eq!(shown(&state), "nord");
+    account.write(&mut state, sent);
+    assert_eq!(shown(&state), "nord", "the change on its way out never flashes past");
+    assert_eq!(account.settle(&mut state), 1);
+    assert_eq!(state.saved().theme_id(), "nord");
+    assert_eq!(state.selected_background(), Some("quiet-signal.png"));
+    assert!(state.undo());
+    account.settle(&mut state);
+    assert_eq!(state.saved().theme_id(), "nullkeel-light");
+}
+
+#[test]
+fn undo_stops_when_the_desktop_changed_a_moment_before() {
+    let account = Account::new();
+    account.apply_theme("nullkeel-dark", "nightwatch.png");
+    account.apply_theme("nord", "quiet-signal.png");
+    let mut state = account.open();
+    account.apply_theme("warm-paper", "signal-feather.png");
+    assert!(state.undo());
+    account.settle(&mut state);
+    assert_eq!(
+        state.error.as_deref(),
+        Some("The desktop changed a moment ago, so nothing was undone.")
+    );
+    account.read(&mut state);
+    assert_eq!(shown(&state), "warm-paper");
+}
+
+#[test]
+fn a_refused_choice_goes_back_and_says_what_was_not_applied() {
     let account = Account::new();
     let harbor = add_harbor(&account.paths);
     account.apply_theme("nullkeel-dark", "nightwatch.png");
     let mut state = account.open();
-    let size = TextSize::new(18).unwrap();
-    state.edit(|preferences| preferences.text_size = size);
-    let mut active = state.saved().active_without_path();
-    active.text_size = size;
-    let edit = LiveEdit::settings(state.saved().revision(), active, true);
-    assert!(state.live_edit() == Some(edit));
-
-    assert!(choose(&mut state, &harbor.id));
+    let store = account.paths.theme_store();
+    let file = store.resolve_background_path(&harbor, Some("harbor-east.png")).unwrap();
+    let bytes = fs::read(&file).unwrap();
+    fs::write(&file, b"broken").unwrap();
+    assert!(choose(&mut state, "harbor"));
+    let sent = state.next().unwrap();
     assert!(state.choose_background(1));
     state.edit(|preferences| preferences.reduced_motion = false);
-    let mut active = ActiveTheme::from_theme(&harbor, Some("harbor-west.png"));
-    active.text_size = size;
-    let edit = LiveEdit::settings(state.saved().revision(), active.clone(), false);
-    assert!(state.live_edit() == Some(edit.catalog(&harbor, "harbor-west.png", None)));
+    account.write(&mut state, sent);
+    let message = state.error.clone().unwrap();
+    assert!(message.starts_with("Harbor was not applied. "), "{message}");
+    assert_eq!(shown(&state), "nullkeel-dark");
+    assert_eq!(state.selected_background(), Some("nightwatch.png"));
+    assert!(!state.preferences().reduced_motion, "a later change of its own stays");
+    assert_eq!(account.settle(&mut state), 1);
+    assert_eq!(state.saved().theme_id(), "nullkeel-dark");
+    assert!(!state.saved().preferences().reduced_motion);
 
-    let picture = account.picture();
-    state.picked(Some(Ok(picture.clone())));
-    active.background = None;
-    let edit = LiveEdit::settings(state.saved().revision(), active, false);
-    assert!(state.live_edit() == Some(edit.personal(&picture)));
+    fs::write(file, bytes).unwrap();
+    assert!(choose(&mut state, "harbor"));
+    assert_eq!(state.error, None);
+    account.settle(&mut state);
+    assert_eq!(state.saved().theme_id(), "harbor");
 }
 
 #[test]
-fn each_theme_comes_back_with_the_picture_last_saved_for_it() {
+fn a_theme_deleted_elsewhere_is_refused_by_name() {
+    let account = Account::new();
+    let harbor = add_harbor(&account.paths);
+    let mut state = account.open();
+    appearance::library::delete_theme(&account.paths, "harbor", &harbor.version()).unwrap();
+    assert!(choose(&mut state, "harbor"));
+    account.settle(&mut state);
+    assert_eq!(state.error.as_deref(), Some("Harbor was not applied. Theme not found."));
+    assert_eq!(shown(&state), "nullkeel-dark");
+}
+
+#[test]
+fn each_theme_comes_back_with_the_picture_last_chosen_for_it() {
     let account = Account::new();
     let mut state = account.open();
     for (id, name) in [
@@ -289,200 +401,89 @@ fn each_theme_comes_back_with_the_picture_last_saved_for_it() {
         ("nullkeel-dark", "nightwatch.png"),
     ] {
         assert!(choose(&mut state, id));
-        let index = state
-            .theme()
-            .unwrap()
-            .backgrounds
-            .iter()
-            .position(|b| b == name)
-            .unwrap();
+        let names = &state.theme().unwrap().backgrounds;
+        let index = names.iter().position(|b| b == name).unwrap();
         assert!(state.choose_background(index));
-        account.save(&mut state);
+        account.settle(&mut state);
         assert_eq!(state.selected_background(), Some(name));
     }
-    let revision = state.saved().revision();
     assert!(choose(&mut state, "nullkeel-light"));
     assert_eq!(state.selected_background(), Some("quiet-signal.png"));
-    assert!(state.choose_background(0));
-    assert!(choose(&mut state, "nullkeel-dark"));
-    assert_eq!(state.selected_background(), Some("nightwatch.png"));
-    assert!(!state.has_unsaved_edits());
-    state.edit(|preferences| preferences.reduced_motion ^= true);
-    account.save(&mut state);
-    assert_eq!(state.saved().revision(), revision + 1);
-    assert!(choose(&mut state, "nullkeel-light"));
-    account.save(&mut state);
+    account.settle(&mut state);
     assert_eq!(state.selected_background(), Some("quiet-signal.png"));
 }
 
 #[test]
-fn a_picture_is_marked_only_while_the_desktop_draws_it() {
-    let account = Account::new();
-    account.apply_theme("nullkeel-dark", "nightwatch.png");
-    assert_eq!(account.open().selected_background(), Some("nightwatch.png"));
-    account.pin();
-    let mut state = account.open();
-    assert!(state.pinned());
-    assert_eq!(state.selected_background(), None);
-    assert!(!state.choose_background(0));
-    assert_eq!(state.status, "Unpin your picture to choose a theme wallpaper.");
-    assert!(!state.has_unsaved_edits());
-}
-
-#[test]
-fn a_picked_picture_stays_through_theme_choices_until_it_is_unpinned() {
+fn a_picked_picture_stays_through_themes_until_a_wallpaper_of_the_theme_is_chosen() {
     let account = Account::new();
     add_harbor(&account.paths);
     account.apply_theme("harbor", "harbor-west.png");
     let mut state = account.open();
-    state.begin("Choose a picture to use across themes.");
-    state.picked(None);
-    assert!(!state.has_unsaved_edits() && state.status.is_empty());
-    state.begin("Choose a picture to use across themes.");
-    state.picked(Some(Err(ActionError::conflict("The desktop changed."))));
-    assert_eq!(state.error.as_deref(), Some("The desktop changed."));
-    assert!(!state.has_unsaved_edits() && state.editable());
+    let (picture, file) = account.picture();
+    state.choose_picture(picture, file.clone());
+    assert!(state.pinned());
+    assert_eq!(state.picture_file(), Some(&file));
+    account.settle(&mut state);
+    assert!(state.saved().wallpaper_pinned() && state.pinned());
+    assert_ne!(state.picture_file(), Some(&file), "the desktop keeps its own copy");
+    assert_eq!(state.selected_background(), None);
 
-    state.picked(Some(Ok(account.picture())));
-    assert!(state.pinned() && state.error.is_none());
     assert!(choose(&mut state, "nullkeel-light"));
     assert!(state.pinned());
-    state.unpin();
-    assert_eq!(state.selected_background(), Some("hoarfrost.png"));
-    state.picked(Some(Ok(account.picture())));
-    account.save(&mut state);
-    assert!(state.pinned() && state.saved().wallpaper_pinned());
+    account.settle(&mut state);
+    assert!(state.pinned() && state.saved().theme_id() == "nullkeel-light");
 
-    state.unpin();
-    assert!(state.has_unsaved_edits() && !state.pinned());
+    assert!(state.choose_background(1));
+    let sent = state.next().unwrap();
     assert!(choose(&mut state, "harbor"));
+    assert!(!state.pinned());
     assert_eq!(state.selected_background(), Some("harbor-west.png"));
-    assert!(state.choose_background(0));
-    assert!(choose(&mut state, "nullkeel-light"));
-    assert!(!state.pinned(), "unpinning outlives a second theme choice");
-    account.save(&mut state);
+    account.write(&mut state, sent);
+    assert_eq!(state.selected_background(), Some("harbor-west.png"));
+    account.settle(&mut state);
     assert!(!state.saved().wallpaper_pinned());
-    assert_eq!(state.selected_background(), Some("hoarfrost.png"));
-    state.picked(Some(Ok(account.picture())));
-    state.unpin();
-    assert!(!state.has_unsaved_edits());
+    assert_eq!(state.selected_background(), Some("harbor-west.png"));
+    assert!(!state.follow_theme());
 }
 
 #[test]
-fn changes_made_elsewhere_merge_with_the_edits_waiting_here() {
+fn following_the_theme_returns_to_its_own_wallpaper() {
+    let account = Account::new();
+    account.apply_theme("nullkeel-dark", "nightwatch.png");
+    account.pin();
+    let mut state = account.open();
+    assert!(state.pinned() && state.follow_theme());
+    assert_eq!(state.selected_background(), Some("nightwatch.png"));
+    account.settle(&mut state);
+    assert!(!state.saved().wallpaper_pinned());
+    assert_eq!(state.selected_background(), Some("nightwatch.png"));
+}
+
+#[test]
+fn a_change_made_elsewhere_is_shown_and_kept_by_the_next_choice_here() {
     let account = Account::new();
     account.apply_theme("nullkeel-dark", "signal-feather.png");
     let mut state = account.open();
-    assert!(choose(&mut state, "nullkeel-light"));
-    state.edit(|preferences| {
-        preferences.visuals.density = Density::Compact;
-        preferences.text_size = TextSize::new(18).unwrap();
-    });
     account.set(PreferenceEdits {
         text_size: TextSize::new(18),
-        icons: IconEdits {
-            treatment: Some(Treatment::Solid),
-            folder: None,
-        },
         ..motion(true)
     });
-    account.read(&mut state);
-    assert_eq!(state.pending.preferences.text_size, None);
+    state.edit(|preferences| preferences.visuals.density = Density::Compact);
+    account.settle(&mut state);
     let wanted = AppearancePreferences {
         visuals: StyleSettings {
             density: Density::Compact,
             ..Default::default()
         },
         text_size: TextSize::new(18).unwrap(),
-        icons: IconStyle {
-            treatment: Treatment::Solid,
-            ..Default::default()
-        },
         reduced_motion: false,
         ..Default::default()
     };
-    assert_eq!(state.preferences(), wanted);
-    let change = state.begin_save().unwrap();
-    account.set(motion(false));
-    account.finish(&mut state, &change);
-    let saved = state.saved();
-    assert_eq!(saved.theme_id(), "nullkeel-light");
-    assert_eq!(
-        *saved.preferences(),
-        AppearancePreferences {
-            reduced_motion: true,
-            ..wanted
-        }
-    );
-}
-
-#[test]
-fn an_edit_that_someone_else_already_saved_is_no_longer_an_edit() {
-    let account = Account::new();
-    account.apply_theme("nullkeel-dark", "signal-feather.png");
-    let mut state = account.open();
-    assert!(choose(&mut state, "nullkeel-light"));
-    assert!(state.choose_background(2));
-    state.edit(|preferences| preferences.reduced_motion = false);
-    account.apply_theme("nullkeel-light", "nightwatch.png");
-    account.read(&mut state);
-    assert!(state.pending.theme.is_none() && state.pending.wallpaper.is_none());
-    assert!(state.has_unsaved_edits());
-    account.set(motion(true));
-    account.read(&mut state);
-    assert!(!state.has_unsaved_edits() && !state.can_save());
-    assert_eq!(state.error, None);
-    state.edit(|preferences| preferences.reduced_motion ^= true);
-    state.edit(|preferences| preferences.reduced_motion ^= true);
-    assert!(!state.has_unsaved_edits());
-}
-
-#[test]
-fn a_theme_chosen_here_stays_over_one_applied_elsewhere_and_undo_shows_the_other() {
-    let account = Account::new();
-    account.apply_theme("nullkeel-dark", "signal-feather.png");
-    let mut state = account.open();
-    assert!(choose(&mut state, "nullkeel-light"));
+    assert_eq!(*state.saved().preferences(), wanted);
     account.apply_theme("nord", "quiet-signal.png");
     account.read(&mut state);
-    assert_eq!(shown(&state), "nullkeel-light");
-    assert_eq!(state.saved_name(), "Nord");
-    state.discard();
     assert_eq!(shown(&state), "nord");
-    assert_eq!(state.selected_background(), Some("quiet-signal.png"));
-    assert!(choose(&mut state, "nullkeel-light"));
-    account.save(&mut state);
-    let saved = appearance::undo(&account.paths, None).unwrap();
-    assert_eq!(saved.revision.choice().theme_id(), "nord");
-}
-
-#[test]
-fn a_choice_that_no_longer_exists_is_dropped_and_named() {
-    let account = Account::new();
-    add_harbor(&account.paths);
-    let version = |id: &str| account.paths.theme_store().get_theme(id).unwrap().version();
-    account.apply_theme("nullkeel-dark", "signal-feather.png");
-    let mut state = account.open();
-    assert!(state.choose_background(2));
-    account.apply_theme("harbor", "harbor-west.png");
-    account.read(&mut state);
-    assert!(!state.has_unsaved_edits());
-    assert_eq!(state.error.as_deref(), Some(CHOICE_GONE));
-    account.apply_theme("nullkeel-dark", "signal-feather.png");
-    account.read(&mut state);
-    assert_eq!(state.error, None);
-
-    for id in ["harbor", "nullkeel-light"] {
-        assert!(choose(&mut state, id));
-        state.edit(|preferences| preferences.reduced_motion = false);
-        appearance::library::delete_theme(&account.paths, id, &version(id)).unwrap();
-        account.read(&mut state);
-        assert_eq!(state.error.as_deref(), Some(CHOICE_GONE));
-        assert_eq!(shown(&state), "nullkeel-dark");
-        assert!(state.library.iter().all(|entry| entry.theme.id != id));
-        assert!(state.can_save(), "other edits stay");
-        state.discard();
-    }
+    assert_eq!(state.preferences(), wanted);
 }
 
 #[test]
@@ -501,113 +502,107 @@ fn an_edited_theme_reaches_the_desktop_only_when_it_is_chosen_again() {
         .unwrap();
     appearance::library::save_theme(&account.paths, &theme).unwrap();
     account.read(&mut state);
-    assert!(state.edited_since_applied() && !state.has_unsaved_edits());
+    assert!(state.edited_since_applied());
     assert_ne!(state.colors().colors.accent, accent.rgb());
-    assert_eq!(origin(state.entry_on_show().unwrap()), "Shipped, edited");
-    assert_eq!(state.selected_background(), Some("nightwatch.png"));
+    assert_eq!(origin(&state.entry_on_show().unwrap().listed), "Shipped, edited");
     assert!(choose(&mut state, "nullkeel-dark"));
     assert_eq!(state.colors().colors.accent, accent.rgb());
-    assert_eq!(state.selected_background(), Some("nightwatch.png"));
-    account.save(&mut state);
+    assert!(!state.edited_since_applied());
+    account.settle(&mut state);
     assert_eq!(state.saved().colors().accent, accent.rgb());
+    assert_eq!(state.selected_background(), Some("nightwatch.png"));
     assert!(!state.edited_since_applied());
     assert!(!choose(&mut state, "nullkeel-dark"));
 }
 
 #[test]
-fn missing_artwork_keeps_the_edits_for_another_try() {
+fn a_deleted_theme_on_the_desktop_keeps_its_name_and_wallpapers() {
     let account = Account::new();
-    let harbor = add_harbor(&account.paths);
+    account.apply_theme("nullkeel-light", "hoarfrost.png");
+    let version = account
+        .paths
+        .theme_store()
+        .get_theme("nullkeel-light")
+        .unwrap()
+        .version();
+    appearance::library::delete_theme(&account.paths, "nullkeel-light", &version).unwrap();
+    account.apply_theme("nullkeel-dark", "nightwatch.png");
+    appearance::undo(&account.paths, None).unwrap();
     let mut state = account.open();
-    assert!(choose(&mut state, &harbor.id));
-    assert!(state.choose_background(1));
-    let store = account.paths.theme_store();
-    let file = store.resolve_background_path(&harbor, Some("harbor-west.png")).unwrap();
-    let bytes = fs::read(&file).unwrap();
-    fs::remove_file(&file).unwrap();
-    let change = state.begin_save().unwrap();
-    account.finish(&mut state, &change);
-    assert!(state.error.is_some() && state.can_save());
-    assert_eq!(state.status, "Changes not saved.");
-    assert_eq!(state.selected_background(), Some("harbor-west.png"));
-    assert!(!store.appearance_directory().exists());
-    fs::write(file, bytes).unwrap();
-    account.save(&mut state);
-    assert_eq!(state.selected_background(), Some("harbor-west.png"));
+    assert_eq!(state.saved().theme_id(), "nullkeel-light");
+    let entry = state.entry_on_show().unwrap();
+    assert!(entry.listed.hidden && entry.pictures.iter().all(Option::is_some));
+    assert_eq!(state.title(), "Nullkeel Light");
+    assert!(!state.edited_since_applied());
+    assert!(!choose(&mut state, "nullkeel-light"));
+    assert!(state.choose_background(2));
+    account.settle(&mut state);
+    assert_eq!(state.error, None);
+    assert_eq!(state.saved().theme_id(), "nullkeel-light");
 }
 
 #[test]
-fn a_damaged_record_blocks_saving_and_keeps_the_edits_until_it_reads_again() {
+fn a_damaged_record_blocks_choices_until_it_is_reset() {
+    for (record, kept) in [("partial", true), ("{\"schema_version\":99}", true)] {
+        let account = Account::new();
+        account.apply_theme("nord", "signal-feather.png");
+        let path = account.paths.theme_store().active_path();
+        fs::write(&path, record).unwrap();
+        let mut state = account.open();
+        let problem = state.unreadable().unwrap().clone();
+        assert!(problem.resets && !problem.message.is_empty(), "{problem:?}");
+        assert!(state.ready() && !state.editable() && !state.offers_undo());
+        assert!(!choose(&mut state, "nullkeel-light") && !state.undo());
+        let step = state.reset().unwrap();
+        assert!(state.reset().is_none());
+        account.write(&mut state, step);
+        assert_eq!((state.unreadable(), &state.error), (None, &None));
+        assert_eq!(shown(&state), "nullkeel-dark");
+        assert!(choose(&mut state, "nullkeel-light"));
+        account.settle(&mut state);
+        assert_eq!(state.saved().theme_id(), "nullkeel-light");
+        let copy = path.with_file_name("active.unreadable.json");
+        assert_eq!(fs::read_to_string(copy).is_ok_and(|text| text == record), kept);
+    }
+}
+
+#[test]
+fn a_record_that_reads_again_needs_no_reset() {
     let account = Account::new();
     account.apply_theme("nord", "signal-feather.png");
     let mut state = account.open();
-    state.edit(|preferences| preferences.reduced_motion = false);
-    let (colors, wanted) = (state.colors(), state.preferences());
     let record = account.paths.theme_store().active_path();
     let healthy = fs::read(&record).unwrap();
     fs::write(&record, b"partial").unwrap();
     account.read(&mut state);
-    let damaged = appearance::load_for_edit(&account.paths).unwrap_err();
-    let recovery = "Press Super+Ctrl+Shift+R to reset it.";
-    assert_eq!(state.error, Some(format!("{} {recovery}", damaged.message)));
-    assert!(!state.readable() && !state.can_save() && state.live_edit().is_none());
-    assert_eq!((state.colors(), state.preferences()), (colors, wanted));
-    assert!(!choose(&mut state, "nullkeel-dark"));
+    assert!(state.unreadable().is_some());
+    assert_eq!(shown(&state), "nord", "the last look stays");
     fs::write(&record, healthy).unwrap();
+    assert!(state.reload() && !state.reload());
     account.read(&mut state);
-    assert_eq!(state.error, None);
-    assert_eq!(state.preferences(), wanted);
-    account.save(&mut state);
-
-    fs::write(&record, b"partial").unwrap();
-    let mut opened = account.open();
-    assert!(opened.ready() && !opened.readable() && opened.error.is_some());
-    assert!(opened.reload());
-    fs::write(&record, "{\"schema_version\":2}").unwrap();
-    account.read(&mut opened);
-    assert!(opened.readable() && opened.error.is_none());
-    assert_eq!(opened.status, "Reloaded saved preferences.");
+    assert!(state.unreadable().is_none() && state.editable());
 }
 
 #[test]
-fn reload_returns_to_the_saved_desktop() {
-    let account = Account::new();
-    account.apply_theme("nord", "signal-feather.png");
-    let mut state = account.open();
-    assert!(choose(&mut state, "nullkeel-light"));
-    assert!(state.reload());
-    assert!(!state.reload() && !state.can_save());
-    account.apply_theme("warm-paper", "signal-feather.png");
-    account.read(&mut state);
-    assert_eq!(shown(&state), "warm-paper");
-    assert!(!state.has_unsaved_edits());
-    assert_eq!(state.footer_status(), "Reloaded saved preferences.");
-}
-
-#[test]
-fn an_app_file_warning_stays_until_the_look_changes() {
+fn an_app_file_warning_stays_until_the_next_change() {
     let account = Account::new();
     let blocked = account.paths.xdg_config_dir().join("gtk-4.0/colors.css");
     fs::create_dir_all(&blocked).unwrap();
     let mut state = account.open();
     assert!(choose(&mut state, "nullkeel-light"));
-    let change = state.begin_save().unwrap();
-    account.finish(&mut state, &change);
+    account.settle(&mut state);
     let warning = state.error.clone();
-    assert!(warning.is_some() && !state.has_unsaved_edits());
-    account.read(&mut state);
-    assert_eq!(state.error, warning);
-    account.set(motion(true));
+    assert!(warning.as_ref().unwrap().starts_with("Appearance saved. "));
     account.read(&mut state);
     assert_eq!(state.error, warning);
     fs::remove_dir(blocked).unwrap();
-    account.apply_theme("warm-paper", "signal-feather.png");
-    account.read(&mut state);
+    assert!(choose(&mut state, "warm-paper"));
+    account.settle(&mut state);
     assert_eq!(state.error, None);
 }
 
 #[test]
-fn repaired_colors_are_named_and_the_authored_ones_kept() {
+fn repaired_colors_are_shown_and_the_authored_ones_kept() {
     let account = Account::new();
     let mut colors = crowbar_theme::builtin::nullkeel_dark().colors;
     colors.muted = colors.canvas;
@@ -621,8 +616,8 @@ fn repaired_colors_are_named_and_the_authored_ones_kept() {
     assert!(choose(&mut state, "faint"));
     assert_eq!(state.colors().contrast, ContrastMode::Adjusted);
     assert_ne!(state.colors().colors.muted, faint);
-    assert_eq!(state.compact_notice(), Some("Safer colors"));
-    account.save(&mut state);
+    account.settle(&mut state);
+    assert_eq!(state.colors().contrast, ContrastMode::Adjusted);
     assert_eq!(state.saved().colors().muted, faint);
 }
 
@@ -642,5 +637,4 @@ fn themes_that_share_a_name_are_told_apart() {
     assert!(choose(&mut state, "nord-copy"));
     assert_eq!(state.title(), "Nord (Personal · nord-copy)");
     assert_eq!(state.selected_background(), None);
-    assert_eq!(state.saved_name(), "Nullkeel Dark");
 }

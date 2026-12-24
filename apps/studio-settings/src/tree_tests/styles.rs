@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use super::tests::{apply_theme, click_control, fake_backends, keypress, notify, set};
+use super::tests::{apply_theme, click_control, fake_backends, keypress, notify, search_theme, set};
 use crate::Settings;
 use crowbar_actions::appearance::{self, PreferenceEdits};
 use crowbar_theme::style::{Border, Corners, Density, Shadow, Size, Style, StyleEdits, StyleSettings};
@@ -30,35 +30,37 @@ pub(super) fn choose(cx: &mut VisualTestContext, field: &str, value: &str) {
 }
 
 #[gpui::test]
-fn every_style_and_density_can_be_previewed_and_left_unsaved(cx: &mut TestAppContext) {
+fn every_style_and_density_is_applied_as_it_is_chosen(cx: &mut TestAppContext) {
     let root = tempfile::tempdir().unwrap();
     let (paths, backends) = fake_backends(&root);
-    let original = appearance::get(&paths).unwrap();
     cx.update(crate::bind_settings_keys);
     let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths.clone(), backends, w, cx));
     cx.simulate_resize(size(px(1280.), px(900.)));
     cx.run_until_parked();
-    click_control(cx, Role::Button, "Customize");
-    click_control(cx, Role::Button, "Style…");
+    keypress(cx, "ctrl-shift-i");
     for style in ["Crowbar", "Sharp", "Soft", "Minimal"] {
         choose(cx, "Style", style);
         for density in ["Compact", "Comfortable", "Spacious"] {
             choose(cx, "Density", density);
             let name = format!("Style preview: {style} · {density}");
             assert!(assert_window_tree(cx).find(Role::Image, &name).is_some(), "{name}");
+            let visuals = appearance::get(&paths).unwrap().visuals;
+            assert_eq!(
+                [format!("{:?}", visuals.style), format!("{:?}", visuals.density)],
+                [style, density]
+            );
         }
     }
-    assert_eq!(appearance::get(&paths).unwrap(), original);
     keypress(cx, "ctrl-z");
     assert!(
         assert_window_tree(cx)
-            .find(Role::Image, "Style preview: Crowbar · Comfortable")
+            .find(Role::Image, "Style preview: Minimal · Comfortable")
             .is_some()
     );
 }
 
 #[gpui::test]
-fn keyboard_edits_survive_a_theme_switch_until_reset_style(cx: &mut TestAppContext) {
+fn keyboard_choices_survive_a_theme_switch_until_reset_style(cx: &mut TestAppContext) {
     let root = tempfile::tempdir().unwrap();
     let (paths, backends) = fake_backends(&root);
     cx.update(crate::bind_settings_keys);
@@ -101,11 +103,8 @@ fn keyboard_edits_survive_a_theme_switch_until_reset_style(cx: &mut TestAppConte
         corners: Corners::Soft,
         shadow: Shadow::Deep,
     };
-    keypress(cx, "ctrl-s");
     assert_eq!(appearance::get(&paths).unwrap().visuals, expected);
-    for key in ["ctrl-f", "enter", "right", "ctrl-s"] {
-        keypress(cx, key);
-    }
+    search_theme(cx, "nullkeel light");
     let saved = appearance::get(&paths).unwrap();
     assert_eq!(saved.theme_id, "nullkeel-light");
     assert_eq!(saved.visuals, expected);
@@ -123,15 +122,13 @@ fn keyboard_edits_survive_a_theme_switch_until_reset_style(cx: &mut TestAppConte
     }
     focused(cx, Role::Button, "Reset style");
     keypress(cx, "enter");
-    assert_eq!(appearance::get(&paths).unwrap(), saved);
-    keypress(cx, "ctrl-s");
     let reset = appearance::get(&paths).unwrap();
     assert_eq!(reset.visuals, StyleSettings::default());
     assert_eq!(reset.theme_id, saved.theme_id);
 }
 
 #[gpui::test]
-fn a_style_chosen_here_stays_and_the_density_follows_the_one_saved_elsewhere(cx: &mut TestAppContext) {
+fn a_style_saved_elsewhere_shows_and_the_next_choice_here_keeps_its_density(cx: &mut TestAppContext) {
     let root = tempfile::tempdir().unwrap();
     let (paths, backends) = fake_backends(&root);
     cx.update(crate::bind_settings_keys);
@@ -139,34 +136,28 @@ fn a_style_chosen_here_stays_and_the_density_follows_the_one_saved_elsewhere(cx:
     super::compact::resize(cx, 1280., 900.);
     keypress(cx, "ctrl-shift-i");
     choose(cx, "Style", "Minimal");
-    let elsewhere = || {
-        set(
-            &paths,
-            PreferenceEdits {
-                visuals: StyleEdits {
-                    style: Some(Style::Sharp),
-                    density: Some(Density::Spacious),
-                    ..Default::default()
-                },
+    set(
+        &paths,
+        PreferenceEdits {
+            visuals: StyleEdits {
+                style: Some(Style::Sharp),
+                density: Some(Density::Spacious),
                 ..Default::default()
             },
-        );
-    };
-    elsewhere();
+            ..Default::default()
+        },
+    );
     notify(cx, &settings);
     let report = assert_window_tree(cx);
-    assert!(report.find(Role::Button, "Style: Minimal").is_some());
+    assert!(report.find(Role::Button, "Style: Sharp").is_some());
     assert!(report.find(Role::Button, "Density: Spacious").is_some());
-    keypress(cx, "ctrl-z");
-    assert!(assert_window_tree(cx).find(Role::Button, "Style: Sharp").is_some());
     choose(cx, "Style", "Soft");
-    keypress(cx, "ctrl-s");
     let visuals = appearance::get(&paths).unwrap().visuals;
     assert_eq!((visuals.style, visuals.density), (Style::Soft, Density::Spacious));
 }
 
 #[test]
-fn every_style_control_fits_above_save_with_desktop_fonts_and_an_open_list_keeps_tab_order() {
+fn every_style_control_fits_with_desktop_fonts_and_an_open_list_keeps_tab_order() {
     let platform = gpui_platform::current_platform(true);
     let mut app = TestAppContext::build_with_text_system(gpui::TestDispatcher::new(0), None, platform.text_system());
     app.update(crowbar_ui::load_fonts);
@@ -179,7 +170,7 @@ fn every_style_control_fits_above_save_with_desktop_fonts_and_an_open_list_keeps
         .save_custom_theme(&"W".repeat(128), nord.colors, nord.appearance, &[])
         .unwrap();
     apply_theme(&paths, &theme.id, None);
-    let (view, cx) = app.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    let (view, cx) = app.add_window_view(|w, cx| Settings::new(paths.clone(), backends, w, cx));
     let in_view = |cx: &mut VisualTestContext, name: &'static str| {
         let viewport = cx.read(|cx| view.read(cx).pages.appearance.scroll.bounds());
         let b = cx.debug_bounds(name).unwrap();
@@ -205,12 +196,6 @@ fn every_style_control_fits_above_save_with_desktop_fonts_and_an_open_list_keeps
         super::compact::resize(cx, width, height);
         keypress(cx, "ctrl-shift-i");
         focused(cx, Role::Button, "Style: Crowbar");
-        let report = assert_window_tree(cx);
-        assert!(
-            report
-                .find(Role::Status, &format!("Active theme: {}", theme.name))
-                .is_some()
-        );
         in_view(cx, "Style");
         for key in ["enter", "end", "enter", "space", "tab"] {
             keypress(cx, key);
@@ -236,55 +221,23 @@ fn every_style_control_fits_above_save_with_desktop_fonts_and_an_open_list_keeps
         }
         keypress(cx, "escape");
         focused(cx, Role::Button, "Fine-tune style");
-        keypress(cx, "escape");
-        super::compact::focused(cx, Role::Button, "Style…");
-        keypress(cx, "escape");
-        super::compact::focused(cx, Role::Button, "Customize");
-        keypress(cx, "ctrl-z");
-    }
-}
-
-#[gpui::test]
-fn the_style_preview_replaces_the_header_sample_and_keeps_the_wallpapers_accessible(cx: &mut TestAppContext) {
-    let root = tempfile::tempdir().unwrap();
-    let (paths, backends) = fake_backends(&root);
-    cx.update(crate::bind_settings_keys);
-    let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
-    super::compact::resize(cx, 980., 720.);
-    keypress(cx, "ctrl-shift-i");
-    for (width, height) in [
-        (980., 720.),
-        (1280., 800.),
-        (800., 640.),
-        (704., 460.),
-        (456., 425.),
-        (213., 133.),
-    ] {
-        super::compact::resize(cx, width, height);
-        let report = assert_window_tree(cx);
-        assert!(
-            !report
-                .controls
-                .iter()
-                .any(|item| item.name.starts_with("Desktop preview:"))
+        set(
+            &paths,
+            PreferenceEdits {
+                visuals: StyleEdits {
+                    style: Some(Style::Crowbar),
+                    bar_height: Some(Size::Inherit),
+                    dock_icons: Some(Size::Inherit),
+                    frame_border: Some(Border::Inherit),
+                    corners: Some(Corners::Inherit),
+                    shadow: Some(Shadow::Inherit),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
         );
-        assert!(
-            report
-                .find(Role::Image, "Style preview: Crowbar · Comfortable")
-                .is_some()
-        );
-        assert!(report.find(Role::RadioButton, "Wallpaper: Signal Feather").is_some());
-        assert!(report.find(Role::Button, "Customize").is_some());
+        notify(cx, &view);
     }
-    keypress(cx, "escape");
-    focused(cx, Role::Button, "Style…");
-    keypress(cx, "escape");
-    assert!(
-        assert_window_tree(cx)
-            .controls
-            .iter()
-            .any(|item| item.name.starts_with("Desktop preview:"))
-    );
 }
 
 #[gpui::test]
@@ -294,7 +247,7 @@ fn keyboard_navigation_reveals_the_whole_preview_in_a_short_viewport(cx: &mut Te
     cx.update(crate::bind_settings_keys);
     let (view, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
     super::compact::resize(cx, 213., 133.);
-    for key in ["ctrl-shift-i", "enter", "end", "enter", "shift-tab", "shift-tab"] {
+    for key in ["ctrl-shift-i", "enter", "end", "enter", "shift-tab"] {
         keypress(cx, key);
     }
     for (width, height) in [(213., 133.), (209., 129.), (320., 160.), (480., 330.)] {
@@ -307,7 +260,6 @@ fn keyboard_navigation_reveals_the_whole_preview_in_a_short_viewport(cx: &mut Te
             "{sample:?} in {viewport:?}"
         );
     }
-    keypress(cx, "tab");
     keypress(cx, "tab");
     focused(cx, Role::Button, "Style: Minimal");
 }

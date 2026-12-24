@@ -1,35 +1,60 @@
 // SPDX-License-Identifier: MIT
-//! Appearance page: loads and saves the desktop, and hosts its themes, style and wallpaper controls.
+//! Appearance page: applies each choice at once, and hosts the Themes and Style & Text tabs.
 
+mod recovery;
 mod state;
 mod style;
+mod tabs;
 mod themes;
 mod tools;
 mod wallpaper;
 
-pub(crate) use state::PreviewScope;
 pub(crate) use style::Section;
-pub(crate) use tools::{content_width, short_window};
+pub(crate) use tabs::Tab;
+pub(crate) use tools::short_window;
 
 use crate::{
     Settings,
-    pages::{AppStarter, FooterMode, SettingsPage},
+    pages::{AppStarter, PageId, SettingsPage},
     theme::Palette,
 };
 use crowbar_actions::{
-    ActionError,
-    appearance::{self, AppearancePaths, AppearancePreferences, LivePreview, SaveResult},
+    appearance::{self, AppearancePaths, AppearancePreferences},
     fulcrum::FulcrumBridge,
 };
-use gpui::{Context, Div, FocusHandle, Role, ScrollHandle, Window, div, prelude::*, rgb};
-use state::{AppearanceState, Loaded};
+use gpui::{Context, Div, FocusHandle, ScrollHandle, Window, div, prelude::*, px};
+use state::{AppearanceState, Desktop, Entry, Loaded, PictureFile, Step, Written};
 use std::sync::Arc;
 use tools::Tools;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Panel {
-    Details,
-    Style(Section),
+const STYLE_WIDTH: f32 = 1056.;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WallpaperSection {
+    All,
+    Generate,
+}
+
+impl WallpaperSection {
+    pub(crate) fn page() -> Option<PageId> {
+        PageId::from_arg("wallpapers")
+    }
+
+    fn slug(self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::Generate => "generate",
+        }
+    }
+}
+
+impl Settings {
+    pub(crate) fn open_wallpapers(&mut self, section: WallpaperSection, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(page) = WallpaperSection::page() {
+            log::info!("STUDIO event=open-wallpapers section={}", section.slug());
+            self.select_page(page, window, cx);
+        }
+    }
 }
 
 pub(crate) struct AppearancePage {
@@ -37,35 +62,45 @@ pub(crate) struct AppearancePage {
     paths: AppearancePaths,
     reading: bool,
     stale: bool,
-    live: LivePreview,
-    panel: Option<Panel>,
-    from_gallery: bool,
-    reader: FocusHandle,
+    closing: bool,
+    tabs: tabs::Tabs,
     themes: themes::Themes,
     style: style::Controls,
     wallpaper: wallpaper::Controls,
+    recovery: recovery::Controls,
+    readers: [FocusHandle; 3],
     pub(crate) scroll: ScrollHandle,
 }
 
 fn load(paths: &AppearancePaths) -> Loaded {
     let store = paths.theme_store();
+    let entry = |listed: crowbar_theme::store::LibraryTheme| {
+        let file = |name: &String| store.resolve_background_path(&listed.theme, Some(name));
+        let pictures = listed
+            .theme
+            .backgrounds
+            .iter()
+            .map(|name| file(name).map(PictureFile::read));
+        Entry {
+            pictures: pictures.collect(),
+            listed,
+        }
+    };
     Loaded {
-        latest: appearance::load_for_edit(paths).map(|(latest, _)| latest),
-        library: store.library(),
+        latest: appearance::load_for_edit(paths).map(|(latest, _)| Desktop::read(paths, latest)),
+        library: store.library().into_iter().map(entry).collect(),
         favorites: store.favorites().unwrap_or_default(),
     }
 }
 
 fn edit(this: &mut Settings, cx: &mut Context<Settings>, change: impl FnOnce(&mut AppearancePreferences)) {
-    let state = &mut this.pages.appearance.state;
-    if !state.editable() || this.close_guard.confirming_close {
+    let page = &mut this.pages.appearance;
+    if !page.state.editable() {
         return;
     }
-    state.edit(change);
-    state.log("preview");
+    page.state.edit(change);
+    page.send(cx);
     this.navigation.reveal = true;
-    this.close_guard.keep_editing();
-    cx.notify();
 }
 
 impl AppearancePage {
@@ -73,38 +108,22 @@ impl AppearancePage {
         paths: AppearancePaths,
         start_app: AppStarter,
         bridge: Arc<dyn FulcrumBridge>,
+        draw_pictures: bool,
         window: &mut Window,
         cx: &mut Context<Settings>,
     ) -> Self {
-        let (tx, rx) = async_channel::bounded(1);
-        let live = LivePreview::new(move || {
-            let _ = tx.try_send(());
-        });
-        cx.spawn(async move |this, cx| {
-            while rx.recv().await.is_ok() {
-                let updated = this.update(cx, |this, cx| {
-                    let page = &mut this.pages.appearance;
-                    page.state.preview_shown(page.live.showing());
-                    cx.notify();
-                });
-                if updated.is_err() {
-                    break;
-                }
-            }
-        })
-        .detach();
         Self {
             state: AppearanceState::new(),
+            themes: themes::Themes::new(start_app, draw_pictures.then_some(&paths), window, cx),
             paths,
             reading: false,
             stale: false,
-            live,
-            panel: None,
-            from_gallery: false,
-            reader: cx.focus_handle(),
-            themes: themes::Themes::new(start_app, window, cx),
+            closing: false,
+            tabs: tabs::Tabs::new(cx),
             style: style::Controls::new(bridge, cx),
             wallpaper: wallpaper::Controls::new(cx),
+            recovery: recovery::Controls::new(cx),
+            readers: std::array::from_fn(|_| cx.focus_handle()),
             scroll: ScrollHandle::new(),
         }
     }
@@ -115,7 +134,7 @@ impl AppearancePage {
     }
 
     fn catch_up(&mut self, cx: &mut Context<Settings>) {
-        if !self.stale || self.reading || self.state.busy {
+        if !self.stale || self.reading || self.state.sending() {
             return;
         }
         self.reading = true;
@@ -127,10 +146,10 @@ impl AppearancePage {
             let _ = this.update(cx, |this, cx| {
                 let page = &mut this.pages.appearance;
                 page.reading = false;
-                if page.state.busy {
+                if page.state.sending() {
                     page.stale = true;
                 } else if !page.stale {
-                    let opening = !page.state.ready();
+                    let opening = page.state.latest().is_none();
                     page.state.observe(loaded);
                     if opening {
                         page.state.log("opened");
@@ -144,171 +163,110 @@ impl AppearancePage {
         .detach();
     }
 
-    fn write(
-        &mut self,
-        event: &'static str,
-        (done, failed): (&'static str, &'static str),
-        action: impl FnOnce(&AppearancePaths) -> Result<SaveResult, ActionError> + Send + 'static,
-        cx: &mut Context<Settings>,
-    ) {
-        self.themes.clear_notice();
+    pub(super) fn send(&mut self, cx: &mut Context<Settings>) {
+        cx.notify();
+        if let Some(step) = self.state.next() {
+            self.write(step, cx);
+        }
+    }
+
+    fn write(&mut self, step: Step, cx: &mut Context<Settings>) {
         self.stale |= self.reading;
         let paths = self.paths.clone();
-        let task = cx.background_executor().spawn(async move { action(&paths) });
+        let revision = self.state.revision();
+        let event = if step == Step::Undo { "undone" } else { "saved" };
+        let task = cx.background_executor().spawn(async move {
+            let saved = match step {
+                Step::Apply(change) => appearance::apply(&paths, &change),
+                Step::Undo => appearance::undo(&paths, Some(revision)),
+                Step::Reset => appearance::reset(&paths),
+            }?;
+            let picture = PictureFile::read(saved.revision.wallpaper_file(&paths));
+            Ok(Written { saved, picture })
+        });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
                 let page = &mut this.pages.appearance;
-                match &result {
-                    Ok(_) => {
-                        page.live.cancel();
-                        this.close_guard.keep_editing();
-                    }
-                    Err(error) => log::warn!("STUDIO event={event}-failed {error}"),
+                let refused = result.is_err();
+                if let Err(error) = &result {
+                    log::warn!("STUDIO event={event}-failed {error}");
+                    page.stale = true;
                 }
-                let saved = result.is_ok();
-                page.state.finish(result, done, failed);
-                if saved {
+                page.state.finish(result);
+                if !refused {
                     page.state.log(event);
                 }
+                page.send(cx);
                 page.catch_up(cx);
-                cx.notify();
+                if page.closing && !page.state.sending() {
+                    page.closing = false;
+                    if !refused {
+                        cx.quit();
+                    }
+                }
             });
         })
         .detach();
-        cx.notify();
     }
 
-    fn undo_saved(&mut self, cx: &mut Context<Settings>) -> bool {
-        if !self.state.editable() || !self.state.offers_undo() {
-            return false;
-        }
-        self.state.begin("Undoing…");
-        let revision = self.state.saved().revision();
-        self.write(
-            "undone",
-            ("Last change undone.", "The last change is still in place."),
-            move |paths| appearance::undo(paths, Some(revision)),
-            cx,
-        );
-        true
+    pub(crate) fn close_after_saving(&mut self) -> bool {
+        self.closing = self.state.sending();
+        self.closing
     }
 
-    fn pause_preview(&mut self) {
-        self.live.cancel();
-        self.state.pause_preview();
-    }
-
-    pub(crate) fn inspect(&mut self, window: &mut Window, cx: &mut Context<Settings>) {
-        self.style.close_choices(window, cx);
-        if self.panel.is_none() {
-            self.panel = Some(Panel::Details);
-            self.from_gallery = self.themes.browsing(window);
-            window.focus(self.themes.customize(), cx);
+    pub(crate) fn open_tab(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Settings>) {
+        if self.tabs.current != tab {
+            self.tabs.current = tab;
+            self.style.hide_choices();
             self.scroll.set_offset(gpui::Point::default());
-        } else {
-            self.panel = None;
-            if self.from_gallery && self.themes.customize().is_focused(window) {
-                self.focus_choice(window, cx);
-            } else if self.themes.tools_focused(window) || self.style.focused(window) || self.reader.is_focused(window)
-            {
-                window.focus(self.themes.customize(), cx);
+            if tab == Tab::Style {
+                self.style.check_cursor(cx);
             }
         }
+        window.focus(self.tabs.focus(), cx);
         cx.notify();
     }
 
-    pub(crate) fn focus_section(&mut self, section: Section, window: &mut Window, cx: &mut Context<Settings>) {
-        if self.panel.is_none() {
-            self.inspect(window, cx);
-        }
-        self.panel = Some(Panel::Style(section));
-        self.scroll.set_offset(gpui::Point::default());
+    pub(crate) fn open_section(&mut self, section: Section, window: &mut Window, cx: &mut Context<Settings>) {
+        self.open_tab(Tab::Style, window, cx);
         self.style.open(section, window, cx);
-        cx.notify();
-    }
-
-    fn step_out(&mut self, window: &mut Window, cx: &mut Context<Settings>) -> bool {
-        match self.panel {
-            None => return false,
-            Some(Panel::Details) => self.inspect(window, cx),
-            Some(Panel::Style(section)) => {
-                self.style.hide_choices();
-                window.focus(self.style.link(section), cx);
-                self.panel = Some(Panel::Details);
-                cx.notify();
-            }
-        }
-        true
-    }
-
-    pub(crate) fn keep_focus_on_save(&self, window: &Window) -> bool {
-        matches!(self.panel, Some(Panel::Style(_))) && self.style.focused(window)
     }
 
     pub(crate) fn initial_focus(&self) -> &FocusHandle {
-        self.themes.first_choice()
+        self.tabs.focus()
     }
 
-    pub(crate) fn palettes(&self, book: &crowbar_ui::FontBook) -> (Palette, Palette) {
-        let preferences = self.state.preferences();
-        let preview = state::palette(&self.state.colors(), &preferences, book);
-        if self.state.previewed_on_desktop() {
-            return (preview, preview);
-        }
-        let saved = self.state.saved();
-        let frame = state::palette(&saved.display_colors(), saved.preferences(), book);
-        (frame.with_text_size(preferences.text_size), preview)
+    pub(crate) fn palette(&self, book: &crowbar_ui::FontBook) -> Palette {
+        state::palette(&self.state.colors(), &self.state.preferences(), book)
     }
 
-    pub(crate) fn status_line(status: String, p: Palette) -> Div {
-        div().flex_shrink_0().flex().items_center().gap_3().child(
-            div()
-                .id("appearance-status")
-                .role(Role::Status)
-                .aria_label(status.clone())
-                .flex_1()
-                .min_w_0()
-                .text_size(p.interface.px(14.))
-                .text_color(rgb(p.text))
-                .child(status),
-        )
-    }
-
-    pub(crate) fn needs_footer(&self) -> bool {
-        self.state.needs_footer()
-    }
-
-    fn panel(&self, panel: Panel, tools: &Tools<'_, '_>) -> Div {
-        let p = tools.palette;
-        let content = match panel {
-            Panel::Details => self
-                .details(&self.reader, self.style.links(tools), tools)
-                .into_any_element(),
-            Panel::Style(section) => {
-                let place = (&self.scroll, &self.reader);
-                let image = self.themes.desktop_picture();
-                self.style
-                    .render(section, &self.state, image, place, tools)
-                    .into_any_element()
-            }
-        };
-        let reading = self.reader.is_focused(tools.window) && tools.window.last_input_was_keyboard();
+    fn style_and_text(&self, tools: &Tools<'_, '_>) -> Div {
+        let sections = [Section::Desktop, Section::Typography, Section::Icons];
         div()
-            .rounded(gpui::px(10.))
-            .when(reading, |d| crowbar_ui::compact::focus_ring(d, p))
-            .child(content)
+            .max_w(px(STYLE_WIDTH))
+            .flex()
+            .flex_col()
+            .gap_4()
+            .children(sections.into_iter().zip(&self.readers).map(|(section, reader)| {
+                let image = self.desktop_picture();
+                self.style
+                    .render(section, &self.state, image, (&self.scroll, reader), tools)
+            }))
+            .child(self.style.motion(&self.state, tools))
     }
 }
 
 impl SettingsPage for AppearancePage {
     fn on_leave(&mut self, _: &mut Context<Settings>) {
-        self.pause_preview();
         self.style.hide_choices();
     }
 
     fn cancel_escape(&mut self, window: &mut Window, cx: &mut Context<Settings>) -> bool {
-        self.style.step_back(window, cx) || self.step_out(window, cx) || self.dismiss_search(window, cx)
+        match self.tabs.current {
+            Tab::Themes => self.dismiss_search(window, cx),
+            Tab::Style => self.style.step_back(window, cx),
+        }
     }
 
     fn close_choices(&mut self, window: &mut Window, cx: &mut Context<Settings>) -> bool {
@@ -316,11 +274,10 @@ impl SettingsPage for AppearancePage {
     }
 
     fn prepare_render(&mut self, _: Palette, window: &mut Window, _: &FocusHandle, cx: &mut Context<Settings>) {
-        let edit = self.state.live_edit();
-        if edit.is_none() {
-            self.state.preview_ended();
-        }
-        self.live.update(&self.paths, edit);
+        self.tabs.leave_undo(self.state.offers_undo(), window, cx);
+        self.recovery
+            .leave(self.state.unreadable().is_some(), self.tabs.focus(), window, cx);
+        self.prepare_themes(self.tabs.current == Tab::Themes, window, cx);
         self.style.prepare(&self.state, window, cx);
     }
 
@@ -333,92 +290,53 @@ impl SettingsPage for AppearancePage {
         true
     }
 
-    fn dirty(&self) -> bool {
-        self.state.can_save()
-    }
-
-    fn has_unsaved_edits(&self) -> bool {
-        self.state.has_unsaved_edits()
-    }
-
-    fn save(&mut self, cx: &mut Context<Settings>) -> bool {
-        let Some(change) = self.state.begin_save() else {
-            return false;
-        };
-        self.write(
-            "saved",
-            ("Saved.", "Changes not saved."),
-            move |paths| appearance::apply(paths, &change),
-            cx,
-        );
-        true
-    }
-
     fn undo(&mut self, cx: &mut Context<Settings>) -> bool {
-        if !self.state.has_unsaved_edits() {
-            return self.undo_saved(cx);
+        let undone = self.state.undo();
+        if undone {
+            self.send(cx);
         }
-        if self.state.in_flight() {
-            return false;
-        }
-        self.state.discard();
-        self.live.cancel();
-        self.themes.clear_notice();
-        if self.state.readable() {
-            self.state.status = format!("Back to {}.", self.state.saved_name());
-        }
-        log::info!("STUDIO event=undo");
-        cx.notify();
-        true
+        undone
     }
 
-    fn footer_mode(&self) -> FooterMode {
-        FooterMode::SaveUndo
-    }
-
-    fn primary_label(&self) -> &'static str {
-        if self.state.busy { "Saving…" } else { "Save changes" }
-    }
-
-    fn can_primary(&self) -> bool {
-        self.state.can_save()
+    fn has_footer(&self) -> bool {
+        false
     }
 
     fn can_refresh(&self) -> bool {
-        !self.state.in_flight()
-    }
-
-    fn blocks_close(&self) -> bool {
-        self.state.busy
-    }
-
-    fn reload_label(&self) -> &'static str {
-        "Reload saved"
+        self.state.ready() && !self.state.sending()
     }
 
     fn footer_status(&self) -> String {
-        self.state.footer_status()
+        String::new()
     }
 
     fn error(&self) -> Option<String> {
         self.state.error.clone()
     }
 
-    fn clear_transient_status(&mut self) {
-        self.themes.clear_notice();
-        self.state.status.clear();
+    fn scroll(&self) -> Option<&ScrollHandle> {
+        Some(&self.scroll)
+    }
+
+    fn top_row(&self, palette: Palette, window: &Window, cx: &Context<Settings>) -> Option<Div> {
+        let tools = Tools { palette, window, cx };
+        tabs::stays_in_view(window).then(|| self.tabs.row(&self.state, &tools))
     }
 
     fn render(&self, palette: Palette, window: &Window, cx: &Context<Settings>) -> Div {
         let tools = Tools { palette, window, cx };
-        let panel = self.panel.map(|panel| self.panel(panel, &tools));
+        let body = match (self.state.unreadable(), self.tabs.current) {
+            (Some(problem), _) => self.recovery.render(problem, &self.state, &tools),
+            (None, Tab::Themes) => self.themes(&tools),
+            (None, Tab::Style) => self.style_and_text(&tools),
+        };
         div()
             .flex()
             .flex_col()
-            .gap_3()
-            .when(short_window(window), gpui::Styled::gap_2)
-            .child(self.header(panel, &tools).flex_shrink_0())
-            .child(self.gallery(palette, window, cx).flex_shrink_0())
-            .child(self.style.motion(&self.state, &tools))
+            .gap_2()
+            .when(!tabs::stays_in_view(window), |d| {
+                d.child(self.tabs.row(&self.state, &tools))
+            })
+            .child(body)
     }
 }

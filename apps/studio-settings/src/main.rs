@@ -30,8 +30,8 @@ use crowbar_protocol::settings::{
 };
 use crowbar_ui::settings_navigation::{AcquireOutcome, acquire_or_forward};
 use crowbar_ui::{
-    DraftGuard, FontBook, WindowControlFocus, bind_text_input_keys, bootstrap_app, confirm_bar, sidebar, status_footer,
-    titlebar, window_controls,
+    FontBook, WindowControlFocus, bind_text_input_keys, bootstrap_app, sidebar, status_footer, titlebar,
+    window_controls,
 };
 use frame::{Navigation, Panel};
 use gpui::{
@@ -39,8 +39,9 @@ use gpui::{
     div, prelude::*, px, rgb, size,
 };
 use layout::Layout;
+use pages::appearance::Section;
 use pages::common::{PageAction, page_action_button, tab_focus};
-use pages::{Backends, FooterMode, PageId, Pages, SettingsPage};
+use pages::{Backends, PageId, Pages, SettingsPage};
 
 actions!(
     studio,
@@ -49,19 +50,16 @@ actions!(
         Previous,
         SettingsPages,
         FullScreen,
-        Save,
         Undo,
         Reload,
         Quit,
-        CancelClose,
+        Cancel,
         SearchThemes,
-        InspectTheme,
         EditStyle,
         EditTypography,
         EditIcons,
         EditCursor,
-        PinWallpaper,
-        FollowThemeWallpaper,
+        PickWallpaper,
         OpenStudio
     ]
 );
@@ -72,19 +70,13 @@ pub(crate) struct Settings {
     display_size: Option<gpui::Size<gpui::Pixels>>,
     window_controls_focus: WindowControlFocus,
     sidebar_focus: [FocusHandle; PageId::ALL.len()],
-    reload_focus: FocusHandle,
-    keep_editing_focus: FocusHandle,
-    discard_close_focus: FocusHandle,
     footer_refresh_focus: FocusHandle,
-    undo_focus: FocusHandle,
-    save_focus: FocusHandle,
     appearance_watch: Option<WatchHandle>,
     _input_watch: Option<WatchHandle>,
     _power_watch: Option<WatchHandle>,
     _idle_art_watch: Option<WatchHandle>,
     pub(crate) page: PageId,
     pub(crate) pages: Pages,
-    pub(crate) close_guard: DraftGuard,
 }
 
 impl Settings {
@@ -167,19 +159,13 @@ impl Settings {
             display_size: display_size(window, cx),
             window_controls_focus: WindowControlFocus::new(cx),
             sidebar_focus: std::array::from_fn(|_| tab_focus(cx)),
-            reload_focus: tab_focus(cx),
-            keep_editing_focus: tab_focus(cx),
-            discard_close_focus: tab_focus(cx),
             footer_refresh_focus: tab_focus(cx),
-            undo_focus: tab_focus(cx),
-            save_focus: tab_focus(cx),
             appearance_watch: None,
             _input_watch: input_watch_handle,
             _power_watch: power_watch_handle,
             _idle_art_watch: idle_art_watch_handle,
             page: initial_page,
             pages,
-            close_guard: DraftGuard::default(),
         };
         if initial_page == PageId::Appearance {
             window.focus(settings.pages.appearance.initial_focus(), cx);
@@ -214,8 +200,7 @@ impl Settings {
         cx.activate(true);
 
         self.navigation.browsing = false;
-        self.navigation.blocked_by_draft = false;
-        if self.pages.any_save_busy() || self.close_guard.confirming_close {
+        if self.pages.any_save_busy() {
             cx.notify();
             return ControlReply::Ok {
                 outcome: NavigateOutcome::BlockedByDraft,
@@ -225,10 +210,11 @@ impl Settings {
         if let Some(next) = requested_page
             && next != self.page
         {
-            if self.pages.active(self.page).has_unsaved_edits()
-                || (self.page == PageId::Displays && self.pages.displays.has_pending_mode_confirm())
-            {
-                return self.keep_draft(window, cx);
+            if self.page == PageId::Displays && self.pages.displays.has_pending_mode_confirm() {
+                cx.notify();
+                return ControlReply::Ok {
+                    outcome: NavigateOutcome::BlockedByDraft,
+                };
             }
             self.select_page(next, window, cx);
             if pick_time_zone {
@@ -249,27 +235,6 @@ impl Settings {
         cx.notify();
         ControlReply::Ok {
             outcome: NavigateOutcome::Navigated,
-        }
-    }
-
-    fn keep_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) -> ControlReply {
-        if !self.pages.displays.has_pending_mode_confirm() {
-            if !self.pages.active(self.page).has_unsaved_edits()
-                && let Some(page) = PageId::ALL
-                    .into_iter()
-                    .find(|&id| self.pages.active(id).has_unsaved_edits())
-            {
-                self.select_page(page, window, cx);
-            }
-            self.navigation.panel = None;
-            self.navigation.blocked_by_draft = true;
-            if self.pages.active(self.page).can_primary() && Layout::fit(window) != Layout::SingleRow {
-                window.focus(&self.save_focus, cx);
-            }
-        }
-        cx.notify();
-        ControlReply::Ok {
-            outcome: NavigateOutcome::BlockedByDraft,
         }
     }
 
@@ -354,10 +319,6 @@ impl Settings {
         }
     }
 
-    fn editing_appearance(&self) -> bool {
-        self.page == PageId::Appearance && !self.close_guard.confirming_close
-    }
-
     fn select_page(&mut self, next: PageId, window: &mut Window, cx: &mut Context<Self>) {
         if self.page != next {
             self.pages.active_mut(self.page).on_leave(cx);
@@ -365,7 +326,6 @@ impl Settings {
             self.navigation.reveal = false;
         }
         self.page = next;
-        self.navigation.blocked_by_draft = false;
         self.navigation.panel = None;
         self.fit_display(window, cx);
         window.focus(self.page_focus(window), cx);
@@ -373,48 +333,9 @@ impl Settings {
         cx.notify();
     }
 
-    pub(crate) fn dismiss_close_confirmation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_guard.keep_editing();
-        let active = self.pages.active(self.page);
-        let target = if active.footer_mode() == FooterMode::SaveUndo
-            && (self.page != PageId::Appearance || active.has_unsaved_edits())
-        {
-            &self.save_focus
-        } else {
-            self.page_focus(window)
-        };
-        window.focus(target, cx);
-        cx.notify();
-    }
-
-    fn save(&mut self, _: &Save, window: &mut Window, cx: &mut Context<Self>) {
-        if self.pages.any_save_busy() {
-            return;
-        }
-        if self.pages.active_mut(self.page).save(cx) {
-            self.pages.active_mut(self.page).close_choices(window, cx);
-            if self.close_guard.confirming_close {
-                self.dismiss_close_confirmation(window, cx);
-            }
-        }
-    }
-
     fn undo(&mut self, _: &Undo, window: &mut Window, cx: &mut Context<Self>) {
-        if self.pages.any_save_busy() {
-            return;
-        }
-        let discarding = self.pages.active(self.page).has_unsaved_edits();
-        if self.close_guard.confirming_close && !discarding {
-            return;
-        }
-        if self.pages.active_mut(self.page).undo(cx) {
+        if !self.pages.any_save_busy() && self.pages.active_mut(self.page).undo(cx) {
             self.pages.active_mut(self.page).close_choices(window, cx);
-            if self.close_guard.confirming_close {
-                self.dismiss_close_confirmation(window, cx);
-            }
-            if self.page == PageId::Appearance && discarding {
-                self.pages.appearance.reveal_saved(window, cx);
-            }
         }
     }
 
@@ -425,29 +346,12 @@ impl Settings {
         if !self.pages.active_mut(self.page).refresh(cx) {
             return;
         }
-        if self.close_guard.confirming_close {
-            self.dismiss_close_confirmation(window, cx);
-        } else if self.pages.active(self.page).keep_focus_on_refresh(window) {
+        if self.pages.active(self.page).keep_focus_on_refresh(window) {
             self.navigation.browsing = false;
             self.navigation.reveal = true;
-        } else if self.page != PageId::Appearance && self.navigation.reader.contains_focused(window, cx) {
+        } else if self.pages.active(self.page).has_footer() && self.navigation.reader.contains_focused(window, cx) {
             window.focus(&self.footer_refresh_focus, cx);
         }
-    }
-
-    pub(crate) fn discard_and_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.pages.any_save_busy() {
-            return false;
-        }
-        if !self.pages.displays.revert_pending_mode_sync() {
-            self.close_guard.keep_editing();
-            self.page = PageId::Displays;
-            self.pages.displays.focus_revert(window, cx);
-            cx.notify();
-            return false;
-        }
-        cx.quit();
-        true
     }
 
     fn quit(&mut self, _: &Quit, window: &mut Window, cx: &mut Context<Self>) {
@@ -461,18 +365,13 @@ impl Settings {
             return false;
         }
         self.pages.windows.dismiss_guide(cx);
-        if !self.close_guard.request_close_if(self.pages.has_unsaved_edits()) {
-            window.focus(&self.keep_editing_focus, cx);
-            cx.notify();
-            false
-        } else if !self.pages.displays.revert_pending_mode_sync() {
-            self.page = PageId::Displays;
-            self.pages.displays.focus_revert(window, cx);
-            cx.notify();
-            false
-        } else {
-            true
+        if self.pages.displays.revert_pending_mode_sync() {
+            return !self.pages.appearance.close_after_saving();
         }
+        self.page = PageId::Displays;
+        self.pages.displays.focus_revert(window, cx);
+        cx.notify();
+        false
     }
 }
 
@@ -498,121 +397,62 @@ impl Settings {
         &self,
         layout: Layout,
         p: theme::Palette,
-        framed: bool,
         window: &Window,
         cx: &Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
         let save_busy = self.pages.any_save_busy();
-        let system_page = self.page != PageId::Appearance && !self.close_guard.confirming_close;
         div()
             .id("studio-settings")
-            .key_context(if system_page {
-                "StudioSettings SystemPage"
-            } else {
-                "StudioSettings"
+            .key_context("StudioSettings")
+            .when(self.navigation.panel.is_none() && layout != Layout::SingleRow, |d| {
+                d.on_key_down(cx.listener(|this, event, _, cx| {
+                    if scroll::read(this.content(), event) {
+                        this.navigation.browsing = true;
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
+                }))
             })
-            .when(
-                system_page && self.navigation.panel.is_none() && layout != Layout::SingleRow,
-                |d| {
-                    d.on_key_down(cx.listener(|this, event, _, cx| {
-                        if scroll::read(&this.navigation.content, event) {
-                            this.navigation.browsing = true;
-                            cx.stop_propagation();
-                            cx.notify();
-                        }
-                    }))
-                },
-            )
             .track_focus(&self.root)
-            .capture_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
-                this.navigation.browsing = false;
-                if !matches!(
-                    event.keystroke.key.as_str(),
-                    "tab" | "shift" | "control" | "alt" | "platform"
-                ) && std::mem::take(&mut this.navigation.blocked_by_draft)
-                {
-                    cx.notify();
-                }
-            }))
-            .capture_any_mouse_down(cx.listener(|this, _, _, cx| {
-                this.navigation.browsing = true;
-                if std::mem::take(&mut this.navigation.blocked_by_draft) {
-                    cx.notify();
-                }
-            }))
+            .capture_key_down(cx.listener(|this, _, _, _| this.navigation.browsing = false))
+            .capture_any_mouse_down(cx.listener(|this, _, _, _| this.navigation.browsing = true))
             .on_scroll(cx.listener(|this, _, _, _| this.navigation.browsing = true))
             .on_action(cx.listener(|this, _: &SettingsPages, w, cx| this.toggle_pages(w, cx)))
             .on_action(cx.listener(|_, _: &FullScreen, w, cx| {
                 w.toggle_fullscreen();
                 cx.notify();
             }))
-            .when(
-                self.navigation.panel.is_none()
-                    && layout != Layout::SingleRow
-                    && !(self.close_guard.confirming_close && layout == Layout::Compact),
-                |d| {
-                    d.on_action(cx.listener(Self::save))
-                        .on_action(cx.listener(Self::undo))
-                        .on_action(cx.listener(Self::reload))
-                        .on_action(cx.listener(|this, _: &SearchThemes, window, cx| {
-                            if this.editing_appearance() {
-                                this.pages.appearance.focus_search(window, cx);
-                            }
-                        }))
-                        .on_action(cx.listener(|this, _: &InspectTheme, window, cx| {
-                            if this.editing_appearance() {
-                                this.pages.appearance.inspect(window, cx);
-                            }
+            .when(self.navigation.panel.is_none() && layout != Layout::SingleRow, |d| {
+                d.on_action(cx.listener(Self::undo))
+                    .on_action(cx.listener(Self::reload))
+                    .when(self.page == PageId::Appearance, |d| {
+                        d.on_action(cx.listener(|this, _: &SearchThemes, window, cx| {
+                            this.pages.appearance.focus_search(window, cx);
                         }))
                         .on_action(cx.listener(|this, _: &EditStyle, window, cx| {
-                            if this.editing_appearance() {
-                                this.pages
-                                    .appearance
-                                    .focus_section(pages::appearance::Section::Desktop, window, cx);
-                                this.navigation.reveal = true;
-                            }
+                            this.pages.appearance.open_section(Section::Desktop, window, cx);
+                            this.navigation.reveal = true;
                         }))
                         .on_action(cx.listener(|this, _: &EditTypography, window, cx| {
-                            if this.editing_appearance() {
-                                this.pages
-                                    .appearance
-                                    .focus_section(pages::appearance::Section::Typography, window, cx);
-                                this.navigation.reveal = true;
-                            }
+                            this.pages.appearance.open_section(Section::Typography, window, cx);
+                            this.navigation.reveal = true;
                         }))
                         .on_action(cx.listener(|this, _: &EditIcons, window, cx| {
-                            if this.editing_appearance() {
-                                this.pages
-                                    .appearance
-                                    .focus_section(pages::appearance::Section::Icons, window, cx);
-                                this.navigation.reveal = true;
-                            }
+                            this.pages.appearance.open_section(Section::Icons, window, cx);
+                            this.navigation.reveal = true;
                         }))
                         .on_action(cx.listener(|this, _: &EditCursor, window, cx| {
-                            if this.editing_appearance() {
-                                this.pages
-                                    .appearance
-                                    .focus_section(pages::appearance::Section::Cursor, window, cx);
-                                this.navigation.reveal = true;
-                            }
+                            this.pages.appearance.open_section(Section::Cursor, window, cx);
+                            this.navigation.reveal = true;
                         }))
-                        .on_action(cx.listener(|this, _: &PinWallpaper, window, cx| {
-                            if this.editing_appearance() {
-                                this.pages.appearance.pin_wallpaper(window, cx);
-                            }
-                        }))
-                        .on_action(cx.listener(|this, _: &FollowThemeWallpaper, window, cx| {
-                            if this.editing_appearance() {
-                                this.pages.appearance.unpin_wallpaper(window, cx);
-                            }
+                        .on_action(cx.listener(|this, _: &PickWallpaper, _, cx| {
+                            this.pages.appearance.pick_wallpaper(cx);
                         }))
                         .on_action(cx.listener(|this, _: &OpenStudio, _, cx| {
-                            if this.editing_appearance() {
-                                this.pages.appearance.open_studio(cx);
-                            }
+                            this.pages.appearance.open_studio(cx);
                         }))
-                },
-            )
+                    })
+            })
             .on_action(cx.listener(Self::quit))
             .on_action(cx.listener(|this, _: &Next, w, cx| {
                 w.focus_next(cx);
@@ -624,10 +464,8 @@ impl Settings {
                 w.focus_prev(cx);
                 cx.notify();
             }))
-            .on_action(cx.listener(|this, _: &CancelClose, window, cx| {
-                if this.close_guard.confirming_close {
-                    this.dismiss_close_confirmation(window, cx);
-                } else if this.navigation.panel == Some(Panel::Error) {
+            .on_action(cx.listener(|this, _: &Cancel, window, cx| {
+                if this.navigation.panel == Some(Panel::Error) {
                     this.dismiss_error(window, cx);
                 } else if this.navigation.panel == Some(Panel::Pages) {
                     this.toggle_pages(window, cx);
@@ -639,7 +477,7 @@ impl Settings {
             .flex()
             .flex_col()
             .py(px(Layout::fullscreen_edge(window)))
-            .bg(rgb(if framed { p.surface } else { p.canvas }))
+            .bg(rgb(p.canvas))
             .text_color(rgb(p.text))
             .font(p.interface.font())
             .text_size(p.interface.px(f32::from(window.rem_size())))
@@ -660,18 +498,20 @@ impl Settings {
     }
 }
 
+impl Settings {
+    fn content(&self) -> &gpui::ScrollHandle {
+        let own = self.pages.active(self.page).scroll();
+        own.unwrap_or(&self.navigation.content)
+    }
+}
+
 impl Render for Settings {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let layout = Layout::fit(window);
         self.prepare_frame(layout, window, cx);
         let compact = layout != Layout::Sidebar;
-        let (p, preview) = self.pages.appearance.palettes(&FontBook::current(cx));
-        let content_palette = if self.page == PageId::Appearance { preview } else { p };
-        let framed = content_palette != p;
-        let frame = self.window_frame(layout, p, framed, window, cx);
-        if compact && self.close_guard.confirming_close {
-            return frame.child(self.confirm_compact(p, window, cx));
-        }
+        let p = self.pages.appearance.palette(&FontBook::current(cx));
+        let frame = self.window_frame(layout, p, window, cx);
         if layout == Layout::SingleRow {
             if self.page == PageId::Displays
                 && let Some(prompt) = self.pages.displays.single_row_confirmation(p, window, cx)
@@ -690,70 +530,22 @@ impl Render for Settings {
                 .child(self.frame_top(p, window, cx))
                 .child(self.page_list(p, window, cx));
         }
-        if self.page == PageId::Appearance {
-            let page = &mut self.pages.appearance;
-            if !page.has_unsaved_edits()
-                && !page.blocks_close()
-                && (self.save_focus.is_focused(window) || self.undo_focus.is_focused(window))
-            {
-                page.focus_choice(window, cx);
-            }
-            page.prepare_gallery(content_palette, window, cx);
-        }
-        let fallback = if self.close_guard.confirming_close {
-            &self.keep_editing_focus
-        } else {
-            &self.footer_refresh_focus
-        };
         self.pages
             .active_mut(self.page)
-            .prepare_render(content_palette, window, fallback, cx);
+            .prepare_render(p, window, &self.footer_refresh_focus, cx);
 
         let save_busy = self.pages.any_save_busy();
         let active = self.pages.active(self.page);
-        let footer_mode = active.footer_mode();
-        if self.page != PageId::Appearance && !self.close_guard.confirming_close {
-            if footer_mode == FooterMode::Refresh
-                && (self.save_focus.is_focused(window) || self.undo_focus.is_focused(window))
-            {
-                window.focus(&self.footer_refresh_focus, cx);
-            } else if footer_mode == FooterMode::SaveUndo && self.footer_refresh_focus.is_focused(window) {
-                window.focus(&self.undo_focus, cx);
-            }
-        }
-        let active_dirty = active.dirty();
-        let can_primary = active.can_primary();
-        let primary_label = active.primary_label();
         let can_refresh = active.can_refresh();
         let active_error = self.page_error(layout);
-        let status = if self.navigation.blocked_by_draft && active.has_unsaved_edits() {
-            format!("Save or undo your {} changes first.", self.page.label())
-        } else {
-            active.footer_status()
-        };
-        let show_footer = (compact && active_error.is_some())
-            || self.page != PageId::Appearance
-            || self.close_guard.confirming_close
-            || self.pages.appearance.needs_footer();
-        let inset = if self.page == PageId::Appearance {
-            ((f32::from(window.viewport_size().width)
-                - layout.sidebar(p.text_size())
-                - pages::appearance::content_width(window, p.text_size()))
-                * 0.5)
-                .max(layout.inset(window))
-        } else {
-            layout.inset(window)
-        };
-        let frame_margin = if framed && !compact {
-            (inset - 20.).clamp(8., 24.)
-        } else {
-            0.
-        };
+        let status = active.footer_status();
+        let show_footer = active.has_footer() || (compact && active_error.is_some());
+        let inset = layout.inset(window);
         let vertical_inset = if self.page == PageId::Displays && Layout::single_line_controls(window) {
             2.
         } else if compact {
             6.
-        } else if self.page != PageId::Appearance {
+        } else if active.has_footer() {
             24.
         } else if pages::appearance::short_window(window) {
             12.
@@ -761,29 +553,20 @@ impl Render for Settings {
             16.
         };
         let content = active
-            .render(content_palette, window, cx)
-            .font(content_palette.interface.font())
-            .text_size(content_palette.interface.px(f32::from(window.rem_size())));
-        let (content, handle, id) = if self.page == PageId::Appearance {
-            (content, &self.pages.appearance.scroll, "appearance-content")
-        } else {
-            (div().child(content), &self.navigation.content, "settings-content")
-        };
+            .render(p, window, cx)
+            .font(p.interface.font())
+            .text_size(p.interface.px(f32::from(window.rem_size())));
+        let top_row = active.top_row(p, window, cx);
+        let handle = active.scroll().unwrap_or(&self.navigation.content);
+        let reader = &self.navigation.reader;
         let reveal = std::mem::take(&mut self.navigation.reveal)
-            || !self.navigation.browsing
-                && (window.last_input_was_keyboard()
-                    || self.page == PageId::Appearance
-                        && compact
-                        && self.pages.appearance.state.preview_scope().is_some());
-        let reader = (self.page != PageId::Appearance).then_some(&self.navigation.reader);
-        let content = scroll::follow(content, handle, reveal, reader)
-            .id(id)
+            || !self.navigation.browsing && window.last_input_was_keyboard();
+        let content = scroll::follow(div().child(content), handle, reveal, Some(reader))
+            .id("settings-content")
             .track_scroll(handle)
-            .when_some(reader, |d, focus| {
-                d.track_focus(focus)
-                    .role(Role::Group)
-                    .aria_label(format!("{} settings", self.page.label()))
-            })
+            .track_focus(reader)
+            .role(Role::Group)
+            .aria_label(format!("{} settings", self.page.label()))
             .on_action(cx.listener(|this, _: &Next, w, cx| {
                 this.pages.active_mut(this.page).close_choices(w, cx);
                 cx.propagate();
@@ -797,16 +580,9 @@ impl Render for Settings {
             .flex()
             .flex_col()
             .relative()
-            .when(framed, |d| {
-                d.when(!compact, gpui::Styled::mt_1)
-                    .mx(px(frame_margin))
-                    .when(!compact, |d| d.rounded(px(12.)))
-                    .overflow_hidden()
-                    .bg(rgb(content_palette.canvas))
-                    .text_color(rgb(content_palette.text))
-            })
             .flex_1()
             .min_h_0()
+            .children(top_row.map(|row| div().flex_none().px(px(inset)).pt(px(4.)).child(row)))
             .child(
                 content
                     .flex_1()
@@ -814,10 +590,9 @@ impl Render for Settings {
                     .overflow_y_scroll()
                     .py(px(vertical_inset))
                     .when(vertical_inset < 16., gpui::Styled::pb_2)
-                    .px(px(inset - frame_margin))
-                    .when(framed && !compact, |d| d.pt(px(vertical_inset - 4.))),
+                    .px(px(inset)),
             )
-            .child(scroll::bar(handle, content_palette));
+            .child(scroll::bar(handle, p));
         let roomy = Layout::sidebar_has_room(PageId::ALL.len(), p, window);
         let mut nav = sidebar(layout.sidebar(p.text_size()), p)
             .border_r_0()
@@ -839,143 +614,48 @@ impl Render for Settings {
                 )
             });
 
-        let footer = if self.close_guard.confirming_close {
-            let question = "Discard unsaved changes?";
-            confirm_bar(
-                question,
-                p,
-                page_action_button(
-                    PageAction {
-                        id: "footer-keep-editing".into(),
-                        focus: &self.keep_editing_focus,
-                        label: "Keep editing".into(),
-                        p,
-                        primary: false,
-                        enabled: true,
-                    },
-                    window,
-                    cx,
-                    Self::dismiss_close_confirmation,
-                ),
-                page_action_button(
-                    PageAction {
-                        id: "footer-discard-close".into(),
-                        focus: &self.discard_close_focus,
-                        label: "Discard & close".into(),
-                        p,
-                        primary: true,
-                        enabled: !save_busy,
-                    },
-                    window,
-                    cx,
-                    |this, w, cx| {
-                        this.discard_and_close(w, cx);
-                    },
-                ),
-            )
-            .id("confirm-close")
-            .role(Role::AlertDialog)
-            .aria_label(question)
+        let footer_text = (!compact && !status.trim().is_empty()).then(|| status.clone());
+        let line = if compact && let Some(message) = &active_error {
+            self.error_action(message.clone(), p, window, cx)
+        } else if compact {
+            self.compact_status(status, p, window)
         } else {
-            let footer_text =
-                (!compact && self.page != PageId::Appearance && !status.trim().is_empty()).then(|| status.clone());
-            let line = if compact && let Some(message) = &active_error {
-                self.error_action(message.clone(), p, window, cx)
-            } else if compact {
-                self.compact_status(status, p, window)
-            } else if self.page == PageId::Appearance {
-                pages::appearance::AppearancePage::status_line(status, p)
-            } else {
-                status_footer(status, p)
-            };
-            line.id("settings-footer")
-                .when_some(footer_text, |d, text| d.role(Role::Status).aria_label(text))
-                .when(footer_mode == FooterMode::Refresh, |d| {
-                    d.child(
-                        page_action_button(
-                            PageAction {
-                                id: "footer-refresh".into(),
-                                focus: &self.footer_refresh_focus,
-                                label: "Refresh".into(),
-                                p,
-                                primary: false,
-                                enabled: can_refresh && !save_busy,
-                            },
-                            window,
-                            cx,
-                            |this, w, cx| {
-                                if !this.pages.active(this.page).keep_focus_on_refresh(w) {
-                                    w.focus(&this.footer_refresh_focus, cx);
-                                }
-                                this.reload(&Reload, w, cx);
-                            },
-                        )
-                        .when(active.keep_focus_on_refresh(window), |button| {
-                            button.on_mouse_down(gpui::MouseButton::Left, |_, w, _| w.prevent_default())
-                        })
-                        .when(compact, |b| layout::small(p, b))
-                        .when(!compact, |button| {
-                            layout::quiet(p, button).when(self.footer_refresh_focus.is_focused(window), |b| {
-                                crowbar_ui::compact::focus_ring(b, p)
-                            })
-                        }),
-                    )
-                })
-                .when(
-                    footer_mode == FooterMode::SaveUndo
-                        && (self.page != PageId::Appearance || active_dirty || active.has_unsaved_edits()),
-                    |d| {
-                        d.child(
-                            page_action_button(
-                                PageAction {
-                                    id: "footer-undo".into(),
-                                    focus: &self.undo_focus,
-                                    label: "Undo".into(),
-                                    p,
-                                    primary: false,
-                                    enabled: active_dirty && !save_busy,
-                                },
-                                window,
-                                cx,
-                                |this, w, cx| this.undo(&Undo, w, cx),
-                            )
-                            .px_3()
-                            .map(|b| layout::quiet(p, b))
-                            .when(compact, |b| layout::small(p, b))
-                            .when(self.undo_focus.is_focused(window), |b| {
-                                crowbar_ui::compact::focus_ring(b, p)
-                            }),
-                        )
-                        .child(
-                            page_action_button(
-                                PageAction {
-                                    id: "footer-save".into(),
-                                    focus: &self.save_focus,
-                                    label: if compact && !save_busy { "Save" } else { primary_label }.into(),
-                                    p,
-                                    primary: true,
-                                    enabled: can_primary && !save_busy,
-                                },
-                                window,
-                                cx,
-                                |this, w, cx| this.save(&Save, w, cx),
-                            )
-                            .h(p.grow(34.))
-                            .px_3()
-                            .rounded(px(8.))
-                            .aria_label(primary_label)
-                            .when(
-                                self.page == PageId::Appearance && self.pages.appearance.keep_focus_on_save(window),
-                                |button| button.on_mouse_down(gpui::MouseButton::Left, |_, w, _| w.prevent_default()),
-                            )
-                            .when(compact, |b| layout::small(p, b))
-                            .when(self.save_focus.is_focused(window), |b| {
-                                crowbar_ui::compact::focus_ring(b, p)
-                            }),
-                        )
-                    },
-                )
+            status_footer(status, p)
         };
+        let footer = line
+            .id("settings-footer")
+            .when_some(footer_text, |d, text| d.role(Role::Status).aria_label(text))
+            .when(active.has_footer(), |d| {
+                d.child(
+                    page_action_button(
+                        PageAction {
+                            id: "footer-refresh".into(),
+                            focus: &self.footer_refresh_focus,
+                            label: "Refresh".into(),
+                            p,
+                            primary: false,
+                            enabled: can_refresh && !save_busy,
+                        },
+                        window,
+                        cx,
+                        |this, w, cx| {
+                            if !this.pages.active(this.page).keep_focus_on_refresh(w) {
+                                w.focus(&this.footer_refresh_focus, cx);
+                            }
+                            this.reload(&Reload, w, cx);
+                        },
+                    )
+                    .when(active.keep_focus_on_refresh(window), |button| {
+                        button.on_mouse_down(gpui::MouseButton::Left, |_, w, _| w.prevent_default())
+                    })
+                    .when(compact, |b| layout::small(p, b))
+                    .when(!compact, |button| {
+                        layout::quiet(p, button).when(self.footer_refresh_focus.is_focused(window), |b| {
+                            crowbar_ui::compact::focus_ring(b, p)
+                        })
+                    }),
+                )
+            });
 
         frame.when(compact, |d| d.child(self.frame_top(p, window, cx))).child(
             div()
@@ -1010,10 +690,7 @@ impl Render for Settings {
                                             .min_w(px(0.))
                                             .text_size(p.interface.px(12.))
                                             .child(error_msg),
-                                    )
-                                    .when(self.page == PageId::Appearance, |row| {
-                                        row.child(self.reload_button(p, window, cx).flex_shrink_0())
-                                    }),
+                                    ),
                             )
                         })
                         .when(show_footer, |d| {
@@ -1081,20 +758,17 @@ fn bind_settings_keys(cx: &mut App) {
         KeyBinding::new("f11", FullScreen, Some("StudioSettings")),
         KeyBinding::new("tab", Next, Some("StudioSettings")),
         KeyBinding::new("shift-tab", Previous, Some("StudioSettings")),
-        KeyBinding::new("f5", Reload, Some("SystemPage")),
+        KeyBinding::new("f5", Reload, Some("StudioSettings")),
         KeyBinding::new("ctrl-f", SearchThemes, Some("StudioSettings")),
-        KeyBinding::new("ctrl-i", InspectTheme, Some("StudioSettings")),
         KeyBinding::new("ctrl-shift-i", EditStyle, Some("StudioSettings")),
         KeyBinding::new("ctrl-shift-t", EditTypography, Some("StudioSettings")),
         KeyBinding::new("ctrl-shift-o", EditIcons, Some("StudioSettings")),
         KeyBinding::new("ctrl-shift-p", EditCursor, Some("StudioSettings")),
         KeyBinding::new("ctrl-shift-e", OpenStudio, Some("StudioSettings")),
-        KeyBinding::new("ctrl-shift-w", PinWallpaper, Some("StudioSettings")),
-        KeyBinding::new("ctrl-alt-w", FollowThemeWallpaper, Some("StudioSettings")),
-        KeyBinding::new("ctrl-s", Save, Some("StudioSettings")),
+        KeyBinding::new("ctrl-shift-w", PickWallpaper, Some("StudioSettings")),
         KeyBinding::new("ctrl-z", Undo, Some("StudioSettings")),
         KeyBinding::new("ctrl-q", Quit, Some("StudioSettings")),
-        KeyBinding::new("escape", CancelClose, Some("StudioSettings")),
+        KeyBinding::new("escape", Cancel, Some("StudioSettings")),
     ]);
 }
 

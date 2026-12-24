@@ -51,9 +51,9 @@ to find a theme and its pictures. `crowbar appearance get` shows the saved
 choice and revision.
 
 [Studio Settings](../../apps/studio-settings/README.md#appearance) lets you
-search the gallery, try any theme and choose its wallpaper by keyboard or
+search the gallery, apply any theme and choose its wallpaper by keyboard or
 pointer. Style, density, fonts, text size, icons, cursor and reduced motion
-hold for every theme. The desktop preview stays local until you save. A new
+hold for every theme. Each choice applies at once, and Undo takes it back. A new
 account starts with Nullkeel Dark and Signal Feather. From the first save,
 every reader uses the [same published revision](architecture.md#storage-and-first-save).
 The shell, native apps, Settings and portal [subscribe to changes](architecture.md#apply-preview-and-recovery).
@@ -66,8 +66,8 @@ colors.
 
 Use **Ctrl+Shift+W** in [Viewer](../../apps/viewer/README.md),
 [Files](../../apps/files/README.md) or Studio Settings to pin a personal
-picture across themes. **Follow theme wallpaper** (**Ctrl+Alt+W**)
-returns to that design's last background. The [wallpaper commands](../../libs/crowbar-actions/README.md#personal-pictures)
+picture across themes. **Follow theme wallpaper** (**Ctrl+Alt+W**) in Viewer
+and Files, or choosing one of the theme's wallpapers in Settings, releases it. The [wallpaper commands](../../libs/crowbar-actions/README.md#personal-pictures)
 work from a terminal too.
 
 [`crowbar appearance undo`](../../libs/crowbar-actions/README.md#undo)

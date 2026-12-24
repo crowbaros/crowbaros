@@ -84,7 +84,7 @@ bound the cost of extra displays and failed draws.
 | `crowbar-theme` | Own the library, the saved desktop, preference types, file names, theme validation, readable display colors and config renderers. Keep GPUI and Wayland out |
 | `crowbar-actions` | Implement each named change, coordinate conflicts, trials, recovery and app integration. Provide typed queries and notifications |
 | `crowbar-ui` | Map a resolved snapshot to native controls, typography and component themes. Subscribe once per client and redraw affected surfaces |
-| Studio Settings, Theme Studio, Viewer and other apps | Hold unsaved choices in memory, call actions, display results and errors. No competing writers |
+| Studio Settings, Theme Studio, Viewer and other apps | Call actions, display results and errors, and hold in memory what is not saved yet. No competing writers |
 | Launcher service | Serve the shell on behalf of the person's account. Send bounded metadata and decoded pixels with no personal paths. Coordinate desktop trials through the same actions |
 | Shell | Draw and inspect shell surfaces, including the Agent drawer. Ask the launcher service for personal state. Forward validated frame and cursor choices to Fulcrum |
 | Fulcrum | Own frame rendering, system cursors, effects support and the recovery gesture. Choose a fixed system palette for each ask from the canvas tone. Keep the mark, input and confirm gesture outside theme control |
@@ -211,7 +211,10 @@ independently.
 Studio Settings subscribes to the desktop and the library before it loads
 its gallery. A single pending snapshot carries the latest update. A person
 browsing other themes keeps their keyboard focus when something else
-changes.
+changes. A choice there is one [change](#storage-and-first-save), written in
+the background as soon as it is made. The window shows it at once, sends one
+write at a time and keeps only the newest choice waiting behind it. A refused
+write returns the window to the saved desktop.
 
 The [shell](../../apps/shell/src/theme_catalog.rs) subscribes to
 `watch_appearance` on the existing launcher socket. Each notification
@@ -322,14 +325,13 @@ dismissal closes the connection. A wallpaper of the applied theme can be
 previewed and kept without applying its palette again. **Customize** ends
 the trial and opens the theme in Theme Studio.
 
-**Live edits.** Studio Settings and Theme Studio send an in-memory
+**Live edits.** Theme Studio sends an in-memory
 [edit](../../libs/crowbar-actions/src/appearance/trials/live.rs) on
 the person's existing preview connection: a palette, preferences and
 optional wallpaper pixels, with no path. One worker per editor prepares
 the latest request. Replacing an edit interrupts a pending transfer. The
 same connected editor can reuse its last wallpaper by revision. The
-launcher, shell and native apps check the base revision. A preview of
-unsaved preferences from Settings ends with the next save. A pinned picture
+launcher, shell and native apps check the base revision. A pinned picture
 stays in place while a theme is edited. An edit receipt cannot publish a
 revision. The normal Save or Apply action does, under the writer lock.
 Expiry and disconnection leave the editor's unsaved work available.

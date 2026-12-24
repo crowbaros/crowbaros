@@ -163,7 +163,7 @@ impl Controls {
         } else {
             (available * 0.44).min(390.)
         };
-        let max_height = (compact_height(state.needs_footer(), window) - 12.).max(24.);
+        let max_height = (compact_height(window) - 12.).max(24.);
         let preview_width = width.min(max_height * 16. / 9.);
         let preview_focus = self.preview.clone().tab_stop(stack || preview_width < width);
         let can_reset = editable && !settings.is_default();

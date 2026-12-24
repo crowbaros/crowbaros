@@ -3,26 +3,21 @@
 use crate::{Settings, layout, scroll, theme::Palette};
 use crowbar_theme::typography::TextSize;
 use crowbar_ui::{ButtonLabel, ButtonVariant, action_button, compact::focus_ring};
-use gpui::{Context, Div, FocusHandle, Role, Stateful, StyleRefinement, Window, div, prelude::*, px, rgb};
+use gpui::{Context, Div, FocusHandle, Role, Stateful, Window, div, prelude::*, px, rgb};
 
 pub(crate) fn short_window(window: &Window) -> bool {
     window.viewport_size().height < px(704.)
 }
 
 pub(crate) fn content_width(window: &Window, text: TextSize) -> f32 {
-    let viewport = window.viewport_size();
-    let limit = (756. + (f32::from(viewport.height) - 720.) * 1.35).clamp(756., 1056.);
     let layout = layout::Layout::fit(window);
-    (f32::from(viewport.width) - layout.sidebar(text) - 2. * layout.inset(window)).clamp(1., limit)
+    let width = f32::from(window.viewport_size().width);
+    (width - layout.sidebar(text) - 2. * layout.inset(window)).max(1.)
 }
 
-pub(super) fn compact_height(footer: bool, window: &Window) -> f32 {
+pub(super) fn compact_height(window: &Window) -> f32 {
     use layout::Layout;
-    Layout::height(window) - Layout::PAGE_BAR - if footer { Layout::ACTIONS } else { 0. }
-}
-
-pub(super) fn choice_hover(style: StyleRefinement) -> StyleRefinement {
-    style.underline()
+    Layout::height(window) - Layout::PAGE_BAR
 }
 
 pub(super) struct Hint(pub(super) gpui::SharedString, pub(super) Palette);
@@ -73,6 +68,20 @@ impl Tools<'_, '_> {
         enabled: bool,
         activate: impl Fn(&mut Settings, &mut Window, &mut Context<Settings>) + 'static,
     ) -> Stateful<Div> {
+        scroll::target(
+            self.fixed_link(id, focus, title, enabled, activate),
+            focus.is_focused(self.window),
+        )
+    }
+
+    pub(super) fn fixed_link(
+        &self,
+        id: &'static str,
+        focus: &FocusHandle,
+        title: impl Into<ButtonLabel>,
+        enabled: bool,
+        activate: impl Fn(&mut Settings, &mut Window, &mut Context<Settings>) + 'static,
+    ) -> Stateful<Div> {
         let view = self.cx.weak_entity();
         let button = action_button(
             id,
@@ -87,25 +96,10 @@ impl Tools<'_, '_> {
             },
         );
         let focused = focus.is_focused(self.window);
-        let button = layout::quiet(self.palette, button)
+        layout::quiet(self.palette, button)
             .border_t_0()
             .border_b_0()
             .when(self.width() < 400., |b| layout::small(self.palette, b))
-            .when(focused, |b| focus_ring(b, self.palette));
-        scroll::target(button, focused)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn hovered_choice_borders_stay_legible_on_light_canvas() {
-        let hover = super::choice_hover(gpui::StyleRefinement::default());
-        let opacity = f64::from(hover.opacity.unwrap_or(1.0));
-        for theme in crowbar_theme::builtin_themes() {
-            let c = theme.colors;
-            let shown = crowbar_theme::mix(c.canvas, c.line, opacity);
-            assert!(crowbar_theme::contrast_ratio(shown, c.canvas) >= 3., "{}", theme.id);
-        }
+            .when(focused, |b| focus_ring(b, self.palette))
     }
 }

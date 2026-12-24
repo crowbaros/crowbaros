@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! The saved desktop, the changes waiting for Save, and what the page shows of both.
+//! The saved desktop, the choices on their way to it, and what the page shows of both.
 
 mod choice;
 mod desktop;
@@ -11,7 +11,10 @@ pub(super) use desktop::palette;
 
 use crowbar_actions::{
     ActionError,
-    appearance::{AppearanceChange, AppearancePreferences, AppearanceRevision, PreferenceEdits, SaveResult},
+    appearance::{
+        AppearanceChange, AppearancePaths, AppearancePreferences, AppearanceRevision, PreferenceEdits, SaveResult,
+        WallpaperChange,
+    },
 };
 use crowbar_theme::{
     Theme,
@@ -21,54 +24,98 @@ use crowbar_theme::{
     style::StyleEdits,
     typography::FontEdits,
 };
-use std::sync::LazyLock;
+use std::{path::PathBuf, sync::LazyLock};
 
 static NOTHING_SAVED: LazyLock<SavedAppearance> = LazyLock::new(SavedAppearance::default);
 
-const REOPEN: &str = "Reopen affected apps to see the new colors.";
-const PREVIEW_ENDED: &str = "Desktop preview ended. Your changes are still in Settings.";
+pub(super) struct Entry {
+    pub(super) listed: LibraryTheme,
+    pub(super) pictures: Vec<Option<PictureFile>>,
+}
+
+impl Entry {
+    pub(super) fn theme(&self) -> &Theme {
+        &self.listed.theme
+    }
+
+    pub(super) fn picture(&self, name: &str) -> Option<&PictureFile> {
+        let index = self.theme().backgrounds.iter().position(|listed| listed == name)?;
+        self.pictures.get(index)?.as_ref()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct PictureFile {
+    pub(super) path: PathBuf,
+    pub(super) stamp: Option<(u64, i64, i64, u64)>,
+}
+
+impl PictureFile {
+    pub(super) fn read(path: PathBuf) -> Self {
+        use std::os::unix::fs::MetadataExt;
+        let stamp = std::fs::metadata(&path)
+            .ok()
+            .map(|meta| (meta.ino(), meta.mtime(), meta.mtime_nsec(), meta.len()));
+        Self { path, stamp }
+    }
+}
+
+pub(super) struct Desktop {
+    pub(super) revision: AppearanceRevision,
+    pub(super) picture: PictureFile,
+}
+
+impl Desktop {
+    pub(super) fn read(paths: &AppearancePaths, revision: AppearanceRevision) -> Self {
+        Self {
+            picture: PictureFile::read(revision.wallpaper_file(paths)),
+            revision,
+        }
+    }
+}
 
 pub(super) struct Loaded {
-    pub(super) latest: Result<AppearanceRevision, ActionError>,
-    pub(super) library: Vec<LibraryTheme>,
+    pub(super) latest: Result<Desktop, ActionError>,
+    pub(super) library: Vec<Entry>,
     pub(super) favorites: Vec<String>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum PreviewScope {
-    Desktop,
-    Settings,
+pub(super) struct Written {
+    pub(super) saved: SaveResult,
+    pub(super) picture: PictureFile,
 }
 
-impl PreviewScope {
-    pub(crate) fn label(self) -> &'static str {
-        match self {
-            Self::Desktop => "Desktop preview",
-            Self::Settings => "Settings preview",
-        }
-    }
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Step {
+    Apply(AppearanceChange),
+    Undo,
+    Reset,
+}
 
-    pub(crate) fn short(self) -> &'static str {
-        match self {
-            Self::Desktop => "Live",
-            Self::Settings => "Local",
-        }
-    }
+#[derive(Default)]
+struct Waiting {
+    undo: bool,
+    change: AppearanceChange,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Unreadable {
+    pub(super) message: String,
+    pub(super) resets: bool,
 }
 
 pub(crate) struct AppearanceState {
-    latest: Option<AppearanceRevision>,
-    pending: AppearanceChange,
-    library: Vec<LibraryTheme>,
+    latest: Option<Desktop>,
+    passing: Option<Desktop>,
+    sending: Option<Step>,
+    waiting: Waiting,
+    picked: Option<PictureFile>,
+    library: Vec<Entry>,
     favorites: Vec<String>,
     loading: bool,
-    load_error: bool,
-    pub(super) busy: bool,
-    desktop_preview: bool,
-    preview_paused: bool,
-    interrupted: bool,
+    unreadable: Option<Unreadable>,
+    reopen_apps: bool,
     pub(crate) error: Option<String>,
-    pub(super) status: String,
 }
 
 fn change<T: PartialEq>(saved: T, wanted: T) -> Option<T> {
@@ -112,29 +159,28 @@ impl AppearanceState {
     pub(super) fn new() -> Self {
         Self {
             latest: None,
-            pending: AppearanceChange::default(),
+            passing: None,
+            sending: None,
+            waiting: Waiting::default(),
+            picked: None,
             library: Vec::new(),
             favorites: Vec::new(),
             loading: true,
-            load_error: false,
-            busy: false,
-            desktop_preview: false,
-            preview_paused: false,
-            interrupted: false,
+            unreadable: None,
+            reopen_apps: false,
             error: None,
-            status: String::new(),
         }
     }
 
     pub(super) fn latest(&self) -> Option<&AppearanceRevision> {
-        self.latest.as_ref()
+        self.latest.as_ref().map(|desktop| &desktop.revision)
     }
 
     pub(super) fn saved(&self) -> &SavedAppearance {
-        self.latest.as_ref().map_or(&NOTHING_SAVED, AppearanceRevision::choice)
+        self.latest().map_or(&NOTHING_SAVED, AppearanceRevision::choice)
     }
 
-    pub(super) fn library(&self) -> &[LibraryTheme] {
+    pub(super) fn library(&self) -> &[Entry] {
         &self.library
     }
 
@@ -146,137 +192,174 @@ impl AppearanceState {
         !self.loading
     }
 
-    pub(super) fn readable(&self) -> bool {
-        !self.loading && !self.load_error
-    }
-
-    pub(super) fn in_flight(&self) -> bool {
-        self.loading || self.busy
+    pub(super) fn unreadable(&self) -> Option<&Unreadable> {
+        self.unreadable.as_ref()
     }
 
     pub(super) fn editable(&self) -> bool {
-        self.readable() && !self.busy
+        !self.loading && self.unreadable.is_none()
     }
 
-    pub(crate) fn has_unsaved_edits(&self) -> bool {
-        !self.pending.is_empty()
+    pub(super) fn sending(&self) -> bool {
+        self.sending.is_some()
     }
 
-    pub(super) fn can_save(&self) -> bool {
-        self.editable() && self.has_unsaved_edits()
+    fn sent(&self) -> Option<&AppearanceChange> {
+        match &self.sending {
+            Some(Step::Apply(change)) if !self.waiting.undo => Some(change),
+            _ => None,
+        }
     }
 
     pub(super) fn offers_undo(&self) -> bool {
-        !self.has_unsaved_edits() && self.saved().can_undo()
+        let choosing = !self.waiting.change.is_empty() || self.sent().is_some();
+        self.editable() && (choosing || self.saved().can_undo())
     }
 
-    pub(super) fn preferences(&self) -> AppearancePreferences {
+    fn preferences_sent(&self) -> AppearancePreferences {
         let mut preferences = *self.saved().preferences();
-        self.pending.preferences.apply(&mut preferences);
+        if let Some(sent) = self.sent() {
+            sent.preferences.apply(&mut preferences);
+        }
         preferences
     }
 
-    pub(super) fn motion_changed(&self) -> bool {
-        self.pending.preferences.reduced_motion.is_some()
+    pub(super) fn preferences(&self) -> AppearancePreferences {
+        let mut preferences = self.preferences_sent();
+        self.waiting.change.preferences.apply(&mut preferences);
+        preferences
     }
 
-    pub(crate) fn edit(&mut self, change: impl FnOnce(&mut AppearancePreferences)) {
+    pub(super) fn edit(&mut self, change: impl FnOnce(&mut AppearancePreferences)) {
         let mut wanted = self.preferences();
         change(&mut wanted);
-        self.pending.preferences = edits(self.saved().preferences(), &wanted);
-        self.changed();
+        self.waiting.change.preferences = edits(&self.preferences_sent(), &wanted);
+        self.error = None;
     }
 
-    fn changed(&mut self) {
-        self.preview_paused = false;
-        self.status.clear();
-        if !self.load_error {
-            self.error = None;
+    pub(super) fn undo(&mut self) -> bool {
+        if !self.offers_undo() {
+            return false;
+        }
+        self.error = None;
+        if self.waiting.change.is_empty() {
+            self.waiting.undo ^= true;
+        } else {
+            self.waiting.change = AppearanceChange::default();
+        }
+        true
+    }
+
+    fn written(&self) -> Option<&Desktop> {
+        self.passing.as_ref().or(self.latest.as_ref())
+    }
+
+    fn show_written(&mut self) {
+        if let Some(desktop) = self.passing.take() {
+            self.latest = Some(desktop);
         }
     }
 
-    pub(super) fn discard(&mut self) {
-        self.pending = AppearanceChange::default();
-        self.desktop_preview = false;
-        self.changed();
+    pub(super) fn revision(&self) -> u64 {
+        self.written().map_or(0, |desktop| desktop.revision.choice().revision())
     }
 
-    pub(super) fn begin_save(&mut self) -> Option<AppearanceChange> {
-        if !self.can_save() {
+    pub(super) fn next(&mut self) -> Option<Step> {
+        if self.sending() || !self.editable() {
             return None;
         }
-        self.begin("Saving…");
-        Some(self.pending.clone())
+        let undoable = self
+            .written()
+            .is_some_and(|desktop| desktop.revision.choice().can_undo());
+        let step = if std::mem::take(&mut self.waiting.undo) && undoable {
+            Step::Undo
+        } else {
+            self.show_written();
+            let change = std::mem::take(&mut self.waiting.change);
+            if change.is_empty() {
+                return None;
+            }
+            Step::Apply(change)
+        };
+        self.sending = Some(step.clone());
+        Some(step)
     }
 
-    pub(super) fn begin(&mut self, status: &str) {
-        self.busy = true;
-        self.interrupted = false;
-        self.error = None;
-        self.status = status.into();
+    pub(super) fn reset(&mut self) -> Option<Step> {
+        if self.sending() || !self.unreadable.as_ref().is_some_and(|problem| problem.resets) {
+            return None;
+        }
+        self.sending = Some(Step::Reset);
+        self.sending.clone()
     }
 
-    pub(super) fn finish(&mut self, result: Result<SaveResult, ActionError>, done: &str, failed: &str) {
-        self.busy = false;
+    fn refusal(&self, step: &Step, error: &ActionError) -> String {
+        let named = |id: &String| self.entry(id).map(|entry| self.name_of(entry.theme()));
+        let what = match step {
+            Step::Undo if error.kind == crowbar_actions::ErrorKind::Conflict => {
+                return "The desktop changed a moment ago, so nothing was undone.".into();
+            }
+            Step::Undo => return format!("Nothing was undone. {}", error.message),
+            Step::Reset => return format!("The appearance was not reset. {}", error.message),
+            Step::Apply(change) => match (change.theme.as_ref().and_then(named), &change.wallpaper) {
+                (Some(name), _) => name,
+                (None, Some(_)) => "The wallpaper".into(),
+                (None, None) => "Your change".into(),
+            },
+        };
+        format!("{what} was not applied. {}", error.message)
+    }
+
+    pub(super) fn finish(&mut self, result: Result<Written, ActionError>) {
+        let Some(step) = self.sending.take() else { return };
         match result {
-            Ok(saved) => {
-                self.pending = AppearanceChange::default();
-                self.desktop_preview = false;
-                self.latest = Some(saved.revision);
-                self.status = match saved.applications.restart_notice() {
-                    Some(_) => format!("{done} {REOPEN}"),
-                    None => done.into(),
-                };
+            Ok(Written { saved, picture }) => {
+                self.waiting.undo &= saved.changed;
+                self.reopen_apps |= saved.applications.restart_notice().is_some();
                 self.error = saved.theme_sync_warning;
+                self.unreadable = None;
+                let desktop = Desktop {
+                    revision: saved.revision,
+                    picture,
+                };
+                if self.waiting.undo {
+                    self.passing = Some(desktop);
+                } else {
+                    self.passing = None;
+                    self.latest = Some(desktop);
+                }
             }
             Err(error) => {
-                self.status = failed.into();
-                self.error = Some(error.message);
+                self.error = Some(self.refusal(&step, &error));
+                self.show_written();
+                let refused = match step {
+                    Step::Apply(change) => {
+                        self.waiting.undo = false;
+                        change
+                    }
+                    Step::Undo | Step::Reset => return,
+                };
+                let next = &mut self.waiting.change;
+                let depends = match &next.wallpaper {
+                    Some(WallpaperChange::Background(_)) => next.theme.is_none() && refused.theme.is_some(),
+                    Some(WallpaperChange::Follow) => matches!(refused.wallpaper, Some(WallpaperChange::Personal(_))),
+                    _ => false,
+                };
+                if depends {
+                    next.wallpaper = None;
+                }
             }
         }
     }
 
     pub(super) fn reload(&mut self) -> bool {
-        !self.in_flight() && {
+        !self.loading && !self.sending() && {
             self.loading = true;
             true
         }
     }
 
-    pub(super) fn preview_shown(&mut self, visible: bool) {
-        if self.desktop_preview && !visible {
-            self.pause_preview();
-        } else {
-            self.desktop_preview = visible && !self.preview_paused;
-        }
-    }
-
-    pub(super) fn preview_ended(&mut self) {
-        self.desktop_preview = false;
-    }
-
-    pub(super) fn pause_preview(&mut self) {
-        if self.desktop_preview && self.can_save() && self.status.is_empty() {
-            self.status = PREVIEW_ENDED.into();
-        }
-        self.desktop_preview = false;
-        self.preview_paused = true;
-        self.interrupted = self.busy;
-    }
-
-    pub(crate) fn preview_scope(&self) -> Option<PreviewScope> {
-        self.has_unsaved_edits().then_some(if self.desktop_preview {
-            PreviewScope::Desktop
-        } else {
-            PreviewScope::Settings
-        })
-    }
-
-    pub(super) fn previewed_on_desktop(&self) -> bool {
-        self.preview_scope() != Some(PreviewScope::Settings)
-    }
-
-    pub(super) fn needs_footer(&self) -> bool {
-        self.in_flight() || self.has_unsaved_edits() || !self.status.is_empty()
+    pub(super) fn reopen_apps(&self) -> bool {
+        self.reopen_apps
     }
 }

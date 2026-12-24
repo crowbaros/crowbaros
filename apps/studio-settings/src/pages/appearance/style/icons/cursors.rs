@@ -29,8 +29,8 @@ impl Controls {
                 cursors.checking = false;
                 cursors.support_note = match result {
                     Ok(true) => None,
-                    Ok(false) => Some("This desktop keeps its own cursor. You can still preview and save."),
-                    Err(_) => Some("Can’t check desktop cursor support. You can still preview and save."),
+                    Ok(false) => Some("This desktop keeps its own cursor. Your choice is saved."),
+                    Err(_) => Some("Can’t check desktop cursor support. Your choice is saved."),
                 };
                 cx.notify();
             });
@@ -50,10 +50,6 @@ impl Controls {
 
     pub(super) fn focus(&self, window: &mut Window, cx: &mut Context<Settings>) {
         self.family.focus(window, cx);
-    }
-
-    pub(super) fn focused(&self, window: &Window) -> bool {
-        self.family.is_focused(window) || self.size.is_focused(window) || self.sample.is_focused(window)
     }
 
     pub(super) fn render(&self, editor: &Editor<'_, '_>, width: f32, stack: bool) -> gpui::Stateful<Div> {

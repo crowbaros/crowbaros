@@ -229,6 +229,16 @@ and removals, **Phases 2, 3, 4, 5, and 7** can proceed in parallel.
     palette-rendered cards while artwork loads, smooth virtualized scroll, and
     non-blocking apply.
 
+- **As delivered**:
+  - The strip holds as many wallpapers as fit and folds the rest behind a
+    count. A picture of the person's own comes first in it, and choosing one of
+    the theme's releases it.
+  - **Generate wallpaper** and **All wallpapers** appear once the Wallpapers
+    page of Phase 4 exists. Until then **Choose image…** stands in their place.
+  - A damaged saved appearance is reset from the page itself.
+  - Ten quick choices write the first and the last. The window never shows an
+    older one over a newer one.
+
 #### Phase 3 · Studio Settings → Appearance (Style & Text tab) & Fonts/Icons
 - **Outcome**: All desktop-wide visual choices live in one clean, live-previewed
   tab with zero per-theme locks, real system font discovery, one-click curated
