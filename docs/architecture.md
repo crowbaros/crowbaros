@@ -2122,8 +2122,11 @@ today from the deliveries that establish these guarantees.
   and typed contracts in `crowbar-protocol` for the drawer, terminal,
   Lever Settings and bridge. Check caller authority separately from who
   requested the work. A drawer start sends the chosen project ID and
-  primary folder together. A terminal start sends its exact working
-  directory for Lever to match. Keep Model, mode and effort lookups with
+  folder together. A terminal start sends its exact working
+  directory for Lever to match. What applies when the person chose neither
+  the folder itself nor a copy is resolved in Lever, in
+  `Service::resolve_workspace`, for every client. Naming a folder is not
+  that choice. Keep Model, mode and effort lookups with
   the draft or thread's working directory. Discard late answers after
   the destination or harness changes. Commit the verified destination
   and first turn together before launch.
@@ -2578,11 +2581,14 @@ from what [Lever supports today](../lever/README.md#review).
   waits on hold or never comes. Reports, notices, handoffs and what the clients
   show all read it. A target the person chose
   [stands until the outcome was reported or read](../lever/README.md#review)
-  and the person wrote since. Don't end it because of another way in which a
-  parent can learn that work ended: one that nobody recorded then asks once too
-  often, and never replaces the choice unasked. An approval ends only the choices
-  its card named, in the transaction that saves the approved work. Each group
-  also records the last parent turn that Lever told about it.
+  and the person wrote since. Each turn records whether the person wrote its
+  message, set where the message arrives. Never infer that from a missing origin
+  or sender: Lever's own messages can lack both. Don't end the choice because of
+  another way in which a parent can learn that work ended: one that nobody
+  recorded then asks once too often, and never replaces the choice unasked. A
+  choice that has ended stays ended. An approval ends only the choices its card
+  named, in the transaction that saves the approved work. Each group also
+  records the last parent turn that Lever told about it.
   [One module](../lever/src/service/notices.rs) tells a working parent. Record
   a notice only when the harness took it, and send it again in a later turn
   otherwise. Keep it out of the person's messages: it is a note with a place in

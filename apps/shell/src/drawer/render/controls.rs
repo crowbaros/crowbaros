@@ -145,15 +145,24 @@ pub(super) fn control_id(action: &ThreadAction) -> String {
         ThreadAction::EditMessage { thread, point } => format!("edit-message:{thread}:{}", point.turn),
         ThreadAction::CopyMessage { thread, point } => format!("copy-message:{thread}:{}", point.turn),
         ThreadAction::OpenOrigin { thread, point } => format!("fork-origin:{thread}:{}", point.turn),
-        ThreadAction::ForkFolder(action) => {
+        ThreadAction::WorkFolder(action) => {
             use crate::agent::controller::FolderAction;
+            use crowbar_protocol::lever::CopyStart;
             match action {
-                FolderAction::Show => "fork-copies".into(),
-                FolderAction::Create => "fork-copy-new".into(),
-                FolderAction::Original => "fork-copy-original".into(),
-                FolderAction::More => "fork-copy-more".into(),
-                FolderAction::Close => "fork-copy-close".into(),
-                FolderAction::Choose(id) => format!("fork-copy:{id}"),
+                FolderAction::Show | FolderAction::ShowFork => "work-folder".into(),
+                FolderAction::More => "copy-more".into(),
+                FolderAction::Branches => "copy-branches".into(),
+                FolderAction::Root(folder) => format!("work-root:{folder}"),
+                FolderAction::Folder => "work-in-folder".into(),
+                FolderAction::Create(CopyStart::Current) => "copy-new:current".into(),
+                FolderAction::Create(CopyStart::Revision(_)) => "copy-new:commit".into(),
+                FolderAction::Create(CopyStart::RemoteDefault) => "copy-new:remote".into(),
+                FolderAction::Create(CopyStart::Branch(name)) => format!("copy-new:branch:{name}"),
+                FolderAction::Choose(id) => format!("copy:{id}"),
+                FolderAction::Cancel => "copy-cancel".into(),
+                FolderAction::Retry => "copy-retry".into(),
+                FolderAction::Check => "work-folder-check".into(),
+                FolderAction::Close => "work-folder-close".into(),
             }
         }
         ThreadAction::New | ThreadAction::LauncherPrompt { .. } => "new-thread".to_string(),
@@ -868,8 +877,8 @@ impl AgentSurface {
             strong,
         } = spec;
         let control = control_id(&action);
-        let in_thread = !matches!(&action, ThreadAction::ForkFolder(choice)
-            if *choice != crate::agent::controller::FolderAction::Show)
+        let in_thread = !matches!(&action, ThreadAction::WorkFolder(choice)
+            if *choice != crate::agent::controller::FolderAction::ShowFork)
             && !matches!(
                 action,
                 ThreadAction::FocusProject(_)

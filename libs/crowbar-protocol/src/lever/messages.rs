@@ -416,6 +416,10 @@ pub enum ClientRequest {
         text: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cwd: Option<String>,
+        /// Where a new thread in `project` works. Left out, it works in the
+        /// project's primary folder.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        workspace: Option<super::LaunchWorkspace>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         instance: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -558,6 +562,7 @@ pub enum ClientRequest {
     SetProjectStart(SetProjectStart),
     CreateProjectCopy(CreateProjectCopy),
     ProjectCopies(ProjectCopies),
+    CheckWorkFolder(super::CheckWorkFolder),
     CancelProjectCopy(CancelProjectCopy),
     OpenProject {
         path: String,
@@ -1025,6 +1030,7 @@ pub enum Reply {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         before: Option<String>,
     },
+    WorkFolder(Box<super::WorkFolder>),
     ProjectSaved {
         project: Option<String>,
     },
@@ -1259,6 +1265,11 @@ pub enum Event {
     /// A note of `project` was kept, corrected or forgotten.
     NotesChanged {
         project: String,
+    },
+    /// A thread changed a file it had not changed in its turn. Who works in a
+    /// folder may differ from what `check-work-folder` last said.
+    FilesEdited {
+        thread: String,
     },
     Projects {
         projects: Vec<ProjectSummary>,

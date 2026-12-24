@@ -1,4 +1,4 @@
-use super::returns::{Arrival, HOLD_RETURNS, STILL_REPORTS, TO_REPORT};
+use super::returns::{Arrival, CHOICE_CAN_STAND, HOLD_RETURNS, STILL_REPORTS, TO_REPORT};
 use super::{
     GroupStop, NewThread, REVIEW_THREADS, ReviewFolder, ReviewGroup, ReviewPlan, ReviewResult, ReviewReturn, Store,
     TASK_COLUMNS, TaskConditions, TaskEvidence, TaskProgress, TaskResultPage, TurnOrigin, first_line_preview,
@@ -43,12 +43,11 @@ const TOLD_TURN: &str = "COALESCE(t.return_turn,t.read_turn,(
 fn standing_choices_of(columns: &str) -> String {
     format!(
         "SELECT {columns} FROM task_groups g JOIN tasks t ON t.group_id=g.id
-         WHERE g.parent_thread=?1 AND g.parent_turn<=?2 AND t.person_chose IS NOT 0 AND t.state<>'done'
-           AND (t.ended_at IS NOT NULL OR t.stop_scope IS NOT NULL)
-           AND (g.heard_turn IS ?2 OR {STILL_REPORTS} OR NOT (
-             t.replaced_turn IS NOT NULL AND t.replaced_turn<?2 OR EXISTS (
+         WHERE g.parent_thread=?1 AND g.parent_turn<=?2 AND {CHOICE_CAN_STAND}
+           AND ({STILL_REPORTS} OR (t.replaced_turn IS NULL OR t.replaced_turn>=?2)
+             AND (EXISTS (SELECT 1 FROM tasks r WHERE r.group_id=g.id AND r.return_turn=?2) OR NOT EXISTS (
                SELECT 1 FROM turns p WHERE p.thread_id=g.parent_thread AND p.turn_number<=?2
-                 AND p.turn_number>{TOLD_TURN} AND p.origin IS NULL AND p.sent_by IS NULL)))"
+                 AND p.turn_number>{TOLD_TURN} AND p.from_person)))"
     )
 }
 

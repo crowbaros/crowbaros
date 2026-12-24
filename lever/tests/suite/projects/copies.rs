@@ -6,6 +6,7 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::process::{Command, Output};
+use std::time::Duration;
 
 fn create(peer: &mut UnixStream, request: &Value) -> Value {
     let reply = ask_lever(peer, request.clone());
@@ -175,7 +176,7 @@ fn current_git_work_preserves_the_index_edits_deletions_and_untracked_files() {
         copy["git"],
         json!({"branch":"try/one","source_branch":"main","source_revision":head,"base_revision":head})
     );
-    assert_eq!(excluded(&copy, "git-metadata"), 1);
+    assert_eq!(copy["exclusions"], json!([]));
     assert_eq!(git(path, &["branch", "--show-current"]), "try/one");
     assert_eq!(git(path, &["rev-parse", "HEAD"]), head);
     assert_eq!(git(path, &["show", ":text"]), "staged");
@@ -457,7 +458,7 @@ fn clean_choices_read_packed_local_objects_without_running_project_code_or_fetch
         let request = json!({"op":"create-project-copy","project":project,"start":start,"key":start.to_string()});
         let copy = create(&mut peer, &request);
         assert_eq!(copy["start"], start);
-        assert_eq!(excluded(&copy, "git-metadata"), 1);
+        assert_eq!(copy["exclusions"], json!([]));
         assert_eq!(copy["git"]["source_branch"], branch);
         assert_eq!(copy["git"]["base_revision"], revision.as_str());
         assert_eq!(copy["git"]["source_revision"], revision.as_str());
@@ -748,7 +749,7 @@ fn private_directories_and_git_administration_cannot_be_selected_as_ordinary_sou
         &mut peer,
         &json!({"op":"create-project-copy","project":project,"key":"work"}),
     );
-    assert_eq!(excluded(&copy, "git-metadata"), 2);
+    assert_eq!(excluded(&copy, "git-metadata"), 1);
     assert!(!working(&copy).join("archive").exists());
 }
 
@@ -1266,4 +1267,172 @@ fn fork_and_branch_preserve_project_files_and_can_run_in_a_checked_copy() {
     assert!(next.get("copy_id").is_none());
     assert!(next["fork"].get("copy").is_none());
     assert_eq!(state(), after_copy);
+}
+
+#[test]
+fn only_a_git_folder_offers_git_starts_and_each_one_copies_that_commit() {
+    let dir = TempDir::new();
+    let plain = dir.0.join("Notes");
+    fs::create_dir(&plain).unwrap();
+    let code = dir.0.join("Code");
+    fs::create_dir(&code).unwrap();
+    let lever = RunningLever::start(&dir.0, my_uid(), my_uid());
+    let mut drawer = handshake(&lever.surface);
+    let project = open(&mut drawer, &plain);
+    let visit = |peer: &mut UnixStream, project: &Value| {
+        let reply = ask_lever(peer, json!({"op":"check-work-folder","project":project}));
+        assert_eq!(reply["reply"], "work-folder", "{reply}");
+        reply
+    };
+    assert!(visit(&mut drawer, &project).get("git").is_none());
+
+    git(&code, &["init", "-b", "main"]);
+    let project = open(&mut drawer, &code);
+    assert_eq!(
+        visit(&mut drawer, &project)["git"],
+        json!({"branch":"main","committed":false,"branches":[]})
+    );
+    repo(&code);
+    git(&code, &["branch", "edition/two"]);
+    git(&code, &["pack-refs", "--all"]);
+    git(&code, &["branch", "later"]);
+    git(&code, &["update-ref", "refs/remotes/origin/trunk", "HEAD"]);
+    git(
+        &code,
+        &["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk"],
+    );
+    fs::write(code.join("text"), "edited").unwrap();
+    assert_eq!(
+        visit(&mut drawer, &project)["git"],
+        json!({"branch":"main","committed":true,"branches":["edition/two","later","main"],
+            "remote_default":"origin/trunk"})
+    );
+    for (key, start, text) in [
+        ("now", json!("current"), "edited"),
+        ("commit", json!({"revision":"HEAD"}), "original"),
+        ("branch", json!({"branch":"edition/two"}), "original"),
+        ("remote", json!("remote-default"), "original"),
+    ] {
+        let copy = create(
+            &mut drawer,
+            &json!({"op":"create-project-copy","project":project,"key":key,"start":start}),
+        );
+        assert_eq!(
+            fs::read(working(&copy).join("text")).unwrap(),
+            text.as_bytes(),
+            "{copy}"
+        );
+    }
+    assert_eq!(fs::read(code.join("text")).unwrap(), b"edited");
+}
+
+#[test]
+fn a_copy_counts_the_repositories_it_left_out_and_not_its_own_git_folder() {
+    let dir = TempDir::new();
+    let code = dir.0.join("Code");
+    repo(&code);
+    for nested in ["+one", "+two", "+zed", "vendor"] {
+        repo(&code.join(nested));
+    }
+    let lever = RunningLever::start(&dir.0, my_uid(), my_uid());
+    let mut drawer = handshake(&lever.surface);
+    let project = open(&mut drawer, &code);
+    let copy = create(
+        &mut drawer,
+        &json!({"op":"create-project-copy","project":project,"key":"draft"}),
+    );
+    let copy: crowbar_protocol::lever::ProjectCopy = serde_json::from_value(copy).unwrap();
+    assert_eq!(
+        copy.left_out().collect::<Vec<_>>(),
+        ["4 Git folders (+one/.git, +two/.git, +zed/.git, …)"]
+    );
+}
+
+#[test]
+fn a_copy_can_be_cancelled_as_soon_as_its_request_is_out() {
+    let dir = TempDir::new();
+    let book = dir.0.join("Book");
+    for page in 0..2000 {
+        let part = book.join(format!("part-{}", page % 20));
+        fs::create_dir_all(&part).unwrap();
+        fs::write(part.join(format!("page-{page}")), "page").unwrap();
+    }
+    let lever = RunningLever::start(&dir.0, my_uid(), my_uid());
+    let mut drawer = handshake(&lever.surface);
+    let project = open(&mut drawer, &book);
+    let start = json!({"op":"create-project-copy","project":project,"key":"draft"});
+    drawer.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+    for _ in 0..10 {
+        write_frame(&mut drawer, &start).unwrap();
+        let cancel = json!({"op":"cancel-project-copy","project":project,"key":"draft"});
+        let stopped = ask_lever(&mut handshake(&lever.surface), cancel);
+        assert_eq!(stopped["reply"], "ok", "{stopped}");
+        let ended = read_until(&mut drawer, |frame| frame.get("reply").is_some());
+        assert_eq!(ended["code"], "cancelled", "{ended}");
+        assert!(listed(&mut drawer, &project).is_empty());
+    }
+    create(&mut drawer, &start);
+}
+
+#[test]
+fn a_full_disk_leaves_no_copy_and_says_what_to_do() {
+    const HERE: &str = "CROWBAR_LEVER_TEST_SMALL_DISK";
+    let Some(done) = std::env::var_os(HERE) else {
+        let apart = ["--user", "--map-root-user", "--mount"];
+        let allowed = Command::new("unshare").args(apart).arg("true").status();
+        if !allowed.is_ok_and(|status| status.success()) {
+            eprintln!("skipped: this system lets no one mount a small disk without root");
+            return;
+        }
+        let root = TempDir::new();
+        let done = root.0.join("done");
+        let ended = Command::new("unshare")
+            .args(apart)
+            .arg(std::env::current_exe().unwrap())
+            .args(["--exact", "--nocapture"])
+            .arg(std::thread::current().name().unwrap())
+            .env(HERE, &done)
+            .output()
+            .unwrap();
+        assert!(done.exists(), "{}", String::from_utf8_lossy(&ended.stderr));
+        return;
+    };
+    let dir = TempDir::new();
+    let noise: Vec<u8> = (0..3_u32 << 18)
+        .flat_map(|n| n.wrapping_mul(2_654_435_761).to_le_bytes())
+        .collect();
+    let [book, code] = ["Book", "Code"].map(|name| {
+        let folder = dir.0.join(name);
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("large"), &noise).unwrap();
+        folder
+    });
+    fs::write(book.join("text"), "original").unwrap();
+    repo(&code);
+    let lever = RunningLever::start(&dir.0, my_uid(), my_uid());
+    let copies = lever.state.join("copies");
+    fs::create_dir_all(&copies).unwrap();
+    let mounted = Command::new("mount")
+        .args(["-t", "tmpfs", "-o", "size=1m,mode=700", "tmpfs"])
+        .arg(&copies)
+        .status();
+    assert!(mounted.unwrap().success());
+    let mut peer = handshake(&lever.surface);
+    for folder in [&code, &book] {
+        let project = open(&mut peer, folder);
+        let start = json!({"op":"create-project-copy","project":project,"key":"draft"});
+        let failed = ask_lever(&mut peer, start);
+        assert_eq!(failed["code"], "project-error", "{failed}");
+        assert!(
+            failed["message"].as_str().unwrap().contains("not enough free space"),
+            "{failed}"
+        );
+        assert_eq!(fs::read_dir(&copies).unwrap().count(), 0);
+        assert!(listed(&mut peer, &project).is_empty());
+        assert_eq!(fs::read(folder.join("large")).unwrap(), noise);
+    }
+    let project = open(&mut peer, &book);
+    let smaller = json!({"op":"create-project-copy","project":project,"key":"smaller","exclude":["large"]});
+    assert_eq!(create(&mut peer, &smaller)["files"], 1);
+    fs::write(done, "").unwrap();
 }

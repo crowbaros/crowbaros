@@ -16,8 +16,9 @@ use drafts::DraftWriter;
 use images::OriginalFile;
 #[cfg(test)]
 pub(super) use images::viewed_reads;
-use project_actions::LaunchControl;
+use project_actions::{CopyControl, LaunchControl};
 use std::{
+    collections::HashMap,
     io::{self, ErrorKind, Write},
     os::unix::net::UnixStream,
     path::{Path, PathBuf},
@@ -89,6 +90,7 @@ impl CommandSender {
             draft_key: None,
             request: None,
             project: None,
+            workspace: None,
             thread,
             instance: None,
             text,
@@ -408,6 +410,7 @@ pub(super) fn start_with_stream_clone(
     let path_for_cmds = state_path.clone();
     std::thread::spawn(move || {
         let mut launch = Arc::new(LaunchControl::default());
+        let mut copies: HashMap<String, Arc<CopyControl>> = HashMap::new();
         for cmd in cmd_rx {
             let selection = match &cmd {
                 AgentCommand::Select { thread } => Some(thread.clone().map(ThreadSource::Conversation)),
@@ -425,6 +428,8 @@ pub(super) fn start_with_stream_clone(
                 AgentCommand::Launch(_) => "launch-thread",
                 AgentCommand::ProjectCopies(_) => "project-copies",
                 AgentCommand::CreateProjectCopy(_) => "create-project-copy",
+                AgentCommand::CancelProjectCopy(_) => "cancel-project-copy",
+                AgentCommand::CheckWorkFolder(_) => "check-work-folder",
                 AgentCommand::ChooseForkCopy(_) => "choose-fork-copy",
                 AgentCommand::Select { .. } | AgentCommand::LoadHistory(_) => "resume",
                 AgentCommand::ResolveDraft { .. } => "resolve-draft",
@@ -514,7 +519,35 @@ pub(super) fn start_with_stream_clone(
                     continue;
                 }
                 AgentCommand::ProjectCopies(request) => ClientRequest::ProjectCopies(request),
-                AgentCommand::CreateProjectCopy(request) => ClientRequest::CreateProjectCopy(request),
+                AgentCommand::CreateProjectCopy(request) => {
+                    let projects = launch_projects.clone();
+                    let events = events_for_cmds.clone();
+                    let control = Arc::new(CopyControl::default());
+                    copies.retain(|_, control| Arc::strong_count(control) > 1);
+                    copies.insert(request.key.clone(), control.clone());
+                    std::thread::spawn(move || {
+                        let key = request.key.clone();
+                        let made = projects.prepare_copy(request, &control);
+                        let _ = events.send(AgentEvent::CopyFinished { key, made });
+                    });
+                    continue;
+                }
+                AgentCommand::CancelProjectCopy(request) => {
+                    if let Some(control) = copies.get(&request.key).cloned() {
+                        let projects = launch_projects.clone();
+                        std::thread::spawn(move || projects.cancel_copy(request, &control));
+                    }
+                    continue;
+                }
+                AgentCommand::CheckWorkFolder(request) => {
+                    let projects = launch_projects.clone();
+                    let events = events_for_cmds.clone();
+                    std::thread::spawn(move || {
+                        let found = projects.work_folder(request.clone());
+                        let _ = events.send(AgentEvent::WorkFolder { request, found });
+                    });
+                    continue;
+                }
                 AgentCommand::ChooseForkCopy(request) => ClientRequest::ChooseForkCopy(request),
                 AgentCommand::EarlierTurns { thread, before } => ClientRequest::ReadTurns { thread, before },
                 AgentCommand::SideParent { thread } => ClientRequest::SideParent { thread },
@@ -705,6 +738,7 @@ pub(super) fn start_with_stream_clone(
                     project: None,
                     text: String::new(),
                     cwd: None,
+                    workspace: None,
                     instance: None,
                     mode: None,
                     model: None,
@@ -719,6 +753,7 @@ pub(super) fn start_with_stream_clone(
                     draft_key,
                     request,
                     project,
+                    workspace,
                     thread,
                     instance,
                     text,
@@ -734,7 +769,11 @@ pub(super) fn start_with_stream_clone(
                     draft_key,
                     request,
                     expected_start: project.as_ref().map(|p| Box::new(p.start.clone())),
-                    cwd: project.as_ref().map(|p| p.primary.clone()),
+                    cwd: workspace
+                        .as_ref()
+                        .map(|place| place.folder.clone())
+                        .or_else(|| project.as_ref().map(|p| p.primary.clone())),
+                    workspace: workspace.map(|place| place.workspace),
                     project: project.map(|p| p.id),
                     thread,
                     retry: None,
@@ -939,7 +978,6 @@ pub(super) fn start_with_stream_clone(
                     | "restore-project"
                     | "recover-tasks"
                     | "project-copies"
-                    | "create-project-copy"
                     | "choose-fork-copy"
                     | "answer"
                     | "answer-secret"

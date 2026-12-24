@@ -942,6 +942,70 @@ fn a_chosen_target_keeps_its_place_until_the_parent_read_what_became_of_it_and_t
 }
 
 #[test]
+fn the_answer_to_an_act_as_root_is_not_the_person_writing() {
+    use crate::common::fake_root_helper::{Answer as Root, FakeRootHelper, echo};
+    for unavailable in [false, true] {
+        let dir = TempDir::new();
+        let (answer, waits) = std::sync::mpsc::channel();
+        let mut waits = Some(waits);
+        let root = FakeRootHelper::spawn(&dir.0.join("root.sock"), move |_| Root::Hold(waits.take().unwrap()));
+        let mut scene = Scene::working(&dir, "each", 1);
+        scene.svc.set_root_helper_socket(root.path.clone());
+        scene.svc.set_root_ask_in_turn_wait_for_test(Duration::from_millis(50));
+        let act = scene.call("run_as_root", json!({"argv":["true"]}));
+        assert!(
+            scene
+                .svc
+                .handle_request(2, false, true, &act, &mut scene.log)
+                .reply
+                .is_none()
+        );
+        assert_eq!(project_reply(&mut scene.svc, &mut scene.log, 2)["ok"], true);
+        scene.handle.mark_exited(&scene.children[0]);
+        scene.svc.on_harness_readable(&mut scene.log);
+        scene.wake();
+        assert_eq!(scene.read(0)["state"], "interrupted");
+        scene.end_turn();
+        assert_eq!(latest_author(&scene.db, "parent"), (2, true));
+        if unavailable {
+            scene.db.execute("UPDATE root_asks SET request='{}'", []).unwrap();
+            scene = scene.restarted(&dir);
+            scene.svc.set_root_helper_socket(root.path.clone());
+        } else {
+            let request = root.wait_for_requests(1)[0].clone();
+            answer.send(Root::Yes(echo(&request))).unwrap();
+        }
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while latest_author(&scene.db, "parent").0 < 3 {
+            assert!(std::time::Instant::now() < deadline);
+            scene.wake();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        scene.turn = 3;
+        scene.open();
+        assert_eq!(latest_author(&scene.db, "parent"), (3, false));
+        assert!(scene.asks_to_replace("after the answer"), "{unavailable}");
+        let failed = HarnessEvent::PromptFinished {
+            thread_id: "parent".into(),
+            turn: 3,
+            outcome: TurnOutcome::Failed(Failure::new("Offline", None)),
+        };
+        scene.handle.push_event(failed);
+        scene.svc.on_harness_readable(&mut scene.log);
+        scene.wake();
+        let again = json!({"op":"send","thread":"parent","text":"","retry":{"turn":3,"repeat":true}});
+        let sent = scene
+            .svc
+            .handle_request(1, true, false, &again, &mut scene.log)
+            .reply
+            .unwrap();
+        assert_eq!(sent["turn"], 4, "{sent}");
+        assert_eq!(latest_author(&scene.db, "parent"), (4, false));
+        scene.close();
+    }
+}
+
+#[test]
 fn a_chosen_target_the_parent_just_stopped_is_not_replaced_without_the_person() {
     for what in [json!({"task":"first"}), json!({"group":"group"})] {
         for saved in [true, false] {
@@ -969,6 +1033,43 @@ fn a_chosen_target_the_parent_just_stopped_is_not_replaced_without_the_person() 
             }
             scene.close();
         }
+    }
+}
+
+#[test]
+fn a_chosen_target_whose_ending_is_not_saved_yet_is_not_replaced_without_the_person() {
+    for (refused, knows_the_choice) in [
+        ("turns WHEN NEW.state='failed'", false),
+        ("tasks WHEN NEW.state='failed'", true),
+    ] {
+        let dir = TempDir::new();
+        let mut scene = Scene::working(&dir, "each", 2);
+        assert!(scene.asks("before").is_empty());
+        let refuse =
+            format!("CREATE TRIGGER full BEFORE UPDATE OF state ON {refused} BEGIN SELECT RAISE(ABORT,'full'); END");
+        scene.db.execute_batch(&refuse).unwrap();
+        scene.handle.push_event(HarnessEvent::PromptFinished {
+            thread_id: scene.children[0].clone(),
+            turn: 1,
+            outcome: TurnOutcome::Failed(Failure::new("Offline", None)),
+        });
+        scene.svc.on_harness_readable(&mut scene.log);
+        scene.wake();
+        let ended = "SELECT count(*) FROM tasks WHERE ended_at IS NOT NULL";
+        let ended: i64 = scene.db.query_row(ended, [], |row| row.get(0)).unwrap();
+        assert_eq!(ended, 0);
+        let asked = scene.asks("another");
+        let [detail] = asked.as_slice() else {
+            panic!("{refused} {asked:?}");
+        };
+        assert_eq!(
+            detail.starts_with("Requested: "),
+            knows_the_choice,
+            "{refused} {detail}"
+        );
+        assert!(detail.contains("Check the ending"), "{refused} {detail}");
+        scene.db.execute_batch("DROP TRIGGER full").unwrap();
+        scene.close();
     }
 }
 

@@ -1,13 +1,17 @@
 use super::Store;
 use crate::project::actions::CopySetup;
-use crate::project::copies::{CopyPage, CopyPlan};
+use crate::project::copies::{CopyPage, CopyPlan, CopyUse};
 use crate::project::{Folder, FolderFingerprint, ForkChoice, ProjectError, SavedFolder};
-use crowbar_protocol::lever::{ChooseForkCopy, CopyFolder, CreateProjectCopy, ProjectCopies, ProjectCopy, same_folder};
+use crowbar_protocol::lever::{
+    ChooseForkCopy, CopyFolder, CopyUser, CreateProjectCopy, ProjectCopies, ProjectCopy, ThreadCopy, ThreadLaunch,
+    same_folder,
+};
 use rusqlite::{OptionalExtension, params};
 use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 
 const PAGE_SIZE: usize = 16;
+const COPY_IN_USE: &str = "Another thread already uses this copy. Choose a different copy.";
 
 fn invalid(message: &str) -> ProjectError {
     ProjectError::Invalid(message.into())
@@ -91,16 +95,7 @@ impl Store {
         let other_folders = if choice.original || previous.as_ref() == Some(&copy.id) {
             BTreeSet::new()
         } else {
-            if matches!(
-                self.copy_setup(&copy)?,
-                Some(CopySetup::Review(_) | CopySetup::Attempt { .. })
-            ) {
-                return Err(invalid(
-                    "Finish reviewing or recovering setup before choosing this copy.",
-                ));
-            }
-            self.other_working_folders(&copy, None)?
-                .ok_or_else(|| invalid("Another thread already uses this copy. Choose a different copy."))?
+            self.free_copy(&copy)?
         };
         Ok(Box::new(ForkChoice {
             choice: choice.clone(),
@@ -109,6 +104,103 @@ impl Store {
             previous,
             other_folders,
         }))
+    }
+
+    pub(crate) fn free_copy(&self, copy: &ProjectCopy) -> Result<BTreeSet<String>, ProjectError> {
+        if self.setup_open(copy)? {
+            return Err(invalid(
+                "Finish reviewing or recovering setup before choosing this copy.",
+            ));
+        }
+        self.other_working_folders(copy, None)?
+            .ok_or_else(|| invalid(COPY_IN_USE))
+    }
+
+    fn setup_open(&self, copy: &ProjectCopy) -> Result<bool, ProjectError> {
+        Ok(matches!(
+            self.copy_setup(copy)?,
+            Some(CopySetup::Review(_) | CopySetup::Attempt { .. })
+        ))
+    }
+
+    pub(crate) fn copy_uses(&self, page: &CopyPage) -> Result<Vec<CopyUse>, ProjectError> {
+        page.copies
+            .iter()
+            .map(|copy| {
+                let path = &copy.working.path;
+                let used_by = self
+                    .conn
+                    .query_row(
+                        "SELECT id,title FROM threads WHERE copy_id=?1 OR cwd=?2 OR (cwd>?2||'/' AND cwd<?2||'0')
+                         ORDER BY copy_id IS NULL,archived,id LIMIT 1",
+                        params![copy.id, path],
+                        |row| {
+                            Ok(CopyUser {
+                                thread: row.get(0)?,
+                                title: row.get(1)?,
+                            })
+                        },
+                    )
+                    .optional()?;
+                Ok(CopyUse {
+                    used_by,
+                    held: self.copy_reserved(&copy.id, None)? || self.setup_open(copy)?,
+                })
+            })
+            .collect()
+    }
+
+    pub(super) fn project_for_copy(
+        &self,
+        project: &str,
+        id: &str,
+        folders: &[Folder],
+    ) -> Result<crate::store::ThreadProject, ProjectError> {
+        super::require_unarchived(&self.conn, project)?;
+        let copy = self.managed_copy(project, id)?;
+        self.free_copy(&copy)?;
+        if folders
+            .first()
+            .is_none_or(|folder| !copy.working.is(&folder.path, &folder.identity))
+        {
+            return Err(copy_mismatch());
+        }
+        Ok(crate::store::ThreadProject::Chosen(project.to_owned()))
+    }
+
+    pub(in crate::store) fn claim_copy(
+        &self,
+        receipt: &ThreadLaunch,
+        folder: FolderFingerprint,
+    ) -> Result<(), ProjectError> {
+        let (Some(project), Some(bound)) = (&receipt.project_id, &receipt.copy) else {
+            return Err(copy_mismatch());
+        };
+        let copy = self.managed_copy(project, &bound.copy_id)?;
+        if ThreadCopy::from(copy.as_ref()) != **bound || copy.working.path != receipt.cwd {
+            return Err(copy_mismatch());
+        }
+        let claimed = self.conn.execute(
+            "UPDATE threads SET copy_id=?1 WHERE id=?2 AND cwd=?3 AND project_id=?4
+             AND NOT EXISTS(SELECT 1 FROM threads WHERE id<>?2 AND (copy_id=?1 OR cwd=?3))",
+            params![copy.id, receipt.thread_id, receipt.cwd, project],
+        )?;
+        if claimed != 1 {
+            return Err(invalid(COPY_IN_USE));
+        }
+        self.check_copy_reservation(&copy.id, None)?;
+        self.mark_copy_used(&copy)?;
+        self.conn.execute(
+            "INSERT INTO thread_launches (thread,folder_identity,folder_fingerprint,configured_access,receipt)
+             VALUES (?1,?2,?3,0,?4)",
+            params![
+                receipt.thread_id,
+                copy.working.identity,
+                folder.saved(),
+                encode(receipt)?
+            ],
+        )?;
+        Ok(())
     }
 
     pub(crate) fn choose_fork_copy(
@@ -279,16 +371,20 @@ impl Store {
         Ok(Box::new(copy))
     }
 
+    fn copy_reserved(&self, id: &str, caller: Option<&str>) -> Result<bool, ProjectError> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM launch_requests WHERE preparing_copy=?1 AND caller<>?2)",
+            params![id, caller.unwrap_or_default()],
+            |row| row.get(0),
+        )?)
+    }
+
     pub(in crate::store::threads) fn check_copy_reservation(
         &self,
         id: &str,
         caller: Option<&str>,
     ) -> Result<(), ProjectError> {
-        if self.conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM launch_requests WHERE preparing_copy=?1 AND caller<>?2)",
-            params![id, caller.unwrap_or_default()],
-            |row| row.get::<_, bool>(0),
-        )? {
+        if self.copy_reserved(id, caller)? {
             return Err(invalid(
                 "Another caller reserved this copy. Retry the original launch or choose another copy.",
             ));

@@ -368,6 +368,23 @@ fn a_launch_owns_one_receipt_and_turn_even_after_an_interrupted_send_or_deletion
     let record = store.get_thread(&receipt.thread_id).unwrap().unwrap();
     assert_eq!(record.turns.len(), 1);
     assert_eq!(record.turns[0].origin, Some(TurnOrigin::Launch));
+    let from_person = |thread: &str| -> bool {
+        let sql = "SELECT from_person FROM turns WHERE thread_id=?1";
+        store.conn.query_row(sql, [thread], |row| row.get(0)).unwrap()
+    };
+    assert!(!from_person("t-abc"));
+    let own = LaunchRecord {
+        source: None,
+        receipt: &ThreadLaunch {
+            thread_id: "t-own".into(),
+            ..receipt.clone()
+        },
+        ..launch
+    };
+    store.begin_launch(own, 2).unwrap();
+    assert!(from_person("t-own"));
+    store.archive_thread("t-own", true).unwrap();
+    store.delete_thread("t-own", 2).unwrap();
     assert!(record.parent.is_none());
     assert_eq!(record.model, Some(receipt.model.clone()));
     assert_eq!(record.effort, receipt.effort);
@@ -606,7 +623,7 @@ fn upgrade_launch_schema(version: u32) {
         assert_eq!(copy, "chapter");
         assert_eq!(
             store.saved_workspace(None, &request).unwrap(),
-            Some(crowbar_protocol::lever::LaunchWorkspace::Root {})
+            Some(crowbar_protocol::lever::LaunchWorkspace::Root { folder: None })
         );
         let mut catalogs = Vec::new();
         store

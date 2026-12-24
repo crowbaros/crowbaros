@@ -168,7 +168,7 @@ fork. Verify that its reply stays out of the inherited history. Repeat
 with a native fork and a bounded handoff, disclosing any omissions.
 Confirm the source draft, pending requests, shares and root allowance
 stay with the source. Check that neither action changes files or Git
-branches and that selecting a separate copy still works once 5a lands.
+branches and that selecting a separate copy still works.
 
 For **4c**, see the [drawer walkthrough](lever-project-launch-2026-12-21.md)
 and [terminal launch and replay checks](lever-project-launch-timing-2026-12-21.md).
@@ -179,7 +179,7 @@ and [terminal launch and replay checks](lever-project-launch-timing-2026-12-21.m
 
 | Issue | Needs | Acceptance check |
 | --- | --- | --- |
-| [#1334](https://github.com/crowbaros/crowbaros/issues/1334) **5a. Choose where to work** | 1b, project copy facility from #737 | Show simultaneous writers and potential overlap. Exercise Git and ordinary copies, intended uncommitted edits, exclusions, several roots and an existing copy. Cancel creation or exhaust space. The original remains intact. Verify the actual location and applicable limits before launch. |
+| [#1334](https://github.com/crowbaros/crowbaros/issues/1334) **5a. Choose where to work** | 1b, project copy facility from #737 | Show simultaneous writers and potential overlap. Exercise Git and ordinary copies, intended uncommitted edits, exclusions, several roots and an existing copy. Cancel creation or exhaust space. The original remains intact. Verify the actual location and applicable limits before launch. Earlier recovery points wait for [#1579](https://github.com/crowbaros/crowbaros/issues/1579). [Drawer](../../apps/shell/README.md#where-a-draft-works) · [Terminal](../../lever/client/README.md#using-it). |
 | [#1082](https://github.com/crowbaros/crowbaros/issues/1082), [#1083](https://github.com/crowbaros/crowbaros/issues/1083), [#1085](https://github.com/crowbaros/crowbaros/issues/1085) **5b. Compare, combine and recover** | 5a, project history | Try two versions. Keep one change, combine another and preserve an intervening edit. Interrupt integration, undo and cleanup separately. Recover unique work, including an unpushed commit and a plain document. Recheck retained storage after restart. |
 
 Share the copy facility with [L31–38](lever-issues.md#7-room-to-experiment).

@@ -335,6 +335,7 @@ impl Service {
                 | ClientRequest::ChooseForkCopy(_)
                 | ClientRequest::CreateProjectCopy(_)
                 | ClientRequest::ProjectCopies(_)
+                | ClientRequest::CheckWorkFolder(_)
                 | ClientRequest::CancelProjectCopy(_)
         ) && !matches!(self.peers.request_sender(), Some(RequestSender::Person))
         {
@@ -586,6 +587,7 @@ impl Service {
             ClientRequest::ChooseForkCopy(request) => self.choose_fork_copy(peer_id, request),
             ClientRequest::CreateProjectCopy(request) => self.create_project_copy(peer_id, request, None),
             ClientRequest::ProjectCopies(request) => self.list_project_copies(peer_id, request),
+            ClientRequest::CheckWorkFolder(request) => self.check_work_folder(peer_id, &request),
             ClientRequest::CancelProjectCopy(request) => {
                 let (mut outcome, cancelled) = self.cancel_project_copy(&request);
                 if let Some(cancelled) = cancelled {

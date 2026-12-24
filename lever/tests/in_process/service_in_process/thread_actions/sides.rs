@@ -48,6 +48,7 @@ impl Beside {
         let reply = ask_side(&mut pair, &parent, "fake");
         assert_eq!(reply["reply"], "sent", "{reply}");
         let side = reply["thread"].as_str().unwrap().to_owned();
+        assert_eq!(latest_author(&pair.db, &side), (1, true));
         let other = std::mem::replace(&mut pair.target, parent.clone());
         let mut beside = Self { pair, parent, other };
         beside.pair.caller = side;

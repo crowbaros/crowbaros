@@ -434,7 +434,9 @@ impl Store {
                 "INSERT INTO draft_sends(key,thread_id) VALUES(?1,?2)",
                 params![start.request.draft_key,start.child],
             ).map_err(failed)?;
-            self.create_turn(start.child, &start.request.text, None, None, now)
+            let turn = self.create_turn(start.child, &start.request.text, None, None, now)?;
+            self.person_wrote(start.child, turn, None)?;
+            Ok(turn)
         })
     }
 

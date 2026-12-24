@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 use super::{StagedDocument, StagedImage, StagedQuote, UnsentThreadDraft};
-use crowbar_protocol::lever::TurnDelegate;
+use crate::agent::types::SendWorkspace;
+use crowbar_protocol::lever::{CreateProjectCopy, LaunchWorkspace, ProjectCopy, TurnDelegate};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
@@ -38,6 +39,8 @@ pub(crate) struct DraftArchive {
     pub(crate) documents: HashMap<String, Vec<StagedDocument>>,
     #[serde(default)]
     pub(crate) delegates: HashMap<String, TurnDelegate>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub(crate) workspaces: HashMap<String, DraftWorkspace>,
     pub(crate) pending: Option<Submission>,
     pub(crate) last_draft: u64,
     pub(crate) last_quote: u64,
@@ -124,5 +127,70 @@ impl DraftArchive {
                 .delegates
                 .iter()
                 .all(|(key, delegate)| owners.contains(key) && delegate.is_valid())
+            && self.workspaces.keys().all(|key| owners.contains(key))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct DraftWorkspace {
+    pub(crate) project: String,
+    pub(crate) folder: String,
+    pub(crate) place: DraftPlace,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum DraftPlace {
+    Folder,
+    Copying(CreateProjectCopy),
+    Failed { request: CreateProjectCopy, reason: String },
+    Copy(Box<ProjectCopy>),
+}
+
+impl DraftWorkspace {
+    pub(crate) fn path(&self) -> &str {
+        match &self.place {
+            DraftPlace::Copy(copy) => &copy.working.path,
+            _ => &self.folder,
+        }
+    }
+
+    pub(crate) fn blocker(&self) -> Option<&'static str> {
+        match self.place {
+            DraftPlace::Folder | DraftPlace::Copy(_) => None,
+            DraftPlace::Copying(_) => Some("Wait for the copy, or cancel it and choose another folder"),
+            DraftPlace::Failed { .. } => Some("Choose where to work first"),
+        }
+    }
+
+    pub(crate) fn for_send(&self) -> Option<SendWorkspace> {
+        let workspace = match &self.place {
+            DraftPlace::Folder => LaunchWorkspace::Root { folder: None },
+            DraftPlace::Copy(copy) => LaunchWorkspace::ExistingCopy {
+                id: Some(copy.id.clone()),
+                path: None,
+            },
+            DraftPlace::Copying(_) | DraftPlace::Failed { .. } => return None,
+        };
+        Some(SendWorkspace {
+            folder: self.folder.clone(),
+            workspace,
+        })
+    }
+
+    pub(crate) fn copying(&self) -> Option<&CreateProjectCopy> {
+        match &self.place {
+            DraftPlace::Copying(request) => Some(request),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn fail(&mut self, reason: String) {
+        if let DraftPlace::Copying(request) = &self.place {
+            self.place = DraftPlace::Failed {
+                request: request.clone(),
+                reason,
+            };
+        }
     }
 }

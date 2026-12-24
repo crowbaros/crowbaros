@@ -20,7 +20,13 @@ crowbar-agent notes PROJECT [--search WORDS] [--kind KIND]
 crowbar-agent notes PROJECT add KIND [--source S] TEXT
 crowbar-agent notes PROJECT edit NOTE --expect REV [--kind KIND] [--source S|--no-source] [TEXT]
 crowbar-agent notes PROJECT forget NOTE --expect REV
-crowbar-agent launch PROJECT|--no-project [--harness ID] [--model M]
+crowbar-agent copies PROJECT [--folder DIR]
+                                       # show who works in a project's folder, what a copy
+                                       # can start from and the copies there are
+crowbar-agent launch PROJECT|--no-project [--folder DIR]
+              [--copy current|last-commit|remote-default|branch=NAME|commit=SHA|none]
+              [--exclude PATH]... [--branch NAME] [--use-copy ID]
+              [--harness ID] [--model M]
               [--effort E] [--switch NAME=on|off]... [--mode MODE]
               [--title TITLE] [--key KEY] [MESSAGE]
 crowbar-agent --archive ID             # hide a thread, retaining its record
@@ -118,8 +124,39 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   The command prints the thread link on standard output and exits.
   Standard error shows the retry key, working folder, choices and
   `--resume` command. If the connection drops, repeat the same launch
-  with the printed `--key KEY` to recover its link. A new key starts
+  with the printed `--key KEY` to recover its link, even if the project has
+  since changed where it starts work. A new key starts
   separate work. No answer returns to another thread automatically.
+- **Project folder or separate copy.** `launch` works in the project's
+  primary folder unless the project starts work in copies. Before it sends,
+  it prints the real folder and which other threads
+  [work there now](../README.md#check-work-folder), with the files Lever
+  knows of. Lever can't tell which files a command will change. Use
+  `--folder DIR` for another of the project's folders. A project that starts
+  work in copies then copies that folder. A message without `launch` always
+  works in the folder you are in.
+
+  ```sh
+  crowbar-agent copies Book
+  crowbar-agent launch Book --copy current --exclude notes/private "Try a shorter ending"
+  ```
+
+  `--copy current` starts from the files as they are, with edits that are
+  not committed. In a Git folder `last-commit`, `commit=SHA`, `branch=NAME`
+  and `remote-default` give a clean copy, and `--branch NAME` names its new
+  branch. Lever doesn't fetch. The copy is made first. Its folder and what it
+  leaves out are printed, and then the message goes. `--use-copy ID` continues
+  in a copy that `copies` shows as available, even while the project's primary
+  folder is missing. `--copy none` works in the folder itself when a project
+  starts in copies.
+
+  If the copy can't be made, or you press Ctrl-C meanwhile, nothing is sent
+  and nothing runs in the original. If the launch is refused afterwards, the
+  copy is kept. Repeat the command with the printed `--key` to use the same
+  copy. A project with actions that
+  [run in a new copy](../README.md#setup-during-launch) has them reviewed
+  before the message goes. Use `--copy none` or a copy from `copies` to
+  start without them.
 - **Starting choices.** When exactly one project matches, a fresh thread
   uses its [saved choices](../README.md#set-project-start) before the
   defaults in Lever Settings. Explicit `--harness`, `--model` and

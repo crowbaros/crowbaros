@@ -12,7 +12,7 @@ use super::starts::ProjectStart;
 use super::task_retry::TaskRetry;
 use super::words::{
     ActState, CompactionState, ParentActivity, ProjectIcon, QueuedState, RequestState, SubagentState, TaskKind,
-    TaskReport, TaskState, ThreadState, TurnOrigin, TurnState,
+    TaskReport, TaskState, ThreadState, TurnOrigin, TurnState, on_one_line,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -420,10 +420,6 @@ fn and_others(first: String, count: u32) -> String {
         2 => format!("{first} and 1 other file"),
         n => format!("{first} and {} other files", n - 1),
     }
-}
-
-fn on_one_line(text: &str) -> String {
-    text.replace(char::is_control, " ")
 }
 
 /// The heading to show for a turn that brings results back to a parent. Reports

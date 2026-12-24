@@ -1266,6 +1266,12 @@ pub(crate) struct LaunchProject {
     pub(crate) workspace: String,
 }
 
+impl LaunchProject {
+    pub(crate) fn starts_in_copies(&self) -> bool {
+        self.workspace == "copy"
+    }
+}
+
 pub(crate) struct LaunchFolder {
     pub(crate) saved: crate::project::SavedFolder,
     pub(crate) first: bool,

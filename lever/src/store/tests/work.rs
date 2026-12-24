@@ -777,7 +777,10 @@ fn a_summary_names_changed_files_once_and_counts_the_ones_it_leaves_out() {
     family.give("two", &[]);
     let changes = |child: &str| family.store.task_for_child(child).unwrap().unwrap().1.changes;
     assert_eq!(changes("one"), None);
-    let edited = |child: &str, file: &str| family.store.files_edited(child, 1, &[file.into()], 13).unwrap();
+    let edited = |child: &str, file: &str| {
+        let saved = family.store.files_edited(child, 1, &[file.into()], 13).unwrap();
+        saved.newer_edit
+    };
     assert!(edited("one", "shared.md") && !edited("one", "shared.md"));
     assert!(edited("two", "shared.md"));
     for file in 0..10 {

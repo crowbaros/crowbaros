@@ -12,6 +12,7 @@ mod home;
 mod links;
 mod notes;
 mod onboarding;
+mod places;
 mod render;
 #[expect(
     unsafe_code,
@@ -132,6 +133,7 @@ pub fn run() -> ExitCode {
         Command::List => commands::list(&mut lever),
         Command::Projects => commands::projects(&mut lever),
         Command::Notes(request) => notes::execute(&mut lever, request),
+        Command::Copies(request) => places::copies(&mut lever, request),
         Command::Launch(request) => commands::launch(&mut lever, request.clone()),
         Command::Stop { thread } => commands::stop(&mut lever, thread, None),
         Command::StopGroup { thread, group } => commands::stop(&mut lever, thread, Some(group)),

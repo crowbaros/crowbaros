@@ -418,20 +418,20 @@ fn the_fork_links_to_the_saved_message_and_offers_a_separate_copy_before_sending
             .iter()
             .any(|(_, n)| n.role() == Role::Link && n.label() == Some("From reply 1 · Choose a day"))
     );
-    click_drawer_control(&view, win, "fork-copies");
+    click_drawer_control(&view, win, "work-folder");
     receive(&view, win, json!({"reply":"project-copies","copies":[]}));
     let tree = crowbar_ui::capture_window_tree(win).unwrap();
     assert!(
         tree.nodes
             .iter()
-            .any(|(_, n)| n.role() == Role::Dialog && n.label() == Some("Separate copy"))
+            .any(|(_, n)| n.role() == Role::Dialog && n.label() == Some("Where to work"))
     );
     win.simulate_keystrokes("ctrl-k a escape");
     win.run_until_parked();
     win.update(|w, cx| {
         let v = view.read(cx);
         assert!(v.navigation().thread_menu.is_none());
-        assert!(!v.model.read(cx).agent.fork_folders_open());
+        assert!(!v.model.read(cx).agent.folder_picker_open());
         assert!(v.input.focus_handle(cx).is_focused(w));
     });
     click_drawer_control(&view, win, "fork-origin:source:1");

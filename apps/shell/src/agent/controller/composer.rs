@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: MIT
 mod archive;
+pub(super) mod work_folders;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Weak};
 
 use super::project::same_destination;
 use super::types::{
-    AgentEffect, DiscardedDraft, DraftIntake, NewStagedQuote, QuoteSource, QuoteTarget, RecheckDraft, SkippedAtLimit,
-    StagedDocument, StagedImage, StagedQuote, Submission, UnsentThreadDraft,
+    AgentEffect, DiscardedDraft, DraftIntake, DraftPlace, DraftWorkspace, NewStagedQuote, QuoteSource, QuoteTarget,
+    RecheckDraft, SkippedAtLimit, StagedDocument, StagedImage, StagedQuote, Submission, UnsentThreadDraft,
 };
 use crate::agent::slash;
 use crate::agent::state::AgentState;
@@ -43,6 +44,7 @@ pub(super) struct Composer {
     pub(super) attached_images: HashMap<String, Vec<StagedImage>>,
     pub(super) attached_documents: HashMap<String, Vec<StagedDocument>>,
     pub(super) delegates: HashMap<String, TurnDelegate>,
+    pub(super) workspaces: HashMap<String, DraftWorkspace>,
     pub(super) notices: IntakeNotices,
     pub(super) current_draft: String,
     pub(super) submitted: Vec<Submission>,
@@ -50,6 +52,7 @@ pub(super) struct Composer {
     pub(super) checking_receipt: bool,
     pub(super) save_failed: bool,
     archive: Option<archive::Archive>,
+    folders: work_folders::WorkFolders,
     pub(super) said_of: Option<String>,
     pub(super) unsent_threads: Vec<UnsentThreadDraft>,
     pub(super) active_unsent: Option<String>,
@@ -80,6 +83,7 @@ impl Composer {
             attached_images: HashMap::new(),
             attached_documents: HashMap::new(),
             delegates: HashMap::new(),
+            workspaces: HashMap::new(),
             notices: IntakeNotices::default(),
             current_draft: String::new(),
             submitted: Vec::new(),
@@ -87,6 +91,7 @@ impl Composer {
             checking_receipt: false,
             save_failed: false,
             archive: None,
+            folders: Default::default(),
             said_of: None,
             unsent_threads: Vec::new(),
             active_unsent: None,
@@ -247,6 +252,47 @@ impl Composer {
             self.ensure_unsent_row(state, &key, Some(delegate.label()));
         }
         self.delegates.insert(key, delegate);
+    }
+
+    pub(super) fn workspace(&self, state: &AgentState) -> Option<&DraftWorkspace> {
+        let project = state.draft_project().filter(|_| state.thread().is_none())?;
+        self.workspaces
+            .get(self.active_unsent.as_deref()?)
+            .filter(|workspace| workspace.project == project.id)
+    }
+
+    pub(super) fn keep_draft_id(&mut self) -> String {
+        match &self.active_unsent {
+            Some(id) => id.clone(),
+            None => {
+                let id = self.allocate_unsent();
+                self.active_unsent = Some(id.clone());
+                id
+            }
+        }
+    }
+
+    pub(super) fn set_workspace(&mut self, state: &AgentState, workspace: DraftWorkspace) {
+        let key = self.keep_draft_id();
+        if workspace.place != DraftPlace::Folder {
+            self.ensure_unsent_row(state, &key, Some("Separate copy".into()));
+        }
+        self.workspaces.insert(key.clone(), workspace);
+        self.prune_unsent_if_empty(&key);
+    }
+
+    pub(super) fn leave_workspace(&mut self) {
+        if let Some(key) = self.active_unsent.clone()
+            && self.workspaces.remove(&key).is_some()
+        {
+            self.prune_unsent_if_empty(&key);
+        }
+    }
+
+    fn waits_in_copy(&self, key: &str) -> bool {
+        self.workspaces
+            .get(key)
+            .is_some_and(|workspace| workspace.place != DraftPlace::Folder)
     }
 
     pub(super) fn remove_staged_delegate(&mut self, state: &AgentState) -> bool {
@@ -738,7 +784,7 @@ impl Composer {
         let has_images = self.attached_images.get(key).is_some_and(|i| !i.is_empty());
         let has_docs = self.attached_documents.get(key).is_some_and(|d| !d.is_empty());
         let has_delegate = self.delegates.contains_key(key);
-        if !has_text && !has_quotes && !has_images && !has_docs && !has_delegate {
+        if !has_text && !has_quotes && !has_images && !has_docs && !has_delegate && !self.waits_in_copy(key) {
             self.drafts.remove(key);
             self.ignored.remove(key);
             self.quotes.remove(key);
@@ -882,7 +928,8 @@ impl Composer {
             let has_staged = self.quotes.get(&id).is_some_and(|q| !q.is_empty())
                 || self.attached_images.get(&id).is_some_and(|i| !i.is_empty())
                 || self.attached_documents.get(&id).is_some_and(|d| !d.is_empty())
-                || self.delegates.contains_key(&id);
+                || self.delegates.contains_key(&id)
+                || self.waits_in_copy(&id);
             if has_staged || self.pending_owner() == Some(id.as_str()) {
                 if let Some(existing) = self.unsent_threads.iter_mut().find(|d| d.id == id) {
                     existing.text.clear();
@@ -910,6 +957,7 @@ impl Composer {
             images: self.attached_images.remove(id).unwrap_or_default(),
             documents: self.attached_documents.remove(id).unwrap_or_default(),
             delegate: self.delegates.remove(id),
+            workspace: self.workspaces.remove(id),
         };
         self.discard_unsent(id);
         Some(draft)
@@ -932,6 +980,10 @@ impl Composer {
         if let Some(delegate) = draft.delegate {
             self.delegates.insert(key.clone(), delegate);
         }
+        if let Some(mut workspace) = draft.workspace {
+            workspace.fail("The copy stopped when you discarded the draft. Try again or choose a folder.".into());
+            self.workspaces.insert(key.clone(), workspace);
+        }
         draft.row.id = key;
         self.unsent_threads
             .insert(draft.index.min(self.unsent_threads.len()), draft.row);
@@ -951,6 +1003,7 @@ impl Composer {
         self.attached_images.remove(id);
         self.attached_documents.remove(id);
         self.delegates.remove(id);
+        self.workspaces.remove(id);
         if self.sticky_quote_target.as_deref() == Some(id) {
             self.sticky_quote_target = None;
         }
@@ -970,6 +1023,7 @@ impl Composer {
         let owner = sent.owner;
         self.rechecks.remove(&owner);
         self.ignored.remove(&owner);
+        self.workspaces.remove(&owner);
         reconcile_quotes_on_sent(&mut self.quotes, &owner, thread, &sent.quotes);
         reconcile_staged_images_on_sent(&mut self.attached_images, &owner, thread, &sent.images);
         reconcile_staged_documents_on_sent(&mut self.attached_documents, &owner, thread, &sent.documents);

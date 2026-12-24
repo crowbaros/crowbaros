@@ -18,7 +18,7 @@ use crate::attachments::{StillPicture, VideoFile, ViewedPicture};
 use crate::harness::{ReviewSession, SessionHistory};
 use crate::log::{Event, Log};
 use crate::project::actions::{ActionProject, CopySetup};
-use crate::project::copies::{CopyPage, CopyPlan};
+use crate::project::copies::{CopyPage, CopyPlan, CopyUse};
 use crate::project::{Folder, ForkChoice, PreparedProject, ProjectError, ProjectPaths};
 use crate::store::{
     ActPatch, ActPlace, ActRecord, ArchiveScope, CommitThreadMove, CopyLaunch, DiscussionPage, DiscussionScope,
@@ -30,8 +30,8 @@ use crate::store::{
 };
 use crowbar_protocol::lever::{ActState, Assignment, ErrorCode, RECORDING_ACT, TOOL_GENERATE_IMAGE};
 use crowbar_protocol::lever::{
-    ChooseForkCopy, CreateProjectCopy, DelegateOutcome, DelegateReceipt, ForkOrigin, ForkThread, LaunchThread,
-    LaunchWorkspace, ProjectCopies, ProjectCopy, ProjectStart, ProjectSummary, SetProjectStart,
+    ChooseForkCopy, CreateProjectCopy, DelegateOutcome, DelegateReceipt, EarlierLaunch, ForkOrigin, ForkThread,
+    LaunchThread, LaunchWorkspace, ProjectCopies, ProjectCopy, ProjectStart, ProjectSummary, SetProjectStart,
 };
 use crowbar_protocol::lever::{
     CompactionState, Event as WireEvent, HistoryLink, HistoryPage, HistoryPassage, ParentActivity, PendingRequest,
@@ -244,9 +244,10 @@ impl<'a> Recorded<'a> {
     pub(super) fn project_for_new_thread(
         &self,
         requested: Option<&str>,
+        workspace: Option<&LaunchWorkspace>,
         folders: &[Folder],
     ) -> Result<crate::store::ThreadProject, ProjectError> {
-        self.store.project_for_new_thread(requested, folders)
+        self.store.project_for_new_thread(requested, workspace, folders)
     }
 
     pub(super) fn fork_choice(&self, choice: &ChooseForkCopy) -> Result<Box<ForkChoice>, ProjectError> {
@@ -317,12 +318,34 @@ impl<'a> Recorded<'a> {
         self.store.saved_workspace(source, request)
     }
 
+    pub(super) fn earlier_launch(&self, project: &str, id: &str) -> Result<Option<EarlierLaunch>, ProjectError> {
+        self.store.earlier_launch(project, id)
+    }
+
     pub(super) fn project_copies(
         &self,
         query: &ProjectCopies,
         pending: Option<&str>,
     ) -> Result<CopyPage, ProjectError> {
         self.store.project_copies(query, pending)
+    }
+
+    pub(super) fn copy_uses(&self, page: &CopyPage) -> Result<Vec<CopyUse>, ProjectError> {
+        self.store.copy_uses(page)
+    }
+
+    pub(super) fn free_copy(&self, copy: &ProjectCopy) -> Result<BTreeSet<String>, ProjectError> {
+        self.store.free_copy(copy)
+    }
+
+    pub(super) fn threads_writing(&self) -> Result<Vec<crate::project::ThreadAtWork>, String> {
+        let mut writing = Vec::new();
+        for thread in self.store.at_work(&self.turns.threads_at_work().collect())? {
+            if super::Service::mode_writes(&thread.mode) && self.read_only_thread(&thread.thread)?.is_none() {
+                writing.push(thread);
+            }
+        }
+        Ok(writing)
     }
 
     pub(super) fn draft_settled(&self, key: &str) -> Result<bool, String> {
@@ -1457,8 +1480,8 @@ impl<'a> Recorded<'a> {
         thread: &str,
         turn: u64,
     ) -> Result<Vec<(String, crowbar_protocol::lever::TurnDelegate)>, String> {
-        if self.journal.stop_pending(None) {
-            return Err("a Stop is not saved yet".into());
+        if self.journal.stop_pending(None) || self.journal.has_unsaved_turn_endings() {
+            return Err("how some work ended is not saved yet".into());
         }
         self.store.standing_choices(thread, turn)
     }
@@ -1882,7 +1905,11 @@ impl<'a> Recorder<'a> {
         log: &mut Log,
     ) -> Vec<Broadcast> {
         match self.store.files_edited(thread, turn, paths, unix_now()) {
-            Ok(new) => self.file_events(thread, turn, new, log),
+            Ok(saved) => {
+                let mut broadcasts = self.file_events(thread, turn, saved.newer_edit, log);
+                broadcasts.extend(saved.new_file.then(|| super::wire::files_edited(thread.to_owned())));
+                broadcasts
+            }
             Err(err) => {
                 store_failed(log, &err);
                 Vec::new()

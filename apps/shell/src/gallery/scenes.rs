@@ -14,7 +14,7 @@ use crate::{
 };
 
 pub(super) fn scene(name: &str) -> Scene {
-    if let Some(scene) = super::notes::scene(name) {
+    if let Some(scene) = super::notes::scene(name).or_else(|| super::folders::scene(name)) {
         return scene;
     }
     let action = |action: ThreadAction| Then::Intent(AgentIntent::Action(action));
