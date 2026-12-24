@@ -401,9 +401,7 @@ jobs:
       - name: Prepare the Rust cache
         if: matrix.suite == 'Crates' && github.event_name != 'pull_request' && steps.selection.outputs.save == 'true'
         run: |
-          cargo clippy --locked --all-targets --all-features -p crowbar-lever -- -D warnings
-          cargo clippy --locked -p crowbar-lever -- -D warnings
-          cargo test --locked --all-features -p crowbar-lever --no-run
+          python3 .github/workflows/prune_builds.py rust
           git rev-parse HEAD > target/.ci-built-sha
           echo "$GITHUB_WORKSPACE/.github/workflows/cache" >> "$GITHUB_PATH"
 
@@ -609,20 +607,10 @@ jobs:
           read -ra packages <<< "$INTERFACE_PACKAGES_ALL"
           python3 libs/crowbar-spelling/tests/fixtures/desktop.py --interface-packages "${packages[@]}"
 
-      - name: Build what the desktop checks run
-        if: matrix.suite == 'Lint' && github.event_name != 'pull_request' && steps.cache.outputs.cache-hit != 'true'
-        run: |
-          read -ra packages <<< "$INTERFACE_PACKAGES_ALL"
-          PYTHONPATH=libs/crowbar-theme/tests/fixtures/saved-appearance:libs/crowbar-spelling/tests/fixtures \
-            python3 -c 'import desktop, journey, sys; journey.binaries(sys.argv[1:]); desktop.binaries(sys.argv[1:])' "${packages[@]}"
-
       - name: Prepare the Interface cache
         if: matrix.suite == 'Lint' && github.event_name != 'pull_request' && steps.cache.outputs.cache-hit != 'true'
         run: |
-          read -ra packages <<< "$INTERFACE_PACKAGES_ALL"
-          args=()
-          for p in "${packages[@]}"; do args+=(-p "$p"); done
-          cargo test --locked --all-features "${args[@]}" --no-run
+          python3 .github/workflows/prune_builds.py interface
           git rev-parse HEAD > target/.ci-built-sha
           echo "$GITHUB_WORKSPACE/.github/workflows/cache" >> "$GITHUB_PATH"
 

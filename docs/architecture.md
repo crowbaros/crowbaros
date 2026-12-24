@@ -3738,6 +3738,9 @@ every crate and saves the build cache. `Interface` starts only the legs a change
 | `Shell`, `Viewer` | The tests of that one app |
 | `Desktop` | The saved appearance and spelling checks |
 
+[`prune_builds.py`](../.github/workflows/prune_builds.py) removes the builds that CI's
+own commands no longer use before `main` saves a cache.
+
 [`Harness releases`](../.github/workflows/harnesses.yml) runs every day, apart
 from CI. It tests Lever on the latest release of each harness and reports what
 fails [on an issue](development/lever-harness-releases.md).
