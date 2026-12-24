@@ -120,8 +120,9 @@ specification as carefully as the implementation.
   pull request and every push to `main`, and on `main` as each week starts.
   A failure then is a week of Void's updates meeting `main`: whoever sees it
   first fixes it, before other work. Every run checks the workflow and its
-  [classifier](.github/workflows/classify.py) in `What changed`. The classifier
-  selects the other jobs, including tests that read a changed document.
+  [classifier](.github/workflows/classify.py) in `Workflow`. The classifier
+  runs in `What changed` and selects the other jobs, including tests that read
+  a changed document.
   `CI passed` is the check `main` requires.
 - Before pushing code, run the [crate checks](docs/architecture.md#running-the-checks)
   for each crate you changed and each caller of an API you changed. Leave

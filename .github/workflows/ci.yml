@@ -57,9 +57,6 @@ jobs:
           sparse-checkout-cone-mode: false
           sparse-checkout: ${{ env.CI_SOURCES }}
 
-      - name: Check the workflow and its inputs
-        run: python3 -m unittest discover -s .github/workflows -p "test_*.py"
-
       - name: Classify the changed files
         id: classify
         env:
@@ -69,6 +66,23 @@ jobs:
           BEFORE: ${{ github.event.before }}
           AFTER: ${{ github.sha }}
         run: python3 .github/workflows/classify.py
+
+  workflow:
+    name: Workflow
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: ${{ env.CI_SOURCES }}
+
+      - name: Check the workflow and its inputs
+        run: |
+          printf '%s\n' .github/workflows/test_*.py | xargs -P 4 -I{} sh -c \
+            'python3 -m unittest discover -s .github/workflows -p "$(basename "$1")"' - {}
 
   check:
     name: Lab scripts
@@ -895,7 +909,7 @@ jobs:
   gate:
     name: CI passed
     if: always()
-    needs: [changes, check, hone, guardrails, rust, shell, compositor, verify, boot]
+    needs: [changes, workflow, check, hone, guardrails, rust, shell, compositor, verify, boot]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
