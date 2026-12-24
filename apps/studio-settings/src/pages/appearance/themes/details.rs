@@ -136,7 +136,12 @@ impl AppearancePage {
         .detach();
     }
 
-    pub(in super::super) fn details(&self, reader: &FocusHandle, tools: &Tools<'_, '_>) -> Stateful<Div> {
+    pub(in super::super) fn details(
+        &self,
+        reader: &FocusHandle,
+        links: impl IntoIterator<Item = Stateful<Div>>,
+        tools: &Tools<'_, '_>,
+    ) -> Stateful<Div> {
         let p = tools.palette;
         let state = &self.state;
         let narrow = tools.width() < 336.;
@@ -204,13 +209,6 @@ impl AppearancePage {
                 "Wallpaper",
                 format!("{} · {}", picture_name(state), picture_source(state)),
             ))
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_1()
-                    .children(self.style.links(tools)),
-            )
+            .child(div().flex().flex_wrap().items_center().gap_1().children(links))
     }
 }

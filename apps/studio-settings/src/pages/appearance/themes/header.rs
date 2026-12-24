@@ -117,7 +117,7 @@ impl AppearancePage {
         } else if changed {
             format!("Saved: {active}")
         } else if state.edited_since_applied() {
-            "Edited since you applied it. Choose it again to update.".into()
+            "Edited. Choose it again to apply.".into()
         } else {
             format!("{context} · Active")
         };

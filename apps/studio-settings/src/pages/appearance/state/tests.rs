@@ -194,7 +194,7 @@ fn save_writes_one_revision_and_the_same_files_as_the_shared_action() {
     assert!(!choose(&mut state, "warm-paper"), "no edits while saving");
     ui.finish(&mut state, &change);
     assert_eq!(state.status, format!("Saved. {REOPEN}"));
-    assert_eq!(state.compact_notice(), Some("Reopen affected apps"));
+    assert_eq!(state.compact_notice(), Some("Saved. Reopen affected apps"));
     assert_eq!(state.saved().revision(), 1);
     action.apply(AppearanceChange {
         preferences: motion(true),

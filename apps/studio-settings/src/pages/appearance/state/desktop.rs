@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use super::{AppearanceState, Loaded, PREVIEW_ENDED, Picture, PreviewScope, REOPEN};
+use super::{AppearanceState, Loaded, PREVIEW_ENDED, Picture, PreviewScope};
 use crate::theme::Palette;
 use crowbar_actions::appearance::{AppearancePreferences, LiveEdit};
 use crowbar_theme::{
@@ -125,11 +125,13 @@ impl AppearanceState {
         if !self.readable() {
             return None;
         }
+        if let Some(saved) = self.status.strip_suffix(" to see the new colors.") {
+            return Some(saved);
+        }
         match self.status.as_str() {
             "" if self.has_unsaved_edits() && self.colors().contrast == ContrastMode::Adjusted => Some("Safer colors"),
             "" => None,
             PREVIEW_ENDED => Some("Preview ended"),
-            status if status.ends_with(REOPEN) => Some("Reopen affected apps"),
             status if self.has_unsaved_edits() => Some(status),
             _ => None,
         }

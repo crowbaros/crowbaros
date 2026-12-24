@@ -282,7 +282,9 @@ impl AppearancePage {
     fn panel(&self, panel: Panel, tools: &Tools<'_, '_>) -> Div {
         let p = tools.palette;
         let content = match panel {
-            Panel::Details => self.details(&self.reader, tools).into_any_element(),
+            Panel::Details => self
+                .details(&self.reader, self.style.links(tools), tools)
+                .into_any_element(),
             Panel::Style(section) => {
                 let place = (&self.scroll, &self.reader);
                 let image = self.themes.desktop_picture();

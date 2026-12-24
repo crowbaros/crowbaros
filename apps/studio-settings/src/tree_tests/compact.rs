@@ -515,7 +515,7 @@ fn the_small_saved_notice_keeps_the_instruction_to_reopen_apps(cx: &mut TestAppC
     resize(cx, 213., 133.);
     keypress(cx, "right");
     keypress(cx, "ctrl-s");
-    let short = "Reopen affected apps";
+    let short = "Saved. Reopen affected apps";
     let full = "Saved. Reopen affected apps to see the new colors.";
     visible(cx, Role::Status, short);
     let tree = capture_window_tree(cx).unwrap();
