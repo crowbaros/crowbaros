@@ -7903,9 +7903,11 @@ opens its folder as one.
 Lever sets the database aside only when no other program has it open, even one
 that neither reads nor writes. Such a program would go on to use the new
 database's log with the old file and could overwrite both. Lever waits a few
-seconds for it to close the database. If it does not, or the database cannot be
-set aside for another reason, Lever does not start. The database keeps its name
-and every row, and the next start tries again.
+seconds for it to close the database. If it ends in the middle of a write, Lever
+first keeps what it committed and undoes the rest. If it does not close the
+database in time, or the database cannot be set aside for another reason, Lever
+does not start. The database keeps its name and every row, and the next start
+tries again.
 
 If Lever is stopped while it sets a database aside or makes a new one, the next
 start undoes a write that was cut short and carries on. Every row is then under

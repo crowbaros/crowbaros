@@ -93,16 +93,7 @@ pub(super) fn set_aside(path: &Path, version: Option<u32>) -> Result<PathBuf, St
             path.display()
         )
     };
-    let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE).map_err(|e| failed(&e))?;
-    conn.busy_timeout(LOCK_WAIT).map_err(|e| failed(&e))?;
-    let journal: String = conn
-        .query_row("PRAGMA journal_mode = DELETE", [], |r| r.get(0))
-        .map_err(|e| failed(&e))?;
-    if journal != "delete" {
-        return Err(failed(&"its write-ahead log could not be finished"));
-    }
-    conn.close().map_err(|(_, e)| failed(&e))?;
-    let _held = hold_alone(path).map_err(|e| failed(&e))?;
+    let _held = hold_finished(path).map_err(|e| failed(&e))?;
     crate::sys::chmod(path, 0o600).map_err(|e| failed(&e))?;
 
     let stem = path.file_stem().unwrap_or_default().to_string_lossy();
@@ -132,9 +123,44 @@ pub(super) fn set_aside(path: &Path, version: Option<u32>) -> Result<PathBuf, St
     }
 }
 
-fn hold_alone(path: &Path) -> std::io::Result<File> {
-    let file = File::open(path)?;
+fn hold_finished(path: &Path) -> Result<File, String> {
+    let text = |e: std::io::Error| e.to_string();
+    let written = path.canonicalize().map_err(text)?;
     let give_up = Instant::now() + LOCK_WAIT;
+    loop {
+        finish_writes(path, give_up)?;
+        let held = hold_alone(path, give_up).map_err(text)?;
+        if !is_there(&sidecar(&written, "-wal")).map_err(text)?
+            && !is_there(&sidecar(&written, "-journal")).map_err(text)?
+        {
+            return Ok(held);
+        }
+        drop(held);
+        if Instant::now() >= give_up {
+            return Err("another program left a write to it unfinished".into());
+        }
+        std::thread::sleep(LOCK_RETRY);
+    }
+}
+
+fn finish_writes(path: &Path, give_up: Instant) -> Result<(), String> {
+    let text = |e: rusqlite::Error| e.to_string();
+    let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE).map_err(text)?;
+    conn.busy_timeout(give_up.saturating_duration_since(Instant::now()))
+        .map_err(text)?;
+    for mode in ["truncate", "delete"] {
+        let journal: String = conn
+            .query_row(&format!("PRAGMA journal_mode = {mode}"), [], |r| r.get(0))
+            .map_err(text)?;
+        if journal != mode {
+            return Err("its write-ahead log could not be finished".into());
+        }
+    }
+    conn.close().map_err(|(_, e)| text(e))
+}
+
+fn hold_alone(path: &Path, give_up: Instant) -> std::io::Result<File> {
+    let file = File::open(path)?;
     loop {
         match crate::sys::hold_alone(&file) {
             Ok(()) => return Ok(file),

@@ -2,9 +2,13 @@ use super::*;
 use proptest::prelude::*;
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
+use std::process::{Child, Command, Stdio};
 use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
 const OLDER: u32 = schema::SCHEMA_VERSION - 1;
+const KILLED_IN: &str = "CROWBAR_TEST_KILLED_IN";
+const KILLED_AT: &str = "CROWBAR_TEST_KILLED_AT";
 
 #[derive(Clone, Debug)]
 enum Saved {
@@ -147,6 +151,64 @@ fn without_a_log(database: &Path) -> Connection {
         .unwrap();
     assert_eq!(journal, "delete");
     conn
+}
+
+fn until(what: &str, mut done: impl FnMut() -> bool) {
+    let give_up = Instant::now() + Duration::from_secs(20);
+    while !done() {
+        assert!(Instant::now() < give_up, "{what}");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+fn start_writer(database: &Path, journal: &str) -> Child {
+    let module = module_path!().split_once("::").unwrap().1;
+    let child = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            &format!("{module}::an_older_store_whose_writer_is_killed_during_the_wait_keeps_what_was_committed"),
+            "--test-threads=1",
+        ])
+        .env(KILLED_IN, journal)
+        .env(KILLED_AT, database)
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    until("the writer opens the store", || sidecar(database, "-open").exists());
+    child
+}
+
+fn write_until_killed(database: &Path, journal: &str) {
+    let conn = Connection::open(database).unwrap();
+    conn.busy_timeout(Duration::from_secs(20)).unwrap();
+    fs::write(sidecar(database, "-open"), "").unwrap();
+    until("the log is finished", || {
+        !sidecar(database, "-wal").exists()
+            && !sidecar(database, "-journal").exists()
+            && fs::read(database).unwrap()[18] == 1
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    let before = fs::metadata(database).unwrap().len();
+    conn.execute_batch(match journal {
+        "-journal" => "PRAGMA cache_size = 5; BEGIN IMMEDIATE; UPDATE threads SET title = hex(randomblob(2000));",
+        _ => "PRAGMA journal_mode = WAL; UPDATE threads SET title = 'Revised';",
+    })
+    .unwrap();
+    assert!(fs::metadata(sidecar(database, journal)).unwrap().len() > 0);
+    assert!(journal == "-wal" || fs::metadata(database).unwrap().len() > before);
+    fs::write(sidecar(database, "-written"), "").unwrap();
+    std::thread::sleep(Duration::from_secs(60));
+}
+
+fn titles_in(database: &Path) -> Vec<String> {
+    let conn = Connection::open(database).unwrap();
+    let sound: String = conn.query_row("PRAGMA integrity_check", [], |r| r.get(0)).unwrap();
+    assert_eq!(sound, "ok");
+    let mut all = conn.prepare("SELECT title FROM threads").unwrap();
+    all.query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
 }
 
 fn threads_in(database: &Path) -> usize {
@@ -396,4 +458,62 @@ fn an_older_store_another_program_has_open_stays_where_it_is_until_it_is_closed(
             });
         }
     });
+}
+
+#[test]
+fn an_older_store_whose_writer_is_killed_during_the_wait_keeps_what_was_committed() {
+    if let Some(database) = std::env::var_os(KILLED_AT) {
+        write_until_killed(Path::new(&database), &std::env::var(KILLED_IN).unwrap());
+        return;
+    }
+    std::thread::scope(|scope| {
+        for (journal, title) in [("-journal", "Book"), ("-wal", "Revised")] {
+            for linked in [false, true] {
+                scope.spawn(move || {
+                    let state = State::new();
+                    state.save(&Saved::Version(OLDER.to_string()), 300, Left::InLog);
+                    let mut written = state.database();
+                    if linked {
+                        written = state.0.join("elsewhere.sqlite");
+                        for kind in ["", "-wal"] {
+                            fs::rename(sidecar(&state.database(), kind), sidecar(&written, kind)).unwrap();
+                        }
+                        symlink(&written, state.database()).unwrap();
+                    }
+                    let mut writer = start_writer(&written, journal);
+                    let left = sidecar(&written, journal);
+                    let killed = std::thread::spawn(move || {
+                        until("the writer writes", || sidecar(&written, "-written").exists());
+                        writer.kill().unwrap();
+                        writer.wait().unwrap();
+                    });
+                    let opened = Store::open_or_replace(&state.database(), 2);
+                    killed.join().unwrap();
+                    let (store, set_aside) = opened.unwrap();
+                    assert!(store.list_threads().unwrap().is_empty());
+                    assert!(!linked || !left.exists(), "{journal}");
+                    assert_eq!(titles_in(&set_aside.unwrap()), vec![title; 300], "{journal} {linked}");
+                });
+            }
+        }
+    });
+}
+
+#[test]
+fn an_older_store_beside_a_journal_another_program_kept_is_set_aside() {
+    for mode in ["persist", "truncate"] {
+        let state = State::new();
+        state.save(&Saved::Version(OLDER.to_string()), 4, Left::Closed);
+        let other = without_a_log(&state.database());
+        other
+            .query_row(&format!("PRAGMA journal_mode = {mode}"), [], |_| Ok(()))
+            .unwrap();
+        other.execute_batch("UPDATE threads SET title = 'Revised'").unwrap();
+        other.close().unwrap();
+        assert!(sidecar(&state.database(), "-journal").exists());
+
+        let (_store, set_aside) = Store::open_or_replace(&state.database(), 2).unwrap();
+        assert_eq!(titles_in(&set_aside.unwrap()), ["Revised"; 4], "{mode}");
+        assert!(!sidecar(&state.database(), "-journal").exists());
+    }
 }
