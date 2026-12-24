@@ -212,7 +212,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: ${{ fromJSON(contains(format(' {0} ', needs.changes.outputs.rust_packages), ' crowbar-lever ') && '["Crates", "Lever"]' || '["Crates"]') }}
+        suite: ${{ fromJSON(contains(format(' {0} ', needs.changes.outputs.rust_packages), ' crowbar-lever ') && '["Crates", "Lever", "Codex"]' || '["Crates"]') }}
     outputs:
       cache-key: ${{ steps.cache.outputs.cache-primary-key }}
     env:
@@ -343,7 +343,7 @@ jobs:
           python3 -u .github/workflows/lever_tests.py
 
       - name: Test Lever on real Codex
-        if: matrix.suite == 'Lever'
+        if: matrix.suite == 'Codex'
         env:
           # The oldest release Lever accepts, then the newest one it was tested with.
           CODEX_RELEASES: |
