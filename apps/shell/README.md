@@ -2692,8 +2692,21 @@ or scroll over the strip to try a choice. The arrows at either end
 appear when there are more choices. **Keep** appears when the desktop
 has shown the preview. A check mark follows the selection.
 
-Open **•••** for favorites, recent choices and **Create theme…**. Use the arrow keys in the menu. Escape dismisses
-the menu first and a second Escape leaves the switcher.
+Choose **All**, **Dark** or **Light** beside the search field to see
+themes in one tone. Open **•••** for favorites, recent choices and
+**Create theme…**. Use the arrow keys in the menu. Escape dismisses the
+menu first and a second Escape leaves the switcher.
+
+The tone combines with **Favorites** and **Recent**, and the search looks
+inside both. For example, press Ctrl+2 and then Ctrl+T for your dark
+favorites. The first tab says **Favorites** or **Recent** while one is on.
+The switcher keeps the filter until you close it, even if the desktop
+changes meanwhile, and opens on **All** again. When only the filter hides
+what you typed, **Search all themes** drops the filter and keeps the words.
+
+With large text on a narrow desktop the tone moves into **•••**, and the
+first tab names the whole filter, such as **Dark favorites**. It also moves on
+a small desktop, where the line at the bottom names it.
 
 On a small desktop, the arrows frame one choice. Use the picture button
 beside search for **Wallpapers** and **‹ Themes** to return. On the
@@ -2714,7 +2727,8 @@ could not preview, even when you return to **Themes**.
 | Left or Right, Home or End | Try a choice in the current row |
 | Down or Up | Switch between **Themes** and **Wallpapers** |
 | Type or Ctrl+F | Search by name or catalog ID. Enter tries the result |
-| Ctrl+1, Ctrl+2, Ctrl+3 | Show all themes, favorites or recent choices |
+| Ctrl+1, Ctrl+2, Ctrl+3 | Show all themes, favorites or recent choices in the chosen tone |
+| Ctrl+T | Change the tone from All to Dark to Light |
 | Ctrl+D | Add or remove a favorite |
 | Ctrl+L | Clear the search and filters |
 | Enter on a displayed preview or **Keep** | Save that preview once |
@@ -2722,19 +2736,21 @@ could not preview, even when you return to **Themes**.
 | Escape or a click outside | Drop the preview and return to your work |
 
 The outer ring marks keyboard focus. Tab and Shift+Tab move it without
-trying a choice. Immediately after opening, Shift+Tab goes to **Create
-theme…**. While typing, Left and Right edit the search. Press Down to
+trying a choice. Left and Right on **All**, **Dark** or **Light** change
+the tone, and Enter goes on to the themes. Immediately after opening,
+Shift+Tab goes to **Create theme…**. While typing, Left and Right edit the search. Press Down to
 return to the themes. **Wallpapers** shows the design name in place of
 the search field. Press Ctrl+F to return to the same search. An empty
 result keeps the preview in place. Choose **Show all themes** to clear
-both the query and the filter.
-**Create theme…** opens Theme Studio. For example, try **Ember**, then
+both the query and the filter. **Clear search** in the field clears only
+the words. **Create theme…** opens Theme Studio. For example, try **Ember**, then
 press Down and Right to browse its five studies. Each card shows its own
 colors in the saved desktop style and density.
 
 **Edited** marks the applied theme when its colors, name or tone changed
 after you applied it. Press Enter to preview the new version, then
-**Keep** it.
+**Keep** it. If the applied theme is no longer in the library, **Customize**
+waits until you preview another one.
 
 [**Contrast adjusted**](docs/assets/contrast-adjusted.webp) identifies
 a design that needs more legible ink. On a narrow desktop, look for
