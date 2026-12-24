@@ -1,17 +1,15 @@
-mod history;
-mod profiles;
 mod record;
 mod system_copy;
 mod time_zone;
 mod transfer;
 
-use crate::appearance::drafts::{DraftInfo, DraftPage, DraftReceipt, SavedTheme, SuggestionResult};
+use crate::appearance::library::{
+    ArtworkResult, ContrastReport, ThemeDeletion, ThemeDetails, ThemeOrigin, ThemeReceipt,
+};
 use crate::bluetooth::BluetoothSnapshot;
 use crate::displays::{DisplayConfigured, DisplayDecided, DisplayList};
 
-use crate::appearance::{
-    AppReport, Appearance, HistoryPage, HistoryResult, PinResult, RemovalResult, ThemeList, TrialCanceled, TrialInfo,
-};
+use crate::appearance::{AppReport, Appearance, ThemeEntry, ThemeList, TrialCanceled, TrialInfo};
 use crate::apps::{self, AppList, AppStartResult};
 use crate::describe::ActionId;
 use crate::diagnostics::CoreCopy;
@@ -72,14 +70,36 @@ fn placement_report(report: PlacementReport) -> String {
     text
 }
 
-fn saved_draft(receipt: &DraftReceipt) -> String {
-    let mut text = format!("Saved draft {}. Desktop unchanged.", draft(&receipt.info));
-    let contrast = &receipt.contrast;
-    if contrast.failing > 0 {
-        text.push('\n');
-        text.push_str(&below_target(contrast.failing, contrast.remaining));
+fn saved_theme(receipt: &ThemeReceipt) -> String {
+    let mut text = format!(
+        "Saved {} ({}) · {} · version {}. Desktop unchanged.",
+        receipt.name.escape_debug(),
+        receipt.id,
+        receipt.appearance.label(),
+        receipt.version
+    );
+    for (index, name) in receipt.backgrounds.iter().enumerate() {
+        let _ = write!(text, "\n{index}  {}", name.escape_debug());
     }
-    for pair in &contrast.pairs {
+    if let Some(report) = &receipt.import {
+        for (title, detail) in report.rows() {
+            let _ = write!(text, "\n{title} · {detail}");
+        }
+    }
+    text.push_str(&contrast(&receipt.contrast));
+    text
+}
+
+fn contrast(report: &ContrastReport) -> String {
+    if report.failing == 0 {
+        return String::new();
+    }
+    let pairs = if report.failing == 1 { "pair" } else { "pairs" };
+    let mut text = format!(
+        "\nBelow target · {} {pairs} · {} after correction",
+        report.failing, report.remaining
+    );
+    for pair in &report.pairs {
         let row = if pair.selected { "selected " } else { "" };
         let _ = write!(
             text,
@@ -90,94 +110,71 @@ fn saved_draft(receipt: &DraftReceipt) -> String {
     text
 }
 
-fn below_target(failing: usize, remaining: usize) -> String {
-    let pairs = if failing == 1 { "pair" } else { "pairs" };
-    format!("Below target · {failing} {pairs} · {remaining} after correction")
-}
-
-fn draft(info: &DraftInfo) -> String {
+fn listed(theme: &ThemeEntry) -> String {
     let mut text = format!(
-        "{}  {} · revision {} · {} · {} · {} · {} pictures",
-        info.id,
-        info.name.escape_debug(),
-        info.revision,
-        info.variant.label(),
-        info.study.label(),
-        info.accent,
-        info.pictures
-    );
-    if info.artwork {
-        text.push_str(" · artwork for review");
-    }
-    if let Some(request) = &info.suggestion {
-        text.push_str(" · suggestion ");
-        text.push_str(request);
-    }
-    if let Some(report) = &info.import {
-        for (title, detail) in report.rows() {
-            let _ = write!(text, "\n{title} · {detail}");
+        "{}  {} ({}, {})",
+        theme.id,
+        theme.name.escape_debug(),
+        theme.appearance.label(),
+        match theme.origin {
+            ThemeOrigin::Shipped => "shipped",
+            ThemeOrigin::Installed => "installed",
+            ThemeOrigin::Personal => "personal",
         }
+    );
+    for (marked, label) in [
+        (theme.modified, "Modified"),
+        (theme.hidden, "Deleted"),
+        (theme.favorite == Some(true), "Favorite"),
+    ] {
+        if marked {
+            let _ = write!(text, " · {label}");
+        }
+    }
+    if let Some(rank) = theme.recent_rank {
+        let _ = write!(text, " · Recent {rank}");
     }
     text
 }
 
-fn suggestions(reply: SuggestionResult) -> String {
-    let report = match reply {
-        SuggestionResult::Canceled { dismissed, .. } => {
-            return format!("Dismissed {dismissed} suggestions. Saved edits and desktop unchanged.");
-        }
-        SuggestionResult::Prepared(report) => report,
-    };
-    let mut lines = vec![
-        format!(
-            "Warmer versions of {} · {} · Desktop unchanged at revision {}",
-            report.from,
-            report.variant.label(),
-            report.appearance_revision
-        ),
-        format!("Keep interface font · {}", report.typography.interface),
-        format!("Keep monospace font · {}", report.typography.monospace),
-    ];
-    if report.wallpaper_pinned {
-        lines.push("Keep pinned wallpaper.".into());
+fn details(theme: &ThemeDetails) -> String {
+    let mut text = format!("{}\nversion: {}", listed(&theme.entry), theme.entry.version);
+    if !theme.author.is_empty() {
+        let _ = write!(text, "\nauthor: {}", theme.author.escape_debug());
     }
-    if let Some(color) = report.locked_accent {
-        lines.push(format!("Keep locked accent · {color}"));
+    if let Some(credits) = &theme.credits {
+        let _ = write!(text, "\ncredits: {}", credits.escape_debug());
     }
-    if report.studio || report.high_contrast {
-        lines.push("Showing design colors before Studio Mode and high contrast.".into());
-    }
-    for choice in &report.choices {
-        lines.push(format!(
-            "\n{} · {} · revision {}",
-            choice.name.escape_debug(),
-            choice.id,
-            choice.revision
-        ));
-        for (role, [source, proposed]) in &choice.changes {
-            lines.push(format!("  {:<18} {source} → {proposed}", role.label()));
+    for (index, name) in theme.entry.backgrounds.iter().enumerate() {
+        let _ = write!(text, "\n{index}  {}", name.escape_debug());
+        if let Some(recipe) = theme.recipes.get(name) {
+            let settings = recipe.settings;
+            let _ = write!(
+                text,
+                "  {} · seed {} · {} · {} contrast · {} complexity",
+                settings.generator.label(),
+                settings.seed,
+                settings.composition.label(),
+                settings.contrast.label(),
+                settings.complexity.label()
+            );
         }
     }
-    lines.push("\nOpen Drafts in Theme Studio to edit or compare.".into());
-    lines.push(format!(
-        "Dismiss unsaved suggestions with crowbar theme suggest --cancel {}",
-        report.request
-    ));
-    lines.join("\n")
+    for (role, color) in &theme.roles {
+        let after = color.correction.map_or_else(String::new, |value| format!(" → {value}"));
+        let _ = write!(
+            text,
+            "\n{}  {}{after} · {}",
+            role.label(),
+            color.value,
+            color.link.label()
+        );
+    }
+    text.push_str(&contrast(&theme.contrast));
+    text
 }
 
 fn preview(info: &TrialInfo) -> String {
-    if let Some(draft) = &info.draft {
-        let pin = if info.keeps_photo {
-            " Your pinned photo stays."
-        } else {
-            ""
-        };
-        return format!(
-            "Trying draft {} · revision {} · {} for up to {} seconds.{pin} Saved revision {} stays in place.\nCancel with crowbar theme cancel {}",
-            draft.id, draft.revision, draft.variant, info.expires_in_seconds, info.base_revision, info.trial_id,
-        );
-    }
     let picture = if info.keeps_photo {
         "your photo".to_owned()
     } else {
@@ -214,7 +211,7 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
         ActionId::AppearanceGet
         | ActionId::AppearanceSet
         | ActionId::AppearanceReset
-        | ActionId::ProfileApply
+        | ActionId::AppearanceUndo
         | ActionId::ThemeApply
         | ActionId::WallpaperSet
         | ActionId::WallpaperPin
@@ -223,16 +220,9 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
             if let Ok(app) = serde_json::from_value::<Appearance>(output.clone()) {
                 let mut lines = vec![
                     format!("revision: {}", app.revision),
-                    format!("theme-id: {}", app.theme_id),
-                    format!("personal-theme: {}", app.personal_theme),
-                    format!("theme: {}", app.theme),
-                    format!("accent: {}", app.accent.explanation()),
-                    format!("interface-font: {}", app.typography.interface),
-                    format!("monospace-font: {}", app.typography.monospace),
-                    format!("icon-treatment: {}", app.icons.treatment_label()),
-                    format!("folder-color: {}", app.icons.folder_label()),
-                    format!("cursor-family: {}", app.cursor.family_label()),
-                    format!("cursor-size: {}", app.cursor.size_label()),
+                    format!("theme: {} ({})", app.theme_id, app.appearance.label()),
+                    format!("theme-changed: {}", app.theme_changed),
+                    format!("accent: {}", app.accent),
                     format!(
                         "background: {}",
                         app.background.as_deref().unwrap_or("none").escape_debug()
@@ -247,36 +237,30 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
                         output["wallpaper_origin"].as_str().unwrap_or_default()
                     ),
                     format!("wallpaper-pinned: {}", app.wallpaper_pinned),
-                    format!("studio: {}", app.studio),
-                    format!("reduced-motion: {}", app.reduced_motion),
-                    format!("high-contrast: {}", app.high_contrast),
+                    format!("interface-font: {}", app.typography.interface),
+                    format!("monospace-font: {}", app.typography.monospace),
                     format!("text-size: {}", app.text_size),
+                    format!("icon-treatment: {}", app.icons.treatment),
+                    format!("folder-color: {}", app.icons.folder),
+                    format!("cursor-family: {}", app.cursor.family),
+                    format!("cursor-size: {}", app.cursor.size),
+                    format!("reduced-motion: {}", app.reduced_motion),
+                    format!("can-undo: {}", app.can_undo),
+                    format!("changed-by-agent: {}", app.changed_by_agent),
                     format!("automation-paused: {}", app.automation_paused),
                 ];
-                for (program, appearance) in &app.apps {
-                    let design = appearance.theme_id.as_deref().unwrap_or("no updates");
-                    let status = appearance.status();
-                    lines.push(format!(
-                        "{}: {} · {design} · {status}",
-                        program.label(),
-                        appearance.choice
-                    ));
-                }
-                if app.high_contrast {
-                    lines.push("High contrast keeps surfaces opaque and skips transitions.".into());
-                } else if app.contrast_adjusted {
-                    lines
-                        .push("Low contrast. Display colors adjusted for readability. The design is unchanged.".into());
+                lines.extend(
+                    app.apps
+                        .iter()
+                        .map(|(terminal, support)| format!("{}: {}", terminal.label(), support.description())),
+                );
+                if app.contrast_adjusted {
+                    lines.push("Low contrast. Display colors adjusted for readability. The theme is unchanged.".into());
                 }
                 lines.extend(
                     crowbar_theme::style::StyleField::ALL
                         .map(|field| format!("{}: {}", field.label(), field.value(app.visuals))),
                 );
-                if let Some(local) = app.theme_accent
-                    && app.accent.choice_source == crowbar_theme::personalization::Source::Locked
-                {
-                    lines.push(format!("theme-accent: {local}"));
-                }
                 if let Some(revision) = app.background_revision {
                     lines.push(format!("background-revision: {revision}"));
                 }
@@ -291,7 +275,7 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
                 }
                 if let Some(warnings) = output.get("warnings").and_then(Value::as_array) {
                     for warning in warnings.iter().filter_map(Value::as_str) {
-                        lines.push(format!("warning: {warning}"));
+                        lines.push(format!("warning: {}", warning.escape_debug()));
                     }
                 }
                 if let Ok(report) = serde_json::from_value::<AppReport>(output["applications"].clone())
@@ -324,13 +308,32 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
                     }
                 },
             ),
-        ActionId::ThemeCreate | ActionId::ThemeEdit => serde_json::from_value::<DraftReceipt>(output.clone())
-            .map_or_else(|_| output.to_string(), |receipt| saved_draft(&receipt)),
-        ActionId::ThemeArtwork => serde_json::from_value::<crate::appearance::drafts::ArtworkResult>(output.clone())
+        ActionId::ThemeCreate | ActionId::ThemeEdit => serde_json::from_value::<ThemeReceipt>(output.clone())
+            .map_or_else(|_| output.to_string(), |receipt| saved_theme(&receipt)),
+        ActionId::ThemeShow => serde_json::from_value::<ThemeDetails>(output.clone())
+            .map_or_else(|_| output.to_string(), |theme| details(&theme)),
+        ActionId::ThemeReset | ActionId::ThemeRestore => serde_json::from_value::<ThemeEntry>(output.clone())
+            .map_or_else(
+                |_| output.to_string(),
+                |theme| format!("{}\nversion: {}", listed(&theme), theme.version),
+            ),
+        ActionId::ThemeDelete => serde_json::from_value::<ThemeDeletion>(output.clone()).map_or_else(
+            |_| output.to_string(),
+            |deleted| {
+                let desktop = deleted.desktop_theme.map_or_else(
+                    || "Desktop unchanged.".to_owned(),
+                    |theme| format!("The desktop now shows {theme}."),
+                );
+                let back = if deleted.hidden {
+                    format!(" Bring it back with crowbar theme restore {}.", deleted.id)
+                } else {
+                    String::new()
+                };
+                format!("Deleted {}. {desktop}{back}", deleted.id)
+            },
+        ),
+        ActionId::ThemeArtwork => serde_json::from_value::<ArtworkResult>(output.clone())
             .map_or_else(|_| output.to_string(), |result| result.message()),
-        ActionId::ThemeSuggest => {
-            serde_json::from_value::<SuggestionResult>(output.clone()).map_or_else(|_| output.to_string(), suggestions)
-        }
         ActionId::ThemeDownload => serde_json::from_value::<crate::appearance::install::DownloadReport>(output.clone())
             .map_or_else(
                 |_| output.to_string(),
@@ -347,71 +350,6 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
             .map_or_else(|_| output.to_string(), |report| report.message()),
         ActionId::ThemeExport => serde_json::from_value::<crate::appearance::export::ExportReport>(output.clone())
             .map_or_else(|_| output.to_string(), |report| export_summary(&report)),
-        ActionId::ThemeSave => serde_json::from_value::<SavedTheme>(output.clone()).map_or_else(
-            |_| output.to_string(),
-            |theme| {
-                format!(
-                    "Saved personal theme {} ({}). Desktop unchanged.",
-                    theme.name.escape_debug(),
-                    theme.id
-                )
-            },
-        ),
-        ActionId::ThemeDrafts => serde_json::from_value::<DraftPage>(output.clone()).map_or_else(
-            |_| output.to_string(),
-            |page| {
-                let mut lines = page.drafts.iter().map(draft).collect::<Vec<_>>();
-                if let Some(wallpapers) = page.wallpapers {
-                    for (index, art) in wallpapers.iter().enumerate() {
-                        let selected = if page.drafts.first().and_then(|row| row.selected) == Some(index) {
-                            " · first"
-                        } else {
-                            ""
-                        };
-                        lines.push(art.map_or_else(
-                            || format!("{index}  Image{selected}"),
-                            |recipe| {
-                                let s = recipe.settings;
-                                format!(
-                                    "{index}  {} · seed {} · {} · {} contrast · {} complexity{selected}",
-                                    s.generator.label(),
-                                    s.seed,
-                                    s.composition.label(),
-                                    s.contrast.label(),
-                                    s.complexity.label()
-                                )
-                            },
-                        ));
-                    }
-                }
-                if let Some(colors) = page.colors {
-                    if let Some(tone) = colors.partner {
-                        lines.push(format!("Companion · {}", tone.label()));
-                    }
-                    for (role, info) in colors.roles {
-                        let after = info.correction.map_or_else(String::new, |value| format!(" → {value}"));
-                        lines.push(format!(
-                            "{}  {}{after} · {}",
-                            role.label(),
-                            info.value,
-                            info.link.label()
-                        ));
-                    }
-                    lines.push(below_target(colors.failing, colors.remaining));
-                }
-                if let Some(offset) = page.next_offset {
-                    lines.push(format!("More drafts · crowbar theme drafts --offset {offset}"));
-                }
-                if lines.is_empty() {
-                    "No saved drafts.".into()
-                } else {
-                    lines.join("\n")
-                }
-            },
-        ),
-        ActionId::ProfileList | ActionId::ProfileSave | ActionId::ProfileCompare => {
-            profiles::format(id, output).unwrap_or_else(|| serde_json::to_string_pretty(output).unwrap_or_default())
-        }
         ActionId::ThemeList => match serde_json::from_value::<ThemeList>(output.clone()) {
             Ok(page) => {
                 let mut lines = vec![format!(
@@ -419,25 +357,13 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
                     page.active.theme_id, page.active.revision
                 )];
                 for theme in page.themes {
-                    let source = if theme.personal_theme { "personal" } else { "installed" };
-                    lines.push(format!(
-                        "{}  {} ({}, {}){}{}",
-                        theme.id,
-                        theme.name.escape_debug(),
-                        theme.theme,
-                        source,
-                        if theme.favorite == Some(true) {
-                            " · Favorite"
-                        } else {
-                            ""
-                        },
+                    lines.push(listed(&theme));
+                    lines.extend(
                         theme
-                            .recent_rank
-                            .map_or_else(String::new, |rank| format!(" · Recent {rank}"))
-                    ));
-                    for name in theme.backgrounds {
-                        lines.push(format!("  {}", name.escape_debug()));
-                    }
+                            .backgrounds
+                            .iter()
+                            .map(|name| format!("  {}", name.escape_debug())),
+                    );
                 }
                 if let Some(offset) = page.next_offset {
                     lines.push(format!("More themes: crowbar theme list --offset {offset}"));
@@ -446,27 +372,6 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
             }
             Err(_) => serde_json::to_string_pretty(output).unwrap_or_default(),
         },
-        ActionId::AppearanceHistory => match serde_json::from_value::<HistoryPage>(output.clone()) {
-            Ok(page) => history::page(&page),
-            Err(_) => serde_json::to_string_pretty(output).unwrap_or_default(),
-        },
-        ActionId::AppearanceRemove => match serde_json::from_value::<RemovalResult>(output.clone()) {
-            Ok(result) => format!("Removed appearance revision {} from history.", result.removed_revision),
-            Err(_) => serde_json::to_string_pretty(output).unwrap_or_default(),
-        },
-        ActionId::AppearancePin => match serde_json::from_value::<PinResult>(output.clone()) {
-            Ok(pin) => {
-                let action = if pin.pinned { "Pinned" } else { "Unpinned" };
-                format!("{action} appearance revision {}.", pin.revision)
-            }
-            Err(_) => serde_json::to_string_pretty(output).unwrap_or_default(),
-        },
-        ActionId::AppearanceRestore | ActionId::ThemeUndo => {
-            match serde_json::from_value::<HistoryResult>(output.clone()) {
-                Ok(result) => history::outcome(id, &result),
-                Err(_) => serde_json::to_string_pretty(output).unwrap_or_default(),
-            }
-        }
         ActionId::ThemeValidate => match serde_json::from_value::<ValidationReport>(output.clone()) {
             Ok(report) => {
                 let version = report.version.map_or_else(String::new, |v| format!("@{v}"));

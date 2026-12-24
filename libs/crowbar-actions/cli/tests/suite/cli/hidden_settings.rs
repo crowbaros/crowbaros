@@ -115,6 +115,14 @@ fn answer(output: &Output) -> Value {
     serde_json::from_slice(&output.stdout).unwrap()
 }
 
+fn own(page: &Value) -> Vec<&str> {
+    let themes = page["themes"].as_array().unwrap().iter();
+    themes
+        .filter(|theme| theme["origin"] == "personal")
+        .filter_map(|theme| theme["id"].as_str())
+        .collect()
+}
+
 fn refusal(tool: &str) -> String {
     format!("This command cannot see the person's settings here, so use the Crowbar tool {tool} instead.")
 }
@@ -137,8 +145,8 @@ fn settings_actions() -> Vec<(ActionId, Value)> {
         .iter()
         .copied()
         .filter(|id| match id.thing() {
-            "appearance" | "default-apps" | "idle-art" | "input" | "profile" | "spelling" | "time-format"
-            | "vendor-apps" | "wallpaper" | "zone-suggestions" => true,
+            "appearance" | "default-apps" | "idle-art" | "input" | "spelling" | "time-format" | "vendor-apps"
+            | "wallpaper" | "zone-suggestions" => true,
             "theme" => *id != ActionId::ThemeValidate,
             "power" => matches!(id, ActionId::PowerGet | ActionId::PowerSet),
             "windows" => id.act().starts_with("placement-"),
@@ -161,16 +169,16 @@ fn settings_actions() -> Vec<(ActionId, Value)> {
 }
 
 #[test]
-fn drafts_a_sandbox_hides_are_refused_and_never_listed_as_none() {
+fn themes_a_sandbox_hides_are_refused_and_never_listed_as_none() {
     if !namespaces() {
         return;
     }
-    let account = Account::new("hidden-drafts");
+    let account = Account::new("hidden-themes");
     answer(&account.run(&["theme", "create", "Night Ferry", "--json"]));
     fs::create_dir(account.at(".config/git")).unwrap();
     fs::write(account.at(".config/git/config"), "[user]\n").unwrap();
-    let drafts = answer(&account.run(&["theme", "drafts", "--json"]));
-    assert_eq!(drafts["drafts"].as_array().unwrap().len(), 1);
+    let themes = answer(&account.run(&["theme", "list", "--json"]));
+    assert_eq!(own(&themes), ["night-ferry"]);
 
     let config = account.at(".config");
     let git = account.at(".config/git");
@@ -227,15 +235,15 @@ fn drafts_a_sandbox_hides_are_refused_and_never_listed_as_none() {
             words(&["--tmpfs", &config, "--ro-bind", empty, &recipes]),
         ),
     ] {
-        let hidden = account.sandboxed(&mounts, &["theme", "drafts", "--json"]);
-        assert_refused(&hidden, "theme_drafts", cover);
+        let hidden = account.sandboxed(&mounts, &["theme", "list", "--json"]);
+        assert_refused(&hidden, "theme_list", cover);
     }
 
-    let told = account.sandboxed(&account.cover(".config"), &["theme", "drafts"]);
+    let told = account.sandboxed(&account.cover(".config"), &["theme", "list"]);
     assert_eq!(told.status.code(), Some(4));
     assert_eq!(
         String::from_utf8(told.stderr).unwrap(),
-        format!("crowbar: unavailable: {}\n", refusal("theme_drafts"))
+        format!("crowbar: unavailable: {}\n", refusal("theme_list"))
     );
     let settings = account.at(".config/crowbaros");
     let copied = account.at("copied");
@@ -245,19 +253,19 @@ fn drafts_a_sandbox_hides_are_refused_and_never_listed_as_none() {
     let crowbar = env!("CARGO_BIN_EXE_crowbar");
     let mut kept = account.sandbox(&words(&["--tmpfs", &config]));
     kept.args(["sh", "-c", on_the_filesystem, "sh", &copied, &settings]);
-    kept.args([crowbar, "theme", "drafts", "--json"]);
+    kept.args([crowbar, "theme", "list", "--json"]);
     for (seen, about) in [
-        (account.sandboxed(&[], &["theme", "drafts", "--json"]), "no cover"),
+        (account.sandboxed(&[], &["theme", "list", "--json"]), "no cover"),
         (kept.output().unwrap(), "settings on the filesystem itself"),
         (
             account.sandboxed(
                 &words(&["--perms", "0111", "--tmpfs", &config, "--bind", &settings, &settings]),
-                &["theme", "drafts", "--json"],
+                &["theme", "list", "--json"],
             ),
             "settings left readable in a folder that cannot be listed",
         ),
     ] {
-        assert_eq!(answer(&seen), drafts, "{about}");
+        assert_eq!(own(&answer(&seen)), own(&themes), "{about}");
     }
 }
 
@@ -419,20 +427,20 @@ fn a_temporary_filesystem_without_the_settings_is_a_cover_where_they_belong_or_w
         }
         command.output().unwrap()
     };
-    let drafts = ["theme", "drafts", "--json"];
+    let list = ["theme", "list", "--json"];
     let set = ["spelling", "set", "--enabled", "false", "--json"];
 
     let whole_home = words(&["--tmpfs", &home, "--dir", &account.at(".config"), "--remount-ro", &home]);
-    assert_refused(&run(&whole_home, None, &drafts), "theme_drafts", "a read-only home");
+    assert_refused(&run(&whole_home, None, &list), "theme_list", "a read-only home");
     let writable = words(&["--tmpfs", place]);
-    assert_refused(&run(&writable, Some(&elsewhere), &drafts), "theme_drafts", "drafts");
+    assert_refused(&run(&writable, Some(&elsewhere), &list), "theme_list", "themes");
     assert_refused(&run(&writable, Some(&elsewhere), &set), "spelling_set", "a lost change");
     let read_only = words(&["--tmpfs", place, "--remount-ro", place]);
     let inside = elsewhere.join("program/config");
-    assert_refused(&run(&read_only, Some(&inside), &drafts), "theme_drafts", "read-only");
+    assert_refused(&run(&read_only, Some(&inside), &list), "theme_list", "read-only");
 
     for xdg in [elsewhere.join("config"), inside] {
-        assert_eq!(answer(&run(&writable, Some(&xdg), &drafts))["drafts"], json!([]));
+        assert!(own(&answer(&run(&writable, Some(&xdg), &list))).is_empty());
         assert_eq!(answer(&run(&writable, Some(&xdg), &set))["enabled"], false);
     }
 }
@@ -475,8 +483,8 @@ fn everything_read_only_but_a_project_hides_nothing() {
         let run = |args: &[&str]| [&all, &but_a_project].map(|mounts| answer(&account.sandboxed(mounts, args)));
         let get = ["spelling", "get", "--json"];
         let assert_defaults = || {
-            for drafts in run(&["theme", "drafts", "--json"]) {
-                assert_eq!(drafts["drafts"], json!([]), "{mode:o}");
+            for themes in run(&["theme", "list", "--json"]) {
+                assert!(own(&themes).is_empty(), "{mode:o}");
             }
             for spelling in run(&get) {
                 assert_eq!(spelling["enabled"], true, "{mode:o}");
@@ -514,7 +522,7 @@ fn every_action_on_hidden_settings_names_its_tool_and_changes_nothing() {
     let before = account.files();
     let actions = settings_actions();
     for id in [
-        ActionId::ThemeDrafts,
+        ActionId::ThemeShow,
         ActionId::WindowsPlacementGet,
         ActionId::WindowsPlacementSet,
         ActionId::WindowsPlacementCapture,
@@ -553,7 +561,7 @@ fn a_terminal_for_a_thread_is_not_opened_with_a_default_that_may_not_be_the_pers
 }
 
 #[test]
-fn a_new_account_has_no_drafts_and_the_defaults() {
+fn a_new_account_has_no_themes_of_its_own_and_the_defaults() {
     let account = Account::new("new-account");
     assert_new(&account, None, "no sandbox");
 }
@@ -607,7 +615,7 @@ fn assert_new(account: &Account, mounts: Option<&[String]>, about: &str) {
         );
         answer(&output)
     };
-    assert_eq!(run(&["theme", "drafts", "--json"])["drafts"], json!([]), "{about}");
+    assert!(own(&run(&["theme", "list", "--json"])).is_empty(), "{about}");
     assert_eq!(run(&["spelling", "get", "--json"])["enabled"], true, "{about}");
     assert_eq!(run(&["zone-suggestions", "get", "--json"])["enabled"], true, "{about}");
     assert!(run(&["default-apps", "get", "--json"]).is_object(), "{about}");

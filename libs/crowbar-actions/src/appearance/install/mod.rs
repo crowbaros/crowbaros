@@ -76,7 +76,7 @@ impl InstallReport {
 }
 
 fn taken(store: &ThemeStore) -> impl Fn(&str) -> bool {
-    let ids: BTreeSet<_> = store.list_themes().into_iter().map(|theme| theme.id).collect();
+    let ids: BTreeSet<_> = store.library().into_iter().map(|entry| entry.theme.id).collect();
     let roots = [
         store.user_themes_dir(),
         store.releases_dir(),
@@ -224,6 +224,7 @@ fn prepare(
                 backgrounds,
                 root_dir: None,
                 builtin: false,
+                original: None,
             },
         );
     }

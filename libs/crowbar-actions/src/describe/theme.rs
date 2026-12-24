@@ -1,15 +1,46 @@
 // SPDX-License-Identifier: MIT
 
-use super::{ActionDescriptor, ActionId, drafts, settings};
+use super::{ActionDescriptor, ActionId, settings, theme_id_schema};
 use crate::appearance::THEME_PAGE_LIMIT;
 use crowbar_protocol::launcher::ONE_SHOT_TRIAL;
 use crowbar_theme::validation::{BUNDLE_SCHEMA_VERSION, LEGACY_BUNDLE_SCHEMA_VERSION};
 use serde_json::{Value, json};
 
-fn background_schema() -> Value {
+pub(super) fn background_schema() -> Value {
     json!({
         "type": "string", "minLength": 1, "maxLength": 255,
         "description": "A background filename listed for this theme, up to 255 bytes. Paths are refused."
+    })
+}
+
+pub(super) fn backgrounds() -> Value {
+    json!({ "type": "array", "maxItems": 16, "items": background_schema() })
+}
+
+pub(super) fn name() -> Value {
+    json!({ "type": "string", "maxLength": 128 })
+}
+
+pub(super) fn version() -> Value {
+    json!({ "type": "string", "pattern": "^[0-9a-f]{16}$", "description": "Identifies the theme as it is now. It changes with every edit." })
+}
+
+pub(super) fn entry() -> Value {
+    json!({
+        "type": "object", "additionalProperties": false,
+        "required": ["id", "name", "appearance", "origin", "modified", "hidden", "favorite", "recent_rank", "backgrounds", "version"],
+        "properties": {
+            "id": theme_id_schema(),
+            "name": name(),
+            "appearance": { "type": "string", "enum": crowbar_theme::Appearance::ALL },
+            "origin": { "type": "string", "enum": ["shipped", "installed", "personal"] },
+            "modified": { "type": "boolean", "description": "The person edited this shipped or installed theme. Theme reset brings back the original." },
+            "hidden": { "type": "boolean", "description": "Deleted. Theme restore lists it again." },
+            "favorite": { "type": ["boolean", "null"] },
+            "recent_rank": { "type": ["integer", "null"], "minimum": 1 },
+            "backgrounds": backgrounds(),
+            "version": version()
+        }
     })
 }
 
@@ -87,7 +118,7 @@ pub(super) fn update(id: ActionId) -> ActionDescriptor {
         input_schema: json!({
             "type":"object","additionalProperties":false,"required":["id"],
             "properties":{
-                "id":super::theme_id_schema(),
+                "id":theme_id_schema(),
                 "proposal":{"oneOf":[{"type":"string","enum":["pin","unpin","rollback"]},sha,{"type":"string","pattern":"^/"}]},
                 "accept":sha
             }
@@ -108,13 +139,16 @@ pub(super) fn list(id: ActionId) -> ActionDescriptor {
     ActionDescriptor {
         thing: id.thing().into(),
         act: id.act().into(),
-        summary: "List available themes and their backgrounds.".into(),
-        description: "Read the saved appearance and a page of installed and personal themes. Favorites are null if unavailable. Recent rank starts at one for the latest distinct design among the last 30 saves. Pass next_offset as offset to read another page. A null next_offset ends the list.".into(),
+        summary: "List the themes of the library and their backgrounds.".into(),
+        description: "Read the saved appearance and a page of the library. Each theme is dark or light and appears once, whether it is shipped, installed or personal. Pass hidden to include deleted ones. Favorites are null if unavailable. Recent rank starts at one for the theme applied last. Pass next_offset as offset to read another page. A null next_offset ends the list.".into(),
         mutates: false,
         needs_root: false,
         input_schema: json!({
             "type": "object", "additionalProperties": false,
-            "properties": { "offset": { "type": "integer", "minimum": 0, "maximum": usize::MAX } }
+            "properties": {
+                "offset": { "type": "integer", "minimum": 0, "maximum": usize::MAX },
+                "hidden": { "type": "boolean", "description": "List deleted shipped and installed themes too." }
+            }
         }),
         output_schema: json!({
             "type": "object", "additionalProperties": false, "required": ["active", "themes", "next_offset"],
@@ -123,19 +157,7 @@ pub(super) fn list(id: ActionId) -> ActionDescriptor {
                 "next_offset": { "type": ["integer", "null"], "minimum": 0, "maximum": usize::MAX },
                 "themes": {
                     "type": "array", "maxItems": THEME_PAGE_LIMIT,
-                    "items": {
-                        "type": "object", "additionalProperties": false,
-                        "required": ["id", "name", "theme", "personal_theme", "favorite", "recent_rank", "backgrounds"],
-                        "properties": {
-                            "id": super::theme_id_schema(),
-                            "name": { "type": "string", "maxLength": 128 },
-                            "theme": { "type": "string", "enum": settings::theme_slugs() },
-                            "personal_theme": { "type": "boolean" },
-                            "favorite": { "type": ["boolean", "null"] },
-                            "recent_rank": { "type": ["integer", "null"], "minimum": 1, "maximum": crate::appearance::HISTORY_PAGE_SIZE },
-                            "backgrounds": { "type": "array", "maxItems": 16, "items": background_schema() }
-                        }
-                    }
+                    "items": entry()
                 }
             }
         }),
@@ -155,26 +177,17 @@ fn change(id: ActionId, summary: &str, description: &str, input_schema: Value) -
     }
 }
 
-fn selection_id() -> Value {
-    let mut selection = super::theme_id_schema();
-    selection["description"] =
-        json!("Use an ID from theme list. With draft, use an ID from theme drafts, theme suggest or theme artwork.");
-    selection
-}
-
 pub(super) fn preview(id: ActionId) -> ActionDescriptor {
     ActionDescriptor {
         thing: id.thing().into(),
         act: id.act().into(),
         summary: format!("Try a theme on the desktop for up to {} seconds.", ONE_SHOT_TRIAL.as_secs()),
-        description: "Preview a catalog theme or a saved draft in the shell, frames and participating apps. Supply draft with the expected revision and optional tone to try its selected picture. Draft previews cannot take a background argument or be kept. A pinned photo stays unless you name a catalog background. Studio Mode stays neutral. The same terminal or Agent thread can replace or cancel its trial. No preferences, history or external app settings are written.".into(),
+        description: "Preview any theme of the library in the shell, frames and participating apps, with the saved fonts, style, icons and cursor. A pinned photo stays unless you name a background. The preview ends early if the saved theme or wallpaper changes. The same terminal or Agent thread can replace or cancel its trial. Nothing is saved. Keep it with theme apply and the trial ID.".into(),
         mutates: true,
         needs_root: false,
         input_schema: json!({
             "type":"object", "additionalProperties":false, "required":["id"],
-            "properties":{"id":selection_id(),"background":background_schema(),
-                "draft":{"type":"object","additionalProperties":false,"required":["expected_revision"],
-                    "properties":{"expected_revision":drafts::revision(),"variant":drafts::variant()}}}
+            "properties":{"id":theme_id_schema(),"background":background_schema()}
         }),
         output_schema: settings::trial_schema(ONE_SHOT_TRIAL.as_secs()),
     }
@@ -202,14 +215,11 @@ pub(super) fn cancel(id: ActionId) -> ActionDescriptor {
 pub(super) fn apply(id: ActionId) -> ActionDescriptor {
     change(
         id,
-        "Apply a catalog theme or add and apply a chosen draft.",
-        "For a catalog ID, keep this caller's matching preview or select a theme. Supply trial_id to refuse a stale or missing trial. An explicit background replaces a pinned picture. Otherwise keep a pin or recall the last picture or the first. For a returned picture, keep the artwork after review before applying. For a draft ID, only after the person chooses it, end any preview and pass draft with its saved revision and the desktop revision from appearance get or theme suggest. Omit trial_id and background. Add a new personal theme using its selected picture and keep fonts, icons, cursor and locks. Studio Mode, high contrast and reduced motion stay as saved. Use theme undo with the returned revision to restore the desktop. The new theme stays in the library.",
+        "Apply a theme from the library.",
+        "Keep this caller's matching preview or apply a theme as it is now, including the edits saved since it was last applied. Supply trial_id to refuse a stale or missing trial. An explicit background replaces a pinned picture. Otherwise keep a pin or recall the last picture or the first. Fonts, style, icons, cursor, text size and reduced motion stay as saved. Reverse it with appearance undo and the returned revision.",
         json!({
             "type": "object", "additionalProperties": false, "required": ["id"],
-            "properties": { "id": selection_id(), "background": background_schema(), "trial_id": settings::trial_id_schema(),
-                "draft":{"type":"object","additionalProperties":false,"required":["expected_revision","expected_appearance"],
-                    "properties":{"expected_revision":drafts::revision(),"expected_appearance":{"type":"integer","minimum":0,"maximum":u64::MAX}}}
-            }
+            "properties": { "id": theme_id_schema(), "background": background_schema(), "trial_id": settings::trial_id_schema() }
         }),
     )
 }
@@ -218,7 +228,7 @@ pub(super) fn wallpaper_set(id: ActionId) -> ActionDescriptor {
     change(
         id,
         "Set a background from the saved theme.",
-        "Replace the wallpaper with a named background from the active theme and release any pinned photo, including in Studio Mode.",
+        "Replace the wallpaper with a named background from the applied theme and release any pinned photo.",
         json!({
             "type": "object", "additionalProperties": false, "required": ["background"],
             "properties": { "background": background_schema() }
@@ -239,7 +249,7 @@ pub(super) fn wallpaper_pin(id: ActionId) -> ActionDescriptor {
     change(
         id,
         "Pin a personal picture across themes.",
-        "Save a normalized local image without its path. The picture stays through theme changes and reappears when Studio Mode ends.",
+        "Save a normalized local image without its path. The picture stays through theme changes until wallpaper follow or a named background.",
         json!({
             "type":"object", "additionalProperties":false, "required":["path"],
             "properties":{"path":{"type":"string","pattern":"^/","description":"Absolute path to a local image, up to 64 MiB."}}
@@ -251,7 +261,7 @@ pub(super) fn wallpaper_follow(id: ActionId) -> ActionDescriptor {
     change(
         id,
         "Follow theme wallpaper.",
-        "Release the pinned picture and restore the current design's last wallpaper. An unavailable selection leaves the picture pinned.",
+        "Release the pinned picture and return to the applied theme's last wallpaper. If its file cannot be read the picture stays pinned.",
         json!({"type":"object","additionalProperties":false,"properties":{}}),
     )
 }
@@ -318,18 +328,17 @@ pub(super) fn favorite(id: ActionId) -> ActionDescriptor {
         thing: id.thing().into(),
         act: id.act().into(),
         summary: "Add or remove a favorite theme.".into(),
-        description: "Keep this catalog choice in Favorites. Use remove to unstar it. The desktop and its history stay unchanged.".into(),
+        description: "Mark a theme by its ID, or unmark it with remove. The desktop stays unchanged.".into(),
         mutates: true,
         needs_root: false,
         input_schema: json!({
             "type": "object", "additionalProperties": false, "required": ["id"],
-            "properties": {"id": super::theme_id_schema(), "remove": {"type": "boolean"}}
+            "properties": {"id": theme_id_schema(), "remove": {"type": "boolean"}}
         }),
         output_schema: json!({
-            "type": "object", "additionalProperties": false, "required": ["id", "personal_theme", "favorite"],
+            "type": "object", "additionalProperties": false, "required": ["id", "favorite"],
             "properties": {
-                "id": super::theme_id_schema(),
-                "personal_theme": {"type":"boolean"},
+                "id": theme_id_schema(),
                 "favorite": {"type":"boolean"}
             }
         }),

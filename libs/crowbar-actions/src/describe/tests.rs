@@ -205,7 +205,7 @@ fn named_appearance_actions_describe_the_same_revision_as_the_settings_commands(
     assert_eq!(apply.input_schema["required"], json!(["id"]));
     let mut selection = fields["id"].clone();
     selection["description"] = preview.input_schema["properties"]["id"]["description"].clone();
-    assert!(selection["description"].as_str().unwrap().contains("theme drafts"));
+    assert!(selection["description"].as_str().unwrap().contains("theme list"));
     for command in [preview, apply] {
         assert_eq!(command.input_schema["properties"]["id"], selection);
     }
@@ -236,7 +236,7 @@ fn named_appearance_actions_describe_the_same_revision_as_the_settings_commands(
         assert_eq!(writer.output_schema, action("appearance", "set").output_schema);
         for field in [
             "theme_id",
-            "personal_theme",
+            "theme_changed",
             "revision",
             "background",
             "background_revision",
@@ -396,71 +396,58 @@ fn the_actions_on_windows_have_their_names() {
 }
 
 #[test]
-fn history_actions_describe_local_choices_and_guarded_decisions() {
-    let list = descriptor_for(ActionId::AppearanceHistory);
-    let pin = descriptor_for(ActionId::AppearancePin);
-    let restore = descriptor_for(ActionId::AppearanceRestore);
-    let undo = descriptor_for(ActionId::ThemeUndo);
-    let remove = descriptor_for(ActionId::AppearanceRemove);
-    assert_eq!(remove.input_schema, restore.input_schema);
-    assert_eq!(
-        pin.input_schema["properties"]["expected_revision"],
-        restore.input_schema["properties"]["expected_revision"]
-    );
-    assert_eq!(
-        remove.output_schema["required"],
-        json!(["removed_revision", "revision"])
-    );
-    for action in [&list, &pin, &restore, &remove, &undo] {
-        assert!(!action.needs_root);
-        assert_eq!(action.mutates, action.act != "history");
-        assert_eq!(action.input_schema["additionalProperties"], false);
-        assert_eq!(action.output_schema["additionalProperties"], false);
+fn theme_and_undo_actions_name_the_version_or_revision_they_expect() {
+    let set = descriptor_for(ActionId::AppearanceSet);
+    let undo = descriptor_for(ActionId::AppearanceUndo);
+    let properties = undo.input_schema["properties"].as_object().unwrap();
+    assert_eq!(properties.keys().collect::<Vec<_>>(), ["expected_revision"]);
+    assert_eq!(undo.output_schema, set.output_schema);
+    let list = descriptor_for(ActionId::ThemeList);
+    let entry = &list.output_schema["properties"]["themes"]["items"];
+    let version = &entry["properties"]["version"];
+    for id in [ActionId::ThemeEdit, ActionId::ThemeReset, ActionId::ThemeDelete] {
+        let input = descriptor_for(id).input_schema;
+        assert_eq!(input["required"], json!(["id", "expected_version"]), "{id:?}");
+        assert_eq!(
+            input["properties"]["expected_version"]["pattern"], version["pattern"],
+            "{id:?}"
+        );
     }
-    let get = descriptor_for(ActionId::AppearanceGet);
-    let sync = descriptor_for(ActionId::AppearanceSync);
-    for action in [&restore, &undo] {
-        let required = action.output_schema["required"].as_array().unwrap();
-        for field in get.output_schema["required"].as_array().unwrap() {
-            assert!(required.contains(field), "missing {field} from {}", action.act);
-        }
-        assert_eq!(action.output_schema["properties"]["applications"], sync.output_schema);
-        assert!(!required.contains(&json!("applications")));
+    for id in [ActionId::ThemeReset, ActionId::ThemeRestore] {
+        assert_eq!(descriptor_for(id).output_schema, *entry, "{id:?}");
     }
-    let entries = &list.output_schema["properties"]["entries"];
-    assert_eq!(entries["maxItems"], 30);
-    assert_eq!(entries["items"]["properties"]["from_agent"]["type"], "boolean");
-    assert_eq!(pin.input_schema["required"], json!(["revision"]));
-    assert_eq!(restore.input_schema["required"], json!(["revision"]));
-    assert_eq!(
-        undo.input_schema["properties"]["overlap"]["enum"],
-        json!(["keep", "replace"])
-    );
-    assert_eq!(
-        undo.output_schema["properties"]["status"]["enum"],
-        json!(["applied", "unchanged", "needs-decision", "review"])
-    );
+    let show = descriptor_for(ActionId::ThemeShow);
+    assert!(!show.mutates);
+    let shown = show.output_schema["properties"].as_object().unwrap();
+    for (field, schema) in entry["properties"].as_object().unwrap() {
+        assert_eq!(&shown[field], schema);
+    }
+    for id in [
+        ActionId::AppearanceUndo,
+        ActionId::ThemeCreate,
+        ActionId::ThemeEdit,
+        ActionId::ThemeReset,
+        ActionId::ThemeDelete,
+        ActionId::ThemeRestore,
+        ActionId::ThemeArtwork,
+    ] {
+        let action = descriptor_for(id);
+        assert!(action.mutates && !action.needs_root, "{id:?}");
+        assert_eq!(action.input_schema["additionalProperties"], false, "{id:?}");
+    }
 }
 
 #[test]
-fn appearance_descriptions_name_the_choices_and_locks_at_stake() {
+fn appearance_descriptions_name_every_choice_that_holds_for_every_theme() {
     for id in [
         ActionId::AppearanceGet,
+        ActionId::AppearanceSet,
         ActionId::AppearanceReset,
-        ActionId::AppearanceRestore,
     ] {
         let action = descriptor_for(id);
-        for choice in [
-            "accent",
-            "font",
-            "icon",
-            "cursor",
-            "lock",
-            "high contrast",
-            "reduced motion",
-        ] {
+        for choice in ["style", "font", "text size", "icon", "cursor", "reduced motion"] {
             assert!(
-                action.description.contains(choice),
+                action.description.to_lowercase().contains(choice),
                 "appearance {} omits {choice}",
                 action.act
             );
@@ -472,11 +459,6 @@ fn appearance_descriptions_name_the_choices_and_locks_at_stake() {
 fn recovery_is_a_personal_write_with_no_optional_choices() {
     let reset = descriptor_for(ActionId::AppearanceReset);
     assert!(reset.mutates);
-    assert!(
-        reset
-            .description
-            .contains("Clear all local accents and the accent lock")
-    );
     assert!(!reset.needs_root);
     assert_eq!(reset.input_schema, empty_input_schema());
     assert_eq!(
@@ -490,62 +472,6 @@ fn recovery_is_a_personal_write_with_no_optional_choices() {
     assert_eq!((reset.thing.as_str(), reset.act.as_str()), ("appearance", "reset"));
 }
 
-fn output_field<'a>(schema: &'a Value, field: &str) -> &'a Value {
-    let property = &schema["properties"][field];
-    if let Some(reference) = property["$ref"].as_str() {
-        schema.pointer(reference.strip_prefix('#').unwrap()).unwrap()
-    } else {
-        property
-    }
-}
-
-#[test]
-fn action_discovery_explains_both_the_displayed_accent_and_its_saved_choice() {
-    let set = descriptor_for(ActionId::AppearanceSet);
-    let get = descriptor_for(ActionId::AppearanceGet);
-    let history = descriptor_for(ActionId::AppearanceHistory);
-    let properties = &set.input_schema["properties"];
-    assert_eq!(properties["accent"]["oneOf"][0]["pattern"], "^#[0-9A-Fa-f]{6}$");
-    assert_eq!(properties["accent"]["oneOf"][1]["enum"], json!(["inherit"]));
-    assert_eq!(properties["lock_accent"]["type"], "boolean");
-    assert_eq!(properties["expected_revision"]["minimum"], 0);
-    let result = &get.output_schema["properties"]["accent"];
-    for source in ["author", "adjustment", "locked", "studio", "accessibility"] {
-        assert!(
-            result["properties"]["source"]["enum"]
-                .as_array()
-                .unwrap()
-                .contains(&json!(source))
-        );
-    }
-    assert_eq!(
-        result["required"],
-        json!(["value", "source", "choice", "choice_source"])
-    );
-    assert_eq!(set.output_schema["properties"]["accent"], *result);
-    let entry = &history.output_schema["properties"]["entries"]["items"]["properties"];
-    assert_eq!(entry["before"]["properties"]["accent"], *result);
-    assert_eq!(entry["after"]["properties"]["accent"], *result);
-    let changes = &entry["accent_changes"];
-    assert_eq!(changes["items"]["oneOf"][0]["properties"]["scope"]["const"], "lock");
-    assert_eq!(changes["items"]["oneOf"][1]["properties"]["scope"]["const"], "theme");
-    assert_eq!(
-        changes["items"]["oneOf"][1]["properties"]["personal_theme"]["type"],
-        "boolean"
-    );
-    for action in [ActionId::ThemeUndo, ActionId::AppearanceRestore] {
-        let schema = descriptor_for(action).output_schema;
-        assert_eq!(schema["properties"]["accent_changes"], *changes);
-        assert_eq!(output_field(&schema, "accent_conflicts")["items"], changes["items"]);
-    }
-    assert!(
-        entry["fields"]["items"]["enum"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("accent"))
-    );
-}
-
 #[test]
 fn visual_settings_are_sparse_in_edits_and_complete_in_saved_choices() {
     let set = descriptor_for(ActionId::AppearanceSet);
@@ -553,12 +479,8 @@ fn visual_settings_are_sparse_in_edits_and_complete_in_saved_choices() {
     assert_eq!(input["minProperties"], 1);
     assert_eq!(input["additionalProperties"], false);
     let props = &input["properties"];
-    assert_eq!(
-        props["style"]["enum"],
-        json!(["crowbar", "minimal", "glass", "sharp", "soft", "classic"])
-    );
+    assert_eq!(props["style"]["enum"], json!(["crowbar", "sharp", "soft", "minimal"]));
     assert_eq!(props["density"]["enum"], json!(["compact", "comfortable", "spacious"]));
-    assert_eq!(props["effects"]["enum"], json!(["automatic", "full", "minimal"]));
     let saved = &set.output_schema["properties"]["visuals"];
     assert_eq!(saved["properties"], *props);
     assert!(
@@ -567,204 +489,56 @@ fn visual_settings_are_sparse_in_edits_and_complete_in_saved_choices() {
             .unwrap()
             .contains(&json!("visuals"))
     );
-    let history = descriptor_for(ActionId::AppearanceHistory);
-    let entry = &history.output_schema["properties"]["entries"]["items"]["properties"];
-    for side in ["before", "after"] {
-        assert_eq!(entry[side]["properties"]["visuals"], *saved);
-        assert!(entry[side]["required"].as_array().unwrap().contains(&json!("visuals")));
-    }
+    assert_eq!(
+        props.as_object().unwrap().len(),
+        crowbar_theme::style::StyleField::ALL.len()
+    );
     for field in crowbar_theme::style::StyleField::ALL {
         let key = serde_json::to_value(field).unwrap();
         let name = key.as_str().unwrap().replace('-', "_");
-        assert!(entry["fields"]["items"]["enum"].as_array().unwrap().contains(&key));
         assert!(saved["required"].as_array().unwrap().contains(&json!(name)));
         for value in props[&name]["enum"].as_array().unwrap() {
             let edit = json!({"visuals":{&name:value}});
-            let choice: crate::appearance::AppearanceSetArgs = serde_json::from_value(edit).unwrap();
-            assert_eq!(choice.visuals.fields().collect::<Vec<_>>(), [field]);
+            let choice: crate::appearance::AppearanceSetArgs = serde_json::from_value(edit.clone()).unwrap();
+            assert_eq!(serde_json::to_value(choice).unwrap(), edit);
         }
     }
 }
 
 #[test]
-fn typography_documents_each_control_and_the_history_of_both_roles() {
+fn font_icon_and_cursor_settings_are_sparse_in_edits_and_complete_in_saved_choices() {
     let set = descriptor_for(ActionId::AppearanceSet);
-    let input = &set.input_schema["properties"]["typography"];
-    assert_eq!(input["minProperties"], 1);
-    assert_eq!(input["additionalProperties"], false);
-    let props = input["properties"].as_object().unwrap();
-    assert_eq!(props.len(), 8);
-    for (name, option) in props {
-        let values = option["enum"]
-            .as_array()
-            .cloned()
-            .unwrap_or_else(|| vec![json!(true), json!(false)]);
-        for value in values {
-            let args = json!({"typography":{name:value}});
-            let edit: crate::appearance::AppearanceSetArgs = serde_json::from_value(args.clone()).unwrap();
-            assert!(!edit.is_empty());
-            assert_eq!(serde_json::to_value(edit).unwrap()["typography"], args["typography"]);
+    for (group, count) in [("typography", 5), ("icons", 2), ("cursor", 2)] {
+        let input = &set.input_schema["properties"][group];
+        assert_eq!(input["minProperties"], 1, "{group}");
+        assert_eq!(input["additionalProperties"], false, "{group}");
+        let properties = input["properties"].as_object().unwrap();
+        assert_eq!(properties.len(), count, "{group}");
+        for (name, field) in properties {
+            for value in field["enum"].as_array().unwrap() {
+                let args = json!({group:{name:value}});
+                let edit: crate::appearance::AppearanceSetArgs = serde_json::from_value(args.clone()).unwrap();
+                assert_eq!(serde_json::to_value(edit).unwrap(), args);
+            }
         }
-    }
-    let saved = &set.output_schema["properties"]["typography"];
-    let history = descriptor_for(ActionId::AppearanceHistory);
-    let entry = &history.output_schema["properties"]["entries"]["items"]["properties"];
-    let changes = &entry["font_changes"];
-    let description = changes["description"].as_str().unwrap();
-    assert!(description.contains("unchanged") && description.contains("inherited"));
-    for role in ["interface", "monospace"] {
-        assert_eq!(
-            saved["properties"][role]["properties"]["family"],
-            props[&format!("{role}_family")]
-        );
-        assert_eq!(
-            saved["properties"][role]["properties"]["source"]["enum"],
-            json!(["default", "adjustment", "locked"])
-        );
-        assert!(
-            entry["fields"]["items"]["enum"]
-                .as_array()
-                .unwrap()
-                .contains(&json!(format!("{role}-font")))
-        );
-    }
-    for action in [ActionId::AppearanceRestore, ActionId::ThemeUndo] {
-        let output = descriptor_for(action).output_schema;
-        for property in ["font_changes", "font_conflicts"] {
-            assert_eq!(output_field(&output, property)["items"], entry["font_changes"]["items"]);
+        if group != "typography" {
+            assert_eq!(
+                set.output_schema["properties"][group]["properties"],
+                input["properties"]
+            );
         }
-    }
-}
-
-#[test]
-fn icon_settings_and_history_describe_the_same_choices_as_the_actions() {
-    let set = descriptor_for(ActionId::AppearanceSet);
-    let input = &set.input_schema["properties"]["icons"];
-    let output = &set.output_schema["properties"]["icons"]["properties"];
-    assert_eq!(input["minProperties"], 1);
-    assert_eq!(input["additionalProperties"], false);
-    let properties = input["properties"].as_object().unwrap();
-    assert_eq!(properties.len(), 4);
-    for (name, field) in properties {
-        let options = field["enum"]
-            .as_array()
-            .cloned()
-            .unwrap_or_else(|| vec![json!(true), json!(false)]);
-        for value in options {
-            let args = json!({"icons":{name:value}});
-            let edit: crate::appearance::AppearanceSetArgs = serde_json::from_value(args.clone()).unwrap();
-            assert!(!edit.is_empty());
-            assert_eq!(serde_json::to_value(edit).unwrap()["icons"], args["icons"]);
-        }
-    }
-    for field in ["treatment", "folder"] {
-        assert_eq!(output[field]["properties"]["value"], properties[field]);
-    }
-    let history = descriptor_for(ActionId::AppearanceHistory);
-    let entry = &history.output_schema["properties"]["entries"]["items"]["properties"];
-    let changes = &entry["icon_changes"];
-    let description = changes["description"].as_str().unwrap();
-    assert!(description.contains("unchanged") && description.contains("inherited"));
-    for field in ["icon-treatment", "folder-color", "icon-lock"] {
-        assert!(
-            entry["fields"]["items"]["enum"]
-                .as_array()
-                .unwrap()
-                .contains(&json!(field))
-        );
-    }
-    for action in [ActionId::AppearanceRestore, ActionId::ThemeUndo] {
-        let output = descriptor_for(action).output_schema;
-        for field in ["icon_changes", "icon_conflicts"] {
-            assert_eq!(output_field(&output, field), changes);
-        }
-    }
-}
-
-#[test]
-fn cursor_settings_and_history_describe_the_same_choices_as_the_actions() {
-    let set = descriptor_for(ActionId::AppearanceSet);
-    let input = &set.input_schema["properties"]["cursor"];
-    let output = &set.output_schema["properties"]["cursor"]["properties"];
-    assert_eq!(input["minProperties"], 1);
-    assert_eq!(input["additionalProperties"], false);
-    let properties = input["properties"].as_object().unwrap();
-    assert_eq!(properties.len(), 5);
-    for (name, field) in properties {
-        let options = field["enum"]
-            .as_array()
-            .cloned()
-            .unwrap_or_else(|| vec![json!(true), json!(false)]);
-        for value in options {
-            let args = json!({"cursor":{name:value}});
-            let edit: crate::appearance::AppearanceSetArgs = serde_json::from_value(args.clone()).unwrap();
-            assert!(!edit.is_empty());
-            assert_eq!(serde_json::to_value(edit).unwrap()["cursor"], args["cursor"]);
-        }
-    }
-    for field in ["family", "size"] {
-        assert_eq!(output[field]["properties"]["value"], properties[field]);
-    }
-    let history = descriptor_for(ActionId::AppearanceHistory);
-    let entry = &history.output_schema["properties"]["entries"]["items"]["properties"];
-    let changes = &entry["cursor_changes"];
-    let description = changes["description"].as_str().unwrap();
-    assert!(description.contains("unchanged") && description.contains("inherited"));
-    for field in ["cursor-family", "cursor-size"] {
-        assert!(
-            entry["fields"]["items"]["enum"]
-                .as_array()
-                .unwrap()
-                .contains(&json!(field))
-        );
-    }
-    for action in [ActionId::AppearanceRestore, ActionId::ThemeUndo] {
-        let output = descriptor_for(action).output_schema;
-        for field in ["cursor_changes", "cursor_conflicts"] {
-            assert_eq!(output_field(&output, field), changes);
-        }
-    }
-}
-
-#[test]
-fn high_contrast_is_an_optional_edit_and_visible_in_queries_and_history() {
-    let edit = descriptor_for(ActionId::AppearanceSet);
-    assert_eq!(edit.input_schema["properties"]["high_contrast"]["type"], "boolean");
-    for action in [
-        ActionId::AppearanceGet,
-        ActionId::AppearanceSet,
-        ActionId::AppearanceReset,
-        ActionId::AppearanceRestore,
-        ActionId::ThemeUndo,
-    ] {
-        let output = descriptor_for(action).output_schema;
-        for name in ["reduced_motion", "high_contrast", "contrast_adjusted"] {
-            assert_eq!(output["properties"][name]["type"], "boolean");
-            assert!(output["required"].as_array().unwrap().contains(&json!(name)));
-        }
-    }
-    let list = descriptor_for(ActionId::AppearanceHistory);
-    let entry = &list.output_schema["properties"]["entries"]["items"]["properties"];
-    assert!(
-        entry["fields"]["items"]["enum"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("high-contrast"))
-    );
-    for side in ["before", "after"] {
-        assert_eq!(entry[side]["properties"]["high_contrast"]["type"], "boolean");
     }
 }
 
 #[test]
 fn adding_and_revising_artwork_use_the_reported_settings_and_only_revisions_offer_recolor() {
     let edit = descriptor_for(ActionId::ThemeEdit);
-    let list = descriptor_for(ActionId::ThemeDrafts);
+    let show = descriptor_for(ActionId::ThemeShow);
     let forms = edit.input_schema["properties"]["generate"]["oneOf"].as_array().unwrap();
     assert_eq!(forms.len(), 2);
     assert_eq!(forms[0]["required"], json!(["generator", "seed"]));
     assert_eq!(forms[1]["required"], json!(["generator", "seed", "replace"]));
-    let recipe = &list.output_schema["properties"]["wallpapers"]["items"]["oneOf"][1]["properties"];
+    let recipe = &show.output_schema["properties"]["recipes"]["additionalProperties"]["properties"];
     let settings = &recipe["settings"]["properties"];
     assert_eq!(forms[0]["properties"], *settings);
     let mut update = settings.clone();
@@ -777,41 +551,9 @@ fn adding_and_revising_artwork_use_the_reported_settings_and_only_revisions_offe
         json!({"generator":"waves","seed":1,"replace":0}),
         json!({"generator":"waves","seed":1,"replace":0,"recolor":true}),
     ] {
-        let input = json!({"id":"hills","expected_revision":2,"generate":settings});
-        let args: crate::appearance::drafts::ThemeEditArgs = serde_json::from_value(input).unwrap();
+        let input = json!({"id":"hills","expected_version":"0123456789abcdef","generate":settings});
+        let args: crate::appearance::library::ThemeEditArgs = serde_json::from_value(input).unwrap();
         let encoded = serde_json::to_value(args).unwrap();
         assert_eq!(encoded["generate"], settings);
     }
-}
-
-#[test]
-fn appearance_profiles_describe_shared_choices_and_keep_browsing_read_only() {
-    let list = descriptor_for(ActionId::ProfileList);
-    let compare = descriptor_for(ActionId::ProfileCompare);
-    let save = descriptor_for(ActionId::ProfileSave);
-    let apply = descriptor_for(ActionId::ProfileApply);
-    for (action, mutates) in [(&list, false), (&compare, false), (&save, true), (&apply, true)] {
-        assert_eq!(action.thing, "profile");
-        assert_eq!(action.mutates, mutates);
-        assert!(!action.needs_root);
-        assert_eq!(action.input_schema["additionalProperties"], false);
-        assert_eq!(action.output_schema["additionalProperties"], false);
-    }
-    assert_eq!(
-        list.output_schema["properties"]["profiles"]["items"],
-        save.output_schema
-    );
-    assert_eq!(compare.input_schema["required"], json!(["to"]));
-    assert_eq!(
-        compare.output_schema["properties"]["from"],
-        compare.output_schema["properties"]["to"]
-    );
-    assert_eq!(
-        compare.output_schema["properties"]["to"]["properties"]["summary"],
-        save.output_schema
-    );
-    assert_eq!(
-        apply.output_schema,
-        descriptor_for(ActionId::AppearanceSet).output_schema
-    );
 }

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use super::{ActionDescriptor, ActionId, drafts};
+use super::{ActionDescriptor, ActionId, theme};
 use serde_json::json;
 
 pub(super) fn describe(id: ActionId) -> ActionDescriptor {
@@ -11,8 +11,8 @@ pub(super) fn describe(id: ActionId) -> ActionDescriptor {
     let ids = json!({"type":"array","maxItems":16,"items":slug});
     let hash = json!({"type":"string","pattern":"^[0-9a-f]{64}$"});
     let source = json!({"oneOf":[
-        {"type":"object","additionalProperties":false,"required":["draft","expected_revision","author","license"],
-            "properties":{"draft":drafts::draft_id(),"expected_revision":drafts::revision(),"author":author,"license":license,"include_generated":{"type":"boolean"}}},
+        {"type":"object","additionalProperties":false,"required":["theme","expected_version","author","license"],
+            "properties":{"theme":super::theme_id_schema(),"expected_version":theme::version(),"author":author,"license":license}},
         {"type":"object","additionalProperties":false,"required":["bundle"],
             "properties":{"bundle":path,"parents":{"type":"array","maxItems":7,"items":path},"include":ids}},
         {"type":"object","additionalProperties":false,"required":["bundle","author","license"],
@@ -30,7 +30,7 @@ pub(super) fn describe(id: ActionId) -> ActionDescriptor {
         thing:id.thing().into(),
         act:id.act().into(),
         summary:"Review or export a self-contained v2 theme to a new folder.".into(),
-        description:"Without confirm, review credits, exclusions and default wallpapers without writing. Supply exact local parents nearest first. For v2, include only named wallpapers you have permission to redistribute. For drafts or v1, give public author and terms. Draft pictures stay private. Opt into generated artwork with include_generated. Repeat the same arguments with the review code as confirm to publish a verified copy. No installation or desktop changes.".into(),
+        description:"Without confirm, review credits, exclusions and default wallpapers without writing. Supply exact local parents nearest first. For v2, include only named wallpapers you have permission to redistribute. For a theme of the library or v1, give public author and terms. The wallpapers of a library theme stay private. Repeat the same arguments with the review code as confirm to publish a verified copy. No installation or desktop changes.".into(),
         mutates:true,
         needs_root:false,
         input_schema:json!({"type":"object","required":["source","destination"],"additionalProperties":false,

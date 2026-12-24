@@ -4,16 +4,17 @@ use super::{ConnectedTrial, TrialWatch, connect, invalid_reply, request, unavail
 use crate::{
     ActionError,
     appearance::{
-        AppearancePaths, WallpaperOrigin,
-        drafts::{Draft, Picture, WallpaperStudy},
-        pictures, revision, themes,
+        AppearancePaths, PersonalPicture, WallpaperOrigin,
+        library::{Picture, WallpaperStudy, WorkingTheme},
+        pictures, revision,
+        selection::Background,
     },
 };
 use crowbar_ipc::line::{read_bounded_line, write_json_line};
-use crowbar_protocol::launcher::{
-    EditPreview, EditReady, EditSettings, MAX_REPLY_BYTES, Reply, TrialCommand, TrialInfo,
+use crowbar_protocol::launcher::{EditPreview, EditReady, MAX_REPLY_BYTES, Reply, TrialCommand, TrialInfo};
+use crowbar_theme::{
+    ActiveTheme, Appearance, Theme, ThemeColors, accessibility::display_colors, artwork::Recipe, wallpaper,
 };
-use crowbar_theme::{ActiveTheme, Appearance, Theme, ThemeColors, artwork::Recipe, personalization::Field, wallpaper};
 use std::{
     io::Write,
     net::Shutdown,
@@ -35,18 +36,16 @@ impl PartialEq for ReviewedPicture {
 enum PictureSource {
     Keep,
     Builtin,
-    Personal(crate::appearance::PersonalPicture),
-    Catalog(Box<Theme>, String, Option<[u8; 32]>),
-    Draft(ReviewedPicture),
+    Personal(PersonalPicture),
+    Listed(Box<Theme>, String, Option<[u8; 32]>),
+    Working(ReviewedPicture),
     Study(Recipe),
 }
 
 impl PictureSource {
     fn satisfies(&self, request: &Self) -> bool {
         match (self, request) {
-            (Self::Catalog(theme, name, _), Self::Catalog(next, background, None)) => {
-                theme == next && name == background
-            }
+            (Self::Listed(theme, name, _), Self::Listed(next, background, None)) => theme == next && name == background,
             _ => self == request,
         }
     }
@@ -66,15 +65,13 @@ pub struct LiveEdit {
 }
 
 impl LiveEdit {
-    pub fn settings(base_revision: u64, active: ActiveTheme, editor: ActiveTheme, reduced_motion: bool) -> Self {
+    /// Unsaved preferences over the saved revision they start from. The wallpaper stays.
+    pub fn settings(base_revision: u64, active: ActiveTheme, reduced_motion: bool) -> Self {
         Self {
             palette: Palette::Settings(Box::new(EditPreview {
+                base_revision,
                 active,
-                settings: EditSettings {
-                    base_revision,
-                    reduced_motion,
-                    editor: Some(editor),
-                },
+                reduced_motion: Some(reduced_motion),
                 keep_wallpaper: true,
                 wallpaper_bytes: 0,
             })),
@@ -82,7 +79,7 @@ impl LiveEdit {
         }
     }
 
-    pub fn personal(mut self, picture: &crate::appearance::PersonalPicture) -> Self {
+    pub fn personal(mut self, picture: &PersonalPicture) -> Self {
         self.picture = PictureSource::Personal(picture.clone());
         self
     }
@@ -93,24 +90,21 @@ impl LiveEdit {
     }
 
     pub fn catalog(mut self, theme: &Theme, background: &str, digest: Option<[u8; 32]>) -> Self {
-        self.picture = PictureSource::Catalog(Box::new(theme.clone()), background.into(), digest);
+        self.picture = PictureSource::Listed(Box::new(theme.clone()), background.into(), digest);
         self
     }
 
-    /// Keep returned artwork and its working copies local until explicitly saved.
-    pub fn design(draft: &Draft, study: Option<&WallpaperStudy>) -> Option<Self> {
-        if draft.pending_artwork {
-            return None;
-        }
-        let picture = match (study, draft.selected()) {
+    /// A theme open in Theme Studio, with its first picture or the study being tried. A pinned picture stays.
+    pub fn design(theme: &WorkingTheme, study: Option<&WallpaperStudy>) -> Self {
+        let picture = match (study, theme.selected()) {
             (Some(study), _) => PictureSource::Study(study.recipe()),
-            (None, Some(index)) => PictureSource::Draft(ReviewedPicture(draft.pictures()[index].clone())),
+            (None, Some(index)) => PictureSource::Working(ReviewedPicture(theme.pictures()[index].clone())),
             _ => PictureSource::Builtin,
         };
-        Some(Self {
-            palette: Palette::Design(draft.variant, Box::new(draft.colors())),
+        Self {
+            palette: Palette::Design(theme.appearance, Box::new(theme.colors())),
             picture,
-        })
+        }
     }
 
     fn prepare(
@@ -130,37 +124,26 @@ impl LiveEdit {
                 if saved.wallpaper_pinned() {
                     picture = PictureSource::Keep;
                 }
-                let display = saved.preferences().display_colors(
-                    tone,
-                    &colors,
-                    Field {
-                        locked: saved.personalization().locked_accent,
-                        ..Default::default()
-                    },
-                );
+                let display = display_colors(tone, &colors);
+                let own = matches!(picture, PictureSource::Working(_) | PictureSource::Study(_));
                 EditPreview {
+                    base_revision: saved.revision(),
                     active: ActiveTheme {
-                        theme_id: "draft-preview".into(),
-                        theme_name: "Draft preview".into(),
+                        theme_id: "theme-preview".into(),
+                        theme_name: "Theme preview".into(),
                         appearance: tone,
                         colors: display.colors,
                         contrast: display.contrast,
-                        background: matches!(picture, PictureSource::Draft(_) | PictureSource::Study(_))
-                            .then(|| "draft-wallpaper".into()),
+                        background: own.then(|| "wallpaper".into()),
                         background_revision: None,
                         ..saved.active_without_path()
                     },
-                    settings: EditSettings {
-                        base_revision: saved.revision(),
-                        editor: None,
-                        reduced_motion: saved.preferences().reduced_motion,
-                    },
+                    reduced_motion: None,
                     keep_wallpaper: false,
                     wallpaper_bytes: 0,
                 }
             }
         };
-        let editor_follows = edit.settings.editor.as_ref() == Some(&edit.active);
         edit.keep_wallpaper = picture == PictureSource::Keep;
         let pixels = match picture {
             PictureSource::Keep | PictureSource::Builtin => None,
@@ -179,9 +162,6 @@ impl LiveEdit {
         } else if !edit.keep_wallpaper {
             edit.active.background_revision = None;
         }
-        if editor_follows {
-            edit.settings.editor = Some(edit.active.clone());
-        }
         Ok(Prepared { edit, pixels })
     }
 }
@@ -198,12 +178,19 @@ impl Cached {
         cancelled: &dyn Fn() -> bool,
     ) -> Result<Self, ActionError> {
         let pixels = match &mut source {
-            PictureSource::Catalog(theme, name, digest) => {
-                let (pixels, actual) = themes::preview_pixels(paths, theme, name, *digest)?;
-                *digest = Some(actual);
-                pixels
+            PictureSource::Listed(theme, name, digest) => {
+                let store = paths.theme_store();
+                if store.get_theme(&theme.id).as_ref() != Some(theme) {
+                    return Err(ActionError::conflict("This theme changed. Review it again."));
+                }
+                let background = Background::stage(&store, theme, name)?;
+                if digest.is_some_and(|digest| background.digest != digest) {
+                    return Err(ActionError::conflict("This picture changed. Choose it again."));
+                }
+                *digest = Some(background.digest);
+                background.pixels
             }
-            PictureSource::Draft(ReviewedPicture(picture)) => {
+            PictureSource::Working(ReviewedPicture(picture)) => {
                 pictures::bundled_pixels(Path::new(picture.name()), picture.verified_bytes()?)?
             }
             PictureSource::Study(recipe) => {
@@ -239,9 +226,8 @@ impl Prepared {
             return Err(invalid_reply());
         };
         if !valid(&info)
-            || info.base_revision != self.edit.settings.base_revision
+            || info.base_revision != self.edit.base_revision
             || info.theme_id != self.edit.active.theme_id
-            || info.draft.is_some()
             || info.background != self.edit.active.background
             || info.keeps_photo != self.edit.keep_wallpaper
         {
@@ -445,7 +431,7 @@ mod tests {
             let mut preview = LivePreview::new(move || {
                 let _ = tx.send(());
             });
-            let edit = LiveEdit::settings(0, active.clone(), active.clone(), false);
+            let edit = LiveEdit::settings(0, active.clone(), false);
             let next = preview_fixture::receive(&listener);
             preview.update(&paths, Some(edit.clone().catalog(&theme, "sky.png", None)));
             rx.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -470,10 +456,10 @@ mod tests {
     fn a_superseded_study_stops_before_filling_the_wallpaper_cache() {
         let dir = tempfile::tempdir().unwrap();
         let paths = AppearancePaths::in_dir(dir.path().join("config"), dir.path().join("system"));
-        let draft = Draft::blank();
-        let recipe = Recipe::new(Default::default(), &draft.colors());
+        let theme = WorkingTheme::blank();
+        let recipe = Recipe::new(Default::default(), &theme.colors());
         let study = WallpaperStudy::render(recipe, &|| false).unwrap();
-        let edit = LiveEdit::design(&draft, Some(&study)).unwrap();
+        let edit = LiveEdit::design(&theme, Some(&study));
         let mut preview = LivePreview::new(|| {});
         let generation = preview.worker.lock().generation;
         preview.cancel();

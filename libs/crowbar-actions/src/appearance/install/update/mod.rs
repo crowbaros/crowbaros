@@ -39,20 +39,19 @@ fn changed() -> ActionError {
 
 fn collisions(store: &ThemeStore, installed: &Installation, new: &Release) -> Vec<String> {
     let taken = taken(store);
-    let mut issues = Vec::new();
-    let available = store.list_themes();
-    for theme in new.variants.values() {
-        let id = &theme.id;
-        let retained = installed.release.variants.values().any(|v| v.id == *id);
-        let visible = available
-            .iter()
-            .any(|item| item.id == *id && item.builtin && item.root_dir.as_ref() == Some(&installed.root));
-        let personal = !matches!(store.user_themes_dir().join(id).symlink_metadata(),Err(e) if e.kind()==std::io::ErrorKind::NotFound);
-        if personal || if retained { !visible } else { taken(id) } {
-            issues.push(format!("The ID {id} is in use by another design. Install separately."));
-        }
-    }
-    issues
+    new.variants
+        .values()
+        .map(|theme| &theme.id)
+        .filter(|id| {
+            if installed.release.variants.values().any(|kept| kept.id == **id) {
+                let beneath = store.original_theme(id);
+                beneath.is_none_or(|theme| theme.root_dir.as_ref() != Some(&installed.root))
+            } else {
+                taken(id)
+            }
+        })
+        .map(|id| format!("The ID {id} is in use by another design. Install separately."))
+        .collect()
 }
 
 struct Candidate {
@@ -79,7 +78,8 @@ impl Candidate {
         let mut item = prepare(paths, &input, port, cancelled)?;
         let index = item.index()?;
         let files = Inventory::staged(&item)?;
-        let reference = files.reference(id, &item.release, false)?;
+        let digest = item.release.index_digest(id).ok_or_else(changed)?;
+        let reference = files.reference(digest, &item.release, false)?;
         item.staged.insert(INDEX.into(), index);
         Ok(Self {
             reference,
@@ -91,7 +91,7 @@ impl Candidate {
 
     fn retained(store: &ThemeStore, id: &str, reference: &ReleaseRef) -> Result<Self, ActionError> {
         let (root, release) = reference.read(store, id).ok_or_else(changed)?;
-        let files = Inventory::verified(&root, id, &release, reference)?;
+        let files = Inventory::verified(&root, &release, reference)?;
         Ok(Self {
             reference: reference.clone(),
             release,
@@ -172,7 +172,7 @@ pub fn update(
     let saved = store.display_appearance().map_err(revision::store_error)?;
     let before = Inventory::read(&installed.root, current)?;
     let original = installed.root == store.releases_dir().join(id);
-    let active = before.reference(id, current, original)?;
+    let active = before.reference(installed.index.clone(), current, original)?;
     if selection.current.as_ref().is_some_and(|item| *item != active) {
         return Err(changed());
     }
@@ -212,6 +212,14 @@ pub fn update(
     if let Some(item) = &candidate {
         report.compare(current, &item.release, &before, &item.files);
         report.conflicts.extend(collisions(&store, &installed, &item.release));
+        for theme in item.release.variants.values() {
+            if store.library_theme(&theme.id).is_some_and(|entry| entry.modified) {
+                report.changes.push(format!(
+                    "{} · Your edits stay. Reset the theme to use the release as it is.",
+                    theme.id
+                ));
+            }
+        }
         if let Some(prepared) = &item.staging {
             if prepared.release.parents.iter().any(|pin| &pin.id == id) {
                 report
@@ -245,7 +253,7 @@ pub fn update(
     if store.installation(id).as_ref() != Some(&installed) {
         return Err(changed());
     }
-    Inventory::verified(&installed.root, id, current, &active)?;
+    Inventory::verified(&installed.root, current, &active)?;
     if let Some(item) = candidate {
         if !collisions(&store, &installed, &item.release).is_empty() {
             return Err(changed());

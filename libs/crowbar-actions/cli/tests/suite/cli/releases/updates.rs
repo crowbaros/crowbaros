@@ -48,12 +48,18 @@ fn accept(home: &TempHome, proposal: &str, report: &Value) -> Value {
     done
 }
 
+fn desktop(home: &TempHome) -> Value {
+    let mut shown = success(home, &["appearance", "get", "--json"]);
+    shown.as_object_mut().unwrap().remove("theme_changed").unwrap();
+    shown
+}
+
 fn installed(home: &TempHome) -> Value {
     success(home, &["theme", "update", "harbor", "--json"])
 }
 
 #[test]
-fn review_and_rollback_keep_customizations_and_do_not_apply_a_release() {
+fn review_and_rollback_do_not_apply_a_release_and_keep_the_chosen_picture() {
     let home = TempHome::new("review-update");
     let store = home.appearance_paths().theme_store();
     let original = release(&home, "1.0.0", "#8edced", &["bay", "shore"]);
@@ -65,11 +71,8 @@ fn review_and_rollback_keep_customizations_and_do_not_apply_a_release() {
     let manifest = fs::read(root.join("source/theme.json")).unwrap();
     let index = fs::read(root.join("release.json")).unwrap();
     success(&home, &["theme", "apply", "harbor", "shore.png", "--json"]);
-    success(&home, &["appearance", "set", "--accent", "#46c992", "--json"]);
-    let first = success(&home, &["appearance", "get", "--json"]);
-    assert_eq!(first["theme_accent"], "#46c992");
-    success(&home, &["appearance", "pin", "2", "--json"]);
-    let history = success(&home, &["appearance", "history", "--json"]);
+    let first = desktop(&home);
+    assert_eq!(first["accent"], "#8edced");
     let preview = review(&home, path);
     assert_eq!(preview["accepted"], false);
     assert_eq!(preview["current"]["version"], "1.0.0");
@@ -95,84 +98,69 @@ fn review_and_rollback_keep_customizations_and_do_not_apply_a_release() {
     assert_eq!(fs::read(root.join("source/theme.json")).unwrap(), manifest);
     assert_eq!(store.get_theme("harbor").unwrap().colors.accent, 0xffb454);
     assert!(store.resolve_background_path(&old, Some("bay.png")).unwrap().is_file());
-    assert_eq!(success(&home, &["appearance", "get", "--json"]), first);
-    assert_eq!(success(&home, &["appearance", "history", "--json"]), history);
+    assert_eq!(desktop(&home), first);
+    assert_eq!(success(&home, &["appearance", "get", "--json"])["theme_changed"], true);
     success(&home, &["theme", "apply", "harbor", "--json"]);
-    let second = success(&home, &["appearance", "get", "--json"]);
+    let second = desktop(&home);
     assert_eq!(second["selected_background"], "shore.png");
-    assert_eq!(second["accent"]["value"], "#46c992");
+    assert_eq!(second["accent"], "#ffb454");
     let undo = review(&home, "--rollback");
     assert_eq!(undo["proposed"]["version"], "1.0.0");
     accept(&home, "--rollback", &undo);
-    assert_eq!(success(&home, &["appearance", "get", "--json"]), second);
+    assert_eq!(desktop(&home), second);
     assert_eq!(store.get_theme("harbor").unwrap().colors.accent, 0x8edced);
     let restored = success(&home, &["theme", "apply", "harbor", "--json"]);
-    assert_eq!(restored["theme_accent"], first["theme_accent"]);
+    assert_eq!(restored["accent"], first["accent"]);
     assert_eq!(restored["selected_background"], "shore.png");
     assert_eq!(installed(&home)["previous"]["version"], "2.0.0");
 }
 
 #[test]
-fn an_app_keeps_the_reviewed_palette_through_release_updates_and_rollback() {
-    let home = TempHome::new("app-edition");
+fn the_persons_edits_stay_over_a_release_that_is_updated_beneath_them() {
+    let home = TempHome::new("edited-release");
     let store = home.appearance_paths().theme_store();
-    let original = release(&home, "1.0.0", "#8edced", &[]);
-    let proposal = release(&home, "2.0.0", "#ffb454", &[]);
-    success(&home, &["theme", "install", original.to_str().unwrap(), "--json"]);
-    let choose = || {
-        success(
-            &home,
-            &[
-                "appearance",
-                "set",
-                "--app",
-                "editor=installed:harbor",
-                "--app",
-                "foot=installed:harbor",
-                "--json",
-            ],
-        )
-    };
-    let colors = || {
-        let saved = store.display_appearance().unwrap();
-        let editor = saved
-            .app_theme(serde_json::from_value(json!("editor")).unwrap())
-            .unwrap();
-        let foot = saved.app_theme(serde_json::from_value(json!("foot")).unwrap()).unwrap();
-        assert_eq!(editor.colors, foot.colors);
-        let palette = fs::read_to_string(store.xdg_config_dir().join("foot/theme.ini")).unwrap();
-        assert!(palette.contains(&format!(" {:06x}", foot.colors.accent)));
-        editor.colors
-    };
-    choose();
-    let before = colors();
+    let original = release(&home, "1.0.0", "#8edced", &["shore"]);
+    let proposal = release(&home, "2.0.0", "#ffb454", &["shore"]);
     let path = proposal.to_str().unwrap();
-    accept(&home, path, &review(&home, path));
-    assert_eq!(colors(), before);
-    let untouched = success(&home, &["appearance", "set", "--reduced-motion", "false", "--json"]);
-    assert_eq!(untouched["apps"]["editor"]["available"], false);
-    assert_eq!(untouched["apps"]["editor"]["retained"], true);
-    let human = home.run(&["appearance", "get"], None);
-    let message = String::from_utf8(human.stdout).unwrap();
-    assert!(message.contains("Using saved colors."), "{message}");
-    assert!(message.contains("Open a new Foot window"), "{message}");
-    assert!(!message.contains("Following desktop."), "{message}");
-    assert_eq!(colors(), before);
-    let after = choose();
-    assert_eq!(after["apps"]["editor"]["available"], true);
-    let updated = colors();
-    assert_ne!(updated, before);
-    let review_id = after["revision"].to_string();
-    let plan = success(&home, &["theme", "undo", &review_id, "--review", "--json"]);
-    let fields = plan["values"].as_array().unwrap();
-    assert_eq!(fields.len(), 2);
-    for field in fields {
-        assert_ne!(field["current"], field["proposed"], "{field}");
-    }
-    accept(&home, "--rollback", &review(&home, "--rollback"));
-    assert_eq!(colors(), updated);
-    choose();
-    assert_eq!(colors(), before);
+    success(&home, &["theme", "install", original.to_str().unwrap(), "--json"]);
+    let version = store.get_theme("harbor").unwrap().version();
+    let edit = |version: &str, color: &str| {
+        let color = format!("--color=accent={color}");
+        let args = [
+            "theme",
+            "edit",
+            "harbor",
+            "--expected-version",
+            version,
+            &color,
+            "--json",
+        ];
+        success(&home, &args)
+    };
+    let edited = edit(&version, "#46c992");
+    let preview = review(&home, path);
+    assert!(
+        preview["changes"].to_string().contains("harbor · Your edits stay."),
+        "{preview}"
+    );
+    assert_eq!(preview["conflicts"], json!([]));
+    accept(&home, path, &preview);
+    assert_eq!(installed(&home)["current"]["version"], "2.0.0");
+    assert_eq!(store.get_theme("harbor").unwrap().colors.accent, 0x46c992);
+    assert_eq!(
+        success(&home, &["theme", "apply", "harbor", "--json"])["accent"],
+        "#46c992"
+    );
+    let kept = edited["version"].as_str().unwrap();
+    let reset = success(
+        &home,
+        &["theme", "reset", "harbor", "--expected-version", kept, "--json"],
+    );
+    assert_eq!(
+        (&reset["origin"], &reset["modified"]),
+        (&json!("installed"), &json!(false))
+    );
+    assert_eq!(store.get_theme("harbor").unwrap().colors.accent, 0xffb454);
 }
 
 #[test]
@@ -354,7 +342,7 @@ fn rollback_recalls_the_carried_wallpaper_of_an_unapplied_release() {
     let third = release(&home, "3.0.0", "#ffd280", &["cove"]);
     success(&home, &["theme", "install", first.to_str().unwrap(), "--json"]);
     success(&home, &["theme", "apply", "harbor", "shore.png", "--json"]);
-    let original = success(&home, &["appearance", "get", "--json"]);
+    let original = desktop(&home);
     let confirm = |proposal| accept(&home, proposal, &review(&home, proposal));
     confirm(second.to_str().unwrap());
     let update = confirm(third.to_str().unwrap());
@@ -362,7 +350,7 @@ fn rollback_recalls_the_carried_wallpaper_of_an_unapplied_release() {
     confirm("--pin");
     confirm("--unpin");
     let rollback = confirm("--rollback");
-    assert_eq!(success(&home, &["appearance", "get", "--json"]), original);
+    assert_eq!(desktop(&home), original);
     let apply = || success(&home, &["theme", "apply", "harbor", "--json"]);
     assert_eq!(apply()["selected_background"], "shore.png");
     assert!(rollback["changes"].to_string().contains("Keep wallpaper shore.png"));
@@ -381,7 +369,7 @@ fn a_later_update_can_restore_the_active_wallpaper_after_unapplied_versions_omit
     let fourth = release(&home, "4.0.0", "#eed280", &["cloud", "shore"]);
     success(&home, &["theme", "install", first.to_str().unwrap(), "--json"]);
     success(&home, &["theme", "apply", "harbor", "shore.png", "--json"]);
-    let before = success(&home, &["appearance", "get", "--json"]);
+    let before = desktop(&home);
     for source in [&second, &third, &fourth] {
         let path = source.to_str().unwrap();
         let proposal = review(&home, path);
@@ -390,13 +378,13 @@ fn a_later_update_can_restore_the_active_wallpaper_after_unapplied_versions_omit
         }
         accept(&home, path, &proposal);
     }
-    assert_eq!(success(&home, &["appearance", "get", "--json"]), before);
+    assert_eq!(desktop(&home), before);
     let applied = success(&home, &["theme", "apply", "harbor", "--json"]);
     assert_eq!(applied["selected_background"], "shore.png");
 }
 
 #[test]
-fn a_returning_variant_lists_and_recovers_its_accent_and_picture_on_rollback_and_update() {
+fn a_returning_variant_recovers_its_picture_on_rollback_and_update() {
     let home = TempHome::new("return-variant");
     let first = release(&home, "1.0.0", "#8edced", &["dawn", "noon"]);
     let second = release(&home, "2.0.0", "#ffb454", &[]);
@@ -410,13 +398,11 @@ fn a_returning_variant_lists_and_recovers_its_accent_and_picture_on_rollback_and
     }
     success(&home, &["theme", "install", first.to_str().unwrap(), "--json"]);
     success(&home, &["theme", "apply", "harbor-day", "noon.png", "--json"]);
-    success(&home, &["appearance", "set", "--accent", "#46c992", "--json"]);
     let path = second.to_str().unwrap();
     accept(&home, path, &review(&home, path));
     let check = |proposal: &str| {
         let report = review(&home, proposal);
         let changes = report["changes"].to_string();
-        assert!(changes.contains("harbor-day · Keep personal accent."));
         assert!(changes.contains("harbor-day · Keep wallpaper noon.png."));
         report
     };
@@ -426,7 +412,6 @@ fn a_returning_variant_lists_and_recovers_its_accent_and_picture_on_rollback_and
     accept(&home, path, &check(path));
     let applied = success(&home, &["theme", "apply", "harbor-day", "--json"]);
     assert_eq!(applied["selected_background"], "noon.png");
-    assert_eq!(applied["theme_accent"], "#46c992");
 }
 
 #[test]
@@ -475,8 +460,7 @@ fn a_variant_can_roll_back_to_inherited_art_with_no_source_or_parent_left() {
     let path = folder.to_str().unwrap();
     success(&home, &["theme", "install", path, "--as", "gold", "--json"]);
     success(&home, &["theme", "apply", "gold-moon", "--json"]);
-    success(&home, &["appearance", "set", "--accent", "#46c992", "--json"]);
-    let design = success(&home, &["appearance", "get", "--json"]);
+    let design = desktop(&home);
     let store = home.appearance_paths().theme_store();
     let before = store.get_theme("gold-moon").unwrap();
     let saved = store.display_appearance().unwrap().wallpaper_bytes(&store).unwrap();
@@ -492,14 +476,13 @@ fn a_variant_can_roll_back_to_inherited_art_with_no_source_or_parent_left() {
     };
     assert!(change(path)["missing"].to_string().contains("gold-moon"));
     assert!(store.get_theme("gold-moon").is_none());
-    assert_eq!(success(&home, &["appearance", "get", "--json"]), design);
+    assert_eq!(desktop(&home), design);
     fs::remove_dir_all(folder).unwrap();
     fs::remove_dir_all(parent).unwrap();
     fs::remove_dir_all(store.releases_dir().join("harbor")).unwrap();
     let rollback = change("--rollback");
     assert_eq!(rollback["proposed"]["version"], "1.0.0");
     let changes = rollback["changes"].to_string();
-    assert!(changes.contains("gold-moon · Keep personal accent."));
     assert!(changes.contains("gold-moon · Keep wallpaper sea.png."));
     let restored = store.get_theme("gold-moon").unwrap();
     assert_eq!(restored, before);
@@ -511,7 +494,7 @@ fn a_variant_can_roll_back_to_inherited_art_with_no_source_or_parent_left() {
         store.display_appearance().unwrap().wallpaper_bytes(&store).unwrap(),
         saved
     );
-    assert_eq!(success(&home, &["appearance", "get", "--json"]), design);
+    assert_eq!(desktop(&home), design);
 }
 
 #[test]
@@ -569,59 +552,4 @@ fn a_reviewed_update_keeps_the_full_wallpaper_filename_at_the_filesystem_limit()
     assert_eq!(fs::read(art).unwrap(), picture(&home));
     accept(&home, "--rollback", &review(&home, "--rollback"));
     assert_eq!(installed(&home)["current"]["version"], "1.0.0");
-}
-
-#[test]
-fn repeating_a_tone_choice_adopts_a_newly_available_companion_only_on_request() {
-    let home = TempHome::new("app-companion");
-    let mut family = harbor();
-    let original = bundle(&home, "first", &family);
-    success(&home, &["theme", "install", original.to_str().unwrap(), "--json"]);
-    let choose = ["appearance", "set", "--app", "editor=always-light", "--json"];
-    success(&home, &choose);
-    success(&home, &["theme", "apply", "nord", "--json"]);
-    success(&home, &["theme", "apply", "harbor", "--json"]);
-    let human = home.run(&["appearance", "get"], None);
-    let message = String::from_utf8(human.stdout).unwrap();
-    assert!(message.contains("Choice unavailable. Following desktop."), "{message}");
-    assert!(!message.contains("Using saved colors."), "{message}");
-    family["version"] = json!("2.0.0");
-    family["variants"]["day"] = family["variants"]["dark"].clone();
-    family["variants"]["day"]["appearance"] = json!("light");
-    let proposal = bundle(&home, "second", &family);
-    let path = proposal.to_str().unwrap();
-    accept(&home, path, &review(&home, path));
-    let saved = success(&home, &["appearance", "get", "--json"]);
-    assert_eq!(saved["apps"]["editor"]["theme_id"], "harbor");
-    assert_eq!(saved["apps"]["editor"]["light_available"], true);
-    let human = home.run(&["appearance", "get"], None);
-    let message = String::from_utf8(human.stdout).unwrap();
-    assert!(
-        message.contains("Repeat the choice to use the new variant."),
-        "{message}"
-    );
-    assert_eq!(saved["revision"], 3);
-    let review = success(&home, &["theme", "undo", "2", "--review", "--json"]);
-    assert_eq!(review["fields"], json!([]));
-    let kept = success(
-        &home,
-        &[
-            "theme",
-            "undo",
-            "2",
-            "--overlap",
-            "keep",
-            "--expected-revision",
-            "3",
-            "--json",
-        ],
-    );
-    assert_eq!(kept["status"], "unchanged");
-    assert_eq!(success(&home, &["appearance", "get", "--json"]), saved);
-    let store = home.appearance_paths().theme_store();
-    let generation = store.load_active().generation;
-    let repeated = success(&home, &choose);
-    assert_eq!(store.load_active().generation, generation + 1);
-    assert_eq!(repeated["apps"]["editor"]["theme_id"], "harbor-day");
-    assert_eq!(repeated["apps"]["editor"]["available"], true);
 }

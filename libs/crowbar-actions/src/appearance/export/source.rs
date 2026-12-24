@@ -1,21 +1,20 @@
 // SPDX-License-Identifier: MIT
 
-use super::{AppearancePaths, DraftSummary, ExportSource};
-use crate::{ActionError, appearance::drafts};
+use super::{AppearancePaths, ExportSource};
+use crate::{ActionError, appearance::library};
 use crowbar_theme::{
-    Appearance, artwork, slugify,
+    Theme, slugify,
     validation::{
-        Artwork, Attribution, BUNDLE_SCHEMA_VERSION, Exclusion, LabelIssue, PortableBundle, ResolvedBundle,
-        ResolvedVariant, ValidationError, ValidationReport, public_label_issue, resolve_chain,
+        Attribution, BUNDLE_SCHEMA_VERSION, Exclusion, LabelIssue, PortableBundle, ResolvedBundle, ResolvedVariant,
+        ValidationError, ValidationReport, public_label_issue, resolve_chain,
     },
 };
-use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, path::Path};
 
 impl ExportSource {
     pub(super) fn sources(&self) -> Vec<&Path> {
         match self {
-            Self::Draft { .. } => Vec::new(),
+            Self::Theme { .. } => Vec::new(),
             Self::Legacy { bundle, .. } => vec![bundle],
             Self::Bundle { bundle, parents, .. } => std::iter::once(bundle)
                 .chain(parents)
@@ -24,30 +23,27 @@ impl ExportSource {
         }
     }
 
-    pub(super) fn prepare(
-        &self,
-        paths: &AppearancePaths,
-        opened: Option<&DraftSummary>,
-        digest: &mut Sha256,
-    ) -> Result<PortableBundle, ActionError> {
+    pub(super) fn prepare(&self, paths: &AppearancePaths) -> Result<PortableBundle, ActionError> {
         match self {
-            Self::Draft {
-                draft,
-                expected_revision,
+            Self::Theme {
+                theme,
+                expected_version,
                 author,
                 license,
-                include_generated,
             } => {
-                let saved = drafts::summary(paths, draft)?;
-                if saved.info.revision != *expected_revision || opened.is_some_and(|expected| expected != &saved) {
-                    return Err(ActionError::conflict("This draft changed. Reopen it before exporting."));
+                let theme = paths
+                    .theme_store()
+                    .get_theme(theme)
+                    .ok_or_else(|| ActionError::invalid_input("Theme not found."))?;
+                if theme.version() != *expected_version {
+                    return Err(ActionError::conflict(
+                        "This theme changed. Open it again before exporting.",
+                    ));
                 }
-                saved.info.require_kept()?;
-                if let Some(error) = name_error(&saved.info.name) {
+                if let Some(error) = name_error(&theme.name) {
                     return Err(ActionError::invalid_input(error));
                 }
-                digest.update(saved.review(saved.info.variant)?.fingerprint);
-                draft_copy(paths, &saved, credit(author, license, None)?, *include_generated)
+                theme_copy(&theme, credit(author, license, None)?)
             }
             Self::Bundle {
                 bundle,
@@ -105,7 +101,7 @@ fn invalid(error: ValidationError) -> ActionError {
     ActionError::invalid_input(error.to_string())
 }
 
-/// Explain how to rename a saved draft before sharing it.
+/// Explain how to rename a theme before sharing it.
 pub fn name_error(name: &str) -> Option<String> {
     Some(match public_label_issue(name)? {
         LabelIssue::Symbol(symbol) => format!("Remove “{symbol}” to export."),
@@ -143,93 +139,41 @@ fn credit(author: &str, license: &str, original: Option<&str>) -> Result<Attribu
     })
 }
 
-fn draft_copy(
-    paths: &AppearancePaths,
-    row: &DraftSummary,
-    mut attribution: Attribution,
-    include: bool,
-) -> Result<PortableBundle, ActionError> {
-    let mut order = Vec::new();
-    let mut wallpapers = BTreeMap::new();
-    let mut excluded = Vec::new();
-    let mut original = None;
-    for (i, recipe) in row.recipes(paths)?.into_iter().enumerate() {
-        let style = recipe.as_ref().map_or("Photo", |r| r.settings.generator.label());
-        let id = format!("{}-{}", style.to_ascii_lowercase(), i + 1);
-        if row.info.selected == Some(i) {
-            original = Some(id.clone());
-        }
-        if let Some(recipe) = recipe {
-            if !row.generated_here(i) {
-                excluded.push(Exclusion {
-                    item: id,
-                    reason: "Copied recipe without a license".into(),
-                });
-                continue;
-            }
-            order.push(id.clone());
-            wallpapers.insert(
-                id.clone(),
-                Artwork {
-                    file: format!("{id}.{}", artwork::EXTENSION),
-                    attribution: attribution.clone(),
-                    bytes: recipe.encode().map_err(ActionError::internal)?,
-                },
-            );
-        } else {
-            excluded.push(Exclusion {
-                item: id,
-                reason: "Private picture".into(),
-            });
-        }
-    }
-    let first = original
-        .as_ref()
-        .filter(|id| order.contains(id))
-        .or_else(|| order.first())
-        .cloned();
-    let variants: BTreeMap<_, _> = Appearance::ALL
-        .into_iter()
-        .map(|tone| {
-            (
-                tone.as_str().to_owned(),
-                ResolvedVariant {
-                    appearance: tone,
-                    colors: row.colors_for(tone),
-                    wallpapers: order.clone(),
-                    default_wallpaper: first.clone(),
-                },
-            )
-        })
-        .collect();
-    attribution.credits = row.palette_credit().map(str::to_owned);
+fn theme_copy(theme: &Theme, mut attribution: Attribution) -> Result<PortableBundle, ActionError> {
+    attribution.credits = library::credit(theme);
+    let tone = theme.appearance.as_str().to_owned();
+    let variant = ResolvedVariant {
+        appearance: theme.appearance,
+        colors: theme.colors.clone(),
+        wallpapers: Vec::new(),
+        default_wallpaper: None,
+    };
     let family = ResolvedBundle {
         report: ValidationReport {
             schema_version: BUNDLE_SCHEMA_VERSION,
-            id: slugify(&row.info.name),
+            id: slugify(&theme.name),
             version: Some("1.0.0".into()),
-            default_variant: row.info.variant.as_str().into(),
-            variants: variants.keys().cloned().collect(),
+            default_variant: tone.clone(),
+            variants: vec![tone.clone()],
             extends: None,
             warnings: Vec::new(),
             export_restrictions: Vec::new(),
         },
-        variants,
-        wallpapers,
+        variants: BTreeMap::from([(tone, variant)]),
+        wallpapers: BTreeMap::new(),
         attribution,
-        name: row.info.name.clone(),
+        name: theme.name.clone(),
         previews: Vec::new(),
         ancestors: Vec::new(),
     };
-    let allowed = if include {
-        order.iter().map(String::as_str).collect()
-    } else {
-        Vec::new()
-    };
-    let mut copy = family.portable(&allowed).map_err(invalid)?;
-    for choice in &mut copy.choices {
-        choice.original.clone_from(&original);
+    let mut copy = family.portable(&[]).map_err(invalid)?;
+    let count = theme.backgrounds.len();
+    if count > 0 {
+        copy.choices[0].original = Some("background-1".into());
     }
-    copy.excluded.extend(excluded);
+    copy.excluded.extend((1..=count).map(|number| Exclusion {
+        item: format!("background-{number}"),
+        reason: "Your theme's wallpapers stay private".into(),
+    }));
     Ok(copy)
 }

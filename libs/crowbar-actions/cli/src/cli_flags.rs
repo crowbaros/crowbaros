@@ -5,7 +5,7 @@ mod record;
 mod system_copy;
 
 use super::MAX_INPUT_BYTES;
-use crowbar_actions::appearance::{TextSize, Theme, Wallpaper};
+use crowbar_actions::appearance::TextSize;
 use crowbar_actions::describe::ActionId;
 use crowbar_actions::error::ActionError;
 use crowbar_actions::sound::{Change, EndpointKind, SoundSetArgs, Target};
@@ -14,7 +14,6 @@ use crowbar_actions::{apps, input, power, software};
 use crowbar_protocol::transfer::TransferItem;
 use serde_json::{Map, Value, json};
 use std::io::Read;
-use std::str::FromStr;
 
 fn parse_bool(flag: &str, value: &str) -> Result<bool, ActionError> {
     match value {
@@ -67,7 +66,6 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
         | ActionId::AppearanceReset
         | ActionId::WallpaperNext
         | ActionId::WallpaperFollow
-        | ActionId::ProfileList
         | ActionId::AppsList
         | ActionId::DefaultAppsGet
         | ActionId::InputGet
@@ -113,55 +111,19 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
         }
         ActionId::TransferSet => parse_transfer_set_flags(flags),
         ActionId::TransferSend => parse_transfer_send_flags(flags),
-        ActionId::AppearanceHistory
-        | ActionId::AppearancePin
-        | ActionId::AppearanceRemove
-        | ActionId::AppearanceRestore
-        | ActionId::ThemeUndo => parse_history_flags(id, flags),
+        ActionId::AppearanceUndo => {
+            let usage = || ActionError::invalid_input(super::action_help(id).trim_end());
+            let revision = match flags {
+                [] => return Ok(json!({})),
+                [flag, revision] if flag == "--expected-revision" => revision.as_str(),
+                [flag] => flag.strip_prefix("--expected-revision=").ok_or_else(usage)?,
+                _ => return Err(usage()),
+            };
+            Ok(json!({"expected_revision": expected_revision(revision)?}))
+        }
         ActionId::ThemeValidate => parse_theme_validate_flags(flags),
         ActionId::ThemeInstall | ActionId::ThemeDownload | ActionId::ThemeUpdate => parse_release_flags(id, flags),
         ActionId::ThemeExport => parse_theme_export_flags(flags),
-        ActionId::ThemeSuggest => {
-            let usage = || ActionError::invalid_input(super::action_help(id).trim_end());
-            let (flag, value) = match flags {
-                [] => return Ok(json!({})),
-                [flag, value] => (flag.as_str(), value.as_str()),
-                [flag] => flag.split_once('=').ok_or_else(usage)?,
-                _ => return Err(usage()),
-            };
-            match flag {
-                "--from" | "--cancel" => Ok(json!({(&flag[2..]):value})),
-                _ => Err(usage()),
-            }
-        }
-        ActionId::ProfileSave | ActionId::ProfileCompare | ActionId::ProfileApply => {
-            let usage = || ActionError::invalid_input(super::action_help(id).trim_end());
-            let [first, rest @ ..] = flags else {
-                return Err(usage());
-            };
-            if first.starts_with('-') {
-                return Err(usage());
-            }
-            match (id, rest) {
-                (ActionId::ProfileCompare, []) => Ok(json!({"to":first})),
-                (ActionId::ProfileCompare, [to]) if !to.starts_with('-') => Ok(json!({"from":first, "to":to})),
-                (_, []) => Ok(json!({"name":first})),
-                _ => {
-                    let (flag, value) = match rest {
-                        [flag, value] => (flag.as_str(), value.as_str()),
-                        [flag] => flag.split_once('=').ok_or_else(usage)?,
-                        _ => return Err(usage()),
-                    };
-                    match (id, flag) {
-                        (ActionId::ProfileSave, "--expected-revision") => {
-                            Ok(json!({"name":first,"expected_revision":value.parse::<u64>().map_err(|_| usage())?}))
-                        }
-                        (ActionId::ProfileApply, "--review") => Ok(json!({"name":first,"review":value})),
-                        _ => Err(usage()),
-                    }
-                }
-            }
-        }
         ActionId::ThemeFavorite => match flags {
             [id] if !id.starts_with('-') => Ok(json!({"id": id})),
             [id, remove] if !id.starts_with('-') && remove == "--remove" => Ok(json!({"id": id, "remove": true})),
@@ -169,31 +131,31 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
                 "Usage: crowbar theme favorite <id> [--remove]",
             )),
         },
-        ActionId::ThemeCreate | ActionId::ThemeEdit | ActionId::ThemeSave | ActionId::ThemeArtwork => {
-            parse_draft_flags(id, flags)
-        }
-        ActionId::ThemeList | ActionId::ThemeDrafts => {
+        ActionId::ThemeShow
+        | ActionId::ThemeCreate
+        | ActionId::ThemeEdit
+        | ActionId::ThemeReset
+        | ActionId::ThemeDelete
+        | ActionId::ThemeRestore
+        | ActionId::ThemeArtwork => parse_theme_flags(id, flags),
+        ActionId::ThemeList => {
             let usage = || ActionError::invalid_input(super::action_help(id).trim_end());
-            if id == ActionId::ThemeDrafts {
-                let report = match flags {
-                    [flag, value] => Some((flag.as_str(), value.as_str())),
-                    [flag] => flag.split_once('='),
-                    _ => None,
+            let mut args = Map::new();
+            let mut words = flags.iter().map(String::as_str);
+            while let Some(word) = words.next() {
+                let (key, value) = match split_flag(word) {
+                    ("--hidden", None) => ("hidden", Value::Bool(true)),
+                    ("--offset", inline) => {
+                        let offset = inline.or_else(|| words.next()).ok_or_else(usage)?;
+                        ("offset", Value::from(offset.parse::<usize>().map_err(|_| usage())?))
+                    }
+                    _ => return Err(usage()),
                 };
-                if let Some((flag @ ("--colors" | "--wallpapers"), value)) = report {
-                    return Ok(json!({(&flag[2..]):value}));
+                if args.insert(key.into(), value).is_some() {
+                    return Err(usage());
                 }
             }
-            let offset = match flags {
-                [] => return Ok(json!({})),
-                [flag, offset] if flag == "--offset" => offset.as_str(),
-                [flag] => flag.strip_prefix("--offset=").ok_or_else(usage)?,
-                _ => return Err(usage()),
-            };
-            Ok(json!({"offset": offset.parse::<usize>().map_err(|_| usage())?}))
-        }
-        ActionId::ThemePreview | ActionId::ThemeApply if flags.first().is_some_and(|arg| arg.starts_with("--")) => {
-            parse_draft_flags(id, flags)
+            Ok(Value::Object(args))
         }
         ActionId::ThemePreview | ActionId::ThemeApply => {
             let usage = || ActionError::invalid_input(super::action_help(id).trim_end());
@@ -361,7 +323,6 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
         }
         ActionId::AppearanceSet => {
             let mut map = Map::new();
-            let mut apps = Map::new();
             let mut visuals = Map::new();
             let mut typography = Map::new();
             let mut icons = Map::new();
@@ -381,104 +342,57 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
                     }
                 };
                 match flag {
-                    "--theme" => {
-                        let val = take_val(&mut i)?;
-                        let theme = Theme::from_str(&val)?;
-                        map.insert("theme".to_string(), Value::from(theme.slug()));
-                    }
-                    "--wallpaper" => {
-                        let val = take_val(&mut i)?;
-                        let wp = Wallpaper::from_str(&val)?;
-                        map.insert("wallpaper".to_string(), Value::from(wp.slug()));
-                    }
-                    "--app" => {
-                        let value = take_val(&mut i)?;
-                        let (app, choice) = value.split_once('=').ok_or_else(|| {
-                            ActionError::invalid_input("Use --app with a name and choice, such as editor=always-dark.")
-                        })?;
-                        if apps.insert(app.to_owned(), Value::from(choice)).is_some() {
-                            return Err(ActionError::invalid_input("Supply each app only once."));
+                    "--theme" | "--wallpaper" => {
+                        if map.insert(flag[2..].into(), Value::from(take_val(&mut i)?)).is_some() {
+                            return Err(ActionError::invalid_input(format!("Supply {flag} only once.")));
                         }
                     }
-                    "--accent" => {
-                        map.insert("accent".into(), Value::from(take_val(&mut i)?));
-                    }
-                    "--lock-accent" => {
-                        map.insert("lock_accent".into(), Value::from(parse_bool(flag, &take_val(&mut i)?)?));
-                    }
-                    "--cursor-family"
-                    | "--cursor-size"
-                    | "--reset-cursor"
-                    | "--lock-cursor-family"
-                    | "--lock-cursor-size" => {
-                        let arg = take_val(&mut i)?;
-                        let (key, value) = match flag {
-                            "--cursor-family" => ("family", Value::from(arg)),
-                            "--cursor-size" => (
-                                "size",
-                                Value::from(arg.parse::<u8>().map_err(|_| {
-                                    ActionError::invalid_input("Choose a cursor size in logical pixels.")
-                                })?),
-                            ),
-                            "--reset-cursor" => ("reset", Value::from(arg)),
-                            "--lock-cursor-family" => ("lock_family", Value::from(parse_bool(flag, &arg)?)),
-                            _ => ("lock_size", Value::from(parse_bool(flag, &arg)?)),
+                    "--cursor-family" | "--cursor-size" => {
+                        let argument = take_val(&mut i)?;
+                        let (key, value) = if flag == "--cursor-size" {
+                            let size = argument
+                                .parse::<u8>()
+                                .map_err(|_| ActionError::invalid_input("Choose a cursor size in logical pixels."))?;
+                            ("size", Value::from(size))
+                        } else {
+                            ("family", Value::from(argument))
                         };
                         if cursor.insert(key.into(), value).is_some() {
                             return Err(ActionError::invalid_input(format!("Supply {flag} only once.")));
                         }
                     }
-                    "--icon-treatment" | "--folder-color" | "--reset-icons" | "--lock-icons" => {
-                        let argument = take_val(&mut i)?;
-                        let (key, value) = match flag {
-                            "--icon-treatment" => ("treatment", Value::from(argument)),
-                            "--folder-color" => ("folder", Value::from(argument)),
-                            "--reset-icons" => ("reset", Value::from(argument)),
-                            _ => ("lock", Value::from(parse_bool(flag, &argument)?)),
+                    "--icon-treatment" | "--folder-color" => {
+                        let key = if flag == "--folder-color" {
+                            "folder"
+                        } else {
+                            "treatment"
                         };
-                        if icons.insert(key.into(), value).is_some() {
+                        if icons.insert(key.into(), Value::from(take_val(&mut i)?)).is_some() {
                             return Err(ActionError::invalid_input(format!("Supply {flag} only once.")));
                         }
                     }
-                    "--font-pair" | "--reset-fonts" | "--interface-family" | "--monospace-family"
-                    | "--interface-weight" | "--monospace-weight" | "--lock-interface" | "--lock-monospace" => {
+                    "--font-pair" | "--interface-family" | "--monospace-family" | "--interface-weight"
+                    | "--monospace-weight" => {
                         let key = match flag {
                             "--font-pair" => "pairing".to_owned(),
-                            "--reset-fonts" => "reset".to_owned(),
                             _ => flag[2..].replace('-', "_"),
                         };
-                        let argument = take_val(&mut i)?;
-                        let value = if matches!(flag, "--lock-interface" | "--lock-monospace") {
-                            Value::from(parse_bool(flag, &argument)?)
-                        } else {
-                            Value::from(argument)
-                        };
-                        if typography.insert(key, value).is_some() {
+                        if typography.insert(key, Value::from(take_val(&mut i)?)).is_some() {
                             return Err(ActionError::invalid_input(format!("Supply {flag} only once.")));
                         }
                     }
                     "--style" | "--density" | "--bar-height" | "--dock-icons" | "--frame-border" | "--corners"
-                    | "--shadow" | "--opacity" | "--effects" => {
+                    | "--shadow" => {
                         let key = flag[2..].replace('-', "_");
                         if visuals.insert(key, Value::from(take_val(&mut i)?)).is_some() {
                             return Err(ActionError::invalid_input(format!("Supply {flag} only once.")));
                         }
                     }
                     "--expected-revision" => {
-                        let revision = take_val(&mut i)?.parse::<u64>().map_err(|_| {
-                            ActionError::invalid_input("Expected a revision number from 'crowbar appearance get'.")
-                        })?;
+                        let revision = expected_revision(&take_val(&mut i)?)?;
                         if map.insert("expected_revision".into(), Value::from(revision)).is_some() {
                             return Err(ActionError::invalid_input("Supply a single expected revision."));
                         }
-                    }
-                    "--studio" => {
-                        let val = take_val(&mut i)?;
-                        map.insert("studio".to_string(), Value::from(parse_bool(flag, &val)?));
-                    }
-                    "--high-contrast" => {
-                        let val = take_val(&mut i)?;
-                        map.insert("high_contrast".to_string(), Value::from(parse_bool(flag, &val)?));
                     }
                     "--reduced-motion" => {
                         let val = take_val(&mut i)?;
@@ -499,9 +413,6 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
                     }
                 }
                 i += 1;
-            }
-            if !apps.is_empty() {
-                map.insert("apps".into(), Value::Object(apps));
             }
             if !cursor.is_empty() {
                 map.insert("cursor".into(), Value::Object(cursor));
@@ -927,59 +838,13 @@ fn parse_transfer_send_flags(flags: &[String]) -> Result<Value, ActionError> {
     Ok(json!({"peer": peer, "items": items}))
 }
 
-fn parse_history_flags(id: ActionId, flags: &[String]) -> Result<Value, ActionError> {
-    let usage = || ActionError::invalid_input(super::action_help(id).trim_end());
-    let revision = |word: &str| {
-        word.parse::<u64>()
-            .map(Value::from)
-            .map_err(|_| ActionError::invalid_input("Expected a revision number from 'crowbar appearance history'."))
-    };
-    let mut args = Map::new();
-    let mut words = flags.iter().map(String::as_str);
-    while let Some(word) = words.next() {
-        let (flag, inline) = split_flag(word);
-        let mut value = || inline.or_else(|| words.next()).ok_or_else(usage);
-        let (key, argument) = match (id, flag) {
-            (ActionId::AppearanceHistory, "--before") => ("before", revision(value()?)?),
-            (ActionId::AppearanceHistory, "--on") => ("on", Value::from(value()?)),
-            (ActionId::AppearanceHistory, "--at") => ("at", Value::from(value()?)),
-            (ActionId::AppearanceHistory | ActionId::ThemeUndo, "--agent") if inline.is_none() => {
-                ("agent", Value::Bool(true))
-            }
-            (ActionId::ThemeUndo, "--review") if inline.is_none() => ("review", Value::Bool(true)),
-            (ActionId::AppearancePin, "--remove") if inline.is_none() => ("remove", Value::Bool(true)),
-            (
-                ActionId::AppearancePin
-                | ActionId::AppearanceRemove
-                | ActionId::AppearanceRestore
-                | ActionId::ThemeUndo,
-                "--expected-revision",
-            ) => ("expected_revision", revision(value()?)?),
-            (ActionId::ThemeUndo, "--overlap") => ("overlap", Value::from(value()?)),
-            (
-                ActionId::AppearancePin
-                | ActionId::AppearanceRemove
-                | ActionId::AppearanceRestore
-                | ActionId::ThemeUndo,
-                _,
-            ) if !word.starts_with('-') => ("revision", revision(word)?),
-            _ => return Err(usage()),
-        };
-        if args.insert(key.to_string(), argument).is_some() {
-            return Err(usage());
-        }
-    }
-    if matches!(
-        id,
-        ActionId::AppearancePin | ActionId::AppearanceRemove | ActionId::AppearanceRestore
-    ) && !args.contains_key("revision")
-    {
-        return Err(usage());
-    }
-    Ok(Value::Object(args))
+fn expected_revision(value: &str) -> Result<u64, ActionError> {
+    value
+        .parse()
+        .map_err(|_| ActionError::invalid_input("Expected a revision number from 'crowbar appearance get'."))
 }
 
-fn parse_draft_flags(id: ActionId, flags: &[String]) -> Result<Value, ActionError> {
+fn parse_theme_flags(id: ActionId, flags: &[String]) -> Result<Value, ActionError> {
     let usage = || ActionError::invalid_input(super::action_help(id).trim_end());
     let mut args = Map::new();
     let mut generation = Map::new();
@@ -999,16 +864,8 @@ fn parse_draft_flags(id: ActionId, flags: &[String]) -> Result<Value, ActionErro
             continue;
         }
         let (key, argument) = match (id, flag) {
-            (ActionId::ThemePreview | ActionId::ThemeApply, "--draft") => ("id", Value::from(value()?)),
-            (ActionId::ThemeApply, "--expected-appearance") => (
-                "expected_appearance",
-                Value::from(value()?.parse::<u64>().map_err(|_| usage())?),
-            ),
-            (ActionId::ThemePreview, "--variant") => ("variant", Value::from(value()?)),
-            (ActionId::ThemeArtwork, "--keep" | "--cancel" | "--image" | "--offer" | "--prompt" | "--reference") => {
-                (&flag[2..], Value::from(value()?))
-            }
-            (ActionId::ThemeCreate, "--from") => ("from", Value::from(value()?)),
+            (ActionId::ThemeArtwork, "--image" | "--offer" | "--prompt" | "--reference")
+            | (ActionId::ThemeCreate, "--from" | "--counterpart") => (&flag[2..], Value::from(value()?)),
             (ActionId::ThemeCreate, "--import") => {
                 let format = value()?;
                 let source = words
@@ -1027,7 +884,7 @@ fn parse_draft_flags(id: ActionId, flags: &[String]) -> Result<Value, ActionErro
                 let path = std::path::absolute(value()?).map_err(|_| usage())?;
                 (&flag[2..], Value::from(path.to_str().ok_or_else(usage)?))
             }
-            (ActionId::ThemeCreate | ActionId::ThemeEdit, "--variant" | "--study" | "--accent") => {
+            (ActionId::ThemeCreate | ActionId::ThemeEdit, "--appearance" | "--study" | "--accent") => {
                 (&flag[2..], Value::from(value()?))
             }
             (ActionId::ThemeEdit, "--generate") => ("generator", Value::from(value()?)),
@@ -1036,34 +893,18 @@ fn parse_draft_flags(id: ActionId, flags: &[String]) -> Result<Value, ActionErro
             }
             (ActionId::ThemeEdit, "--seed" | "--replace") => (&flag[2..], Value::from(parse_u32(flag, value()?)?)),
             (ActionId::ThemeEdit, "--recolor") if inline.is_none() => ("recolor", Value::Bool(true)),
-            (ActionId::ThemeEdit, "--lock-color" | "--unlock-color" | "--relink") => {
-                let action = flag.trim_start_matches("--").trim_end_matches("-color");
-                ("color", json!({"action":action,"role":value()?}))
-            }
-            (ActionId::ThemeEdit, "--companion" | "--correct") if inline.is_none() => {
-                ("color", json!({"action":&flag[2..]}))
-            }
+            (ActionId::ThemeEdit, "--relink") => ("color", json!({"action":"relink","role":value()?})),
+            (ActionId::ThemeEdit, "--correct") if inline.is_none() => ("color", json!({"action":"correct"})),
             (ActionId::ThemeEdit, "--select" | "--remove") => {
                 (&flag[2..], Value::from(value()?.parse::<usize>().map_err(|_| usage())?))
             }
-            (ActionId::ThemeEdit | ActionId::ThemeSave, "--name") => ("name", Value::from(value()?)),
-            (
-                ActionId::ThemeEdit | ActionId::ThemeSave | ActionId::ThemePreview | ActionId::ThemeApply,
-                "--expected-revision",
-            ) => (
-                "expected_revision",
-                Value::from(value()?.parse::<u64>().map_err(|_| usage())?),
-            ),
-            _ if matches!(id, ActionId::ThemeCreate | ActionId::ThemeEdit | ActionId::ThemeSave)
-                && !word.starts_with('-')
-                && !word.is_empty() =>
-            {
-                (
-                    if id == ActionId::ThemeCreate { "name" } else { "id" },
-                    Value::from(word),
-                )
+            (ActionId::ThemeEdit, "--name") => ("name", Value::from(value()?)),
+            (ActionId::ThemeEdit | ActionId::ThemeReset | ActionId::ThemeDelete, "--expected-version") => {
+                ("expected_version", Value::from(value()?))
             }
-            _ => return Err(usage()),
+            _ if id == ActionId::ThemeArtwork || word.starts_with('-') || word.is_empty() => return Err(usage()),
+            (ActionId::ThemeCreate, _) => ("name", Value::from(word)),
+            _ => ("id", Value::from(word)),
         };
         let target = match key {
             "generator" | "composition" | "contrast" | "complexity" | "seed" | "replace" | "recolor" => &mut generation,
@@ -1076,7 +917,6 @@ fn parse_draft_flags(id: ActionId, flags: &[String]) -> Result<Value, ActionErro
     if id == ActionId::ThemeArtwork {
         return match args.len() {
             0 => Ok(json!({})),
-            1 if args.contains_key("keep") || args.contains_key("cancel") => Ok(Value::Object(args)),
             2 if args.contains_key("image") && args.contains_key("offer") => Ok(json!({"returned":args})),
             2 | 3
                 if args.contains_key("prompt")
@@ -1097,15 +937,13 @@ fn parse_draft_flags(id: ActionId, flags: &[String]) -> Result<Value, ActionErro
         }
         args.insert("generate".into(), Value::Object(generation));
     }
-    if id == ActionId::ThemeCreate && !args.contains_key("name")
-        || id == ActionId::ThemeApply && !args.contains_key("expected_appearance")
-        || id != ActionId::ThemeCreate && (!args.contains_key("id") || !args.contains_key("expected_revision"))
-    {
+    let required: &[&str] = match id {
+        ActionId::ThemeCreate => &["name"],
+        ActionId::ThemeShow | ActionId::ThemeRestore => &["id"],
+        _ => &["id", "expected_version"],
+    };
+    if required.iter().any(|key| !args.contains_key(*key)) {
         return Err(usage());
-    }
-    if matches!(id, ActionId::ThemePreview | ActionId::ThemeApply) {
-        let draft = args.remove("id").ok_or_else(usage)?;
-        return Ok(json!({"id":draft,"draft":args}));
     }
     Ok(Value::Object(args))
 }
@@ -1133,13 +971,8 @@ fn parse_theme_export_flags(flags: &[String]) -> Result<Value, ActionError> {
             "--to" => (&mut args, "destination", path(value()?)?),
             "--confirm" => (&mut args, "confirm", Value::from(value()?)),
             "--bundle" => (&mut source, "bundle", path(value()?)?),
-            "--draft" | "--author" | "--license" => (&mut source, &flag[2..], Value::from(value()?)),
-            "--expected-revision" => (
-                &mut source,
-                "expected_revision",
-                Value::from(value()?.parse::<u64>().map_err(|_| usage())?),
-            ),
-            "--include-generated" if inline.is_none() => (&mut source, "include_generated", Value::Bool(true)),
+            "--theme" | "--author" | "--license" => (&mut source, &flag[2..], Value::from(value()?)),
+            "--expected-version" => (&mut source, "expected_version", Value::from(value()?)),
             "--parent" => {
                 parents.push(path(value()?)?);
                 continue;
@@ -1154,7 +987,7 @@ fn parse_theme_export_flags(flags: &[String]) -> Result<Value, ActionError> {
             return Err(usage());
         }
     }
-    if !args.contains_key("destination") || source.contains_key("draft") == source.contains_key("bundle") {
+    if !args.contains_key("destination") || source.contains_key("theme") == source.contains_key("bundle") {
         return Err(usage());
     }
     if !parents.is_empty() {

@@ -1,16 +1,16 @@
 // SPDX-License-Identifier: MIT
 
-use super::{Fixture, LiveEdit, LivePreview, preview_background, preview_fixture, revision, save_own_themes};
+use super::{Fixture, LiveEdit, LivePreview, preview_background, preview_fixture};
 use std::{os::unix::net::UnixListener, sync::mpsc, time::Duration};
 
 #[test]
 fn a_thumbnail_arriving_during_a_subsequent_edit_reuses_the_displayed_wallpaper() {
-    let fx = Fixture::new("cache");
-    save_own_themes(&fx);
+    let fx = Fixture::new();
+    fx.save_own_themes();
     let path = fx.root.join("s");
     let listener = UnixListener::bind(&path).unwrap();
     let paths = fx.paths.clone().with_launcher_socket(path);
-    let saved = revision(&fx);
+    let saved = fx.revision();
     let active = saved.choice().active_without_path();
     let theme = paths.theme_store().get_theme("fixture").unwrap();
     let name = "first.png";
@@ -22,18 +22,13 @@ fn a_thumbnail_arriving_during_a_subsequent_edit_reuses_the_displayed_wallpaper(
     let mut prior: Option<preview_fixture::Preview> = None;
     for (index, review) in [None, Some(digest), None, Some(digest)].into_iter().enumerate() {
         let next = preview_fixture::receive(&listener);
-        let edit = LiveEdit::settings(
-            saved.choice().revision(),
-            active.clone(),
-            active.clone(),
-            index % 2 == 0,
-        )
-        .catalog(&theme, name, review);
+        let edit =
+            LiveEdit::settings(saved.choice().revision(), active.clone(), index % 2 == 0).catalog(&theme, name, review);
         preview.update(&paths, Some(edit));
         rx.recv_timeout(Duration::from_secs(5)).unwrap();
         assert!(preview.showing());
         let show = next.join().unwrap();
-        assert_eq!(show.edit.settings.reduced_motion, index % 2 == 0);
+        assert_eq!(show.edit.reduced_motion, Some(index % 2 == 0));
         assert!(show.edit.active.background_revision.is_some());
         if let Some(last) = prior.take() {
             assert_eq!(
@@ -47,29 +42,23 @@ fn a_thumbnail_arriving_during_a_subsequent_edit_reuses_the_displayed_wallpaper(
     }
     preview.update(
         &paths,
-        Some(
-            LiveEdit::settings(saved.choice().revision(), active.clone(), active, true).catalog(
-                &theme,
-                name,
-                Some([0; 32]),
-            ),
-        ),
+        Some(LiveEdit::settings(saved.choice().revision(), active, true).catalog(&theme, name, Some([0; 32]))),
     );
     rx.recv_timeout(Duration::from_secs(5)).unwrap();
     assert!(!preview.showing());
     prior.unwrap().assert_released();
-    assert_eq!(revision(&fx).choice(), saved.choice());
+    assert_eq!(fx.revision().choice(), saved.choice());
 }
 
 #[test]
 fn a_newer_edit_and_cancel_interrupt_an_unanswered_launcher_request() {
     use crowbar_ipc::line::read_bounded_line;
     use std::io::Read;
-    let fx = Fixture::new("burst");
+    let fx = Fixture::new();
     let path = fx.root.join("s");
     let listener = UnixListener::bind(&path).unwrap();
     let paths = fx.paths.clone().with_launcher_socket(path);
-    let saved = revision(&fx);
+    let saved = fx.revision();
     let mut active = saved.choice().active_without_path();
     let (tx, rx) = mpsc::channel();
     let mut preview = LivePreview::new(move || {
@@ -77,7 +66,7 @@ fn a_newer_edit_and_cancel_interrupt_an_unanswered_launcher_request() {
     });
     let mut waiting = |preview: &mut LivePreview| {
         active.generation += 1;
-        let edit = LiveEdit::settings(saved.choice().revision(), active.clone(), active.clone(), true);
+        let edit = LiveEdit::settings(saved.choice().revision(), active.clone(), true);
         preview.update(&paths, Some(edit));
         let (socket, _) = listener.accept().unwrap();
         socket.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
@@ -90,14 +79,14 @@ fn a_newer_edit_and_cancel_interrupt_an_unanswered_launcher_request() {
     preview.cancel();
     assert_eq!(second.read(&mut [0]).unwrap(), 0);
     let fresh = preview_fixture::receive(&listener);
-    let edit = LiveEdit::settings(saved.choice().revision(), active.clone(), active.clone(), false);
+    let edit = LiveEdit::settings(saved.choice().revision(), active.clone(), false);
     preview.update(&paths, Some(edit));
     rx.recv_timeout(Duration::from_secs(5)).unwrap();
     assert!(preview.showing());
     let shown = fresh.join().unwrap();
-    assert!(!shown.edit.settings.reduced_motion);
+    assert_eq!(shown.edit.reduced_motion, Some(false));
     assert_eq!(shown.edit.active, active);
     drop(preview);
     shown.assert_released();
-    assert_eq!(revision(&fx).choice(), saved.choice());
+    assert_eq!(fx.revision().choice(), saved.choice());
 }

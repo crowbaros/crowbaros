@@ -1,0 +1,212 @@
+// SPDX-License-Identifier: MIT
+
+use super::{DeletedTheme, LibraryTheme, Picture, WorkingTheme, check_name, renamed};
+use crate::{
+    ActionError,
+    appearance::{
+        AppearanceChange, AppearancePaths, SaveResult, WallpaperChange, change::apply, revision, store::finish,
+    },
+};
+use crowbar_theme::{Theme, ThemeStore, store::StagedTheme};
+use std::{io, path::Path};
+
+fn missing() -> ActionError {
+    ActionError::invalid_input("Theme not found.")
+}
+
+pub(super) fn deleted() -> ActionError {
+    ActionError::conflict("This theme was deleted. Restore it before you continue.")
+}
+
+fn stale() -> ActionError {
+    ActionError::conflict("This theme changed. Open it again before you continue.")
+}
+
+/// Open any theme for editing, with its own colors and pictures.
+pub fn open_theme(paths: &AppearancePaths, id: &str) -> Result<WorkingTheme, ActionError> {
+    let store = paths.theme_store();
+    let entry = store.library_theme(id).ok_or_else(missing)?;
+    if entry.hidden {
+        return Err(deleted());
+    }
+    let theme = entry.theme;
+    let pictures = theme
+        .backgrounds
+        .iter()
+        .map(|name| {
+            let path = store.resolve_background_path(&theme, Some(name)).ok_or_else(stale)?;
+            Picture::from_theme(&path, name.clone())
+        })
+        .collect::<Result<_, _>>()?;
+    Ok(WorkingTheme {
+        pictures,
+        saved: Some(theme.clone()),
+        ..WorkingTheme::from_palette(theme.name, theme.appearance, theme.colors, None)
+    })
+}
+
+/// Save a new theme, or the changes of an open one in its place. The desktop stays as it is. A
+/// theme changed elsewhere since it was opened is refused, and the working copy keeps every edit.
+pub fn save_theme(paths: &AppearancePaths, theme: &WorkingTheme) -> Result<WorkingTheme, ActionError> {
+    save_unless(paths, theme, &|| Ok(()))
+}
+
+/// Save a new theme under its own name, or the first free number after it.
+pub(super) fn save_numbered(
+    paths: &AppearancePaths,
+    theme: &WorkingTheme,
+    stopped: &dyn Fn() -> Result<(), ActionError>,
+) -> Result<WorkingTheme, ActionError> {
+    let library = paths.theme_store().library();
+    let mut named = theme.clone();
+    for number in 2..=1000 {
+        let id = check_name(&named.name)?;
+        let taken =
+            |entry: &LibraryTheme| entry.theme.id == id || entry.theme.name.to_lowercase() == named.name.to_lowercase();
+        if !library.iter().any(taken) {
+            break;
+        }
+        named.name = renamed(&theme.name, &number.to_string());
+    }
+    save_unless(paths, &named, stopped)
+}
+
+pub(super) fn save_unless(
+    paths: &AppearancePaths,
+    theme: &WorkingTheme,
+    stopped: &dyn Fn() -> Result<(), ActionError>,
+) -> Result<WorkingTheme, ActionError> {
+    let store = paths.theme_store();
+    let version = theme.version();
+    if theme.unchanged() {
+        let current = theme.id().and_then(|id| store.library_theme(id));
+        return match current {
+            Some(entry) if entry.hidden => Err(deleted()),
+            Some(entry) if Some(entry.theme.version()) == version => Ok(theme.clone()),
+            _ => Err(stale()),
+        };
+    }
+    let (next, pictures) = prepare(&store, theme)?;
+    let known = theme.saved.as_ref().map_or_default(|saved| saved.backgrounds.clone());
+    let added = pictures
+        .iter()
+        .filter(|picture| !known.contains(&picture.name))
+        .map(|picture| match picture.verified_bytes() {
+            Ok(bytes) => Ok((picture.name.clone(), bytes)),
+            Err(error) => Err(io::Error::new(io::ErrorKind::WouldBlock, error.message)),
+        });
+    let staged = StagedTheme::write(&store, &next, added).map_err(revision::store_error)?;
+    let mut lock = revision::lock(paths)?;
+    let hidden = store.library_theme(&next.id).is_some_and(|entry| entry.hidden);
+    if hidden {
+        return Err(if version.is_some() {
+            deleted()
+        } else {
+            ActionError::conflict("A deleted theme has this name. Restore it or choose another name.")
+        });
+    }
+    stopped()?;
+    let entry = lock
+        .save_theme(staged, version.as_deref())
+        .map_err(revision::store_error)?;
+    Ok(WorkingTheme {
+        name: entry.theme.name.clone(),
+        pictures,
+        selected: 0,
+        saved: Some(entry.theme),
+        ..theme.clone()
+    })
+}
+
+fn prepare(store: &ThemeStore, theme: &WorkingTheme) -> Result<(Theme, Vec<Picture>), ActionError> {
+    let name = theme.name.trim();
+    if theme.saved.as_ref().is_none_or(|saved| saved.name != name) {
+        check_name(name)?;
+    }
+    let mut pictures = theme.pictures.clone();
+    if let Some(index) = theme.selected() {
+        pictures[..=index].rotate_right(1);
+    }
+    let mut next = if let Some(saved) = &theme.saved {
+        Theme {
+            name: name.to_owned(),
+            appearance: theme.appearance,
+            colors: theme.colors(),
+            ..saved.clone()
+        }
+    } else {
+        let mut taken = Vec::new();
+        for picture in &mut pictures {
+            picture.name = store
+                .background_name(Path::new(&picture.name), None, &taken)
+                .map_err(ActionError::invalid_input)?;
+            taken.push(picture.name.clone());
+        }
+        Theme::named(name, theme.appearance, theme.colors()).map_err(ActionError::invalid_input)?
+    };
+    next.credits = theme.credits();
+    next.backgrounds = pictures.iter().map(|picture| picture.name.clone()).collect();
+    Ok((next, pictures))
+}
+
+/// Save a theme and then show it on the desktop. The save stands even if the desktop could not
+/// change, so the second result reports the desktop alone.
+pub fn save_and_apply(
+    paths: &AppearancePaths,
+    theme: &WorkingTheme,
+    expected_revision: Option<u64>,
+) -> Result<(WorkingTheme, Result<SaveResult, ActionError>), ActionError> {
+    let mut saved = save_theme(paths, theme)?;
+    let applied = show(paths, &saved, expected_revision);
+    if applied.is_ok() {
+        saved.chosen = false;
+    }
+    Ok((saved, applied))
+}
+
+fn show(
+    paths: &AppearancePaths,
+    theme: &WorkingTheme,
+    expected_revision: Option<u64>,
+) -> Result<SaveResult, ActionError> {
+    let desktop = paths
+        .theme_store()
+        .display_appearance()
+        .map_err(revision::store_error)?;
+    let picture = theme
+        .pictures
+        .first()
+        .filter(|_| theme.chosen && !desktop.wallpaper_pinned());
+    apply(
+        paths,
+        &AppearanceChange {
+            theme: theme.id().map(str::to_owned),
+            wallpaper: picture.map(|picture| WallpaperChange::Background(picture.name.clone())),
+            expected_revision,
+            ..Default::default()
+        },
+    )
+}
+
+/// Bring back a shipped or installed theme as it was before the person's edits.
+pub fn reset_theme(paths: &AppearancePaths, id: &str, expected_version: &str) -> Result<LibraryTheme, ActionError> {
+    revision::lock(paths)?
+        .reset_theme(id, expected_version)
+        .map_err(revision::store_error)
+}
+
+/// Remove a personal theme, or hide a shipped or installed one until [`restore_theme`]. A desktop
+/// that shows it moves to Nullkeel in the same tone.
+pub fn delete_theme(paths: &AppearancePaths, id: &str, expected_version: &str) -> Result<DeletedTheme, ActionError> {
+    let mut lock = revision::lock(paths)?;
+    let deleted = lock.delete_theme(id, expected_version).map_err(revision::store_error)?;
+    if deleted.desktop_theme.is_some() {
+        finish(paths, lock, true, false);
+    }
+    Ok(deleted)
+}
+
+/// List a deleted shipped or installed theme again.
+pub fn restore_theme(paths: &AppearancePaths, id: &str) -> Result<LibraryTheme, ActionError> {
+    paths.theme_store().restore_theme(id).map_err(revision::store_error)
+}

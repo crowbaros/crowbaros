@@ -9,16 +9,15 @@ pub use human::format_human;
 #[cfg(test)]
 use human::format_window_list;
 
-use crate::appearance::drafts::{
-    self, ThemeArtworkArgs, ThemeCreateArgs, ThemeDraftsArgs, ThemeEditArgs, ThemeSaveArgs, ThemeSuggestArgs,
-};
 use crate::appearance::export::{self, ThemeExportArgs};
 use crate::appearance::install::{self, ThemeDownloadArgs, ThemeInstallArgs, ThemeUpdateArgs};
-use crate::appearance::profiles::{self, ProfileApplyArgs, ProfileCompareArgs, ProfileListArgs, ProfileSaveArgs};
+use crate::appearance::library::{
+    self, ThemeArtworkArgs, ThemeCreateArgs, ThemeEditArgs, ThemeIdArgs, ThemeVersionArgs,
+};
 use crate::appearance::{
-    self, AppearanceGetArgs, AppearanceHistoryArgs, AppearancePaths, AppearancePinArgs, AppearanceResetArgs,
-    AppearanceSetArgs, AppearanceSyncArgs, HistoryTargetArgs, ThemeApplyArgs, ThemeCancelArgs, ThemeFavoriteArgs,
-    ThemeListArgs, ThemePreviewArgs, ThemeUndoArgs, WallpaperFollowArgs, WallpaperNextArgs, WallpaperPinArgs,
+    self, AppearanceChange, AppearanceGetArgs, AppearancePaths, AppearanceResetArgs, AppearanceSetArgs,
+    AppearanceSyncArgs, AppearanceUndoArgs, PersonalPicture, ThemeApplyArgs, ThemeCancelArgs, ThemeFavoriteArgs,
+    ThemeListArgs, ThemePreviewArgs, WallpaperChange, WallpaperFollowArgs, WallpaperNextArgs, WallpaperPinArgs,
     WallpaperSetArgs,
 };
 use crate::apps::{self, AppsListArgs, AppsStartArgs, FolderApps, OpenFolderArgs};
@@ -121,17 +120,19 @@ pub fn prepare_json(id: ActionId, args: Value, ctx: &DispatchContext<'_>) -> Res
 
 fn saved_appearance(result: appearance::SaveResult) -> Result<Value, ActionError> {
     let mut value = serde_json::to_value(result.appearance).map_err(|e| ActionError::internal(e.to_string()))?;
-    if let Some(report) = result.applications {
-        value["applications"] = serde_json::json!(report);
-    }
+    value["applications"] = serde_json::json!(result.applications);
     if let Some(warning) = result.theme_sync_warning {
         value["warnings"] = serde_json::json!([warning]);
     }
     Ok(value)
 }
 
-fn theme_error(error: appearance::AppearanceError) -> ActionError {
-    ActionError::new(error.kind(), error.to_string())
+fn set_wallpaper(paths: &AppearancePaths, wallpaper: WallpaperChange) -> Result<Value, ActionError> {
+    let change = AppearanceChange {
+        wallpaper: Some(wallpaper),
+        ..Default::default()
+    };
+    saved_appearance(appearance::apply(paths, &change)?)
 }
 
 /// Execute a named OS action from a JSON arguments object and return its typed
@@ -231,21 +232,18 @@ pub fn run_json_streaming_in(
             | ActionId::NetworkConnect
             | ActionId::NetworkDisconnect
             | ActionId::NetworkForget
-            | ActionId::ThemeDrafts
             | ActionId::ThemeCreate
             | ActionId::ThemeEdit
-            | ActionId::ThemeSave
+            | ActionId::ThemeShow
+            | ActionId::ThemeReset
+            | ActionId::ThemeDelete
+            | ActionId::ThemeRestore
             | ActionId::ThemeExport
             | ActionId::ThemeInstall
             | ActionId::ThemeDownload
             | ActionId::ThemeUpdate
-            | ActionId::ThemeSuggest
             | ActionId::ThemeArtwork
             | ActionId::ThemeList
-            | ActionId::ProfileList
-            | ActionId::ProfileSave
-            | ActionId::ProfileCompare
-            | ActionId::ProfileApply
             | ActionId::ThemeFavorite
             | ActionId::ThemePreview
             | ActionId::ThemeCancel
@@ -255,11 +253,7 @@ pub fn run_json_streaming_in(
             | ActionId::WallpaperPin
             | ActionId::WallpaperFollow
             | ActionId::AppearanceReset
-            | ActionId::AppearanceHistory
-            | ActionId::AppearancePin
-            | ActionId::AppearanceRemove
-            | ActionId::AppearanceRestore
-            | ActionId::ThemeUndo
+            | ActionId::AppearanceUndo
             | ActionId::TransferStatus
             | ActionId::TransferSet
             | ActionId::TransferDevices
@@ -418,32 +412,48 @@ pub fn run_json_streaming_in(
             let paths = appearance_paths()?;
             let parsed: AppearanceSetArgs = serde_json::from_value(args)
                 .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for appearance set: {e}")))?;
-            saved_appearance(appearance::set_with_motion(paths, &parsed, &appearance::NoAnimations)?)?
+            saved_appearance(appearance::apply(paths, &parsed.into())?)?
         }
-        ActionId::ThemeDrafts => {
-            let parsed: ThemeDraftsArgs = serde_json::from_value(args)
-                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for theme drafts: {e}")))?;
-            serde_json::json!(drafts::list(appearance_paths()?, &parsed)?)
+        ActionId::AppearanceUndo => {
+            let paths = appearance_paths()?;
+            let parsed: AppearanceUndoArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for appearance undo: {e}")))?;
+            saved_appearance(appearance::undo(paths, parsed.expected_revision)?)?
+        }
+        ActionId::ThemeShow => {
+            let parsed: ThemeIdArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for theme show: {e}")))?;
+            serde_json::json!(library::show(appearance_paths()?, &parsed)?)
         }
         ActionId::ThemeCreate => {
             let parsed: ThemeCreateArgs = serde_json::from_value(args)
                 .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for theme create: {e}")))?;
-            serde_json::json!(drafts::create(appearance_paths()?, &parsed, ctx.cancelled)?)
+            serde_json::json!(library::create(appearance_paths()?, &parsed, ctx.cancelled)?)
         }
         ActionId::ThemeEdit => {
             let parsed: ThemeEditArgs = serde_json::from_value(args)
                 .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for theme edit: {e}")))?;
-            serde_json::json!(drafts::edit(appearance_paths()?, &parsed)?)
+            serde_json::json!(library::edit(appearance_paths()?, &parsed)?)
         }
         ActionId::ThemeArtwork => {
             let parsed: ThemeArtworkArgs = serde_json::from_value(args)
                 .map_err(|_| ActionError::invalid_input("Invalid arguments for theme artwork."))?;
             serde_json::json!(parsed.run(appearance_paths()?, ctx.cancelled)?)
         }
-        ActionId::ThemeSuggest => {
-            let parsed: ThemeSuggestArgs = serde_json::from_value(args)
-                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for theme suggest: {e}")))?;
-            serde_json::json!(parsed.run(appearance_paths()?)?)
+        ActionId::ThemeReset => {
+            let parsed: ThemeVersionArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for theme reset: {e}")))?;
+            serde_json::json!(library::reset(appearance_paths()?, &parsed)?)
+        }
+        ActionId::ThemeDelete => {
+            let parsed: ThemeVersionArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for theme delete: {e}")))?;
+            serde_json::json!(library::delete(appearance_paths()?, &parsed)?)
+        }
+        ActionId::ThemeRestore => {
+            let parsed: ThemeIdArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for theme restore: {e}")))?;
+            serde_json::json!(library::restore(appearance_paths()?, &parsed)?)
         }
         ActionId::ThemeDownload => {
             let parsed: ThemeDownloadArgs = serde_json::from_value(args)
@@ -480,36 +490,11 @@ pub fn run_json_streaming_in(
                 .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for theme export: {e}")))?;
             serde_json::json!(export::export(appearance_paths()?, &parsed)?)
         }
-        ActionId::ThemeSave => {
-            let parsed: ThemeSaveArgs = serde_json::from_value(args)
-                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for theme save: {e}")))?;
-            serde_json::json!(drafts::save(appearance_paths()?, &parsed)?)
-        }
         ActionId::ThemeFavorite => {
             let parsed: ThemeFavoriteArgs = serde_json::from_value(args)
                 .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for theme favorite: {e}")))?;
-            let result = appearance::favorite_theme(appearance_paths()?, &parsed, None)?;
+            let result = appearance::favorite_theme(appearance_paths()?, &parsed)?;
             serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
-        }
-        ActionId::ProfileList => {
-            let _: ProfileListArgs = serde_json::from_value(args)
-                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for profile list: {e}")))?;
-            serde_json::json!(profiles::list(appearance_paths()?)?)
-        }
-        ActionId::ProfileSave => {
-            let parsed: ProfileSaveArgs = serde_json::from_value(args)
-                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for profile save: {e}")))?;
-            serde_json::json!(profiles::save(appearance_paths()?, &parsed)?)
-        }
-        ActionId::ProfileCompare => {
-            let parsed: ProfileCompareArgs = serde_json::from_value(args)
-                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for profile compare: {e}")))?;
-            serde_json::json!(profiles::compare(appearance_paths()?, &parsed)?)
-        }
-        ActionId::ProfileApply => {
-            let parsed: ProfileApplyArgs = serde_json::from_value(args)
-                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for profile apply: {e}")))?;
-            saved_appearance(profiles::apply(appearance_paths()?, &parsed)?)?
         }
         ActionId::ThemeList => {
             let parsed: ThemeListArgs = serde_json::from_value(args)
@@ -534,34 +519,30 @@ pub fn run_json_streaming_in(
             let mut value = serde_json::json!(saved.appearance);
             value["applications"] = serde_json::json!(saved.applications);
             if let Some(warning) = saved.applications.warning() {
-                value["warnings"] = serde_json::json!([format!("Theme applied. {warning}")]);
+                value["warnings"] = serde_json::json!([format!("Appearance saved. {warning}")]);
             }
             value
         }
         ActionId::WallpaperSet => {
             let parsed: WallpaperSetArgs = serde_json::from_value(args)
                 .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for wallpaper set: {e}")))?;
-            let result = appearance::set_background(appearance_paths()?, &parsed.background);
-            saved_appearance(result.map_err(theme_error)?)?
+            set_wallpaper(appearance_paths()?, WallpaperChange::Background(parsed.background))?
         }
         ActionId::WallpaperPin => {
             let parsed: WallpaperPinArgs = serde_json::from_value(args)
                 .map_err(|_| ActionError::invalid_input("Provide a local picture path."))?;
-            let paths = appearance_paths()?;
-            let (expected, _) = appearance::load_for_edit(paths)?;
-            saved_appearance(appearance::pin_wallpaper(paths, &expected, &parsed.path).map_err(theme_error)?)?
+            let picture = PersonalPicture::read(&parsed.path)?;
+            set_wallpaper(appearance_paths()?, WallpaperChange::Personal(picture))?
         }
         ActionId::WallpaperFollow => {
             let _: WallpaperFollowArgs = serde_json::from_value(args)
                 .map_err(|_| ActionError::invalid_input("Wallpaper follow takes no arguments."))?;
-            let paths = appearance_paths()?;
-            let (expected, _) = appearance::load_for_edit(paths)?;
-            saved_appearance(appearance::follow_theme_wallpaper(paths, &expected).map_err(theme_error)?)?
+            set_wallpaper(appearance_paths()?, WallpaperChange::Follow)?
         }
         ActionId::WallpaperNext => {
             let _: WallpaperNextArgs = serde_json::from_value(args)
                 .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for wallpaper next: {e}")))?;
-            saved_appearance(appearance::cycle_background_result(appearance_paths()?).map_err(theme_error)?)?
+            set_wallpaper(appearance_paths()?, WallpaperChange::Next)?
         }
         ActionId::AppearanceReset => {
             let _: AppearanceResetArgs = serde_json::from_value(args)
@@ -573,41 +554,6 @@ pub fn run_json_streaming_in(
             let _: AppearanceSyncArgs = serde_json::from_value(args)
                 .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for appearance sync: {e}")))?;
             serde_json::to_value(appearance::sync_apps(paths)?).map_err(|e| ActionError::internal(e.to_string()))?
-        }
-        ActionId::AppearanceHistory => {
-            let paths = appearance_paths()?;
-            let parsed: AppearanceHistoryArgs = serde_json::from_value(args)
-                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for appearance history: {e}")))?;
-            let result = appearance::history(paths, &parsed)?;
-            serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
-        }
-        ActionId::AppearancePin => {
-            let paths = appearance_paths()?;
-            let parsed: AppearancePinArgs = serde_json::from_value(args)
-                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for appearance pin: {e}")))?;
-            let result = appearance::pin(paths, &parsed)?;
-            serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
-        }
-        ActionId::AppearanceRemove => {
-            let paths = appearance_paths()?;
-            let parsed: HistoryTargetArgs = serde_json::from_value(args)
-                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for appearance remove: {e}")))?;
-            let result = appearance::remove_history(paths, &parsed)?;
-            serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
-        }
-        ActionId::AppearanceRestore => {
-            let paths = appearance_paths()?;
-            let parsed: HistoryTargetArgs = serde_json::from_value(args)
-                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for appearance restore: {e}")))?;
-            let result = appearance::restore(paths, &parsed)?;
-            serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
-        }
-        ActionId::ThemeUndo => {
-            let paths = appearance_paths()?;
-            let parsed: ThemeUndoArgs = serde_json::from_value(args)
-                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for theme undo: {e}")))?;
-            let result = appearance::undo(paths, &parsed)?;
-            serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
         }
         ActionId::ThemeValidate => {
             let parsed: ThemeValidateArgs = serde_json::from_value(args)

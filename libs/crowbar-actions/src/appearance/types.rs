@@ -1,26 +1,27 @@
 // SPDX-License-Identifier: MIT
 
 use crate::error::ActionError;
-use crate::settings_store;
-use crowbar_theme::preferences::InvalidName;
-pub use crowbar_theme::preferences::{AppearancePreferences, Theme, Wallpaper};
+use crate::settings_store::{self, deserialize_some};
+pub use crowbar_theme::preferences::{AppearancePreferences, PreferenceEdits, Wallpaper};
 pub use crowbar_theme::typography::TextSize;
 use crowbar_theme::{
-    ThemeStore,
-    applications::{AppChoice, AppChoices, AppDesign, Application},
-    cursor::{Choices, Cursor, CursorEdits, Family, Size},
-    icons::{Adjustments, FolderColor, IconEdits, Icons, Treatment},
-    personalization::{Accent, Resolved, Source},
-    store::{AppSupport, PersonalizationDraft, SavedAppearance},
+    Appearance as Tone, ThemeStore,
+    color::Rgb,
+    cursor::{Cursor, CursorEdits},
+    icons::{IconEdits, IconStyle},
+    store::{AppSupport, Application, SavedAppearance, ThemeOrigin},
     style::{StyleEdits, StyleSettings},
-    typography::{Font, FontEdits, Interface, Monospace, Typography},
+    typography::{FontEdits, Typography},
     wallpaper::Origin,
 };
 use serde::{Deserialize, Serialize};
-use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
-/// Normalized pixels held only by the editor until Save.
+/// A person's picture, normalized and held in memory until it is saved.
 #[derive(Clone)]
 pub struct PersonalPicture(pub(super) Arc<Vec<u8>>);
 
@@ -38,28 +39,6 @@ impl PartialEq for PersonalPicture {
 
 impl Eq for PersonalPicture {}
 
-/// An explicit picture edit kept with the other unsaved appearance choices.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum PhotoEdit {
-    Pin(PersonalPicture),
-    FollowSelection,
-    FollowBuiltin([u8; 32]),
-    FollowTheme {
-        theme: Box<crowbar_theme::Theme>,
-        background: String,
-        digest: [u8; 32],
-    },
-}
-
-/// Schema version of an appearance preference draft.
-pub const APPEARANCE_SCHEMA_VERSION: u32 = crowbar_theme::SCHEMA_VERSION;
-
-impl From<InvalidName> for ActionError {
-    fn from(name: InvalidName) -> Self {
-        Self::invalid_input(name.to_string())
-    }
-}
-
 /// Origin of the wallpaper in a saved appearance, including the built-in fallback.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -70,259 +49,58 @@ pub enum WallpaperKind {
     Ambiguous,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FontChoice<F> {
-    #[serde(flatten)]
-    pub choice: Font<F>,
-    pub source: Source,
-    pub adjustment: Option<Font<F>>,
-}
-
-impl<F: std::fmt::Display> std::fmt::Display for FontChoice<F> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{} · {}", self.choice, self.source.label())?;
-        if self.source == Source::Locked {
-            match &self.adjustment {
-                Some(local) => write!(f, " · This theme: {local}")?,
-                None => f.write_str(" · This theme: inherited")?,
-            }
-        }
-        Ok(())
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FontChoices {
-    pub interface: FontChoice<Interface>,
-    pub monospace: FontChoice<Monospace>,
-}
-
-impl Default for FontChoices {
-    fn default() -> Self {
-        Typography::default().into()
-    }
-}
-
-impl From<Typography> for FontChoices {
-    fn from(fonts: Typography) -> Self {
-        let requested = fonts.requested();
-        Self {
-            interface: FontChoice {
-                choice: requested.interface.choice,
-                source: requested.interface.choice_source,
-                adjustment: fonts.adjustment.interface,
-            },
-            monospace: FontChoice {
-                choice: requested.monospace.choice,
-                source: requested.monospace.choice_source,
-                adjustment: fonts.adjustment.monospace,
-            },
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct IconChoices {
-    pub treatment: Resolved<Treatment>,
-    pub folder: Resolved<FolderColor>,
-    pub adjustment: Adjustments,
-}
-
-impl Default for IconChoices {
-    fn default() -> Self {
-        Self::from_icons(Icons::default(), false)
-    }
-}
-
-fn setting_label<T: std::fmt::Display>(value: Resolved<T>, local: Option<T>) -> String {
-    use std::fmt::Write;
-    let mut text = format!("{} · {}", value.value, value.source.label());
-    if value.source != value.choice_source {
-        let _ = write!(text, " (keeps {} · {})", value.choice, value.choice_source.label());
-    }
-    if value.choice_source == Source::Locked {
-        let label = local.map_or_else(|| "inherited".to_owned(), |v| v.to_string());
-        let _ = write!(text, " · This theme: {label}");
-    }
-    text
-}
-
-impl IconChoices {
-    pub fn treatment_label(self) -> String {
-        setting_label(self.treatment, self.adjustment.treatment)
-    }
-
-    pub fn folder_label(self) -> String {
-        setting_label(self.folder, self.adjustment.folder)
-    }
-
-    pub fn from_icons(icons: Icons, studio: bool) -> Self {
-        let resolved = icons.resolve(studio);
-        Self {
-            treatment: resolved.treatment,
-            folder: resolved.folder,
-            adjustment: icons.adjustment,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CursorChoices {
-    pub family: Resolved<Family>,
-    pub size: Resolved<Size>,
-    pub adjustment: Choices,
-}
-
-impl From<Cursor> for CursorChoices {
-    fn from(cursor: Cursor) -> Self {
-        let resolved = cursor.resolve();
-        Self {
-            family: resolved.family,
-            size: resolved.size,
-            adjustment: cursor.adjustment,
-        }
-    }
-}
-
-impl Default for CursorChoices {
-    fn default() -> Self {
-        Cursor::default().into()
-    }
-}
-
-impl CursorChoices {
-    pub fn family_label(self) -> String {
-        setting_label(self.family, self.adjustment.family)
-    }
-
-    pub fn size_label(self) -> String {
-        setting_label(self.size, self.adjustment.size)
-    }
-}
-
-/// The requested palette, the resolved design and the program's integration limits.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AppAppearance {
-    pub choice: AppChoice,
-    pub theme_id: Option<String>,
-    pub available: bool,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub retained: bool,
-    pub dark_available: bool,
-    pub light_available: bool,
-    pub support: AppSupport,
-}
-
-impl AppAppearance {
-    pub(crate) fn status(&self) -> String {
-        if self.theme_id.is_none() {
-            return "No file changes or reloads.".into();
-        }
-        let support = self.support.description();
-        if self.available {
-            return support.into();
-        }
-        let new_variant = match self.choice {
-            AppChoice::AlwaysDark => self.dark_available,
-            AppChoice::AlwaysLight => self.light_available,
-            _ => false,
-        };
-        let status = if self.retained {
-            "Edition unavailable. Using saved colors."
-        } else if new_variant {
-            "Following desktop. Repeat the choice to use the new variant."
-        } else {
-            "Choice unavailable. Following desktop."
-        };
-        format!("{status} {support}")
-    }
-
-    fn choices(saved: &SavedAppearance, store: &ThemeStore) -> std::collections::BTreeMap<Application, Self> {
-        let catalog = store.app_themes();
-        let resolve = |choice: &AppChoice| saved.app_design(choice, None, &catalog);
-        let dark_available = resolve(&AppChoice::AlwaysDark) != AppDesign::Unavailable;
-        let light_available = resolve(&AppChoice::AlwaysLight) != AppDesign::Unavailable;
-        Application::ALL
-            .into_iter()
-            .map(|app| {
-                let choice = saved.personalization().app(app).clone();
-                let design = resolve(&choice);
-                let theme_id = saved.app_theme(app).map(|active| active.theme_id);
-                let available = saved.personalization().app_matches(app, design);
-                (
-                    app,
-                    Self {
-                        choice,
-                        theme_id,
-                        available,
-                        retained: !available && saved.personalization().app_palette(app).is_some(),
-                        dark_available,
-                        light_available,
-                        support: AppSupport::inspect(store, saved, app),
-                    },
-                )
-            })
-            .collect()
-    }
-}
-
-/// The saved catalog choice and wallpaper, even while Studio Mode masks them.
+/// The saved desktop: the applied theme, its wallpaper and the preferences for every theme.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Appearance {
     pub revision: u64,
-    #[serde(default)]
-    pub apps: std::collections::BTreeMap<Application, AppAppearance>,
-    #[serde(default)]
-    pub visuals: StyleSettings,
-    #[serde(default)]
-    pub typography: FontChoices,
-    #[serde(default)]
-    pub icons: IconChoices,
-    #[serde(default)]
-    pub cursor: CursorChoices,
     pub theme_id: String,
-    pub personal_theme: bool,
-    pub accent: Resolved<Accent>,
-    pub theme_accent: Option<Accent>,
+    pub theme_name: String,
+    pub appearance: Tone,
+    /// The library holds a newer edition of the applied theme.
+    pub theme_changed: bool,
+    pub accent: Rgb,
+    pub contrast_adjusted: bool,
     pub background: Option<String>,
     pub background_revision: Option<String>,
     pub selected_background: Option<String>,
-    pub wallpaper_origin: WallpaperKind,
-    pub wallpaper_pinned: bool,
-    pub wallpaper_revision: Option<String>,
-    pub theme: Theme,
     pub wallpaper: Wallpaper,
-    pub studio: bool,
-    pub reduced_motion: bool,
-    pub high_contrast: bool,
-    pub text_size: TextSize,
-    pub contrast_adjusted: bool,
+    pub wallpaper_origin: WallpaperKind,
+    pub wallpaper_revision: Option<String>,
+    pub wallpaper_pinned: bool,
     pub custom_wallpaper: bool,
+    pub visuals: StyleSettings,
+    pub typography: Typography,
+    pub text_size: TextSize,
+    pub icons: IconStyle,
+    pub cursor: Cursor,
+    pub reduced_motion: bool,
+    pub apps: BTreeMap<Application, AppSupport>,
+    pub can_undo: bool,
+    pub changed_by_agent: bool,
     pub automation_paused: bool,
 }
 
 impl Appearance {
     pub fn from_saved(saved: &SavedAppearance, store: &ThemeStore) -> Self {
-        let prefs = saved.preferences();
+        let preferences = *saved.preferences();
         let identity = saved.identity(store);
         let display = saved.display_colors();
         let selected_background = identity.selected_background().map(str::to_owned);
         let pixels = saved.wallpaper_info();
         Self {
             revision: saved.revision(),
-            apps: AppAppearance::choices(saved, store),
-            visuals: saved.personalization().visuals,
-            typography: saved.typography().into(),
-            icons: IconChoices::from_icons(saved.icons(), prefs.studio),
-            cursor: saved.cursor().into(),
             theme_id: identity.theme_id,
-            personal_theme: saved.personal_theme(),
-            accent: display.accent,
-            theme_accent: saved.accents().adjustment,
+            theme_name: saved.theme_name().to_owned(),
+            appearance: saved.appearance(),
+            theme_changed: store
+                .get_theme(saved.theme_id())
+                .is_some_and(|theme| !saved.shows_edition(&theme)),
+            accent: Rgb::from_color(display.colors.accent),
+            contrast_adjusted: display.contrast == crowbar_theme::accessibility::ContrastMode::Adjusted,
             background: identity.background,
             background_revision: identity.background_revision,
             selected_background,
-            wallpaper_pinned: saved.wallpaper_pinned(),
+            wallpaper: saved.builtin_wallpaper(),
             wallpaper_origin: match pixels.map(|info| info.origin) {
                 None => WallpaperKind::BuiltIn,
                 Some(Origin::Bundled) => WallpaperKind::Bundled,
@@ -330,14 +108,19 @@ impl Appearance {
                 Some(Origin::Ambiguous) => WallpaperKind::Ambiguous,
             },
             wallpaper_revision: pixels.map(|info| info.revision.clone()),
-            theme: prefs.theme,
-            wallpaper: prefs.wallpaper,
-            studio: prefs.studio,
-            reduced_motion: prefs.reduced_motion,
-            high_contrast: prefs.high_contrast,
-            text_size: prefs.text_size,
-            contrast_adjusted: display.contrast == crowbar_theme::accessibility::ContrastMode::Adjusted,
+            wallpaper_pinned: saved.wallpaper_pinned(),
             custom_wallpaper: pixels.is_some(),
+            visuals: preferences.visuals,
+            typography: preferences.typography,
+            text_size: preferences.text_size,
+            icons: preferences.icons,
+            cursor: preferences.cursor,
+            reduced_motion: preferences.reduced_motion,
+            apps: Application::ALL
+                .map(|app| (app, AppSupport::inspect(store, saved, app)))
+                .into(),
+            can_undo: saved.can_undo(),
+            changed_by_agent: saved.from_agent(),
             automation_paused: saved.automation_paused(),
         }
     }
@@ -354,21 +137,23 @@ pub struct AppearanceResetArgs {}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct AppearanceUndoArgs {
+    #[serde(
+        default,
+        deserialize_with = "deserialize_some",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub expected_revision: Option<u64>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ThemeListArgs {
     #[serde(default)]
     pub offset: usize,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct DraftPreviewArgs {
-    pub expected_revision: u64,
-    #[serde(
-        default,
-        deserialize_with = "settings_store::deserialize_some",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub variant: Option<crowbar_theme::Appearance>,
+    /// List the deleted shipped and installed themes too.
+    #[serde(default)]
+    pub hidden: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -377,13 +162,7 @@ pub struct ThemePreviewArgs {
     pub id: String,
     #[serde(
         default,
-        deserialize_with = "settings_store::deserialize_some",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub draft: Option<DraftPreviewArgs>,
-    #[serde(
-        default,
-        deserialize_with = "settings_store::deserialize_some",
+        deserialize_with = "deserialize_some",
         skip_serializing_if = "Option::is_none"
     )]
     pub background: Option<String>,
@@ -395,35 +174,22 @@ pub struct ThemeCancelArgs {
     pub trial_id: String,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct DraftApplyArgs {
-    pub expected_revision: u64,
-    pub expected_appearance: u64,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ThemeApplyArgs {
-    #[serde(
-        default,
-        deserialize_with = "settings_edits",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub draft: Option<DraftApplyArgs>,
-    #[serde(
-        default,
-        deserialize_with = "settings_store::deserialize_some",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub trial_id: Option<String>,
     pub id: String,
     #[serde(
         default,
-        deserialize_with = "settings_store::deserialize_some",
+        deserialize_with = "deserialize_some",
         skip_serializing_if = "Option::is_none"
     )]
     pub background: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_some",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub trial_id: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -450,11 +216,14 @@ pub struct WallpaperFollowArgs {}
 pub struct ThemeEntry {
     pub id: String,
     pub name: String,
-    pub theme: Theme,
-    pub personal_theme: bool,
+    pub appearance: Tone,
+    pub origin: ThemeOrigin,
+    pub modified: bool,
+    pub hidden: bool,
     pub favorite: Option<bool>,
     pub recent_rank: Option<usize>,
     pub backgrounds: Vec<String>,
+    pub version: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -462,38 +231,6 @@ pub struct ThemeList {
     pub active: Appearance,
     pub themes: Vec<ThemeEntry>,
     pub next_offset: Option<usize>,
-}
-
-/// Set or clear the adjustment for one design while preserving any separate lock.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(try_from = "String", into = "String")]
-pub enum AccentEdit {
-    Set(Accent),
-    Inherit,
-}
-
-impl TryFrom<String> for AccentEdit {
-    type Error = &'static str;
-
-    fn try_from(input: String) -> Result<Self, Self::Error> {
-        let message = "Choose an accent like #ff8c42 or use inherit.";
-        if input == "inherit" {
-            return Ok(Self::Inherit);
-        }
-        if input.len() != 7 || !input.starts_with('#') {
-            return Err(message);
-        }
-        input.parse().map(Self::Set).map_err(|_| message)
-    }
-}
-
-impl From<AccentEdit> for String {
-    fn from(edit: AccentEdit) -> Self {
-        match edit {
-            AccentEdit::Set(color) => color.to_string(),
-            AccentEdit::Inherit => "inherit".into(),
-        }
-    }
 }
 
 fn settings_edits<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned>(
@@ -506,26 +243,22 @@ fn settings_edits<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwn
     serde_json::from_value(value).map_err(serde::de::Error::custom)
 }
 
-fn app_edits<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<AppChoices, D::Error> {
-    let apps: AppChoices = settings_edits(deserializer)?;
-    if apps.get(&Application::Editor) == Some(&AppChoice::LeaveUnchanged) {
-        return Err(serde::de::Error::custom(
-            "Editor has no separate configuration. Choose Follow desktop or a palette.",
-        ));
-    }
-    Ok(apps)
-}
-
 /// Typed arguments for `appearance set`. At least one field must be specified.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AppearanceSetArgs {
     #[serde(
         default,
-        skip_serializing_if = "AppChoices::is_empty",
-        deserialize_with = "app_edits"
+        deserialize_with = "deserialize_some",
+        skip_serializing_if = "Option::is_none"
     )]
-    pub apps: AppChoices,
+    pub theme: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_some",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub wallpaper: Option<String>,
     #[serde(
         default,
         skip_serializing_if = "StyleEdits::is_empty",
@@ -550,88 +283,24 @@ pub struct AppearanceSetArgs {
         deserialize_with = "settings_edits"
     )]
     pub cursor: CursorEdits,
-    #[serde(default)]
-    pub theme: Option<Theme>,
-    #[serde(default)]
-    pub wallpaper: Option<Wallpaper>,
-    #[serde(default)]
-    pub studio: Option<bool>,
-    #[serde(default)]
-    pub reduced_motion: Option<bool>,
     #[serde(
         default,
-        deserialize_with = "settings_store::deserialize_some",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub high_contrast: Option<bool>,
-    #[serde(
-        default,
-        deserialize_with = "settings_store::deserialize_some",
+        deserialize_with = "deserialize_some",
         skip_serializing_if = "Option::is_none"
     )]
     pub text_size: Option<TextSize>,
     #[serde(
         default,
-        deserialize_with = "settings_store::deserialize_some",
+        deserialize_with = "deserialize_some",
         skip_serializing_if = "Option::is_none"
     )]
-    pub accent: Option<AccentEdit>,
+    pub reduced_motion: Option<bool>,
     #[serde(
         default,
-        deserialize_with = "settings_store::deserialize_some",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub lock_accent: Option<bool>,
-    #[serde(
-        default,
-        deserialize_with = "settings_store::deserialize_some",
+        deserialize_with = "deserialize_some",
         skip_serializing_if = "Option::is_none"
     )]
     pub expected_revision: Option<u64>,
-}
-
-impl AppearanceSetArgs {
-    pub fn is_empty(&self) -> bool {
-        self.apps.is_empty()
-            && self.visuals.is_empty()
-            && self.typography.is_empty()
-            && self.icons.is_empty()
-            && self.cursor.is_empty()
-            && self.theme.is_none()
-            && self.wallpaper.is_none()
-            && self.studio.is_none()
-            && self.reduced_motion.is_none()
-            && self.high_contrast.is_none()
-            && self.text_size.is_none()
-            && self.accent.is_none()
-            && self.lock_accent.is_none()
-    }
-}
-
-/// Compositor motion adapter.
-///
-/// Fulcrum has no window or workspace animations, so the `crowbar` command,
-/// the Agent, and Studio Settings all pass [`NoAnimations`] and persist
-/// `reduced_motion` in the saved revision. Tests supply a fake to verify
-/// rollback on failure.
-pub trait Motion {
-    fn reduced(&self) -> Result<bool, String>;
-    fn set_reduced(&self, reduced: bool) -> Result<(), String>;
-}
-
-/// Default CrowbarOS motion adapter: Fulcrum has no animations, so the
-/// preference is saved without issuing a compositor call.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct NoAnimations;
-
-impl Motion for NoAnimations {
-    fn reduced(&self) -> Result<bool, String> {
-        Ok(true)
-    }
-
-    fn set_reduced(&self, _reduced: bool) -> Result<(), String> {
-        Ok(())
-    }
 }
 
 /// Filesystem roots for appearance preferences and `crowbar-theme`.
@@ -717,32 +386,5 @@ impl From<&ThemeStore> for AppearancePaths {
             agent_socket: None,
             session_bus: None,
         }
-    }
-}
-
-/// Fields explicitly chosen in a draft, including choices that match the
-/// starting revision but differ from a more recent change.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct AppearanceEdits {
-    pub photo: Option<PhotoEdit>,
-    pub personalization: Option<PersonalizationDraft>,
-    pub theme: bool,
-    pub wallpaper: bool,
-    pub studio: bool,
-    pub reduced_motion: bool,
-    pub high_contrast: bool,
-    pub text_size: bool,
-}
-
-impl AppearanceEdits {
-    pub fn any(&self) -> bool {
-        self.photo.is_some()
-            || self.personalization.is_some()
-            || self.theme
-            || self.wallpaper
-            || self.studio
-            || self.reduced_motion
-            || self.high_contrast
-            || self.text_size
     }
 }
