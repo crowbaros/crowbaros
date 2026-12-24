@@ -1644,7 +1644,13 @@ impl Turn {
         let max_sub = self.subagents.iter().filter_map(|s| s.seq).max().unwrap_or(0);
         let max_task = self.tasks.iter().filter_map(|t| t.seq).max().unwrap_or(0);
         let max_steer = self.steered.iter().filter_map(|s| s.seq).max().unwrap_or(0);
-        let max_told = self.notes.iter().filter_map(|n| n.told).map(|t| t.order).max().unwrap_or(0);
+        let max_told = self
+            .notes
+            .iter()
+            .filter_map(|n| n.told)
+            .map(|t| t.order)
+            .max()
+            .unwrap_or(0);
         max_act
             .max(max_thought)
             .max(max_comp)

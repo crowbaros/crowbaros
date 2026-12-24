@@ -1,5 +1,6 @@
 mod discussion;
 mod handoff;
+mod notices;
 mod recovery;
 mod starts;
 

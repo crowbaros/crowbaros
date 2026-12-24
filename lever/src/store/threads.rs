@@ -21,8 +21,8 @@ use crate::harness::{ImportedAct, STARTING_MODE, SessionHistory, Switches};
 use crate::settings::OPENCODE_INSTANCE_ID;
 use crate::sys;
 use crowbar_protocol::lever::{
-    ActState, HarnessKind, NotePlace, RecoveryState, SubagentState, TaskChild, TaskHistory, TaskParent, TaskReport, TaskState,
-    TaskSummary, ThreadState, TurnOrigin, TurnState,
+    ActState, HarnessKind, NotePlace, RecoveryState, SubagentState, TaskChild, TaskHistory, TaskParent, TaskReport,
+    TaskState, TaskSummary, ThreadState, TurnOrigin, TurnState,
 };
 use rusqlite::{OptionalExtension, params, params_from_iter, types::Value as SqlValue};
 use std::collections::{HashMap, HashSet};

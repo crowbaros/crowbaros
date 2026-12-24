@@ -5,6 +5,7 @@ use crate::log::Log;
 use crate::store::{NewNotice, UntoldTask};
 use crowbar_protocol::lever::{TaskKind, TaskState, TaskSummary};
 use serde_json::json;
+use std::fmt::Write as _;
 
 pub(super) struct PendingNotice {
     pub(super) steer: u64,
@@ -93,8 +94,7 @@ impl Service {
         }
         let mut comparing = false;
         let mut tasks = Vec::new();
-        if let Some(meta) = record.meta(parent)?.filter(|meta| !meta.needs_history)
-        {
+        if let Some(meta) = record.meta(parent)?.filter(|meta| !meta.needs_history) {
             for UntoldTask { task, cwd } in untold {
                 let compared = task
                     .child
@@ -142,7 +142,7 @@ impl Service {
                         .map_or(task.instance.as_str(), |instance| instance.name.as_str())
                 ),
             };
-            note.push_str(&format!("{name} {}. ", outcome(&task.state)));
+            let _ = write!(note, "{name} {}. ", outcome(&task.state));
             if let Some(reason) = task.error.as_ref().filter(|_| task.state == TaskState::Failed) {
                 note.push_str(reason);
                 note.push(' ');

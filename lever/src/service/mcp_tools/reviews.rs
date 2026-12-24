@@ -256,7 +256,9 @@ impl Service {
                     )
                 })?;
                 if matches!(report, TaskReport::Other(_)) {
-                    return Err(bad_request("Choose each or group for report, or omit it to hear each result."));
+                    return Err(bad_request(
+                        "Choose each or group for report, or omit it to hear each result.",
+                    ));
                 }
                 let mut request = ReviewGroup {
                     report,

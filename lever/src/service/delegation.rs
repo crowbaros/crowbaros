@@ -19,6 +19,7 @@ use crowbar_protocol::lever::{
     ProjectDelegation, Reply, ReviewCapacity, ReviewModel, ReviewStatus, ReviewTarget, ReviewTools, SendDelegate,
     TaskState, TaskSummary, TurnDelegate, resolve_delegate_target,
 };
+use std::fmt::Write as _;
 
 pub(super) struct ReviewTargetsQuery<'a> {
     pub(super) desktop: bool,
@@ -1305,21 +1306,19 @@ impl Service {
     fn rest_of_group(&self, target: &ReviewReturn, results: &[ReviewResult]) -> Result<String, String> {
         let record = self.recorded();
         let running = record.tasks_still_running(&target.parent, Some(&target.group))?;
-        let interrupted = record
-            .group_tasks(&target.parent, &target.group)?
-            .iter()
-            .any(|task| {
-                task.state == TaskState::Interrupted && !results.iter().any(|result| result.task.id == task.id)
-            });
+        let interrupted = record.group_tasks(&target.parent, &target.group)?.iter().any(|task| {
+            task.state == TaskState::Interrupted && !results.iter().any(|result| result.task.id == task.id)
+        });
         let mut rest = String::new();
         if record.results_read(&target.group)? {
             rest.push_str(" This leaves out what you already read with task_result.");
         }
         if running > 0 {
             let running = super::notices::still_running(running);
-            rest.push_str(&format!(
+            let _ = write!(
+                rest,
                 " {running} Lever reports each one when it ends. Answer with what you have and finish your turn to wait."
-            ));
+            );
         }
         if interrupted {
             rest.push_str(" Interrupted work in this group waits for the person’s decision. Tell them which.");

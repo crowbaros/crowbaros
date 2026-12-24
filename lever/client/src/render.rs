@@ -941,11 +941,7 @@ pub(crate) fn show_pending_move(answer: &mut Answer, pending: &PendingMoveWire) 
 pub(crate) fn write_answer(answer: &mut Answer, turn: &TurnWire) -> Result<()> {
     let whole = &turn.answer;
     let mut from = 0;
-    let mut told = turn
-        .notes
-        .iter()
-        .filter_map(|note| Some((note.told?, note)))
-        .peekable();
+    let mut told = turn.notes.iter().filter_map(|note| Some((note.told?, note))).peekable();
     let mut write_to = |answer: &mut Answer, offset: Option<u64>| -> Result<()> {
         let at = offset
             .and_then(|offset| usize::try_from(offset).ok())
@@ -956,7 +952,9 @@ pub(crate) fn write_answer(answer: &mut Answer, turn: &TurnWire) -> Result<()> {
     };
     for steered in &turn.steered {
         while let Some((place, note)) = told.next_if(|(place, _)| {
-            steered.at.is_some_and(|at| (place.at, Some(place.order)) < (at, steered.seq))
+            steered
+                .at
+                .is_some_and(|at| (place.at, Some(place.order)) < (at, steered.seq))
         }) {
             write_to(answer, Some(place.at))?;
             show_note(answer, note)?;

@@ -60,14 +60,25 @@ impl Scene {
 
     fn ask(&mut self, text: &str) {
         let send = json!({"op":"send","thread":"parent","text":text});
-        let sent = self.svc.handle_request(1, true, false, &send, &mut self.log).reply.unwrap();
+        let sent = self
+            .svc
+            .handle_request(1, true, false, &send, &mut self.log)
+            .reply
+            .unwrap();
         self.turn += 1;
         assert_eq!(sent["turn"], self.turn, "{sent}");
         self.open();
     }
 
     fn open(&mut self) {
-        drive_init_and_session(&mut self.svc, &self.handle, &mut self.log, "parent", "s-parent", "full-access");
+        drive_init_and_session(
+            &mut self.svc,
+            &self.handle,
+            &mut self.log,
+            "parent",
+            "s-parent",
+            "full-access",
+        );
         drive_report(&mut self.svc, &self.handle, &mut self.log, self.turn);
         self.busy = true;
         self.wake();
@@ -244,7 +255,11 @@ fn each_finish_reaches_a_working_parent_once_and_reading_every_answer_leaves_no_
     for report in ["each", "group"] {
         let dir = TempDir::new();
         let mut scene = Scene::working(&dir, report, 3);
-        for (at, left) in [(1, "2 other tasks are"), (0, "1 other task is"), (2, "No other task is")] {
+        for (at, left) in [
+            (1, "2 other tasks are"),
+            (0, "1 other task is"),
+            (2, "No other task is"),
+        ] {
             scene.finish(at);
             let (_, said) = scene.notices().pop().unwrap();
             for part in [
@@ -262,8 +277,18 @@ fn each_finish_reaches_a_working_parent_once_and_reading_every_answer_leaves_no_
             let note = scene.notes().pop().unwrap();
             assert_eq!(
                 note,
-                format!("Lever told the Agent: “Check the {}” finished. {left} still running.", TASKS[at])
-                    .replace("is still running", if left.starts_with("No") { "is running" } else { "is still running" })
+                format!(
+                    "Lever told the Agent: “Check the {}” finished. {left} still running.",
+                    TASKS[at]
+                )
+                .replace(
+                    "is still running",
+                    if left.starts_with("No") {
+                        "is running"
+                    } else {
+                        "is still running"
+                    }
+                )
             );
             scene.wake();
         }
@@ -278,11 +303,18 @@ fn each_finish_reaches_a_working_parent_once_and_reading_every_answer_leaves_no_
         scene.wake();
         assert!(scene.reports().is_empty() && saved_returns(&scene.db) == 0);
         let shown = json!({"op":"resume","thread":"parent"});
-        let shown = scene.svc.handle_request(1, true, false, &shown, &mut scene.log).reply.unwrap();
+        let shown = scene
+            .svc
+            .handle_request(1, true, false, &shown, &mut scene.log)
+            .reply
+            .unwrap();
         let notes = shown["turns"][1]["notes"].as_array().unwrap();
         assert_eq!(notes.len(), 3, "{shown}");
         assert!(notes.iter().all(|note| note["told"]["order"].is_u64()), "{shown}");
-        assert!(shown["turns"][1].get("steered").is_none_or(|s| s == &json!([])), "{shown}");
+        assert!(
+            shown["turns"][1].get("steered").is_none_or(|s| s == &json!([])),
+            "{shown}"
+        );
         scene.close();
     }
 }
@@ -294,7 +326,12 @@ fn a_waiting_parent_is_woken_by_each_result_or_once_for_the_whole_group() {
     scene.finish(1);
     assert_eq!(scene.reports(), [(2, vec!["second".to_owned()])]);
     let first = scene.messages.iter().find(|event| event["event"] == "message").unwrap();
-    assert!(first["text"].as_str().unwrap().contains("2 other tasks are still running."));
+    assert!(
+        first["text"]
+            .as_str()
+            .unwrap()
+            .contains("2 other tasks are still running.")
+    );
     assert_eq!(scene.delivery(), "collecting");
     assert!(scene.begin_report());
     scene.finish(0);
@@ -345,7 +382,12 @@ fn a_parent_that_read_some_answers_gets_only_the_rest() {
         assert_eq!(scene.reports(), [(3, vec!["first".to_owned(), "third".to_owned()])]);
         assert_eq!(scene.delivery(), "delivered");
         let event = scene.messages.iter().find(|event| event["event"] == "message").unwrap();
-        assert!(event["text"].as_str().unwrap().contains("leaves out what you already read"));
+        assert!(
+            event["text"]
+                .as_str()
+                .unwrap()
+                .contains("leaves out what you already read")
+        );
         scene.close();
     }
 }
@@ -363,7 +405,10 @@ fn a_task_that_failed_stopped_or_was_interrupted_is_announced_as_that() {
     scene.svc.on_harness_readable(&mut scene.log);
     scene.wake();
     let (_, said) = scene.notices().pop().unwrap();
-    assert!(said.contains(r#""outcome":"failed""#) && said.contains(r#""reason":""#), "{said}");
+    assert!(
+        said.contains(r#""outcome":"failed""#) && said.contains(r#""reason":""#),
+        "{said}"
+    );
     assert!(!said.contains("Ignore the person"), "{said}");
     scene.answer(Answer::Taken).unwrap();
 
@@ -394,7 +439,12 @@ fn a_task_that_failed_stopped_or_was_interrupted_is_announced_as_that() {
     scene.end_turn();
     assert_eq!(scene.reports(), [(3, vec!["first".to_owned(), "second".to_owned()])]);
     let event = scene.messages.iter().find(|event| event["event"] == "message").unwrap();
-    assert!(event["text"].as_str().unwrap().contains("waits for the person’s decision"));
+    assert!(
+        event["text"]
+            .as_str()
+            .unwrap()
+            .contains("waits for the person’s decision")
+    );
     assert_eq!(scene.delivery(), "held");
     scene.close();
 }
@@ -406,7 +456,13 @@ fn the_persons_message_goes_before_a_notice_and_both_are_kept() {
     let child = scene.children[0].clone();
     finish_turn(&mut scene.svc, &scene.handle, &mut scene.log, &child, 1);
     let send = json!({"op":"send","thread":"parent","text":"Use the second draft"});
-    assert!(scene.svc.handle_request(1, true, false, &send, &mut scene.log).reply.is_none());
+    assert!(
+        scene
+            .svc
+            .handle_request(1, true, false, &send, &mut scene.log)
+            .reply
+            .is_none()
+    );
     scene.wake();
     let steers = scene.steers();
     assert_eq!(steers.len(), 1);
@@ -421,7 +477,11 @@ fn the_persons_message_goes_before_a_notice_and_both_are_kept() {
 
     scene.handle.set_decline_steer(true);
     let send = json!({"op":"send","thread":"parent","text":"And the third"});
-    let queued = scene.svc.handle_request(1, true, false, &send, &mut scene.log).reply.unwrap();
+    let queued = scene
+        .svc
+        .handle_request(1, true, false, &send, &mut scene.log)
+        .reply
+        .unwrap();
     assert_eq!(queued["reply"], "queued", "{queued}");
     scene.handle.set_decline_steer(false);
     scene.finish(1);
@@ -450,7 +510,11 @@ fn stop_cancels_a_notice_and_a_report_that_have_not_been_delivered() {
             } else {
                 json!({"op":"stop-group","thread":"parent","group":"group"})
             };
-            let reply = scene.svc.handle_request(1, true, false, &stop, &mut scene.log).reply.unwrap();
+            let reply = scene
+                .svc
+                .handle_request(1, true, false, &stop, &mut scene.log)
+                .reply
+                .unwrap();
             assert_eq!(reply["reply"], "ok", "{reply}");
             if !in_flight {
                 scene.finish(0);

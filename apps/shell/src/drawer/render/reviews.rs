@@ -757,7 +757,9 @@ impl AgentSurface {
                     })
                     .children(TaskSummary::report_choice(tasks).map(|text| {
                         div()
-                            .debug_selector(|| "task-group-report".into())
+                            .id(SharedString::from(format!("task-group-report:{}", first.group)))
+                            .role(Role::Label)
+                            .aria_label(text)
                             .w_full()
                             .min_w_0()
                             .child(text)

@@ -44,7 +44,8 @@ applicable instructions request one.
 Keep secrets, unrelated context and other reviewers' answers out.
 
 Use the `delegate` schema to submit all three assignments together in
-the chosen order. Give the group and each assignment a short, public
+the chosen order, with `"report":"group"` so they return as one report.
+Give the group and each assignment a short, public
 purpose. Respect any confirmation. For a retry in the same turn send
 the identical request, including the key and order.
 
@@ -54,12 +55,14 @@ order. Each has a `task` ID and a child or a refusal. For a single review
 the receipt has the task directly. Tell the person which assignments
 Lever accepted and which it refused. A launch can still fail. Finish
 the turn to wait. The review stays open until the parent weighs the
-results. Lever returns one report when everyone has finished.
+results. Lever returns one report when everyone has finished. If you are
+still working, a notice from Lever names each reviewer as it ends.
 Do not poll or submit the group again.
 
 ## Follow the work
 
-- For one result, call `task_result` with the task ID. Follow
+- For one result, call `task_result` with the task ID. The report then
+  leaves that result out. Follow
   `next_task_result` if the missing detail matters to a finding.
   The person can open the review from the group in the drawer, answer a
   question, or ask a follow-up there.

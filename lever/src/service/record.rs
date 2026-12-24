@@ -10,9 +10,9 @@ use super::journal::{PendingStop, WriteBehindJournal};
 use super::own_act::{ImageRecord, OwnAct};
 use super::turns::{TurnDispatch, TurnTracker, Waiting, WorkingSubagent};
 use super::wire::{
-    Broadcast, PeerReply, ThreadChange, act_event, act_output_event, compaction_event, note_wire, queued_event, request_event,
-    store_failed, subagent_act_event, subagent_text_event, text_event, thought_event, thread_moved, thread_updated,
-    unix_now, video_event,
+    Broadcast, PeerReply, ThreadChange, act_event, act_output_event, compaction_event, note_wire, queued_event,
+    request_event, store_failed, subagent_act_event, subagent_text_event, text_event, thought_event, thread_moved,
+    thread_updated, unix_now, video_event,
 };
 use crate::attachments::{StillPicture, VideoFile, ViewedPicture};
 use crate::harness::{ReviewSession, SessionHistory};
@@ -34,9 +34,9 @@ use crowbar_protocol::lever::{
     ProjectCopy, ProjectStart, ProjectSummary, SetProjectStart,
 };
 use crowbar_protocol::lever::{
-    CompactionState, Event as WireEvent, HistoryLink, HistoryPage, HistoryPassage, ParentActivity,
-    PendingRequest, QueuedState, RequestLink, RequestState, ReviewMembers, ReviewReceipt, SubagentState, TaskChild,
-    TaskHistory, TaskReport, TaskSummary, TurnFailure, TurnOrigin, TurnState,
+    CompactionState, Event as WireEvent, HistoryLink, HistoryPage, HistoryPassage, ParentActivity, PendingRequest,
+    QueuedState, RequestLink, RequestState, ReviewMembers, ReviewReceipt, SubagentState, TaskChild, TaskHistory,
+    TaskReport, TaskSummary, TurnFailure, TurnOrigin, TurnState,
 };
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};

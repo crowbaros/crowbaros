@@ -3,9 +3,9 @@
 use crate::attachments::PictureFile;
 use crowbar_protocol::lever::{
     ActState, CompactionState, DocumentAttachmentWire, HarnessKind, ImageAttachmentWire, NotePlace, PendingMoveWire,
-    QueuedState, RequestQuestion, RequestState, ResearchRequest, ReviewAssignment, ReviewRequest, ShareAudit, ShareRequestWire,
-    SubagentState, Switches, TaskChild, TaskKind, TaskParent, TaskReport, TaskSummary, ThreadMoveWire, ThreadState,
-    TurnDelegate, TurnOrigin, TurnState, WorkOverlap, WorkRequest,
+    QueuedState, RequestQuestion, RequestState, ResearchRequest, ReviewAssignment, ReviewRequest, ShareAudit,
+    ShareRequestWire, SubagentState, Switches, TaskChild, TaskKind, TaskParent, TaskReport, TaskSummary,
+    ThreadMoveWire, ThreadState, TurnDelegate, TurnOrigin, TurnState, WorkOverlap, WorkRequest,
 };
 
 #[derive(serde::Serialize, PartialEq, Eq)]

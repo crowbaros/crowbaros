@@ -161,7 +161,12 @@ pub(super) fn compaction_row(state: &CompactionState, p: Palette) -> Div {
         .child(div().min_w_0().text_ellipsis().child(label))
 }
 
-pub(super) fn told_row(scope: &str, note: &agent::types::Note, p: Palette, sel: &TranscriptSelection) -> Stateful<Div> {
+pub(super) fn told_row(
+    scope: &str,
+    note: &agent::types::Note,
+    p: Palette,
+    sel: &SelectionRenderCtx<'_>,
+) -> Stateful<Div> {
     div()
         .id(SharedString::from(scope.to_owned()))
         .debug_selector(|| "told-agent".into())

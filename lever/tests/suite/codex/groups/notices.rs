@@ -1,0 +1,52 @@
+use super::*;
+
+fn note(peer: &mut UnixStream) -> Value {
+    read_until(peer, |event| {
+        assert_ne!(event["event"], "done", "{event}");
+        event["event"] == "note"
+    })
+}
+
+#[test]
+fn each_of_three_results_reaches_the_working_parent_in_its_turn_before_one_report() {
+    let dir = TempDir::new();
+    let (lever, mut peer, parent) = review_parent(&dir.0);
+    let mut watcher = handshake(&lever.surface);
+    resume(&mut watcher, &parent);
+    let (_, receipt) = group(&mut peer, &dir.0, &parent, &["part 1", "part 2", "part 3"]);
+    crate::common::wait_until("the reviews to start", || {
+        (1..=3).all(|n| dir.0.join(format!("ready-{n}")).exists())
+    });
+    let sent = call(&mut peer, json!({"op":"send","thread":parent,"text":"wait"}));
+    let turn = sent["turn"].as_u64().unwrap();
+    read_until(&mut watcher, |event| {
+        event["event"] == "text" && event["text"] == "waiting"
+    });
+    for (at, left) in [
+        (2, "2 other tasks are still running"),
+        (1, "1 other task is still running"),
+        (3, "No other task is running"),
+    ] {
+        std::fs::write(dir.0.join(format!("release-{at}")), "").unwrap();
+        let told = note(&mut watcher);
+        assert_eq!(told["turn"], turn, "{told}");
+        assert!(
+            told["text"].as_str().unwrap().ends_with(&format!("finished. {left}.")),
+            "{told}"
+        );
+        assert_eq!(told["told"]["at"], "waiting".len(), "{told}");
+        let heard = std::fs::read_to_string(dir.0.join("notices")).unwrap();
+        let said: String = serde_json::from_str(heard.lines().last().unwrap()).unwrap();
+        let task = receipt["tasks"][at - 1]["task"].as_str().unwrap();
+        assert!(said.contains(task) && !said.contains("Finding"), "{said}");
+    }
+    assert_eq!(
+        std::fs::read_to_string(dir.0.join("notices")).unwrap().lines().count(),
+        3
+    );
+    let ended = call(&mut peer, json!({"op":"send","thread":parent,"text":"finish"}));
+    assert_eq!(ended["reply"], "steered", "{ended}");
+    let results = report(&mut watcher, &parent, turn);
+    assert_eq!(results.len(), 3, "{results:?}");
+    expect_delivery(&store(&lever), "delivered");
+}

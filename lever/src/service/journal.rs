@@ -123,7 +123,8 @@ impl WriteBehindJournal {
         }
         let at = retry.then(|| Instant::now() + UNSAVED_RETRY);
         if let Some(waiting) = self.returns.iter_mut().find(|(kept, _)| kept.group == target.group) {
-            self.changed_groups.insert((target.parent.clone(), target.group.clone()));
+            self.changed_groups
+                .insert((target.parent.clone(), target.group.clone()));
             *waiting = (target, waiting.1.max(at));
         } else {
             self.returns.push((target, at));
