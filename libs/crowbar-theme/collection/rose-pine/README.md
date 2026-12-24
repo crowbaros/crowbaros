@@ -116,7 +116,7 @@ Two renders with Python 3.14.10, Pillow 12.3.0, NumPy 2.5.5 and libwebp
 Other library versions may produce different bytes.
 
 The [offline tests](../../tests/families/bundles/rose_pine.rs) resolve all three variants
-in an empty catalog without warnings. Each passes all 76
+in an empty catalog without warnings. Each passes all 70
 [review pairs](../../src/review/mod.rs), including overlays and fallbacks.
 These minima round down to three decimals.
 

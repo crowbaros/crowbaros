@@ -2,12 +2,13 @@
 
 [Appearance](README.md) · [Art direction](design.md#the-collection) · [Nullkeel](nullkeel.md)
 
-A fresh Base installation offers **44 choices in 16 families, with 58
+A fresh Base installation offers **46 choices in 17 families, with 59
 wallpapers**. Open the top-bar palette button or Theme Studio to select
 one without a network. [Nullkeel](nullkeel.md) supplies six choices,
-including Warm Paper, and seven images. The other [15 families](../../libs/crowbar-theme/collection/)
-supply 38 palettes and 51 images. Studio Mode can temporarily mask any of
-them. Turn it off to see the selected colors and picture.
+including Warm Paper, and seven images. [High Contrast](nullkeel.md#high-contrast)
+adds a dark and a light choice and a solid white background. The other
+[15 families](../../libs/crowbar-theme/collection/) supply 38 palettes and
+51 images. Every variant is listed as a theme of its own, dark or light.
 
 Each link below leads to a family's color mapping, art sources, full file
 inventory and review notes. The first variant listed is the default.
@@ -85,17 +86,18 @@ For the current desktop symbols see the [interface icon catalog](../../libs/crow
 
 | Installed assets | Files | Logical bytes |
 | --- | ---: | ---: |
-| [Nullkeel](nullkeel.md#offline-assets-and-terms) manifests, four PNGs and three shared shell wallpapers | 13 | 9,163,581 |
+| [Nullkeel](nullkeel.md#offline-assets-and-terms) manifests, four PNGs and three shared shell wallpapers | 13 | 9,163,571 |
+| [High Contrast](nullkeel.md#high-contrast) manifests and two solid PNGs | 4 | 1,819 |
 | Seven original families and `themes.LICENSE` | 43 | 9,104,509 |
 | Eight community families and their notices | 34 | 3,285,792 |
 | [Manrope and IBM Plex Mono](../../libs/crowbar-ui/fonts/) plus both OFL notices | 6 | 436,774 |
 | [Shell mark](../../apps/shell/assets/README.md) and [Files icon](https://github.com/crowbaros/crowbaros/blob/5f8f522c51e047b070613e940ed3ff2c6a7ca373/apps/files/packaging/com.crowbaros.Files.svg) | 2 | 1,398 |
-| **Total** | **98** | **21,992,054** |
+| **Total** | **102** | **21,993,863** |
 
-The installation adds **3,291,279 bytes** to the 18,700,775-byte set
+The installation adds **3,293,088 bytes** to the 18,700,775-byte set
 with Nullkeel, seven original families and four standalone community
-manifests. The eight bundles and 8,750 bytes of font notices replace
-3,263 bytes of standalone manifests. These figures count files staged
+manifests. The eight bundles, High Contrast and 8,750 bytes of font notices
+replace 3,263 bytes of standalone manifests. These figures count files staged
 in a temporary install tree. They exclude executables, filesystem
 overhead, compression, caches and Void packages. The size of a built
 Base image remains unmeasured.
@@ -124,8 +126,8 @@ If a picture is missing, the [store](../../libs/crowbar-theme/src/store/collecti
 skips it. If a family has no available pictures, its colors remain
 selectable. If a family manifest is unavailable, Catppuccin Mocha, Tokyo
 Night, Nord and Gruvbox Dark have embedded copies with the same reviewed
-colors and shared shell PNGs. Each appears only once. Personal designs
-with the same ID take precedence. Only the seven original families have
+colors and shared shell PNGs. Each appears only once. An edited theme
+keeps its ID and takes the place of the original. Only the seven original families have
 native renderers.
 
 Run `python3 -m unittest discover -s base -p test_void_base.py -k DesktopArtwork`
@@ -141,10 +143,9 @@ Run `cargo test --locked --all-features -p crowbar-theme` from the repository
 root. The family tests open local bundles with their pictures. The
 [collection tests](../../libs/crowbar-theme/tests/collection.rs) also open
 all 38 palettes on their solid canvases without art. Each passes the
-[76 shared checks](../../libs/crowbar-theme/src/review/mod.rs), including
+[70 shared checks](../../libs/crowbar-theme/src/review/mod.rs), including
 all ANSI slots, control boundaries and focus. Reduced motion presents the
-final state immediately. Reduced effects, unavailable blur and high
-contrast all give opaque samples over light and dark content.
+final state immediately.
 
 Selected rows tint the canvas, panel or raised surface with the focus
 color. The Daylight variants use deeper warning ink in Afterglow, Evergreen,
@@ -165,7 +166,7 @@ credits can exceed the limit. [Portable export](theme-spec.md#portable-folders)
 uses the [collection credits and notices](../../libs/crowbar-theme/src/validation/notices.rs)
 compiled into the theme library. It writes the project license for an
 original and the listed notice files for a community palette. Saving a
-duplicate as a personal theme keeps the source credit. A draft made from
+duplicate as a personal theme keeps the source credit. An export of
 that theme can include the same notices after the original leaves the
 catalog. Keep the notice files with the exported folder and verify rights
 to all the work you distribute.

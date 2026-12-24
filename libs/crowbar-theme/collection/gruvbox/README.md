@@ -127,7 +127,7 @@ reproduced each print byte for byte. Other versions may encode differently.
 
 The [offline tests](../../tests/families/bundles/gruvbox.rs) exercise the embedded fallback,
 standalone copies with and without art, and all six v2 palettes. Each
-resolves without warnings and passes all 76 [review pairs](../../src/review/mod.rs),
+resolves without warnings and passes all 70 [review pairs](../../src/review/mod.rs),
 including statuses, muted text, focus and overlay fallbacks. The table
 shows the lowest ratios across all three contrast settings in each mode,
 rounded down to three decimal places.

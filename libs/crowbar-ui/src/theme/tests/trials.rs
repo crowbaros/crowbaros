@@ -157,7 +157,12 @@ fn a_stale_reference_during_cancel_cannot_roll_back_the_most_recent_saved_palett
     event(&mut stream, 1, Some(preview.clone()));
     assert_eq!(next(&rx), preview);
     fx.store.apply_theme("nord", None).unwrap();
+    let larger = crowbar_theme::typography::TextSize::new(18).unwrap();
+    let mut lock = fx.store.lock_appearance().unwrap();
+    lock.save_preferences(|choices| choices.text_size = larger).unwrap();
+    drop(lock);
     let latest = fx.store.load_active();
+    assert_eq!(next(&rx).text_size, larger);
     fs::write(&head, stale).unwrap();
     event(&mut stream, 2, None);
     assert_eq!(next(&rx), latest);

@@ -3,8 +3,9 @@
 [`identities.rs`](identities.rs) saves each case through the
 [revision store](../../../README.md#saved-revisions). The action library,
 theme store, launcher service and shell use the same cases. Each has the
-same built-in preferences. They vary the catalog entry, the selected
-background and the actual source of the displayed wallpaper. The images
+default preferences. They vary the theme, its background and the actual source
+of the displayed wallpaper. A case takes two changes to reach, except where the
+second would change nothing. The images
 share the same dimensions, pixel revision and RGBA values. Only the first
 eight bytes of their headers identify the origin.
 
@@ -13,11 +14,11 @@ eight bytes of their headers identify the origin.
 | `nord` | `signal-feather.png` | `CBWPBG02` | Bundled | Signal Feather |
 | `tokyo-night` | `signal-feather.png` | `CBWPBG02` | Bundled | Signal Feather |
 | `nord` | `quiet-signal.png` | `CBWPBG02` | Bundled | Quiet Signal |
-| `nord` | `quiet-signal.png` | `CBWPBG02` | Bundled, different revision | None |
+| `nord` | `signal-feather.png` | `CBWPBG02` | Bundled with the theme before it | None |
 | `nord` | `quiet-signal.png` | `CBWPPH02` | Personal | None |
 | `nord` | `quiet-signal.png` | `CBWPRG01` | Ambiguous | None |
-| `nord` | `quiet-signal.png` | No file | Built-in preference | Signal Feather |
-| `harbor` | `signal-feather.png` | No file | Built-in preference, custom art has the same name | None |
+| `nord` | `quiet-signal.png` | No file | Built-in wallpaper | Quiet Signal |
+| `harbor` | `signal-feather.png` | No file | Built-in wallpaper, custom art has the same name | None |
 
 The saved record separates the selected background from the picture
 on screen. A bundled picture gets a mark only while its revision matches
