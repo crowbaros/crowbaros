@@ -33,11 +33,12 @@ decision before starting with a smaller group or a different choice.
 
 Each reviewer gets this thread's access where Lever can match it, so it can
 run Git, build and test. If a target shows less `access`, tell the person
-which reviewer and give the `why` before starting. Once they agree, pass the
-access shown as that assignment's `access`, so Lever doesn't ask about it
-again. When
-the reason is that this thread works in a project copy, tell them and pass it
-without waiting. Leave `access` out for the others.
+which reviewer and give the `why` before starting. If `parent_mode` is
+`full-access` or `unrestricted` and the `why` names a project copy, pass the
+access shown as that assignment's `access` without waiting for an answer.
+Otherwise leave `access` out and don't ask in chat too. Lever then asks the
+person once, with each reviewer's access and the reason. Never set `access`
+for a reviewer that gets this thread's access.
 
 ## Give the work once
 

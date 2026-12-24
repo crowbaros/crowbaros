@@ -1177,6 +1177,11 @@ class Desktop(BuildFixture):
         council = (shipped / 'council/SKILL.md').read_text()
         self.assertIn('name: council', council)
         self.assertIn('Run the council', council)
+        less_access = next(part for part in council.split('\n\n') if 'shows less `access`' in part)
+        less_access = ' '.join(less_access.split())
+        self.assertIn('If `parent_mode` is `full-access` or `unrestricted` and the `why` names a project copy, pass', less_access)
+        self.assertIn('Otherwise leave `access` out', less_access)
+        self.assertNotIn('ask about it again', less_access)
         for tool in ('delegate_targets', 'delegate', 'task_result', 'cancel_task'):
             self.assertNotIn(f'`{tool}`', entry + software)
             self.assertIn(f'`{tool}`', delegation)

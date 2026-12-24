@@ -31,9 +31,12 @@ caller, a broken contract and a correct change before trusting it.
 ## Repeat the return instructions in the skill?
 
 Use the current [delegation reference](../../base/desktop/skills/crowbaros/delegation.md).
-In the shorter version omit only the paragraph beginning “Use the results
-for any remaining work” under “Following work”. The same guidance still
-arrives [with each result](../../lever/src/service/delegation.rs).
+In the shorter version omit only three paragraphs under “Following work”.
+They run from “Use the results for any remaining work” through “Never infer
+which tool failed from the outcome alone.” They cover using the results,
+checking changed files, and failed or interrupted tasks. The same guidance
+still arrives [with the results it applies
+to](../../lever/src/service/delegation.rs).
 Keep the tool descriptions, trust boundary, Stop, access and evidence
 retrieval guidance identical. Record whether the reference was available
 and read. Include every assigned trial in the comparison.
