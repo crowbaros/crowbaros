@@ -96,7 +96,9 @@ No separate appearance daemon runs. Share typed messages within the
 root workspace through `crowbar-protocol`. Keep the shell away from personal
 paths, including font and icon locations. Use bounded, validated asset
 transfers where those processes need artwork. Run decoding, rendering of
-thumbnails, filesystem work and downloads off the event loops.
+thumbnails, filesystem work and downloads off the event loops. Galleries in
+the person's apps take their pictures from one
+[thumbnail cache](../../libs/crowbar-actions/README.md#small-pictures).
 
 ## Which value wins
 

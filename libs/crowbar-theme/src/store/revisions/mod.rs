@@ -18,7 +18,12 @@ use files::invalid;
 pub use receipts::Application;
 pub(super) use receipts::Receipt;
 use serde::{Deserialize, Deserializer, Serialize};
-use std::{cmp::Ordering, collections::BTreeMap, fs, io, path::Path};
+use std::{
+    cmp::Ordering,
+    collections::BTreeMap,
+    fs, io,
+    path::{Path, PathBuf},
+};
 pub use writer::{AppearanceLock, DesktopChange, WallpaperEdit};
 
 const VERSION: u32 = 3;
@@ -194,6 +199,12 @@ impl SavedAppearance {
             .as_ref()
             .map(|picture| picture.bytes(&store.appearance_directory()))
             .transpose()
+    }
+
+    /// The file of the pixels this revision references, without reading it.
+    pub fn wallpaper_file(&self, store: &ThemeStore) -> Option<PathBuf> {
+        let picture = self.desktop.wallpaper.picture.as_ref()?;
+        Some(picture.path(&store.appearance_directory()))
     }
 
     pub fn active(&self, store: &ThemeStore) -> ActiveTheme {

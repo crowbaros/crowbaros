@@ -114,6 +114,8 @@ checks the requested version and variant. An installation retains the
 The [image helpers](src/images.rs) reduce catalog pictures to the
 desktop's dimensions and RGBA pixels before making thumbnails. Stored
 wallpapers use the same final reduction to at most 384 × 216 pixels.
+`images::cover` shrinks a source straight to the size of a card for the
+[thumbnail cache](../crowbar-actions/README.md#small-pictures).
 
 ## The theme library
 

@@ -2259,6 +2259,65 @@ Naming a background with `wallpaper set BACKGROUND`,
 a pin. Choosing a theme alone and opening a preview without a background
 keep it.
 
+### Small pictures
+
+[`appearance::thumbnails`](src/appearance/thumbnails.rs) gives a gallery a
+small picture of any wallpaper file: one a theme lists, a personal image, a
+wallpaper recipe or the saved desktop's pixels. It knows nothing of GPUI.
+
+```rust
+let (queue, mut arrivals) = paths.thumbnails().queue(|picture| {
+    let picture = picture.ok()?;
+    crowbar_ui::render_image_from_rgba(picture.width, picture.height, picture.rgba)
+});
+queue.show(missing_on_screen.chain(missing_just_below));
+while let Some((request, image)) = arrivals.next().await { /* keep it and redraw */ }
+```
+
+- `ThemeStore::resolve_background_path` finds the file of a theme's
+  wallpaper, and `AppearanceRevision::wallpaper_file` that of the saved
+  desktop. Find them on a worker.
+- `ThumbnailSize::for_width` picks between two sizes from the card's width in
+  physical pixels: `Standard` covers 384 × 216 and `Dense` covers 768 × 432.
+  A picture keeps its shape, so crop it to the card. A small source never
+  grows, and no edge exceeds twice the card's width.
+- `queue.show` takes the pictures the view still lacks, the most urgent
+  first. It replaces the list before it: what scrolled away is dropped
+  unless a worker already began it, and then its result is dropped.
+- The first argument of the closure is an error for a file that is no picture.
+  Remember that too, or the view asks again. After the library changes, forget
+  the view's pictures and call `queue.restart`.
+- `Thumbnails::get` does the same for one picture on the calling worker.
+
+A queue uses up to eight threads and leaves a core free. All queues of a
+program share 256 MiB for decoded pixels and 128 MiB for the files they
+came from. The [decoder's limits](../crowbar-theme/src/images.rs) are those of
+the desktop: 64 MiB and 40 megapixels.
+
+Pictures are kept in `$XDG_CACHE_HOME/crowbaros/thumbnails`, or
+`~/.cache/crowbaros/thumbnails`, with mode 0700 and files of mode 0600. The
+folder holds up to 128 MiB. A new picture pushes out those used longest ago.
+Deleting the folder is safe. Paths built with `in_dir` keep nothing until
+`with_cache_dir` names a folder.
+
+The name of an entry is a SHA-256 over the source's path, inode, length and
+change time, with the size asked for, so finding one opens the source and
+reads none of it. The change time cannot be set by a program, which catches a
+file replaced by another of the same length and date. A picture changed within
+the last 20 ms is not kept, because a second change could carry the same time.
+
+An entry is a checksum and a PNG. It is read back only if the checksum matches
+its name and content and the header fits the size asked for. Anything else is
+made again. Programs share the folder without a lock, since an entry appears
+whole by a rename. A folder that cannot be written costs only the time to make
+the picture again.
+
+To measure every shipped wallpaper, made and then kept:
+
+```sh
+cargo test --release -p crowbar-actions --lib -- --ignored --nocapture measure_every
+```
+
 ## Make and edit themes
 
 Every theme is edited the same way and in its place, including the ones

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 
+use super::thumbnails::Thumbnails;
 use crate::error::ActionError;
 use crate::settings_store::{self, deserialize_some};
 pub use crowbar_theme::preferences::{AppearancePreferences, PreferenceEdits, Wallpaper};
@@ -307,6 +308,7 @@ pub struct AppearanceSetArgs {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AppearancePaths {
     store: ThemeStore,
+    cache_dir: Option<PathBuf>,
     pub(super) session_bus: Option<String>,
     pub(super) launcher_socket: Option<PathBuf>,
     pub(super) agent_socket: Option<PathBuf>,
@@ -318,6 +320,7 @@ impl AppearancePaths {
     pub fn for_user() -> Result<Self, ActionError> {
         let config_dir = settings_store::user_crowbar_config_dir()?;
         let mut paths = Self::in_dir(config_dir, PathBuf::from(crowbar_theme::store::SYSTEM_THEMES_DIR));
+        paths.cache_dir = crowbar_fs::crowbar_cache_dir().ok();
         paths.launcher_socket = crowbar_protocol::launcher::trial_socket(|| paths.store.uses_account_config());
         paths.agent_socket = match std::env::var_os(crowbar_protocol::lever::LEVER_SOCKET_ENV) {
             Some(value) => (!value.is_empty()).then(|| PathBuf::from(value)),
@@ -335,6 +338,7 @@ impl AppearancePaths {
     pub fn in_dir(config_dir: PathBuf, system_themes_dir: PathBuf) -> Self {
         Self {
             store: ThemeStore::new(config_dir, system_themes_dir),
+            cache_dir: None,
             launcher_socket: None,
             agent_socket: None,
             session_bus: None,
@@ -345,6 +349,17 @@ impl AppearancePaths {
     pub fn with_xdg_config_dir(mut self, xdg_config_dir: PathBuf) -> Self {
         self.store = self.store.with_xdg_config_dir(xdg_config_dir);
         self
+    }
+
+    /// Keep small pictures between runs in this private folder. Only [`Self::for_user`] has one of its own.
+    pub fn with_cache_dir(mut self, cache_dir: PathBuf) -> Self {
+        self.cache_dir = Some(cache_dir);
+        self
+    }
+
+    /// Small pictures of wallpapers, kept in this account's cache.
+    pub fn thumbnails(&self) -> Thumbnails {
+        Thumbnails::new(self.cache_dir.as_ref().map(|dir| dir.join("thumbnails")))
     }
 
     /// Use the person's session bus when the caller runs outside the app environment.
@@ -382,6 +397,7 @@ impl From<&ThemeStore> for AppearancePaths {
     fn from(store: &ThemeStore) -> Self {
         Self {
             store: store.clone(),
+            cache_dir: None,
             launcher_socket: None,
             agent_socket: None,
             session_bus: None,
