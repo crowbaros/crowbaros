@@ -3097,12 +3097,12 @@ impl Service {
             .note(thread_id, turn, raw_json, plain_text, after_turn, log)
     }
 
-    /// The turn that what a thread's own session says goes to. A thread whose
-    /// subagents ran in this harness and that has no turn working is woken
-    /// by it, when `opens`: the harness began a turn of its own, as OpenCode
+    /// The turn that what a thread's own session says goes to. A thread that
+    /// has no turn working is woken by it, when `opens` and its subagents ran
+    /// in this harness or the harness says when its own turns end: the harness began a turn of its own, as OpenCode
     /// does when a subagent reports back. That turn is the thread's newest
     /// when the harness began the newest and Lever ended it as quiet;
-    /// otherwise it is a new one. Each heard from keeps its turn working.
+    /// otherwise, and for a harness that ends its own, it is a new one. Each heard from keeps its turn working.
     pub(super) fn turn_for_session_update(
         &mut self,
         thread_id: &str,

@@ -1058,8 +1058,12 @@ ACP today:
   message sent meanwhile takes the turn over. Claude Code can take that
   message into the run and send one `result` marked `task-notification` for
   both. Once it has said it `started` the message, that `result` ends the
-  person's turn. Tools kept for the main session on the person's turn, such as
-  `delegate`, are refused in a turn Claude Code begins.
+  person's turn. A message it lets go before then gets no `result`, so its turn
+  ends there, as `stopped` after a Stop and `failed` otherwise. A Stop it does
+  not carry out stops the harness after `--stop-timeout-ms`. A request
+  from an agent Lever does not know opens no turn. Tools kept for the main
+  session on the person's turn, such as `delegate`, are refused in a turn
+  Claude Code begins.
 - **Stop and OpenCode's background work.** OpenCode's `session/cancel` stops
   only a prompt in flight. A subagent that outlives its turn, and a turn the
   harness began, go on when told to stop, so Lever stops the harness after

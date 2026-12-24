@@ -1913,7 +1913,8 @@ impl Service {
     }
 
     /// The turns a harness began that were asked to stop, have said nothing
-    /// since, and have nothing of theirs still on its way.
+    /// since, and have nothing of theirs still on its way. A
+    /// harness that says when its own turns end has yet to say so for these.
     fn harness_turns_stopped_and_quiet(&self) -> Vec<(String, u64)> {
         // Quiet HarnessStarted turns with no active work after Stop end as stopped without killing the harness.
         let mut stopped_quiet: Vec<(String, u64)> = self
@@ -1930,6 +1931,7 @@ impl Service {
                 t.stop_asked
                     .is_some_and(|asked| asked.elapsed() >= self.stop_timeout && *last_heard <= asked)
                     && open_acts.is_empty()
+                    && !self.harnesses.ends_its_own_turns(tid)
                     && !self
                         .turns
                         .waiting_requests()

@@ -396,7 +396,14 @@ impl Service {
                 }
             }
             HarnessEvent::OwnTurnFinished { thread_id, outcome } => match self.turns.harness_turn(&thread_id) {
-                Some(turn) => self.on_prompt_finished(&thread_id, turn, outcome, log),
+                Some(turn) => {
+                    let stopped = self
+                        .turns
+                        .working_turn(&thread_id)
+                        .is_some_and(|active| active.stop_asked.is_some());
+                    let outcome = if stopped { TurnOutcome::Stopped } else { outcome };
+                    self.on_prompt_finished(&thread_id, turn, outcome, log)
+                }
                 None => Effects::default(),
             },
             HarnessEvent::HistoryLoaded {

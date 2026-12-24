@@ -3,7 +3,11 @@
 use super::*;
 
 fn started(dir: &Path, steps: &Value, extra: &[&str]) -> (RunningLever, UnixStream, String, u64) {
-    let script = common::write_script(dir, &json!({"rules":[{"contains":"start","steps":steps}]}));
+    configured(dir, &json!({"rules":[{"contains":"start","steps":steps}]}), extra)
+}
+
+fn configured(dir: &Path, script: &Value, extra: &[&str]) -> (RunningLever, UnixStream, String, u64) {
+    let script = common::write_script(dir, script);
     let config = dir.join("claude-cfg");
     write_stub_account(&config, "person@example.org");
     let settings = write_claude_settings(
@@ -12,7 +16,7 @@ fn started(dir: &Path, steps: &Value, extra: &[&str]) -> (RunningLever, UnixStre
             "claude-code",
             "Claude Code",
             &script,
-            None,
+            Some(&dir.join("log")),
             Some(&config)
         )]),
     );
@@ -71,24 +75,29 @@ fn claude_background_work_keeps_the_harness_and_its_report_is_a_turn_of_its_own(
     assert_eq!(record["turns"][1]["state"], "done");
 
     common::wait_until("the idle harness to stop once nothing runs", || {
-        call(&mut person, json!({"op":"status"}))["harness_started"] == false
+        !harness_runs(&mut person)
     });
 }
 
+fn harness_runs(person: &mut UnixStream) -> bool {
+    call(person, json!({"op":"status"}))["harness_started"] == true
+}
+
 #[test]
-fn claude_two_reports_are_two_turns() {
+fn claude_two_reports_are_two_turns_and_the_second_holds_the_harness() {
     let dir = TempDir::new();
     let steps = json!([
         {"step":"background","task_id":"one","after_ms":50,"steps":[{"step":"text","text":"One."}]},
-        {"step":"background","task_id":"two","after_ms":50,"steps":[{"step":"text","text":"Two."}]},
+        {"step":"background","task_id":"two","after_ms":1200,"steps":[{"step":"text","text":"Two."}]},
         {"step":"text","text":"Waiting."}
     ]);
-    let (_lever, mut person, thread, first) = started(&dir.0, &steps, &[]);
+    let (_lever, mut person, thread, first) = started(&dir.0, &steps, &["--idle-timeout-ms", "300"]);
     turn_events(&mut person, &thread, first);
-    for said in ["One.", "Two."] {
-        let own = own_turn(&mut person);
-        assert_eq!(text_of(&turn_events(&mut person, &thread, own)), said);
+    for (turn, said) in [(first + 1, "One."), (first + 2, "Two.")] {
+        assert_eq!(own_turn(&mut person), turn);
+        assert_eq!(text_of(&turn_events(&mut person, &thread, turn)), said);
     }
+    assert_eq!(resume(&mut person, &thread)["turns"].as_array().unwrap().len(), 3);
 }
 
 #[test]
@@ -108,28 +117,122 @@ fn claude_stop_ends_a_turn_it_began_itself() {
 }
 
 #[test]
-fn claude_background_work_that_reports_after_a_stop_does_not_go_on() {
+fn claude_that_ignores_a_stop_in_a_turn_it_began_itself_is_ended() {
     let dir = TempDir::new();
-    let steps = json!([
-        {"step":"background","task_id":"build","after_ms":300,"steps":[
-            {"step":"text","text":"Going on."},
-            {"step":"sleep_ms","ms":30000},
-            {"step":"tool_call","id":"late","tool":"Bash","input":{"command":"ls"}}
-        ]},
-        {"step":"text","text":"Busy."},
-        {"step":"sleep_ms","ms":30000}
-    ]);
-    let (_lever, mut person, thread, first) = started(&dir.0, &steps, &[]);
-    read_until(&mut person, |f| f["event"] == "text");
-    stop(&mut person, &thread);
-    assert_eq!(
-        turn_events(&mut person, &thread, first).last().unwrap()["event"],
-        "stopped"
+    let steps = background(
+        50,
+        &json!([{"step":"text","text":"Working."},{"step":"sleep_ms","ms":30000}]),
     );
+    let script = json!({"ignore_interrupt":true,"rules":[{"contains":"start","steps":steps}]});
+    let (_lever, mut person, thread, first) = configured(&dir.0, &script, &["--stop-timeout-ms", "300"]);
+    turn_events(&mut person, &thread, first);
     let own = own_turn(&mut person);
+    read_until(&mut person, |f| f["event"] == "text" && f["turn"] == own);
+    stop(&mut person, &thread);
     let events = turn_events(&mut person, &thread, own);
     assert_eq!(events.last().unwrap()["event"], "stopped", "{events:?}");
-    assert!(events.iter().all(|e| e["event"] != "request"), "{events:?}");
+    assert!(!harness_runs(&mut person));
+}
+
+#[test]
+fn claude_background_work_that_reports_after_a_stop_does_not_go_on() {
+    let quick = json!([{"step":"text","text":"Going on."}]);
+    let slow = json!([
+        {"step":"text","text":"Going on."},
+        {"step":"sleep_ms","ms":30000},
+        {"step":"tool_call","id":"late","tool":"Bash","input":{"command":"ls"}}
+    ]);
+    for report in [quick, slow] {
+        let dir = TempDir::new();
+        let steps = json!([
+            {"step":"background","task_id":"build","after_ms":300,"steps":report},
+            {"step":"text","text":"Busy."},
+            {"step":"sleep_ms","ms":30000}
+        ]);
+        let (_lever, mut person, thread, first) = started(&dir.0, &steps, &[]);
+        read_until(&mut person, |f| f["event"] == "text");
+        stop(&mut person, &thread);
+        assert_eq!(
+            turn_events(&mut person, &thread, first).last().unwrap()["event"],
+            "stopped"
+        );
+        let own = own_turn(&mut person);
+        let events = turn_events(&mut person, &thread, own);
+        assert_eq!(events.last().unwrap()["event"], "stopped", "{events:?}");
+        assert!(events.iter().all(|e| e["event"] != "request"), "{events:?}");
+    }
+}
+
+#[test]
+fn claude_stop_before_it_takes_a_message_ends_the_turn_and_keeps_the_harness() {
+    let dir = TempDir::new();
+    let steps = background(
+        50,
+        &json!([{"step":"text","text":"Working."},{"step":"sleep_ms","ms":30000}]),
+    );
+    let script = json!({"rules":[
+        {"contains":"start","steps":steps},
+        {"contains":"again","steps":[{"step":"text","text":"Here."}]}
+    ]});
+    let (_lever, mut person, thread, first) = configured(&dir.0, &script, &["--stop-timeout-ms", "60000"]);
+    turn_events(&mut person, &thread, first);
+    let own = own_turn(&mut person);
+    read_until(&mut person, |f| f["event"] == "text" && f["turn"] == own);
+    let (_, mine) = send_to(&mut person, Some(&thread), None, "never mind", &dir.0);
+    stop(&mut person, &thread);
+    let events = turn_events(&mut person, &thread, mine);
+    assert_eq!(events.last().unwrap()["event"], "stopped", "{events:?}");
+    let (_, again) = send_to(&mut person, Some(&thread), None, "again", &dir.0);
+    assert_eq!(text_of(&turn_events(&mut person, &thread, again)), "Here.");
+    let log = live_log_entries(&dir.0.join("log"));
+    assert!(
+        log.iter().all(|e| e["event"] != "spawn" || e["resumed"] != true),
+        "{log:?}"
+    );
+}
+
+#[test]
+fn a_request_from_an_agent_lever_does_not_know_leaves_no_turn_working() {
+    let dir = TempDir::new();
+    let request = json!({"type":"control_request","request_id":"stray","request":{
+        "subtype":"can_use_tool","tool_name":"Bash","input":{"command":"ls"},
+        "tool_use_id":"unseen","agent_id":"inside-a-workflow"
+    }});
+    let steps = json!([
+        {"step":"background","task_id":"build","after_ms":60000,"meanwhile":request,"steps":[]},
+        {"step":"text","text":"Waiting."}
+    ]);
+    let (_lever, mut person, thread, first) = started(&dir.0, &steps, &[]);
+    turn_events(&mut person, &thread, first);
+    let asked = read_until(&mut person, |f| f["event"] == "request" && f["state"] == "waiting");
+    assert_eq!(asked["turn"], first);
+    let answer = json!({"op":"answer","thread":thread,"request":asked["request"],"answer":"once"});
+    assert_eq!(call(&mut person, answer)["reply"], "ok");
+    let record = resume(&mut person, &thread);
+    assert_eq!(record["turns"].as_array().unwrap().len(), 1, "{record}");
+    assert_eq!(record["turns"][0]["state"], "done");
+}
+
+#[test]
+fn claude_cannot_use_a_tool_of_the_persons_turn_in_a_turn_it_began_itself() {
+    let dir = TempDir::new();
+    let targets =
+        |id: &str| json!({"step":"call_mcp","id":id,"server":"crowbar","tool":"review_targets","arguments":{}});
+    let steps = json!([
+        {"step":"background","task_id":"build","after_ms":50,"steps":[targets("own")]},
+        targets("persons")
+    ]);
+    let script = json!({"version":"2.1.345","rules":[{"contains":"start","steps":steps}]});
+    let (_lever, mut person, thread, first) = configured(&dir.0, &script, &[]);
+    turn_events(&mut person, &thread, first);
+    let own = own_turn(&mut person);
+    turn_events(&mut person, &thread, own);
+    let calls: Vec<_> = live_log_entries(&dir.0.join("log"))
+        .iter()
+        .filter(|entry| entry["event"] == "mcp")
+        .map(|entry| json!([entry["id"], entry["ok"]]))
+        .collect();
+    assert_eq!(json!(calls), json!([["persons", true], ["own", false]]));
 }
 
 #[test]
@@ -172,5 +275,26 @@ fn claude_answers_a_message_it_took_into_a_turn_it_began_itself() {
     assert_ne!(mine, own);
     let events = turn_events(&mut person, &thread, mine);
     assert_eq!(text_of(&events), "Heard: and the tests?");
+    assert_eq!(events.last().unwrap()["event"], "done", "{events:?}");
+}
+
+#[test]
+fn claude_answers_a_message_it_takes_up_after_a_turn_it_began_itself() {
+    let dir = TempDir::new();
+    let steps = background(
+        50,
+        &json!([{"step":"text","text":"Working."},{"step":"sleep_ms","ms":600}]),
+    );
+    let script = json!({"rules":[
+        {"contains":"start","steps":steps},
+        {"contains":"tests","steps":[{"step":"sleep_ms","ms":200},{"step":"text","text":"They pass."}]}
+    ]});
+    let (_lever, mut person, thread, first) = configured(&dir.0, &script, &[]);
+    turn_events(&mut person, &thread, first);
+    let own = own_turn(&mut person);
+    read_until(&mut person, |f| f["event"] == "text" && f["turn"] == own);
+    let (_, mine) = send_to(&mut person, Some(&thread), None, "and the tests?", &dir.0);
+    let events = turn_events(&mut person, &thread, mine);
+    assert_eq!(text_of(&events), "They pass.");
     assert_eq!(events.last().unwrap()["event"], "done", "{events:?}");
 }

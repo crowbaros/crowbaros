@@ -2395,6 +2395,131 @@ fn a_subagents_pictures_keep_its_name_even_when_they_came_before_it_was_known() 
     }
 }
 
+fn idle_claude() -> super::ClaudeHarness {
+    let options = crate::harness::HarnessLaunchOptions {
+        thread_id: Some("t".into()),
+        ..Default::default()
+    };
+    let mut harness = super::ClaudeHarness::spawn_with_options(&claude_thread_config(), options).unwrap();
+    harness.thread_to_session.insert("t".into(), "s".into());
+    harness
+}
+
+fn heard(harness: &mut super::ClaudeHarness, message: serde_json::Value) -> Vec<crate::harness::HarnessEvent> {
+    let mut events = Vec::new();
+    harness.handle_message(message, &mut events);
+    events
+}
+
+#[test]
+fn a_run_opens_one_turn_whatever_it_does_first_and_a_second_init_does_not_lose_its_end() {
+    use crate::harness::{Harness, HarnessEvent, TurnOutcome};
+    let init = json!({"type":"system","subtype":"init","session_id":"s"});
+    let said = json!({"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Back."}]}});
+    for first in [
+        said,
+        json!({"type":"stream_event","event":{"type":"message_start"}}),
+        json!({"type":"system","subtype":"api_retry","attempt":1,"error_status":null}),
+        json!({"type":"system","subtype":"status","status":"compacting"}),
+        json!({"type":"control_request","request_id":"r","request":{
+            "subtype":"can_use_tool","tool_name":"Bash","input":{},"tool_use_id":"b"}}),
+    ] {
+        let mut harness = idle_claude();
+        harness.stop_requested = true;
+        heard(&mut harness, init.clone());
+        assert!(harness.has_background_work());
+        let events = heard(&mut harness, first.clone());
+        assert!(
+            matches!(events.first(), Some(HarnessEvent::OwnTurnBegan { .. })),
+            "{first}"
+        );
+        heard(&mut harness, init.clone());
+        let events = heard(&mut harness, json!({"type":"result","subtype":"success"}));
+        assert!(
+            matches!(
+                events.as_slice(),
+                [HarnessEvent::OwnTurnFinished {
+                    outcome: TurnOutcome::Done,
+                    ..
+                }]
+            ),
+            "{first}"
+        );
+        assert!(!harness.has_background_work());
+    }
+}
+
+#[test]
+fn a_run_that_cannot_reach_its_model_ends_with_the_reason() {
+    use crate::harness::{HarnessEvent, TurnOutcome};
+    use crowbar_protocol::lever::FailureCause;
+    let mut harness = idle_claude();
+    heard(&mut harness, json!({"type":"system","subtype":"init","session_id":"s"}));
+    for attempt in 1..=5 {
+        heard(
+            &mut harness,
+            json!({"type":"system","subtype":"api_retry","attempt":attempt,"error_status":null}),
+        );
+    }
+    let events = heard(
+        &mut harness,
+        json!({"type":"result","subtype":"error_during_execution","is_error":true}),
+    );
+    assert!(
+        matches!(events.as_slice(), [HarnessEvent::OwnTurnFinished { outcome: TurnOutcome::Failed(failure), .. }]
+            if failure.cause == Some(FailureCause::Unreachable)),
+        "{events:?}"
+    );
+}
+
+#[test]
+fn a_message_claude_code_lets_go_ends_its_turn_once_and_the_run_goes_on_in_its_own() {
+    use crate::harness::{Harness, HarnessEvent, TurnOutcome};
+    let said = json!({"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Back."}]}});
+    let result = json!({"type":"result","subtype":"success","origin":{"kind":"task-notification"}});
+    for state in ["cancelled", "discarded", "refused"] {
+        let mut harness = idle_claude();
+        heard(&mut harness, json!({"type":"system","subtype":"init","session_id":"s"}));
+        heard(&mut harness, said.clone());
+        harness.send_prompt("t", 2, "s", None, crate::harness::PromptAttachments::default(), "Hi");
+        let uuid = harness.prompt_uuid.clone().unwrap();
+        let lost = json!({"type":"command_lifecycle","command_uuid":uuid,"state":state,"reason":"Full."});
+        let events = heard(&mut harness, lost.clone());
+        assert!(
+            matches!(events.as_slice(), [HarnessEvent::PromptFinished { turn: 2, outcome: TurnOutcome::Failed(failure), .. }]
+                if failure.message == "Full."),
+            "{events:?}"
+        );
+        assert!(heard(&mut harness, lost).is_empty());
+        let events = heard(&mut harness, said.clone());
+        assert!(matches!(events.first(), Some(HarnessEvent::OwnTurnBegan { .. })));
+        let events = heard(&mut harness, result.clone());
+        assert!(matches!(events.as_slice(), [HarnessEvent::OwnTurnFinished { .. }]));
+    }
+}
+
+#[test]
+fn a_refused_tool_in_a_turn_claude_code_began_leaves_the_evidence_of_another_call() {
+    use crate::harness::Harness;
+    let mut harness = idle_claude();
+    let input = json!({"label":"Token"});
+    heard(&mut harness, json!({"type":"system","subtype":"init","session_id":"s"}));
+    heard(
+        &mut harness,
+        json!({"type":"assistant","session_id":"s","parent_tool_use_id":null,"message":{"role":"assistant","content":[
+            {"type":"tool_use","id":"secret","name":"mcp__crowbar__request_secret","input":input}
+        ]}}),
+    );
+    heard(
+        &mut harness,
+        json!({"type":"control_request","request_id":"h","request":{
+            "subtype":"hook_callback","callback_id":"lever-delegation","tool_use_id":"other","input":{}}}),
+    );
+    assert_eq!(harness.request_call_session("t", Some("secret"), &input), Some("s"));
+    heard(&mut harness, json!({"type":"result","subtype":"success"}));
+    assert_eq!(harness.request_call_session("t", Some("secret"), &input), None);
+}
+
 #[test]
 fn only_a_run_claude_code_starts_itself_opens_a_turn_and_its_result_ends_it() {
     use super::ClaudeHarness;

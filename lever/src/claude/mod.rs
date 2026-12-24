@@ -772,7 +772,7 @@ impl Harness for ClaudeHarness {
     }
 
     fn has_background_work(&self) -> bool {
-        self.background_work
+        self.background_work || self.own_turn != OwnTurn::None
     }
 
     fn is_subagent_session(&self, session_id: &str) -> bool {
@@ -961,7 +961,6 @@ impl Harness for ClaudeHarness {
         self.forget_context_request();
         self.suggestion_source = None;
         self.active_turn = Some((turn, thread_id.to_string()));
-        self.own_turn = OwnTurn::None;
         self.prompt_taken = false;
         let switched = self.typed_switch(thread_id, session_id, text);
         let text = switched.unwrap_or(text);
