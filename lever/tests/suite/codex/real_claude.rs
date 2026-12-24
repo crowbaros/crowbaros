@@ -1,7 +1,7 @@
 //! Lever's delegates on the real Claude Code, with a scripted Model on
 //! loopback. The tests of its switches are in `switches/real_client.rs`.
 
-use super::real_client::{Model, PATIENCE, heard, only_loopback, ready_when, start_script};
+use super::real_client::{Model, PATIENCE, heard, only_loopback, ready_when, shares_a_message, start_script};
 use super::real_opencode::{project, watching};
 use super::*;
 use crate::common::wait_within;
@@ -154,4 +154,22 @@ fn real_claude_gives_a_child_its_parents_full_access_and_keeps_its_sessions() {
     assert_eq!(sent["reply"], "sent", "{sent}");
     let events = turn_events(&mut person, &parent, sent["turn"].as_u64().unwrap());
     assert_eq!(events.last().unwrap()["event"], "done", "{events:?}");
+}
+
+#[test]
+#[ignore = "needs CROWBAR_CLAUDE, an installed Claude Code"]
+fn real_claude_shares_a_message_with_the_parent() {
+    let dir = TempDir::new();
+    let work = project(&dir.0);
+    let calls = json!([
+        {"name":"mcp__crowbar__task_message","arguments":{"key":"short","to":"parent","text":"The section is short."}},
+        {"name":"mcp__crowbar__task_messages","arguments":{}}
+    ]);
+    let (_model, instance) = real_claude(&dir.0, &calls);
+    let (lever, mut peer, parent) = review_parent_in(&dir.0, vec![instance], &work);
+    let model = ready(&mut peer, &work);
+    let assignment =
+        json!({"instance":"real","model":model,"effort":"high","brief":"Make the calls.","access":"parent"});
+    let heard = shares_a_message(&lever, &mut peer, &dir.0, &parent, &assignment);
+    assert_eq!(heard[1]["messages"], json!([heard[0]]), "{heard:?}");
 }

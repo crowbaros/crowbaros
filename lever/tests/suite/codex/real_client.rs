@@ -226,38 +226,53 @@ fn real_codex_names_the_image_it_opened_through_code_mode() {
     an_opened_image_is_named(CODE_MODE);
 }
 
-#[test]
-#[ignore = "needs CROWBAR_CODEX, a Codex release Lever accepts"]
-fn real_codex_shares_a_message_with_the_parent_in_a_research_group() {
-    let dir = TempDir::new();
-    let calls = json!([
-        {"name":"task_messages","arguments":{}},
-        {"name":"task_message","arguments":{"key":"short","to":"parent","text":"The section is short."}},
-        {"name":"task_messages","arguments":{}}
-    ]);
-    let (_model, instance) = real_codex(&dir.0, CODE_MODE, &calls);
-    let (lever, mut peer, parent) = review_parent_in(&dir.0, vec![instance], &dir.0);
-    ready(&mut peer, &dir.0);
+/// Gives `brief` to the instance named `real` in a group that exchanges
+/// messages, and answers with what the delegate heard once the parent has its
+/// message.
+pub(super) fn shares_a_message(
+    lever: &RunningLever,
+    peer: &mut UnixStream,
+    dir: &Path,
+    parent: &str,
+    assignment: &Value,
+) -> Vec<Value> {
     let mut watcher = handshake(&lever.person);
     watcher.set_read_timeout(Some(PATIENCE)).unwrap();
-    resume(&mut watcher, &parent);
-    let mut request = bridge_assignment("short", "Read the draft.");
-    request["arguments"]["messages"] = json!(true);
-    request["arguments"]["assignments"][0]["instance"] = json!("real");
-    request["arguments"]["assignments"][0]["model"] = json!(CODE_MODE);
-    let turn = send_calls(&dir.0, &mut peer, &parent, json!([request]));
-    let receipt = tool_results(&mut peer, &parent, turn)["replies"][0]["tasks"][0].clone();
-    let child = receipt["child"].as_str().unwrap();
+    resume(&mut watcher, parent);
+    let request = json!({"name":"delegate","arguments":{"key":"short","messages":true,"assignments":[assignment]}});
+    let turn = send_calls(dir, peer, parent, json!([request]));
+    let receipt = tool_results(peer, parent, turn)["replies"][0]["tasks"][0].clone();
+    let child = receipt["child"].as_str().unwrap_or_else(|| panic!("{receipt}"));
+    assert_eq!(receipt["access"], assignment["access"], "{receipt}");
     let ended = review_ended(&mut watcher, &receipt);
-    assert_eq!(ended["state"], "done", "{ended}");
-    let heard = heard(&mut peer, child);
-    assert_eq!(heard[0]["messages"], json!([]), "{heard:?}");
-    assert_eq!(heard[2]["messages"], json!([heard[1]]), "{heard:?}");
-    let tasks = call(&mut peer, json!({"op":"tasks","thread":parent}));
+    assert_eq!(ended["state"], "done", "{ended} {}", resume(peer, child));
+    let tasks = call(peer, json!({"op":"tasks","thread":parent}));
     let message = &tasks["tasks"][0]["discussion"]["messages"][0];
     assert_eq!(message["text"], "The section is short.", "{tasks}");
     assert_eq!(message["sender"]["thread"], child, "{tasks}");
     assert_eq!(message["to"], json!(parent), "{tasks}");
+    heard(peer, child)
+}
+
+#[test]
+#[ignore = "needs CROWBAR_CODEX, a Codex release Lever accepts"]
+fn real_codex_shares_a_message_with_the_parent_whatever_its_access() {
+    for access in ["parent", "commands"] {
+        let dir = TempDir::new();
+        let calls = json!([
+            {"name":"task_messages","arguments":{}},
+            {"name":"task_message","arguments":{"key":"short","to":"parent","text":"The section is short."}},
+            {"name":"task_messages","arguments":{}}
+        ]);
+        let (_model, instance) = real_codex(&dir.0, CODE_MODE, &calls);
+        let (lever, mut peer, parent) = review_parent_in(&dir.0, vec![instance], &dir.0);
+        ready(&mut peer, &dir.0);
+        let assignment =
+            json!({"instance":"real","model":CODE_MODE,"effort":"high","brief":"Read the draft.","access":access});
+        let heard = shares_a_message(&lever, &mut peer, &dir.0, &parent, &assignment);
+        assert_eq!(heard[0]["messages"], json!([]), "{heard:?}");
+        assert_eq!(heard[2]["messages"], json!([heard[1]]), "{heard:?}");
+    }
 }
 
 fn place_in_group(groups: &Path, thread: &str) {
