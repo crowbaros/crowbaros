@@ -689,10 +689,10 @@ class Changes(unittest.TestCase):
     def test_the_rust_legs_together_test_every_package_but_xtask(self):
         job = WORKFLOW.read_text().split('  rust:\n', 1)[1].split('  shell:\n', 1)[0]
         self.assertIn("contains(format(' {0} ', needs.changes.outputs.rust_packages), ' crowbar-lever ') "
-                      """&& '["Crates", "Lever"]' || '["Crates"]'""", job)
+                      """&& '["Crates", "Lever", "Codex"]' || '["Crates"]'""", job)
         self.assertIn('fail-fast: false', job)
         for step, leg in [('Lint', 'Crates'), ('Test', 'Crates'), ('Test Lever', 'Lever'),
-                          ('Test Lever on real Codex', 'Lever')]:
+                          ('Test Lever on real Codex', 'Codex')]:
             self.assertIn(f"- name: {step}\n        if: matrix.suite == '{leg}'\n", job)
         self.assertIn('RUST_TEST_THREADS: "8"', job)
         cargo = 'cargo() { printf "%s\\n" "$*"; }\n'
