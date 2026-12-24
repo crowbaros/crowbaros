@@ -1,4 +1,4 @@
-mod real_client;
+pub(crate) mod real_client;
 
 use crate::claude_code::{claude_instance_json, wait_for_instance_state, write_stub_account};
 use crate::codex;

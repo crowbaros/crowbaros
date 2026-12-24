@@ -245,6 +245,7 @@ impl Sandbox {
                     | crate::actions::ENV_THREAD_ID
                     | "TMPDIR"
                     | "CLAUDE_CODE_TMPDIR"
+                    | "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"
                     | "GIT_OPTIONAL_LOCKS"
                     | "GIT_CONFIG_GLOBAL"
                     | "GIT_CONFIG_NOSYSTEM"
@@ -268,6 +269,7 @@ impl Sandbox {
                 ("SHELL", "/bin/bash"),
                 ("TMPDIR", SCRATCH),
                 ("CLAUDE_CODE_TMPDIR", SCRATCH),
+                ("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "1"),
                 ("GIT_OPTIONAL_LOCKS", "0"),
                 ("GIT_CONFIG_GLOBAL", "/dev/null"),
                 ("GIT_CONFIG_NOSYSTEM", "1"),

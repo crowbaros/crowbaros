@@ -3,12 +3,15 @@
 
 Prints its loopback port. A prompt of "What is set?" gets a JSON answer with
 what the request asks of the Model. "Start a helper" runs a workflow of one
-subagent, whose own request waits until it is stopped.
+subagent, whose own request waits until it is stopped. "Run these: " takes a
+JSON list of Bash inputs, runs them side by side and answers with what they
+returned.
 """
 import contextlib
 import http.server
 import json
 import time
+import uuid
 
 WORKFLOW = """export const meta = { name: 'wait', description: 'Wait', phases: [{ title: 'Wait' }] }
 phase('Wait')
@@ -37,12 +40,18 @@ def ultracode(request):
 
 
 def text(words):
-    return {"type": "text", "text": ""}, {"type": "text_delta", "text": words}, "end_turn"
+    return [({"type": "text", "text": ""}, {"type": "text_delta", "text": words})], "end_turn"
 
 
-def calls(name, arguments):
-    return ({"type": "tool_use", "id": "toolu_helper", "name": name, "input": {}},
-            {"type": "input_json_delta", "partial_json": json.dumps(arguments)}, "tool_use")
+def calls(name, *inputs):
+    return [({"type": "tool_use", "id": f"toolu_{uuid.uuid4().hex}", "name": name, "input": {}},
+             {"type": "input_json_delta", "partial_json": json.dumps(arguments)}) for arguments in inputs], "tool_use"
+
+
+def returned(request):
+    content = request["messages"][-1]["content"]
+    results = [] if isinstance(content, str) else [b for b in content if b["type"] == "tool_result"]
+    return [result["content"] for result in results]
 
 
 def reply(request):
@@ -52,6 +61,10 @@ def reply(request):
         time.sleep(60)
     elif "Start a helper" in words and "Workflow" in names:
         return calls("Workflow", {"script": WORKFLOW})
+    elif returned(request):
+        return text(json.dumps(returned(request)))
+    elif "Run these: " in words and "Bash" in names:
+        return calls("Bash", *json.JSONDecoder().raw_decode(words.split("Run these: ")[-1])[0])
     elif "What is set?" in words and names:
         return text(json.dumps({
             "speed": request.get("speed", "standard"),
@@ -83,7 +96,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         request = json.loads(self.rfile.read(int(self.headers["content-length"])) or b"{}")
         if not self.path.startswith("/v1/messages?") and self.path != "/v1/messages":
             return self.answer(b'{"input_tokens": 1}')
-        block, delta, reason = reply(request)
+        blocks, reason = reply(request)
         usage = {"input_tokens": 1, "output_tokens": 1}
         message = {"id": "msg_stub", "type": "message", "role": "assistant", "model": request["model"],
                    "content": [], "stop_reason": None, "stop_sequence": None, "usage": usage}
@@ -92,9 +105,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.answer(json.dumps(whole).encode())
         events = (
             {"type": "message_start", "message": message},
-            {"type": "content_block_start", "index": 0, "content_block": block},
-            {"type": "content_block_delta", "index": 0, "delta": delta},
-            {"type": "content_block_stop", "index": 0},
+            *(event for index, (block, delta) in enumerate(blocks) for event in (
+                {"type": "content_block_start", "index": index, "content_block": block},
+                {"type": "content_block_delta", "index": index, "delta": delta},
+                {"type": "content_block_stop", "index": index},
+            )),
             {"type": "message_delta", "delta": {"stop_reason": reason, "stop_sequence": None}, "usage": usage},
             {"type": "message_stop"},
         )

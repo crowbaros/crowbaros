@@ -127,6 +127,8 @@ enum Step {
     },
     #[serde(rename = "sleep_ms")]
     SleepMs { ms: u64 },
+    #[serde(rename = "commands")]
+    Commands { run: Vec<LongCommand> },
     /// Leaves a background command running that reports back `after_ms` after
     /// the turn ends and starts a turn of `steps` with no prompt.
     #[serde(rename = "background")]
@@ -154,6 +156,18 @@ enum Step {
         #[serde(default)]
         prefix: String,
     },
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct LongCommand {
+    id: String,
+    ms: u64,
+    #[serde(default = "default_command_limit")]
+    limit_ms: u64,
+}
+
+fn default_command_limit() -> u64 {
+    120_000
 }
 
 fn yes() -> bool {
@@ -197,6 +211,8 @@ struct Script {
     version: Option<String>,
     #[serde(default)]
     ignore_interrupt: bool,
+    #[serde(default)]
+    background_always_on: bool,
     /// A permission mode whose change is answered after a while.
     #[serde(default)]
     slow_mode: Option<String>,
@@ -1142,6 +1158,11 @@ fn execute_steps(ctx: &StubCtx<'_>, steps: &[Step], parent_tool_use_id: Option<&
                     guard = g;
                 }
             }
+            Step::Commands { run } => {
+                let backgrounds = lock.lock().unwrap().script.background_always_on
+                    || std::env::var("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS").as_deref() != Ok("1");
+                execute_steps(ctx, &command_steps(run, backgrounds), parent_tool_use_id, task_id_scope);
+            }
             Step::Emit { message: raw } => match raw {
                 Value::Array(all) => all.iter().for_each(message),
                 raw => message(raw),
@@ -1198,6 +1219,79 @@ fn execute_steps(ctx: &StubCtx<'_>, steps: &[Step], parent_tool_use_id: Option<&
             }
         }
     }
+}
+
+fn command_steps(run: &[LongCommand], backgrounds: bool) -> Vec<Step> {
+    let mut due = Vec::new();
+    for LongCommand { id, ms, limit_ms } in run {
+        let task = format!("b{id}");
+        let returned = |content: String, is_error: bool| {
+            json!({"type":"user","message":{"role":"user","content":[
+                {"type":"tool_result","tool_use_id":id,"content":content,"is_error":is_error}]}})
+        };
+        due.push((
+            0,
+            json!({"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":id,
+                "name":"Bash","input":{"command":format!("sleep {ms}"),"description":"probe","timeout":limit_ms}}]}}),
+        ));
+        let end = *ms.min(limit_ms);
+        let reported = backgrounds && end > 3000;
+        if reported {
+            due.push((
+                3000,
+                json!({"type":"system","subtype":"task_started","task_id":task,"tool_use_id":id,
+                    "description":"probe","is_backgrounded":false,"task_type":"local_bash"}),
+            ));
+        }
+        for beat in 1..=end / 30_000 {
+            due.push((
+                beat * 30_000,
+                json!({"type":"tool_progress","tool_use_id":format!("{id}-heartbeat-{}", beat - 1),
+                    "tool_name":"Bash","parent_tool_use_id":id,"elapsed_time_seconds":beat * 30,
+                    "heartbeat":true,"description":"probe"}),
+            ));
+        }
+        if ms <= limit_ms {
+            if reported {
+                due.push((
+                    end,
+                    json!({"type":"system","subtype":"task_notification","task_id":task,"tool_use_id":id,
+                        "status":"completed","output_file":"","summary":"probe","duration_ms":ms}),
+                ));
+            }
+            due.push((end, returned("ok".into(), false)));
+        } else if backgrounds {
+            due.extend([
+                (
+                    end,
+                    json!({"type":"system","subtype":"background_tasks_changed","tasks":[
+                        {"task_id":task,"task_type":"local_bash","description":"probe"}]}),
+                ),
+                (
+                    end,
+                    json!({"type":"system","subtype":"task_updated","task_id":task,"patch":{"is_backgrounded":true}}),
+                ),
+                (
+                    end,
+                    returned(
+                        format!("Command did not complete within its {}s timeout and was moved to the background (ID: {task}).", limit_ms / 1000),
+                        false,
+                    ),
+                ),
+            ]);
+        } else {
+            let text = format!("Exit code 143\nCommand timed out after {}s", limit_ms / 1000);
+            due.push((end, returned(text, true)));
+        }
+    }
+    due.sort_by_key(|(at, _)| *at);
+    let mut now = 0;
+    due.into_iter()
+        .flat_map(|(at, message)| {
+            let ms = at - std::mem::replace(&mut now, at);
+            [Step::SleepMs { ms }, Step::Emit { message }]
+        })
+        .collect()
 }
 
 fn report_background_work(ctx: &StubCtx<'_>, init: &Value) {

@@ -2,6 +2,9 @@ use super::{ClaudeTransport, new_uuid_v4, parse_initialize_catalog, user_message
 use crate::harness::{ReviewSession, review_failure};
 use crowbar_protocol::lever::ReviewTools;
 use serde_json::{Value, json};
+use std::collections::HashMap;
+
+const MOST_RUNNING: usize = 256;
 
 pub(crate) fn supports_review(version: Option<&str>) -> bool {
     version
@@ -33,6 +36,19 @@ pub(super) fn restrict(args: &mut Vec<String>, session: &ReviewSession, settings
     ]);
 }
 
+pub(super) fn message_name(msg: &Value) -> String {
+    let word = |value: &Value| {
+        value
+            .as_str()
+            .filter(|word| word.len() <= 40 && word.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'))
+            .unwrap_or("unknown")
+            .to_owned()
+    };
+    let kind = word(&msg["type"]);
+    msg.get("subtype")
+        .map_or_else(|| kind.clone(), |subtype| format!("{kind} {}", word(subtype)))
+}
+
 enum Step {
     Initialize,
     Rules,
@@ -62,6 +78,7 @@ pub(super) struct Review {
     resolved: String,
     catalog: Option<Box<crate::harness::ModelCatalog>>,
     step: Step,
+    running: HashMap<String, Option<String>>,
 }
 
 impl Review {
@@ -74,6 +91,7 @@ impl Review {
             resolved: String::new(),
             catalog: None,
             step: Step::Initialize,
+            running: HashMap::new(),
         }
     }
 
@@ -205,26 +223,81 @@ impl Review {
         Ok(())
     }
 
-    fn verify_event(&self, msg: &Value) -> Result<(), &'static str> {
+    fn verify_event(&mut self, msg: &Value) -> Result<(), &'static str> {
         if self.commands()
             && msg["type"] == "system"
             && msg.get("sandbox_enabled").is_some_and(|enabled| enabled != true)
         {
             return Err(review_failure::SANDBOX);
         }
-        if !msg["parent_tool_use_id"].is_null()
-            || msg["type"] == "system"
-                && (msg["subtype"].as_str().is_some_and(|s| {
-                    s.starts_with("task_")
-                        || matches!(
-                            s,
-                            "commands_changed" | "settings_changed" | "tools_changed" | "mcp_servers_changed"
-                        )
-                }) || msg.get("permissionMode").is_some_and(|mode| mode != "dontAsk"))
-        {
-            return Err(review_failure::CHANGED);
+        if let Some(parent) = msg.get("parent_tool_use_id").filter(|parent| !parent.is_null()) {
+            let heartbeat = msg["type"] == "tool_progress"
+                && msg["tool_name"] == "Bash"
+                && parent.as_str().is_some_and(|call| self.running.contains_key(call));
+            return if heartbeat { Ok(()) } else { Err(review_failure::HELPER) };
         }
-        Ok(())
+        if msg["type"] != "system" {
+            self.follow_commands(msg);
+            return Ok(());
+        }
+        if msg.get("permissionMode").is_some_and(|mode| mode != "dontAsk") {
+            return Err(review_failure::MODE_CHANGED);
+        }
+        match msg["subtype"].as_str() {
+            Some("settings_changed") => Err(review_failure::SETTINGS_CHANGED),
+            Some("tools_changed" | "commands_changed") => Err(review_failure::TOOLS_CHANGED),
+            Some("mcp_servers_changed") => Err(review_failure::SERVERS_CHANGED),
+            Some(subtype) if subtype.starts_with("task_") => self.verify_task(subtype, msg),
+            _ => Ok(()),
+        }
+    }
+
+    fn follow_commands(&mut self, msg: &Value) {
+        if msg["type"] == "result" {
+            self.running.clear();
+        }
+        for block in msg["message"]["content"].as_array().into_iter().flatten() {
+            if msg["type"] == "assistant"
+                && block["type"] == "tool_use"
+                && block["name"] == "Bash"
+                && self.commands()
+                && self.running.len() < MOST_RUNNING
+                && let Some(call) = block["id"].as_str().filter(|id| !id.is_empty())
+            {
+                self.running.entry(call.to_owned()).or_default();
+            } else if msg["type"] == "user" && block["type"] == "tool_result" {
+                self.running
+                    .retain(|call, task| task.is_some() || block["tool_use_id"] != *call);
+            }
+        }
+    }
+
+    fn verify_task(&mut self, subtype: &str, msg: &Value) -> Result<(), &'static str> {
+        let starts = subtype == "task_started";
+        if starts && msg["task_type"] != "local_bash" {
+            return Err(review_failure::HELPER);
+        }
+        let change = if starts { msg } else { &msg["patch"] };
+        if change.get("is_backgrounded").is_some_and(|moved| moved != false) {
+            return Err(review_failure::BACKGROUND);
+        }
+        let unseen = review_failure::UNSEEN_WORK;
+        let task = msg["task_id"].as_str().filter(|id| !id.is_empty()).ok_or(unseen)?;
+        let accepted = self.running.values().flatten().any(|known| known == task);
+        match subtype {
+            "task_started" if !accepted && msg["is_backgrounded"] == false => {
+                let call = msg["tool_use_id"].as_str().ok_or(unseen)?;
+                let started = self.running.get_mut(call).filter(|known| known.is_none());
+                *started.ok_or(unseen)? = Some(task.to_owned());
+                Ok(())
+            }
+            "task_progress" | "task_updated" if accepted => Ok(()),
+            "task_notification" if accepted => {
+                self.running.retain(|_, known| known.as_deref() != Some(task));
+                Ok(())
+            }
+            _ => Err(unseen),
+        }
     }
 
     pub(super) fn check(&mut self, msg: &Value, transport: &mut ClaudeTransport) -> Result<Progress, &'static str> {
@@ -320,7 +393,12 @@ impl Review {
 
 #[cfg(test)]
 mod tests {
+    use super::super::tests::claude_thread_config;
+    use super::super::transport::SpawnEnv;
     use super::*;
+    use crate::claude::ClaudeHarness;
+    use crate::harness::{Harness, HarnessEvent, HarnessLaunchOptions, TurnOutcome};
+    use proptest::prelude::*;
 
     fn commands() -> Review {
         let session = ReviewSession {
@@ -383,7 +461,258 @@ mod tests {
         }
         assert_eq!(
             review.verify_event(&json!({"type":"system","subtype":"settings_changed"})),
-            Err(review_failure::CHANGED)
+            Err(review_failure::SETTINGS_CHANGED)
         );
+    }
+
+    fn working(tools: ReviewTools) -> ClaudeHarness {
+        let options = HarnessLaunchOptions {
+            thread_id: Some("child".into()),
+            ..Default::default()
+        };
+        let mut harness = ClaudeHarness::spawn_with_options(&claude_thread_config(), options).unwrap();
+        let env = SpawnEnv {
+            clear: false,
+            set: &[],
+            remove: &[],
+        };
+        harness.transport = Some(ClaudeTransport::spawn("Claude", "/bin/cat", &[], env, None, None, None).unwrap());
+        let mut review = commands();
+        review.session.tools = Some(tools);
+        review.step = Step::Ready;
+        harness.review = Some(review);
+        harness.thread_to_session.insert("child".into(), "session".into());
+        harness.active_turn = Some((1, "child".into()));
+        harness
+    }
+
+    fn command(call: &str) -> Value {
+        json!({"type":"assistant","parent_tool_use_id":null,"message":{"role":"assistant","content":[
+            {"type":"tool_use","id":call,"name":"Bash","input":{"command":"sleep 5"}}]}})
+    }
+
+    fn task(subtype: &str, call: &str, rest: &Value) -> Value {
+        let mut message =
+            json!({"type":"system","subtype":subtype,"task_id":format!("task-{call}"),"tool_use_id":call});
+        message
+            .as_object_mut()
+            .unwrap()
+            .extend(rest.as_object().unwrap().clone());
+        message
+    }
+
+    fn started(call: &str) -> Value {
+        let rest = json!({"description":"probe","is_backgrounded":false,"task_type":"local_bash"});
+        task("task_started", call, &rest)
+    }
+
+    fn ended(call: &str, status: &str) -> Value {
+        let rest = json!({"status":status,"output_file":"","summary":"probe","duration_ms":5019});
+        task("task_notification", call, &rest)
+    }
+
+    fn heartbeat(call: &str) -> Value {
+        json!({"type":"tool_progress","tool_use_id":format!("{call}-heartbeat-0"),"tool_name":"Bash",
+            "parent_tool_use_id":call,"elapsed_time_seconds":30,"heartbeat":true,"description":"probe"})
+    }
+
+    fn returned(call: &str) -> Value {
+        json!({"type":"user","parent_tool_use_id":null,"message":{"role":"user","content":[
+            {"type":"tool_result","tool_use_id":call,"content":"ok","is_error":false}]}})
+    }
+
+    fn hear(harness: &mut ClaudeHarness, message: &Value) -> Result<(), (String, String)> {
+        let mut events = Vec::new();
+        harness.handle_message(message.clone(), &mut events);
+        if !matches!(events.last(), Some(HarnessEvent::Exited)) {
+            assert_eq!(harness.fault(), None);
+            return Ok(());
+        }
+        assert!(harness.transport.is_none());
+        let reason = events.into_iter().find_map(|event| match event {
+            HarnessEvent::PromptFinished {
+                outcome: TurnOutcome::Failed(failure),
+                ..
+            } => Some(failure.message),
+            _ => None,
+        });
+        Err((reason.unwrap(), harness.fault().unwrap().to_owned()))
+    }
+
+    #[test]
+    fn long_commands_side_by_side_keep_the_session() {
+        let mut harness = working(ReviewTools::CommandsWithScratch);
+        for message in [
+            command("a"),
+            command("b"),
+            command("quick"),
+            returned("quick"),
+            started("b"),
+            started("a"),
+            heartbeat("a"),
+            heartbeat("b"),
+            ended("a", "completed"),
+            returned("a"),
+            heartbeat("b"),
+            ended("b", "stopped"),
+            returned("b"),
+        ] {
+            assert_eq!(hear(&mut harness, &message), Ok(()), "{message}");
+        }
+        assert!(harness.review.as_ref().unwrap().running.is_empty());
+    }
+
+    #[test]
+    fn any_other_change_ends_the_session_and_is_named_in_the_failure_and_the_log() {
+        let moved = json!({"patch":{"is_backgrounded":true}});
+        let background = json!({"task_type":"local_bash","is_backgrounded":true});
+        let widened = json!({"type":"system","subtype":"status","permissionMode":"bypassPermissions"});
+        let from_helper = json!({"type":"assistant","parent_tool_use_id":"a","message":{"content":[]}});
+        let mut other_tool = heartbeat("a");
+        other_tool["tool_name"] = json!("Agent");
+        let mut bad = vec![
+            (heartbeat("unseen"), review_failure::HELPER),
+            (other_tool, review_failure::HELPER),
+            (task("task_started", "b", &background), review_failure::BACKGROUND),
+            (task("task_updated", "a", &moved), review_failure::BACKGROUND),
+            (started("unseen"), review_failure::UNSEEN_WORK),
+            (started("a"), review_failure::UNSEEN_WORK),
+            (ended("unseen", "completed"), review_failure::UNSEEN_WORK),
+            (ended("b", "completed"), review_failure::UNSEEN_WORK),
+            (task("task_unknown", "a", &json!({})), review_failure::UNSEEN_WORK),
+            (widened, review_failure::MODE_CHANGED),
+            (from_helper, review_failure::HELPER),
+        ];
+        for kind in ["local_agent", "local_workflow", "remote_agent", "new_kind"] {
+            let rest = json!({"task_type":kind,"is_backgrounded":false});
+            bad.push((task("task_started", "b", &rest), review_failure::HELPER));
+        }
+        for (subtype, reason) in [
+            ("settings_changed", review_failure::SETTINGS_CHANGED),
+            ("tools_changed", review_failure::TOOLS_CHANGED),
+            ("commands_changed", review_failure::TOOLS_CHANGED),
+            ("mcp_servers_changed", review_failure::SERVERS_CHANGED),
+        ] {
+            bad.push((json!({"type":"system","subtype":subtype}), reason));
+        }
+        for (message, reason) in bad {
+            let mut harness = working(ReviewTools::CommandsWithScratch);
+            for before in [command("a"), command("b"), started("a")] {
+                assert_eq!(hear(&mut harness, &before), Ok(()));
+            }
+            let (told, logged) = hear(&mut harness, &message).expect_err(&message.to_string());
+            assert_eq!(told, reason, "{message}");
+            assert!(logged.ends_with(&message_name(&message)), "{message} {logged}");
+            assert!(!logged.contains("task-") && !logged.contains("probe"), "{logged}");
+        }
+    }
+
+    #[test]
+    fn a_session_without_commands_accepts_no_task() {
+        for message in [
+            started("a"),
+            ended("a", "completed"),
+            task("task_updated", "a", &json!({"patch":{}})),
+        ] {
+            let mut harness = working(ReviewTools::FilesOnly);
+            assert_eq!(hear(&mut harness, &command("a")), Ok(()));
+            let (told, _) = hear(&mut harness, &message).unwrap_err();
+            assert_eq!(told, review_failure::UNSEEN_WORK, "{message}");
+        }
+        let mut harness = working(ReviewTools::FilesOnly);
+        assert_eq!(hear(&mut harness, &command("a")), Ok(()));
+        assert_eq!(
+            hear(&mut harness, &heartbeat("a")).unwrap_err().0,
+            review_failure::HELPER
+        );
+    }
+
+    #[test]
+    fn what_a_session_remembers_is_bounded_and_dropped_when_the_turn_ends() {
+        let mut review = commands();
+        for call in 0..MOST_RUNNING + 10 {
+            review.verify_event(&command(&call.to_string())).unwrap();
+        }
+        assert_eq!(review.running.len(), MOST_RUNNING);
+        review.verify_event(&started("0")).unwrap();
+        review
+            .verify_event(&json!({"type":"result","subtype":"success"}))
+            .unwrap();
+        assert!(review.running.is_empty());
+        assert_eq!(
+            review.verify_event(&ended("0", "completed")),
+            Err(review_failure::UNSEEN_WORK)
+        );
+    }
+
+    #[test]
+    fn the_log_takes_only_plain_names_from_a_message() {
+        for (message, name) in [
+            (json!({"type":"system","subtype":"task_started"}), "system task_started"),
+            (json!({"type":"assistant"}), "assistant"),
+            (json!({"type":"system","subtype":"Private words"}), "system unknown"),
+            (json!({"type":"system","subtype":"a".repeat(41)}), "system unknown"),
+            (json!({"type":"system","subtype":null}), "system unknown"),
+        ] {
+            assert_eq!(message_name(&message), name);
+        }
+    }
+
+    proptest! {
+        #[test]
+        fn a_task_message_passes_only_whole_and_about_a_command_the_session_is_running(
+            order in proptest::collection::vec(0_usize..5, 1..40),
+            spoiled in any::<proptest::sample::Index>(),
+            field in any::<proptest::sample::Index>(),
+            value in proptest::sample::select(vec![
+                None, Some(Value::Null), Some(json!("")), Some(json!(7)), Some(json!(true)), Some(json!("other")),
+            ]),
+        ) {
+            let mut left: Vec<_> = (0..5)
+                .map(|call| {
+                    let call = call.to_string();
+                    vec![
+                        returned(&call),
+                        ended(&call, "completed"),
+                        task("task_updated", &call, &json!({"patch":{"status":"completed"}})),
+                        task("task_progress", &call, &json!({})),
+                        heartbeat(&call),
+                        started(&call),
+                        command(&call),
+                    ]
+                })
+                .collect();
+            let mut messages: Vec<_> = order.into_iter().filter_map(|call| left[call].pop()).collect();
+            for mut rest in left {
+                rest.reverse();
+                messages.extend(rest);
+            }
+            let mut review = commands();
+            for message in &messages {
+                prop_assert_eq!(review.verify_event(message), Ok(()), "{}", message);
+            }
+            prop_assert!(review.running.is_empty());
+
+            let tasks: Vec<_> = (0..messages.len()).filter(|at| messages[*at]["type"] == "system").collect();
+            let at = *spoiled.get(&tasks);
+            let mut message = messages[at].clone();
+            let needed: &[&str] = if message["subtype"] == "task_started" {
+                &["task_id", "tool_use_id", "task_type", "is_backgrounded"]
+            } else {
+                &["task_id"]
+            };
+            let field = *field.get(needed);
+            let known = field == "task_id" && message["subtype"] == "task_started";
+            prop_assume!(!(known && value == Some(json!("other"))));
+            match value {
+                Some(value) => message[field] = value,
+                None => drop(message.as_object_mut().unwrap().remove(field)),
+            }
+            let mut review = commands();
+            for before in &messages[..at] {
+                prop_assert_eq!(review.verify_event(before), Ok(()));
+            }
+            prop_assert!(review.verify_event(&message).is_err(), "{}", message);
+        }
     }
 }

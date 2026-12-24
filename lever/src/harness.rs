@@ -1065,7 +1065,7 @@ pub trait Harness {
     /// Reads available protocol traffic and translates it into [`HarnessEvent`]s.
     fn on_readable(&mut self) -> Vec<HarnessEvent>;
     /// Non-empty when Lever itself is ending this harness due to a protocol fault.
-    fn fault(&self) -> Option<&'static str>;
+    fn fault(&self) -> Option<&str>;
     /// What the harness process wrote outside its protocol, when it wrote
     /// anything.
     fn off_protocol(&self) -> Option<OffProtocolTail> {

@@ -2492,6 +2492,8 @@ from what [Lever supports today](../lever/README.md#review).
   the account and provider variables. The adapter verifies the live
   sandbox, settings and exact tool list before releasing a message.
   It refuses contradictory evidence, including a change during work.
+  Background commands are off, and a report of a running command counts
+  only when it matches a Bash call the session is waiting for.
   The outer process dies with its parent. Scratch files live only
   for that process. Keep ordinary sessions on their existing launch path.
 - **Coordination carries no authority.** A collaborator can ask the parent
