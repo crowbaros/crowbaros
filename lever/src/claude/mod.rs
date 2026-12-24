@@ -364,7 +364,7 @@ pub(crate) struct ClaudeHarness {
     caller: caller::ParentCalls,
     resuming_existing: bool,
     retried_fresh: bool,
-    refused: Option<&'static str>,
+    refused: Option<String>,
     session_initialized: bool,
 
     signed_in_as: Option<String>,
@@ -648,8 +648,9 @@ impl Harness for ClaudeHarness {
         events
     }
 
-    fn fault(&self) -> Option<&'static str> {
+    fn fault(&self) -> Option<&str> {
         self.refused
+            .as_deref()
             .or_else(|| self.transport.as_ref().and_then(|t| t.process.fault()))
     }
 

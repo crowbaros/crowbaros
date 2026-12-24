@@ -11,7 +11,7 @@ const PATIENCE: Duration = Duration::from_secs(60);
 
 const PLAIN: &str = "claude-haiku-4-5";
 
-struct Model(Child);
+pub(crate) struct Model(Child);
 
 impl Drop for Model {
     fn drop(&mut self) {
@@ -20,7 +20,7 @@ impl Drop for Model {
     }
 }
 
-fn real_claude(dir: &Path) -> (Model, Value) {
+pub(crate) fn real_claude(dir: &Path) -> (Model, Value) {
     let program = std::env::var("CROWBAR_CLAUDE").expect("set CROWBAR_CLAUDE to the program");
     let stub = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/suite/switches/messages_stub.py");
     let mut server = Model(
@@ -54,7 +54,7 @@ fn real_claude(dir: &Path) -> (Model, Value) {
     (server, instance)
 }
 
-fn start(dir: &Path, instance: &Value) -> (RunningLever, UnixStream) {
+pub(crate) fn start(dir: &Path, instance: &Value) -> (RunningLever, UnixStream) {
     let settings = dir.join("lever-settings.json");
     std::fs::write(
         &settings,
