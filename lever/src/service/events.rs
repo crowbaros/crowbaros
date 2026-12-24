@@ -283,7 +283,14 @@ impl Service {
                 title,
                 role,
                 text,
-            } => self.on_subagent_message(&thread_id, &harness_subagent_id, title.as_deref(), &role, &text, log),
+                begins,
+            } => self.on_subagent_message(
+                &thread_id,
+                &harness_subagent_id,
+                title.as_deref(),
+                (&role, &text, begins),
+                log,
+            ),
             HarnessEvent::SubagentAct {
                 thread_id,
                 harness_subagent_id,
@@ -1641,8 +1648,7 @@ impl Service {
         thread_id: &str,
         harness_subagent_id: &str,
         title: Option<&str>,
-        role: &str,
-        text: &str,
+        (role, text, begins): (&str, &str, bool),
         log: &mut Log,
     ) -> Effects {
         let mut broadcasts = Vec::new();
@@ -1650,12 +1656,16 @@ impl Service {
         else {
             return Effects::default();
         };
-        // Flush any prior role's buffered tail first so message ordering stays exact.
+        let begins = role == "prompt" && (begins || self.recorded().subagent_acted_on_prompt(&sub.id));
+        // Flush any prior message's buffered tail first so message ordering stays exact.
         broadcasts.extend(
             self.record()
-                .flush_subagent_text(thread_id, turn, &sub.id, Some(role), log),
+                .flush_subagent_text(thread_id, turn, &sub.id, (!begins).then_some(role), log),
         );
-        broadcasts.extend(self.record().subagent_text(thread_id, turn, &sub.id, role, text, log));
+        broadcasts.extend(
+            self.record()
+                .subagent_text(thread_id, turn, &sub.id, (role, text, begins), log),
+        );
         Effects {
             broadcasts,
             replies: Vec::new(),

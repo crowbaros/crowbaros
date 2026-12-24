@@ -400,7 +400,7 @@ impl Render for AgentSurface {
             self.live_rows().borrow_mut().clear();
             self.reset_selection_for_thread_change(window, cx);
         }
-        self.follow_live_rows(state.turns(), cx);
+        self.follow_live_rows(state.turns(), controller.open_subagent.as_deref(), cx);
         let archived = match &controller.project.panel {
             agent::controller::ProjectPanel::ArchivedThread { thread, .. } => Some(thread.as_str()),
             _ => None,
@@ -470,7 +470,8 @@ impl Render for AgentSurface {
         });
         let open_subagent_id = open_subagent.map(|(_, sub)| sub.id.clone());
         if self.scroll.subagent_id != open_subagent_id {
-            self.scroll.subagent = ScrollHandle::new();
+            let working = open_subagent.is_some_and(|(_, sub)| sub.state.is_working());
+            self.scroll.subagent = super::reading::Reading::open(state.thread(), working);
             self.scroll.subagent_id = open_subagent_id;
         }
         let subagent_beside = open_subagent.is_some() && viewport_width >= style::WIDE_FROM;
@@ -548,6 +549,16 @@ impl Render for AgentSurface {
                 controller.parent_place,
                 follow,
                 all,
+                window,
+            );
+        }
+        if open_subagent.is_some() {
+            self.scroll.subagent.prepare(
+                Some(state),
+                reading_column(style::column_width(main_width)),
+                None,
+                false,
+                true,
                 window,
             );
         }
@@ -1804,7 +1815,7 @@ impl Render for AgentSurface {
                     && this.renaming.is_none()
                     && !modifiers.modified()
                     && !this.input.focus_handle(cx).is_focused(w)
-                    && super::reading::scroll_by_key(&this.scroll.subagent, key, px(20.))
+                    && super::reading::scroll_by_key(&this.scroll.subagent.handle, key, px(20.))
                 {
                     cx.stop_propagation();
                     cx.notify();
@@ -2010,7 +2021,8 @@ impl Render for AgentSurface {
                         subagent_pane::SubagentPane {
                             turn,
                             subagent,
-                            scroll: &self.scroll.subagent,
+                            reading: &self.scroll.subagent,
+                            shimmer_phase,
                             width: main_width,
                             narrow: true,
                             composer_focused,
@@ -2033,7 +2045,8 @@ impl Render for AgentSurface {
                         subagent_pane::SubagentPane {
                             turn,
                             subagent,
-                            scroll: &self.scroll.subagent,
+                            reading: &self.scroll.subagent,
+                            shimmer_phase,
                             width: main_width,
                             narrow: false,
                             composer_focused,
@@ -2104,6 +2117,10 @@ impl Render for AgentSurface {
                     keep_tails.insert(format!("wait-act:{}", act.id));
                 }
             }
+        }
+        if let Some((_, sub)) = open_subagent.filter(|(_, sub)| sub.state.is_working()) {
+            let open = |act: &&agent::Act| act.unfinished() && controller.expanded_acts.contains(&act.id);
+            keep_tails.extend(sub.acts.iter().filter(open).map(|act| format!("live-act:{}", act.id)));
         }
         self.retain_live_tails(&keep_tails);
         root.child({

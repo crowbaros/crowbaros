@@ -222,6 +222,7 @@ pub(crate) fn should_answer_with_alt_digit(is_held: bool, list_view: bool, confi
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ShimmerArea {
     Thread,
+    Subagent,
     Chrome,
 }
 
@@ -256,10 +257,12 @@ impl ControlFrame {
                 && a.bottom() > b.top()
                 && a.top() < b.bottom()
         };
+        let within = |bounds: &Bounds<Pixels>, area: Option<Bounds<Pixels>>| {
+            area.is_some_and(|area| intersects(*bounds, area) && intersects(*bounds, screen))
+        };
         self.shimmer_targets.iter().any(|(bounds, area)| match area {
-            ShimmerArea::Thread => self
-                .thread_area
-                .is_some_and(|thread| intersects(*bounds, thread) && intersects(*bounds, screen)),
+            ShimmerArea::Thread => within(bounds, self.thread_area),
+            ShimmerArea::Subagent => within(bounds, self.subagent_area),
             ShimmerArea::Chrome => intersects(*bounds, screen),
         })
     }
@@ -932,9 +935,9 @@ impl AgentSurface {
         &self.scroll.live_motion.live_rows
     }
 
-    pub(super) fn follow_live_rows(&self, turns: &[agent::Turn], cx: &mut Context<Self>) {
+    pub(super) fn follow_live_rows(&self, turns: &[agent::Turn], open_subagent: Option<&str>, cx: &mut Context<Self>) {
         let now = cx.background_executor().now();
-        if !self.live_rows().borrow_mut().follow(turns, now) {
+        if !self.live_rows().borrow_mut().follow(turns, open_subagent, now) {
             return;
         }
         cx.spawn(async move |this, cx| {
@@ -1214,6 +1217,9 @@ impl AgentSurface {
     }
 
     fn stay_at_end(&mut self) {
+        if self.scroll.subagent.near_bottom() {
+            self.scroll.subagent.to_bottom();
+        }
         if self.near_bottom() {
             self.scroll_to_bottom = true;
             self.scroll.active.to_bottom();

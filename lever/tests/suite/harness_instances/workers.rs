@@ -119,7 +119,10 @@ fn antigravity_links_a_workers_command_and_request_only_to_its_own_row() {
         assert_eq!(row["subagent"], sub);
         assert_eq!(row["state"], "working");
         assert_eq!(row["title"], "checker");
-        assert_eq!(row["messages"], json!([{"role":"prompt","text":"Check the index."}]));
+        assert_eq!(
+            row["messages"],
+            json!([{"role":"prompt","text":"Check the index.","order":0}])
+        );
         assert_eq!(row["acts"][0]["act"], req["act"]);
         assert_eq!(turn["requests"][0]["subagent"], sub);
         assert_eq!(turn["acts"].as_array().unwrap().len(), 1);
@@ -161,7 +164,7 @@ fn antigravity_links_a_workers_command_and_request_only_to_its_own_row() {
         } else {
             assert_eq!(
                 turn["subagents"][0]["messages"][1],
-                json!({"role":"answer","text":"Clear."})
+                json!({"role":"answer","text":"Clear.","order":2})
             );
             assert_eq!(turn["subagents"][0]["acts"][0]["state"], "done");
             assert_eq!(turn["requests"][0]["answer"], "once");
@@ -302,7 +305,7 @@ fn antigravity_matches_swarm_reports_to_the_worker_in_a_batch() {
         assert_eq!(row["state"], "done");
         assert_eq!(
             row["messages"],
-            json!([{"role":"prompt","text":format!("Check.\n\n{task}")},{"role":"answer","text":reply}])
+            json!([{"role":"prompt","text":format!("Check.\n\n{task}"),"order":0},{"role":"answer","text":reply,"order":2 - index}])
         );
         assert_eq!(row["subagent"] == req["subagent"], index == 0);
     }
@@ -759,7 +762,10 @@ fn antigravity_keeps_delegation_closed_for_new_and_returning_workers() {
     assert_eq!(first["requests"][0]["subagent"], question["subagent"]);
     let row = &first["subagents"][0];
     assert_eq!(row["subagent"], question["subagent"]);
-    assert_eq!(row["messages"][1], json!({"role":"answer","text":"Oak checked."}));
+    assert_eq!(
+        row["messages"][1],
+        json!({"role":"answer","text":"Oak checked.","order":2})
+    );
     let (_, turn) = send(&mut peer, Some(&thread), "again");
     let request = read_until(&mut peer, |v| v["event"] == "request");
     assert_eq!(request["turn"], turn);

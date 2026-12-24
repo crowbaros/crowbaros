@@ -6289,63 +6289,317 @@ fn what_a_subagent_says_before_an_act_is_work_and_after_its_last_act_its_answer(
     .unwrap();
     let sub = &rec.subagents[0];
     assert_eq!(sub.answered_len(), 40, "its prompts are none of what it answered");
-    let parts = sub.parts();
+    let shown = |sub: &Subagent| subagent_timeline(&rec, sub, None);
     assert_eq!(
-        parts.work,
-        vec![
-            WorkPart::Act(&sub.acts[0]),
-            WorkPart::Said("I'll read it."),
-            WorkPart::Act(&sub.acts[1]),
-            WorkPart::Said("Found two files."),
-            WorkPart::Act(&sub.acts[2]),
+        shown(sub),
+        [
+            "prompt 0: Check the layout",
+            "acts: act-0",
+            "said: I'll read it.",
+            "acts: act-1",
+            "said: Found two files.",
+            "prompt 2: And the docs",
+            "acts: act-2",
+            "said: Né docs."
         ],
-        "an act's place counts over all the subagent answered"
-    );
-    assert_eq!(parts.answer, vec![AnswerPart::Text("Né docs.")]);
-
-    let mut working = sub.clone();
-    working.state = SubagentState::Working;
-    working.messages.truncate(2);
-    working.acts.truncate(2);
-    assert_eq!(working.parts().answer, vec![AnswerPart::Text("Found two files.")]);
-    working.acts = sub.acts.clone();
-    assert!(working.parts().answer.is_empty());
-    working.state = SubagentState::Stopped;
-    let parts = working.parts();
-    assert_eq!(parts.answer, vec![AnswerPart::Text("Found two files.")]);
-    assert_eq!(
-        parts.work[2..],
-        [WorkPart::Act(&working.acts[1]), WorkPart::Act(&working.acts[2])]
+        "an act's place counts over all the subagent answered, and one that falls where a prompt does follows it"
     );
 
     let mut odd = sub.clone();
     odd.acts[1].at = Some(33);
     odd.acts[2].at = Some(400);
-    let parts = odd.parts();
     assert_eq!(
-        parts.work,
-        vec![
-            WorkPart::Act(&odd.acts[0]),
-            WorkPart::Act(&odd.acts[1]),
-            WorkPart::Said("I'll read it.\n\nFound two files."),
-            WorkPart::Act(&odd.acts[2])
+        shown(&odd),
+        [
+            "prompt 0: Check the layout",
+            "acts: act-0,act-1",
+            "said: I'll read it.\n\nFound two files.",
+            "prompt 2: And the docs",
+            "said: Né docs.",
+            "acts: act-2"
         ],
+        "an act never falls within a character or past the end"
     );
-    assert_eq!(parts.answer, vec![AnswerPart::Text("Né docs.")]);
 
     let mut old = sub.clone();
     for act in &mut old.acts {
         act.at = None;
     }
-    let parts = old.parts();
-    assert_eq!(parts.work, old.acts.iter().map(WorkPart::Act).collect::<Vec<_>>());
     assert_eq!(
-        parts.answer,
-        vec![
-            AnswerPart::Text("I'll read it.\n\nFound two files."),
-            AnswerPart::Text("Né docs.")
-        ]
+        shown(&old),
+        [
+            "prompt 0: Check the layout",
+            "acts: act-0,act-1,act-2",
+            "said: I'll read it.\n\nFound two files.",
+            "prompt 2: And the docs",
+            "said: Né docs."
+        ],
+        "acts from a record that kept no places come before the answer"
     );
+}
+
+fn subagent_timeline(turn: &Turn, sub: &Subagent, live: Option<&LiveFooter<'_>>) -> Vec<String> {
+    sub.timeline_settled(turn, live)
+        .into_iter()
+        .map(|item| match item {
+            TimelineItem::Prompt { message, text } => format!("prompt {message}: {text}"),
+            TimelineItem::Prose(text) => format!("said: {text}"),
+            TimelineItem::WorkBurst { key, entries } => {
+                let ids: Vec<_> = entries
+                    .iter()
+                    .filter_map(|entry| entry.act())
+                    .map(|act| act.id.as_str())
+                    .collect();
+                assert_eq!(key, format!("burst:{}", ids[0]));
+                format!("acts: {}", ids.join(","))
+            }
+            TimelineItem::GeneratedImage(card) => format!("image: {}", card.image.id),
+            TimelineItem::Recording(id, _) => format!("recording: {id}"),
+            TimelineItem::InspectViewer(id, _) => format!("viewer: {id}"),
+            TimelineItem::LegacyCompaction(act) => format!("compaction: {}", act.id),
+            other => panic!("{other:?}"),
+        })
+        .collect()
+}
+
+proptest::proptest! {
+    #[test]
+    fn a_subagents_prompts_words_and_acts_all_show_once_and_in_order(
+        texts in proptest::collection::vec("[aé \n]{0,12}", 0..6),
+        acts in proptest::collection::vec((proptest::option::of(0usize..80), 0usize..4), 0..8),
+        working: bool,
+    ) {
+        let states = ["pending", "working", "done", "failed"];
+        let messages: Vec<_> = texts
+            .iter()
+            .enumerate()
+            .map(|(n, text)| serde_json::json!({"role": if n % 2 == 0 {"prompt"} else {"answer"}, "text": text}))
+            .collect();
+        let acts: Vec<_> = acts
+            .iter()
+            .enumerate()
+            .map(|(n, (at, state))| serde_json::json!({
+                "act": format!("act-{n}"), "kind": "read", "title": "file", "state": states[*state], "at": at
+            }))
+            .collect();
+        let turn = parse_turn(&serde_json::json!({
+            "turn": 1, "message": "Look", "answer": "", "state": "working",
+            "subagents": [{"subagent": "sub-1", "title": "Helper", "state": if working {"working"} else {"done"},
+                "messages": messages, "acts": acts}]
+        }))
+        .unwrap();
+        let sub = &turn.subagents[0];
+        let live = sub.live_footer(&turn);
+        proptest::prop_assert_eq!(live.is_some(), working);
+        let (mut prompts, mut said, mut shown) = (Vec::new(), String::new(), Vec::new());
+        for item in sub.timeline_settled(&turn, live.as_ref()) {
+            match item {
+                TimelineItem::Prompt { message, text } => {
+                    proptest::prop_assert_eq!(text, &sub.messages[message].text);
+                    prompts.push(message);
+                }
+                TimelineItem::Prose(text) => said.push_str(text),
+                TimelineItem::WorkBurst { entries, .. } => {
+                    shown.extend(entries.iter().filter_map(|entry| entry.act()).map(|act| act.id.clone()));
+                }
+                other => proptest::prop_assert!(false, "{:?}", other),
+            }
+        }
+        shown.extend(live.as_ref().and_then(|footer| footer.act).map(|act| act.id.clone()));
+        shown.sort_unstable();
+        let every: Vec<_> = sub.acts.iter().map(|act| act.id.clone()).collect();
+        proptest::prop_assert_eq!(shown, every);
+        let asked: Vec<_> = (0..texts.len()).step_by(2).filter(|n| !texts[*n].trim().is_empty()).collect();
+        proptest::prop_assert_eq!(prompts, asked);
+        let letters = |text: &str| text.chars().filter(|c| !c.is_whitespace()).collect::<String>();
+        let answered: String = texts.iter().skip(1).step_by(2).map(String::as_str).collect();
+        proptest::prop_assert_eq!(letters(&said), letters(&answered));
+    }
+
+    #[test]
+    fn a_subagent_reads_the_same_as_it_works_and_after_a_refresh(
+        steps in proptest::collection::vec((0usize..4, "[aé]{1,3}"), 1..16),
+    ) {
+        let mut state = connected_state(true);
+        let about = |event: &str| serde_json::json!({
+            "event": event, "thread": "t-1", "turn": 1, "subagent": "sub-1", "title": "Helper", "state": "working"
+        });
+        state.apply(AgentEvent::Sent { thread: "t-1".into(), turn: 1 }, true);
+        state.apply(lever_event(serde_json::json!({
+            "event": "message", "thread": "t-1", "turn": 1, "text": "Look"
+        })), true);
+        state.apply(lever_event(about("subagent")), true);
+        let mut messages: Vec<serde_json::Value> = Vec::new();
+        let (mut acts, mut order, mut answered) = (Vec::new(), 0, 0);
+        let mut came: Vec<(&str, String)> = Vec::new();
+        for (kind, text) in &steps {
+            let mut event;
+            if *kind == 0 {
+                event = about("subagent-act");
+                event["act"] = format!("act-{order}").into();
+                event["kind"] = "read".into();
+                event["state"] = "done".into();
+                event["at"] = answered.into();
+                event["order"] = order.into();
+                acts.push(event.clone());
+                match came.last_mut() {
+                    Some(("acts", ids)) => *ids = format!("{ids},act-{order}"),
+                    _ => came.push(("acts", format!("act-{order}"))),
+                }
+                order += 1;
+            } else {
+                let role = if *kind == 3 { "answer" } else { "prompt" };
+                let after = came.last().map(|(kind, _)| *kind);
+                let goes_on = messages.last().is_some_and(|last| last["role"] == role)
+                    && (role == "answer" || (*kind == 2 && after == Some("prompt")));
+                let lead = if goes_on && after == Some("acts") { "\n\n" } else { "" };
+                let said = format!("{lead}{text}");
+                if role == "answer" {
+                    answered += said.len();
+                }
+                event = about("subagent-text");
+                event["role"] = role.into();
+                event["text"] = said.clone().into();
+                if goes_on {
+                    let last = messages.last_mut().unwrap();
+                    event["order"] = last["order"].clone();
+                    last["text"] = format!("{}{said}", last["text"].as_str().unwrap()).into();
+                } else {
+                    event["order"] = order.into();
+                    order += 1;
+                    messages.push(serde_json::json!({"role": role, "text": said, "order": event["order"]}));
+                }
+                match came.last_mut() {
+                    Some((last, whole)) if goes_on && *last == role => whole.push_str(text),
+                    _ => came.push((role, text.clone())),
+                }
+            }
+            state.apply(lever_event(event), true);
+        }
+        let mut prompts = messages.iter().enumerate().filter(|(_, message)| message["role"] == "prompt");
+        let expected: Vec<_> = came
+            .iter()
+            .map(|(kind, text)| match *kind {
+                "prompt" => format!("prompt {}: {text}", prompts.next().unwrap().0),
+                "answer" => format!("said: {text}"),
+                _ => format!("acts: {text}"),
+            })
+            .collect();
+        let turn = &state.turns()[0];
+        proptest::prop_assert_eq!(subagent_timeline(turn, &turn.subagents[0], None), expected.clone());
+        let turn = parse_turn(&serde_json::json!({
+            "turn": 1, "message": "Look", "answer": "", "state": "working",
+            "subagents": [{"subagent": "sub-1", "title": "Helper", "state": "working",
+                "messages": messages, "acts": acts}]
+        }))
+        .unwrap();
+        proptest::prop_assert_eq!(subagent_timeline(&turn, &turn.subagents[0], None), expected);
+    }
+
+    #[test]
+    fn the_start_of_a_brief_is_bounded_and_cuts_no_word_or_link(
+        raw in "([a-z]{1,12}|[a-z]{90,300}|\\[a b\\]\\(https://example\\.org/[a-z/:]{1,300}\\)|[é湖、]{1,60}|\n|\n\n| ){0,400}",
+    ) {
+        let text = raw.trim();
+        let long = text.lines().count() > 12 || text.chars().count() > 800;
+        let start = brief_start(&raw);
+        proptest::prop_assert_eq!(start.is_some(), long);
+        if let Some(start) = start {
+            let start = start.strip_suffix('…').unwrap().trim_end();
+            let rest = text.strip_prefix(start).unwrap();
+            proptest::prop_assert!(start.lines().count() <= 12 && start.chars().count() <= 800);
+            let before = start.rsplit(char::is_whitespace).next().unwrap();
+            let after = rest.split(char::is_whitespace).next().unwrap();
+            let letters = before.chars().count() + after.chars().count();
+            proptest::prop_assert!(after.is_empty() || letters > 100, "{before} {after}");
+            let open = before.rfind("https://").map(|at| &before[at..]);
+            let ended = |link: &str| link.contains(|c: char| c == ')' || !c.is_ascii());
+            proptest::prop_assert!(
+                after.is_empty() || !after.starts_with(|c: char| c.is_ascii()) || open.is_none_or(ended),
+                "{before} {after}"
+            );
+        }
+    }
+}
+
+proptest::proptest! {
+    #[test]
+    fn a_brief_without_spaces_starts_with_whole_links_and_is_no_shorter_than_it_must_be(
+        parts in proptest::collection::vec(
+            "([湖鷺]{1,60}|\\[湖\\]\\((https|crowbar-thread|web\\+x\\.y)://[a-z./:-]{1,40}(\\([a-z]{1,9}\\))?[a-z]{0,40}\\))",
+            1..80,
+        ),
+    ) {
+        let raw = parts.concat();
+        let start = brief_start(&raw);
+        proptest::prop_assert_eq!(start.is_some(), raw.chars().count() > 800);
+        if let Some(start) = start {
+            let start = start.strip_suffix(" …").unwrap();
+            let mut left = raw.strip_prefix(start).unwrap().len();
+            let mut cut = "";
+            for text in parts.iter().rev() {
+                if left < text.len() {
+                    cut = if left > 0 && text.starts_with('[') { &text[..text.len() - left] } else { "" };
+                    break;
+                }
+                left -= text.len();
+            }
+            proptest::prop_assert!("[湖](".starts_with(cut), "{cut}");
+            proptest::prop_assert!((680..=800).contains(&start.chars().count()), "{start}");
+        }
+    }
+
+    #[test]
+    fn an_excerpt_holds_no_character_that_hides_or_turns_text(
+        raw in "([a-z]{1,9}|[#>*-]|[ \n\t]|[\\x00-\\x1f\u{7f}\u{85}\u{200b}-\u{200f}\u{202a}-\u{202e}\u{2066}-\u{2069}]){0,40}",
+        max in 2..60usize,
+    ) {
+        use crowbar_ipc::root_helper::unseen;
+        use crowbar_protocol::lever::UpdateProject;
+        let excerpt = super::types::single_line_excerpt(&raw, max);
+        if let Some(excerpt) = &excerpt {
+            proptest::prop_assert!(!excerpt.chars().any(UpdateProject::unsafe_character), "{excerpt:?}");
+            proptest::prop_assert!(!excerpt.chars().all(|c| unseen(c) || c == ' '), "{excerpt:?}");
+            proptest::prop_assert!(excerpt.chars().count() <= max);
+        } else {
+            proptest::prop_assert!(!raw.contains(|c: char| c.is_ascii_lowercase()), "{raw:?}");
+        }
+    }
+}
+
+#[test]
+fn a_brief_whose_links_close_early_keeps_the_words_after_them() {
+    let lake = "湖".repeat(1000);
+    for link in [
+        "[a](https://b.org)",
+        "(https://b.org/c_(d))",
+        "[a](crowbar-thread://t-1)",
+    ] {
+        let start = brief_start(&format!("{link}{lake}")).unwrap();
+        assert_eq!(start.chars().count(), 802, "{link}");
+    }
+    let before = "湖".repeat(790);
+    for address in ["crowbar-thread://t-0123456789", "https://b.org/c_(d)_(e)"] {
+        let start = brief_start(&format!("{before}{address}{lake}")).unwrap();
+        assert_eq!(start, format!("{before} …"), "{address}");
+    }
+}
+
+#[test]
+fn a_long_brief_with_no_spaces_still_has_a_start() {
+    let lake = "湖のほとりで青鷺を探す。";
+    let start = brief_start(&lake.repeat(300)).unwrap();
+    assert_eq!(start.chars().count(), 802);
+    assert_eq!(
+        brief_start(&format!("要約 {}", lake.repeat(300)))
+            .unwrap()
+            .chars()
+            .count(),
+        802
+    );
+    let before = lake.repeat(60);
+    let linked = format!("{before}https://example.org/{}{lake}", "a".repeat(200));
+    assert_eq!(brief_start(&linked).unwrap(), format!("{before} …"));
 }
 
 #[test]
@@ -6389,16 +6643,19 @@ fn a_subagents_act_falls_where_its_answer_had_come_to_and_an_update_leaves_it_th
         sub.acts.iter().map(|act| act.at).collect::<Vec<_>>(),
         vec![Some(11), Some(11)]
     );
-    let parts = sub.parts();
+    let turn = &state.turns()[0];
     assert_eq!(
-        parts.work,
-        vec![
-            WorkPart::Said("Reading it."),
-            WorkPart::Act(&sub.acts[0]),
-            WorkPart::Act(&sub.acts[1])
+        subagent_timeline(turn, sub, None),
+        [
+            "prompt 0: Check the layout",
+            "said: Reading it.",
+            "acts: act-a,act-b",
+            "said: Found two files."
         ]
     );
-    assert_eq!(parts.answer, vec![AnswerPart::Text("Found two files.")]);
+    let live = sub.live_footer(turn).unwrap();
+    assert_eq!(live.act.map(|act| act.id.as_str()), Some("act-a"));
+    assert_eq!(subagent_timeline(turn, sub, Some(&live))[2], "acts: act-b");
 }
 
 #[test]
@@ -9336,6 +9593,7 @@ fn turn_timeline_property_invariants_hold_across_small_offset_domains() {
                                         }
                                     }
                                 }
+                                TimelineItem::Prompt { .. } => unreachable!("a turn has no prompt of a subagent"),
                                 TimelineItem::Subagent(_) => seen_subs += 1,
                                 TimelineItem::TaskGroup(g) => seen_tasks += g.len(),
                                 TimelineItem::Prose(p) => {
@@ -9750,7 +10008,7 @@ fn only_an_approved_or_unrelated_wait_command_enters_the_waiting_bar() {
             turn.requests[0].subagent = subagent.map(str::to_owned);
             let expected = label.filter(|_| id == "timer" && subagent.is_none());
             let footer = turn.live_footer().unwrap();
-            assert_eq!(turn.approval_label(&turn.acts[0]).as_deref(), expected);
+            assert_eq!(turn.approval_label(&turn.acts[0], None).as_deref(), expected);
             assert_eq!(
                 turn.unconfirmed_command(&turn.acts[0], None),
                 expected.map(|_| "sleep 4")

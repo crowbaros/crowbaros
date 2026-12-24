@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 use crate::agent::{
-    Turn,
+    Subagent, Turn,
     types::{Act, TurnState},
 };
 use std::{
@@ -10,9 +10,15 @@ use std::{
 
 pub(super) const NAME_AFTER: Duration = Duration::from_millis(300);
 
+type Owner = (u64, Option<String>);
+
+fn owner(turn: &Turn, subagent: Option<&str>) -> Owner {
+    (turn.turn, subagent.map(str::to_owned))
+}
+
 #[derive(Default)]
 pub(super) struct LiveRows {
-    turns: HashMap<u64, TurnRows>,
+    turns: HashMap<Owner, TurnRows>,
 }
 
 #[derive(Default)]
@@ -30,14 +36,26 @@ struct LiveAct {
 }
 
 impl LiveRows {
-    pub(super) fn follow(&mut self, turns: &[Turn], now: Instant) -> bool {
-        let working = |turn: &&Turn| turn.state == TurnState::Working;
-        self.turns
-            .retain(|number, _| turns.iter().filter(working).any(|turn| turn.turn == *number));
+    pub(super) fn follow(&mut self, turns: &[Turn], open_subagent: Option<&str>, now: Instant) -> bool {
+        let working = turns
+            .iter()
+            .filter(|turn| turn.state == TurnState::Working)
+            .map(|turn| (turn, None, turn.acts.as_slice()));
+        let subagent = turns.iter().flat_map(|turn| {
+            turn.subagents
+                .iter()
+                .filter(|sub| open_subagent == Some(sub.id.as_str()) && sub.state.is_working())
+                .map(move |sub| (turn, Some(sub.id.as_str()), sub.acts.as_slice()))
+        });
+        let mut earlier = std::mem::take(&mut self.turns);
         let mut held = false;
-        for turn in turns.iter().filter(working) {
-            let until = self.turns.contains_key(&turn.turn).then(|| now + NAME_AFTER);
-            held |= self.turns.entry(turn.turn).or_default().follow(turn, until);
+        for (turn, subagent, acts) in working.chain(subagent) {
+            let owner = owner(turn, subagent);
+            let known = earlier.remove(&owner);
+            let until = known.is_some().then(|| now + NAME_AFTER);
+            let mut rows = known.unwrap_or_default();
+            held |= rows.follow(turn, subagent, acts, until);
+            self.turns.insert(owner, rows);
         }
         held
     }
@@ -53,17 +71,20 @@ impl LiveRows {
         revealed
     }
 
-    pub(super) fn holds(&self, turn: &Turn, act: &Act) -> bool {
+    pub(super) fn holds(&self, turn: &Turn, subagent: Option<&str>, act: &Act) -> bool {
         self.turns
-            .get(&turn.turn)
+            .get(&owner(turn, subagent))
             .and_then(|rows| rows.acts.get(&act.id))
             .is_some_and(|act| act.held_until.is_some())
-            && turn.approval_label(act).is_none()
+            && turn.approval_label(act, subagent).is_none()
     }
 
-    pub(super) fn room(&mut self, turn: &Turn, shown: usize, replying: bool) -> usize {
-        let rows = self.turns.entry(turn.turn).or_default();
-        let answer = turn.answer_bytes();
+    pub(super) fn room(&mut self, turn: &Turn, subagent: Option<&Subagent>, shown: usize, replying: bool) -> usize {
+        let rows = self
+            .turns
+            .entry(owner(turn, subagent.map(|sub| sub.id.as_str())))
+            .or_default();
+        let answer = subagent.map_or_else(|| turn.answer_bytes(), Subagent::answered_len);
         if replying && answer > rows.answer {
             rows.most = shown;
         }
@@ -81,18 +102,18 @@ impl LiveRows {
 }
 
 impl TurnRows {
-    fn follow(&mut self, turn: &Turn, until: Option<Instant>) -> bool {
+    fn follow(&mut self, turn: &Turn, subagent: Option<&str>, acts: &[Act], until: Option<Instant>) -> bool {
         let mut live = 0;
         let mut held = false;
         let mut earlier = None;
-        for act in &turn.acts {
+        for act in acts {
             let run = earlier.take();
             if !act.unfinished() {
                 continue;
             }
             live += 1;
-            let preparing = turn.preparing_command(act);
-            let asking = turn.approval_label(act).is_some();
+            let preparing = turn.preparing_command(act, subagent);
+            let asking = turn.approval_label(act, subagent).is_some();
             let known = self.acts.get_mut(&act.id);
             let held_until = known
                 .as_ref()
@@ -118,7 +139,7 @@ impl TurnRows {
         }
         if self.acts.len() > live {
             self.acts
-                .retain(|id, _| turn.acts.iter().any(|act| act.unfinished() && act.id == *id));
+                .retain(|id, _| acts.iter().any(|act| act.unfinished() && act.id == *id));
         }
         held
     }

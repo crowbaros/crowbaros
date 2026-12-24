@@ -77,7 +77,7 @@ pub(crate) use dock::run_dock;
 use dock::{DOCK_SCENES, dock_apps, dock_options, dock_snapshot};
 pub(crate) use record::run_record;
 
-pub(crate) const SCENES: [&str; 137] = [
+pub(crate) const SCENES: [&str; 144] = [
     "thread",
     "thread-more",
     "generated-image",
@@ -175,6 +175,8 @@ pub(crate) const SCENES: [&str; 137] = [
     "reviews-return-interrupted",
     "reviews-stopped",
     "review-child",
+    "review-brief",
+    "review-brief-whole",
     "review-child-retrying",
     "review-question",
     "review-finding",
@@ -186,6 +188,11 @@ pub(crate) const SCENES: [&str; 137] = [
     "work-child",
     "subagents",
     "subagents-open",
+    "subagent-work",
+    "subagent-work-open",
+    "subagent-work-folded",
+    "subagent-prompt",
+    "subagent-prompt-whole",
     "failed",
     "failed-ask",
     "failed-queued",
@@ -1128,6 +1135,39 @@ mod tests {
                         assert_eq!(display.state.thread(), Some("restart"));
                         assert!(display.draft.contains("A restart resets the retry count."));
                     }
+                }
+                "subagent-work"
+                | "subagent-work-open"
+                | "subagent-work-folded"
+                | "subagent-prompt"
+                | "subagent-prompt-whole" => {
+                    let snapshot = controller.render_snapshot();
+                    let (turn, sub) = state
+                        .find_subagent(controller.open_subagent_showing().unwrap())
+                        .unwrap();
+                    let footer = sub.live_footer(turn).unwrap();
+                    let timeline = sub.timeline_settled(turn, Some(&footer));
+                    let prompts = timeline
+                        .iter()
+                        .filter(|item| matches!(item, TimelineItem::Prompt { .. }));
+                    assert_eq!(prompts.count(), 2, "{name}");
+                    assert_eq!(footer.act.map(|act| act.id.as_str()), Some("sw-7"), "{name}");
+                    let whole = match name {
+                        "subagent-prompt" => Some(false),
+                        "subagent-prompt-whole" => Some(true),
+                        _ => None,
+                    };
+                    assert_eq!(snapshot.open_briefs.values().next().copied(), whole, "{name}");
+                    assert_eq!(
+                        snapshot.collapsed_subagent_footers.is_empty(),
+                        name != "subagent-work-folded",
+                        "{name}"
+                    );
+                }
+                "review-brief" | "review-brief-whole" => {
+                    let snapshot = controller.render_snapshot();
+                    let whole = snapshot.open_briefs.get(&crate::agent::controller::BriefPlace::Turn(1));
+                    assert_eq!(whole, Some(&(name == "review-brief-whole")), "{name}");
                 }
                 "review-child" | "review-question" => {
                     assert!(controller.render_snapshot().review_parent.is_some(), "{name}");

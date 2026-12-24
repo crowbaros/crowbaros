@@ -7,9 +7,10 @@ use crate::sys;
 use crowbar_protocol::lever::{ActState, SubagentState};
 use rusqlite::{OptionalExtension, params};
 
-pub(super) const MESSAGES: &str = "SELECT role, text FROM subagent_messages WHERE subagent_id = ?1 ORDER BY seq ASC";
-pub(super) const LAST_MESSAGE: &str =
-    "SELECT id, role, text FROM subagent_messages WHERE subagent_id = ?1 ORDER BY seq DESC LIMIT 1";
+pub(super) const MESSAGES: &str = "SELECT role, text, IIF(role = 'prompt' AND seq = 1, MIN(place, 0), place) \
+     FROM subagent_messages WHERE subagent_id = ?1 ORDER BY seq ASC";
+pub(super) const LAST_MESSAGE: &str = "SELECT id, role, text, IIF(role = 'prompt' AND seq = 1, MIN(place, 0), place) \
+     FROM subagent_messages WHERE subagent_id = ?1 ORDER BY seq DESC LIMIT 1";
 
 /// A subagent's act as the record has it: its ID, its kind, title, state,
 /// and detail, and where in what the subagent answered it falls.
@@ -34,6 +35,7 @@ impl Store {
                 Ok(SubagentMessageRecord {
                     role: r.get(0)?,
                     text: r.get(1)?,
+                    seq: r.get::<_, Option<i64>>(2)?.map(|place| place as u64),
                     videos: Vec::new(),
                 })
             })
@@ -287,9 +289,10 @@ impl Store {
     }
 
     /// Appends text to a subagent's messages. Consecutive chunks of the same
-    /// role join into one message, except a `prompt` that repeats the newest
-    /// prompt verbatim is skipped. Returns what it put before the text when
-    /// it stored it, and `None` when it stored nothing. Words the subagent
+    /// role join into one message unless the text `begins` one, except a
+    /// `prompt` that repeats the newest prompt verbatim is skipped. Returns
+    /// what it put before the text and where the message begins when it
+    /// stored it, and `None` when it stored nothing. Words the subagent
     /// says after an act of its own begin a paragraph, as the Agent's do in
     /// a turn's answer: the break is given back for who watches to add.
     pub fn append_subagent_message(
@@ -298,10 +301,11 @@ impl Store {
         subagent_id: &str,
         role: &str,
         text: &str,
+        begins: bool,
         now: i64,
-    ) -> Result<Option<&'static str>, String> {
+    ) -> Result<Option<(&'static str, Option<u64>)>, String> {
         self.all_or_none("keep a subagent's message", || {
-            self.append_subagent_message_unguarded(thread_id, subagent_id, role, text, now)
+            self.append_subagent_message_unguarded(thread_id, subagent_id, role, text, begins, now)
         })
     }
 
@@ -311,23 +315,25 @@ impl Store {
         subagent_id: &str,
         role: &str,
         text: &str,
+        begins: bool,
         now: i64,
-    ) -> Result<Option<&'static str>, String> {
-        if text.is_empty() {
+    ) -> Result<Option<(&'static str, Option<u64>)>, String> {
+        if text.is_empty() && !begins {
             return Ok(None);
         }
-        let last: Option<(i64, String, String)> = self
+        let last: Option<(i64, String, String, Option<i64>)> = self
             .conn
             .query_row(LAST_MESSAGE, params![subagent_id], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
             })
             .optional()
             .map_err(|e| format!("could not query last subagent message: {e}"))?;
 
         let safe_text = super::strip_base64_png_payloads(text);
         let text = safe_text.as_ref();
-        if let Some((row_id, last_role, last_text)) = &last
+        if let Some((row_id, last_role, last_text, place)) = &last
             && last_role == role
+            && !begins
         {
             if role == "prompt" && last_text.trim() == text.trim() {
                 return Ok(None);
@@ -352,7 +358,7 @@ impl Store {
                 )
                 .map_err(|e| format!("could not append subagent message: {e}"))?;
             self.touch_thread(thread_id, now)?;
-            return Ok(Some(lead));
+            return Ok(Some((lead, place.map(|place| place as u64))));
         }
         let seq: i64 = self
             .conn
@@ -362,14 +368,43 @@ impl Store {
                 |r| r.get(0),
             )
             .map_err(|e| format!("could not compute subagent message sequence: {e}"))?;
+        let starts = role == "prompt" && last.is_none();
+        let place = self.next_subagent_place(subagent_id)? - i64::from(starts);
         self.conn
             .execute(
-                "INSERT INTO subagent_messages (subagent_id, role, text, seq) VALUES (?1, ?2, ?3, ?4)",
-                params![subagent_id, role, text, seq],
+                "INSERT INTO subagent_messages (subagent_id, role, text, seq, place) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![subagent_id, role, text, seq, place],
             )
             .map_err(|e| format!("could not insert subagent message: {e}"))?;
         self.touch_thread(thread_id, now)?;
-        Ok(Some(""))
+        Ok(Some(("", Some(if starts { 0 } else { place as u64 }))))
+    }
+
+    fn next_subagent_place(&self, subagent_id: &str) -> Result<i64, String> {
+        self.conn
+            .query_row(
+                "SELECT MAX(
+                     COALESCE((SELECT MAX(seq) FROM subagent_acts WHERE subagent_id = ?1), 0),
+                     COALESCE((SELECT MAX(place) FROM subagent_messages WHERE subagent_id = ?1), 0)
+                 ) + 1",
+                params![subagent_id],
+                |r| r.get(0),
+            )
+            .map_err(|e| format!("could not compute a subagent's next place: {e}"))
+    }
+
+    pub(crate) fn subagent_acted_on_prompt(&self, subagent_id: &str) -> Result<bool, String> {
+        self.conn
+            .query_row(
+                "SELECT m.role = 'prompt' AND EXISTS (
+                     SELECT 1 FROM subagent_acts a WHERE a.subagent_id = ?1 AND a.seq > m.place)
+                 FROM subagent_messages m WHERE m.subagent_id = ?1 ORDER BY m.seq DESC LIMIT 1",
+                params![subagent_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map(|acted| acted.unwrap_or(false))
+            .map_err(|e| format!("could not look up what a subagent did: {e}"))
     }
 
     /// How much a subagent has answered, in bytes, over all its messages
@@ -466,14 +501,7 @@ impl Store {
                 seq,
             }
         } else {
-            let seq: i64 = self
-                .conn
-                .query_row(
-                    "SELECT COALESCE(MAX(seq), 0) + 1 FROM subagent_acts WHERE subagent_id = ?1",
-                    params![patch.subagent_id],
-                    |r| r.get(0),
-                )
-                .map_err(|e| format!("could not compute subagent act sequence: {e}"))?;
+            let seq = self.next_subagent_place(patch.subagent_id)?;
             let id = format!("act-{}", sys::random_hex(6));
             let new_kind = patch.kind.unwrap_or("other").to_string();
             let new_title = safe_title.unwrap_or_else(|| "Act".to_string());

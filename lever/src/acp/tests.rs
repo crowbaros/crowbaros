@@ -1703,3 +1703,71 @@ fn an_acp_picture_follows_its_act_and_its_tool_is_forgotten_with_the_session() {
     assert_eq!(send(&mut harness, done).len(), 1);
     Box::new(harness).kill_tree(&[]);
 }
+
+#[test]
+fn a_childs_streamed_prompt_joins_until_its_message_changes_and_is_taken_from_one_place() {
+    let chunk = |id: Option<&str>, text: &str| {
+        let mut update = json!({"sessionUpdate":"user_message_chunk","content":{"type":"text","text":text}});
+        if let Some(id) = id {
+            update["messageId"] = json!(id);
+        }
+        ("kid", update)
+    };
+    let sent = |id: &str, text: &str| {
+        let update = json!({"sessionUpdate":"session_message","messageId":id,"senderSessionId":"main",
+            "recipientSessionId":"kid","content":[{"type":"text","text":text}]});
+        ("main", update)
+    };
+    let cases = [
+        (
+            vec![
+                chunk(Some("a"), "Check "),
+                chunk(Some("a"), "the worker"),
+                chunk(None, "."),
+                chunk(Some("b"), "Run "),
+                chunk(Some("b"), "the tests"),
+                sent("c", "Run the tests"),
+            ],
+            vec![
+                ("Check ", true),
+                ("the worker", false),
+                (".", false),
+                ("Run ", true),
+                ("the tests", false),
+            ],
+        ),
+        (
+            vec![chunk(None, "Check "), chunk(None, "the worker"), chunk(Some("a"), ".")],
+            vec![("Check ", true), ("the worker", false), (".", false)],
+        ),
+        (
+            vec![sent("a", "Again"), chunk(Some("b"), "Again"), sent("c", "Again")],
+            vec![("Again", true), ("Again", true)],
+        ),
+    ];
+    for (updates, expected) in cases {
+        let mut harness = compaction_harness();
+        assert!(harness.bind_session("t", "main"));
+        let named = json!({"sessionUpdate":"subagent_update","sessionId":"kid","title":"Helper",
+            "state":{"state":"running"}});
+        let mut events = Vec::new();
+        for (session, update) in std::iter::once(("main", named)).chain(updates) {
+            let params = json!({"sessionId":session,"update":update});
+            harness.handle_message(
+                json!({"jsonrpc":"2.0","method":"session/update","params":params}),
+                &mut events,
+            );
+        }
+        let given: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                HarnessEvent::SubagentMessage { role, text, begins, .. } if role == "prompt" => {
+                    Some((text.as_str(), *begins))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(given, expected);
+        Box::new(harness).kill_tree(&[]);
+    }
+}

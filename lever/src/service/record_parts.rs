@@ -268,6 +268,7 @@ mod tests {
             messages: vec![SubagentMessageRecord {
                 role: "answer".into(),
                 text: text.into(),
+                seq: None,
                 videos: Vec::new(),
             }],
             acts: Vec::new(),

@@ -1653,8 +1653,12 @@ def _subagents(stub):
     sub_after = sub_done['state']['turns'][0]['subagents'][0]
     sub_act_id = sub_after['acts'][0]['id'] if sub_after.get('acts') else None
     stub.click_control(f'subagent:{sub_id}')
+    if sub_act_id:
+        s.wait('the subagent folds its acts',
+               lambda: (v := s.agent_view()) and stub.control(v, f'burst:{sub_act_id}') and v, timeout=20)
+        stub.click_control(f'burst:{sub_act_id}')
     sub_opened = s.wait(
-        'opening the subagent line shows its act in the drawer',
+        'opening the subagent line and its fold shows its act in the drawer',
         lambda: (v := s.agent_view())
         and (sub_act_id is None or stub.control(v, f'act:{sub_act_id}'))
         and v,
