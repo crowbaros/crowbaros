@@ -429,8 +429,18 @@ fn a_focused_control_that_goes_by_itself_leaves_the_keyboard_working(cx: &mut Te
     };
     let works = |win: &mut VisualTestContext, gone: &str, next: &str| {
         assert!(!has(win, Role::Button, gone), "{gone}");
+        deliver(
+            &view,
+            win,
+            json!({"reply":"models","instance":"opencode","supported":true,
+                "models":[{"id":"zen/big-pickle","name":"Big Pickle"}],"default":"zen/big-pickle"}),
+        );
+        model.read_with(win, |m, _| {
+            assert_eq!(m.agent.render_snapshot().send_blocker(), None, "{gone}")
+        });
         win.simulate_keystrokes("enter");
         model.read_with(win, |m, _| assert!(!m.agent.state().sending(), "{gone}"));
+        win.update(|w, cx| assert!(view.read(cx).focus.is_focused(w), "{gone}"));
         focus_button(win, next);
     };
     win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
@@ -483,4 +493,43 @@ fn the_keyboard_works_after_the_line_it_was_on_goes(cx: &mut TestAppContext) {
     win.run_until_parked();
     assert!(!line(win));
     win.update(|w, cx| assert!(view.read(cx).focus.is_focused(w)));
+}
+
+#[gpui::test]
+fn the_keyboard_works_after_the_line_goes_with_the_button_it_was_on(cx: &mut TestAppContext) {
+    for button in ["Check again", "Choose where to work"] {
+        let (model, _commands) = desk(cx, false);
+        let (view, win) =
+            cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 428., false, cx));
+        win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+        hear(
+            &view,
+            win,
+            AgentEvent::WorkFolder {
+                request: CheckWorkFolder {
+                    project: "one".into(),
+                    folder: Some("/work/Books".into()),
+                    request_id: None,
+                },
+                found: Err("The folder is missing.".into()),
+            },
+        );
+        focus_button(win, button);
+        deliver(&view, win, json!({"event":"projects","projects":[]}));
+        assert!(!has(win, Role::Group, "Where to work"), "{button}");
+        win.update(|w, cx| assert!(view.read(cx).focus.is_focused(w), "{button}"));
+        win.simulate_keystrokes("tab");
+        win.update(|w, cx| {
+            let focused = w.focused(cx);
+            assert!(
+                focused.is_some_and(|focused| focused != view.read(cx).focus),
+                "{button}"
+            );
+        });
+        win.simulate_keystrokes("ctrl-shift-p");
+        assert!(
+            model.read_with(win, |m, _| m.agent.project().picking_destination()),
+            "{button}"
+        );
+    }
 }

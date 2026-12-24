@@ -11,6 +11,7 @@ pub(super) struct ProjectFolderInput {
     pub(super) review_scroll: ScrollHandle,
     pub(super) branches: FocusHandle,
     pub(super) work_place: FocusHandle,
+    pub(super) work_place_focused: bool,
     pub(super) note: NoteForm,
     _remote_sub: Subscription,
     _parent_sub: Subscription,
@@ -55,6 +56,7 @@ impl ProjectFolderInput {
             review_scroll,
             branches: cx.focus_handle().tab_stop(true),
             work_place: cx.focus_handle(),
+            work_place_focused: false,
             _remote_sub: remote_sub,
             _parent_sub: parent_sub,
         }
