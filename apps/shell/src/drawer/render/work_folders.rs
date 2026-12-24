@@ -487,7 +487,7 @@ impl AgentSurface {
                     .when(!failed, Styled::truncate)
                     .child(says),
             )
-            .children(buttons);
+            .child(div().flex_none().flex().children(buttons));
         let detail = more.map(|(text, offer)| {
             div()
                 .w_full()
