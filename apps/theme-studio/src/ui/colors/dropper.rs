@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-use super::{Action, Command, Control, Draft, Ink, Page, Studio};
+use super::{Action, Command, Control, Ink, Page, Studio, WorkingTheme};
 use crowbar_actions::appearance::BackgroundPreview;
 use crowbar_theme::{from_rgb, hex, mix};
 use crowbar_ui::{compact, is_activate_key};
@@ -8,8 +8,8 @@ use std::{cell::Cell, rc::Rc};
 
 const COLUMNS: usize = 6;
 
-fn picture(draft: &Draft) -> Option<&BackgroundPreview> {
-    Some(draft.pictures().get(draft.selected()?)?.preview())
+fn picture(theme: &WorkingTheme) -> Option<&BackgroundPreview> {
+    Some(theme.pictures().get(theme.selected()?)?.preview())
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -21,8 +21,8 @@ pub(super) struct Picker {
 }
 
 impl Picker {
-    pub(super) fn new(draft: &Draft) -> Self {
-        let (width, height) = picture(draft).map_or((COLUMNS as u32, Ink::ALL.len().div_ceil(COLUMNS) as u32), |p| {
+    pub(super) fn new(theme: &WorkingTheme) -> Self {
+        let (width, height) = picture(theme).map_or((COLUMNS as u32, Ink::ALL.len().div_ceil(COLUMNS) as u32), |p| {
             (p.width, p.height)
         });
         Self {
@@ -41,13 +41,13 @@ impl Picker {
         Ink::ALL[self.index().min(Ink::ALL.len() - 1)]
     }
 
-    pub(super) fn value(self, draft: &Draft, canvas: u32) -> u32 {
-        if let Some(picture) = picture(draft) {
+    pub(super) fn value(self, theme: &WorkingTheme, canvas: u32) -> u32 {
+        if let Some(picture) = picture(theme) {
             let pixels = picture.rgba.as_chunks::<4>().0;
             let [r, g, b, a] = pixels[self.index()];
             mix(canvas, from_rgb(r, g, b), f64::from(a) / 255.)
         } else {
-            self.role().rgb(&draft.colors())
+            self.role().rgb(&theme.colors())
         }
     }
 
@@ -113,8 +113,8 @@ impl Picker {
     }
 }
 
-fn palette(draft: &Draft) -> Div {
-    let colors = draft.colors();
+fn palette(theme: &WorkingTheme) -> Div {
+    let colors = theme.colors();
     div()
         .grid()
         .grid_cols(COLUMNS as u16)
@@ -146,7 +146,7 @@ impl Picker {
     pub(super) fn view(
         self,
         editor: &mut super::Editor<'_>,
-        draft: &Draft,
+        theme: &WorkingTheme,
         w: &Window,
         cx: &mut Context<Studio>,
     ) -> Div {
@@ -154,9 +154,9 @@ impl Picker {
         let p = editor.palette;
         let short = w.viewport_size().height < px(280.) || w.viewport_size().width < px(440.);
         let area = picker.fitted(w, short);
-        let color = picker.value(draft, p.canvas);
+        let color = picker.value(theme, p.canvas);
         let value = hex(color);
-        let preview = draft.selected().and_then(|i| editor.previews.get(i)).cloned();
+        let preview = theme.selected().and_then(|i| editor.previews.get(i)).cloned();
         let (label, position) = if preview.is_some() {
             ("Sample wallpaper", format!("({}, {})", picker.x + 1, picker.y + 1))
         } else {
@@ -181,7 +181,7 @@ impl Picker {
             .child(if let Some(image) = preview {
                 img(image).size_full().object_fit(ObjectFit::Fill).into_any_element()
             } else {
-                palette(draft).into_any_element()
+                palette(theme).into_any_element()
             })
             .child(picker.marker(area))
             .child(

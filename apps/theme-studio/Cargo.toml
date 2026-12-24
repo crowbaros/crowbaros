@@ -14,7 +14,9 @@ test-support = ["gpui?/test-support", "crowbar-ui?/test-support"]
 [dependencies]
 async-channel = { workspace = true, optional = true }
 crowbar-actions = { path = "../../libs/crowbar-actions" }
-crowbar-theme = { path = "../../libs/crowbar-theme", features = ["images"] }
+crowbar-fs = { path = "../../libs/crowbar-fs" }
+crowbar-protocol = { path = "../../libs/crowbar-protocol" }
+crowbar-theme = { path = "../../libs/crowbar-theme" }
 serde_json = { workspace = true }
 gpui = { workspace = true, optional = true }
 gpui_platform = { workspace = true, optional = true }

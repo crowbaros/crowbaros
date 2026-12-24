@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
-use super::{ThemeStore, click, init, window};
-use crowbar_actions::appearance::{AppearancePaths, drafts};
+use super::{ThemeStore, click, compact, init, keys, open, window};
+use crowbar_actions::appearance::{AppearancePaths, library};
 use crowbar_ui::assert_window_tree;
 use gpui::{Focusable, Role, TestAppContext, VisualTestContext};
 use std::{
@@ -15,7 +15,7 @@ fn palette(dir: &tempfile::TempDir) -> PathBuf {
     let file = root.join("colors.toml");
     fs::write(
         &file,
-        include_str!("../../../../../libs/crowbar-actions/src/appearance/drafts/tests/omarchy/colors.toml"),
+        include_str!("../../../../../libs/crowbar-actions/src/appearance/library/tests/omarchy/colors.toml"),
     )
     .unwrap();
     for (name, color) in [("2.png", [45, 180, 201]), ("1.png", [55, 50, 123])] {
@@ -26,9 +26,10 @@ fn palette(dir: &tempfile::TempDir) -> PathBuf {
     file
 }
 
-fn keys(cx: &mut VisualTestContext, keys: &str) {
-    cx.simulate_keystrokes(keys);
-    cx.run_until_parked();
+fn personal(store: &ThemeStore) -> usize {
+    let library = store.library();
+    let personal = |entry: &&library::LibraryTheme| entry.origin == library::ThemeOrigin::Personal;
+    library.iter().filter(personal).count()
 }
 
 #[track_caller]
@@ -65,7 +66,7 @@ fn details(cx: &mut VisualTestContext) {
 fn a_repository_error_keeps_the_url_editable_and_escape_returns_to_the_working_copy(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let store = ThemeStore::new(dir.path().join("config"), dir.path().join("system"));
-    let (studio, cx) = super::suggestions::compact(cx, store.clone());
+    let (studio, cx) = compact(cx, store.clone());
     keys(cx, "ctrl-n b a y ctrl-p tab enter");
     let scale = cx.update(|w, _| f64::from(w.scale_factor()));
     let visible = |cx: &mut VisualTestContext, role, name: &str| {
@@ -85,7 +86,7 @@ fn a_repository_error_keeps_the_url_editable_and_escape_returns_to_the_working_c
     visible(cx, Role::TextInput, "Omarchy repository URL");
     cx.simulate_input("https://example.org/owner/theme");
     keys(cx, "tab");
-    visible(cx, Role::Button, "Preview draft");
+    visible(cx, Role::Button, "Preview theme");
     keys(cx, "enter");
     visible(cx, Role::TextInput, "Omarchy repository URL");
     let error = |cx: &mut VisualTestContext| {
@@ -105,15 +106,15 @@ fn a_repository_error_keeps_the_url_editable_and_escape_returns_to_the_working_c
     cx.update(|_, cx| {
         let s = studio.read(cx);
         assert!(s.import.is_none());
-        assert!(s.draft.is_dirty());
+        assert!(s.guard.is_dirty());
         assert_eq!(s.design.as_ref().unwrap().name, "bay");
     });
-    assert!(drafts::summaries(&(&store).into()).unwrap().is_empty());
+    assert_eq!(personal(&store), 0);
     assert!(store.saved_appearance().unwrap().is_none());
 }
 
 #[gpui::test]
-fn a_picture_outside_the_decode_limit_keeps_the_open_draft(cx: &mut TestAppContext) {
+fn a_picture_outside_the_decode_limit_keeps_the_open_theme(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let file = palette(&dir);
     image::RgbImage::new(16_385, 1)
@@ -126,10 +127,10 @@ fn a_picture_outside_the_decode_limit_keeps_the_open_draft(cx: &mut TestAppConte
     choose(cx, Some(&file));
     cx.update(|_, cx| {
         let s = studio.read(cx);
-        assert!(s.error && s.draft.is_dirty() && s.previews.is_empty());
+        assert!(s.error && s.guard.is_dirty() && s.previews.is_empty());
         assert_eq!(s.design.as_ref().unwrap().name, "bay");
     });
-    assert!(drafts::summaries(&(&store).into()).unwrap().is_empty());
+    assert_eq!(personal(&store), 0);
     assert!(store.saved_appearance().unwrap().is_none());
 }
 
@@ -150,7 +151,7 @@ fn a_downloaded_palette_stays_in_the_editor_until_a_visual_edit(cx: &mut TestApp
                 move |source, cancelled| {
                     assert_eq!(source, url);
                     assert!(!cancelled());
-                    drafts::import_palette(&file, None)
+                    library::import_palette(&file, None)
                 },
                 w,
                 cx,
@@ -164,15 +165,15 @@ fn a_downloaded_palette_stays_in_the_editor_until_a_visual_edit(cx: &mut TestApp
         assert!(s.import.is_none());
         assert!(s.name.read(cx).focus_handle(cx).is_focused(w));
         assert_eq!(s.previews.len(), 2);
-        assert!(s.draft.is_dirty() && s.live_edit(cx).is_none());
+        assert!(s.guard.is_dirty() && s.live_edit(cx).is_none());
     });
     keys(cx, "ctrl-a b a y");
     cx.update(|_, cx| assert!(studio.read(cx).live_edit(cx).is_none()));
-    assert!(drafts::summaries(&(&store).into()).unwrap().is_empty());
+    assert_eq!(personal(&store), 0);
     keys(cx, "ctrl-l");
     cx.update(|_, cx| assert!(studio.read(cx).live_edit(cx).is_some()));
     keys(cx, "ctrl-s");
-    assert!(drafts::open_draft(&(&store).into(), "bay").is_ok());
+    assert!(library::open_theme(&(&store).into(), "bay").is_ok());
     assert!(store.saved_appearance().unwrap().is_none());
 }
 
@@ -191,7 +192,7 @@ fn cancelling_a_download_rejects_even_a_late_success(cx: &mut TestAppContext) {
             s.import.as_mut().unwrap().fetch_palette(
                 move |_, cancelled| {
                     tx.try_send(cancelled()).unwrap();
-                    drafts::import_palette(&file, None)
+                    library::import_palette(&file, None)
                 },
                 w,
                 cx,
@@ -203,11 +204,11 @@ fn cancelling_a_download_rejects_even_a_late_success(cx: &mut TestAppContext) {
     assert!(rx.try_recv().unwrap());
     cx.update(|_, cx| {
         let s = studio.read(cx);
-        assert!(s.import.is_none() && s.draft.is_dirty());
+        assert!(s.import.is_none() && s.guard.is_dirty());
         assert_eq!(s.design.as_ref().unwrap().name, "bay");
         assert!(s.previews.is_empty());
     });
-    assert!(drafts::summaries(&(&store).into()).unwrap().is_empty());
+    assert_eq!(personal(&store), 0);
     assert!(store.saved_appearance().unwrap().is_none());
 }
 
@@ -227,29 +228,34 @@ fn preview_an_omarchy_palette_then_edit_save_and_reopen_without_changing_the_des
     details(cx);
     cx.update(|w, cx| {
         let s = studio.read(cx);
-        assert!(s.draft.is_dirty());
+        assert!(s.guard.is_dirty());
         assert!(s.name.read(cx).focus_handle(cx).is_focused(w));
         assert_eq!(s.previews.len(), 2);
-        let draft = s.design.as_ref().unwrap();
-        assert_eq!(draft.name, "Estuary");
-        assert_eq!(draft.colors().accent, 0x8edced);
-        assert_eq!(draft.pictures()[0].name(), "1.png");
-        assert!(draft.id().is_none());
+        let theme = s.design.as_ref().unwrap();
+        assert_eq!(theme.name, "Estuary");
+        assert_eq!(theme.colors().accent, 0x8edced);
+        assert_eq!(theme.pictures()[0].name(), "1.png");
+        assert!(theme.id().is_none());
     });
-    assert!(drafts::summaries(&paths).unwrap().is_empty());
+    assert_eq!(personal(&store), 0);
     assert!(store.saved_appearance().unwrap().is_none());
     keys(cx, "ctrl-a r e e f ctrl-2 ctrl-s");
-    let draft = drafts::open_draft(&paths, "reef").unwrap();
-    assert_eq!(draft.study, crowbar_theme::extract::Study::Muted);
-    assert!(draft.import_report().is_some());
-    fs::remove_dir_all(file.parent().unwrap()).unwrap();
-    keys(cx, "ctrl-n ctrl-b home enter");
+    let theme = library::open_theme(&paths, "reef").unwrap();
+    let palette = crowbar_theme::extract::Study::Muted.palette(0x8edced, theme.appearance);
+    assert_eq!(theme.colors().canvas, palette.canvas);
     details(cx);
-    keys(cx, "ctrl-shift-s enter");
-    let theme = store.get_theme("reef").unwrap();
-    assert_eq!(theme.colors, draft.colors());
-    assert!(theme.credits.unwrap().contains("Sunrise collective"));
-    assert_eq!(theme.backgrounds.len(), 2);
+    fs::remove_dir_all(file.parent().unwrap()).unwrap();
+    keys(cx, "ctrl-n");
+    open(&studio, cx, "reef");
+    cx.update(|_, cx| {
+        let s = studio.read(cx);
+        assert!(s.report.is_none());
+        assert_eq!(s.design.as_ref().unwrap().colors(), theme.colors());
+        assert_eq!(s.previews.len(), 2);
+    });
+    let saved = store.get_theme("reef").unwrap();
+    assert!(saved.credits.unwrap().contains("Sunrise collective"));
+    assert_eq!(saved.backgrounds.len(), 2);
     assert!(store.saved_appearance().unwrap().is_none());
 }
 
@@ -271,7 +277,7 @@ fn cancelling_or_refusing_an_import_leaves_the_open_working_copy_intact(cx: &mut
         choose(cx, choice);
         cx.update(|_, cx| {
             let s = studio.read(cx);
-            assert!(s.draft.is_dirty() && !s.busy);
+            assert!(s.guard.is_dirty() && !s.busy);
             assert_eq!(s.design.as_ref().unwrap().name, "bay");
             assert_eq!(s.error, choice.is_some());
             if choice.is_some() {
@@ -287,7 +293,7 @@ fn compact_palette_import_is_keyboard_accessible_and_the_report_scrolls(cx: &mut
     let dir = tempfile::tempdir().unwrap();
     let file = palette(&dir);
     let store = ThemeStore::new(dir.path().join("config"), dir.path().join("system"));
-    let (studio, cx) = super::suggestions::compact(cx, store.clone());
+    let (studio, cx) = compact(cx, store.clone());
     keys(cx, "ctrl-p");
     choose(cx, Some(&file));
     details(cx);
@@ -295,7 +301,7 @@ fn compact_palette_import_is_keyboard_accessible_and_the_report_scrolls(cx: &mut
     keys(cx, "shift-pagedown shift-pagedown");
     cx.update(|_, cx| assert!(studio.read(cx).editor_scroll.offset().y < start.y));
     keys(cx, "ctrl-s");
-    assert!(drafts::open_draft(&(&store).into(), "estuary").is_ok());
+    assert!(library::open_theme(&(&store).into(), "estuary").is_ok());
     assert!(store.saved_appearance().unwrap().is_none());
 }
 
@@ -307,7 +313,7 @@ fn a_base16_file_opens_as_an_editable_preview_and_keeps_its_identity_after_save(
     let file = dir.path().join("scheme.YML");
     fs::write(
         &file,
-        include_str!("../../../../../libs/crowbar-actions/src/appearance/drafts/tests/base16/light.yml"),
+        include_str!("../../../../../libs/crowbar-actions/src/appearance/library/tests/base16/light.yml"),
     )
     .unwrap();
     cx.update(init);
@@ -331,26 +337,33 @@ fn a_base16_file_opens_as_an_editable_preview_and_keeps_its_identity_after_save(
     }
     cx.update(|w, cx| {
         let view = studio.read(cx);
-        assert!(view.draft.is_dirty());
+        assert!(view.guard.is_dirty());
         assert!(view.name.read(cx).focus_handle(cx).is_focused(w));
         let design = view.design.as_ref().unwrap();
         assert_eq!(design.name, "Linen");
-        assert_eq!(design.variant, crowbar_theme::Appearance::Light);
+        assert_eq!(design.appearance, crowbar_theme::Appearance::Light);
         assert_eq!(design.colors().inks().number, 0x8e4708);
         assert!(design.pictures().is_empty());
         assert!(design.id().is_none());
     });
-    assert!(drafts::summaries(&paths).unwrap().is_empty());
+    assert_eq!(personal(&store), 0);
     assert!(store.saved_appearance().unwrap().is_none());
     fs::remove_file(file).unwrap();
     keys(cx, "ctrl-a b a y ctrl-s");
-    let saved = drafts::open_draft(&paths, "bay").unwrap();
-    assert_eq!(saved.import_report().unwrap().rows()[0].1, "Base16 · Linen");
-    keys(cx, "ctrl-n ctrl-b home enter");
+    let saved = library::open_theme(&paths, "bay").unwrap();
+    assert!(
+        store
+            .get_theme("bay")
+            .unwrap()
+            .credits
+            .unwrap()
+            .contains("Weaver's Guild")
+    );
+    keys(cx, "ctrl-n");
+    open(&studio, cx, "bay");
     cx.update(|_, cx| {
         let loaded = studio.read(cx).design.as_ref().unwrap();
         assert_eq!(loaded.colors(), saved.colors());
-        assert_eq!(loaded.import_report(), saved.import_report());
     });
     assert!(store.saved_appearance().unwrap().is_none());
 }
@@ -361,11 +374,11 @@ fn compact_base16_import_keeps_unsaved_work_until_a_valid_palette_opens(cx: &mut
     let file = dir.path().join("night.yaml");
     fs::write(
         &file,
-        include_str!("../../../../../libs/crowbar-actions/src/appearance/drafts/tests/base16/invalid.yaml"),
+        include_str!("../../../../../libs/crowbar-actions/src/appearance/library/tests/base16/invalid.yaml"),
     )
     .unwrap();
     let store = ThemeStore::new(dir.path().join("config"), dir.path().join("system"));
-    let (studio, cx) = super::suggestions::compact(cx, store.clone());
+    let (studio, cx) = compact(cx, store.clone());
     keys(cx, "ctrl-n b a y ctrl-p enter");
     assert!(!cx.did_prompt_for_paths());
     keys(cx, "ctrl-p tab enter");
@@ -374,11 +387,11 @@ fn compact_base16_import_keeps_unsaved_work_until_a_valid_palette_opens(cx: &mut
         let view = studio.read(cx);
         assert!(view.error && view.message.contains("base0F"));
         assert_eq!(view.design.as_ref().unwrap().name, "bay");
-        assert!(view.draft.is_dirty());
+        assert!(view.guard.is_dirty());
     });
     fs::write(
         &file,
-        include_str!("../../../../../libs/crowbar-actions/src/appearance/drafts/tests/base16/dark.yaml"),
+        include_str!("../../../../../libs/crowbar-actions/src/appearance/library/tests/base16/dark.yaml"),
     )
     .unwrap();
     keys(cx, "ctrl-p tab enter");
@@ -390,7 +403,7 @@ fn compact_base16_import_keeps_unsaved_work_until_a_valid_palette_opens(cx: &mut
             .any(|c| c.name.contains("Base16 · Night Ferry"))
     );
     keys(cx, "shift-pagedown shift-pagedown ctrl-s");
-    let saved = drafts::open_draft(&(&store).into(), "night-ferry").unwrap();
+    let saved = library::open_theme(&(&store).into(), "night-ferry").unwrap();
     assert_eq!(saved.colors().ansi[15], 0xffffff);
     assert!(store.saved_appearance().unwrap().is_none());
 }
@@ -403,7 +416,7 @@ fn base24_shows_the_mapping_and_keeps_an_edited_bright_color_after_reopening(cx:
     let file = dir.path().join("scheme.YAML");
     fs::write(
         &file,
-        include_str!("../../../../../libs/crowbar-actions/src/appearance/drafts/tests/base24/lagoon.yaml"),
+        include_str!("../../../../../libs/crowbar-actions/src/appearance/library/tests/base24/lagoon.yaml"),
     )
     .unwrap();
     cx.update(init);
@@ -429,25 +442,25 @@ fn base24_shows_the_mapping_and_keeps_an_edited_bright_color_after_reopening(cx:
     }
     cx.update(|w, cx| {
         let view = studio.read(cx);
-        assert!(view.draft.is_dirty());
+        assert!(view.guard.is_dirty());
         assert!(view.name.read(cx).focus_handle(cx).is_focused(w));
-        let draft = view.design.as_ref().unwrap();
-        assert!(draft.id().is_none());
-        assert_eq!(draft.colors().ansi[14], 0x97eef1);
+        let theme = view.design.as_ref().unwrap();
+        assert!(theme.id().is_none());
+        assert_eq!(theme.colors().ansi[14], 0x97eef1);
     });
-    assert!(drafts::summaries(&paths).unwrap().is_empty());
+    assert_eq!(personal(&store), 0);
     fs::remove_file(file).unwrap();
     keys(cx, "ctrl-a r e e f ctrl-e ctrl-g end up enter ctrl-a");
     cx.simulate_input("#8df8ee");
     keys(cx, "enter escape ctrl-s");
-    let saved = drafts::open_draft(&paths, "reef").unwrap();
+    let saved = library::open_theme(&paths, "reef").unwrap();
     assert_eq!(saved.colors().ansi[14], 0x8df8ee);
     assert_eq!(saved.colors().ansi[6], 0x6ac7ce);
-    keys(cx, "ctrl-n ctrl-b home enter");
+    keys(cx, "ctrl-n");
+    open(&studio, cx, "reef");
     cx.update(|_, cx| {
         let loaded = studio.read(cx).design.as_ref().unwrap();
         assert_eq!(loaded.colors(), saved.colors());
-        assert_eq!(loaded.import_report(), saved.import_report());
     });
     assert!(store.saved_appearance().unwrap().is_none());
 }
@@ -456,11 +469,11 @@ fn base24_shows_the_mapping_and_keeps_an_edited_bright_color_after_reopening(cx:
 fn compact_import_refuses_bad_extended_colors_and_recognizes_a_flat_base24_scheme(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("salt.yml");
-    let invalid = include_str!("../../../../../libs/crowbar-actions/src/appearance/drafts/tests/base24/invalid.yaml");
-    let valid = include_str!("../../../../../libs/crowbar-actions/src/appearance/drafts/tests/base24/salt.yml");
+    let invalid = include_str!("../../../../../libs/crowbar-actions/src/appearance/library/tests/base24/invalid.yaml");
+    let valid = include_str!("../../../../../libs/crowbar-actions/src/appearance/library/tests/base24/salt.yml");
     let store = ThemeStore::new(dir.path().join("config"), dir.path().join("system"));
     let paths = AppearancePaths::from(&store);
-    let (studio, cx) = super::suggestions::compact(cx, store.clone());
+    let (studio, cx) = compact(cx, store.clone());
     keys(cx, "ctrl-n b a y ctrl-p enter");
     assert!(!cx.did_prompt_for_paths());
     for (source, key) in [
@@ -474,10 +487,10 @@ fn compact_import_refuses_bad_extended_colors_and_recognizes_a_flat_base24_schem
             let view = studio.read(cx);
             assert!(view.error && view.message.contains(key));
             assert_eq!(view.design.as_ref().unwrap().name, "bay");
-            assert!(view.draft.is_dirty());
+            assert!(view.guard.is_dirty());
         });
     }
-    assert!(drafts::summaries(&paths).unwrap().is_empty());
+    assert_eq!(personal(&store), 0);
     fs::write(&file, valid).unwrap();
     keys(cx, "ctrl-p tab enter");
     choose(cx, Some(&file));
@@ -488,8 +501,8 @@ fn compact_import_refuses_bad_extended_colors_and_recognizes_a_flat_base24_schem
     keys(cx, "shift-pagedown shift-pagedown");
     cx.update(|_, cx| assert!(studio.read(cx).editor_scroll.offset().y < start.y));
     keys(cx, "ctrl-s");
-    let saved = drafts::open_draft(&paths, "salt-flats").unwrap();
-    assert_eq!(saved.variant, crowbar_theme::Appearance::Light);
+    let saved = library::open_theme(&paths, "salt-flats").unwrap();
+    assert_eq!(saved.appearance, crowbar_theme::Appearance::Light);
     assert_eq!(saved.colors().ansi[15], 0x001122);
     assert!(store.saved_appearance().unwrap().is_none());
 }
@@ -502,7 +515,7 @@ fn ghostty_shows_the_source_and_saves_cursor_edits_independently_of_the_indexed_
     let file = dir.path().join("Harbor Light");
     fs::write(
         &file,
-        include_str!("../../../../../libs/crowbar-actions/src/appearance/drafts/tests/ghostty/harbor.ghostty"),
+        include_str!("../../../../../libs/crowbar-actions/src/appearance/library/tests/ghostty/harbor.ghostty"),
     )
     .unwrap();
     let live = paths.config_dir().join("ghostty.conf");
@@ -536,28 +549,28 @@ fn ghostty_shows_the_source_and_saves_cursor_edits_independently_of_the_indexed_
     }
     cx.update(|w, cx| {
         let view = studio.read(cx);
-        assert!(view.draft.is_dirty());
+        assert!(view.guard.is_dirty());
         assert!(view.name.read(cx).focus_handle(cx).is_focused(w));
-        let draft = view.design.as_ref().unwrap();
-        assert!(draft.id().is_none());
-        assert_eq!(draft.colors().accent, 0x69dbcf);
-        assert_eq!(draft.colors().inks().selection, 0x445d84);
+        let theme = view.design.as_ref().unwrap();
+        assert!(theme.id().is_none());
+        assert_eq!(theme.colors().accent, 0x69dbcf);
+        assert_eq!(theme.colors().inks().selection, 0x445d84);
     });
-    assert!(drafts::summaries(&paths).unwrap().is_empty());
+    assert_eq!(personal(&store), 0);
     assert!(store.saved_appearance().unwrap().is_none());
     fs::remove_file(file).unwrap();
     keys(cx, "ctrl-a q u a y ctrl-e ctrl-a");
     cx.simulate_input("#89e8cf");
     keys(cx, "enter escape ctrl-s");
-    let saved = drafts::open_draft(&paths, "quay").unwrap();
+    let saved = library::open_theme(&paths, "quay").unwrap();
     assert_eq!(saved.colors().accent, 0x89e8cf);
     assert_eq!(saved.colors().ansi[6], 0x5eced0);
     assert_eq!(saved.colors().ansi[14], 0x97f6f8);
-    keys(cx, "ctrl-n ctrl-b home enter");
+    keys(cx, "ctrl-n");
+    open(&studio, cx, "quay");
     cx.update(|_, cx| {
-        let draft = studio.read(cx).design.as_ref().unwrap();
-        assert_eq!(draft.colors(), saved.colors());
-        assert_eq!(draft.import_report(), saved.import_report());
+        let theme = studio.read(cx).design.as_ref().unwrap();
+        assert_eq!(theme.colors(), saved.colors());
     });
     assert!(store.saved_appearance().unwrap().is_none());
     assert_eq!(fs::read_to_string(live).unwrap(), "background = #181819\n");
@@ -570,9 +583,9 @@ fn a_bad_ghostty_index_keeps_unsaved_work_open_until_a_valid_palette_is_chosen(c
     let paths = AppearancePaths::from(&store);
     let file = dir.path().join("Theme.CONF");
     let invalid =
-        include_str!("../../../../../libs/crowbar-actions/src/appearance/drafts/tests/ghostty/invalid.ghostty");
-    let valid = include_str!("../../../../../libs/crowbar-actions/src/appearance/drafts/tests/ghostty/shell.conf");
-    let (studio, cx) = super::suggestions::compact(cx, store.clone());
+        include_str!("../../../../../libs/crowbar-actions/src/appearance/library/tests/ghostty/invalid.ghostty");
+    let valid = include_str!("../../../../../libs/crowbar-actions/src/appearance/library/tests/ghostty/shell.conf");
+    let (studio, cx) = compact(cx, store.clone());
     keys(cx, "ctrl-n b a y ctrl-p enter");
     assert!(!cx.did_prompt_for_paths());
     let duplicate = format!("{valid}\npalette = 0x0c=#112233");
@@ -589,20 +602,20 @@ fn a_bad_ghostty_index_keeps_unsaved_work_open_until_a_valid_palette_is_chosen(c
         let (message, scale) = cx.update(|w, cx| {
             let view = studio.read(cx);
             assert!(view.error && view.message.contains(reason));
-            assert!(view.draft.is_dirty());
+            assert!(view.guard.is_dirty());
             assert_eq!(view.design.as_ref().unwrap().name, "bay");
             (view.message.clone(), f64::from(w.scale_factor()))
         });
         let tree = assert_window_tree(cx);
         let status = tree.find(Role::Status, &message).unwrap().bounds.unwrap();
-        let save = tree.find(Role::Button, "Save draft").unwrap().bounds.unwrap();
-        let text = cx.debug_bounds("Draft message").unwrap();
+        let save = tree.find(Role::Button, "Save").unwrap().bounds.unwrap();
+        let text = cx.debug_bounds("Theme message").unwrap();
         if status.x1 > save.x0 || f64::from(f32::from(text.size.height)) * scale > status.height() {
             clipped.push(message);
         }
     }
     assert!(clipped.is_empty(), "{clipped:?}");
-    assert!(drafts::summaries(&paths).unwrap().is_empty());
+    assert_eq!(personal(&store), 0);
     fs::write(&file, valid).unwrap();
     keys(cx, "ctrl-p tab enter");
     choose(cx, Some(&file));
@@ -618,8 +631,8 @@ fn a_bad_ghostty_index_keeps_unsaved_work_open_until_a_valid_palette_is_chosen(c
     keys(cx, "shift-pagedown shift-pagedown");
     cx.update(|_, cx| assert!(studio.read(cx).editor_scroll.offset().y < offset.y));
     keys(cx, "ctrl-s");
-    let saved = drafts::open_draft(&paths, "sand-dollar").unwrap();
-    assert_eq!(saved.variant, crowbar_theme::Appearance::Light);
+    let saved = library::open_theme(&paths, "sand-dollar").unwrap();
+    assert_eq!(saved.appearance, crowbar_theme::Appearance::Light);
     assert_eq!(saved.colors().ansi[12], 0x206bb0);
     assert!(store.saved_appearance().unwrap().is_none());
 }

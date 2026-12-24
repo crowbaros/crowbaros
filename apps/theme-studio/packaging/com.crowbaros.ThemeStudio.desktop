@@ -2,7 +2,7 @@
 Type=Application
 Name=Theme Studio
 Comment=Design themes from a picture, a copy or a blank canvas
-Exec=/usr/local/bin/crowbaros-theme-studio --open %f
+Exec=/usr/local/bin/crowbaros-theme-studio --open %u
 Icon=com.crowbaros.ThemeStudio
 Terminal=false
 Categories=Settings;DesktopSettings;

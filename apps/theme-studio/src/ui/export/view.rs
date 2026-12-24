@@ -1,17 +1,14 @@
 // SPDX-License-Identifier: MIT
 
-use super::{Action, Command, Control, ControlSpec, Draft, Failure, Review, Studio, Workspace, toggled};
+use super::{Action, Command, Control, ControlSpec, Failure, Review, Studio, WorkingTheme, Workspace, toggled};
 use crate::ui::swatches;
-use crowbar_theme::Appearance;
-use crowbar_ui::{ButtonLabel, FocusPool, Icon, UiPalette, scroll, toggle_pill};
+use crowbar_ui::{ButtonLabel, FocusPool, Icon, UiPalette, scroll};
 use gpui::{prelude::*, *};
 use gpui_component::tooltip::Tooltip;
-use std::sync::Arc;
 
 struct View<'a> {
     page: &'a Workspace,
-    draft: &'a Draft,
-    previews: &'a [Arc<RenderImage>],
+    theme: &'a WorkingTheme,
     controls: &'a mut FocusPool<Control>,
     palette: UiPalette,
     busy: bool,
@@ -19,20 +16,19 @@ struct View<'a> {
 }
 
 pub(in crate::ui) fn panel(studio: &mut Studio, w: &Window, cx: &mut Context<Studio>) -> (Div, Div) {
-    let (Some(page), Some(draft)) = (&studio.export, &studio.design) else {
+    let (Some(page), Some(theme)) = (&studio.export, &studio.design) else {
         return (div(), div());
     };
     let mut view = View {
         page,
-        draft,
-        previews: &studio.previews,
+        theme,
         controls: &mut studio.controls,
         palette: studio.palette,
         busy: studio.busy,
         narrow: w.viewport_size().width < px(470.),
     };
     let ready = page.review.as_ref().is_some_and(|r| !r.report.written);
-    let back = if ready { "Edit options" } else { "Back to draft" };
+    let back = if ready { "Edit options" } else { "Back to theme" };
     let compact = w.viewport_size().width < px(590.);
     let label = if compact {
         ButtonLabel::icon(Icon::ArrowLeft, back)
@@ -112,47 +108,29 @@ impl View<'_> {
             .child(text.into())
     }
 
-    fn tones(&self) -> Div {
+    fn colors(&self) -> Div {
         let p = self.palette;
-        let narrow = self.narrow;
-        let mut list = div()
+        div()
             .w_full()
             .flex()
             .flex_none()
+            .items_center()
+            .justify_between()
+            .gap(px(8.))
             .rounded(px(10.))
             .p(px(8.))
             .bg(rgb(p.surface))
-            .when(narrow, |d| d.flex_col().gap(px(4.)))
-            .when(!narrow, Styled::justify_around);
-        for tone in Appearance::ALL {
-            let first = tone == self.draft.variant;
-            let text = if first {
-                format!("{} · first", tone.label())
-            } else {
-                tone.label().into()
-            };
-            let colors = self.draft.colors_for(tone);
-            let row = div()
-                .flex()
-                .gap(px(4.))
-                .items_center()
-                .when(narrow, |d| d.w_full().justify_between())
-                .when(!narrow, Styled::flex_col)
-                .child(swatches(
-                    p,
-                    &colors,
-                    if narrow { 9. } else { 17. },
-                    if narrow { 12. } else { 21. },
-                ))
-                .child(
-                    div()
-                        .text_size(p.interface.px(11.))
-                        .when(first, |d| d.font_weight(p.interface.emphasis()))
-                        .child(text),
-                );
-            list = list.child(row);
-        }
-        list
+            .child(swatches(
+                p,
+                &self.theme.colors(),
+                if self.narrow { 9. } else { 17. },
+                21.,
+            ))
+            .child(
+                div()
+                    .text_size(p.interface.px(12.))
+                    .child(self.theme.appearance.label()),
+            )
     }
 
     fn options(&mut self, w: &Window, cx: &mut Context<Studio>) -> Div {
@@ -208,7 +186,7 @@ impl View<'_> {
         } else {
             "Anyone may share and adapt the work with credit, including for commercial use."
         };
-        let mut options = div()
+        div()
             .w_full()
             .flex()
             .flex_col()
@@ -220,8 +198,8 @@ impl View<'_> {
                     d
                 }
             })
-            .child(self.title(format!("Export “{}”", self.draft.name)))
-            .child(self.tones())
+            .child(self.title(format!("Export “{}”", self.theme.name)))
+            .child(self.colors())
             .child(scroll::target(credit, focused))
             .child(
                 div()
@@ -230,35 +208,12 @@ impl View<'_> {
                     .gap(px(4.))
                     .child(terms)
                     .child(self.note(license)),
-            );
-        if page.generated > 0 {
-            let label = if self.narrow {
-                "Generated art"
+            )
+            .child(self.note(if self.theme.pictures().is_empty() {
+                "Choose a new folder name. You can review the contents before writing."
             } else {
-                "Include generated wallpapers"
-            };
-            options = options.child(
-                self.button(Command::Artwork, label, w, cx)
-                    .role(Role::Switch)
-                    .aria_label("Include generated wallpapers")
-                    .aria_toggled(toggled(page.include))
-                    .aria_description(format!(
-                        "Share {} editable wallpapers under the same terms.",
-                        page.generated
-                    ))
-                    .w_full()
-                    .justify_between()
-                    .bg(rgb(p.surface))
-                    .child(toggle_pill(page.include, p).debug_selector(|| "Wallpaper sharing".into())),
-            );
-        }
-        let details = if self.draft.pictures().len() > page.generated {
-            "Imported pictures and copied artwork stay private. Choose a new folder name to review what will go in it."
-        } else {
-            "Choose a new folder name. You can review the contents before writing."
-        };
-        options
-            .child(self.note(details))
+                "Your wallpapers stay private. Choose a new folder name to review what will go in it."
+            }))
             .child(div().flex().justify_end().child(self.button(
                 Command::Choose,
                 if self.busy { "Preparing…" } else { "Choose folder…" },
@@ -313,7 +268,7 @@ impl View<'_> {
                     .child(self.title(heading))
                     .child(self.note(credit)),
             )
-            .child(self.tones())
+            .child(self.colors())
             .child(
                 div()
                     .id("export-directory")
@@ -332,48 +287,7 @@ impl View<'_> {
         if !report.notices.is_empty() {
             content = content.child(self.note(format!("License files · {}", report.notices.join(", "))));
         }
-        let first = report.variants.first().and_then(|v| v.default.as_ref());
-        let mut names = report.variants.first().into_iter().flat_map(|v| v.wallpapers.iter());
-        if !report.included.is_empty() {
-            for (index, picture) in self.draft.pictures().iter().enumerate() {
-                let Some(recipe) = picture.authored_recipe() else {
-                    continue;
-                };
-                let Some(id) = names.next() else { continue };
-                let description = format!("{} · {}", recipe.settings.generator.label(), recipe.settings.seed);
-                let label = if Some(id) == first {
-                    "First wallpaper"
-                } else {
-                    "Wallpaper"
-                };
-                let text = format!("{label} · {description}");
-                let image = div()
-                    .flex_none()
-                    .w(px(if self.narrow { 54. } else { 104. }))
-                    .h(px(if self.narrow { 34. } else { 58. }))
-                    .rounded(px(6.))
-                    .overflow_hidden()
-                    .child(
-                        img(self.previews[index].clone())
-                            .size_full()
-                            .object_fit(ObjectFit::Cover),
-                    );
-                content = content.child(
-                    div()
-                        .id(("export-art", index))
-                        .role(Role::Status)
-                        .aria_label(text)
-                        .flex()
-                        .gap(px(8.))
-                        .items_center()
-                        .child(image)
-                        .child(div().min_w_0().flex_1().child(self.note(label)).child(description)),
-                );
-            }
-        }
-        if first.is_none() {
-            content = content.child(self.status("export-canvas", "Canvas color · no wallpaper".into()));
-        }
+        content = content.child(self.status("export-canvas", "Canvas color · no wallpaper".into()));
         if !report.excluded.is_empty() {
             let rows = report
                 .excluded
@@ -393,11 +307,11 @@ impl View<'_> {
             );
         }
         if report.written {
-            content.child(self.note("Verified in a clean catalog. Your draft and desktop are unchanged."))
+            content.child(self.note("Verified in a clean catalog. Your theme and desktop are unchanged."))
         } else {
             content
                 .child(self.note(
-                    "Export only work you have permission to share. Your draft and desktop will stay as they are.",
+                    "Export only work you have permission to share. Your theme and desktop will stay as they are.",
                 ))
                 .child(div().flex().justify_end().child(self.button(
                     Command::Write,

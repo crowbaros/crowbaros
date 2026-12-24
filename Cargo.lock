@@ -2014,6 +2014,8 @@ version = "0.1.0"
 dependencies = [
  "async-channel",
  "crowbar-actions",
+ "crowbar-fs",
+ "crowbar-protocol",
  "crowbar-theme",
  "crowbar-ui",
  "crowbaros-theme-studio",
