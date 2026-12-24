@@ -878,14 +878,17 @@ impl From<NotesCommand> for crowbar_protocol::lever::ClientRequest {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum NotesEvent {
     Found(crowbar_protocol::lever::FoundNotes),
-    Kept {
-        project: String,
-        note: crowbar_protocol::lever::ProjectNote,
-    },
-    Changed {
-        project: String,
-        note: String,
-        now: Option<crowbar_protocol::lever::ProjectNote>,
-    },
+    Answered(String, NoteReply),
     Stale(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum NoteReply {
+    Kept {
+        note: Box<crowbar_protocol::lever::ProjectNote>,
+        existing: bool,
+    },
+    Changed(Option<Box<crowbar_protocol::lever::ProjectNote>>),
+    Forgotten,
+    Refused(String),
 }

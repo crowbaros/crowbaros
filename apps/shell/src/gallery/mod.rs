@@ -77,7 +77,7 @@ pub(crate) use dock::run_dock;
 use dock::{DOCK_SCENES, dock_apps, dock_options, dock_snapshot};
 pub(crate) use record::run_record;
 
-pub(crate) const SCENES: [&str; 130] = [
+pub(crate) const SCENES: [&str; 128] = [
     "thread",
     "thread-more",
     "generated-image",
@@ -195,8 +195,6 @@ pub(crate) const SCENES: [&str; 130] = [
     "project-clone-parent",
     "notes",
     "notes-empty",
-    "notes-forgotten",
-    "note-edit",
     "note-changed",
     "delete",
     "closing",
@@ -1224,8 +1222,6 @@ mod tests {
                 "action-notice" => assert!(controller.state().list_view(), "{name}"),
                 "notes"
                 | "notes-empty"
-                | "notes-forgotten"
-                | "note-edit"
                 | "note-changed"
                 | "project"
                 | "project-name"

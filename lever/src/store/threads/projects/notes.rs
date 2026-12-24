@@ -121,6 +121,9 @@ fn project_path(conn: &Connection, project: &str, path: &str) -> Result<String, 
         else {
             continue;
         };
+        if inside.as_os_str().is_empty() {
+            break;
+        }
         let main: bool = folder.get(1)?;
         return Ok(match inside.to_str().filter(|_| main) {
             Some(inside) => inside.to_owned(),
@@ -209,20 +212,6 @@ impl Store {
         self.conn
             .prepare_cached("SELECT path FROM project_folders WHERE project=?1 AND main")?
             .query_row([project], |row| Ok(Path::new(row.get_ref(0)?.as_str()?).join(path)))
-    }
-
-    pub(crate) fn bring_back_note(
-        &self,
-        project: &str,
-        draft: NoteDraft,
-        from_agent: bool,
-        now: i64,
-    ) -> Result<ProjectNote, NoteError> {
-        let draft = match placed(&self.conn, project, draft.clone()) {
-            Err(NoteError::Refused(_)) => NoteDraft { source: None, ..draft },
-            placed => placed?,
-        };
-        self.add_note(project, draft, from_agent, now)
     }
 
     pub(crate) fn add_note(

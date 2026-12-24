@@ -3,6 +3,8 @@ mod note;
 mod secret;
 mod thread_choice;
 
+pub(super) use note::{look, read_on};
+
 use super::shares::{requested_window, trusted_share_request_label};
 use super::*;
 use crowbar_protocol::lever::{

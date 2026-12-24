@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: MIT
-use super::note_drafts::{NoteDrafts, NoteEdit, Place};
+use super::note_drafts::{LOST, NoteDrafts, NoteEdit};
 use crate::agent::controller::types::{AgentEffect, FocusTarget, NoteAction};
 use crate::agent::state::AgentState;
-use crate::agent::types::{AgentCommand, NotesCommand, NotesEvent};
+use crate::agent::types::{AgentCommand, NoteReply, NotesCommand, NotesEvent};
 use crowbar_protocol::lever::{
-    FindNotes, ForgetNote, ForkMessage, ForkPoint, FoundNotes, KeepNote, MAX_NOTE_BYTES, NoteDraft, NoteKind,
-    ProjectNote,
+    FindNotes, ForkMessage, ForkPoint, FoundNotes, MAX_NOTE_BYTES, NoteDraft, NoteKind, ProjectNote,
 };
 use std::sync::Arc;
 
@@ -13,12 +12,6 @@ use std::sync::Arc;
 pub(crate) struct FoundList {
     pub(crate) notes: Arc<[ProjectNote]>,
     pub(crate) total: usize,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Pending {
-    Keep,
-    Forget,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -29,7 +22,6 @@ pub(crate) struct NotesPanel {
     pub(crate) found: Option<FoundList>,
     pub(crate) error: Option<String>,
     pub(crate) reading: bool,
-    pending: Option<Pending>,
     selected: Option<String>,
 }
 
@@ -122,35 +114,11 @@ impl NotesPanel {
         notes
     }
 
-    pub(crate) fn saving(&self) -> bool {
-        self.pending == Some(Pending::Keep)
-    }
-
-    fn keep(&mut self, request: Result<KeepNote, &'static str>, effects: &mut Vec<AgentEffect>) {
-        self.error = None;
-        match request {
-            Ok(request) => {
-                self.pending = Some(Pending::Keep);
-                send(NotesCommand::Keep(request), effects);
-            }
-            Err(why) => self.error = Some(why.into()),
+    fn send(&mut self, command: Result<NotesCommand, &'static str>, effects: &mut Vec<AgentEffect>) -> Turned {
+        self.error = command.as_ref().err().map(|why| (*why).into());
+        if let Ok(command) = command {
+            send(command, effects);
         }
-    }
-
-    fn forget(&mut self, id: String, drafts: &mut NoteDrafts, effects: &mut Vec<AgentEffect>) -> Turned {
-        let Some(note) = self.drop_note(&id) else {
-            return Turned::Refused;
-        };
-        let request = ForgetNote {
-            project: self.project.clone(),
-            note: id,
-            expected_revision: note.revision,
-        };
-        drafts.forgot(&self.project, note);
-        self.pending = Some(Pending::Forget);
-        self.error = None;
-        send(NotesCommand::Forget(request), effects);
-        effects.push(AgentEffect::Focus(FocusTarget::ProjectName));
         Turned::Taken
     }
 
@@ -162,7 +130,7 @@ impl NotesPanel {
         effects: &mut Vec<AgentEffect>,
     ) -> Turned {
         match action {
-            _ if self.saving() => return Turned::Refused,
+            _ if drafts.waits() => return Turned::Refused,
             NoteAction::Cancel => {
                 let from_thread = drafts.form().is_some_and(|edit| edit.from_thread);
                 if !drafts.discard() && from_thread {
@@ -180,19 +148,21 @@ impl NotesPanel {
             }
             _ if !connected => return Turned::Refused,
             NoteAction::Save => {
-                let Some(request) = drafts.save() else {
-                    return Turned::Refused;
-                };
-                self.keep(request, effects);
-                return Turned::Taken;
+                let command = drafts.save();
+                return command.map_or(Turned::Refused, |command| self.send(command, effects));
             }
             NoteAction::Undo if drafts.form().is_none() => {
-                if let Some(request) = drafts.undo(&self.project, self.notes()) {
-                    self.keep(request, effects);
-                    return Turned::Taken;
+                if let Some(command) = drafts.undo(&self.project) {
+                    return self.send(command, effects);
                 }
             }
-            NoteAction::Forget(id) => return self.forget(id, drafts, effects),
+            NoteAction::Forget(id) => {
+                let Some(note) = self.drop_note(&id) else {
+                    return Turned::Refused;
+                };
+                effects.push(AgentEffect::Focus(FocusTarget::ProjectName));
+                return self.send(Ok(drafts.forget(&self.project, note)), effects);
+            }
             _ => return Turned::Refused,
         }
         self.error = None;
@@ -251,8 +221,10 @@ impl NotesPanel {
             return;
         }
         self.reading = false;
-        for note in &notes {
-            self.kept(note, drafts, true, effects);
+        let whole = self.search.trim().is_empty() && self.kind.is_none();
+        for (request, reply) in drafts.lost_replies(&self.project, &notes, whole) {
+            self.error = None;
+            self.answered(&request, reply, drafts, effects);
         }
         self.found = Some(FoundList {
             notes: notes.into(),
@@ -260,73 +232,59 @@ impl NotesPanel {
         });
     }
 
-    fn kept(&mut self, note: &ProjectNote, drafts: &mut NoteDrafts, listed: bool, effects: &mut Vec<AgentEffect>) {
-        let Some(settled) = drafts
-            .saved(&self.project, note, listed)
-            .filter(|settled| matches!(settled.place, Place::Form | Place::Forgotten))
-        else {
-            return;
+    fn answered(
+        &mut self,
+        request: &str,
+        reply: NoteReply,
+        drafts: &mut NoteDrafts,
+        effects: &mut Vec<AgentEffect>,
+    ) -> Option<String> {
+        let editing = drafts.form().is_some();
+        let unchanged = matches!(reply, NoteReply::Changed(_) | NoteReply::Refused(_));
+        let kept = match &reply {
+            NoteReply::Kept { note, .. } => Some(note.id.clone()),
+            _ => None,
         };
-        self.pending.take_if(|pending| *pending == Pending::Keep);
-        self.selected = Some(note.id.clone());
-        self.error = (settled.place == Place::Forgotten && settled.lost_source)
-            .then(|| "The note is back without its source, which can’t be used any more.".into());
-        if settled.place == Place::Form && !settled.typed_on {
+        let (project, says) = drafts.answer(request, reply)?;
+        if project != self.project {
+            return says;
+        }
+        self.selected = kept.or_else(|| self.selected.take());
+        self.error = says.or_else(|| self.error.take());
+        if unchanged {
+            self.ask(effects);
+        }
+        if editing && drafts.form().is_none() {
             show_step(effects);
         }
+        None
     }
 
-    pub(super) fn hear(&mut self, event: NotesEvent, drafts: &mut NoteDrafts, effects: &mut Vec<AgentEffect>) {
+    pub(super) fn hear(
+        &mut self,
+        event: NotesEvent,
+        drafts: &mut NoteDrafts,
+        effects: &mut Vec<AgentEffect>,
+    ) -> Option<String> {
         match event {
             NotesEvent::Found(found) => self.found(found, drafts, effects),
-            NotesEvent::Kept { project, note } if project == self.project => {
-                self.kept(&note, drafts, false, effects);
-            }
-            NotesEvent::Kept { project, note } => {
-                drafts.saved(&project, &note, false);
-            }
-            NotesEvent::Stale(project) if project == self.project => {
-                self.pending.take_if(|pending| *pending == Pending::Forget);
-                self.ask(effects);
-            }
-            NotesEvent::Changed { project, note, now } if project == self.project => {
-                if self.saving() && drafts.changed_elsewhere(&note, now.as_ref()) {
-                    self.pending = None;
-                } else {
-                    self.pending.take_if(|pending| *pending == Pending::Forget);
-                    if now.is_some() {
-                        drafts.still_kept(&note);
-                        self.error = Some("That note changed somewhere else, so it was left as it is.".into());
-                    }
-                }
-                self.ask(effects);
-            }
-            NotesEvent::Stale(_) | NotesEvent::Changed { .. } => {}
+            NotesEvent::Answered(request, reply) => return self.answered(&request, reply, drafts, effects),
+            NotesEvent::Stale(project) if project == self.project => self.ask(effects),
+            NotesEvent::Stale(_) => {}
         }
+        None
+    }
+
+    pub(in crate::agent::controller) fn unread(&mut self, message: String, effects: &mut Vec<AgentEffect>) {
+        self.reading = false;
+        self.error.get_or_insert(message);
         effects.push(AgentEffect::NotifyDrawer);
     }
 
-    pub(in crate::agent::controller) fn waits(&self) -> bool {
-        self.pending.is_some() || self.reading
-    }
-
-    pub(in crate::agent::controller) fn refused(&mut self, message: String, effects: &mut Vec<AgentEffect>) {
+    pub(super) fn disconnected(&mut self, lost: bool) -> bool {
         self.reading = false;
-        if self.pending.take().is_some() {
-            self.error = Some(message);
-            self.ask(effects);
-        } else {
-            self.error.get_or_insert(message);
-        }
-        effects.push(AgentEffect::NotifyDrawer);
-    }
-
-    pub(super) fn disconnected(&mut self) -> bool {
-        self.reading = false;
-        let lost = self.pending.take().is_some();
         if lost {
-            self.error =
-                Some("Lever disconnected before it confirmed the note. Check the notes, then try again.".into());
+            self.error = Some(LOST.into());
         }
         lost
     }

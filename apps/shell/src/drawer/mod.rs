@@ -1029,6 +1029,17 @@ impl AgentSurface {
         self.model.read(cx).agent.project().note_drafts.form().is_some()
     }
 
+    fn note_must_be_read(&self, cx: &App) -> bool {
+        let edit = self.model.read(cx).agent.project().note_drafts.form();
+        edit.is_some_and(agent::controller::NoteEdit::must_be_read)
+    }
+
+    fn read_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.note_form().read_on();
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
     fn selected_note(&self, cx: &App) -> Option<String> {
         let notes = self.model.read(cx).agent.project().notes()?;
         Some(notes.notes()[notes.selected()?].id.clone())

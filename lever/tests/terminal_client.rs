@@ -3389,7 +3389,7 @@ fn notes_are_printed_as_markdown_and_never_overwritten_from_a_terminal() {
             &["notes", "Book", "forget", "n-1", "--expect", "2"],
             vec![(
                 json!({"op":"forget-note","project":"Book","note":"n-1","expected_revision":2}),
-                json!({"reply":"ok"}),
+                json!({"reply":"note-forgotten","project":"p-book","note":"n-1"}),
             )],
             true,
             "Forgotten.",

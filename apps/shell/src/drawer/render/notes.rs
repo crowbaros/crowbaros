@@ -124,6 +124,9 @@ pub(super) fn fields(
         None => (SOURCE_HELP.into(), p.danger()),
         Some(NoteSource::Passage(..)) => (surface.note_source_name(&typed, cx), p.muted),
         Some(NoteSource::Web(_)) => ("Web address".into(), p.muted),
+        Some(NoteSource::File(path)) if folders.iter().any(|folder| Path::new(path) == Path::new(folder)) => {
+            ("This is the project folder. Choose a file in it.".into(), p.danger())
+        }
         Some(NoteSource::File(path))
             if path.starts_with('/') && !folders.iter().any(|folder| Path::new(path).starts_with(folder)) =>
         {

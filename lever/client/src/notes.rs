@@ -139,6 +139,7 @@ pub(crate) fn parse(args: &[String]) -> Option<NoteCommand> {
             project,
             note: note.clone(),
             expected_revision,
+            request: None,
         })),
         _ => None,
     }
@@ -259,7 +260,7 @@ fn edit(lever: &mut Connection, change: &NoteEdit) -> Result<Ended> {
 
 fn forget(lever: &mut Connection, request: &ForgetNote) -> Result<Ended> {
     match lever.request(&ClientRequest::ForgetNote(request.clone()))? {
-        Reply::Ok => {
+        Reply::NoteForgotten { .. } => {
             eprintln!("Forgotten. The thread it came from and a conversation that already read it keep what they say.");
             Ok(Ended::Done)
         }

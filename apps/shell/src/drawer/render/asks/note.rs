@@ -9,7 +9,7 @@ const READ_ON: &str = "Read the rest";
 const FADE: f32 = 12.;
 const PURPOSE: &str = "Later threads in this project can look it up. The Agent waits about 3 minutes for your answer.";
 
-fn look(seen: Rc<Cell<Seen>>, line: Pixels) -> impl IntoElement {
+pub(in crate::drawer::render) fn look(seen: Rc<Cell<Seen>>, line: Pixels) -> impl IntoElement {
     canvas(
         move |bounds, window, _| {
             let shown = window.content_mask().bounds.intersect(&bounds);
@@ -34,6 +34,22 @@ fn look(seen: Rc<Cell<Seen>>, line: Pixels) -> impl IntoElement {
     )
     .absolute()
     .inset_0()
+}
+
+pub(in crate::drawer::render) fn read_on(
+    surface: &AgentSurface,
+    scope: &str,
+    p: Palette,
+    read: fn(&mut AgentSurface, &mut Window, &mut Context<AgentSurface>),
+    cx: &Context<AgentSurface>,
+) -> Stateful<Div> {
+    let id = format!("{scope}-more");
+    let more = button(id.clone(), READ_ON, false, true, p)
+        .aria_description("The note can be kept once all of it and its source have been in view.")
+        .tab_index(0)
+        .child(surface.control(id, false))
+        .child(READ_ON);
+    activate_button(more, read, cx)
 }
 
 pub(super) fn panel(
@@ -121,14 +137,7 @@ pub(super) fn panel(
         .gap(px(6.))
         .px(pad)
         .py(px(if short { 4. } else { 8. }))
-        .when(!read, |actions| {
-            let more = button("note-ask-more".into(), READ_ON, false, true, p)
-                .aria_description("The note can be kept once all of it and its source have been in view.")
-                .tab_index(0)
-                .child(surface.control("note-ask-more".into(), false))
-                .child(READ_ON);
-            actions.child(activate_button(more, AgentSurface::read_suggested_note, cx))
-        });
+        .children((!read).then(|| read_on(surface, "note-ask", p, AgentSurface::read_suggested_note, cx)));
     for (label, keep, enabled) in [("Don’t keep", false, surface.reachable), ("Keep note", true, ready)] {
         let id = format!("note-{}:{}", if keep { "keep" } else { "refuse" }, request.id);
         let shown = Arc::clone(ask);

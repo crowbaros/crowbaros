@@ -105,6 +105,7 @@ impl NoteForm {
             .update(cx, |field, cx| field.begin_note(draft.text.clone(), cx));
         let source = draft.source.clone().unwrap_or_default();
         self.source.update(cx, |field, cx| field.set_text(source, cx));
+        self.seen.take();
     }
 
     pub(super) fn draft(&self, cx: &App) -> NoteDraft {
@@ -150,7 +151,7 @@ impl NoteForm {
         (!event.is_held).then_some(Pressed::Keep)
     }
 
-    fn read_on(&self) {
+    pub(super) fn read_on(&self) {
         let again = px(24.).min(self.scroll.bounds().size.height / 2.);
         let top = (self.seen.get().to - again).clamp(px(0.), self.scroll.max_offset().y);
         self.scroll.set_offset(point(px(0.), -top));
@@ -211,6 +212,7 @@ impl AgentSurface {
         }
         if self.editing_note(cx) {
             match self.note_form().pressed(event, window, cx) {
+                Some(Pressed::Keep) if self.unread_note(cx) => self.read_note(window, cx),
                 Some(Pressed::Keep) => self.note(NoteAction::Save, window, cx),
                 Some(Pressed::NewLine) => {
                     let field = self.note_form().text.clone();
@@ -278,6 +280,10 @@ impl AgentSurface {
             Some(NoteSource::File(path)) => self.open_note_file(project, path, cx),
             None => {}
         }
+    }
+
+    fn unread_note(&self, cx: &App) -> bool {
+        !self.note_form().seen.get().all() && self.note_must_be_read(cx)
     }
 
     pub(super) fn read_suggested_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {

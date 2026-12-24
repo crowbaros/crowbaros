@@ -840,6 +840,19 @@ pub enum Reply {
     NoteKept {
         project: String,
         note: super::ProjectNote,
+        /// The project already kept this same note.
+        #[serde(default, skip_serializing_if = "is_false")]
+        existing: bool,
+        /// The `request` of the `keep-note`, or the Agent's request that was
+        /// answered.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request: Option<String>,
+    },
+    NoteForgotten {
+        project: String,
+        note: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request: Option<String>,
     },
     /// The note changed since the client read it. Nothing was saved. `now`
     /// is the note as it stands, or `None` once it is forgotten.
@@ -847,6 +860,8 @@ pub enum Reply {
         project: String,
         note: String,
         now: Option<super::ProjectNote>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request: Option<String>,
     },
     ProjectCopy {
         copy: Box<ProjectCopy>,

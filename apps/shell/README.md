@@ -42,7 +42,7 @@ cargo run --release --locked --features gallery -- --drawer-gallery thread \
 ```
 
 Its scenes are `thread`, `thread-more`, `generated-image`, `generated-image-missing`, `viewed-image`, `viewed-images`, `viewed-image-removed`, `viewed-image-full`, `viewed-image-side`, `viewed-images-subagent`, `video`, `video-no-still`, `video-long-name`, `video-failed`, `quotes-one`, `quotes-mixed`, `quotes-many`, `quotes-all`, `quotes-clear`, `quotes-undo`, `quote-edit`, `quote-edit-words`, `quote-edit-pictures`, `quote-comment`, `quote-structure`, `quotes-sent`, `quotes-sent-details`, `request`, `request-act`, `request-warning`, `request-question`, `request-question-multi`, `request-plan`, `request-thread`, `request-thread-chosen`, `request-thread-read`, `request-note`, `request-note-long`, `share`, `share-menu`, `share-clipboard-menu`, `share-both`, `share-use`, `share-use-menu`, `mark-using`, `list`, `project-list`, `project-activity`, `list-menu`, `list-menu-copy`, `list-rename`, `list-delete`, `list-guidance`, `list-guidance-all`, `list-guidance-off`, `empty`, `first-run`, `first-run-signed-out`, `first-run-no-harness`, `commands`,
-`models`, `picker`, `picker-instances`, `picker-claude`, `picker-move`, `thread-moved`, `thread-instance-off`, `thread-instance-removed`, `thread-no-harness`, `trouble`, `subagents`, `subagents-open`, `failed`, `failed-ask`, `failed-queued`, `failed-sign-in`, `signed-out`, `offline`, `project`, `project-name`, `project-folder`, `project-clone`, `project-clone-parent`, `notes`, `notes-empty`, `notes-forgotten`, `note-edit`, `note-changed`, `project-actions`, `action-review`, `action-running`, `action-failed`, `action-notice`, `delete`, `long`,
+`models`, `picker`, `picker-instances`, `picker-claude`, `picker-move`, `thread-moved`, `thread-instance-off`, `thread-instance-removed`, `thread-no-harness`, `trouble`, `subagents`, `subagents-open`, `failed`, `failed-ask`, `failed-queued`, `failed-sign-in`, `signed-out`, `offline`, `project`, `project-name`, `project-folder`, `project-clone`, `project-clone-parent`, `notes`, `notes-empty`, `note-changed`, `project-actions`, `action-review`, `action-running`, `action-failed`, `action-notice`, `delete`, `long`,
 `reviews`, `reviews-done`, `reviews-failed`, the [assignment recovery scenes](#assignment-recovery-scenes),
 `review-child`, `review-question`,
 `review-finding`, `review-stale`, `review-proof`, `review-recheck`,
@@ -1310,7 +1310,8 @@ exercise the choices and verify which prompts reach the harness.
   line. What you change stays while you look at another thread or panel. The
   Agent waits about 3 minutes. If it stops waiting first, or the note is
   answered somewhere else, your version is in the project's notes as an
-  unsaved note. After **Don’t keep** it is there under **Undo**. The controls are
+  unsaved note. After **Don’t keep** it is there under **Undo**. There too you
+  can keep it only once every line has been in view. The controls are
   `note-ask-kind:<kind>`, `note-ask-text`, `note-ask-source`, `note-ask-more`,
   `note-keep:<id>` and `note-refuse:<id>`.
   When there are live details, press the status (`working-footer:<turn>`)
@@ -1699,7 +1700,8 @@ exercise the choices and verify which prompts reach the harness.
   Down move between notes and Enter edits one. Tab reaches its source,
   **Edit** and **Forget**. **Forget** acts at once. **Undo** or `Ctrl+Z`
   brings the note back, also after you close the panel, until the shell
-  restarts. The source opens the message, the address or the
+  restarts. If Lever refuses it, the drawer says why and the note waits
+  under **Unsaved note**. The source opens the message, the address or the
   file. The list shows up to 50 notes and says how many more match.
 - In a thread of a project, select text and choose **Keep as note**, or
   choose **Keep as note…** in the menu of a message or reply. The form
@@ -1717,7 +1719,7 @@ exercise the choices and verify which prompts reach the harness.
   **Replace it** saves yours. The controls are `thread-menu:project-notes`,
   `notes-search`, `note-filter:<kind>`, `note:<id>`, `note-source:<id>`,
   `note-edit:<id>`, `note-forget:<id>`, `note-undo`, `note-new`, `note-resume`,
-  `note-kind:<kind>`, `note-text`, `note-source`, `note-save`,
+  `note-kind:<kind>`, `note-text`, `note-source`, `note-more`, `note-save`,
   `note-cancel` and `keep-as-note`.
 - To put a project away, choose **Archive project…**. Check the name
   and folder. The review shows which work will stop, which requests

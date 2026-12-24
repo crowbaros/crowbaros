@@ -2701,7 +2701,7 @@ fn claude_suggests_a_note_from_its_parent_alone_and_a_fresh_thread_finds_it_with
         &mut person,
         json!({"op":"forget-note","project":project,"note":notes["notes"][0]["note"],"expected_revision":1}),
     );
-    assert_eq!(forgotten["reply"], "ok", "{forgotten}");
+    assert_eq!(forgotten["reply"], "note-forgotten", "{forgotten}");
     let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
     let mut tables = db.prepare("SELECT name FROM sqlite_master WHERE type='table'").unwrap();
     let tables: Vec<String> = tables

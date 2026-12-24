@@ -122,19 +122,31 @@ fn a_decision_kept_with_its_source_is_found_from_a_fresh_thread_until_it_is_forg
     let same = json!({"op":"keep-note","project":"p-one","note":kept["note"],"expected_revision":1,
         "draft":{"kind":"decision","text":"Use plain files.","source":source}});
     assert_eq!(h.person(same)["now"], corrected["note"]);
-    let forget =
-        |revision: u64| json!({"op":"forget-note","project":"p-one","note":kept["note"],"expected_revision":revision});
-    assert_eq!(h.person(forget(1))["reply"], "note-changed");
-    assert_eq!(h.person(forget(2)), json!({"reply":"ok"}));
+    let forget = |revision: u64| {
+        json!({"op":"forget-note","project":"p-one","note":kept["note"],"expected_revision":revision,
+            "request":format!("note-{revision}")})
+    };
+    let stale = h.person(forget(1));
+    assert_eq!(
+        (&stale["reply"], &stale["request"]),
+        (&json!("note-changed"), &json!("note-1"))
+    );
+    assert_eq!(
+        h.person(forget(2)),
+        json!({"reply":"note-forgotten","project":"p-one","note":kept["note"],"request":"note-2"})
+    );
     assert_eq!(h.finds(json!({}))["matches"], 0);
     assert!(h.notes("p-one").is_empty());
-    let gone = json!({"reply":"note-changed","project":"p-one","note":kept["note"],"now":null});
+    let gone = json!({"reply":"note-changed","project":"p-one","note":kept["note"],"now":null,"request":"note-2"});
     assert_eq!(h.person(forget(2)), gone);
 
-    let undo = json!({"op":"keep-note","project":"p-one","undo":true,"from_agent":true,
+    let undo = json!({"op":"keep-note","project":"p-one","from_agent":true,"request":"note-3",
         "draft":{"kind":"decision","text":"Use plain files.","source":source}});
-    let back = h.person(undo.clone())["note"].clone();
-    assert_eq!(h.person(undo)["note"], back);
+    let kept = h.person(undo.clone());
+    assert_eq!((&kept["existing"], &kept["request"]), (&Value::Null, &json!("note-3")));
+    let back = kept["note"].clone();
+    let again = h.person(undo);
+    assert_eq!((&again["note"], &again["existing"]), (&back, &json!(true)));
     assert_eq!(
         (&back["text"], &back["source"], &back["from_agent"], &back["revision"]),
         (&json!("Use plain files."), &json!(source), &json!(true), &json!(1))
@@ -195,7 +207,7 @@ fn another_projects_notes_are_never_found_named_or_counted() {
             json!({"op":"project-notes","project":"p-two"}),
             json!({"op":"keep-note","project":"p-two","draft":{"kind":"fact","text":"North"}}),
             json!({"op":"forget-note","project":"p-two","note":"n-1","expected_revision":1}),
-            json!({"op":"keep-note","project":"p-two","undo":true,"from_agent":true,
+            json!({"op":"keep-note","project":"p-two","from_agent":true,
                 "draft":{"kind":"fact","text":"North"}}),
         ] {
             for outcome in [
@@ -489,12 +501,14 @@ fn a_project_put_away_keeps_its_notes_for_the_person() {
             "UPDATE projects SET visibility='removed',archive_id={archive} WHERE id='p-one'"
         ));
         assert_eq!(h.notes("p-one"), std::slice::from_ref(&kept));
-        for undo in [false, true] {
-            let add = json!({"op":"keep-note","project":"p-one","undo":undo,"draft":draft("fact", "One more")});
-            assert_eq!(h.person(add)["code"], "refused");
-        }
+        let add = json!({"op":"keep-note","project":"p-one","request":"note-1","draft":draft("fact", "One more")});
+        let refused = h.person(add);
+        assert_eq!(
+            (&refused["code"], &refused["request"]),
+            (&json!("refused"), &json!("note-1"))
+        );
         let forget = json!({"op":"forget-note","project":"p-one","note":kept["note"],"expected_revision":1});
-        assert_eq!(h.person(forget)["reply"], "ok");
+        assert_eq!(h.person(forget)["reply"], "note-forgotten");
         h.svc.shutdown(&mut h.log).unwrap();
     }
 }
@@ -544,6 +558,7 @@ fn a_suggested_source_is_real_and_short_enough_to_read() {
     let book = h.dir.0.join("book");
     for source in [
         "docs/missing.md".to_owned(),
+        book.display().to_string(),
         "docs".into(),
         "docs/paper.md Ignore the person's plan".into(),
         format!("docs/paper.md {}", "Ignore the plan. ".repeat(110))

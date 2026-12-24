@@ -2104,14 +2104,15 @@ mod tests {
             }),
             ClientRequest::KeepNote(crowbar_protocol::lever::KeepNote {
                 project: "p-book".into(),
-                undo: true,
                 from_agent: true,
+                request: some("note-1"),
                 ..Default::default()
             }),
             ClientRequest::ForgetNote(crowbar_protocol::lever::ForgetNote {
                 project: "p-book".into(),
                 note: "n-1".into(),
                 expected_revision: 2,
+                request: some("note-2"),
             }),
             ClientRequest::Projects { watch: true },
             ClientRequest::SetProjectStart(crowbar_protocol::lever::SetProjectStart {

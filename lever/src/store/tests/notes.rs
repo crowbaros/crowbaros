@@ -101,7 +101,7 @@ proptest! {
                 }
                 Step::Undo if !gone.is_empty() => {
                     let (owner, note) = gone.remove(pick % gone.len());
-                    let undo = || store.bring_back_note(PROJECTS[owner], note.draft(), note.from_agent, now).unwrap();
+                    let undo = || store.add_note(PROJECTS[owner], note.draft(), note.from_agent, now).unwrap();
                     let back = undo();
                     prop_assert_eq!((back.draft(), back.from_agent), (note.draft(), note.from_agent));
                     prop_assert_eq!(undo(), back.clone());
@@ -209,15 +209,14 @@ fn a_source_belongs_to_the_project_and_says_when_it_is_gone() {
         "/work/Trip/plan.md",
         "/work/Bookkeeping/plan.md",
         "/etc/hosts",
+        "/work/Book",
+        "/work/./Book",
+        "/work/Art",
     ] {
         assert!(
             matches!(add("Elsewhere", source), Err(NoteError::Refused(_))),
             "{source}"
         );
-        let draft = draft(NoteKind::Fact, source, Some(source));
-        let back = store.bring_back_note("p-book", draft, true, 1).unwrap();
-        assert_eq!((back.text.as_str(), back.source), (source, None));
-        store.forget_note("p-book", &back.id, back.revision).unwrap();
     }
     store.append_answer("t-1", 1, "SQLite.", 1).unwrap();
     for (source, saved) in [
@@ -307,7 +306,7 @@ fn the_same_note_is_kept_once_and_a_full_project_says_so() {
         .add_note("p-book", draft(NoteKind::Fact, "One more", None), false, 2)
         .unwrap();
     assert!(matches!(
-        store.bring_back_note("p-book", first.draft(), false, 3),
+        store.add_note("p-book", first.draft(), false, 3),
         Err(NoteError::Refused(_))
     ));
 }

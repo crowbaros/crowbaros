@@ -409,13 +409,14 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
             note: Some("n-1".into()),
             expected_revision: Some(1),
             draft: NoteDraft::default(),
-            undo: true,
             from_agent: true,
+            request: Some("note-1".into()),
         }),
         ClientRequest::ForgetNote(ForgetNote {
             project: "p-book".into(),
             note: "n-1".into(),
             expected_revision: 1,
+            request: Some("note-2".into()),
         }),
         ClientRequest::UpdateProject(crowbar_protocol::lever::UpdateProject {
             project: "p-book".into(),

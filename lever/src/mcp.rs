@@ -1997,7 +1997,10 @@ mod tests {
             None,
             None,
         ];
-        for &tool in MAIN_TOOLS.iter().chain(&[TOOL_MAKE_PROJECT, TOOL_REQUEST_THREAD]) {
+        for &tool in MAIN_TOOLS
+            .iter()
+            .chain(&[TOOL_MAKE_PROJECT, TOOL_REQUEST_THREAD, TOOL_KEEP_NOTE])
+        {
             let input = metadata
                 .iter()
                 .map(|meta| {
@@ -2032,6 +2035,7 @@ mod tests {
             ("review_targets", json!({"vendor/toolUseId":false})),
             ("list_threads", json!({"vendor/toolUseId":"three"})),
             ("request_secret", json!({"vendor/toolUseId":"four"})),
+            ("keep_note", json!({"vendor/toolUseId":"five"})),
         ]
         .into_iter()
         .map(|(tool, meta)| {
@@ -2048,7 +2052,18 @@ mod tests {
             }
         })
         .unwrap();
-        assert_eq!(seen, [Some("one".into()), None, None, None, None, Some("four".into())]);
+        assert_eq!(
+            seen,
+            [
+                Some("one".into()),
+                None,
+                None,
+                None,
+                None,
+                Some("four".into()),
+                Some("five".into())
+            ]
+        );
     }
 
     #[test]

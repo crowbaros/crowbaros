@@ -2,15 +2,13 @@
 use super::fixtures::*;
 use super::{Scene, Then};
 use crate::agent::controller::NoteAction;
-use crate::agent::types::{NotesEvent, Request, RequestState, ResumedThread, TurnState, unix_now};
+use crate::agent::types::{NoteReply, NotesEvent, Request, RequestState, ResumedThread, TurnState, unix_now};
 use crate::agent::{AgentEvent, AgentIntent, ThreadAction};
 use crowbar_protocol::lever::{FoundNotes, NoteDraft, NoteKind, ProjectNote};
 
-const SCENES: [&str; 7] = [
+const SCENES: [&str; 5] = [
     "notes",
     "notes-empty",
-    "notes-forgotten",
-    "note-edit",
     "note-changed",
     "request-note",
     "request-note-long",
@@ -170,11 +168,8 @@ pub(super) fn scene(name: &str) -> Option<Scene> {
         row.waiting = false;
     }
     let open = || act(NoteAction::Open(PROJECT.into()));
-    let edit = || act(NoteAction::Edit("n-captions".into()));
     let then = match name {
         "notes-empty" => vec![open(), found(Vec::new())],
-        "notes-forgotten" => vec![open(), found(kept()), act(NoteAction::Forget("n-map".into()))],
-        "note-edit" => vec![open(), found(kept()), edit()],
         "note-changed" => {
             let mut now = kept().remove(0);
             now.kind = NoteKind::Fact;
@@ -183,13 +178,12 @@ pub(super) fn scene(name: &str) -> Option<Scene> {
             vec![
                 open(),
                 found(kept()),
-                edit(),
+                act(NoteAction::Edit("n-captions".into())),
                 act(NoteAction::Save),
-                event(NotesEvent::Changed {
-                    project: PROJECT.into(),
-                    note: now.id.clone(),
-                    now: Some(now),
-                }),
+                event(NotesEvent::Answered(
+                    "note-1".into(),
+                    NoteReply::Changed(Some(Box::new(now))),
+                )),
             ]
         }
         "request-note" | "request-note-long" => Vec::new(),

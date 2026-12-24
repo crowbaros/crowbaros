@@ -211,21 +211,23 @@ pub struct KeepNote {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_revision: Option<u64>,
     pub draft: NoteDraft,
-    /// The person takes back that they forgot this note. A source Lever
-    /// can't use any more is left out instead of refused.
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub undo: bool,
-    /// The Agent suggested the note that `undo` brings back.
+    /// The Agent suggested the new note.
     #[serde(default, skip_serializing_if = "is_false")]
     pub from_agent: bool,
+    /// Comes back with the reply, whatever it says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ForgetNote {
     pub project: String,
     pub note: String,
     pub expected_revision: u64,
+    /// See [`KeepNote::request`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request: Option<String>,
 }
 
 /// The notes that match the `search` and `kind` asked for, and how many the

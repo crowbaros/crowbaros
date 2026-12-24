@@ -3,7 +3,9 @@ use super::{
     AgentController, AgentEffect, AgentIntent, FocusTarget, ProjectPanel, QuoteTarget, RootOp, ThreadAction, Undo,
     Visit, draft_key,
 };
-use crate::agent::types::{AgentCommand, AgentEvent, ErrorCode, HistoryDelivery, RequestState, ThreadSource};
+use crate::agent::types::{
+    AgentCommand, AgentEvent, ErrorCode, HistoryDelivery, NoteReply, NotesEvent, RequestState, ThreadSource,
+};
 
 impl AgentController {
     pub(crate) fn suggestion(&self) -> Option<&str> {
@@ -672,14 +674,23 @@ impl AgentController {
                 return effects;
             }
             AgentEvent::Notes(event) => {
-                self.project.hear_notes(event, &mut effects);
+                self.project.hear_notes(event, &mut self.state, &mut effects);
+                return effects;
+            }
+            AgentEvent::Error {
+                request: Some(request),
+                message,
+                ..
+            } if self.project.note_drafts.waits_for(&request) => {
+                let refused = NotesEvent::Answered(request, NoteReply::Refused(message));
+                self.project.hear_notes(refused, &mut self.state, &mut effects);
                 return effects;
             }
             AgentEvent::Error {
                 request: None, message, ..
-            } if self.project.notes().is_some_and(super::NotesPanel::waits) => {
+            } if self.project.notes().is_some_and(|notes| notes.reading) => {
                 if let Some(notes) = self.project.notes_mut() {
-                    notes.refused(message, &mut effects);
+                    notes.unread(message, &mut effects);
                 }
                 return effects;
             }

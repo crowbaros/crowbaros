@@ -154,13 +154,17 @@ impl ProjectFormState {
         }
     }
 
-    pub(super) fn hear_notes(&mut self, event: NotesEvent, effects: &mut Vec<AgentEffect>) {
-        if let ProjectPanel::Notes(notes) = &mut self.panel {
-            notes.hear(event, &mut self.note_drafts, effects);
-        } else if let NotesEvent::Kept { project, note } = &event {
-            self.note_drafts.saved(project, note, false);
-            effects.push(AgentEffect::NotifyDrawer);
+    pub(super) fn hear_notes(&mut self, event: NotesEvent, state: &mut AgentState, effects: &mut Vec<AgentEffect>) {
+        let drafts = &mut self.note_drafts;
+        let says = match (&mut self.panel, event) {
+            (ProjectPanel::Notes(notes), event) => notes.hear(event, drafts, effects),
+            (_, NotesEvent::Answered(request, reply)) => drafts.answer(&request, reply).and_then(|(_, says)| says),
+            _ => None,
+        };
+        if let Some(why) = says {
+            state.show_error(why);
         }
+        effects.push(AgentEffect::NotifyDrawer);
     }
 
     pub(super) fn note_action(
@@ -662,7 +666,8 @@ impl ProjectFormState {
     }
 
     pub(super) fn disconnected(&mut self) -> bool {
-        let noted = self.notes_mut().is_some_and(NotesPanel::disconnected);
+        let lost = self.note_drafts.disconnected();
+        let noted = self.notes_mut().is_some_and(|notes| notes.disconnected(lost));
         let reviewing = if let ProjectPanel::ReviewArchive { request, preview, .. } = &mut self.panel {
             request.clear();
             *preview = None;

@@ -2533,7 +2533,8 @@ no turn or Model call for one.
   `https` address, or a file's path from the primary folder. A path inside
   an additional folder stays absolute. Lever refuses a message that is
   missing, archived, in another project or in an attached Side, a reply
-  that was never written, and a path outside the project.
+  that was never written, a path outside the project and a project folder
+  itself.
 - **Who can look.** `find_notes` answers for the calling thread's own
   project, to the callers that can use [`list_threads`](#who-can-read-a-thread).
   An attached Side can look notes up, unless it keeps the read-only access
@@ -2573,9 +2574,10 @@ no turn or Model call for one.
   no later lookup or list can return it. It does not reach the thread the
   note came from or a conversation that already read or suggested it.
 - **Undo** in the drawer keeps the note again with its kind, text, source and
-  who suggested it. It gets a new ID and date. A source that can't be used
-  any more is left out, and the drawer says so. The drawer holds a forgotten
-  note for Undo until the shell restarts.
+  who suggested it. It gets a new ID and date. A source that was already
+  unavailable is left out, and the drawer says so. If Lever refuses the note,
+  the drawer says why and keeps it as an unsaved note you can change. It holds
+  a forgotten note for Undo until the shell restarts.
 
 You can also bring over one passage. Open the source, copy the passage
 and paste it into the destination's message box. Check the wording before
@@ -5245,19 +5247,27 @@ project. `from_agent` is `true` when the Agent suggested the note.
 
 To correct a note, add its ID as `note` and its `revision` as
 `expected_revision`. The draft replaces the kind, text and source. Lever
-refuses one that says exactly what another note says. To take back a
-`forget-note`, send the draft with `"undo":true` and, if the note had it,
-`"from_agent":true`. A source Lever can't use is then left out, not refused.
+refuses one that says exactly what another note says. `"from_agent":true`
+marks a new note as one the Agent suggested. The drawer sends it to take back
+a `forget-note` and to keep a suggestion that no longer waits.
 
 ```json
 {"reply":"note-kept","project":"p-book","note":{"note":"n-01a2b3c4d5e6","kind":"decision","text":"Use SQLite for the drafts.","created":1790000000,"updated":1790000000,"revision":1}}
 ```
 
+The reply has `"existing":true` when the project already kept the same note.
+Lever then keeps no second one. `keep-note` and `forget-note` also take a
+`request` of your choice, and every reply to them, a refusal too, repeats it.
+
 ```json
 {"op":"forget-note","project":"p-book","note":"n-01a2b3c4d5e6","expected_revision":1}
 ```
 
-The reply is `ok`. A correction, or forgetting, that names an older revision
+```json
+{"reply":"note-forgotten","project":"p-book","note":"n-01a2b3c4d5e6"}
+```
+
+A correction, or forgetting, that names an older revision
 changes nothing, even when the draft says what the note says now. The reply
 then has the note as it stands in `now`, or `null` once it is forgotten:
 
@@ -6720,8 +6730,8 @@ waiting:
 
 A `keep_note` request takes `no`, `once` to keep the note as suggested, or
 `once` with the `kind`, the `text` and, if it has one, the `source` as you
-want them kept. The reply to a kept one is `note-kept`. A note Lever cannot
-keep gets `invalid-answer` and the request keeps waiting:
+want them kept. The reply to a kept one is `note-kept` with the `request`. A
+note Lever cannot keep gets `invalid-answer` and the request keeps waiting:
 
 ```json
 {"op":"answer","thread":"t-01a2b3c4d5e6","request":"r-01a2b3c4d5e6","answer":"once","responses":{"kind":"decision","text":"Use SQLite for the drafts."}}

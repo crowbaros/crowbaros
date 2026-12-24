@@ -898,7 +898,7 @@ pub(super) fn start_with_stream_clone(
                 match op {
                     "send" | "resume" | "lifecycle" | "answer-closing" | "make-project" | "list-dirs" | "rename"
                     | "regenerate-title" | "transcript" | "read-attachment" | "open-project" | "add-project-folder"
-                    | "choose-project" | "update-project" | "notes" | "remove-project" | "finish-thread" => {
+                    | "choose-project" | "update-project" | "remove-project" | "finish-thread" => {
                         let _ = events_for_cmds.send(AgentEvent::Error {
                             code: DISCONNECTED.into(),
                             message: "The Agent is not reachable right now.".into(),

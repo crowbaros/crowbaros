@@ -1,3 +1,4 @@
+use super::super::super::asks::{look, read_on};
 use super::super::super::controls::{overflow, scroll_panel};
 use super::super::super::notes::{Fields, chip, fields, line};
 use super::*;
@@ -28,7 +29,7 @@ pub(super) fn shortcuts(notes: &NotesPanel, drafts: &NoteDrafts) -> &'static [&'
         &["Tab next", "Ctrl+Enter save", "Esc back"]
     } else if notes.notes().is_empty() {
         &["Tab next", "Esc close"]
-    } else if drafts.undo_says(&notes.project, notes.notes()).is_some() {
+    } else if drafts.undo_says(&notes.project).is_some() {
         &["↑↓ move", "Enter edit", "Ctrl+Z undo", "Esc close"]
     } else {
         &["↑↓ move", "Enter edit", "Tab next", "Esc close"]
@@ -311,7 +312,7 @@ fn list(
         }
     }
     let drafts = &controller.project.note_drafts;
-    let unsaved = drafts.unsaved(&notes.project);
+    let unsaved = drafts.unfinished(&notes.project);
     let unsaved = (unsaved > 0).then(|| {
         let label = match unsaved {
             1 => "Unsaved note".to_owned(),
@@ -319,7 +320,7 @@ fn list(
         };
         surface.button("note-resume", label, note(NoteAction::Resume), true, p, cx)
     });
-    let undo = drafts.undo_says(&notes.project, shown).map(|says| {
+    let undo = drafts.undo_says(&notes.project).map(|says| {
         div()
             .id("note-undo-bar")
             .role(Role::Status)
@@ -407,25 +408,31 @@ pub(super) fn panel(
     let Some(edit) = controller.project.note_drafts.form() else {
         return list(surface, controller, notes, p, window, cx);
     };
-    let saving = notes.saving();
-    let ready = controller.state.connected() && !saving && edit.draft.clone().checked().is_ok();
+    let drafts = &controller.project.note_drafts;
+    let saving = drafts.waits();
+    let form = surface.note_form();
+    let read = !edit.must_be_read() || form.seen.get().all();
+    let ready = controller.state.connected() && !saving && read && edit.draft.clone().checked().is_ok();
     let parts = Fields {
-        form: surface.note_form(),
+        form,
         scope: "note",
         fill: p.elevated(),
         folders: surface.project_folders(Some(&notes.project), cx),
         shortened: edit.shortened && edit.draft.text.len() > 3 * 1024,
         pick: AgentSurface::pick_note_kind,
     };
-    let body = div()
-        .id("note-body")
-        .px(px(12.))
-        .pt(px(4.))
-        .pb(px(4.))
-        .flex()
-        .flex_col()
-        .gap(px(12.))
-        .children(fields(surface, parts, p, window, cx));
+    let body = div().id("note-body").child(
+        div()
+            .relative()
+            .px(px(12.))
+            .pt(px(4.))
+            .pb(px(4.))
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .children(fields(surface, parts, p, window, cx))
+            .child(look(form.seen.clone(), p.interface.line(18.))),
+    );
     let label = match &edit.was {
         _ if saving => "Saving…",
         Some(_) if edit.conflict => "Replace it",
@@ -443,6 +450,7 @@ pub(super) fn panel(
                     .when(ready, |button| button.aria_keyshortcuts("Control+Enter")),
             )
             .child(surface.button("note-cancel", "Cancel", note(NoteAction::Cancel), !saving, p, cx))
+            .children((!read).then(|| read_on(surface, "note", p, AgentSurface::read_note, cx)))
             .into_any_element(),
     ]);
     parts

@@ -5,7 +5,9 @@ use super::super::wire::{error_outcome, error_outcome_for_request, notes_changed
 use super::{Broadcast, Confirmation, Log, McpCall, PeerReply, RequestOutcome, Service, mcp, mcp_result};
 use crate::mcp::notes::{KEEP_NOTE_WAIT, parse_search, parse_suggestion};
 use crate::store::{NewRequest, NoteError, RequestRecord};
-use crowbar_protocol::lever::{ErrorCode, ForkMessage, ForkPoint, NoteDraft, Reply, RequestState, message_link};
+use crowbar_protocol::lever::{
+    ErrorCode, ForkMessage, ForkPoint, KeepNote, NoteDraft, Reply, RequestState, message_link,
+};
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -191,15 +193,22 @@ impl Service {
                 ..refuse(ErrorCode::NoRequest, GONE)
             };
         }
-        let project = held.project.clone();
-        let note = match self.record().keep_suggested_note(&project, draft) {
-            Ok(note) => note,
+        let keep = KeepNote {
+            project: held.project.clone(),
+            draft,
+            from_agent: true,
+            ..KeepNote::default()
+        };
+        let (project, note, existing) = match self.record().keep_note(keep) {
+            Ok(kept) => kept,
             Err(NoteError::Refused(message)) => return refuse(ErrorCode::InvalidAnswer, message),
             Err(NoteError::Storage(_) | NoteError::Changed(_)) => return refuse(ErrorCode::StorageError, UNSAVED),
         };
         let reply = Reply::NoteKept {
             project: project.clone(),
             note: note.clone(),
+            existing,
+            request: Some(request.to_owned()),
         };
         let mut broadcasts = self.finish_note(peer, request, Ending::Kept(kept(&note.draft())), log);
         broadcasts.push(notes_changed(project));

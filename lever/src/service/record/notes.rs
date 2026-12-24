@@ -153,33 +153,21 @@ fn open(project: NotesProject) -> Result<String, NoteError> {
     Ok(project.id)
 }
 
-fn check(draft: NoteDraft) -> Result<NoteDraft, NoteError> {
-    draft.checked().map_err(NoteError::Refused)
-}
-
 impl Recorder<'_> {
-    pub(in crate::service) fn keep_note(&self, request: KeepNote) -> Result<(String, ProjectNote), NoteError> {
+    pub(in crate::service) fn keep_note(&self, request: KeepNote) -> Result<(String, ProjectNote, bool), NoteError> {
         let project = open(self.store.notes_project(&request.project)?)?;
-        let draft = check(request.draft)?;
-        let note = if let Some(id) = &request.note {
-            self.store
-                .correct_note(&project, id, request.expected_revision, draft, unix_now())?
-        } else if request.undo {
-            self.store
-                .bring_back_note(&project, draft, request.from_agent, unix_now())?
+        let draft = request.draft.checked().map_err(NoteError::Refused)?;
+        let (note, existing) = if let Some(id) = &request.note {
+            let corrected = self
+                .store
+                .correct_note(&project, id, request.expected_revision, draft, unix_now())?;
+            (corrected, false)
         } else {
-            self.store.add_note(&project, draft, false, unix_now())?
+            let (draft, existing) = self.store.check_new_note(&project, draft)?;
+            let kept = self.store.add_note(&project, draft, request.from_agent, unix_now())?;
+            (kept, existing)
         };
-        Ok((project, note))
-    }
-
-    pub(in crate::service) fn keep_suggested_note(
-        &self,
-        project: &str,
-        draft: NoteDraft,
-    ) -> Result<ProjectNote, NoteError> {
-        let project = open(self.store.notes_project(project)?)?;
-        self.store.add_note(&project, check(draft)?, true, unix_now())
+        Ok((project, note, existing))
     }
 
     pub(in crate::service) fn forget_note(&self, request: &ForgetNote) -> Result<String, NoteError> {
