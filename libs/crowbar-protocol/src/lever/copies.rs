@@ -279,7 +279,8 @@ impl CopyExclusion {
             (Self::Generated, _) => "generated items",
             (Self::Requested, 1) => "item you left out",
             (Self::Requested, _) => "items you left out",
-            (Self::GitMetadata, _) => "of Git’s own files",
+            (Self::GitMetadata, 1) => "Git folder",
+            (Self::GitMetadata, _) => "Git folders",
             (Self::Ignored, 1) => "ignored item",
             (Self::Ignored, _) => "ignored items",
             (Self::Link, 1) => "link",
@@ -306,12 +307,18 @@ impl CopyExclusions {
 }
 
 impl ProjectCopy {
-    /// Each kind of item the copy does not have.
+    /// Each kind of item the copy does not have. A copy of a repository has a
+    /// Git folder of its own in place of the original's.
     pub fn left_out(&self) -> impl Iterator<Item = String> {
-        self.exclusions
-            .iter()
-            .filter(|excluded| excluded.reason != CopyExclusion::GitMetadata)
-            .map(CopyExclusions::line)
+        self.exclusions.iter().filter_map(|excluded| {
+            let mut excluded = excluded.clone();
+            let own = |name: &String| self.git.is_some() && name == ".git";
+            if excluded.reason == CopyExclusion::GitMetadata && excluded.examples.iter().any(own) {
+                excluded.examples.retain(|name| !own(name));
+                excluded.count = excluded.count.saturating_sub(1);
+            }
+            (excluded.count > 0).then(|| excluded.line())
+        })
     }
 }
 
@@ -411,5 +418,45 @@ mod tests {
             "5 generated items (a, b, …)"
         );
         assert_eq!(left(CopyExclusion::Link, 2, &[]), "2 links");
+    }
+
+    #[test]
+    fn a_copy_of_a_repository_names_only_the_git_folders_inside_it() {
+        let folder = |path: &str| CopyFolder {
+            path: path.into(),
+            identity: path.into(),
+        };
+        let mut copy = ProjectCopy {
+            id: "c-one".into(),
+            project: "p-book".into(),
+            key: "draft".into(),
+            source: folder("/work/book"),
+            working: folder("/copies/c-one"),
+            start: CopyStart::Current,
+            git: Some(CopyGit {
+                branch: "lever/c-one".into(),
+                source_branch: None,
+                source_revision: None,
+                base_revision: None,
+            }),
+            created_at: 1,
+            files: 1,
+            bytes: 1,
+            requested_exclusions: Vec::new(),
+            exclusions: vec![CopyExclusions {
+                reason: CopyExclusion::GitMetadata,
+                count: 1,
+                examples: vec![".git".into()],
+            }],
+        };
+        assert_eq!(copy.left_out().count(), 0);
+        copy.exclusions[0].count = 2;
+        copy.exclusions[0].examples.push("vendor/.git".into());
+        assert_eq!(copy.left_out().collect::<Vec<_>>(), ["1 Git folder (vendor/.git)"]);
+        copy.git = None;
+        assert_eq!(
+            copy.left_out().collect::<Vec<_>>(),
+            ["2 Git folders (.git, vendor/.git)"]
+        );
     }
 }
