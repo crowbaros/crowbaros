@@ -1476,8 +1476,8 @@ impl<'a> Recorded<'a> {
         )>,
         String,
     > {
-        if self.journal.stop_pending(None) {
-            return Err("a Stop is not saved yet".into());
+        if self.journal.stop_pending(None) || self.journal.has_unsaved_turn_endings() {
+            return Err("how some work ended is not saved yet".into());
         }
         self.store.standing_choices(thread, turn)
     }

@@ -636,6 +636,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
     ensure_column(&migration, "task_groups", "on_hold", "INTEGER NOT NULL DEFAULT 0")?;
     ensure_column(&migration, "task_groups", "heard_turn", "INTEGER")?;
     ensure_column(&migration, "tasks", "replaced_turn", "INTEGER")?;
+    ensure_column(&migration, "turns", "from_person", "INTEGER NOT NULL DEFAULT 0")?;
     if !table_has_column(&migration, "tasks", "return_turn")? {
         for column in ["return_turn", "read_turn", "notice_turn"] {
             ensure_column(&migration, "tasks", column, "INTEGER")?;

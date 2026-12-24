@@ -39,15 +39,19 @@ const PARTIAL_ANSWER: &str = "COALESCE(
 const TOLD_TURN: &str = "COALESCE(t.return_turn,t.read_turn,(
     SELECT COALESCE(g.heard_turn,g.parent_turn) FROM task_arrivals WHERE task=t.id AND arrival='never'))";
 
+pub(super) const CHOICE_CAN_STAND: &str = "t.person_chose IS NOT 0 AND t.state<>'done'
+    AND (t.ended_at IS NOT NULL OR t.stop_scope IS NOT NULL OR EXISTS (
+        SELECT 1 FROM turns c WHERE c.thread_id=t.child_thread AND c.turn_number=t.child_turn
+          AND c.state NOT IN ('working','done')))";
+
 fn standing_choices_of(columns: &str) -> String {
     format!(
         "SELECT {columns} FROM task_groups g JOIN tasks t ON t.group_id=g.id
-         WHERE g.parent_thread=?1 AND g.parent_turn<=?2 AND t.person_chose IS NOT 0 AND t.state<>'done'
-           AND (t.ended_at IS NOT NULL OR t.stop_scope IS NOT NULL)
-           AND (g.heard_turn IS ?2 OR {STILL_REPORTS} OR NOT (
-             t.replaced_turn IS NOT NULL AND t.replaced_turn<?2 OR EXISTS (
+         WHERE g.parent_thread=?1 AND g.parent_turn<=?2 AND {CHOICE_CAN_STAND}
+           AND ({STILL_REPORTS} OR (t.replaced_turn IS NULL OR t.replaced_turn>=?2)
+             AND (g.heard_turn IS ?2 OR NOT EXISTS (
                SELECT 1 FROM turns p WHERE p.thread_id=g.parent_thread AND p.turn_number<=?2
-                 AND p.turn_number>{TOLD_TURN} AND p.origin IS NULL AND p.sent_by IS NULL)))"
+                 AND p.turn_number>{TOLD_TURN} AND p.from_person)))"
     )
 }
 

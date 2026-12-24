@@ -3963,12 +3963,17 @@ gets these fields, in reports, handoffs and `task_result`:
 When a task ends without being done and the person chose its target, giving
 work to another instance, Model or effort needs their approval. So does
 turning that choice into a desktop task. Work the parent asked to stop counts
-as not done, also before it has stopped. The choice stands until both have
-happened:
+as not done, also before it has stopped, and so does work whose turn ended
+without being done before Lever has settled the task. The choice stands until
+both have happened:
 
 1. A report brought the outcome, the parent read it with `task_result`, or
    the parent stopped the group.
-2. The person began a later turn with a message of their own.
+2. The person began a later turn with a message of their own. A message Lever
+   sent, such as the answer to an act as root or a task's results, doesn't
+   count. Nor does one from another thread or from a command a thread ran, also
+   when the person sends it again. Turns from before Lever recorded who wrote
+   them don't count either, so Lever can ask once more there.
 
 If the person stops the group, the choice needs no later turn. It ends once
 they have written since the work was given, or since Lever last told the parent
@@ -3977,14 +3982,16 @@ about the group. That can be in the turn already running.
 A notice, a task message or a handoff alone doesn't end it, because the parent
 can learn that work ended in more ways than Lever could list. The choice also
 stands while its group has something to report, and in any later turn in
-which Lever tells the parent about the group again. All of this holds too if
-Lever has no record of who chose. If Lever can't check, it asks.
+which Lever tells the parent about the group again or the parent reads again
+what became of that work. Reading another result of the group doesn't bring it
+back. All of this holds too if Lever has no record of who chose. If Lever
+can't check, it asks.
 
 The person can approve another target on a card that names the one they chose.
 Once Lever has recorded the approved work, the choice no longer stands in the
-turns after that, unless its group still has something to report. If that work
-is refused or can't be saved, the choice stands as before. Approving any other
-card doesn't end it.
+turns after that, unless its group still has something to report. Reading the
+old result again doesn't bring it back. If that work is refused or can't be
+saved, the choice stands as before. Approving any other card doesn't end it.
 
 A message that names its own [delegation target](#send) decides for its turn,
 and an approval in that turn settles no earlier choice.

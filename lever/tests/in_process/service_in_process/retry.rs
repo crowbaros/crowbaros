@@ -863,6 +863,8 @@ fn a_wait_that_comes_due_goes_after_what_waits_for_retry_and_at_once_when_nothin
                 "wait",
                 "the person set it to run without them"
             );
+            let db = rusqlite::Connection::open(dir.0.join("lever.db")).unwrap();
+            assert_eq!(latest_author(&db, &thread), (2, false));
             continue;
         }
         assert_eq!(rig.turns().len(), 1);

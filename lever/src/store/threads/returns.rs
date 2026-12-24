@@ -1,3 +1,4 @@
+use super::reviews::CHOICE_CAN_STAND;
 use super::{NewNotice, NoteRecord, Store, TASK_COLUMNS, UntoldTask, task_summary};
 use crate::sys;
 use crowbar_protocol::lever::NotePlace;
@@ -156,7 +157,15 @@ impl Store {
         arrives: bool,
     ) -> Result<Option<String>, String> {
         self.all_or_none("record that the parent read a result", || {
-            self.heard_of(parent, turn, &[task])?;
+            self.conn
+                .execute(
+                    &format!(
+                        "UPDATE task_groups AS g SET heard_turn=?3 WHERE parent_thread=?1 AND EXISTS (
+                            SELECT 1 FROM tasks t WHERE t.group_id=g.id AND t.id=?2 AND {CHOICE_CAN_STAND})"
+                    ),
+                    params![parent, task, turn as i64],
+                )
+                .map_err(|e| format!("could not record what the parent read: {e}"))?;
             if !arrives {
                 return Ok(None);
             }

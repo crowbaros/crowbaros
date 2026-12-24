@@ -56,6 +56,10 @@ pub struct TurnAttachments<'a> {
     pub documents: Option<&'a str>,
     pub delegate: Option<&'a str>,
     pub origin: Option<&'a TurnOrigin>,
+    /// Whether the person wrote the message or sends their own again.
+    pub from_person: bool,
+    /// The turn whose message this one sends again.
+    pub retried_turn: Option<u64>,
 }
 
 pub(crate) struct NewSteer<'a> {
@@ -180,6 +184,7 @@ impl Store {
             self.choose_turn_mode(thread_id, mode)?;
         }
         let turn = self.create_turn(thread_id, message, context, None, now)?;
+        self.person_wrote(thread_id, turn, None)?;
         all.commit().map_err(|e| format!("could not begin a turn: {e}"))?;
         Ok(turn)
     }
@@ -211,6 +216,9 @@ impl Store {
             self.choose_turn_mode(thread_id, mode)?;
         }
         let turn = self.create_turn(thread_id, message, None, attachments.origin.cloned(), now)?;
+        if attachments.from_person {
+            self.person_wrote(thread_id, turn, attachments.retried_turn)?;
+        }
         if attachments.sent_by.is_some() || attachments.queued_id.is_some() {
             self.conn
                 .execute(
@@ -394,6 +402,17 @@ impl Store {
             .map_err(|e| format!("could not initialize thread session instance: {e}"))?;
         self.touch_thread(thread_id, now)?;
         Ok(next as u64)
+    }
+
+    pub(super) fn person_wrote(&self, thread_id: &str, turn: u64, retried: Option<u64>) -> Result<(), String> {
+        self.conn
+            .execute(
+                "UPDATE turns SET from_person=1 WHERE thread_id=?1 AND turn_number=?2 AND (?3 IS NULL OR EXISTS (
+                    SELECT 1 FROM turns r WHERE r.thread_id=?1 AND r.turn_number=?3 AND r.from_person))",
+                params![thread_id, turn as i64, retried.map(|turn| turn as i64)],
+            )
+            .map(drop)
+            .map_err(|e| format!("could not save who wrote the message: {e}"))
     }
 
     pub fn set_turn_shares(&self, thread_id: &str, turn_number: u64, shares: &str) -> Result<(), String> {

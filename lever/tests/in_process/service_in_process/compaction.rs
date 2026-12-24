@@ -130,6 +130,8 @@ fn idle_compaction_runs_once_on_the_live_session_and_a_follow_up_waits_for_it() 
         let events = svc.compact_after_idle(Duration::from_secs(31), &mut log);
         assert_eq!(events.len(), 2, "{kind:?}");
         assert_eq!(events[0].message["origin"], "harness");
+        let db = rusqlite::Connection::open(dir.0.join("lever.db")).unwrap();
+        assert_eq!(latest_author(&db, &thread), (2, false));
         assert_eq!(events[1].message["event"], "compaction");
         assert_eq!(events[1].message["state"], "in-progress");
         assert!(handle.take_calls().iter().any(|c| matches!(c,RecordedCall::SendPrompt {

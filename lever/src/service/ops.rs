@@ -3730,6 +3730,8 @@ impl Service {
                     documents: documents_json.as_deref(),
                     delegate: delegate_json.as_deref(),
                     origin: request.origin.as_ref(),
+                    from_person: prepared.origin.is_person_message(),
+                    retried_turn: request.retry.map(|retry| retry.turn),
                 },
                 prepared.started_at,
             ),

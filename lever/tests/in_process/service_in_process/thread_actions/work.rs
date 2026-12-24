@@ -2,6 +2,7 @@ mod notes;
 
 use super::*;
 
+mod authors;
 mod overlaps;
 mod starts;
 

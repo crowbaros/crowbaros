@@ -245,6 +245,10 @@ impl WriteBehindJournal {
         self.unsaved_endings.iter().any(|e| e.thread_id == thread_id)
     }
 
+    pub(super) fn has_unsaved_turn_endings(&self) -> bool {
+        !self.unsaved_endings.is_empty()
+    }
+
     pub(super) fn turn_ending(&self, thread_id: &str, turn: u64) -> Option<&TurnState> {
         self.unsaved_endings
             .iter()

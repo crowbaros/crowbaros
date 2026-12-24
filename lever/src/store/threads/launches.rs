@@ -371,7 +371,10 @@ impl Store {
                 )
                 .map_err(|e| format!("could not record the destination: {e}"))?;
             if let Some(message) = &launch.request.message {
-                self.create_turn(thread, message, None, source.map(|_| TurnOrigin::Launch), now)?;
+                let turn = self.create_turn(thread, message, None, source.map(|_| TurnOrigin::Launch), now)?;
+                if source.is_none() {
+                    self.person_wrote(thread, turn, None)?;
+                }
             }
             let json = serde_json::to_string(receipt).map_err(|_| "Could not record the launch receipt.")?;
             self.conn
