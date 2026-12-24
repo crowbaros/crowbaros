@@ -668,7 +668,8 @@ pub(crate) fn review_tool_definitions() -> Vec<Value> {
                 "work":{"type":"object","additionalProperties":false,
                     "description":"Include this object for one child that edits files, runs commands and reports what it did, when the person asked for that work. Check review_targets with work true first. The child has this thread’s access in the same folder, so say in the brief which files are its own and leave them alone until it ends. It can’t give work to others. Check its changes yourself. Omit research, desktop and tools.",
                     "properties":{
-                        "reuse_child":{"type":"string","minLength":1,"maxLength":128,"description":"Send a correction or the next step to this parent’s idle work child by thread ID, keeping its conversation. Match its folder, instance, Model and effort."}
+                        "reuse_child":{"type":"string","minLength":1,"maxLength":128,"description":"Send a correction or the next step to this parent’s idle work child by thread ID, keeping its conversation. Match its folder, instance, Model and effort."},
+                        "files":{"type":"array","maxItems":32,"items":{"type":"string","minLength":1,"maxLength":1024},"description":"Files or folders you expect this child to change, relative to this folder. Lever warns when another child or you may change them too. They restrict nothing."}
                     }},
                 "research":{"type":"object","additionalProperties":false,
                     "description":"One read-only research assignment by default. Omit reuse_child to start fresh. An empty object sends only the assignment. Keep working or finish the turn to wait. The result returns to the original request.",

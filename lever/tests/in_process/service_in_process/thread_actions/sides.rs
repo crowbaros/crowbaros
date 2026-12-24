@@ -1828,6 +1828,7 @@ struct Watched {
     own: &'static str,
     working: String,
     plans: bool,
+    before_move: String,
     turn: u64,
 }
 
@@ -1841,6 +1842,7 @@ impl Watched {
             own: "full-access",
             working: String::new(),
             plans: false,
+            before_move: String::new(),
             turn: 1,
         };
         watched.offer_moves();
@@ -1892,10 +1894,13 @@ impl Watched {
     }
 
     fn allowed(&self) -> String {
+        let chosen = self.beside.mode_of(&self.beside.parent);
         if self.plans {
             "plan".to_owned()
+        } else if self.moves() && !covers(&self.before_move, &chosen) {
+            self.before_move.clone()
         } else {
-            self.beside.mode_of(&self.beside.parent)
+            chosen
         }
     }
 
@@ -1911,6 +1916,7 @@ impl Watched {
             }
             Change::ParentMoves(away) if self.moves() != *away => {
                 let (instance, model) = if *away { ("other", "beta") } else { ("fake", "alpha") };
+                self.before_move = self.beside.mode_of(&parent);
                 let moved = self
                     .beside
                     .person(json!({"op":"set-model","thread":parent,"instance":instance,"model":model}));
@@ -1994,5 +2000,21 @@ proptest! {
             prop_assert_eq!(&reply["ok"], true, "{}", reply);
             prop_assert_eq!(&result(&reply)["delivered"], "started");
         }
+    }
+}
+
+#[test]
+fn a_wider_mode_chosen_for_a_move_gives_side_nothing_until_the_parent_has_moved() {
+    let mut watched = Watched::new();
+    for (change, side) in [
+        (Change::ParentMode("plan"), "plan"),
+        (Change::ParentMoves(true), "plan"),
+        (Change::ParentMode("ask-first"), "plan"),
+        (Change::ParentMoves(false), "plan"),
+        (Change::ParentMode("ask-first"), "ask-first"),
+    ] {
+        watched.change(&change);
+        watched.check();
+        assert_eq!(watched.beside.mode(), side, "{change:?}");
     }
 }

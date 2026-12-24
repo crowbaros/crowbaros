@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 use super::*;
 use crowbar_protocol::lever::{
-    REPEAT_WARNING, RecoveryAction, RecoveryState, TaskDiscussion, TaskKind, TaskState, TaskSummary, ThreadState,
-    ThreadSummary,
+    OverlapEvidence, REPEAT_WARNING, RecoveryAction, RecoveryState, TaskDiscussion, TaskKind, TaskState, TaskSummary,
+    ThreadState, ThreadSummary,
 };
 use std::fmt::Write as _;
 
@@ -223,6 +223,25 @@ pub(super) fn task_preview(task: &TaskSummary, child: Option<&ThreadSummary>, on
 }
 
 const CAN_EDIT: &str = "Can change files in the parent’s folder with the parent’s access.";
+
+/// The surest overlaps of a child's files, and how many more there are.
+fn overlap_lines(task: &TaskSummary, p: Palette) -> Vec<Div> {
+    const SHOWN: usize = 2;
+    let more = task.overlaps.len().saturating_sub(SHOWN);
+    task.overlaps
+        .iter()
+        .take(SHOWN)
+        .map(|overlap| {
+            let color = if overlap.evidence == OverlapEvidence::Expected {
+                p.muted
+            } else {
+                p.warning()
+            };
+            div().text_color(rgb(color)).child(overlap.warning())
+        })
+        .chain((more > 0).then(|| div().child(format!("{more} more like this"))))
+        .collect()
+}
 
 pub(super) enum ReviewLink<'a> {
     Task(&'a TaskSummary),
@@ -1078,6 +1097,9 @@ impl AgentSurface {
             _ => status,
         };
         let mut label = format!("{title} · {aria_status}");
+        for overlap in &task.overlaps {
+            let _ = write!(label, " · {}", overlap.warning());
+        }
         if let Some(warning) = &warning {
             let _ = write!(label, " · {warning}");
         }
@@ -1222,7 +1244,8 @@ impl AgentSurface {
                         .when(is_active, |right| right.child(style::state_dot(activity.colour(p)))),
                 )
             });
-        let body = if warning.is_some() || reason.is_some() || progress.is_some() {
+        let overlaps = overlap_lines(task, p);
+        let body = if warning.is_some() || reason.is_some() || progress.is_some() || !overlaps.is_empty() {
             div().w_full().min_w_0().flex().flex_col().child(body).child(
                 div()
                     .pl(px(26.))
@@ -1233,6 +1256,7 @@ impl AgentSurface {
                     .line_height(p.interface.line(18.))
                     .text_color(rgb(p.muted))
                     .children(warning.map(|text| div().text_color(rgb(p.warning())).child(text)))
+                    .children(overlaps)
                     .children(reason)
                     .children(progress),
             )

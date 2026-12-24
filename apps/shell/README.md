@@ -1135,8 +1135,8 @@ exercise the choices and verify which prompts reach the harness.
   parent allows it and Side’s work is done. Both work in one folder and nothing is
   locked. When files changed while both were working, the changes row under
   the Side turn says how many may not be its own:
-  **3 files changed · 2 may be the parent’s**. The count appears once the
-  parent’s turn has ended too.
+  **3 files changed · 2 may be another thread’s**. The count appears once the
+  other turn has ended too, and on that turn as well.
 - A Side you asked before Side could work keeps its read-only access and
   takes text only. Choose a mode for it to let it work.
 - **Back** returns to the parent. At 760 pixels the parent stays beside

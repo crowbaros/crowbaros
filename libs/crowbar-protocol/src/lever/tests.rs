@@ -2602,3 +2602,26 @@ fn group_stop_closes_every_held_choice_even_with_a_stale_summary() {
         }
     }
 }
+
+#[test]
+fn an_overlap_says_which_file_who_else_and_how_sure_lever_is() {
+    let mut overlap: WorkOverlap =
+        serde_json::from_value(json!({"thread":"t-1","evidence":"unattributed","files":["a.md"],"count":1})).unwrap();
+    assert_eq!(
+        overlap.warning(),
+        "a.md changed while the parent worked too. Lever can’t tell who changed it."
+    );
+    overlap.title = Some("Notes".into());
+    overlap.count = 2;
+    overlap.evidence = OverlapEvidence::Reported;
+    assert_eq!(overlap.warning(), "a.md and 1 other file also edited by “Notes”.");
+    overlap.count = 4;
+    overlap.evidence = OverlapEvidence::Expected;
+    assert_eq!(
+        overlap.warning(),
+        "a.md and 3 other files may also be changed by “Notes”."
+    );
+    overlap.files = vec!["a\ntask-9  Finished".into()];
+    overlap.title = Some("One\r\nmore".into());
+    assert!(!overlap.warning().contains(char::is_control));
+}

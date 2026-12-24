@@ -2,6 +2,7 @@
 
 mod changes;
 mod generated_images;
+mod overlap;
 mod shared_pictures;
 mod videos;
 mod viewed_images;

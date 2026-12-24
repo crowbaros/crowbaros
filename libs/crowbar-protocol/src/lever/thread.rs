@@ -294,6 +294,72 @@ pub struct TaskSummary {
     /// Thread-wide chronological sequence number across timeline items.
     #[serde(rename = "order", default, skip_serializing_if = "Option::is_none")]
     pub seq: Option<u64>,
+    /// Files that a child doing work may share with another thread that
+    /// worked at the same time.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub overlaps: Vec<WorkOverlap>,
+}
+
+/// How Lever knows that two threads work on the same file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum OverlapEvidence {
+    /// Each thread's harness reported that it changed the file.
+    Reported,
+    /// The file changed while both threads worked, and neither harness
+    /// reported it.
+    Unattributed,
+    /// The parent expected at least one of them to change the file.
+    Expected,
+}
+
+/// Files of a child doing work that another thread changed too, or may change.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkOverlap {
+    pub thread: String,
+    /// The other thread's title, or none for the parent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    pub evidence: OverlapEvidence,
+    /// Some of the files, from the task's folder or whole when they are
+    /// outside it. A dot is the folder itself.
+    pub files: Vec<String>,
+    pub count: u32,
+}
+
+impl WorkOverlap {
+    /// How many files an overlap names at most.
+    pub const NAMED: usize = 8;
+
+    /// One sentence that says what is known and who else is involved.
+    pub fn warning(&self) -> String {
+        let first = match self.files.first().map(String::as_str) {
+            None => "A file".to_owned(),
+            Some(".") => "This folder".to_owned(),
+            Some(file) => on_one_line(file),
+        };
+        let files = match self.count {
+            0 | 1 => first,
+            2 => format!("{first} and 1 other file"),
+            n => format!("{first} and {} other files", n - 1),
+        };
+        let other = self
+            .title
+            .as_ref()
+            .map_or_else(|| "the parent".to_owned(), |title| format!("“{}”", on_one_line(title)));
+        let it = if self.count > 1 { "them" } else { "it" };
+        match self.evidence {
+            OverlapEvidence::Reported => format!("{files} also edited by {other}."),
+            OverlapEvidence::Unattributed => {
+                format!("{files} changed while {other} worked too. Lever can’t tell who changed {it}.")
+            }
+            OverlapEvidence::Expected => format!("{files} may also be changed by {other}."),
+        }
+    }
+}
+
+fn on_one_line(text: &str) -> String {
+    text.replace(char::is_control, " ")
 }
 
 pub fn task_result_heading(message: &str) -> &str {
@@ -1230,10 +1296,11 @@ pub struct CutText {
 pub struct ChangeSummary {
     pub files: u32,
     pub incomplete: bool,
-    /// How many of a Side's files changed while its parent worked too, so
-    /// that either may have changed them.
+    /// How many of the files changed while a related thread worked too, so
+    /// that either may have changed them. A file only this turn's harness
+    /// reported does not count.
     #[serde(default, skip_serializing_if = "is_zero")]
-    pub with_parent: u32,
+    pub with_others: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1721,6 +1788,7 @@ mod proofs {
             excerpt: None,
             at: None,
             seq: None,
+            overlaps: Vec::new(),
         }
     }
 

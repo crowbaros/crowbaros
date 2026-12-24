@@ -164,15 +164,19 @@ impl Scope {
     }
 
     fn verified_base(&self, ancestors: &[Folder], registered: &[String]) -> Option<&Path> {
-        let first = self.folders.first()?;
         if !self.contains(ancestors, registered) {
             return None;
         }
-        Path::new(&first.path)
-            .ancestors()
-            .skip(usize::from(self.folders.len() > 1))
-            .find(|p| self.folders.iter().all(|folder| Path::new(&folder.path).starts_with(p)))
+        common_base(&self.folders)
     }
+}
+
+/// The folder that a project's comparisons name files from.
+pub(crate) fn common_base(folders: &[Folder]) -> Option<&Path> {
+    Path::new(&folders.first()?.path)
+        .ancestors()
+        .skip(usize::from(folders.len() > 1))
+        .find(|p| folders.iter().all(|folder| Path::new(&folder.path).starts_with(p)))
 }
 
 pub(crate) fn capture(scope: &Scope, registered: &[String], limits: TimeLimits) -> Snapshot {

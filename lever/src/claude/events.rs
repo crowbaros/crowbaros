@@ -1037,6 +1037,12 @@ impl ClaudeHarness {
                     let fmt = format_tool_call(name, &input, &self.home, None);
                     self.tool_titles.insert(call_id.clone(), fmt.title.clone());
                     self.picture_calls.remove(&call_id);
+                    self.edit_calls.remove(&call_id);
+                    if fmt.kind == "edit"
+                        && let Some(path) = fmt.path.as_deref()
+                    {
+                        self.edit_calls.insert(call_id.clone(), opened_file(path, &self.home));
+                    }
                     if name == "Read" {
                         if let Some(path) = fmt.path.as_deref() {
                             self.picture_calls
@@ -1217,6 +1223,14 @@ impl ClaudeHarness {
                     harness_subagent_id,
                     harness_call_id: call_id.to_string(),
                     images,
+                });
+            }
+            if let Some(path) = self.edit_calls.remove(call_id)
+                && !is_error
+            {
+                events.push(HarnessEvent::FilesEdited {
+                    thread_id: thread_id.clone(),
+                    paths: vec![path],
                 });
             }
         }
@@ -1633,6 +1647,7 @@ impl ClaudeHarness {
         self.emitted_tool_ids.clear();
         self.tool_titles.clear();
         self.picture_calls.clear();
+        self.edit_calls.clear();
         self.pending_plan_writes.clear();
         self.pending_subagent_launches.clear();
         self.launcher_to_task.clear();

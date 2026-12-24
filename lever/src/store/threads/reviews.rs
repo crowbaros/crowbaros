@@ -28,6 +28,11 @@ fn request_hash(request: &ReviewGroup) -> String {
             hash.update((child.len() as u64).to_le_bytes());
             hash.update(child);
         }
+        for file in &work.files {
+            hash.update(b"file");
+            hash.update((file.len() as u64).to_le_bytes());
+            hash.update(file);
+        }
     }
     if let Some(research) = request.research() {
         hash.update(b"research");
@@ -89,6 +94,7 @@ fn receipt(request: &ReviewGroup, group: String, tasks: &[TaskSummary]) -> Revie
             task: task.id.clone(),
             child: task.child.as_ref().map(|c| c.thread.clone()),
             refusal: task.error.clone().filter(|_| task.state == TaskState::Refused),
+            overlaps: task.overlaps.clone(),
         })
         .collect();
     ReviewReceipt {
@@ -141,6 +147,7 @@ fn review_result(row: &rusqlite::Row<'_>, offset: u32) -> rusqlite::Result<Revie
     Ok(ReviewResult {
         task,
         untrusted_evidence: true,
+        files: None,
         conditions: (done_when.is_some() || stop_when.is_some()).then_some(TaskConditions { done_when, stop_when }),
         answer,
         partial,
@@ -806,6 +813,7 @@ impl Store {
                             params![own_mode, id],
                         )
                         .map_err(|e| format!("could not save the child's own mode: {e}"))?;
+                    self.expect_files(&request.thread, &id, request.expected_files())?;
                 }
             }
             let tasks = self.group_tasks(&request.thread, &group)?;

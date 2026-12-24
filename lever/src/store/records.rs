@@ -5,7 +5,7 @@ use crowbar_protocol::lever::{
     ActState, CompactionState, DocumentAttachmentWire, HarnessKind, ImageAttachmentWire, PendingMoveWire, QueuedState,
     RequestQuestion, RequestState, ResearchRequest, ReviewAssignment, ReviewRequest, ShareAudit, ShareRequestWire,
     SubagentState, Switches, TaskChild, TaskKind, TaskParent, TaskSummary, ThreadMoveWire, ThreadState, TurnDelegate,
-    TurnOrigin, TurnState, WorkRequest,
+    TurnOrigin, TurnState, WorkOverlap, WorkRequest,
 };
 
 #[derive(serde::Serialize, PartialEq, Eq)]
@@ -152,6 +152,8 @@ pub(crate) enum AssignmentKind {
 #[serde(deny_unknown_fields)]
 pub(crate) struct Work {
     pub reuse_child: Option<String>,
+    #[serde(default)]
+    pub files: Vec<String>,
 }
 
 pub(crate) struct ReviewGroup {
@@ -193,6 +195,7 @@ impl From<WorkRequest> for ReviewGroup {
         Self {
             assignment: AssignmentKind::Work(Work {
                 reuse_child: task.reuse_child,
+                files: task.files,
             }),
             ..ReviewRequest {
                 tools: None,
@@ -239,6 +242,14 @@ impl ReviewGroup {
             AssignmentKind::Research(research) => research.reuse_child.as_deref(),
             AssignmentKind::Work(work) => work.reuse_child.as_deref(),
             _ => None,
+        }
+    }
+
+    /// The files or folders the parent expects a child doing work to change.
+    pub(crate) fn expected_files(&self) -> &[String] {
+        match &self.assignment {
+            AssignmentKind::Work(work) => &work.files,
+            _ => &[],
         }
     }
 
@@ -423,6 +434,8 @@ pub(crate) struct ReviewResult {
     pub task: TaskSummary,
     pub untrusted_evidence: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub files: Option<WorkFiles>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub conditions: Option<TaskConditions>,
     pub answer: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -430,6 +443,45 @@ pub(crate) struct ReviewResult {
     pub truncated: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next_task_result: Option<TaskResultPage>,
+}
+
+/// What is known of the files a child changed while it worked.
+#[derive(serde::Serialize)]
+pub(crate) struct WorkFiles {
+    /// What the parent expected the child to change.
+    pub(crate) expected: Vec<String>,
+    /// What the child's harness said it changed.
+    pub(crate) reported: Vec<String>,
+    /// What else differs since the child began. A command, the person or
+    /// another program may have changed it.
+    pub(crate) unattributed: Vec<String>,
+    /// Whether the folder was compared: complete, partial or unavailable.
+    pub(crate) comparison: &'static str,
+    /// How many files the lists leave out.
+    pub(crate) omitted: usize,
+}
+
+/// A path as it is shown: from `folder` when it is inside, otherwise whole.
+pub(super) fn shown_path(path: &std::path::Path, folder: &std::path::Path) -> String {
+    match path.strip_prefix(folder) {
+        Ok(inside) if inside.as_os_str().is_empty() => ".".into(),
+        Ok(inside) => inside.to_string_lossy().into_owned(),
+        Err(_) => path.to_string_lossy().into_owned(),
+    }
+}
+
+/// Reads the overlaps a task's row holds as JSON, the surest first.
+pub(super) fn overlaps(text: Option<String>, folder: &str) -> serde_json::Result<Vec<WorkOverlap>> {
+    let mut overlaps: Vec<WorkOverlap> = text.as_deref().map_or(Ok(Vec::new()), serde_json::from_str)?;
+    for overlap in &mut overlaps {
+        for file in &mut overlap.files {
+            *file = shown_path(file.as_ref(), folder.as_ref());
+        }
+        overlap.files.sort();
+        overlap.files.truncate(WorkOverlap::NAMED);
+    }
+    overlaps.sort_by(|a, b| (a.evidence, &a.title, &a.thread).cmp(&(b.evidence, &b.title, &b.thread)));
+    Ok(overlaps)
 }
 
 #[derive(serde::Serialize)]

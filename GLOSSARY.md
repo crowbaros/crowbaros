@@ -150,6 +150,9 @@ A read-only task in which a child investigates a question and returns an answer 
 **Work task**:
 A task in which a child changes files and runs commands for its parent, with the parent's access and never more. The parent chooses it for each assignment. The child stays attached, can't give work to other threads and reports what it changed.
 
+**Overlap**:
+A file that a work child and another thread changed, or may change, while both worked. A warning names the file, the other thread and how Lever knows. It stops nothing.
+
 **Desktop task**:
 An assignment in which a child can open apps in its own Agent's workspace, use its own windows and wait for its own work. Desktop access ends with the assigned turn.
 

@@ -528,6 +528,7 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
             done_when: Some("The test passes.".into()),
             stop_when: None,
             reuse_child: Some("t-51c79fa368ab".into()),
+            files: vec!["src/a.rs".into()],
         }),
         ClientRequest::ReviewTargets {
             thread: Some(thread()),

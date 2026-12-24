@@ -221,6 +221,10 @@ pub(crate) fn task_line(task: &TaskSummary, group_status: Option<RecoveryState>)
         line.push_str("\n    ");
         line.push_str(warning);
     }
+    for overlap in &task.overlaps {
+        line.push_str("\n    ");
+        line.push_str(&plain(&overlap.warning()));
+    }
     if let Some(progress) = task.activity.as_deref()
         && (task.state == TaskState::Interrupted || warning.is_some())
     {
@@ -1268,6 +1272,7 @@ mod tests {
             independent: false,
             activity: Some("Reading files".into()),
             progress_turn: None,
+            overlaps: Vec::new(),
             prompt_may_have_been_sent: None,
             excerpt: None,
             at: None,
@@ -1305,5 +1310,21 @@ mod tests {
         finished.activity = None;
         finished.excerpt = Some("Done summary".into());
         assert!(activity.should_print_task(&finished));
+
+        let mut shared = updated.clone();
+        shared.overlaps = vec![crowbar_protocol::lever::WorkOverlap {
+            thread: "c-2".into(),
+            title: Some("Notes\u{1b}[2J".into()),
+            evidence: crowbar_protocol::lever::OverlapEvidence::Reported,
+            files: vec!["src/a.rs".into()],
+            count: 3,
+        }];
+        assert!(activity.should_print_task(&shared));
+        let line = super::task_line(&shared, None);
+        assert!(
+            line.contains("\n    src/a.rs and 2 other files also edited by"),
+            "{line}"
+        );
+        assert!(!line.contains('\u{1b}'), "{line:?}");
     }
 }

@@ -929,6 +929,7 @@ impl AcpHarness {
                     &call_id,
                     facts.report(Some(tc.status), tc.content),
                 );
+                let edited = facts.edited(thread_id, Some(tc.status));
                 // Retain share classification for late updates (cleared in forget_session).
                 self.share_tool_calls.insert(share_key, facts);
                 self.note_worker_call(thread_id, &call_id, Some(tc.status));
@@ -942,7 +943,7 @@ impl AcpHarness {
                     state: Some(map_tool_status(tc.status).to_string()),
                     detail,
                 });
-                events.extend(images);
+                events.extend(images.into_iter().chain(edited));
             }
             Ok(SessionUpdate::ToolCallUpdate(tcu)) => {
                 let call_id = tcu.tool_call_id.0.as_ref().to_string();
@@ -976,6 +977,7 @@ impl AcpHarness {
                     &call_id,
                     facts.report(tcu.fields.status, content),
                 );
+                let edited = facts.edited(thread_id, tcu.fields.status);
                 self.note_worker_call(thread_id, &call_id, tcu.fields.status);
                 events.push(HarnessEvent::SubagentAct {
                     thread_id: thread_id.to_string(),
@@ -987,7 +989,7 @@ impl AcpHarness {
                     state: tcu.fields.status.map(|s| map_tool_status(s).to_string()),
                     detail,
                 });
-                events.extend(images);
+                events.extend(images.into_iter().chain(edited));
             }
             Ok(SessionUpdate::SessionInfoUpdate(info)) => {
                 if let MaybeUndefined::Value(title) = info.title {
@@ -1183,6 +1185,7 @@ impl AcpHarness {
                     .then(|| tool_detail(&tc.content, tc.raw_output.as_ref(), tc.raw_input.as_ref()))
                     .flatten();
                 let images = act_images(&thread_id, None, &call_id, facts.report(Some(tc.status), tc.content));
+                let edited = facts.edited(&thread_id, Some(tc.status));
                 // Reset stale share classification if a fresh ToolCall reuses a call ID (Service::sanitize_share_act_detail guards same-turn duplicates).
                 self.share_tool_calls.insert(share_key, facts);
                 self.note_worker_call(&thread_id, &call_id, Some(tc.status));
@@ -1195,7 +1198,7 @@ impl AcpHarness {
                     state: Some(map_tool_status(tc.status).to_string()),
                     detail,
                 });
-                events.extend(images);
+                events.extend(images.into_iter().chain(edited));
             }
             Ok(SessionUpdate::ToolCallUpdate(tcu)) => {
                 let call_id = tcu.tool_call_id.0.as_ref().to_string();
@@ -1235,6 +1238,7 @@ impl AcpHarness {
                     .then(|| tool_detail(&content, tcu.fields.raw_output.as_ref(), tcu.fields.raw_input.as_ref()))
                     .flatten();
                 let images = act_images(&thread_id, None, &call_id, facts.report(tcu.fields.status, content));
+                let edited = facts.edited(&thread_id, tcu.fields.status);
                 self.note_worker_call(&thread_id, &call_id, tcu.fields.status);
                 events.push(HarnessEvent::Act {
                     thread_id,
@@ -1245,7 +1249,7 @@ impl AcpHarness {
                     state: tcu.fields.status.map(|s| map_tool_status(s).to_string()),
                     detail,
                 });
-                events.extend(images);
+                events.extend(images.into_iter().chain(edited));
             }
             Ok(SessionUpdate::SubagentUpdate(sub)) => {
                 let child_sid = sub.session_id.0.as_ref().to_string();
