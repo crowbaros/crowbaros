@@ -95,7 +95,7 @@ impl<'a> Drawer<'a> {
 
     fn retries(&self) -> Vec<(String, SendRetry)> {
         let sent = self.commands.try_iter().filter_map(|command| match command {
-            AgentCommand::Retry { thread, retry } => Some((thread, retry)),
+            AgentCommand::Retry { thread, retry, .. } => Some((thread, retry)),
             AgentCommand::Send { text, .. } => panic!("sent {text}"),
             _ => None,
         });
@@ -349,7 +349,7 @@ fn work_heard_of_only_when_retry_is_pressed_still_asks_first(cx: &mut TestAppCon
     drawer.turn(&failed(1, cause("unreachable"), json!({})));
     drawer.click("retry:1");
     assert_eq!(drawer.retries().len(), 1);
-    drawer.hear(&json!({"reply":"error","code":"may-repeat","message":RAN}));
+    drawer.hear(&json!({"reply":"error","code":"may-repeat","message":RAN,"request":"send-1"}));
     assert!(drawer.shows(RAN), "{:?}", drawer.labels());
     drawer.click("confirm-retry:1");
     let retry = SendRetry { turn: 1, repeat: true };

@@ -1215,7 +1215,7 @@ impl AgentSurface {
         let in_thread_area = self.navigation().in_thread_area;
         let key = group.key();
         let expanded = self.navigation().expanded(key);
-        let ready = !controller.state.is_busy() && !controller.project.saving;
+        let ready = controller.state.may_leave() && !controller.project.saving;
         let name = group.name(&controller.project.saved);
         let heading = format!("project-heading:{}", group.id.unwrap_or("none"));
         let toggle = key.to_owned();
@@ -1506,7 +1506,7 @@ impl AgentSurface {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let state = &controller.state;
-        let ready = !state.is_busy() && !controller.project.saving;
+        let ready = state.may_leave() && !controller.project.saving;
         let now = agent::unix_now();
         let query = self.filter_input.read(cx).text().trim().to_string();
         let in_thread_area = sidebar_width.is_none();

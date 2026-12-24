@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 use super::*;
+use crate::agent::types::AgentCommand;
 use crate::compositor::{ActiveCaptureStream, ActiveWindowUse, ShareAllowance, Snapshot};
 
 impl AgentController {
@@ -89,7 +90,17 @@ impl AgentController {
         }
     }
 
-    pub(super) fn resumes_hands(&mut self) -> bool {
+    pub(super) fn dispatch(&mut self, command: AgentCommand, grants: Vec<ShareGrant>, shares: bool) -> AgentEffect {
+        if self.resumes_hands() {
+            AgentEffect::ResumeAndSend { grants, command }
+        } else if shares {
+            AgentEffect::SendWithShare { grants, command }
+        } else {
+            AgentEffect::SendLeverCommand(command)
+        }
+    }
+
+    fn resumes_hands(&mut self) -> bool {
         let stopped = self.state.hands_stopped();
         if stopped {
             // Keep `hands_stopped` until Fulcrum confirms `stopped: false` so a failed resume retries on next send.

@@ -299,10 +299,13 @@ struct PersonMessageMeta<'a> {
     group_id: SharedString,
 }
 
+const READ_AFTER_STEP: &str = "The Agent will read this when the current step ends";
+
 struct SteerRow<'a> {
     point: Option<ForkPoint>,
     scope: &'a str,
     steer: &'a agent::types::Steer,
+    unread: bool,
 }
 
 pub(super) fn harness_heading(message: &str) -> Option<&'static str> {
@@ -1997,6 +2000,7 @@ impl AgentSurface {
                         point: None,
                         scope,
                         steer,
+                        unread: turn.has_yet_to_read(steer),
                     },
                     view,
                     window,
@@ -2014,6 +2018,7 @@ impl AgentSurface {
                     point: Some(point),
                     scope,
                     steer,
+                    unread: turn.has_yet_to_read(steer),
                 },
                 view,
                 window,
@@ -2514,8 +2519,7 @@ impl AgentSurface {
                     p.muted,
                 ),
                 QueuedState::Queued => ("Queued for a later turn", p.muted),
-                QueuedState::Steering => ("Sending to this turn…", p.muted),
-                QueuedState::Confirming => ("Waiting for delivery confirmation…", p.muted),
+                QueuedState::Steering | QueuedState::Confirming => (READ_AFTER_STEP, p.muted),
                 QueuedState::Going => ("Starting a new turn…", p.muted),
                 QueuedState::Uncertain => ("Delivery uncertain. Lever won't resend this message.", p.warning()),
                 QueuedState::Dropped => ("Not sent. The turn was stopped.", p.muted),
@@ -2802,7 +2806,17 @@ impl AgentSurface {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let SteerRow { point, scope, steer } = item;
+        let SteerRow {
+            point,
+            scope,
+            steer,
+            unread,
+        } = item;
+        let when = if unread {
+            "To be read after this step"
+        } else {
+            "Sent while the Agent worked"
+        };
         let p = view.palette;
         let sel = view.sel;
         let thread_id = controller.state.thread();
@@ -2832,7 +2846,7 @@ impl AgentSurface {
                     text: &steer.text,
                     is_cut: false,
                     timestamp: steer.created_at,
-                    prefix: Some("Sent while the Agent worked"),
+                    prefix: Some(when),
                     group_id,
                 },
                 view,
@@ -2849,7 +2863,7 @@ impl AgentSurface {
                     .justify_end()
                     .text_size(p.interface.px(style::META))
                     .text_color(rgb(p.muted))
-                    .child("Sent while the Agent worked"),
+                    .child(when),
             );
         }
         col

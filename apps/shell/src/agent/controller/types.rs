@@ -1266,6 +1266,7 @@ pub(crate) enum AgentIntent {
     /// A send the share worker held back from Lever, because the person
     /// stopped the Agent's hands or Fulcrum would not give them back.
     SendNotSent {
+        thread: Option<String>,
         draft_key: Option<String>,
         message: String,
     },

@@ -289,7 +289,7 @@ impl AgentSurface {
     fn open_activity(&mut self, kind: Kind, target: &ActivityTarget, w: &mut Window, cx: &mut Context<Self>) {
         let agent = &self.model.read(cx).agent;
         let state = agent.state();
-        if !state.connected() || state.is_busy() || !kind.targets(&kind.current(agent, [target])).contains(target) {
+        if !state.connected() || !state.may_leave() || !kind.targets(&kind.current(agent, [target])).contains(target) {
             return;
         }
         let action = match target {
@@ -323,7 +323,7 @@ impl AgentSurface {
         }
         let agent = &self.model.read(cx).agent;
         let state = agent.state();
-        if !state.connected() || state.is_busy() {
+        if !state.connected() || !state.may_leave() {
             return;
         }
         let current = kind.current(agent, targets);

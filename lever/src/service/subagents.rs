@@ -249,10 +249,7 @@ impl Service {
                         thread_id: thread_id.to_string(),
                         message: subagent_event(thread_id, active.turn, &synthetic),
                     });
-                    if self.recorded().nothing_works_for(thread_id) {
-                        self.forget_stopped_secrets();
-                        self.end_turn_in_fulcrum(thread_id);
-                    }
+                    self.work_beside_a_turn_ended(thread_id);
                 }
                 return Effects {
                     broadcasts,
@@ -286,9 +283,8 @@ impl Service {
                 log,
             ));
             broadcasts.extend(self.stop_subagent_images(thread_id, &record.id));
-            if was_working && self.recorded().nothing_works_for(thread_id) {
-                self.forget_stopped_secrets();
-                self.end_turn_in_fulcrum(thread_id);
+            if was_working {
+                self.work_beside_a_turn_ended(thread_id);
             }
             was_working
         };

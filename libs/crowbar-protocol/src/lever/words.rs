@@ -235,6 +235,9 @@ wire_word! {
     ActState {
         Pending => "pending",
         Working => "working",
+        /// The command moved to the background. It runs on after its step, and
+        /// after its turn.
+        Background => "background",
         Done => "done",
         Failed => "failed",
     }
@@ -278,8 +281,10 @@ wire_word! {
 wire_word! {
     /// Where a message sent while a turn worked is: the `state` of a queued
     /// message in a turn and of a `queued` event.
+    #[derive(Default)]
     QueuedState {
         /// It waits behind the turn.
+        #[default]
         Queued => "queued",
         /// The harness was asked to take it into the turn, and has yet to
         /// answer.
@@ -410,6 +415,14 @@ impl TaskKind {
             Self::Work => "Work",
             Self::Other(_) => "Task",
         }
+    }
+}
+
+impl QueuedState {
+    /// Whether the harness has the message and has yet to say that it took it
+    /// into the turn.
+    pub fn awaits_harness(&self) -> bool {
+        matches!(self, Self::Steering | Self::Confirming)
     }
 }
 

@@ -542,7 +542,7 @@ fn delayed_edit_fork_receipt_never_overwrites_source_composer_while_busy_and_sav
         .unwrap();
     ctrl.handle_intent(AgentIntent::DraftChanged("Keep typing on source".into()));
     ctrl.handle_intent(AgentIntent::Enter);
-    assert!(ctrl.state().is_busy());
+    assert!(ctrl.state().sending());
     let late = receive(
         &mut ctrl,
         json!({
@@ -688,7 +688,7 @@ fn copying_and_editing_a_truncated_message_reads_the_full_text_across_multibyte_
 
     ctrl.handle_intent(AgentIntent::DraftChanged("Another prompt".into()));
     ctrl.handle_intent(AgentIntent::Enter);
-    assert!(ctrl.state().is_busy());
+    assert!(ctrl.state().sending());
     let while_busy = act(
         &mut ctrl,
         ThreadAction::CopyMessage {

@@ -320,7 +320,6 @@ pub(crate) const FIELD_USERS: &[(&str, &str, &str, &str)] = &[
     ("apps/shell/src/agent/state", "AgentState", "sending", "events"),
     ("apps/shell/src/agent/state", "AgentState", "sending", "mod"),
     ("apps/shell/src/agent/state", "AgentState", "sending", "models"),
-    ("apps/shell/src/agent/state", "AgentState", "sending", "shares"),
     ("apps/shell/src/agent/state", "AgentState", "server_last_pick", "events"),
     ("apps/shell/src/agent/state", "AgentState", "server_last_pick", "models"),
     ("apps/shell/src/agent/state", "AgentState", "settings_error", "events"),

@@ -17,6 +17,7 @@ mod briefs;
 mod changes;
 mod closing;
 mod discussion;
+mod follow_ups;
 mod forks;
 mod generated_image;
 mod live_rows;
@@ -5187,8 +5188,12 @@ fn queued_follow_ups_show_their_delivery_state_and_only_waiting_messages_can_be_
             .update(cx, |input, cx| input.set_text("Check the fuse", cx));
     });
     for (state, label, take) in [
-        ("steering", "Sending to this turn…", None),
-        ("confirming", "Waiting for delivery confirmation…", None),
+        ("steering", "The Agent will read this when the current step ends", None),
+        (
+            "confirming",
+            "The Agent will read this when the current step ends",
+            None,
+        ),
         (
             "uncertain",
             "Delivery uncertain. Lever won't resend this message.",

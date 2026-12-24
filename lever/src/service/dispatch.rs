@@ -666,7 +666,7 @@ impl Service {
             ),
             ClientRequest::Promote { thread, task } => self.handle_promote(&thread, &task),
             ClientRequest::ReviewEvidence { thread } => self.handle_review_evidence(peer_id, thread),
-            ClientRequest::Recheck { thread, task, text } => {
+            ClientRequest::Recheck { thread, task, text, .. } => {
                 let mut request = match SendRequest::to_thread(&thread, &text) {
                     Ok(request) => request,
                     Err(outcome) => return outcome,

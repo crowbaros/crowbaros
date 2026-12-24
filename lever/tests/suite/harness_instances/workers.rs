@@ -435,10 +435,7 @@ fn antigravity_keeps_the_worker_through_steering_and_requires_a_new_report() {
     let (mut lever, mut peer, thread) = start(&dir, &setup);
     read_until(&mut peer, |f| f["text"] == "Looking.");
     let mut sender = handshake(&lever.person);
-    assert_eq!(
-        ask_lever(&mut sender, json!({"op":"send","thread":thread,"text":"again"}))["reply"],
-        "steered"
-    );
+    steer(&mut sender, &thread, "again");
     let req = read_until(&mut peer, |f| f["event"] == "request");
     assert!(req["subagent"].is_string());
     let mut report = message(

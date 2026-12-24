@@ -2015,6 +2015,14 @@ impl Service {
         overdue_subagent_threads
     }
 
+    fn threads_overdue_to_stop_a_command(&self) -> Vec<String> {
+        self.turns
+            .moved_command_stops()
+            .filter(|(_, asked)| asked.elapsed() >= self.stop_timeout)
+            .map(|(thread, _)| thread.clone())
+            .collect()
+    }
+
     /// Whether a harness, or a title's run, has read what Lever has yet to
     /// apply.
     fn harness_events_pending(&self) -> bool {
@@ -2033,6 +2041,7 @@ impl Service {
             .working_turns()
             .filter_map(|(_, t)| t.stop_asked)
             .chain(self.turns.working_subagents().filter_map(|s| s.stop_asked))
+            .chain(self.turns.moved_command_stops().map(|(_, asked)| asked))
             .map(|asked| self.stop_timeout.saturating_sub(asked.elapsed()))
             .chain(self.catalog.min_mode_wait(self.stop_timeout))
             .chain(

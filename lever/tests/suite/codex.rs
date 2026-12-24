@@ -13,7 +13,9 @@ mod side;
 mod unanswered;
 mod versions;
 
-use crate::common::{RunningLever, TempDir, handshake, my_uid, read_until, resume, text_of, turn_events, write_frame};
+use crate::common::{
+    RunningLever, TempDir, handshake, my_uid, read_until, resume, steer, steer_ends, text_of, turn_events, write_frame,
+};
 use serde_json::{Value, json};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
@@ -202,8 +204,7 @@ fn stopping_one_thread_leaves_another_running() {
     }
     call(&mut a, json!({"op":"stop","thread":one}));
     assert_eq!(read_until(&mut a, |v| v["event"] == "stopped")["thread"], one);
-    let steered = call(&mut b, json!({"op":"send","thread":two,"text":"go"}));
-    assert_eq!(steered["reply"], "steered", "{steered}");
+    steer(&mut b, &two, "go");
     assert_eq!(read_until(&mut b, |v| v["event"] == "done")["thread"], two);
 }
 
@@ -904,13 +905,11 @@ fn unconfirmed_steers_remain_visible_and_never_drain_even_after_restart() {
         let mut peer = handshake(&lever.person);
         let (tid, n) = send(&mut peer, None, "wait");
         read_until(&mut peer, |f| f["event"] == "text");
-        write_frame(&mut peer, &json!({"op":"send","thread":tid,"text":text})).unwrap();
         if text == "hold" {
+            write_frame(&mut peer, &json!({"op":"send","thread":tid,"text":text})).unwrap();
             read_until(&mut peer, |f| f["text"] == "received");
         } else {
-            let reply = read_until(&mut peer, |f| f.get("reply").is_some());
-            assert_eq!(reply["code"], "harness-error", "{text}: {reply}");
-            assert!(reply["message"].as_str().unwrap().contains("won't resend"));
+            steer_ends(&mut peer, &tid, text, "uncertain");
             let record = resume(&mut peer, &tid);
             assert_eq!(
                 record["turns"][0]["queued"][0]["state"], "uncertain",
@@ -1738,17 +1737,17 @@ fn review_checks_the_project_and_settings_before_steering_an_active_turn() {
         let result = call(&mut peer, change);
         assert_ne!(result["reply"], "error", "{result}");
         let mut drawer = handshake(&lever.surface);
-        let steer = call(
-            &mut drawer,
-            json!({"op":"send","thread":child,"text":"Check the result"}),
-        );
         let received = dir.0.join("review-steer");
         if action == "allow" {
-            assert_eq!(steer["reply"], "steered", "{steer}");
+            steer(&mut drawer, child, "Check the result");
             assert_eq!(std::fs::read_to_string(received).unwrap(), "Check the result");
             assert_eq!(review_ended(&mut watcher, &receipt)["state"], "done");
         } else {
-            assert_eq!(steer["code"], "refused", "{action} {steer}");
+            let refused = call(
+                &mut drawer,
+                json!({"op":"send","thread":child,"text":"Check the result"}),
+            );
+            assert_eq!(refused["code"], "refused", "{action} {refused}");
             assert!(!received.exists());
             assert_eq!(call(&mut peer, json!({"op":"stop","thread":child}))["reply"], "ok");
             assert_eq!(review_ended(&mut watcher, &receipt)["state"], "stopped");

@@ -3,6 +3,7 @@ mod stopped_repeat;
 
 use super::*;
 use crate::claude_code::{claude_instance_json, wait_for_instance_state, write_stub_account};
+use crate::common::steer_ends;
 
 fn parent_instance(dir: &Path, folder: &Path, claude: bool) -> Value {
     if claude {
@@ -657,8 +658,7 @@ fn losing_the_working_parent_before_dispatch_keeps_the_approved_prompt_unsent() 
         wait_until("checking the approved session", || {
             dir.0.join("checking-review").exists()
         });
-        let lost = call(&mut peer, json!({"op":"send","thread":parent,"text":"disconnect"}));
-        assert_eq!(lost["code"], "harness-error", "{lost}");
+        steer_ends(&mut peer, &parent, "disconnect", "uncertain");
         wait_until("the parent harness to exit", || {
             resume(&mut peer, &parent)["turns"][1]["state"] == "interrupted"
         });

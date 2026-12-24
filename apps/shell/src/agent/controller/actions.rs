@@ -110,7 +110,21 @@ impl AgentController {
                 | ThreadAction::CopyMessage { .. }
                 | ThreadAction::DiscardDraft(_)
         ) || (self.project.choosing_parent
-            && matches!(action, ThreadAction::ToggleProjectBrowse));
+            && matches!(action, ThreadAction::ToggleProjectBrowse))
+            || (self.state.may_leave()
+                && matches!(
+                    action,
+                    ThreadAction::List
+                        | ThreadAction::New
+                        | ThreadAction::NewInProject(_)
+                        | ThreadAction::Open(_)
+                        | ThreadAction::OpenDraft(_)
+                        | ThreadAction::OpenRequest(_)
+                        | ThreadAction::VisitActivity(_)
+                        | ThreadAction::BackFromSide
+                        | ThreadAction::FocusProject(_)
+                        | ThreadAction::LauncherPrompt { .. }
+                ));
         if self.state.is_busy() && !allowed_while_busy {
             return false;
         }
@@ -578,8 +592,8 @@ impl AgentController {
                 self.new_draft(project, None, effects);
                 effects.push(AgentEffect::Focus(FocusTarget::Composer));
             }
-            ThreadAction::LauncherPrompt { text, .. } => {
-                if text.trim().is_empty() || !self.can_open_from_launcher() {
+            ThreadAction::LauncherPrompt { text, send } => {
+                if text.trim().is_empty() || !self.can_open_from_launcher() || send && self.first_message_waits() {
                     return false;
                 }
                 self.new_draft(None, Some(text), effects);
@@ -1490,6 +1504,7 @@ impl AgentController {
                     return false;
                 }
                 self.state.begin_loading();
+                self.state.asked_to_open(&link.thread);
                 effects.push(AgentEffect::SendLeverCommand(AgentCommand::LoadHistory(link.thread)));
                 effects.push(AgentEffect::Focus(FocusTarget::Surface));
             }
@@ -1666,11 +1681,10 @@ impl AgentController {
         self.shares.clear_new_thread_shares();
         self.composer.sticky_quote_target = None;
         self.composer.notices = Default::default();
-        if self.state.select_thread(None) {
-            self.in_hand.wait_until_opened();
-            if self.state.configured() {
-                effects.push(AgentEffect::SendLeverCommand(AgentCommand::Select { thread: None }));
-            }
+        self.state.select_thread(None);
+        self.in_hand.wait_until_opened();
+        if self.state.configured() {
+            effects.push(AgentEffect::SendLeverCommand(AgentCommand::Select { thread: None }));
         }
         self.composer.restore_selection(&mut self.state, &saved);
         if let Some(side) = &saved.side {
@@ -1712,11 +1726,10 @@ impl AgentController {
         self.composer.active_unsent = Some(id);
         self.composer.sticky_quote_target = None;
         self.composer.notices = Default::default();
-        if self.state.select_thread(None) {
-            self.in_hand.wait_until_opened();
-            if self.state.configured() {
-                effects.push(AgentEffect::SendLeverCommand(AgentCommand::Select { thread: None }));
-            }
+        self.state.select_thread(None);
+        self.in_hand.wait_until_opened();
+        if self.state.configured() {
+            effects.push(AgentEffect::SendLeverCommand(AgentCommand::Select { thread: None }));
         }
         if project.is_some()
             || (recheck_at_home && !self.state.needs_first_run_card())
@@ -1805,15 +1818,17 @@ impl AgentController {
         self.composer.active_unsent = None;
         self.composer.sticky_quote_target = None;
         self.composer.notices = Default::default();
-        if self.state.select_thread(Some(source.thread().to_owned())) {
-            self.in_hand.wait_until_opened();
-            if self.state.configured() {
-                let command = match source {
-                    ThreadSource::Conversation(thread) if !resumed => AgentCommand::Select { thread: Some(thread) },
-                    _ => AgentCommand::RememberThread(source),
-                };
-                effects.push(AgentEffect::SendLeverCommand(command));
-            }
+        self.state.select_thread(Some(source.thread().to_owned()));
+        self.in_hand.wait_until_opened();
+        if self.state.configured() {
+            let command = match source {
+                ThreadSource::Conversation(thread) if !resumed => {
+                    self.state.asked_to_open(&thread);
+                    AgentCommand::Select { thread: Some(thread) }
+                }
+                _ => AgentCommand::RememberThread(source),
+            };
+            effects.push(AgentEffect::SendLeverCommand(command));
         }
         self.restore_thread_view(effects);
     }
@@ -1889,7 +1904,7 @@ impl AgentController {
 
     pub(super) fn list_destination(&self) -> Option<ThreadAction> {
         if !self.state.list_view()
-            || self.state.is_busy()
+            || !self.state.may_leave()
             || self.project.is_open()
             || self.project.saving
             || self.confirm_delete()
@@ -2005,6 +2020,9 @@ impl AgentController {
     }
 
     fn retry(&mut self, turn: u64, repeat: bool, effects: &mut Vec<AgentEffect>) -> bool {
+        if self.state.sending() {
+            return false;
+        }
         let asks = self.state.retry_offer(turn).is_some_and(|offer| offer.ask.is_some());
         if asks && !repeat {
             return self.apply_action(ThreadAction::AskRetry(turn), effects);
@@ -2014,19 +2032,12 @@ impl AgentController {
         };
         let message = newest.message.clone();
         self.unfolded.asking_retry = None;
-        self.state.begin_sending(&message);
         let command = AgentCommand::Retry {
+            request: Some(self.state.begin_sending(&message, None)),
             thread,
             retry: SendRetry { turn, repeat },
         };
-        effects.push(if self.resumes_hands() {
-            AgentEffect::ResumeAndSend {
-                grants: Vec::new(),
-                command,
-            }
-        } else {
-            AgentEffect::SendLeverCommand(command)
-        });
+        effects.push(self.dispatch(command, Vec::new(), false));
         effects.push(AgentEffect::Focus(FocusTarget::Composer));
         true
     }

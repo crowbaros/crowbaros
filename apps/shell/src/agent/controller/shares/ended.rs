@@ -12,7 +12,7 @@ impl Shares {
         self.clipboard_attach_on_next_send.clear();
         self.visual_attach_on_next_send.clear();
         self.use_attach_on_next_send.clear();
-        self.unsent_attach = None;
+        self.unsent_attach.clear();
         self.pending_clipboard_allowance.clear();
         self.pending_visual_allowance.clear();
         self.pending_use_allowance.clear();
@@ -48,21 +48,18 @@ impl Shares {
 
     pub(in crate::agent::controller) fn lever_refused(
         &mut self,
-        state: &AgentState,
         error_request: Option<&str>,
         error_code: Option<&ErrorCode>,
         effects: &mut Vec<AgentEffect>,
     ) {
-        if let Some(req_id) = error_request {
-            // Correlate request-scoped errors to their share card rather than revoking unsent composer shares.
-            if let Some((keys, is_allowance)) = self.pending_share_answers.remove(req_id) {
-                let should_cleanup = !matches!(error_code, Some(ErrorCode::NotShared));
-                for key in &keys {
-                    self.release_failed_share_card(key, req_id, is_allowance, should_cleanup, effects);
-                }
+        // Correlate request-scoped errors to their share card rather than revoking unsent composer shares.
+        if let Some(req_id) = error_request
+            && let Some((keys, is_allowance)) = self.pending_share_answers.remove(req_id)
+        {
+            let should_cleanup = !matches!(error_code, Some(ErrorCode::NotShared));
+            for key in &keys {
+                self.release_failed_share_card(key, req_id, is_allowance, should_cleanup, effects);
             }
-        } else {
-            self.revoke_unsent_shares(state, effects);
         }
     }
 

@@ -343,8 +343,6 @@ impl AgentState {
                     return true;
                 }
             }
-        } else {
-            self.sending.message = None;
         }
         self.error = Some(message);
         true

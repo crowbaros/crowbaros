@@ -829,7 +829,7 @@ impl Render for AgentSurface {
             }
         } else if state.list_view() {
             if split {
-                let free = !state.is_busy() && !controller.project.saving;
+                let free = state.may_leave() && !controller.project.saving;
                 let (label, action) = controller
                     .focused_project
                     .as_deref()
@@ -886,7 +886,7 @@ impl Render for AgentSurface {
             && let Some(notice) = self.history_notice(&controller, column, p, cx)
         {
             body = body.child(notice.px_0());
-        } else if state.turns().is_empty() && (state.is_busy() || state.working()) {
+        } else if state.turns().is_empty() && (state.is_busy() || state.sending() || state.working()) {
             let status = if state.loading() {
                 "Opening thread…"
             } else if state.sending() {

@@ -1,6 +1,7 @@
 mod recovery;
 
 use super::*;
+use crate::common::steer;
 use crate::common::wait_until;
 
 fn setup(dir: &Path, other: &Path) -> (RunningLever, UnixStream, String) {
@@ -924,8 +925,7 @@ fn the_children_can_finish_and_take_direction_while_a_different_parent_is_select
     assert_eq!(refused["code"], "refused", "{refused}");
     let mut watcher = handshake(&lever.person);
     resume(&mut watcher, &parent);
-    let directed = call(&mut peer, json!({"op":"send","thread":child,"text":"Check the result"}));
-    assert_eq!(directed["reply"], "steered", "{directed}");
+    steer(&mut peer, child, "Check the result");
     assert_eq!(review_ended(&mut watcher, &task)["state"], "done");
     assert_eq!(
         std::fs::read_to_string(dir.0.join("review-steer")).unwrap(),
@@ -1259,13 +1259,13 @@ fn steering_a_working_assignment_requires_its_original_directory() {
     let saved = dir.0.join("saved");
     std::fs::rename(&project, &saved).unwrap();
     std::fs::create_dir(&project).unwrap();
-    let steer = json!({"op":"send","thread":task["child"],"text":"Check the result"});
-    let refused = call(&mut peer, steer.clone());
+    let child = task["child"].as_str().unwrap();
+    let refused = call(&mut peer, json!({"op":"send","thread":child,"text":"Check the result"}));
     assert_eq!(refused["code"], "refused", "{refused}");
     assert!(!dir.0.join("review-steer").exists());
     std::fs::remove_dir(&project).unwrap();
     std::fs::rename(saved, project).unwrap();
-    assert_eq!(call(&mut peer, steer)["reply"], "steered");
+    steer(&mut peer, child, "Check the result");
     assert_eq!(report(&mut peer, &parent, 1)[0]["id"], task["task"]);
 }
 

@@ -202,7 +202,7 @@ impl Service {
         self.record().save_endings();
         if assignment.as_ref().is_some_and(|(_, task)| task.state.is_active())
             || self.thread_busy(thread)
-            || self.turns.has_working_subagent(thread)
+            || self.turns.has_work_beside_a_turn(thread)
             || self.turns.has_waiting_request(thread)
             || self.terminal_reads.has_work_for_thread(thread)
             || self.captures.has_work_for_thread(thread)

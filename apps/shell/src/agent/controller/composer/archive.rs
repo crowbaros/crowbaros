@@ -36,7 +36,7 @@ impl Composer {
         for workspace in self.workspaces.values_mut() {
             workspace.fail(INTERRUPTED.into());
         }
-        self.submitted.clone_from(&archive.pending);
+        self.submitted = archive.pending.iter().cloned().collect();
         self.archive = Some(Archive {
             next_key: seed,
             latest: Arc::new(archive),
@@ -44,14 +44,31 @@ impl Composer {
     }
 
     pub(in crate::agent::controller) fn pending_key(&self) -> Option<&str> {
-        self.submitted.as_ref()?.key.as_deref()
+        self.first_message()?.key.as_deref()
+    }
+
+    fn first_message(&self) -> Option<&Submission> {
+        self.submitted.iter().find(|sent| sent.key.is_some())
+    }
+
+    pub(in crate::agent::controller) fn submission_from(&self, thread: Option<&str>) -> Option<&Submission> {
+        self.submitted.iter().find(|sent| sent.is_from(thread))
+    }
+
+    pub(in crate::agent::controller) fn forget_submission(&mut self, thread: Option<&str>) -> Option<Submission> {
+        let at = self.submitted.iter().position(|sent| sent.is_from(thread))?;
+        Some(self.submitted.remove(at))
+    }
+
+    pub(in crate::agent::controller) fn sent_draft(&self) -> Option<&str> {
+        self.submitted
+            .iter()
+            .map(|sent| sent.owner.as_str())
+            .find(|owner| is_draft(owner))
     }
 
     pub(in crate::agent::controller) fn pending_owner(&self) -> Option<&str> {
-        self.submitted
-            .as_ref()
-            .filter(|s| s.key.is_some())
-            .map(|s| s.owner.as_str())
+        self.first_message().map(|sent| sent.owner.as_str())
     }
 
     pub(in crate::agent::controller) fn receipt_for_other_draft(&self, state: &AgentState) -> bool {
@@ -66,7 +83,8 @@ impl Composer {
     }
 
     pub(in crate::agent::controller) fn retryable_receipt(&self, state: &AgentState) -> Option<&str> {
-        self.receipt_key(state).filter(|_| !state.is_busy())
+        self.receipt_key(state)
+            .filter(|_| !state.is_busy() && !state.sends_from(None))
     }
 
     pub(in crate::agent::controller) fn retry_receipt(
@@ -174,7 +192,7 @@ impl Composer {
                     || history.list.focus.is_some()
                     || !history.list.expanded.is_empty())
         };
-        let pending = self.submitted.as_ref().filter(|submission| submission.key.is_some());
+        let pending = self.submitted.iter().find(|submission| submission.key.is_some());
         let owners = || self.unsent_threads.iter().map(|d| &d.id).chain(&followups);
         if &last.history == history
             && last.active.as_ref() == active
@@ -260,8 +278,19 @@ impl Composer {
         } else {
             effects.push(effect);
         }
-        self.submitted = Some(submission);
+        self.submitted.retain(|sent| sent.owner != submission.owner);
+        self.submitted.push(submission);
     }
+}
+
+impl Submission {
+    fn is_from(&self, thread: Option<&str>) -> bool {
+        thread.map_or_else(|| is_draft(&self.owner), |thread| self.owner == thread)
+    }
+}
+
+fn is_draft(owner: &str) -> bool {
+    owner.is_empty() || owner.starts_with(UNSENT_DRAFT_PREFIX)
 }
 
 fn copy_owner<T: Clone>(key: &str, source: &HashMap<String, T>, destination: &mut HashMap<String, T>) {

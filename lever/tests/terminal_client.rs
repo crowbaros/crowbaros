@@ -1599,9 +1599,11 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
     let reply_effort_set = find_reply("effort-set");
     let reply_switches_set = find_reply("switches-set");
     let reply_commands = find_reply("commands");
-    let reply_steered = find_reply("steered");
     let ev_steered = find_event("steered");
-    let reply_queued = find_reply("queued");
+    let reply_steering = find_reply("queued");
+    assert_eq!(reply_steering["state"], "steering");
+    let mut reply_queued = reply_steering.clone();
+    reply_queued["state"] = json!("queued");
     let reply_waits = find_reply("waits");
     let ev_queued = find_event("queued");
     let ev_closed = find_event("closed");
@@ -1722,7 +1724,7 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
                 (19, "set-effort") => write_framed(&mut stream, &reply_effort_set),
                 (20, "commands") => write_framed(&mut stream, &reply_commands),
                 (21, "send") => {
-                    write_framed(&mut stream, &reply_steered);
+                    write_framed(&mut stream, &reply_steering);
                     write_framed(&mut stream, &ev_steered);
                     write_framed(&mut stream, &ev_text);
                     write_framed(&mut stream, &ev_done);
@@ -5107,7 +5109,7 @@ fn a_message_that_waits_is_taken_back_or_dropped_by_a_stop() {
     first.signal(libc::SIGINT);
     first.wait_for_err("Stopped.\n");
     assert_eq!(first.ended(), 130);
-    third.wait_for_err("Not sent: the turn before it was stopped.");
+    third.wait_for_err("Not sent: the turn was stopped.");
     assert_eq!(third.ended(), 130);
     let shown = lab.run(&["--resume", &thread], "");
     assert!(shown.err.contains("[not sent] Third plan."), "{shown:?}");

@@ -311,12 +311,15 @@ const STOPPED_BEFORE_SEND: &str = "The Agent was stopped before this message was
 /// Tells the controller a queued send never reached Lever, so the composer
 /// stops waiting and the person can send it again.
 fn not_sent(tx: &crate::events::Sender, command: &agent::types::AgentCommand, message: &str) {
-    let draft_key = match command {
-        agent::types::AgentCommand::AskSide(request) => Some(request.draft_key.clone()),
-        agent::types::AgentCommand::Send { draft_key, .. } => draft_key.clone(),
-        _ => None,
+    use agent::types::AgentCommand;
+    let (thread, draft_key) = match command {
+        AgentCommand::AskSide(request) => (None, Some(request.draft_key.clone())),
+        AgentCommand::Send { thread, draft_key, .. } => (thread.clone(), draft_key.clone()),
+        AgentCommand::Retry { thread, .. } | AgentCommand::Recheck { thread, .. } => (Some(thread.clone()), None),
+        _ => (None, None),
     };
     let _ = tx.send(crate::events::Event::SendNotSent {
+        thread,
         draft_key,
         message: message.to_owned(),
     });
