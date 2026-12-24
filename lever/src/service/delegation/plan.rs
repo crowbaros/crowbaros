@@ -462,7 +462,7 @@ impl Service {
             }
         }
         let session_id = record
-            .research_session(planning.request, choice, planning.folder, &continuation_key)
+            .limited_session(planning.request, choice, planning.folder, &continuation_key)
             .map_err(storage)?
             .filter(|session| self.session_free(&inst.id, child, session))
             .ok_or_else(unavailable)?;
@@ -491,7 +491,7 @@ impl Service {
     ) -> Result<ReviewPlan, Refusal> {
         let record = self.recorded();
         let session_id = record
-            .work_session(&planning.request.thread, choice, planning.folder)
+            .ordinary_session(&planning.request.thread, choice, planning.folder)
             .map_err(storage)?
             .filter(|session| self.session_free(&choice.instance, child, session))
             .ok_or_else(|| denied(NOT_CONTINUED))?;

@@ -95,7 +95,7 @@ and keeps an issue about what fails.
 [Testing new harness releases](../docs/development/lever-harness-releases.md)
 says how to accept a release and what still needs a signed-in account.
 
-The [review return checks](tests/in_process/service_in_process/review_returns/README.md)
+The [result return checks](tests/in_process/service_in_process/review_returns/README.md)
 show how queued messages, Stop, independent children and restarts affect
 the parent's reply. The Rust checks run in the test suite. The TLA+ model
 can be explored separately.
@@ -3145,7 +3145,8 @@ its source. A thread [gives a task](#delegate) through the Agent or a terminal.
 
 Tasks saved before every delegate was given its work the same way still open,
 show their results and keep the access they had. One that was given its own
-windows for a turn keeps read-only commands and has no windows.
+windows for a turn keeps read-only commands and has no windows. One that could
+only read and did not say with which tools shows those its harness gives it.
 
 While a group has unfinished tasks and still reports to the parent, the
 parent’s first `tasks` page carries `parent_activity`.

@@ -141,7 +141,7 @@ fn a_child_uses_its_own_window(model: &str) {
     let mut watcher = handshake(&lever.person);
     watcher.set_read_timeout(Some(PATIENCE)).unwrap();
     resume(&mut watcher, &parent);
-    let mut task = windows::work(&parent);
+    let mut task = windows::assignment(&parent);
     task["instance"] = json!("real");
     task["model"] = json!(model);
     let receipt = call(&mut peer, task);
@@ -430,11 +430,11 @@ fn a_child_works(dir: &TempDir, mode: &str, outside: &Path, commands: &[&str]) -
     let mut calls: Vec<Value> = commands
         .iter()
         .map(|command| {
-            json!({"name":"exec_command","native":true,"work":true,
+            json!({"name":"exec_command","native":true,"delegate":true,
                 "arguments":{"cmd":command,"shell":"/bin/bash"}})
         })
         .collect();
-    calls.push(json!({"name":"offered","work":true,"arguments":{}}));
+    calls.push(json!({"name":"offered","delegate":true,"arguments":{}}));
     let (_model, instance) = real_codex(&dir.0, CODE_MODE, &json!(calls));
     let lever = start_with_instances(&dir.0, vec![instance]);
     let mut person = handshake(&lever.person);

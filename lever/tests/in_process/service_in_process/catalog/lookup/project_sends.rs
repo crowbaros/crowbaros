@@ -84,7 +84,7 @@ fn send_reply(svc: &mut Service, log: &mut Log, request: &Value) -> Value {
 }
 
 #[test]
-fn review_targets_only_show_saved_models_and_efforts_for_the_verified_parent_folder() {
+fn targets_only_show_saved_models_and_efforts_for_the_verified_parent_folder() {
     let dir = TempDir::new();
     let book = TempDir::new();
     let chapter = TempDir(book.0.join("Chapter"));

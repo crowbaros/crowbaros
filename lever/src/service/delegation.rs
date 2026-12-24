@@ -518,7 +518,7 @@ impl Service {
         let unusable = |message: &str| error_outcome(ErrorCode::InvalidRequest, message);
         let history = self
             .recorded()
-            .research_history(&request.thread, request.turn)
+            .parent_history(&request.thread, request.turn)
             .map_err(|_| unusable("Could not read the parent’s earlier turns."))?;
         if !super::requests::task_scope(self.secret_files(), &request.thread, &history) {
             return Err(unusable("Choose text without private input instead."));

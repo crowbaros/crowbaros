@@ -345,7 +345,7 @@ fn check_withdrawn_choice(drawer: &mut UnixStream, held: &Value, current: &Value
 }
 
 #[test]
-fn a_new_research_assignment_withdraws_the_older_groups_recovery_choice() {
+fn a_new_assignment_withdraws_the_older_groups_recovery_choice() {
     let dir = TempDir::new();
     let (mut lever, mut peer, parent) = review_parent(&dir.0);
     let first = call(&mut peer, review(&parent, "first", "wait"));
@@ -673,7 +673,7 @@ fn a_storage_failure_on_the_second_child_rolls_back_the_group_before_dispatch() 
 }
 
 #[test]
-fn resuming_research_preserves_the_saved_context_and_completion_conditions() {
+fn resuming_a_task_preserves_the_saved_context_and_completion_conditions() {
     let dir = TempDir::new();
     let (mut lever, mut peer, parent) = review_parent(&dir.0);
     std::fs::write(dir.0.join("hold-review"), "").unwrap();

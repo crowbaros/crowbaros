@@ -1,6 +1,6 @@
 # When the answers return
 
-A review belongs to the turn that asked for it. Making a child independent
+A task belongs to the turn that asked for it. Making a child independent
 changes which work the parent's Stop can reach. The assignment still
 points to the same turn.
 

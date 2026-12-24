@@ -394,7 +394,7 @@ fn an_interrupted_independent_thread_resumes_only_on_the_persons_message() {
 }
 
 #[test]
-fn promotion_during_research_keeps_project_checks_and_removes_the_parent_from_prompt_admission() {
+fn promotion_before_a_prompt_keeps_project_checks_and_removes_the_parent_from_its_admission() {
     for restrict in [true, false] {
         let dir = TempDir::new();
         let (lever, mut peer, parent) = review_parent(&dir.0);
@@ -402,7 +402,7 @@ fn promotion_during_research_keeps_project_checks_and_removes_the_parent_from_pr
         resume(&mut watcher, &parent);
         let hold = dir.0.join("hold-review");
         std::fs::write(&hold, "").unwrap();
-        let request = review(&parent, "research", "One question");
+        let request = review(&parent, "question", "One question");
         let receipt = call(&mut peer, request);
         assert_eq!(receipt["reply"], "delegated", "{receipt}");
         wait_until("checking the review", || dir.0.join("checking-review").exists());

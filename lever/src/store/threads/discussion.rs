@@ -266,7 +266,7 @@ impl Store {
             .map_err(|e| format!("Could not check the parent’s turn: {e}"))
     }
 
-    pub(crate) fn research_history(&self, parent: &str, before: u64) -> Result<serde_json::Value, String> {
+    pub(crate) fn parent_history(&self, parent: &str, before: u64) -> Result<serde_json::Value, String> {
         let failed = |e| format!("Could not read the earlier turns: {e}");
         let mut query = self
             .conn

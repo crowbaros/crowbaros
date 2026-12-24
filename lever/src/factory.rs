@@ -547,7 +547,7 @@ mod tests {
     }
 
     #[test]
-    fn opencode_review_targets_require_free_models_and_the_verified_cli() {
+    fn opencode_read_only_targets_require_free_models_and_the_verified_cli() {
         let mut instance = builtin_opencode();
         assert!(review_efforts(&instance, Some("2.4.5")).is_empty());
         instance.free_hosted_models = true;
@@ -591,7 +591,7 @@ mod tests {
     }
 
     #[test]
-    fn claude_review_targets_require_a_known_capable_version_and_no_extra_arguments() {
+    fn claude_read_only_targets_require_a_known_capable_version_and_no_extra_arguments() {
         let mut instance = builtin_claude_code();
         assert!(review_efforts(&instance, None).is_empty());
         assert!(review_efforts(&instance, Some("2.1.337")).is_empty());

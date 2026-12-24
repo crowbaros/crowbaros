@@ -722,14 +722,14 @@ fn a_correction_goes_to_the_same_child_and_never_turns_a_reader_into_a_writer() 
     working.end(&child, 2);
     assert_eq!(working.task(), "done");
 
-    let research = tool(
+    let less = tool(
         &working.pair,
         "main",
         "delegate",
         json!({"key":"four","assignments":[{"instance":"fake","model":MODEL,"effort":"high","brief":"Read it",
             "continue_child":child,"access":"files-only"}]}),
     );
-    refused(&working.pair.response(&research), "has its parent’s access");
+    refused(&working.pair.response(&less), "has its parent’s access");
     working
         .pair
         .db

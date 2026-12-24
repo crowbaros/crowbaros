@@ -297,7 +297,7 @@ fn task_result_checks_the_offset_and_stops_at_an_exact_page_boundary() {
 }
 
 #[test]
-fn review_targets_keep_empty_discovery_private_before_and_after_the_folder_check() {
+fn targets_keep_empty_discovery_private_before_and_after_the_folder_check() {
     let dir = TempDir::new();
     let (mut svc, handle, mut log, _, _, auth, _) = caller(&dir, HarnessKind::OpenCode);
     let spawns = handle.spawns();
@@ -342,7 +342,7 @@ fn access_lever_cannot_confirm_explains_how_to_proceed_without_exposing_the_pare
 }
 
 #[test]
-fn review_targets_count_each_child_with_follow_ups_once_when_the_folder_check_returns() {
+fn targets_count_each_child_with_follow_ups_once_when_the_folder_check_returns() {
     let dir = TempDir::new();
     let (mut svc, handle, mut log, db, thread, auth, _) = setup_caller(&dir, HarnessKind::OpenCode, true);
     let rules =
@@ -382,7 +382,7 @@ fn review_targets_count_each_child_with_follow_ups_once_when_the_folder_check_re
 }
 
 #[test]
-fn review_targets_leave_admission_to_recheck_capacity_after_the_folder_check() {
+fn targets_leave_admission_to_recheck_capacity_after_the_folder_check() {
     let dir = TempDir::new();
     let (mut svc, handle, mut log, db, thread, auth, _) = setup_caller(&dir, HarnessKind::OpenCode, true);
     let targets = json!({"op":"mcp-call","auth":auth,"meta_session":"main","tool":"delegate_targets","arguments":{}});
@@ -430,7 +430,7 @@ fn review_targets_leave_admission_to_recheck_capacity_after_the_folder_check() {
 }
 
 #[test]
-fn review_targets_report_an_unreadable_count_without_guessing_or_starting_work() {
+fn targets_report_an_unreadable_count_without_guessing_or_starting_work() {
     let dir = TempDir::new();
     let (mut svc, handle, mut log, db, _, auth, _) = setup_caller(&dir, HarnessKind::OpenCode, true);
     let targets = json!({"op":"mcp-call","auth":auth,"meta_session":"main","tool":"delegate_targets","arguments":{}});
@@ -680,7 +680,7 @@ fn review_confirmation_belongs_to_the_person_and_expires_with_the_bridge() {
 }
 
 #[test]
-fn a_changed_research_session_keeps_the_catalog_update_but_never_gets_the_brief() {
+fn a_changed_session_keeps_the_catalog_update_but_never_gets_the_brief() {
     let dir = TempDir::new();
     let (mut svc, handle, mut log, path) = build_with_config(
         &dir,
@@ -697,7 +697,7 @@ fn a_changed_research_session_keeps_the_catalog_update_but_never_gets_the_brief(
         "INSERT INTO threads (id,title,cwd,harness_instance,session_instance,harness_session_id,
              session_continuation_key,mode,model,effort,access_instance,access_session_id,access_cwd,access_config,created_at,updated_at)
          VALUES ('parent','Question',?1,'fake','fake','main',NULL,'read-only+never','example','high','fake','main',?1,'read-only',1,2),
-                ('child','Research',?1,'fake','fake','original',?2,'read-only+never','example','high','fake','original',?1,'read-only',2,3)",
+                ('child','Count',?1,'fake','fake','original',?2,'read-only+never','example','high','fake','original',?1,'read-only',2,3)",
         rusqlite::params![cwd, format!("codex:{}", "a".repeat(64))],
     ).unwrap();
     db.execute_batch(

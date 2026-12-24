@@ -388,7 +388,7 @@ fn inheritance_selects_only_completed_person_and_agent_text() {
         )
         .unwrap();
     assert_eq!(
-        store.research_history("parent", 13).unwrap(),
+        store.parent_history("parent", 13).unwrap(),
         json!([
             {"turn":1,"person":"Read","agent":"A"},{"turn":8,"person":"Another turn","agent":""}
         ])
@@ -404,7 +404,7 @@ fn inherited_turns_fit_the_prompt_after_json_escaping_and_keep_their_order() {
             [turn],
         ).unwrap();
     }
-    let history = || store.research_history("parent", 11).unwrap();
+    let history = || store.parent_history("parent", 11).unwrap();
     let recent = history();
     let turns: Vec<_> = recent
         .as_array()

@@ -1181,7 +1181,7 @@ fn symlink_alias_and_sibling_traversal_refuse_automatic_delivery_in_copy() {
 }
 
 #[test]
-fn review_targets_checks_copy_when_no_project_folders_remain() {
+fn targets_checks_copy_when_no_project_folders_remain() {
     let mut env = CopyReviewEnv::new();
     {
         let db = rusqlite::Connection::open(&env.db_path).unwrap();

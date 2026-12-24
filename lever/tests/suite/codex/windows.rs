@@ -103,7 +103,7 @@ else:
     }
 }
 
-pub(super) fn work(parent: &str) -> Value {
+pub(super) fn assignment(parent: &str) -> Value {
     let mut request = review(parent, "windows", BRIEF);
     request["assignments"][0]["access"] = json!("parent");
     request
@@ -118,7 +118,7 @@ impl Desk {
     }
 
     fn give(&mut self) -> (Value, String) {
-        let receipt = call(&mut self.peer, work(&self.parent));
+        let receipt = call(&mut self.peer, assignment(&self.parent));
         assert_eq!(receipt["reply"], "delegated", "{receipt}");
         let child = receipt["tasks"][0]["child"].as_str().unwrap().to_owned();
         (receipt, child)

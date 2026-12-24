@@ -220,9 +220,9 @@ fn a_handoff_tracks_the_reassigned_turn_and_leaves_a_promoted_decision_in_its_ch
     );
     assert_eq!(follow["turn"], 2, "{follow}");
     assert_eq!(text_of(&turn_events(&mut drawer, reused, 2)), "answered");
-    let mut research = review(&parent, "continue", "Which change?");
-    research["assignments"][0]["continue_child"] = json!(reused);
-    let next = call(&mut peer, research.clone());
+    let mut again = review(&parent, "continue", "Which change?");
+    again["assignments"][0]["continue_child"] = json!(reused);
+    let next = call(&mut peer, again.clone());
     assert_eq!(next["tasks"][0]["child"], reused, "{next}");
     wait_until("the second assignment's question", || {
         resume(&mut drawer, reused)["turns"][2]["requests"][0]["state"] == "waiting"
@@ -243,7 +243,7 @@ fn a_handoff_tracks_the_reassigned_turn_and_leaves_a_promoted_decision_in_its_ch
     assert_eq!(tasks[2]["id"], next["tasks"][0]["task"]);
     assert_eq!(tasks[2]["child"]["turn"], 3);
     assert_eq!(tasks[2]["decisions"][0]["request"], attached);
-    assert_eq!(call(&mut peer, research), next);
+    assert_eq!(call(&mut peer, again), next);
     assert_eq!(call(&mut drawer, json!({"op":"stop","thread":parent}))["reply"], "ok");
     assert_eq!(
         resume(&mut drawer, independent)["turns"][0]["requests"][0]["state"],
@@ -282,14 +282,14 @@ fn the_handoff_marks_shortened_questions_and_leaves_response_choices_in_the_chil
 }
 
 #[test]
-fn the_terminal_changes_model_and_moves_the_parent_without_restarting_research() {
+fn the_terminal_changes_model_and_moves_the_parent_without_restarting_its_task() {
     let dir = TempDir::new();
     let other = TempDir::new();
     let (lever, mut peer, parent) = setup(&dir.0, &other.0);
     let request = review(&parent, "one", "part 1");
     let task = call(&mut peer, request.clone());
     assert_eq!(task["reply"], "delegated", "{task}");
-    wait_until("research to start", || dir.0.join("ready-1").exists());
+    wait_until("the task to start", || dir.0.join("ready-1").exists());
     let socket_dir = dir.0.join("crowbar-lever");
     std::fs::create_dir(&socket_dir).unwrap();
     std::os::unix::fs::symlink(&lever.person, socket_dir.join("person")).unwrap();

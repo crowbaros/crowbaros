@@ -931,8 +931,8 @@ impl<'a> Recorded<'a> {
         self.store.task_progress(parent, cwd)
     }
 
-    pub(super) fn research_history(&self, parent: &str, before: u64) -> Result<serde_json::Value, String> {
-        self.store.research_history(parent, before)
+    pub(super) fn parent_history(&self, parent: &str, before: u64) -> Result<serde_json::Value, String> {
+        self.store.parent_history(parent, before)
     }
 
     pub(super) fn task_decisions(&self, child: &TaskChild) -> Vec<&'a crate::store::RequestRecord> {
@@ -1072,14 +1072,14 @@ impl<'a> Recorded<'a> {
         self.store.prior_review(request)
     }
 
-    pub(super) fn research_session(
+    pub(super) fn limited_session(
         &self,
         request: &ReviewGroup,
         choice: &Assignment,
         folder: &ReviewFolder,
         continuation_key: &str,
     ) -> Result<Option<String>, String> {
-        self.store.research_session(request, choice, folder, continuation_key)
+        self.store.limited_session(request, choice, folder, continuation_key)
     }
 
     pub(super) fn review_count(&self, thread: &str, except: Option<&str>) -> Result<usize, String> {
@@ -1138,13 +1138,13 @@ impl<'a> Recorded<'a> {
         self.store.work_link(thread)
     }
 
-    pub(super) fn work_session(
+    pub(super) fn ordinary_session(
         &self,
         parent: &str,
         choice: &Assignment,
         folder: &ReviewFolder,
     ) -> Result<Option<String>, String> {
-        self.store.work_session(parent, choice, folder)
+        self.store.ordinary_session(parent, choice, folder)
     }
 
     pub(super) fn side_parent(&self, thread: &str) -> Result<Option<String>, String> {

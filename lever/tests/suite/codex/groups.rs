@@ -125,7 +125,7 @@ fn unavailable_delegation_keeps_harness_and_parent_details_out_of_tool_results()
 }
 
 #[test]
-fn review_targets_show_only_this_parents_capacity_across_groups_and_instances() {
+fn targets_show_only_this_parents_capacity_across_groups_and_instances() {
     let dir = TempDir::new();
     let mut spare = codex_instance("spare", "Spare", &dir.0.join("spare"));
     spare["enabled"] = json!(false);
@@ -140,7 +140,7 @@ fn review_targets_show_only_this_parents_capacity_across_groups_and_instances() 
     let filtered = json!({"name":"delegate_targets","arguments":{"instance":"spare"}});
     let available = json!({"name":"delegate_targets","arguments":{"instance":"fixture"}});
     let forged = json!({"name":"delegate_targets","arguments":{"thread":foreign}});
-    let research = bridge_assignment("question", "wait");
+    let asked = bridge_assignment("question", "wait");
     let pair = give("pair", &["wait", "wait"]);
     let extra = bridge_assignment("full", "wait");
     let n = send_calls(
@@ -148,7 +148,7 @@ fn review_targets_show_only_this_parents_capacity_across_groups_and_instances() 
         &mut peer,
         &parent,
         json!([
-            targets, research, filtered, available, pair, targets, research, pair, extra, forged
+            targets, asked, filtered, available, pair, targets, asked, pair, extra, forged
         ]),
     );
     let result = tool_results(&mut peer, &parent, n);
@@ -218,7 +218,7 @@ fn review_targets_show_only_this_parents_capacity_across_groups_and_instances() 
 }
 
 #[test]
-fn review_targets_reserve_no_places_while_a_group_waits_for_confirmation() {
+fn targets_reserve_no_places_while_a_group_waits_for_confirmation() {
     let dir = TempDir::new();
     let (lever, mut peer, parent) = review_parent(&dir.0);
     let mut person = handshake(&lever.person);
@@ -251,7 +251,7 @@ fn review_targets_reserve_no_places_while_a_group_waits_for_confirmation() {
 }
 
 #[test]
-fn review_targets_reclaim_a_place_after_completion_and_after_promotion() {
+fn targets_reclaim_a_place_after_completion_and_after_promotion() {
     let dir = TempDir::new();
     let (_lever, mut peer, parent) = review_parent(&dir.0);
     let (_, receipt) = group(&mut peer, &dir.0, &parent, &["part 1", "part 2"]);

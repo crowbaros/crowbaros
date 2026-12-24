@@ -579,7 +579,7 @@ impl Store {
             .map_err(|e| format!("could not check how the group works: {e}"))
     }
 
-    pub(crate) fn research_session(
+    pub(crate) fn limited_session(
         &self,
         request: &ReviewGroup,
         choice: &Assignment,
@@ -608,7 +608,7 @@ impl Store {
         ).optional().map_err(|e| format!("could not check the child's session: {e}"))
     }
 
-    pub(crate) fn work_session(
+    pub(crate) fn ordinary_session(
         &self,
         parent: &str,
         choice: &Assignment,
@@ -726,7 +726,7 @@ impl Store {
                             let key = continuation_key.as_deref().ok_or(taken)?;
                             if choice.continue_child.as_ref() != Some(child)
                                 || self.saved_limit(child)? != *access
-                                || self.research_session(request, choice, folder, key)? != *session_id
+                                || self.limited_session(request, choice, folder, key)? != *session_id
                             {
                                 return Err(taken.into());
                             }
@@ -741,7 +741,7 @@ impl Store {
                     } => {
                         if session_id.is_some() {
                             if choice.continue_child.as_ref() != Some(child)
-                                || self.work_session(&request.thread, choice, folder)? != *session_id
+                                || self.ordinary_session(&request.thread, choice, folder)? != *session_id
                             {
                                 return Err(taken.into());
                             }
