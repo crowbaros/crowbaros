@@ -14,27 +14,50 @@ pub(crate) struct WorkspacesChanged {
     pub(crate) drawn: Vec<(String, Duration)>,
 }
 
+/// The commits of one window or layer, and how many the last report that named it gave.
+#[derive(Default)]
+struct Commits {
+    made: u64,
+    reported: u64,
+    window: Option<SurfaceId>,
+}
+
 /// Commit counts, workspace-change redraw timings, the shell's last
 /// `launching` mark, and the surfaces waiting for their first frame to reach
 /// a display.
 #[derive(Default)]
 pub(crate) struct Evidence {
-    commit_counts: BTreeMap<String, u64>,
+    commits: BTreeMap<String, Commits>,
     last_report: Option<Instant>,
     workspaces_changed: Option<WorkspacesChanged>,
     launching: Option<Instant>,
     pending_first_draws: BTreeMap<u64, Vec<SurfaceId>>,
     #[cfg(any(test, feature = "test-support"))]
     first_frames_shown: Vec<String>,
+    #[cfg(any(test, feature = "test-support"))]
+    reports: Vec<String>,
 }
 
 impl Evidence {
-    pub(crate) fn record_commit(&mut self, label: String) {
-        *self.commit_counts.entry(label).or_insert(0) += 1;
+    /// Counts a commit of a layer, or of `window`.
+    pub(crate) fn record_commit(&mut self, label: String, window: Option<SurfaceId>) {
+        let commits = self.commits.entry(label).or_default();
+        commits.made += 1;
+        commits.window = window;
     }
 
-    pub(crate) fn commit_counts(&self) -> &BTreeMap<String, u64> {
-        &self.commit_counts
+    /// The total of each window and layer that committed since the last call. A window that is no
+    /// longer `open` is given a last time if it committed, and then forgotten.
+    pub(crate) fn take_commits(&mut self, open: impl Fn(SurfaceId) -> bool) -> Vec<(String, u64)> {
+        let mut changed = Vec::new();
+        self.commits.retain(|label, commits| {
+            if commits.reported < commits.made {
+                commits.reported = commits.made;
+                changed.push((label.clone(), commits.made));
+            }
+            commits.window.is_none_or(&open)
+        });
+        changed
     }
 
     pub(crate) fn report_due(&mut self, now: Instant, every: Duration) -> bool {
@@ -98,6 +121,16 @@ impl Evidence {
     }
 
     #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn record_report(&mut self, line: String) {
+        self.reports.push(line);
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn reports(&self) -> Vec<String> {
+        self.reports.clone()
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn first_frames_shown(&self) -> Vec<String> {
         self.first_frames_shown.clone()
     }
@@ -106,6 +139,29 @@ impl Evidence {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_report_names_only_what_committed_since_the_last_and_forgets_a_closed_window() {
+        let mut evidence = Evidence::default();
+        let commit = |evidence: &mut Evidence, label: &str, window| evidence.record_commit(label.into(), window);
+        let given = |label: &str, total| (label.to_string(), total);
+
+        commit(&mut evidence, "layer bar", None);
+        commit(&mut evidence, "window 0x7 foot", Some(7));
+        commit(&mut evidence, "window 0x7 foot", Some(7));
+        assert_eq!(
+            evidence.take_commits(|_| true),
+            [given("layer bar", 1), given("window 0x7 foot", 2)]
+        );
+        assert_eq!(evidence.take_commits(|_| true), []);
+
+        commit(&mut evidence, "layer bar", None);
+        assert_eq!(evidence.take_commits(|_| true), [given("layer bar", 2)]);
+
+        commit(&mut evidence, "window 0x7 foot", Some(7));
+        assert_eq!(evidence.take_commits(|_| false), [given("window 0x7 foot", 3)]);
+        assert_eq!(evidence.commits.keys().collect::<Vec<_>>(), ["layer bar"]);
+    }
 
     #[test]
     fn launching_mark_is_consumed_once_and_dropped_after_sixty_seconds() {

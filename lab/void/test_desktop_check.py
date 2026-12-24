@@ -919,22 +919,22 @@ class StillDesktopAndBar(unittest.TestCase):
 
 
 class DisplayUnplugged(unittest.TestCase):
-    def test_layer_commits_reads_the_last_report(self):
+    def test_layer_commits_reads_the_last_report_that_names_each_layer(self):
         log = ('INFO crowbar_compositor: commits so far: layer crowbaros-bar: 3, layer crowbaros-dock: 3 frames=4\n'
                'INFO crowbar_compositor: output disconnected name=Virtual-1\n'
-               'INFO crowbar_compositor: commits so far: layer crowbaros-bar: 9, layer crowbaros-dock: 8, '
+               'INFO crowbar_compositor: commits so far: layer crowbaros-bar: 9, '
                'layer crowbaros-wallpaper: 7, window 0x2d foot: 2 frames=12\n')
 
         def responder(user, command):
             if 'commits so far' in command:
-                return 0, log.splitlines()[-1] + '\n', ''
+                return 0, ''.join(line + '\n' for line in log.splitlines() if 'commits so far' in line), ''
             return 1, '', ''
 
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         session = desktop_session.DesktopSession(FakeGuest(temporary.name, responder))
         self.addCleanup(session.close)
-        self.assertEqual(session.layer_commits(), {'bar': 9, 'dock': 8, 'wallpaper': 7})
+        self.assertEqual(session.layer_commits(), {'bar': 9, 'dock': 3, 'wallpaper': 7})
 
 
 class AgentSurface(unittest.TestCase):
