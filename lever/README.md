@@ -1118,14 +1118,19 @@ ACP today:
 - **What waits for a thread's work.** A thread's turn, its subagents and the
   commands that Lever moved are its work. Beside a subagent or a moved command,
   the person's next message goes ahead, since reading it is why the command
-  moved. So does a change of Model, mode, effort or switch on the same harness.
+  moved. So does a message that an Agent sends with
+  [`send_thread`](#sending-and-stopping-another-thread), whether it comes when
+  no turn works or was queued before, and a change of Model, mode, effort or
+  switch on the same harness. While a subagent asks the person something, a
+  queued message waits, and `send_thread` is refused and says why.
+
   Everything else waits or is refused as `working`: a changed harness setting,
   another harness, [Retry](#sending-a-message-again), delete, a move to another
   project, idle compaction, and each turn that Lever begins itself. Those are
   the turns for a wait that came, a recheck or a report that returns. Such a
   turn can be about what the command is still doing, and nobody watches for it
-  as the person watches for an answer. Claude Code says that it ends a moved
-  command after 30 minutes, so the turn doesn't wait for good.
+  as the sender of a message watches for an answer. Claude Code says that it
+  ends a moved command after 30 minutes, so the turn doesn't wait for good.
 
   Work that Claude Code left in the background itself, such as a development
   server, can run for good, and Lever has no Stop for it. It only keeps the
@@ -4495,12 +4500,17 @@ Use `send_thread` with a thread ID and a plain message. Omit `delivery` for
 {"thread_id":"t-01a2b3c4d5e6","message":"Check the dates in chapter two.","delivery":"queue"}
 ```
 
-| Delivery | Idle | Working |
+| Delivery | No turn works | A turn works |
 | --- | --- | --- |
 | `auto` | Start a turn | Steer if the harness accepts it, otherwise queue |
 | `queue` | Start a turn | Wait behind the current turn |
 | `steer` | Refuse | Send into the current turn only if the harness accepts it |
-| `restart` | Start a turn | Stop the turn and its subagents, then start another |
+| `restart` | Start a turn | Stop the turn, its subagents and its moved commands, then start another |
+
+A thread's subagent or [moved command](#the-harness) can outlast its turn. A
+message then starts a turn beside it, and `restart` stops nothing. A message
+that changes `instance` is refused until that work ends, and so is any message
+while a subagent waits for the person's answer. Both refusals say so.
 
 A restart waits for cancellation. Finish active assignments and pending
 steers and clear the queue before restarting. If delivery is uncertain,
@@ -4508,9 +4518,9 @@ Lever will not send the message again. Check the thread before retrying.
 A send to an idle thread is refused while its queued messages
 [wait for the person](#sending-a-message-again). The refusal says so.
 
-Pass `instance`, `model`, `effort` or `mode` only when idle or restarting.
-Use IDs from [`list_harnesses`](#list_harnesses). Lever checks the choices
-in the destination folder before it interrupts work. Switching instances
+Pass `instance`, `model`, `effort` or `mode` only when no turn works or when
+restarting. Use IDs from [`list_harnesses`](#list_harnesses). Lever checks the
+choices in the destination folder before it interrupts work. Switching instances
 uses the same history handoff and move record as a send from the drawer.
 It leaves the person's last pick alone. The destination can keep its
 access or tighten it. Auto and Accept edits are incomparable. Choose

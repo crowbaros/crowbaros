@@ -379,6 +379,105 @@ fn auto_and_queue_start_idle_turns_and_steer_needs_a_running_turn() {
     }
 }
 
+fn moved_command(thread: &str, state: &str) -> HarnessEvent {
+    HarnessEvent::Act {
+        thread_id: thread.to_owned(),
+        harness_call_id: "check".into(),
+        is_new: state == "working",
+        kind: Some("command".into()),
+        title: Some("cargo test".into()),
+        state: Some(state.into()),
+        detail: None,
+    }
+}
+
+fn work_beside_a_turn(thread: &str) -> [Vec<HarnessEvent>; 2] {
+    [
+        vec![task_helper(thread, "working")],
+        vec![moved_command(thread, "working"), moved_command(thread, "background")],
+    ]
+}
+
+#[test]
+fn a_message_from_another_thread_goes_ahead_beside_a_subagent_or_a_moved_command() {
+    for work in 0..2 {
+        for (delivery, while_the_turn_works) in [("auto", false), ("queue", false), ("restart", false), ("queue", true)]
+        {
+            let case = format!("{delivery}, work {work}, turn works: {while_the_turn_works}");
+            let mut pair = Pair::with_instances("full-access", true);
+            let target = pair.target.clone();
+            pair.harness.push_events(work_beside_a_turn(&target)[work].clone());
+            pair.service.on_harness_readable(&mut pair.log);
+            let send = pair.send(delivery);
+            if while_the_turn_works {
+                assert_eq!(result(&pair.response(&send))["delivered"], "queued", "{case}");
+                finish_turn(&mut pair.service, &pair.harness, &mut pair.log, &target, 1);
+                pair.wait_for(|c| matches!(c, RecordedCall::SendPrompt { turn: 2, .. }));
+            } else {
+                pair.finish();
+                let sent = result(&pair.response(&send));
+                assert_eq!(
+                    (&sent["delivered"], &sent["turn"]),
+                    (&json!("started"), &json!(2)),
+                    "{case}"
+                );
+                let calls = pair.harness.take_calls();
+                assert!(
+                    calls
+                        .iter()
+                        .any(|c| matches!(c, RecordedCall::SendPrompt { turn: 2, .. })),
+                    "{case}: {calls:?}"
+                );
+                assert!(
+                    !calls.iter().any(|c| matches!(c, RecordedCall::CancelSession { .. })),
+                    "{case}: {calls:?}"
+                );
+            }
+            assert!(pair.harness.take_stopped_commands().is_empty(), "{case}");
+        }
+    }
+}
+
+#[test]
+fn a_message_that_changes_the_harness_waits_for_a_subagent_or_a_moved_command() {
+    for work in 0..2 {
+        let mut pair = Pair::with_instances("ask-first", true);
+        let target = pair.target.clone();
+        pair.harness.push_events(work_beside_a_turn(&target)[work].clone());
+        pair.service.on_harness_readable(&mut pair.log);
+        pair.finish();
+        for delivery in ["auto", "queue", "restart"] {
+            let refused = pair.response(&pair.call(json!({
+                "thread_id":target,"message":"Continue here.","instance":"other","model":"beta","delivery":delivery
+            })));
+            assert_eq!(refused["ok"], false, "{refused}");
+            assert!(
+                refused["text"].as_str().unwrap().contains("still runs"),
+                "{delivery}, work {work}: {refused}"
+            );
+        }
+        pair.assert_no_delivery();
+    }
+}
+
+#[test]
+fn a_message_beside_a_subagent_that_asks_the_person_says_what_it_waits_for() {
+    let mut pair = Pair::new("full-access");
+    let target = pair.target.clone();
+    ask_from_task_helper(&mut pair.service, &pair.harness, &mut pair.log, &target);
+    pair.finish();
+    let refused = pair.response(&pair.send("auto"));
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert!(
+        refused["text"]
+            .as_str()
+            .unwrap()
+            .contains("waits for the person to answer"),
+        "{refused}"
+    );
+    pair.assert_no_delivery();
+}
+
 #[test]
 fn the_harness_must_accept_a_steer_and_an_explicit_steer_never_falls_back_to_the_queue() {
     for (delivery, taken, expected) in [
@@ -1404,53 +1503,59 @@ fn an_unknown_model_or_mode_is_refused_before_restart_and_points_to_the_catalog(
 
 #[test]
 fn a_model_effort_and_tighter_mode_take_effect_before_the_prompt() {
-    let mut pair = Pair::new("full-access");
-    pair.finish();
-    pair.start_probe(&pair.switch("auto"));
-    pair.catalog("alpha", &["ask-first", "plan"]);
-    pair.wait_for(|c| matches!(c,RecordedCall::SetSessionModel{model,turn:Some(2),..} if model=="alpha"));
-    pair.harness.set_session_effort(
-        "chapter",
-        EffortSelector {
-            options: vec![EffortOption {
-                id: "high".into(),
-                name: "High".into(),
-            }],
-            current: "low".into(),
-        },
-    );
-    pair.selected(HarnessEvent::ModelSet {
-        thread_id: pair.target.clone(),
-        turn: Some(2),
-        model: "alpha".into(),
-        catalog: None,
-    });
-    pair.wait_for(|c| matches!(c,RecordedCall::SetSessionEffort{turn:2,effort,..} if effort=="high"));
-    pair.selected(HarnessEvent::EffortSet {
-        thread_id: pair.target.clone(),
-        turn: 2,
-    });
-    pair.wait_for(|c| matches!(c,RecordedCall::SetSessionMode{mode,turn:Some(2),..} if mode=="plan"));
-    pair.selected(HarnessEvent::ModeSet {
-        thread_id: pair.target.clone(),
-        turn: Some(2),
-    });
-    assert_eq!(result(&pair.next())["turn"], 2);
-    assert!(
-        pair.harness
-            .take_calls()
-            .iter()
-            .any(|c| matches!(c,RecordedCall::SendPrompt{turn:2,text,..} if text=="Read the chapter."))
-    );
-    assert!(
-        pair.db
-            .query_row(
-                "SELECT model='alpha' AND effort='high' AND mode='plan' FROM threads WHERE id=?1",
-                [&pair.target],
-                |row| row.get::<_, bool>(0)
-            )
-            .unwrap()
-    );
+    for work in [None, Some(0), Some(1)] {
+        let mut pair = Pair::new("full-access");
+        if let Some(work) = work {
+            pair.harness.push_events(work_beside_a_turn(&pair.target)[work].clone());
+        }
+        pair.service.on_harness_readable(&mut pair.log);
+        pair.finish();
+        pair.start_probe(&pair.switch("auto"));
+        pair.catalog("alpha", &["ask-first", "plan"]);
+        pair.wait_for(|c| matches!(c,RecordedCall::SetSessionModel{model,turn:Some(2),..} if model=="alpha"));
+        pair.harness.set_session_effort(
+            "chapter",
+            EffortSelector {
+                options: vec![EffortOption {
+                    id: "high".into(),
+                    name: "High".into(),
+                }],
+                current: "low".into(),
+            },
+        );
+        pair.selected(HarnessEvent::ModelSet {
+            thread_id: pair.target.clone(),
+            turn: Some(2),
+            model: "alpha".into(),
+            catalog: None,
+        });
+        pair.wait_for(|c| matches!(c,RecordedCall::SetSessionEffort{turn:2,effort,..} if effort=="high"));
+        pair.selected(HarnessEvent::EffortSet {
+            thread_id: pair.target.clone(),
+            turn: 2,
+        });
+        pair.wait_for(|c| matches!(c,RecordedCall::SetSessionMode{mode,turn:Some(2),..} if mode=="plan"));
+        pair.selected(HarnessEvent::ModeSet {
+            thread_id: pair.target.clone(),
+            turn: Some(2),
+        });
+        assert_eq!(result(&pair.next())["turn"], 2);
+        assert!(
+            pair.harness
+                .take_calls()
+                .iter()
+                .any(|c| matches!(c,RecordedCall::SendPrompt{turn:2,text,..} if text=="Read the chapter."))
+        );
+        assert!(
+            pair.db
+                .query_row(
+                    "SELECT model='alpha' AND effort='high' AND mode='plan' FROM threads WHERE id=?1",
+                    [&pair.target],
+                    |row| row.get::<_, bool>(0)
+                )
+                .unwrap()
+        );
+    }
 }
 
 #[test]

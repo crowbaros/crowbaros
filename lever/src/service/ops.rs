@@ -3367,7 +3367,7 @@ impl Service {
             return error_outcome(ErrorCode::NoThread, "Choose a destination thread.");
         };
         if meta.working_turn.is_none() {
-            if delivery == Delivery::Steer || !self.free_for_machine_turn(thread_id) {
+            if delivery == Delivery::Steer || !self.free_for_thread_message(thread_id) {
                 return error_outcome(ErrorCode::Working, "The destination changed before the send.");
             }
             return self.send_message(

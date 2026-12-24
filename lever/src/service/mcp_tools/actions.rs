@@ -366,7 +366,19 @@ impl Action {
         {
             return Err(waits_for_person());
         }
-        if prior.working_turn.is_none() && (!service.free_for_machine_turn(thread) || !target.queue.is_empty()) {
+        if prior.working_turn.is_none() && id != current && service.recorded().has_work_beside_a_turn(thread) {
+            return Err(error_outcome(
+                ErrorCode::Working,
+                "A subagent or background command of this thread still runs. Wait for it to end before changing the harness, or send without instance.",
+            ));
+        }
+        if prior.working_turn.is_none() && service.turns.has_waiting_subagent_request(thread) {
+            return Err(error_outcome(
+                ErrorCode::Working,
+                "A subagent of this thread waits for the person to answer a request. Try again after that.",
+            ));
+        }
+        if prior.working_turn.is_none() && (!service.free_for_thread_message(thread) || !target.queue.is_empty()) {
             return Err(stale());
         }
         if prior.working_turn.is_some() && self.delivery != Delivery::Restart && service.turns.delivery_count() >= 64 {

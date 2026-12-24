@@ -659,10 +659,13 @@ impl<'a> Recorded<'a> {
     /// a queued message, a steered message the harness has yet to answer, a
     /// request, a subagent that works, or a command in the background.
     pub(super) fn holds_work(&self, thread_id: &str) -> bool {
+        self.holds_a_message_back(thread_id) || self.turns.has_work_beside_a_turn(thread_id)
+    }
+
+    pub(super) fn holds_a_message_back(&self, thread_id: &str) -> bool {
         self.has_queued(thread_id)
             || self.turns.has_pending_steer(thread_id)
             || self.turns.has_waiting_request(thread_id)
-            || self.turns.has_work_beside_a_turn(thread_id)
     }
 
     /// Whether the person's Stop of a thread stands: it holds until their
